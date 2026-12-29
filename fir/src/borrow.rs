@@ -926,9 +926,10 @@ impl Check<'_, '_> {
             }
         }
         let b = self.b;
-        let mut seen = vec![false; b.blocks.len()];
-        let mut todo = vec![(l.at.0, l.at.1 + 1)];
-        'next: while let Some((i, from)) = todo.pop() {
+        // Once it isn't waiting any more, that is so for the rest of the way.
+        let mut seen = vec![[false; 2]; b.blocks.len()];
+        let mut todo = vec![(l.at.0, l.at.1 + 1, l.waits.is_some())];
+        'next: while let Some((i, from, mut waits)) = todo.pop() {
             self.all_live(i);
             let steps = &b.blocks[i].steps;
             for k in from..=steps.len() {
@@ -939,7 +940,7 @@ impl Check<'_, '_> {
                 let Some((s, at)) = steps.get(k) else { break };
                 let mut bad = None;
                 self.does(s, &mut |p, reach, does| {
-                    if bad.is_none() && self.clash(l, p, reach, does) {
+                    if bad.is_none() && self.clash(l, waits, p, reach, does) {
                         bad = Some((p, does));
                     }
                 });
@@ -947,8 +948,9 @@ impl Check<'_, '_> {
                 if let (None, Step::Call(_, _, args)) = (bad, s) {
                     for v in args.iter() {
                         if let Val::Move(p) = v {
+                            waits &= l.waits != Some(p.local);
                             if let Some(o) = all.iter().find(|o| o.waits == Some(p.local) && p.path.is_empty() && !std::ptr::eq(*o, l)) {
-                                if self.overlap(l.place, o.place, Reach::Deep) && !self.replaced(o, l) {
+                                if self.overlap(l.place, o.place, Reach::Deep) {
                                     bad = Some((o.place, Does::Borrow(true)));
                                 }
                             }
@@ -980,7 +982,7 @@ impl Check<'_, '_> {
             }
             match b.blocks[i].end {
                 End::Switch(Val::Copy(p) | Val::Move(p), ..) => {
-                    if self.clash(l, p, Reach::Deep, Does::Read) {
+                    if self.clash(l, waits, p, Reach::Deep, Does::Read) {
                         return self.say(l, p, Does::Read, b.blocks[i].span);
                     }
                 }
@@ -993,16 +995,11 @@ impl Check<'_, '_> {
                 _ => {}
             }
             b.blocks[i].end.each(|t| {
-                if !std::mem::replace(&mut seen[t as usize], true) {
-                    todo.push((t as usize, 0));
+                if !std::mem::replace(&mut seen[t as usize][waits as usize], true) {
+                    todo.push((t as usize, 0, waits));
                 }
             });
         }
-    }
-    /// A borrow in a loop doesn't get in the way of the same one of the round before, once that
-    /// isn't needed any more.
-    fn replaced(&self, a: &Loan, b: &Loan) -> bool {
-        a.at == b.at
     }
     /// What a step does with places, in order.
     fn does(&self, s: &Step, f: &mut dyn FnMut(Place, Reach, Does)) {
@@ -1031,9 +1028,9 @@ impl Check<'_, '_> {
             Step::Bound(_, p) => f(*p, Reach::Shallow, Does::Read),
         }
     }
-    fn clash(&self, l: &Loan, p: Place, reach: Reach, does: Does) -> bool {
+    fn clash(&self, l: &Loan, waits: bool, p: Place, reach: Reach, does: Does) -> bool {
         // Until the call that it's for, others can still look at what is borrowed.
-        if p.local != l.place.local || (!l.mutable || l.waits.is_some()) && matches!(does, Does::Read | Does::Borrow(false)) {
+        if p.local != l.place.local || (!l.mutable || waits) && matches!(does, Does::Read | Does::Borrow(false)) {
             return false;
         }
         self.overlap(l.place, p, reach)

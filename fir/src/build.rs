@@ -59,6 +59,8 @@ struct Build<'a> {
     exits: Vec<Exit>,
     /// Where the locals of the checked body are here.
     places: Vec<Option<Loc>>,
+    /// While the condition of an arm is worked out, what the arm takes is only lent to it.
+    lent: Vec<(u32, Place)>,
     /// Values that live as long as the variable that is made from them.
     extended: Vec<E>,
     copies: Map<Ty, bool>,
@@ -85,6 +87,12 @@ pub fn build(mut c: Checked, lasting: bool, of: Option<u32>) -> (Body, Vec<(u32,
         t.value(c.closures[n].body);
         let moves = c.closures[n].moves;
         let mut out = t.out;
+        for x in out.iter().filter(|x| moves && x.by == By::Mut) {
+            let l = &c.locals[x.local as usize];
+            if !l.mutable && x.path.iter().all(|p| p.0 != Pj::Deref) {
+                error(x.span, format!("`{0}` can't be changed, because it isn't declared as `mut {0}`", l.name));
+            }
+        }
         settle_captures(&mut out, moves);
         let kind = out.iter().map(|c| match c.used {
             By::Ref => Fns::Ref,
@@ -581,7 +589,7 @@ struct Case {
 }
 /// What a number can still be.
 type Rest = Vec<(i128, i128)>;
-struct Tree<'t> {
+struct Tree {
     /// Where each arm goes on, if something can get there.
     arms: Vec<Option<Blk>>,
     guards: Vec<Option<E>>,
@@ -591,7 +599,8 @@ struct Tree<'t> {
     span: Span,
     seen: usize,
     known: Vec<(Place, bool, Rest)>,
-    _of: std::marker::PhantomData<&'t ()>,
+    /// What is taken apart.
+    of: Place,
 }
 enum Test {
     Variant(u32),
@@ -608,7 +617,7 @@ impl<'a> Build<'a> {
         Build {
             env, cx, me, ret_ty,
             vars: vec![], blocks: vec![], at: 0, scopes: vec![], var_scope: 0, temp_scope: 0, exits: vec![],
-            places: vec![None; env.checked.locals.len()], extended: vec![], copies: Map::default(),
+            places: vec![None; env.checked.locals.len()], extended: vec![], copies: Map::default(), lent: vec![],
         }
     }
     fn body(mut self, params: &[Ty], pats: &[Pt], skip: usize, e: E, span: Span) -> Body {
@@ -783,6 +792,9 @@ impl<'a> Build<'a> {
         let ty = self.ty(e.ty);
         match e.kind {
             EK::Local(n) => {
+                if let Some((_, p)) = self.lent.iter().rev().find(|x| x.0 == n) {
+                    return *p;
+                }
                 if let Some(l) = self.places[n as usize] {
                     return Place::of(l);
                 }
@@ -793,8 +805,9 @@ impl<'a> Build<'a> {
                 Place { local: n | 1 << 31, path: &[] }
             }
             EK::Static(c) => {
-                let l = self.local(ty.ptr(true), e.span);
-                self.set(Place::of(l), Rv::Use(Val::Con(Con::Static(c), ty.ptr(true))), e.span);
+                let p = ty.ptr(konst(c).ast.mutable);
+                let l = self.local(p, e.span);
+                self.set(Place::of(l), Rv::Use(Val::Con(Con::Static(c), p)), e.span);
                 Place::of(l).deref(ty)
             }
             EK::Field(a, i) => self.raw_place(a).field(i, ty),
@@ -1195,6 +1208,10 @@ impl<'a> Build<'a> {
                 for c in self.env.captures[n as usize].clone() {
                     let own = self.places[c.local as usize];
                     let from = match own {
+                        _ if self.lent.iter().any(|x| x.0 == c.local) => {
+                            let p = self.lent.iter().rev().find(|x| x.0 == c.local).unwrap().1;
+                            Place { local: p.local, path: keep_all([p.path, c.path].concat()) }
+                        }
                         Some(l) => Place { local: l, path: c.path },
                         None if self.env.checked.locals[c.local as usize].owner == self.me => Place { local: self.declare(c.local), path: c.path },
                         None => self.found(Place { local: c.local | 1 << 31, path: c.path }),
@@ -1447,7 +1464,7 @@ impl<'a> Build<'a> {
     /// Binds the names in a pattern. If it doesn't fit, goes there, or it has to fit.
     fn bind(&mut self, from: Place, p: Pt, none: Option<Blk>) {
         let on = self.block();
-        let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![], _of: Default::default() };
+        let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![], of: from };
         let mut names = vec![];
         bound(p, &mut |n, _| if !names.contains(&n) { names.push(n) });
         for n in &names {
@@ -1472,7 +1489,7 @@ impl<'a> Build<'a> {
         }
         let mut t = Tree {
             arms: vec![None; arms.len()], guards: arms.iter().map(|a| a.guard).collect(),
-            none: None, hidden: false, span: at, seen: 0, known: vec![], _of: Default::default(),
+            none: None, hidden: false, span: at, seen: 0, known: vec![], of: from,
         };
         let cases = arms.iter().enumerate().map(|(i, a)| Case { tests: vec![(from, a.pat)], binds: vec![], arm: i }).collect();
         self.tree(&mut t, cases);
@@ -1716,14 +1733,27 @@ impl<'a> Build<'a> {
     }
     /// It fits. Bind its names, and if it has a condition, go on with the others when that fails.
     fn fits(&mut self, t: &mut Tree, c: Case, others: Vec<Case>) {
+        let guard = t.guards[c.arm];
+        let lent = self.lent.len();
         for (n, how, p, span) in &c.binds {
             let l = Place::of(self.places[*n as usize].unwrap());
-            let ty = self.vars[l.local as usize].ty;
+            let v = self.vars[l.local as usize];
+            let copies = self.copies(v.ty);
+            if guard.is_some() && (if how.is_some() { *how == Some(true) } else { !copies || v.mutable }) {
+                let mut from = *p;
+                if let Some(m) = how {
+                    self.set(l, Rv::Ref(*m, *p), *span);
+                    from = l;
+                }
+                let r = Place::of(self.local(v.ty.refer(false), *span));
+                self.set(r, Rv::Ref(false, from), *span);
+                self.lent.push((*n, r.deref(v.ty)));
+                continue;
+            }
             let v = match how {
                 Some(m) => Rv::Ref(*m, *p),
-                // It's only looked at until the condition holds.
-                None if t.guards[c.arm].is_some() => Rv::Use(Val::Copy(*p)),
-                None => Rv::Use(self.take(*p, ty)),
+                None if copies => Rv::Use(Val::Copy(*p)),
+                None => Rv::Use(Val::Move(*p)),
             };
             self.set(l, v, *span);
         }
@@ -1731,19 +1761,38 @@ impl<'a> Build<'a> {
             self.blocks.push(Block { steps: vec![], end: End::Never, span: Span(0) });
             self.blocks.len() as Blk - 1
         });
-        let Some(g) = t.guards[c.arm] else { return self.goto(to) };
+        let Some(g) = guard else { return self.goto(to) };
+        // Where to go on was found out before the condition, so it can't change that.
+        let known = !t.of.path.is_empty() || self.vars[t.of.local as usize].name.is_some();
+        let still = (known && c.binds.iter().all(|b| b.1 != Some(true))).then(|| {
+            let ty = self.place_ty(t.of).refer(false);
+            let l = Place::of(self.local(ty, g.span));
+            self.set(l, Rv::Ref(false, t.of), g.span);
+            (l, ty)
+        });
         let (yes, no) = (self.block(), self.block());
         self.cond(g, yes, no);
-        self.at = yes;
+        self.lent.truncate(lent);
+        for b in [no, yes] {
+            self.at = b;
+            if let Some((l, ty)) = still {
+                let end = self.local(ty, g.span);
+                self.set(Place::of(end), Rv::Use(Val::Copy(l)), g.span);
+            }
+        }
         for (n, how, p, span) in &c.binds {
             let l = Place::of(self.places[*n as usize].unwrap());
-            let ty = self.vars[l.local as usize].ty;
-            if how.is_none() && !self.copies(ty) {
-                self.set(l, Rv::Use(Val::Move(*p)), *span);
+            let v = self.vars[l.local as usize];
+            let copies = self.copies(v.ty);
+            if how.is_none() && (!copies || v.mutable) {
+                self.set(l, Rv::Use(if copies { Val::Copy(*p) } else { Val::Move(*p) }), *span);
             }
         }
         self.goto(to);
         self.at = no;
+        for (n, _, _, span) in &c.binds {
+            self.step(Step::Dead(self.places[*n as usize].unwrap()), *span);
+        }
         self.tree(t, others);
     }
     /// Takes apart what always fits, so that only tests are left.

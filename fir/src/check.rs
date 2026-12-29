@@ -461,6 +461,14 @@ impl<'a> Check<'a> {
             }
             EK::IndexBy(false, y, i) => {
                 self.cx.need(Pred::Trait(t_index_mut(), list(&[y.ty, i.ty])), x.span);
+                // An array that `index` made a slice of.
+                if let EK::Deref(Ex { kind: EK::Unsize(Ex { kind: EK::Ref(false, a), .. }), span, .. }) = y.kind {
+                    if *span == x.span {
+                        let r = ex(EK::Ref(true, self.changing(a)), a.ty.refer(true), x.span);
+                        let r = ex(EK::Unsize(r), y.ty.refer(true), x.span);
+                        return ex(EK::IndexBy(true, ex(EK::Deref(r), y.ty, x.span), i), x.ty, x.span);
+                    }
+                }
                 EK::IndexBy(true, self.changing(y), i)
             }
             EK::Deref(y) => EK::Deref(self.changing(y)),

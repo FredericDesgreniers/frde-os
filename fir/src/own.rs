@@ -60,8 +60,7 @@ const NONE: u32 = u32::MAX;
 /// Checks the body and says exactly what is dropped where.
 pub fn settle_drops(b: &mut Body, cx: &mut Infer) {
     let mut o = Own { locals: b.vars.len() as Loc, b, cx, memo: Map::default(), nodes: vec![], words: 0, flags: vec![], said: vec![], given: vec![] };
-    o.find_nodes();
-    if failed() {
+    if !o.find_nodes() {
         return;
     }
     let n = o.nodes.len();
@@ -74,9 +73,7 @@ pub fn settle_drops(b: &mut Body, cx: &mut Infer) {
             o.check(i, &mut s);
         }
     }
-    if !failed() {
-        o.elaborate(&entry);
-    }
+    o.elaborate(&entry);
 }
 pub fn uses(s: &Step, f: &mut dyn FnMut(&Val)) {
     match s {
@@ -103,7 +100,8 @@ impl Own<'_> {
     fn ty(&self, p: Place) -> Ty {
         self.b.place_ty(p)
     }
-    fn find_nodes(&mut self) {
+    fn find_nodes(&mut self) -> bool {
+        let mut fine = true;
         let mut given: Vec<(Place, Span)> = vec![];
         let mut whole = vec![];
         for b in &self.b.blocks {
@@ -120,6 +118,7 @@ impl Own<'_> {
         let mut trees: Map<Loc, Vec<(Place, Vec<usize>)>> = Map::default();
         for (p, at) in given {
             if !self.can_give(p, at) {
+                fine = false;
                 continue;
             }
             let t = trees.entry(p.local).or_insert_with(|| vec![(Place::of(p.local), vec![])]);
@@ -155,6 +154,7 @@ impl Own<'_> {
                 add(&mut self.nodes, t, *k, *l);
             }
         }
+        fine
     }
     /// Whether something can be moved out of this place.
     fn can_give(&mut self, p: Place, at: Span) -> bool {
@@ -314,6 +314,26 @@ impl Own<'_> {
         let why = if self.given.contains(&p.local) { "was given away before" } else { "may not have a value yet" };
         error(at, format!("{name} {why}"));
     }
+    /// Only what is said to change may.
+    fn changes(&mut self, p: Place, at: Span) {
+        let v = self.b.vars[p.local as usize];
+        let mut lent = false;
+        for i in (0..p.path.len()).rev() {
+            let (pj, _) = p.path[i];
+            let around = if i == 0 { v.ty } else { p.path[i - 1].1 };
+            match (pj, *around) {
+                (Pj::Deref, Kind::Ptr(true, _)) => return,
+                (Pj::Deref, Kind::Ref(false, _) | Kind::Ptr(false, _)) => return error(at, format!("this can't be changed through a `{around}`")),
+                (Pj::Deref, Kind::Ref(true, _)) => lent = true,
+                _ => {}
+            }
+        }
+        if !lent && !v.mutable && !self.said.contains(&p.local) {
+            self.said.push(p.local);
+            let name = v.name.map_or("this", |n| n.str());
+            error(at, format!("`{name}` can't be changed, because it isn't declared as `mut {name}`"));
+        }
+    }
     fn check(&mut self, i: usize, s: &mut State) {
         let steps = std::mem::take(&mut self.b.blocks[i].steps);
         for (step, at) in &steps {
@@ -331,7 +351,14 @@ impl Own<'_> {
                 Step::Bound(_, p) => self.look(s, *p, false, at),
                 _ => {}
             }
+            if let Step::Set(_, Rv::Ref(true, p) | Rv::Raw(true, p)) = step {
+                self.changes(*p, at);
+            }
             if let Step::Set(p, _) | Step::Call(p, ..) = step {
+                // The first value of a variable doesn't change it.
+                if !p.path.is_empty() || bit(&s.is, p.local) && !self.b.vars[p.local as usize].ty.is_unit() {
+                    self.changes(*p, at);
+                }
                 if !p.path.is_empty() {
                     let (n, exact) = self.node(*p);
                     let around = if exact { self.nodes[n as usize].parent } else { n };

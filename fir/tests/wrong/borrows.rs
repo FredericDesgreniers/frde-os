@@ -90,7 +90,7 @@ fn takes(_: &'static str) {}
 fn main() { let f: fn(&'static str) = takes; let s = String::new(); f(&s); }
 //# fn_pointer_any
 fn takes(_: &'static str) {}
-fn main() { let f: fn(&str) = takes; f("a"); }
+fn main() { let f: fn(&str) = takes; f(&String::new()); }
 //# fn_bound_any
 fn takes(_: &'static str) {}
 fn call(f: impl Fn(&str)) { f(&String::new()) }
@@ -121,7 +121,7 @@ fn main() { let c = RefCell::new(vec!["a"]); { let s = String::new(); c.borrow_m
 //# loop_mut
 fn main() { let mut x = 1; let mut v = vec![]; for _ in 0..2 { v.push(&mut x); } println!("{}", v.len()); }
 //# loop_carried
-fn main() { let mut s = String::from("a"); let mut r = &s; for _ in 0..2 { println!("{r}"); s.push('b'); r = &s; } println!("{r}"); }
+fn main() { let mut s = String::from("a"); let mut r = &s; for _ in 0..2 { s.push('b'); println!("{r}"); r = &s; } println!("{r}"); }
 //# match_borrow
 fn main() { let mut o = Some(1); match &o { Some(x) => { o = None; println!("{x}"); } None => {} } }
 //# match_ref_mut
@@ -139,7 +139,8 @@ impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } }
 fn main() { let d: Vec<D>; let s = String::from("a"); d = vec![D(&s)]; let _ = &d; }
 //# guard_temp
 use std::sync::Mutex;
-fn main() { let m = Mutex::new(vec![1]); let r = &m.lock().unwrap()[0]; println!("{r}"); }
+fn id<T>(t: &T) -> &T { t }
+fn main() { let m = Mutex::new(vec![1]); let r = id(&m.lock().unwrap()[0]); println!("{r}"); }
 //# guard_used
 use std::sync::Mutex;
 fn main() { let r; { let m = Mutex::new(vec![1]); let g = m.lock().unwrap(); r = &g[0]; } println!("{r}"); }
@@ -236,3 +237,18 @@ fn main() { let mut s = S { a: Some(String::new()) }; let r = s.a.as_ref().unwra
 fn main() { let mut v = vec![1]; while let Some(x) = v.last() { v.pop(); println!("{x}"); } }
 //# return_and_use
 fn f<'a>(v: &'a mut Vec<i32>, b: bool) -> &'a mut i32 { let r = &mut v[0]; if b { v.push(1); } r }
+//# mut_arg_then_read
+fn main() { let mut x = 1; let mut v = vec![]; v.push(&mut x); println!("{x}"); println!("{}", v.len()); }
+//# mut_arg_then_write
+fn main() { let mut x = 1; let mut v = vec![]; v.push(&mut x); x = 2; println!("{}", v.len()); }
+//# array_loop
+fn main() { let mut b = [0u8; 4]; let mut all: Vec<&mut [u8]> = vec![]; loop { all.push(&mut b[..]); if all.len() > 2 { break } } }
+//# impl_bound_more
+trait T { fn f<X>(x: X); }
+struct S; impl T for S { fn f<X: 'static>(x: X) { drop(x) } }
+//# assoc_bound
+trait T { type A: 'static; }
+struct S<'a>(&'a str); impl<'a> T for S<'a> { type A = &'a str; }
+//# impl_super_static
+trait T: 'static {}
+struct S<'a>(&'a str); impl<'a> T for S<'a> {}

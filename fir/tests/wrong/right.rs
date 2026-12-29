@@ -47,3 +47,19 @@ trait T { fn a(&self) {} }
 fn f<'a, X: T + 'a>(x: X) -> Box<dyn T + 'a> { Box::new(x) }
 struct X; impl T for X {}
 fn main() { f(X).a(); }
+//# guards
+fn main() {
+    let mut o = Some(String::from("a"));
+    match o { Some(s) if s.len() > 3 => { drop(s); o = None } Some(mut s) if (|| s.len() == 1)() => { s.push('b'); o = Some(s); } _ => {} }
+    match &mut o { Some(s) if s.is_empty() => s.push('c'), Some(s) if s.len() == 2 => s.push('d'), _ => {} }
+    let (mut n, k) = (3, 4);
+    match n { x if x > 3 => n = 1, mut x if x == k - 1 => { x += 1; n = x } _ => {} }
+    println!("{o:?} {n}");
+}
+//# captures
+fn main() {
+    let mut x = 1; let r = &mut x;
+    let mut f = || *r += 1; f(); f();
+    let mut v = vec![1]; let mut g = move || { v.push(2); v.len() }; g();
+    let s = String::from("a"); let h = move || s; println!("{}", h());
+}
