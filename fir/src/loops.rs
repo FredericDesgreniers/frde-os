@@ -278,6 +278,69 @@ pub fn turn(f: &mut Func) -> bool {
     true
 }
 
+/// A short loop that goes around a few times, always as often, becomes that many copies one after the other.
+/// Then it's known which part of an array each of them is about.
+pub fn unroll(f: &mut Func) -> bool {
+    let before = f.before();
+    let mut twins = Twins::default();
+    for h in 1..f.blocks.len() as B {
+        let x = &f.blocks[h as usize];
+        let End::If(c, a, b) = &x.end else { continue };
+        if (a.b == h) == (b.b == h) || x.cold || !can_copy(f, h, 40) {
+            continue;
+        }
+        let stays = a.b == h;
+        let (back, out) = if stays { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
+        let from: Vec<B> = before[h as usize].iter().copied().filter(|b| *b != h).collect();
+        let [from] = from[..] else { continue };
+        let first: Vec<To> = f.blocks[from as usize].end.targets().filter(|t| t.b == h).cloned().collect();
+        // One that comes right after another one has to wait for the next time.
+        let ([first], false) = (&first[..], twins.all.iter().any(|x| x.0 == from)) else { continue };
+        // The test has to be about a number that is counted on from one that is known.
+        let Op::Cmp(cc, i, n) = f.op(*c) else { continue };
+        let Some(n) = f.as_int(n) else { continue };
+        let (p, ahead) = match f.op(i) {
+            Op::Bin(Bin::Add, p, k) if f.as_int(k).is_some() => (p, f.as_int(k).unwrap()),
+            _ => (i, 0),
+        };
+        let Some(k) = x.params.iter().position(|q| *q == p) else { continue };
+        let Some(mut now) = f.as_int(first.args[k]) else { continue };
+        let step = match f.op(back.args[k]) {
+            Op::Bin(Bin::Add, q, s) if q == p && f.as_int(s).is_some() => f.as_int(s).unwrap(),
+            _ => continue,
+        };
+        let t = f.t(p);
+        let mut times = 1;
+        while crate::simple::compare(cc, sign(now.wrapping_add(ahead), t), n, t) == stays && times < 9 {
+            now = sign(now.wrapping_add(step), t);
+            times += 1;
+        }
+        if times > 8 || times * x.all.len() > 100 {
+            continue;
+        }
+        let mut args = first.args.clone();
+        let mut last = NONE;
+        for _ in 0..times {
+            let b = twins.copy(f, h, Some(&args));
+            let map = &twins.all.last().unwrap().2;
+            let to = |v: &V| *map.get(v).unwrap_or(v);
+            args = back.args.iter().map(to).collect();
+            f.blocks[b as usize].end = End::Goto(To { b: out.b, args: out.args.iter().map(to).collect() });
+            if last == NONE {
+                f.blocks[from as usize].end.targets_mut().filter(|t| t.b == h).for_each(|t| *t = To::new(b));
+            } else {
+                f.blocks[last as usize].end = End::Goto(To::new(b));
+            }
+            last = b;
+        }
+    }
+    if twins.all.is_empty() {
+        return false;
+    }
+    twins.mend(f);
+    true
+}
+
 /// Whether what is written can't change what is read.
 pub fn apart(f: &Func, lone: &[bool], (p, off, size): (V, i32, u64), (q, o, n): (V, i32, u64)) -> bool {
     if q == p {

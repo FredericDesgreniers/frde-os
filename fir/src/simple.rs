@@ -39,6 +39,7 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
         Bin::Shl => x << by,
         Bin::ShrS => sx >> by,
         Bin::ShrU => (ux >> by) as i64,
+        Bin::Rol => if by == 0 { x } else { (ux << by | ux >> (bits as u32 - by)) as i64 },
         Bin::HighU => (ux as u128 * uy as u128 >> bits) as i64,
         Bin::HighS => (sx as i128 * sy as i128 >> bits) as i64,
     }, t))
@@ -183,7 +184,7 @@ impl Func {
                     }
                     if let Some(n) = cy {
                         match (b, n) {
-                            (Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrS | Bin::ShrU, 0) => return Some(x),
+                            (Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, 0) => return Some(x),
                             (Bin::Mul | Bin::DivU | Bin::DivS, 1) => return Some(x),
                             (Bin::Mul | Bin::And | Bin::HighU, 0) | (Bin::RemU | Bin::RemS, 1) => return Some(self.int(t, 0)),
                             (Bin::And, -1) => return Some(x),

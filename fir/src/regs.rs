@@ -52,7 +52,7 @@ pub fn rule(f: &Func, v: V) -> Rule {
         Op::Bin(Bin::HighS | Bin::HighU, ..) => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
         Op::Over(Bin::Mul, false, a, ..) | Op::Spills(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
         Op::Over(Bin::Mul, ..) | Op::Spills(..) => Rule { takes: 0, late: !0, after: true },
-        Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU, _, n) if f.as_int(n).is_none() => Rule { takes: m(RCX), late: 0, after: false },
+        Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) if f.as_int(n).is_none() => Rule { takes: m(RCX), late: 0, after: false },
         Op::Copy(_, _, n) if n > INLINE_COPY => Rule { takes: m(RDI) | m(RSI) | m(RCX), late: 0, after: false },
         Op::Atomic(At::Cas, ..) => all(m(RAX)),
         Op::Atomic(..) => all(0),
@@ -721,7 +721,7 @@ fn place(f: &mut Func) -> Plan {
                     Op::Second(_) => ask(&mut web, *i, Loc::R(last as R)),
                     Op::Bin(Bin::DivS | Bin::DivU, ..) if !f.t(*i).is_float() => ask(&mut web, *i, Loc::R(RAX)),
                     Op::Bin(Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => ask(&mut web, *i, Loc::R(RDX)),
-                    Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU, _, n) => ask(&mut web, n, Loc::R(RCX)),
+                    Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) => ask(&mut web, n, Loc::R(RCX)),
                     _ => {}
                 }
             }

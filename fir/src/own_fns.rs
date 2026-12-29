@@ -194,6 +194,11 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let n = b.resize(n, false, b.f.t(x));
             Vl::One(b.bin(if left { Bin::Shl } else if signed { Bin::ShrS } else { Bin::ShrU }, x, n))
         }
+        "rotate" => {
+            let x = one(0);
+            let n = b.resize(one(1), false, b.f.t(x));
+            Vl::One(b.bin(Bin::Rol, x, n))
+        }
         "mul_wide" => {
             let lo = b.bin(Bin::Mul, one(0), one(1));
             Vl::Two(lo, b.bin(Bin::HighU, one(0), one(1)))

@@ -39,6 +39,8 @@ extern "fir" {
     pub fn shr_wrap<T>(a: T, n: u32) -> T;
     pub fn count_ones<T>(a: T) -> u32;
     pub fn leading_zeros<T>(a: T) -> u32;
+    /// To the left, for 32 and 64 bits.
+    pub fn rotate<T>(a: T, n: u32) -> T;
     pub fn trailing_zeros<T>(a: T) -> u32;
     pub fn swap_bytes<T>(a: T) -> T;
     pub fn sqrt64(a: f64) -> f64;

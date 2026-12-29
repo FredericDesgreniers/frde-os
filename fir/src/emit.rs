@@ -818,8 +818,9 @@ impl Emit<'_> {
                 }
                 self.done(v, d);
             }
-            Bin::Shl | Bin::ShrS | Bin::ShrU => {
+            Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol => {
                 let k = match b {
+                    Bin::Rol => 0,
                     Bin::Shl => 4,
                     Bin::ShrU => 5,
                     _ => 7,

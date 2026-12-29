@@ -869,9 +869,19 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         crate::promote::promote(&mut f);
         trace("turned", &f);
     }
-    for _ in 0..3 {
+    for i in 0..3 {
         round(&mut f);
         sweep(&mut f);
+        if i < 2 && crate::loops::unroll(&mut f) {
+            trace("unrolled", &f);
+            crate::promote::promote(&mut f);
+            round(&mut f);
+            sweep(&mut f);
+            crate::promote::promote(&mut f);
+            round(&mut f);
+            sweep(&mut f);
+            trace("after unrolling", &f);
+        }
         if !crate::loops::before(&mut f) {
             break;
         }
