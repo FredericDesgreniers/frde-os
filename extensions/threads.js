@@ -41,8 +41,8 @@ let drives = {};
 let byHand = "";
 // Why no file can be chosen, and the message that waits for its files.
 let cant = "", holds = "";
-// A question for a side chat that didn't get there, to ask it again.
-let unasked = "";
+// Questions for side chats that didn't get there, to ask them again, by thread: {text, files}.
+let unasked = {};
 // The picture that shows by itself: {src, name}. Those from elsewhere that someone wanted to see.
 let big = null, wanted = {};
 // The terminal is being asked for its news.
@@ -340,7 +340,8 @@ function beginSide(thread, text, files) {
 // their next message, and half of it would end up in the other chat.
 function askAside(text, files) {
   beginSide(state.on.id, text, files);
-  page = "aside"; menu = unasked = "";
+  delete unasked[state.on.id];
+  page = "aside"; menu = "";
 }
 function asidePage() {
   const s = Object.values(state.sent).find(s => s.what === "side" && !s.asked && s.thread === state.on.id);
@@ -609,8 +610,9 @@ function unsent(id) {
   const s = state.sent[id];
   if (s.what !== "side") return;
   open(s.thread);
-  menu = "side"; unasked = s.text;
-  setFiles(s.thread, [...s.files.map(f => ({...f, id: f.place, state: "here"})), ...filesOf(s.thread)]);
+  menu = "side";
+  const had = unasked[s.thread] || {text: "", files: []};
+  unasked[s.thread] = {text: [had.text, s.text].filter(t => t).join("\n"), files: [...had.files, ...s.files]};
 }
 function lostSide(s) { return s.what === "side" && now() - s.at > 2 * MINUTE }
 function failed() {
@@ -1152,7 +1154,7 @@ function sidesCard(all) {
   ], {gap: 4})), {gap: 0, pad: 6, fill: "raised"});
 }
 function composer(o, h, title, inside, going) {
-  const beside = sides(o.id), up = parent(), drops = beside.find(t => menu === `drop ${t.id}`);
+  const beside = sides(o.id), up = parent(), again = unasked[o.id] || {text: "", files: []}, drops = beside.find(t => menu === `drop ${t.id}`);
   const id = o.id, asks = o.items.find(i => i.k === "ask" && i.open), w = h.with || {}, on = !going && !!(h.stopped || h.held);
   const raised = (children, gap) => card(children, {gap: gap || 12, fill: "raised"});
   return col([
@@ -1163,7 +1165,8 @@ function composer(o, h, title, inside, going) {
     ], 10),
     menu === "side" && raised([
       text("Ask something on the side", {bold: true}), muted("It knows this conversation. What you say there stays out of here."),
-      row([{type: "input", name: "aside", value: unasked, placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim()) askAside(f.aside.trim(), []) }, true), button("Cancel", () => { menu = unasked = "" })])
+      again.files.length > 0 && muted(`With ${again.files.map(f => f.name).join(", ")}`),
+      row([{type: "input", name: "aside", lines: 4, value: again.text, placeholder: "What do you want to know?", focus: true, send: true, width: "fill"}, button("Ask", f => { if ((f.aside || "").trim() || again.files.length) askAside((f.aside || "").trim(), again.files) }, true), button("Cancel", () => { menu = ""; delete unasked[id] })])
     ], 10),
     menu === "more" && moreCard(id, h, title, inside),
     menu === "access" && raised([muted("What it may do without asking you"), chips(ACCESS.map(([a, label]) => chip(label, a === h.access, () => { tell(id, "access", {access: a}); h.access = a; menu = "" })))], 10),
@@ -1182,7 +1185,7 @@ function composer(o, h, title, inside, going) {
       ])
     ], 10),
     menu === "delete" && raised([
-      text("Delete this thread for good?", {bold: true}), !up && muted("Archive only puts it out of sight."),
+      text("Delete this thread for good?", {bold: true}), !up && muted(`${beside.length ? "Its side chats go too. " : ""}Archive only puts it out of sight.`),
       chips([small("Delete it", () => tell(id, "delete", {}), true), small("Cancel", () => { menu = "" })])
     ], 10),
     o.edits && row([icon("pencil", "muted", 14), muted("Changing a message that waits", {width: "fill"}), small("Cancel", () => edited(o), false, "edits")], {gap: 8, pad: [0, 8]}),

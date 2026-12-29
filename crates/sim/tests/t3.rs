@@ -1817,16 +1817,28 @@ fn a_question_on_the_side() {
     d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": side}}));
     d.pass(500);
     d.press("Allow", json!({}));
+    let file = |d: &mut Desk, name: &str| {
+        d.w.bridge.offer(d.w.now, name, "image/png", 5000).unwrap();
+        d.pass(500);
+    };
+    file(&mut d, "red.png");
     d.press("Send", json!({"text": "/side and why?"}));
     assert!(d.shows().contains("A side chat cannot start another side chat."), "{}", d.shows());
     // What is being written meanwhile stays, too.
     d.press("Leave it", json!({"text": "something else"}));
     assert!(d.shows().contains("\"value\":\"and why?\"") && d.state()["drafts"][&*side] == "something else", "{}", d.shows());
+    // Its file is with it, and with nothing else.
+    assert!(d.shows().contains("With red.png") && !d.shows().contains("Take off red.png"), "{}", d.shows());
+    d.press("Ask", json!({"aside": "and why?", "text": ""}));
+    d.press("Leave it", json!({}));
+    assert!(d.shows().contains("With red.png"), "{}", d.shows());
     d.press("Cancel", json!({"text": ""}));
     d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": THREAD}}));
     d.pass(500);
 
     // The page goes with the press, so that no half-typed message ends up in the other chat.
+    // A file of that message stays too.
+    file(&mut d, "blue.png");
     let messages = d.w.t3.messages.len();
     d.press("More", json!({}));
     d.press("Side chat", json!({"text": "the next thing"}));
@@ -1837,6 +1849,12 @@ fn a_question_on_the_side() {
     d.pass(1000);
     assert_eq!((&d.state()["on"]["id"], &d.state()["drafts"][THREAD]), (&json!(THREAD), &json!("the next thing")));
     assert_eq!(d.w.t3.messages[messages..].iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["how so?"]);
+    assert_eq!(d.w.t3.done.last().unwrap()["attachments"], json!([]));
+    assert!(d.shows().contains("Take off blue.png"), "{}", d.shows());
+    d.press("More", json!({}));
+    d.press("Delete", json!({}));
+    assert!(d.shows().contains("Its side chats go too."), "{}", d.shows());
+    d.press("Cancel", json!({}));
     d.tell(json!({"do": "app.run", "name": "Threads", "action": "show", "with": {"id": side}}));
     d.pass(500);
 
