@@ -110,8 +110,17 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
     all.into_iter().collect()
 }
 
-/// The compiler's own tests. The names of those that attack it are in `layers.toml`. The last one lets it make the next ones.
+/// The compiler's own tests. The names of those that attack it are in `layers.toml`.
 pub const SCRIPTS: [&str; 5] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/i.sh"];
+
+/// This compiler makes the next ones from now on, in all checkouts on this computer. It's there in one moment, because
+/// someone could be using the one before.
+fn approve(made: &Path, name: &str) -> Res<()> {
+    let folder = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".cache/frde-lang");
+    let new = folder.join(name);
+    let put = || fs::create_dir_all(&folder).and_then(|()| fs::copy(made, &new)).and_then(|_| fs::rename(&new, folder.join("frde")));
+    put().map_err(|e| format!("{}: {e}", folder.display()))
+}
 
 /// The hash of all that decides whether these pass. Another compiler can have made the one that is used here, so it
 /// isn't enough that its source is the same.
@@ -129,13 +138,14 @@ pub fn problems(passed: &Passed) -> Vec<String> {
         Err(why) => return vec![why],
     };
     let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
-    let all = decides(&files, &root().join("frde-lang/target/frde"));
-    let mut wrong = vec![];
+    let made = root().join("frde-lang/target/frde");
+    let all = decides(&files, &made);
+    let (mut wrong, mut new) = (vec![], false);
     for name in SCRIPTS.map(|script| script.trim_start_matches("frde-lang/")) {
-        // One that something is wrong with doesn't make any others.
-        if passed.has(name, &all) || name == "i.sh" && !wrong.is_empty() {
+        if passed.has(name, &all) {
             continue;
         }
+        new = true;
         passed.remove(name, &all);
         // It says nothing if it's also happy with a compiler that refuses everything, or one that takes everything and makes nothing.
         if ["false", "true"].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
@@ -146,6 +156,10 @@ pub fn problems(passed: &Passed) -> Vec<String> {
             Ok(()) => passed.add(name, &all),
             Err(why) => wrong.push(why),
         }
+    }
+    // One that something is wrong with doesn't make any others.
+    if new && wrong.is_empty() {
+        wrong.extend(approve(&made, &all).err());
     }
     wrong
 }

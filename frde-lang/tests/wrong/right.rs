@@ -183,3 +183,13 @@ fn main() {
     println!("{r} {n} {}", v.len());
     drop(v);
 }
+//# read_before_the_call
+struct S { k: Vec<(u8, u32)>, e: Vec<u32> }
+impl S {
+    fn add(&mut self, a: u32) { self.e.push(a) }
+    fn one(&mut self) { if let Some(k) = self.k.iter().find(|k| k.0 == 1) { self.add(k.1); } }
+    fn two(&mut self) { if let Some(k) = self.k.first() { self.add(k.1); } }
+    fn three(&mut self, p: u8) { if let Some(k) = self.k.iter().find(|k| k.0 == p) { let n = k.1; self.add(n); } }
+    fn four(&mut self) { let k = &self.k[0]; self.add(k.1); }
+}
+fn main() { let mut s = S { k: vec![(1, 2)], e: vec![] }; s.one(); s.two(); s.three(1); s.four(); println!("{:?}", s.e) }

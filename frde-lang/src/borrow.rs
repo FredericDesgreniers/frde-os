@@ -98,9 +98,7 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
     let (mut itself, mut holds) = (0, 0);
     // What this counts on, also in a closure in it. Whoever uses it shows that.
     for t in relies {
-        let t = net.own_put(t);
-        let t = net.norm(t);
-        net.implied(t, &mut |n, t, l| n.know(t, l));
+        net.rely(net.own_put(t));
     }
     match of {
         Of::Whole => {
@@ -113,10 +111,7 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
                     all.extend(s.params);
                 }
                 Whole::Const(c) => {
-                    let t = net.own_put(lives::const_ty(c));
-                    let t = net.norm(t);
-                    net.exist(&[t]);
-                    all.push(t);
+                    all.push(net.show(net.own_put(lives::const_ty(c))));
                 }
             }
             for (i, t) in all.into_iter().enumerate() {
@@ -236,7 +231,7 @@ pub fn check_impl(i: u32) {
         let mut net = Net::new(&mut cx, Some(&it.bounds), at);
         let args: Vec<Ty> = args.iter().map(|t| net.own_put(*t)).collect();
         for t in &args {
-            net.implied(*t, &mut |n, t, l| n.know(t, l));
+            net.rely(*t);
         }
         let b = lives::trait_bounds(t);
         // That it has the trait is what is said here.
@@ -253,8 +248,7 @@ pub fn check_impl(i: u32) {
                 let mut all = impl_(i).generics.identity().to_vec();
                 all.extend((0..it.bounds.lives.len()).map(|k| mk(Kind::Life(1 + k as u32))));
                 all.extend(own);
-                let ty = net.norm(ty.put(&all, it.bounds.types));
-                net.exist(&[ty]);
+                net.show(ty.put(&all, it.bounds.types));
             }
             // Those with lifetimes of their own have more to say than fits in here.
             if tr.types.iter().any(|y| y.name == *x && y.ast.generics.lives.is_empty()) {
@@ -296,9 +290,8 @@ pub fn check_impl(i: u32) {
             net.norm(t)
         };
         let params: Vec<Ty> = said.params.iter().map(|t| inside(&mut net, put(*t))).collect();
-        let back = inside(&mut net, put(said.ret));
-        for t in args.iter().map(|t| net.own_put(*t)).collect::<Vec<_>>().iter().chain(&params).chain([&back]) {
-            net.implied(*t, &mut |n, t, l| n.know(t, l));
+        for t in args.iter().copied().chain(said.params.iter().chain([&said.ret]).map(|t| put(*t))) {
+            net.rely(net.own_put(t));
         }
         // The one here is used like that.
         let mut with = types.to_vec();
@@ -306,8 +299,7 @@ pub fn check_impl(i: u32) {
         with.extend((around..mine.bounds.lives.len()).map(|_| net.fresh()));
         net.need(&mine.bounds, &with);
         for t in mine.params.iter().chain([&mine.ret]) {
-            let t = net.norm(t.put(&with, mine.bounds.types));
-            net.exist(&[t]);
+            net.show(t.put(&with, mine.bounds.types));
         }
         for (a, b) in params.iter().zip(mine.params) {
             let b = net.norm(b.put(&with, mine.bounds.types));
@@ -504,14 +496,11 @@ impl Check<'_, '_> {
                     Owner::None => 0,
                 };
                 all.extend((0..lives).map(|_| self.net.fresh()));
-                let t = lives::const_ty(*c).put(&all, n);
-                let t = self.net.norm(t);
                 self.net.exist(&all);
-                for t in lives::relies_impl(it.owner).into_iter().map(|t| t.put(&all, n)).chain([t]) {
-                    let t = self.net.norm(t);
-                    self.net.exist(&[t]);
+                for t in lives::relies_impl(it.owner) {
+                    self.net.show(t.put(&all, n));
                 }
-                Some(t)
+                Some(self.net.show(lives::const_ty(*c).put(&all, n)))
             }
             Val::Con(Con::Static(c), t) => {
                 let of = lives::const_ty(*c);
@@ -603,6 +592,49 @@ impl Check<'_, '_> {
             look(b, self.net.cx, Of::Closure(c, held), self.around);
         }
     }
+    /// What a closure is made into is mostly said where it goes: in the type of a field, of what is made in the end, or
+    /// of what is called. If all that could be meant agree, it's that.
+    fn said(&mut self, plain: Ty) -> Option<Ty> {
+        let mut open: Vec<Ty> = self.net.made.into_iter().chain(self.b.vars.iter().map(|v| v.ty)).collect();
+        for (s, _) in self.b.blocks.iter().flat_map(|b| &b.steps) {
+            if let Step::Call(_, Callee::Fn(f, _), _) = s {
+                open.extend(lives::sig(*f).params);
+            }
+        }
+        let mut seen = Set::default();
+        let mut found: Option<(Ty, Ty)> = None;
+        while let Some(t) = open.pop() {
+            let mut all = vec![];
+            t.walk(&mut |t| match *t {
+                Kind::Adt(a, _) if seen.insert(a) => open.extend(lives::field_types(a).iter().flatten()),
+                Kind::Fn(..) if t.has(LIFE) && t.erase() == plain => all.push(t),
+                _ => {}
+            });
+            for t in all {
+                // Which number stands for any lifetime says nothing.
+                let mut any = vec![];
+                let same = t.fold(&mut |t| match *t {
+                    Kind::Life(n) if n >= lives::ANY => {
+                        let i = any.iter().position(|a| *a == n).unwrap_or(any.len());
+                        if i == any.len() {
+                            any.push(n);
+                        }
+                        Some(mk(Kind::Life(lives::ANY + i as u32)))
+                    }
+                    _ => (!t.has(LIFE)).then_some(t),
+                });
+                if found.is_some_and(|f| f.1 != same) {
+                    return None;
+                }
+                found = Some((t, same));
+            }
+        }
+        let t = found?.0.fold(&mut |t| match *t {
+            Kind::Param(i, _) if i >= LIVES => Some(self.net.fresh()),
+            _ => (!t.has(LIFE)).then_some(t),
+        });
+        Some(self.net.again(t))
+    }
     /// The type of what a step makes, if that can be seen from it alone.
     fn made(&mut self, s: &Step, plain: Ty) -> Option<Ty> {
         let t = match s {
@@ -619,6 +651,9 @@ impl Check<'_, '_> {
                 }
                 Rv::FnPtr(from, _) => {
                     let Kind::Fn(abi, ..) = *plain else { return None };
+                    if let (Kind::Closure(..), Some(t)) = (**from, self.said(plain)) {
+                        return Some(t);
+                    }
                     let t = self.net.fill(*from);
                     let (l, r) = self.net.call_as(t, true)?;
                     mk(Kind::Fn(abi, list(&l), r))

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes the compiler, target/frde, if it's older than its source. The last one that i.sh approved makes a new
+# Makes the compiler, target/frde, if it's older than its source. The last one that `./os check` approved makes a new
 # one, and that makes itself. Without one, or if it doesn't understand the new source, rustc makes the first.
 cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
 exec 9> target/making; flock 9

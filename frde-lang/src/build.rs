@@ -695,6 +695,9 @@ impl<'a> Build<'a> {
         self.make(Place::of(l), e);
         let long = self.extended.iter().position(|x| std::ptr::eq(*x, e));
         if long.is_some_and(|n| n < self.staying) {
+            if self.changes(e) {
+                error(e.span, "a constant can't refer to something that can change");
+            }
             self.stay.push(l);
             return l;
         }
@@ -917,7 +920,9 @@ impl<'a> Build<'a> {
         for (i, e) in all.iter().enumerate() {
             let v = self.value(e);
             // What was found by calling something may be borrowed from what the call is about to change.
-            out.push(if i < calm || !simple(e) { self.kept(v, e) } else { v });
+            // And what is read through a reference is read before what comes earlier is there to be changed.
+            let through = matches!(v, Val::Copy(p) if p.path.iter().any(|x| x.0 == Pj::Deref)) && all[..i].iter().any(|e| matches!(*self.ty(e.ty), Kind::Ref(true, _)));
+            out.push(if i < calm || !simple(e) || through { self.kept(v, e) } else { v });
         }
         out
     }
@@ -1290,6 +1295,19 @@ impl<'a> Build<'a> {
         self.end(End::Switch(v, Ty::bool(), keep_all(vec![(0, no)]), yes));
     }
     /// Whether this can be worked out while compiling and stay in the program for good.
+    /// Whether there is something in this that can change while others look at it, such as a `Cell`.
+    fn changes(&mut self, e: E) -> bool {
+        match e.kind {
+            EK::Tuple(l) | EK::Array(l) => l.iter().any(|a| self.changes(a)),
+            EK::Adt(_, _, l, None) => l.iter().any(|a| self.changes(a.1)),
+            EK::Call(f, l) if as_ctor_ty(self.cx.full(f.ty)) => l.iter().any(|a| self.changes(a)),
+            EK::Fn => false,
+            _ => {
+                let t = self.ty(e.ty);
+                !is_frozen(self.cx, t, 0)
+            }
+        }
+    }
     fn keeps(&mut self, e: E) -> bool {
         match e.kind {
             EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Param(_) => true,

@@ -23,6 +23,8 @@ pub struct Net<'a> {
     /// there before one of them can't depend on it.
     all: Vec<bool>,
     pub known: Vec<(u32, u32)>,
+    /// The same of types of traits that aren't known here.
+    known_types: Vec<(Ty, u32)>,
     /// How many lifetimes the function has. Behind them is one for each type that it's generic over,
     /// which stands for all in that type.
     pub lives: u32,
@@ -166,7 +168,7 @@ impl<'a> Net<'a> {
         let (lives, types) = b.map_or((0, 0), |b| (b.lives.len(), b.types));
         let n = 1 + lives + types;
         let mut me = Net {
-            cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], lives: lives as u32, types: types as u32,
+            cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], known_types: vec![], lives: lives as u32, types: types as u32,
             at, guess: false, made: None, any: Map::default(), depth: 0, hides: None, hidden: vec![],
         };
         if let Some(b) = b {
@@ -259,20 +261,25 @@ impl<'a> Net<'a> {
     }
     /// All lifetimes in a type. A type that is only a name here has one that stands for what is in it.
     pub fn regions(&mut self, t: Ty, f: &mut dyn FnMut(&mut Self, u32)) {
+        self.regions_but(t, true, f)
+    }
+    /// The same, with or without those that types of traits are worked out from.
+    fn regions_but(&mut self, t: Ty, all: bool, f: &mut dyn FnMut(&mut Self, u32)) {
         if !t.has(LIFE | PARAM) && !matches!(*t, Kind::Closure(..)) {
-            return t.parts().iter().filter(|t| holds_closure(**t)).for_each(|t| self.regions(*t, f));
+            return t.parts().iter().filter(|t| holds_closure(**t)).for_each(|t| self.regions_but(*t, all, f));
         }
         match *t {
             Kind::Life(n) if n >= ANY => {}
             Kind::Life(n) => f(self, n),
             Kind::Param(i, _) if i < self.types => f(self, 1 + self.lives + i),
             // How many there are is only a number.
-            Kind::Array(x, _) => self.regions(x, f),
+            Kind::Array(x, _) => self.regions_but(x, all, f),
+            Kind::Proj(..) if !all => {}
             Kind::Closure(c, args) => {
                 let c = held(c);
-                c.held.iter().for_each(|h| self.regions(h.put(args, c.types), f));
+                c.held.iter().for_each(|h| self.regions_but(h.put(args, c.types), all, f));
             }
-            _ => t.parts().iter().for_each(|t| self.regions(*t, f)),
+            _ => t.parts().iter().for_each(|t| self.regions_but(*t, all, f)),
         }
     }
     pub fn all_regions(&mut self, t: Ty) -> Vec<u32> {
@@ -289,7 +296,25 @@ impl<'a> Net<'a> {
             return;
         }
         let l = self.number(l);
-        self.regions(t, &mut |s, n| s.edge_n(n, l));
+        for p in self.projected(t) {
+            if let Some(k) = self.known_types.iter().find(|k| k.0 == p) {
+                self.edge_n(k.1, l);
+            } else {
+                self.regions(p, &mut |s, n| s.edge_n(n, l));
+            }
+        }
+        self.regions_but(t, false, &mut |s, n| s.edge_n(n, l));
+    }
+    /// The types of traits in this of which it isn't known what they are.
+    fn projected(&self, t: Ty) -> Vec<Ty> {
+        let mut out = vec![];
+        if t.has(PROJ) {
+            match *t {
+                Kind::Proj(..) => out.push(t),
+                _ => t.parts().iter().for_each(|t| out.extend(self.projected(*t))),
+            }
+        }
+        out
     }
     /// A type of a trait can last longer than what the trait is for, if the trait says so.
     fn said_to_last(&mut self, t: Ty, l: Ty) -> bool {
@@ -314,9 +339,12 @@ impl<'a> Net<'a> {
             let t = self.number(t);
             return self.known.push((t, l));
         }
-        self.regions(t, &mut |s, n| s.known.push((n, l)));
+        // How long the type of a trait lasts says nothing of what it's worked out from.
+        self.known_types.extend(self.projected(t).into_iter().map(|t| (t, l)));
+        self.regions_but(t, false, &mut |s, n| s.known.push((n, l)));
     }
-    /// What must be so for a type like this to exist: what is behind a reference lasts longer.
+    /// What must be so for a type like this to exist: what is behind a reference lasts longer. The type of a trait can
+    /// turn out to be one that says nothing of what it's worked out from, so that isn't among it.
     pub fn implied(&mut self, t: Ty, f: &mut dyn FnMut(&mut Self, Ty, Ty)) {
         if !t.has(LIFE | PARAM) {
             return;
@@ -333,7 +361,7 @@ impl<'a> Net<'a> {
                     f(self, t.put(args, b.types), l.put(args, b.types));
                 }
             }
-            Kind::Fn(..) | Kind::Dyn(_) => return,
+            Kind::Fn(..) | Kind::Dyn(_) | Kind::Proj(..) => return,
             _ => {}
         }
         t.parts().iter().for_each(|t| self.implied(*t, f));
@@ -681,6 +709,17 @@ impl<'a> Net<'a> {
     pub fn exist(&mut self, all: &[Ty]) {
         all.iter().for_each(|t| self.implied(*t, &mut |s, t, l| s.outlives(t, l)));
     }
+    /// Counts on it that a type exists. Whoever uses this has to `show` the same.
+    pub fn rely(&mut self, t: Ty) -> Ty {
+        let t = self.norm(t);
+        self.implied(t, &mut |s, t, l| s.know(t, l));
+        t
+    }
+    pub fn show(&mut self, t: Ty) -> Ty {
+        let t = self.norm(t);
+        self.exist(&[t]);
+        t
+    }
     /// What has to hold for any lifetime only has to for those with which these can exist, because whoever calls it
     /// shows that. Of the others nothing is known by this.
     fn any_exist(&mut self, all: &[Ty]) {
@@ -792,8 +831,7 @@ impl<'a> Net<'a> {
         if !any {
             self.exist(args);
             for t in relies(f) {
-                let t = self.norm(t.put(&all, s.bounds.types));
-                self.exist(&[t]);
+                self.show(t.put(&all, s.bounds.types));
             }
         }
         (l, self.norm(s.ret.put(&all, s.bounds.types)))

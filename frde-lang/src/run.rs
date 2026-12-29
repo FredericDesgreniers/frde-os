@@ -16,8 +16,10 @@ const HEAP_SIZE: usize = 1 << 35;
 /// Where functions seem to be. Nothing is there.
 const FNS: usize = 0x1d3a_0000_0000;
 /// Where statics seem to be, which can change later, so nobody may look now.
-const STATICS: usize = 0x1c3a_0000_0000;
+/// It's further than any address can be, so there is room for all numbers.
+const STATICS: usize = 1 << 60;
 const STATIC_ROOM: usize = 1 << 32;
+const STATICS_AT: std::ops::Range<usize> = STATICS..STATICS << 1;
 const STACK: usize = 64 << 20;
 const MOST_STEPS: u64 = 1 << 30;
 
@@ -68,7 +70,7 @@ fn named(at: usize) -> Option<(Gid, i64)> {
     if (FNS..HEAP).contains(&at) {
         return Some((((at - FNS) / 16) as Gid, 0));
     }
-    if (STATICS..FNS).contains(&at) {
+    if STATICS_AT.contains(&at) {
         return Some((((at - STATICS) / STATIC_ROOM) as Gid, ((at - STATICS) % STATIC_ROOM) as i64));
     }
     if !ours(at, 0) {
@@ -160,7 +162,7 @@ impl Machine {
         if ours(p, n) || n == 0 {
             return Ok(p);
         }
-        Err(if (STATICS..FNS).contains(&p) { "a constant can't look at a static, because that can change".into() } else { "this looks at memory that isn't there".into() })
+        Err(if STATICS_AT.contains(&p) { "a constant can't look at a static, because that can change".into() } else { "this looks at memory that isn't there".into() })
     }
     fn call(&mut self, f: &'static Func, args: &[i64], keep: bool) -> Out<[i64; 2]> {
         if self.stack == 0 {

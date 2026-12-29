@@ -62,7 +62,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 587 small programs, most of them wrong, and the answer is written down
+- **As safe as Rust.** `w.sh` has 812 small programs, most of them wrong, and the answer is written down
   for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
@@ -71,9 +71,9 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
   shows that every value is where the machine code expects it.
 - `d.sh` runs programs and compares what they say with what is written next to them, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
-- **It makes itself.** `make.sh` has the last compiler that `i.sh` approved make the new one, and that one makes itself, in
-  under three seconds. `i.sh` approves it if all the other tests are fine with it and it makes the same one again, to the
-  last byte. rustc only makes the first one on a computer.
+- **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
+  under three seconds. It's approved if all of these scripts are fine with it, and `i.sh` sees that it makes the same one
+  again, to the last byte. rustc only makes the first one on a computer.
 
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
 

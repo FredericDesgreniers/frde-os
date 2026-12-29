@@ -109,3 +109,92 @@ fine
 5
 //# right-wheres
 3
+//# lives-right-const_local_ref2
+//# lives-right-as_ref_ptr
+//# lives-right-leak_t
+//# lives-right-race_rw_guard_ref
+//# lives-right-ok_closure_fnmut_ret
+4 5
+bc bc
+abcabc
+1
+//# lives-right-ok_const_dyn
+1 a c 2 z
+//# lives-right-ok_const_match
+Cfg { n: "g", v: Some([1, 2]) } Cfg { n: "loc", v: None }
+//# lives-right-ok_const_ref_generic
+2 1 32 3 0
+//# lives-right-ok_fnptr_field_generic
+Ok(2) Err("no")
+//# lives-right-ok_hr
+["a", "|", "b"]
+6
+"yz"
+//# lives-right-ok_iface
+["a", "z"]
+[1, 3, 6]
+//# lives-right-ok_parse_table
+Some(("12", "ab")) d
+Some(("77", "z"))x
+//# lives-right-ok_static_self
+12
+//# lives-right-ok_statics
+push Ok(()) None
+pop Ok(()) Some("pops")
+[A, B(2), C { x: "hey" }] [["a", "b"], [], ["c"]] ("x", [97, 98, 99], Some(B(3))) [0, 1, 1, 2, 3, 5, 8, 13, 21, 34] []
+["q"] {1: "z"} 8
+4
+8
+mine mine
+["k"] Some(A)
+//# lives-right-ok_visit
+6
+[("a", 4), ("b", 2)]
+//# lives-right-r10_struct_plain
+//# lives-right-r11_ret_tie
+//# lives-right-r12_ret_tie_struct
+//# lives-right-r13_elided
+//# lives-right-r14_map
+//# lives-right-r15_two_fields
+//# lives-right-r16_in_some
+//# lives-right-r17_tuple_arr
+//# lives-right-r19_ret_elided_two
+//# lives-right-r1_const
+//# lives-right-r20_dyn
+//# lives-right-r21_assoc
+//# lives-right-r22_block
+//# lives-right-r23_if
+//# lives-right-r24_constfn
+//# lives-right-r25_nested
+//# lives-right-r26_two_kinds
+//# lives-right-r27_two_kinds_fn
+//# lives-right-r28_two_kinds_tuple
+//# lives-right-r29_two_kinds_tuple_fn
+//# lives-right-r2_let
+//# lives-right-r3_let_arr
+//# lives-right-r4_let_tuple
+//# lives-right-r5_const_tuple
+//# lives-right-r6_const_arr
+//# lives-right-r7_const_simple2
+//# lives-right-r8_static_struct
+//# lives-right-r9_static_struct_fn
+//# lives-right-k2
+//# lives-right-k5
+//# lives-right-k6
+//# lives-right-opaque4
+//# lives-right-self_static_min
+0
+//# lives-right-self_static_ref
+4
+//# lives-right-v1
+//# lives-right-v2
+//# lives-right-v3
+//# lives-right-v4
+//# lives-right-v5
+//# lives-right-v6
+//# lives-right-v7
+//# lives-right-v8
+//# lives-right-w1_named
+//# lives-right-w2_annot
+//# right-read_before_the_call
+[2, 2, 2, 2]
