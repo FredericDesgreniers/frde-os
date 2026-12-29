@@ -3996,10 +3996,70 @@ fn what_is_said_can_be_swiped_away() {
     swipe(&mut d, at, &[50]);
     assert_eq!(look(&mut d, None, false), None);
 
-    // Work waits for the answer to a question.
-    let (question, at) = look(&mut d, None, true).unwrap();
+    // Work waits for the answer to a question, so putting it away is one.
+    let (_, at) = look(&mut d, None, true).unwrap();
+    swipe(&mut d, at, &[10]);
+    assert_eq!(d.shell.left(d.rt.state()), None);
     swipe(&mut d, at, &[50]);
-    assert_eq!(look(&mut d, None, true).unwrap().0, question);
+    assert_eq!(d.shell.left(d.rt.state()), Some(Command::AccountSkip { account: "google".into() }));
+    assert_eq!(d.shell.left(d.rt.state()), None, "it answers twice");
+}
+
+/// A finger pushes the conversation back into the pill, also over its words when there is nothing
+/// earlier to scroll to.
+#[test]
+fn the_conversation_can_be_swiped_away() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    let settle = |d: &mut Desk| for _ in 0..3 {
+        d.draw();
+        while d.shell.glide(16) {}
+    };
+    let open = |d: &mut Desk| {
+        settle(d);
+        d.shell.read().iter().any(|r| r.text == "Close the conversation")
+    };
+    let swipe = |d: &mut Desk, (x, y): (i32, i32), way: &[i32]| {
+        d.shell.finger(Some((x, y)));
+        for by in way {
+            d.shell.pan(x, y, 0, -by);
+            d.draw();
+            d.shell.glide(16);
+        }
+        d.shell.finger(None);
+    };
+    // Short, with nothing to scroll.
+    d.key(Key::Agent);
+    assert!(open(&mut d));
+    let places = |d: &Desk| d.shell.read().into_iter().map(|r| (r.text, r.rect)).collect::<Vec<_>>();
+    let still = places(&d);
+    let words = (W / 2, H - 100);
+    swipe(&mut d, words, &[10, 20, 100, -90]);
+    assert!(open(&mut d), "someone thought better of it");
+    assert_eq!(places(&d), still, "it isn't back in its place");
+    swipe(&mut d, words, &[20, 50]);
+    assert!(!open(&mut d));
+
+    (0..30).for_each(|n| d.typed(&format!("/rm {}", "no".repeat(n))));
+    d.key(Key::Agent);
+    assert!(open(&mut d));
+    let words = (W / 2, H / 2);
+    swipe(&mut d, words, &[90]);
+    assert!(open(&mut d) && d.shell.ends() != (true, true), "its words can't be scrolled");
+    let names = d.shell.read().into_iter().find(|r| r.text == "Files").unwrap().rect;
+    // From its names, the prompt, and beside it. However far, and with nothing drawn that isn't there.
+    for from in [(names.x + 5, names.y + 5), (W / 2, H - 40), (20, 300)] {
+        swipe(&mut d, from, &[5, 60, 300, 2000]);
+        assert!(!open(&mut d), "{from:?}");
+        d.key(Key::Agent);
+        assert!(open(&mut d));
+        swipe(&mut d, from, &[-90]);
+        assert!(open(&mut d), "{from:?} closes it on the way up");
+    }
+    // At their start, its words push it too.
+    d.shell.wheel(W / 2, H / 2, 0, -99999);
+    settle(&mut d);
+    swipe(&mut d, words, &[90]);
+    assert!(!open(&mut d));
 }
 
 /// Of an answer that is still coming, the rest goes too, whatever else is said in between. The

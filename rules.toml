@@ -1398,7 +1398,7 @@ test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
 [[rule]]
 rule = "A swipe puts away only what was said when it began"
 file = "crates/shell/src/hand.rs"
-code = "step != tour || now != words && (words.is_empty() || !now.starts_with(&words))"
+code = "(step, asks) != (tour, asked) || now != words && (words.is_empty() || !now.starts_with(&words))"
 without = "false"
 test = "crates/sim/tests/screen.rs what_is_said_can_be_swiped_away"
 

@@ -252,7 +252,8 @@ The page fills the screen, and the agent is a layer on top of it.
   answers. The button at the end of the pill stops it. What it says shows there for a moment,
   or as long as you point at it, and problems stay until you press Esc or their ×.
   On a touch screen, swipe it down to put it away, also an answer that is still coming. What
-  the agent said is still in the conversation. A step of the tour is gone until the next one, and a question stays until it's answered.
+  the agent said is still in the conversation. A step of the tour is gone until the next one,
+  and for a question it means "Not now".
 - The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
   that lie on top, and never leaves a page. A page remembers how far it was scrolled.
 - Scrolling follows a finger or a touchpad at once, and goes on when a finger lets go. The wheel of a mouse and
@@ -283,7 +284,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - Home and End go to the start and the end of a page, unless there is a text for them to move in.
 - Click the pill to type in it. The button at its end, a click on what it just said,
   or Ctrl+K (also Cmd+K in a web page) opens the whole conversation, with every screen at its top. The button,
-  Ctrl+K, Esc or a click beside it closes it, and so does asking for something.
+  Ctrl+K, Esc or a click beside it closes it, and so does asking for something. A swipe down does
+  too: on the names at its top, on the prompt, beside it, or on its words once they are at their start.
 - The prompt and every input work like text elsewhere: Shift selects, Ctrl goes by
   word, and Ctrl+A, C, X and V do what you expect. Click to place the caret, drag to
   select, double-click for a word. The caret blinks, and stays in sight while you type.
