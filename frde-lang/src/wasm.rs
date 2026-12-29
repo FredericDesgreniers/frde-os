@@ -4,7 +4,7 @@
 //! memory has right where they are used. What small numbers have above their own bits doesn't mean anything, as in the
 //! registers of x86-64. What is used once is made where it's used, and values that aren't needed at the same time share a
 //! local (`homes`), so that nothing else has to look for something better.
-use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, util::*, whole};
+use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, ty::{Abi, Int, Kind}, util::*, whole};
 
 /// The memory for the stack comes first, so that one that is too deep stops the program.
 const STACK: u64 = 2 << 20;
@@ -1777,12 +1777,18 @@ fn help(h: Help) -> (Sig, Vec<u8>, Asm) {
 const TABLE: Gid = u32::MAX;
 const NAMES: Gid = u32::MAX - 1;
 
-/// The numbers of a function on the border have to fit through it.
+/// What goes through a function on the border, in or out, has to fit through it.
 fn check_border(f: u32) {
     let s = sig(f);
     for t in s.params.iter().chain([&s.ret]) {
-        if matches!(t.to_string().as_str(), "u64" | "i64" | "u128" | "i128") {
-            error(func(f).name.span, format!("a web page can't be given a `{t}`: a number for it has at most 32 bits, or is an `f64`"));
+        let fits = match **t {
+            Kind::Int(i) => i.size() <= 4 || matches!(i, Int::Usize | Int::Isize),
+            Kind::Tuple(all) => all.is_empty(),
+            Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) => true,
+            _ => false,
+        };
+        if !fits {
+            error(func(f).name.span, format!("a `{t}` doesn't fit between the program and a web page: a number there has at most 32 bits, or is an `f64`"));
         }
     }
 }
@@ -1820,7 +1826,9 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
         }
     }
     for g in &order {
-        if let (Global::Foreign(s), false) = (get(*g), number.contains_key(g)) {
+        let Global::Foreign(s) = get(*g) else { continue };
+        (0..funcs()).filter(|f| func(*f).foreign && func(*f).abi != Abi::Own && func(*f).name.sym == s).for_each(check_border);
+        if !number.contains_key(g) {
             error(Span(0), format!("`{s}` can only be called"));
         }
     }

@@ -119,8 +119,11 @@ pub fn problems(passed: &Passed) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive"]));
-    let files: Vec<PathBuf> = list.unwrap_or_default().split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive"])) {
+        Ok(list) => list,
+        Err(why) => return vec![why],
+    };
+    let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
     let all = hash_with(&files.iter().map(|f| f.as_path()).collect::<Vec<_>>(), "");
     SCRIPTS
         .iter()

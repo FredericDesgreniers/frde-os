@@ -120,3 +120,16 @@ use std::borrow::Cow;
 struct Item<'a> { name: Cow<'a, str> }
 struct Part<'a> { item: Item<'a> }
 fn main() { let p = { let s = String::from("gone"); Part { item: Item { name: Cow::Borrowed(&s) } } }; println!("{}", p.item.name); }
+//# to_page web doesn't fit
+extern "C" { fn give(n: u64); }
+#[no_mangle]
+extern "C" fn start() { unsafe { give(21474836487) } }
+//# hidden_to_page web doesn't fit
+#[repr(transparent)]
+struct N(u64);
+extern "C" { fn give(n: N); }
+#[no_mangle]
+extern "C" fn start() { unsafe { give(N(21474836487)) } }
+//# from_page web doesn't fit
+#[no_mangle]
+extern "C" fn start(n: u64) -> u32 { n as u32 }

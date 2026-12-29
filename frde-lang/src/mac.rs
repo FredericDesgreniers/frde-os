@@ -376,7 +376,7 @@ pub fn thread_locals(toks: Ls<Token>) -> R<Ls<Token>> {
         let eq = find(colon, P::Eq).ok_or(crate::parse::Fail)?;
         let end = find(eq, P::Semi).unwrap_or(rest.len());
         out.extend_from_slice(&rest[..=colon]);
-        out.extend_from_slice(text("::std::thread::LocalKey<"));
+        out.extend_from_slice(text("::core::thread::LocalKey<"));
         let ty = &rest[colon + 1..eq];
         out.extend_from_slice(ty);
         out.extend_from_slice(text("> = { fn make() -> "));
@@ -385,7 +385,7 @@ pub fn thread_locals(toks: Ls<Token>) -> R<Ls<Token>> {
         let v = &rest[eq + 1..end];
         let v = if v.first().is_some_and(|t| t.t == T::Ident && t.sym == kw::const_) { &v[1..] } else { v };
         out.extend_from_slice(v);
-        out.extend_from_slice(text("} ::std::thread::LocalKey::new(make) };"));
+        out.extend_from_slice(text("} ::core::thread::LocalKey::new(make) };"));
         rest = &rest[(end + 1).min(rest.len())..];
     }
     Ok(keep_all(out))
@@ -401,7 +401,7 @@ pub fn std_path(names: &[&str], span: Span) -> L<Expr> {
     expr(ExprKind::Path(std_plain(names, span)), span)
 }
 pub fn std_plain(names: &[&str], span: Span) -> L<Path> {
-    let segs = std::iter::once(&"std").chain(names).map(|n| Seg { name: Name { sym: sym(n), ctx: 0, span }, args: None }).collect();
+    let segs = std::iter::once(&"core").chain(names).map(|n| Seg { name: Name { sym: sym(n), ctx: 0, span }, args: None }).collect();
     keep(Path { segs: keep_all(segs), of: None, global: true, span })
 }
 fn call(names: &[&str], args: Vec<Expr>, span: Span) -> Expr {
@@ -959,18 +959,18 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
     let fieldless = !is_struct && variants.iter().all(|(_, v)| v.fields.all().is_empty());
     let o = |w: &mut Written, s: String| w.text.push_str(&s);
     macro_rules! out { ($($t:tt)*) => { o(&mut w, format!($($t)*)) } }
-    let which = "::std::intrinsics::discriminant_value";
+    let which = "::core::intrinsics::discriminant_value";
     match what.str() {
         "Copy" => {
-            head(&mut w, name.sym, &generics, "::std::marker::Copy", "::std::marker::Copy");
+            head(&mut w, name.sym, &generics, "::core::marker::Copy", "::core::marker::Copy");
             out!("{{}}");
         }
         "Eq" => {
-            head(&mut w, name.sym, &generics, "::std::cmp::Eq", "::std::cmp::Eq");
+            head(&mut w, name.sym, &generics, "::core::cmp::Eq", "::core::cmp::Eq");
             out!("{{}}");
         }
         "Clone" => {
-            head(&mut w, name.sym, &generics, "::std::clone::Clone", "::std::clone::Clone");
+            head(&mut w, name.sym, &generics, "::core::clone::Clone", "::core::clone::Clone");
             out!("{{ #[inline] fn clone(&self) -> Self {{");
             if copy && generics.params.is_empty() {
                 out!("*self");
@@ -981,29 +981,29 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                 out!("match self {{");
                 for (path, v) in &variants {
                     let sure = |f: &Field| matches!(f.ty.kind, TyKind::Ref(false, ..) | TyKind::Ptr(..) | TyKind::Fn(..)) || matches!(f.ty.kind, TyKind::Path(p) if matches!(p.segs, [s] if s.args.is_none() && matches!(s.name.sym.str(), "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "bool" | "char")));
-                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(Node::Ty(f.ty)); format!("!::std::intrinsics::is_plain::<{t}>()") }).collect();
+                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(Node::Ty(f.ty)); format!("!::core::intrinsics::is_plain::<{t}>()") }).collect();
                     if ask.is_empty() {
                         continue;
                     }
                     let made = match v.fields {
                         Fields::Unit => path.clone(),
-                        Fields::Tuple(all) => format!("{path}({})", all.iter().map(|f| format!("::std::clone::Clone::clone(a_{}),", f.name.sym)).collect::<String>()),
-                        Fields::Named(all) => format!("{path}{{{}}}", all.iter().map(|f| format!("{}: ::std::clone::Clone::clone(a_{}),", f.name.sym, plain(f.name.sym))).collect::<String>()),
+                        Fields::Tuple(all) => format!("{path}({})", all.iter().map(|f| format!("::core::clone::Clone::clone(a_{}),", f.name.sym)).collect::<String>()),
+                        Fields::Named(all) => format!("{path}{{{}}}", all.iter().map(|f| format!("{}: ::core::clone::Clone::clone(a_{}),", f.name.sym, plain(f.name.sym))).collect::<String>()),
                     };
                     out!("{} if unsafe {{ {} }} => {made},", pattern(path, &v.fields, "a_"), ask.join("||"));
                 }
-                out!("_ => unsafe {{ ::std::intrinsics::read(self) }} }}");
+                out!("_ => unsafe {{ ::core::intrinsics::read(self) }} }}");
             }
             out!("}} }}");
         }
         "Default" => {
-            head(&mut w, name.sym, &generics, "::std::default::Default", "::std::default::Default");
+            head(&mut w, name.sym, &generics, "::core::default::Default", "::core::default::Default");
             let v = if is_struct { variants.first() } else { variants.iter().find(|(_, v)| has(v.attrs, kw::default)) };
             let Some((path, v)) = v else {
                 error(name.span, "one of these has to say `#[default]`");
                 return Err(crate::parse::Fail);
             };
-            let one = "::std::default::Default::default()";
+            let one = "::core::default::Default::default()";
             let made = match v.fields {
                 Fields::Unit => path.clone(),
                 Fields::Tuple(all) => format!("{path}({})", format!("{one},").repeat(all.len())),
@@ -1012,7 +1012,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             out!("{{ fn default() -> Self {{ {made} }} }}");
         }
         "PartialEq" => {
-            head(&mut w, name.sym, &generics, "::std::cmp::PartialEq", "::std::cmp::PartialEq");
+            head(&mut w, name.sym, &generics, "::core::cmp::PartialEq", "::core::cmp::PartialEq");
             out!("{{ #[inline] fn eq(&self, other: &Self) -> bool {{");
             if fieldless {
                 out!("{which}(self) == {which}(other)");
@@ -1026,7 +1026,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     let mut each: Vec<String> = all.iter().map(|f| format!("*a_{0} == *b_{0}", plain(f.name.sym))).collect();
                     if (2..=6).contains(&all.len()) {
                         // Numbers all at once: to find out one by one takes longer, when nobody can guess which one differs.
-                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(Node::Ty(f.ty)); format!("unsafe {{ ::std::intrinsics::is_easy::<{t}>() }}") }).collect();
+                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(Node::Ty(f.ty)); format!("unsafe {{ ::core::intrinsics::is_easy::<{t}>() }}") }).collect();
                         let now: Vec<String> = each.iter().zip(&easy).map(|(e, k)| format!("(!{k} || {e})")).collect();
                         each = std::iter::once(format!("({})", now.join(" & "))).chain(each.iter().zip(&easy).map(|(e, k)| format!("({k} || {e})"))).collect();
                     }
@@ -1041,11 +1041,11 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
         }
         "PartialOrd" | "Ord" => {
             let part = what.str() == "PartialOrd";
-            let of = if part { "::std::cmp::PartialOrd" } else { "::std::cmp::Ord" };
+            let of = if part { "::core::cmp::PartialOrd" } else { "::core::cmp::Ord" };
             head(&mut w, name.sym, &generics, of, of);
             let cmp = if part { "partial_cmp" } else { "cmp" };
-            let ord = "::std::cmp::Ordering";
-            let (ret, equal) = if part { (format!("::std::option::Option<{ord}>"), format!("::std::option::Option::Some({ord}::Equal)")) } else { (ord.into(), format!("{ord}::Equal")) };
+            let ord = "::core::cmp::Ordering";
+            let (ret, equal) = if part { (format!("::core::option::Option<{ord}>"), format!("::core::option::Option::Some({ord}::Equal)")) } else { (ord.into(), format!("{ord}::Equal")) };
             let whole = format!("{of}::{cmp}(&{which}(self), &{which}(other))");
             out!("{{ #[inline] fn {cmp}(&self, other: &Self) -> {ret} {{");
             if fieldless {
@@ -1070,24 +1070,24 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             out!("}} }}");
         }
         "Hash" => {
-            head(&mut w, name.sym, &generics, "::std::hash::Hash", "::std::hash::Hash");
-            out!("{{ fn hash<HH: ::std::hash::Hasher>(&self, h: &mut HH) {{");
+            head(&mut w, name.sym, &generics, "::core::hash::Hash", "::core::hash::Hash");
+            out!("{{ fn hash<HH: ::core::hash::Hasher>(&self, h: &mut HH) {{");
             if !is_struct {
-                out!("::std::hash::Hash::hash(&{which}(self), h);");
+                out!("::core::hash::Hash::hash(&{which}(self), h);");
             }
             out!("match self {{");
             for (path, v) in &variants {
                 out!("{} => {{", pattern(path, &v.fields, "a_"));
                 for f in v.fields.all() {
-                    out!("::std::hash::Hash::hash(a_{}, h);", plain(f.name.sym));
+                    out!("::core::hash::Hash::hash(a_{}, h);", plain(f.name.sym));
                 }
                 out!("}}");
             }
             out!("}} }} }}");
         }
         "Debug" => {
-            head(&mut w, name.sym, &generics, "::std::fmt::Debug", "::std::fmt::Debug");
-            out!("{{ fn fmt(&self, f: &mut ::std::fmt::Formatter) -> ::std::fmt::Result {{");
+            head(&mut w, name.sym, &generics, "::core::fmt::Debug", "::core::fmt::Debug");
+            out!("{{ fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {{");
             if variants.is_empty() {
                 out!("loop {{}}");
             } else {

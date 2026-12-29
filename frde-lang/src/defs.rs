@@ -462,6 +462,8 @@ static PROMISED: RwLock<Vec<u32>> = RwLock::new(vec![]);
 static FEATURES: RwLock<Vec<(u32, Ls<Sym>)>> = RwLock::new(Vec::new());
 /// What a crate can name, by its root, where that was said.
 static USES: OnceLock<Map<u32, Vec<Sym>>> = OnceLock::new();
+/// The crates that say `#![no_std]`. `std` is only there where they ask for it with `extern crate`.
+static NO_STD: RwLock<Vec<u32>> = RwLock::new(Vec::new());
 fn use_features(m: u32) {
     let root = module(m).root;
     crate::parse::with_features(FEATURES.read().unwrap().iter().find(|f| f.0 == root).map_or(&[], |f| f.1));
@@ -516,6 +518,10 @@ pub fn read_all(sources: &[Source]) {
             let root = module(*m).root;
             if *m == root && toks.windows(5).any(|t| t[0].t == T::P(P::Not) && t[1].t == T::P(P::LBrack) && t[2].sym == sym("forbid") && t[3].t == T::P(P::LParen) && t[4].sym == sym("unsafe_code")) {
                 PROMISED.write().unwrap().push(root);
+            }
+            // Or that it needs no system.
+            if *m == root && toks.windows(4).any(|t| t[0].t == T::P(P::Not) && t[1].t == T::P(P::LBrack) && t[2].sym == sym("no_std") && t[3].t == T::P(P::RBrack)) {
+                NO_STD.write().unwrap().push(root);
             }
             if PROMISED.read().unwrap().contains(&root) {
                 for t in toks.iter().filter(|t| t.t == T::Ident && t.sym == kw::unsafe_) {
@@ -619,8 +625,9 @@ pub fn read_all(sources: &[Source]) {
 
 /// Another crate, as this module knows it.
 fn crate_from(m: u32, name: Sym) -> Option<u32> {
-    let known = USES.get().and_then(|u| u.get(&module(m).root)).is_none_or(|u| u.contains(&name));
-    crate_named(name).filter(|_| known)
+    let root = module(m).root;
+    let known = USES.get().and_then(|u| u.get(&root)).is_none_or(|u| u.contains(&name));
+    crate_named(name).filter(|_| known && !(name == kw::std && NO_STD.read().unwrap().contains(&root)))
 }
 pub fn crate_named(name: Sym) -> Option<u32> {
     match CRATES_DONE.get() {
@@ -928,7 +935,7 @@ impl Collect {
                 }
             }
             ItemKind::ExternCrate(krate) => {
-                if let Some(c) = crate_from(m, krate) {
+                if let Some(c) = crate_from(m, krate).or_else(|| crate_named(krate).filter(|_| krate == kw::std)) {
                     self.put(m, false, i.name, Def::Mod(c), public);
                 }
             }

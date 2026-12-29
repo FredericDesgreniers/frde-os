@@ -61,7 +61,7 @@ fn look(w: &mut Written, all: &[Ask], who: &str) {
     for (e, text) in all {
         let e = w.node(Node::Expr(e));
         let text = format!("{who} `{text}`").replace('{', "{{").replace('}', "}}");
-        w.text.push_str(&format!("if !({e}) {{ ::std::panic!({text:?}); }}"));
+        w.text.push_str(&format!("if !({e}) {{ ::core::panic!({text:?}); }}"));
     }
 }
 pub fn looks(all: &[Ask], who: &str, span: Span, rust: bool) -> R<Vec<Stmt>> {
@@ -119,13 +119,13 @@ impl Contract {
             } else {
                 for (e, _) in &self.asks {
                     let e = w.node(Node::Expr(e));
-                    w.text.push_str(&format!("::std::rt::assume(|| {e});"));
+                    w.text.push_str(&format!("::core::rt::assume(|| {e});"));
                 }
             }
             for ((e, _), (_, name)) in self.before.iter().zip(&self.old) {
                 let e = w.node(Node::Expr(e));
                 let p = w.node(Node::Pat(keep(Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name: *name, sub: None }, span: at })));
-                w.text.push_str(&format!("let {p} = ::std::rt::old(|| {e});"));
+                w.text.push_str(&format!("let {p} = ::core::rt::old(|| {e});"));
             }
             let to = if outer { inside } else { core };
             let call = if member { vec![Name { sym: kw::Self_, ctx: 0, span: at }, to] } else { vec![to] };
@@ -143,7 +143,7 @@ impl Contract {
                 }
                 if outer {
                     let e = w.node(Node::Expr(e));
-                    w.text.push_str(&format!("::std::rt::assume(|| {e});"));
+                    w.text.push_str(&format!("::core::rt::assume(|| {e});"));
                 } else {
                     look(&mut w, &[(e, text.clone())], &format!("`{}` promised", f.name.sym));
                 }
