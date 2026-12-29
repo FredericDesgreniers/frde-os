@@ -962,6 +962,8 @@ mod tests {
         }
         assert!(server.lock().unwrap().key.is_empty(), "it was given to nobody so far");
         assert_eq!(t.change(&json!({"link": "CODE", "at": format!("127.0.0.1:{port}")})).unwrap(), "Connected to workbench.");
+        // The server knows one key at a time, so this one has to be in before there's another.
+        assert_eq!(ask(&t, "GET", "t3://threads", json!(null), false).0, 200);
         t.change(&json!({"forget": "workbench"})).unwrap();
         assert_eq!(t.change(&json!({"link": link})).unwrap(), "Connected to workbench.");
         assert_eq!(t.computers().unwrap(), ["workbench"]);
