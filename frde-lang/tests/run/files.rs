@@ -17,6 +17,18 @@ fn main() {
     println!("{:?} {}", std::fs::read(&p).unwrap(), std::fs::read_to_string(&p).unwrap_err());
     let mut f = std::fs::File::open(&p).unwrap();
     println!("{}", f.read_exact(&mut b).unwrap_err());
+    // At places of its own, also through another handle, and with a hole.
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    let f = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&p).unwrap();
+    f.set_len(1 << 20).unwrap();
+    f.write_all_at(b"far away", 700_000).unwrap();
+    let other = f.try_clone().unwrap();
+    drop(f);
+    other.read_exact_at(&mut b, 699_998).unwrap();
+    println!("{b:?}");
+    println!("{}", other.read_exact_at(&mut b, (1 << 20) - 4).unwrap_err());
+    let m = other.metadata().unwrap();
+    println!("{} {}", m.len(), m.blocks() > 0 && m.blocks() < 1000);
     std::fs::remove_file(&p).unwrap();
     let e = std::fs::read(&p).unwrap_err();
     println!("{e} {:?} {:?}", e.kind(), e.raw_os_error());

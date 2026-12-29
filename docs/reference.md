@@ -21,7 +21,7 @@ don't wait for the network. What changes something does: it's done once the mach
 - `link` has what they tell each other, the same as between tabs of the web version. The browser starts
   from the machine's state and applies the events that follow. Each browser is a screen of its own.
 - The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a port of a virtual console
-  into the machine (`kernel/src/wire.rs`). The machine's network doesn't lead there.
+  into the machine (`kernel/src/wire.frde`). The machine's network doesn't lead there.
   When the relay is slow, the machine waits, so nothing is lost on the way.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
@@ -37,7 +37,7 @@ The same address with `screen` at its end shows pictures of the machine's own sc
 the machine doesn't start. It needs much more of the network. A tap on a text there brings up a phone's
 keyboard, a finger scrolls, and two fingers zoom in. The keys are those of a US keyboard, so é arrives as e,
 and a letter of another alphabet not at all. That page has no automatic test, only what the machine tells
-it (e2e case `texts`). The connection of the first one has (`crates/sim/tests/link.rs`, and e2e case `elsewhere`).
+it (e2e case `texts`). The connection of the first one has (`crates/sim/tests/link.frde`, and e2e case `elsewhere`).
 
 `--port=n` is for a machine that is always on. Its address stays the same, and only
 this computer can open it. Let something else pass it on to your own devices, such as
@@ -63,7 +63,7 @@ among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
-`bun`, and `cargo install --locked cargo-deny`.
+`bun`, `node`, and `cargo install --locked cargo-deny`.
 
 ## In a web page
 
@@ -79,7 +79,7 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. Only one tab can have it, so the machine runs in that one.
-  In front of it is a map of which parts were ever written (`log/src/sparse.rs`), because
+  In front of it is a map of which parts were ever written (`log/src/sparse.frde`), because
   the log looks at its whole disk to start, and each read is slow in a browser.
   A disk from before the map is a file with another name.
   A disk from before there was history isn't converted here: it's left alone until
@@ -87,7 +87,7 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
-- Other tabs show the same machine (`tabs.rs`). They start from its state, apply the
+- Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
   what you ask for opens where you asked. Files, chats, timers and apps are shared, so the same
@@ -109,7 +109,7 @@ publishes `main`, and needs the right to push to the website.
   what changed. `little_is_drawn_again` limits how much that is, and
   `random_input` compares it with drawing everything.
 - frde_os has the whole window. What belongs to the demo is said inside it, in
-  `shell/src/demo.rs`: someone new first reads which model gets their words, and that
+  `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
   "Start over". Only that page and the first message can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
@@ -123,7 +123,7 @@ publishes `main`, and needs the right to push to the website.
   connect to the model already.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
-  have an API for this and allow it. `sites.rs` keeps to the pace that they ask
+  have an API for this and allow it. `sites.frde` keeps to the pace that they ask
   for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
@@ -145,7 +145,7 @@ publishes `main`, and needs the right to push to the website.
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. `./os check` only finds names in them that
-  don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.rs` and `crates/sim/tests/tabs.rs`.
+  don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
 
 ## Test it
 
@@ -153,13 +153,14 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 60 everyday requests, three times each (--detail shows failures)
-CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test world_chaos   # longer soak
-CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the same for the network
-~/.cargo/bin/cargo run --release -p fos-sim --example scale 2.5 0.075   # years of use: million events, GB of disk
+frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
+CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
+CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
+(cd frde-lang; ./target/release/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
 ```
 
-A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
-world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`.
+A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
+repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 
 `./os check` runs a test program only if its code never passed exactly as it is now,
 in any checkout on this computer. What is only for debuggers doesn't count. Seeds are
@@ -181,8 +182,8 @@ those that measure time run alone after them, on the fast cores if the processor
 
 ## Layers
 
-`layers.toml` says which layer may use what, and the top of each `lib.rs` or
-`main.rs` says what the layer owns. `./os check` enforces the first. For the
+`layers.toml` says which layer may use what, and the top of each `lib.frde` or
+`main.frde` says what the layer owns. `./os check` enforces the first. For the
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
@@ -195,21 +196,23 @@ counts until another one passes that work or what was built on it. Three things 
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+`lang`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
 ## frde-lang
 
-`frde-lang/` has a language of our own in the family of Rust, and its compiler. It builds the kernel and what runs in a web page,
-for everyone and for editions of your own. `xtask`, the tests and the cryptography are still compiled by rustc.
+`frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
+`crates/` except for `vault` (the cryptography), `far` (the other end of the simulated internet) and `json-derive`,
+which is part of the compiler. Those, the compiler and `xtask` are Rust.
 
-- frde-lang reads the same `.rs` files. Where a `.frde` file is next to one, it takes that one, so change both. There are four:
-  what only a processor or Rust's own libraries can say.
+- A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
-  makes into one piece that goes into the kernel: `frde-lang/vault`.
-- `./os check` tests the same source as rustc compiles it, and `./os e2e` boots the kernel that frde-lang made. That the layers and the
-  simulated machines work with frde-lang too is what `frde-lang/tests.sh`, `frde-lang/sim.sh` and `frde-lang/n.sh` tell. `./os check` doesn't run those yet.
+  makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
+- `xtask` uses some layers too. `os` gives rustc a copy of them in `target/rust`, with names that it knows. So
+  a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
+- `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, and runs what
+  goes into the web page once in Node. That takes `node`.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
@@ -257,7 +260,7 @@ enum Event { AppSet { name: String, #[json(default)] values: Map } }
   the function gives what is written instead. `first` is a function that gets the value before it's read. A word that
   means nothing where it is, is an error when it's compiled.
 - What it writes is the same to the byte as what `serde_json` wrote before, also numbers and the order
-  of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.rs` holds that.
+  of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.frde` holds that.
 - It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
 - Other than with serde, a struct whose fields have names is always an object, and never a list.
 - A key that is there twice is an error in a type. In a `Value` the last one counts.
@@ -291,7 +294,7 @@ The page fills the screen, and the agent is a layer on top of it.
   above. What the agent just made or changed glows. If you asked your system for less motion,
   everything in a browser only fades. Your browser's Back does the same as the way back.
 - In a browser, a screen reader hears what the picture shows, and can press all of it. What the
-  agent says is read out (`shell/src/words.rs`). A `label` that isn't drawn is heard too, and so is
+  agent says is read out (`shell/src/words.frde`). A `label` that isn't drawn is heard too, and so is
   the rest of a text that is cut.
 - On a touch screen, everything you can press is at least 44 pixels for a finger, however
   small it's drawn. A page that is at its end gives a little and comes back.
@@ -332,7 +335,7 @@ The page fills the screen, and the agent is a layer on top of it.
   Timers and sent messages stay. Up to 500 names are known of one request, and
   1000 of the last ones together.
 - A new machine shows its person around: a line above the pill says what to try
-  next, and goes on once that has happened, in whatever way (`harness/src/tour.rs`). Ask for
+  next, and goes on once that has happened, in whatever way (`harness/src/tour.frde`). Ask for
   something, use it by hand, let the agent go on from there, take that back, and open the
   conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
@@ -361,7 +364,7 @@ that is where a later layer could judge them.
 
 ## What screens are made of
 
-Seven primitives, in `crates/ui/src/prim.rs` and `picture.rs`. There is no HTML or CSS, but the layout
+Seven primitives, in `crates/ui/src/prim.frde` and `picture.frde`. There is no HTML or CSS, but the layout
 will be familiar.
 
 | | |
@@ -377,7 +380,7 @@ will be familiar.
 - Anything can have a `width` and `height` (pixels, `"50%"`, `"fill"`, `"2fr"`, `"fit"`), a `min` and
   `max` width, a `col` and `row` in a grid, and an `x` and `y` in layers.
 - The other components, such as `card`, `list`, `chart` and `button`, are short forms.
-  `preset.rs` writes each one in the primitives.
+  `preset.frde` writes each one in the primitives.
 - A component of an app's own is a function that returns a box.
 - **Nothing sticks out at the side.** Widths come from outside and heights from inside, so
   a row that doesn't fit breaks, on any screen. A button is as wide as its words, or can shrink to its `min`. Where that makes no sense, as in a week, a box has a
@@ -812,7 +815,7 @@ Work:
 - Events that are too large for the log at once are saved in a snapshot. If they don't
   fit there either, their result is saved, and history has a gap.
 
-`tools.rs` in `crates/harness` has most of this.
+`tools.frde` in `crates/harness` has most of this.
 
 ## Rules the tests enforce
 

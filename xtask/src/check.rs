@@ -1,9 +1,9 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, names,
+    e2e, lang, names,
     passed::{built, each, hash, turn, Passed, Turn},
-    rules, site,
-    vm::{root, TARGET},
+    rules,
+    vm::root,
 };
 use fos_json::{json, FromJson, Value};
 use std::{
@@ -66,10 +66,14 @@ fn cargo() -> Command {
 }
 
 pub fn crates() -> Vec<Crate> {
-    let out = cargo().args(["metadata", "--no-deps", "--format-version=1"]).output().expect("run cargo");
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let all: Value = fos_json::from_slice(&out.stdout).unwrap();
-    read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
+    // The compiler is by itself, because nothing here is built with it or into it by cargo.
+    let all = ["Cargo.toml", "frde-lang/Cargo.toml"].map(|manifest| {
+        let out = cargo().args(["metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]).output().expect("run cargo");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let all: Value = fos_json::from_slice(&out.stdout).unwrap();
+        read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
+    });
+    all.into_iter().flatten().collect()
 }
 
 fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
@@ -98,6 +102,8 @@ fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
             }
             let main = |t: &&Value| ["lib", "bin", "proc-macro"].iter().any(|k| t["kind"][0] == *k);
             let file = local(&list(&p["targets"]).iter().find(main).expect("a library or a program")["src_path"]);
+            // Cargo only knows the copies of the layers that `os` made for it.
+            let file = file.strip_prefix("target/rust/").map_or(file.clone(), |f| f.replace(".rs", ".frde"));
             Crate {
                 name: p["name"].as_str().unwrap().into(),
                 folder: local(&p["manifest_path"]).replace("Cargo.toml", ""),
@@ -119,18 +125,22 @@ fn not_ignored(program: &str) -> BTreeSet<String> {
     &list(&[]) - &list(&["--ignored"])
 }
 
-struct Program {
+pub struct Program {
     /// Its source, from the root of the repo.
-    file: String,
+    pub file: String,
     /// The folder of its crate, where cargo would run it too.
-    folder: String,
-    path: String,
+    pub folder: String,
+    pub path: String,
 }
 
-/// Build every test program. The examples are left to clippy.
+/// What stays Rust: the tools, the cryptography, and the other end of the simulated internet.
+const RUST: [&str; 8] = ["-p", "xtask", "-p", "fos-vault", "-p", "fos-far", "-p", "fos-json-derive"];
+
+/// Build every test program: those of the layers with frde-lang, and those of what stays Rust with cargo.
 fn programs() -> Result<Vec<Program>, String> {
     let out = cargo()
-        .args(["test", "--no-run", "--quiet", "--message-format=json-render-diagnostics", "--workspace", "--exclude", "fos-kernel", "--lib", "--bins", "--tests"])
+        .args(["test", "--no-run", "--quiet", "--message-format=json-render-diagnostics", "--lib", "--bins", "--tests"])
+        .args(RUST)
         .output()
         .expect("run cargo");
     if !out.status.success() {
@@ -147,7 +157,14 @@ fn programs() -> Result<Vec<Program>, String> {
             path: path.into(),
         })
     });
-    Ok(all.collect())
+    let rust: Vec<Program> = all.collect();
+    // The program with the other end is built along with its tests.
+    let far = cargo().args(["build", "--quiet", "--profile", "test", "-p", "fos-far"]).status().expect("run cargo");
+    if !far.success() {
+        return Err("fos-far didn't build".into());
+    }
+    let layers = lang::tests(&root(), &root().join("target/tests"), None)?;
+    Ok(layers.into_iter().chain(rust).collect())
 }
 
 /// Whether this code can see more than what is built into it. Then the same
@@ -158,13 +175,12 @@ fn looks_outside(code: &str) -> bool {
         .any(|word| code.contains(word))
 }
 
-/// Whether this program encrypts, for which both sides choose new keys in every run. The
-/// names of its functions say so: what it never calls isn't in it.
+/// Whether this program encrypts, for which both sides choose new keys in every run. Then
+/// it has the vault in it, which says where in these libraries something went wrong.
 fn encrypts(program: &[u8]) -> bool {
-    // Every program has the first one, unless the names were left out. Then nobody knows.
-    !names(program, "4main") || ENCRYPTION.iter().any(|name| names(program, name))
+    ENCRYPTION.iter().any(|name| names(program, name))
 }
-const ENCRYPTION: [&str; 3] = ["7fos_net3tls", "7fos_net7quantum", "6rustls6client"];
+const ENCRYPTION: [&str; 2] = ["/rustls-0", "/rustls-rustcrypto-0"];
 
 fn names(program: &[u8], name: &str) -> bool {
     program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())
@@ -172,7 +188,7 @@ fn names(program: &[u8], name: &str) -> bool {
 
 /// Tests that surely encrypt. If one of the names isn't in them, it wouldn't be found in others either.
 fn unseen(programs: &[Program]) -> Vec<String> {
-    let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.rs"));
+    let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.frde"));
     let seen = |file: &String| programs.iter().any(|p| p.file == *file && {
         let program = fs::read(&p.path).unwrap();
         ENCRYPTION.iter().all(|name| names(&program, name))
@@ -183,7 +199,7 @@ fn unseen(programs: &[Program]) -> Vec<String> {
 fn code(folder: &Path) -> String {
     let Ok(all) = fs::read_dir(folder) else { return String::new() };
     all.map(|e| e.unwrap().path())
-        .map(|p| if p.is_dir() { code(&p) } else if p.extension().is_some_and(|e| e == "rs") { fs::read_to_string(p).unwrap() } else { String::new() })
+        .map(|p| if p.is_dir() { code(&p) } else if p.extension().is_some_and(|e| e == "rs" || e == "frde") { fs::read_to_string(p).unwrap() } else { String::new() })
         .collect()
 }
 
@@ -196,7 +212,7 @@ pub fn repeats(file: &str, program: &Path) -> bool {
 fn sees_nothing_else(file: &str) -> bool {
     let of = |folder: &str| code(&root().join(folder));
     let its = file.split("/src/").next().and_then(|f| f.split("/tests/").next()).unwrap();
-    // What the tests share is in `sim`. The other layers are `pure`, but for `web`.
+    // What the tests share is in `sim`. The other layers are `pure`, but for `web`. What talks to `far` encrypts.
     let all = ["crates/sim/src", "crates/web/src", &format!("{its}/src"), &format!("{its}/tests")].map(of);
     !all.iter().any(|c| looks_outside(c))
 }
@@ -234,7 +250,7 @@ const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"]
 /// those that can end differently. `turn` waits until we may use the whole computer.
 fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
-    built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.rs")).unwrap_or(SLOWEST.len()));
+    built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.frde")).unwrap_or(SLOWEST.len()));
     let turn = turn();
     let start = Instant::now();
     let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
@@ -255,6 +271,7 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             }
             None => nice(&p.path),
         };
+        run.env("FAR", lang::far());
         let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         if !out.status.success() {
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
@@ -279,12 +296,12 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
     ok
 }
 
-/// Every test that really runs, as the file of its program and its name, and
-/// every e2e case. The programs say so themselves, so nothing can hide it.
+/// Every test that really runs, as the file of its program and its name,
+/// every e2e case, and the compiler's own tests. The programs say so themselves, so nothing can hide it.
 fn running(programs: &[Program]) -> BTreeSet<String> {
     let cases = e2e::CASES.iter().map(|c| format!("e2e {}", c.0));
     let tests = programs.iter().flat_map(|p| not_ignored(&p.path).into_iter().map(move |test| format!("{} {test}", p.file)));
-    cases.chain(tests).collect()
+    cases.chain(tests).chain(lang::SCRIPTS.map(String::from)).collect()
 }
 
 /// Attacks that the layers count on, but that don't happen.
@@ -367,13 +384,9 @@ pub fn run(landing: bool) {
     stop_if("layers", &problems(&layers(), &crates()));
     // Side by side, because each spends much of its time waiting.
     let strict = ["--", "-D", "warnings"];
-    let clippy = ["clippy", "--quiet", "--workspace", "--exclude", "fos-kernel", "--all-targets"];
-    let kernel = ["clippy", "--quiet", "-p", "fos-kernel", "--target", TARGET];
-    let web = ["clippy", "--quiet", "-p", "fos-web", "--target", site::TARGET];
+    let clippy = ["clippy", "--quiet", "--no-deps", "--all-targets"];
     let steps = [
-        ("clippy", [&clippy[..], &strict].concat()),
-        ("clippy, kernel", [&kernel[..], &strict].concat()),
-        ("clippy, web page", [&web[..], &strict].concat()),
+        ("clippy", [&clippy[..], &RUST, &strict].concat()),
         ("examples in the documentation", vec!["test", "--quiet", "--doc", "--workspace", "--exclude", "fos-kernel"]),
         ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
     ];
@@ -387,6 +400,24 @@ pub fn run(landing: bool) {
             }
             wrong.is_empty()
         });
+        let language = s.spawn(|| {
+            let wrong = lang::problems(&Passed::shared());
+            match wrong.is_empty() {
+                true => println!("ok     the compiler's own tests"),
+                false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
+            }
+            wrong.is_empty()
+        });
+        let built = s.spawn(|| match lang::kernel(&root().join("extensions/computer.frde"), false).and_then(|_| lang::tried_page()) {
+            Ok(_) => {
+                println!("ok     the kernel builds, and the web page runs");
+                true
+            }
+            Err(why) => {
+                println!("FAILED to build the system\n{why}");
+                false
+            }
+        });
         let programs = programs();
         let tests = match &programs {
             Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
@@ -395,7 +426,7 @@ pub fn run(landing: bool) {
                 false
             }
         };
-        (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() && tests, programs)
+        (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() & language.join().unwrap() & built.join().unwrap() && tests, programs)
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
     stop_if("tests that encrypt", &unseen(&programs));
@@ -463,20 +494,18 @@ mod tests {
     #[test]
     fn only_tests_that_see_nothing_else_are_remembered() {
         assert!(!sees_nothing_else("xtask/src/main.rs"));
-        assert!(sees_nothing_else("crates/sim/tests/history.rs"), "If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
-        assert!(!encrypts(b"_RNvC5tests4main _RNvC7history3new"));
-        for new_keys in ["_RNvC5tests4main _RNvNtC7fos_net7quantum5start", "_RNvC5tests4main _RNvNtC6rustls6client3new", "no names at all"] {
-            assert!(encrypts(new_keys.as_bytes()), "{new_keys}");
-        }
-        assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of `net`");
+        assert!(sees_nothing_else("crates/sim/tests/history.frde"), "If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        assert!(!encrypts(b"/fontdue-0.9.3/src/font.rs"));
+        assert!(encrypts(b"/rustls-0.23.49/src/conn.rs"));
+        assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of the vault");
         // Each of the names has to be in both of them.
         let path = std::env::temp_dir().join(format!("fos-encrypts-{}", std::process::id()));
-        let both = ["net", "effects"].map(|name| Program { file: format!("crates/sim/tests/{name}.rs"), folder: String::new(), path: path.to_str().unwrap().into() });
+        let both = ["net", "effects"].map(|name| Program { file: format!("crates/sim/tests/{name}.frde"), folder: String::new(), path: path.to_str().unwrap().into() });
         let wrong = |names: &[&str]| {
             fs::write(&path, names.join(" ")).unwrap();
             unseen(&both).len()
         };
-        assert_eq!((wrong(&ENCRYPTION), unseen(&both[..1]).len(), wrong(&ENCRYPTION[1..]), wrong(&ENCRYPTION[..2])), (0, 1, 2, 2));
+        assert_eq!((wrong(&ENCRYPTION), unseen(&both[..1]).len(), wrong(&ENCRYPTION[1..]), wrong(&ENCRYPTION[..1])), (0, 1, 2, 2));
         fs::remove_file(&path).unwrap();
     }
 
@@ -493,7 +522,7 @@ mod tests {
         };
         let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();
         // One that is remembered, and one that never is.
-        for (file, names) in [("crates/sim/tests/history.rs", "4main"), ("crates/sim/tests/net.rs", "4main 7fos_net3tls")] {
+        for (file, names) in [("crates/sim/tests/history.frde", "nothing"), ("crates/sim/tests/net.frde", "/rustls-0.23.49")] {
             let build = |end: &str| build(end, names);
             let passed = Passed::at(dir.join("passed"));
             let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
@@ -505,7 +534,7 @@ mod tests {
                 });
                 (ok, runs() - before)
             };
-            let remembered = usual() && names == "4main";
+            let remembered = usual() && names == "nothing";
             build("exit 0");
             assert_eq!(look(&|| {}), (true, 1));
             assert_eq!(look(&|| {}), (true, !remembered as usize));
@@ -525,7 +554,8 @@ mod tests {
     fn what_measures_time_runs_alone() {
         for (file, alone) in [("xtask/src/main", true), ("crates/sim/tests/tools", true), ("crates/app/tests/language", true), ("crates/json/tests/hostile", true),
             ("crates/sim/tests/history", false), ("crates/sim/tests/screen", false), ("crates/ui/src/lib", false)] {
-            assert_eq!(measures_time(&format!("{file}.rs")), alone, "{file}");
+            let ending = if file.starts_with("xtask") { "rs" } else { "frde" };
+            assert_eq!(measures_time(&format!("{file}.{ending}")), alone, "{file}");
         }
     }
 

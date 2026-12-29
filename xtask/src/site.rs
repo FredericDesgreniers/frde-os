@@ -4,9 +4,6 @@ use crate::{lang, land::{git, Res}, passed::turn, vm::root};
 use sha1::{Digest, Sha1};
 use std::{fs, path::Path, process::Command, thread, time::Duration};
 
-/// What a browser runs.
-pub const TARGET: &str = "wasm32-unknown-unknown";
-
 /// A push to its main puts it online.
 const WEBSITE: &str = "https://github.com/FredericDesgreniers/frde-me.git";
 const PAGE: &str = "https://frde.me/os";
@@ -56,7 +53,7 @@ pub fn build(site: &Path) -> Res<()> {
     if !asked.contains(&format!("const MODEL = {};", model["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
     }
-    let program = lang::page()?;
+    let program = lang::tried_page()?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
     // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.

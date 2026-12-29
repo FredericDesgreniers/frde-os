@@ -1,4 +1,3 @@
 /target
 /run
 /crates/vault/piece/Cargo.lock
-/frde-lang/speed/Cargo.lock

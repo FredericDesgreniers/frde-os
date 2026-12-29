@@ -123,7 +123,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     const RULES: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];
@@ -138,7 +138,7 @@ fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
         let (old, new) = (check::rules(&old), check::rules(&new));
         if RULES.contains(&f.as_str()) {
             out.push(f);
-        } else if f.ends_with(".rs") && old != new {
+        } else if [".rs", ".frde"].iter().any(|e| f.ends_with(e)) && old != new {
             out.push(format!("{f}, from:\n{old}\nto:\n{new}"));
         }
     }

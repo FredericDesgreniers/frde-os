@@ -6,7 +6,7 @@ pub fn breaks(f: impl FnOnce()) -> bool {
     // SAFETY: the copy only runs this and ends, and nobody else waits for it.
     unsafe {
         let p = x86_syscall(57, 0, 0, 0, 0, 0, 0);
-        if p == 0 { x86_syscall(3, 2, 0, 0, 0, 0, 0); f(); crate::rt::exit(0) }
+        if p == 0 { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(3, 2, 0, 0, 0, 0, 0); f(); crate::rt::exit(0) }
         let mut state = 0u32;
         x86_syscall(61, p as u64, &raw mut state as usize as u64, 0, 0, 0, 0);
         state != 0

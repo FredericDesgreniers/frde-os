@@ -96,7 +96,7 @@ impl Shape {
 
 /// The whole component vocabulary. A box, text, an icon, an input and a canvas are
 /// what everything is made of. The others are shorter ways to write a common use
-/// of those, and `preset.rs` says which. `files`, `timers` and `file` show live
+/// of those, and `preset.frde` says which. `files`, `timers` and `file` show live
 /// system state, so a saved view stays current without asking a model again.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(tag = "type", rename_all = "lowercase", first = "in_full")]

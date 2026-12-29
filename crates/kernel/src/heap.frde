@@ -2,7 +2,7 @@
 //! Large ones are pieces of what is left, and join up again when they're free. Otherwise what
 //! had one size would never be of use for another, and memory would run out while most is free.
 //!
-//! `crates/sim/tests/heap.rs` and `worst.rs` run this file on an ordinary computer.
+//! `crates/sim/tests/heap.frde` and `worst.frde` run this file on an ordinary computer.
 use crate::cpu::Racy;
 use core::{
     alloc::{GlobalAlloc, Layout},

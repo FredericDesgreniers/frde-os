@@ -5,26 +5,3 @@ xtask = "run --quiet --profile test -p xtask --"
 # Which extensions the kernel offers. `./os run --edition=<file>` names another list.
 [env]
 FRDE_OS_EDITION = { value = "extensions/computer.frde", relative = true }
-
-# For clippy, which looks at the kernel as Rust. What boots is made by `frde-lang/k.sh`, and its cryptography by
-# `frde-lang/vault.sh`, with the same switches.
-[target.x86_64-unknown-uefi]
-rustflags = [
-    # The same source gives the same file, so `./os e2e` can tell what it has seen.
-    "-Clink-arg=/Brepro",
-    "-Clink-arg=/DEBUG:NONE",
-    "--cfg=aes_backend=\"soft\"",
-    "--cfg=polyval_backend=\"soft\"",
-    "--cfg=poly1305_backend=\"soft\"",
-    "--cfg=chacha20_backend=\"soft\"",
-    "--cfg=sha2_backend=\"soft\"",
-    "--cfg=keccak_backend=\"soft\"",
-    "--cfg=curve25519_dalek_backend=\"serial\"",
-    # There is no operating system to ask for random numbers, so ask the processor.
-    "--cfg=getrandom_backend=\"rdrand\"",
-]
-
-# In a web page the browser encrypts. Our own code for that must never run there,
-# so it gets an error instead of something that only looks random.
-[target.wasm32-unknown-unknown]
-rustflags = ["--cfg=getrandom_backend=\"unsupported\""]

@@ -405,7 +405,8 @@ pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
 extern "frde" { fn the_tests() -> &static [Test]; }
 /// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
 /// With words after the name of the program, only those that have one of them in their name, or with `--exact` that name.
-/// `--list` only says which there are, and `--one` runs them one after the other.
+/// `--list` only says which there are, and `--one` runs them one after the other. Those that are skipped aren't in it at all.
+/// It takes the other words that rustc's have, and says how it ended as they do.
 #[lang = "run_tests"]
 fn run_tests() {
     let all = unsafe { the_tests() };
@@ -416,21 +417,22 @@ fn run_tests() {
     let mut together = 16;
     let (mut list, mut exact) = (false, false);
     while let Some(a) = arg(n) {
-        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, _ => names.push(a) }
+        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--") => {} _ => names.push(a) }
         n += 1;
     }
     let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();
     let (mut good, mut bad) = (0, 0);
     let mut rest = all.iter().filter(|t| names.is_empty() || names.iter().any(|n| if exact { t.name == *n } else { t.name.contains(n) }));
     if list {
-        for t in rest { crate::println!("{}", t.name); }
+        for t in rest { crate::println!("{}: test", t.name); }
         return;
     }
     loop {
         if running.len() < together {
             if let Some(t) = rest.next() {
                 let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
-                if p == 0 { unsafe { x86_syscall(37, 300, 0, 0, 0, 0, 0); } (t.f)(); exit(0) }
+                // It ends with whoever started it, and after five minutes.
+                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } (t.f)(); exit(0) }
                 running.push((p, t));
                 continue;
             }
@@ -445,6 +447,6 @@ fn run_tests() {
             crate::println!("{} {}", t.name, if state & 127 != 0 { crate::format!("was ended by signal {}", state & 127) } else { "failed".into() });
         }
     }
-    crate::println!("{good} passed, {bad} failed");
+    crate::println!("test result: {}. {good} passed; {bad} failed", if bad == 0 { "ok" } else { "FAILED" });
     if bad > 0 { exit(1) }
 }

@@ -1,6 +1,6 @@
 # Working on frde_os
 
-An operating system in Rust with an agent harness at its core. Read `README.md`
+An operating system in frde-lang, our own language (`frde-lang/`), with an agent harness at its core. Read `README.md`
 first for the principles and layers, then `docs/reference.md` for the commands,
 the limits and the rules that the tests enforce.
 
@@ -27,7 +27,7 @@ the limits and the rules that the tests enforce.
 
 ## Layers
 
-- The top of each `lib.rs` or `main.rs` says what the layer owns, what it never
+- The top of each `lib.frde` or `main.frde` says what the layer owns, what it never
   does, where that goes instead, and what it distrusts. Read it before you add something there.
 - `layers.toml` says who may use what. Changing it, or making a contract weaker,
   is the owner's decision: ask first. So is changing this file, the
@@ -60,7 +60,7 @@ the limits and the rules that the tests enforce.
 ## Before you call it done
 
 ```sh
-./os check     # layers, clippy (warnings fail), dependencies with known holes and everything simulated. Run it often.
+./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated. Run it often.
 ./os rules     # only its last part, when you work on a rule in rules.toml or its test
 ./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
@@ -74,8 +74,7 @@ the limits and the rules that the tests enforce.
   website, push that there first, in a form that works with both versions. If
   landing says that the website stayed behind, solve it and run `./os publish`.
 - `check` and `e2e` skip what already passed exactly as it is now, so running them
-  again is cheap. For one test, use `cargo test --test screen undo`. With `-p` or
-  `--release`, cargo builds everything another time.
+  again is cheap. For one test, use `frde-lang/tests.sh sim screen undo`.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 

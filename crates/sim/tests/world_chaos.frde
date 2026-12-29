@@ -57,7 +57,7 @@ fn runs(first: u64) {
     assert_eq!(long, t.thinned > 0);
     assert!(long || t.squeezed > 0);
     let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();
-    assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.rs");
+    assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.frde");
 }
 
 #[test] fn chaos_a() { runs(0) }

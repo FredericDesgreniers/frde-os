@@ -2,8 +2,8 @@
 //! proves what it can instead of checking it while the program runs.
 //!
 //! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, or a web page.
-//! Never: knows anything about frde_os, or accepts something unsafe that Rust would refuse.
-//! Instead: which files a system is made of is in the scripts here, and what programs find ready made is in `std`.
+//! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
+//! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]

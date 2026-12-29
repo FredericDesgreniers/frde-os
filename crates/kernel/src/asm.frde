@@ -1,4 +1,4 @@
-//! What `asm.rs` says, in the words that frde-lang has for it.
+//! The instructions that the language has no words for, so nothing but them belongs here.
 use crate::cpu::{on_interrupt, Pointer, Racy, VECTORS};
 use crate::efi::Boot;
 use core::{arch::*, ptr};

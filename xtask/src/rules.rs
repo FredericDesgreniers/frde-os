@@ -4,7 +4,8 @@
 //! built once, in which every rule in `rules.toml` can be switched off, and then
 //! only the test that guards a rule has to run without it.
 use crate::{
-    check::{from_toml, nice, repeats, usual},
+    check::{from_toml, repeats, usual},
+    lang,
     passed::{built, each, hash, hash_with, turn, Passed, Turn},
 };
 use fos_json::FromJson;
@@ -119,7 +120,7 @@ fn copy(root: &Path, rules: &[Rule]) -> Result<BTreeMap<String, Vec<u8>>, String
         crates.insert(file.split_once("/src/").ok_or(format!("{file} isn't in a crate."))?.0);
     }
     for c in crates {
-        files.get_mut(&format!("{c}/src/lib.rs")).ok_or(format!("{c} isn't a library, so its rules can't be taken out."))?.extend(SWITCH.bytes());
+        files.get_mut(&format!("{c}/src/lib.frde")).ok_or(format!("{c} isn't a library, so its rules can't be taken out."))?.extend(SWITCH.bytes());
     }
     Ok(files)
 }
@@ -150,33 +151,12 @@ fn sync(to: &Path, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Build the test programs that the rules name: the file of each, and the program.
-fn build(copy: &Path, target: &Path, rules: &[Rule]) -> Result<BTreeMap<String, String>, String> {
-    let mut args: Vec<String> = ["test", "--no-run", "--quiet", "--message-format=json", "--workspace"].map(String::from).into();
-    let wanted: BTreeSet<&str> = rules.iter().map(|r| r.test.split(' ').next().unwrap_or("")).collect();
-    for file in wanted {
-        let name = file.split_once("/tests/").and_then(|(_, f)| f.strip_suffix(".rs"));
-        args.extend(["--test".into(), name.ok_or(format!("{file} isn't in the `tests` folder of a crate."))?.into()]);
-    }
-    let out = nice(&std::env::var("CARGO").unwrap_or("cargo".into()))
-        .current_dir(copy)
-        .env("CARGO_TARGET_DIR", target)
-        .args(&args)
-        .output()
-        .map_err(|e| e.to_string())?;
-    let mut programs = BTreeMap::new();
-    let mut errors = String::from_utf8_lossy(&out.stderr).to_string();
-    for line in String::from_utf8_lossy(&out.stdout).lines() {
-        let v: fos_json::Value = fos_json::from_str(line).unwrap_or_default();
-        if v["message"]["level"] == "error" {
-            errors += v["message"]["rendered"].as_str().unwrap_or("");
-        }
-        if let (Some(program), Some(file)) = (v["executable"].as_str(), v["target"]["src_path"].as_str()) {
-            let file = Path::new(file).strip_prefix(copy).unwrap_or(Path::new(file));
-            programs.insert(file.to_string_lossy().to_string(), program.to_string());
-        }
-    }
-    if out.status.success() { Ok(programs) } else { Err(format!("The code doesn't build with its rules switchable:\n{errors}")) }
+/// Builds the test programs that the rules name from a copy: the file of each, and the program.
+type Build<'a> = dyn Fn(&Path, &Path, &BTreeSet<&str>) -> Result<BTreeMap<String, String>, String> + 'a;
+
+fn build(copy: &Path, target: &Path, wanted: &BTreeSet<&str>) -> Result<BTreeMap<String, String>, String> {
+    let all = lang::tests(copy, target, Some(wanted)).map_err(|e| format!("The code doesn't build with its rules switchable:\n{e}"))?;
+    Ok(all.into_iter().map(|p| (p.file, p.path)).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,7 +170,7 @@ enum Ran {
 
 fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64) -> Ran {
     let mut c = Command::new(program);
-    c.current_dir(folder).args(["--exact", name]).env_remove("RULE_OFF").stdout(Stdio::piped()).stderr(Stdio::null());
+    c.current_dir(folder).args(["--exact", name]).env("FAR", lang::far()).env_remove("RULE_OFF").stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(n) = off {
         c.env("RULE_OFF", n.to_string());
     }
@@ -221,16 +201,17 @@ fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64)
     }
 }
 
-/// Every rule that no test guards, with what to do about it. The copy is built in a
-/// folder of its own: Cargo can't tell it from the real code, and would mix the two.
+/// Every rule that no test guards, with what to do about it.
 /// What was fine with the same rules and the same program isn't tried again, if that
 /// program `repeats` what it did. `turn` waits until we may use the whole computer.
-fn unguarded(root: &Path, own: &Path, passed: &Passed, text: &str, secs: u64, repeats: &dyn Fn(&str, &Path) -> bool, turn: &dyn Fn() -> Option<Turn>) -> Result<Vec<String>, String> {
+#[expect(clippy::too_many_arguments, reason = "its test needs to change each of them")]
+fn unguarded(root: &Path, own: &Path, build: &Build, passed: &Passed, text: &str, secs: u64, repeats: &dyn Fn(&str, &Path) -> bool, turn: &dyn Fn() -> Option<Turn>) -> Result<Vec<String>, String> {
     let mut rules: Vec<(usize, Rule)> = parse(text)?.into_iter().enumerate().collect();
     let to = own.join("code");
     let all: Vec<Rule> = rules.iter().map(|(_, r)| r.clone()).collect();
     sync(&to, &copy(root, &all)?).map_err(|e| format!("copying the code: {e}"))?;
-    let programs = build(&to, &own.join("build"), &all)?;
+    let wanted = all.iter().map(|r| r.test.split(' ').next().unwrap_or("")).collect();
+    let programs = build(&to, &own.join("build"), &wanted)?;
     let entry = |file: &str| file.replace('/', "-");
     let program = |r: &Rule| r.test.split(' ').next().unwrap_or("").to_string();
     let whole = |file: &str| hash(&[programs[file].as_ref()]);
@@ -298,14 +279,14 @@ fn unguarded(root: &Path, own: &Path, passed: &Passed, text: &str, secs: u64, re
 
 pub fn problems(root: &Path, landing: bool) -> Vec<String> {
     let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
-    unguarded(root, &root.join("target/rules"), &Passed::shared(), &text, TEST_SECS, &|file, program| usual() && repeats(file, program), &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
+    unguarded(root, &root.join("target/rules"), &build, &Passed::shared(), &text, TEST_SECS, &|file, program| usual() && repeats(file, program), &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const RULE: &str = "[[rule]]\nrule = \"NAME\"\nfile = \"a/src/lib.rs\"\ncode = \"CODE\"\nwithout = \"OFF\"\ntest = \"a/tests/t.rs TEST\"\n";
+    const RULE: &str = "[[rule]]\nrule = \"NAME\"\nfile = \"a/src/lib.frde\"\ncode = \"CODE\"\nwithout = \"OFF\"\ntest = \"a/tests/t.frde TEST\"\n";
     fn rule(name: &str, code: &str, off: &str, test: &str) -> String {
         RULE.replace("NAME", name).replace("CODE", code).replace("OFF", off).replace("TEST", test)
     }
@@ -344,18 +325,27 @@ mod tests {
             fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             fs::write(dir.join(f), text).unwrap();
         };
-        write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"a\"]\n");
-        write(".gitignore", "/target\n/passed\nCargo.lock\n");
-        write("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-        write("a/src/lib.rs", "#![no_std]\n#![forbid(unsafe_code)]\npub fn small(x: u32) -> bool { x < 10 }\npub fn even(x: u32) -> bool { x % 2 == 0 }\n");
-        write("a/tests/t.rs", "
+        write(".gitignore", "/target\n/passed\n");
+        write("a/src/lib.frde", "#![no_std]\n#![forbid(unsafe_code)]\npub fn small(x: u32) -> bool { x < 10 }\npub fn even(x: u32) -> bool { x % 2 == 0 }\n");
+        write("a/tests/t.frde", "
             #[test] fn small() { assert!(a::small(3) && !a::small(30)); }
             #[test] fn weak() { assert!(a::small(3) && a::even(2)); }
             #[test] fn broken() { assert!(a::small(30)); }
             #[test] fn slow() { while a::even(2) { std::thread::sleep(std::time::Duration::from_millis(9)) } }
             #[test] #[ignore] fn skipped() { assert!(!a::small(30)); }");
         assert!(Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
-        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| None);
+        // `lang::tests` knows the layers, and this is only one.
+        let compile = |from: &Path, to: &Path| {
+            let out = lang::compiler().unwrap().current_dir(from).args(["a=a/src/lib.frde", "t=a/tests/t.frde:test:a", "-o"]).arg(to).output().unwrap();
+            if out.status.success() { Ok(()) } else { Err(format!("it doesn't build: {}", String::from_utf8_lossy(&out.stderr))) }
+        };
+        let build = |copy: &Path, target: &Path, _: &BTreeSet<&str>| {
+            fs::create_dir_all(target).unwrap();
+            let program = target.join("t-program");
+            compile(copy, &program)?;
+            Ok([("a/tests/t.frde".to_string(), program.to_str().unwrap().to_string())].into())
+        };
+        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| None);
         for (test, what) in [("small", None), ("weak", Some("Nothing guards")), ("broken", Some("with every rule in place")),
             ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
             // The second rule is on during the first, or `small` would fail for another reason.
@@ -368,16 +358,16 @@ mod tests {
         let good = rule("small", "x < 10", "true", "small");
         let tried = |rules: &str| {
             let turns = std::cell::Cell::new(0);
-            let found = unguarded(&dir, &dir.join("target/rules"), &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
+            let found = unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
             (found.len(), turns.get())
         };
         assert_eq!([tried(&good), tried(&good)], [(0, 1), (0, 0)]);
         // Also after it was something else for a while.
         assert_eq!([tried(&good.replace("true", "x < 9")), tried(&good)], [(1, 1), (0, 0)]);
-        let tests = fs::read_to_string(dir.join("a/tests/t.rs")).unwrap();
-        write("a/tests/t.rs", &tests.replace("&& !a::small(30)", ""));
+        let tests = fs::read_to_string(dir.join("a/tests/t.frde")).unwrap();
+        write("a/tests/t.frde", &tests.replace("&& !a::small(30)", ""));
         assert_eq!([tried(&good), tried(&good)], [(1, 1), (1, 1)]);
-        write("a/tests/t.rs", &tests);
+        write("a/tests/t.frde", &tests);
         assert_eq!(tried(&good), (0, 0));
         // One that is never remembered can't be exchanged either.
         let exchange = || {
@@ -385,15 +375,16 @@ mod tests {
             assert!(Command::new("sh").args(["-c", all]).arg(dir.join("target/rules/build")).status().unwrap().success());
             None
         };
-        let found = unguarded(&dir, &dir.join("target/rules"), &Passed::at(dir.join("passed")), &good, 3, &|_, _| false, &exchange).unwrap();
+        let found = unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), &good, 3, &|_, _| false, &exchange).unwrap();
         assert!(found.len() == 1 && found[0].contains("built again"), "{found:?}");
         // The real code still builds and runs without any of this.
-        let real = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(&dir).env_remove("CARGO_TARGET_DIR")
-            .env("RULE_OFF", "0").args(["test", "--test", "t", "weak"]).output().unwrap();
-        assert!(real.status.success() && !String::from_utf8_lossy(&real.stderr).contains("rule_is_off"), "{real:?}");
+        let real = dir.join("real");
+        compile(&dir, &real).unwrap();
+        assert!(!fs::read(&real).unwrap().windows(8).any(|w| w == b"RULE_OFF"));
+        assert!(Command::new(&real).env("RULE_OFF", "0").args(["--exact", "weak"]).status().unwrap().success());
         assert!(look(&rule("small", "x < 10", "nonsense", "small")).unwrap_err().contains("doesn't build"));
         // A test that was deleted isn't found in the copy either.
-        fs::remove_file(dir.join("a/tests/t.rs")).unwrap();
+        fs::remove_file(dir.join("a/tests/t.frde")).unwrap();
         assert!(look(&rule("small", "x < 10", "true", "small")).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -37,6 +37,14 @@ impl File {
     pub fn open<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(with_path(2, p.as_ref(), CLOSED_FOR_OTHERS, 0)? as i32)) }
     /// Empties the file, or makes it.
     pub fn create<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | 0o1101, 0o666)? as i32)) }
+    pub fn set_len(&self, n: u64) -> Result<()> { asked(unsafe { x86_syscall(77, self.0 as u64, n, 0, 0, 0, 0) }).map(|_| ()) }
+    /// The same open file again.
+    pub fn try_clone(&self) -> Result<File> { Ok(File(asked(unsafe { x86_syscall(72, self.0 as u64, 1030, 0, 0, 0, 0) })? as i32)) }
+    pub fn metadata(&self) -> Result<Metadata> {
+        let mut b = [0u64; 18];
+        asked(unsafe { x86_syscall(5, self.0 as u64, b.as_mut_ptr() as usize as u64, 0, 0, 0, 0) })?;
+        Ok(Metadata::of(&b))
+    }
     /// Waits until it's on the disk.
     pub fn sync_all(&self) -> Result<()> { asked(unsafe { x86_syscall(74, self.0 as u64, 0, 0, 0, 0, 0) }).map(|_| ()) }
 }
@@ -49,8 +57,9 @@ pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, c: C) -> Result<()> { File::c
 pub fn remove_file<P: AsRef<Path>>(p: P) -> Result<()> { with_path(87, p.as_ref(), 0, 0).map(|_| ()) }
 /// What the system knows about a file.
 #[derive(Clone, Debug)]
-pub struct Metadata { mode: u32, len: u64 }
+pub struct Metadata { mode: u32, len: u64, blocks: u64 }
 impl Metadata {
+    fn of(b: &[u64; 18]) -> Metadata { Metadata { mode: b[3] as u32, len: b[6], blocks: b[8] } }
     pub fn is_file(&self) -> bool { self.mode & 0o170000 == 0o100000 }
     pub fn is_dir(&self) -> bool { self.mode & 0o170000 == 0o40000 }
     pub fn len(&self) -> u64 { self.len }
@@ -58,7 +67,7 @@ impl Metadata {
 pub fn metadata<P: AsRef<Path>>(p: P) -> Result<Metadata> {
     let mut b = [0u64; 18];
     with_path(4, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
-    Ok(Metadata { mode: b[3] as u32, len: b[6] })
+    Ok(Metadata::of(&b))
 }
 pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { let to = [to.as_ref().as_os_str().as_bytes(), &[0]].concat(); with_path(82, from.as_ref(), to.as_ptr() as usize as u64, 0).map(|_| ()) }
 pub fn create_dir<P: AsRef<Path>>(p: P) -> Result<()> { with_path(83, p.as_ref(), 0o777, 0).map(|_| ()) }
@@ -97,4 +106,41 @@ impl Iterator for ReadDir {
             if name != b"." && name != b".." { return Some(Ok(DirEntry { path: self.folder.join(OsStr::from_bytes(name)) })) }
         }
     }
+}
+
+/// What only Linux and its family have, as `std::os::unix::fs`.
+pub mod unix {
+    use super::*;
+    /// Reads and writes at a place, wherever the file is now.
+    pub trait FileExt {
+        fn read_at(&self, to: &mut [u8], at: u64) -> Result<usize>;
+        fn write_at(&self, from: &[u8], at: u64) -> Result<usize>;
+        fn read_exact_at(&self, mut to: &mut [u8], mut at: u64) -> Result<()> {
+            while !to.is_empty() {
+                let n = self.read_at(to, at)?;
+                if n == 0 { return Err(Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer")) }
+                to = &mut to[n..];
+                at += n as u64;
+            }
+            Ok(())
+        }
+        fn write_all_at(&self, mut from: &[u8], mut at: u64) -> Result<()> {
+            while !from.is_empty() {
+                let n = self.write_at(from, at)?;
+                if n == 0 { return Err(Error::new(ErrorKind::WriteZero, "failed to write whole buffer")) }
+                from = &from[n..];
+                at += n as u64;
+            }
+            Ok(())
+        }
+    }
+    impl FileExt for File {
+        fn read_at(&self, to: &mut [u8], at: u64) -> Result<usize> { asked(unsafe { x86_syscall(17, self.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, at, 0, 0) }) }
+        fn write_at(&self, from: &[u8], at: u64) -> Result<usize> { asked(unsafe { x86_syscall(18, self.0 as u64, from.as_ptr() as usize as u64, from.len() as u64, at, 0, 0) }) }
+    }
+    pub trait MetadataExt {
+        /// How much of the disk it takes, in pieces of 512 bytes.
+        fn blocks(&self) -> u64;
+    }
+    impl MetadataExt for Metadata { fn blocks(&self) -> u64 { self.blocks } }
 }

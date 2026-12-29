@@ -1,8 +1,8 @@
 #!/bin/sh
 # Compiles the layers up to the one that is named, or only checks them: l.sh layer [words for the compiler].
 # Each only sees the others that its Cargo.toml names, and layers.toml says which those can be.
-# With FEATURES, that layer has these. With TEST=name, the tests in this file of the layer, and with
-# TEST=1 those inside it. With V=1, it only shows what the compiler is given.
+# With FEATURES, that layer has these. With TEST=name, the tests in this file of the layer, or in
+# any other file if it's a whole path. With TEST=1 those inside it. With V=1, it only shows what the compiler is given.
 cd "$(dirname "$0")"; C=../crates
 want=$1; shift
 # The versions that `Cargo.lock` names, which `./os check` looks over for known holes.
@@ -41,7 +41,8 @@ for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:cor
   # The tests of the simulator are about the web page too.
   [ $n = $want ] && [ $want != sim ] || [ $want$n = simweb ] && break
 done
-[ -n "$TEST" ] && [ "$TEST" != 1 ] && a="$a $TEST=$C/$want/tests/$TEST.frde:test:fos_$want,$(uses $want dependencies),$(uses $want dev-dependencies)"
+case $TEST in /*) t=$(basename $TEST .frde)=$TEST;; *) t=$TEST=$C/$want/tests/$TEST.frde;; esac
+[ -n "$TEST" ] && [ "$TEST" != 1 ] && a="$a $t:test:fos_$want,$(uses $want dependencies),$(uses $want dev-dependencies)"
 [ -n "$V" ] && { echo $a; exit; }
 [ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.frde} CARGO_PKG_VERSION=0.1.0
 export CARGO_MANIFEST_DIR=$(realpath $C/$want)

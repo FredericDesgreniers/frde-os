@@ -1,5 +1,5 @@
 //! Processor setup: segments, interrupts, page tables, ports and the timer.
-//! The instructions themselves are in `asm`, which frde-lang and Rust each say in their own way.
+//! The instructions themselves are in `asm`.
 use crate::{
     asm::*,
     efi::{Boot, Range},

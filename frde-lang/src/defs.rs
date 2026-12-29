@@ -467,6 +467,20 @@ fn use_features(m: u32) {
     crate::parse::with_features(FEATURES.read().unwrap().iter().find(|f| f.0 == root).map_or(&[], |f| f.1));
 }
 
+/// Whether the tests of the crate with this module are what is run.
+pub fn is_tested(m: u32) -> bool {
+    let root = module(m).root;
+    FEATURES.read().unwrap().iter().any(|f| f.0 == root && f.1.contains(&sym("test")))
+}
+/// Where something is, without the crate, as rustc calls its tests.
+pub fn path_in_crate(m: u32, name: Sym) -> String {
+    match module(m).parent {
+        Some(up) if module(m).name != kw::Empty => format!("{}::{name}", path_in_crate(up, module(m).name)),
+        Some(up) => path_in_crate(up, name),
+        None => name.to_string(),
+    }
+}
+
 pub fn read_all(sources: &[Source]) {
     let mut c = Collect::default();
     let mut wave = vec![];

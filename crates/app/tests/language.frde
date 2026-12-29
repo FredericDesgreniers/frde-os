@@ -547,7 +547,7 @@ fn made_texts_are_paid_for() {
 }
 
 /// Every kind of code, very long, and run again and again. Lists in code can only
-/// be read by paying for them, see `Many` in parse.rs: this checks the price.
+/// be read by paying for them, see `Many` in parse.frde: this checks the price.
 #[test]
 fn long_code_is_paid_for() {
     let n = 20_000;

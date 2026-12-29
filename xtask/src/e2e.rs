@@ -8,7 +8,7 @@ use std::{
     fs,
     os::unix::{fs::FileExt, net::UnixDatagram},
     panic::{catch_unwind, AssertUnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::Ordering::SeqCst,
     thread,
@@ -56,7 +56,8 @@ pub fn run(only: &[String], landing: bool) {
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared();
-    let hash = hash_with(&[&efi], &(ours() + &vm::machine()));
+    let tested = tested();
+    let hash = hash_with(&[&efi, &tested], &(ours() + &vm::machine()));
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
         some => some.iter().any(|o| name.starts_with(o.as_str())),
@@ -789,10 +790,13 @@ fn kernel_panic_recovers(m: &mut Machine) {
     m.expect_after(from, "READY");
 }
 
-/// In a kernel of its own, where every interrupt spoils all of them.
+/// A kernel in which every interrupt spoils all registers.
+fn tested() -> PathBuf {
+    lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}"))
+}
+
 fn interrupts_leave_the_registers(m: &mut Machine) {
-    let kernel = lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}"));
-    m.install(&kernel);
+    m.install(&tested());
     m.start();
     m.expect("REGISTERS kept through");
     m.expect("READY");

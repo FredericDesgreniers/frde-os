@@ -37,9 +37,8 @@ target/release/frde run file.frde     # also: test, check, and build -o program
 ## The language
 
 It's Rust's language: ownership, borrowing, traits, generics, closures, pattern matching, `macro_rules!`,
-`const fn`, `unsafe`. The compiler also reads `.rs` files, with the rules of edition 2021. Next to
-`name.rs`, a file `name.frde` goes first, so one source can be built by both compilers, except where frde-lang has
-something better.
+`const fn`, `unsafe`. The compiler also reads `.rs` files, with the rules of edition 2021, and so it uses some
+libraries of others. Next to `name.rs`, a file `name.frde` goes first.
 
 What is different:
 
@@ -57,8 +56,8 @@ What is different:
 
 `--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
 `node.mjs` runs. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
-used. `std/page.frde` has the little that takes the place of Linux. `n.sh` runs the test programs that way,
-`nt.sh` the tests of a layer, and `page.mjs` the whole system.
+used. `std/page.frde` has the little that takes the place of Linux. `n.sh` runs the test programs that way, and
+`page.mjs` the whole system, before it goes online.
 
 ## Why you can trust it
 
@@ -69,11 +68,8 @@ used. `std/page.frde` has the little that takes the place of Linux. `n.sh` runs 
 - **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
   stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
-- `d.sh` runs programs with both compilers, `p.sh` looks at contracts, `tests.sh` runs the layers' own tests,
-  `sim.sh` runs those of whole simulated machines that lose power anywhere, also against hostile sites, and `e2e.sh` boots the system.
-
-The web version and the tools (`xtask`) are still built by rustc, and so is the system that is on frde.me/os: frde-lang only
-makes x86-64 programs so far. So a change to the system has to compile with both. `k.sh` tells for frde-lang.
+- `d.sh` runs programs with both compilers, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
+  and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
 
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
 
@@ -96,15 +92,7 @@ something from outside. Contracts can't be written on the functions of a trait y
 Next to rustc with the settings of the kernel, on the same Linux computer (2026-12-29): whole pieces of the system's
 work take about 5% longer, and what the app language does about 2% longer. frde-lang looks for every overflow, and rustc doesn't
 there; with that it's 2% slower itself. What only works on many numbers at once is further behind, up to 1.4 times.
-Numbers taken while other work runs on the machine differ by a few percent each time.
-
-```sh
-./os.sh             # build all of it with both, once, and compare
-LIVE=4 ./cmp.sh     # pieces of work of the system, again: rustc and frde-lang take turns
-LIVE=4 ./steps.sh   # steps of the app language
-./s.sh              # small programs
-./pf.sh "layout"    # where the time goes in one, and then ./da.sh step for the code of a function
-```
+Numbers taken while other work runs on the machine differ by a few percent each time. `./prof.sh` shows where a program spends its time.
 
 ## How it compiles
 
@@ -122,15 +110,14 @@ regs, asm      registers and x86-64 machine code
 link           an ELF or EFI file
 ```
 
-The standard library in `std/` is written in frde-lang. `shims/` stands in for two libraries of which the system
-only uses the types.
+The standard library in `std/` is written in frde-lang.
 
 ## What isn't frde-lang
 
-`vault/` is a small library in Rust with the cryptography (rustls and RustCrypto). It was made and tested
+The compiler itself is Rust, and so is the cryptography (`crates/vault`: rustls and RustCrypto). That was made and tested
 to take the same time whatever the secret is, by people who know how, and that depends on the compiler.
 It's linked into the kernel as finished machine code, in the versions that the project's `Cargo.lock` names, which
-`./os check` looks over for known holes. All of the unsafe border to it is in `shims/rustls.frde`.
+`./os check` looks over for known holes. All of the unsafe border to it is in `crates/vault/src/lib.frde`.
 
-The other end of the simulated network is other people's code too, partly C, because a test against ourselves says little.
-For tests that frde-lang compiled, it's a program of its own.
+The other end of the simulated network (`crates/far`) is other people's code too, partly C, because a test against ourselves says little.
+For the tests it's a program of its own.

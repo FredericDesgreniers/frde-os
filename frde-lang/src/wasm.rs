@@ -2,7 +2,8 @@
 //!
 //! Addresses have 64 bits here too, so that everything is as long as elsewhere, and are cut to the 32 that the
 //! memory has right where they are used. What small numbers have above their own bits doesn't mean anything, as in the
-//! registers of x86-64. Every value has a local of its own: `wasm-opt` and the browser look for something better.
+//! registers of x86-64. What is used once is made where it's used, and values that aren't needed at the same time share a
+//! local (`homes`), so that nothing else has to look for something better.
 use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, util::*, whole};
 
 /// The memory for the stack comes first, so that one that is too deep stops the program.

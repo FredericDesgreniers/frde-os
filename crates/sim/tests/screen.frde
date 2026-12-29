@@ -52,7 +52,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
             let all: Vec<&str> = match n {
                 Node::Text(t) => t.spans.iter().map(|s| s.text.as_str()).chain([t.text.as_str()]).collect(),
                 Node::Heading { text } | Node::Badge { text, .. } => vec![text],
-                // Its marks are shown as what they mean, and `markdown.rs` tests that.
+                // Its marks are shown as what they mean, and `markdown.frde` tests that.
                 Node::Markdown { .. } => vec![],
                 Node::Button { label, .. } => vec![label],
                 Node::Input { label, value, placeholder, .. } => vec![label, if value.is_empty() { placeholder } else { value }],

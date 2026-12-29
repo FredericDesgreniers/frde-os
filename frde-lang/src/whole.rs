@@ -86,7 +86,7 @@ pub fn named(name: Sym) -> Gid {
 }
 /// What is marked as a test, with whether it's meant to panic.
 pub fn tests() -> Vec<(u32, bool)> {
-    (0..funcs()).filter(|f| ast::has(func(*f).ast.attrs, sym("test")) && !ast::has(func(*f).ast.attrs, sym("ignore"))).map(|f| (f, ast::has(func(f).ast.attrs, sym("should_panic")))).collect()
+    (0..funcs()).filter(|f| ast::has(func(*f).ast.attrs, sym("test")) && crate::defs::is_tested(func(*f).module) && !ast::has(func(*f).ast.attrs, sym("ignore"))).map(|f| (f, ast::has(func(f).ast.attrs, sym("should_panic")))).collect()
 }
 pub static TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn main_fn() -> Option<u32> {
@@ -172,7 +172,10 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
         if let Ok(n) = std::env::var("FRDE_STEPS") {
             opt::TRACE.set(name(g).strip_prefix(&n).is_some_and(|r| r.is_empty() || r.starts_with('<')));
         }
-        let f = opt::optimise(raw(g), &|h| called[h as usize] == 1, &|h| if at[h as usize] < at[g as usize] { optimised(h) } else { None });
+        // What comes from elsewhere has no place here, and its number can be higher than all that have.
+        let once = |h: Gid| called.get(h as usize) == Some(&1);
+        let ready = |h: Gid| at.get(h as usize).filter(|x| **x < at[g as usize]).and_then(|_| optimised(h));
+        let f = opt::optimise(raw(g), &once, &ready);
         OPTIMISED.put(g, keep(f));
         for h in &callers[g as usize] {
             if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {
