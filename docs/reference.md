@@ -199,21 +199,21 @@ needed to change `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
-## Fir
+## frde-lang
 
-`fir/` has a language of our own in the family of Rust, and its compiler. It builds the kernel and what runs in a web page,
+`frde-lang/` has a language of our own in the family of Rust, and its compiler. It builds the kernel and what runs in a web page,
 for everyone and for editions of your own. `xtask`, the tests and the cryptography are still compiled by rustc.
 
-- Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both. There are four:
+- frde-lang reads the same `.rs` files. Where a `.frde` file is next to one, it takes that one, so change both. There are four:
   what only a processor or Rust's own libraries can say.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
-  makes into one piece that goes into the kernel: `fir/vault`.
-- `./os check` tests the same source as rustc compiles it, and `./os e2e` boots the kernel that Fir made. That the layers and the
-  simulated machines work with Fir too is what `fir/tests.sh`, `fir/sim.sh` and `fir/n.sh` tell. `./os check` doesn't run those yet.
+  makes into one piece that goes into the kernel: `frde-lang/vault`.
+- `./os check` tests the same source as rustc compiles it, and `./os e2e` boots the kernel that frde-lang made. That the layers and the
+  simulated machines work with frde-lang too is what `frde-lang/tests.sh`, `frde-lang/sim.sh` and `frde-lang/n.sh` tell. `./os check` doesn't run those yet.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
-- [Its README](../fir/README.md) has the language, how it's tested and how fast it is.
+- [Its README](../frde-lang/README.md) has the language, how it's tested and how fast it is.
 
 ## Security
 

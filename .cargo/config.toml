@@ -6,8 +6,8 @@ xtask = "run --quiet --profile test -p xtask --"
 [env]
 FRDE_OS_EDITION = { value = "extensions/computer.rs", relative = true }
 
-# For clippy, which looks at the kernel as Rust. What boots is made by `fir/k.sh`, and its cryptography by
-# `fir/vault.sh`, with the same switches.
+# For clippy, which looks at the kernel as Rust. What boots is made by `frde-lang/k.sh`, and its cryptography by
+# `frde-lang/vault.sh`, with the same switches.
 [target.x86_64-unknown-uefi]
 rustflags = [
     # The same source gives the same file, so `./os e2e` can tell what it has seen.

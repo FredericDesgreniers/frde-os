@@ -1,4 +1,4 @@
-//! The internet of `far` for tests that Fir compiled. It hears questions and says answers.
+//! The internet of `far` for tests that frde-lang compiled. It hears questions and says answers.
 use fos_sim::{far::{authority, Far}, pipe::*};
 use std::{collections::BTreeMap, io::{stdin, stdout, Write}};
 

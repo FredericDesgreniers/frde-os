@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{connect::Google, fir, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
+use crate::{connect::Google, lang, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -62,7 +62,7 @@ pub fn build(edition: Option<&str>) -> PathBuf {
         eprintln!("{}: {e}", file.display());
         std::process::exit(2);
     });
-    fir::kernel(&file, false).unwrap_or_else(|e| panic!("{e}"))
+    lang::kernel(&file, false).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The world outside the machine. It outlives power cuts, as the real one would.

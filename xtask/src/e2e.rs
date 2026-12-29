@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, fir, migrate::Image, passed::{each, hash_with, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -87,14 +87,14 @@ pub fn run(only: &[String], landing: bool) {
     }
 }
 
-/// Interrupts save the vector registers, but only their first 128 bits: `interrupt` in `fir/src/emit.rs`, and the case
+/// Interrupts save the vector registers, but only their first 128 bits: `interrupt` in `frde-lang/src/emit.rs`, and the case
 /// `registers`. Whatever uses more could spoil its own results, or keys, whenever an interrupt comes.
 fn no_large_registers(efi: &Path) {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && code.contains("rdrand"), "objdump can't read the kernel");
     if let Some(l) = code.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
-        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in fir/vault.sh:\n{l}");
+        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}");
         std::process::exit(1);
     }
 }
@@ -791,7 +791,7 @@ fn kernel_panic_recovers(m: &mut Machine) {
 
 /// In a kernel of its own, where every interrupt spoils all of them.
 fn interrupts_leave_the_registers(m: &mut Machine) {
-    let kernel = fir::kernel(&vm::root().join("extensions/computer.rs"), true).unwrap_or_else(|e| panic!("{e}"));
+    let kernel = lang::kernel(&vm::root().join("extensions/computer.rs"), true).unwrap_or_else(|e| panic!("{e}"));
     m.install(&kernel);
     m.start();
     m.expect("REGISTERS kept through");

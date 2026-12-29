@@ -1,4 +1,4 @@
 /target
 /run
-/fir/vault/Cargo.lock
-/fir/speed/Cargo.lock
+/frde-lang/vault/Cargo.lock
+/frde-lang/speed/Cargo.lock

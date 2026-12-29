@@ -1,4 +1,4 @@
-//! The instructions that Rust has no words for. `asm.fir` has the same ones for Fir,
+//! The instructions that Rust has no words for. `asm.frde` has the same ones for frde-lang,
 //! so nothing but them belongs here.
 use crate::cpu::{on_interrupt, Pointer, VECTORS};
 use crate::efi::Boot;

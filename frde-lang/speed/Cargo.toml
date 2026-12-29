@@ -1,0 +1,28 @@
+# What the speed of frde-lang is compared with: the same programs, as the kernel is built.
+[package]
+name = "speed"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[[bin]]
+name = "os"
+path = "os.rs"
+
+[[test]]
+name = "steps"
+path = "../target/run/steps.rs"
+
+[dependencies]
+fos-app = { path = "../../crates/app" }
+fos-harness = { path = "../../crates/harness" }
+fos-json = { path = "../../crates/json" }
+fos-log = { path = "../../crates/log" }
+fos-shell = { path = "../../crates/shell" }
+fos-sim = { path = "../../crates/sim" }
+fos-ui = { path = "../../crates/ui" }
+
+[profile.release]
+opt-level = 3
+panic = "abort"

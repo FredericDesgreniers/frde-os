@@ -1,4 +1,4 @@
-//! How a test that Fir compiled and `far` in a program of its own talk to each other.
+//! How a test that frde-lang compiled and `far` in a program of its own talk to each other.
 use std::io::{Read, Result, Write};
 
 pub const NEW: u8 = 0;

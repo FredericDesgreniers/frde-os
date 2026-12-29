@@ -1,6 +1,6 @@
 //! Builds the machine for a web page, into a checkout of the website that shows it,
 //! and puts what is on main on that website.
-use crate::{fir, land::{git, Res}, passed::turn, vm::root};
+use crate::{lang, land::{git, Res}, passed::turn, vm::root};
 use sha1::{Digest, Sha1};
 use std::{fs, path::Path, process::Command, thread, time::Duration};
 
@@ -34,7 +34,7 @@ fn page(name: &str) -> String {
 
 /// The same machine as this one has to be behind it, or they don't understand each other.
 pub fn linked() -> Res<Page> {
-    let program = Command::new("gzip").arg("-9nc").arg(fir::page()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
+    let program = Command::new("gzip").arg("-9nc").arg(lang::page()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
     let (html, worker) = (page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", ""), page("worker.js"));
     let version = version(&[&program, html.as_bytes(), worker.as_bytes()]);
     Ok(Page { html: html.replace("VERSION", &version), worker: worker.replace("VERSION", &version), program, version })
@@ -56,7 +56,7 @@ pub fn build(site: &Path) -> Res<()> {
     if !asked.contains(&format!("const MODEL = {};", model["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
     }
-    let program = fir::page()?;
+    let program = lang::page()?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
     // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.

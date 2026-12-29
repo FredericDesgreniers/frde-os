@@ -1,0 +1,25 @@
+[package]
+name = "frde-lang"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "frde"
+path = "src/main.rs"
+
+[features]
+# Every step of the optimiser is looked over, for whoever changes it.
+sound = []
+# Programs look for themselves whether what was shown to be so is so.
+doubt = []
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+debug = 1
+panic = "abort"
+
+[profile.dev]
+opt-level = 1
+panic = "abort"

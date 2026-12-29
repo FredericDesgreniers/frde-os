@@ -24,7 +24,7 @@ mod rules;
 mod connect;
 mod e2e;
 mod eval;
-mod fir;
+mod lang;
 mod gallery;
 #[cfg(test)]
 mod hostile;

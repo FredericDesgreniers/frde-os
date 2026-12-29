@@ -1,8 +1,8 @@
 //! The internet at the other end of the cable. Its TCP comes from smoltcp and its
 //! TLS from ring and AWS-LC, so our stack is tested against other people's code.
 //!
-//! Fir doesn't compile C, which most of that is, so there it's a program of its own
-//! (`examples/far.rs`) and `far.fir` only talks to it.
+//! frde-lang doesn't compile C, which most of that is, so there it's a program of its own
+//! (`examples/far.rs`) and `far.frde` only talks to it.
 use crate::{net::{pattern, TOKEN}, Rng};
 use fos_json::json;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
