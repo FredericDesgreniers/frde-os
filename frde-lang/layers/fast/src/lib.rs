@@ -572,7 +572,11 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
         f.blocks[b as usize].all = out;
         f.blocks[b as usize].end = end;
     }
-    // Everything has its new name now: a value is always made in a block that came before those that use it.
+    // Loops lead back to what was looked at before everything was known. If one has two starts, of which one just went
+    // away, what comes around is now what was only made after it was asked for.
+    if over.around {
+        over.order.iter().for_each(|b| rename(f, *b, &mut |v| *v = look(&new, *v)));
+    }
     ways(f) | turned | more && over.around
 }
 /// The smaller or the larger one of two fractions.

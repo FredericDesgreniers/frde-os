@@ -1,24 +1,25 @@
 //! Random functions have to do the same before and after they are made fast: random [how many] [first seed].
 //! Each is made in a way that it can't do anything that no function may do, whatever it's given.
+//! `tests/web/random.rs` of the compiler takes the same ones, for what makes instructions of them.
 use frde_base::Span;
 use frde_fast::*;
 use frde_ir::*;
 
-struct Dice(u64);
+pub struct Dice(pub u64);
 impl Dice {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 11
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
-    fn chance(&mut self, percent: usize) -> bool {
+    pub fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
-    fn number(&mut self) -> i64 {
+    pub fn number(&mut self) -> i64 {
         match self.below(5) {
             0 => self.below(4) as i64 - 1,
             1 => 1 << self.below(64),
@@ -30,7 +31,7 @@ impl Dice {
 }
 const INTS: [T; 4] = [T::I8, T::I16, T::I32, T::I64];
 /// How much is behind each address that a function gets, and in each slot.
-const ROOM: u32 = 32;
+pub const ROOM: u32 = 32;
 
 struct Make<'a> {
     d: &'a mut Dice,
@@ -43,6 +44,8 @@ struct Make<'a> {
     /// How many of these functions can be called.
     others: u32,
     left: usize,
+    /// Also fractions, choices between many and more, and with all of it in the result.
+    more: bool,
     /// Where it read or wrote before. What was there is what others like to remember. For one of a list, with the
     /// only type that surely fits there.
     places: Vec<(V, i32, T)>,
@@ -179,7 +182,99 @@ impl Make<'_> {
     fn there(&self) -> (usize, usize) {
         (self.has.len(), self.at.len())
     }
+    /// Fractions only lead to other numbers where all that aren't one are the same.
+    fn fraction(&mut self) {
+        let t = [T::F32, T::F64][self.d.below(2)];
+        let from = self.int();
+        let n = self.any(from);
+        let x = self.put(Op::Conv(Conv::ToF, n), t);
+        let y = self.any(t);
+        use Bin::*;
+        let k = self.d.below(6);
+        let (op, to) = match self.d.below(6) {
+            0 | 1 => (Op::Bin([Add, Sub, Mul, DivS, Min, Max][k], x, y), t),
+            2 => (Op::Un([Un::Neg, Un::Sqrt, Un::Round(0), Un::Round(1), Un::Round(2), Un::Round(3)][k], y), t),
+            3 => (Op::Conv(Conv::ToI, y), [T::I32, T::I64][k % 2]),
+            4 => (Op::Conv(Conv::FtoF, y), if t == T::F32 { T::F64 } else { T::F32 }),
+            _ => (Op::Cmp([Cc::Eq, Cc::Ne, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS][k], x, y), T::I8),
+        };
+        self.put(op, to);
+    }
+    fn other(&mut self) {
+        let t = self.int();
+        let x = self.any(t);
+        match self.d.below(12) {
+            0 if t != T::I8 => { self.put(Op::Un(Un::Swap, x), t); }
+            1 => { self.put(Op::Hide(x), t); }
+            2 | 3 => {
+                let (p, o) = self.place(t);
+                let o = self.f.int(T::I64, o as i64);
+                let p = self.f.add(Op::Bin(Bin::Add, p, o), T::I64);
+                self.f.blocks[self.b].all.push(p);
+                if self.d.chance(50) { self.put(Op::Look(p), t); } else { self.put(Op::Put(p, x), T::No); }
+            }
+            4 if self.d.chance(20) => {
+                let c = self.truth();
+                self.put(Op::Check(c, 4, Span(0)), T::No);
+            }
+            5 => {
+                let (p, q) = (self.at[self.d.below(self.at.len())], self.at[self.d.below(self.at.len())]);
+                let n = self.d.below(ROOM as usize) as u32 + 1;
+                self.put(Op::Copy(p, q, n), T::No);
+            }
+            6 => {
+                // Any numbers, so this often doesn't fit.
+                let (b, s, y) = ([Bin::Add, Bin::Sub, Bin::Mul][self.d.below(3)], self.d.chance(50), self.any(t));
+                if self.d.chance(20) { self.put(Op::Over(b, s, x, y, Span(0)), t); } else { self.put(Op::Spills(b, s, x, y), T::I8); }
+            }
+            7 | 8 => {
+                // Right next to where a product stops fitting.
+                let (n, s) = (sign(self.d.number(), t), self.d.chance(50));
+                let by = self.d.below(3) as i64 - 1;
+                let most = if !s { (cut(-1, t) / cut(n, t).max(1)) as i64 } else {
+                    let end = if self.d.chance(50) { i64::MAX } else { i64::MIN } >> (64 - t.size() * 8);
+                    end.wrapping_div(if n == 0 { 1 } else { n })
+                };
+                let (x, y) = (self.f.int(t, most.wrapping_add(by)), self.f.int(t, n));
+                let (mut x, mut y) = if self.d.chance(50) { (x, y) } else { (y, x) };
+                if self.d.chance(50) {
+                    // Then it isn't known that it's a constant.
+                    (x, y) = (self.put(Op::Hide(x), t), self.put(Op::Hide(y), t));
+                }
+                self.put(Op::Spills(Bin::Mul, s, x, y), T::I8);
+            }
+            _ => self.fraction(),
+        }
+    }
+    /// Puts what was made since then into one number, so that it matters whether it's right.
+    fn mix(&mut self, since: usize) {
+        let sum = self.f.add(Op::Slot(0, 0), T::I64);
+        let by = self.f.int(T::I64, 31);
+        for v in self.has[since.min(self.has.len())..].to_vec() {
+            if self.d.chance(40) {
+                continue;
+            }
+            let t = self.f.t(v);
+            let n = if t.is_float() {
+                // With some of what is behind the point.
+                let much = self.f.int(T::I32, 1024);
+                let much = self.put(Op::Conv(Conv::ToF, much), t);
+                let v = self.put(Op::Bin(Bin::Mul, v, much), t);
+                self.put(Op::Conv(Conv::ToI, v), T::I64)
+            } else if t == T::I64 { v } else {
+                let c = if self.d.chance(50) { Conv::Zero } else { Conv::Sign };
+                self.put(Op::Conv(c, v), T::I64)
+            };
+            let was = self.put(Op::Load(sum, 0), T::I64);
+            let was = self.put(Op::Bin(Bin::Mul, was, by), T::I64);
+            let now = self.put(Op::Bin(Bin::Xor, was, n), T::I64);
+            self.put(Op::Store(sum, 0, now), T::No);
+        }
+    }
     fn step(&mut self) {
+        if self.more && self.d.chance(20) {
+            return self.other();
+        }
         let t = self.int();
         let (x, y) = (self.any(t), self.any(t));
         use Bin::*;
@@ -273,7 +368,11 @@ impl Make<'_> {
                 // Whether what was there still is, is what a caller has to know about a function.
                 let o = self.d.below(ROOM as usize / 8) as i32 * 8;
                 self.put(Op::Load(p, o), T::I64);
-                self.put(Op::Call(self.f.calls.len() as u32 - 1), T::I64);
+                let c = self.put(Op::Call(self.f.calls.len() as u32 - 1), T::I64);
+                if self.more {
+                    self.f.calls.last_mut().unwrap().rets.1 = SECOND;
+                    self.put(Op::Second(c), SECOND);
+                }
                 self.put(Op::Load(p, o), T::I64);
             }
             _ => {
@@ -284,6 +383,13 @@ impl Make<'_> {
         }
     }
     fn some(&mut self, deep: usize) {
+        let had = self.has.len();
+        self.all(deep);
+        if self.more {
+            self.mix(had);
+        }
+    }
+    fn all(&mut self, deep: usize) {
         for _ in 0..self.d.below(6) + 1 {
             if self.left == 0 {
                 return;
@@ -292,6 +398,7 @@ impl Make<'_> {
             match self.d.below(10) {
                 0 if deep > 0 => self.fork(deep - 1),
                 1 if deep > 0 => self.around(deep - 1),
+                2 if deep > 0 && self.more => if self.d.chance(70) { self.choose(deep - 1) } else { self.tangle(deep - 1) },
                 _ => self.step(),
             }
         }
@@ -324,6 +431,53 @@ impl Make<'_> {
         }
         self.at.push(v);
         s
+    }
+    /// One of a few, by a number.
+    fn choose(&mut self, deep: usize) {
+        let (t, u) = (self.int(), self.int());
+        let few = self.f.int(t, 7);
+        let v = self.any(t);
+        // Sometimes near each other, and sometimes far apart.
+        let c = if self.d.chance(70) { self.put(Op::Bin(Bin::And, v, few), t) } else { v };
+        let mut keys: Vec<i64> = (0..1 + self.d.below(7)).map(|k| if self.d.chance(80) { k as i64 } else { sign(self.d.number(), t) }).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let ways: Vec<usize> = (0..keys.len() + 1).map(|_| self.block()).collect();
+        let end = self.block();
+        let to = |k: usize| To::new(ways[k] as B);
+        self.f.blocks[self.b].end = End::Switch(c, keys.iter().enumerate().map(|(k, n)| (*n, to(k))).collect(), to(keys.len()));
+        let n = self.there();
+        for b in ways {
+            self.b = b;
+            self.some(deep);
+            let v = self.any(u);
+            self.f.blocks[self.b].end = End::Goto(To { b: end as B, args: vec![v] });
+            self.forget(n);
+        }
+        let v = self.param(end, u);
+        self.has.push(v);
+        self.b = end;
+    }
+    /// Two that lead to each other, and both can be the first: that's no loop with a start.
+    fn tangle(&mut self, deep: usize) {
+        let c = self.truth();
+        let (a, b, end) = (self.block(), self.block(), self.block());
+        let (zero, one) = (self.f.int(T::I64, 0), self.f.int(T::I64, 1));
+        let most = self.d.below(9) as i64;
+        let most = self.f.int(T::I64, most);
+        self.f.blocks[self.b].end = End::If(c, To { b: a as B, args: vec![zero] }, To { b: b as B, args: vec![zero] });
+        let n = self.there();
+        for (me, next) in [(a, b), (b, a)] {
+            let i = self.param(me, T::I64);
+            self.b = me;
+            self.has.push(i);
+            self.some(deep);
+            let c = self.put(Op::Cmp(Cc::LtU, i, most), T::I8);
+            let i = self.put(Op::Bin(Bin::Add, i, one), T::I64);
+            self.f.blocks[self.b].end = End::If(c, To { b: next as B, args: vec![i] }, To::new(end as B));
+            self.forget(n);
+        }
+        self.b = end;
     }
     /// A loop that counts, so that it's over at some time, and has something else that comes around with it.
     fn around(&mut self, deep: usize) {
@@ -361,10 +515,12 @@ impl Make<'_> {
         self.b = end;
     }
 }
-fn make(d: &mut Dice, others: u32) -> Func {
+/// The second result of those with `more`.
+pub const SECOND: T = T::I16;
+pub fn make(d: &mut Dice, others: u32, more: bool) -> Func {
     // In a short one, what a single step does to memory is all that whoever calls it gets to know.
     let left = if d.chance(30) { 1 + d.below(3) } else { 10 + d.below(60) };
-    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left, places: vec![], kept: NONE, look: false, numbers: vec![], d };
+    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left, more, places: vec![], kept: NONE, look: false, numbers: vec![], d };
     m.block();
     for t in [T::I64, T::I32] {
         let v = m.param(0, t);
@@ -375,6 +531,11 @@ fn make(d: &mut Dice, others: u32) -> Func {
         m.at.push(v);
         m.f.points |= 1 << i;
     }
+    if more {
+        let s = m.f.slot(8, 8);
+        let (v, zero) = (m.f.add(Op::Slot(s, 0), T::I64), m.f.int(T::I64, 0));
+        m.put(Op::Store(v, 0, zero), T::No);
+    }
     let s = m.f.slot(8, 8);
     m.kept = m.f.add(Op::Slot(s, 0), T::I64);
     m.put(Op::Store(m.kept, 0, m.at[0]), T::No);
@@ -384,9 +545,12 @@ fn make(d: &mut Dice, others: u32) -> Func {
         m.room();
     }
     m.some(3);
-    let mut v = m.any(T::I64);
+    let mut v = if more {
+        let sum = m.f.add(Op::Slot(0, 0), T::I64);
+        m.put(Op::Load(sum, 0), T::I64)
+    } else { m.any(T::I64) };
     // Mostly a mistake is only seen if what it's in matters in the end.
-    if m.d.chance(50) {
+    if !more && m.d.chance(50) {
         let few = m.f.int(T::I64, 7);
         for x in m.has.clone().into_iter().rev().take(16) {
             let x = if m.f.t(x) == T::I64 { x } else { m.put(Op::Conv(Conv::Sign, x), T::I64) };
@@ -396,6 +560,11 @@ fn make(d: &mut Dice, others: u32) -> Func {
     }
     m.f.blocks[m.b].end = End::Return(vec![v]);
     m.f.rets = (T::I64, T::No);
+    if more {
+        let w = m.any(SECOND);
+        m.f.blocks[m.b].end = End::Return(vec![v, w]);
+        m.f.rets.1 = SECOND;
+    }
     // Otherwise nearly all of them become a part of whoever calls them.
     if m.d.chance(50) {
         m.f.inline = Inline::Never;
@@ -445,7 +614,7 @@ fn alter(d: &mut Dice, f: &Func) -> Func {
     }
     g
 }
-struct Others<'a>(&'a [&'static Func], u64);
+pub struct Others<'a>(pub &'a [&'static Func], pub u64);
 impl World for Others<'_> {
     fn data(&self, _: Gid) -> Option<&'static Blob> { None }
     fn means(&self, _: Gid) -> Means { Means::Other }
@@ -453,36 +622,88 @@ impl World for Others<'_> {
     fn once(&self, g: Gid) -> bool { self.1 >> g & 1 != 0 }
     fn done(&self, g: Gid) -> Option<&'static Func> { self.0.get(g as usize).copied() }
 }
-type Said = (Result<i64, Stop>, Vec<Vec<u8>>);
-fn try_out(all: &[&'static Func], f: &Func, args: [i64; 2], same: bool) -> Said {
-    let areas = (0..2).map(|k| (0..ROOM as u64).map(|i| (args[0] as u64).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect();
+/// What is behind the addresses at first.
+pub fn before(x: i64) -> Vec<Vec<u8>> {
+    (0..2).map(|k| (0..ROOM as u64).map(|i| (x as u64).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect()
+}
+pub type Said = (Result<[i64; 2], Stop>, Vec<Vec<u8>>);
+pub fn try_out(all: &[&'static Func], f: &Func, args: [i64; 2], same: bool) -> Said {
+    let areas = before(args[0]);
     let code = |g: Gid| all[g as usize];
     let mut e = Eval { code: &code, areas, steps: 200_000 };
     let r = e.run(f, &[args[0], sign(args[1], T::I32), AREA, if same { AREA } else { 2 * AREA }]);
     e.areas.truncate(2);
-    (r.map(|r| r[0]), e.areas)
+    (r, e.areas)
 }
 
-/// `(x & 3) - 4` never fits, so nothing is known of what comes after it. Working out its range went wrong once.
-fn never_fits() {
+/// What random functions only come across after a very long time, or never yet: two parameters, and it's written by hand.
+fn by_hand(make: impl Fn(&mut Func, &mut dyn FnMut(&mut Func, Op, T) -> V, V, V) -> V) -> Func {
     let mut f = Func::new();
     f.blocks.push(Block { params: vec![], all: vec![], end: End::Never, cold: false });
-    let x = f.add(Op::Param(0), T::I64);
-    f.blocks[0].params.push(x);
-    let (three, four, seven, most) = (f.int(T::I64, 3), f.int(T::I64, 4), f.int(T::I64, 7), f.int(T::I64, 100));
-    let mut put = |op, t| { let v = f.add(op, t); f.blocks[0].all.push(v); v };
-    let a = put(Op::Bin(Bin::And, x, three), T::I64);
-    let a = put(Op::Over(Bin::Sub, false, a, four, Span(0)), T::I64);
-    let b = put(Op::Bin(Bin::And, x, seven), T::I64);
-    let c = put(Op::Bin(Bin::Or, a, b), T::I64);
-    put(Op::Bound(c, most, Span(0)), T::No);
-    f.blocks[0].end = End::Return(vec![c]);
-    let g = optimise(f.clone(), &Others(&[], 0));
-    assert_eq!(try_out(&[], &g, [5, 5], false).0, Err(Stop::Check));
+    let (x, y) = (f.add(Op::Param(0), T::I64), f.add(Op::Param(1), T::I32));
+    f.blocks[0].params = vec![x, y];
+    let mut put = |f: &mut Func, op, t| { let v = f.add(op, t); f.blocks[0].all.push(v); v };
+    let r = make(&mut f, &mut put, x, y);
+    f.blocks[0].end = End::Return(vec![r]);
+    f.rets = (T::I64, T::No);
+    sound(&f).unwrap();
+    f
+}
+fn rare() {
+    let check = |f: &Func, x: i64| {
+        let g = optimise(f.clone(), &Others(&[], 0));
+        let (want, is) = (try_out(&[], f, [x, 5], false), try_out(&[], &g, [x, 5], false));
+        assert!(want == is, "with {x}: {want:?} became {is:?}\n{f}\nbecame\n{g}");
+        want.0
+    };
+    // `(x & 3) - 4` never fits, so nothing is known of what comes after it. Working out its range went wrong once.
+    let f = by_hand(|f, put, x, _| {
+        let (three, four, seven, most) = (f.int(T::I64, 3), f.int(T::I64, 4), f.int(T::I64, 7), f.int(T::I64, 100));
+        let a = put(f, Op::Bin(Bin::And, x, three), T::I64);
+        let a = put(f, Op::Over(Bin::Sub, false, a, four, Span(0)), T::I64);
+        let b = put(f, Op::Bin(Bin::And, x, seven), T::I64);
+        let c = put(f, Op::Bin(Bin::Or, a, b), T::I64);
+        put(f, Op::Bound(c, most, Span(0)), T::No);
+        c
+    });
+    assert_eq!(check(&f, 5), Err(Stop::Check));
+    // What is left after dividing by three can be two, so this is written over what is read after it.
+    let f = by_hand(|f, put, x, _| {
+        let s = f.slot(24, 8);
+        let (p, three, eight, six) = (f.add(Op::Slot(s, 0), T::I64), f.int(T::I64, 3), f.int(T::I64, 8), f.int(T::I64, 6));
+        (0..3).for_each(|k| drop(put(f, Op::Store(p, k * 8, six), T::No)));
+        let k = put(f, Op::Bin(Bin::RemU, x, three), T::I64);
+        let k = put(f, Op::Bin(Bin::Mul, k, eight), T::I64);
+        let q = put(f, Op::Bin(Bin::Add, p, k), T::I64);
+        put(f, Op::Store(q, 0, x), T::No);
+        put(f, Op::Load(p, 16), T::I64)
+    });
+    assert_eq!(check(&f, 20), Ok([20, 0]));
+    // It's copied from the one or the other, and then one of them is over: it can't be read there any more.
+    let f = by_hand(|f, put, x, _| {
+        let slots: Vec<V> = (0..3).map(|_| { let s = f.slot(32, 8); f.add(Op::Slot(s, 0), T::I64) }).collect();
+        for k in 0..8 {
+            put(f, Op::Store(slots[k / 4], k as i32 % 4 * 8, x), T::No);
+        }
+        let ten = f.int(T::I64, 10);
+        let c = put(f, Op::Cmp(Cc::LtU, x, ten), T::I8);
+        let p = put(f, Op::Select(c, slots[0], slots[1]), T::I64);
+        put(f, Op::Copy(slots[2], p, 32), T::No);
+        put(f, Op::Done(0), T::No);
+        let v = put(f, Op::Load(slots[2], 16), T::I64);
+        // Without this, it would be taken out of memory altogether.
+        let (three, eight) = (f.int(T::I64, 3), f.int(T::I64, 8));
+        let k = put(f, Op::Bin(Bin::And, x, three), T::I64);
+        let k = put(f, Op::Bin(Bin::Mul, k, eight), T::I64);
+        let q = put(f, Op::Bin(Bin::Add, slots[2], k), T::I64);
+        let w = put(f, Op::Load(q, 0), T::I64);
+        put(f, Op::Bin(Bin::Xor, v, w), T::I64)
+    });
+    assert_eq!(check(&f, 5), Ok([0, 0]));
 }
 
 fn main() {
-    never_fits();
+    rare();
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u64>().unwrap());
     let (n, first) = (args.next().unwrap_or(2000), args.next().unwrap_or(1));
     let (mut returned, mut stopped, mut long, mut before, mut after, mut calls) = (0, 0, 0, 0, 0, 0);
@@ -490,9 +711,10 @@ fn main() {
         let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         (0..4).for_each(|_| { d.next(); });
         // Some that call those before them.
+        let more = d.chance(50);
         let (mut raw, mut fast): (Vec<&'static Func>, Vec<&'static Func>) = (vec![], vec![]);
         for k in 0..1 + d.below(3) as u32 {
-            let f = make(&mut d, k);
+            let f = make(&mut d, k, more);
             sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
             let (twin, other, call) = (f.clone(), alter(&mut d, &f), |a, b| a == b);
             assert!(mark(&f) == mark(&twin) && same(&f, &twin, &call), "seed {seed}: it isn't the same as itself");

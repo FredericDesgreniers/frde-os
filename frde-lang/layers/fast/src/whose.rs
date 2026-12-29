@@ -205,7 +205,7 @@ impl Whose {
         }
         if let Op::Done(s) = f.op(i) {
             // Where others know of it, an address from elsewhere can lead there too.
-            return r == s || self.kept.get(s as usize) != Some(&false) && r >= OUT && !matches!(f.op(base(f, q)), Op::Global(..));
+            return r == s || self.kept.get(s as usize) != Some(&false) && r >= ANY && !matches!(f.op(base(f, q)), Op::Global(..));
         }
         let Op::Call(c) = f.op(i) else {
             // A slot that others don't know of can still be what this is about.

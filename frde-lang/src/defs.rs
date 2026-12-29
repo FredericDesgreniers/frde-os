@@ -466,7 +466,8 @@ static FEATURES: RwLock<Vec<(u32, Ls<Sym>)>> = RwLock::new(Vec::new());
 static USES: OnceLock<Map<u32, Vec<Sym>>> = OnceLock::new();
 /// The crates that say `#![no_std]`. `std` is only there where they ask for it with `extern crate`.
 static NO_STD: RwLock<Vec<u32>> = RwLock::new(Vec::new());
-fn use_features(m: u32) {
+/// `cfg` is about the crate that is read, and that's another one each time.
+pub fn use_features(m: u32) {
     let root = module(m).root;
     crate::parse::with_features(FEATURES.read().unwrap().iter().find(|f| f.0 == root).map_or(&[], |f| f.1));
 }

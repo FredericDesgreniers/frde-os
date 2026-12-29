@@ -38,7 +38,7 @@ mod regs;
 mod run;
 mod tree;
 mod ty;
-mod wasm;
+pub mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
 use {frde_base as util, frde_fast as opt, frde_ir as ir};
