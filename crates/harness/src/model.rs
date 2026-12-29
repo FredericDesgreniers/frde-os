@@ -101,7 +101,13 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         "plan": turn.map(|t| t.plan.as_str()).filter(|p| !p.is_empty()),
         "results": turn.map_or(Vec::new(), results),
         "chat": state.chat.iter().rev().take(MAX_CHAT).rev()
-            .map(|c| json!({"from": c.from, "text": cut(&c.text, PREVIEW), "seconds_ago": ago(c.at)})).collect::<Vec<_>>(),
+            .map(|c| {
+                let mut text = cut(&c.text, PREVIEW);
+                if c.earlier > 0 {
+                    text += &format!(" ({} earlier from this app, which history has)", c.earlier);
+                }
+                json!({"from": c.from, "text": text, "seconds_ago": ago(c.at)})
+            }).collect::<Vec<_>>(),
         // Not through a prompt, so the chat doesn't have it.
         "by_hand": state.acts.iter()
             .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),

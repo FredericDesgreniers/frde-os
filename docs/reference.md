@@ -295,7 +295,7 @@ The page fills the screen, and the agent is a layer on top of it.
   Enter in an input goes to the next one, and from the last one it presses the main button.
   If what had the focus is gone, Tab goes on from there.
 - Home and End go to the start and the end of a page, unless there is a text for them to move in.
-- Click the pill to type in it. The button at its end, a click on what it just said,
+- Click the pill to type in it. The button at its end, a click on what the agent just said,
   or Ctrl+K (also Cmd+K in a web page) opens the whole conversation, with every screen at its top. The button,
   Ctrl+K, Esc or a click beside it closes it, and so does asking for something. A swipe down does
   too: on the names at its top, on the prompt, beside it, or on its words once they are at their start.
@@ -543,7 +543,9 @@ const actions = {
 - **`watch: true`** waits for news for as long as it takes. It's only for addresses that start with
   `t3://`. A newer one with the same `tag` takes its place, a broken connection is made again without
   the app hearing of it, and news comes at most 4 times a second.
-- **`os({do: "notice", text})`** tells you something above the pill, wherever you are.
+- **`os({do: "notice", text})`** tells you something above the pill, wherever you are. A press on it
+  opens the app. The conversation has only the latest notice of each app, as one small line
+  that also leads there, so an app should show by itself what it has to say. History has all of them.
 - **What an agent sees of it.** A request isn't over while an app still waits for an answer
   that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
   and sees what the page says, so that it notices an error that the app only shows.

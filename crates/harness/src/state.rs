@@ -454,6 +454,12 @@ pub struct ChatItem {
     /// The request that this is about, if it's one.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
+    /// The app whose news this is. Each has only its latest here.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// How much news of that app this took the place of.
+    #[json(default)]
+    pub earlier: u64,
 }
 
 /// Something the person did directly, not by asking the agent.
@@ -919,10 +925,31 @@ impl State {
     }
 
     fn put_in_chat(&mut self, turn: Option<u64>, from: Chat, text: String) {
-        self.chat.push_back(ChatItem { at: self.now, from, text, turn });
+        self.add_to_chat(ChatItem { at: self.now, from, text, turn, app: None, earlier: 0 });
+    }
+
+    fn add_to_chat(&mut self, item: ChatItem) {
+        self.chat.push_back(item);
         while self.chat.len() > CHAT_KEPT {
             self.chat.pop_front();
         }
+    }
+
+    /// An app has news. That takes the place of what it said before, because the app itself shows
+    /// all of it. An app that says a lot would otherwise push out what people and agents said.
+    fn hear_of(&mut self, app: &str, text: &str) {
+        let text = format!("{app}: {text}");
+        let whose = app.len() + 2;
+        let mut earlier = 0u64;
+        self.chat.retain(|c| {
+            // Older versions kept all of it, and only its first words say whose it is.
+            let theirs = c.app.as_deref() == Some(app) || c.app.is_none() && c.from == Chat::System && c.text.starts_with(&text[..whose]);
+            if theirs {
+                earlier = earlier.saturating_add(c.earlier).saturating_add(1);
+            }
+            !theirs
+        });
+        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(app.into()), earlier });
     }
 
     /// Fold one event in. Never fails: whatever is in the log already happened,
@@ -1116,10 +1143,10 @@ impl State {
                 self.screens.insert(ev.screen, Screen { open: Some(name.clone()), opened_at: self.events });
                 self.signal(json!({"type": "open", "name": name}));
             }
-            Body::Noticed { text } => self.say(Chat::System, match &ev.by {
-                Actor::View { name } | Actor::Press { view: name } => format!("{name}: {text}"),
-                _ => text.clone(),
-            }),
+            Body::Noticed { text } => match &ev.by {
+                Actor::View { name } | Actor::Press { view: name } => self.hear_of(name, text),
+                _ => self.say(Chat::System, text.clone()),
+            },
             Body::ViewClosed => {
                 self.screens.insert(ev.screen, Screen { open: None, opened_at: self.events });
             }
