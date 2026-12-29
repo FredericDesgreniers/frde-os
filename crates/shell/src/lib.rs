@@ -327,6 +327,8 @@ pub struct Shell {
     /// What `over_page` was at the last step, and so what is drawn. What the agent says finds its
     /// place only after the page is drawn, and drawing twice has to look the same.
     over_was: i32,
+    /// The same of what stays there, because a picture must not change what the next one looks like.
+    kept_was: i32,
     hand: Hand,
     /// How far a phone's keyboard lifts what is at the bottom, on its way as the keyboard is.
     covered: Ease,
@@ -440,6 +442,7 @@ impl Shell {
             over: Lit::default(),
             pressed: Lit::default(),
             over_was: 0,
+            kept_was: 0,
             hand: Hand::default(),
             covered: Ease::default(),
             seen_open: opened_at(state, screen),
@@ -1490,7 +1493,8 @@ impl Shell {
             (self.covered.spring(ms, PACE), self.night.spring(ms, NIGHT_MS), self.scroll.step(ms, GLIDE_MS) | self.pull.spring(ms, PULL_MS))
         };
         let over = self.over_page();
-        let over = core::mem::replace(&mut self.over_was, over) != over;
+        let kept = self.kept_free();
+        let over = (core::mem::replace(&mut self.over_was, over) != over) | (core::mem::replace(&mut self.kept_was, kept) != kept);
         if covered || over {
             self.keep_in_reach();
         }
@@ -1878,7 +1882,7 @@ impl Shell {
     /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go.
     fn way_to_end(&self) -> Rect {
         let follows = matches!(&self.tree, Node::Frame(f) if !f.follow.is_empty());
-        let far = self.ends_page() - self.scroll.target() > END_FAR;
+        let far = self.most_scroll(self.covered.target() + self.kept_was) - self.scroll.target() > END_FAR;
         match self.seated.end(self.look[6]) {
             Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.wall.1 .0.w + self.scene.side.map_or(0, |to| self.content.x + to) - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
             _ => Rect::default(),

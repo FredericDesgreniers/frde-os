@@ -335,6 +335,8 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
 #[test] fn random_input_a() { random_input(0..60, false) }
 #[test] fn random_input_d() { random_input(0..24, true) }
 #[test] fn random_input_b() { random_input(60..120, false) }
+// These once left something behind: what turned as the conversation opened, and the button that leads to the end.
+#[test] fn random_input_e() { [3069, 4015, 3011, 3043, 4039, 4073].into_iter().for_each(|n| { random_inputs(n..n + 1, true); }) }
 // Seed 575 once changed a page that was still coming in.
 #[test] fn random_input_c() { random_input(560..620, false) }
 
@@ -4805,9 +4807,22 @@ fn what_turns() {
     assert!((24..=26).contains(&again), "one turn takes {again} pictures");
     let moved = (0..(W * H) as usize).filter(|i| frames.iter().any(|f| f[*i] != frames[0][*i])).count();
     assert!((100..2 * 22 * 22).contains(&moved), "{moved} pixels");
+    // Also while the conversation opens, behind which the page is out of focus.
+    d.key(Key::Agent);
+    for _ in 0..12 {
+        d.draw();
+        d.shell.glide(50);
+        d.shell.draw_moved(d.rt.state(), &mut Canvas::new(&mut d.px, W, H, W as usize), &mut d.fonts);
+        let part = d.px.clone();
+        d.shell.forget();
+        assert!(d.draw() == part);
+    }
+    d.key(Key::Esc);
     d.shell.calm(true);
-    d.shell.glide(10);
-    d.draw();
+    for _ in 0..100 {
+        d.shell.glide(100);
+        d.draw();
+    }
     assert!((0..200).filter(|_| d.shell.glide(10)).count() <= 4, "but for the caret");
 }
 

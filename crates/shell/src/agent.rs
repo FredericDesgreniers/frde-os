@@ -604,7 +604,8 @@ impl Agent {
 
     /// Whether one of these is behind this layer, or its shadow.
     pub fn is_near(&self, all: &[Rect]) -> bool {
-        self.glass.opened > 0 || all.iter().any(|r| !r.intersect(&self.glass.covers).is_empty())
+        // Once it opens, all of the page is behind it.
+        self.open || self.opened.get() > 0 || self.glass.opened > 0 || all.iter().any(|r| !r.intersect(&self.glass.covers).is_empty())
     }
 
     /// Whether it's what the pointer is on, and not the page.
