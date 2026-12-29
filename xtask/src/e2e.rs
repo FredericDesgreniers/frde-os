@@ -630,6 +630,11 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
     // More than fits in one piece on the way.
     m.type_line("/get http://10.0.2.100/large");
     m.expect("wrote 10.0.2.100/large (60000 B)");
+    // All of it together is more than the way to the relay holds at once, which is about 200 KB on Linux.
+    for n in 1..9 {
+        m.type_line(&format!("/get http://10.0.2.100/large more{n}"));
+        m.expect(&format!("wrote more{n} (60000 B)"));
+    }
     let page = Page { html: "the page".into(), worker: String::new(), program: vec![], version: "1".into() };
     let address = viewer::start(m, page, Some(0)).unwrap();
     let (port, key) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
@@ -640,6 +645,12 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
 
     let mut e = Elsewhere::new(port, &path);
     assert!(e.until("everything", |s| s.files.contains_key("10.0.2.100/large")));
+    // Not only when the relay happens to be quick.
+    for _ in 0..10 {
+        assert!(Elsewhere::new(port, &path).until("everything, each time", |s| s.files.contains_key("more8")));
+    }
+    let mut e = Elsewhere::new(port, &path);
+    assert!(e.until("everything", |s| s.files.contains_key("more8")));
     e.type_line("/write there x");
     assert!(e.until("what it wrote", |s| s.files.contains_key("there")));
     m.expect("user      wrote there");
