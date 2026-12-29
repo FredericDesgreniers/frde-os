@@ -11,6 +11,8 @@ extern "fir" {
     pub fn is_copy<T>() -> bool;
     /// A clone of it is the same bytes.
     pub fn is_plain<T: ?Sized>() -> bool;
+    /// Whether two are the same if and only if the number that each of them is is.
+    pub fn is_easy<T: ?Sized>() -> bool;
     pub fn type_name<T: ?Sized>() -> &static str;
     pub fn type_id<T: ?Sized>() -> u64;
     pub fn drop_in_place<T: ?Sized>(p: *mut T);

@@ -145,6 +145,19 @@ pub fn is_plain(t: Ty) -> bool {
     b
 }
 
+/// Whether two of them are the same when one number is: it is one, or it's a choice of names that is compared the usual way.
+pub fn is_easy(t: Ty) -> bool {
+    match *t {
+        Kind::Int(i) => i.size() <= 8,
+        Kind::Bool | Kind::Char => true,
+        Kind::Adt(a, _) => {
+            let it = adt(a);
+            it.shape == Shape::Enum && field_types(a).iter().all(|f| f.is_empty()) && it.attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym.str() == "PartialEq"))
+        }
+        _ => false,
+    }
+}
+
 /// What a call of a function by its name comes to.
 #[derive(Clone, Copy, Debug)]
 pub enum Reach {

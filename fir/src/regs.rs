@@ -536,7 +536,7 @@ impl Bits {
 fn sink(f: &mut Func) {
     let mut last = vec![NONE; f.all.len()];
     for b in 0..f.blocks.len() {
-        if f.blocks[b].params.is_empty() || f.blocks[b].all.len() > 400 {
+        if f.blocks[b].all.len() > 400 {
             continue;
         }
         let all = &f.blocks[b].all;

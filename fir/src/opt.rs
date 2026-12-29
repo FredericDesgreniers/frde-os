@@ -877,6 +877,108 @@ const SMALL: usize = 40;
 const WANTED: usize = 120;
 const LARGEST: usize = 12_000;
 
+/// Numbers that lie next to each other and are compared at the same time are compared as one.
+fn beside(f: &mut Func) -> bool {
+    let mut uses = vec![0u32; f.all.len()];
+    let mut home = vec![NONE; f.all.len()];
+    let order = f.order();
+    for b in &order {
+        let x = &f.blocks[*b as usize];
+        x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
+        x.all.iter().for_each(|i| f.uses(*i, &mut |v| uses[v as usize] += 1));
+        x.end.uses(&mut |v| uses[v as usize] += 1);
+    }
+    let mut more = false;
+    // Where each one is, and how much was written before it.
+    let mut at = vec![(0u32, 0u32); f.all.len()];
+    for b in &order {
+        let mut wrote = 0;
+        for (k, i) in f.blocks[*b as usize].all.iter().enumerate() {
+            at[*i as usize] = (k as u32, wrote);
+            wrote += matches!(f.op(*i), Op::Store(..) | Op::Put(..) | Op::Copy(..) | Op::Move(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::Done(_) | Op::Look(_)) as u32;
+        }
+        let ands: Vec<V> = f.blocks[*b as usize].all.iter().rev().copied().filter(|i| matches!(f.op(*i), Op::Bin(Bin::And, x, _) if matches!(f.op(x), Op::Bin(Bin::And, ..) | Op::Cmp(..)))).collect();
+        let mut seen: Set<V> = Set::default();
+        for top in ands {
+            if seen.contains(&top) {
+                continue;
+            }
+            // Everything that has to be so.
+            let (mut todo, mut all) = (vec![top], vec![]);
+            while let Some(v) = todo.pop() {
+                if let Op::Bin(Bin::And, x, y) = f.op(v) {
+                    if v == top || uses[v as usize] == 1 && home[v as usize] == *b {
+                        seen.insert(v);
+                        todo.extend([x, y]);
+                        continue;
+                    }
+                }
+                all.push(v);
+            }
+            // Where each comparison reads: the address, the place there, how much, and what it's compared with.
+            let read = |f: &Func, v: V| match f.op(v) {
+                Op::Load(p, o) if home[v as usize] == *b && uses[v as usize] == 1 && !f.t(v).is_float() => Some((p, o)),
+                _ => None,
+            };
+            let mut parts: Vec<(V, i32, u64, V, V)> = vec![];
+            for v in &all {
+                if let Op::Cmp(Cc::Eq, x, y) = f.op(*v) {
+                    if home[*v as usize] == *b && uses[*v as usize] == 1 {
+                        let (x, y) = if read(f, x).is_some() { (x, y) } else { (y, x) };
+                        if let Some((p, o)) = read(f, x) {
+                            parts.push((p, o, f.t(x).size(), y, *v));
+                        }
+                    }
+                }
+            }
+            parts.sort_by_key(|p| (p.0, p.1));
+            let Some(w) = parts.windows(2).find(|w| {
+                let ((p, o, s, x, _), (q, r, t, y, _)) = (w[0], w[1]);
+                let there = |v: V| at[if let Op::Cmp(_, x, y) = f.op(v) { if read(f, x).is_some() { x } else { y } } else { v } as usize].1;
+                let known = |v: V| f.as_int(v).is_some() || home[v as usize] != *b && home[v as usize] != NONE;
+                p == q && s == t && s < 8 && o as i64 + s as i64 == r as i64 && there(w[0].4) == there(w[1].4)
+                    && match (read(f, x), read(f, y)) {
+                        (Some((p, o)), Some((q, r))) => p == q && o as i64 + s as i64 == r as i64 && at[x as usize].1 == there(w[0].4) && at[y as usize].1 == there(w[0].4),
+                        _ => known(x) && known(y),
+                    }
+            }).map(|w| [w[0], w[1]]) else { continue };
+            let ((p, o, s, x, c), (_, _, _, y, d)) = (w[0], w[1]);
+            let t = T::int(s * 2);
+            let mut new = vec![];
+            let mut put = |f: &mut Func, mut op: Op, t: T| f.simple(&mut op, t).unwrap_or_else(|| {
+                let v = f.add(op, t);
+                new.push(v);
+                v
+            });
+            let one = put(f, Op::Load(p, o), t);
+            let other = if let Some((q, r)) = read(f, x) { put(f, Op::Load(q, r), t) } else {
+                let (x, y) = (put(f, Op::Conv(Conv::Zero, x), t), put(f, Op::Conv(Conv::Zero, y), t));
+                let by = f.int(t, s as i64 * 8);
+                let y = put(f, Op::Bin(Bin::Shl, y, by), t);
+                put(f, Op::Bin(Bin::Or, x, y), t)
+            };
+            // At the last of what is read, where all of it is known to be there.
+            let last = [c, d].into_iter().flat_map(|c| if let Op::Cmp(_, x, y) = f.op(c) { [x, y] } else { [c, c] }).filter(|v| home[*v as usize] == *b).max_by_key(|v| at[*v as usize].0).unwrap();
+            // The one that is needed last asks for both, and the other one doesn't ask anything any more.
+            let l = std::mem::take(&mut f.blocks[*b as usize].all);
+            let user = |f: &Func, c: V| l.iter().position(|i| matches!(f.op(*i), Op::Bin(Bin::And, x, y) if x == c || y == c)).unwrap();
+            let (c, d) = if user(f, c) > user(f, d) { (d, c) } else { (c, d) };
+            let sure = f.int(T::I8, 1);
+            f.change(l[user(f, c)], &mut |v| if *v == c { *v = sure });
+            f.all[d as usize].op = Op::Cmp(Cc::Eq, one, other);
+            let mut l: Vec<V> = l.into_iter().filter(|v| *v != c && *v != d).collect();
+            let k = l.iter().position(|v| *v == last).unwrap() + 1;
+            new.push(d);
+            l.splice(k..k, new);
+            f.blocks[*b as usize].all = l;
+            more = true;
+            // The places have changed.
+            break;
+        }
+    }
+    more
+}
+
 /// Comparisons the way the processor does them best. Last of all, because everything before this
 /// looks for them the way `simple` puts them.
 fn ask(f: &mut Func) -> bool {
@@ -980,6 +1082,14 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         }
         trace("promoted again", &f);
     }
+    for _ in 0..8 {
+        if !beside(&mut f) {
+            break;
+        }
+        round(&mut f);
+        sweep(&mut f);
+        trace("side by side", &f);
+    }
     if crate::loops::turn(&mut f) {
         crate::promote::promote(&mut f);
         trace("turned", &f);
@@ -1027,6 +1137,12 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
             trace("promoted once more", &f);
             round(&mut f);
             sweep(&mut f);
+        }
+        if crate::loops::turn(&mut f) {
+            crate::promote::promote(&mut f);
+            round(&mut f);
+            sweep(&mut f);
+            trace("turned again", &f);
         }
         trace("threaded again", &f);
     }

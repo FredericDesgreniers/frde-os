@@ -1022,7 +1022,14 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     if v.fields.all().is_empty() && !is_struct {
                         continue;
                     }
-                    let each: Vec<String> = v.fields.all().iter().map(|f| format!("*a_{0} == *b_{0}", plain(f.name.sym))).collect();
+                    let all = v.fields.all();
+                    let mut each: Vec<String> = all.iter().map(|f| format!("*a_{0} == *b_{0}", plain(f.name.sym))).collect();
+                    if (2..=6).contains(&all.len()) {
+                        // Numbers all at once: to find out one by one takes longer, when nobody can guess which one differs.
+                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(Node::Ty(f.ty)); format!("unsafe {{ ::std::intrinsics::is_easy::<{t}>() }}") }).collect();
+                        let now: Vec<String> = each.iter().zip(&easy).map(|(e, k)| format!("(!{k} || {e})")).collect();
+                        each = std::iter::once(format!("({})", now.join(" & "))).chain(each.iter().zip(&easy).map(|(e, k)| format!("({k} || {e})"))).collect();
+                    }
                     out!("({}, {}) => {},", pattern(path, &v.fields, "a_"), pattern(path, &v.fields, "b_"), if each.is_empty() { "true".into() } else { each.join(" && ") });
                 }
                 if !is_struct && variants.len() > 1 {
