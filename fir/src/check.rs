@@ -1132,6 +1132,7 @@ impl<'a> Check<'a> {
                     _ => Nothing,
                 };
                 let x = self.expr(a, of);
+                let x = of.ty().and_then(|t| self.cx_try(x, t)).unwrap_or(x);
                 let n = if let ExprKind::Under = n.kind { self.cx.fresh() } else { self.scope().number(n) };
                 if !matches!(a.kind, ExprKind::Const(_) | ExprKind::Path(_)) && *n != Kind::Const(1) && *n != Kind::Const(0) {
                     self.cx.need(Pred::Trait(t_copy(), list(&[x.ty])), at);

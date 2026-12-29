@@ -533,7 +533,8 @@ fn least(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op, T)> {
     (f.t(p).is_float() && ((a, b) == (p, q) || (a, b) == (q, p))).then(|| (k, Op::Bin(if less { Bin::Min } else { Bin::Max }, a, b), f.t(p)))
 }
 /// Bits of a fraction that are looked at as a whole number, and then as a fraction again, stay where they are.
-pub fn masks(f: &mut Func) {
+pub fn masks(f: &mut Func) -> bool {
+    let mut more = false;
     fn make(f: &mut Func, x: V, t: T, deep: u32, new: &mut Vec<V>) -> Option<(V, bool)> {
         match f.op(x) {
             Op::Int(n) => Some((f.int(t, n), false)),
@@ -554,6 +555,7 @@ pub fn masks(f: &mut Func) {
             if let (Op::Conv(Conv::Bits, x), true) = (f.op(i), f.t(i).is_float()) {
                 let mut new = vec![];
                 if let (Op::Bin(..), Some((v, true))) = (f.op(x), make(f, x, f.t(i), 3, &mut new)) {
+                    more = true;
                     f.all[i as usize].op = f.op(v);
                     new.pop();
                     let n = new.len();
@@ -564,6 +566,7 @@ pub fn masks(f: &mut Func) {
             k += 1;
         }
     }
+    more
 }
 fn same_way(a: &To, b: &To) -> bool {
     a.b == b.b && a.args == b.args
@@ -1036,6 +1039,8 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
     trace("inlined", &f);
     crate::promote::promote(&mut f);
     trace("promoted", &f);
+    // A round that found nothing doesn't have to be there again before something else has changed.
+    let mut stale = true;
     for _ in 0..6 {
         f.never_ends();
         let more = round(&mut f);
@@ -1048,6 +1053,7 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         let more = more | crate::copies::forward(&mut f);
         trace("copied less", &f);
         if !(crate::promote::promote(&mut f) | more) {
+            stale = false;
             break;
         }
         trace("promoted again", &f);
@@ -1056,24 +1062,27 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         if !beside(&mut f) {
             break;
         }
-        round(&mut f);
+        stale = round(&mut f);
         sweep(&mut f);
         trace("side by side", &f);
     }
     if crate::loops::turn(&mut f) {
         crate::promote::promote(&mut f);
+        stale = true;
         trace("turned", &f);
     }
     for i in 0..3 {
-        round(&mut f);
-        sweep(&mut f);
+        if std::mem::replace(&mut stale, false) {
+            stale = round(&mut f);
+            sweep(&mut f);
+        }
         if i < 2 && (crate::loops::unroll(&mut f) | crate::loops::unfold(&mut f)) {
             trace("unrolled", &f);
             crate::promote::promote(&mut f);
             round(&mut f);
             sweep(&mut f);
             crate::promote::promote(&mut f);
-            round(&mut f);
+            stale = round(&mut f);
             sweep(&mut f);
             trace("after unrolling", &f);
         }
@@ -1082,6 +1091,7 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         if !(crate::loops::before(&mut f) | more) {
             break;
         }
+        stale = true;
         trace("before loops", &f);
     }
     for _ in 0..2 {
@@ -1089,15 +1099,17 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
             break;
         }
         trace("proven", &f);
-        round(&mut f);
+        stale = round(&mut f);
         sweep(&mut f);
-        crate::loops::before(&mut f);
-        round(&mut f);
-        sweep(&mut f);
+        if crate::loops::before(&mut f) || stale {
+            stale = round(&mut f);
+            sweep(&mut f);
+        }
         trace("after proofs", &f);
     }
     if crate::loops::choose(&mut f, true) {
         trace("flags", &f);
+        stale = true;
         round(&mut f);
         sweep(&mut f);
         trace("flags are known", &f);
@@ -1116,11 +1128,11 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         }
         trace("threaded again", &f);
     }
-    masks(&mut f);
-    crate::loops::ranges(&mut f);
-    round(&mut f);
-    sweep(&mut f);
-    trace("ranges", &f);
+    if masks(&mut f) | crate::loops::ranges(&mut f) | stale {
+        round(&mut f);
+        sweep(&mut f);
+        trace("ranges", &f);
+    }
     for _ in 0..3 {
         if !crate::loops::choose(&mut f, false) {
             break;

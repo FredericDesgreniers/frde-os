@@ -277,7 +277,9 @@ impl Parser {
             let g = self.group()?;
             self.attr(g, &mut head, &mut there)?;
         }
-        Ok((keep_all(head), self.items()?))
+        // A file can leave itself out. Then its module is still there, with nothing in it.
+        let items = self.items()?;
+        Ok((keep_all(head), if there { items } else { vec![] }))
     }
     pub fn items(&mut self) -> R<Vec<Item>> {
         let mut out = vec![];
@@ -1298,9 +1300,13 @@ impl Parser {
         let place = self.blocks.len();
         self.blocks.push((keep(Block { stmts: &[], last: None, items: &[], span, end: span }), self.inside.last().copied()));
         self.inside.push(place);
+        // What was left out declares nothing either.
+        let mut gone = None;
         while !self.is(P::RBrace) && !self.done() {
+            self.blocks.truncate(gone.unwrap_or(usize::MAX));
             let from = self.at;
             let (attrs, there) = self.attrs()?;
+            gone = (!there).then_some(self.blocks.len());
             // What was left out leaves the expression before it as the last one.
             let before = if there { None } else { last };
             if let (true, Some(e)) = (there, last.take()) {
@@ -1371,6 +1377,7 @@ impl Parser {
                 return self.fail("`;` or `}`");
             }
         }
+        self.blocks.truncate(gone.unwrap_or(usize::MAX));
         let end = self.span();
         self.inside.pop();
         self.no_struct = no_struct;

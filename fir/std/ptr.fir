@@ -1,5 +1,9 @@
 use crate::{intrinsics as i, fmt};
 #[inline]
+pub const fn from_ref<T: ?Sized>(v: &T) -> *const T { v }
+#[inline]
+pub const fn from_mut<T: ?Sized>(v: &mut T) -> *mut T { v }
+#[inline]
 pub const fn null<T>() -> *const T { 0usize as *const T }
 #[inline]
 pub const fn null_mut<T>() -> *mut T { 0usize as *mut T }

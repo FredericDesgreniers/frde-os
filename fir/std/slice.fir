@@ -104,6 +104,9 @@ impl<T> [T] {
     #[inline] pub fn as_chunks_mut<const N: usize>(&mut self) -> (&mut [[T; N]], &mut [T]) { let n = self.len() / N; let p = self.as_mut_ptr() as *mut [T; N]; (unsafe { from_raw_parts_mut(p, n) }, &mut self[n * N..]) }
     #[inline] pub fn array_windows<const N: usize>(&self) -> ArrayWindows<T, N> { ArrayWindows { s: self } }
     pub fn rchunks(&self, n: usize) -> RChunks<T> { assert!(n != 0); RChunks { s: self, n } }
+    pub fn rchunks_exact(&self, n: usize) -> RChunks<T> { assert!(n != 0); self[self.len() % n..].rchunks(n) }
+    pub fn rchunks_mut(&mut self, n: usize) -> RChunksMut<T> { assert!(n != 0); RChunksMut { s: self, n } }
+    pub fn rchunks_exact_mut(&mut self, n: usize) -> RChunksMut<T> { assert!(n != 0); let rest = self.len() % n; self[rest..].rchunks_mut(n) }
     pub fn chunk_by<F: FnMut(&T, &T) -> bool>(&self, f: F) -> ChunkBy<T, F> { ChunkBy { s: self, f } }
     pub fn split<F: FnMut(&T) -> bool>(&self, f: F) -> Split<T, F> { Split { s: Some(self), f } }
     pub fn split_inclusive<F: FnMut(&T) -> bool>(&self, f: F) -> SplitInclusive<T, F> { SplitInclusive { s: self, f } }
@@ -410,6 +413,8 @@ impl<T> DoubleEndedIterator for Chunks<T> { fn next_back(&mut self) -> Option<&[
 impl<T> ExactSizeIterator for Chunks<T> {}
 pub struct RChunks<T> { s: &[T], n: usize }
 impl<T> Iterator for RChunks<T> { type Item = &[T]; fn next(&mut self) -> Option<&[T]> { if self.s.is_empty() { return None } let (a, b) = self.s.split_at(self.s.len().saturating_sub(self.n)); self.s = a; Some(b) } }
+pub struct RChunksMut<T> { s: &mut [T], n: usize }
+impl<T> Iterator for RChunksMut<T> { type Item = &mut [T]; fn next(&mut self) -> Option<&mut [T]> { let s = crate::mem::take(&mut self.s); if s.is_empty() { return None } let at = s.len().saturating_sub(self.n); let (a, b) = s.split_at_mut(at); self.s = a; Some(b) } }
 pub struct ChunksExact<T> { s: &[T], rest: &[T], n: usize }
 impl<'a, T> ChunksExact<'a, T> { pub fn remainder(&self) -> &'a [T] { self.rest } }
 impl<T> Iterator for ChunksExact<T> { type Item = &[T]; #[inline] fn nth(&mut self, k: usize) -> Option<&[T]> { let n = k.saturating_mul(self.n).min(self.s.len()); self.s = &self.s[n..]; self.next() } #[inline] fn next(&mut self) -> Option<&[T]> { if self.s.len() < self.n { return None } let (a, b) = self.s.split_at(self.n); self.s = b; Some(a) } fn size_hint(&self) -> (usize, Option<usize>) { let n = self.s.len() / self.n; (n, Some(n)) } }

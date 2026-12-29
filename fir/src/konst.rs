@@ -1,5 +1,5 @@
 //! Numbers that types need, such as the length of an array, before anything can run.
-use crate::{ast::{BinOp, Expr, ExprKind, Lit, Path, L}, defs::*, ty::*, util::*};
+use crate::{ast::{BinOp, Expr, ExprKind, GArg, Lit, Path, L}, defs::*, ty::*, util::*};
 
 /// The length of something, or another number that fits in where it's asked for.
 pub fn number(s: &Scope, e: L<Expr>) -> Result<i128, Span> {
@@ -142,11 +142,35 @@ pub fn number_as(s: &Scope, e: L<Expr>, like: Option<Int>) -> Result<i128, Span>
             }
             bad
         }
+        ExprKind::Call(f, []) => {
+            let ExprKind::Path(p) = f.kind else { return bad };
+            let last = p.segs.last().unwrap();
+            match (last.name.sym.str(), last.args.map(|a| a.args)) {
+                ("size_of" | "align_of", Some([GArg::Ty(t)])) => match (*s.ty(t), last.name.sym.str()) {
+                    (Kind::Array(e, n), "size_of") => match (size(e), *n) {
+                        (Some(e), Kind::Const(n)) => n.checked_mul(e).ok_or(f.span),
+                        _ => bad,
+                    },
+                    (t, _) => size(mk(t)).ok_or(e.span),
+                },
+                _ => bad,
+            }
+        }
         ExprKind::Method(a, m, []) if m.name.sym.str() == "trailing_zeros" => match number(s, a)? {
             0 => bad,
             v => Ok(v.trailing_zeros() as i128),
         },
         _ => bad,
+    }
+}
+/// How much memory one takes, for those where that isn't up to the compiler. It starts at a multiple of the same number.
+fn size(t: Ty) -> Option<i128> {
+    match *t {
+        Kind::Int(i) => Some(i.size() as i128),
+        Kind::Float(n) => Some(n as i128 / 8),
+        Kind::Bool => Some(1),
+        Kind::Char => Some(4),
+        _ => None,
     }
 }
 fn block(s: &Scope, b: L<crate::ast::Block>, like: Option<Int>) -> Result<i128, Span> {

@@ -43,6 +43,7 @@ impl<T> Vec<T> {
         self.cap = need;
         Ok(())
     }
+    pub fn try_reserve_exact(&mut self, more: usize) -> Result<(), TryReserveError> { self.try_reserve(more) }
     pub fn shrink_to_fit(&mut self) { if self.cap > self.len && mem::size_of::<T>() != 0 { self.set_room(self.len) } }
     pub fn shrink_to(&mut self, n: usize) { if self.cap > n.max(self.len) && mem::size_of::<T>() != 0 { self.set_room(n.max(self.len)) } }
     #[inline] pub const fn len(&self) -> usize { self.len }

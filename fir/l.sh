@@ -3,7 +3,7 @@
 cd "$(dirname "$0")"; C=../crates; R=$(ls -d ~/.cargo/registry/src/*/)
 a="fos_json_derive=std/json_derive.fir"
 want=$1; shift
-for l in json log:adler2,miniz_oxide map:libm ui:core_maths,ttf_parser,hashbrown,fontdue app harness net:rustls,getrandom effects link t3 shell kernel; do
+for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app harness net:rustls,getrandom effects link t3 shell kernel; do
   d=${l#*:}; n=${l%%:*}
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
     case $x in
@@ -11,6 +11,8 @@ for l in json log:adler2,miniz_oxide map:libm ui:core_maths,ttf_parser,hashbrown
       adler2) a="$a adler2=$R/adler2-2.0.1/src/lib.rs";;
       miniz_oxide) a="$a miniz_oxide=$R/miniz_oxide-0.9.1/src/lib.rs:with-alloc";;
       rustls|getrandom) a="$a $x=shims/$x.fir";;
+      zune_core) a="$a zune_core=$R/zune-core-0.5.6/src/lib.rs";;
+      zune_jpeg) a="$a zune_jpeg=$R/zune-jpeg-0.5.19/src/lib.rs:scaled";;
       core_maths) a="$a core_maths=$R/core_maths-0.1.1/src/lib.rs";;
       libm) a="$a libm=$R/libm-0.2.16/src/lib.rs";;
       ttf_parser) a="$a ttf_parser=$(ls -d $R/ttf-parser-*/ | tail -1)src/lib.rs:no-std-float,opentype-layout,apple-layout,variable-fonts,glyph-names";;
