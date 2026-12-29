@@ -1,6 +1,8 @@
-//! What code costs, for the tests that play the enemy. Also used by those in `sim`.
+//! What code costs, for the tests that play the enemy. Also used by those in `sim` and `json`.
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::arch::x86_syscall;
 use std::cell::Cell;
+use std::rt::COPIED;
 
 /// Counts what each thread has in use, to see that no code can take all of it.
 struct Counted;
@@ -29,26 +31,63 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static MEMORY: Counted = Counted;
 
-/// The most nanoseconds that a step of code may take, whatever it does.
-pub const STEP: u64 = 200;
+/// The most that a step of code may cost, whatever it does, in what `worked` counts.
+pub const STEP: u64 = 1500;
+/// The same for nearly all code. Only a few things cost more.
+pub const USUAL: u64 = 800;
+/// What even a slow computer does in a second, in the same.
+pub const SECOND: u64 = 7_500_000_000;
 
-/// Nanoseconds that this thread has worked. Unlike a clock, it doesn't matter to
-/// this how busy the computer is with other things.
+/// How much this thread has worked: the instructions of the processor, and three for each byte that single ones
+/// copied or filled. That's about what it takes from slow memory. Unlike time, it's the same however busy the computer
+/// is, and on fast and slow cores. What Linux does for us isn't in it.
 pub fn worked() -> u64 {
-    #[repr(C)]
-    struct Time(i64, i64);
-    extern "C" {
-        fn clock_gettime(clock: i32, to: *mut Time) -> i32;
-    }
-    const THREAD_CPUTIME: i32 = 3;
-    let mut t = Time(0, 0);
-    // SAFETY: this is the function's signature on 64-bit Linux, and `t` is ours.
-    assert_eq!(unsafe { clock_gettime(THREAD_CPUTIME, &mut t) }, 0);
-    t.0 as u64 * 1_000_000_000 + t.1 as u64
+    let read = |counter: &i64| {
+        let mut n = 0u64;
+        // SAFETY: it writes the eight bytes of `n`.
+        let got = unsafe { x86_syscall(0, *counter as u64, &raw mut n as usize as u64, 8, 0, 0, 0) };
+        assert_eq!(got, 8, "the processor stopped counting instructions, because something else uses its counters");
+        n
+    };
+    COUNTERS.with(|all| all.iter().map(read).sum::<u64>()) + 3 * COPIED.get()
+}
+thread_local! {
+    static COUNTERS: Vec<i64> = counters();
+}
+
+/// One that counts the instructions of this thread, for each kind of core: a counter stands still on the other kind.
+fn counters() -> Vec<i64> {
+    let kinds: Vec<u64> = ["/sys/devices/cpu_core/type\0", "/sys/devices/cpu_atom/type\0"].into_iter().filter_map(number).collect();
+    let open = |kind: &u64| {
+        // `perf_event_attr`: its size, "instructions" of this kind, and that it always counts, but only the program itself.
+        let mut wanted = [0u64; 16];
+        (wanted[0], wanted[1], wanted[5]) = (128 << 32, kind << 32 | 1, 1 << 2 | 1 << 5 | 1 << 6);
+        // SAFETY: `perf_event_open` only reads `wanted`, which is as long as it says.
+        let counter = unsafe { x86_syscall(298, wanted.as_ptr() as usize as u64, 0, !0, !0, 0, 0) };
+        assert!(counter >= 0, "this test counts instructions, and Linux doesn't let it (error {}). It needs a processor that can, \
+            which many virtual machines don't have, and at most 2 in /proc/sys/kernel/perf_event_paranoid", -counter);
+        counter
+    };
+    if kinds.is_empty() { vec![open(&0)] } else { kinds.iter().map(open).collect() }
+}
+
+/// The number in this file, if it's there. Not with `std`'s files, because `./os check` runs whatever uses those
+/// every time, and which cores there are makes no difference to what passes.
+fn number(path: &str) -> Option<u64> {
+    let mut text = [0u8; 8];
+    // SAFETY: the path ends with a zero, and no more is read than there is room for.
+    let n = unsafe {
+        let file = x86_syscall(2, path.as_ptr() as usize as u64, 0, 0, 0, 0, 0);
+        if file < 0 { return None }
+        let n = x86_syscall(0, file as u64, text.as_mut_ptr() as usize as u64, 8, 0, 0, 0);
+        x86_syscall(3, file as u64, 0, 0, 0, 0, 0);
+        n
+    };
+    Some(std::str::from_utf8(&text[..n as usize]).unwrap().trim().parse().unwrap())
 }
 
 /// Bytes that this thread has in use now.
-#[allow(dead_code, reason = "only one of those who include this needs it")]
+#[allow(dead_code, reason = "not all of those who include this need it")]
 pub fn held() -> isize {
     USED.get()
 }

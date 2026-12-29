@@ -6,8 +6,12 @@ use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Arc,
+    },
     thread,
+    time::Instant,
 };
 
 /// The exact content of these files, as one name.
@@ -103,6 +107,40 @@ pub fn turn(what: &str, landing: bool) -> Turn {
     turn_at(&shared().join(format!("frde-os-{what}.lock")), what, landing)
 }
 
+/// All files of this checkout, as one name. Not what is made from them.
+pub fn here() -> String {
+    let list = git(&root(), &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).expect("a git repo");
+    let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
+    hash_with(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &list)
+}
+
+/// Remember that with these files, everything was built and fine. It's next to what was built, so that both go away together.
+pub fn is_fine(here: &str) {
+    fs::write(fine(), here).unwrap();
+}
+fn fine() -> PathBuf {
+    root().join("target/fine")
+}
+
+/// The right to use the whole computer for building. What builds side by side in one checkout has it together, until the
+/// last of it is done. There is none, and nothing to wait for, if nothing changed since all was fine: then everything is
+/// still looked at, but little is built.
+///
+/// Nobody may ask for this who has a turn that others wait for while they have this one, such as the one for tests.
+#[must_use]
+pub fn to_build(landing: bool) -> Option<Arc<Turn>> {
+    to_build_at(&fine(), &here(), &shared().join("frde-os-build.lock"), landing)
+}
+
+fn to_build_at(fine: &Path, here: &str, lock: &Path, landing: bool) -> Option<Arc<Turn>> {
+    if fs::read_to_string(fine).is_ok_and(|f| f == here) {
+        return None;
+    }
+    // What is there won't be from those files any more.
+    let _ = fs::remove_file(fine);
+    Some(Arc::new(turn_at(lock, "build", landing)))
+}
+
 fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
     let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let turn = Turn { file: open(path), first: open(&path.with_extension("first.lock")), what: what.into(), landing };
@@ -116,6 +154,12 @@ impl Turn {
             return;
         }
         println!("waiting for another checkout to finish: {}", self.what);
+        let since = Instant::now();
+        self.wait();
+        println!("our turn after {} s: {}", since.elapsed().as_secs(), self.what);
+    }
+
+    fn wait(&self) {
         if self.landing {
             self.first.lock().unwrap();
             self.file.lock().unwrap();
@@ -265,6 +309,38 @@ mod tests {
         fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 
+    /// The parts of one check build side by side. They have one turn together, so none of them waits for another.
+    #[test]
+    fn building_is_one_turn_for_all_parts() {
+        let dir = std::env::temp_dir().join(format!("fos-build-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (fine, lock) = (dir.join("fine"), dir.join("lock"));
+        let mine = to_build_at(&fine, "new", &lock, false);
+        let parts = [mine.clone(), mine.clone()];
+        drop(mine);
+        let (send, came) = std::sync::mpsc::channel();
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _turn = to_build_at(&dir.join("other"), "new", &lock, false).unwrap();
+                send.send(()).unwrap();
+            });
+            for part in parts {
+                assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
+                drop(part);
+            }
+            came.recv().unwrap();
+        });
+        // Where nothing changed since all was fine, nobody waits, also not for one who has the turn.
+        let other = turn_at(&lock, "build", true);
+        fs::write(&fine, "same").unwrap();
+        assert!(to_build_at(&fine, "same", &lock, false).is_none());
+        // After anything else was built there, it isn't the same any more.
+        drop(other);
+        assert!(to_build_at(&fine, "changed", &lock, false).is_some());
+        assert!(to_build_at(&fine, "same", &lock, false).is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// It goes before those who waited longer, and between two things of whoever has the turn.
     #[test]
     fn a_landing_goes_first() {
@@ -274,7 +350,7 @@ mod tests {
         let until = |done: &dyn Fn() -> bool| {
             let start = std::time::Instant::now();
             while !done() {
-                assert!(start.elapsed() < Duration::from_secs(20), "stuck after {:?}", said.lock().unwrap());
+                assert!(start.elapsed() < crate::vm::STUCK, "stuck after {:?}", said.lock().unwrap());
                 thread::sleep(Duration::from_millis(5));
             }
         };
