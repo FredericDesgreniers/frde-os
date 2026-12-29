@@ -170,6 +170,9 @@ fn build_kept(env: &Env, cx: &mut Infer, me: u32, e: E) -> Body {
 
 // ---- What closures take along ----
 
+/// Marks a local from around the closure, as long as it isn't known where the closure has it.
+const OUTER: u32 = 1 << 31;
+
 struct Taker<'a> {
     c: &'a Checked,
     cx: &'a mut Infer,
@@ -761,7 +764,6 @@ impl<'a> Build<'a> {
     }
     /// Locals from around a closure are what it holds.
     fn found(&mut self, p: Place) -> Place {
-        const OUTER: u32 = 1 << 31;
         if p.local & OUTER == 0 {
             return p;
         }
@@ -770,8 +772,13 @@ impl<'a> Build<'a> {
         let all = &self.env.captures[me];
         let at = all.iter().position(|c| c.local == n && c.path.len() <= p.path.len() && c.path.iter().zip(p.path).all(|(a, b)| a.0 == b.0));
         let Some(at) = at else {
+            // Only parts of it were taken along. A pattern is about to say which.
+            if all.iter().any(|c| c.local == n && c.path.len() > p.path.len() && c.path.iter().zip(p.path).all(|(a, b)| a.0 == b.0)) {
+                return p;
+            }
             // Something that is never used can still be mentioned.
-            let l = self.local(self.env.checked.locals[n as usize].ty, Span(0));
+            let t = self.ty(self.env.checked.locals[n as usize].ty);
+            let l = self.local(t, Span(0));
             return Place { local: l, path: p.path };
         };
         let c = all[at];
@@ -1763,19 +1770,31 @@ impl<'a> Build<'a> {
         });
         let Some(g) = guard else { return self.goto(to) };
         // Where to go on was found out before the condition, so it can't change that.
-        let known = !t.of.path.is_empty() || self.vars[t.of.local as usize].name.is_some();
-        let still = (known && c.binds.iter().all(|b| b.1 != Some(true))).then(|| {
-            let ty = self.place_ty(t.of).refer(false);
-            let l = Place::of(self.local(ty, g.span));
-            self.set(l, Rv::Ref(false, t.of), g.span);
-            (l, ty)
-        });
+        let known = t.of.local & OUTER != 0 || !t.of.path.is_empty() || self.vars[t.of.local as usize].name.is_some();
+        // A closure may have taken only parts of it along.
+        let of: Vec<Place> = if !known || c.binds.iter().any(|b| b.1 == Some(true)) {
+            vec![]
+        } else if t.of.local & OUTER != 0 {
+            let all = self.env.captures[self.me as usize - 1].clone();
+            all.iter().filter(|c| c.local | OUTER == t.of.local).map(|c| self.found(Place { local: t.of.local, path: c.path })).collect()
+        } else {
+            vec![t.of]
+        };
+        let still: Vec<(Place, Ty)> = of
+            .into_iter()
+            .map(|of| {
+                let ty = self.place_ty(of).refer(false);
+                let l = Place::of(self.local(ty, g.span));
+                self.set(l, Rv::Ref(false, of), g.span);
+                (l, ty)
+            })
+            .collect();
         let (yes, no) = (self.block(), self.block());
         self.cond(g, yes, no);
         self.lent.truncate(lent);
         for b in [no, yes] {
             self.at = b;
-            if let Some((l, ty)) = still {
+            for &(l, ty) in &still {
                 let end = self.local(ty, g.span);
                 self.set(Place::of(end), Rv::Use(Val::Copy(l)), g.span);
             }
@@ -1829,7 +1848,7 @@ impl<'a> Build<'a> {
                         }
                         _ => p,
                     };
-                    let more: Vec<(Place, Pt)> = l.iter().map(|(n, q)| (base.field(*n, self.ty(q.ty)), *q)).collect();
+                    let more: Vec<(Place, Pt)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
                     c.tests.splice(i..=i, more);
                 }
                 PK::Slice(a, rest, b) => {
@@ -1911,7 +1930,7 @@ impl<'a> Build<'a> {
             let ty = self.ty(c.tests[i].1.ty);
             let _ = a;
             let base = p.to(Pj::Variant(v), ty);
-            let more: Vec<(Place, Pt)> = l.iter().map(|(n, q)| (base.field(*n, self.ty(q.ty)), *q)).collect();
+            let more: Vec<(Place, Pt)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
             c.tests.splice(i..=i, more);
         }
         Some(c)

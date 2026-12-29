@@ -7,7 +7,7 @@ unsafe impl<T: Sync> Sync for Vec<T> {}
 
 /// Room for `new` values instead of `old`, with what was there still there.
 unsafe fn resize(p: *mut u8, size: usize, align: usize, old: usize, new: usize) -> *mut u8 {
-    let l = match size.checked_mul(new) { Some(s) if s <= isize::MAX as usize - 15 => Layout::from_size_align_unchecked(s, align), _ => panic!("capacity overflow") };
+    let l = match size.checked_mul(new) { Some(s) if s <= isize::MAX as usize - 15 => Layout::from_size_align_unchecked(s, align), _ => alloc::no_room() };
     let had = Layout::from_size_align_unchecked(size * old, align);
     if l.size() == 0 { alloc::free(p, had); return align as *mut u8 }
     if had.size() == 0 { return alloc::must(l) }
@@ -23,7 +23,7 @@ impl<T> Vec<T> {
     #[cold]
     fn grow(&mut self, more: usize) {
         if mem::size_of::<T>() == 0 { self.cap = usize::MAX; return }
-        let need = match self.len.checked_add(more) { Some(n) => n, None => panic!("capacity overflow") };
+        let need = match self.len.checked_add(more) { Some(n) => n, None => alloc::no_room() };
         let least = if mem::size_of::<T>() == 1 { 8 } else if mem::size_of::<T>() <= 1024 { 4 } else { 1 };
         self.set_room(need.max(self.cap.saturating_mul(2)).max(least));
     }

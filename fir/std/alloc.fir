@@ -33,9 +33,14 @@ extern "fir" {
 #[inline] pub unsafe fn dealloc(p: *mut u8, l: Layout) { the_dealloc(p, l.size, l.align) }
 #[inline] pub unsafe fn realloc(p: *mut u8, l: Layout, n: usize) -> *mut u8 { the_realloc(p, l.size, l.align, n) }
 #[cold]
+#[lang = "no_memory"]
 pub fn handle_alloc_error(l: Layout) -> ! { panic!("memory allocation of {} bytes failed", l.size) }
 /// Memory for this, or an end to the program. Nothing takes no memory.
 #[inline]
+/// More was asked for than there can ever be.
+#[cold]
+#[lang = "no_room"]
+pub(crate) fn no_room() -> ! { panic!("capacity overflow") }
 pub(crate) unsafe fn must(l: Layout) -> *mut u8 { if l.size == 0 { return l.align as *mut u8 } let p = alloc(l); if p.is_null() { handle_alloc_error(l) } p }
 #[inline]
 pub(crate) unsafe fn free(p: *mut u8, l: Layout) { if l.size != 0 { dealloc(p, l) } }

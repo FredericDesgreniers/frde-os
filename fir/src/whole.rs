@@ -214,3 +214,79 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
     }
     out
 }
+
+/// Functions that have to be shown not to fail, also those that nobody calls yet.
+pub fn to_prove() -> Vec<Gid> {
+    (0..funcs()).filter(|f| func(*f).ast.prove && fn_generics(*f).names.is_empty()).map(|f| code(Inst::Fn(f, &[]))).collect()
+}
+/// Complains about every `prove fn` in which something is left that could fail, given what it asks for.
+/// Running out of memory or stack, and never being done, are not looked at.
+pub fn check_proofs(all: &[Gid]) {
+    let mut seen = Map::default();
+    for g in all {
+        let Global::Code(Inst::Fn(f, _)) = get(*g) else { continue };
+        let it = func(f);
+        if !it.ast.prove {
+            continue;
+        }
+        if let Some((at, what)) = fails(*g, &mut seen) {
+            let name = it.name.sym.str().trim_end_matches('\'');
+            error(at, format!("it isn't clear that {what}, which `{name}` has to be proven for"));
+        }
+    }
+}
+/// What could still go wrong in this, or in what it calls.
+fn fails(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Span, &'static str)> {
+    if let Some(r) = seen.get(&g) {
+        return *r;
+    }
+    // One that calls itself is fine if nothing else is wrong with it.
+    seen.insert(g, None);
+    let r = find(g, seen);
+    seen.insert(g, r);
+    r
+}
+fn find(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Span, &'static str)> {
+    let Global::Code(i) = get(g) else { return Some((Span(0), "what comes from elsewhere works")) };
+    if let Inst::Fn(f, _) = i {
+        if func(f).lang.is_some_and(|l| matches!(l.str(), "no_memory" | "no_room")) {
+            return None;
+        }
+    }
+    let f = optimised(g)?;
+    for i in f.blocks.iter().flat_map(|b| &b.all) {
+        match f.op(*i) {
+            Op::Check(_, SURE, _) => {}
+            Op::Check(_, what, at) => {
+                return Some((
+                    at,
+                    match what {
+                        0 => "this is in bounds",
+                        4 | 5 => "this isn't divided by zero",
+                        7 => "this shift fits",
+                        _ => "this fits",
+                    },
+                ))
+            }
+            Op::Bound(.., at) => return Some((at, "this is in bounds")),
+            Op::Over(.., at) => return Some((at, "this fits")),
+            Op::Call(n) => {
+                let c = &f.calls[n as usize];
+                let there = match c.to {
+                    Callee::Global(h) => fails(h, seen),
+                    Callee::Ptr(_) => Some((c.at, "whatever is called here works")),
+                };
+                if let Some(r) = there {
+                    // What stops the program is told where it's called.
+                    return Some(if c.never { (c.at, "this never happens") } else { r });
+                }
+                let stops = matches!(c.to, Callee::Global(h) if matches!(get(h), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some_and(|l| matches!(l.str(), "no_memory" | "no_room"))));
+                if c.never && !stops {
+                    return Some((c.at, "this never happens"));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}

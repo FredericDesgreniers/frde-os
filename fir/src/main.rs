@@ -5,6 +5,7 @@ mod ast;
 mod borrow;
 mod build;
 mod check;
+mod contract;
 mod flow;
 mod globals;
 mod defs;
@@ -128,12 +129,16 @@ fn run() {
     clock.lap("build");
     stop_if_failed();
     let roots = whole::roots();
-    let all = whole::needed(&roots);
+    let mut all = roots.clone();
+    all.extend(whole::to_prove());
+    let all = whole::needed(&all);
     if clock.1 {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     stop_if_failed();
-    let all = whole::optimise(&all, &roots);
+    let left = whole::optimise(&all, &roots);
+    whole::check_proofs(&all);
+    let all = left;
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&all)));
     }

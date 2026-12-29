@@ -1,6 +1,8 @@
 //! Tokens to a tree.
 use crate::{
     ast::*,
+    contract::Contract,
+    mac::tokens_text,
     lex::{Token, P, T},
     util::*,
 };
@@ -57,13 +59,19 @@ pub struct Parser {
     pub rust: bool,
     /// A `{` after a path begins a block here.
     no_struct: bool,
+    /// The functions here belong to a type.
+    member: bool,
 }
 
 const END: Token = Token { t: T::Eof, sym: Sym(0), ctx: 0, span: Span(0) };
 
 impl Parser {
     pub fn new(toks: Ls<Token>, rust: bool) -> Parser {
-        Parser { toks, at: 0, blocks: vec![], inside: vec![], rust, no_struct: false }
+        Parser { toks, at: 0, blocks: vec![], inside: vec![], rust, no_struct: false, member: false }
+    }
+    /// For what stands in an `impl`.
+    pub fn member(toks: Ls<Token>, rust: bool) -> Parser {
+        Parser { member: true, ..Parser::new(toks, rust) }
     }
     pub fn tok(&self) -> Token {
         self.toks.get(self.at).copied().unwrap_or(Token { span: self.span(), ..END })
@@ -88,7 +96,7 @@ impl Parser {
     pub fn is(&self, p: P) -> bool {
         self.tok().t == T::P(p)
     }
-    fn is_ahead(&self, n: usize, p: P) -> bool {
+    pub fn is_ahead(&self, n: usize, p: P) -> bool {
         self.ahead(n).t == T::P(p)
     }
     pub fn is_kw(&self, k: Sym) -> bool {
@@ -326,7 +334,7 @@ impl Parser {
         let mut n = 0;
         loop {
             let t = self.ahead(n);
-            if t.t == T::Ident && (t.sym == kw::const_ || t.sym == kw::unsafe_ || t.sym == kw::extern_ || t.sym == kw::safe) || n > 0 && t.t == T::Str {
+            if t.t == T::Ident && (t.sym == kw::const_ || t.sym == kw::unsafe_ || t.sym == kw::extern_ || t.sym == kw::safe || t.sym == kw::prove) || n > 0 && t.t == T::Str {
                 n += 1;
             } else {
                 break;
@@ -416,7 +424,10 @@ impl Parser {
                     (None, first)
                 };
                 self.wheres(&mut generics)?;
-                let items = self.members()?;
+                let was = std::mem::replace(&mut self.member, true);
+                let items = self.members();
+                self.member = was;
+                let items = items?;
                 item(nothing, ItemKind::Impl(keep(Impl { generics, of, negative, is_unsafe, ty, items })))
             }
             kw::const_ | kw::static_ => {
@@ -550,9 +561,10 @@ impl Parser {
         Ok(if named { Fields::Named(out) } else { Fields::Tuple(out) })
     }
     fn function(&mut self, attrs: Attrs) -> R<L<Fn>> {
-        let (mut is_unsafe, mut abi) = (false, None);
+        let (mut is_unsafe, mut abi, mut prove) = (false, None, false);
         loop {
             match self.bump().sym {
+                kw::prove => prove = true,
                 kw::unsafe_ => is_unsafe = true,
                 kw::extern_ => abi = Some(self.abi()),
                 kw::fn_ => break,
@@ -586,6 +598,7 @@ impl Parser {
         }
         let ret = if self.eat(P::Arrow) { Some(self.ty()?) } else { None };
         self.wheres(&mut generics)?;
+        let contract = self.contract()?;
         let body = if self.eat(P::Semi) {
             None
         } else {
@@ -595,7 +608,78 @@ impl Parser {
                 Ok(Expr { kind: ExprKind::Block(b, None), span })
             })?)
         };
-        Ok(keep(Fn { attrs, name, generics, params: keep_all(params), has_self, ret, body, is_unsafe, abi }))
+        let f = Fn { attrs, name, generics, params: keep_all(params), has_self, ret, body, is_unsafe, abi, parts: &[], role: Role::Plain, prove };
+        Ok(keep(if contract.asks.is_empty() && contract.promises.is_empty() { f } else { contract.split(f, self.member, self.rust)? }))
+    }
+    fn contract(&mut self) -> R<Contract> {
+        let mut c = Contract::default();
+        loop {
+            if self.eat_kw(kw::requires) {
+                c.asks.extend(self.conditions()?);
+            } else if self.eat_kw(kw::ensures) {
+                let mut name = None;
+                if self.eat(P::Or) {
+                    name = Some(&*keep(self.pat_one()?));
+                    self.expect(P::Or)?;
+                }
+                let from = self.at;
+                self.conditions()?;
+                // What was so before is worked out on its own.
+                let toks = self.since(from);
+                let mut called = None;
+                if let Some(Pat { kind: PatKind::Bind { by_ref: None, name: n, sub: None, .. }, .. }) = name {
+                    (called, name) = (Some(*n), None);
+                }
+                let inner = crate::contract::before(toks, called, &mut c.old);
+                for (toks, _) in &c.old[c.read..] {
+                    let mut p = Parser::new(toks, self.rust);
+                    c.before.push((keep(p.expr()?), tokens_text(toks)));
+                    if p.tok().t != T::Eof {
+                        return p.fail("the end of `old`");
+                    }
+                }
+                c.read = c.old.len();
+                let mut p = Parser::new(inner, self.rust);
+                let all = p.conditions()?;
+                // The parts of the result get their names once, for all of it.
+                let all = if name.is_none() {
+                    all
+                } else {
+                    let text = tokens_text(toks);
+                    all.into_iter().reduce(|(a, _), (b, t)| (&*keep(Expr { kind: ExprKind::And(a, b), span: a.span }), t)).into_iter().map(|a| (a.0, text.clone())).collect()
+                };
+                c.promises.extend(all.into_iter().map(|w| (name, w)));
+            } else {
+                return Ok(c);
+            }
+        }
+    }
+    /// What has to be so, up to the body. What is joined with `&&` is looked at one by one.
+    fn conditions(&mut self) -> R<Vec<(L<Expr>, String)>> {
+        let mut out = vec![];
+        loop {
+            let from = self.at;
+            let e = self.cond()?;
+            let text = tokens_text(self.since(from));
+            let mut todo = vec![e];
+            while let Some(e) = todo.pop() {
+                match e.kind {
+                    ExprKind::And(a, b) if !has_let(a) && !has_let(b) => todo.extend([*b, *a]),
+                    _ => out.push((&*keep(e), text.clone())),
+                }
+            }
+            if !self.eat(P::Comma) || self.is(P::LBrace) || self.is(P::Semi) || self.is_kw(kw::requires) || self.is_kw(kw::ensures) {
+                return Ok(out);
+            }
+        }
+    }
+    /// What is so each time that a loop comes around, as code that looks.
+    fn invariant(&mut self) -> R<Vec<Stmt>> {
+        let span = self.span();
+        if !self.eat_kw(kw::invariant) {
+            return Ok(vec![]);
+        }
+        crate::contract::looks(&self.conditions()?, "this loop needs", span, self.rust)
     }
     fn self_param(&mut self) -> R<Option<Param>> {
         let from = self.at;
@@ -624,7 +708,9 @@ impl Parser {
     pub fn body(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Body>> {
         let outer = (std::mem::take(&mut self.blocks), std::mem::take(&mut self.inside));
         let no_struct = std::mem::replace(&mut self.no_struct, false);
+        let member = std::mem::replace(&mut self.member, false);
         let expr = f(self);
+        self.member = member;
         self.no_struct = no_struct;
         let blocks = std::mem::replace(&mut self.blocks, outer.0);
         self.inside = outer.1;
@@ -1735,11 +1821,18 @@ impl Parser {
             _ if self.is(P::LBrace) => ExprKind::Block(self.block()?, label),
             kw::loop_ => {
                 self.at += 1;
-                ExprKind::Loop(self.block()?, label)
+                let looks = self.invariant()?;
+                ExprKind::Loop(before(looks, self.block()?), label)
             }
             kw::while_ => {
                 self.at += 1;
-                let c = self.cond()?;
+                let mut c = self.cond()?;
+                let looks = self.invariant()?;
+                if !looks.is_empty() {
+                    let yes = keep(Expr { kind: ExprKind::Lit(Lit::Bool(true)), span });
+                    let looks = keep(Block { stmts: keep_all(looks), last: Some(yes), items: &[], span, end: span });
+                    c = Expr { kind: ExprKind::And(keep(Expr { kind: ExprKind::Block(looks, None), span }), keep(c)), span };
+                }
                 ExprKind::While(keep(c), self.block()?, label)
             }
             kw::for_ => {
@@ -1749,7 +1842,8 @@ impl Parser {
                     return self.fail("`in`");
                 }
                 let of = self.cond()?;
-                ExprKind::For(keep(pat), keep(of), self.block()?, label)
+                let looks = self.invariant()?;
+                ExprKind::For(keep(pat), keep(of), before(looks, self.block()?), label)
             }
             _ => return self.fail("a loop or a block"),
         };
@@ -1846,4 +1940,16 @@ pub fn ends_itself(e: &Expr) -> bool {
         ExprKind::Macro(..) => true,
         _ => false,
     }
+}
+
+fn has_let(e: &Expr) -> bool {
+    match e.kind {
+        ExprKind::Let(..) => true,
+        ExprKind::And(a, b) => has_let(a) || has_let(b),
+        _ => false,
+    }
+}
+/// A block that does these first.
+fn before(first: Vec<Stmt>, b: L<Block>) -> L<Block> {
+    if first.is_empty() { b } else { keep(Block { stmts: keep_all(first.into_iter().chain(b.stmts.iter().copied()).collect()), ..*b }) }
 }

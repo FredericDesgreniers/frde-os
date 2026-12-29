@@ -85,7 +85,7 @@ macro_rules! counted {
             /// Moves this many values from there.
             unsafe fn take(from: *const T, n: usize) -> $Rc<[T]> {
                 let l = Layout::new::<$Inner<[T; 0]>>();
-                let l = match mem::size_of::<T>().checked_mul(n) { Some(s) if s < isize::MAX as usize - 64 => Layout::from_size_align_unchecked((l.size() + s).next_multiple_of(l.align()), l.align()), _ => panic!("capacity overflow") };
+                let l = match mem::size_of::<T>().checked_mul(n) { Some(s) if s < isize::MAX as usize - 64 => Layout::from_size_align_unchecked((l.size() + s).next_multiple_of(l.align()), l.align()), _ => crate::alloc::no_room() };
                 let p = alloc::must(l);
                 let q = ptr::slice_from_raw_parts_mut(p as *mut T, n) as *mut $Inner<[T]>;
                 (&raw mut (*q).n).write($Counts::new());

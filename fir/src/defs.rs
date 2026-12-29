@@ -721,6 +721,10 @@ impl Collect {
             ItemKind::Fn(f) => {
                 let n = self.function(m, f, Owner::None, &none, public, false);
                 self.put(m, true, i.name, Def::Fn(n), public);
+                for p in f.parts {
+                    let n = self.function(m, p, Owner::None, &none, m, false);
+                    self.put(m, true, p.name, Def::Fn(n), m);
+                }
             }
             ItemKind::Extern(items) => {
                 for i in items {
@@ -764,7 +768,12 @@ impl Collect {
                 let (mut fns, mut types, mut consts) = (vec![], vec![], vec![]);
                 for i in t.items {
                     match i.kind {
-                        ItemKind::Fn(f) => fns.push((i.name.sym, self.function(m, f, Owner::Trait(n), &g, ANYONE, false))),
+                        ItemKind::Fn(f) => {
+                            if f.role != ast::Role::Plain {
+                                error(i.name.span, "what a function of a trait asks for or promises can't be written yet");
+                            }
+                            fns.push((i.name.sym, self.function(m, f, Owner::Trait(n), &g, ANYONE, false)))
+                        }
                         ItemKind::Alias(a) => types.push(AssocTy { name: i.name.sym, ast: a, bounds: OnceLock::new() }),
                         ItemKind::Const(c) => consts.push((i.name.sym, self.constant(m, i, c, Owner::Trait(n), &g, false, false))),
                         _ => error(i.name.span, "this can't be in a trait"),
@@ -778,9 +787,18 @@ impl Collect {
                 let n = IMPLS.len();
                 let g = none.with(im.generics, m);
                 let (mut fns, mut types, mut consts) = (vec![], vec![], vec![]);
+                let member = |me: &mut Self, fns: &mut Vec<(Sym, u32)>, i: &ast::Item, f: L<ast::Fn>| {
+                    fns.push((i.name.sym, me.function(m, f, Owner::Impl(n), &g, if im.of.is_some() { ANYONE } else { seen(i.seen, m) }, false)));
+                    if im.of.is_some() && !f.parts.is_empty() {
+                        error(i.name.span, "what a function of a trait asks for or promises can't be written yet");
+                    }
+                    for p in f.parts {
+                        fns.push((p.name.sym, me.function(m, p, Owner::Impl(n), &g, m, false)));
+                    }
+                };
                 for i in im.items {
                     match i.kind {
-                        ItemKind::Fn(f) => fns.push((i.name.sym, self.function(m, f, Owner::Impl(n), &g, if im.of.is_some() { ANYONE } else { seen(i.seen, m) }, false))),
+                        ItemKind::Fn(f) => member(self, &mut fns, i, f),
                         ItemKind::Alias(a) => types.push((i.name.sym, a, OnceLock::new())),
                         ItemKind::Const(c) => consts.push((i.name.sym, self.constant(m, i, c, Owner::Impl(n), &g, false, false))),
                         ItemKind::MacroCall(path, toks) => {
@@ -789,10 +807,10 @@ impl Collect {
                                 error(path.span, "this macro has to be declared before it's used here");
                                 continue;
                             };
-                            let Ok(items) = mac::expand(mac, toks, path.span).and_then(|t| Parser::new(t, mac.rust).items()) else { continue };
+                            let Ok(items) = mac::expand(mac, toks, path.span).and_then(|t| Parser::member(t, mac.rust).items()) else { continue };
                             for i in items {
                                 if let ItemKind::Fn(f) = i.kind {
-                                    fns.push((i.name.sym, self.function(m, f, Owner::Impl(n), &g, if im.of.is_some() { ANYONE } else { seen(i.seen, m) }, false)));
+                                    member(self, &mut fns, &i, f);
                                 }
                             }
                         }

@@ -96,13 +96,55 @@ pub fn base(f: &Func, mut v: V) -> V {
         }
     }
 }
+/// What a number can be at most, if that's easy to see.
+fn at_most(f: &Func, below: &dyn Fn(V) -> Option<i64>, v: V, deep: u32) -> Option<i64> {
+    if deep == 0 {
+        return None;
+    }
+    let most = |v: V| at_most(f, below, v, deep - 1);
+    let r = match f.op(v) {
+        Op::Int(n) => Some(n),
+        Op::Bin(Bin::And, x, y) => match (most(x), most(y)) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
+        },
+        Op::Bin(Bin::Add, x, y) => most(x)?.checked_add(most(y)?),
+        Op::Bin(Bin::Mul, x, y) => most(x)?.checked_mul(most(y)?),
+        Op::Bin(Bin::Shl, x, y) => most(x)?.checked_mul(1 << f.as_int(y)?.clamp(0, 40)),
+        Op::Bin(Bin::ShrU, x, _) => most(x),
+        Op::Bin(Bin::RemU, _, y) => f.as_int(y).map(|n| n - 1),
+        Op::Conv(Conv::Zero, x) if f.t(x) != f.t(v) => most(x).or(Some((1i64 << (f.t(x).size() * 8)) - 1)),
+        _ => None,
+    };
+    let r = match (r, below(v)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    r.filter(|r| (0..1 << 40).contains(r))
+}
+/// An address as a place after another one: which one, and how far at least and at most.
+fn reach(f: &Func, below: &dyn Fn(V) -> Option<i64>, mut v: V) -> (V, i64, i64) {
+    let (mut low, mut high) = (0, 0);
+    while let Op::Bin(Bin::Add, a, x) = f.op(v) {
+        if let Some(n) = f.as_int(x) {
+            (low, high) = (low + n, high + n);
+        } else if let Some(n) = at_most(f, below, x, 5) {
+            high += n;
+        } else {
+            break;
+        }
+        v = a;
+    }
+    (v, low, high)
+}
 struct Mem {
     all: Vec<(V, i32, T, V)>,
 }
 const MOST_KNOWN: usize = 32;
 impl Mem {
     /// Forget what can be different after this was written.
-    fn wrote(&mut self, f: &Func, lone: &[bool], p: V, off: i32, size: u64) {
+    fn wrote(&mut self, f: &Func, lone: &[bool], below: &dyn Fn(V) -> Option<i64>, p: V, off: i32, size: u64) {
+        let mine = std::cell::OnceCell::new();
         let slot = |v: V| match f.op(base(f, v)) {
             Op::Slot(s, _) => Some(s),
             _ => None,
@@ -118,7 +160,12 @@ impl Mem {
                 (Some(a), Some(b)) if a != b => true,
                 (Some(a), None) => lone[a as usize] || global(*q),
                 (None, Some(b)) => lone[b as usize] || gp,
-                _ => false,
+                _ => {
+                    // Another part of the same thing.
+                    let (a, from, to) = *mine.get_or_init(|| reach(f, below, p));
+                    let (b, start, end) = reach(f, below, *q);
+                    a == b && (to + off as i64 + size as i64 <= start + *o as i64 || end + *o as i64 + t.size() as i64 <= from + off as i64)
+                }
             }
         });
     }
@@ -170,6 +217,8 @@ fn round(f: &mut Func) -> bool {
     let over = Over::new(f);
     let lone = lone(f, &over.order);
     let n = f.blocks.len();
+    // What has been shown to be at most this, and from where on.
+    let mut under: Map<V, Vec<(B, i64)>> = Map::default();
     let mut new: Vec<V> = vec![NONE; f.all.len()];
     // What is the same everywhere only has to be there once.
     let mut floats: Map<(Op, T), V> = Map::default();
@@ -301,18 +350,21 @@ fn round(f: &mut Func) -> bool {
                     if m.all.contains(&(p, o, vt, v)) {
                         continue;
                     }
-                    m.wrote(f, &lone, p, o, vt.size());
+                    m.wrote(f, &lone, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, o, vt.size());
                     if m.all.len() < MOST_KNOWN {
                         m.all.push((p, o, vt, v));
                     }
                 }
-                Op::Copy(p, _, n) => m.wrote(f, &lone, p, 0, n as u64),
+                Op::Copy(p, _, n) => m.wrote(f, &lone, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, 0, n as u64),
                 Op::Fill(p, _, n) | Op::Move(p, _, n) => {
                     let n = f.as_int(n).map_or(1 << 40, |n| n as u64);
-                    m.wrote(f, &lone, p, 0, n)
+                    m.wrote(f, &lone, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, 0, n)
                 }
                 Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => m.called(f, &lone),
                 Op::Bound(x, y, _) => {
+                    if let Some(n) = f.as_int(y) {
+                        under.entry(x).or_default().push((b, n - 1));
+                    }
                     // The same as a test before it.
                     let c = Op::Cmp(Cc::LtU, x, y);
                     if let Some((v, d)) = seen.get(&(c, T::I8)) {
@@ -825,10 +877,36 @@ impl Func {
     }
 }
 
+/// Whether asking this twice in a row gives the same answer twice: nothing is changed, and nobody else is asked.
+fn steady(f: &Func) -> bool {
+    f.blocks.iter().flat_map(|b| &b.all).all(|i| {
+        matches!(
+            f.op(*i),
+            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Load(..) | Op::Compare(..) | Op::Gone
+        )
+    })
+}
+/// Whether it's always over soon.
+fn short(f: &Func) -> bool {
+    let over = Over::new(f);
+    f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.over(t.b, *b)))
+}
 fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option<&'static Func>) {
+    use std::sync::OnceLock;
+    static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
+    let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(crate::globals::lang_fn));
+    let is = |g: Gid, n: u32| matches!(crate::globals::get(g), crate::globals::Global::Code(crate::mono::Inst::Fn(f, _)) if f == n);
+    // The door of a function that calls itself isn't done yet. It can be made part of this one as it was written.
+    let door = |g: Gid| match crate::globals::get(g) {
+        crate::globals::Global::Code(i @ crate::mono::Inst::Fn(f, _)) if crate::defs::func(f).ast.role == crate::ast::Role::Door => Some(crate::lower::lowered(i)),
+        _ => None,
+    };
     let mut total = f.steps();
     let mut b = 0;
-    let first = f.blocks.len();
+    let mut first = f.blocks.len();
+    // What was so before can't be relied on if it's something else each time.
+    let mut odd = false;
+    let mut doors = 0;
     while b < first {
         let mut at = b;
         let mut i = 0;
@@ -837,7 +915,33 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
             i += 1;
             let Op::Call(n) = f.op(c) else { continue };
             let Callee::Global(g) = f.calls[n as usize].to else { continue };
-            let Some(inner) = done(g) else { continue };
+            if is(g, assume) {
+                match done(g).filter(|i| !odd && steady(i) && short(i)) {
+                    Some(inner) => {
+                        at = splice(f, at, i - 1, c, inner);
+                        let one = f.int(T::I8, 1);
+                        let no = f.add(Op::Bin(Bin::Xor, c, one), T::I8);
+                        let sure = f.add(Op::Check(no, SURE, Span(0)), T::No);
+                        f.blocks[at].all.splice(0..0, [no, sure]);
+                        i = 2;
+                    }
+                    None => {
+                        i -= 1;
+                        f.blocks[at].all.remove(i);
+                    }
+                }
+                continue;
+            }
+            let Some(inner) = done(g) else {
+                if let Some(inner) = door(g).filter(|_| doors < 8) {
+                    doors += 1;
+                    at = splice(f, at, i - 1, c, inner);
+                    i = 0;
+                    first = f.blocks.len();
+                }
+                continue;
+            };
+            odd |= is(g, old) && !steady(inner);
             if inner.abi != Abi::Fir || inner.inline == Inline::Never {
                 continue;
             }
@@ -846,10 +950,11 @@ fn inline(f: &mut Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option
             // What is known of the arguments makes some of it go away.
             let sure = f.calls[n as usize].args.iter().filter(|a| matches!(f.op(**a), Op::Int(_) | Op::Global(..))).count();
             let ok = match inner.inline {
+                Inline::Always => true,
                 Inline::Want => size <= WANTED,
                 _ => size <= SMALL + args * 2 + sure * 6,
             } || once(g) && size < 400;
-            if !ok || total + size > LARGEST && size > SMALL {
+            if !ok || total + size > LARGEST && size > SMALL && inner.inline != Inline::Always {
                 continue;
             }
             total += size;
@@ -967,6 +1072,20 @@ pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<G
 
 /// Work on memory that takes a loop becomes a call.
 pub fn settle(f: &mut Func) {
+    // What was relied on has done its work.
+    if !cfg!(feature = "doubt") {
+        let mut some = false;
+        for b in 0..f.blocks.len() {
+            let mut all = std::mem::take(&mut f.blocks[b].all);
+            let n = all.len();
+            all.retain(|i| !matches!(f.op(*i), Op::Check(c, SURE, _) if f.as_int(c).is_none()));
+            some |= all.len() < n;
+            f.blocks[b].all = all;
+        }
+        if some {
+            sweep(f);
+        }
+    }
     // Short pieces of which only matters whether they are the same are read as numbers.
     let mut asked: Map<V, Vec<V>> = Map::default();
     for b in &f.blocks {
@@ -1041,7 +1160,7 @@ pub fn settle(f: &mut Func) {
                 }
             };
             let to = Callee::Global(globals::code(crate::mono::Inst::Fn(globals::lang_fn(name), &[])));
-            f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Fir, never: false });
+            f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Fir, never: false, at: Span(0) });
             f.all[i as usize].op = Op::Call(f.calls.len() as u32 - 1);
             new.push(i);
         }

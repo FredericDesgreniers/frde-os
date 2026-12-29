@@ -303,6 +303,18 @@ pub fn arg(n: usize) -> Option<&static str> {
     }
 }
 
+// ---- Contracts ----
+
+/// This is so: it was looked at just before, by whoever this is between. The compiler takes the answer
+/// for true, or doesn't ask at all.
+#[lang = "assume"]
+#[inline]
+pub fn assume<F: FnOnce() -> bool>(f: F) -> bool { f() }
+/// What something was before a function did its work.
+#[lang = "old"]
+#[inline]
+pub fn old<T: Copy, F: FnOnce() -> T>(f: F) -> T { f() }
+
 // ---- What C programs find in their library ----
 
 #[no_mangle]

@@ -216,7 +216,7 @@ impl Build {
             Shape_::Two(t, u, _) if !never => (t, u),
             _ => (T::No, T::No),
         };
-        self.f.calls.push(Call { to, args, rets, abi, never });
+        self.f.calls.push(Call { to, args, rets, abi, never, at: self.at });
         let c = self.put(Op::Call(self.f.calls.len() as u32 - 1), rets.0);
         if never {
             self.end(ir::End::Never);
@@ -1101,6 +1101,10 @@ fn lower(i: Inst) -> Func {
             }
             if let Some(a) = ast::attr(it.ast.attrs, kw::inline) {
                 b.f.inline = if a.toks.iter().any(|t| t.sym.str() == "never") { Inline::Never } else { Inline::Want };
+            }
+            b.f.careful = it.ast.role != ast::Role::Plain || it.ast.prove;
+            if matches!(it.ast.role, ast::Role::Door | ast::Role::Core) {
+                b.f.inline = Inline::Always;
             }
             let Some(body) = fn_body(f) else {
                 error(it.name.span, format!("`{}` has no body", inst_name(i)));

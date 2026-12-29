@@ -74,6 +74,22 @@ pub struct Fn {
     pub body: Option<L<Body>>,
     pub is_unsafe: bool,
     pub abi: Option<Sym>,
+    /// What it's made of, if it asks for something or promises something.
+    pub parts: Ls<Fn>,
+    pub role: Role,
+    /// Whether it has to be shown that nothing in it can fail.
+    pub prove: bool,
+}
+/// A function with a contract is three: see `contract.rs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Plain,
+    /// What others call. It looks at what is asked for, and relies on what was promised.
+    Door,
+    /// It relies on what is asked for, and looks at what was promised.
+    Inside,
+    /// What was written.
+    Core,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Param {

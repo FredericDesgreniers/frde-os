@@ -106,6 +106,8 @@ pub enum Op {
     Done(u32),
     Gone,
 }
+/// The number of a check that isn't one: it can't fail, which is there to be known.
+pub const SURE: u8 = 255;
 #[derive(Clone, Copy, Debug)]
 pub struct Ins {
     pub op: Op,
@@ -124,6 +126,7 @@ pub struct Call {
     pub abi: Abi,
     /// It doesn't come back.
     pub never: bool,
+    pub at: Span,
 }
 #[derive(Clone, Debug)]
 pub struct To {
@@ -195,6 +198,8 @@ pub struct Block {
 pub enum Inline {
     May,
     Want,
+    /// However long it is: the parts of a function with a contract, each of which is there for one place.
+    Always,
     Never,
 }
 #[derive(Clone, Copy, Debug)]
@@ -216,6 +221,8 @@ pub struct Func {
     pub abi: Abi,
     pub inline: Inline,
     pub never: bool,
+    /// It has a contract or has to be proven, so more is done to know more.
+    pub careful: bool,
     /// The processor pushes a number before it calls this.
     pub numbered: bool,
     /// Constants that are there already.
@@ -249,7 +256,7 @@ impl Op {
 }
 impl Func {
     pub fn new() -> Func {
-        Func { all: vec![], blocks: vec![], calls: vec![], lists: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Fir, inline: Inline::May, never: false, numbered: false, known: Map::default() }
+        Func { all: vec![], blocks: vec![], calls: vec![], lists: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Fir, inline: Inline::May, never: false, careful: false, numbered: false, known: Map::default() }
     }
     pub fn t(&self, v: V) -> T {
         self.all[v as usize].t

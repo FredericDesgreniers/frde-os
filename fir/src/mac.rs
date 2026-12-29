@@ -852,11 +852,14 @@ pub struct Written {
     pub nodes: Vec<Node>,
 }
 impl Written {
-    fn node(&mut self, n: Node) -> String {
+    pub fn node(&mut self, n: Node) -> String {
         self.nodes.push(n);
         format!("${}", self.nodes.len() - 1)
     }
     pub fn items(self, span: Span, rust: bool) -> R<Vec<Item>> {
+        self.parser(span, rust).items()
+    }
+    pub fn parser(self, span: Span, rust: bool) -> Parser {
         let f = File0::lex(self.text);
         let mut toks = vec![];
         let mut it = f.into_iter();
@@ -869,7 +872,7 @@ impl Written {
             }
         }
         toks.pop();
-        Parser::new(keep_all(toks), rust).items()
+        Parser::new(keep_all(toks), rust)
     }
 }
 struct File0;
