@@ -234,7 +234,11 @@ impl Emit<'_> {
                     let m = self.spill(s);
                     if r >= X { self.a.sse_mem(0x10, self.wide(v), r, m) } else { self.a.load(self.wide(v).max(4), r, m) }
                 }
-                Loc::No => unreachable!("v{v} {:?}", self.f.op(v)),
+                Loc::No => {
+                    let (p, o) = direct(self.f, &self.p.fold, v).unwrap_or_else(|| unreachable!("v{v} {:?}", self.f.op(v)));
+                    let m = self.mem(p, o, if r >= X { S2 } else { r });
+                    if r >= X { self.a.sse_mem(0x10, self.wide(v), r, m) } else { self.a.load(self.wide(v), r, m) }
+                }
             },
         }
     }
@@ -270,10 +274,36 @@ impl Emit<'_> {
         let m = self.spill(s);
         if r >= X { self.a.sse_mem(0x11, 8, r, m) } else { self.a.store(8, m, r) }
     }
+    /// Where a value is in memory, if it's there and not in a register. `s` can be used to work that out.
+    fn away(&mut self, v: V, s: R) -> Option<M> {
+        match self.loc(v) {
+            Loc::S(n) => Some(self.spill(n)),
+            Loc::No => direct(self.f, &self.p.fold, v).map(|(p, o)| self.mem(p, o, s)),
+            _ => None,
+        }
+    }
     /// An address, where `s` can be used to work it out.
     fn mem(&mut self, v: V, off: i32, s: R) -> M {
         let Addr { base, index } = addr(self.f, &self.p.fold, v);
         let index = index.map(|(i, k)| (i, k, self.loc(i)));
+        if let (Op::Global(g, o), Some((i, k, l))) = (self.f.op(base), index) {
+            // Only the start of it can be named from here, so that goes into a register first.
+            self.a.lea(s, M { base: Base::G(g), index: None, off: o });
+            if let Loc::R(r) = l {
+                return M { base: Base::R(s), index: Some((r, k)), off };
+            }
+            let other = if s == S1 { S2 } else { S1 };
+            self.a.push(other);
+            if let Loc::S(n) = l {
+                let m = self.spill(n).plus(8);
+                self.a.load(8, other, m);
+            } else {
+                self.into(other, i);
+            }
+            self.a.lea(s, M { base: Base::R(s), index: Some((other, k)), off: 0 });
+            self.a.pop(other);
+            return M::at(s, off);
+        }
         if let Some((i, k, l)) = index {
             if !matches!(l, Loc::R(_)) || matches!(self.f.op(base), Op::Slot(s, _) if self.f.slots[s as usize].align > 16) {
                 self.into(s, i);
@@ -419,7 +449,15 @@ impl Emit<'_> {
             self.a.label(l);
             if let Some((x, y)) = more {
                 let mut up = 0;
-                for v in [x, y] {
+                // What was compared right in memory is read once more.
+                let read = [x, y].iter().any(|v| direct(self.f, &self.p.fold, *v).is_some());
+                if read {
+                    self.into(S1, x);
+                    self.into(S2, y);
+                    self.a.push(S1);
+                    self.a.push(S2);
+                }
+                for v in if read { vec![] } else { vec![x, y] } {
                     match self.loc(v) {
                         Loc::R(r) => self.a.push(r),
                         Loc::S(s) => {
@@ -462,16 +500,18 @@ impl Emit<'_> {
                 Cc::Eq => (x, y, E),
                 Cc::Ne => (x, y, NE),
             };
-            let (a, b) = (self.reg(x, F1), self.reg(y, F2));
-            self.a.ucomis(size, a, b);
+            let a = self.reg(x, F1);
+            if let Some(m) = self.away(y, S2) {
+                self.a.ucomis_mem(size, a, m);
+            } else {
+                let b = self.reg(y, F2);
+                self.a.ucomis(size, a, b);
+            }
             return k;
         }
         if let Some(n) = self.small(y) {
-            match self.loc(x) {
-                Loc::S(s) => {
-                    let m = self.spill(s);
-                    self.a.alu_mem_int(Alu::Cmp, size, m, n);
-                }
+            match self.away(x, S2) {
+                Some(m) => self.a.alu_mem_int(Alu::Cmp, size, m, n),
                 _ => {
                     let r = self.reg(x, S1);
                     // The last step may have told already whether it's zero.
@@ -483,12 +523,15 @@ impl Emit<'_> {
             }
             return cond(c);
         }
+        if direct(self.f, &self.p.fold, x).is_some() {
+            let r = self.reg(y, S1);
+            let m = self.away(x, S2).unwrap();
+            self.a.alu_mem(Alu::Cmp, size, r, m);
+            return cond(c.swap());
+        }
         let r = self.reg(x, S1);
-        match self.loc(y) {
-            Loc::S(s) => {
-                let m = self.spill(s);
-                self.a.alu_mem(Alu::Cmp, size, r, m);
-            }
+        match self.away(y, S2) {
+            Some(m) => self.a.alu_mem(Alu::Cmp, size, r, m),
             _ => {
                 let q = self.reg(y, S2);
                 self.a.alu(Alu::Cmp, size, r, q);
@@ -527,11 +570,8 @@ impl Emit<'_> {
         if let Some(n) = self.small(v) {
             return self.a.alu_int(a, size, r, n);
         }
-        match self.loc(v) {
-            Loc::S(s) => {
-                let m = self.spill(s);
-                self.a.alu_mem(a, size, r, m);
-            }
+        match self.away(v, S2) {
+            Some(m) => self.a.alu_mem(a, size, r, m),
             _ => {
                 let q = self.reg(v, S2);
                 self.a.alu(a, size, r, q);
@@ -587,8 +627,7 @@ impl Emit<'_> {
                 let (d, y, moved) = self.first(v, x, y, matches!(b, Bin::Add | Bin::Mul));
                 if moved {
                     self.a.sse(op, size, d, F2);
-                } else if let Loc::S(s) = self.loc(y) {
-                    let m = self.spill(s);
+                } else if let Some(m) = self.away(y, S2) {
                     self.a.sse_mem(op, size, d, m);
                 } else {
                     let q = self.reg(y, F2);
@@ -785,6 +824,12 @@ impl Emit<'_> {
                     Bin::Or => Alu::Or,
                     _ => Alu::Xor,
                 };
+                // The lowest 8 or 16 bits, from wherever it is.
+                if let (Bin::And, Some(n @ (0xff | 0xffff)), Loc::R(q), true) = (b, self.int(y), self.loc(x), size >= 4) {
+                    let d = self.to(v);
+                    self.a.extend(false, if n == 0xff { 1 } else { 2 }, 4, d, q);
+                    return self.done(v, d);
+                }
                 let (d, y, moved) = self.first(v, x, y, b != Bin::Sub);
                 // A mask for the lowest 32 bits.
                 if b == Bin::And && self.int(y) == Some(0xffff_ffff) && !moved {
@@ -809,8 +854,7 @@ impl Emit<'_> {
                 let (d, y, moved) = self.first(v, x, y, true);
                 if moved {
                     self.a.mul(wide, d, S2);
-                } else if let Loc::S(s) = self.loc(y) {
-                    let m = self.spill(s);
+                } else if let Some(m) = self.away(y, S2) {
                     self.a.mul_mem(wide, d, m);
                 } else {
                     let q = self.reg(y, S2);
@@ -900,8 +944,7 @@ impl Emit<'_> {
         let size = self.wide(x);
         if signed && size >= 2 {
             self.into(S1, x);
-            if let Loc::S(s) = self.loc(y) {
-                let m = self.spill(s);
+            if let Some(m) = self.away(y, S2) {
                 self.a.mul_mem(size, S1, m);
             } else {
                 let q = self.reg(y, S2);
@@ -1001,15 +1044,35 @@ impl Emit<'_> {
             _ => unreachable!(),
         }
     }
+    /// Whether there are only zeros in front of it in its register.
+    fn clean(&self, x: V) -> bool {
+        match self.f.op(x) {
+            Op::Load(..) | Op::Look(_) => true,
+            Op::Bin(Bin::HighS, ..) => false,
+            Op::Bin(..) | Op::Un(..) if self.t(x) == T::I32 => true,
+            Op::Bin(Bin::ShrU, ..) => true,
+            Op::Bin(Bin::And, _, n) => self.int(n).is_some_and(|n| n >= 0),
+            _ => false,
+        }
+    }
     fn conv(&mut self, v: V, c: Conv, x: V) {
         let (from, to) = (self.t(x), self.t(v));
         let d = self.to(v);
         match c {
+            _ if self.loc(x) == Loc::No && !self.f.op(x).floats() => {
+                let m = self.away(x, S2).unwrap();
+                if c == Conv::Cut { self.a.load(to.size(), d, m) } else { self.a.extend_mem(c == Conv::Sign, from.size(), to.size(), d, m) }
+            }
             Conv::Zero | Conv::Sign => {
                 let signed = c == Conv::Sign;
                 // Steps with 32 bits leave zeros in front.
-                if !signed && from == T::I32 && self.loc(x) == Loc::R(d) && matches!(self.f.op(x), Op::Bin(..) | Op::Un(..) | Op::Load(..)) {
-                    return self.done(v, d);
+                if !signed && self.clean(x) {
+                    if let Loc::R(q) = self.loc(x) {
+                        if q != d {
+                            self.a.mov(4, d, q);
+                        }
+                        return self.done(v, d);
+                    }
                 }
                 match self.loc(x) {
                     Loc::R(q) => self.a.extend(signed, from.size(), to.size(), d, q),
@@ -1066,6 +1129,21 @@ impl Emit<'_> {
             return;
         }
         let m = self.mem(p, o, S2);
+        if self.p.fold[x as usize] {
+            let Op::Bin(b, _, y) = self.f.op(x) else { unreachable!() };
+            let a = match b {
+                Bin::Add => Alu::Add,
+                Bin::Sub => Alu::Sub,
+                Bin::And => Alu::And,
+                Bin::Or => Alu::Or,
+                _ => Alu::Xor,
+            };
+            if let Some(n) = self.small(y) {
+                return self.a.alu_mem_int(a, size, m, n);
+            }
+            let r = self.reg(y, S1);
+            return self.a.alu_to_mem(a, size, m, r);
+        }
         if self.t(x).is_float() {
             if let (Some(n), true) = (self.int(x), true) {
                 if n == 0 || size == 4 {
@@ -1408,6 +1486,9 @@ impl Emit<'_> {
                 let r = self.reg(*c, S1);
                 let mut l: Vec<(i64, B)> = l.iter().map(|x| (x.0, x.1.b)).collect();
                 l.sort_unstable();
+                if self.table(*c, r, &l, d.b) {
+                    return;
+                }
                 self.search(r, size, &l, d.b);
                 if d.b != next || l.len() > 3 {
                     self.a.jmp(d.b);
@@ -1429,6 +1510,28 @@ impl Emit<'_> {
                 self.a.b(0xc3);
             }
         }
+    }
+    /// Finds the case in a table, if there are many and they are close to each other.
+    fn table(&mut self, c: V, r: R, l: &[(i64, B)], other: B) -> bool {
+        let (Some(first), Some(last)) = (l.first(), l.last()) else { return false };
+        let n = last.0.wrapping_sub(first.0) as u64;
+        if l.len() < 5 || n > l.len() as u64 * 4 || i32::try_from(first.0).is_err() {
+            return false;
+        }
+        let size = self.wide(c);
+        let mut to = vec![other; n as usize + 1];
+        l.iter().for_each(|(k, b)| to[k.wrapping_sub(first.0) as usize] = *b);
+        // The numbers are kept with their sign, so what is taken away may leave more than fits.
+        if first.0 == 0 {
+            if size < 4 { self.a.extend(false, size, 4, S1, r) } else { self.a.mov(size, S1, r) }
+        } else {
+            if size < 4 { self.a.extend(true, size, 4, S1, r) } else { self.a.mov(size, S1, r) }
+            self.a.alu_int(Alu::Sub, size.max(4), S1, first.0 as i32);
+        }
+        self.a.alu_int(Alu::Cmp, size.max(4), S1, n as i32);
+        self.a.jcc(7, other);
+        self.a.table(S1, S2, to);
+        true
     }
     /// Finds the case by halves. If it's none of them, it goes on after this.
     fn search(&mut self, r: R, size: u64, l: &[(i64, B)], other: B) {

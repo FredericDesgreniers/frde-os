@@ -1,0 +1,8 @@
+#!/bin/sh
+# Quick: only the first part of os.sh, and only Fir's side again: cmp.sh [names]. Next to what rustc's took last time.
+cd "$(dirname "$0")"; o=/tmp/fir-run; all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
+FIR_MAP=$o/os.map ./target/release/fir $all fos_sim=shims/sim.fir os=speed/os.rs -o $o/os.f || exit 1
+[ -f $o/os.base ] || for i in 1 2 3; do taskset -c 2 target/speed/release/os >> $o/os.base; done
+rm -f $o/os.now; for i in 1 2; do taskset -c 2 $o/os.f >> $o/os.now; done
+awk '{ n = substr($0, 1, 12); t = $(NF-1) } FNR == NR { if (!(n in a) || t < a[n]) a[n] = t; next } { if (!(n in b)) l[++k] = n; if (!(n in b) || t < b[n]) b[n] = t }
+  END { for (i = 1; i <= k; i++) { n = l[i]; if (!(n in a)) continue; printf "%s rust %8d  fir %8d  %5.2fx\n", n, a[n], b[n], b[n] / a[n]; s += log(b[n] / a[n]); c++ } printf "%.3fx\n", exp(s / c) }' $o/os.base $o/os.now

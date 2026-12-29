@@ -28,6 +28,8 @@ pub enum Base {
     G(Gid),
     /// In the own frame.
     Frame,
+    /// Right after the instruction.
+    Here,
     None,
 }
 impl M {
@@ -57,6 +59,8 @@ pub struct Asm {
     /// Where jumps are: the place of their distance, to which block, and whether they are conditional.
     pub jumps: Vec<(u32, u32)>,
     pub labels: Vec<u32>,
+    /// Lists of blocks, and where each is asked for.
+    pub tables: Vec<(u32, Vec<u32>)>,
     /// The last result that the flags are about: where the code was after it, how wide, and in which register.
     pub flags: (u32, u64, R),
     /// The last comparison: where the code was after it, of which value it's the answer, and what says yes.
@@ -140,6 +144,10 @@ impl Asm {
                 self.b(reg | 5);
                 self.needs.push((self.code.len() as u32, Need::Near(g, m.off, after)));
                 self.d(0);
+            }
+            Base::Here => {
+                self.b(reg | 5);
+                self.d(m.off);
             }
             Base::None => {
                 let (i, s) = m.index.unwrap_or((4, 0));
@@ -287,6 +295,15 @@ impl Asm {
             self.d(n);
         }
     }
+    /// Changes what is in memory.
+    pub fn alu_to_mem(&mut self, a: Alu, size: u64, m: M, from: R) {
+        let op = (a as u8) << 3;
+        match size {
+            1 => self.rm(0, false, &[op], from, m, from >= 4, 0),
+            2 => self.rm(0x66, false, &[op | 1], from, m, false, 0),
+            _ => self.rm(0, size == 8, &[op | 1], from, m, false, 0),
+        }
+    }
     pub fn test(&mut self, size: u64, a: R, b: R) {
         match size {
             1 => self.rr(0, false, &[0x84], b, a, a >= 4 || b >= 4),
@@ -380,6 +397,9 @@ impl Asm {
     pub fn ucomis(&mut self, size: u64, a: R, b: R) {
         self.rr(if size == 8 { 0x66 } else { 0 }, false, &[0x0f, 0x2e], a - X, b - X, false);
     }
+    pub fn ucomis_mem(&mut self, size: u64, a: R, m: M) {
+        self.rm(if size == 8 { 0x66 } else { 0 }, false, &[0x0f, 0x2e], a - X, m, false, 0);
+    }
     /// All 16 bytes.
     pub fn load16(&mut self, to: R, m: M) {
         self.rm(0, false, &[0x0f, 0x10], to - X, m, false, 0);
@@ -428,6 +448,15 @@ impl Asm {
         self.b(0x80 | c);
         self.jumps.push((self.code.len() as u32, l));
         self.d(0);
+    }
+    /// To one of these blocks, by the number in this register, which isn't too large.
+    pub fn table(&mut self, n: R, s: R, to: Vec<u32>) {
+        // lea s, [table]; movsxd n, [s + n * 4]; add n, s; jmp n
+        self.rm(0, true, &[0x8d], s, M { base: Base::Here, index: None, off: 0 }, false, 0);
+        self.tables.push((self.code.len() as u32 - 4, to));
+        self.rm(0, true, &[0x63], n, M { base: Base::R(s), index: Some((n, 2)), off: 0 }, false, 0);
+        self.alu(Alu::Add, 8, n, s);
+        self.rr(0, false, &[0xff], 4, n, false);
     }
     pub fn call(&mut self, g: Gid) {
         self.b(0xe8);
@@ -499,6 +528,16 @@ impl Asm {
         }
         for i in 0..self.labels.len() {
             self.labels[i] = place(self.labels[i], &self.jumps);
+        }
+        // The tables come last. In them is how far each block is from the start of the table.
+        for (at, to) in std::mem::take(&mut self.tables) {
+            let at = place(at, &self.jumps) as usize;
+            code.resize(code.len().next_multiple_of(4), 0xcc);
+            let start = code.len() as i32;
+            code[at..at + 4].copy_from_slice(&(start - at as i32 - 4).to_le_bytes());
+            for b in to {
+                code.extend_from_slice(&(self.labels[b as usize] as i32 - start).to_le_bytes());
+            }
         }
         self.jumps.clear();
         self.code = code;

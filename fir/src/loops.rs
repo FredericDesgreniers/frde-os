@@ -281,7 +281,11 @@ pub fn turn(f: &mut Func) -> bool {
 /// A short loop that goes around a few times, always as often, becomes that many copies one after the other.
 /// Then it's known which part of an array each of them is about.
 pub fn unroll(f: &mut Func) -> bool {
-    let before = f.before();
+    // Only those that can be reached: what a loop was before it was turned may still be there.
+    let mut before = vec![vec![]; f.blocks.len()];
+    for b in f.order() {
+        f.blocks[b as usize].end.targets().for_each(|t| before[t.b as usize].push(b));
+    }
     let mut twins = Twins::default();
     for h in 1..f.blocks.len() as B {
         let x = &f.blocks[h as usize];
@@ -311,11 +315,11 @@ pub fn unroll(f: &mut Func) -> bool {
         };
         let t = f.t(p);
         let mut times = 1;
-        while crate::simple::compare(cc, sign(now.wrapping_add(ahead), t), n, t) == stays && times < 9 {
+        while crate::simple::compare(cc, sign(now.wrapping_add(ahead), t), n, t) == stays && times < 17 {
             now = sign(now.wrapping_add(step), t);
             times += 1;
         }
-        if times > 8 || times * x.all.len() > 100 {
+        if times > 16 || times * x.all.len() > 250 {
             continue;
         }
         let mut args = first.args.clone();

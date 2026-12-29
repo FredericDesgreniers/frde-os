@@ -39,13 +39,16 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
         let mut s = into[b as usize].clone().unwrap();
         let x = &f.blocks[b as usize];
         for i in x.all.iter().copied().filter(|i| !p.fold[*i as usize]) {
-            let rule = rule(f, i);
+            let rule = rule(f, &p.fold, i);
             let mut wrong = None;
             reads(f, &p.fold, i, &mut |v, n| {
                 if !holds(&s, v) {
                     wrong = Some(format!("v{i} in block {b} reads v{v}, which isn't in {:?}", p.loc[v as usize]));
                 }
                 if let Loc::R(r) = p.loc[v as usize] {
+                    if rule.late >> n.min(31) & 1 == 1 && !rule.after && p.loc[i as usize] == Loc::R(r) {
+                        wrong = Some(format!("v{i} in block {b} is written over v{v} before that is read"));
+                    }
                     if rule.late >> n.min(31) & 1 == 1 && rule.takes >> r & 1 == 1 {
                         wrong = Some(format!("v{i} in block {b} writes to {r} before it reads v{v} from there"));
                     }
