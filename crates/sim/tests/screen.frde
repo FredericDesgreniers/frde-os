@@ -4639,6 +4639,31 @@ fn the_focus_follows_what_it_is_on() {
     }
 }
 
+/// What a person does on an app of the system is something that they did, and not an app. And only
+/// what can be brought back is offered.
+#[test]
+fn whoever_brings_the_past_back_did_it() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+    d.typed("/write a x");
+    d.key(Key::F(2));
+    d.key(Key::F(3));
+    let press = |d: &mut Desk, wanted: &str| {
+        d.draw();
+        let read = d.shell.read();
+        let at = read.iter().position(|r| r.text == wanted).unwrap_or_else(|| panic!("no {wanted}: {read:?}"));
+        let intent = d.shell.choose(at, &read[at].key, d.rt.state());
+        d.carry_out(intent);
+        d.pass(50);
+        d.draw();
+    };
+    press(&mut d, "Earlier");
+    assert!(d.shell.moment().is_some());
+    assert!(!d.shell.read().iter().any(|r| r.text.starts_with("Bring Files")), "{:?}", d.shell.read());
+    press(&mut d, "Bring everything back");
+    let last = d.rt.state().diary.back().unwrap();
+    assert_eq!((last.who, last.what.as_str()), (Some(fos_harness::Who::You), "Put everything back"));
+}
+
 /// In the past, going back to now takes away the button that did it. And the timeline is heard
 /// above what it's for, where pressing it doesn't go to a time that nobody chose.
 #[test]

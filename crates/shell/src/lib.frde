@@ -1178,7 +1178,8 @@ impl Shell {
                 let action = fill_action(action, &self.on.fields)?;
                 self.on.fields.clear();
                 match &self.on.scene_page {
-                    Page::View(name) => Some(Intent::View { name: name.clone(), action }),
+                    // On an app of the system it's the person who does it, as on Home.
+                    Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(Intent::View { name: name.clone(), action }),
                     _ => fos_json::from_value(action).ok().map(Intent::User),
                 }
             }

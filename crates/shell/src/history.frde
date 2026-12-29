@@ -268,7 +268,7 @@ impl History {
         let event = then.events;
         let mut out = vec![];
         let mut back = vec![];
-        if let Some((p, name)) = self.past.as_ref().and_then(|p| Some((p, p.view.as_ref()?))) {
+        if let Some((p, name)) = self.past.as_ref().and_then(|p| Some((p, p.view.as_ref().filter(|v| then.views.contains_key(*v))?))) {
             out.extend(p.screen.clone().map(|s| card(&format!("{name}, as it was"), vec![s])));
             back.push(button(format!("Bring {name} back like this"), json!({"do": "rewind", "event": event, "view": name})));
         }

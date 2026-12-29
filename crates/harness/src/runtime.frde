@@ -197,13 +197,19 @@ const MAX_AWAITED: u32 = 80;
 
 /// How things were, to be brought back. What someone had called like an app of the system comes
 /// back with the name that it has since.
-struct Before(State);
+struct Before(State, Vec<(String, String)>);
 impl Before {
     fn new(mut then: State) -> Before {
-        for (name, to) in then.in_our_place() {
-            then.rename_view(&name, &to);
+        let renamed = then.in_our_place();
+        for (name, to) in &renamed {
+            then.rename_view(name, to);
         }
-        Before(then)
+        Before(then, renamed)
+    }
+
+    /// What a view of that moment is called since, for someone who knows its name from then.
+    fn since(&self, name: String) -> String {
+        self.1.iter().find(|(was, _)| *was == name).map_or(name, |(_, to)| to.clone())
     }
 }
 
@@ -474,7 +480,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Make files and views as they were in another state. `None` is all of them.
-    fn restore(&mut self, by: &Actor, Before(then): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
+    fn restore(&mut self, by: &Actor, Before(then, _): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
         let (mut files, mut views) = then.differs(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
@@ -509,6 +515,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn rewind(&mut self, by: &Actor, p: When, file: Option<String>, view: Option<String>) -> Result<String, String> {
         let before = Before::new(self.state_at(p)?);
         let then = &before.0;
+        let view = view.map(|v| before.since(v));
         let when = format!("event {}, on {}", then.events, date(then.now));
         let one = file.is_some() || view.is_some();
         if let Some(missing) = file.iter().find(|f| !then.files.contains_key(*f)).or(view.iter().find(|v| !then.views.contains_key(*v))) {

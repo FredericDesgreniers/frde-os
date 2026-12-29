@@ -1060,6 +1060,13 @@ fn a_view_makes_room_for_the_systems() {
             rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
             assert!(matches!(back(&mut rt), Outcome::Done(_)));
             ours(&rt);
+            // Or by its name from then, which is the one that history shows.
+            rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
+            let done = rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: Some("Files".into()) }).unwrap();
+            assert!(matches!(&done, Outcome::Done(s) if s.contains("Files 3")), "{done:?}");
+            assert_eq!(rt.state().views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
+            assert!(matches!(back(&mut rt), Outcome::Done(_)));
+            ours(&rt);
             disk = rt.into_device();
         }
     }
