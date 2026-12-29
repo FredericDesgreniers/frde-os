@@ -9,6 +9,7 @@ mod flow;
 mod globals;
 mod defs;
 mod emit;
+mod fits;
 mod infer;
 mod ir;
 mod json_derive;
@@ -89,6 +90,13 @@ fn run() {
     clock.lap("read");
     // Checking can declare more, in blocks that macros make.
     let bodies = std::sync::Mutex::new(vec![]);
+    each(&(0..defs::adts()).collect::<Vec<_>>(), |a| fits::check_adt(*a));
+    each(&(0..defs::funcs()).collect::<Vec<_>>(), |f| fits::check_sig(*f));
+    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| fits::check_impl(*i));
+    each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
+    each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
+    each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
+    clock.lap("declarations");
     let (mut f, mut k, mut n) = (0, 0, 0);
     while f < defs::funcs() || k < defs::konsts() {
         let fns: Vec<u32> = (f..defs::funcs()).collect();
@@ -97,6 +105,8 @@ fn run() {
         n += each(&fns, |f| check::check_fn(*f).map(|c| bodies.lock().unwrap().push((Ok(*f), c))).is_some()).into_iter().filter(|b| *b).count();
         each(&consts, |k| check::check_const(*k).map(|c| bodies.lock().unwrap().push((Err(*k), c))).is_some());
     }
+    let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());
+    each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
     clock.lap(&format!("check {n} functions"));
     stop_if_failed();
     let all: Vec<_> = std::mem::take(&mut *bodies.lock().unwrap()).into_iter().map(|(f, c)| (f, std::sync::Mutex::new(Some(c)))).collect();
@@ -113,6 +123,7 @@ fn run() {
             Err(k) => globals::put_const(k, c),
         }
     });
+    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
     clock.lap("build");
     stop_if_failed();
     let roots = whole::roots();

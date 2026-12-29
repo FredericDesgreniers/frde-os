@@ -280,14 +280,16 @@ impl Parser {
         }
         Ok(out)
     }
-    fn public(&mut self) -> R<bool> {
+    fn seen(&mut self) -> R<Seen> {
         if !self.eat_kw(kw::pub_) {
-            return Ok(false);
+            return Ok(Seen::Here);
         }
+        let by = |p: &Self, k| p.is(P::LParen) && p.is_kw_ahead(1, k);
+        let seen = if by(self, kw::super_) { Seen::Above } else if by(self, kw::self_) { Seen::Here } else if by(self, kw::crate_) || by(self, kw::in_) { Seen::Crate } else { Seen::All };
         if self.is(P::LParen) && (self.is_kw_ahead(1, kw::crate_) || self.is_kw_ahead(1, kw::super_) || self.is_kw_ahead(1, kw::self_) || self.is_kw_ahead(1, kw::in_)) {
             self.group()?;
         }
-        Ok(true)
+        Ok(seen)
     }
     /// The name of the ABI after `extern`.
     fn abi(&mut self) -> Sym {
@@ -312,10 +314,10 @@ impl Parser {
         }
         let start = self.span();
         let from = self.at;
-        let public = self.public()?;
+        let seen = self.seen()?;
         let t = self.tok();
         let nothing = Name { sym: kw::Empty, ctx: 0, span: start };
-        let item = |name, kind| Ok(Some(Item { attrs, public, name, kind }));
+        let item = |name, kind| Ok(Some(Item { attrs, seen, name, kind }));
         if t.t != T::Ident {
             self.at = from;
             return Ok(None);
@@ -331,7 +333,7 @@ impl Parser {
             }
         }
         if self.is_kw_ahead(n, kw::fn_) {
-            return self.function(attrs).map(|f| Some(Item { attrs, public, name: f.name, kind: ItemKind::Fn(f) }));
+            return self.function(attrs).map(|f| Some(Item { attrs, seen, name: f.name, kind: ItemKind::Fn(f) }));
         }
         match t.sym {
             kw::mod_ => {
@@ -353,11 +355,11 @@ impl Parser {
             }
             kw::struct_ => {
                 self.at += 1;
-                self.structure(attrs, public, false)
+                self.structure(attrs, seen, false)
             }
             kw::union_ if self.ahead(1).t == T::Ident => {
                 self.at += 1;
-                self.structure(attrs, public, true)
+                self.structure(attrs, seen, true)
             }
             kw::enum_ => {
                 self.at += 1;
@@ -383,11 +385,11 @@ impl Parser {
             }
             kw::trait_ => {
                 self.at += 1;
-                self.traits(attrs, public)
+                self.traits(attrs, seen)
             }
             kw::unsafe_ if self.is_kw_ahead(1, kw::trait_) => {
                 self.at += 2;
-                self.traits(attrs, public)
+                self.traits(attrs, seen)
             }
             kw::unsafe_ if self.is_kw_ahead(1, kw::extern_) => {
                 self.at += 1;
@@ -491,13 +493,14 @@ impl Parser {
             }
         }
     }
-    fn traits(&mut self, attrs: Attrs, public: bool) -> R<Option<Item>> {
+    fn traits(&mut self, attrs: Attrs, seen: Seen) -> R<Option<Item>> {
+        let is_unsafe = self.at > 1 && self.toks[self.at - 2].t == T::Ident && self.toks[self.at - 2].sym == kw::unsafe_;
         let name = self.name()?;
         let mut generics = self.generics()?;
         let (supers, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
         self.wheres(&mut generics)?;
         let items = self.members()?;
-        Ok(Some(Item { attrs, public, name, kind: ItemKind::Trait(keep(Trait { generics, supers, lasts, items })) }))
+        Ok(Some(Item { attrs, seen, name, kind: ItemKind::Trait(keep(Trait { is_unsafe, generics, supers, lasts, items })) }))
     }
     fn members(&mut self) -> R<Ls<Item>> {
         self.expect(P::LBrace)?;
@@ -505,7 +508,7 @@ impl Parser {
         self.expect(P::RBrace)?;
         Ok(keep_all(items))
     }
-    fn structure(&mut self, attrs: Attrs, public: bool, is_union: bool) -> R<Option<Item>> {
+    fn structure(&mut self, attrs: Attrs, seen: Seen, is_union: bool) -> R<Option<Item>> {
         let name = self.name()?;
         let mut generics = self.generics()?;
         self.wheres(&mut generics)?;
@@ -514,7 +517,7 @@ impl Parser {
         if !matches!(fields, Fields::Named(_)) {
             self.expect(P::Semi)?;
         }
-        Ok(Some(Item { attrs, public, name, kind: ItemKind::Struct(keep(Struct { generics, fields, is_union })) }))
+        Ok(Some(Item { attrs, seen, name, kind: ItemKind::Struct(keep(Struct { generics, fields, is_union })) }))
     }
     fn fields(&mut self) -> R<Fields> {
         let named = self.is(P::LBrace);
@@ -526,7 +529,7 @@ impl Parser {
         let end = if named { P::RBrace } else { P::RParen };
         while !self.eat(end) {
             let (attrs, there) = self.attrs()?;
-            let public = self.public()?;
+            let seen = self.seen()?;
             let name = if named {
                 let n = self.name()?;
                 self.expect(P::Colon)?;
@@ -536,7 +539,7 @@ impl Parser {
             };
             let ty = self.ty()?;
             if there {
-                out.push(Field { attrs, public, name, ty });
+                out.push(Field { attrs, seen, name, ty });
             }
             if !self.eat(P::Comma) {
                 self.expect(end)?;
@@ -985,7 +988,7 @@ impl Parser {
             }
             T::Ident if matches!(t.sym, kw::fn_ | kw::unsafe_ | kw::extern_) || t.sym == kw::for_ => {
                 let lives = self.for_lifetimes()?;
-                self.eat_kw(kw::unsafe_);
+                let risky = self.eat_kw(kw::unsafe_);
                 let abi = if self.eat_kw(kw::extern_) { Some(self.abi()) } else { None };
                 if !self.eat_kw(kw::fn_) {
                     return self.fail("`fn`");
@@ -999,7 +1002,7 @@ impl Parser {
                     p.ty().map(|t| *t)
                 })?;
                 let ret = if self.eat(P::Arrow) { Some(self.ty_no_plus()?) } else { None };
-                TyKind::Fn(abi, keep_all(params), ret, lives)
+                TyKind::Fn(abi, keep_all(params), ret, lives, risky)
             }
             _ => TyKind::Path(self.path(false)?),
         };

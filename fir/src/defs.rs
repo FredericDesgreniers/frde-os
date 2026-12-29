@@ -85,11 +85,11 @@ pub enum Def {
 
 #[derive(Default)]
 pub struct Names {
-    pub types: Map<Sym, (Def, bool)>,
-    pub values: Map<Sym, (Def, bool)>,
+    pub types: Map<Sym, (Def, u32)>,
+    pub values: Map<Sym, (Def, u32)>,
     pub macros: Map<Sym, &'static Macro>,
     /// Everything in these is here too.
-    pub globs: Vec<(Def, bool)>,
+    pub globs: Vec<(Def, u32)>,
     /// Traits that were imported without a name.
     pub quiet: Vec<u32>,
 }
@@ -156,6 +156,14 @@ impl Generics {
             let named = |w: &ast::Where| matches!(w.ty.kind, TyKind::Path(q) if q.of.is_none() && q.segs.len() == 1 && q.segs[0].name.sym == p.name.sym);
             p.bounds.iter().any(|b| b.maybe) || g.wheres.iter().any(|w| named(w) && w.bounds.iter().any(|b| b.maybe))
         }));
+        // `where Self: Sized`
+        for w in g.wheres.iter().filter(|w| w.bounds.iter().any(|b| !b.maybe && b.path.segs.last().is_some_and(|s| s.name.sym.str() == "Sized"))) {
+            if let TyKind::Path(q) = w.ty.kind {
+                if let (None, [s]) = (q.of, q.segs) {
+                    out.names.iter().zip(&mut out.unsized_).filter(|(n, _)| n.0 == s.name.sym).for_each(|(_, u)| *u = false);
+                }
+            }
+        }
         out.lives.extend(g.lives);
         out.ast.push(g);
         out
@@ -195,7 +203,7 @@ impl Pred {
 
 pub struct Field {
     pub name: Sym,
-    pub public: bool,
+    pub public: u32,
     pub ast: L<ast::Ty>,
 }
 pub struct Variant {
@@ -229,6 +237,7 @@ pub struct Adt {
     pub lang: Option<Sym>,
     fields: OnceLock<Vec<Vec<Ty>>>,
     numbers: OnceLock<Vec<i128>>,
+    preds: OnceLock<Vec<Pred>>,
 }
 pub struct AssocTy {
     pub name: Sym,
@@ -263,7 +272,7 @@ pub struct Fn {
     pub name: Name,
     pub module: u32,
     pub owner: Owner,
-    pub public: bool,
+    pub public: u32,
     pub ast: L<ast::Fn>,
     /// Without what `impl Trait` adds.
     pub generics: Generics,
@@ -410,7 +419,7 @@ struct Use {
     path: Vec<Name>,
     /// `None` is all of it.
     name: Option<Name>,
-    public: bool,
+    public: u32,
 }
 struct Call {
     module: u32,
@@ -642,7 +651,7 @@ fn repr(attrs: Attrs) -> Repr {
 }
 
 impl Collect {
-    fn put(&mut self, m: u32, values: bool, name: Name, def: Def, public: bool) {
+    fn put(&mut self, m: u32, values: bool, name: Name, def: Def, public: u32) {
         let mut n = module(m).names.write().unwrap();
         let space = if values { &mut n.values } else { &mut n.types };
         if let Some((old, _)) = space.insert(name.sym, (def, public)) {
@@ -661,7 +670,7 @@ impl Collect {
             self.item(m, i, dir);
         }
     }
-    fn function(&mut self, m: u32, f: L<ast::Fn>, owner: Owner, around: &Generics, public: bool, foreign: bool) -> u32 {
+    fn function(&mut self, m: u32, f: L<ast::Fn>, owner: Owner, around: &Generics, public: u32, foreign: bool) -> u32 {
         if let Some(b) = f.body {
             self.bodies.push((m, b));
         }
@@ -696,7 +705,7 @@ impl Collect {
     }
     fn item(&mut self, m: u32, i: &ast::Item, dir: &std::path::Path) {
         let none = Generics::default();
-        let public = i.public;
+        let public = seen(i.seen, m);
         for a in i.attrs.iter().filter(|a| a.name == kw::derive) {
             let mut p = Parser::new(a.toks, true);
             while !p.done() {
@@ -717,12 +726,12 @@ impl Collect {
                 for i in items {
                     match i.kind {
                         ItemKind::Fn(f) => {
-                            let n = self.function(m, f, Owner::None, &none, i.public, true);
-                            self.put(m, true, i.name, Def::Fn(n), i.public);
+                            let n = self.function(m, f, Owner::None, &none, seen(i.seen, m), true);
+                            self.put(m, true, i.name, Def::Fn(n), seen(i.seen, m));
                         }
                         ItemKind::Static(c) => {
                             let n = self.constant(m, i, c, Owner::None, &none, true, true);
-                            self.put(m, true, i.name, Def::Const(n), i.public);
+                            self.put(m, true, i.name, Def::Const(n), seen(i.seen, m));
                         }
                         _ => error(i.name.span, "only functions and statics can be foreign"),
                     }
@@ -731,29 +740,31 @@ impl Collect {
             ItemKind::Struct(s) => {
                 let n = ADTS.len();
                 let lang = self.lang(i.attrs, Def::Adt(n));
-                let v = Variant { name: i.name, fields: fields(s.fields), ast: s.fields, value: None };
+                let v = Variant { name: i.name, fields: fields(m, s.fields), ast: s.fields, value: None };
                 let shape = if s.is_union { Shape::Union } else { Shape::Struct };
-                ADTS.add(Adt { name: i.name, module: m, shape, generics: none.with(s.generics, m), variants: vec![v], repr: repr(i.attrs), attrs: i.attrs, lang, fields: OnceLock::new(), numbers: OnceLock::new() });
+                ADTS.add(Adt { name: i.name, module: m, shape, generics: none.with(s.generics, m), variants: vec![v], repr: repr(i.attrs), attrs: i.attrs, lang, fields: OnceLock::new(), numbers: OnceLock::new(), preds: OnceLock::new() });
                 self.put(m, false, i.name, Def::Adt(n), public);
                 if !matches!(s.fields, ast::Fields::Named(_)) {
+                    // Only who can see all fields can make one.
+                    let public = s.fields.all().iter().fold(public, |p, f| narrower(p, seen(f.seen, m)));
                     self.put(m, true, i.name, Def::Ctor(n, 0), public);
                 }
             }
             ItemKind::Enum(e) => {
                 let n = ADTS.len();
                 let lang = self.lang(i.attrs, Def::Adt(n));
-                let variants = e.variants.iter().map(|v| Variant { name: v.name, fields: fields(v.fields), ast: v.fields, value: v.value }).collect();
-                ADTS.add(Adt { name: i.name, module: m, shape: Shape::Enum, generics: none.with(e.generics, m), variants, repr: repr(i.attrs), attrs: i.attrs, lang, fields: OnceLock::new(), numbers: OnceLock::new() });
+                let variants = e.variants.iter().map(|v| Variant { name: v.name, fields: fields(m, v.fields), ast: v.fields, value: v.value }).collect();
+                ADTS.add(Adt { name: i.name, module: m, shape: Shape::Enum, generics: none.with(e.generics, m), variants, repr: repr(i.attrs), attrs: i.attrs, lang, fields: OnceLock::new(), numbers: OnceLock::new(), preds: OnceLock::new() });
                 self.put(m, false, i.name, Def::Adt(n), public);
             }
             ItemKind::Trait(t) => {
                 let n = TRAITS.len();
-                let mut g = Generics { names: vec![(kw::Self_, false)], ast: vec![], of_trait: Some(n), module: m, unsized_: vec![true], lives: vec![] };
+                let mut g = Generics { names: vec![(kw::Self_, false)], ast: vec![], of_trait: Some(n), module: m, unsized_: vec![!t.supers.iter().any(|b| b.path.segs.last().is_some_and(|s| s.name.sym.str() == "Sized"))], lives: vec![] };
                 g = g.with(t.generics, m);
                 let (mut fns, mut types, mut consts) = (vec![], vec![], vec![]);
                 for i in t.items {
                     match i.kind {
-                        ItemKind::Fn(f) => fns.push((i.name.sym, self.function(m, f, Owner::Trait(n), &g, true, false))),
+                        ItemKind::Fn(f) => fns.push((i.name.sym, self.function(m, f, Owner::Trait(n), &g, ANYONE, false))),
                         ItemKind::Alias(a) => types.push(AssocTy { name: i.name.sym, ast: a, bounds: OnceLock::new() }),
                         ItemKind::Const(c) => consts.push((i.name.sym, self.constant(m, i, c, Owner::Trait(n), &g, false, false))),
                         _ => error(i.name.span, "this can't be in a trait"),
@@ -764,15 +775,12 @@ impl Collect {
                 self.put(m, false, i.name, Def::Trait(n), public);
             }
             ItemKind::Impl(im) => {
-                if im.negative {
-                    return;
-                }
                 let n = IMPLS.len();
                 let g = none.with(im.generics, m);
                 let (mut fns, mut types, mut consts) = (vec![], vec![], vec![]);
                 for i in im.items {
                     match i.kind {
-                        ItemKind::Fn(f) => fns.push((i.name.sym, self.function(m, f, Owner::Impl(n), &g, i.public || im.of.is_some(), false))),
+                        ItemKind::Fn(f) => fns.push((i.name.sym, self.function(m, f, Owner::Impl(n), &g, if im.of.is_some() { ANYONE } else { seen(i.seen, m) }, false))),
                         ItemKind::Alias(a) => types.push((i.name.sym, a, OnceLock::new())),
                         ItemKind::Const(c) => consts.push((i.name.sym, self.constant(m, i, c, Owner::Impl(n), &g, false, false))),
                         ItemKind::MacroCall(path, toks) => {
@@ -784,7 +792,7 @@ impl Collect {
                             let Ok(items) = mac::expand(mac, toks, path.span).and_then(|t| Parser::new(t, mac.rust).items()) else { continue };
                             for i in items {
                                 if let ItemKind::Fn(f) = i.kind {
-                                    fns.push((i.name.sym, self.function(m, f, Owner::Impl(n), &g, i.public || im.of.is_some(), false)));
+                                    fns.push((i.name.sym, self.function(m, f, Owner::Impl(n), &g, if im.of.is_some() { ANYONE } else { seen(i.seen, m) }, false)));
                                 }
                             }
                         }
@@ -851,7 +859,7 @@ impl Collect {
             }
         }
     }
-    fn tree(&mut self, m: u32, t: &ast::UseTree, before: &[Name], public: bool) {
+    fn tree(&mut self, m: u32, t: &ast::UseTree, before: &[Name], public: u32) {
         let path = [before, t.path].concat();
         match t.kind {
             UseKind::One(name) => {
@@ -913,8 +921,8 @@ fn nearest(m: u32) -> u32 {
         None => m,
     }
 }
-fn fields(f: ast::Fields) -> Vec<Field> {
-    f.all().iter().map(|f| Field { name: f.name.sym, public: f.public, ast: f.ty }).collect()
+fn fields(m: u32, f: ast::Fields) -> Vec<Field> {
+    f.all().iter().map(|f| Field { name: f.name.sym, public: seen(f.seen, m), ast: f.ty }).collect()
 }
 
 /// 0 if it isn't there, 3 if there is nothing more to find.
@@ -935,16 +943,25 @@ fn resolve_use(u: &Use) -> u8 {
         Some(p) => find_at(p, last, space),
         // The first name can be of a crate, or in this module.
         None => match last {
-            kw::crate_ => Some((Def::Mod(module(u.module).root), true)),
-            kw::self_ => Some((Def::Mod(nearest(u.module)), true)),
-            kw::super_ => module(nearest(u.module)).parent.map(|p| (Def::Mod(p), true)),
+            kw::crate_ => Some((Def::Mod(module(u.module).root), ANYONE)),
+            kw::self_ => Some((Def::Mod(nearest(u.module)), ANYONE)),
+            kw::super_ => module(nearest(u.module)).parent.map(|p| (Def::Mod(p), ANYONE)),
             _ => {
                 let own = lexical_plain(u.module, last, space).filter(|_| name.sym != last || space == Space::Types);
-                own.or_else(|| crate_named(last).filter(|_| space == Space::Types).map(|c| (Def::Mod(c), true)))
+                own.or_else(|| crate_named(last).filter(|_| space == Space::Types).map(|c| (Def::Mod(c), ANYONE)))
             }
         },
     };
-    let (t, v) = (look(Space::Types), look(Space::Values));
+    let (mut t, mut v) = (look(Space::Types), look(Space::Values));
+    if place.is_some() && u.path[0].ctx == 0 && u.path[end].ctx == 0 {
+        let fine = |x: &(Def, u32)| can_see(x.1, u.module);
+        let any = t.is_some() || v.is_some();
+        (t, v) = (t.filter(fine), v.filter(fine));
+        if any && t.is_none() && v.is_none() {
+            error(u.path[end].span, format!("`{last}` is private there"));
+            return 3;
+        }
+    }
     let m = match place {
         Some(Def::Mod(p)) => macro_in(p, last, 0),
         Some(_) => None,
@@ -1008,24 +1025,24 @@ pub enum Space {
 }
 
 /// What a name is in a module or an enum.
-pub fn find_at(at: Def, name: Sym, space: Space) -> Option<(Def, bool)> {
+pub fn find_at(at: Def, name: Sym, space: Space) -> Option<(Def, u32)> {
     match at {
         Def::Mod(m) => find_in(m, name, space),
         Def::Adt(a) if adt(a).shape == Shape::Enum => {
             let i = adt(a).variants.iter().position(|v| v.name.sym == name)? as u32;
             let named = matches!(adt(a).variants[i as usize].ast, ast::Fields::Named(_));
             match space {
-                Space::Types => Some((Def::Variant(a, i), true)),
-                Space::Values => (!named).then_some((Def::Ctor(a, i), true)),
+                Space::Types => Some((Def::Variant(a, i), ANYONE)),
+                Space::Values => (!named).then_some((Def::Ctor(a, i), ANYONE)),
             }
         }
         _ => None,
     }
 }
-pub fn find_in(m: u32, name: Sym, space: Space) -> Option<(Def, bool)> {
+pub fn find_in(m: u32, name: Sym, space: Space) -> Option<(Def, u32)> {
     find_deep(m, name, space, &mut vec![])
 }
-fn find_deep(m: u32, name: Sym, space: Space, seen: &mut Vec<u32>) -> Option<(Def, bool)> {
+fn find_deep(m: u32, name: Sym, space: Space, seen: &mut Vec<u32>) -> Option<(Def, u32)> {
     if seen.contains(&m) {
         return None;
     }
@@ -1035,14 +1052,14 @@ fn find_deep(m: u32, name: Sym, space: Space, seen: &mut Vec<u32>) -> Option<(De
     }
     seen.push(m);
     let globs = module(m).read(|n| if n.globs.is_empty() { vec![] } else { n.globs.clone() });
-    globs.iter().find_map(|(g, _)| match g {
+    globs.iter().find_map(|(g, by)| match g {
         // Only what is there for others, or for something inside of it.
-        Def::Mod(g) => find_deep(*g, name, space, seen).filter(|(_, public)| *public || can_see(*g, m)),
+        Def::Mod(g) => find_deep(*g, name, space, seen).filter(|(_, public)| can_see(*public, m)).map(|(d, public)| (d, narrower(public, *by))),
         _ => find_at(*g, name, space),
     })
 }
 /// What a name is where this module is, without the crates and the prelude.
-fn lexical_plain(m: u32, name: Sym, space: Space) -> Option<(Def, bool)> {
+fn lexical_plain(m: u32, name: Sym, space: Space) -> Option<(Def, u32)> {
     let mut at = Some(m);
     while let Some(m) = at {
         if let Some(d) = find_in(m, name, space) {
@@ -1100,7 +1117,7 @@ pub fn resolve(m: u32, path: &Path, space: Space) -> Result<(Def, usize), String
             Def::Mod(m) if n == 1 && is_prim(first.sym) && find_in(m, name, want(n)).is_none() => return Ok((Def::Prim(first.sym), 1)),
             Def::Mod(m) if name == kw::super_ => Def::Mod(module(m).parent.ok_or("there is nothing above this")?),
             Def::Mod(m) => match find_in(m, name, want(n)) {
-                Some((_, false)) if first.ctx == 0 && segs[n].name.ctx == 0 && !can_see(m, from) => return Err(format!("`{name}` is private in `{}`", module(m).name)),
+                Some((_, by)) if first.ctx == 0 && segs[n].name.ctx == 0 && !can_see(by, from) => return Err(format!("`{name}` is private in `{}`", module(m).name)),
                 Some((d, _)) => d,
                 None => return Err(format!("there is no `{name}` in `{}`", module(m).name)),
             },
@@ -1147,8 +1164,27 @@ fn traits_of(m: u32, out: &mut Set<u32>, seen: &mut Vec<u32>) {
     }
 }
 
+/// What isn't only for one module and what is in it.
+pub const ANYONE: u32 = u32::MAX;
+/// The module inside of which something in `m` can be used.
+fn seen(by: ast::Seen, m: u32) -> u32 {
+    let here = nearest(m);
+    match by {
+        ast::Seen::All => ANYONE,
+        ast::Seen::Here => here,
+        ast::Seen::Above => module(here).parent.unwrap_or(here),
+        ast::Seen::Crate => module(m).root,
+    }
+}
+/// What both allow.
+fn narrower(a: u32, b: u32) -> u32 {
+    if a == ANYONE || b != ANYONE && can_see(a, b) { b } else { a }
+}
 /// Whether what is private to one module can be used in another.
 pub fn can_see(owner: u32, from: u32) -> bool {
+    if owner == ANYONE {
+        return true;
+    }
     let mut at = Some(from);
     let owner = nearest(owner);
     while let Some(m) = at {
@@ -1165,7 +1201,7 @@ pub fn can_see(owner: u32, from: u32) -> bool {
 pub enum ImplTrait<'a> {
     No,
     /// As a parameter without a name.
-    Param(&'a RefCell<(Vec<(Sym, bool)>, Vec<Pred>)>),
+    Param(&'a RefCell<(Vec<Sym>, Vec<Pred>, Vec<bool>)>),
     /// As what this function returns.
     Returned(u32, Tys, &'a RefCell<Vec<Vec<Pred>>>),
 }
@@ -1296,10 +1332,10 @@ impl<'a> Scope<'a> {
             TyKind::Slice(t) => self.ty(t).slice(),
             TyKind::Array(t, n) => mk(Kind::Array(self.ty(t), self.number(n))),
             TyKind::Tuple(l) => Ty::tuple(&l.iter().map(|t| self.ty(t)).collect::<Vec<_>>()),
-            TyKind::Fn(abi, l, r, lives) => self.any(lives, true, || {
+            TyKind::Fn(abi, l, r, lives, risky) => self.any(lives, true, || {
                 let l: Vec<Ty> = l.iter().map(|t| self.ty(t)).collect();
                 self.one_of(&l);
-                mk(Kind::Fn(abi_of(abi), list(&l), r.map_or(Ty::unit(), |r| self.ty(r))))
+                mk(Kind::Fn(How { abi: abi_of(abi), risky }, list(&l), r.map_or(Ty::unit(), |r| self.ty(r))))
             }),
             TyKind::Never => Ty::never(),
             TyKind::Infer => self.hole(t.span),
@@ -1319,7 +1355,8 @@ impl<'a> Scope<'a> {
                 ImplTrait::Param(made) => {
                     let n = self.generics.names.len() + made.borrow().0.len();
                     let me = mk(Kind::Param(n as u32, sym(&format!("impl{n}"))));
-                    made.borrow_mut().0.push((sym(&format!("impl{n}")), false));
+                    made.borrow_mut().0.push(sym(&format!("impl{n}")));
+                    made.borrow_mut().2.push(bounds.iter().any(|b| b.maybe));
                     let mut out = vec![];
                     bounds.iter().for_each(|b| self.bound(b, me, &mut out));
                     made.borrow_mut().1.extend(out);
@@ -1390,14 +1427,21 @@ impl<'a> Scope<'a> {
                 }
             }
         }
-        if out.is_empty() {
-            if let Some(Pred::Trait(t, _)) = preds.first() {
-                out.push(DynBound { of: *t, args: &[], binds: &[] });
-            }
-        }
-        if out.len() != 1 {
+        if out.len() > 1 {
             error(span, "a value of any type can only be known by one trait");
             return Ty::error();
+        }
+        // Traits without anything in them can come along.
+        let mut marks: Vec<u32> = preds.iter().filter_map(|p| if let Pred::Trait(t, _) = p { is_marker(*t).then_some(*t) } else { None }).collect();
+        marks.sort();
+        marks.dedup();
+        out.extend(marks.into_iter().map(|of| DynBound { of, args: &[], binds: &[] }));
+        if out.is_empty() {
+            error(span, "this has to say by which trait it's known");
+            return Ty::error();
+        }
+        if !failed() {
+            DYNS.lock().unwrap().entry(out[0].of).or_default().push((out[0].binds.iter().map(|b| b.0).collect(), span));
         }
         mk(Kind::Dyn(keep_all(out)))
     }
@@ -1808,6 +1852,15 @@ pub fn supers(t: u32) -> &'static Vec<Pred> {
         out
     })
 }
+/// What a type says of its parameters.
+pub fn adt_preds(a: u32) -> &'static Vec<Pred> {
+    let it = adt(a);
+    it.preds.get_or_init(|| {
+        let mut out = vec![];
+        Scope::new(it.module, &it.generics).preds(&it.generics.ast[0], &mut out);
+        out
+    })
+}
 /// What is known inside a trait: that `Self` has it, and what it says of its parameters.
 pub fn trait_preds(t: u32) -> &'static Vec<Pred> {
     let it = trait_(t);
@@ -1877,7 +1930,7 @@ pub fn const_ty(c: u32) -> Ty {
 pub fn sig(f: u32) -> &'static Sig {
     let it = func(f);
     it.sig.get_or_init(|| {
-        let made = RefCell::new((vec![], vec![]));
+        let made = RefCell::new((vec![], vec![], vec![]));
         let params: Vec<Ty> = {
             let mut s = Scope::of(it.module, &it.generics, it.owner);
             s.impl_trait = ImplTrait::Param(&made);
@@ -1891,10 +1944,11 @@ pub fn sig(f: u32) -> &'static Sig {
             Owner::None => {}
         }
         s.preds(&it.ast.generics, &mut preds);
-        let (names, more) = made.into_inner();
+        let (names, more, free) = made.into_inner();
         preds.extend(more);
         let mut generics = it.generics.clone();
-        generics.names.extend(names);
+        generics.unsized_.extend(free);
+        generics.names.extend(names.into_iter().map(|n| (n, false)));
         let opaque = RefCell::new(vec![]);
         let ret = {
             let mut s = Scope::of(it.module, &it.generics, it.owner);
@@ -2038,7 +2092,9 @@ fn late(t: u32, h: Head) -> Vec<u32> {
     }
     LATE.read().unwrap().iter().filter(|x| x.0 == Some(t) && (h == Head::Any || x.1 == h || x.1 == Head::Any)).map(|x| x.2).collect()
 }
-fn trait_impls(t: u32) -> &'static [u32] {
+/// Every `dyn` that is written somewhere, by its trait, with the types that it says.
+pub static DYNS: std::sync::Mutex<std::collections::BTreeMap<u32, Vec<(Vec<Sym>, Span)>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+pub fn trait_impls(t: u32) -> &'static [u32] {
     TRAIT_IMPLS.get().unwrap().get(t as usize).map_or(&[], |v| v)
 }
 /// The impls of a trait that a type with this outside can have.
@@ -2048,6 +2104,10 @@ pub fn impls_for(t: u32, h: Head) -> impl Iterator<Item = u32> {
     let all = (h == Head::Any).then(|| trait_impls(t).iter().copied()).into_iter().flatten();
     // Without knowing the type, it can be any of them.
     all.chain(some.filter(move |_| h != Head::Any)).chain(late(t, h))
+}
+/// All names that functions of types have.
+pub fn all_inherent() -> Vec<(Head, Sym)> {
+    INHERENT.get().unwrap().iter().filter(|x| x.1.len() > 1).map(|x| *x.0).collect()
 }
 pub fn inherent(h: Head, name: Sym) -> &'static [(u32, u32)] {
     let usual: &'static [(u32, u32)] = INHERENT.get().unwrap().get(&(h, name)).map_or(&[], |v| v);

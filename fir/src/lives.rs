@@ -359,7 +359,7 @@ fn make_sig(f: u32) -> SigIn {
     let fir = !module(it.module).rust;
     let around = owner_lives(it.owner);
     let l = Lives::new(&[around, it.ast.generics.lives].concat(), Unnamed::New);
-    let made = RefCell::new((vec![], vec![]));
+    let made = RefCell::new((vec![], vec![], vec![]));
     // For how long it lasts what comes of each parameter.
     let mut each = vec![];
     let params: Vec<Ty> = {

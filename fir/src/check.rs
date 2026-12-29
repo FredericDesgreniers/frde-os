@@ -2,7 +2,7 @@
 use crate::{
     ast::{self, BinOp, Expr, ExprKind, GArg, Lit, Name, PatKind, Stmt, L},
     defs::*,
-    infer::{as_ctor, ctor, def_sig, show_pred, Closure, From, Has, Infer, Var, CLOSURES},
+    infer::{as_ctor, ctor, def_sig, risky_fn, show_pred, Closure, From, Has, Infer, Var, CLOSURES},
     mac,
     parse::Parser,
     tree::*,
@@ -61,6 +61,10 @@ pub struct Check<'a> {
     args: Tys,
     casts: Vec<(Ty, Ty, Span)>,
     in_unsafe: bool,
+    /// Numbers as they're written, which have to fit in what they turn out to be.
+    ints: Vec<(i128, Ty, Span)>,
+    /// What generic things are used with, which has to have a size where they need that.
+    sizes: Vec<(&'static Generics, Tys, Span)>,
     /// What is checked, for mistakes that have no better place.
     home: Span,
     /// Names that another side of `|` has bound.
@@ -112,6 +116,7 @@ pub fn check_fn(f: u32) -> Option<Checked> {
         let t = c.cx.normal(*t, at);
         params.push(c.pattern(p.pat, t));
     }
+    c.once(0);
     let ret = c.ret;
     let body = c.coerce_to(body.expr, ret);
     c.finish(at);
@@ -147,19 +152,13 @@ pub fn check_expr(s: &Scope, e: L<Expr>, ty: Ty) -> Checked {
 impl<'a> Check<'a> {
     fn new(module: u32, generics: &'a Generics, owner: Owner, env: Vec<Pred>) -> Check<'a> {
         let mut cx = Infer::new(env);
-        for i in 0..cx.env.len() {
-            // Types of traits in what is given can say more themselves.
-            let p = cx.env[i];
-            let q = cx.normal_pred(p, Span(0));
-            if p != q && !cx.env.contains(&q) {
-                cx.env.push(q);
-            }
-        }
+        cx.free = generics.unsized_.clone();
+        cx.take_apart();
         let me = Scope::of(module, generics, owner).me;
         Check {
             cx, module, generics, owner, me,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
-            ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0),
+            ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0), sizes: vec![], ints: vec![],
         }
     }
     fn done(self, params: Vec<Pt>, ret: Ty, body: E) -> Checked {
@@ -197,6 +196,27 @@ impl<'a> Check<'a> {
             }
         }
         let _ = at;
+        for (g, args, span) in std::mem::take(&mut self.sizes) {
+            for (t, free) in args.iter().zip(&g.unsized_) {
+                if !free && !self.cx.is_sized(*t) {
+                    error(span, format!("this doesn't work with a `{}`, because its size isn't known", self.cx.full(*t)));
+                }
+            }
+        }
+        for (v, t, span) in std::mem::take(&mut self.ints) {
+            if let Kind::Int(i) = *self.cx.look(t) {
+                let (low, high) = i.range();
+                if i != Int::U128 && !(low..=high).contains(&v) {
+                    let t = self.cx.full(t);
+                    error(span, if v == -1 { format!("a `{t}` can't be negative") } else { format!("{v} doesn't fit in a `{t}`, which goes from {low} to {high}") });
+                }
+            }
+        }
+        for l in &self.locals {
+            if !self.cx.is_sized(l.ty) {
+                error(l.span, format!("a variable can't have the type `{}`, because its size isn't known: take a reference to it", self.cx.full(l.ty)));
+            }
+        }
         if !failed() {
             for p in &self.cx.pending {
                 if let Pred::Trait(t, a) = p.pred {
@@ -293,7 +313,12 @@ impl<'a> Check<'a> {
     fn unsizes(&mut self, a: Ty, b: Ty, at: Span) -> Option<bool> {
         match (*self.cx.look(a), *self.cx.look(b)) {
             (Kind::Array(a, _), Kind::Slice(b)) => Some(self.cx.unify(a, b)),
-            (Kind::Dyn(_) | Kind::Infer(_), Kind::Dyn(_)) => None,
+            (Kind::Dyn(a), Kind::Dyn(b)) => {
+                // It can be known by less.
+                let fewer = a.len() > b.len() && a[0].of == b[0].of && b.iter().all(|b| a.iter().any(|a| a.of == b.of));
+                fewer.then(|| self.cx.unify_all(a[0].args, b[0].args) && a[0].binds.iter().zip(b[0].binds).all(|(a, b)| self.cx.unify(a.1, b.1)))
+            }
+            (Kind::Infer(_), Kind::Dyn(_)) => None,
             (_, Kind::Dyn(bounds)) => {
                 for b in bounds {
                     let args = list(&[&[a], b.args].concat());
@@ -373,7 +398,19 @@ impl<'a> Check<'a> {
                 }
                 self.cx.unify(from, to).then_some(x)
             }
-            (Kind::FnDef(..) | Kind::Closure(..), Kind::Fn(_, params, ret)) => {
+            (Kind::Fn(h, l, r), Kind::Fn(k, m, s)) if h.abi == k.abi && !h.risky && k.risky => (self.cx.unify_all(l, m) && self.cx.unify(r, s)).then(|| ex(EK::Cast(x), to, at)),
+            (Kind::FnDef(..) | Kind::Closure(..), Kind::Fn(how, params, ret)) => {
+                let abi = if let Kind::FnDef(f, _) = *from {
+                    if risky_fn(f) && !how.risky {
+                        return None;
+                    }
+                    if as_ctor(f).is_none() { func(f).abi } else { Abi::Fir }
+                } else {
+                    Abi::Fir
+                };
+                if abi != how.abi {
+                    return None;
+                }
                 let (p, r) = self.cx.call_sig(from)?;
                 (self.cx.unify_all(p, params) && self.cx.unify(r, ret)).then(|| ex(EK::FnPtr(x), to, at))
             }
@@ -396,7 +433,9 @@ impl<'a> Check<'a> {
         let (a, b) = (self.cx.look(ty), self.cx.look(x.ty));
         if let (Kind::FnDef(..) | Kind::Closure(..), Kind::FnDef(..) | Kind::Closure(..)) = (*a, *b) {
             if let Some((p, r)) = self.cx.call_sig(a) {
-                let ptr = mk(Kind::Fn(Abi::Fir, p, r));
+                let risky = |t: Ty| matches!(*t, Kind::FnDef(f, _) if risky_fn(f));
+                let abi = if let Kind::FnDef(f, _) = *a { if as_ctor(f).is_none() { func(f).abi } else { Abi::Fir } } else { Abi::Fir };
+                let ptr = mk(Kind::Fn(How { abi, risky: risky(a) || risky(b) }, p, r));
                 for e in all.iter_mut() {
                     if !self.cx.look(e.ty).is_never() {
                         *e = self.coerce(e, ptr);
@@ -505,12 +544,26 @@ impl<'a> Check<'a> {
         }
     }
     fn fn_item(&mut self, f: u32, args: Tys, at: Span) -> E {
-        if as_ctor(f).is_none() {
-            for p in &sig(f).preds {
-                self.cx.need(p.subst(args), at);
+        match as_ctor(f) {
+            None => {
+                if func(f).owner == Owner::Trait(t_drop()) {
+                    error(at, "this happens by itself when a value isn't needed any more: `drop(it)` does it now");
+                }
+                for p in &sig(f).preds {
+                    self.cx.need(p.subst(args), at);
+                }
+                self.sizes.push((&sig(f).generics, args, at));
             }
+            Some((a, _)) => self.makes(a, args, at),
         }
         ex(EK::Fn, mk(Kind::FnDef(f, args)), at)
+    }
+    /// What a type says of its parameters has to be so where one is made.
+    fn makes(&mut self, a: u32, args: Tys, at: Span) {
+        for p in adt_preds(a) {
+            self.cx.need(p.subst(args), at);
+        }
+        self.sizes.push((&adt(a).generics, args, at));
     }
     fn const_item(&mut self, c: u32, args: Tys, at: Span) -> E {
         let ty = self.cx.normal(const_ty(c).subst(args), at);
@@ -621,6 +674,7 @@ impl<'a> Check<'a> {
         Ty::usize()
     }
     fn ctor(&mut self, a: u32, v: u32, args: Tys, at: Span) -> E {
+        self.makes(a, args, at);
         match adt(a).variants[v as usize].ast {
             ast::Fields::Unit => ex(EK::Adt(a, v, &[], None), mk(Kind::Adt(a, args)), at),
             _ => ex(EK::Fn, mk(Kind::FnDef(ctor(a, v), args)), at),
@@ -657,7 +711,7 @@ impl<'a> Check<'a> {
             let of = impl_ty(*i).subst(&made);
             let of = self.cx.normal(of, at);
             if self.cx.commit(|c| c.unify(of, t).then_some(())).is_some() {
-                self.visible(func(*f).public, func(*f).module, name, at);
+                self.visible(func(*f).public, name, at);
                 let args = self.own_args(*f, &made, seg);
                 return self.fn_item(*f, args, at);
             }
@@ -750,8 +804,8 @@ impl<'a> Check<'a> {
         error(at, format!("the trait `{}` has no `{name}`", trait_(tr).name.sym));
         ex(EK::Error, Ty::error(), at)
     }
-    fn visible(&self, public: bool, owner: u32, name: Sym, at: Span) {
-        if !public && !can_see(owner, self.module) {
+    fn visible(&self, by: u32, name: Sym, at: Span) {
+        if !can_see(by, self.module) {
             error(at, format!("`{name}` is private"));
         }
     }
@@ -897,8 +951,13 @@ impl<'a> Check<'a> {
             ExprKind::Neg(a) => {
                 let x = self.expr(a, want.like());
                 if let (EK::Int(v), true) = (x.kind, matches!(a.kind, ExprKind::Lit(_))) {
+                    if let Some(l) = self.ints.last_mut() {
+                        l.0 = -v;
+                    }
                     return ex(EK::Int(-v), x.ty, at);
                 }
+                // Only what can be below zero has a negative.
+                self.ints.push((-1, x.ty, at));
                 self.unary(t_neg(), EK::Neg(x), x, at)
             }
             ExprKind::Not(a) => {
@@ -960,6 +1019,7 @@ impl<'a> Check<'a> {
             ExprKind::AssignOp(op, a, b) => {
                 let x = self.expr(a, Nothing);
                 let x = self.changing(x);
+                self.place(x);
                 let t = self.known(x.ty);
                 if self.is_number(t) || t == Ty::bool() {
                     let shift = matches!(op, BinOp::Shl | BinOp::Shr);
@@ -1294,6 +1354,7 @@ impl<'a> Check<'a> {
                     (kw::Empty, _) => self.cx.var(Var::Int),
                     (k, _) => Ty::int(Int::of(k).unwrap()),
                 };
+                self.ints.push((v as i128, ty, at));
                 ex(EK::Int(v as i128), ty, at)
             }
             Lit::Float(s, k) => {
@@ -1418,6 +1479,11 @@ impl<'a> Check<'a> {
         self.cx.need(Pred::Trait(tr, args), at);
         self.cx.normal(mk(Kind::Proj(tr, kw::Output, args)), at)
     }
+    fn place(&self, x: E) {
+        if !crate::build::is_place(x) && !x.ty.has(ERROR) {
+            error(x.span, "this isn't a place that something can be put in");
+        }
+    }
     fn assign(&mut self, a: L<Expr>, b: L<Expr>, at: Span) -> E {
         // `(a, b) = c` takes `c` apart first.
         if let ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Under | ExprKind::Struct(..) = a.kind {
@@ -1436,6 +1502,7 @@ impl<'a> Check<'a> {
         }
         let x = self.expr(a, Nothing);
         let x = self.changing(x);
+        self.place(x);
         let y = self.coerce_to(b, x.ty);
         ex(EK::Assign(x, y), Ty::unit(), at)
     }
@@ -1461,6 +1528,7 @@ impl<'a> Check<'a> {
             _ => {
                 let x = self.expr(a, Nothing);
                 let x = self.changing(x);
+                self.place(x);
                 let n = self.declare(Name { sym: sym("part"), ctx: u32::MAX, span: at }, ty, false);
                 let y = ex(EK::Local(n), ty, at);
                 let y = self.coerce(y, x.ty);
@@ -1590,10 +1658,8 @@ impl<'a> Check<'a> {
             match *t {
                 Kind::FnDef(..) | Kind::Fn(..) => {
                     let (params, ret) = self.cx.call_sig(t).unwrap();
-                    if let Kind::FnDef(f, _) = *t {
-                        if as_ctor(f).is_none() && (func(f).ast.is_unsafe || func(f).foreign) {
-                            self.risky(at, "an unsafe function");
-                        }
+                    if matches!(*t, Kind::FnDef(f, _) if risky_fn(f)) || matches!(*t, Kind::Fn(h, ..) if h.risky) {
+                        self.risky(at, "an unsafe function");
                     }
                     let xs = self.arguments(params, ret, args, want, at);
                     return ex(EK::Call(x, keep_all(xs)), ret, at);
@@ -1745,7 +1811,7 @@ impl<'a> Check<'a> {
                         if unsize { ex(EK::Unsize(r), t.refer(m), at) } else { r }
                     }
                 };
-                self.visible(func(f).public, func(f).module, name, at);
+                self.visible(func(f).public, name, at);
                 let of = self.own_args(f, &outer, seg);
                 let item = self.fn_item(f, of, at);
                 if func(f).ast.is_unsafe {
@@ -1881,7 +1947,7 @@ impl<'a> Check<'a> {
                 Kind::Adt(a, args) if adt(a).shape != Shape::Enum => {
                     let fields = &adt(a).variants[0].fields;
                     if let Some(i) = fields.iter().position(|f| f.name == name.sym) {
-                        if fields[i].public || can_see(adt(a).module, self.module) {
+                        if can_see(fields[i].public, self.module) {
                             if adt(a).shape == Shape::Union {
                                 self.risky(at, "a field of a union");
                             }
@@ -2019,7 +2085,7 @@ impl<'a> Check<'a> {
                 continue;
             };
             if adt(a).shape != Shape::Enum {
-                self.visible(it.fields[i].public, adt(a).module, name.sym, name.span);
+                self.visible(it.fields[i].public, name.sym, name.span);
             }
             if out.iter().any(|x| x.0 == i as u32) {
                 error(name.span, "this field is here twice");
@@ -2028,12 +2094,19 @@ impl<'a> Check<'a> {
             out.push((i as u32, self.coerce_to(e, t)));
         }
         let base = base.map(|b| self.coerce_to(b, ty));
+        if base.is_some() && adt(a).shape != Shape::Enum {
+            it.fields.iter().filter(|f| !out.iter().any(|x| it.fields[x.0 as usize].name == f.name)).for_each(|f| self.visible(f.public, f.name, at));
+        }
+        if adt(a).shape == Shape::Union && out.len() != 1 {
+            error(at, "a union has a value for one of its fields");
+        }
         if base.is_none() && adt(a).shape != Shape::Union {
             let missing: Vec<&str> = (0..it.fields.len()).filter(|i| !out.iter().any(|x| x.0 == *i as u32)).map(|i| it.fields[i].name.str()).collect();
             if !missing.is_empty() {
                 error(at, format!("this needs a value for {}", missing.join(", ")));
             }
         }
+        self.makes(a, args, at);
         ex(EK::Adt(a, v, keep_all(out), base), ty, at)
     }
     fn closure(&mut self, c: L<ast::Closure>, want: Want, at: Span) -> E {
@@ -2216,7 +2289,18 @@ impl<'a> Check<'a> {
     // ---- Patterns ----
 
     fn pattern(&mut self, p: L<ast::Pat>, ty: Ty) -> Pt {
-        self.pat(p, ty, None)
+        let from = self.names.len();
+        let p = self.pat(p, ty, None);
+        self.once(from);
+        p
+    }
+    /// A name can only stand for one thing in a pattern, or among the parameters.
+    fn once(&self, from: usize) {
+        for (i, n) in self.names.iter().enumerate().skip(from) {
+            if n.1 != u32::MAX && self.names[from..i].iter().any(|m| m.0 == n.0 && m.1 == n.1) {
+                error(self.locals[n.2 as usize].span, format!("`{}` is already the name of something here", n.0));
+            }
+        }
     }
     /// `mode` is how names in it bind: by value, or by reference because the value is behind one.
     fn pat(&mut self, p: L<ast::Pat>, ty: Ty, mode: Option<bool>) -> Pt {
@@ -2398,6 +2482,12 @@ impl<'a> Check<'a> {
                         self.pat(p, Ty::error(), mode);
                         continue;
                     };
+                    if adt(a).shape != Shape::Enum {
+                        self.visible(it.fields[i].public, name.sym, name.span);
+                    }
+                    if adt(a).shape == Shape::Union {
+                        self.risky(name.span, "a field of a union");
+                    }
                     let t = self.cx.normal(field_types(a)[v as usize][i].subst(args), at);
                     out.push((i as u32, self.pat(p, t, mode)));
                 }
@@ -2457,8 +2547,20 @@ impl<'a> Check<'a> {
                 let outer = self.or_names.len();
                 let own = self.names[from..].to_vec();
                 self.or_names.extend(own);
+                let names = |p: &Pat| {
+                    let mut l = vec![];
+                    crate::build::bound(p, &mut |n, _| l.push(n));
+                    l.sort();
+                    l.dedup();
+                    l
+                };
+                let first = names(&out[0]);
                 for p in &all[1..] {
-                    out.push(*self.pat(p, ty, mode));
+                    let q = self.pat(p, ty, mode);
+                    if names(q) != first {
+                        error(p.span, "each side of `|` has to have the same names");
+                    }
+                    out.push(*q);
                 }
                 self.or_names.truncate(outer);
                 make(PK::Or(keep_all(out)), ty)

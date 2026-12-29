@@ -2,6 +2,7 @@ use crate::{fmt, mem, ops::{Deref, DerefMut}, cmp::Ordering};
 /// The only place from which something can be changed through a reference that is shared.
 #[lang = "unsafe_cell"]
 pub struct UnsafeCell<T: ?Sized> { v: T }
+impl<T: ?Sized> !Sync for UnsafeCell<T> {}
 impl<T: ?Sized> UnsafeCell<T> { #[inline] pub const fn get(&self) -> *mut T { &self.v as *const T as *mut T } #[inline] pub fn get_mut(&mut self) -> &mut T { &mut self.v } }
 impl<T> UnsafeCell<T> { #[inline] pub const fn new(v: T) -> Self { UnsafeCell { v } } #[inline] pub fn into_inner(self) -> T { self.v } }
 

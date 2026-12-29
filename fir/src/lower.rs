@@ -267,7 +267,7 @@ impl Build {
                     (_, Vl::One(at)) => self.load(at, 0, T::I64),
                     _ => unreachable!(),
                 };
-                self.call(Callee::Ptr(p), &vals(None), ret, dest, abi, ret.is_never())
+                self.call(Callee::Ptr(p), &vals(None), ret, dest, abi.abi, ret.is_never())
             }
             Kind::Ref(_, u) => {
                 let l = layout(t);
@@ -1608,7 +1608,7 @@ impl Build {
                     mir::Callee::Ptr(v, t) => {
                         let Vl::One(p) = self.val(vars, v, false) else { unreachable!() };
                         let Kind::Fn(abi, _, r) = *self.ty(*t) else { unreachable!() };
-                        self.call(Callee::Ptr(p), &vals, ret, dest, abi, r.is_never())
+                        self.call(Callee::Ptr(p), &vals, ret, dest, abi.abi, r.is_never())
                     }
                     mir::Callee::By(k, t) => {
                         let t = self.ty(*t);

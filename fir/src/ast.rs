@@ -25,10 +25,20 @@ pub fn attr(attrs: Attrs, name: Sym) -> Option<&'static Attr> {
     attrs.iter().find(|a| a.name == name)
 }
 
+/// Who can use something: `pub`, or only a module and what is in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Seen {
+    All,
+    Here,
+    /// `pub(super)`
+    Above,
+    /// `pub(crate)`
+    Crate,
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
     pub attrs: Attrs,
-    pub public: bool,
+    pub seen: Seen,
     pub name: Name,
     pub kind: ItemKind,
 }
@@ -99,7 +109,7 @@ impl Fields {
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
     pub attrs: Attrs,
-    pub public: bool,
+    pub seen: Seen,
     pub name: Name,
     pub ty: L<Ty>,
 }
@@ -117,6 +127,7 @@ pub struct Variant {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Trait {
+    pub is_unsafe: bool,
     pub generics: Generics,
     pub supers: Ls<Bound>,
     /// The lifetimes that it outlives.
@@ -241,7 +252,7 @@ pub enum TyKind {
     Array(L<Ty>, L<Expr>),
     Tuple(Ls<Ty>),
     /// The last ones can be any.
-    Fn(Option<Sym>, Ls<Ty>, Option<L<Ty>>, Ls<Sym>),
+    Fn(Option<Sym>, Ls<Ty>, Option<L<Ty>>, Ls<Sym>, bool),
     Never,
     Infer,
     Dyn(Ls<Bound>, Option<Sym>),

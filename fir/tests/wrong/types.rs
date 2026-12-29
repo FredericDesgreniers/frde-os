@@ -241,7 +241,7 @@ fn f() -> [i32; 3] { [1, 2] }
 //# const_generic
 fn g<const N: usize>(a: [i32; N]) -> [i32; N] { a }
 fn f() -> [i32; 3] { g([1, 2]) }
-//# unknown_type
+//# unknown_type more
 fn main() { let v = Vec::new(); }
 //# ambiguous
 fn main() { let x = "1".parse().unwrap(); }
@@ -251,7 +251,7 @@ fn f() { break; }
 fn f() { for _ in 0..1 { break 1; } }
 //# break_in_closure
 fn f() { loop { let g = || break; } }
-//# const_not_const
+//# const_not_const more
 fn g() -> i32 { 1 }
 const X: i32 = g();
 //# const_panics
@@ -265,6 +265,7 @@ const A: [i32; 2] = [1, 2]; const X: i32 = A[2];
 fn main() { println!("{X}"); }
 //# const_loop
 const A: i32 = B; const B: i32 = A;
+fn main() { println!("{A}"); }
 //# or_pattern
 fn f(o: Result<i32, i32>) { match o { Ok(a) | Err(b) => {} } }
 //# tuple_pattern
@@ -280,7 +281,7 @@ fn f<T>() { fn g(t: T) {} }
 fn f() -> Self {}
 //# impl_unbound
 struct S; trait T {} impl<X> T for S {}
-//# impl_foreign_method
+//# impl_foreign_method more
 impl Vec<i32> { fn f(&self) {} }
 //# assoc_not_known
 fn f<T: Iterator>(mut t: T) -> i32 { t.next().unwrap() }

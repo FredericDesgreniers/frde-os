@@ -57,17 +57,6 @@ pub struct Found {
 }
 pub static CLOSED: Memo<u32, &'static ClosureIn> = Memo::new();
 
-/// Everything directly in a type.
-fn parts(t: Ty) -> Vec<Ty> {
-    match *t {
-        Kind::Ref(_, a) | Kind::Ptr(_, a) | Kind::Slice(a) => vec![a],
-        Kind::Array(a, b) | Kind::In(a, b) => vec![a, b],
-        Kind::Tuple(l) | Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) | Kind::Proj(_, _, l) | Kind::Opaque(_, _, l) => l.to_vec(),
-        Kind::Fn(_, l, r) => l.iter().copied().chain([r]).collect(),
-        Kind::Dyn(b) => b.iter().flat_map(|b| b.args.iter().copied().chain(b.binds.iter().map(|x| x.1))).collect(),
-        _ => vec![],
-    }
-}
 /// The lifetimes that can be any in what is said by these, but not further inside.
 fn anys(l: &[Ty], out: &mut Vec<Ty>) {
     for t in l.iter().filter(|t| t.has(LIFE)) {
@@ -78,7 +67,7 @@ fn anys(l: &[Ty], out: &mut Vec<Ty>) {
                 }
             }
             Kind::Fn(..) | Kind::Dyn(_) => {}
-            _ => anys(&parts(*t), out),
+            _ => anys(&t.parts(), out),
         }
     }
 }
@@ -126,8 +115,8 @@ fn varies(a: u32) -> &'static [u8] {
                 }).clone();
                 l.iter().zip(how).for_each(|(x, w)| if w != 0 { look(*x, both(w), n, out, of, new) });
             }
-            Kind::Dyn(_) | Kind::Proj(..) | Kind::Opaque(..) | Kind::Closure(..) | Kind::FnDef(..) => parts(t).iter().for_each(|x| look(*x, SAME, n, out, of, new)),
-            _ => parts(t).iter().for_each(|x| look(*x, v, n, out, of, new)),
+            Kind::Dyn(_) | Kind::Proj(..) | Kind::Opaque(..) | Kind::Closure(..) | Kind::FnDef(..) => t.parts().iter().for_each(|x| look(*x, SAME, n, out, of, new)),
+            _ => t.parts().iter().for_each(|x| look(*x, v, n, out, of, new)),
         }
     }
     let count = |a: u32| adt(a).generics.names.len() + adt_lives(a);
@@ -269,7 +258,7 @@ impl<'a> Net<'a> {
     /// All lifetimes in a type. A type that is only a name here has one that stands for what is in it.
     pub fn regions(&mut self, t: Ty, f: &mut dyn FnMut(&mut Self, u32)) {
         if !t.has(LIFE | PARAM) && !matches!(*t, Kind::Closure(..)) {
-            return parts(t).iter().filter(|t| holds_closure(**t)).for_each(|t| self.regions(*t, f));
+            return t.parts().iter().filter(|t| holds_closure(**t)).for_each(|t| self.regions(*t, f));
         }
         match *t {
             Kind::Life(n) if n >= ANY => {}
@@ -279,7 +268,7 @@ impl<'a> Net<'a> {
                 let c = held(c);
                 c.held.iter().for_each(|h| self.regions(h.put(args, c.types), f));
             }
-            _ => parts(t).iter().for_each(|t| self.regions(*t, f)),
+            _ => t.parts().iter().for_each(|t| self.regions(*t, f)),
         }
     }
     pub fn all_regions(&mut self, t: Ty) -> Vec<u32> {
@@ -343,7 +332,7 @@ impl<'a> Net<'a> {
             Kind::Fn(..) | Kind::Dyn(_) => return,
             _ => {}
         }
-        parts(t).iter().for_each(|t| self.implied(*t, f));
+        t.parts().iter().for_each(|t| self.implied(*t, f));
     }
 
     // ---- Types ----
@@ -433,7 +422,7 @@ impl<'a> Net<'a> {
             Kind::Opaque(f, n, _) => sig(f).held[n as usize].len(),
             _ => 0,
         };
-        let b = own == 0 && parts(t).iter().all(|t| self.plain(*t));
+        let b = own == 0 && t.parts().iter().all(|t| self.plain(*t));
         NEAR.with(|n| n.borrow_mut().insert(t, b));
         ALL.put(t, b)
     }
@@ -489,9 +478,9 @@ impl<'a> Net<'a> {
                     self.flow(x[l.len()], y[l.len()], CO);
                 }
             }
-            (Kind::Dyn(_), Kind::Dyn(_)) if parts(a).len() == parts(b).len() => {
-                let y = self.choose(&parts(b), true);
-                let x = self.choose(&parts(a), false);
+            (Kind::Dyn(_), Kind::Dyn(_)) if a.parts().len() == b.parts().len() => {
+                let y = self.choose(&b.parts(), true);
+                let x = self.choose(&a.parts(), false);
                 x.iter().zip(y).for_each(|(x, y)| self.flow(*x, y, SAME));
             }
             (Kind::Closure(c, l), Kind::Closure(d, k)) if c == d => l.iter().zip(k).for_each(|(x, y)| self.flow(*x, *y, SAME)),
@@ -624,7 +613,7 @@ impl<'a> Net<'a> {
         if matches!(*p, Kind::Proj(..)) {
             return;
         }
-        let (x, y) = (parts(p), parts(a));
+        let (x, y) = (p.parts(), a.parts());
         if x.len() == y.len() {
             x.iter().zip(y).for_each(|(p, a)| self.pair(*p, a, map));
         }
@@ -923,6 +912,8 @@ impl<'a> Net<'a> {
                 self.edge(l, m);
                 if let (Kind::Ref(_, x), Kind::Ref(mutable, y)) = (*x, *y) {
                     self.unsize(x, y, if mutable { SAME } else { how });
+                } else {
+                    x.parts().into_iter().zip(y.parts()).for_each(|(x, y)| self.flow(x, y, SAME));
                 }
             }
             (Kind::In(_, x), Kind::Ptr(..)) if matches!(*x, Kind::Ref(..)) => self.unsize(x, b, how),
@@ -931,7 +922,7 @@ impl<'a> Net<'a> {
             (_, Kind::In(l, d)) if matches!(*d, Kind::Dyn(_)) => {
                 let Kind::Dyn(bounds) = *d else { return };
                 self.outlives(a, l);
-                let own = self.choose(&parts(d), true);
+                let own = self.choose(&d.parts(), true);
                 let mut own = own.into_iter();
                 for b in bounds {
                     let args: Vec<Ty> = std::iter::once(a).chain(own.by_ref().take(b.args.len())).collect();
@@ -966,11 +957,11 @@ impl<'a> Net<'a> {
                 all.extend(&l[k.len()..]);
                 mk(Kind::Adt(d, list(&all)))
             }
-            (_, Kind::Dyn([one])) if is_call(one.of) => {
+            (_, Kind::Dyn([one, more @ ..])) if is_call(one.of) => {
                 let Some((params, ret)) = self.call_as(a, true) else { return self.fill(b) };
                 let of = DynBound { of: one.of, args: list(&[Ty::tuple(&params)]), binds: keep_all(one.binds.iter().map(|x| (x.0, ret)).collect()) };
                 let l = self.fresh();
-                mk(Kind::In(l, mk(Kind::Dyn(keep_all(vec![of])))))
+                mk(Kind::In(l, mk(Kind::Dyn(keep_all([&[of], more].concat())))))
             }
             _ => self.fill(b),
         }
@@ -981,7 +972,7 @@ impl<'a> Net<'a> {
             if matches!(*p, Kind::Param(n, _) if n == i) {
                 return Some(a);
             }
-            let (x, y) = (parts(p), parts(a));
+            let (x, y) = (p.parts(), a.parts());
             if x.len() != y.len() {
                 return None;
             }
@@ -1066,7 +1057,7 @@ impl<'a> Net<'a> {
     }
 }
 fn holds_closure(t: Ty) -> bool {
-    matches!(*t, Kind::Closure(..)) || parts(t).iter().any(|t| holds_closure(*t))
+    matches!(*t, Kind::Closure(..)) || t.parts().iter().any(|t| holds_closure(*t))
 }
 pub fn put_pred(p: Pred, args: &[Ty], n: usize) -> Pred {
     p.fold(&mut |t| Some(t.put(args, n)))
@@ -1081,6 +1072,6 @@ pub fn can_call(t: Ty) -> bool {
     match *t {
         Kind::Fn(..) | Kind::Closure(..) => true,
         Kind::Dyn(b) => b.iter().any(|b| is_call(b.of)),
-        _ => parts(t).iter().any(|t| can_call(*t)),
+        _ => t.parts().iter().any(|t| can_call(*t)),
     }
 }

@@ -47,11 +47,11 @@ pub trait PartialOrd<Rhs: ?Sized = Self>: PartialEq<Rhs> {
 pub trait Ord: Eq + PartialOrd {
     fn cmp(&self, other: &Self) -> Ordering;
     #[inline]
-    fn max(self, o: Self) -> Self { if o < self { self } else { o } }
+    fn max(self, o: Self) -> Self where Self: Sized { if o < self { self } else { o } }
     #[inline]
-    fn min(self, o: Self) -> Self { if o < self { o } else { self } }
+    fn min(self, o: Self) -> Self where Self: Sized { if o < self { o } else { self } }
     #[inline]
-    fn clamp(self, low: Self, high: Self) -> Self {
+    fn clamp(self, low: Self, high: Self) -> Self where Self: Sized {
         assert!(low <= high);
         if self < low { low } else if self > high { high } else { self }
     }

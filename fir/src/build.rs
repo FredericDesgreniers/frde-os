@@ -534,7 +534,7 @@ fn settle_captures(all: &mut Vec<Capture>, moves: bool) {
     *all = out;
 }
 
-fn is_place(e: E) -> bool {
+pub fn is_place(e: E) -> bool {
     matches!(e.kind, EK::Local(_) | EK::Static(_) | EK::Deref(_) | EK::DerefBy(..) | EK::Index(..) | EK::IndexBy(..)) || matches!(e.kind, EK::Field(a, _) if is_place(a))
 }
 /// It only looks something up, so what was worked out before it stays as it is.
@@ -2024,7 +2024,7 @@ fn same_con(a: E, b: E) -> bool {
     }
 }
 /// Everything that a pattern binds.
-fn bound(p: Pt, f: &mut dyn FnMut(u32, Option<bool>)) {
+pub fn bound(p: &Pat, f: &mut dyn FnMut(u32, Option<bool>)) {
     match p.kind {
         PK::Bind(n, how, sub) => {
             f(n, how);

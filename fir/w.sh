@@ -1,10 +1,11 @@
 #!/bin/sh
 # What is wrong has to be refused, and what is right has to be accepted. rustc has to agree on both.
+# `//# name more` is something that rustc refuses and Fir takes on purpose.
 cd "$(dirname "$0")"; d=/tmp/fir-run/wrong; mkdir -p /tmp/fir-run/wrong ~/.cache/fir-wrong; rm -f /tmp/fir-run/wrong/*
 n=0
 for f in ${@:-tests/wrong/*.rs}; do
   k=$(basename $f .rs)
-  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $0 ".rs"; next } { print > o }' $f
+  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".rs"; next } { print > o }' $f
 done
 one() {
   f=$1; b=${f%.rs}; grep -q 'fn main' $f || echo 'fn main() {}' >> $f
@@ -13,9 +14,10 @@ one() {
   r=$(cat $c/$h)
   timeout -s KILL 10 ${FIR:-./target/release/fir} a=$f -o $b.out > $b.err 2>&1; e=$?
   [ $e = 0 ] && w=right || w=wrong
+  case $b in *+more) [ $w = right ] || { echo "$(basename $b): Fir refuses it now"; head -4 $b.err; }; return;; esac
   [ $e -gt 1 ] && w="crash"
   [ $w = $r ] || { echo "$(basename $b): rustc says $r, and Fir says $w"; [ $w = wrong ] && head -4 $b.err; }
   case $b in *right-*) [ $r = right ] || echo "$(basename $b): rustc refuses it";; *) [ $r = wrong ] || echo "$(basename $b): rustc accepts it";; esac
 }
 for f in $d/*.rs; do one $f > ${f%.rs}.say & n=$((n+1)); [ $((n%16)) = 0 ] && wait; done; wait
-cat $d/*.say; echo "$n programs, $(cat $d/*.say | grep -c ': rustc') not as they should be"
+cat $d/*.say; echo "$n programs, $(cat $d/*.say | grep -c '^[a-z]*-[a-z_0-9+]*: ') not as they should be"

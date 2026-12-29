@@ -13,6 +13,12 @@ pub enum Int {
     I8, I16, I32, I64, I128, Isize, U8, U16, U32, U64, U128, Usize,
 }
 impl Int {
+    /// The lowest and the highest, as far as that fits in here.
+    pub fn range(self) -> (i128, i128) {
+        let bits = self.size() * 8 - self.signed() as u32;
+        let high = if bits >= 127 { i128::MAX } else { (1 << bits) - 1 };
+        (if self.signed() { -high - 1 } else { 0 }, high)
+    }
     pub fn size(self) -> u32 {
         use Int::*;
         match self {
@@ -61,7 +67,7 @@ pub enum Kind {
     Array(Ty, Ty),
     Tuple(Tys),
     Adt(u32, Tys),
-    Fn(Abi, Tys, Ty),
+    Fn(How, Tys, Ty),
     /// A function by its name. It has a type of its own.
     FnDef(u32, Tys),
     /// Which one, and what the function around it is generic over.
@@ -80,6 +86,13 @@ pub enum Kind {
     /// The value of a constant, where that is an argument.
     Const(i128),
     Error,
+}
+/// How the function that a pointer leads to is called.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct How {
+    pub abi: Abi,
+    /// Only in `unsafe`.
+    pub risky: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Abi {
@@ -333,6 +346,17 @@ impl Ty {
     }
     pub fn is_life(self) -> bool {
         matches!(*self, Kind::Life(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
+    }
+    /// Everything directly in a type.
+    pub fn parts(self) -> Vec<Ty> {
+        match *self {
+            Kind::Ref(_, a) | Kind::Ptr(_, a) | Kind::Slice(a) => vec![a],
+            Kind::Array(a, b) | Kind::In(a, b) => vec![a, b],
+            Kind::Tuple(l) | Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) | Kind::Proj(_, _, l) | Kind::Opaque(_, _, l) => l.to_vec(),
+            Kind::Fn(_, l, r) => l.iter().copied().chain([r]).collect(),
+            Kind::Dyn(b) => b.iter().flat_map(|b| b.args.iter().copied().chain(b.binds.iter().map(|x| x.1))).collect(),
+            _ => vec![],
+        }
     }
     pub fn walk(self, f: &mut dyn FnMut(Ty)) {
         self.fold(&mut |t| {

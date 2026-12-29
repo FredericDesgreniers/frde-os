@@ -50,6 +50,7 @@ fn f() { std::arch::asm!("nop") }
 fn f(a: u32) -> f32 { std::mem::transmute(a) }
 //# transmute_size
 fn f(a: u32) -> u64 { unsafe { std::mem::transmute(a) } }
+fn main() { f(1); }
 //# get_unchecked
 fn f(a: &[i32]) -> i32 { *a.get_unchecked(1) }
 //# trait_method

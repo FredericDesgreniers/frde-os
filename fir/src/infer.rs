@@ -57,6 +57,8 @@ pub struct Infer {
     /// How many attempts we're inside of.
     trying: u32,
     pub env: Vec<Pred>,
+    /// Which of the parameters can be a type without a size that is known.
+    pub free: Vec<bool>,
     pub pending: Vec<Pending>,
     /// The signatures of the closures in this function, while they aren't known yet.
     pub closures: Vec<(u32, Tys, Ty)>,
@@ -76,6 +78,39 @@ impl Infer {
             me.assume(p);
         }
         me
+    }
+    /// Types of traits in what is given can say more themselves.
+    pub fn take_apart(&mut self) {
+        for i in 0..self.env.len() {
+            let p = self.env[i];
+            let q = self.normal_pred(p, Span(0));
+            if p != q && !self.env.contains(&q) {
+                self.env.push(q);
+            }
+        }
+    }
+    /// Whether it's known how much room a value of this type takes.
+    pub fn is_sized(&self, t: Ty) -> bool {
+        let t = self.look(t);
+        match *t {
+            Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => false,
+            Kind::Param(i, _) => {
+                let small = |p: &Pred| matches!(p, Pred::Trait(u, a) if a[0] == t && !trait_(*u).generics.unsized_[0]);
+                !self.free.get(i as usize).is_some_and(|f| *f) || self.env.iter().any(small)
+            }
+            Kind::Proj(t, n, _) => !trait_(t).types.iter().any(|x| x.name == n && x.ast.bounds.iter().any(|b| b.maybe)),
+            Kind::Adt(a, args) if adt(a).shape == Shape::Struct && adt(a).lang.is_none_or(|l| l.str() != "phantom") => match adt(a).variants[0].fields.last().map(|_| field_types(a)[0].last().unwrap()) {
+                None => true,
+                Some(t) => match **t {
+                    // Most are something that is known right away.
+                    Kind::Param(i, _) => self.is_sized(args[i as usize]),
+                    Kind::Adt(b, _) if b == a => true,
+                    Kind::Adt(..) | Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => self.is_sized(t.subst(args)),
+                    _ => true,
+                },
+            },
+            _ => true,
+        }
     }
     /// Take something as given, with what follows from it.
     fn assume(&mut self, p: Pred) {
@@ -372,7 +407,8 @@ impl Infer {
                     return self.auto(t, me, lang == "sync");
                 }
             }
-            "unpin" | "sized" => return Has::Yes(From::Known),
+            "unpin" => return Has::Yes(From::Known),
+            "sized" => return if self.is_sized(me) { Has::Yes(From::Known) } else { Has::No },
             "fn" | "fn_mut" | "fn_once" => {
                 if let Kind::Closure(c, _) = *me {
                     let want = match lang {
@@ -395,6 +431,9 @@ impl Infer {
                         h => h,
                     };
                 }
+                if matches!(*me, Kind::FnDef(f, _) if risky_fn(f)) || matches!(*me, Kind::Fn(h, ..) if h.risky) {
+                    return Has::No;
+                }
                 if let Some((params, ret)) = self.call_sig(me) {
                     let given = Ty::tuple(params);
                     if !self.attempt(|s| s.unify(args[1], given)) {
@@ -411,6 +450,9 @@ impl Infer {
         let int = matches!(self.var_of(me), Some(Var::Int));
         let float = matches!(self.var_of(me), Some(Var::Float));
         let mut one = |s: &mut Self, i: u32| -> bool {
+            if impl_(i).ast.negative {
+                return false;
+            }
             let r = s.attempt(|s| {
                 let made = list(&s.fresh_args(impl_(i).generics.names.len()));
                 let (_, with) = impl_trait(i).unwrap();
@@ -516,7 +558,13 @@ impl Infer {
                 }
                 None => Has::Maybe,
             },
-            Kind::Dyn(_) | Kind::Param(..) => Has::No,
+            Kind::Dyn(_) | Kind::Param(..) | Kind::Proj(..) => Has::No,
+            // What it really is counts, once that is known.
+            Kind::Opaque(f, n, args) => match crate::mono::behind(f, n) {
+                Some(u) => self.has(t, list(&[u.subst(args)])),
+                None => Has::Maybe,
+            },
+            Kind::Infer(_) => Has::Maybe,
             _ => Has::Yes(From::Known),
         }
     }
@@ -736,6 +784,10 @@ pub fn ctor(adt: u32, variant: u32) -> u32 {
 }
 pub fn as_ctor(f: u32) -> Option<(u32, u32)> {
     (f & CTOR != 0).then_some(((f & !CTOR) >> 11, f & 2047))
+}
+/// Whether a function may only be called in `unsafe`.
+pub fn risky_fn(f: u32) -> bool {
+    as_ctor(f).is_none() && (func(f).ast.is_unsafe || func(f).foreign)
 }
 /// What a function takes and returns. Types of traits in it aren't worked out.
 pub fn def_sig(f: u32, args: Tys) -> (Tys, Ty) {
