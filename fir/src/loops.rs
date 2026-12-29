@@ -152,6 +152,15 @@ pub fn thread(f: &mut Func) -> bool {
             head[t.b as usize] |= at[t.b as usize] <= at[*b as usize];
         }
     }
+    // The only way to a block, if there is just one.
+    let mut from = vec![NONE; f.blocks.len()];
+    let mut ways = vec![0; f.blocks.len()];
+    for b in &order {
+        for t in f.blocks[*b as usize].end.targets() {
+            from[t.b as usize] = *b;
+            ways[t.b as usize] += 1;
+        }
+    }
     let mut twins = Twins::default();
     let most = 16 + order.len() / 2;
     for b in &order {
@@ -162,15 +171,31 @@ pub fn thread(f: &mut Func) -> bool {
         for k in 0..count {
             let t = f.blocks[*b as usize].end.targets().nth(k).unwrap();
             let n = t.b;
-            if n == *b || head[n as usize] || twins.all.len() >= most || !t.args.iter().any(|v| f.op(*v).floats()) {
+            if n == *b || head[n as usize] || twins.all.len() >= most {
                 continue;
             }
             let (End::If(c, ..) | End::Switch(c, ..)) = f.blocks[n as usize].end else { continue };
-            if !can_copy(f, n, 8) || f.op(c).floats() {
-                continue;
+            // The same test may have been done on the way here.
+            let mut tested = None;
+            let (mut a, mut to) = (*b, n);
+            for up in 0..8 {
+                match &f.blocks[a as usize].end {
+                    End::If(d, x, y) if *d == c && x.b != y.b => {
+                        tested = Some((x.b == to) as i64);
+                        break;
+                    }
+                    _ => {}
+                }
+                if ways.get(a as usize) != Some(&1) || up == 7 {
+                    break;
+                }
+                (to, a) = (a, from[a as usize]);
             }
             let args = t.args.clone();
-            let Some(r) = known(f, n, c, &args, 6) else { continue };
+            if tested.is_none() && !args.iter().any(|v| f.op(*v).floats()) || !can_copy(f, n, 8) || f.op(c).floats() {
+                continue;
+            }
+            let Some(r) = tested.or_else(|| known(f, n, c, &args, 6)) else { continue };
             let m = twins.copy(f, n, Some(&args));
             let to = match &f.blocks[m as usize].end {
                 End::If(_, x, y) => if r != 0 { x } else { y },

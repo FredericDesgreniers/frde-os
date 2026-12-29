@@ -25,5 +25,5 @@ done
 # With TEST=name, the tests of this file of the layer. With TEST=1, those inside it.
 if [ "$TEST" = 1 ]; then a="$a:test"; o=/tmp/fir-run/$want.t
 elif [ -n "$TEST" ]; then a="$a $TEST=$C/$want/tests/$TEST.rs:test"; o=/tmp/fir-run/$TEST.t; fi
-if [ -n "$TEST" ]; then mkdir -p /tmp/fir-run; rm -f $o; ./t.sh $a -o $o; [ -f $o ] && timeout 600 $o "$@"; exit; fi
+if [ -n "$TEST" ]; then mkdir -p /tmp/fir-run; rm -f $o; ./t.sh $a -o $o || exit; timeout 600 $o "$@"; exit; fi
 ./t.sh $a "$@"

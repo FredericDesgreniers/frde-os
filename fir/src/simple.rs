@@ -129,6 +129,32 @@ pub fn compare(c: Cc, x: i64, y: i64, t: T) -> bool {
     }
 }
 impl Func {
+    /// Which bits can be set at all, as far as that is easy to see.
+    fn may(&self, v: V, deep: u32) -> u64 {
+        let t = self.t(v);
+        let all = cut(-1, t);
+        if deep == 0 || t.is_float() {
+            return all;
+        }
+        let may = |v: V| self.may(v, deep - 1);
+        // The second of two is mostly short, and looking far into both could take forever.
+        let less = |v: V| self.may(v, (deep - 1).min(3));
+        match self.op(v) {
+            Op::Int(n) => cut(n, t),
+            Op::Bin(Bin::And, x, y) => may(x) & less(y),
+            Op::Bin(Bin::Or | Bin::Xor, x, y) => may(x) | less(y),
+            Op::Bin(Bin::Shl, x, n) => self.as_int(n).map_or(all, |n| all & may(x) << (n as u64 & (t.size() * 8 - 1))),
+            Op::Bin(Bin::ShrU, x, n) => self.as_int(n).map_or(all, |n| may(x) >> (n as u64 & (t.size() * 8 - 1))),
+            Op::Conv(Conv::Zero, x) => may(x),
+            Op::Cmp(..) => 1,
+            _ => all,
+        }
+    }
+    /// What `v` comes to if only these bits of it are looked at: a part of what it's put together from, if the rest is elsewhere.
+    fn only(&self, v: V, bits: u64) -> Option<V> {
+        let Op::Bin(Bin::Or, x, y) = self.op(v) else { return None };
+        if self.may(x, 12) & bits == 0 { Some(y) } else if self.may(y, 12) & bits == 0 { Some(x) } else { None }
+    }
     /// Only ever 0 or 1.
     pub fn is_truth(&self, v: V) -> bool {
         match self.op(v) {
@@ -233,6 +259,18 @@ impl Func {
                                     continue;
                                 }
                             }
+                            (Bin::And, Op::Undef) => return Some(self.int(t, 0)),
+                            (Bin::And, Op::Bin(Bin::Or, ..)) if self.only(x, u).is_some() => {
+                                *op = Op::Bin(b, self.only(x, u).unwrap(), y);
+                                continue;
+                            }
+                            (Bin::And, Op::Bin(..) | Op::Conv(..)) if self.may(x, 12) & !u == 0 => return Some(x),
+                            // What was put next to each other is taken apart again.
+                            (Bin::ShrU, Op::Bin(Bin::Or, ..)) if n > 0 && self.only(x, cut(-1, t) & cut(-1, t) << n).is_some() => {
+                                *op = Op::Bin(b, self.only(x, cut(-1, t) & cut(-1, t) << n).unwrap(), y);
+                                continue;
+                            }
+                            (Bin::ShrU, Op::Bin(Bin::Shl, z, k)) if self.as_int(k) == Some(n) && self.may(z, 12) & cut(-1, t) & !(cut(-1, t) >> n) == 0 => return Some(z),
                             // Bits that aren't there don't have to be taken off.
                             (Bin::And, Op::Conv(Conv::Zero, w)) if n >= 0 && n as u64 & cut(-1, self.t(w)) == cut(-1, self.t(w)) => return Some(x),
                             (Bin::And, _) if n == 1 && self.is_truth(x) => return Some(x),
@@ -280,6 +318,7 @@ impl Func {
                             *op = Op::Conv(if s.size() < t.size() { d } else { Conv::Cut }, y);
                         }
                         (Conv::Bits, Op::Conv(Conv::Bits, y)) => *op = Op::Conv(Conv::Bits, y),
+                        (Conv::Cut, Op::Bin(Bin::Or, ..)) => *op = Op::Conv(c, self.only(x, cut(-1, t))?),
                         _ => return None,
                     }
                 }

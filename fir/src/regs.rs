@@ -80,6 +80,10 @@ const fn m(r: R) -> u32 {
 pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
     let t = f.t(v);
     if let Op::Bin(_, _, y) | Op::Over(_, _, _, y, _) = f.op(v) {
+        if fold[y as usize] && carry(f, v).is_some() {
+            // All of the comparison is done before anything is written.
+            return Rule { takes: 0, late: 0, after: false };
+        }
         if fold[y as usize] {
             // The first one is moved to where the result goes, and only then the second one is read from memory.
             return Rule { takes: 0, late: 2, after: matches!(f.op(v), Op::Over(Bin::Mul, ..)) };
