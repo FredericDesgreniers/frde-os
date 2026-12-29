@@ -1163,12 +1163,32 @@ impl Emit<'_> {
         if n > INLINE_COPY {
             let all = [(RDI, to), (RSI, from)].map(|(r, v)| (Loc::R(r), From::V(v), T::I64)).to_vec();
             self.moves(all);
-            self.a.set(RCX, (n / 8) as i64);
-            self.a.code.extend([0xf3, 0x48, 0xa5]);
-            let mut left = n % 8;
-            let mut at = 0;
+            let (mut left, mut at) = (n % 8, 0);
+            if n <= 4096 {
+                // The processor's own way to copy takes a while to start.
+                self.a.set(RCX, (n / 32) as i64);
+                let l = self.a.new_label();
+                self.a.label(l);
+                for (o, r) in [(0, F1), (16, F2)] {
+                    self.a.load16(r, M::at(RSI, o));
+                    self.a.store16(M::at(RDI, o), r);
+                }
+                self.a.lea(RSI, M::at(RSI, 32));
+                self.a.lea(RDI, M::at(RDI, 32));
+                self.a.alu_int(Alu::Sub, 4, RCX, 1);
+                self.a.jcc(NE, l);
+                if n % 32 >= 16 {
+                    self.a.load16(F1, M::at(RSI, 0));
+                    self.a.store16(M::at(RDI, 0), F1);
+                    at = 16;
+                }
+                left = n % 16;
+            } else {
+                self.a.set(RCX, (n / 8) as i64);
+                self.a.code.extend([0xf3, 0x48, 0xa5]);
+            }
             while left > 0 {
-                let s = if left >= 4 { 4 } else if left >= 2 { 2 } else { 1 };
+                let s = if left >= 8 { 8 } else if left >= 4 { 4 } else if left >= 2 { 2 } else { 1 };
                 self.a.load(s as u64, S1, M::at(RSI, at));
                 self.a.store(s as u64, M::at(RDI, at), S1);
                 at += s;

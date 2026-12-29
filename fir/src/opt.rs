@@ -1173,6 +1173,15 @@ pub fn settle(f: &mut Func) {
                     new.push(i);
                     continue;
                 }
+                // A step that addresses can do by themselves, and one by 3, 5 or 9 that they can do as well.
+                Op::Bin(Bin::Mul, x, n) if f.t(i).size() >= 4 && !f.t(i).is_float() && f.as_int(n).is_some_and(|n| n > 0 && n & 1 == 0 && matches!(n >> n.trailing_zeros(), 3 | 5 | 9)) => {
+                    let (n, t) = (f.as_int(n).unwrap(), f.t(i));
+                    let (few, by) = (f.int(t, n >> n.trailing_zeros()), f.int(t, n.trailing_zeros() as i64));
+                    let v = f.add(Op::Bin(Bin::Mul, x, few), t);
+                    f.all[i as usize].op = Op::Bin(Bin::Shl, v, by);
+                    new.extend([v, i]);
+                    continue;
+                }
                 Op::Fill(p, v, n) => {
                     if let (Some(size), Some(byte)) = (f.as_int(n).filter(|n| *n <= 64), f.as_int(v)) {
                         let mut at = 0;
