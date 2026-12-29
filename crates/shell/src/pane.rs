@@ -475,12 +475,10 @@ impl Shell {
     /// that one, so the system first has to know that they went there.
     pub(crate) fn in_order(&mut self, asked: Option<Intent>) -> Option<Intent> {
         let asked = asked?;
-        let first = self.news_of_layout();
-        if first.is_none() && self.panes.then.is_empty() {
-            return Some(asked);
-        }
+        let news = self.news_of_layout();
+        self.panes.then.extend(news);
         self.panes.then.push(asked);
-        first
+        Some(self.panes.then.remove(0))
     }
 
     /// The next of what has to be said, for `left`.

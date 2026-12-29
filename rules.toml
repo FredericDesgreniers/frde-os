@@ -1526,15 +1526,15 @@ test = "crates/sim/tests/screen.rs random_input_b"
 [[rule]]
 rule = "A press in another pane is about that one, also for what it opens"
 file = "crates/shell/src/pane.rs"
-code = "let first = self.news_of_layout();"
-without = "let first: Option<Intent> = None;"
+code = "self.panes.then.extend(news)"
+without = "drop(news)"
 test = "crates/sim/tests/panes.rs a_press_goes_to_the_pane_it_is_in"
 
 [[rule]]
 rule = "An app that opens something by itself never takes the place of what someone is using"
 file = "crates/harness/src/state.rs"
-code = "if self.shows(name)"
-without = "if self.shows(name) && false"
+code = "self.shows(name)"
+without = "false"
 test = "crates/sim/tests/panes.rs apps_keep_to_their_own_pane"
 
 [[rule]]

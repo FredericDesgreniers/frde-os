@@ -163,6 +163,13 @@ fn a_press_goes_to_the_pane_it_is_in() {
     let (x, y) = d.at("Other");
     d.click(x + (BIG.0 + 12) / 2, y);
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Game"]}), Some("Game")));
+    // So does what is chosen on the page of the system there.
+    d.does(json!({"do": "layout.set", "layout": {"row": [null, "A"]}, "focus": ""}));
+    let (x, y) = d.at("B");
+    d.does(json!({"do": "layout.set", "layout": {"row": [null, "A"]}, "focus": "A"}));
+    d.click(x, y);
+    assert_eq!((d.layout(), d.open()), (json!({"row": ["B", "A"]}), Some("B")));
+    d.does(json!({"do": "layout.set", "layout": {"row": ["A", "Game"]}, "focus": "Game"}));
     // A game has the keys as soon as someone goes there, and an input keeps its own.
     d.key(Key::Right);
     assert_eq!(d.n("Game", "keys"), "A");
