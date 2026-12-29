@@ -212,24 +212,28 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     }
     let mut places: Vec<Place> = places.iter().zip([5, 4, 6]).map(|(p, how)| Place { first: p.0, full: p.1, end: p.2, how }).collect();
     let ends = places[2].full.max(places[1].full);
-    // What others made comes after it.
+    // What others made comes after it, but only what this program calls.
     let mut with_at = vec![];
-    for p in with {
+    let called = |k: usize| foreign.iter().any(|f| f.1 == k);
+    for (k, p) in with.iter().enumerate() {
         with_at.push(next);
+        if !called(k) {
+            continue;
+        }
         for (first, full, end, how) in &p.parts {
             places.push(Place { first: next + first, full: next + full, end: next + end, how: *how });
         }
         next = places.last().unwrap().end.next_multiple_of(PAGE);
     }
-    for (g, p, v) in foreign {
-        at[g as usize] = with_at[p] + v;
+    for (g, p, v) in &foreign {
+        at[*g as usize] = with_at[*p] + v;
     }
     let relocs_at = next;
 
     // Fill in.
     let mut image = vec![0u8; ends as usize];
     let mut relocs: Vec<u32> = vec![];
-    for (p, a) in with.iter().zip(&with_at) {
+    for (_, (p, a)) in with.iter().zip(&with_at).enumerate().filter(|(k, _)| called(*k)) {
         image.resize(*a as usize, 0);
         image.extend_from_slice(&p.bytes);
         for (o, to) in &p.links {

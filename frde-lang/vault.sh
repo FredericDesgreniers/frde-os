@@ -3,6 +3,8 @@
 # that the rest of the project has, which `./os check` looks over for known holes. With --if-older, only if something in it has changed.
 export LC_ALL=C
 cd "$(dirname "$0")"; mkdir -p target
+# One at a time, and the file is there in one moment, because someone could be using it.
+exec 8> target/vault.lock; flock 8
 [ "$1" = --if-older ] && [ -z "$(find ../crates/vault vault.sh ../Cargo.lock -newer target/vault.elf 2>&1)" ] && exit
 here=$PWD; cd ../crates/vault/piece; cp ../../../Cargo.lock Cargo.lock
 B="soft"; F="--cfg=getrandom_backend=\"rdrand\" --cfg=curve25519_dalek_backend=\"serial\""
@@ -14,4 +16,4 @@ new=$(all ../../../Cargo.lock > $here/target/lock; all Cargo.lock | grep -v '^na
 [ -z "$new" ] || { echo "the vault needs what the project's Cargo.lock doesn't have: $new"; exit 1; }
 L=$(~/.cargo/bin/rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld
 U=; for f in start config open send step close random; do U="$U -u vault_$f"; done
-$L -flavor gnu -pie --no-dynamic-linker --gc-sections -z norelro -z noexecstack -z separate-code -e vault_random $U -o $here/target/vault.elf $here/target/vault/x86_64-unknown-none/release/libvault.a
+$L -flavor gnu -pie --no-dynamic-linker --gc-sections -z norelro -z noexecstack -z separate-code -e vault_random $U -o $here/target/vault.new $here/target/vault/x86_64-unknown-none/release/libvault.a && mv $here/target/vault.new $here/target/vault.elf

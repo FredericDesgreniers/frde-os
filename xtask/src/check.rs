@@ -181,19 +181,26 @@ fn encrypts(program: &[u8]) -> bool {
     ENCRYPTION.iter().any(|name| names(program, name))
 }
 const ENCRYPTION: [&str; 2] = ["/rustls-0", "/rustls-rustcrypto-0"];
+const PLAIN: &str = "crates/log/src/lib.frde";
 
 fn names(program: &[u8], name: &str) -> bool {
     program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())
 }
 
-/// Tests that surely encrypt. If one of the names isn't in them, it wouldn't be found in others either.
+/// Tests that surely encrypt, and one that surely doesn't. If one of the names isn't in the first, it wouldn't be
+/// found in others either. If one is in the last, it's in all, and then nothing is ever remembered as passed.
 fn unseen(programs: &[Program]) -> Vec<String> {
     let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.frde"));
     let seen = |file: &String| programs.iter().any(|p| p.file == *file && {
         let program = fs::read(&p.path).unwrap();
         ENCRYPTION.iter().all(|name| names(&program, name))
     });
-    known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `ENCRYPTION` in check.rs is in it. Correct the names there.")).collect()
+    let mut wrong: Vec<_> = known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `ENCRYPTION` in check.rs is in it. Correct the names there.")).collect();
+    let plain = programs.iter().find(|p| p.file == PLAIN).map(|p| encrypts(&fs::read(&p.path).unwrap()));
+    if plain != Some(false) {
+        wrong.push(format!("{PLAIN} can't encrypt, but it isn't there or has the vault in it. Then every test always runs again."));
+    }
+    wrong
 }
 
 fn code(folder: &Path) -> String {
@@ -498,14 +505,19 @@ mod tests {
         assert!(!encrypts(b"/fontdue-0.9.3/src/font.rs"));
         assert!(encrypts(b"/rustls-0.23.49/src/conn.rs"));
         assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of the vault");
-        // Each of the names has to be in both of them.
-        let path = std::env::temp_dir().join(format!("fos-encrypts-{}", std::process::id()));
-        let both = ["net", "effects"].map(|name| Program { file: format!("crates/sim/tests/{name}.frde"), folder: String::new(), path: path.to_str().unwrap().into() });
-        let wrong = |names: &[&str]| {
+        // Each of the names has to be in both of the first, and none in the last.
+        let (path, plain) = (std::env::temp_dir().join(format!("fos-encrypts-{}", std::process::id())), std::env::temp_dir().join(format!("fos-plain-{}", std::process::id())));
+        let of = |file: &str, path: &Path| Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() };
+        let all = [of(PLAIN, &plain), of("crates/sim/tests/net.frde", &path), of("crates/sim/tests/effects.frde", &path)];
+        let wrong = |names: &[&str], in_plain: &str| {
             fs::write(&path, names.join(" ")).unwrap();
-            unseen(&both).len()
+            fs::write(&plain, in_plain).unwrap();
+            unseen(&all).len()
         };
-        assert_eq!((wrong(&ENCRYPTION), unseen(&both[..1]).len(), wrong(&ENCRYPTION[1..]), wrong(&ENCRYPTION[..1])), (0, 1, 2, 2));
+        assert_eq!((wrong(&ENCRYPTION, ""), wrong(&ENCRYPTION[1..], ""), wrong(&ENCRYPTION[..1], ""), wrong(&ENCRYPTION, ENCRYPTION[0])), (0, 2, 2, 1));
+        wrong(&ENCRYPTION, "");
+        assert_eq!((unseen(&all[..2]).len(), unseen(&all[1..]).len()), (1, 1), "each has to be there");
+        fs::remove_file(&plain).unwrap();
         fs::remove_file(&path).unwrap();
     }
 
