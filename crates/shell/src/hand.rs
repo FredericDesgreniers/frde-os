@@ -138,18 +138,25 @@ impl Fling {
     }
 }
 
-/// A finger that came down on what is said above the pill.
+/// A finger that came down on something of the agent's that goes away with a swipe down.
 enum Swipe {
-    /// What it said then. Which way the finger goes isn't known yet.
-    May(Told),
+    /// Which way the finger goes isn't known yet.
+    May(Away),
     /// It takes that along.
-    Holds(Told),
+    Holds(Away),
     /// It let go, and for this long the way it still had to go isn't for the page.
     Over(u64),
 }
 
-/// The words of the agent or of a notice, and the step of the tour.
-type Told = (String, Option<Tour>);
+enum Away {
+    /// The open conversation.
+    Talk,
+    /// What is said above the pill, and what that was then.
+    Said(Told),
+}
+
+/// The words of the agent or of a notice, the step of the tour, and whether it's a question.
+type Told = (String, Option<Tour>, bool);
 
 /// What a hand is doing.
 #[derive(Default)]
@@ -294,12 +301,18 @@ impl Shell {
             (self.hand.fling, self.hand.scrolls) = (None, [None; 2]);
             self.hand.began = at.map(|(x, y)| self.under(x, y));
             self.agent.let_go();
-            self.hand.swipe = at.filter(|(x, y)| self.agent.bubble(*x, *y).is_some()).and_then(|_| self.told()).map(Swipe::May);
+            self.hand.swipe = at.and_then(|(x, y)| match self.agent.is_open() {
+                // On words that still scrolled, it only stops them.
+                true => (self.agent.closes(x, y) && !self.hand.caught).then_some(Away::Talk),
+                false => self.agent.bubble(x, y).and_then(|_| self.told()).map(Away::Said),
+            }).map(Swipe::May);
         } else {
             self.hand.swipe = match self.hand.swipe.take() {
-                Some(Swipe::Holds(told)) => {
-                    if self.agent.let_go() {
-                        self.wave_off(told);
+                Some(Swipe::Holds(what)) => {
+                    match (self.agent.let_go(), what) {
+                        (true, Away::Talk) => self.agent.set_open(false),
+                        (true, Away::Said(told)) => self.wave_off(told),
+                        (false, _) => {}
                     }
                     Some(Swipe::Over(GOES_ON_MS))
                 }
@@ -314,31 +327,33 @@ impl Shell {
         }
     }
 
-    /// What is said above the pill, if it can be swiped away. Work waits for the answer to a question, so that stays.
+    /// What is said above the pill, if something is.
     fn told(&self) -> Option<Told> {
         let (words, hints) = self.agent.told()?;
-        (!self.asks || self.notice.is_some()).then(|| (words.to_string(), self.hinted.filter(|_| hints)))
+        Some((words.to_string(), self.hinted.filter(|_| hints), self.asks && hints))
     }
 
     /// Put away what a finger took hold of, unless something else is said there by now.
-    fn wave_off(&mut self, (words, tour): Told) {
-        let Some((now, step)) = self.told() else { return };
+    fn wave_off(&mut self, (words, tour, asked): Told) {
+        let Some((now, step, asks)) = self.told() else { return };
         // An answer that is still coming got longer in the meantime.
-        if step != tour || now != words && (words.is_empty() || !now.starts_with(&words)) {
+        if (step, asks) != (tour, asked) || now != words && (words.is_empty() || !now.starts_with(&words)) {
             return;
         }
         self.waved = step.or(self.waved);
+        // Work waits for the answer, and this is one.
+        self.skips = asks;
         // A notice is in front of what the agent said, which still has to be read.
         if self.notice.take().is_none() {
             self.agent.wave_off();
         }
     }
 
-    /// A finger moves. True if that is for what is said above the pill: down takes it along, and
-    /// any other way is for the page.
+    /// A finger moves. True if that is for what it came down on of the agent's: down takes that along,
+    /// and any other way is for what scrolls.
     pub(crate) fn swipes(&mut self, dy: i32) -> bool {
         self.hand.swipe = match self.hand.swipe.take() {
-            Some(Swipe::May(told)) if dy > 0 => Some(Swipe::Holds(told)),
+            Some(Swipe::May(what)) if dy > 0 => Some(Swipe::Holds(what)),
             Some(Swipe::May(_)) | None => return false,
             Some(Swipe::Over(_)) => Some(Swipe::Over(GOES_ON_MS)),
             holds => holds,
