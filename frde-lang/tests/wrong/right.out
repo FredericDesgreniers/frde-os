@@ -313,3 +313,15 @@ true
 b
 //# lives-right-generic_static
 [1, 2] 2 18 7
+//# lives-right-any_type_known
+19
+//# lives-right-fn_two_places
+3 2
+3
+1
+//# lives-right-closure_type_of
+Some(1) Some(2) 3
+//# lives-right-inferred_error
+Ok("ab") Err(3)
+//# lives-right-type_of_type_of
+5

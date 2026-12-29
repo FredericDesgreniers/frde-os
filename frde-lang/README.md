@@ -52,6 +52,7 @@ What is different:
 - A few right programs are refused, because the compiler looks less far than Rust: a closure in a table of a `let`, whose two
   parameters share a lifetime (name its type in a struct), `&` to a constant that could have a `Cell` in it but doesn't, and
   `Send` for types that lead to each other through an `Arc` in a `Mutex`.
+- The check of lifetimes still has gaps in code that is generic over types of traits, so something wrong can get through there. It's going to be replaced.
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
 - A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
 
@@ -65,7 +66,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 966 small programs, most of them wrong, and the answer is written down
+- **As safe as Rust.** `w.sh` has 977 small programs, most of them wrong, and the answer is written down
   for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.

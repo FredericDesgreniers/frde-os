@@ -1876,8 +1876,8 @@ fn main(){ let r: Box<dyn Debug>; { let s=String::from("gone gone gone gone"); r
 //# proj_other_known
 use std::fmt::Debug;
 trait Tr<X>{type O;} impl<U,X> Tr<X> for U{type O=X;}
-fn f<'a,'b,U:Tr<&'b u8>>(x:<U as Tr<&'b u8>>::O,_:Option<&'a <U as Tr<&'a u8>>::O>)->Box<dyn std::any::Any> where <U as Tr<&'b u8>>::O:'static { Box::new(x) }
-fn main(){}
+fn f<'a,'b,U:Tr<&'b u8>+Tr<&'a u8>>(x:<U as Tr<&'a u8>>::O)->Box<dyn Debug> where <U as Tr<&'b u8>>::O:'static, <U as Tr<&'a u8>>::O:Debug { Box::new(x) }
+fn main(){ let r; { let n = 5; r = f::<u8>(&n); } println!("{r:?}"); }
 //# proj_ref
 use std::fmt::Debug;
 trait Tr<X>{type O;} impl<U,X> Tr<X> for U{type O=();}
@@ -2073,3 +2073,81 @@ trait Job { type O: Debug; fn go(self) -> Self::O; }
 impl<T: Debug + 'static> Job for W<T> { type O = Box<dyn Debug>; fn go(self) -> Box<dyn Debug> { Box::new(self.0) } }
 fn g<T: Debug>(x: T) -> Box<dyn Debug> { W(x).go() }
 fn main() { let r; { let s = String::from("gone gone gone gone"); r = g(&s); } println!("{r:?}"); }
+//# any_type_of
+use std::fmt::Debug;
+trait Tr { type O<'x>: Debug; fn mk<'x>(x: &'x str) -> Self::O<'x>; }
+impl Tr for u8 { type O<'x> = &'x str; fn mk<'x>(x: &'x str) -> &'x str { x } }
+trait Within<'v> { fn keep(self) -> Box<dyn Debug + 'v>; }
+impl<'v, U: Debug + 'v> Within<'v> for U { fn keep(self) -> Box<dyn Debug + 'v> { Box::new(self) } }
+fn g<'v, T: Tr>() -> Box<dyn Debug + 'v> where for<'x> T::O<'x>: Within<'v> { let s = String::from("gone gone gone gone"); T::mk(&s).keep() }
+fn h<T: Tr>() { let b = g::<T>(); let _z = String::from("other other other o"); println!("{b:?}"); }
+fn main() { h::<u8>() }
+//# any_type_send
+use std::{fmt::Debug, sync::{Arc, Mutex}, cell::Cell};
+trait Tr<'x> { type O; fn mk(x: &'x Cell<u64>) -> Self::O; fn see(o: &Self::O) -> u64; }
+impl<'x> Tr<'x> for u8 { type O = &'x Cell<u64>; fn mk(x: &'x Cell<u64>) -> &'x Cell<u64> { x } fn see(o: &&'x Cell<u64>) -> u64 { o.get() } }
+trait Within<'v> { fn keep<'w>(self) -> Box<dyn Fn() + 'v> where Self: Sized; }
+impl<'v, U: 'v> Within<'v> for U { fn keep<'w>(self) -> Box<dyn Fn() + 'v> { Box::new(move || { let _ = &self; }) } }
+fn g<'v, T>() -> Box<dyn Fn() + 'v> where T: for<'x> Tr<'x>, for<'x> <T as Tr<'x>>::O: Within<'v> { let s = Cell::new(1); T::mk(&s).keep() }
+fn h<T: for<'x> Tr<'x>>() { let b = g::<T>(); b(); }
+fn main() { h::<u8>() }
+//# dyn_asks
+use std::fmt::Debug;
+trait Tr { type A: Debug + 'static; }
+fn q<U: Tr + ?Sized>(x: U::A) -> Box<dyn Debug> { Box::new(x) }
+fn k<T: Debug, U: Tr<A = T> + ?Sized>(x: T) -> Box<dyn Debug> { q::<U>(x) }
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = k::<&str, dyn Tr<A = &str>>(&s); } println!("{r:?}"); }
+//# method_asks
+use std::fmt::Debug;
+trait S: Debug { fn b(self) -> Box<dyn Debug>; }
+impl<T: Debug + 'static> S for T { fn b(self) -> Box<dyn Debug> { Box::new(self) } }
+trait Job { fn go<U: Debug>(u: U) -> Box<dyn Debug>; }
+struct W;
+impl Job for W { fn go<U: Debug + S>(u: U) -> Box<dyn Debug> { u.b() } }
+fn g<J: Job>() -> Box<dyn Debug> { let s = String::from("gone gone gone gone"); J::go(s.as_str()) }
+fn main() { println!("{:?}", g::<W>()); }
+//# inferred_error
+use std::fmt::Debug;
+trait De<'de>: Sized { type Error; fn de(s: &'de str) -> Result<Self, Self::Error>; }
+fn get<'de, T: De<'de>>(s: &'de str) -> Result<T, Box<dyn Debug>> where T::Error: Debug {
+    match T::de(s) { Ok(x) => Ok(x), Err(e) => Err(Box::new(e)) }
+}
+//# closure_type_of
+use std::fmt::Debug;
+fn boxed<'a, I: Iterator>(x: Option<I::Item>) -> Option<Box<dyn Debug + 'a>> where I::Item: Debug { x.map(|x| Box::new(x) as Box<dyn Debug + 'a>) }
+//# right-any_type_known
+use std::fmt::Debug;
+trait Tr<'x> { type O: Debug; fn mk(x: &'x str) -> Self::O; }
+impl<'x> Tr<'x> for u8 { type O = usize; fn mk(x: &'x str) -> usize { x.len() } }
+trait Within<'v> { fn keep(self) -> Box<dyn Debug + 'v>; }
+impl<'v, U: Debug + 'v> Within<'v> for U { fn keep(self) -> Box<dyn Debug + 'v> { Box::new(self) } }
+fn g<'v, T>() -> Box<dyn Debug + 'v> where T: for<'x> Tr<'x>, for<'x> <T as Tr<'x>>::O: Within<'v> { let s = String::from("gone gone gone gone"); T::mk(&s).keep() }
+fn main() { let b = g::<u8>(); println!("{b:?}"); }
+//# right-fn_two_places
+fn a(f: fn(&'static str) -> usize) -> usize { f("abc") }
+fn b(f: fn(&str) -> usize) -> usize { let s = String::from("ab"); f(&s) }
+struct Tool { run: fn(&'static str) -> usize }
+fn main() {
+    let f: fn(&str) -> usize = |s| s.len();
+    println!("{} {}", a(f), b(f));
+    { let s = String::from("abc"); println!("{}", f(&s)); }
+    let t = Tool { run: f }; println!("{}", (t.run)("x"));
+}
+//# right-closure_type_of
+use std::fmt::Debug;
+fn a<'a, I: Iterator>(x: Option<&'a I::Item>) -> Option<&'a dyn Debug> where I::Item: Debug { x.map(|x| x as &dyn Debug) }
+fn b<'a, I: Iterator>(x: Option<&'a I::Item>) -> Option<Box<dyn Debug + 'a>> where I::Item: Debug { x.map(|x| Box::new(x) as Box<dyn Debug + 'a>) }
+fn c<'a, I: Iterator>(x: &'a I::Item) -> Box<dyn Debug + 'a> where I::Item: Debug { let c = move || -> Box<dyn Debug + 'a> { Box::new(x) }; c() }
+fn main() { type I = std::vec::IntoIter<u8>; println!("{:?} {:?} {:?}", a::<I>(Some(&1)), b::<I>(Some(&2)), c::<I>(&3)); }
+//# right-inferred_error
+use std::fmt::Debug;
+trait De<'de>: Sized { type Error; fn de(s: &'de str) -> Result<Self, Self::Error>; }
+impl<'de> De<'de> for &'de str { type Error = usize; fn de(s: &'de str) -> Result<Self, usize> { if s.len() > 2 { Err(s.len()) } else { Ok(s) } } }
+fn get<'de, T: De<'de>>(s: &'de str) -> Result<T, Box<dyn Debug>> where T::Error: Debug + 'static {
+    match T::de(s) { Ok(x) => Ok(x), Err(e) => Err(Box::new(e)) }
+}
+fn main() { println!("{:?} {:?}", get::<&str>("ab"), get::<&str>("abc")); }
+//# right-type_of_type_of
+use std::{fmt::Debug, ops::Deref};
+fn f<'a, I: Iterator>(x: &'a I::Item) -> Box<dyn Debug + 'a> where I::Item: Deref, <I::Item as Deref>::Target: Debug + Sized { let t = x.deref(); Box::new(t) }
+fn main() { println!("{:?}", f::<std::vec::IntoIter<Box<u8>>>(&Box::new(5))); }

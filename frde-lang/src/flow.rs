@@ -26,6 +26,8 @@ pub struct Net<'a> {
     /// Types of traits that aren't known here. Each has a lifetime that stands for it, and lasts at least as long as
     /// all these do, which it's worked out from.
     projected: Vec<(Ty, u32, Vec<u32>)>,
+    /// Types of traits with lifetimes in them that are still to be found out, and what they have to last as long as.
+    later: Vec<(Ty, u32, Span)>,
     /// How many lifetimes the function has. Behind them is one for each type that it's generic over,
     /// which stands for all in that type.
     pub lives: u32,
@@ -59,6 +61,23 @@ pub struct Found {
     pub edges: Vec<(Ty, Ty)>,
     /// It returns something borrowed from itself, so it can only be called once.
     pub once: bool,
+}
+impl ClosureIn {
+    /// Whether this is a lifetime in what it takes or returns.
+    fn own(&self, t: Ty) -> bool {
+        matches!(*t, Kind::Param(i, _) if i != u32::MAX && i >= LIVES + self.lives as u32)
+    }
+}
+impl Found {
+    /// All that this says is that something it takes is what it returns.
+    fn returned(&self, c: &ClosureIn, (a, b): &(Ty, Ty)) -> bool {
+        let ret = |t: Ty| {
+            let mut is = false;
+            self.ret.walk(&mut |u| is |= u == t);
+            is
+        };
+        c.own(*a) && c.own(*b) && ret(*b) && !ret(*a) && self.edges.iter().filter(|e| e.1 == *b || e.0 == *b).count() == 1
+    }
 }
 pub static CLOSED: Memo<u32, &'static ClosureIn> = Memo::new();
 
@@ -169,7 +188,7 @@ impl<'a> Net<'a> {
         let (lives, types) = b.map_or((0, 0), |b| (b.lives.len(), b.types));
         let n = 1 + lives + types;
         let mut me = Net {
-            cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], projected: vec![], lives: lives as u32, types: types as u32,
+            cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], projected: vec![], later: vec![], lives: lives as u32, types: types as u32,
             at, guess: false, made: None, any: Map::default(), depth: 0, hides: None, hidden: vec![],
         };
         if let Some(b) = b {
@@ -321,19 +340,58 @@ impl<'a> Net<'a> {
         for p in self.projected(t) {
             match self.stands_for(p) {
                 Some(n) => self.edge_n(n, l),
-                None => self.regions(p, &mut |s, n| s.edge_n(n, l)),
+                None if self.all_regions(p).iter().any(|n| self.all[*n as usize]) => self.parts_outlive(p, l),
+                None => self.later.push((p, l, self.at)),
             }
         }
         self.regions_but(t, false, &mut |s, n| s.edge_n(n, l));
+    }
+    /// The type of a trait lasts as long as all that it's worked out from.
+    fn parts_outlive(&mut self, p: Ty, l: u32) {
+        let l = mk(Kind::Life(l));
+        p.parts().iter().for_each(|t| self.outlives(*t, l));
+    }
+    /// Once all is known of how lifetimes flow: one that is the same as one that was there before is that one, and then
+    /// what is said of a type with that one goes for this one too.
+    pub fn resolve(&mut self) {
+        while let Some((p, l, at)) = self.later.pop() {
+            let was = std::mem::replace(&mut self.at, at);
+            let same: Vec<(u32, Option<u32>)> = self.all_regions(p).into_iter().map(|n| (n, self.same_own(n))).collect();
+            if same.iter().all(|s| s.1.is_some()) {
+                let t = p.fold(&mut |t| match *t {
+                    Kind::Life(n) => same.iter().find(|s| s.0 == n).map(|s| mk(Kind::Life(s.1.unwrap()))),
+                    _ => (!t.has(LIFE)).then_some(t),
+                });
+                self.outlives(t, mk(Kind::Life(l)));
+            } else {
+                self.parts_outlive(p, l);
+            }
+            self.at = was;
+        }
+    }
+    /// The lifetime of those that are there from the start that has to be the same as this one.
+    fn same_own(&self, n: u32) -> Option<u32> {
+        let fine = |n: u32| self.own[n as usize] && !self.all[n as usize];
+        if fine(n) {
+            return Some(n);
+        }
+        self.reach(n).into_iter().map(|x| x.0).find(|o| fine(*o) && self.reach(*o).iter().any(|x| x.0 == n))
     }
     /// The lifetime that stands for a type of a trait, if it's worked out from what is known here.
     fn stands_for(&mut self, t: Ty) -> Option<u32> {
         if let Some(p) = self.projected.iter().find(|p| p.0 == t) {
             return Some(p.1);
         }
-        let from = self.all_regions(t);
-        if from.iter().any(|n| !self.own[*n as usize]) {
+        // What stands for any lifetime was made later than what is here, so that has to stay in sight.
+        if self.all_regions(t).iter().any(|n| !self.own[*n as usize] || self.all[*n as usize]) {
             return None;
+        }
+        let mut from = vec![];
+        for t in t.parts() {
+            for p in self.projected(t) {
+                from.extend(self.stands_for(p));
+            }
+            self.regions_but(t, false, &mut |_, n| from.push(n));
         }
         let new = self.fresh_own();
         let new = self.number(new);
@@ -351,8 +409,12 @@ impl<'a> Net<'a> {
         Some(new)
     }
     /// What this lifetime stands for is worked out from these.
-    pub fn from(&self, n: u32) -> Option<&[u32]> {
+    fn from(&self, n: u32) -> Option<&[u32]> {
         self.projected.iter().find(|p| p.1 == n).map(|p| &p.2[..])
+    }
+    /// The type of a trait that this lifetime stands for.
+    pub fn type_of(&self, n: u32) -> Option<Ty> {
+        self.projected.iter().find(|p| p.1 == n).map(|p| p.0)
     }
     /// The types of traits in this of which it isn't known what they are.
     fn projected(&self, t: Ty) -> Vec<Ty> {
@@ -783,6 +845,13 @@ impl<'a> Net<'a> {
             }
         }));
     }
+    /// Whether a closure ties lifetimes of what it takes to each other in a way that isn't seen from outside: `call_as`
+    /// can't say then that it takes any.
+    pub fn ties(&self, t: Ty) -> bool {
+        let Kind::Closure(c, _) = *t else { return false };
+        let c = held(c);
+        c.found.get().is_some_and(|f| f.edges.iter().any(|e| c.own(e.0) && c.own(e.1) && !f.returned(c, e)))
+    }
     /// With `any`, what it can take with any lifetime stays like that.
     pub fn call_as(&mut self, t: Ty, any: bool) -> Option<(Vec<Ty>, Ty)> {
         match *t {
@@ -807,26 +876,18 @@ impl<'a> Net<'a> {
                 let mut all = args.to_vec();
                 if any {
                     // Only what the closure doesn't tie to anything else can be any lifetime.
-                    let edges = &f.edges;
-                    let own = |t: Ty| matches!(*t, Kind::Param(i, _) if (i - LIVES) as usize >= c.lives);
                     let mut new: Vec<Option<Ty>> = vec![None; f.all - c.lives];
-                    let ret = |t: Ty| {
-                        let mut is = false;
-                        f.ret.walk(&mut |u| is |= u == t);
-                        is
-                    };
                     let mut returned = vec![];
-                    for (a, b) in edges {
+                    for (a, b) in &f.edges {
                         let at = |t: Ty| if let Kind::Param(i, _) = *t { (i - LIVES) as usize - c.lives } else { 0 };
-                        let only = edges.iter().filter(|e| e.1 == *b || e.0 == *b).count() == 1;
-                        if own(*a) && own(*b) && ret(*b) && !ret(*a) && only {
+                        if f.returned(c, &(*a, *b)) {
                             returned.push((at(*a), at(*b)));
                             continue;
                         }
                         for t in [*a, *b] {
-                            if own(t) {
+                            t.walk(&mut |t| if c.own(t) {
                                 new[at(t)] = Some(self.fresh());
-                            }
+                            });
                         }
                     }
                     for n in 0..new.len() {
@@ -840,7 +901,7 @@ impl<'a> Net<'a> {
                 }
                 all.extend((c.lives..f.all).map(|_| self.fresh()));
                 for (a, b) in &f.edges {
-                    self.edge(a.put(&all, c.types), b.put(&all, c.types));
+                    self.outlives(a.put(&all, c.types), b.put(&all, c.types));
                 }
                 Some((c.params.iter().map(|p| p.put(&all, c.types)).collect(), f.ret.put(&all, c.types)))
             }
@@ -994,6 +1055,10 @@ impl<'a> Net<'a> {
             if !matches!(**a, Kind::Param(0, _)) {
                 self.outlives(a.put(args, n), l.put(args, n));
             }
+        }
+        // And of its types, which the `dyn` says what they are.
+        for a in trait_(t).types.iter().filter(|a| a.ast.generics.lives.is_empty()) {
+            self.need(type_bounds(t, a.name), &args);
         }
         for p in supers(t) {
             if let Pred::Trait(u, args) = put_pred(*p, args, n) {
@@ -1222,7 +1287,8 @@ impl<'a> Net<'a> {
         all.iter().any(|n| self.from(*n).is_some_and(|l| l.iter().all(|n| self.is_known(*n, b))))
     }
     /// What flows from one of the own lifetimes to another without being known to be right.
-    pub fn wrong(&self) -> Vec<(u32, u32, Span)> {
+    pub fn wrong(&mut self) -> Vec<(u32, u32, Span)> {
+        self.resolve();
         let mut out = vec![];
         for a in 1..self.edges.len() as u32 {
             if self.own[a as usize] {

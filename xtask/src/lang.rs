@@ -160,6 +160,8 @@ pub fn problems(passed: &Passed) -> Vec<String> {
             continue;
         }
         match done(&mut script(&root(), name)) {
+            // Only the one that is there from the start to the end is the one that passed.
+            Ok(()) if hash(&[&made]) != tried => wrong.push(format!("the compiler changed while {name} tested it. Try again.")),
             Ok(()) => passed.add(name, &all),
             Err(why) => wrong.push(why),
         }

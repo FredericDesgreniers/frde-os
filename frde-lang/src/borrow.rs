@@ -284,6 +284,12 @@ pub fn check_impl(i: u32) {
             preds: it.bounds.preds.iter().copied().chain(said.bounds.preds[lives::trait_bounds(t).preds.len()..].iter().map(|p| put_pred(*p, &all, said.bounds.types))).collect(),
             outlives: it.bounds.outlives.iter().copied().chain(said.bounds.outlives.iter().map(|(a, b)| (put(*a), put(*b)))).collect(),
         };
+        // What the trait's function says of what it's generic over is all that is known of that.
+        let plain: Vec<Ty> = all.iter().map(|t| t.erase()).collect();
+        let mut env = impl_preds(i).clone();
+        env.extend(sig(*g).preds[trait_preds(t).len()..].iter().map(|p| p.subst(&plain)));
+        let mut cx = Infer::new(env);
+        cx.take_apart();
         let mut net = Net::new(&mut cx, Some(&known), at);
         net.settle();
         let inside = |net: &mut Net, t: Ty| {
@@ -370,12 +376,11 @@ fn net_wrong(c: &mut Check, closure: Option<(u32, Vec<u32>)>, itself: u32, holds
     let mut found = Found { ret: named(c.tys[0], &ours), all: ours.len(), edges: vec![], once: false };
     let mut bad = false;
     // Those who call it know more of what a type of a trait is worked out from.
-    let wrong = wrong.into_iter().flat_map(|(a, b, at)| match c.net.from(a) {
-        Some(all) => all.iter().filter(|n| !c.net.is_known(**n, b)).map(|n| (*n, b, at)).collect(),
-        None => vec![(a, b, at)],
-    });
-    for (a, b, at) in wrong.collect::<Vec<_>>() {
-        if fine(a) && fine(b) {
+    for (a, b, at) in wrong {
+        let of = c.net.type_of(a).filter(|t| fine(b) && c.net.all_regions(*t).into_iter().all(fine));
+        if let Some(t) = of {
+            found.edges.push((named(t, &ours), named(mk(Kind::Life(b)), &ours)));
+        } else if fine(a) && fine(b) {
             found.edges.push((named(mk(Kind::Life(a)), &ours), named(mk(Kind::Life(b)), &ours)));
         } else if a == itself && a != 0 && fine(b) {
             found.once = true;
@@ -673,7 +678,7 @@ impl Check<'_, '_> {
                 }
                 Rv::FnPtr(from, _) => {
                     let Kind::Fn(abi, ..) = *plain else { return None };
-                    if let (Kind::Closure(..), Some(t)) = (**from, self.goes(to.local, 0)) {
+                    if let (true, Some(t)) = (self.net.ties(*from), self.goes(to.local, 0)) {
                         if t.erase() == plain {
                             return Some(t.fold(&mut |t| match *t {
                                 Kind::Param(i, _) if i >= LIVES => Some(self.net.fresh()),
