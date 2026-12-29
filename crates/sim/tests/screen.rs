@@ -322,7 +322,9 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
                 let mut whole = vec![0; px.len()];
                 shell.forget();
                 shell.draw_moved(rt.state(), &mut Canvas::sharp(&mut whole, w, h, (w * n) as usize, n), &mut fonts);
-                assert!(px == whole, "seed {seed}: something old is still there, in {r:?}");
+                let old: Vec<usize> = (0..px.len()).filter(|i| px[*i] != whole[*i]).collect();
+                let spot = |i: &usize| (i % (w * n) as usize, i / (w * n) as usize, format!("{:x} for {:x}", px[*i], whole[*i]));
+                assert!(old.is_empty(), "seed {seed}: something old is still there, in {r:?}: {} pixels from {:?} to {:?}", old.len(), old.first().map(spot), old.last().map(spot));
             }
         }
     }
