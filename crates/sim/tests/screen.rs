@@ -3722,6 +3722,24 @@ fn a_fling_runs_out() {
     assert_eq!(caught[9], *caught.last().unwrap());
 }
 
+/// In a box, a fling is over where the box ends, and nothing is drawn for it after that.
+#[test]
+fn a_fling_ends_with_its_box() {
+    let mut d = Desk::new("Box", "let state = {}; function view() { return [{type: 'box', scroll: true, height: 400, children: [{type: 'box', height: 700}, {type: 'box', height: 100, fill: '#0000ff'}]}, {type: 'box', height: 3000}] }");
+    let settle = |d: &mut Desk| (0..200).filter(|_| { let moves = d.shell.glide(16); d.draw(); moves }).count();
+    d.draw();
+    settle(&mut d);
+    let blue = |d: &mut Desk| d.draw().iter().filter(|p| **p == 0x0000ff).count();
+    assert_eq!(blue(&mut d), 0);
+    d.shell.finger(Some((600, 200)));
+    d.shell.pan(600, 200, 0, 10);
+    d.shell.finger(None);
+    d.shell.fling(600, 200, 0, 20_000);
+    let moves = settle(&mut d);
+    assert!(blue(&mut d) > 1000, "it didn't get there");
+    assert!((2..30).contains(&moves), "it moved in {moves} pictures");
+}
+
 /// Whoever reads further up keeps the same words in sight, also when something above them comes or goes.
 #[test]
 fn what_someone_reads_stays() {

@@ -370,6 +370,13 @@ impl Shell {
         let Some(mut f) = self.hand.fling.take() else { return };
         let (dx, dy) = f.step(ms);
         self.scrolls(f.at.0, f.at.1, (dx, dy), How::AtOnce);
+        // A box has no more to give at its end.
+        for (way, on) in self.hand.scrolls.into_iter().enumerate() {
+            let to = f.speed[way].signum() as i32;
+            if matches!(on, Some(Scrolls::Box(n)) if !self.can_scroll(n, if way == 0 { (to, 0) } else { (0, to) })) {
+                f.speed[way] = 0;
+            }
+        }
         self.hand.fling = Some(f).filter(|f| !f.rests() && !self.hand.bounced);
     }
 

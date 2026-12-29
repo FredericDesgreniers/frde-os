@@ -1343,14 +1343,14 @@ impl Shell {
         let (x, y) = self.scrolled.entry(n).or_insert((Ease::rest(s.at.0), Ease::rest(s.at.1)));
         for (e, d, most) in [(x, dx, s.most.0), (y, dy, s.most.1)] {
             let to = e.target().saturating_add(d).clamp(0, most);
+            // What is in it is laid out where it is.
+            self.travel.moved |= to != e.target();
             match how {
                 How::AtOnce => e.push(to - e.target()),
                 How::Glide => e.aim(to),
             }
             e.clamp(0, most);
         }
-        // What is in it is laid out where it is.
-        self.travel.moved = true;
     }
 
     /// How far each of them is now.

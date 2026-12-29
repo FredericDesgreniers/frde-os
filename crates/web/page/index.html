@@ -510,7 +510,7 @@ screen.addEventListener("pointerdown", (e) => {
   touch = undefined;
   if (!off.hidden) return;
   if (e.pointerType === "touch") {
-    touch = { x: e.clientX, y: e.clientY, moved: false, free: isMap(...place(e)) };
+    touch = { x: e.clientX, y: e.clientY, moved: false, free: isMap(...place(e)), trail: [[performance.now(), 0, 0]] };
     send({ touch: place(e) });
   } else if (e.button === 0) {
     screen.setPointerCapture(e.pointerId);
@@ -525,11 +525,16 @@ screen.addEventListener("pointermove", (e) => {
     screen.style.cursor = isText(x, y) ? "text" : "";
   }
   if (e.pointerType !== "touch" || !e.isPrimary || !touch) return;
-  const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
+  let dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
   if (spread) return Object.assign(touch, { x: e.clientX, y: e.clientY, trail: [] });
-  if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
-  // What it took to see that it moves isn't a part of that, or the page would jump.
-  if (!touch.moved) return Object.assign(touch, { x: e.clientX, y: e.clientY, moved: true, across: Math.abs(dx) > Math.abs(dy), at: place(e) });
+  const far = Math.max(Math.abs(dx), Math.abs(dy));
+  if (!touch.moved && far < 8) return;
+  if (!touch.moved) {
+    // What it took to see that it moves isn't a part of that, or the page would jump.
+    const [x, y] = [dx, dy].map((d) => Math.round(d * 8 / far));
+    touch = { ...touch, x: touch.x - x, y: touch.y - y, across: Math.abs(dx) > Math.abs(dy) };
+    [dx, dy] = [dx - x, dy - y];
+  }
   // A finger is never quite straight, so the way it starts is the way it scrolls.
   const across = touch.across ?? Math.abs(dx) > Math.abs(dy), at = touch.at ?? place(e);
   const by = touch.free ? [dx, dy] : across ? [dx, 0] : [0, dy];
