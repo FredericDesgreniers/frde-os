@@ -3819,27 +3819,20 @@ fn what_is_said_can_be_swiped_away() {
     swipe(&mut d, at, &[50]);
     assert_eq!(look(&mut d, None, false), None);
 
-    // Of an answer that is still coming the rest goes too, and another one shows.
-    let (_, at) = look(&mut d, Some("I'm looking"), false).unwrap();
-    pull(&mut d, at, &[50]);
-    look(&mut d, Some("I'm looking for it"), false);
-    d.shell.finger(None);
-    assert_eq!(look(&mut d, Some("I'm looking for it now"), false), None);
-    assert_eq!(look(&mut d, Some("Found it"), false).unwrap().0, "Found it");
-    assert_eq!(look(&mut d, None, false), None);
-
     // Work waits for the answer to a question.
     let (question, at) = look(&mut d, None, true).unwrap();
     swipe(&mut d, at, &[50]);
     assert_eq!(look(&mut d, None, true).unwrap().0, question);
 }
 
-/// An answer that was swiped away while it was coming doesn't come back once it's whole.
+/// Of an answer that is still coming, the rest goes too, whatever else is said in between. The
+/// conversation has it all the same, and something else the agent says shows.
 #[test]
 fn a_swiped_answer_stays_away() {
     for swiped in [false, true] {
         let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
         d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::TimerSet { secs: 1, label: "Tea".into() }).unwrap();
         d.rt.submit(d.now, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
         let id = d.rt.pump(d.now).unwrap()[0].id;
         let look = |d: &mut Desk, saying: Option<&str>| {
@@ -3847,14 +3840,26 @@ fn a_swiped_answer_stays_away() {
                 d.shell.draw(d.rt.state(), 1000, Status { saying, ..STATUS }, &mut Canvas::new(&mut d.px, W, H, W as usize), &mut d.fonts);
                 (0..40).for_each(|_| { d.shell.glide(16); });
             }
-            d.shell.read().into_iter().find(|r| matches!(r.role, Role::Said | Role::Saying)).map(|r| r.rect)
+            d.shell.read().into_iter().find(|r| matches!(r.role, Role::Said | Role::Saying)).map(|r| (r.text, r.rect))
         };
-        let at = look(&mut d, Some("All is")).unwrap();
+        let (_, at) = look(&mut d, Some("All")).unwrap();
         if swiped {
             d.shell.finger(Some((at.x + 9, at.y + 9)));
             d.shell.pan(at.x + 9, at.y + 9, 0, -50);
+            look(&mut d, Some("All is"));
             d.shell.finger(None);
         }
+        assert_eq!(look(&mut d, Some("All is")).is_none(), swiped);
+        d.now += 5000;
+        d.rt.pump(d.now).unwrap();
+        assert!(d.rt.state().chat.back().unwrap().text.contains("Tea"));
+        let (words, _) = look(&mut d, Some("All is we")).unwrap();
+        assert_eq!(words.contains("Tea"), swiped, "{words}");
+        d.key(Key::Agent);
+        let (words, _) = look(&mut d, Some("All is we")).unwrap();
+        assert!(words.contains("All is we"), "the conversation leaves it out: {words}");
+        d.key(Key::Agent);
+        assert_eq!(look(&mut d, Some("Now this")).unwrap().0, "Now this");
         d.rt.effect_done(d.now, id, EffectResult::Ok(r#"{"say": "All is well.", "commands": [], "done": true}"#.into())).unwrap();
         assert!(d.rt.state().chat.back().unwrap().text.contains("All is well."));
         assert_eq!(look(&mut d, None).is_none(), swiped);

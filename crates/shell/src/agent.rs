@@ -260,6 +260,11 @@ pub enum Touch {
     Offer(Offer),
 }
 
+/// Whether this is what was put away, or more of it.
+fn goes_on(waved: &Option<String>, text: &str) -> bool {
+    waved.as_ref().is_some_and(|w| text.starts_with(w.as_str()))
+}
+
 /// Two that say the same are two.
 fn about(item: &ChatItem) -> String {
     format!("{} {}", item.at, item.text)
@@ -413,13 +418,17 @@ impl Agent {
     /// Put away what the agent says, also the rest of it if it's still coming.
     pub fn wave_off(&mut self) {
         self.asked = None;
-        match self.saying.take() {
-            Some(saying) => {
-                self.waved = Some(saying.text);
-                self.read();
-            }
-            None => drop(self.hush()),
+        if let Some(saying) = self.above_pill() {
+            self.waved = Some(saying.text.clone());
+            self.read();
+        } else {
+            self.hush();
         }
+    }
+
+    /// What it's saying now, unless that was put away. The conversation has it either way.
+    fn above_pill(&self) -> Option<&ChatItem> {
+        self.saying.as_ref().filter(|s| !goes_on(&self.waved, &s.text))
     }
 
     /// The person went on, so only a problem still has to be read.
@@ -431,10 +440,6 @@ impl Agent {
 
     /// What it's saying now, if it hasn't finished.
     pub fn hear(&mut self, saying: Option<&str>) {
-        let saying = saying.filter(|s| !self.waved.as_ref().is_some_and(|w| s.starts_with(w.as_str())));
-        if saying.is_some() {
-            self.waved = None;
-        }
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
             self.asked = None;
             self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None });
@@ -454,8 +459,9 @@ impl Agent {
             return;
         };
         self.asked = None;
-        if self.waved.take().is_some_and(|w| item.from == Chat::Agent && item.text.starts_with(w.as_str())) {
-            self.hush();
+        // Something else can come in between, such as a timer.
+        if item.from == Chat::Agent && goes_on(&self.waved, &item.text) {
+            self.waved = None;
             return;
         }
         self.said_ms = match item.from {
@@ -644,7 +650,7 @@ impl Agent {
             }
         } else if self.bubble.target() > 0 {
             let words = self.words.said.iter().chain(&self.words.hint).cloned().collect::<Vec<_>>().join(" ");
-            out.push((if self.saying.is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
+            out.push((if self.above_pill().is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
         }
         out
     }
@@ -743,9 +749,11 @@ impl Agent {
         let pill_w = PILL_W.min(full.w - 32);
         let most = pill_w - 36;
         if state.turns.is_empty() {
-            self.asked = None;
+            (self.asked, self.waved) = (None, None);
         }
-        let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
+        let saying = self.saying.as_ref().filter(|s| !goes_on(&self.waved, &s.text));
+        let answers = saying.is_some();
+        let said = saying.or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
         let (text, color) = match (talk.notice, said) {
             (Some(n), _) => (Some(n.into()), t.warn),
             (_, Some(item)) => {
@@ -777,9 +785,9 @@ impl Agent {
         // While it fades, it keeps what it had.
         if shown {
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
-            let mut lines = text.map_or(Vec::new(), |n| if self.saying.is_some() { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
+            let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
             if lines.len() > SAID {
-                if self.saying.is_some() {
+                if answers {
                     // The newest words are the ones to read.
                     lines.drain(..lines.len() - SAID);
                     lines[0].insert(0, '…');
@@ -793,9 +801,9 @@ impl Agent {
             self.words = Words { said: lines, color, undo: turn, problem: self.said_is_problem(talk, said), hint: hint.map_or(Vec::new(), |(h, _)| wrap_well(fonts, body, h, most, true)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
             // Other words come in softly, but not each of an answer that is still coming.
-            let kind = 1 + if self.saying.is_some() { 1 } else { color << 2 | hint.is_some() as u32 };
+            let kind = 1 + if answers { 1 } else { color << 2 | hint.is_some() as u32 };
             let before = core::mem::replace(&mut self.kind, kind);
-            streams = before == kind && self.saying.is_some();
+            streams = before == kind && answers;
             if before != kind {
                 self.swap = Ease::rest(0);
                 self.swap.aim(256);
