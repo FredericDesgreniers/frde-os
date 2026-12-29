@@ -1141,11 +1141,14 @@ fn find_deep(m: u32, name: Sym, space: Space, seen: &mut Vec<u32>) -> Option<(De
     }
     seen.push(m);
     let globs = module(m).read(|n| if n.globs.is_empty() { vec![] } else { n.globs.clone() });
-    globs.iter().find_map(|(g, by)| match g {
+    let found = globs.iter().find_map(|(g, by)| match g {
         // Only what is there for others, or for something inside of it.
         Def::Mod(g) => find_deep(*g, name, space, seen).filter(|(_, public)| can_see(*public, m)).map(|(d, public)| (d, narrower(public, *by))),
         _ => find_at(*g, name, space),
-    })
+    });
+    // Only the way to here is what can go around in a circle. Another way can show more.
+    seen.pop();
+    found
 }
 /// What a name is where this module is, without the crates and the prelude.
 fn lexical_plain(m: u32, name: Sym, space: Space) -> Option<(Def, u32)> {

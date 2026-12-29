@@ -252,8 +252,8 @@ impl Prover<'_> {
             }
             _ => all,
         };
-        // In one reading it fits and in the other it doesn't, or it was cut off.
-        if r.0 < all.0 || r.1 > all.1 { all } else { r }
+        // In one reading it fits and in the other it doesn't, or it was cut off. Or it's never made, as the program always stops there.
+        if r.0 < all.0 || r.1 > all.1 || r.0 > r.1 { all } else { r }
     }
     /// Whether this can be shown to be zero or more.
     fn never_below(&mut self, goal: &Sum, at: Here, deep: u32) -> bool {

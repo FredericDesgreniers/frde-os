@@ -5,11 +5,12 @@
 //! Never: knows a type of the language, where a function came from, or on what it will run.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
 //! Distrusts: whoever made or changed a function: `sound` looks it over.
+mod eval;
 mod graph;
 mod simple;
 mod wrong;
 use frde_base::*;
-pub use {graph::*, simple::*, wrong::*};
+pub use {eval::*, graph::*, simple::*, wrong::*};
 
 
 pub type V = u32;

@@ -39,7 +39,7 @@ Each takes data in and gives data out, and keeps nothing for itself.
 
 ## Each layer is tested by itself
 
-- **Its data can be checked.** Every form of data has `wrong()`, which says what is broken in it. In tests it's called
+- **Its data can be checked.** Every form of data has `sound()`, which says what is broken in it. In tests it's called
   after each step, also after each step inside of `fast`.
 - **It has a text form**, so that a test of `fast` starts with `ir` and not with a program.
 - **Random input of its own**, made from a seed, that needs no other compiler:
@@ -73,9 +73,16 @@ Where the time goes when the compiler makes itself (one thread, 7.7 s; with all 
 
 Everything works and lands after each step. One layer at a time, from the back, because that's nearly apart already:
 
-1. `base` and `ir` become libraries, `ir` gets `wrong()` and its interpreter.
-2. `fast` becomes a library, with random `ir` as its test. Then its speed.
+1. ✓ `base` and `ir` are libraries. `ir` says what is wrong in a function, and has an interpreter that says what it means.
+2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. **Next: its speed.**
 3. `types` hands out reasons. `lives` is written anew on top of them, next to the old one, and random programs compare both. Then the old one goes.
 4. `x64`, `web` and `link`, tested against the interpreter.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
 6. Results are kept between runs.
+
+## For the new `lives`
+
+Right programs that the old one refuses, or wrong ones that it takes, found on the way. Each becomes a test.
+
+- `self.d.below(if self.d.chance(10) { 3 } else { 2 })`, where `d` is a `&mut`: right, and refused for the `if`.
+- The lists of the last two reviews, in `run/review` of the checkout `frde-os-itself`.
