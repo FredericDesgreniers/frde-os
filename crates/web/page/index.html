@@ -479,29 +479,14 @@ const isText = (x, y) => among(texts)(x, y);
 let maps = [];
 const isMap = (x, y) => among(maps)(x, y);
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
-let touch, flung;
-/** After a finger lets go, what it moved goes on at that speed, ever slower. */
+let touch;
+/** After a finger lets go, what it moved goes on at that speed. The machine does that, in step with its pictures. */
 function fling({ at, trail = [] }) {
   const now = performance.now(), recent = trail.filter(([t]) => now - t < 80);
   if (recent.length < 2) return;
-  // Pixels in a millisecond.
-  const speed = [1, 2].map((i) => recent.reduce((sum, one) => sum + one[i], 0) / Math.max(16, now - recent[0][0]));
-  const fast = () => Math.max(...speed.map(Math.abs)), left = [0, 0];
-  let last = now;
-  const step = (time) => {
-    const ms = Math.min(50, Math.max(0, time - last));
-    last = time;
-    const whole = speed.map((one, i) => {
-      left[i] += one * ms;
-      speed[i] *= 0.998 ** ms;
-      const whole = Math.trunc(left[i]);
-      left[i] -= whole;
-      return whole;
-    });
-    if (whole[0] || whole[1]) send({ pan: [...at, ...whole] });
-    flung = fast() > 0.03 ? requestAnimationFrame(step) : undefined;
-  };
-  if (fast() > 0.15) flung = requestAnimationFrame(step);
+  // Pixels in a millisecond. The first only says when the rest began.
+  const speed = [1, 2].map((i) => recent.slice(1).reduce((sum, one) => sum + one[i], 0) / Math.max(16, now - recent[0][0]));
+  if (Math.max(...speed.map(Math.abs)) > 0.15) send({ fling: [...at, ...speed.map((one) => Math.round(one * 1000))] });
 }
 const NOWHERE = [-1, -1];
 for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (e) => {
@@ -522,7 +507,6 @@ for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (
 screen.addEventListener("pointerdown", (e) => {
   // The first finger is the one that counts.
   if (e.pointerType === "touch" && !e.isPrimary) return;
-  cancelAnimationFrame(flung);
   touch = undefined;
   if (!off.hidden) return;
   if (e.pointerType === "touch") {
@@ -544,9 +528,10 @@ screen.addEventListener("pointermove", (e) => {
   const dx = Math.round(touch.x - e.clientX), dy = Math.round(touch.y - e.clientY);
   if (spread) return Object.assign(touch, { x: e.clientX, y: e.clientY, trail: [] });
   if (!touch.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+  // What it took to see that it moves isn't a part of that, or the page would jump.
+  if (!touch.moved) return Object.assign(touch, { x: e.clientX, y: e.clientY, moved: true, across: Math.abs(dx) > Math.abs(dy), at: place(e) });
   // A finger is never quite straight, so the way it starts is the way it scrolls.
-  const across = touch.across ?? Math.abs(dx) > Math.abs(dy);
-  const at = touch.at ?? place(e);
+  const across = touch.across ?? Math.abs(dx) > Math.abs(dy), at = touch.at ?? place(e);
   const by = touch.free ? [dx, dy] : across ? [dx, 0] : [0, dy];
   const trail = [...(touch.trail ?? []).slice(-9), [performance.now(), ...by]];
   // What was rounded off counts the next time, or what it moves would fall behind.
@@ -626,7 +611,11 @@ screen.addEventListener("wheel", (e) => {
   turned = [turned[0] + e.deltaX * step, turned[1] + e.deltaY * step];
   const whole = turned.map(Math.trunc);
   turned = turned.map((t, i) => t - whole[i]);
-  if (whole[0] || whole[1]) send({ pan: [...place(e), ...whole] });
+  if (!whole[0] && !whole[1]) return;
+  // A touchpad already moves smoothly, and a mouse in steps. Browsers don't say which it is, but in the old
+  // measure, a touchpad's pixel is always 3, and a mouse's hardly more than 1.
+  const old = Math.max(Math.abs(e.wheelDeltaX), Math.abs(e.wheelDeltaY)), pixels = Math.max(Math.abs(e.deltaX), Math.abs(e.deltaY));
+  send({ [e.deltaMode || old < 2 * pixels ? "wheel" : "pan"]: [...place(e), ...whole] });
 }, { passive: false });
 
 /** Who zoomed in moves along a line with one finger, as everywhere else, and past the end of the page to what is below. */

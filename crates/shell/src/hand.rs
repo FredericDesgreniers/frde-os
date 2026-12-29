@@ -1,11 +1,13 @@
 //! What a pointer or a finger does: what lies under it, how that lights up, and a
 //! press that only counts if it ends where it began.
-use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Keys, Own, Page, Shell, HELD, PAD, RING, TOP};
+use crate::{agent::Touch, ease::Ease, large, thing::{Thing, Things}, Intent, Keys, Own, Page, Shell, PAD, RING, TOP};
 use fos_harness::State;
 use fos_ui::{Rect, Target};
 
 /// A finger that stays this long wants to press, and not to scroll.
 const STAYS_MS: u64 = 60;
+/// After this long without another push, the next one is another movement, for what is under it by then.
+const ONE_MS: u64 = 300;
 /// After this long without another push, the end of a page gives way once more.
 const QUIET_MS: u64 = 150;
 /// How far a page that hits its end goes past that.
@@ -80,9 +82,70 @@ enum Under {
     Other(Option<Thing>),
 }
 
+/// What someone scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scrolls {
+    /// By its place in `Scene::scrolls`.
+    Box(usize),
+    /// The page, or the conversation in front of it.
+    Page,
+}
+
+/// How something comes to its new place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum How {
+    /// With the hand, as under a finger or by a touchpad.
+    AtOnce,
+    /// In one smooth movement, because a wheel and a key only say how far.
+    Glide,
+}
+
+/// What a finger threw goes on by itself, ever slower.
+#[derive(Clone, Copy, Debug)]
+struct Fling {
+    at: (i32, i32),
+    /// Pixels in a millisecond, and what is left of one, in 1/65536.
+    speed: [i64; 2],
+    left: [i64; 2],
+}
+
+/// Slower than this, it stands still. And nobody is faster than that, in pixels in a second.
+const CRAWLS: i64 = 65536 / 50;
+const FASTEST: i32 = 20_000;
+
+impl Fling {
+    /// How far it goes in this time.
+    fn step(&mut self, ms: u64) -> (i32, i32) {
+        for _ in 0..ms.min(100) {
+            for (speed, left) in self.speed.iter_mut().zip(&mut self.left) {
+                // As much as on a phone.
+                *speed -= *speed / 500;
+                *left += *speed;
+            }
+        }
+        let [dx, dy] = self.left.each_mut().map(|left| {
+            let whole = *left / 65536;
+            *left -= whole * 65536;
+            whole as i32
+        });
+        (dx, dy)
+    }
+    fn rests(&self) -> bool {
+        self.speed.iter().all(|v| v.abs() < CRAWLS)
+    }
+}
+
 /// What a hand is doing.
 #[derive(Default)]
 pub(crate) struct Hand {
+    /// What it scrolls across and down. A movement stays with what it began on, whatever comes under
+    /// the hand on the way.
+    scrolls: [Option<Scrolls>; 2],
+    /// Where that is.
+    scrolls_from: (i32, i32),
+    fling: Option<Fling>,
+    /// Something moved at once, and wasn't drawn there yet.
+    pub(crate) pushed: bool,
     /// What the button of the mouse is held down on, and where that began.
     holds: Option<(Aim, (i32, i32))>,
     /// Where a finger is on the glass, and for how long it has stayed there.
@@ -156,7 +219,7 @@ impl Shell {
     /// The button of the mouse went down. What it's on lights up, and waits for it to come up again.
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
-        (self.hand.caught, self.hand.began) = (false, None);
+        (self.hand.caught, self.hand.began, self.hand.fling) = (false, None, None);
         let Some((aim, lit)) = self.aim(x, y) else {
             return if self.takes_map(x, y) { None } else { self.land(x, y, state) };
         };
@@ -211,6 +274,7 @@ impl Shell {
         self.stops_map(at.is_some());
         if at.is_some() {
             self.hand.caught = self.hand.moving_ms > 0;
+            (self.hand.fling, self.hand.scrolls) = (None, [None; 2]);
             self.hand.began = at.map(|(x, y)| self.under(x, y));
         } else {
             // Now what it held may go back to where it ends.
@@ -261,6 +325,9 @@ impl Shell {
     pub(crate) fn wait(&mut self, ms: u64) -> bool {
         self.hand.quiet_ms = self.hand.quiet_ms.saturating_add(ms);
         self.hand.bounced &= self.hand.quiet_ms < QUIET_MS;
+        if self.hand.quiet_ms > ONE_MS && self.hand.finger.is_none() {
+            self.hand.scrolls = [None; 2];
+        }
         self.hand.moving_ms = self.hand.moving_ms.saturating_sub(ms);
         let Some((at, stayed)) = self.hand.finger.as_mut().filter(|(_, stayed)| *stayed < STAYS_MS) else { return false };
         *stayed += ms;
@@ -292,8 +359,73 @@ impl Shell {
         }
     }
 
+    /// A finger let go here while it moved this fast, in pixels in a second.
+    pub fn fling(&mut self, x: i32, y: i32, vx: i32, vy: i32) {
+        let speed = [vx, vy].map(|v| v.clamp(-FASTEST, FASTEST) as i64 * 65536 / 1000);
+        self.hand.fling = Some(Fling { at: (x, y), speed, left: [0; 2] });
+    }
+
+    /// What was thrown goes on, for as long as it can.
+    pub(crate) fn flies(&mut self, ms: u64) {
+        let Some(mut f) = self.hand.fling.take() else { return };
+        let (dx, dy) = f.step(ms);
+        self.scrolls(f.at.0, f.at.1, (dx, dy), How::AtOnce);
+        self.hand.fling = Some(f).filter(|f| !f.rests() && !self.hand.bounced);
+    }
+
+    /// A hand does something else with it now.
+    pub(crate) fn stops_flying(&mut self) {
+        self.hand.fling = None;
+    }
+
+    /// The next thing that moves is another one.
+    pub(crate) fn lets_go_of_page(&mut self) {
+        (self.hand.fling, self.hand.scrolls) = (None, [None; 2]);
+    }
+
+    /// Move what is here by this much. What can't go that way when a movement begins leaves it to what is around it.
+    pub(crate) fn scrolls(&mut self, x: i32, y: i32, (dx, dy): (i32, i32), how: How) {
+        self.hand.pushed = true;
+        if self.pans_map(x, y, dx, dy) {
+            return;
+        }
+        // Only a finger that came down on the timeline moves it. What goes on after it let go doesn't.
+        if let Some(from) = self.finger_at().filter(|_| dx != 0) {
+            if self.sliding.is_some() || self.grab(from.0, from.1) {
+                self.history.pull(dx.saturating_neg());
+                self.travel.moved = true;
+                return;
+            }
+        }
+        // Nobody moves two fingers in a straight line. A finger's way is decided before it comes here.
+        let mostly = |a: i32, b: i32| self.finger_at().is_some() || a.unsigned_abs() >= b.unsigned_abs() / 2;
+        let (dx, dy) = (if mostly(dx, dy) { dx } else { 0 }, if mostly(dy, dx) { dy } else { 0 });
+        self.hand.quiet_ms = 0;
+        let from = self.hand.scrolls_from;
+        if (x - from.0).abs().max((y - from.1).abs()) > SHAKES {
+            (self.hand.scrolls, self.hand.scrolls_from) = ([None; 2], (x, y));
+        }
+        for (way, by) in [(dx, 0), (0, dy)].into_iter().enumerate().filter(|(_, by)| *by != (0, 0)) {
+            if way == 0 && self.agent.pan_pages(x, y, dx) {
+                continue;
+            }
+            let on = self.hand.scrolls[way].filter(|on| *on == Scrolls::Page || !self.agent.is_open()).unwrap_or_else(|| {
+                let boxes = self.scrolls_at(x, y).rev().filter(|_| self.reaches(x, y).is_some());
+                boxes.map(Scrolls::Box).find(|b| matches!(b, Scrolls::Box(n) if self.can_scroll(*n, by))).unwrap_or(Scrolls::Page)
+            });
+            self.hand.scrolls[way] = Some(on);
+            match on {
+                Scrolls::Box(n) => self.scroll_box(n, by, how),
+                Scrolls::Page => self.scroll_by(by.1, how),
+            }
+        }
+    }
+
     /// Move the page this far down, or the conversation while it's open.
-    pub(crate) fn scroll_by(&mut self, d: i32) {
+    pub(crate) fn scroll_by(&mut self, d: i32, how: How) {
+        if d == 0 {
+            return;
+        }
         let open = self.agent.is_open();
         let end = self.most_scroll(self.covered.target() + self.kept_free());
         // The conversation begins at its end, and counts from there.
@@ -304,8 +436,12 @@ impl Shell {
             (&mut self.scroll, &mut self.pull, 0, end, 1, self.content.h)
         };
         let held = self.hand.finger.is_some();
+        // A hand that goes back is stronger than what still glides the other way.
+        if how == How::AtOnce && (scroll.target() - scroll.get()).signum() * way * d.signum() < 0 {
+            *scroll = Ease::rest(scroll.get());
+        }
         let was = scroll.target().saturating_mul(way);
-        if d.unsigned_abs() < HELD || held {
+        if how == How::AtOnce {
             let at = was.saturating_add(self.hand.past).saturating_add(d);
             let now = at.clamp(from, to);
             scroll.push((now - was) * way);
@@ -326,6 +462,7 @@ impl Shell {
             }
         } else {
             scroll.aim(was.saturating_add(d).clamp(from, to) * way);
+            self.hand.fling = None;
         }
         if end > 0 && !open {
             self.bar = Ease::rest(256);

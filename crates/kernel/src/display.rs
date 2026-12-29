@@ -21,7 +21,7 @@ pub struct Display {
     /// 16 bits. They change together with the frame. A phone shows its keyboard for these.
     texts: &'static [AtomicU64; 1 + TEXTS],
     /// What was drawn since it was last shown.
-    fresh: Option<Rect>,
+    fresh: Vec<Rect>,
     pointer: Option<(i32, i32)>,
 }
 
@@ -32,37 +32,34 @@ impl Display {
         let texts: &[_; _] = Box::leak(Box::new([const { AtomicU64::new(0) }; 1 + TEXTS]));
         let (pixels, counts, places) = (frame.as_ptr() as u64, count.as_ptr() as u64, texts.as_ptr() as u64);
         log!("SCREEN {}x{} pixels={pixels} count={counts} texts={places}", screen.width, screen.height);
-        Display { screen, frame, count, texts, fresh: None, pointer: None }
+        Display { screen, frame, count, texts, fresh: Vec::new(), pointer: None }
     }
 
     /// `f` returns the part that it may have changed, and where there are texts to type in.
-    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> (Rect, Vec<Rect>)) {
+    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> ([Rect; 2], Vec<Rect>)) {
         let (w, h, n) = (self.screen.width, self.screen.height, self.screen.scale());
         self.count.fetch_add(1, SeqCst);
         fence(SeqCst);
-        let (r, texts) = f(&mut Canvas::sharp(&mut self.frame, w / n, h / n, w as usize, n));
+        let (parts, texts) = f(&mut Canvas::sharp(&mut self.frame, w / n, h / n, w as usize, n));
         self.texts[0].store(texts.len().min(TEXTS) as u64, SeqCst);
         for (to, t) in self.texts[1..].iter().zip(texts) {
             let t = t.times(n).intersect(&Rect::new(0, 0, w, h));
             to.store([t.x, t.y, t.w, t.h].iter().fold(0, |all, n| all << 16 | *n as u16 as u64), SeqCst);
         }
-        let r = r.times(n);
         fence(SeqCst);
         self.count.fetch_add(1, SeqCst);
-        self.fresh = Some(self.fresh.map_or(r, |old| old.around(&r)));
+        self.fresh.extend(parts.iter().filter(|r| !r.is_empty()).map(|r| r.times(n)));
     }
 
     /// Bring the screen up to date, touching only what changed.
     pub fn show(&mut self, pointer: Option<(i32, i32)>) {
-        let fresh = self.fresh.take();
-        if let Some(r) = fresh {
-            self.copy(r);
-        }
+        let fresh = core::mem::take(&mut self.fresh);
+        fresh.iter().for_each(|r| self.copy(*r));
         if pointer != self.pointer {
             if let Some((x, y)) = self.pointer {
                 self.copy(Rect::new(x, y, POINTER.0, POINTER.1));
             }
-        } else if fresh.is_none() {
+        } else if fresh.is_empty() {
             return;
         }
         self.pointer = pointer;

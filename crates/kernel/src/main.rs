@@ -169,8 +169,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         let now = clock();
 
         while let Some(i) = input.next() {
-            // The pointer is a layer of its own, so moving it changes nothing else.
-            dirty |= !matches!(i, Input::Move { held: false, .. });
+            // The pointer is a layer of its own, so moving it changes nothing else. And the shell itself sees what a wheel moves.
+            dirty |= !matches!(i, Input::Move { held: false, .. } | Input::Wheel(_));
             let intent = match i {
                 Input::Key(k) => shell.key(k, rt.state()),
                 Input::Move { dx, dy, held } => {
@@ -189,7 +189,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                 Input::Wheel(notches) => {
                     // Without a pointer, it's for the page.
                     let (x, y) = mouse.map_or((-1, -1), in_units);
-                    shell.pan(x, y, 0, notches * WHEEL);
+                    shell.wheel(x, y, 0, notches * WHEEL);
                     None
                 }
                 Input::Down => mouse.map(in_units).and_then(|(x, y)| shell.down(x, y, rt.state())),
@@ -274,7 +274,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             glided = up;
         }
         dirty |= fonts.maps().is_news();
-        if dirty || now / 1000 != drawn_second || status != drawn_status {
+        if dirty || now / 1000 != drawn_second && !shell.scrolls_now() || status != drawn_status {
             if let Some(d) = &mut display {
                 d.draw(|c| (shell.draw(rt.state(), now, status, c, &mut fonts), shell.texts()));
             }
