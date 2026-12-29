@@ -5,7 +5,7 @@
 //! only the test that guards a rule has to run without it.
 use crate::{
     check::{from_toml, nice, repeats, usual},
-    passed::{each, hash_with, turn, Passed, Turn},
+    passed::{built, each, hash, hash_with, turn, Passed, Turn},
 };
 use fos_json::FromJson;
 use std::{
@@ -225,25 +225,33 @@ fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64)
 /// folder of its own: Cargo can't tell it from the real code, and would mix the two.
 /// What was fine with the same rules and the same program isn't tried again, if that
 /// program `repeats` what it did. `turn` waits until we may use the whole computer.
-fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&str) -> bool, turn: &dyn Fn() -> Option<Turn>) -> Result<Vec<String>, String> {
+fn unguarded(root: &Path, own: &Path, passed: &Passed, text: &str, secs: u64, repeats: &dyn Fn(&str, &Path) -> bool, turn: &dyn Fn() -> Option<Turn>) -> Result<Vec<String>, String> {
     let mut rules: Vec<(usize, Rule)> = parse(text)?.into_iter().enumerate().collect();
     let to = own.join("code");
     let all: Vec<Rule> = rules.iter().map(|(_, r)| r.clone()).collect();
     sync(&to, &copy(root, &all)?).map_err(|e| format!("copying the code: {e}"))?;
     let programs = build(&to, &own.join("build"), &all)?;
-    let passed = Passed::at(own.join("passed"));
-    let now = |file: &str| hash_with(&[programs[file].as_ref()], text);
     let entry = |file: &str| file.replace('/', "-");
     let program = |r: &Rule| r.test.split(' ').next().unwrap_or("").to_string();
-    let hashes: BTreeMap<String, String> = programs.keys().map(|f| (f.clone(), now(f))).collect();
-    let left = |r: &Rule| hashes.get(&program(r)).is_none_or(|h| !repeats(&program(r)) || !passed.has(&entry(&program(r)), h));
+    let whole = |file: &str| hash(&[programs[file].as_ref()]);
+    /// A test program as it was built: all of it, what it does with these rules, and whether it `repeats` that.
+    struct Built {
+        whole: String,
+        does: String,
+        repeats: bool,
+    }
+    let built: BTreeMap<String, Built> = programs.iter().map(|(f, p)| {
+        let (whole, code) = built(p.as_ref());
+        (f.clone(), Built { whole, does: hash_with(&[], &(code + text)), repeats: repeats(f, p.as_ref()) })
+    }).collect();
+    let left = |r: &Rule| built.get(&program(r)).is_none_or(|b| !b.repeats || !passed.has(&entry(&program(r)), &b.does));
     if !rules.iter().any(|(_, r)| left(r)) {
         return Ok(vec![]);
     }
     let _turn = turn();
     // Only now, because something can fail for someone else while we wait.
     rules.retain(|(_, r)| left(r));
-    rules.iter().for_each(|(_, r)| passed.remove(&entry(&program(r))));
+    rules.iter().filter_map(|(_, r)| Some((program(r), built.get(&program(r))?))).for_each(|(f, b)| passed.remove(&entry(&f), &b.does));
     // Each test also runs with all rules in place: if it fails then, it says nothing.
     let mut runs: Vec<(&str, Option<usize>)> = rules.iter().map(|(_, r)| (r.test.as_str(), None)).collect::<BTreeSet<_>>().into_iter().collect();
     runs.extend(rules.iter().map(|(n, r)| (r.test.as_str(), Some(*n))));
@@ -277,12 +285,12 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
         }
         wrong.extend(problem);
     }
-    for (file, before) in fine.iter().filter_map(|f| Some((f, hashes.get(f)?))) {
-        if now(file) != *before {
+    for (file, before) in fine.iter().filter_map(|f| Some((f, built.get(f)?))) {
+        if whole(file) != before.whole {
             // Someone built another one while we waited or ran, so it's not known which one was fine.
             wrong.push(format!("{file} was built again during the checks. Try again."));
-        } else if repeats(file) {
-            passed.add(&entry(file), before);
+        } else if before.repeats {
+            passed.add(&entry(file), &before.does);
         }
     }
     Ok(wrong)
@@ -290,7 +298,7 @@ fn unguarded(root: &Path, own: &Path, text: &str, secs: u64, repeats: &dyn Fn(&s
 
 pub fn problems(root: &Path, landing: bool) -> Vec<String> {
     let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
-    unguarded(root, &root.join("target/rules"), &text, TEST_SECS, &|file| usual() && repeats(file), &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
+    unguarded(root, &root.join("target/rules"), &Passed::shared(), &text, TEST_SECS, &|file, program| usual() && repeats(file, program), &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]
@@ -337,7 +345,7 @@ mod tests {
             fs::write(dir.join(f), text).unwrap();
         };
         write("Cargo.toml", "[workspace]\nresolver = \"2\"\nmembers = [\"a\"]\n");
-        write(".gitignore", "/target\nCargo.lock\n");
+        write(".gitignore", "/target\n/passed\nCargo.lock\n");
         write("a/Cargo.toml", "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
         write("a/src/lib.rs", "#![no_std]\n#![forbid(unsafe_code)]\npub fn small(x: u32) -> bool { x < 10 }\npub fn even(x: u32) -> bool { x % 2 == 0 }\n");
         write("a/tests/t.rs", "
@@ -347,7 +355,7 @@ mod tests {
             #[test] fn slow() { while a::even(2) { std::thread::sleep(std::time::Duration::from_millis(9)) } }
             #[test] #[ignore] fn skipped() { assert!(!a::small(30)); }");
         assert!(Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
-        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), rules, 3, &|_| true, &|| None);
+        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| None);
         for (test, what) in [("small", None), ("weak", Some("Nothing guards")), ("broken", Some("with every rule in place")),
             ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
             // The second rule is on during the first, or `small` would fail for another reason.
@@ -360,23 +368,24 @@ mod tests {
         let good = rule("small", "x < 10", "true", "small");
         let tried = |rules: &str| {
             let turns = std::cell::Cell::new(0);
-            let found = unguarded(&dir, &dir.join("target/rules"), rules, 3, &|_| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
+            let found = unguarded(&dir, &dir.join("target/rules"), &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
             (found.len(), turns.get())
         };
         assert_eq!([tried(&good), tried(&good)], [(0, 1), (0, 0)]);
-        assert_eq!([tried(&good.replace("true", "x < 9")), tried(&good)], [(1, 1), (0, 1)]);
+        // Also after it was something else for a while.
+        assert_eq!([tried(&good.replace("true", "x < 9")), tried(&good)], [(1, 1), (0, 0)]);
         let tests = fs::read_to_string(dir.join("a/tests/t.rs")).unwrap();
         write("a/tests/t.rs", &tests.replace("&& !a::small(30)", ""));
         assert_eq!([tried(&good), tried(&good)], [(1, 1), (1, 1)]);
         write("a/tests/t.rs", &tests);
-        assert_eq!(tried(&good), (0, 1));
+        assert_eq!(tried(&good), (0, 0));
         // One that is never remembered can't be exchanged either.
         let exchange = || {
             let all = "find \"$0\" -name 't-*' -type f -perm -u+x -exec sh -c 'printf x >> \"$0\"' {} \\;";
             assert!(Command::new("sh").args(["-c", all]).arg(dir.join("target/rules/build")).status().unwrap().success());
             None
         };
-        let found = unguarded(&dir, &dir.join("target/rules"), &good, 3, &|_| false, &exchange).unwrap();
+        let found = unguarded(&dir, &dir.join("target/rules"), &Passed::at(dir.join("passed")), &good, 3, &|_, _| false, &exchange).unwrap();
         assert!(found.len() == 1 && found[0].contains("built again"), "{found:?}");
         // The real code still builds and runs without any of this.
         let real = Command::new(std::env::var("CARGO").unwrap_or("cargo".into())).current_dir(&dir).env_remove("CARGO_TARGET_DIR")

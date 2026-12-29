@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, migrate::Image, passed::{each, hash, turn, Passed}, site::Page, viewer, vm::{self, Machine}};
+use crate::{connect::Google, migrate::Image, passed::{code, each, hash_with, turn, Passed}, site::Page, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -53,8 +53,8 @@ pub fn run(only: &[String], landing: bool) {
     // First, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
-    let passed = Passed::at(vm::root().join("target/passed"));
-    let hash = hash(&[&efi, "/proc/self/exe".as_ref()]);
+    let passed = Passed::shared();
+    let hash = hash_with(&[&efi], &code("/proc/self/exe".as_ref()));
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
         some => some.iter().any(|o| name.starts_with(o.as_str())),
@@ -66,7 +66,7 @@ pub fn run(only: &[String], landing: bool) {
     let all = each(&cases, PARALLEL, Some(&turn), |(name, case)| {
         let dir = vm::root().join("run/e2e").join(name);
         let _ = fs::remove_dir_all(&dir);
-        passed.remove(&format!("e2e-{name}"));
+        passed.remove(&format!("e2e-{name}"), &hash);
         let mut m = Machine::create(dir, &efi, DISK_BYTES);
         let t = Instant::now();
         let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();

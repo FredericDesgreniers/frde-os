@@ -159,14 +159,16 @@ CHAOS_RUNS=700 ~/.cargo/bin/cargo test -p fos-sim --test net chaos     # the sam
 A chaos failure prints its seed. `SEED=<n> cargo test -p fos-sim --test
 world_chaos replay` repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 
-`./os check` runs a test program only if it isn't, byte for byte, the one that
-passed last time in this checkout. Seeds are fixed, so the same program does the
-same. Always run are tests that encrypt, since their keys are new every time, the
+`./os check` runs a test program only if its code never passed exactly as it is now,
+in any checkout on this computer. What is only for debuggers doesn't count. Seeds are
+fixed, so the same code does the same. Checkouts whose checks differ, as in a branch
+that changes them, don't count on each other. Always run are test programs that
+contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
 that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel and the same
-`./os`, except `internet`. A failure makes it run again until it passes. To repeat a case, name it. To repeat everything,
-delete `target/passed` and `target/rules/passed`.
+`./os`, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
+folder that `git rev-parse --git-common-dir` names.
 
 Only one checkout at a time runs tests, one runs e2e and one lands. The others
 wait, and say so. A landing goes first: whoever runs test programs or

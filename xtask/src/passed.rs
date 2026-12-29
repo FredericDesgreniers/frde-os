@@ -5,6 +5,7 @@ use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
+    process::Command,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
 };
@@ -22,27 +23,69 @@ pub fn hash_with(files: &[&Path], text: &str) -> String {
         all.update(Sha1::digest(fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))));
     }
     all.update(text);
-    all.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hex(&all.finalize())
 }
 
-/// For each thing that passed, the hash of all that decides whether it does.
-/// Only the last one, so a change that is taken back needs nothing new.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a program does, as one name: without the information for debuggers. That also says in
+/// which folder it was built, so it's never the same in two checkouts.
+pub fn code(program: &Path) -> String {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let to = std::env::temp_dir().join(format!("fos-code-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
+    // The build id is a hash of everything, also of what is left out here.
+    let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).args([program, &to]).output();
+    // What isn't a program has only itself.
+    let name = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { hash(&[program]) };
+    let _ = fs::remove_file(&to);
+    name
+}
+
+/// The hash of this whole program, and its `code`, both of the same build.
+pub fn built(program: &Path) -> (String, String) {
+    loop {
+        let (before, code) = (hash(&[program]), code(program));
+        if hash(&[program]) == before {
+            return (before, code);
+        }
+    }
+}
+
+/// What passed, each with the hash of all that decides whether it does.
 pub struct Passed(PathBuf);
 impl Passed {
+    #[cfg(test)]
     pub fn at(folder: PathBuf) -> Passed {
         Passed(folder)
     }
+    /// For all checkouts on this computer whose checks are exactly the same. A branch that
+    /// changes how things are checked can't say for the others that something passed.
+    pub fn shared() -> Passed {
+        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
+        let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
+        Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
+    }
     pub fn has(&self, name: &str, hash: &str) -> bool {
-        fs::read_to_string(self.0.join(name)).is_ok_and(|h| h == hash)
+        self.file(name, hash).is_file()
     }
     pub fn add(&self, name: &str, hash: &str) {
         fs::create_dir_all(&self.0).unwrap();
-        fs::write(self.0.join(name), hash).unwrap();
+        fs::write(self.file(name, hash), "").unwrap();
     }
     /// It runs again. If it fails now, an earlier pass of the same thing says nothing either.
-    pub fn remove(&self, name: &str) {
-        let _ = fs::remove_file(self.0.join(name));
+    pub fn remove(&self, name: &str, hash: &str) {
+        let _ = fs::remove_file(self.file(name, hash));
     }
+    fn file(&self, name: &str, hash: &str) -> PathBuf {
+        self.0.join(format!("{name}-{hash}"))
+    }
+}
+
+/// The folder that all checkouts on this computer have together.
+fn shared() -> PathBuf {
+    git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo").into()
 }
 
 /// The right to use the whole computer for something. It's over when this is dropped,
@@ -59,8 +102,7 @@ pub struct Turn {
 /// what doesn't land, because everything else that lands waits for it.
 #[must_use]
 pub fn turn(what: &str, landing: bool) -> Turn {
-    let shared = git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo");
-    turn_at(&Path::new(&shared).join(format!("frde-os-{what}.lock")), what, landing)
+    turn_at(&shared().join(format!("frde-os-{what}.lock")), what, landing)
 }
 
 fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
@@ -171,9 +213,35 @@ mod tests {
             assert!(!passed.has("t", &other));
         }
         assert_ne!(hash_with(&[&a], "x"), hash_with(&[&a], "y"));
-        passed.remove("t");
-        passed.remove("u");
+        // Another checkout is at something else meanwhile.
+        passed.add("t", "other");
+        passed.remove("t", &first);
+        passed.remove("u", &first);
         assert!(!passed.has("t", &first), "it failed later");
+        assert!(passed.has("t", "other"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only what a program does counts, and not where it was built or what a debugger is told.
+    #[test]
+    fn the_same_code_is_the_same() {
+        let dir = std::env::temp_dir().join(format!("fos-same-{}", std::process::id()));
+        let build = |folder: &str, text: &str| {
+            let at = dir.join(folder);
+            fs::create_dir_all(&at).unwrap();
+            fs::write(at.join("a.rs"), text).unwrap();
+            let rustc = std::env::var("RUSTC").unwrap_or("rustc".into());
+            assert!(Command::new(rustc).current_dir(&at).args(["-g", "--crate-name=a", "a.rs"]).status().unwrap().success());
+            at.join("a")
+        };
+        let one = build("one", "fn main() { println!(\"{}\", 1) }");
+        let same = build("two/deeper", "fn main() { println!(\"{}\", 1) }");
+        let other = build("three", "fn main() { println!(\"{}\", 2) }");
+        assert_ne!(hash(&[&one]), hash(&[&same]), "then this test shows nothing");
+        assert_eq!(code(&one), code(&same));
+        assert_ne!(code(&one), code(&other));
+        // Something else than a program is compared as it is.
+        assert_ne!(code(&dir.join("one/a.rs")), code(&dir.join("three/a.rs")));
         fs::remove_dir_all(&dir).unwrap();
     }
 

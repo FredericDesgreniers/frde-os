@@ -1,7 +1,7 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
     e2e, names,
-    passed::{each, hash, turn, Passed, Turn},
+    passed::{built, each, hash, turn, Passed, Turn},
     rules, site,
     vm::{root, TARGET},
 };
@@ -158,9 +158,19 @@ fn looks_outside(code: &str) -> bool {
         .any(|word| code.contains(word))
 }
 
-/// Whether this code encrypts, for which both sides choose new keys in every run.
-fn uses_chance(code: &str) -> bool {
-    ["fos_net", "net::", "net}", "net,"].iter().any(|word| code.contains(word))
+/// Whether this program encrypts, for which both sides choose new keys in every run. The
+/// names of its functions say so: what it never calls isn't in it.
+fn encrypts(program: &[u8]) -> bool {
+    let has = |name: &str| program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes());
+    // Every program has the first one, unless the names were left out. Then nobody knows.
+    !has("4main") || ["7fos_net3tls", "7fos_net7quantum", "6rustls6client"].iter().any(|name| has(name))
+}
+
+/// Tests that surely encrypt. If that can't be seen in them, it can't be in others either.
+fn unseen(programs: &[Program]) -> Vec<String> {
+    let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.rs"));
+    let seen = |file: &String| programs.iter().any(|p| p.file == *file && encrypts(&fs::read(&p.path).unwrap()));
+    known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but `encrypts` in check.rs doesn't see it. Correct the names there.")).collect()
 }
 
 fn code(folder: &Path) -> String {
@@ -172,13 +182,16 @@ fn code(folder: &Path) -> String {
 
 /// Whether running the test program with this source again can't tell anything new:
 /// its seeds are always the same, and it sees nothing else that changes.
-pub fn repeats(file: &str) -> bool {
+pub fn repeats(file: &str, program: &Path) -> bool {
+    sees_nothing_else(file) && fs::read(program).is_ok_and(|p| !encrypts(&p))
+}
+
+fn sees_nothing_else(file: &str) -> bool {
     let of = |folder: &str| code(&root().join(folder));
-    let own = fs::read_to_string(root().join(file)).unwrap_or_default();
     let its = file.split("/src/").next().and_then(|f| f.split("/tests/").next()).unwrap();
     // What the tests share is in `sim`. The other layers are `pure`, but for `web`.
     let all = ["crates/sim/src", "crates/web/src", &format!("{its}/src"), &format!("{its}/tests")].map(of);
-    !all.iter().any(|c| looks_outside(c)) && !uses_chance(&own)
+    !all.iter().any(|c| looks_outside(c))
 }
 
 /// Without these, which ask for other runs than usual.
@@ -193,22 +206,22 @@ const PROGRAMS: usize = 3;
 /// much memory, only two start together. If this is out of date, it only takes longer.
 const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
 
-/// Run the test programs that haven't passed exactly as they are now, and those
-/// that can end differently. `turn` waits until we may use the whole computer.
+/// Run the test programs whose code hasn't passed exactly as it is now, in any checkout, and
+/// those that can end differently. `turn` waits until we may use the whole computer.
 fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
-    let mut built: Vec<_> = programs.iter().map(|p| (p, hash(&[p.path.as_ref()]))).collect();
+    let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
     built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.rs")).unwrap_or(SLOWEST.len()));
     let turn = turn();
     let start = Instant::now();
-    let all = each(&built, PROGRAMS, turn.as_ref(), |(p, before)| {
+    let all = each(&built, PROGRAMS, turn.as_ref(), |(p, (before, code))| {
         let name = p.file.replace('/', "-");
-        let remember = usual() && repeats(&p.file);
+        let remember = usual() && repeats(&p.file, p.path.as_ref());
         // Only now, because it can fail for someone else while we wait for our turn.
-        if remember && passed.has(&name, before) {
+        if remember && passed.has(&name, code) {
             return None;
         }
         // Also when someone stops us, an earlier pass says nothing any more.
-        passed.remove(&name);
+        passed.remove(&name, code);
         let out = nice(&p.path).arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         if !out.status.success() {
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
@@ -220,7 +233,7 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             return Some(false);
         }
         if remember {
-            passed.add(&name, before);
+            passed.add(&name, code);
         }
         Some(true)
     });
@@ -342,7 +355,7 @@ pub fn run(landing: bool) {
         });
         let programs = programs();
         let tests = match &programs {
-            Ok(all) => test(all, &Passed::at(root().join("target/passed")), &|| Some(turn("tests", landing))),
+            Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -351,6 +364,7 @@ pub fn run(landing: bool) {
         (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() && tests, programs)
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
+    stop_if("tests that encrypt", &unseen(&programs));
     stop_if("attacks", &missing(&layers(), &running(&programs)));
     rules_only(landing);
 }
@@ -414,10 +428,14 @@ mod tests {
     /// These may be remembered as passed, and our own tests never.
     #[test]
     fn only_tests_that_see_nothing_else_are_remembered() {
-        assert!(!repeats("xtask/src/main.rs"));
-        for (file, same) in [("log_chaos", true), ("world_chaos", true), ("history", true), ("screen", true), ("extensions", true), ("browser", false), ("net", false), ("effects", false)] {
-            assert_eq!(repeats(&format!("crates/sim/tests/{file}.rs")), same, "{file}. If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        assert!(!sees_nothing_else("xtask/src/main.rs"));
+        assert!(sees_nothing_else("crates/sim/tests/history.rs"), "If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
+        assert!(!encrypts(b"_RNvC5tests4main _RNvC7history3new"));
+        for new_keys in ["_RNvC5tests4main _RNvNtC7fos_net7quantum5start", "_RNvC5tests4main _RNvNtC6rustls6client3new", "no names at all"] {
+            assert!(encrypts(new_keys.as_bytes()), "{new_keys}");
         }
+        assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of `net`");
+        assert_eq!(unseen(&[]).len(), 2);
     }
 
     /// While we wait for our turn, others can change what we were about to rely on.
@@ -427,13 +445,14 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (path, ran) = (dir.join("program"), dir.join("ran"));
         // Another process writes it, because a file that we have open can't be started.
-        let build = |end: &str| {
-            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
+        let build = |end: &str, names: &str| {
+            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n# {names}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
             assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
         };
         let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();
         // One that is remembered, and one that never is.
-        for file in ["crates/sim/tests/history.rs", "crates/sim/tests/net.rs"] {
+        for (file, names) in [("crates/sim/tests/history.rs", "4main"), ("crates/sim/tests/net.rs", "4main 7fos_net3tls")] {
+            let build = |end: &str| build(end, names);
             let passed = Passed::at(dir.join("passed"));
             let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
@@ -444,12 +463,12 @@ mod tests {
                 });
                 (ok, runs() - before)
             };
-            let remembered = usual() && repeats(file);
+            let remembered = usual() && names == "4main";
             build("exit 0");
             assert_eq!(look(&|| {}), (true, 1));
             assert_eq!(look(&|| {}), (true, !remembered as usize));
             // It fails for someone else.
-            assert_eq!(look(&|| passed.remove(&file.replace('/', "-"))), (true, 1));
+            assert_eq!(look(&|| passed.remove(&file.replace('/', "-"), &built(&path).1)), (true, 1));
             // A fix comes while the broken one waits, and is taken back.
             build("exit 1");
             assert_eq!(look(&|| build("exit 0")), (false, 1), "{file}");
