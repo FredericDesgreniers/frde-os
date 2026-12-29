@@ -449,7 +449,8 @@ fn a_new_tab_sees_the_past_as_it_was() {
         b.ask(tab, "history");
     }
     b.run(300);
-    // While the new screen was there, it had something else, so only before that they are the same.
+    // At the last moment, both only had History, which has nothing to bring back. Before that, while the
+    // new screen was there, it had something else, and before that too they are the same.
     let mut same = vec![];
     for _ in 0..12 {
         for tab in ["a", "c"] {
@@ -458,7 +459,7 @@ fn a_new_tab_sees_the_past_as_it_was() {
         b.run(5);
         same.push(b.picture("a") == b.picture("c"));
     }
-    assert!(!same[0] && same[3..].iter().all(|s| *s), "{same:?}");
+    assert!(!same[1] && !same[2] && same[3..].iter().all(|s| *s), "{same:?}");
 }
 
 /// What was said before a tab opened isn't news there, wherever the machine is.
