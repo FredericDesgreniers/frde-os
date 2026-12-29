@@ -1,5 +1,6 @@
 //! Code for a machine that isn't chosen yet. Every value is made once and fits in a register;
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
+use crate::whose::Does;
 use crate::{layout::T, ty::Abi, util::*};
 
 pub type V = u32;
@@ -134,6 +135,7 @@ pub struct Call {
     pub abi: Abi,
     /// It doesn't come back.
     pub never: bool,
+    pub does: Does,
     pub at: Span,
 }
 #[derive(Clone, Debug)]
@@ -233,6 +235,12 @@ pub struct Func {
     pub careful: bool,
     /// The processor pushes a number before it calls this.
     pub numbered: bool,
+    /// The parameters that are addresses, one bit for each. Behind some of them nobody else reads or writes
+    /// meanwhile, and behind others nobody writes at all.
+    pub points: u64,
+    pub only: u64,
+    pub fixed: u64,
+    pub does: Does,
     /// Constants that are there already.
     pub known: Map<(T, i64), V>,
 }
@@ -264,7 +272,7 @@ impl Op {
 }
 impl Func {
     pub fn new() -> Func {
-        Func { all: vec![], blocks: vec![], calls: vec![], lists: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Fir, inline: Inline::May, never: false, careful: false, numbered: false, known: Map::default() }
+        Func { all: vec![], blocks: vec![], calls: vec![], lists: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Fir, inline: Inline::May, never: false, careful: false, numbered: false, points: 0, only: 0, fixed: 0, does: Does::ALL, known: Map::default() }
     }
     pub fn t(&self, v: V) -> T {
         self.all[v as usize].t

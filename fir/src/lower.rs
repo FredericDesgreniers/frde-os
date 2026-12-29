@@ -1,6 +1,6 @@
 //! Turns the steps of a body into values, for one set of types. From here on nothing knows
 //! about types any more: only about registers, addresses and sizes.
-use crate::{
+use crate::{whose::Does, 
     ast::{self, BinOp},
     defs::*,
     globals::*,
@@ -222,7 +222,7 @@ impl Build {
             Shape_::Two(t, u, _) if !never => (t, u),
             _ => (T::No, T::No),
         };
-        self.f.calls.push(Call { to, args, rets, abi, never, at: self.at });
+        self.f.calls.push(Call { to, args, rets, abi, never, does: Does::ALL, at: self.at });
         let c = self.put(Op::Call(self.f.calls.len() as u32 - 1), rets.0);
         if never {
             self.end(ir::End::Never);
@@ -1123,12 +1123,16 @@ fn lower(i: Inst) -> Func {
     };
     // Where the result goes if it's too large to be returned.
     let to = if l.shape == Shape_::Memory && !b.f.never { Some(b.param(0, T::I64)) } else { None };
+    if to.is_some() {
+        (b.f.points, b.f.only) = (1, 1);
+    }
     let vals: Vec<Vl> = params.iter().map(|t| b.entry(*t)).collect();
     match i {
         Inst::Fn(f, _) => {
             let it = func(f);
             b.f.numbered = it.abi == Abi::Interrupt && params.len() > 1;
             if ast::has(it.ast.attrs, kw::cold) {
+                b.f.does.rare = true;
                 b.f.inline = Inline::Never;
             }
             if let Some(a) = ast::attr(it.ast.attrs, kw::inline) {
@@ -1224,10 +1228,22 @@ impl Build {
         self.end(ir::End::Return(out));
     }
     fn entry(&mut self, t: Ty) -> Vl {
+        let l = layout(t);
+        let n = self.f.blocks[0].params.len();
+        let (points, only, fixed) = match *t {
+            Kind::Ref(true, _) => (true, true, false),
+            Kind::Ref(false, u) => (true, false, frozen(u)),
+            Kind::Ptr(..) => (true, false, false),
+            _ => (l.shape == Shape_::Memory && (self.f.abi != Abi::Fir || l.few.is_empty()), true, false),
+        };
+        if points && n < 63 {
+            self.f.points |= 1 << n;
+            self.f.only |= (only as u64) << n;
+            self.f.fixed |= (fixed as u64) << n;
+        }
         if tail(t) != Tail::None {
             return Vl::Two(self.param(0, T::I64), self.param(0, T::I64));
         }
-        let l = layout(t);
         match l.shape {
             Shape_::Nothing => Vl::No,
             Shape_::One(t) => Vl::One(self.param(0, t)),

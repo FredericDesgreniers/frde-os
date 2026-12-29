@@ -1,13 +1,13 @@
 //! What was copied is read from where it came from, as long as both are still the same. Mostly nobody needs
 //! the copy any more then, and `sweep` takes it away.
-use crate::{ir::*, layout::T, loops::apart, opt::Over, util::*};
+use crate::{ir::*, layout::T, opt::Over, util::*, whose::Whose};
 
 /// As many copies as there are bits to keep track of them.
 const MOST: usize = 128;
 
 struct Known<'a> {
     f: &'a Func,
-    lone: Vec<bool>,
+    whose: Whose,
     /// To, from, how many bytes.
     all: Vec<(V, V, u32)>,
     /// Which of them are about an address that is worked out here.
@@ -32,15 +32,12 @@ impl Known<'_> {
             Op::Slot(s, _) => Some(s),
             _ => None,
         };
-        let wrote = |now: &mut u128, w: (V, i32, u64)| self.drop(now, |(p, q, n)| !apart(f, &self.lone, w, (*p, 0, *n as u64)) || !apart(f, &self.lone, w, (*q, 0, *n as u64)));
+        let wrote = |now: &mut u128, w: (V, i32, u64)| self.drop(now, |(p, q, n)| !self.whose.apart(f, w, (*p, 0, *n as u64)) || !self.whose.apart(f, w, (*q, 0, *n as u64)));
         match f.op(i) {
             Op::Store(p, o, v) => wrote(now, (p, o, f.t(v).size())),
             Op::Copy(p, _, n) => wrote(now, (p, 0, n as u64)),
             Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote(now, (p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => {
-                let own = |v: V| slot(v).is_some_and(|s| self.lone[s as usize]);
-                self.drop(now, |(p, q, _)| !own(*p) || !own(*q));
-            }
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => self.drop(now, |(p, q, _)| self.whose.hits(f, i, *p) || self.whose.hits(f, i, *q)),
             Op::Done(s) => self.drop(now, |(p, q, _)| slot(*p) == Some(s) || slot(*q) == Some(s)),
             _ => {}
         }
@@ -71,7 +68,7 @@ pub fn forward(f: &mut Func) -> bool {
         return false;
     }
     let over = Over::new(f);
-    let mut k = Known { f, lone: crate::opt::lone(f, &over.order), all: vec![], at: Map::default(), which: Map::default() };
+    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], at: Map::default(), which: Map::default() };
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let (Some(c), true) = (copy(f, *i), k.all.len() < MOST) {
             for v in [c.0, c.1] {
@@ -129,7 +126,7 @@ pub fn forward(f: &mut Func) -> bool {
                         }
                         let (r, s) = place(f, *to);
                         // For a single value only if that may spare all of the copy.
-                        let own = matches!(r, Op::Slot(s, _) if k.lone[s as usize]);
+                        let own = matches!(r, Op::Slot(s, _) if k.whose.alone(s));
                         if r != root || at < s || at + size > s + *n as i64 || !own && matches!(f.op(*i), Op::Load(..)) {
                             return None;
                         }

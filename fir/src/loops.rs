@@ -1,6 +1,6 @@
 //! Changes the shape of the code: goes past tests that come out the same every time on some way,
 //! tests loops at their end instead of their start, and does once what a loop would do each time.
-use crate::{ir::*, layout::T, opt::Over, util::*};
+use crate::{whose::Whose, ir::*, layout::T, opt::Over, util::*};
 
 /// Blocks that are there twice now, and what each value of the first is in the second.
 #[derive(Default)]
@@ -465,22 +465,6 @@ pub fn unfold(f: &mut Func) -> bool {
     true
 }
 
-/// Whether what is written can't change what is read.
-pub fn apart(f: &Func, lone: &[bool], (p, off, size): (V, i32, u64), (q, o, n): (V, i32, u64)) -> bool {
-    if q == p {
-        return o as i64 + n as i64 <= off as i64 || off as i64 + size as i64 <= o as i64;
-    }
-    let (bp, bq) = (f.op(crate::opt::base(f, p)), f.op(crate::opt::base(f, q)));
-    let lone = |s: u32| lone.get(s as usize).copied().unwrap_or(false);
-    match (bp, bq) {
-        (Op::Slot(a, _), Op::Slot(b, _)) => a != b,
-        (Op::Global(a, _), Op::Global(b, _)) => a != b,
-        (Op::Slot(..), Op::Global(..)) | (Op::Global(..), Op::Slot(..)) => true,
-        (Op::Slot(a, _), _) | (_, Op::Slot(a, _)) => lone(a),
-        _ => false,
-    }
-}
-
 /// What comes out the same each time around a loop is done before it.
 pub fn before(f: &mut Func) -> bool {
     let over = Over::new(f);
@@ -488,7 +472,7 @@ pub fn before(f: &mut Func) -> bool {
     if all.is_empty() {
         return false;
     }
-    let lone = crate::opt::lone(f, &over.order);
+    let whose = Whose::new(f, &over.order);
     let mut home = vec![NONE; f.all.len()];
     for b in &over.order {
         let x = &f.blocks[*b as usize];
@@ -507,21 +491,20 @@ pub fn before(f: &mut Func) -> bool {
         };
         let blocks: Vec<B> = over.order.iter().copied().filter(|b| l.inside[*b as usize]).flat_map(|b| added.iter().filter(move |a| a.1 == b && b != l.head).map(|a| a.0).chain([b])).collect();
         let mut writes: Vec<(V, i32, u64)> = vec![];
-        let mut wild = false;
+        let mut calls: Vec<V> = vec![];
         for b in &blocks {
             for i in &f.blocks[*b as usize].all {
                 match f.op(*i) {
                     Op::Store(p, o, v) => writes.push((p, o, f.t(v).size())),
                     Op::Copy(p, _, n) => writes.push((p, 0, n as u64)),
                     Op::Fill(p, _, n) | Op::Move(p, _, n) => writes.push((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-                    Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => wild = true,
+                    Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => calls.push(*i),
                     _ => {}
                 }
             }
         }
         let still = |f: &Func, p: V, o: i32, t: T| {
-            let own = matches!(f.op(crate::opt::base(f, p)), Op::Slot(s, _) if lone.get(s as usize) == Some(&true));
-            (!wild || own) && writes.len() < 40 && writes.iter().all(|w| apart(f, &lone, *w, (p, o, t.size())))
+            writes.len() < 40 && writes.iter().all(|w| whose.apart(f, *w, (p, o, t.size()))) && calls.iter().all(|c| !whose.hits(f, *c, p))
         };
         let mut out: Vec<V> = vec![];
         let mut read: Set<(V, i32, T)> = Set::default();

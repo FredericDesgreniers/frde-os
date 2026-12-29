@@ -16,6 +16,7 @@ fn time<T>(name: &str, mut before: impl FnMut() -> T, mut f: impl FnMut(T) -> u6
     let (start, mut n) = (Instant::now(), 0);
     while if only.is_empty() { n < 7 } else { n < 40 || start.elapsed().as_secs() < 3 } { n += 1; let x = before(); let t = Instant::now(); r = f(x); best = best.min(t.elapsed().as_nanos()); }
     println!("{name:12} {:9} {r}", best / 1000);
+    if !only.is_empty() { eprintln!("rounds {n}"); }
 }
 fn sum(px: &[u32]) -> u64 { px.iter().fold(0u64, |a, p| a.rotate_left(5) ^ *p as u64) }
 struct Files;

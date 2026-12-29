@@ -70,7 +70,8 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
             if let Some(w) = wrong {
                 return Err(w);
             }
-            (0..32).filter(|r| rule.takes >> r & 1 == 1).for_each(|r| drop(s.remove(&r)));
+            let saved = p.saves.get(&i).map_or(0, |l| l.iter().fold(0, |a, r| a | 1u32 << r));
+            (0..32).filter(|r| (rule.takes & !saved) >> r & 1 == 1).for_each(|r| drop(s.remove(&r)));
             if f.t(i) != crate::layout::T::No {
                 put(&mut s, key(p.loc[i as usize]), i);
                 if let Some(r) = p.made(i) {

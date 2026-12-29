@@ -92,7 +92,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
         }
     }
     let spill_at = out;
-    let slot_at = (spill_at + p.spills as i32 * 8 + 15) & !15;
+    let slot_at = (spill_at + (p.spills + p.spare) as i32 * 8 + 15) & !15;
     let mut frame = slot_at + p.room as i32;
     let floats_at = (frame + 15) & !15;
     if !floats.is_empty() {
@@ -1461,6 +1461,10 @@ impl Emit<'_> {
     fn call(&mut self, v: V, c: u32, next: Option<V>) {
         let c = &self.f.calls[c as usize];
         let places = args(c.abi, c.args.iter().map(|a| self.t(*a)));
+        for (k, r) in self.p.saves.get(&v).into_iter().flatten().enumerate() {
+            let m = self.spill(self.p.spills + k as u32);
+            if *r >= X { self.a.sse_mem(0x11, 8, *r, m) } else { self.a.store(8, m, *r) }
+        }
         // First what goes on the stack, while everything is still where it was.
         for (a, l) in c.args.iter().zip(&places) {
             if let Loc::S(s) = l {
@@ -1503,6 +1507,10 @@ impl Emit<'_> {
                 back.extend(self.goals(n, From::R(r[1]), c.rets.1));
             }
             self.moves(back);
+        }
+        for (k, r) in self.p.saves.get(&v).into_iter().flatten().enumerate() {
+            let m = self.spill(self.p.spills + k as u32);
+            if *r >= X { self.a.sse_mem(0x10, 8, *r, m) } else { self.a.load(8, *r, m) }
         }
     }
     fn special(&mut self, v: V, x: X86, l: u32) {

@@ -265,6 +265,29 @@ pub fn drops(t: Ty) -> bool {
     };
     ALL.put(t, b)
 }
+/// Whether nobody can change it as long as there is a `&` to it.
+pub fn frozen(t: Ty) -> bool {
+    static ALL: Memo<Ty, bool> = Memo::new();
+    match *t {
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) => return true,
+        Kind::Slice(e) | Kind::Array(e, _) => return frozen(e),
+        _ => {}
+    }
+    if let Some(b) = ALL.get(&t) {
+        return b;
+    }
+    let b = match *t {
+        Kind::Tuple(l) => l.iter().all(|t| frozen(*t)),
+        Kind::Closure(c, args) => CLOSURES.get(c).holds.get().unwrap().iter().all(|t| frozen(put(*t, args))),
+        Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
+            "unsafe_cell" => false,
+            "box" => true,
+            _ => field_types(a).iter().flatten().all(|f| frozen(put(*f, args))),
+        },
+        _ => false,
+    };
+    ALL.put(t, b)
+}
 /// The function that a type wants called when it's dropped.
 pub fn drop_impl(t: Ty) -> Option<Inst> {
     let l = list(&[t]);

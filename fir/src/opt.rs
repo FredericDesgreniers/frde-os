@@ -1,5 +1,6 @@
 //! Makes code faster without changing what it does: works things out once, forgets what nobody
 //! needs, and puts small functions where they are called.
+use crate::whose::{Does, Whose};
 use crate::{globals, ir::*, layout::T, ty::Abi, util::*};
 
 /// Which blocks can only be reached through which others.
@@ -143,59 +144,23 @@ struct Mem {
 const MOST_KNOWN: usize = 32;
 impl Mem {
     /// Forget what can be different after this was written.
-    fn wrote(&mut self, f: &Func, lone: &[bool], below: &dyn Fn(V) -> Option<i64>, p: V, off: i32, size: u64) {
+    fn wrote(&mut self, f: &Func, whose: &Whose, below: &dyn Fn(V) -> Option<i64>, p: V, off: i32, size: u64) {
         let mine = std::cell::OnceCell::new();
-        let slot = |v: V| match f.op(base(f, v)) {
-            Op::Slot(s, _) => Some(s),
-            _ => None,
-        };
-        let sp = slot(p);
-        let global = |v: V| matches!(f.op(base(f, v)), Op::Global(..));
-        let gp = global(p);
         self.all.retain(|(q, o, t, _)| {
             if *q == p {
                 return *o as i64 + t.size() as i64 <= off as i64 || off as i64 + size as i64 <= *o as i64;
             }
-            match (sp, slot(*q)) {
-                (Some(a), Some(b)) if a != b => true,
-                (Some(a), None) => lone[a as usize] || global(*q),
-                (None, Some(b)) => lone[b as usize] || gp,
-                _ => {
-                    // Another part of the same thing.
-                    let (a, from, to) = *mine.get_or_init(|| reach(f, below, p));
-                    let (b, start, end) = reach(f, below, *q);
-                    a == b && (to + off as i64 + size as i64 <= start + *o as i64 || end + *o as i64 + t.size() as i64 <= from + off as i64)
-                }
+            whose.strangers(f, p, *q) || {
+                // Another part of the same thing.
+                let (a, from, to) = *mine.get_or_init(|| reach(f, below, p));
+                let (b, start, end) = reach(f, below, *q);
+                a == b && (to + off as i64 + size as i64 <= start + *o as i64 || end + *o as i64 + t.size() as i64 <= from + off as i64)
             }
         });
     }
-    fn called(&mut self, f: &Func, lone: &[bool]) {
-        self.all.retain(|(q, ..)| matches!(f.op(base(f, *q)), Op::Slot(s, _) if lone[s as usize]));
+    fn called(&mut self, f: &Func, whose: &Whose, i: V) {
+        self.all.retain(|(q, ..)| !whose.hits(f, i, *q));
     }
-}
-/// The slots that only this function can know of.
-pub fn lone(f: &Func, order: &[B]) -> Vec<bool> {
-    let mut lone = vec![true; f.slots.len()];
-    if lone.is_empty() {
-        return lone;
-    }
-    let mark = |v: V, lone: &mut Vec<bool>| {
-        if let Op::Slot(s, _) = f.op(v) {
-            lone[s as usize] = false;
-        }
-    };
-    for b in order {
-        let b = &f.blocks[*b as usize];
-        for i in &b.all {
-            match f.op(*i) {
-                Op::Load(..) | Op::Copy(..) | Op::Fill(..) | Op::Look(..) | Op::Move(..) | Op::Compare(..) => {}
-                Op::Store(_, _, v) | Op::Put(_, v) => mark(v, &mut lone),
-                _ => f.uses(*i, &mut |v| mark(v, &mut lone)),
-            }
-        }
-        b.end.uses(&mut |v| mark(v, &mut lone));
-    }
-    lone
 }
 
 /// One round over all of it. Says whether another one may find more.
@@ -235,7 +200,7 @@ fn round(f: &mut Func) -> bool {
         }
     }
     let over = Over::new(f);
-    let lone = lone(f, &over.order);
+    let whose = Whose::new(f, &over.order);
     let n = f.blocks.len();
     // What has been shown to be at most this, and from where on.
     let mut under: Map<V, Vec<(B, i64)>> = Map::default();
@@ -382,17 +347,17 @@ fn round(f: &mut Func) -> bool {
                     if m.all.contains(&(p, o, vt, v)) {
                         continue;
                     }
-                    m.wrote(f, &lone, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, o, vt.size());
+                    m.wrote(f, &whose, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, o, vt.size());
                     if m.all.len() < MOST_KNOWN {
                         m.all.push((p, o, vt, v));
                     }
                 }
-                Op::Copy(p, _, n) => m.wrote(f, &lone, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, 0, n as u64),
+                Op::Copy(p, _, n) => m.wrote(f, &whose, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, 0, n as u64),
                 Op::Fill(p, _, n) | Op::Move(p, _, n) => {
                     let n = f.as_int(n).map_or(1 << 40, |n| n as u64);
-                    m.wrote(f, &lone, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, 0, n)
+                    m.wrote(f, &whose, &|v| under.get(&v).and_then(|l: &Vec<(B, i64)>| l.iter().filter(|x| over.over(x.0, b)).map(|x| x.1).min()), p, 0, n)
                 }
-                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => m.called(f, &lone),
+                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => m.called(f, &whose, i),
                 Op::Bound(x, y, _) => {
                     if let Some(n) = f.as_int(y) {
                         under.entry(x).or_default().push((b, n - 1));
@@ -860,15 +825,15 @@ fn sweep(f: &mut Func) {
         }
     }
 }
-/// Blocks that always end in a panic are put aside.
-fn chill(f: &mut Func) {
+/// Blocks that always end in a panic are put aside, and those that hardly ever run if that is wanted too.
+fn chill(f: &mut Func, rare: bool) {
     let order = f.order();
     for b in order.iter().rev() {
         let x = &f.blocks[*b as usize];
         let cold = match &x.end {
             End::Never => true,
             e => e.targets().count() > 0 && e.targets().all(|t| f.blocks[t.b as usize].cold),
-        };
+        } || rare && x.all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].does.rare));
         f.blocks[*b as usize].cold = cold && *b != 0;
     }
 }
@@ -1060,6 +1025,11 @@ fn trace(what: &str, f: &Func) {
 }
 pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option<&'static Func>) -> Func {
     let mut f = raw.clone();
+    for c in &mut f.calls {
+        if let Callee::Global(g) = c.to {
+            c.does = done(g).map_or(Does::ALL, |f| f.does);
+        }
+    }
     trace("raw", &f);
     inline(&mut f, once, done);
     f.never_ends();
@@ -1163,7 +1133,8 @@ pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Op
         sweep(&mut f);
     }
     trace("done", &f);
-    chill(&mut f);
+    f.does = crate::whose::does(&f);
+    chill(&mut f, false);
     f.compact();
     f
 }
@@ -1502,12 +1473,13 @@ pub fn settle(f: &mut Func) {
                 }
             };
             let to = Callee::Global(globals::code(crate::mono::Inst::Fn(globals::lang_fn(name), &[])));
-            f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Fir, never: false, at: Span(0) });
+            f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Fir, never: false, does: Does::ALL, at: Span(0) });
             f.all[i as usize].op = Op::Call(f.calls.len() as u32 - 1);
             new.push(i);
         }
         f.blocks[b].all = new;
     }
+    chill(f, std::env::var("NR").is_err());
     crate::loops::hold(f);
     let depth = crate::regs::depths(f);
     crate::loops::later(f, &depth);

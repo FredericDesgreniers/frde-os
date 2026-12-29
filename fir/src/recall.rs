@@ -1,16 +1,16 @@
 //! What was read or written before isn't read again, whichever way led here.
-use crate::{ir::*, layout::T, loops::apart, opt::Over, promote::Ssa, util::*};
+use crate::{ir::*, layout::T, opt::Over, promote::Ssa, util::*, whose::Whose};
 
 type Key = (V, i32, T);
 /// As many places in memory as there are bits to keep track of them.
 const MOST: usize = 128;
 
 /// What a step does to what is known: calls `gone` with what isn't sure any more, and then says what is new.
-fn step(f: &Func, lone: &[bool], keys: &[Key], at: &Map<V, u128>, i: V, known: &mut u128) -> Option<(usize, V)> {
+fn step(f: &Func, whose: &Whose, keys: &[Key], at: &Map<V, u128>, i: V, known: &mut u128) -> Option<(usize, V)> {
     let index = |k: Key| keys.iter().position(|x| *x == k);
     let wrote = |known: &mut u128, w: (V, i32, u64)| {
         for (n, (q, o, t)) in keys.iter().enumerate() {
-            if *known >> n & 1 != 0 && !apart(f, lone, w, (*q, *o, t.size())) {
+            if *known >> n & 1 != 0 && !whose.apart(f, w, (*q, *o, t.size())) {
                 *known &= !(1 << n);
             }
         }
@@ -26,7 +26,7 @@ fn step(f: &Func, lone: &[bool], keys: &[Key], at: &Map<V, u128>, i: V, known: &
         Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote(known, (p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
         Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => {
             for (n, (q, ..)) in keys.iter().enumerate() {
-                if !matches!(f.op(crate::opt::base(f, *q)), Op::Slot(s, _) if lone[s as usize]) {
+                if *known >> n & 1 != 0 && whose.hits(f, i, *q) {
                     *known &= !(1 << n);
                 }
             }
@@ -56,7 +56,7 @@ pub fn recall(f: &mut Func) -> bool {
     if over.order.len() < 3 {
         return false;
     }
-    let lone = crate::opt::lone(f, &over.order);
+    let whose = Whose::new(f, &over.order);
     // The places that are read, those that are used most first.
     let mut count: Map<Key, (u32, bool)> = Map::default();
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
@@ -109,8 +109,8 @@ pub fn recall(f: &mut Func) -> bool {
                 }
             }
             first &= matches!(f.op(*i), Op::Check(_, SURE, _) | Op::Store(..)) || f.op(*i).pure();
-            step(f, &lone, &keys, &at, *i, &mut all);
-            step(f, &lone, &keys, &at, *i, &mut none);
+            step(f, &whose, &keys, &at, *i, &mut all);
+            step(f, &whose, &keys, &at, *i, &mut none);
         }
         makes[*b as usize] = none;
         keeps[*b as usize] = all;
@@ -186,7 +186,7 @@ pub fn recall(f: &mut Func) -> bool {
                     }
                 }
             }
-            if let Some((k, v)) = step(s.f, &lone, &keys, &at, i, &mut known) {
+            if let Some((k, v)) = step(s.f, &whose, &keys, &at, i, &mut known) {
                 s.write(k as u32, *b, v);
             }
             all.push(i);

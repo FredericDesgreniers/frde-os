@@ -32,6 +32,10 @@ pub struct Plan {
     pub start: Vec<u32>,
     /// By value, and then by where they are.
     pub pieces: Vec<Piece>,
+    /// What a call that hardly ever happens has to put aside, so that the rest can use these registers.
+    pub saves: Map<V, Vec<R>>,
+    /// How much room on the stack that takes, after `spills`.
+    pub spare: u32,
 }
 /// A part of the program in which a value that is on the stack is in a register as well.
 #[derive(Clone, Copy, Debug)]
@@ -792,6 +796,7 @@ fn place(f: &mut Func) -> Plan {
     let mut weight = vec![0f32; n];
     let mut until = vec![0u32; n];
     let mut taken: Vec<Ranges> = vec![vec![]; 32];
+    let mut rare: Vec<(V, u32)> = vec![];
     for b in order.iter().rev() {
         let (s, e) = (start[*b as usize], end[*b as usize]);
         let x = &f.blocks[*b as usize];
@@ -824,6 +829,10 @@ fn place(f: &mut Func) -> Plan {
                 ranges[v].push((from, to));
             }
             let mut takes = r.takes;
+            if matches!(f.op(*i), Op::Call(c) if x.cold && f.calls[c as usize].abi == Abi::Fir) {
+                rare.push((*i, p + 1));
+                takes = 0;
+            }
             while takes != 0 {
                 let g = takes.trailing_zeros();
                 takes &= takes - 1;
@@ -1082,9 +1091,16 @@ fn place(f: &mut Func) -> Plan {
         }
     }
     let (slots, room) = frame(f, &order, &start, &end);
-    let mut p = Plan { order, loc, fold, spills: stack.len() as u32, used, slots, room, start, pieces: vec![] };
+    let mut p = Plan { order, loc, fold, spills: stack.len() as u32, used, slots, room, start, pieces: vec![], saves: Map::default(), spare: 0 };
     if !away.is_empty() {
         pieces(f, &mut p, &end, &depth, &away, &mut taken);
+    }
+    for (i, at) in rare {
+        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && hits(&taken[*r as usize], (at, at + 1))).collect();
+        if !l.is_empty() {
+            p.spare = p.spare.max(l.len() as u32);
+            p.saves.insert(i, l);
+        }
     }
     p
 }

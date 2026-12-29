@@ -64,7 +64,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 if let Vl::Two(_, m) = vals[0] {
                     args.push(m);
                 }
-                b.f.calls.push(Call { to: Callee::Global(code(Inst::Drop(t))), args, rets: (T::No, T::No), abi: Abi::Fir, never: false, at: b.at });
+                b.f.calls.push(Call { to: Callee::Global(code(Inst::Drop(t))), args, rets: (T::No, T::No), abi: Abi::Fir, never: false, does: crate::whose::Does::ALL, at: b.at });
                 b.put(Op::Call(b.f.calls.len() as u32 - 1), T::No);
             }
             no
