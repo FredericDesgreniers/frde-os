@@ -58,7 +58,8 @@ fn ask(dir: &Path) -> Res<PathBuf> {
     let (file, commit) = (review_file(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
     let before = fs::read_to_string(asked(dir)).unwrap_or_default();
     let name = file.file_name().unwrap().display().to_string();
-    if file.exists() && before.lines().last().is_some_and(|l| l.ends_with(&name)) {
+    // The commit has to be the same too: what a reviewer says counts for the one that they saw.
+    if file.exists() && before.lines().last() == Some(&format!("{commit} {name}")) {
         return Ok(file);
     }
     if fs::read_to_string(&file).is_ok_and(|r| passed(&r)) {
@@ -510,6 +511,9 @@ fn what_failed_does_not_land() {
         ("pass, merge other, fail, edit, pass, again, other lands", false),
         ("pass, merge other, fail, back, edit, pass, again, other lands", false),
         ("pass, merge other, fail, back, pass, again, other lands", false),
+        // The same change in another commit is another version.
+        ("pass, merge other, fail, amend, fail, other lands", false),
+        ("pass, merge other, fail, back, pass, again, revert, pass", true),
         // Another reviewer looked at it, or at what came after it.
         ("pass, merge other, fail, pass, other lands", true),
         ("pass, merge other, fail, edit, pass", true),
@@ -541,6 +545,8 @@ fn what_failed_does_not_land() {
         for what in order.split(", ") {
             match what {
                 "edit" => commit("topic", "e", what),
+                "amend" => drop(g(&["commit", "-q", "--amend", "-m", what])),
+                "revert" => drop(g(&["revert", "--no-edit", "-m1", "HEAD"])),
                 "main" => commit("main", "f", &lines("a", "b")),
                 "other lands" => drop(g(&["branch", "-f", "main", "other"])),
                 "back" => drop(g(&["reset", "-q", "--hard", &first])),
