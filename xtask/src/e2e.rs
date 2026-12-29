@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, migrate::Image, passed::{each, hash_with, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
+use crate::{connect::Google, fir, migrate::Image, passed::{each, hash_with, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -39,6 +39,7 @@ pub const CASES: &[Case] = &[
     ("editing", keys_and_a_drag_edit_text),
     ("panic", kernel_panic_recovers),
     ("disk-error", failed_flush_recovers),
+    ("registers", interrupts_leave_the_registers),
 ];
 /// Machines running at once. Each needs a core and about 700 MB.
 const PARALLEL: usize = 4;
@@ -50,7 +51,7 @@ pub fn run(only: &[String], landing: bool) {
     let efi = vm::root().join(format!("run/e2e/kernel-{}.efi", std::process::id()));
     fs::create_dir_all(efi.parent().unwrap()).unwrap();
     fs::copy(vm::build(None), &efi).unwrap();
-    no_vector_registers(&efi);
+    no_large_registers(&efi);
     // First, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
@@ -86,14 +87,14 @@ pub fn run(only: &[String], landing: bool) {
     }
 }
 
-/// The kernel doesn't save these registers. A library that uses them anyway
-/// could spoil its own results, or keys, whenever an interrupt comes.
-fn no_vector_registers(efi: &Path) {
+/// Interrupts save the vector registers, but only their first 128 bits: `interrupt` in `fir/src/emit.rs`, and the case
+/// `registers`. Whatever uses more could spoil its own results, or keys, whenever an interrupt comes.
+fn no_large_registers(efi: &Path) {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success() && code.contains("rdrand"), "objdump can't read the kernel");
-    if let Some(l) = code.lines().find(|l| ["%xmm", "%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
-        eprintln!("The kernel uses vector registers, which it doesn't save. A crate probably renamed its switch in .cargo/config.toml:\n{l}");
+    if let Some(l) = code.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
+        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in fir/vault.sh:\n{l}");
         std::process::exit(1);
     }
 }
@@ -786,6 +787,15 @@ fn kernel_panic_recovers(m: &mut Machine) {
     let open = m.expect_after(from, "OPEN events=");
     assert!(open.contains(&format!("events={} ", saved + 1)), "{open}");
     m.expect_after(from, "READY");
+}
+
+/// In a kernel of its own, where every interrupt spoils all of them.
+fn interrupts_leave_the_registers(m: &mut Machine) {
+    let kernel = fir::kernel(&vm::root().join("extensions/computer.rs"), true).unwrap_or_else(|e| panic!("{e}"));
+    m.install(&kernel);
+    m.start();
+    m.expect("REGISTERS kept through");
+    m.expect("READY");
 }
 
 fn failed_flush_recovers(m: &mut Machine) {

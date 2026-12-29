@@ -1309,7 +1309,7 @@ fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
         let (s, e) = (start[*b as usize], end[*b as usize] + 2);
         let mut from = vec![NONE; n];
         ins.each(*b, |i| from[i as usize] = s);
-        let mut close = |ranges: &mut Vec<Ranges>, k: usize, a: u32, z: u32| match ranges[k].last_mut() {
+        let close = |ranges: &mut Vec<Ranges>, k: usize, a: u32, z: u32| match ranges[k].last_mut() {
             Some(l) if l.1 >= a => l.1 = l.1.max(z),
             _ => ranges[k].push((a, z)),
         };

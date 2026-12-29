@@ -462,7 +462,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
     };
     let place = || {
         let (file, line, _) = span.place();
-        [text(file, span), int(line as u128, span)]
+        [text(short(file), span), int(line as u128, span)]
     };
     let panic = |message: Expr| call(&["rt", "panic_at"], [vec![message], place().to_vec()].concat(), span);
     let not = |c: Expr| expr(ExprKind::Not(expr(ExprKind::Paren(keep(c)), span)), span);

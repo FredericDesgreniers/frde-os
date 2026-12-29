@@ -1,5 +1,5 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
-use crate::{ast, defs::*, ir::Gid, mir, mono::*, ty::*, util::*};
+use crate::{ast, defs::*, ir::Gid, mir, mono::*, util::*};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

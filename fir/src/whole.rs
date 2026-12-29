@@ -1,5 +1,5 @@
 //! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
-use crate::{ast, opt, defs::*, globals::*, ir::*, lower, mono::*, run, ty::*, util::*};
+use crate::{ast, opt, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
 use std::sync::{
     atomic::{AtomicBool, Ordering::*},
     Mutex,

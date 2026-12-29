@@ -2,7 +2,7 @@
 use crate::{
     ast::{self, BinOp, Expr, ExprKind, GArg, Lit, Name, PatKind, Stmt, L},
     defs::*,
-    infer::{as_ctor, ctor, def_sig, risky_fn, show_pred, Closure, From, Has, Infer, Var, CLOSURES},
+    infer::{as_ctor, ctor, risky_fn, show_pred, Closure, From, Has, Infer, Var, CLOSURES},
     mac,
     parse::Parser,
     tree::*,
@@ -1685,7 +1685,7 @@ impl<'a> Check<'a> {
                     return ex(EK::CallBy(x, keep_all(xs)), ret, at);
                 }
                 Kind::Error => {
-                    args.iter().for_each(|a| drop(self.expr(a, Nothing)));
+                    args.iter().for_each(|a| { self.expr(a, Nothing); });
                     return ex(EK::Error, Ty::error(), at);
                 }
                 Kind::Param(..) | Kind::Opaque(..) | Kind::Proj(..) | Kind::Dyn(_) | Kind::Infer(_) => {
@@ -1714,7 +1714,7 @@ impl<'a> Check<'a> {
     fn arguments(&mut self, params: Tys, ret: Ty, args: ast::Ls<Expr>, want: Want, at: Span) -> Vec<E> {
         if params.len() != args.len() {
             error(at, format!("this takes {} arguments, and not {}", params.len(), args.len()));
-            args.iter().for_each(|a| drop(self.expr(a, Nothing)));
+            args.iter().for_each(|a| { self.expr(a, Nothing); });
             return vec![];
         }
         // What is wanted of the result can say what the arguments are.
@@ -1799,7 +1799,7 @@ impl<'a> Check<'a> {
         let end = self.known(last.ty);
         if self.cx.unknown(end) {
             error(at, format!("the type before `.{name}` has to be known here"));
-            args.iter().for_each(|a| drop(self.expr(a, Nothing)));
+            args.iter().for_each(|a| { self.expr(a, Nothing); });
             return ex(EK::Error, Ty::error(), at);
         }
         let mut tries: Vec<(E, Ty, bool)> = steps.iter().map(|s| (*s, self.cx.look(s.ty), false)).collect();
@@ -1808,7 +1808,7 @@ impl<'a> Check<'a> {
         }
         for (place, t, unsize) in tries {
             if t.has(ERROR) {
-                args.iter().for_each(|a| drop(self.expr(a, Nothing)));
+                args.iter().for_each(|a| { self.expr(a, Nothing); });
                 return ex(EK::Error, Ty::error(), at);
             }
             for how in [None, Some(false), Some(true)] {
@@ -1850,7 +1850,7 @@ impl<'a> Check<'a> {
         // A field can hold something to call, which needs brackets around it.
         let t = self.cx.full(x.ty);
         error(at, format!("`{t}` has no method `{name}`"));
-        args.iter().for_each(|a| drop(self.expr(a, Nothing)));
+        args.iter().for_each(|a| { self.expr(a, Nothing); });
         ex(EK::Error, Ty::error(), at)
     }
     /// A method that takes exactly this as `self`: its function, and what the things around it are generic over.
@@ -2086,7 +2086,7 @@ impl<'a> Check<'a> {
             if !failed() {
                 error(at, "this isn't something with fields");
             }
-            fields.iter().for_each(|f| drop(self.expr(f.1, Nothing)));
+            fields.iter().for_each(|f| { self.expr(f.1, Nothing); });
             return ex(EK::Error, Ty::error(), at);
         };
         let ty = mk(Kind::Adt(a, args));
@@ -2391,7 +2391,7 @@ impl<'a> Check<'a> {
                 make(PK::Is(x), ty)
             }
             PatKind::Range(a, b, closed) => {
-                let mut end = |c: &mut Self, e: Option<L<Expr>>| {
+                let end = |c: &mut Self, e: Option<L<Expr>>| {
                     e.map(|e| {
                         let x = c.expr(e, Like(ty));
                         c.same(at, x.ty, ty);
@@ -2477,7 +2477,7 @@ impl<'a> Check<'a> {
             }
             PatKind::TupleStruct(path, all) => {
                 let Some((a, v, args)) = self.made_of(path, Space::Values) else {
-                    all.iter().for_each(|p| drop(self.pat(p, Ty::error(), mode)));
+                    all.iter().for_each(|p| { self.pat(p, Ty::error(), mode); });
                     return make(PK::Wild, ty);
                 };
                 self.same(at, mk(Kind::Adt(a, args)), ty);
@@ -2492,7 +2492,7 @@ impl<'a> Check<'a> {
             }
             PatKind::Struct(path, fields, rest) => {
                 let Some((a, v, args)) = self.made_of(path, Space::Types) else {
-                    fields.iter().for_each(|p| drop(self.pat(&p.1, Ty::error(), mode)));
+                    fields.iter().for_each(|p| { self.pat(&p.1, Ty::error(), mode); });
                     return make(PK::Wild, ty);
                 };
                 self.same(at, mk(Kind::Adt(a, args)), ty);

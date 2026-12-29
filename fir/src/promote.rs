@@ -1,5 +1,5 @@
 //! Takes what is on the stack apart into single values, wherever nothing else can point at it.
-use crate::{ir::*, layout::T, util::*};
+use crate::{ir::*, layout::T};
 
 /// A part of a slot that is one value.
 #[derive(Clone, Copy, Debug)]
@@ -194,7 +194,7 @@ pub fn promote(f: &mut Func) -> bool {
         u.at.dedup();
         u.escapes |= u.at.len() > MOST_PARTS * 2;
     }
-    let mut carry = |uses: &mut Vec<Uses>| {
+    let carry = |uses: &mut Vec<Uses>| {
         for round in 0.. {
             let mut more = false;
             for (s, o, r, q, n) in &copies {

@@ -38,6 +38,7 @@ pub mod rt;
 pub mod io;
 pub mod env;
 pub mod fs;
+pub mod path;
 pub mod process;
 pub mod arch;
 #[cfg(target_arch = "wasm32")]
@@ -93,4 +94,4 @@ pub mod prelude {
     pub use crate::string::{String, ToString};
     pub use crate::borrow::ToOwned;
 }
-pub mod ffi { #[repr(u8)] #[allow(non_camel_case_types)] pub enum c_void { A, B } pub type c_int = i32; pub type c_uint = u32; pub type c_char = i8; pub type c_long = i64; }
+pub mod ffi { pub use crate::path::{OsStr, OsString}; #[repr(u8)] #[allow(non_camel_case_types)] pub enum c_void { A, B } pub type c_int = i32; pub type c_uint = u32; pub type c_char = i8; pub type c_long = i64; }

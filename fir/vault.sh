@@ -7,7 +7,7 @@ cd "$(dirname "$0")"; mkdir -p target
 cd vault; cp ../../Cargo.lock Cargo.lock
 B="soft"; F="--cfg=getrandom_backend=\"rdrand\" --cfg=curve25519_dalek_backend=\"serial\""
 for x in aes polyval poly1305 chacha20 sha2 keccak; do F="$F --cfg=${x}_backend=\"$B\""; done
-RUSTFLAGS="$F -Crelocation-model=pic" ~/.cargo/bin/cargo build --release --target x86_64-unknown-none --target-dir ../target/vault || exit 1
+RUSTFLAGS="$F -Crelocation-model=pic --remap-path-prefix=$HOME=~" ~/.cargo/bin/cargo build --quiet --release --target x86_64-unknown-none --target-dir ../target/vault || exit 1
 # Cargo takes out what isn't used, and could add what isn't there.
 all() { grep -A1 '^name = ' "$1" | grep -v '^--' | paste -d' ' - - | sort; }
 new=$(all ../../Cargo.lock > ../target/lock; all Cargo.lock | grep -v '^name = "vault"' | comm -23 - ../target/lock)

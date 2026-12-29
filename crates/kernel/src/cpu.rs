@@ -60,6 +60,8 @@ pub fn alive() {
 pub const VECTORS: usize = 48;
 /// `asm` calls this, with what the processor and the entry have saved.
 pub fn on_interrupt(vector: u64, error: u64, rip: u64, rsp: u64) {
+    #[cfg(feature = "registers")]
+    crate::registers::spoil();
     match vector {
         32 => {
             let t = TICKS.fetch_add(1, Relaxed) + 1;
@@ -211,6 +213,18 @@ pub fn map_device(start: u64, len: u64) {
         (*PAGING.get()).map_big(Range { start, len }, WRITE | DEVICE | NO_EXEC);
         write_cr3(read_cr3());
     }
+}
+
+/// Let this memory be code instead of data.
+///
+/// # Safety
+/// It has to be whole pages of code that nothing writes to any more.
+#[cfg(feature = "registers")]
+pub unsafe fn let_run(r: Range) {
+    // Not writable any more, and `DIRTY` only says that someone once wrote there.
+    const DIRTY: u64 = 0x40;
+    (*PAGING.get()).set_small(r, DIRTY);
+    write_cr3(read_cr3());
 }
 
 /// Give the kernel its own memory layout. Only its code can execute, code and

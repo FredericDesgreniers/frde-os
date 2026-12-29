@@ -183,7 +183,7 @@ pub fn tail(t: Ty) -> Tail {
         Kind::Str => Tail::Count(Ty::int(Int::U8)),
         Kind::Slice(e) => Tail::Count(e),
         Kind::Dyn(_) => Tail::Table,
-        Kind::Adt(a, args) if adt(a).shape == Shape::Struct && !args.is_empty() => match field_types(a)[0].last() {
+        Kind::Adt(a, args) if adt(a).shape == Shape::Struct => match field_types(a)[0].last() {
             Some(f) => tail(put(*f, args)),
             None => Tail::None,
         },

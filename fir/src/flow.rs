@@ -748,7 +748,7 @@ impl<'a> Net<'a> {
     }
     /// A function by its name, with these types.
     pub fn call_fn(&mut self, f: u32, args: Tys, any: bool) -> (Vec<Ty>, Ty) {
-        let mut new = |s: &mut Self| if any { crate::defs::any_life() } else { s.fresh() };
+        let new = |s: &mut Self| if any { crate::defs::any_life() } else { s.fresh() };
         if let Some((a, v)) = as_ctor(f) {
             let n = adt(a).generics.names.len();
             let mut all = args.to_vec();
@@ -838,7 +838,7 @@ impl<'a> Net<'a> {
                 self.often(args[0]);
             }
             // What is given for any lifetime was there before what is found to take it.
-            args[1].walk(&mut |t| drop(t.is_life().then(|| self.number(t))));
+            args[1].walk(&mut |t| { t.is_life().then(|| self.number(t)); });
             if let Some((params, _)) = self.call(args[0]) {
                 if let Kind::Tuple(l) = *args[1] {
                     l.iter().zip(params).for_each(|(a, p)| self.flow(*a, p, CO));

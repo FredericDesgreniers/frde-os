@@ -3,7 +3,7 @@
 //! Addresses have 64 bits here too, so that everything is as long as elsewhere, and are cut to the 32 that the
 //! memory has right where they are used. What small numbers have above their own bits doesn't mean anything, as in the
 //! registers of x86-64. Every value has a local of its own: `wasm-opt` and the browser look for something better.
-use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, ty::Abi, util::*, whole};
+use crate::{defs::*, globals::*, ir::*, layout::{layout, T}, link, mono::*, opt::Over, regs::Bits, util::*, whole};
 
 /// The memory for the stack comes first, so that one that is too deep stops the program.
 const STACK: u64 = 2 << 20;
@@ -178,7 +178,7 @@ fn wide_uses(f: &Func, v: V, slim: bool, to: &mut dyn FnMut(V)) {
         Op::Store(_, _, x) | Op::Put(_, x) => to(x),
         Op::Atomic(_, _, x, y) => [x, y].into_iter().filter(|v| *v != NONE).for_each(to),
         Op::Bin(..) if small => {}
-        Op::Bin(b, x, y) if slim && narrows(f, b, y) => {}
+        Op::Bin(b, _x, y) if slim && narrows(f, b, y) => {}
         Op::Select(c, x, y) => {
             to(c);
             if !small && !slim {
@@ -406,7 +406,7 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
     // One after the other gets a local that nobody needs any more, and best the one it comes from or goes to.
     let mut todo: Vec<V> = (0..n as V).filter(|v| range[*v as usize].0 != u32::MAX && f.t(*v) != T::No).collect();
     let mut goes: Map<V, V> = Map::default();
-    brings.iter().for_each(|(p, l)| l.iter().for_each(|a| drop(goes.insert(*a, *p))));
+    brings.iter().for_each(|(p, l)| l.iter().for_each(|a| { goes.insert(*a, *p); }));
     let (mut local, mut locals) = (vec![NONE; n], vec![]);
     let mut free: Map<u8, std::collections::BTreeSet<u32>> = Map::default();
     let mut busy = std::collections::BinaryHeap::new();
@@ -1824,7 +1824,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
         }
     }
     let first = imports.len() as u64;
-    fns.iter().enumerate().for_each(|(i, g)| drop(number.insert(*g, first + i as u64)));
+    fns.iter().enumerate().for_each(|(i, g)| { number.insert(*g, first + i as u64); });
     let own = first + fns.len() as u64;
     let helps: Vec<(Sig, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h)).collect();
     let borders: Vec<(u32, Sym)> = whole::exports();

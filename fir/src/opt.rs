@@ -1009,7 +1009,6 @@ fn ask(f: &mut Func) -> bool {
     more
 }
 
-/// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
 thread_local! {
     /// Whether to show every step of what is being optimised, for whoever looks for a mistake here.
     pub static TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1026,6 +1025,7 @@ fn trace(what: &str, f: &Func) {
         eprintln!("---- {what}\n{f}");
     }
 }
+/// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
 pub fn optimise(raw: &Func, once: &dyn Fn(Gid) -> bool, done: &dyn Fn(Gid) -> Option<&'static Func>) -> Func {
     let mut f = raw.clone();
     for c in &mut f.calls {

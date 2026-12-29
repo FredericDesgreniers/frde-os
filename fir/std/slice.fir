@@ -429,6 +429,7 @@ pub struct ChunkBy<T, F> { s: &[T], f: F }
 impl<T, F: FnMut(&T, &T) -> bool> Iterator for ChunkBy<T, F> { type Item = &[T]; fn next(&mut self) -> Option<&[T]> { if self.s.is_empty() { return None } let mut n = 1; while n < self.s.len() && (self.f)(&self.s[n - 1], &self.s[n]) { n += 1; } let (a, b) = self.s.split_at(n); self.s = b; Some(a) } }
 pub struct Split<T, F> { s: Option<&[T]>, f: F }
 impl<T, F: FnMut(&T) -> bool> Iterator for Split<T, F> { type Item = &[T]; fn next(&mut self) -> Option<&[T]> { let s = self.s?; let f = &mut self.f; match s.iter().position(|v| f(v)) { Some(i) => { self.s = Some(&s[i + 1..]); Some(&s[..i]) } None => { self.s = None; Some(s) } } } }
+impl<T, F: FnMut(&T) -> bool> DoubleEndedIterator for Split<T, F> { fn next_back(&mut self) -> Option<&[T]> { let s = self.s?; let f = &mut self.f; match s.iter().rposition(|v| f(v)) { Some(i) => { self.s = Some(&s[..i]); Some(&s[i + 1..]) } None => { self.s = None; Some(s) } } } }
 pub struct SplitInclusive<T, F> { s: &[T], f: F }
 impl<T, F: FnMut(&T) -> bool> Iterator for SplitInclusive<T, F> {
     type Item = &[T];

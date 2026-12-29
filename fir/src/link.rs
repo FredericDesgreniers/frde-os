@@ -130,6 +130,7 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
     let mut names: Map<&str, u32> = Map::default();
     for (what, s) in sites {
         let (n, line, _) = s.place();
+        let n = short(n);
         let at = *names.entry(n).or_insert_with(|| {
             text.extend_from_slice(n.as_bytes());
             (text.len() - n.len()) as u32

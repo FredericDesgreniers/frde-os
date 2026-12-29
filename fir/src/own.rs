@@ -493,7 +493,7 @@ impl Own<'_> {
         let kids = self.nodes[n as usize].kids.clone();
         let kid = |o: &Self, pj: Pj| kids.iter().copied().find(|k| o.nodes[*k as usize].place.path.last().unwrap().0 == pj);
         // Whatever of these fields is still there.
-        let mut fields = |o: &mut Self, at: &mut usize, of: Place, from: &[u32], tys: Vec<Ty>| {
+        let fields = |o: &mut Self, at: &mut usize, of: Place, from: &[u32], tys: Vec<Ty>| {
             for (i, t) in tys.into_iter().enumerate() {
                 let q = of.field(i as u32, t);
                 match from.iter().copied().find(|k| o.nodes[*k as usize].place.path.last().unwrap().0 == Pj::Field(i as u32)) {

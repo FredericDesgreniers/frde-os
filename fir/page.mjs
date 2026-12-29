@@ -1,0 +1,21 @@
+// Runs what `web.sh` made in Node, with a border of its own instead of the page, and says how long everything takes: page.mjs file.wasm
+import fs from "node:fs"; const f = process.argv[2]; const buf = fs.readFileSync(f);
+let t = performance.now(); const m = new WebAssembly.Module(buf); let w, shows = 0, logs = [], reqs = [];
+const text = (a, n) => Buffer.from(w.memory.buffer, a, n).toString();
+const page = new Proxy({ log: (a, n) => logs.push(text(a, n)), show: () => shows++, request: (a, n) => reqs.push(text(a, n)) }, { get: (o, k) => o[k] ?? (() => 0) });
+w = new WebAssembly.Instance(m, { page: page }).exports;
+const imports = WebAssembly.Module.imports(m); const load = performance.now() - t;
+const put = s => { const j = new TextEncoder().encode(s); const at = w.inbox(j.length); new Uint8Array(w.memory.buffer, at, j.length).set(j); return j.length };
+let now = 1.8e12, up = 0; const ev = e => w.event(now, put(JSON.stringify(e))); const step = (d = 16) => { now += d; up += d; w.step(now, up) };
+const time = (n, g) => { const t = performance.now(); g(); console.log(n.padEnd(10), (performance.now() - t).toFixed(1)) };
+console.log("load      ", load.toFixed(1));
+time("boot", () => { w.start(put("tab"), -1, 0); w.take(now, 7, 0, 1, 0); step(); });
+time("size", () => { ev({ size: [1280, 800] }); step() });
+time("idle", () => { for (let i = 0; i < 2000; i++) step() });
+const type = s => { for (const c of s) { ev({ key: c }); step() } };
+time("typing", () => { for (let i = 0; i < 10; i++) type("Hello there, this is some text ") });
+time("help", () => { for (let i = 0; i < 6; i++) { ev({ key: "Escape" }); step(); type("/help"); ev({ key: "Enter" }); for (let j = 0; j < 60; j++) step() } });
+time("wheel", () => { for (let i = 0; i < 600; i++) { ev({ wheel: [640, 400, 0, i % 200 < 100 ? 60 : -60] }); step() } });
+time("sizes", () => { for (let i = 0; i < 60; i++) { ev({ size: [1000 + i * 5, 700 + i] }); step() } });
+console.log("shows", shows, "requests", reqs.length, "logs", logs.length, logs.find(l => l.includes("PANIC")) ?? "", "memory", w.memory.buffer.byteLength >> 20);
+process.exit(logs.some(l => l.includes("PANIC")) || shows < 1000 ? 1 : 0);

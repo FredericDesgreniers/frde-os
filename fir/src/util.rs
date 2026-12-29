@@ -306,6 +306,19 @@ impl Span {
         (&f.path, l as u32 + 1, at - lines[l] + 1)
     }
 }
+/// What a program says about where it's from: without the folders of this computer, which are nobody's business,
+/// and would make the same program another one in another folder.
+pub fn short(path: &str) -> &str {
+    if let Some((_, rest)) = path.split_once("/registry/src/") {
+        return rest.split_once('/').map_or(rest, |r| r.1);
+    }
+    let library = crate::std_root();
+    if let Some(rest) = library.parent().and_then(|p| path.strip_prefix(p.parent()?.to_str()?)) {
+        return rest.trim_start_matches('/');
+    }
+    let own = path.trim_start_matches("../");
+    if own.starts_with('/') { own.rsplit('/').next().unwrap_or(own) } else { own }
+}
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let (file, line, column) = self.place();

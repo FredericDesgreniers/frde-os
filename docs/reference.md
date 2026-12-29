@@ -70,7 +70,6 @@ Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustu
 `crates/web` takes the kernel's place in a browser, and everything above it is the
 same code, compiled to WebAssembly. `./os site ~/Code/frde.me` builds it
 into the website, whose server has the model's key and the limits on spending.
-It needs `wasm-opt`, from the package `binaryen`.
 
 `./os land` puts every version of `main` on https://frde.me/os. It builds it into
 a new copy of the website in `run/site`, runs the website's own tests with `bun`,
@@ -202,14 +201,18 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 ## Fir
 
-`fir/` has a language of our own in the family of Rust, and its compiler. The aim is that it replaces Rust here, except in
-the cryptography. It already builds the kernel and passes the tests of the layers, of simulated machines and of real boots,
-except those of `picture` that go through a folder of files, and those of the web version. What `./os` builds and puts online still comes from rustc.
+`fir/` has a language of our own in the family of Rust, and its compiler. It builds the kernel and what runs in a web page,
+for everyone and for editions of your own. `xtask`, the tests and the cryptography are still compiled by rustc.
 
 - Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both. There are four:
   what only a processor or Rust's own libraries can say.
-- The libraries that it compiles, and those in the vault, have the versions of the project's `Cargo.lock`.
-- `fir/b.sh` and then `fir/k.sh` tell whether the kernel still builds with it. No check of `./os` looks at that yet.
+- The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
+  makes into one piece that goes into the kernel: `fir/vault`.
+- `./os check` tests the same source as rustc compiles it, and `./os e2e` boots the kernel that Fir made. That the layers and the
+  simulated machines work with Fir too is what `fir/tests.sh`, `fir/sim.sh` and `fir/n.sh` tell. `./os check` doesn't run those yet.
+- The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
+  kernel in which every interrupt spoils all of them.
+- A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
 - [Its README](../fir/README.md) has the language, how it's tested and how fast it is.
 
 ## Security

@@ -1,5 +1,5 @@
 //! One virtual computer, and the simulated outside world it is connected to.
-use crate::{connect::Google, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
+use crate::{connect::Google, fir, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// For clippy, which knows the kernel as Rust.
 pub const TARGET: &str = "x86_64-unknown-uefi";
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
@@ -61,15 +62,7 @@ pub fn build(edition: Option<&str>) -> PathBuf {
         eprintln!("{}: {e}", file.display());
         std::process::exit(2);
     });
-    let ok = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
-        .current_dir(root())
-        .args(["build", "--quiet", "--release", "-p", "fos-kernel", "--target", TARGET])
-        .env("FRDE_OS_EDITION", file)
-        .status()
-        .expect("run cargo")
-        .success();
-    assert!(ok, "the kernel didn't build");
-    root().join("target").join(TARGET).join("release/fos-kernel.efi")
+    fir::kernel(&file, false).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The world outside the machine. It outlives power cuts, as the real one would.
@@ -177,11 +170,19 @@ pub struct Machine {
     pub wire: Option<UnixStream>,
 }
 
+fn install(dir: &Path, efi: &Path) {
+    fs::create_dir_all(dir.join("esp/EFI/BOOT")).unwrap();
+    fs::copy(efi, dir.join("esp/EFI/BOOT/BOOTX64.EFI")).unwrap();
+}
+
 impl Machine {
+    /// Another kernel, for the next time that it starts.
+    pub fn install(&self, efi: &Path) {
+        install(&self.dir, efi);
+    }
     /// `disk_bytes` is the size of a new disk.
     pub fn create(dir: PathBuf, efi: &Path, disk_bytes: u64) -> Self {
-        fs::create_dir_all(dir.join("esp/EFI/BOOT")).unwrap();
-        fs::copy(efi, dir.join("esp/EFI/BOOT/BOOTX64.EFI")).unwrap();
+        install(&dir, efi);
         fs::copy(FIRMWARE_VARS, dir.join("vars.fd")).expect("OVMF firmware (apt install ovmf)");
         let disk = dir.join("disk.img");
         if !disk.exists() {

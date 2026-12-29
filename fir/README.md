@@ -29,6 +29,7 @@ proven is also faster.
 ./b.sh                              # build the compiler
 target/release/fir run file.fir     # also: test, check, and build -o program
 ./k.sh                              # the whole kernel, to target/run/kernel.efi
+./web.sh                            # what runs in a web page, to target/run/web.wasm
 ```
 
 `FIR_TIMES=1` shows where the time goes. Without any words, `fir` tells what else it takes.
@@ -51,6 +52,13 @@ What is different:
 - There are no lifetimes to write where only one answer is possible, also in `impl Trait for Type<'_>`.
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
 - A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
+
+## In a web page
+
+`--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
+`node.mjs` runs. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
+used. `std/page.fir` has the little that takes the place of Linux. `n.sh` runs the test programs that way,
+`nt.sh` the tests of a layer, and `page.mjs` the whole system.
 
 ## Why you can trust it
 

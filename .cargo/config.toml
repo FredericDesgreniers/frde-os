@@ -6,8 +6,8 @@ xtask = "run --quiet --profile test -p xtask --"
 [env]
 FRDE_OS_EDITION = { value = "extensions/computer.rs", relative = true }
 
-# The kernel doesn't save vector registers, so cryptography must not use them.
-# `./os e2e` looks for them in the result, because a name that changed is ignored.
+# For clippy, which looks at the kernel as Rust. What boots is made by `fir/k.sh`, and its cryptography by
+# `fir/vault.sh`, with the same switches.
 [target.x86_64-unknown-uefi]
 rustflags = [
     # The same source gives the same file, so `./os e2e` can tell what it has seen.

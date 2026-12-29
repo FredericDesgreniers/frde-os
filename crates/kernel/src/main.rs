@@ -34,6 +34,8 @@ mod nic;
 mod ps2;
 #[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod serial;
+#[cfg(feature = "registers")]
+mod registers;
 #[expect(clippy::undocumented_unsafe_blocks, reason = "older than the rule")]
 mod virtio;
 mod wire;
@@ -163,6 +165,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let mut seen = (logged, 0);
     let (mut drawn_second, mut drawn_status) = (0, Status::default());
     let mut dirty = true;
+    #[cfg(feature = "registers")]
+    registers::check();
     log!("READY");
 
     loop {

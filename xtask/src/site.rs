@@ -1,8 +1,8 @@
 //! Builds the machine for a web page, into a checkout of the website that shows it,
 //! and puts what is on main on that website.
-use crate::{land::{git, Res}, passed::turn, vm::root};
+use crate::{fir, land::{git, Res}, passed::turn, vm::root};
 use sha1::{Digest, Sha1};
-use std::{fs, path::{Path, PathBuf}, process::Command, thread, time::Duration};
+use std::{fs, path::Path, process::Command, thread, time::Duration};
 
 /// What a browser runs.
 pub const TARGET: &str = "wasm32-unknown-unknown";
@@ -34,7 +34,7 @@ fn page(name: &str) -> String {
 
 /// The same machine as this one has to be behind it, or they don't understand each other.
 pub fn linked() -> Res<Page> {
-    let program = Command::new("gzip").arg("-9nc").arg(program()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
+    let program = Command::new("gzip").arg("-9nc").arg(fir::page()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
     let (html, worker) = (page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", ""), page("worker.js"));
     let version = version(&[&program, html.as_bytes(), worker.as_bytes()]);
     Ok(Page { html: html.replace("VERSION", &version), worker: worker.replace("VERSION", &version), program, version })
@@ -47,20 +47,6 @@ fn version(files: &[&[u8]]) -> String {
     hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Build what runs in the page, and say where it is.
-fn program() -> Res<PathBuf> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    // Everyone can download this, so it leaves out the names of folders here.
-    // Drawing handles four pixels at once, which every browser since 2023 can.
-    let flags = format!("--config=target.{TARGET}.rustflags=['--remap-path-prefix={home}=~', '-Ctarget-feature=+simd128']");
-    let small = ["--config=profile.release.strip=true", "--config=profile.release.lto=true", "--config=profile.release.codegen-units=1"];
-    run(&root(), Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
-        .args(["build", "--quiet", "--release", "-p", "fos-web", "--target", TARGET])
-        .args(small)
-        .arg(flags))?;
-    Ok(root().join("target").join(TARGET).join("release/fos_web.wasm"))
-}
-
 pub fn build(site: &Path) -> Res<()> {
     let site = site.canonicalize().map_err(|e| format!("{}: {e}", site.display()))?;
     let (public, server) = (site.join("public/os"), site.join("src/os"));
@@ -70,13 +56,12 @@ pub fn build(site: &Path) -> Res<()> {
     if !asked.contains(&format!("const MODEL = {};", model["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
     }
-    let program = program()?;
+    let program = fir::page()?;
     fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
     // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
     let machine = public.join("os.bin");
-    // From the package `binaryen`.
-    run(&root(), Command::new("wasm-opt").args(["-O3", "--all-features", "-o"]).arg(&machine).arg(program))?;
+    fs::copy(program, &machine).map_err(|e| e.to_string())?;
 
     // The public name of the website at Google. Without it, nobody can sign in there.
     let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
