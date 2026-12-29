@@ -383,7 +383,8 @@ will be familiar.
 - **An `icon` with `"spin": true` turns** once every 1.2 seconds, for something that goes on right now. For someone who asked their computer for less movement, it stands still.
 - **A press counts only if nothing around it changed meanwhile**, but for numbers, because an app's button
   may be for something else by then. With a `key` next to its `action`, an app says that it always does the same,
-  and then a press counts whatever else moves.
+  and then a press counts whatever else moves, and also when what it says has changed, such as how long ago
+  something was. It never counts for another one that is called the same.
 - A page is 1080 pixels wide at most, or up to 2000 if one box around everything has that `max`.
 - **Text can be read on any fill.** A colour that contrasts too little with what is behind it
   is made lighter or darker, up to the 4.5 that WCAG asks. This leaves out text on a canvas.

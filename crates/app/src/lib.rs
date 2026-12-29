@@ -92,13 +92,16 @@ pub enum Input {
     Run { action: String, with: Json },
 }
 
-/// A button by its label, its number, or both. A canvas by the place on it, and a map by the latitude and longitude.
+/// A button by its label, its number, or both, or by its key. A canvas by the place on it, and a map by the latitude and longitude.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 pub struct Press {
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub button: Option<String>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<usize>,
+    /// What the app calls it, whatever it says: that it is from 5 minutes ago is over soon.
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
     #[json(default, skip_serializing_if = "Option::is_none")]
@@ -500,7 +503,14 @@ fn find(tree: &Node, press: &Press) -> Result<(Json, Vec<Json>), String> {
     let by_name = |b: &str| {
         all.iter().find(|(label, _)| label == b).or_else(|| all.iter().find(|(label, _)| label.eq_ignore_ascii_case(b)))
     };
-    let found = all.iter().find(numbered).or_else(|| press.button.as_deref().and_then(by_name));
+    let found = match &press.key {
+        Some(key) => {
+            let keyed: Vec<_> = all.iter().filter(|(_, action)| action["key"] == key.as_str()).collect();
+            // Several may have the same by mistake, and then only the one that was there will do.
+            if let [one] = keyed[..] { Some(one) } else { keyed.into_iter().find(numbered) }
+        }
+        None => all.iter().find(numbered).or_else(|| press.button.as_deref().and_then(by_name)),
+    };
     let Some((_, action)) = found else {
         let labels: Vec<&str> = all.iter().map(|(l, _)| l.as_str()).take(40).collect();
         return Err(format!("there's no such button now, only: {}", start(&labels.join(", "), MAX_WHY)));

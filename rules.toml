@@ -1389,6 +1389,13 @@ without = "true || now.still(&aim)"
 test = "crates/sim/tests/screen.rs a_press_counts_where_it_ends"
 
 [[rule]]
+rule = "A press is for what its app named, never for another one that is called the same"
+file = "crates/app/src/lib.rs"
+code = "action[\"key\"] == key.as_str()"
+without = "(action[\"key\"] == key.as_str() || true)"
+test = "crates/sim/tests/screen.rs a_press_counts_when_the_clocks_differ"
+
+[[rule]]
 rule = "What an app moved during a press isn't what the press began on"
 file = "crates/shell/src/thing.rs"
 code = "!moved(b)"

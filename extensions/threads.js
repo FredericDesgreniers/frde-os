@@ -652,7 +652,7 @@ function listPage() {
     settled && done.length > 0 && rows(done, true),
     settled && notHere(older("settled"), "older"),
     section("Working", busy, null, true),
-    row([button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
+    row([button(state.quiet ? "Notify me" : "Don't notify me", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
     ...byHandCard()
   ];
 }
