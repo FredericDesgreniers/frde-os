@@ -1,5 +1,5 @@
 //! What the compiler calls, and what holds a program up on Linux if it doesn't bring its own.
-use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall};
+use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::atomic::{AtomicU32, Ordering}};
 extern "frde" { fn the_panic(i: &PanicInfo) -> !; }
 #[cold]
 pub fn panic_at(a: fmt::Arguments, file: &static str, line: u32) -> ! { unsafe { the_panic(&PanicInfo { message: a, file, line }) } }
@@ -33,8 +33,9 @@ fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
 
 /// Memory from Linux: small blocks in lists by size, large ones from the system itself.
 pub struct System;
+/// A block that nobody uses: the one after it, and for the first of a batch in `LISTS`, the next batch.
 #[repr(C)]
-struct Free { next: *mut Free }
+struct Free { next: *mut Free, batch: *mut Free }
 /// What each thread keeps for itself, so that it only has to ask the others now and then.
 pub(crate) struct Pool { lists: [*mut Free; SIZES], counts: [u32; SIZES] }
 /// So many sizes of small blocks: every 16 bytes up to 128, and then four for every doubling, up to 32 kB.
@@ -52,8 +53,9 @@ impl Pool {
         while had < n && !(*last).next.is_null() { last = (*last).next; had = had.wrapping_add(1); }
         self.lists[c] = (*last).next;
         self.counts[c] = self.counts[c].wrapping_sub(had);
+        (*last).next = 0 as *mut Free;
         lock();
-        (*last).next = LISTS[c];
+        (*first).batch = LISTS[c];
         LISTS[c] = first;
         unlock();
     }
@@ -62,31 +64,60 @@ impl Pool {
     #[cold]
     unsafe fn fill(&mut self, c: usize) -> *mut u8 requires c < SIZES {
         let n = size(c);
+        // Others wait while we have the lock, so everything that takes longer comes after it.
         lock();
-        let mut out = 0 as *mut u8;
-        // In the order in which they are in memory, because what is made together is mostly read together.
-        let mut last = 0 as *mut Free;
-        for _ in 0..(65536 / n).clamp(1, 32) {
-            let mut p = LISTS[c] as *mut u8;
-            if !p.is_null() { LISTS[c] = (*(p as *mut Free)).next; } else {
-                // Every block starts at a multiple of its own size, if that is a power of two.
-                let step = n & n.wrapping_neg();
-                let at = AT.wrapping_add(step.wrapping_sub(1)) & step.wrapping_neg();
-                if at.wrapping_add(n) > END { let m = map_as(1 << 22, DIRTY); if m.is_null() { break } AT = m as usize; END = AT.wrapping_add(1 << 22); p = m; } else { p = at as *mut u8; }
-                AT = (p as usize).wrapping_add(n);
-            }
-            if out.is_null() { out = p; } else { let p = p as *mut Free; (*p).next = 0 as *mut Free; if last.is_null() { self.lists[c] = p; } else { (*last).next = p; } last = p; self.counts[c] = self.counts[c].wrapping_add(1); }
+        let first = LISTS[c];
+        if !first.is_null() {
+            LISTS[c] = (*first).batch;
+            unlock();
+            self.lists[c] = (*first).next;
+            let mut p = self.lists[c];
+            while !p.is_null() { self.counts[c] = self.counts[c].wrapping_add(1); p = (*p).next; }
+            return first as *mut u8
         }
+        // Every block starts at a multiple of its own size, if that is a power of two.
+        let step = n & n.wrapping_neg();
+        let aligned = |at: usize| at.wrapping_add(step.wrapping_sub(1)) & step.wrapping_neg();
+        let mut at = aligned(AT);
+        if at.wrapping_add(n) > END {
+            let m = map_as(1 << 22, DIRTY);
+            if m.is_null() { unlock(); return m }
+            at = aligned(m as usize);
+            END = (m as usize).wrapping_add(1 << 22);
+        }
+        let many = (65536 / n).clamp(1, 32).min(END.wrapping_sub(at) / n);
+        AT = at.wrapping_add(n.wrapping_mul(many));
         unlock();
-        out
+        // In the order in which they are in memory, because what is made together is mostly read together.
+        for k in (1..many).rev() {
+            let p = at.wrapping_add(n.wrapping_mul(k)) as *mut Free;
+            (*p).next = self.lists[c];
+            self.lists[c] = p;
+            self.counts[c] = self.counts[c].wrapping_add(1);
+        }
+        at as *mut u8
     }
 }
+/// For all threads, the batches of blocks of each size.
 static mut LISTS: [*mut Free; SIZES] = [0 as *mut Free; SIZES];
 static mut AT: usize = 0;
 static mut END: usize = 0;
-static LOCK: crate::sync::atomic::AtomicBool = crate::sync::atomic::AtomicBool::new(false);
-fn lock() { while LOCK.swap(true, crate::sync::atomic::Ordering::Acquire) { crate::arch::pause() } }
-fn unlock() { LOCK.store(false, crate::sync::atomic::Ordering::Release); }
+/// 0 when it's free, 1 when someone has it, and 2 when others may be asleep until it's free.
+static LOCK: AtomicU32 = AtomicU32::new(0);
+#[inline]
+fn lock() { if LOCK.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_err() { wait_for_lock() } }
+/// Mostly it's free in a moment. But Linux can put whoever has it aside, and then looking again and again would only take its time.
+#[cold]
+#[inline(never)]
+fn wait_for_lock() {
+    for _ in 0..100 {
+        crate::arch::pause();
+        if LOCK.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() { return }
+    }
+    while LOCK.swap(2, Ordering::Acquire) != 0 { unsafe { x86_syscall(202, &LOCK as *const _ as usize as u64, 128, 2, 0, 0, 0); } }
+}
+#[inline]
+fn unlock() { if LOCK.swap(0, Ordering::Release) == 2 { unsafe { x86_syscall(202, &LOCK as *const _ as usize as u64, 129, 1, 0, 0, 0); } } }
 /// Which of the sizes is enough for this, or more than there are.
 #[inline]
 fn class(l: Layout) -> usize {

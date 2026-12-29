@@ -114,7 +114,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
 /// The compiler's own tests. The names of those that attack it are in `layers.toml`.
 pub const SCRIPTS: [&str; 4] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh"];
 
-/// What they these scripts say is wrong. Each compares with what rustc does, or with what is written down.
+/// What these scripts say is wrong. Each compares with what rustc does, or with what is written down.
 pub fn problems(passed: &Passed) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];

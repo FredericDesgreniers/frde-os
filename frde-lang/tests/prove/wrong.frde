@@ -143,3 +143,11 @@ extern "C" fn start(n: u32) { unsafe { give(n > 1) } }
 //# sign_from_page web a `isize` doesn't fit
 #[no_mangle]
 extern "C" fn start(n: isize) -> u32 { n as u32 }
+//# slice_to_page web doesn't fit
+#[no_mangle]
+extern "C" fn start() -> &'static [u8] { b"abc" }
+//# page_as_value web can only be called
+extern "C" { fn give(n: u32); }
+static ONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[no_mangle]
+extern "C" fn start() { unsafe { give(1) } ONE.store(give as usize, std::sync::atomic::Ordering::Relaxed) }

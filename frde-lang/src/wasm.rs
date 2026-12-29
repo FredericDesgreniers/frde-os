@@ -1796,7 +1796,9 @@ fn check_border(f: u32) {
         let fits = match **t {
             Kind::Int(i) => matches!(i, Int::I32 | Int::U32 | Int::Usize),
             Kind::Tuple(all) => all.is_empty(),
-            Kind::Float(_) | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) => true,
+            Kind::Float(_) | Kind::Never => true,
+            // One to a slice also has its length.
+            Kind::Ref(..) | Kind::Ptr(..) => layout(*t).size == 8,
             _ => false,
         };
         if !fits {
@@ -1840,7 +1842,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
     for g in &order {
         let Global::Foreign(s) = get(*g) else { continue };
         (0..funcs()).filter(|f| func(*f).foreign && func(*f).abi != Abi::Own && func(*f).name.sym == s).for_each(check_border);
-        if !number.contains_key(g) {
+        if !number.contains_key(g) || codes.values().any(|c| c.needs.iter().any(|n| matches!(n.1, Need::At(a, _) if a == *g))) {
             error(Span(0), format!("`{s}` can only be called"));
         }
     }
