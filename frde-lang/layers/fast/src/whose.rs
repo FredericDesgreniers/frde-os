@@ -23,29 +23,45 @@ pub struct Whose {
     fixed: u64,
 }
 impl Whose {
+    /// For when nobody is going to ask.
+    pub fn nobody() -> Whose {
+        Whose { from: vec![], kept: vec![], slots: 0, only: 0, fixed: 0 }
+    }
     pub fn new(f: &Func, order: &[B]) -> Whose {
         let slots = f.slots.len() as u32;
         let mut w = Whose { from: vec![NEW; f.all.len()], kept: vec![false; f.slots.len() + f.blocks[0].params.len()], slots, only: f.only, fixed: f.fixed };
+        // What is the same everywhere is known from the start.
+        for (i, x) in f.all.iter().enumerate() {
+            match x.op {
+                Op::Slot(s, _) => w.from[i] = s,
+                Op::Global(..) => w.from[i] = OUT,
+                _ => {}
+            }
+        }
+        // Another time is only needed for what a way back brings to where it was looked at already.
+        let mut seen = vec![false; f.blocks.len()];
         let mut more = true;
         while more {
             more = false;
+            seen.fill(false);
             for b in order {
                 let x = &f.blocks[*b as usize];
+                seen[*b as usize] = true;
                 if *b == 0 {
                     for (i, p) in x.params.iter().enumerate() {
                         let r = if i < 63 && f.points >> i & 1 != 0 { slots + i as u32 } else { OUT };
                         let r = w.both(r, w.from[*p as usize]);
-                        more |= w.set(*p, r);
+                        w.set(*p, r);
                     }
                 }
                 for i in &x.all {
                     let r = w.made(f, f.op(*i));
-                    more |= w.set(*i, r);
+                    w.set(*i, r);
                 }
                 for t in x.end.targets() {
                     for (p, a) in f.blocks[t.b as usize].params.iter().zip(&t.args) {
                         let r = w.both(w.from[*p as usize], w.root(f, *a));
-                        more |= w.set(*p, r);
+                        more |= w.set(*p, r) && seen[t.b as usize];
                     }
                 }
             }
@@ -120,21 +136,19 @@ impl Whose {
         }
     }
     fn root(&self, f: &Func, v: V) -> u32 {
-        match f.op(v) {
-            Op::Slot(s, _) => s,
-            // No address, or one that is written here as a number.
-            Op::Int(_) | Op::Undef => NEW,
-            Op::Global(..) => OUT,
-            _ => match self.from.get(v as usize) {
-                Some(r) => *r,
-                // It was made after this was found out.
-                None => match f.op(v) {
-                    Op::Bin(Bin::Add, a, b) => match (self.root(f, a), self.root(f, b)) {
-                        (OUT | NEW, x) | (x, OUT | NEW) => x,
-                        _ => ANY,
-                    },
+        match self.from.get(v as usize) {
+            // For a number, `NEW` stays: it's no address, or one that is written here.
+            Some(r) => *r,
+            // It was made after this was found out.
+            None => match f.op(v) {
+                Op::Slot(s, _) => s,
+                Op::Int(_) | Op::Undef => NEW,
+                Op::Global(..) => OUT,
+                Op::Bin(Bin::Add, a, b) => match (self.root(f, a), self.root(f, b)) {
+                    (OUT | NEW, x) | (x, OUT | NEW) => x,
                     _ => ANY,
                 },
+                _ => ANY,
             },
         }
     }
@@ -160,11 +174,14 @@ impl Whose {
             return false;
         }
         let slot = |r: u32| r < self.slots;
-        let global = |v: V| match f.op(base(f, v)) {
-            Op::Global(g, _) => Some(g),
+        let global = |v: V, r: u32| match r {
+            OUT => match f.op(base(f, v)) {
+                Op::Global(g, _) => Some(g),
+                _ => None,
+            },
             _ => None,
         };
-        match (global(p), global(q)) {
+        match (global(p, a), global(q, b)) {
             (Some(a), Some(b)) => return a != b,
             (Some(_), None) if slot(b) => return true,
             (None, Some(_)) if slot(a) => return true,
@@ -179,11 +196,16 @@ impl Whose {
         }
         self.strangers(f, p, q)
     }
-    /// Whether what isn't simply written can change what is there: a call, or something else that others see.
+    /// Whether what isn't simply written can change what is there: a call, something else that others see, or that a
+    /// part of the stack is over.
     pub fn hits(&self, f: &Func, i: V, q: V) -> bool {
         let r = self.root(f, q);
         if self.still(r) {
             return false;
+        }
+        if let Op::Done(s) = f.op(i) {
+            // Where others know of it, an address from elsewhere can lead there too.
+            return r == s || self.kept.get(s as usize) != Some(&false) && r >= ANY && !matches!(f.op(base(f, q)), Op::Global(..));
         }
         let Op::Call(c) = f.op(i) else {
             // A slot that others don't know of can still be what this is about.
@@ -222,7 +244,13 @@ impl Whose {
                         c.args.iter().enumerate().filter(|a| c.does.changes & bit(a.0) != 0 && !matches!(f.op(*a.1), Op::Int(_))).for_each(|a| write(*a.1));
                         d.wild |= c.does.wild;
                     }
-                    Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => d.wild = true,
+                    // Others see this happen. And it's a write like any other to whoever only gave the address to this.
+                    Op::Atomic(_, p, ..) | Op::Put(p, _) => {
+                        write(p);
+                        d.wild = true;
+                    }
+                    // What goes into a special one is kept, and with `wild` all that is kept can change.
+                    Op::Fence | Op::Special(..) => d.wild = true,
                     _ => {}
                 }
             }
@@ -236,6 +264,6 @@ impl Whose {
 }
 /// The same for a function that is done.
 pub fn does(f: &Func) -> Does {
-    let order = Over::new(f).order;
+    let order = f.order();
     Whose::new(f, &order).does(f, &order)
 }

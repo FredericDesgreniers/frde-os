@@ -1334,6 +1334,7 @@ impl<'a> Check<'a> {
         r
     }
     fn expand(&mut self, p: L<ast::Path>, toks: ast::Ls<crate::lex::Token>, rust: bool, at: Span) -> Option<L<Expr>> {
+        crate::defs::use_features(self.module);
         let name = p.segs.last().unwrap().name.sym;
         if let Some(m) = find_macro(self.module, p) {
             let toks = mac::expand(m, toks, at).ok()?;

@@ -43,7 +43,7 @@ fn run() {
         for k in 0..many {
             let f = make(&mut d, k, true);
             sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
-            let mut g = frde_fast::optimise(&f, &Others(&fast, 0));
+            let mut g = frde_fast::optimise(f.clone(), &Others(&fast, 0));
             fast.push(Box::leak(Box::new(g.clone())));
             frde_fast::settle(&mut g, &Others(&fast, 0));
             raw.push(Box::leak(Box::new(f.clone())));

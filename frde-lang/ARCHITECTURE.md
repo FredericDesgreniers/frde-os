@@ -74,7 +74,7 @@ Where the time goes when the compiler makes itself (one thread, 7.7 s; with all 
 Everything works and lands after each step. One layer at a time, from the back, because that's nearly apart already:
 
 1. ✓ `base` and `ir` are libraries. `ir` says what is wrong in a function, and has an interpreter that says what it means.
-2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. **Next: its speed.**
+2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. It took a third off the work of the whole compiler.
 3. `types` hands out reasons. `lives` is written anew on top of them, next to the old one, and random programs compare both. Then the old one goes.
 4. `x64`, `web` and `link`, tested against the interpreter. `r.sh` does that already for what is going to be `web`.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.

@@ -26,7 +26,7 @@ pub struct Ssa<'a> {
     pub now: Vec<V>,
     pub vars: usize,
     pub types: Vec<T>,
-    pub before: Vec<Vec<B>>,
+    pub before: &'a Before,
     /// All blocks before it are done.
     pub sealed: Vec<bool>,
     pub waiting: Vec<Vec<(u32, V)>>,
@@ -78,13 +78,13 @@ impl Ssa<'_> {
     }
     /// Says on every way to a block what the variable is there.
     fn fill(&mut self, var: u32, b: B) {
-        let before = std::mem::take(&mut self.before[b as usize]);
-        let mut done: Vec<B> = vec![];
-        for p in &before {
-            if done.contains(p) {
+        let before = self.before;
+        let mut last = NONE;
+        // Those that lead here more than once are next to each other.
+        for p in &before[b as usize] {
+            if std::mem::replace(&mut last, *p) == *p {
                 continue;
             }
-            done.push(*p);
             let v = self.read(var, *p);
             for t in self.f.blocks[*p as usize].end.targets_mut() {
                 if t.b == b {
@@ -92,7 +92,6 @@ impl Ssa<'_> {
                 }
             }
         }
-        self.before[b as usize] = before;
     }
     pub fn seal(&mut self, b: B) {
         self.sealed[b as usize] = true;
@@ -345,11 +344,10 @@ pub fn promote(f: &mut Func) -> bool {
     // A block that nothing leads to doesn't count.
     let mut there = vec![false; f.blocks.len()];
     order.iter().for_each(|b| there[*b as usize] = true);
-    let mut before = f.before();
-    before.iter_mut().for_each(|l| l.retain(|b| there[*b as usize]));
+    let before = Before::new(f, &order);
     let blocks = f.blocks.len();
-    let mut left: Vec<usize> = before.iter().map(|l| l.len()).collect();
-    let mut s = Ssa { f, now: vec![NONE; blocks * vars], vars, types, before, sealed: vec![false; blocks], waiting: vec![vec![]; blocks] };
+    let mut left = before.counts();
+    let mut s = Ssa { f, now: vec![NONE; blocks * vars], vars, types, before: &before, sealed: vec![false; blocks], waiting: vec![vec![]; blocks] };
     s.sealed[0] = left[0] == 0;
     for b in order {
         if left[b as usize] == 0 && !s.sealed[b as usize] {

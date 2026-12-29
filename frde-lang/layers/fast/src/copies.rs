@@ -10,43 +10,36 @@ struct Known<'a> {
     whose: Whose,
     /// To, from, how many bytes.
     all: Vec<(V, V, u32)>,
-    /// Which of them are about an address that is worked out here.
-    at: Map<V, u128>,
-    which: Map<V, usize>,
+    /// Which of them this is.
+    of: Vec<u128>,
 }
 impl Known<'_> {
-    /// Forgets those for which this is so.
-    fn drop(&self, now: &mut u128, gone: impl Fn(&(V, V, u32)) -> bool) {
-        let mut left = *now;
-        while left != 0 {
-            let k = left.trailing_zeros() as usize;
-            left &= left - 1;
-            if gone(&self.all[k]) {
-                *now &= !(1 << k);
-            }
-        }
-    }
-    fn step(&self, i: V, now: &mut u128) {
+    /// Which of these aren't so any more after this step. Addresses that a loop makes anew are as in `recall`.
+    fn gone(&self, i: V, among: u128) -> u128 {
         let f = self.f;
-        let slot = |v: V| match f.op(base(f, v)) {
-            Op::Slot(s, _) => Some(s),
-            _ => None,
+        let mut gone = 0;
+        let mut drop = |bad: &dyn Fn(&(V, V, u32)) -> bool| {
+            let mut left = among;
+            while left != 0 {
+                let k = left.trailing_zeros();
+                left &= left - 1;
+                if bad(&self.all[k as usize]) {
+                    gone |= 1 << k;
+                }
+            }
         };
-        let wrote = |now: &mut u128, w: (V, i32, u64)| self.drop(now, |(p, q, n)| !self.whose.apart(f, w, (*p, 0, *n as u64)) || !self.whose.apart(f, w, (*q, 0, *n as u64)));
+        let mut wrote = |w: (V, i32, u64)| drop(&|(p, q, n)| !self.whose.apart(f, w, (*p, 0, *n as u64)) || !self.whose.apart(f, w, (*q, 0, *n as u64)));
         match f.op(i) {
-            Op::Store(p, o, v) => wrote(now, (p, o, f.t(v).size())),
-            Op::Copy(p, _, n) => wrote(now, (p, 0, n as u64)),
-            Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote(now, (p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => self.drop(now, |(p, q, _)| self.whose.hits(f, i, *p) || self.whose.hits(f, i, *q)),
-            Op::Done(s) => self.drop(now, |(p, q, _)| slot(*p) == Some(s) || slot(*q) == Some(s)),
+            Op::Store(p, o, v) => wrote((p, o, f.t(v).size())),
+            Op::Copy(p, _, n) => wrote((p, 0, n as u64)),
+            Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => drop(&|(p, q, _)| self.whose.hits(f, i, *p) || self.whose.hits(f, i, *q)),
             _ => {}
         }
-        if let Some(m) = self.at.get(&i) {
-            *now &= !m;
-        }
-        if let Some(k) = self.which.get(&i) {
-            *now |= 1 << k;
-        }
+        gone
+    }
+    fn step(&self, i: V, now: &mut u128) {
+        *now = *now & !self.gone(i, *now) | self.of[i as usize];
     }
 }
 /// A place as so many bytes after the start of something.
@@ -68,27 +61,21 @@ pub fn forward(f: &mut Func) -> bool {
         return false;
     }
     let over = Over::new(f);
-    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], at: Map::default(), which: Map::default() };
+    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], of: vec![0; f.all.len()] };
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let (Some(c), true) = (copy(f, *i), k.all.len() < MOST) {
-            for v in [c.0, c.1] {
-                if !f.op(v).floats() {
-                    *k.at.entry(v).or_default() |= 1 << k.all.len();
-                }
-            }
-            k.which.insert(*i, k.all.len());
+            k.of[*i as usize] = 1 << k.all.len();
             k.all.push(c);
         }
     }
     let every = if k.all.len() == MOST { !0 } else { (1 << k.all.len()) - 1 };
     let n = f.blocks.len();
-    let start = |b: B| f.blocks[b as usize].params.iter().filter_map(|p| k.at.get(p)).fold(0, |a, m| a | m);
     let (mut makes, mut keeps) = (vec![0u128; n], vec![0u128; n]);
     for b in &over.order {
-        let (mut none, mut all) = (0, every & !start(*b));
+        let (mut none, mut all) = (0, every);
         for i in &f.blocks[*b as usize].all {
-            k.step(*i, &mut none);
-            k.step(*i, &mut all);
+            let gone = k.gone(*i, none | all);
+            (none, all) = (none & !gone | k.of[*i as usize], all & !gone | k.of[*i as usize]);
         }
         (makes[*b as usize], keeps[*b as usize]) = (none, all);
     }
@@ -108,7 +95,7 @@ pub fn forward(f: &mut Func) -> bool {
     // Which address is another one from now on: the instruction, whether it's its second one, and what it is.
     let mut found: Vec<(V, V, Op, i64)> = vec![];
     for b in &over.order {
-        let mut now = into(&out, *b) & !start(*b);
+        let mut now = into(&out, *b);
         for i in &f.blocks[*b as usize].all {
             let read = match f.op(*i) {
                 Op::Load(p, o) => Some((p, o as i64, f.t(*i).size() as i64)),
