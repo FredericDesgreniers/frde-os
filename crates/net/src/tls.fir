@@ -11,7 +11,22 @@ struct Bytes { at: *const u8, n: usize }
 #[repr(C)]
 struct Step { wire: Bytes, plain: Bytes, problem: Bytes, ended: bool, sent: bool }
 
+/// What the vault needs from here, since it has nothing of its own.
+#[repr(C)]
+struct Host { alloc: extern "C" fn(usize, usize) -> *mut u8, dealloc: extern "C" fn(*mut u8, usize, usize), panic: extern "C" fn(*const u8, usize) -> ! }
+static HOST: Host = Host { alloc: take, dealloc: give, panic: broken };
+extern "C" fn take(size: usize, align: usize) -> *mut u8 {
+    unsafe { alloc::alloc::alloc(alloc::alloc::Layout::from_size_align_unchecked(size, align)) }
+}
+extern "C" fn give(p: *mut u8, size: usize, align: usize) {
+    unsafe { alloc::alloc::dealloc(p, alloc::alloc::Layout::from_size_align_unchecked(size, align)) }
+}
+extern "C" fn broken(why: *const u8, n: usize) -> ! {
+    panic!("{}", String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(why, n) }))
+}
+
 extern "C" {
+    fn vault_start(host: *const Host);
     fn vault_config(clock: *const AtomicU64, extra: *const Bytes, n: usize) -> usize;
     fn vault_open(config: usize, host: Bytes, step: *mut Step) -> usize;
     fn vault_send(conn: usize, bytes: Bytes);
@@ -51,6 +66,7 @@ pub fn config(clock: &Clock, extra: &[Vec<u8>]) -> Arc<ClientConfig> {
     let extra: Vec<Bytes> = extra.iter().map(|e| Bytes::of(e)).collect();
     // The vault reads the clock from now on, so this one is never given back.
     let clock = Arc::into_raw(clock.0.clone());
+    unsafe { vault_start(&HOST) };
     Arc::new(ClientConfig(unsafe { vault_config(clock, extra.as_ptr(), extra.len()) }))
 }
 

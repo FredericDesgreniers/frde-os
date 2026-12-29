@@ -55,11 +55,18 @@ fn run() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![] }];
     let mut out = None;
+    let mut with = vec![];
     let mut target = link::Target::Linux;
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
             out = rest.next();
+        } else if a == "--with" {
+            let p = rest.next().unwrap();
+            match std::fs::read(p).ok().and_then(|b| link::Piece::read(&b)) {
+                Some(p) => with.push(p),
+                None => error(Span(0), format!("{p} isn't something that can be linked")),
+            }
         } else if a == "--efi" {
             target = link::Target::Efi;
         } else if let Some((name, path)) = a.split_once('=') {
@@ -124,7 +131,7 @@ fn run() {
     }
     stop_if_failed();
     if let Some(p) = out {
-        let bytes = link::link(&roots, target);
+        let bytes = link::link(&roots, target, &with);
         stop_if_failed();
         clock.lap(&format!("link {} kB", bytes.len() / 1024));
         std::fs::write(p, bytes).unwrap();

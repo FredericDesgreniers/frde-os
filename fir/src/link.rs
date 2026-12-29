@@ -22,7 +22,67 @@ struct Part {
     empty: bool,
 }
 
-pub fn link(roots: &[Gid], target: Target) -> Vec<u8> {
+/// Something that others compiled and put together, such as the vault. It only needs an address.
+pub struct Piece {
+    /// Its parts: from where to where, how much of that is there, what may be done with it (4 read, 2 write, 1 run).
+    parts: Vec<(u64, u64, u64, u32)>,
+    bytes: Vec<u8>,
+    names: Map<String, u64>,
+    /// Where it holds addresses within itself, and which.
+    links: Vec<(u64, u64)>,
+}
+impl Piece {
+    /// Reads a program in the ELF format that can be anywhere in memory.
+    pub fn read(f: &[u8]) -> Option<Piece> {
+        let n = |at: u64, size: usize| -> Option<u64> {
+            let mut b = [0; 8];
+            b[..size].copy_from_slice(f.get(at as usize..(at as usize).checked_add(size)?)?);
+            Some(u64::from_le_bytes(b))
+        };
+        if f.get(..4)? != b"\x7fELF" {
+            return None;
+        }
+        let mut me = Piece { parts: vec![], bytes: vec![], names: Map::default(), links: vec![] };
+        for i in 0..n(56, 2)? {
+            let h = n(32, 8)? + i * 56;
+            if n(h, 4)? != 1 {
+                continue;
+            }
+            let (how, from, at, there, size) = (n(h + 4, 4)?, n(h + 8, 8)?, n(h + 16, 8)?, n(h + 32, 8)?, n(h + 40, 8)?);
+            let how = (how & 4 | how & 2 | how & 1) as u32;
+            me.bytes.resize(me.bytes.len().max((at + there) as usize), 0);
+            me.bytes[at as usize..(at + there) as usize].copy_from_slice(f.get(from as usize..(from + there) as usize)?);
+            me.parts.push((at, at + there, at + size, how));
+        }
+        for i in 0..n(60, 2)? {
+            let h = n(40, 8)? + i * 64;
+            let (kind, from, size, link) = (n(h + 4, 4)?, n(h + 24, 8)?, n(h + 32, 8)?, n(h + 40, 4)?);
+            if kind == 2 {
+                let texts = n(n(40, 8)? + link * 64 + 24, 8)?;
+                for e in (from..from + size).step_by(24) {
+                    // Only what it offers to others.
+                    if n(e + 4, 1)? >> 4 == 1 && n(e + 6, 2)? != 0 {
+                        let t = f.get((texts + n(e, 4)?) as usize..)?;
+                        let t = &t[..t.iter().position(|b| *b == 0)?];
+                        me.names.insert(String::from_utf8_lossy(t).into(), n(e + 8, 8)?);
+                    }
+                }
+            }
+            if kind == 4 {
+                for e in (from..from + size).step_by(24) {
+                    // Addresses of its own are the only kind it may need.
+                    if n(e + 8, 8)? != 8 {
+                        return None;
+                    }
+                    me.links.push((n(e, 8)?, n(e + 16, 8)?));
+                }
+            }
+        }
+        Some(me)
+    }
+}
+
+pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     // Every function that anything leads to.
     static CODE: Memo<Gid, &'static Code> = Memo::new();
     static SEEN: Memo<Gid, ()> = Memo::new();
@@ -69,6 +129,7 @@ pub fn link(roots: &[Gid], target: Target) -> Vec<u8> {
         todo.extend(next.into_iter().filter(|g| !seen.contains(g)));
     }
     let mut parts: [Vec<Part>; 3] = Default::default();
+    let mut foreign: Vec<(Gid, usize, u64)> = vec![];
     for g in &order {
         match get(*g) {
             Global::Code(_) => parts[0].push(Part { g: *g, size: CODE.get(g).unwrap().bytes.len() as u64, align: 16, empty: false }),
@@ -81,7 +142,10 @@ pub fn link(roots: &[Gid], target: Target) -> Vec<u8> {
                 let fixed = !konst(s).ast.mutable && crate::run::frozen(t);
                 parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), empty });
             }
-            Global::Foreign(s) => error(Span(0), format!("nothing here has the name `{s}`")),
+            Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {
+                Some(p) => foreign.push((*g, p, with[p].names[s.str()])),
+                None => error(Span(0), format!("nothing here has the name `{s}`")),
+            },
         }
     }
     stop_if_failed();
@@ -133,11 +197,34 @@ pub fn link(roots: &[Gid], target: Target) -> Vec<u8> {
         places[k] = (first, full, next);
         next = next.next_multiple_of(PAGE);
     }
+    let mut places: Vec<Place> = places.iter().zip([5, 4, 6]).map(|(p, how)| Place { first: p.0, full: p.1, end: p.2, how }).collect();
+    let ends = places[2].full.max(places[1].full);
+    // What others made comes after it.
+    let mut with_at = vec![];
+    for p in with {
+        with_at.push(next);
+        for (first, full, end, how) in &p.parts {
+            places.push(Place { first: next + first, full: next + full, end: next + end, how: *how });
+        }
+        next = places.last().unwrap().end.next_multiple_of(PAGE);
+    }
+    for (g, p, v) in foreign {
+        at[g as usize] = with_at[p] + v;
+    }
     let relocs_at = next;
 
     // Fill in.
-    let mut image = vec![0u8; places[2].1.max(places[1].1) as usize];
+    let mut image = vec![0u8; ends as usize];
     let mut relocs: Vec<u32> = vec![];
+    for (p, a) in with.iter().zip(&with_at) {
+        image.resize(*a as usize, 0);
+        image.extend_from_slice(&p.bytes);
+        for (o, to) in &p.links {
+            let o = (a + o) as usize;
+            image[o..o + 8].copy_from_slice(&(base + a + to).to_le_bytes());
+            relocs.push(o as u32);
+        }
+    }
     image[PAGE as usize..PAGE as usize + a.code.len()].copy_from_slice(&a.code);
     let near = |image: &mut Vec<u8>, p: u64, to: u64, after: u64| {
         let d = (to as i64 - (p + 4 + after) as i64) as i32;
@@ -166,7 +253,7 @@ pub fn link(roots: &[Gid], target: Target) -> Vec<u8> {
         site += c.sites.len() as u32;
         // Nothing should ever run into the next one.
         let end = s as usize + c.bytes.len();
-        let to = end.next_multiple_of(16).min(places[0].1 as usize);
+        let to = end.next_multiple_of(16).min(places[0].full as usize);
         image[end..to].fill(0xcc);
     }
     let mut names: Map<&str, u64> = Map::default();
@@ -276,13 +363,20 @@ fn own_code(a: &mut Asm, target: Target, check: Gid) -> Own {
     Own { start, fail, fail_index }
 }
 
+/// A part of the program in memory: from where to where, how much of it is in the file, and what may be done with it.
+struct Place {
+    first: u64,
+    full: u64,
+    end: u64,
+    how: u32,
+}
 struct Out(Vec<u8>);
 impl Out {
     fn n(&mut self, size: usize, v: u64) {
         self.0.extend_from_slice(&v.to_le_bytes()[..size]);
     }
 }
-fn elf(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64) -> Vec<u8> {
+fn elf(mut image: Vec<u8>, base: u64, places: &[Place], start: u64) -> Vec<u8> {
     let mut o = Out(vec![0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     o.n(2, 2);
     o.n(2, 62);
@@ -293,13 +387,13 @@ fn elf(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64)
     o.n(4, 0);
     o.n(2, 64);
     o.n(2, 56);
-    o.n(2, 4);
+    o.n(2, places.len() as u64 + 1);
     o.n(2, 0);
     o.n(2, 0);
     o.n(2, 0);
-    for (k, (first, full, end)) in places.iter().enumerate() {
+    for Place { first, full, end, how } in places {
         o.n(4, 1);
-        o.n(4, [5, 4, 6][k]);
+        o.n(4, *how as u64);
         o.n(8, *first);
         o.n(8, base + first);
         o.n(8, base + first);
@@ -317,7 +411,7 @@ fn elf(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64)
     image[..o.0.len()].copy_from_slice(&o.0);
     image
 }
-fn pe(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64, mut relocs: Vec<u32>, relocs_at: u64) -> Vec<u8> {
+fn pe(mut image: Vec<u8>, base: u64, places: &[Place], start: u64, mut relocs: Vec<u32>, relocs_at: u64) -> Vec<u8> {
     // The list of addresses that change with where the program is put, by page.
     relocs.sort_unstable();
     let mut list = Out(vec![]);
@@ -346,19 +440,19 @@ fn pe(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64, 
     o.n(4, 64);
     o.0.extend(b"PE\0\0");
     o.n(2, 0x8664);
-    o.n(2, 4);
+    o.n(2, places.len() as u64 + 1);
     o.n(4, 0);
     o.n(8, 0);
     o.n(2, 240);
     o.n(2, 0x22e);
-    let sizes: Vec<u64> = places.iter().map(|p| up(p.1 - p.0)).collect();
+    let sizes = |run: bool| places.iter().filter(|p| (p.how & 1 == 1) == run).map(|p| up(p.full - p.first)).sum::<u64>();
     o.n(2, 0x20b);
     o.n(2, 0);
-    o.n(4, sizes[0]);
-    o.n(4, sizes[1] + sizes[2]);
-    o.n(4, places[2].2 - places[2].1);
+    o.n(4, sizes(true));
+    o.n(4, sizes(false));
+    o.n(4, places.iter().map(|p| p.end - p.full).sum());
     o.n(4, start);
-    o.n(4, places[0].0);
+    o.n(4, places[0].first);
     o.n(8, base);
     o.n(4, PAGE);
     o.n(4, FILE);
@@ -366,7 +460,6 @@ fn pe(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64, 
         o.n(4, 0);
     }
     let whole = (relocs_at + list.0.len() as u64).next_multiple_of(PAGE);
-    o.n(4, 0);
     o.n(4, whole);
     o.n(4, FILE * 2);
     o.n(4, 0);
@@ -387,19 +480,25 @@ fn pe(mut image: Vec<u8>, base: u64, places: &[(u64, u64, u64); 3], start: u64, 
     }
     let mut at = FILE * 2;
     let mut body = vec![];
-    let names: [(&[u8; 8], u64); 4] = [(b".text\0\0\0", 0x60000020), (b".rdata\0\0", 0x40000040), (b".data\0\0\0", 0xc0000040), (b".reloc\0\0", 0x42000040)];
-    for (k, (n, how)) in names.iter().enumerate() {
-        let (first, full, end) = if k < 3 { places[k] } else { (relocs_at, relocs_at + list.0.len() as u64, relocs_at + list.0.len() as u64) };
-        o.0.extend_from_slice(*n);
+    let own = Place { first: relocs_at, full: relocs_at + list.0.len() as u64, end: relocs_at + list.0.len() as u64, how: 0 };
+    for Place { first, full, end, how } in places.iter().chain([&own]) {
+        let (first, full, end) = (*first, *full, *end);
+        let (n, how) = match how {
+            0 => (b".reloc\0\0", 0x42000040),
+            5 => (b".text\0\0\0", 0x60000020),
+            4 => (b".rdata\0\0", 0x40000040),
+            _ => (b".data\0\0\0", 0xc0000040u64),
+        };
+        o.0.extend_from_slice(n);
         o.n(4, (end - first).max(1));
         o.n(4, first);
         o.n(4, up(full - first));
         o.n(4, if full > first { at } else { 0 });
         o.n(8, 0);
         o.n(4, 0);
-        o.n(4, *how);
+        o.n(4, how);
         let from = body.len();
-        if k < 3 { body.extend_from_slice(&image[first as usize..full as usize]) } else { body.extend_from_slice(&list.0) }
+        body.extend_from_slice(if first < relocs_at { &image[first as usize..full as usize] } else { &list.0 });
         body.resize(from + up(full - first) as usize, 0);
         at += up(full - first);
     }

@@ -1,0 +1,22 @@
+[package]
+name = "vault"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["tls12"] }
+rustls-rustcrypto = { version = "=0.1.0-pre.0", default-features = false, features = ["tls12", "alloc"] }
+webpki-roots = "1"
+ml-kem = { version = "0.3", default-features = false, features = ["zeroize"] }
+getrandom = "0.4"
+
+[profile.release]
+panic = "abort"
+opt-level = 3
+lto = true
+codegen-units = 1
+
+[workspace]
