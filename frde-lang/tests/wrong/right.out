@@ -1,0 +1,111 @@
+//# lives-right-closure_in_const
+in
+gone 1
+1 [1, 2]
+//# lives-right-dyn
+5
+5
+10
+//# lives-right-gat
+a
+//# lives-right-gen
+9 1
+9
+//# lives-right-impl
+5 None
+n Some("z")
+x
+//# lives-right-kept
+q q None
+//# lives-right-kept_in_constants
+2 1 1
+//# lives-right-many
+"a" hey ey ["x", "y"]
+1 3 ["m"]
+2 [0, 1, 2] None
+//# lives-right-mixed_twin_right
+//# lives-right-more_10
+fine
+//# lives-right-more_14
+[5, 2]
+//# lives-right-more_15
+[5, 2]
+//# lives-right-more_18
+7
+kk
+5
+//# lives-right-ptr
+3
+4
+//# lives-right-q1
+//# lives-right-q2
+//# lives-right-scope_in_scope
+[1]
+//# right-assign_after
+1
+23
+//# right-captures
+a
+//# right-closure_hr
+//# right-cond_move
+//# right-const_places
+//# right-const_promoted
+//# right-dangle_all
+//# right-dangle_vec
+//# right-disjoint_fields
+//# right-dyn_marks
+Some(5) Some(5)
+//# right-generic_dyn_life
+//# right-guards
+Some("abd") 4
+//# right-implied
+//# right-impls
+("a", "12")
+//# right-iter_mut_split
+[2, 1]
+//# right-list_walk
+//# right-match_guard
+Some(2)
+//# right-nll_branches
+//# right-numbers
+-128-50340282366920938463463374607431768211455127
+//# right-option_take
+//# right-reborrow_shared
+//# right-returned_closures
+2
+["x", "y"] bc
+gone 1
+2
+a
+c
+//# right-right-lent_through
+fine
+[5, 6]
+2 1 2
+//# right-right-promised
+3 [1, 2]
+//# right-right-read_before_written
+5
+2
+2
+3
+2
+//# right-right-static_inside
+4 false 2
+//# right-scope_threads
+2
+//# right-seen
+1
+//# right-shared_unsized
+5 [1, 7]
+//# right-swap
+//# right-two_phase
+//# right-unsafe_pointers
+6
+//# right-unsized_last
+7 5
+7 [5, 6]
+7 5
+5
+//# right-wheres
+3

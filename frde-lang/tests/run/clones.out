@@ -1,0 +1,20 @@
+3
+5 true
+[No, Yes(true), Num(1.5), Text("shared"), Pair(7, "seven"), Named("x"), Many([Num(2.0), Text("shared")]), Small { a: 3, b: Some('ß') }, Plain(P { a: 1, b: [1, 2, 3], c: Some(9), d: (-1, true) })]
+3
+11 true
+1
+[Has { o: Odd(2), p: P { a: 0, b: [0, 0, 0], c: None, d: (0, false) } }, Has { o: Odd(2), p: P { a: 0, b: [0, 0, 0], c: None, d: (0, false) } }, Has { o: Odd(1), p: P { a: 0, b: [0, 0, 0], c: None, d: (0, false) } }] 2
+[A(Odd(6)), B(Odd(7), 2), C] 4
+[A(1), B(2, 3), C]
+7 0
+1111
+5 2
+1519
+9000 P { a: 9, b: [0, 0, 0], c: None, d: (0, false) }
+19900
+Some((-600, -17)) Some((600, 17)) [] 505
+Some(128) Some(127) true
+Some((-1, 255)) Some((0, 0)) true
+51 Some(131) None
+exit 0

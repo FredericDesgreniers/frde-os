@@ -110,17 +110,16 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
     all.into_iter().collect()
 }
 
-/// The compiler's own tests. The names of those that attack it are in `layers.toml`.
-pub const SCRIPTS: [&str; 5] = ["frde-lang/i.sh", "frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh"];
+/// The compiler's own tests. The names of those that attack it are in `layers.toml`. The last one lets it make the next ones.
+pub const SCRIPTS: [&str; 5] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/i.sh"];
 
-/// The hash of all that decides whether a script passes. The first one looks at the compiler that is used here. Another
-/// one can have made that, so it isn't enough that its source is the same. If it passes, the others can go by the source.
-fn decides(script: &str, source: &[PathBuf], made: &Path) -> String {
-    let made = (script == "i.sh").then_some(made);
-    hash_with(&source.iter().map(|f| f.as_path()).chain(made).collect::<Vec<_>>(), "")
+/// The hash of all that decides whether these pass. Another compiler can have made the one that is used here, so it
+/// isn't enough that its source is the same.
+fn decides(source: &[PathBuf], made: &Path) -> String {
+    hash_with(&source.iter().map(|f| f.as_path()).chain([made]).collect::<Vec<_>>(), "")
 }
 
-/// What these scripts say is wrong. Each compares with what rustc does, or with what is written down.
+/// What these scripts say is wrong. Each compares with what is written down.
 pub fn problems(passed: &Passed) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
@@ -130,27 +129,25 @@ pub fn problems(passed: &Passed) -> Vec<String> {
         Err(why) => return vec![why],
     };
     let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
-    let made = root().join("frde-lang/target/frde");
-    SCRIPTS
-        .iter()
-        .map(|script| script.trim_start_matches("frde-lang/"))
-        .filter_map(|name| {
-            let all = decides(name, &files, &made);
-            if passed.has(name, &all) {
-                return None;
-            }
-            passed.remove(name, &all);
-            // It says nothing if it's also happy with a compiler that refuses everything, or one that takes everything and makes nothing.
-            if ["false", "true"].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
-                return Some(format!("{name} can't fail: a compiler that does nothing passes it."));
-            }
-            let wrong = done(&mut script(&root(), name)).err();
-            if wrong.is_none() {
-                passed.add(name, &all);
-            }
-            wrong
-        })
-        .collect()
+    let all = decides(&files, &root().join("frde-lang/target/frde"));
+    let mut wrong = vec![];
+    for name in SCRIPTS.map(|script| script.trim_start_matches("frde-lang/")) {
+        // One that something is wrong with doesn't make any others.
+        if passed.has(name, &all) || name == "i.sh" && !wrong.is_empty() {
+            continue;
+        }
+        passed.remove(name, &all);
+        // It says nothing if it's also happy with a compiler that refuses everything, or one that takes everything and makes nothing.
+        if ["false", "true"].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
+            wrong.push(format!("{name} can't fail: a compiler that does nothing passes it."));
+            continue;
+        }
+        match done(&mut script(&root(), name)) {
+            Ok(()) => passed.add(name, &all),
+            Err(why) => wrong.push(why),
+        }
+    }
+    wrong
 }
 
 #[cfg(test)]
@@ -163,9 +160,9 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let (source, made) = (folder.join("main.rs"), folder.join("frde"));
         fs::write(&source, "same").unwrap();
-        let mut of = |bytes: &str| {
+        let of = |bytes: &str| {
             fs::write(&made, bytes).unwrap();
-            decides("i.sh", &[source.clone()], &made)
+            decides(std::slice::from_ref(&source), &made)
         };
         let (right, wrong) = (of("right"), of("wrong"));
         assert_ne!(right, wrong);

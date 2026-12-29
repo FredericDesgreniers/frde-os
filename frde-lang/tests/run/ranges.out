@@ -1,0 +1,23 @@
+i8 53beeaadec014353
+u8 53db7a18a4513f7a
+i16 aea18b88f6c4a99f
+u16 53db7a18a4513f7a
+i32 aea18b88f6c4a99f
+u32 53db7a18a4513f7a
+i64 aea18b88f6c4a99f
+u64 53db7a18a4513f7a
+isize aea18b88f6c4a99f
+usize 53db7a18a4513f7a
+true false false false
+true false false false
+true false false false
+true false false false
+false true false false
+false true false false
+false true false false
+true false false false
+false false false true
+false false false true
+false false false true
+false false false false
+exit 0

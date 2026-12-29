@@ -1,0 +1,10 @@
+"a-b c\n/usr\n" "bad\n" Some(3) false
+Ok("through") None
+Some(0)
+None signal: 9 (SIGKILL)
+NotFound
+PermissionDenied
+NotFound
+300000 300000
+true
+exit 0
