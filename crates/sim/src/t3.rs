@@ -113,7 +113,7 @@ impl T3 {
     }
 
     /// Tell whoever sees the list how this thread is now.
-    fn show(&mut self, id: &str) {
+    pub fn show(&mut self, id: &str) {
         let (Some(list), Some(t)) = (self.list.clone(), self.threads.get(id)) else { return };
         let row = self.row(t);
         self.chunk(&list, json!({"kind": "thread.updated", "sequence": 1, "location": "active", "thread": row}));

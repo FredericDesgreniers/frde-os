@@ -400,12 +400,13 @@ impl Bridge {
         }
         // What isn't settled comes first, and then what is newest.
         all.sort_by_key(|(settled, at, _)| (*settled, core::cmp::Reverse(*at)));
-        let mut settled = 0;
+        let (many, mut settled) = (all.len(), 0);
         all.retain(|(s, ..)| {
             settled += usize::from(*s);
             !s || settled <= MAX_SETTLED
         });
         all.truncate(MAX_ROWS);
+        let older = many - all.len();
         let version = self.version + 1;
         let mut new = false;
         let mut rows = BTreeMap::new();
@@ -432,7 +433,7 @@ impl Bridge {
             v
         }).collect();
         let projects: Vec<Value> = self.machines.iter().flat_map(|m| m.projects.values().filter_map(|p| rows::project(p, &m.name))).take(100).collect();
-        new |= self.about.set(json!({"machines": machines, "projects": projects}), version);
+        new |= self.about.set(json!({"machines": machines, "projects": projects, "older": older}), version);
         if new {
             self.version = version;
         }

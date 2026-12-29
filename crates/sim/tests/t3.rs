@@ -2052,6 +2052,24 @@ fn all_kinds() -> Desk {
     d
 }
 
+/// A list says how many threads it leaves out, and the one beside a thread leads to the one with more.
+#[test]
+fn the_list_says_what_it_leaves_out() {
+    let mut d = all_kinds();
+    for n in 0..45 {
+        let id = format!("c{n:02}00000-0000-4000-8000-000000000001");
+        d.w.t3.add(&id, &format!("Done before {n}"));
+        d.w.t3.threads.get_mut(&id).unwrap().settled = true;
+        d.w.t3.show(&id);
+    }
+    d.pass(500);
+    d.press("Dark mode", json!({}));
+    d.press("Settled and snoozed (46)", json!({}));
+    d.press("16 more", json!({}));
+    assert!(d.side().is_none(), "the page with all threads");
+    assert!(d.shows().contains("And 16 older."), "{}", d.shows());
+}
+
 /// Next to a thread are all the others: first those that wait for someone, then what is settled as one
 /// line, and what goes on by itself last. What can be done with one can be done from there.
 #[test]

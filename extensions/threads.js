@@ -7,7 +7,8 @@ const MINUTE = 60000;
 const KEPT = 22000;
 
 let state = {
-  cursor: "", threads: {}, machines: [], projects: [], problem: "", quiet: false,
+  // `older` is how many threads there are that the list leaves out.
+  cursor: "", threads: {}, older: 0, machines: [], projects: [], problem: "", quiet: false,
   // The thread that is open: {id, cursor, items, head, earlier, error}.
   on: null,
   // What was typed and not sent yet, by thread.
@@ -150,7 +151,7 @@ function heardList(status, a, why) {
     state.threads[t.id] = t;
   }
   for (const id of a.gone) delete state.threads[id];
-  if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects }
+  if (a.about) { state.machines = a.about.machines; state.projects = a.about.projects; state.older = a.about.older || 0 }
   // The first project can come while someone is writing what to do in it.
   if (page === "new" && !state.project && state.projects.length) { const was = menu; compose(state.projects[0].id, true); menu = was }
   state.cursor = a.cursor;
@@ -540,6 +541,8 @@ function sideRow(t) {
     ], {gap: 0, width: "fill"})
   ], {gap: 8, pad: [6, 4, 6, 8], radius: 10, width: "fill", key: `beside ${t.id}`, action: act(() => { if (!here || page !== "thread") lookIn(t.id) })}), here ? {fill: "control"} : {});
 }
+// The page with all threads has those that the list beside one leaves out.
+function leftOut(n, key) { return n > 0 && text(`${n} more`, {size: 13, color: "muted", pad: [6, 8], key, action: act(back)}) }
 function side() {
   const {needs, busy, pins, others, done} = sorted(), first = [...needs, ...pins, ...others];
   return col([
@@ -549,9 +552,10 @@ function side() {
     ], {gap: 4, pad: [0, 4, 4, 8]}),
     first.length === 0 && muted("Nothing needs you.", {pad: [4, 8]}),
     ...first.slice(0, 60).map(sideRow),
-    first.length > 60 && text(`${first.length - 60} more`, {size: 13, color: "muted", pad: [6, 8], key: "more beside", action: act(back)}),
-    done.length > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
+    leftOut(first.length - 60, "more beside"),
+    done.length > 0 && row([icon(settled ? "chevron-down" : "chevron-right", "muted", 14), muted(`Settled and snoozed (${done.length + (state.older || 0)})`)], {gap: 8, pad: [10, 8, 6, 8], radius: 10, key: "settled beside", action: act(() => { settled = !settled })}),
     ...(settled ? done.slice(0, 40).map(sideRow) : []),
+    settled && leftOut(done.length + (state.older || 0) - Math.min(40, done.length), "more settled beside"),
     busy.length > 0 && text(`Working (${busy.length})`, {size: 13, color: "muted", pad: [10, 8, 4, 8]}),
     ...busy.map(sideRow)
   ], {side: true, width: 288, gap: 2, pad: [0, 8, 96, 0]});
@@ -579,8 +583,9 @@ function listPage() {
     section("For you", needs, null, true), section("Pinned", pins, null, true),
     ...groups.slice(0, 20).map(g => section(name(g.id), g.all, project(g.id) && button("New", () => compose(g.id), false, g.id))),
     state.cursor !== "" && active.length === 0 && muted("No open threads. Start one, and an agent gets to work."),
-    done.length > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
+    done.length > 0 && row([button(settled ? "Hide settled" : `Settled and snoozed (${done.length + (state.older || 0)})`, () => { settled = !settled })], {pad: [12, 0, 0, 0]}),
     settled && done.length > 0 && rows(done, true),
+    settled && (state.older || 0) > 0 && muted(`And ${state.older} older. Search finds what was said in them.`, {pad: [4, 8]}),
     section("Working", busy, null, true),
     row([button(state.quiet ? "Tell me when a thread needs me" : "Don't tell me about threads", () => { state.quiet = !state.quiet }), button("Computers", connect)], {pad: [12, 0, 0, 0]}),
     ...byHandCard()
@@ -1283,7 +1288,7 @@ const actions = {
     run(w) {
       const words = String((w && w.words) || "").toLowerCase();
       const all = Object.values(state.threads).filter(t => (!w || !w.state || t.state === w.state) && `${t.title} ${(project(t.project) || {title: ""}).title}`.toLowerCase().includes(words)).sort((a, b) => b.at - a.at);
-      return {threads: all.map(brief), projects: state.projects.map(p => ({id: p.id, title: p.title})), problem: state.problem === "pair" ? "not paired with T3 Code: open Threads to see how" : state.problem || undefined};
+      return {threads: all.map(brief), older: state.older || undefined, projects: state.projects.map(p => ({id: p.id, title: p.title})), problem: state.problem === "pair" ? "not paired with T3 Code: open Threads to see how" : state.problem || undefined};
     }
   },
   read: {
