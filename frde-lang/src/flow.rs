@@ -31,6 +31,8 @@ pub struct Net<'a> {
     /// What can be called takes any lifetimes where nothing is known of it. Otherwise it takes
     /// what `fill` puts there.
     pub guess: bool,
+    /// The type of what is made in the end. It can say more of something that can be called than a guess.
+    pub made: Option<Ty>,
     any: Map<u32, u32>,
     depth: u32,
     /// The function whose `impl Trait` this makes, and what that really is.
@@ -165,7 +167,7 @@ impl<'a> Net<'a> {
         let n = 1 + lives + types;
         let mut me = Net {
             cx, env: vec![], edges: vec![vec![]; n], own: vec![true; n], all: vec![false; n], known: vec![], lives: lives as u32, types: types as u32,
-            at, guess: false, any: Map::default(), depth: 0, hides: None, hidden: vec![],
+            at, guess: false, made: None, any: Map::default(), depth: 0, hides: None, hidden: vec![],
         };
         if let Some(b) = b {
             for p in &b.preds {
@@ -478,6 +480,7 @@ impl<'a> Net<'a> {
                 for (l, r, k, s) in [(l, r, k, s), (k, s, l, r)].into_iter().take(if how == SAME { 2 } else { 1 }) {
                     let y = self.choose(&[k, &[s]].concat(), true);
                     let x = self.choose(&[l, &[r]].concat(), false);
+                    self.exist(&x);
                     for i in 0..l.len() {
                         self.flow(y[i], x[i], CO);
                     }
@@ -1033,14 +1036,24 @@ impl<'a> Net<'a> {
             let found = can_call(*t).then(|| params.iter().zip(given).find_map(|(p, a)| find(*p, (*a)?, i as u32))).flatten();
             match found.filter(|a| a.erase() == *t) {
                 Some(a) => self.again(a),
-                None => {
-                    let was = std::mem::replace(&mut self.guess, true);
-                    let t = self.fill(*t);
-                    self.guess = was;
-                    t
-                }
+                None => self.guessed(*t),
             }
         }).collect()
+    }
+    /// A type of which nothing is known, with something that can be called in it.
+    pub fn guessed(&mut self, t: Ty) -> Ty {
+        let mut said = vec![];
+        if let Some(made) = self.made {
+            made.walk(&mut |t| if let Kind::Fn(..) = *t { said.push(t) });
+        }
+        let was = std::mem::replace(&mut self.guess, true);
+        let new = self.fill(t);
+        self.guess = was;
+        let new = new.fold(&mut |t| match *t {
+            Kind::Fn(..) => said.iter().find(|s| s.erase() == t.erase()).copied(),
+            _ => (!t.has(LIFE)).then_some(t),
+        });
+        self.again(new)
     }
     /// The same type with new lifetimes, except where it can be any.
     pub fn again(&mut self, t: Ty) -> Ty {

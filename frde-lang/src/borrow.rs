@@ -60,42 +60,65 @@ const NONE: u32 = u32::MAX;
 /// The second bit of each two.
 const DROPS: u64 = 0xaaaa_aaaa_aaaa_aaaa;
 
-/// Which function a body is of.
-pub enum Of<'a> {
-    Fn(u32),
+/// What a body is of.
+enum Of<'a> {
+    Whole,
     /// A closure, with the types of what it holds as they are around it.
     Closure(u32, &'a [Ty]),
 }
 
-/// Checks a function and the closures in it.
-pub fn check(f: u32, b: &Body, inner: &[(u32, Body)], cx: &mut Infer) {
-    look(b, cx, Of::Fn(f), Around { f, inner });
+/// What has a body of its own.
+#[derive(Clone, Copy)]
+pub enum Whole {
+    Fn(u32),
+    /// Or a static.
+    Const(u32),
+}
+/// Checks a function or constant, and the closures in it.
+pub fn check(it: Whole, b: &Body, inner: &[(u32, Body)], cx: &mut Infer) {
+    look(b, cx, Of::Whole, Around { it, inner });
 }
 #[derive(Clone, Copy)]
 struct Around<'a> {
-    f: u32,
+    it: Whole,
     inner: &'a [(u32, Body)],
 }
 fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
-    let types = lives::sig(around.f).bounds.types;
-    let mut net = Net::new(cx, Some(&lives::sig(around.f).bounds), b.span);
+    // Nobody shows that the type of a constant can exist, so it doesn't count on that either.
+    let (bounds, relies) = match around.it {
+        Whole::Fn(f) => (&lives::sig(f).bounds, lives::relies(f)),
+        Whole::Const(c) => (lives::const_bounds(c), lives::relies_impl(konst(c).owner)),
+    };
+    let types = bounds.types;
+    let mut net = Net::new(cx, Some(bounds), b.span);
     let mut tys = vec![];
     let mut closure = None;
     // What it returns, where that can only be seen from its body.
     let mut ret = None;
     let (mut itself, mut holds) = (0, 0);
-    // What this function counts on, also in a closure in it. Whoever calls it shows that.
-    for t in lives::relies(around.f) {
+    // What this counts on, also in a closure in it. Whoever uses it shows that.
+    for t in relies {
         let t = net.own_put(t);
         let t = net.norm(t);
         net.implied(t, &mut |n, t, l| n.know(t, l));
     }
     match of {
-        Of::Fn(f) => {
-            let s = lives::sig(f);
-            net.hides = (!s.opaque.is_empty()).then_some(f);
-            let mut all = vec![s.ret];
-            all.extend(s.params);
+        Of::Whole => {
+            let mut all = vec![];
+            match around.it {
+                Whole::Fn(f) => {
+                    let s = lives::sig(f);
+                    net.hides = (!s.opaque.is_empty()).then_some(f);
+                    all.push(s.ret);
+                    all.extend(s.params);
+                }
+                Whole::Const(c) => {
+                    let t = net.own_put(lives::const_ty(c));
+                    let t = net.norm(t);
+                    net.exist(&[t]);
+                    all.push(t);
+                }
+            }
             for (i, t) in all.into_iter().enumerate() {
                 let t = net.own_put(t);
                 let t = net.norm(t);
@@ -160,13 +183,14 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
             closure = Some((c, ours));
         }
     }
+    net.made = tys.first().copied();
     let first = tys.len();
     for v in &b.vars[first..] {
         net.at = v.span;
         // Those that can be called are looked at below.
         tys.push(if can_call(v.ty) { Ty::error() } else { net.fill(v.ty) });
     }
-    let mut c = Check { around, b, tys, loans: vec![], holds, once: vec![0; b.vars.len()], live: vec![], after: vec![], gone: vec![], bits: vec![], words: 0, net: &mut net };
+    let mut c = Check::new(&mut net, around, b, tys, holds);
     c.count();
     c.callable(first);
     if let Some((_, ours)) = &mut closure {
@@ -186,7 +210,7 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
     if let Some(t) = ret {
         c.net.flow(c.tys[0], t, 1);
     }
-    if let (Of::Fn(f), true) = (of, c.net.hides.is_some()) {
+    if let (Of::Whole, Some(f)) = (of, c.net.hides) {
         said_of_hidden(c.net, f);
     }
     c.types();
@@ -208,7 +232,7 @@ pub fn check_impl(i: u32) {
     let name = tr.name.sym;
     let mut cx = Infer::new(impl_preds(i).clone());
     // What the trait asks for itself, and of its types.
-    if args.iter().any(|t| t.has(LIFE)) || !impl_(i).types.is_empty() {
+    if args.iter().any(|t| t.has(LIFE)) || !impl_(i).types.is_empty() || !impl_(i).consts.is_empty() {
         let mut net = Net::new(&mut cx, Some(&it.bounds), at);
         let args: Vec<Ty> = args.iter().map(|t| net.own_put(*t)).collect();
         for t in &args {
@@ -236,6 +260,12 @@ pub fn check_impl(i: u32) {
             if tr.types.iter().any(|y| y.name == *x && y.ast.generics.lives.is_empty()) {
                 net.need(lives::type_bounds(t, *x), &args);
             }
+        }
+        for (x, c) in &impl_(i).consts {
+            let Some((_, said)) = tr.consts.iter().find(|y| y.0 == *x) else { continue };
+            let mine = net.own_put(lives::const_ty(*c));
+            let (mine, said) = (net.norm(mine), net.norm(lives::const_ty(*said).put(&args, n)));
+            net.flow(mine, said, 1);
         }
         if !net.wrong().is_empty() {
             error(at, format!("`{name}` asks for something here to last longer than it's said to"));
@@ -266,7 +296,8 @@ pub fn check_impl(i: u32) {
             net.norm(t)
         };
         let params: Vec<Ty> = said.params.iter().map(|t| inside(&mut net, put(*t))).collect();
-        for t in args.iter().map(|t| net.own_put(*t)).collect::<Vec<_>>().iter().chain(&params) {
+        let back = inside(&mut net, put(said.ret));
+        for t in args.iter().map(|t| net.own_put(*t)).collect::<Vec<_>>().iter().chain(&params).chain([&back]) {
             net.implied(*t, &mut |n, t, l| n.know(t, l));
         }
         // The one here is used like that.
@@ -274,6 +305,10 @@ pub fn check_impl(i: u32) {
         with.extend((0..around).map(|k| mk(Kind::Life(1 + k as u32))));
         with.extend((around..mine.bounds.lives.len()).map(|_| net.fresh()));
         net.need(&mine.bounds, &with);
+        for t in mine.params.iter().chain([&mine.ret]) {
+            let t = net.norm(t.put(&with, mine.bounds.types));
+            net.exist(&[t]);
+        }
         for (a, b) in params.iter().zip(mine.params) {
             let b = net.norm(b.put(&with, mine.bounds.types));
             net.flow(*a, b, 1);
@@ -358,6 +393,11 @@ fn net_wrong(c: &mut Check, closure: Option<(u32, Vec<u32>)>, itself: u32, holds
     bad
 }
 
+impl<'a, 'b> Check<'a, 'b> {
+    fn new(net: &'b mut Net<'a>, around: Around<'b>, b: &'b Body, tys: Vec<Ty>, holds: u32) -> Self {
+        Check { around, b, tys, loans: vec![], holds, once: vec![0; b.vars.len()], live: vec![], after: vec![], gone: vec![], bits: vec![], words: 0, net }
+    }
+}
 impl Check<'_, '_> {
     fn why(&self, a: u32, b: u32) -> String {
         let name = |n: u32| {
@@ -481,6 +521,20 @@ impl Check<'_, '_> {
                     _ => return None,
                 })
             }
+            Val::Con(Con::Kept(b), t) => {
+                let t = self.net.fill(*t);
+                let Kind::In(_, r) = *t else { return None };
+                let Kind::Ref(_, inside) = *r else { return None };
+                if inside.has(LIFE) {
+                    // What it's made of says for how long that lasts.
+                    let mut tys = vec![inside];
+                    tys.extend(b.vars[1..].iter().map(|v| self.net.fill(v.ty)));
+                    let mut c = Check::new(self.net, self.around, b, tys, 0);
+                    c.count();
+                    c.types();
+                }
+                Some(t)
+            }
             _ => None,
         }
     }
@@ -524,7 +578,7 @@ impl Check<'_, '_> {
                     eprintln!("{}: nothing says what _{l} {plain} is", self.b.vars[l].span);
                 }
                 self.ensure(plain);
-                self.tys[l] = self.net.fill(plain);
+                self.tys[l] = self.net.guessed(plain);
             }
             self.net.guess = false;
         }
@@ -598,7 +652,7 @@ impl Check<'_, '_> {
                 }
                 Rv::Agg(Agg::Adt(a, v), _, l) => {
                     let fields = &lives::field_types(*a)[*v as usize];
-                    let t = self.net.fill(plain);
+                    let t = self.net.guessed(plain);
                     let Kind::Adt(_, args) = *t else { return None };
                     // What an argument is can be seen where a field is just that.
                     let mut args = args.to_vec();
@@ -1099,7 +1153,7 @@ impl Check<'_, '_> {
                 }
                 End::Return => {
                     let p = Place::of(l.place.local);
-                    if l.place.path.iter().all(|x| x.0 != Pj::Deref) {
+                    if l.place.path.iter().all(|x| x.0 != Pj::Deref) && !b.stay.contains(&l.place.local) {
                         return self.say(l, p, Does::End, l.span);
                     }
                 }

@@ -357,6 +357,16 @@ pub fn const_ty(c: u32) -> Ty {
     })
 }
 
+/// What is said of what is around a constant.
+pub fn const_bounds(c: u32) -> &'static Bounds {
+    static NONE: Bounds = Bounds { types: 0, lives: vec![], preds: vec![], outlives: vec![] };
+    match konst(c).owner {
+        Owner::Impl(i) => &impl_in(i).bounds,
+        Owner::Trait(t) => trait_bounds(t),
+        Owner::None => &NONE,
+    }
+}
+
 pub struct SigIn {
     pub bounds: Bounds,
     pub params: Tys,

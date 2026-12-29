@@ -161,3 +161,23 @@ fn main() { let f: for<'a> fn(&'a str) -> (&'static str, Option<&'static &'a u8>
 //# lifetimes_that_a_pointer_returns_too refused `s` doesn't last as long as
 fn f<'a,'b>(x: &'b str) -> (&'a str, Option<&'a &'b u8>) { (x, None) }
 fn main() { let g: for<'b> fn(&'b str) -> (&'static str, Option<&'static &'b u8>) = f; let r; { let s = String::from("gone gone gone gone"); r = g(&s).0; } println!("{r}"); }
+//# ptr_weaken_in_struct refused this has to last forever
+static S: &u8 = &1;
+struct H { h: for<'b> fn(&'static &'static u8, &'b str) -> &'static str }
+fn get<'a,'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
+fn main() { let g: for<'a,'b> fn(&'a &'b u8, &'b str) -> &'a str = get; let v = vec![g]; let k = H { h: v[0] }; let r; { let s = String::from("gone gone gone"); r = (k.h)(&S, &s); } println!("{r}"); }
+//# ptr_vec refused this has to last forever
+static S: &u8 = &1;
+fn get<'a,'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
+struct H { h: for<'b> fn(&'static &'static u8, &'b str) -> &'static str }
+fn main() { let g: for<'a,'b> fn(&'a &'b u8, &'b str) -> &'a str = get; let k = H { h: g }; let r; { let s = String::from("gone gone gone gone"); r = (k.h)(&S, &s); } println!("{r}"); }
+//# const_weak_ptr refused this has to last forever
+static S: &u8 = &1;
+fn get<'a,'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
+const G: for<'b> fn(&'static &'static u8, &'b str) -> &'static str = get;
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = G(&S, &s); } println!("{r}"); }
+//# ptr_ret refused this has to last forever
+static S: &u8 = &1;
+fn get<'a,'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
+fn mk() -> for<'b> fn(&'static &'static u8, &'b str) -> &'static str { let g: for<'a,'b> fn(&'a &'b u8, &'b str) -> &'a str = get; g }
+fn main() { let r; { let s = String::from("gone gone gone gone"); r = mk()(&S, &s); } println!("{r}"); }

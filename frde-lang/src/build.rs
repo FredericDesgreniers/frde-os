@@ -2,6 +2,7 @@
 //! test, what closures take along, and where values that nobody took are dropped.
 use crate::{
     ast::BinOp,
+    borrow::Whole,
     defs::*,
     infer::{as_ctor, Fns, From, Has, Infer, CLOSURES},
     mir::*,
@@ -63,12 +64,15 @@ struct Build<'a> {
     lent: Vec<(u32, Place)>,
     /// Values that live as long as the variable that is made from them.
     extended: Vec<E>,
+    /// The first of those stay forever, and so do these locals that they were put in.
+    staying: usize,
+    stay: Vec<Loc>,
     copies: Map<Ty, bool>,
     ret_ty: Ty,
 }
 
 /// The steps of a function or constant, and of each closure in it by its number.
-pub fn build(mut c: Checked, lasting: bool, of: Option<u32>) -> (Body, Vec<(u32, Body)>) {
+pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     let mut cx = std::mem::take(&mut c.cx);
     // What a closure takes depends on those in it, and on those that were made before it.
     let mut order = vec![];
@@ -141,7 +145,7 @@ pub fn build(mut c: Checked, lasting: bool, of: Option<u32>) -> (Body, Vec<(u32,
             }
         }
     }
-    let env = Env { checked: &c, captures, lasting };
+    let mut env = Env { checked: &c, captures, lasting: false };
     let mut inner = vec![];
     for (n, cl) in c.closures.iter().enumerate() {
         let id = cl.id;
@@ -155,11 +159,10 @@ pub fn build(mut c: Checked, lasting: bool, of: Option<u32>) -> (Body, Vec<(u32,
         let b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret).body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
     }
+    env.lasting = matches!(of, Whole::Const(_));
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
     let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
-    if let (false, Some(f)) = (lasting, of) {
-        crate::borrow::check(f, &b, &inner, &mut cx);
-    }
+    crate::borrow::check(of, &b, &inner, &mut cx);
     (b, inner)
 }
 /// A constant without a name, such as what `&[1, 2]` refers to.
@@ -620,7 +623,7 @@ impl<'a> Build<'a> {
         Build {
             env, cx, me, ret_ty,
             vars: vec![], blocks: vec![], at: 0, scopes: vec![], var_scope: 0, temp_scope: 0, exits: vec![],
-            places: vec![None; env.checked.locals.len()], extended: vec![], copies: Map::default(), lent: vec![],
+            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], copies: Map::default(), lent: vec![],
         }
     }
     fn body(mut self, params: &[Ty], pats: &[Pt], skip: usize, e: E, span: Span) -> Body {
@@ -649,11 +652,16 @@ impl<'a> Build<'a> {
         // What the last expression works with ends before the parameters do.
         self.scopes.push(Scope { ends: vec![] });
         (self.var_scope, self.temp_scope) = (1, 1);
+        // What a constant refers to stays, like for a `let` of it.
+        if self.env.lasting {
+            self.extend(e, false);
+            self.staying = self.extended.len();
+        }
         self.make(Place::of(0), e);
         self.pop();
         self.pop();
         self.end(End::Return);
-        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, span };
+        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, stay: self.stay, span };
         prune(&mut b);
         crate::own::settle_drops(&mut b, self.cx);
         b
@@ -685,11 +693,12 @@ impl<'a> Build<'a> {
     fn temp(&mut self, e: E, ty: Ty) -> Loc {
         let l = self.local(ty, e.span);
         self.make(Place::of(l), e);
-        let long = self.extended.iter().any(|x| std::ptr::eq(*x, e));
-        if long && self.env.lasting {
+        let long = self.extended.iter().position(|x| std::ptr::eq(*x, e));
+        if long.is_some_and(|n| n < self.staying) {
+            self.stay.push(l);
             return l;
         }
-        let s = if long { self.var_scope } else { self.temp_scope };
+        let s = if long.is_some() { self.var_scope } else { self.temp_scope };
         self.ends(s, l);
         l
     }

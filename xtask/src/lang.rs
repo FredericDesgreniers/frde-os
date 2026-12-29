@@ -113,6 +113,13 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
 /// The compiler's own tests. The names of those that attack it are in `layers.toml`.
 pub const SCRIPTS: [&str; 5] = ["frde-lang/i.sh", "frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh"];
 
+/// The hash of all that decides whether a script passes. The first one looks at the compiler that is used here. Another
+/// one can have made that, so it isn't enough that its source is the same. If it passes, the others can go by the source.
+fn decides(script: &str, source: &[PathBuf], made: &Path) -> String {
+    let made = (script == "i.sh").then_some(made);
+    hash_with(&source.iter().map(|f| f.as_path()).chain(made).collect::<Vec<_>>(), "")
+}
+
 /// What these scripts say is wrong. Each compares with what rustc does, or with what is written down.
 pub fn problems(passed: &Passed) -> Vec<String> {
     if let Err(why) = compiler() {
@@ -123,11 +130,12 @@ pub fn problems(passed: &Passed) -> Vec<String> {
         Err(why) => return vec![why],
     };
     let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
-    let all = hash_with(&files.iter().map(|f| f.as_path()).collect::<Vec<_>>(), "");
+    let made = root().join("frde-lang/target/frde");
     SCRIPTS
         .iter()
         .map(|script| script.trim_start_matches("frde-lang/"))
         .filter_map(|name| {
+            let all = decides(name, &files, &made);
             if passed.has(name, &all) {
                 return None;
             }
@@ -143,4 +151,25 @@ pub fn problems(passed: &Passed) -> Vec<String> {
             wrong
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_compiler_of_the_same_source_is_looked_at_again() {
+        let folder = std::env::temp_dir().join(format!("fos-compiler-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (source, made) = (folder.join("main.rs"), folder.join("frde"));
+        fs::write(&source, "same").unwrap();
+        let mut of = |bytes: &str| {
+            fs::write(&made, bytes).unwrap();
+            decides("i.sh", &[source.clone()], &made)
+        };
+        let (right, wrong) = (of("right"), of("wrong"));
+        assert_ne!(right, wrong);
+        assert_eq!(right, of("right"));
+        fs::remove_dir_all(&folder).unwrap();
+    }
 }

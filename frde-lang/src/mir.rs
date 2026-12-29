@@ -138,6 +138,8 @@ pub struct Body {
     pub vars: Vec<Var>,
     pub params: usize,
     pub blocks: Vec<Block>,
+    /// What a constant refers to, which stays after it's worked out.
+    pub stay: Vec<Loc>,
     pub span: Span,
 }
 impl Body {
