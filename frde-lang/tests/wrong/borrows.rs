@@ -256,3 +256,30 @@ struct S<'a>(&'a str); impl<'a> T for S<'a> {}
 fn a() -> impl Fn(&String) -> &'static str { |w| w.as_str() }
 //# closure_keeps_what_it_is_given
 fn a<'a>(v: &'a mut Vec<&'a String>) -> impl FnMut(&String) + 'a { |w| v.push(w) }
+//# any_lifetime_that_can_exist
+static S: &u8 = &1;
+fn call<'e, F: for<'a> FnOnce(&'a &'e u8) -> &'a str>(f: F, _: &'e u8) -> &'static str { f(&S) }
+fn main() { let r; { let s = String::from("gone"); let x = 1u8; let k: &str = &s; r = call(|_| k, &x); } println!("{r}"); }
+//# any_lifetime_given_too
+fn call<'e, F: for<'a> FnOnce(&'a &'e u8, &'e str) -> &'a str>(f: F, t: &'e str) -> &'static str { static S: &u8 = &1; f(&S, t) }
+fn main() { let r; { let s = String::from("gone"); r = call(|_, t| t, &s); } println!("{r}"); }
+//# any_lifetime_behind_dyn
+fn call<'e>(f: &dyn for<'a> Fn(&'a &'e u8, &'e str) -> &'a str, t: &'e str) -> &'static str { static S: &u8 = &1; f(&S, t) }
+fn main() { let r; { let s = String::from("gone"); r = call(&|_, t| t, &s); } println!("{r}"); }
+//# types_that_can_not_exist
+static S: &u8 = &1;
+fn get<'a, 'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
+fn long<'e>(t: &'e str) -> &'static str { get(&S, t) }
+fn main() { let r; { let s = String::from("gone"); r = long(&s); } println!("{r}"); }
+//# closure_gives_what_it_holds
+fn run<R>(f: impl FnOnce() -> R) -> R { f() }
+fn main() { let v = vec![1u32]; let r = run(move || &v[..]); println!("{r:?}"); }
+//# closure_keeps_what_it_holds
+fn run(f: impl FnOnce()) { f() }
+fn main() { let mut out: Vec<&u32> = vec![]; { let v = 5u32; let o = &mut out; run(move || o.push(&v)); } println!("{out:?}"); }
+//# thread_of_what_is_made_inside
+fn main() { std::thread::scope(|s| { let v = vec![1u32, 2]; s.spawn(|| { println!("{}", v.len()); }); }); }
+//# thread_with_a_stack_of_what_is_made_inside
+fn main() { std::thread::scope(|s| { let v = vec![1u32, 2]; std::thread::Builder::new().spawn_scoped(s, || { println!("{}", v.len()); }).unwrap(); }); }
+//# thread_keeps_what_it_holds
+fn main() { let mut out: Vec<&u32> = vec![]; std::thread::scope(|s| { let v = 5u32; let o = &mut out; s.spawn(move || o.push(&v)); }); println!("{out:?}"); }

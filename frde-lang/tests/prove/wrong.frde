@@ -151,3 +151,7 @@ extern "C" { fn give(n: u32); }
 static ONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[no_mangle]
 extern "C" fn start() { unsafe { give(1) } ONE.store(give as usize, std::sync::atomic::Ordering::Relaxed) }
+//# lifetimes_of_a_pointer refused this has to last forever
+fn call<'e>(f: for<'a> fn(&'a &'e u8, &'e str) -> &'a str, t: &'e str) -> &'static str { static S: &u8 = &1; f(&S, t) }
+fn get<'a, 'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
+fn main() { let r; { let s = String::from("gone"); r = call(get, &s); } println!("{r}"); }

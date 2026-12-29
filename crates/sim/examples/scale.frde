@@ -1,5 +1,5 @@
 //! How the system holds up over years of use, in a few minutes:
-//!   cd frde-lang; ./target/release/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde [million events] [GB of disk]
+//!   cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde [million events] [GB of disk]
 use fos_harness::*;
 use fos_log::{BlockDevice, IoError, BLOCK};
 use fos_sim::Rng;

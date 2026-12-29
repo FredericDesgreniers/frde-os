@@ -161,3 +161,25 @@ impl<T> Table<T> { const fn new() -> Table<T> { Table([const { AtomicPtr::new(st
 static T: Table<u32> = Table::new();
 static A: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(true)];
 fn main() { println!("{} {} {}", T.0.len(), T.1.is_some(), A.len()); }
+//# right-lent_through
+fn call<'e, F: for<'a> FnOnce(&'a &'e u8) -> &'a str>(f: F, x: &'e u8) { println!("{}", f(&x)); }
+fn run<R>(f: impl FnOnce() -> R) -> R { f() }
+fn main() {
+    let (s, x) = (String::from("fine"), 1u8);
+    let k: &str = &s;
+    call(|_| k, &x);
+    drop(s);
+    let mut a = [1, 2];
+    let o = &mut a;
+    run(|| &mut *o)[0] = 5;
+    run(move || &mut o[1..])[0] = 6;
+    println!("{a:?}");
+    let (mut n, v) = (0, vec![1, 2]);
+    let r = std::thread::scope(|s| {
+        let a = s.spawn(|| v.len());
+        std::thread::Builder::new().spawn_scoped(s, || n += 1).unwrap();
+        a.join().unwrap()
+    });
+    println!("{r} {n} {}", v.len());
+    drop(v);
+}

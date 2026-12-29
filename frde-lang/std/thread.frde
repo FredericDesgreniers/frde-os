@@ -173,16 +173,21 @@ impl Builder {
     pub fn stack_size(self, n: usize) -> Builder { Builder { size: Some(n) } }
     pub fn name(self, _: String) -> Builder { self }
     pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> crate::result::Result<JoinHandle<T>, AccessError> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }; Ok(JoinHandle { r, s }) }
-    pub fn spawn_scoped<T: Send>(self, s: &Scope, f: impl FnOnce() -> T + Send) -> crate::result::Result<ScopedJoinHandle<T>, AccessError> { Ok(s.with_stack(f, self.size.unwrap_or(8 << 20))) }
+    pub fn spawn_scoped<'scope, 'env, T: Send + 'scope>(self, s: &'scope Scope<'scope, 'env>, f: impl FnOnce() -> T + Send + 'scope) -> crate::result::Result<ScopedJoinHandle<'scope, T>, AccessError> { Ok(s.with_stack(f, self.size.unwrap_or(8 << 20))) }
 }
-/// Within it, threads can use what is outside of it, because it only ends after them.
-pub struct Scope { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>> }
-pub struct ScopedJoinHandle<T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>> }
-impl<T> ScopedJoinHandle<T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); Ok((*self.s.result.get()).take().unwrap()) } } }
-impl Scope { pub fn spawn<T: Send>(&self, f: impl FnOnce() -> T + Send) -> ScopedJoinHandle<T> { self.with_stack(f, 8 << 20) }
-    fn with_stack<T: Send>(&self, f: impl FnOnce() -> T + Send, size: usize) -> ScopedJoinHandle<T> { unsafe { let (r, s) = launch(f, size); let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); ScopedJoinHandle { r, s } } } }
-pub fn scope<R>(f: impl FnOnce(&Scope) -> R) -> R {
-    let s = Scope { all: UnsafeCell::new(Vec::new()) };
+/// Within it, threads can use what is outside of it, because it only ends after them. What is made inside of it is gone
+/// before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
+pub struct Scope<'scope, 'env: 'scope> { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
+pub struct ScopedJoinHandle<'scope, T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
+impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); Ok((*self.s.result.get()).take().unwrap()) } } }
+impl<'scope, 'env> Scope<'scope, 'env> {
+    pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20) }
+    fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> ScopedJoinHandle<'scope, T> {
+        unsafe { let (r, s) = launch(f, size); let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); ScopedJoinHandle { r, s, scope: PhantomData } }
+    }
+}
+pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {
+    let s = Scope { all: UnsafeCell::new(Vec::new()), scope: PhantomData, env: PhantomData };
     let r = f(&s);
     unsafe { for t in (*s.all.get()).iter() { (*t.get()).wait(); } }
     r

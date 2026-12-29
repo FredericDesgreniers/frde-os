@@ -3,7 +3,7 @@
 # one, and that makes itself. Without one, or if it doesn't understand the new source, rustc makes the first.
 cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
 exec 9> target/making; flock 9
-of=$(find src std -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)
+of=$(find src std ../crates/json-derive/src -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)
 [ -x target/frde ] && [ "$(cat target/frde.of 2> /dev/null)" = "$of" ] && exit
 once() { rm -f "$2"; timeout -s KILL 60 "$1" frde=src/main.rs -o "$2"; }
 both() { once "$1" target/frde.first && once target/frde.first target/frde.new; }

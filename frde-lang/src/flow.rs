@@ -663,7 +663,13 @@ impl<'a> Net<'a> {
     }
     /// What can be called takes these and returns this.
     pub fn call(&mut self, t: Ty) -> Option<(Vec<Ty>, Ty)> {
-        self.call_as(t, false)
+        let (params, ret) = self.call_as(t, false)?;
+        self.exist(&params);
+        Some((params, ret))
+    }
+    /// What is called relies on it that the types of what it takes can exist, so whoever calls it has to see to that.
+    fn exist(&mut self, params: &[Ty]) {
+        params.iter().for_each(|t| self.implied(*t, &mut |s, t, l| s.outlives(t, l)));
     }
     /// With `any`, what it can take with any lifetime stays like that.
     pub fn call_as(&mut self, t: Ty, any: bool) -> Option<(Vec<Ty>, Ty)> {
@@ -762,7 +768,10 @@ impl<'a> Net<'a> {
         if !any {
             self.need(&s.bounds, &all);
         }
-        let l = s.params.iter().map(|t| self.norm(t.put(&all, s.bounds.types))).collect();
+        let l: Vec<Ty> = s.params.iter().map(|t| self.norm(t.put(&all, s.bounds.types))).collect();
+        if !any {
+            self.exist(&l);
+        }
         (l, self.norm(s.ret.put(&all, s.bounds.types)))
     }
     /// What has to hold for something generic with these arguments.
@@ -801,7 +810,14 @@ impl<'a> Net<'a> {
                 chosen.insert(a, new);
             }
         }
-        p.fold(&mut |t| chosen.get(&t).copied())
+        let p = p.fold(&mut |t| chosen.get(&t).copied());
+        // It only has to hold for those with which its types can exist.
+        if let Pred::Trait(t, l) = p {
+            if is_call(t) {
+                self.implied(l[1], &mut |n, t, l| n.know(t, l));
+            }
+        }
+        p
     }
     pub fn prove(&mut self, p: Pred) {
         if self.depth > 12 {
@@ -1014,16 +1030,28 @@ impl<'a> Net<'a> {
         let mut seen: Set<u32> = Set::default();
         seen.insert(from);
         let mut out = vec![(from, Span(0))];
+        // Those that stand for any, but that can't last longer than something here: whoever lasts as long as that is
+        // fine with all of them. So `for<'scope> FnOnce(&'scope Scope<'scope, 'env>)` only asks for `'env`.
+        let mut less = vec![];
         let mut i = 0;
         while i < out.len() {
             let (n, at) = out[i];
             for (m, here) in &self.edges[n as usize] {
+                let at = if at.0 == 0 { *here } else { at };
+                let most = if self.all[*m as usize] && !self.all[from as usize] { self.known.iter().find(|k| k.1 == *m && k.0 != 0 && !self.all[k.0 as usize]) } else { None };
+                if let Some((e, _)) = most {
+                    less.push(*m);
+                    if seen.insert(*e) {
+                        out.push((*e, at));
+                    }
+                }
                 if seen.insert(*m) {
-                    out.push((*m, if at.0 == 0 { *here } else { at }));
+                    out.push((*m, at));
                 }
             }
             i += 1;
         }
+        out.retain(|x| !less.contains(&x.0));
         out
     }
     pub fn is_known(&self, a: u32, b: u32) -> bool {

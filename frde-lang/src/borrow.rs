@@ -42,6 +42,8 @@ struct Check<'a, 'b> {
     /// The types of the locals, with lifetimes.
     tys: Vec<Ty>,
     loans: Vec<Loan>,
+    /// How long what a closure holds itself is there, if this is one that is called through a reference.
+    holds: u32,
     /// How often each local is used, and whether that is only as an argument.
     once: Vec<u8>,
     live: Vec<Option<Vec<Vec<u64>>>>,
@@ -81,7 +83,7 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
     let mut closure = None;
     // What it returns, where that can only be seen from its body.
     let mut ret = None;
-    let mut itself = 0;
+    let (mut itself, mut holds) = (0, 0);
     // What an impl is for is known to exist.
     if let Owner::Impl(i) = func(around.f).owner {
         let it = lives::impl_in(i);
@@ -123,10 +125,10 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
                 tys.push(mine);
             }
         }
-        Of::Closure(c, holds) => {
+        Of::Closure(c, held) => {
             let first = net.edges.len();
             net.guess = true;
-            let held: Vec<Ty> = holds.iter().map(|t| t.fold(&mut |t| match *t {
+            let held: Vec<Ty> = held.iter().map(|t| t.fold(&mut |t| match *t {
                 Kind::Life(n) if n < lives::ANY => Some(net.fresh_own()),
                 _ => (!t.has(LIFE)).then_some(t),
             })).collect();
@@ -149,6 +151,8 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
                 Kind::Ref(m, _) => {
                     let l = net.fresh_own();
                     itself = net.number(l);
+                    let h = net.fresh_own();
+                    holds = net.number(h);
                     mk(Kind::In(l, me.refer(m)))
                 }
                 _ => me,
@@ -166,7 +170,7 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
         // Those that can be called are looked at below.
         tys.push(if can_call(v.ty) { Ty::error() } else { net.fill(v.ty) });
     }
-    let mut c = Check { around, b, tys, loans: vec![], once: vec![0; b.vars.len()], live: vec![], after: vec![], gone: vec![], bits: vec![], words: 0, net: &mut net };
+    let mut c = Check { around, b, tys, loans: vec![], holds, once: vec![0; b.vars.len()], live: vec![], after: vec![], gone: vec![], bits: vec![], words: 0, net: &mut net };
     c.count();
     c.callable(first);
     if let Some((_, ours)) = &mut closure {
@@ -190,7 +194,7 @@ fn look(b: &Body, cx: &mut Infer, of: Of, around: Around) {
         said_of_hidden(c.net, f);
     }
     c.types();
-    let wrong = net_wrong(&mut c, closure, itself);
+    let wrong = net_wrong(&mut c, closure, itself, holds);
     if !wrong {
         c.borrows();
     }
@@ -311,7 +315,7 @@ fn said_of_hidden(net: &mut Net, f: u32) {
 }
 /// Lifetimes that a function says nothing of can't depend on each other. What a closure needs of
 /// them is for those to see to who make it and call it.
-fn net_wrong(c: &mut Check, closure: Option<(u32, Vec<u32>)>, itself: u32) -> bool {
+fn net_wrong(c: &mut Check, closure: Option<(u32, Vec<u32>)>, itself: u32, holds: u32) -> bool {
     let wrong = c.net.wrong();
     let Some((id, ours)) = closure else {
         if odd() && !wrong.is_empty() {
@@ -333,6 +337,9 @@ fn net_wrong(c: &mut Check, closure: Option<(u32, Vec<u32>)>, itself: u32) -> bo
             found.edges.push((named(mk(Kind::Life(a)), &ours), named(mk(Kind::Life(b)), &ours)));
         } else if a == itself && a != 0 && fine(b) {
             found.once = true;
+        } else if a == holds && a != 0 {
+            error(at, "this is borrowed from what the closure holds, and that is gone after it");
+            bad = true;
         } else {
             error(at, "this has to work for any lifetime, but it doesn't");
             bad = true;
@@ -667,12 +674,18 @@ impl Check<'_, '_> {
                 self.net.flow(t, inner, if *m { SAME } else { 1 });
                 // What is borrowed through a reference can't last longer than that.
                 let mut tracked = true;
+                let mut behind = false;
                 for i in (0..q.path.len()).rev() {
                     if q.path[i].0 == Pj::Deref {
                         let t = self.place(Place { local: q.local, path: &q.path[..i] });
                         match *t {
                             Kind::In(l, r) => {
                                 self.net.edge(l, life);
+                                // What a closure holds is gone after its only call, unlike what is behind a reference in it.
+                                if i == 0 && q.local == 1 && self.holds != 0 && !behind {
+                                    self.net.edge(mk(Kind::Life(self.holds)), life);
+                                }
+                                behind = true;
                                 if matches!(*r, Kind::Ref(false, _)) {
                                     tracked = false;
                                     break;
