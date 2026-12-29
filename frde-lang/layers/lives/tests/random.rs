@@ -842,6 +842,10 @@ fn main() {
         for (p, f) in all.iter().zip(&fine) {
             count[p.kind][0] += 1;
             count[p.kind][1] += *f as usize;
+            // To compare two compilers.
+            if *f && std::env::var("FINE").is_ok() {
+                println!("fine {}", p.seed);
+            }
         }
         for (n, w) in said {
             why.entry(w.split(" at /").next().unwrap().split('`').step_by(2).collect::<Vec<_>>().join("..")).or_insert((0, all[n].seed)).0 += 1;

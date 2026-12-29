@@ -162,7 +162,11 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     env.lasting = matches!(of, Whole::Const(_));
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
     let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
-    crate::borrow::check(of, &b, &inner, &mut cx);
+    if crate::lives::new() {
+        crate::tables::check_body(of, &b, &inner, &mut cx);
+    } else {
+        crate::borrow::check(of, &b, &inner, &mut cx);
+    }
     (b, inner)
 }
 /// A constant without a name, such as what `&[1, 2]` refers to.

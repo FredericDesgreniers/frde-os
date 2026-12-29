@@ -67,13 +67,7 @@ enum Of<'a> {
     Closure(u32, &'a [Ty]),
 }
 
-/// What has a body of its own.
-#[derive(Clone, Copy)]
-pub enum Whole {
-    Fn(u32),
-    /// Or a static.
-    Const(u32),
-}
+pub use frde_lives::Whole;
 /// Checks a function or constant, and the closures in it.
 pub fn check(it: Whole, b: &Body, inner: &[(u32, Body)], cx: &mut Infer) {
     look(b, cx, Of::Whole, Around { it, inner });
@@ -235,7 +229,7 @@ pub fn check_impl(i: u32) {
         }
         let b = lives::trait_bounds(t);
         // That it has the trait is what is said here.
-        let asks = lives::Bounds { types: b.types, lives: vec![], preds: lives::supers(t).to_vec(), outlives: b.outlives.clone() };
+        let asks = lives::Bounds { types: b.types, lives: vec![], preds: lives::supers(t).to_vec(), outlives: b.outlives.clone(), numbers: vec![] };
         net.need(&asks, &args);
         for (x, ..) in &impl_(i).types {
             // Whoever is given one counts on it that it can exist, for any lifetimes of its own that the trait allows.
@@ -283,6 +277,7 @@ pub fn check_impl(i: u32) {
             lives: [&it.bounds.lives[..], &said.bounds.lives[inner..]].concat(),
             preds: it.bounds.preds.iter().copied().chain(said.bounds.preds[lives::trait_bounds(t).preds.len()..].iter().map(|p| put_pred(*p, &all, said.bounds.types))).collect(),
             outlives: it.bounds.outlives.iter().copied().chain(said.bounds.outlives.iter().map(|(a, b)| (put(*a), put(*b)))).collect(),
+            numbers: vec![],
         };
         // What the trait's function says of what it's generic over is all that is known of that.
         let plain: Vec<Ty> = all.iter().map(|t| t.erase()).collect();

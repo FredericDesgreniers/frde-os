@@ -25,7 +25,7 @@ pub fn new() -> bool {
 
 pub use frde_lives::Bounds;
 fn bounds(types: usize, l: Lives, preds: Vec<Pred>) -> Bounds {
-    Bounds { types, lives: l.names.into_inner(), preds, outlives: l.outlives.into_inner() }
+    Bounds { types, lives: l.names.into_inner(), preds, outlives: l.outlives.into_inner(), numbers: vec![] }
 }
 
 // ---- Structs and enums ----
@@ -255,7 +255,9 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
             let lives = l.names.borrow().iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n))).collect::<Vec<_>>();
             let me = mk(Kind::Proj(t, name, list(&[it.generics.identity(), &lives[..]].concat())));
             a.ast.bounds.iter().for_each(|b| s.bound(b, me, &mut out));
-            if a.ast.lasts.contains(&kw::static_life) {
+            if new() {
+                a.ast.lasts.iter().for_each(|n| l.outlives.borrow_mut().push((me, l.life(Some(*n), it.name.span))));
+            } else if a.ast.lasts.contains(&kw::static_life) {
                 l.outlives.borrow_mut().push((me, fixed()));
             }
         }
@@ -357,7 +359,7 @@ pub fn const_ty(c: u32) -> Ty {
 
 /// What is said of what is around a constant.
 pub fn const_bounds(c: u32) -> &'static Bounds {
-    static NONE: Bounds = Bounds { types: 0, lives: vec![], preds: vec![], outlives: vec![] };
+    static NONE: Bounds = Bounds { types: 0, lives: vec![], preds: vec![], outlives: vec![], numbers: vec![] };
     match konst(c).owner {
         Owner::Impl(i) => &impl_in(i).bounds,
         Owner::Trait(t) => trait_bounds(t),

@@ -402,6 +402,15 @@ impl Ty {
             _ => (!t.has(FOR)).then_some(t),
         })
     }
+    /// Whether it has a lifetime of a `for<..>` around it, without which it says nothing.
+    pub fn loose(self) -> bool {
+        let mut loose = false;
+        self.at_depth(0, &mut |t, depth| {
+            loose |= matches!(*t, Kind::At(Life::Any(d, _)) if d >= depth);
+            (!t.has(FOR)).then_some(t)
+        });
+        loose
+    }
     /// The type with every part changed by `f`, which is also told how many `for<..>` there are around it in here.
     pub fn at_depth(self, depth: u16, f: &mut dyn FnMut(Ty, u16) -> Option<Ty>) -> Ty {
         if let Some(t) = f(self, depth) {
