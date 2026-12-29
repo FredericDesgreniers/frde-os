@@ -481,17 +481,3 @@ fn random_c() {
 fn random_d() {
     random(120..160);
 }
-
-/// Pictures to look at: `SHOTS=folder cargo test -p fos-sim --test panes shots`.
-#[test]
-fn shots() {
-    let Ok(folder) = std::env::var("SHOTS") else { return };
-    let layout = json!({"row": ["A", {"column": ["Game", "B"]}], "sizes": [3, 2]});
-    for (name, size, layout, theme) in [("split", BIG, layout.clone(), "dark"), ("light", BIG, json!({"row": ["A", null]}), "light"), ("phone", (390, 844), layout, "dark")] {
-        let mut d = Desk::with(size, layout);
-        d.does(json!({"do": "theme.set", "name": theme}));
-        d.shell.hover(Some((size.0 / 2 + 128, 300)));
-        let photo = fos_sim::photo::snap(&mut d.shell, d.rt.state(), (size.0, size.1, 1), None, &mut d.fonts);
-        std::fs::write(format!("{folder}/{name}.png"), photo.png()).unwrap();
-    }
-}
