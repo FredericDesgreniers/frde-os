@@ -114,8 +114,11 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         "timers_in_total": state.timers.len(),
         "views": state.views.keys().collect::<Vec<_>>(),
         "actions": actions,
-        "can_install": library.iter().filter(|a| !state.views.contains_key(a.name))
-            .map(|a| json!({"name": a.name, "about": a.about})).collect::<Vec<_>>(),
+        "can_install": library.iter().filter_map(|a| match state.views.get(a.name) {
+            None => Some(json!({"name": a.name, "about": a.about})),
+            Some(v) if v.newer => Some(json!({"name": a.name, "about": "it's installed, but this is a newer version. Installing it replaces the code there, so only when the person wants it"})),
+            Some(_) => None,
+        }).collect::<Vec<_>>(),
         "open_view": open_view,
         "open_app": app,
         "open_view_tree": tree.map(|t| match t.to_string().len() {

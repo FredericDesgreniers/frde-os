@@ -2,6 +2,8 @@
 //! app: its code is in the log, and an agent can change it. So a machine keeps
 //! the ones it has, also in a build that no longer offers them.
 
+use crate::state::View;
+
 /// Its code, which starts with a line that says what it is:
 /// `// Calendar: what's on in the next 30 days`
 #[derive(Clone, Copy, Debug)]
@@ -30,5 +32,16 @@ impl Extension {
         let (line, _) = code.split_at(end);
         let (name, about) = line.split_at(colon);
         Extension { name: name.split_at(3).1, about: about.split_at(2).1, code }
+    }
+
+    /// Tells versions apart (FNV-1a).
+    pub(crate) fn version(&self) -> u64 {
+        self.code.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+    }
+
+    /// Whether this app was once installed from here, and isn't one that someone made themselves with
+    /// the same name. Before versions were kept, only its first line says so.
+    pub(crate) fn made(&self, view: &View) -> bool {
+        view.offered != 0 || view.code.strip_prefix("// ").and_then(|c| c.strip_prefix(self.name)).is_some_and(|c| c.starts_with(": "))
     }
 }

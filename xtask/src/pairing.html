@@ -6,11 +6,14 @@
   #pairing li + li { margin-top: 6px; }
   #pairing b { color: #fff; }
   #pairing input { box-sizing: border-box; width: 100%; padding: 12px; border: 1px solid #ffffff2e; border-radius: 10px; background: #0b0c0e; color: #fff; font: 16px system-ui, sans-serif; }
+  #pairing label { display: block; margin: 12px 0; font-size: 14px; }
+  #pairing label[hidden] { display: none; }
+  #pairing label input { margin-top: 6px; }
   #pairing small { display: block; margin: 12px 0; color: #9a9ea6; font-size: 13px; }
   #pairing button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: #ffffff1a; color: #fff; font: inherit; }
   #pairing button[value=go] { background: #fff; color: #111; font-weight: 600; }
   #pairing button:disabled { opacity: .5; }
-  #pairing p, #pairing.overheard :is(ul, ol, input, small, [value=go]) { display: none; }
+  #pairing p, #pairing.overheard :is(ul, ol, input, label, small, [value=go]) { display: none; }
   #pairing.overheard p { display: block; }
   #pairing .row { display: flex; gap: 8px; justify-content: flex-end; }
   #pairing ul { list-style: none; margin: 12px 0; padding: 0; }
@@ -27,9 +30,12 @@
     <ol>
       <li>In T3 Code, on your phone or computer, open <b>Settings</b>, then <b>Sharing &amp; access</b>.</li>
       <li>Press <b>New pairing link</b>, then <b>Create link</b>. As its address, choose <b>T3 Connect</b> if it's there.</li>
-      <li>Press <b>Copy link</b>, and paste it here:</li>
+      <li>Press <b>Copy link</b>, and paste it here. Only the code is fine too:</li>
     </ol>
-    <input inputmode="url" aria-label="Pairing link" placeholder="Paste the pairing link" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <input inputmode="url" aria-label="Pairing link or code" placeholder="Pairing link or code" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" required>
+    <label hidden>Its address, if that isn't the computer that runs this system:
+      <input inputmode="url" placeholder="laptop.example.ts.net" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    </label>
     <output></output>
     <small>T3 Code's agents can run anything on that computer. Whoever can use this system, and whatever fools its agent, can then tell them what to do. The link works once and isn't shown to this system.</small>
     <p>This page isn't encrypted, so someone on your network could read a pairing link that you paste here. Open the page over Tailscale or on the computer itself. Or type this there: <b>./os connect t3 &lt;the link&gt;</b></p>
@@ -40,7 +46,7 @@
 // Connecting a computer with T3 Code. Every page that shows the machine has this. It has a
 // connection of its own, and hears what is pasted before the page does. A function, so that the page's own names stay its own.
 (() => {
-const dialog = document.querySelector("#pairing"), link = dialog.querySelector("input"), said = dialog.querySelector("output"), go = dialog.querySelector("[value=go]");
+const dialog = document.querySelector("#pairing"), link = dialog.querySelector("input"), where = dialog.querySelector("label"), at = where.querySelector("input"), said = dialog.querySelector("output"), go = dialog.querySelector("[value=go]");
 let socket;
 function connect() {
   socket = new WebSocket(new URL("pairing", location.href).href.replace(/^http/, "ws"));
@@ -58,8 +64,8 @@ const change = what => {
 let isPrivate = false;
 function pairing(news) {
   if ("private" in news) { isPrivate = news.private; dialog.className = isPrivate ? "" : "overheard"; return; }
-  if (news.ask && !dialog.open) { document.activeElement?.blur(); say(""); link.value = ""; go.disabled = false; dialog.showModal(); }
-  if (news.said) { say(news.said, news.bad); go.disabled = false; if (!news.bad) link.value = ""; }
+  if (news.ask && !dialog.open) { document.activeElement?.blur(); say(""); link.value = at.value = ""; ask(); go.disabled = false; dialog.showModal(); }
+  if (news.said) { say(news.said, news.bad); go.disabled = false; if (!news.bad) { link.value = at.value = ""; ask(); } }
   dialog.querySelector("ul").replaceChildren(...news.computers.map(name => {
     const li = document.createElement("li"), end = document.createElement("button");
     end.type = "button";
@@ -70,8 +76,10 @@ function pairing(news) {
     return li;
   }));
 }
-dialog.querySelector("form").onsubmit = e => { e.preventDefault(); change({ link: link.value }); };
+dialog.querySelector("form").onsubmit = e => { e.preventDefault(); change(where.hidden ? { link: link.value } : { link: link.value, at: at.value }); };
 dialog.querySelector("[value=close]").onclick = () => dialog.close();
+// A code alone doesn't say which computer it's for.
+const ask = () => { where.hidden = !link.value.trim() || link.value.includes(":"); };
 // <links>
 // The pairing link in a text, or nothing. The part between these marks is also run by our tests.
 const isLink = word => {
@@ -85,11 +93,11 @@ function kept(text) {
   const found = findLink(text);
   if (!found) return false;
   pairing({ ask: true, computers: [] });
-  if (isPrivate) { link.value = found; if (socket.readyState === 1) socket.send("{}"); }
+  if (isPrivate) { link.value = found; ask(); if (socket.readyState === 1) socket.send("{}"); }
   return true;
 }
 // Nothing of a key stays behind.
-dialog.onclose = () => link.value = "";
+dialog.onclose = () => { link.value = at.value = ""; ask(); };
 
 // All of these come first here, on their way to the page.
 const inside = e => dialog.open && dialog.contains(e.target);
@@ -100,7 +108,7 @@ addEventListener("paste", e => {
 }, true);
 // Keyboards on phones can put it in the page's field by themselves. That field holds a space when it's empty.
 for (const type of ["input", "compositionend"]) addEventListener(type, e => {
-  if (inside(e)) return e.stopImmediatePropagation();
+  if (inside(e)) { ask(); return e.stopImmediatePropagation(); }
   if (e.isComposing || !kept(e.target.value ?? "")) return;
   e.target.value = " ";
   if (type === "input") e.stopImmediatePropagation();
