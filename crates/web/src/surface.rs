@@ -15,6 +15,8 @@ const HEIGHTS: (i32, i32) = (320, 2880);
 const SHARPEST: i32 = 9_000_000;
 /// The page hears no more often what is on the screen, because putting that together takes time.
 const WORDS_MS: u64 = 250;
+/// And while the page moves, because then all of it is new each time.
+const MOVING_WORDS_MS: u64 = 1000;
 
 /// The model that the website's server asks.
 #[derive(FromJson)]
@@ -120,7 +122,8 @@ impl Surface {
     pub fn take_words(&mut self, up: u64) -> (Option<Vec<Read>>, Option<usize>) {
         let depth = self.shell.depth();
         let deeper = (core::mem::replace(&mut self.depth, depth) != depth).then_some(depth);
-        if !self.unread || up < self.worded.saturating_add(WORDS_MS) {
+        let wait = if self.shell.scrolls_now() { MOVING_WORDS_MS } else { WORDS_MS };
+        if !self.unread || up < self.worded.saturating_add(wait) {
             return (None, deeper);
         }
         (self.unread, self.worded) = (false, up);
@@ -173,8 +176,8 @@ impl Surface {
 
     /// Take what the person did. Everything else that happens isn't for here.
     pub fn input(&mut self, event: Event, state: &State) -> Option<Intent> {
-        // The shell finds out by itself what a pointer changes.
-        self.dirty |= !matches!(event, Event::Hover(..));
+        // The shell finds out by itself what a pointer changes, and what moves. Laying out a long page again takes longer than one picture.
+        self.dirty |= !matches!(event, Event::Hover(..) | Event::Pan(..) | Event::Wheel(..) | Event::Fling(..));
         let (w, h) = self.size;
         let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
         match event {
@@ -204,6 +207,14 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.pan(x, y, dx, dy);
             }
+            Event::Wheel(x, y, dx, dy) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.wheel(x, y, dx, dy);
+            }
+            Event::Fling(x, y, vx, vy) => {
+                let (x, y) = on_screen(x, y);
+                self.shell.fling(x, y, vx, vy);
+            }
             Event::Zoom(x, y, by) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.zoom(x, y, by);
@@ -219,10 +230,10 @@ impl Surface {
         None
     }
 
-    /// Draw what is new, and say which part of the picture that is, in pixels. `beat`
+    /// Draw what is new, and say which parts of the picture that is, in pixels. `beat`
     /// changes when apps may look different though the state is the same, and
     /// comes with whether the shell found something to show in the past.
-    pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Option<Rect> {
+    pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Vec<Rect> {
         self.dirty |= found || (state.showed, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
         if self.dirty {
             (self.seen, self.said, self.asked) = ((state.showed, beat), status.saying.map(String::from), status.asks);
@@ -238,19 +249,20 @@ impl Surface {
         let ((w, h), n) = (self.size, self.scale());
         self.frame.resize((w * h * n * n) as usize, 0);
         let mut canvas = Canvas::sharp(&mut self.frame, w, h, (w * n) as usize, n);
-        let drawn = if self.dirty || now / 1000 != self.drawn_second {
+        let drawn = if self.dirty || now / 1000 != self.drawn_second && !self.shell.scrolls_now() {
             (self.dirty, self.drawn_second) = (false, now / 1000);
             self.shell.draw(state, now, status, &mut canvas, &mut self.fonts)
         } else if moved {
             self.shell.draw_moved(state, &mut canvas, &mut self.fonts)
         } else {
-            Rect::default()
+            Default::default()
         };
+        let drawn: Vec<Rect> = drawn.iter().filter(|r| !r.is_empty()).map(|r| r.times(n)).collect();
         self.unread |= !drawn.is_empty();
         if drawn.is_empty() {
             // Between pictures, because the first one shouldn't have to wait for this.
             self.fonts.warm(n);
         }
-        (!drawn.is_empty()).then(|| drawn.times(n))
+        drawn
     }
 }

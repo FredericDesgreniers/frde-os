@@ -255,6 +255,9 @@ The page fills the screen, and the agent is a layer on top of it.
   the agent said is still in the conversation. A step of the tour is gone until the next one, and a question stays until it's answered.
 - The way back is at the top left: to Home, or to Files from a file. Esc only puts things away
   that lie on top, and never leaves a page. A page remembers how far it was scrolled.
+- Scrolling follows a finger or a touchpad at once, and goes on when a finger lets go. The wheel of a mouse and
+  the keys glide. One movement stays with the box or the page it began on, until the hand rests for 0.3 seconds
+  or is somewhere else. When something comes or goes further up in an app, the words you're reading stay where they are.
 - A page comes in from a little below while the one before it fades, and going back comes from
   above. What the agent just made or changed glows. If you asked your system for less motion,
   everything in a browser only fades. Your browser's Back does the same as the way back.

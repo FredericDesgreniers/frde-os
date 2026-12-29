@@ -43,7 +43,7 @@ impl Page {
         self.up += 16;
         let (now, up) = (NOW + self.up, self.up);
         let out = self.m().step(now, up)?;
-        if let Some(r) = out.drawn {
+        for r in out.drawn {
             let (frame, w) = self.m().frame();
             assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= frame.len() as i32 / w);
         }
@@ -439,6 +439,8 @@ fn number(e: &Event) -> usize {
         Event::Stand(..) => 24,
         Event::Zoom(..) => 25,
         Event::Rejoin => 26,
+        Event::Wheel(..) => 27,
+        Event::Fling(..) => 28,
     }
 }
 
@@ -446,7 +448,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 27], 0);
+    let (mut sent, mut moved) = ([0; 29], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let parts: Vec<_> = (0..6).map(|n| s.spawn(move || hostile_page(2 * n..2 * n + 2))).collect();
@@ -470,8 +472,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 27], u32) {
-    let (mut sent, mut moved) = ([0; 27], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 29], u32) {
+    let (mut sent, mut moved) = ([0; 29], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -524,7 +526,12 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 27], u32) {
                         p.step().unwrap();
                         moved += before.zip(across(&mut p)).is_some_and(|(a, b)| a != b) as u32;
                     }
-                    Event::Pan(any(&mut rng), any(&mut rng), any(&mut rng), any(&mut rng))
+                    let [x, y, dx, dy] = [0; 4].map(|_| any(&mut rng));
+                    match rng.below(3) {
+                        0 => Event::Pan(x, y, dx, dy),
+                        1 => Event::Wheel(x, y, dx, dy),
+                        _ => Event::Fling(x, y, dx, dy),
+                    }
                 }
                 2 => Event::Size(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
@@ -732,7 +739,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
             p.b.event(now, Event::Key(key.into()), b"").unwrap();
             p.b.event(now, Event::Click(x, y), b"").unwrap();
             p.up += 16;
-            drawn += p.b.step(now, p.up).unwrap().drawn.is_some() as u32;
+            drawn += p.b.step(now, p.up).unwrap().drawn.len().min(1) as u32;
         }
         // Sometimes the machine hears what came of it, and answers.
         if rng.below(3) == 0 {
