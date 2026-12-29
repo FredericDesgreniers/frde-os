@@ -42,7 +42,20 @@ unsafe fn done<T>(p: *mut u8) { crate::ptr::drop_in_place(p as *mut T); SYSTEM.d
 unsafe fn nothing(_: *mut u8) {}
 impl<T> LocalKey<T> {
     pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0) } }
+    #[inline]
     fn get_ref(&self) -> Option<*const T> {
+        let id = self.id.load(Acquire);
+        if id != 0 {
+            unsafe {
+                let me = own();
+                if id <= (*me).room { let at = (*(*me).values.add(id - 1)).at; if !at.is_null() { return Some(at as *const T) } }
+            }
+        }
+        self.make_ref()
+    }
+    #[cold]
+    #[inline(never)]
+    fn make_ref(&self) -> Option<*const T> {
         let mut id = self.id.load(Acquire);
         if id == 0 {
             let new = KEYS.fetch_add(1, SeqCst) + 1;

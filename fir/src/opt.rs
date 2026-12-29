@@ -1238,6 +1238,7 @@ pub fn settle(f: &mut Func) {
         }
         f.blocks[b].all = new;
     }
+    crate::loops::hold(f);
 }
 
 /// Dividing by a number that is known takes a multiplication by a part of a power of two, which is much

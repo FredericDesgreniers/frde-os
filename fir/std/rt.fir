@@ -84,13 +84,41 @@ fn unlock() { LOCK.store(false, crate::sync::atomic::Ordering::Release); }
 #[inline]
 fn class(l: Layout) -> usize { let n = if l.size() > l.align() { l.size() } else { l.align() }.max(16); 60 - (n - 1).leading_zeros() as usize }
 unsafe fn map(n: usize) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, 0x22, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
+/// How much is asked of Linux for this much: one of a few sizes, so that what is given back fits the next one.
+fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
+/// Large blocks that were given back lately. Getting them from Linux again would take longer than using them.
+static mut KEPT: [(usize, usize); 16] = [(0, 0); 16];
+static mut NEXT: usize = 0;
+const MOST_KEPT: usize = 1 << 25;
+#[cold]
+unsafe fn take_large(n: usize) -> *mut u8 {
+    let n = large(n);
+    if n <= MOST_KEPT {
+        lock();
+        for k in &mut KEPT { if k.1 == n { let p = k.0; *k = (0, 0); unlock(); return p as *mut u8 } }
+        unlock();
+    }
+    map(n)
+}
+#[cold]
+unsafe fn give_large(p: *mut u8, n: usize) {
+    let mut old = (p as usize, large(n));
+    if old.1 <= MOST_KEPT {
+        lock();
+        let k = &mut KEPT[NEXT % 16];
+        NEXT = NEXT.wrapping_add(1);
+        crate::mem::swap(k, &mut old);
+        unlock();
+    }
+    if old.1 != 0 { x86_syscall(11, old.0 as u64, old.1 as u64, 0, 0, 0, 0); }
+}
 #[default_allocator]
 pub static SYSTEM: System = System;
 unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let c = class(l);
-        if c >= 12 { return map(l.size().next_multiple_of(4096)) }
+        if c >= 12 { return take_large(l.size()) }
         let pool = crate::thread::pool();
         let p = pool.lists[c];
         if p.is_null() { return pool.fill(c) }
@@ -101,7 +129,7 @@ unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let c = class(l);
-        if c >= 12 { x86_syscall(11, p as usize as u64, l.size().next_multiple_of(4096) as u64, 0, 0, 0, 0); return }
+        if c >= 12 { return give_large(p, l.size()) }
         let pool = crate::thread::pool();
         (*(p as *mut Free)).next = pool.lists[c];
         pool.lists[c] = p as *mut Free;
@@ -111,12 +139,17 @@ unsafe impl GlobalAlloc for System {
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let new = Layout::from_size_align_unchecked(n, l.align());
         if class(l) == class(new) && class(l) < 12 { return p }
-        if class(l) >= 12 && class(new) >= 12 { let r = x86_syscall(25, p as usize as u64, l.size().next_multiple_of(4096) as u64, n.next_multiple_of(4096) as u64, 1, 0, 0); return if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
+        if class(l) >= 12 && class(new) >= 12 { 
+            let (had, new) = (large(l.size()), large(n));
+            if had == new { return p }
+            // Copying what isn't much is quicker than asking Linux to move it.
+            if new > 1 << 20 { let r = x86_syscall(25, p as usize as u64, had as u64, new as u64, 1, 0, 0); return if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
+        }
         let q = self.alloc(new);
         if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); self.dealloc(p, l); }
         q
     }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { let p = self.alloc(l); if !p.is_null() && class(l) < 12 { p.write_bytes(0, l.size()); } p }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= 12 { return map(large(l.size())) } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
 fn on_panic(i: &PanicInfo) -> ! { crate::io::eprint_args(format_args!("panicked at {}:{}:\n{}\n", i.file, i.line, i.message)); exit(101) }
@@ -228,7 +261,9 @@ unsafe fn mem_move(to: *mut u8, from: *const u8, n: usize) {
         if (to as usize).wrapping_sub(from as usize) >= n {
             let (c, d) = (word(from, n - 16), word(from, n - 8));
             let mut o = 0;
-            if n >= 1024 { i::x86_rep_movs(to, from, n); return }
+            // The processor is quick with much at once, but not if the one is right behind the other.
+            if n >= 1024 && (from as usize).wrapping_sub(to as usize) >= 64 { i::x86_rep_movs(to, from, n); return }
+            while i::sub_wrap(n, o) > 64 { i::copy_apart(from.add(o) as *const [u8; 64], to.add(o) as *mut [u8; 64], 1); o = i::add_wrap(o, 64); }
             while i::sub_wrap(n, o) > 16 { i::copy_apart(from.add(o) as *const [u8; 16], to.add(o) as *mut [u8; 16], 1); o = i::add_wrap(o, 16); }
             put_word(to, n - 16, c); put_word(to, n - 8, d);
         } else {

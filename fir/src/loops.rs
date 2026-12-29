@@ -498,3 +498,48 @@ pub fn sound(f: &Func) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Large numbers take a step of their own each time. Those that a loop needs are put in registers before it.
+pub fn hold(f: &mut Func) {
+    let large = |f: &Func, v: V| f.t(v) == T::I64 && f.as_int(v).is_some_and(|n| i32::try_from(n).is_err() && u32::try_from(n).is_err());
+    let plain = |op: Op| matches!(op, Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Store(..) | Op::Over(..) | Op::Spills(..));
+    let mut any = false;
+    for i in f.blocks.iter().flat_map(|b| &b.all).filter(|i| plain(f.op(**i))) {
+        f.uses(*i, &mut |v| any |= large(f, v));
+    }
+    if !any {
+        return;
+    }
+    let over = Over::new(f);
+    let mut left = 6;
+    for l in loops(f, &over).iter().rev() {
+        // The outer ones come first, and then nothing is left for the inner ones.
+        let blocks: Vec<B> = over.order.iter().copied().filter(|b| l.inside[*b as usize]).collect();
+        let calls = |b: B| f.blocks[b as usize].all.iter().any(|i| matches!(f.op(*i), Op::Call(_)));
+        if l.head == 0 || blocks.iter().any(|b| calls(*b) && !f.blocks[*b as usize].cold) {
+            continue;
+        }
+        let mut held: Map<V, V> = Map::default();
+        let mut list = vec![];
+        for b in &blocks {
+            for i in &f.blocks[*b as usize].all {
+                if plain(f.op(*i)) {
+                    f.uses(*i, &mut |v| if large(f, v) && !list.contains(&v) { list.push(v) });
+                }
+            }
+        }
+        list.truncate(left);
+        left -= list.len();
+        let to = over.parent[l.head as usize] as usize;
+        for v in list {
+            let h = f.add(Op::Hide(v), T::I64);
+            f.blocks[to].all.insert(0, h);
+            held.insert(v, h);
+        }
+        for i in blocks.iter().flat_map(|b| f.blocks[*b as usize].all.clone()).collect::<Vec<_>>() {
+            if plain(f.op(i)) {
+                f.change(i, &mut |v| if let Some(h) = held.get(v) { *v = *h });
+            }
+        }
+    }
+}

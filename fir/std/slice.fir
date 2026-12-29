@@ -141,7 +141,16 @@ impl<T> [T] {
     pub fn rotate_right(&mut self, k: usize) { let n = self.len(); assert!(k <= n); self.rotate_left(n - k); }
     pub fn to_vec(&self) -> Vec<T> where T: Clone { let mut v = Vec::with_capacity(self.len()); v.extend_from_slice(self); v }
     pub fn into_vec(self: Box<[T]>) -> Vec<T> { let n = self.len(); let p = Box::into_raw(self) as *mut T; unsafe { Vec::from_raw_parts(p, n, n) } }
-    pub fn repeat(&self, n: usize) -> Vec<T> where T: Copy { let mut v = Vec::with_capacity(self.len() * n); for _ in 0..n { v.extend_from_slice(self); } v }
+    pub fn repeat(&self, n: usize) -> Vec<T> where T: Copy {
+        let all = self.len() * n;
+        let mut v = Vec::with_capacity(all);
+        if all == 0 { return v }
+        v.extend_from_slice(self);
+        // Twice as much each time.
+        // SAFETY: there is room for all, and what is copied was written before.
+        while v.len() < all { let had = v.len(); let more = had.min(all - had); unsafe { crate::ptr::copy_nonoverlapping(v.as_ptr(), v.as_mut_ptr().add(had), more); v.set_len(had + more); } }
+        v
+    }
     pub fn concat<Item: ?Sized>(&self) -> <[T] as Concat<Item>>::Output where [T]: Concat<Item> { Concat::concat(self) }
     pub fn join<S>(&self, by: S) -> <[T] as Join<S>>::Output where [T]: Join<S> { Join::join(self, by) }
     pub fn is_sorted(&self) -> bool where T: PartialOrd { self.windows(2).all(|w| w[0] <= w[1]) }
@@ -156,7 +165,13 @@ impl<T> [T] {
     pub fn select_nth_unstable(&mut self, n: usize) -> (&mut [T], &mut T, &mut [T]) where T: Ord { self.sort(); let (a, b) = self.split_at_mut(n); let (m, b) = b.split_first_mut().unwrap(); (a, m, b) }
 }
 impl [u8] {
-    pub fn is_ascii(&self) -> bool { self.iter().all(|b| *b < 128) }
+    pub fn is_ascii(&self) -> bool {
+        let (n, mut i) = (self.len(), 0usize);
+        // SAFETY: there are eight more.
+        while n - i >= 8 { if unsafe { crate::intrinsics::read(self.as_ptr().add(i) as *const u64) } & 0x8080808080808080 != 0 { return false } i += 8; }
+        while i < n { if self[i] >= 128 { return false } i += 1; }
+        true
+    }
     pub fn eq_ignore_ascii_case(&self, o: &[u8]) -> bool { self.len() == o.len() && self.iter().zip(o).all(|(a, b)| a.eq_ignore_ascii_case(b)) }
     pub fn to_ascii_lowercase(&self) -> Vec<u8> { self.iter().map(|b| b.to_ascii_lowercase()).collect() }
     pub fn to_ascii_uppercase(&self) -> Vec<u8> { self.iter().map(|b| b.to_ascii_uppercase()).collect() }
