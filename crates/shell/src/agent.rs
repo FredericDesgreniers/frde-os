@@ -24,6 +24,9 @@ pub const PACE: i64 = 70;
 const FADE: i64 = 90;
 /// How fast other words take the place of those in the bubble.
 const SWAP_MS: i64 = 60;
+/// A finger that took the bubble down this far puts it away, and this far down it can't be seen.
+const AWAY: i32 = 24;
+const SUNK: i32 = 96;
 /// Lines that the bubble has room for.
 const SAID: usize = 5;
 /// How long the hint stays before the pill makes room for a game.
@@ -57,6 +60,11 @@ pub struct Agent {
     strip_at: Rect,
     /// How far the bubble is above the middle of the pill, as far as it has come in.
     over: i32,
+    /// How far a finger pulls it down, and whether one still does.
+    sunk: Ease,
+    held: bool,
+    /// How an answer began that was put away while it was still coming.
+    waved: Option<String>,
     kind: u32,
     /// What it's saying while its answer is still coming.
     saying: Option<ChatItem>,
@@ -252,6 +260,11 @@ pub enum Touch {
     Offer(Offer),
 }
 
+/// Whether this is what was put away, or more of it.
+fn goes_on(waved: &Option<String>, text: &str) -> bool {
+    waved.as_ref().is_some_and(|w| text.starts_with(w.as_str()))
+}
+
 /// Two that say the same are two.
 fn about(item: &ChatItem) -> String {
     format!("{} {}", item.at, item.text)
@@ -325,6 +338,9 @@ impl Agent {
             strip: Ease::default(),
             strip_at: Rect::default(),
             over: 0,
+            sunk: Ease::default(),
+            held: false,
+            waved: None,
             kind: 0,
             saying: None,
             asked: None,
@@ -382,6 +398,39 @@ impl Agent {
         }
     }
 
+    /// What the bubble says, if it's there: the same words give the same.
+    pub fn told(&self) -> Option<(&str, bool)> {
+        (self.bubble.target() > 0 && !self.open).then_some((&self.problem, !self.words.hint.is_empty()))
+    }
+
+    /// A finger pulls the bubble along, but never up from where it stands.
+    pub fn sink(&mut self, by: i32) {
+        self.held = true;
+        let now = self.sunk.target();
+        self.sunk = Ease::rest(now.saturating_add(by).clamp(0, 9999));
+    }
+
+    /// The finger let go of it. True if that was far enough down to put it away. If not, it comes back.
+    pub fn let_go(&mut self) -> bool {
+        core::mem::take(&mut self.held) && self.sunk.target() >= AWAY
+    }
+
+    /// Put away what the agent says, also the rest of it if it's still coming.
+    pub fn wave_off(&mut self) {
+        self.asked = None;
+        if let Some(saying) = self.above_pill() {
+            self.waved = Some(saying.text.clone());
+            self.read();
+        } else {
+            self.hush();
+        }
+    }
+
+    /// What it's saying now, unless that was put away. The conversation has it either way.
+    fn above_pill(&self) -> Option<&ChatItem> {
+        self.saying.as_ref().filter(|s| !goes_on(&self.waved, &s.text))
+    }
+
     /// The person went on, so only a problem still has to be read.
     pub fn read(&mut self) {
         if self.said_ms != u64::MAX {
@@ -410,6 +459,11 @@ impl Agent {
             return;
         };
         self.asked = None;
+        // Something else can come in between, such as a timer.
+        if item.from == Chat::Agent && goes_on(&self.waved, &item.text) {
+            self.waved = None;
+            return;
+        }
         self.said_ms = match item.from {
             // A problem stays until you've done something about it.
             Chat::Error => u64::MAX,
@@ -423,7 +477,7 @@ impl Agent {
     /// layer looks different now.
     pub fn step(&mut self, ms: u64, playing: bool, calm: bool) -> bool {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
-        let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
+        let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.sunk, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.h, PACE) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
         for scroll in [&mut self.scroll, &mut self.strip] {
             moved |= if calm { scroll.arrive() } else { scroll.step(ms, crate::GLIDE_MS) };
         }
@@ -596,7 +650,7 @@ impl Agent {
             }
         } else if self.bubble.target() > 0 {
             let words = self.words.said.iter().chain(&self.words.hint).cloned().collect::<Vec<_>>().join(" ");
-            out.push((if self.saying.is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
+            out.push((if self.above_pill().is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
         }
         out
     }
@@ -695,9 +749,11 @@ impl Agent {
         let pill_w = PILL_W.min(full.w - 32);
         let most = pill_w - 36;
         if state.turns.is_empty() {
-            self.asked = None;
+            (self.asked, self.waved) = (None, None);
         }
-        let said = self.saying.as_ref().or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
+        let saying = self.saying.as_ref().filter(|s| !goes_on(&self.waved, &s.text));
+        let answers = saying.is_some();
+        let said = saying.or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
         let (text, color) = match (talk.notice, said) {
             (Some(n), _) => (Some(n.into()), t.warn),
             (_, Some(item)) => {
@@ -716,6 +772,12 @@ impl Agent {
         // It waits until the words of the conversation are gone.
         let shown = shown && self.opened.get() < 96 && !talk.fading;
         self.bubble.aim(if shown { 256 } else { 0 });
+        // What was put away fades where the finger left it. Anything else goes back to its place.
+        if self.bubble.get() == 0 {
+            self.sunk = Ease::default();
+        } else if shown && !self.held {
+            self.sunk.aim(0);
+        }
         // Undo sits beside what was said.
         let undo_w = undo_width(fonts);
         // More of an answer that was already coming.
@@ -723,9 +785,9 @@ impl Agent {
         // While it fades, it keeps what it had.
         if shown {
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
-            let mut lines = text.map_or(Vec::new(), |n| if self.saying.is_some() { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
+            let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
             if lines.len() > SAID {
-                if self.saying.is_some() {
+                if answers {
                     // The newest words are the ones to read.
                     lines.drain(..lines.len() - SAID);
                     lines[0].insert(0, '…');
@@ -739,9 +801,9 @@ impl Agent {
             self.words = Words { said: lines, color, undo: turn, problem: self.said_is_problem(talk, said), hint: hint.map_or(Vec::new(), |(h, _)| wrap_well(fonts, body, h, most, true)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
             // Other words come in softly, but not each of an answer that is still coming.
-            let kind = 1 + if self.saying.is_some() { 1 } else { color << 2 | hint.is_some() as u32 };
+            let kind = 1 + if answers { 1 } else { color << 2 | hint.is_some() as u32 };
             let before = core::mem::replace(&mut self.kind, kind);
-            streams = before == kind && self.saying.is_some();
+            streams = before == kind && answers;
             if before != kind {
                 self.swap = Ease::rest(0);
                 self.swap.aim(256);
@@ -789,7 +851,8 @@ impl Agent {
         self.bubble_w.clamp(0, full.w - 32);
         // First the page makes room, then the bubble comes, and it leaves the other way round. Together,
         // two texts would be read through each other.
-        let visible = (2 * self.bubble.get() - 256).clamp(0, 256) as u32;
+        let sunk = self.sunk.get();
+        let visible = ((2 * self.bubble.get() - 256).clamp(0, 256) * (SUNK - sunk).max(0) / SUNK) as u32;
         for (r, _) in &mut self.offers {
             (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
         }
@@ -822,10 +885,13 @@ impl Agent {
             // Its light goes along with the button.
             ours.map(|l| if l.on == On::Round { Glow { rect: round, ..*l } } else { *l }).collect()
         };
+        // It's drawn where the finger has it, while its place stays where it was.
+        let lower = |r: Rect| Rect { y: r.y + sunk, ..r };
         let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
-            at, visible, words, offers: self.offers.clone(), undo, from: (b.x, b.y), shown: self.swap.get() as u32,
-            pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)),
-            lit: lit(true),
+            at: lower(at), visible, words, offers: self.offers.iter().map(|(r, o)| (lower(*r), o.clone())).collect(),
+            undo: undo.map(lower), from: (b.x, b.y + sunk), shown: self.swap.get() as u32,
+            pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)).map(lower),
+            lit: lit(true).into_iter().map(|l| Glow { rect: lower(l.rect), ..l }).collect(),
         });
 
         // Clipping hides what sticks out, so the tests look for it here, at any size.
