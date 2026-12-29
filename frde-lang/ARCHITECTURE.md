@@ -10,7 +10,7 @@ Each takes data in and gives data out, and keeps nothing for itself.
 
 | layer | in | out | never |
 |---|---|---|---|
-| `base` | | numbers for names and things, places in the source, mistakes, threads | knows what a program is |
+| `base` | | numbers for names and things, places in the source, mistakes, memory, threads | knows what a name means, or how a program is written |
 | `syntax` | text | a tree | knows what a name means |
 | `names` | trees | tables of all that is declared, with full types | looks into a body |
 | `types` | a body | the body with types, and for each use of a trait the **reason** that it's allowed | says how long something lasts |

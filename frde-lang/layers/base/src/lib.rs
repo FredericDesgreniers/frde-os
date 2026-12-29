@@ -1,6 +1,6 @@
 //! What every layer uses: memory that is never freed, names as numbers, places in the source, errors, and threads.
 //!
-//! Owns: numbers for names, where those that the language itself uses have the same one each time, files and places in them, the list of mistakes, and how work is shared among threads.
+//! Owns: how memory is handed out, numbers for names, where those that the language itself uses have the same one each time, files and places in them, the list of mistakes, and how work is shared among threads.
 //! Never: knows what a name, a place or a number means, or how a program is written.
 //! Instead: that is in the layer that made it.
 //! Distrusts: nothing. What is read from files is for `syntax` to look at.
@@ -259,11 +259,6 @@ known! {
     start = "start", end = "end", Some_ = "Some", None_ = "None", Ok_ = "Ok", Err_ = "Err", C = "C", efiapi = "efiapi", interrupt = "interrupt",
     main = "main", Default = "Default", next = "next", into_iter = "into_iter", len = "len",
     prove = "prove", requires = "requires", ensures = "ensures", invariant = "invariant", old = "old", assume = "assume",
-}
-impl Sym {
-    pub fn is_keyword(self) -> bool {
-        self.0 > 0 && self.0 < kw::LastKeyword.0
-    }
 }
 pub fn start_names() {
     for (i, s) in kw::ALL.iter().enumerate() {

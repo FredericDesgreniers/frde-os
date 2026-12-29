@@ -2,7 +2,7 @@
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
 //!
 //! Owns: the form of this code, its text, what each step means when all that goes into it is known, and what is wrong in a function.
-//! Never: knows a type of the language, or where a function came from. It has names for what only one processor can do (`X86`), but no meaning for them.
+//! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
 //! Distrusts: whoever made or changed a function: `sound` looks it over.
 mod eval;
