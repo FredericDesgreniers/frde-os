@@ -51,16 +51,17 @@ fn asked(dir: &Path) -> PathBuf {
     dir.join("run/review/asked")
 }
 
-/// Remember that this version goes to a reviewer, and return where the review goes. What an
-/// earlier one said there no longer counts, unless it's the latest anyway.
+/// Remember that this version goes to a reviewer, and return where the review goes. An earlier
+/// pass there no longer counts, unless it's the latest anyway. What a reviewer found counts
+/// until another one writes over it.
 fn ask(dir: &Path) -> Res<PathBuf> {
     let (file, commit) = (review_file(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
     let before = fs::read_to_string(asked(dir)).unwrap_or_default();
     let name = file.file_name().unwrap().display().to_string();
-    if file.exists() {
-        if before.lines().last().is_some_and(|l| l.ends_with(&name)) {
-            return Ok(file);
-        }
+    if file.exists() && before.lines().last().is_some_and(|l| l.ends_with(&name)) {
+        return Ok(file);
+    }
+    if fs::read_to_string(&file).is_ok_and(|r| passed(&r)) {
         fs::rename(&file, file.with_extension("earlier.md")).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(dir.join("run/review")).map_err(|e| e.to_string())?;
@@ -78,26 +79,33 @@ fn passed(review: &str) -> bool {
 fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
     let own = Some(review_file(dir, "HEAD")?).filter(|f| f.exists());
     let asked = fs::read_to_string(asked(dir)).unwrap_or_default();
-    let mut reviews = asked.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, file)| (commit, dir.join("run/review").join(file)));
-    // Only the latest: an earlier one that passed says nothing when this one found something.
-    let Some((commit, file)) = reviews.find(|(_, file)| file.exists()) else { return Ok(own) };
-    // What it found is still in here, whatever else has landed or passed since.
-    let found = !fs::read_to_string(&file).is_ok_and(|r| passed(&r));
-    if found && git(dir, &["merge-base", "--is-ancestor", commit, "HEAD"]).is_ok() {
-        return Ok(Some(file));
+    let reviews = asked.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, file)| (commit, dir.join("run/review").join(file)));
+    let reviews: Vec<_> = reviews.filter(|(_, file)| file.exists()).collect();
+    // What one of them found is still in here, whatever else has landed or passed since, until
+    // a later one looked at work that has it too.
+    let has = |commit: &str, in_it: &str| git(dir, &["merge-base", "--is-ancestor", in_it, commit]).is_ok();
+    let mut later: Vec<&str> = vec![];
+    for (commit, file) in reviews.iter().filter(|(commit, _)| has("HEAD", commit)) {
+        let found = !fs::read_to_string(file).is_ok_and(|r| passed(&r));
+        if found && !later.iter().any(|l| has(l, commit)) {
+            return Ok(Some(file.clone()));
+        }
+        later.push(commit);
     }
     if own.is_some() {
         return Ok(own);
     }
+    // Only the latest: an earlier one that passed says nothing when this one found something.
+    let Some((commit, file)) = reviews.first() else { return Ok(None) };
     let untouched = || -> Res<bool> {
         // With more than one, git brings changes that the reviewer couldn't see.
         let bases = git(dir, &["merge-base", "--all", "main", commit])?;
         // This fails if there is a conflict.
         let merged = git(dir, &["merge-tree", "--write-tree", "main", commit])?;
-        let same_change = review_file(dir, commit)? == file;
+        let same_change = review_file(dir, commit)? == *file;
         Ok(bases.lines().count() == 1 && same_change && merged == git(dir, &["rev-parse", "HEAD^{tree}"])?)
     };
-    Ok(untouched().unwrap_or(false).then_some(file))
+    Ok(untouched().unwrap_or(false).then(|| file.clone()))
 }
 
 /// What in this change only the owner may decide: what stands, who uses what,
@@ -487,4 +495,69 @@ fn an_earlier_pass_does_not_come_back() {
     fs::write(&file, "PASS\n").unwrap();
     prepare(&dir, false).unwrap();
     fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Work in which a reviewer found something doesn't land before another one has looked at it,
+/// whatever was tried, taken back, asked and landed in between.
+#[cfg(test)]
+#[test]
+fn what_failed_does_not_land() {
+    // `back` goes to the version that passed first, and `again` to the one that failed.
+    for (n, (order, lands)) in [
+        // A try that nobody looked at, and then asking again for the one that failed.
+        ("pass, main, merge main, fail, edit, ask, again, ask", false),
+        // Something else passed since: a try on top, or the version before it once more.
+        ("pass, merge other, fail, edit, pass, again, other lands", false),
+        ("pass, merge other, fail, back, edit, pass, again, other lands", false),
+        ("pass, merge other, fail, back, pass, again, other lands", false),
+        // Another reviewer looked at it, or at what came after it.
+        ("pass, merge other, fail, pass, other lands", true),
+        ("pass, merge other, fail, edit, pass", true),
+    ].into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!("fos-order-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let g = |args: &[&str]| git(&dir, args).unwrap();
+        let commit = |branch: &str, file: &str, text: &str| {
+            g(&["checkout", "-q", branch]);
+            fs::write(dir.join(file), text).unwrap();
+            g(&["add", "."]);
+            g(&["commit", "-qm", "x"]);
+            g(&["checkout", "-q", "topic"]);
+        };
+        g(&["init", "-qb", "topic"]);
+        g(&["config", "user.name", "test"]);
+        g(&["config", "user.email", "test@localhost"]);
+        let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
+        fs::write(dir.join(".git/info/exclude"), "/run\n").unwrap();
+        g(&["commit", "-q", "--allow-empty", "-m", "x"]);
+        commit("topic", "f", &lines("a", "a"));
+        g(&["branch", "main"]);
+        g(&["branch", "other"]);
+        commit("other", "k", "new");
+        commit("topic", "f", &lines("ours", "a"));
+        let first = g(&["rev-parse", "HEAD"]);
+        let mut failed = first.clone();
+        for what in order.split(", ") {
+            match what {
+                "edit" => commit("topic", "e", what),
+                "main" => commit("main", "f", &lines("a", "b")),
+                "other lands" => drop(g(&["branch", "-f", "main", "other"])),
+                "back" => drop(g(&["reset", "-q", "--hard", &first])),
+                "again" => drop(g(&["reset", "-q", "--hard", &failed])),
+                "ask" => drop(ask(&dir).unwrap()),
+                "pass" => fs::write(ask(&dir).unwrap(), "PASS\n").unwrap(),
+                "fail" => {
+                    fs::write(ask(&dir).unwrap(), "FAIL\nnot together\n").unwrap();
+                    failed = g(&["rev-parse", "HEAD"]);
+                }
+                merge => drop(g(&["merge", "-q", "--no-edit", merge.strip_prefix("merge ").unwrap()])),
+            }
+        }
+        match prepare(&dir, false) {
+            Ok(_) => assert!(lands, "{order}"),
+            Err(e) => assert!(!lands && e.contains("not together"), "{order}: {e}"),
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
