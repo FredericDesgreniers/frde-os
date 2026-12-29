@@ -597,3 +597,57 @@ pub fn choose(f: &mut Func) -> bool {
     }
     more
 }
+
+/// What is worked out from one value, and only matters later on one of the ways, is worked out there. For a
+/// number that counts a loop on this means that the old one isn't needed any more by then, so both can be in
+/// the same register.
+pub fn later(f: &mut Func, depth: &[u32]) {
+    let order = f.order();
+    // The one block that uses each, or nothing if there are more.
+    const MANY: B = NONE - 1;
+    let mut by = vec![NONE; f.all.len()];
+    for b in &order {
+        let mut see = |v: V| {
+            let u = &mut by[v as usize];
+            *u = if *u == NONE || *u == *b { *b } else { MANY };
+        };
+        f.blocks[*b as usize].all.iter().for_each(|i| f.uses(*i, &mut see));
+        f.blocks[*b as usize].end.uses(&mut see);
+    }
+    let mut to: Map<B, Vec<V>> = Map::default();
+    for b in order.iter().rev() {
+        let goes = |i: &V| {
+            let y = by[*i as usize];
+            let mut ins = 0;
+            f.uses(*i, &mut |v| ins += !f.op(v).floats() as u32);
+            y < MANY && y != *b && depth[y as usize] <= depth[*b as usize] && ins == 1 && !f.t(*i).is_float() && matches!(f.op(*i), Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrU | Bin::ShrS, ..) | Op::Conv(..))
+        };
+        let all: Vec<V> = f.blocks[*b as usize].all.iter().copied().filter(goes).collect();
+        if all.is_empty() {
+            continue;
+        }
+        f.blocks[*b as usize].all.retain(|i| !all.contains(i));
+        for i in all {
+            to.entry(by[i as usize]).or_default().push(i);
+        }
+    }
+    for (b, l) in to {
+        // Right before it's first needed.
+        let old = std::mem::take(&mut f.blocks[b as usize].all);
+        let mut new = Vec::with_capacity(old.len() + l.len());
+        let mut left = l;
+        for i in old {
+            left.retain(|g| {
+                let mut asks = false;
+                f.uses(i, &mut |v| asks |= v == *g);
+                if asks {
+                    new.push(*g);
+                }
+                !asks
+            });
+            new.push(i);
+        }
+        new.extend(left);
+        f.blocks[b as usize].all = new;
+    }
+}

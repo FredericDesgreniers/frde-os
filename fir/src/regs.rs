@@ -420,7 +420,7 @@ fn arrange(f: &Func, depth: &[u32]) -> Vec<B> {
     out.sort_by_key(|b| f.blocks[*b as usize].cold);
     out
 }
-fn depths(f: &Func) -> Vec<u32> {
+pub fn depths(f: &Func) -> Vec<u32> {
     let over = Over::new(f);
     let mut depth = vec![0u32; f.blocks.len()];
     let mut inside = vec![NONE; f.blocks.len()];
