@@ -1072,6 +1072,44 @@ fn a_view_makes_room_for_the_systems() {
     }
 }
 
+/// Going back to a view by its name from then never writes over another one, which may have a name
+/// that was still free at that time.
+#[test]
+fn an_old_name_leads_to_nobody_else() {
+    let saved = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
+    let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+    let mut log = Log::open(disk).ok().unwrap().log;
+    log.append(&[saved("Files", "old"), saved("Files 2", "other"), saved("Files", "new")]).unwrap();
+    let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let point = When { event: Some(1), ..Default::default() };
+    let done = rt.submit(2000, Actor::User, Command::Rewind { point, file: None, view: Some("Files".into()) }).unwrap();
+    assert!(matches!(&done, Outcome::Done(s) if s.starts_with("Files 3 ")), "{done:?}");
+    let says = |name: &str| rt.state().views[name].tree.clone();
+    let text = |s: &str| fos_ui::Node::text(s, fos_ui::Tone::Normal);
+    assert_eq!((rt.state().views.len(), says("Files 2"), says("Files 3")), (2, text("other"), text("old")));
+}
+
+/// An app that gets another name still hears the answer that it waits for, and what it said is its own.
+#[test]
+fn a_renamed_app_goes_on_waiting() {
+    let code = "let state = {got: 'nothing'}; function event(e) { if (e.type === 'web') state.got = e.body } const actions = {ask: {about: 'asks', run() { os({do: 'notice', text: 'Asking'}); os({do: 'web.request', url: 'https://a.test', tag: 'x'}) }}};";
+    let mut rt = Runtime::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    rt.network(1000, Some("10.0.0.7".into())).unwrap();
+    for command in [Command::ViewSave { name: "Fylez".into(), tree: None, code: Some(code.into()), file: None }, Command::AppRun { name: "Fylez".into(), action: "ask".into(), with: Default::default() }] {
+        let done = rt.submit(1000, Actor::User, command).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    }
+    // As if it had been called like that all along.
+    let old = String::from_utf8(fos_json::to_vec(rt.state())).unwrap().replace("Fylez", "Files");
+    let disk = Log::format(Mem::new(1024), 1, old.as_bytes()).map(Log::into_device).ok().unwrap();
+    let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+    rt.network(2000, Some("10.0.0.7".into())).unwrap();
+    assert!(rt.state().chat.iter().any(|c| c.app.as_deref() == Some("Files 2")), "{:?}", rt.state().chat);
+    let start = rt.pump(2000).unwrap().pop().unwrap();
+    rt.effect_done(2000, start.id, EffectResult::Answer { status: 200, body: "hello".into(), truncated: false }).unwrap();
+    assert_eq!(rt.state().views["Files 2"].vars["state"]["got"], "hello");
+}
+
 /// The agent deleted someone's own "Files" before the system had an app of that name. Undoing
 /// that leaves the name alone, takes back the rest, and goes on to the request before it.
 #[test]

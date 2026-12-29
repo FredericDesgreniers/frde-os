@@ -603,6 +603,9 @@ pub struct State {
     /// Files that are being erased from history, and since which event.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
+    /// What was called like an app of the system before there was one, and its name since.
+    #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
+    renamed: BTreeMap<String, String>,
     /// The latest things the person did directly, for the agent to know about.
     #[json(default)]
     pub acts: VecDeque<Act>,
@@ -652,6 +655,7 @@ impl Default for State {
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
+            renamed: BTreeMap::new(),
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
@@ -702,16 +706,28 @@ impl State {
     }
 
     /// Someone may have named a view like an app of the system before that had a name: which, and what
-    /// it's called instead.
-    pub(crate) fn in_our_place(&self) -> Vec<(String, String)> {
+    /// it's called by now. One that has no name since gets one that nothing else has, then or now.
+    pub(crate) fn in_our_place(&self, now: &State) -> Vec<(String, String)> {
         let taken = self.views.keys().filter(|v| system_app(v).is_some());
-        taken.map(|name| (name.clone(), (2..).map(|n| format!("{name} {n}")).find(|to| !self.views.contains_key(to)).unwrap_or_default())).collect()
+        let free = |to: &String| !self.views.contains_key(to) && !now.views.contains_key(to);
+        let since = |name: &String| now.renamed.get(name).cloned().or_else(|| (2..).map(|n| format!("{name} {n}")).find(free));
+        taken.map(|name| (name.clone(), since(name).unwrap_or_default())).collect()
     }
 
     pub(crate) fn rename_view(&mut self, name: &str, to: &str) {
         let view = self.views.get(name).map(|v| (**v).clone());
         self.set_view(name, None);
         self.set_view(to, view);
+        self.renamed.insert(name.into(), to.into());
+        // It still waits for its answers, and what it said is still its own.
+        for e in self.effects.values_mut() {
+            if let Actor::View { name: by } | Actor::Press { view: by } = &mut e.by {
+                if *by == *name {
+                    *by = to.into();
+                }
+            }
+        }
+        self.chat.iter_mut().filter(|c| c.app.as_deref() == Some(name)).for_each(|c| c.app = Some(to.into()));
         for s in self.screens.values_mut().filter(|s| s.shows(name)) {
             let open = if s.open.as_deref() == Some(name) { Some(to.to_string()) } else { s.open.clone() };
             s.lay_out(s.layout().put(Some(name), Some(to.into())), open, self.events);

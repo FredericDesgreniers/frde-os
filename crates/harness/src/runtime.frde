@@ -199,8 +199,8 @@ const MAX_AWAITED: u32 = 80;
 /// back with the name that it has since.
 struct Before(State, Vec<(String, String)>);
 impl Before {
-    fn new(mut then: State) -> Before {
-        let renamed = then.in_our_place();
+    fn new(mut then: State, now: &State) -> Before {
+        let renamed = then.in_our_place(now);
         for (name, to) in &renamed {
             then.rename_view(name, to);
         }
@@ -253,7 +253,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Someone may have named a view like an app of the system before that had a name.
     fn make_room_for_ours(&mut self) {
-        for (name, to) in self.state.in_our_place() {
+        for (name, to) in self.state.in_our_place(&self.state) {
             self.emit(&Actor::System, Body::ViewRenamed { name, to });
         }
     }
@@ -513,7 +513,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Bring something back as it was. The past itself stays as it is.
     fn rewind(&mut self, by: &Actor, p: When, file: Option<String>, view: Option<String>) -> Result<String, String> {
-        let before = Before::new(self.state_at(p)?);
+        let before = Before::new(self.state_at(p)?, &self.state);
         let then = &before.0;
         let view = view.map(|v| before.since(v));
         let when = format!("event {}, on {}", then.events, date(then.now));
@@ -617,7 +617,7 @@ impl<D: BlockDevice> Runtime<D> {
             let rest = if self.state.undoable(turn) { ". The rest can still be undone" } else { "" };
             return Err(format!("what was there before request {turn} isn't kept any more: {}{rest}", clip(&names)));
         }
-        self.restore(by, &Before::new(then), None, None)?;
+        self.restore(by, &Before::new(then, &self.state), None, None)?;
         // Also what the request wrote just as it was already.
         let back = its.iter().filter_map(|c| Some(Back { name: c.name.clone(), view: c.view, event: c.was? })).collect();
         let names = |of: &[Changed]| of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ");
