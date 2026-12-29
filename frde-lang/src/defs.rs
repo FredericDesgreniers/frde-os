@@ -1294,23 +1294,20 @@ pub struct Lives {
     /// What the first is, or anything borrowed in it, lasts at least as long as the second.
     pub outlives: RefCell<Vec<(Ty, Ty)>>,
 }
-static NEXT_ANY: AtomicU32 = AtomicU32::new(crate::lives::ANY);
+static NEXT_ANY: AtomicU32 = AtomicU32::new(0);
 fn any_number() -> u32 {
     NEXT_ANY.load(Relaxed)
 }
 pub fn any_life() -> Ty {
-    mk(Kind::Life(NEXT_ANY.fetch_add(1, Relaxed)))
+    mk(Kind::At(Life::Unplaced(NEXT_ANY.fetch_add(1, Relaxed))))
 }
 /// The parts of a `for<..>`, to which all lifetimes from this number on belong. They're counted in the order in which they
 /// come, so that two that say the same are the same.
 fn bound_here(all: Vec<Ty>, from: u32) -> Vec<Ty> {
-    if !crate::lives::new() {
-        return all;
-    }
     let mut seen: Vec<Ty> = vec![];
     all.into_iter().map(|t| t.at_depth(0, &mut |t, depth| {
         let mine = match *t {
-            Kind::Life(n) => n >= from,
+            Kind::At(Life::Unplaced(n)) => n >= from,
             // From a `for<..>` right inside of this one, of which nothing is left.
             Kind::At(Life::Any(d, _)) => d == depth,
             _ => return (!t.has(LIFE)).then_some(t),
@@ -1337,7 +1334,7 @@ impl Lives {
     pub fn life(&self, name: Option<Sym>, at: Span) -> Ty {
         let t = self.find(name, at);
         // What can be any says nothing about for how long the rest lasts.
-        if !matches!(*t, Kind::Life(n) if n >= crate::lives::ANY) && !self.seen.borrow().contains(&t) {
+        if !matches!(*t, Kind::At(Life::Unplaced(_))) && !self.seen.borrow().contains(&t) {
             self.seen.borrow_mut().push(t);
         }
         t

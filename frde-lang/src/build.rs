@@ -1,8 +1,8 @@
 //! Turns a checked body into steps between blocks: in which order things happen, what patterns
 //! test, what closures take along, and where values that nobody took are dropped.
+use frde_lives::Whole;
 use crate::{
     ast::BinOp,
-    borrow::Whole,
     defs::*,
     infer::{as_ctor, Fns, From, Has, Infer, CLOSURES},
     mir::*,
@@ -162,11 +162,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     env.lasting = matches!(of, Whole::Const(_));
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
     let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
-    if crate::lives::new() {
-        crate::tables::check_body(of, &b, &inner, &mut cx);
-    } else {
-        crate::borrow::check(of, &b, &inner, &mut cx);
-    }
+    crate::tables::check_body(of, &b, &inner, &mut cx);
     (b, inner)
 }
 /// A constant without a name, such as what `&[1, 2]` refers to.
@@ -563,7 +559,7 @@ pub fn is_plain(t: Ty) -> bool {
 /// Whether something has to happen when a value of this type goes away, as far as can be said here.
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
-        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::Life(_) | Kind::At(_) | Kind::In(..) => false,
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => false,
         Kind::Dyn(_) => true,
         Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, memo, e),
         Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, memo, *t)),

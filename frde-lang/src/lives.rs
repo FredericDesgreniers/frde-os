@@ -1,10 +1,8 @@
-//! Types with their lifetimes. The rest of the compiler does without them: only `borrow` asks how
-//! long something can be used, and works with the types from here for that.
+//! What is declared, with the lifetimes in it. The rest of the compiler does without them: only `tables` asks for these, and gives
+//! them to the check of lifetimes, which is a layer of its own (`layers/lives`).
 //!
-//! A reference is `In(life, Ref(..))` and a `dyn` is `In(life, Dyn(..))`. What is generic over
-//! lifetimes has them behind its types. In a declaration, a lifetime is a parameter with a number
-//! from `LIVES` on. In what `borrow` looks at, it's a `Life`, of which 0 is `'static`.
-//! From `ANY` on, they stand for any lifetime: `for<'a>`, and what is unnamed in `Fn(&T)`.
+//! A reference is `In(life, Ref(..))` and a `dyn` is `In(life, Dyn(..))`. What is generic over lifetimes has them behind its types.
+//! In a declaration, a lifetime is a parameter with a number from `LIVES` on.
 use crate::{
     ast::{self, TyKind},
     defs::*,
@@ -13,14 +11,8 @@ use crate::{
 };
 use std::cell::RefCell;
 
-pub const ANY: u32 = 1 << 30;
 pub fn fixed() -> Ty {
-    mk(if new() { Kind::At(Life::Forever) } else { Kind::Life(0) })
-}
-/// Whether the new check looks at lifetimes, or the old one.
-pub fn new() -> bool {
-    static NEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *NEW.get_or_init(|| std::env::var("FRDE_LIVES").is_ok_and(|v| v == "new"))
+    mk(Kind::At(Life::Forever))
 }
 
 pub use frde_lives::Bounds;
@@ -175,7 +167,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
 }
 /// Nothing is learned from two lifetimes where one can be any.
 fn fixed_or(t: Ty, l: Ty) -> Ty {
-    let any = |t: Ty| t.has(FOR) || matches!(*t, Kind::Life(n) if n >= ANY);
+    let any = |t: Ty| t.has(FOR);
     if any(t) || any(l) || t == fixed() { l } else { fixed() }
 }
 fn adt_said(a: u32) -> Bounds {
@@ -255,11 +247,7 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
             let lives = l.names.borrow().iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n))).collect::<Vec<_>>();
             let me = mk(Kind::Proj(t, name, list(&[it.generics.identity(), &lives[..]].concat())));
             a.ast.bounds.iter().for_each(|b| s.bound(b, me, &mut out));
-            if new() {
-                a.ast.lasts.iter().for_each(|n| l.outlives.borrow_mut().push((me, l.life(Some(*n), it.name.span))));
-            } else if a.ast.lasts.contains(&kw::static_life) {
-                l.outlives.borrow_mut().push((me, fixed()));
-            }
+            a.ast.lasts.iter().for_each(|n| l.outlives.borrow_mut().push((me, l.life(Some(*n), it.name.span))));
         }
         ALL.put((t, name), keep(bounds(it.generics.names.len(), l, out)))
     })
@@ -374,17 +362,6 @@ pub struct SigIn {
     pub opaque: Vec<Vec<Pred>>,
     /// Which of the lifetimes each `impl Trait` that it returns can hold.
     pub held: Vec<Vec<Ty>>,
-}
-/// The types that a function can count on to exist: what it takes and returns, and what its impl is for. So whatever
-/// follows from that holds inside of it, and whoever uses it has to show it.
-pub fn relies(f: u32) -> Vec<Ty> {
-    let s = sig(f);
-    s.params.iter().chain([&s.ret]).copied().chain(relies_impl(func(f).owner)).collect()
-}
-pub fn relies_impl(owner: Owner) -> Vec<Ty> {
-    let Owner::Impl(i) = owner else { return vec![] };
-    let it = impl_in(i);
-    it.of.map_or(&[][..], |o| o.1).iter().chain([&it.ty]).copied().collect()
 }
 pub fn sig(f: u32) -> &'static SigIn {
     static ALL: Memo<u32, &'static SigIn> = Memo::new();

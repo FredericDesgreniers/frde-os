@@ -9,11 +9,9 @@
 #![allow(dead_code, unused_assignments)]
 mod asm;
 mod ast;
-mod borrow;
 mod build;
 mod check;
 mod contract;
-mod flow;
 mod globals;
 mod defs;
 mod emit;
@@ -143,11 +141,7 @@ fn run() {
     each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
     each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
     if !util::failed() {
-        if lives::new() {
-            each(&tables::declared(), tables::check);
-        } else {
-            each(&(0..defs::impls()).collect::<Vec<_>>(), |i| if !util::failed() { borrow::check_impl(*i) });
-        }
+        each(&tables::declared(), tables::check);
     }
     clock.lap("declarations");
     let (mut f, mut k, mut n) = (0, 0, 0);

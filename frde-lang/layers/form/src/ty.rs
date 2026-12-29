@@ -93,9 +93,7 @@ pub enum Kind {
     /// What a function returns if it only says which traits that has.
     Opaque(u32, u32, Tys),
     Infer(u32),
-    /// How long something may be used. Only `lives` and `borrow` work with types that have these.
-    Life(u32),
-    /// The same, for the new check.
+    /// How long something may be used. Only types that are read for the check of lifetimes have these.
     At(Life),
     /// A reference or a `dyn` with its lifetime.
     In(Ty, Ty),
@@ -111,6 +109,8 @@ pub enum Life {
     /// Any at all, for each use: it belongs to the `for<..>` that is so many further out than the nearest, and is this one of
     /// those that that has. What can be called, a `dyn` and a `Pred` are such a `for<..>`, also if it has none.
     Any(u16, u16),
+    /// The same, while the type it's in is still being read, and nobody knows yet which `for<..>` it belongs to.
+    Unplaced(u32),
     /// Whoever uses what is looked at gives it. Nothing is known of it but what is said.
     Given(u32),
     /// It stands for all that there are, to see whether something holds for any.
@@ -232,7 +232,6 @@ fn flags(k: &Kind) -> u8 {
         Kind::Fn(_, l, r) => all(l) | r.flags(),
         Kind::Dyn(b) => b.iter().fold(0, |f, b| f | all(b.args) | b.binds.iter().fold(0, |f, b| f | b.1.flags())),
         Kind::Param(i, _) => if *i >= LIVES && *i != u32::MAX { PARAM | LIFE } else { PARAM },
-        Kind::Life(_) => LIFE,
         Kind::At(Life::Any(..)) => LIFE | FOR,
         Kind::At(_) => LIFE,
         Kind::In(l, t) => LIFE | l.flags() | t.flags(),
@@ -373,7 +372,7 @@ impl Ty {
         }
     }
     pub fn is_life(self) -> bool {
-        matches!(*self, Kind::Life(_) | Kind::At(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
+        matches!(*self, Kind::At(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
     }
     /// Everything directly in a type.
     pub fn parts(self) -> Vec<Ty> {
@@ -519,10 +518,9 @@ impl fmt::Display for Ty {
                 args(f, l)
             }
             Kind::Infer(_) => f.write_str("_"),
-            Kind::Life(0) => f.write_str("'static"),
-            Kind::Life(n) => write!(f, "'{n}"),
             Kind::At(Life::Forever) => f.write_str("'static"),
             Kind::At(Life::Any(d, n)) => write!(f, "'any{d}.{n}"),
+            Kind::At(Life::Unplaced(_)) => f.write_str("'_"),
             Kind::At(Life::Given(n)) => write!(f, "'given{n}"),
             Kind::At(Life::All(n)) => write!(f, "'all{n}"),
             Kind::At(Life::Open(n)) => write!(f, "'{n}"),
