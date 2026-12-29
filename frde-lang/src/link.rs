@@ -1,5 +1,5 @@
 //! Puts all functions and data together into a program: one for Linux, or one that UEFI starts.
-use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, mono::*, util::*, whole};
+use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, marks, mono::*, util::*, whole};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
@@ -32,6 +32,8 @@ pub struct Piece {
     names: Map<String, u64>,
     /// Where it holds addresses within itself, and which.
     links: Vec<(u64, u64)>,
+    /// The file that it was read from.
+    pub file: Vec<u8>,
 }
 impl Piece {
     /// Reads a program in the ELF format that can be anywhere in memory.
@@ -44,7 +46,7 @@ impl Piece {
         if f.get(..4)? != b"\x7fELF" {
             return None;
         }
-        let mut me = Piece { parts: vec![], bytes: vec![], names: Map::default(), links: vec![] };
+        let mut me = Piece { parts: vec![], bytes: vec![], names: Map::default(), links: vec![], file: f.to_vec() };
         for i in 0..n(56, 2)? {
             let h = n(32, 8)? + i * 56;
             if n(h, 4)? != 1 {
@@ -161,6 +163,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
                 let fixed = !konst(s).ast.mutable && crate::run::frozen(t);
                 parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), empty });
             }
+            Global::Foreign(s) if marks::HERE.contains(&s.str()) => {}
             Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {
                 Some(p) => foreign.push((*g, p, with[p].names[s.str()])),
                 None => error(Span(0), format!("nothing here has the name `{s}`")),
@@ -212,6 +215,20 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     }
     let mut places: Vec<Place> = places.iter().zip([5, 4, 6]).map(|(p, how)| Place { first: p.0, full: p.1, end: p.2, how }).collect();
     let ends = places[2].full.max(places[1].full);
+    // One mark for each function, in pages of their own.
+    let marked = marks::ON.load(std::sync::atomic::Ordering::Relaxed);
+    let marks_at = next;
+    if marked {
+        next = (next + parts[0].len() as u64).next_multiple_of(PAGE);
+        places.push(Place { first: marks_at, full: marks_at, end: next, how: 6 });
+    }
+    for g in &order {
+        if let Global::Foreign(s) = get(*g) {
+            if let Some(i) = marks::HERE.iter().position(|n| *n == s.str()) {
+                at[*g as usize] = [marks_at, next][i];
+            }
+        }
+    }
     // What others made comes after it, but only what this program calls.
     let mut with_at = vec![];
     let called = |k: usize| foreign.iter().any(|f| f.1 == k);
@@ -255,7 +272,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
         }
     }
     let mut site = 0u32;
-    for p in &parts[0] {
+    for (i, p) in parts[0].iter().enumerate() {
         let c = &codes[&p.g];
         let s = at[p.g as usize];
         image[s as usize..s as usize + c.bytes.len()].copy_from_slice(&c.bytes);
@@ -265,6 +282,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
                 Need::Near(g, off, after) => near(&mut image, o, (at[*g as usize] as i64 + *off as i64) as u64, *after as u64),
                 Need::Site(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
                 Need::Fail(two) => near(&mut image, o, PAGE + if *two { own.fail_index } else { own.fail } as u64, 0),
+                Need::Mark => near(&mut image, o, marks_at + i as u64, 1),
             }
         }
         site += c.sites.len() as u32;
@@ -300,7 +318,13 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     }
     match target {
         Target::Web => unreachable!(),
-        Target::Linux => elf(image, base, &places, PAGE + own.start as u64),
+        Target::Linux => {
+            let mut out = elf(image, base, &places, PAGE + own.start as u64);
+            if marked {
+                out.extend(marks::list(&order, &codes, with, &a));
+            }
+            out
+        }
         Target::Efi => {
             let f = roots.iter().find(|g| matches!(get(**g), Global::Code(Inst::Fn(f, _)) if func(f).name.sym.str() == "efi_main")).copied();
             let Some(f) = f else {

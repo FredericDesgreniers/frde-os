@@ -1,7 +1,9 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, lang, names,
-    passed::{built, each, hash, turn, Passed, Turn},
+    e2e, lang,
+    marks::{Marked, Test},
+    names,
+    passed::{all, built, each, hash, hash_of, turn, Passed, Turn},
     rules,
     vm::root,
 };
@@ -234,7 +236,7 @@ pub fn usual() -> bool {
 const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.
-fn measures_time(file: &str) -> bool {
+pub fn measures_time(file: &str) -> bool {
     // The tests in `src` are one program, and each file in `tests` is one.
     let own = match file.rsplit_once("/src/") {
         Some((its, _)) => code(&root().join(its).join("src")),
@@ -261,12 +263,13 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
     let turn = turn();
     let start = Instant::now();
     let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
+    // How many tests ran, and whether they passed.
     let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file, p.path.as_ref());
         // Only now, because it can fail for someone else while we wait for our turn.
         if remember && passed.has(&name, code) {
-            return None;
+            return (0, true);
         }
         // Also when someone stops us, an earlier pass says nothing any more.
         passed.remove(&name, code);
@@ -278,27 +281,57 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             }
             None => nice(&p.path),
         };
-        run.env("FAR", lang::far());
-        let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
-        if !out.status.success() {
-            println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-            return Some(false);
+        let mut tests: Vec<String> = not_ignored(&p.path).into_iter().collect();
+        // Only what is surely the program that has this hash.
+        let marked = fs::read(&p.path).ok().filter(|b| remember && hash_of(b) == *before).and_then(|b| Marked::read(&b));
+        let marks = root().join("target/marks").join(format!("{}-{name}", std::process::id()));
+        let test = |t: &str| Test::at(passed.folder(), &p.file, t);
+        let mut known = BTreeSet::new();
+        if let Some(now) = &marked {
+            known = tests.iter().filter(|t| test(t).passed(now)).cloned().collect();
+            if !all() {
+                tests.retain(|t| !known.contains(t));
+            }
+            tests.iter().for_each(|t| test(t).forget(now));
+            fs::create_dir_all(&marks).unwrap();
+            run.arg("--exact").args(&tests).env("FRDE_MARKS", &marks);
         }
-        if hash(&[p.path.as_ref()]) != *before {
-            // Someone built another one while we waited or ran, so it's not known which one passed.
+        run.env("FAR", lang::far()).arg("--quiet").current_dir(root().join(&p.folder));
+        // Without any names, all of them would run.
+        let out = (marked.is_none() || !tests.is_empty()).then(|| run.output().expect("run a test program"));
+        // Someone may have built another one while we waited or ran, and then it's not known which one passed.
+        let same = hash(&[p.path.as_ref()]) == *before;
+        if let Some(now) = marked.as_ref().filter(|_| same) {
+            let of = |t: &str| fs::read(marks.join(t)).unwrap_or_default();
+            let runner = of("the runner");
+            for t in &tests {
+                let its = of(&format!("{t}.ok"));
+                if !its.is_empty() {
+                    test(t).add(now, [&its, &runner]);
+                } else if known.contains(t) {
+                    println!("{t} in {} would have been skipped, because all that it enters is as it was when it passed. If it's among those that failed, the marks don't see everything.", p.file);
+                }
+            }
+        }
+        let _ = fs::remove_dir_all(&marks);
+        if let Some(out) = out.filter(|o| !o.status.success()) {
+            println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
+            return (tests.len(), false);
+        }
+        if !same {
             println!("FAILED {}: it was built again during the checks. Try again.", p.file);
-            return Some(false);
+            return (tests.len(), false);
         }
         if remember {
             passed.add(&name, code);
         }
-        Some(true)
+        (tests.len(), true)
     };
-    let all = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
-    let ran = all.iter().flatten().count();
-    let ok = all.iter().flatten().all(|ok| *ok);
+    let done = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
+    let ok = done.iter().all(|d| d.1);
     if ok {
-        println!("ok     tests ({ran} programs ran, {} are the same as when they passed, {} s)", programs.len() - ran, start.elapsed().as_secs());
+        let (ran, tests) = (done.iter().map(|d| d.0).sum::<usize>(), programs.iter().map(|p| not_ignored(&p.path).len()).sum::<usize>());
+        println!("ok     tests ({ran} ran, {} would do the same as when they passed, {} s)", tests - ran, start.elapsed().as_secs());
     }
     ok
 }
@@ -565,7 +598,7 @@ mod tests {
         let (path, ran) = (dir.join("program"), dir.join("ran"));
         // Another process writes it, because a file that we have open can't be started.
         let build = |end: &str, names: &str| {
-            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n# {names}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
+            let text = format!("printf '#!/bin/sh\\n[ \"$1\" = --list ] && {{ [ \"$3\" ] || echo one: test; exit; }}\\necho >> {}\\n{end}\\n# {names}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
             assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
         };
         let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();

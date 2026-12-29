@@ -6,13 +6,18 @@ use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     thread,
 };
 
 /// The exact content of these files, as one name.
 pub fn hash(files: &[&Path]) -> String {
     hash_with(files, "")
+}
+
+/// The same for one file that was read already.
+pub fn hash_of(file: &[u8]) -> String {
+    hex(&Sha1::digest(Sha1::digest(file)))
 }
 
 /// The same, with something that isn't in a file.
@@ -51,6 +56,12 @@ pub fn ours() -> String {
     built("/proc/self/exe".as_ref()).1
 }
 
+/// Whether everything is tried again, whatever has passed, to see that nothing was skipped that fails.
+pub fn all() -> bool {
+    ALL.load(Relaxed)
+}
+pub static ALL: AtomicBool = AtomicBool::new(false);
+
 /// What passed, each with the hash of all that decides whether it does.
 pub struct Passed(PathBuf);
 impl Passed {
@@ -61,12 +72,12 @@ impl Passed {
     /// For all checkouts on this computer whose checks are exactly the same. A branch that
     /// changes how things are checked can't say for the others that something passed.
     pub fn shared() -> Passed {
-        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
+        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("marks.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
         let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
         Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
     }
     pub fn has(&self, name: &str, hash: &str) -> bool {
-        self.file(name, hash).is_file()
+        !all() && self.file(name, hash).is_file()
     }
     pub fn add(&self, name: &str, hash: &str) {
         fs::create_dir_all(&self.0).unwrap();
@@ -75,6 +86,9 @@ impl Passed {
     /// It runs again. If it fails now, an earlier pass of the same thing says nothing either.
     pub fn remove(&self, name: &str, hash: &str) {
         let _ = fs::remove_file(self.file(name, hash));
+    }
+    pub fn folder(&self) -> &Path {
+        &self.0
     }
     fn file(&self, name: &str, hash: &str) -> PathBuf {
         self.0.join(format!("{name}-{hash}"))

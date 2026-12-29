@@ -296,8 +296,13 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 blob.links.push((at as u32 + 16, code(Inst::Fn(*f, &[])), 0));
                 blob.bytes[at + 24] = *fails as u8;
             }
-            let n = b.f.int(T::I64, all.len() as i64);
-            Vl::Two(b.global(data(blob)), n)
+            // How many there are isn't known in the code, which would be another one with every new test.
+            let mut list = Blob { bytes: vec![0; 16], links: vec![(0, data(blob), 0)], align: 8 };
+            list.bytes[8..].copy_from_slice(&(all.len() as u64).to_le_bytes());
+            let list = data(list);
+            crate::marks::ASIDE.put(list, "the tests");
+            let at = b.global(list);
+            Vl::One(b.put(Op::Hide(at), T::I64))
         }
         "the_panic" => {
             let f = panic_fn();

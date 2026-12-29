@@ -1618,6 +1618,9 @@ impl Build {
                 match crate::run::value(i, self.at) {
                     Some(b) => {
                         let g = data(b.clone());
+                        if matches!(*t, Kind::Ref(_, p) if matches!(*p, Kind::Adt(a, _) if a == a_place())) {
+                            crate::marks::ASIDE.put(g, "a place");
+                        }
                         let v = self.global(g);
                         if let Shape_::Two(..) = l.shape {
                             // Only an array can become a list, and that comes later.

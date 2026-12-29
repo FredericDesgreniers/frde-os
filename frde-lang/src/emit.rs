@@ -103,6 +103,14 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     frame = ((frame + pushed + 15) & !15) - pushed;
     let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false };
     e.a.labels = vec![0; f.blocks.len()];
+    if crate::marks::ON.load(std::sync::atomic::Ordering::Relaxed) {
+        // One byte is set to 1. That changes no register and no flag, so all that follows stays as it is.
+        e.a.b(0xc6);
+        e.a.b(5);
+        e.a.needs.push((e.a.code.len() as u32, Need::Mark));
+        e.a.d(0);
+        e.a.b(1);
+    }
     let thunk = if f.abi == Abi::Interrupt { e.interrupt(me) } else { None };
     for r in e.saved.clone() {
         e.a.push(r);
