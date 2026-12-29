@@ -2,7 +2,7 @@
 # Quick: only the first part of os.sh, and only Fir's side again. Next to what rustc's took last time.
 # With LIVE=n, both take turns n times instead, which is right even while the machine is busy with something else.
 cd "$(dirname "$0")"; o=/tmp/fir-run; all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
-FIR_MAP=$o/os.map ./target/release/fir $all fos_sim=shims/sim.fir os=speed/os.rs -o $o/os.f || exit 1
+FIR_MAP=$o/os.map ./target/release/fir $all fos_sim=../crates/sim/src/lib.rs --with target/vault.elf os=speed/os.rs -o $o/os.f || exit 1
 if [ -n "$LIVE" ]; then
   base=$o/os.live; rm -f $base $o/os.now
   for i in $(seq $LIVE); do ./alone.sh target/speed/release/os >> $base; ./alone.sh $o/os.f >> $o/os.now; done

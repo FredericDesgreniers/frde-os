@@ -206,8 +206,9 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 the cryptography. It already builds the kernel and passes the tests of the layers, of simulated machines and of real boots,
 but what `./os` builds and puts online still comes from rustc.
 
-- Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both.
-- `fir/b.sh`, once `fir/vault.sh`, and then `fir/k.sh` tell whether the kernel still builds with it. No check of `./os` looks at that yet.
+- Fir reads the same `.rs` files. Where a `.fir` file is next to one, it takes that one, so change both. There are four:
+  what only a processor or Rust's own libraries can say.
+- `fir/b.sh` and then `fir/k.sh` tell whether the kernel still builds with it. No check of `./os` looks at that yet.
 - [Its README](../fir/README.md) has the language, how it's tested and how fast it is.
 
 ## Security

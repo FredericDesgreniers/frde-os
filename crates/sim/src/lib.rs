@@ -5,11 +5,13 @@
 //! Instead: logic worth testing goes in the library it belongs to, so that the kernel runs it too.
 //! Distrusts: nothing, because it only runs in tests.
 pub mod disk;
+pub mod far;
 pub mod looks;
 pub mod google;
 pub mod model;
 pub mod net;
 pub mod photo;
+pub mod pipe;
 pub mod t3;
 pub mod tiles;
 pub mod world;

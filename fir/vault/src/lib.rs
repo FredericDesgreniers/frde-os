@@ -5,7 +5,7 @@
 //! This wraps `tls.rs` of the net layer in a few plain functions for programs in Fir. It's built once
 //! and then only linked, so it costs nothing when something else changes.
 //!
-//! It trusts who calls it with the addresses, as every C interface does. `tls.fir` is the only caller.
+//! It trusts who calls it with the addresses, as every C interface does. `fir/shims` are the only callers.
 #![no_std]
 extern crate alloc;
 #[path = "../../../crates/net/src/quantum.rs"]
@@ -15,34 +15,36 @@ mod tls;
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::{
     alloc::{GlobalAlloc, Layout},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
 };
 
 /// What the program gives it: memory, and what to do when something is wrong.
 #[repr(C)]
-#[derive(Clone, Copy)]
 pub struct Host {
     alloc: unsafe extern "C" fn(usize, usize) -> *mut u8,
     dealloc: unsafe extern "C" fn(*mut u8, usize, usize),
     panic: unsafe extern "C" fn(*const u8, usize) -> !,
 }
-static mut HOST: Option<Host> = None;
-/// # Safety
-/// It's called before anything else, and not while something else here runs.
+static HOST: AtomicPtr<Host> = AtomicPtr::new(core::ptr::null_mut());
+fn host() -> Option<&'static Host> {
+    // SAFETY: whoever called `vault_start` said that it stays.
+    unsafe { HOST.load(Ordering::Acquire).as_ref() }
+}
+/// It's called before anything else, and as often as one likes.
 #[no_mangle]
-pub unsafe extern "C" fn vault_start(host: &Host) {
-    HOST = Some(*host);
+pub extern "C" fn vault_start(host: &'static Host) {
+    HOST.store(core::ptr::from_ref(host).cast_mut(), Ordering::Release);
 }
 struct Memory;
 unsafe impl GlobalAlloc for Memory {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        match HOST {
+        match host() {
             Some(h) => (h.alloc)(l.size(), l.align()),
             None => core::ptr::null_mut(),
         }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        if let Some(h) = HOST {
+        if let Some(h) = host() {
             (h.dealloc)(p, l.size(), l.align())
         }
     }
@@ -65,7 +67,7 @@ fn panic(i: &core::panic::PanicInfo) -> ! {
     let mut l = Line([0; 256], 0);
     let _ = write!(l, "{i}");
     unsafe {
-        match HOST {
+        match host() {
             Some(h) => (h.panic)(l.0.as_ptr(), l.1),
             None => loop {},
         }
@@ -113,7 +115,8 @@ struct Last {
 }
 pub struct Conn {
     config: *const Config,
-    tls: tls::Tls,
+    /// None if it couldn't be made.
+    tls: Option<tls::Tls>,
     /// What came of the last step, which whoever asked may still be reading.
     last: Last,
 }
@@ -124,36 +127,37 @@ pub unsafe extern "C" fn vault_config(clock: *const AtomicU64, extra: *const Byt
     let own = tls::Clock::default();
     Box::into_raw(Box::new(Config { all: tls::config(&own, &extra), clock: own, from: clock }))
 }
+/// It always gives a connection, so that the problem has a place to stay until it's closed.
 #[no_mangle]
 pub unsafe extern "C" fn vault_open(config: &Config, host: Bytes, step: &mut Step) -> *mut Conn {
-    static mut WHY: String = String::new();
     config.look_at_clock();
     let made = match core::str::from_utf8(host.get()) {
         Ok(h) => tls::Tls::new(&config.all, h),
         Err(_) => Err("that isn't a valid host name".into()),
     };
-    match made {
-        Ok(tls) => Box::into_raw(Box::new(Conn { config, tls, last: Last::default() })),
-        Err(why) => {
-            let to = &mut *core::ptr::addr_of_mut!(WHY);
-            *to = why;
-            step.problem = Bytes::of(to.as_bytes());
-            core::ptr::null_mut()
-        }
-    }
+    let (tls, problem) = match made {
+        Ok(tls) => (Some(tls), String::new()),
+        Err(why) => (None, why),
+    };
+    let conn = Box::new(Conn { config, tls, last: Last { problem, ..Last::default() } });
+    step.problem = Bytes::of(conn.last.problem.as_bytes());
+    Box::into_raw(conn)
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_send(conn: &mut Conn, bytes: Bytes) {
-    conn.tls.send(bytes.get());
+    if let Some(tls) = &mut conn.tls {
+        tls.send(bytes.get());
+    }
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_step(conn: &mut Conn, from: Bytes, step: &mut Step) {
     (*conn.config).look_at_clock();
+    let Some(tls) = &mut conn.tls else { return };
     let l = &mut conn.last;
     l.wire.clear();
     l.plain.clear();
-    l.problem = conn.tls.advance(from.get(), &mut l.wire, &mut l.plain).err().unwrap_or_default();
-    *step = Step { wire: Bytes::of(&l.wire), plain: Bytes::of(&l.plain), problem: Bytes::of(l.problem.as_bytes()), ended: conn.tls.ended, sent: conn.tls.sent() };
+    l.problem = tls.advance(from.get(), &mut l.wire, &mut l.plain).err().unwrap_or_default();
+    *step = Step { wire: Bytes::of(&l.wire), plain: Bytes::of(&l.plain), problem: Bytes::of(l.problem.as_bytes()), ended: tls.ended, sent: tls.sent() };
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_close(conn: *mut Conn) {

@@ -59,3 +59,16 @@ fn f() { 1i32.g() }
 //# const_unsafe
 unsafe fn g() -> i32 { 1 }
 static X: i32 = { let p = &raw const X2; *p }; static X2: i32 = 1;
+//# promised_block
+#![forbid(unsafe_code)]
+fn main() { let x = 1; let p = &x as *const i32; println!("{}", unsafe { *p }); }
+//# promised_fn
+#![forbid(unsafe_code)]
+unsafe fn f() {}
+//# promised_impl
+#![forbid(unsafe_code)]
+struct A(*const u8);
+unsafe impl Send for A {}
+//# promised_inside
+#![forbid(unsafe_code)]
+mod a { macro_rules! f { () => { unsafe { std::hint::unreachable_unchecked() } } } pub fn g() { f!() } }

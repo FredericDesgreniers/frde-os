@@ -77,6 +77,8 @@ impl<K, V> BTreeMap<K, V> {
     pub fn entry(&mut self, k: K) -> Entry<K, V> where K: Ord { match self.find(&k) { Ok(at) => Entry::Occupied(OccupiedEntry { m: self, at }), Err(at) => Entry::Vacant(VacantEntry { m: self, at, k }) } }
     pub fn first_key_value(&self) -> Option<(&K, &V)> { self.iter().next() }
     pub fn last_key_value(&self) -> Option<(&K, &V)> { self.iter().next_back() }
+    pub fn first_entry(&mut self) -> Option<OccupiedEntry<K, V>> { if self.len == 0 { None } else { Some(OccupiedEntry { m: self, at: At { part: 0, i: 0 } }) } }
+    pub fn last_entry(&mut self) -> Option<OccupiedEntry<K, V>> { if self.len == 0 { None } else { let part = self.parts.len() - 1; let i = self.parts[part].list.len() - 1; Some(OccupiedEntry { m: self, at: At { part, i } }) } }
     pub fn pop_first(&mut self) -> Option<(K, V)> { if self.len == 0 { None } else { Some(self.cut(At { part: 0, i: 0 })) } }
     pub fn pop_last(&mut self) -> Option<(K, V)> { if self.len == 0 { None } else { let part = self.parts.len() - 1; let i = self.parts[part].list.len() - 1; Some(self.cut(At { part, i })) } }
     pub fn retain(&mut self, mut f: impl FnMut(&K, &mut V) -> bool) { for p in self.parts.iter_mut() { p.list.retain_mut(|e| f(&e.0, &mut e.1)); p.note(); } self.parts.retain(|p| !p.list.is_empty()); self.len = self.parts.iter().map(|p| p.list.len()).sum(); }

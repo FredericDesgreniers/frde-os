@@ -137,3 +137,7 @@ fn main() {
     let s: &str = pick(&["c"]);
     say(s);
 }
+//# right-promised
+#![forbid(unsafe_code)]
+thread_local! { static A: std::cell::Cell<u32> = const { std::cell::Cell::new(3) }; }
+fn main() { A.with(|a| println!("{} {:?}", a.get(), vec![1, 2])); }

@@ -28,7 +28,7 @@ proven is also faster.
 ```sh
 ./b.sh                              # build the compiler
 target/release/fir run file.fir     # also: test, check, and build -o program
-./k.sh                              # the whole kernel, to /tmp/fir-run/kernel.efi. ./vault.sh once before that
+./k.sh                              # the whole kernel, to /tmp/fir-run/kernel.efi
 ```
 
 `FIR_TIMES=1` shows where the time goes. Without any words, `fir` tells what else it takes.
@@ -54,14 +54,15 @@ What is different:
 
 ## Why you can trust it
 
-- **As safe as Rust.** `w.sh` has 348 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
+- A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
+- **As safe as Rust.** `w.sh` has 353 small programs, most of them wrong, each compiled by rustc too. Both have to agree.
 - **It does the same as Rust.** `fuzz.py` makes random programs and compares what they say, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
 - **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
   stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
 - `d.sh` runs programs with both compilers, `p.sh` looks at contracts, `tests.sh` runs the layers' own tests,
-  `sim.sh` runs those of whole simulated machines that lose power anywhere, and `e2e.sh` boots the system.
+  `sim.sh` runs those of whole simulated machines that lose power anywhere, also against hostile sites, and `e2e.sh` boots the system.
 
 The web version and the tools (`xtask`) are still built by rustc, and so is the system that is on frde.me/os: Fir only
 makes x86-64 programs so far. So a change to the system has to compile with both. `k.sh` tells for Fir.
@@ -120,4 +121,8 @@ only uses the types.
 
 `vault/` is a small library in Rust with the cryptography (rustls and RustCrypto). It was made and tested
 to take the same time whatever the secret is, by people who know how, and that depends on the compiler.
-It's linked into the kernel as finished machine code.
+It's linked into the kernel as finished machine code, in the versions that the project's `Cargo.lock` names, which
+`./os check` looks over for known holes. All of the unsafe border to it is in `shims/rustls.fir`.
+
+The other end of the simulated network is other people's code too, partly C, because a test against ourselves says little.
+For tests that Fir compiled, it's a program of its own.

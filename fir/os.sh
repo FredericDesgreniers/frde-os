@@ -7,7 +7,7 @@ cmp -s $o/steps.new $o/steps.rs || cp $o/steps.new $o/steps.rs
 [ -n "$FIR_ONLY" ] || { ~/.cargo/bin/cargo build --release --offline --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | grep -A9 ^error
 t=$(~/.cargo/bin/cargo test --release --offline --no-run --test steps --manifest-path speed/Cargo.toml --target-dir target/speed 2>&1 | sed -n 's/.*Executable.*(\(.*\))/\1/p'); cp $t $o/steps.r; }
 all=$(V=1 ./l.sh shell | head -1 | sed 's|harness/src/lib.rs|&:simulator|')
-FIR_MAP=$o/os.map ./target/release/fir $all fos_sim=shims/sim.fir os=speed/os.rs -o $o/os.f || exit 1
+FIR_MAP=$o/os.map ./target/release/fir $all fos_sim=../crates/sim/src/lib.rs --with target/vault.elf os=speed/os.rs -o $o/os.f || exit 1
 FIR_MAP=$o/steps.map ./target/release/fir $all steps=$o/steps.rs:test -o $o/steps.f || exit 1
 [ -n "$BUILD" ] && exit
 rm -f $o/os.1 $o/os.2

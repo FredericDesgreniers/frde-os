@@ -4,7 +4,7 @@
 //! grow, and what a declaration means is worked out when someone first asks.
 use crate::{
     ast::{self, Attrs, Body, GArg, ItemKind, Ls, Name, Path, TyKind, UseKind, L},
-    lex::Token,
+    lex::{Token, P, T},
     mac::{self, Macro},
     parse::Parser,
     ty::*,
@@ -449,6 +449,8 @@ pub struct Source {
     pub root: std::path::PathBuf,
     pub features: Vec<String>,
 }
+/// The crates that say `#![forbid(unsafe_code)]`, by their roots.
+static PROMISED: RwLock<Vec<u32>> = RwLock::new(vec![]);
 /// The features of a crate, by its root.
 static FEATURES: RwLock<Vec<(u32, Ls<Sym>)>> = RwLock::new(Vec::new());
 fn use_features(m: u32) {
@@ -482,6 +484,16 @@ pub fn read_all(sources: &[Source]) {
             };
             let f = add_file(&path.display().to_string(), text);
             let toks = keep_all(crate::lex::lex(f));
+            // A crate can promise that nothing in its files is unsafe. What a macro of another crate writes doesn't count.
+            let root = module(*m).root;
+            if *m == root && toks.windows(5).any(|t| t[0].t == T::P(P::Not) && t[1].t == T::P(P::LBrack) && t[2].sym == sym("forbid") && t[3].t == T::P(P::LParen) && t[4].sym == sym("unsafe_code")) {
+                PROMISED.write().unwrap().push(root);
+            }
+            if PROMISED.read().unwrap().contains(&root) {
+                for t in toks.iter().filter(|t| t.t == T::Ident && t.sym == kw::unsafe_) {
+                    error(t.span, "this crate forbids `unsafe`");
+                }
+            }
             use_features(*m);
             let mut p = Parser::new(toks, *rust);
             let items = p.file().map(|f| f.1).unwrap_or_default();

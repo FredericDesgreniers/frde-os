@@ -1,11 +1,16 @@
 //! Processor setup: segments, interrupts, page tables, ports and the timer.
-use crate::efi::{Boot, Range};
+//! The instructions themselves are in `asm`, which Fir and Rust each say in their own way.
+use crate::{
+    asm::*,
+    efi::{Boot, Range},
+};
 use core::{
-    arch::{asm, global_asm},
     cell::UnsafeCell,
     ptr,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
 };
+
+pub use crate::asm::{cycles, inb, inl, outb, outl};
 
 /// A static that is only touched from one context at a time.
 pub struct Racy<T>(UnsafeCell<T>);
@@ -19,40 +24,21 @@ impl<T> Racy<T> {
     }
 }
 
-pub unsafe fn outb(port: u16, v: u8) {
-    asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack))
-}
-pub unsafe fn inb(port: u16) -> u8 {
-    let v;
-    asm!("in al, dx", in("dx") port, out("al") v, options(nomem, nostack));
-    v
-}
-pub unsafe fn outl(port: u16, v: u32) {
-    asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack))
-}
-pub unsafe fn inl(port: u16) -> u32 {
-    let v;
-    asm!("in eax, dx", in("dx") port, out("eax") v, options(nomem, nostack));
-    v
-}
-pub fn cycles() -> u64 {
-    unsafe { core::arch::x86_64::_rdtsc() }
-}
-
 /// Run with interrupts off, for data shared with interrupt handlers.
 pub fn quiet<R>(f: impl FnOnce() -> R) -> R {
-    let flags: u64;
-    unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+    let were_on = flags() & 0x200 != 0;
+    // SAFETY: they're put back as they were.
+    unsafe { cli() };
     let r = f();
-    if flags & 0x200 != 0 {
-        unsafe { asm!("sti") };
+    if were_on {
+        unsafe { sti() };
     }
     r
 }
 
 /// Sleep until the next interrupt.
 pub fn idle() {
-    unsafe { asm!("sti", "hlt") }
+    unsafe { sti_hlt() }
 }
 
 pub const TICK_MS: u64 = 4;
@@ -71,97 +57,25 @@ pub fn alive() {
 
 // ---- Interrupts ----
 
-#[repr(C)]
-pub struct Frame {
-    regs: [u64; 15],
-    vector: u64,
-    error: u64,
-    rip: u64,
-    cs: u64,
-    flags: u64,
-    rsp: u64,
-    ss: u64,
-}
-
-const VECTORS: usize = 48;
-global_asm!(
-    r#"
-.balign 16
-isr_common:
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rsi
-    push rdi
-    push rbp
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
-    cld
-    mov rcx, rsp
-    sub rsp, 32
-    call {handler}
-    add rsp, 32
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rbp
-    pop rdi
-    pop rsi
-    pop rdx
-    pop rcx
-    pop rbx
-    pop rax
-    add rsp, 16
-    iretq
-.global isr_table
-.balign 16
-isr_table:
-.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47
-    .balign 16
-    .if (\n == 8) || (\n >= 10 && \n <= 14) || (\n == 17) || (\n == 21) || (\n == 29) || (\n == 30)
-    .else
-    push 0
-    .endif
-    push \n
-    jmp isr_common
-.endr
-"#,
-    handler = sym on_interrupt
-);
-extern "C" {
-    static isr_table: u8;
-}
-
-extern "efiapi" fn on_interrupt(f: &mut Frame) {
-    match f.vector {
+pub const VECTORS: usize = 48;
+/// `asm` calls this, with what the processor and the entry have saved.
+pub fn on_interrupt(vector: u64, error: u64, rip: u64, rsp: u64) {
+    match vector {
         32 => {
             let t = TICKS.fetch_add(1, Relaxed) + 1;
             if t * TICK_MS > ALIVE.load(Relaxed) + WATCHDOG_MS {
-                panic!("the main loop stopped responding (rip {:#x})", f.rip);
+                panic!("the main loop stopped responding (rip {rip:#x})");
             }
         }
         33 | 44 => crate::ps2::on_interrupt(),
         34..=47 => {}
         n => {
-            let addr: u64;
-            unsafe { asm!("mov {}, cr2", out(reg) addr) };
-            panic!("processor exception {n}, error {:#x}, at {:#x}, address {addr:#x}, stack {:#x}", f.error, f.rip, f.rsp);
+            let addr = unsafe { read_cr2() };
+            panic!("processor exception {n}, error {error:#x}, at {rip:#x}, address {addr:#x}, stack {rsp:#x}");
         }
     }
     unsafe {
-        if f.vector >= 40 {
+        if vector >= 40 {
             outb(0xa0, 0x20);
         }
         outb(0x20, 0x20);
@@ -169,7 +83,7 @@ extern "efiapi" fn on_interrupt(f: &mut Frame) {
 }
 
 #[repr(C, packed)]
-struct Pointer {
+pub struct Pointer {
     limit: u16,
     base: u64,
 }
@@ -198,33 +112,13 @@ unsafe fn load_tables() {
         103 | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56,
         tss >> 32,
     ];
-    for (i, e) in t.idt.iter_mut().enumerate() {
-        let h = ptr::addr_of!(isr_table) as u64 + i as u64 * 16;
+    for (i, (e, h)) in t.idt.iter_mut().zip(entries()).enumerate() {
         let ist = matches!(i, 8 | 13 | 14) as u64;
         *e = [(h & 0xffff) | 8 << 16 | ist << 32 | 0x8e << 40 | (h >> 16 & 0xffff) << 48, h >> 32];
     }
     let gdt = Pointer { limit: 39, base: t.gdt.as_ptr() as u64 };
     let idt = Pointer { limit: (VECTORS * 16 - 1) as u16, base: t.idt.as_ptr() as u64 };
-    asm!(
-        "lgdt [{gdt}]",
-        "push 8",
-        "lea {tmp}, [rip + 2f]",
-        "push {tmp}",
-        "retfq",
-        "2:",
-        "mov ds, {data:x}",
-        "mov es, {data:x}",
-        "mov ss, {data:x}",
-        "mov fs, {data:x}",
-        "mov gs, {data:x}",
-        "mov {data:x}, 24",
-        "ltr {data:x}",
-        "lidt [{idt}]",
-        gdt = in(reg) &gdt,
-        idt = in(reg) &idt,
-        tmp = out(reg) _,
-        data = inout(reg) 16u64 => _,
-    );
+    load(&gdt, &idt);
 }
 
 unsafe fn start_timer_and_irqs() {
@@ -315,7 +209,7 @@ impl Paging {
 pub fn map_device(start: u64, len: u64) {
     unsafe {
         (*PAGING.get()).map_big(Range { start, len }, WRITE | DEVICE | NO_EXEC);
-        asm!("mov {t}, cr3", "mov cr3, {t}", t = out(reg) _);
+        write_cr3(read_cr3());
     }
 }
 
@@ -324,7 +218,7 @@ pub fn map_device(start: u64, len: u64) {
 /// unmapped so that mistakes stop at once.
 unsafe fn protect_memory(boot: &Boot, tables: u64, stack: u64) {
     let p = &mut *PAGING.get();
-    asm!("mov {}, cr3", out(reg) p.firmware_root);
+    p.firmware_root = read_cr3();
     p.next = tables;
     p.end = tables + TABLE_POOL;
     p.root = p.table();
@@ -351,12 +245,9 @@ unsafe fn protect_memory(boot: &Boot, tables: u64, stack: u64) {
         p.set_small(Range { start: base + rva, len: size }, exec | write | if exec | write == 0 { 1 } else { 0 });
     }
 
-    asm!(
-        "mov ecx, 0xc0000080", "rdmsr", "or eax, 0x800", "wrmsr", // allow no-execute
-        "mov cr3, {root}",
-        "mov rax, cr0", "or rax, 0x10000", "mov cr0, rax", // read-only applies to us too
-        root = in(reg) p.root, out("rax") _, out("rcx") _, out("rdx") _,
-    );
+    allow_no_execute();
+    write_cr3(p.root);
+    write_cr0(read_cr0() | 0x10000); // read-only applies to us too
 }
 
 /// Set the machine up, then continue in `main` on a fresh stack.
@@ -365,7 +256,7 @@ unsafe fn protect_memory(boot: &Boot, tables: u64, stack: u64) {
 /// Call once, right after leaving boot services.
 pub unsafe fn start(boot: Boot, main: extern "efiapi" fn(&'static Boot) -> !) -> ! {
     static BOOT: Racy<Option<Boot>> = Racy::new(None);
-    asm!("cli");
+    cli();
     let start = boot.heap.start.next_multiple_of(BIG);
     let end = boot.heap.start + boot.heap.len;
     assert!(end > start + TABLE_POOL + STACK + (64 << 20), "not enough memory");
@@ -376,25 +267,22 @@ pub unsafe fn start(boot: Boot, main: extern "efiapi" fn(&'static Boot) -> !) ->
     start_timer_and_irqs();
     *BOOT.get() = Some(boot);
     let boot = (*BOOT.get()).as_ref().unwrap_unchecked();
-    asm!(
-        "mov rsp, {stack}", "xor ebp, ebp", "sub rsp, 32", "sti", "call {main}", "ud2",
-        stack = in(reg) stack + STACK, main = in(reg) main, in("rcx") boot, options(noreturn)
-    )
+    enter(stack + STACK, main, boot)
 }
 
 /// Restart or power off. Falls back to older methods if the firmware won't.
 pub fn power(boot: Option<&Boot>, off: bool) -> ! {
     unsafe {
-        asm!("cli");
+        cli();
         if let Some(b) = boot {
             let root = (*PAGING.get()).firmware_root;
-            asm!("mov cr3, {}", in(reg) root);
+            write_cr3(root);
             crate::efi::reset(b, off);
         }
         outb(0xcf9, 0x06);
         outb(0x64, 0xfe);
         loop {
-            asm!("hlt")
+            hlt()
         }
     }
 }
