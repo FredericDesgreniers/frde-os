@@ -40,6 +40,7 @@ mod simple;
 mod tree;
 mod ty;
 mod util;
+mod wasm;
 mod whole;
 mod whose;
 use std::{path::PathBuf, time::Instant};
@@ -85,6 +86,7 @@ fn run() {
     let mut sure = false;
     let mut proven = String::new();
     let mut target = link::Target::Linux;
+    let mut system = "linux";
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
@@ -102,6 +104,9 @@ fn run() {
             sure = true;
         } else if a == "--efi" {
             target = link::Target::Efi;
+        } else if a == "--web" || a == "--node" {
+            target = link::Target::Web;
+            system = if a == "--web" { "unknown" } else { "node" };
         } else if let Some((name, path)) = a.split_once('=') {
             // name=path, or name=path:feature,feature
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
@@ -126,7 +131,7 @@ fn run() {
         out = Some(made.clone());
     }
     let mut clock = Clock(Instant::now(), std::env::var("FIR_TIMES").is_ok());
-    parse::configure(&[], &[("target_os", "linux"), ("target_arch", "x86_64"), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    parse::configure(&[], &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     defs::read_all(&sources);
     clock.lap("read");
     // Checking can declare more, in blocks that macros make.
@@ -224,7 +229,7 @@ fir check <file>                 only look for mistakes, and prove what has to b
 fir build <file> [-o <program>]  compile it to a program
 --sure tells which functions can never fail, and --proven <file> lists those that have to be proven.
 More files: put name=path[:feature,feature] in front, for each library that it uses.
---efi makes a program that starts without a system, --with <file> puts something finished in it.";
+--web makes WebAssembly for a page, and --node for `node.js` of this folder. --efi makes a program that starts without a system, --with <file> puts something finished in it.";
 
 fn is_file(a: &str) -> bool {
     !a.starts_with('-') && !a.contains('=') && (a.ends_with(".fir") || a.ends_with(".rs"))

@@ -52,16 +52,8 @@ pub fn needed(roots: &[Gid]) -> Vec<Gid> {
 /// What a program starts with: `main`, or what is marked to be found by its name.
 pub fn roots() -> Vec<Gid> {
     let mut out = vec![];
-    for f in 0..funcs() {
-        let it = func(f);
-        if it.foreign || !fn_generics(f).names.is_empty() {
-            continue;
-        }
-        // What the standard library offers to others is only there if somebody asks for it.
-        if exported(f).is_some() && module(module(it.module).root).name.str() != "std" {
-            out.push(code(Inst::Fn(f, &[])));
-        }
-    }
+    // What the standard library offers to others is only there if somebody asks for it.
+    out.extend(exports().into_iter().map(|(f, _)| code(Inst::Fn(f, &[]))));
     if let Some(m) = main_fn() {
         out.push(code(Inst::Fn(m, &[])));
     }
@@ -69,6 +61,11 @@ pub fn roots() -> Vec<Gid> {
         out.push(code(Inst::Fn(lang_fn(l), &[])));
     }
     out
+}
+/// What the program itself offers to others, with the names for that.
+pub fn exports() -> Vec<(u32, Sym)> {
+    let own = |f: &u32| !func(*f).foreign && fn_generics(*f).names.is_empty() && module(module(func(*f).module).root).name.str() != "std";
+    (0..funcs()).filter(own).filter_map(|f| Some((f, exported(f)?))).collect()
 }
 /// The name under which other languages find it.
 fn exported(f: u32) -> Option<Sym> {

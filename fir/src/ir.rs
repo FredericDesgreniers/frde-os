@@ -69,6 +69,8 @@ pub enum X86 {
     Same64,
     /// Whether the highest bit is set in any of 64 bytes.
     High,
+    /// More memory, on a web page: so many pieces of 64 kB. It says how many there were, or -1.
+    Grow,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Op {

@@ -1670,6 +1670,7 @@ impl Emit<'_> {
                 self.a.setcc(E, S1);
                 self.done(v, S1);
             }
+            X86::Grow => panic!("only a web page can ask for memory like this"),
             X86::Fs => {
                 raw(self, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
                 self.done(v, RAX);

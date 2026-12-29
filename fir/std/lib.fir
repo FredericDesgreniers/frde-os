@@ -40,6 +40,8 @@ pub mod env;
 pub mod fs;
 pub mod process;
 pub mod arch;
+#[cfg(target_arch = "wasm32")]
+mod page;
 pub mod time;
 pub mod thread;
 mod unicode;

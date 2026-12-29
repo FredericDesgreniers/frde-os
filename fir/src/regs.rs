@@ -1234,6 +1234,18 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Rang
     p.pieces = new;
 }
 
+/// Where each slot is on the stack, and how much room they take together, for a machine without registers.
+pub fn places(f: &Func, order: &[B]) -> (Vec<u32>, u32) {
+    let (mut start, mut end) = (vec![0; f.blocks.len()], vec![0; f.blocks.len()]);
+    let mut at = 0;
+    for b in order {
+        start[*b as usize] = at;
+        at += f.blocks[*b as usize].all.len() as u32 * 2 + 2;
+        end[*b as usize] = at;
+        at += 2;
+    }
+    frame(f, order, &start, &end)
+}
 /// Places the slots, where those that are never needed at the same time can share.
 fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
     let n = f.slots.len();

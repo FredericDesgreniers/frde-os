@@ -1,4 +1,6 @@
 //! What only this kind of processor can do. In Rust these are assembly; here the compiler writes them.
+#[cfg(target_arch = "wasm32")]
+pub use crate::page::{cycles, x86_clone, x86_fs, x86_syscall};
 extern "fir" {
     fn x86_pause();
     fn x86_rdtsc() -> u64;
@@ -34,13 +36,17 @@ extern "fir" {
     /// Runs the function on another stack, and never comes back from it.
     pub fn x86_enter(stack: u64, f: extern "C" fn(u64) -> !, arg: u64) -> !;
     /// The word at the start of what belongs to this thread.
+    #[cfg(target_arch = "x86_64")]
     pub fn x86_fs() -> u64;
     /// The system call that makes a thread, which takes what it calls, and with what, from its own stack.
+    #[cfg(target_arch = "x86_64")]
     pub fn x86_clone(n: u64, flags: u64, stack: u64, parent: *mut u32, child: *mut u32, own: u64) -> i64;
+    #[cfg(target_arch = "x86_64")]
     pub fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64;
 }
 #[inline] pub fn pause() { unsafe { x86_pause() } }
 /// Counts up all the time.
+#[cfg(target_arch = "x86_64")]
 #[inline] pub fn cycles() -> u64 { unsafe { x86_rdtsc() } }
 pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] { let mut r = [0; 4]; unsafe { x86_cpuid(leaf, sub, r.as_mut_ptr()) } r }
 /// Real chance from the processor, if it has some right now.

@@ -449,6 +449,11 @@ pub struct Source {
     pub root: std::path::PathBuf,
     pub features: Vec<String>,
 }
+/// Which part of a web page something foreign comes from.
+static IMPORTS: std::sync::Mutex<Option<Map<Sym, Sym>>> = std::sync::Mutex::new(None);
+pub fn import_from(name: Sym) -> Option<Sym> {
+    IMPORTS.lock().unwrap().as_ref()?.get(&name).copied()
+}
 /// The crates that say `#![forbid(unsafe_code)]`, by their roots.
 static PROMISED: RwLock<Vec<u32>> = RwLock::new(vec![]);
 /// The features of a crate, by its root.
@@ -746,7 +751,12 @@ impl Collect {
                 }
             }
             ItemKind::Extern(items) => {
+                // `#[link(wasm_import_module = "page")]`
+                let from = ast::attr(i.attrs, sym("link")).and_then(|a| a.toks.iter().skip_while(|t| t.sym != sym("wasm_import_module")).nth(2));
                 for i in items {
+                    if let Some(from) = from {
+                        IMPORTS.lock().unwrap().get_or_insert_default().insert(i.name.sym, from.sym);
+                    }
                     match i.kind {
                         ItemKind::Fn(f) => {
                             let n = self.function(m, f, Owner::None, &none, seen(i.seen, m), true);

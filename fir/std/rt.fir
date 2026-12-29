@@ -182,7 +182,7 @@ unsafe impl GlobalAlloc for System {
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= SIZES { let p = kept(l.size()); if p.is_null() { return map(large(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
-fn on_panic(i: &PanicInfo) -> ! { crate::io::eprint_args(format_args!("panicked at {}:{}:\n{}\n", i.file, i.line, i.message)); exit(101) }
+fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::io::eprint_args(format_args!("panicked at {}:{}:\n{}\n", i.file, i.line, i.message)); exit(101) }
 pub fn exit(code: i32) -> ! { unsafe { x86_syscall(231, code as u64, 0, 0, 0, 0, 0); crate::intrinsics::abort() } }
 
 // ---- What takes more than a few steps of the processor ----
@@ -394,13 +394,15 @@ unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall
 // ---- Tests ----
 
 #[repr(C)]
-pub struct Test { name: &static str, f: fn(), fails: bool }
+pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
 extern "fir" { fn the_tests() -> &static [Test]; }
 /// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
 /// With words after the name of the program, only those that have one of them in their name.
 #[lang = "run_tests"]
 fn run_tests() {
     let all = unsafe { the_tests() };
+    #[cfg(target_os = "node")]
+    return unsafe { crate::page::run_test(all) };
     let mut names = crate::vec::Vec::new();
     let mut n = 1;
     let mut together = 16;

@@ -22,6 +22,8 @@ impl Own {
     }
 }
 static mut FIRST: Own = Own::new();
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn only() -> u64 { unsafe { &raw const FIRST as usize as u64 } }
 pub(crate) unsafe fn first() {
     FIRST.me = &raw const FIRST;
     x86_syscall(158, 0x1002, &raw const FIRST as usize as u64, 0, 0, 0, 0);

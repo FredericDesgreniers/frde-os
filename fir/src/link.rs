@@ -1,10 +1,12 @@
 //! Puts all functions and data together into a program: one for Linux, or one that UEFI starts.
-use crate::{asm::*, defs::*, emit::{self, Code}, globals::*, ir::Gid, layout::layout, mono::*, util::*, whole};
+use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, mono::*, util::*, whole};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Linux,
     Efi,
+    /// WebAssembly, which `wasm.rs` puts together.
+    Web,
 }
 /// Where the start is, where a check that failed ends, and the list of all checks.
 struct Own {
@@ -82,57 +84,73 @@ impl Piece {
     }
 }
 
-pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
-    // Every function that anything leads to.
-    static CODE: Memo<Gid, &'static Code> = Memo::new();
-    static SEEN: Memo<Gid, ()> = Memo::new();
-    let start: Vec<Gid> = roots.iter().copied().filter(|g| SEEN.get(g).is_none()).collect();
-    start.iter().for_each(|g| drop(SEEN.put(*g, ())));
-    let lock = std::sync::Mutex::new(());
+/// Makes the code of every function that anything leads to, and says what there is, in the order in which it's found from
+/// the start. That's always the same.
+pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(crate::ir::Func, Gid) -> C + Sync, leads: impl std::ops::Fn(&C) -> Vec<Gid> + Sync) -> (Vec<Gid>, Map<Gid, C>) {
+    let codes: std::sync::Mutex<Map<Gid, C>> = Default::default();
+    let to: std::sync::Mutex<Map<Gid, Vec<Gid>>> = Default::default();
+    let seen: std::sync::Mutex<Set<Gid>> = Default::default();
+    let mut start = vec![];
+    for g in roots {
+        if seen.lock().unwrap().insert(*g) {
+            start.push(*g);
+        }
+    }
     spread(start, |g, more| {
-        let mut to = vec![];
-        match get(g) {
-            Global::Code(_) => {
-                let mut f = whole::optimised(g).unwrap_or_else(|| panic!("`{}` was never made", name(g))).clone();
-                crate::opt::settle(&mut f);
-                let c = keep(emit::emit(f, g));
-                CODE.put(g, c);
-                to.extend(c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }));
-            }
-            _ => whole::leads(g, &mut |h| to.push(h)),
+        let mut next = vec![];
+        if let Global::Code(_) = get(g) {
+            let mut f = whole::optimised(g).unwrap_or_else(|| panic!("`{}` was never made", name(g))).clone();
+            crate::opt::settle(&mut f);
+            let c = emit(f, g);
+            next.extend(leads(&c));
+            codes.lock().unwrap().insert(g, c);
+        } else {
+            whole::leads(g, &mut |h| next.push(h));
         }
-        for h in to {
-            if SEEN.get(&h).is_none() {
-                let _l = lock.lock().unwrap();
-                if SEEN.get(&h).is_none() {
-                    SEEN.put(h, ());
-                    more.push(h);
-                }
-            }
-        }
+        let mut seen = seen.lock().unwrap();
+        more.extend(next.iter().copied().filter(|h| seen.insert(*h)));
+        drop(seen);
+        to.lock().unwrap().insert(g, next);
     });
-    // In the order in which they are found from the start, which is always the same.
+    let to = to.into_inner().unwrap();
     let mut order = vec![];
     let mut seen: Set<Gid> = Set::default();
     let mut todo: Vec<Gid> = roots.iter().rev().copied().collect();
     while let Some(g) = todo.pop() {
-        if !seen.insert(g) {
-            continue;
+        if seen.insert(g) {
+            order.push(g);
+            todo.extend(to[&g].iter().rev().copied().filter(|g| !seen.contains(g)));
         }
-        order.push(g);
-        let mut next = vec![];
-        match CODE.get(&g) {
-            Some(c) => next.extend(c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None })),
-            None => whole::leads(g, &mut |h| next.push(h)),
-        }
-        next.reverse();
-        todo.extend(next.into_iter().filter(|g| !seen.contains(g)));
     }
+    (order, codes.into_inner().unwrap())
+}
+/// Each check: what, where in the text of its file's name, how long that is, and the line. And then those names.
+pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
+    let (mut table, mut text) = (Vec::with_capacity(sites.len() * 16), vec![]);
+    let mut names: Map<&str, u32> = Map::default();
+    for (what, s) in sites {
+        let (n, line, _) = s.place();
+        let at = *names.entry(n).or_insert_with(|| {
+            text.extend_from_slice(n.as_bytes());
+            (text.len() - n.len()) as u32
+        });
+        for x in [*what as u32, at, n.len() as u32, line] {
+            table.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    (table, text)
+}
+
+pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
+    if target == Target::Web {
+        return crate::wasm::link(roots);
+    }
+    let (order, codes) = gather(roots, emit::emit, |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();
     let mut foreign: Vec<(Gid, usize, u64)> = vec![];
     for g in &order {
         match get(*g) {
-            Global::Code(_) => parts[0].push(Part { g: *g, size: CODE.get(g).unwrap().bytes.len() as u64, align: 16, empty: false }),
+            Global::Code(_) => parts[0].push(Part { g: *g, size: codes[g].bytes.len() as u64, align: 16, empty: false }),
             Global::Data(b) => parts[1].push(Part { g: *g, size: b.bytes.len() as u64, align: b.align as u64, empty: false }),
             Global::Static(s) => {
                 let t = const_ty(s);
@@ -156,7 +174,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     let mut a = Asm::default();
     let check = code(Inst::Fn(lang_fn("check_failed"), &[]));
     let own = own_code(&mut a, target, check);
-    let sites: Vec<(u8, Span)> = parts[0].iter().flat_map(|p| CODE.get(&p.g).unwrap().sites.iter().copied()).collect();
+    let sites: Vec<(u8, Span)> = parts[0].iter().flat_map(|p| codes[&p.g].sites.iter().copied()).collect();
+    let (checks, file_names) = site_table(&sites);
     // The addresses of everything.
     let mut at: Vec<u64> = vec![0; order.iter().max().map_or(0, |g| *g as usize + 1)];
     let mut places = [(0u64, 0u64, 0u64); 3];
@@ -184,14 +203,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
         }
         if k == 1 {
             files = next;
-            let mut names: Vec<&str> = vec![];
-            for (_, s) in &sites {
-                let n = s.place().0;
-                if !names.contains(&n) {
-                    names.push(n);
-                    next += n.len() as u64;
-                }
-            }
+            next += file_names.len() as u64;
             full = next;
         }
         places[k] = (first, full, next);
@@ -239,7 +251,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     }
     let mut site = 0u32;
     for p in &parts[0] {
-        let c = CODE.get(&p.g).unwrap();
+        let c = &codes[&p.g];
         let s = at[p.g as usize];
         image[s as usize..s as usize + c.bytes.len()].copy_from_slice(&c.bytes);
         for (o, n) in &c.needs {
@@ -256,22 +268,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
         let to = end.next_multiple_of(16).min(places[0].full as usize);
         image[end..to].fill(0xcc);
     }
-    let mut names: Map<&str, u64> = Map::default();
-    let mut end = files;
-    for (i, (what, s)) in sites.iter().enumerate() {
-        let (n, line, _) = s.place();
-        let o = *names.entry(n).or_insert_with(|| {
-            image[end as usize..end as usize + n.len()].copy_from_slice(n.as_bytes());
-            end += n.len() as u64;
-            end - n.len() as u64 - files
-        });
-        let mut e = [0u8; 16];
-        e[..4].copy_from_slice(&(*what as u32).to_le_bytes());
-        e[4..8].copy_from_slice(&(o as u32).to_le_bytes());
-        e[8..12].copy_from_slice(&(n.len() as u32).to_le_bytes());
-        e[12..].copy_from_slice(&line.to_le_bytes());
-        let t = table as usize + i * 16;
-        image[t..t + 16].copy_from_slice(&e);
+    for (at, b) in [(table, &checks), (files, &file_names)] {
+        image[at as usize..at as usize + b.len()].copy_from_slice(b);
     }
     for p in parts[1].iter().chain(&parts[2]).filter(|p| !p.empty) {
         let b = match get(p.g) {
@@ -296,6 +294,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
         std::fs::write(p, s).unwrap();
     }
     match target {
+        Target::Web => unreachable!(),
         Target::Linux => elf(image, base, &places, PAGE + own.start as u64),
         Target::Efi => {
             let f = roots.iter().find(|g| matches!(get(**g), Global::Code(Inst::Fn(f, _)) if func(f).name.sym.str() == "efi_main")).copied();
