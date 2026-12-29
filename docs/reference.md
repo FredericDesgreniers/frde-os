@@ -174,8 +174,8 @@ that list changed, under the same exceptions. `./os e2e` skips a case that passe
 folder that `git rev-parse --git-common-dir` names.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
-wait, and say so. Building is clippy, the examples, the compiler's own tests, the kernel, the web page and all test
-programs, side by side in one turn. A checkout in which nothing changed since a whole `./os check` was fine doesn't wait for that
+wait, and say so. Building is clippy, the examples, the kernel, the web page and all test
+programs, side by side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing changed since a whole `./os check` was fine doesn't wait for that
 one, because little is built there. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except

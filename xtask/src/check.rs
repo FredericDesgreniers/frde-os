@@ -441,10 +441,8 @@ pub fn run(landing: bool) {
             }
             wrong.is_empty()
         });
-        let its = part();
-        let language = s.spawn(move || {
-            let _turn = its;
-            let wrong = lang::problems(&Passed::shared());
+        let language = s.spawn(|| {
+            let wrong = lang::problems(&Passed::shared(), &|| turn("build", landing));
             match wrong.is_empty() {
                 true => println!("ok     the compiler's own tests"),
                 false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
