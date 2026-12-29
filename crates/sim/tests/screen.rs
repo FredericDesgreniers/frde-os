@@ -3737,6 +3737,130 @@ fn a_press_on_the_bubble_waits() {
     assert_eq!(said(&mut d), None);
 }
 
+/// A finger that goes down takes what is said above the pill along, and puts it away.
+#[test]
+fn what_is_said_can_be_swiped_away() {
+    let mut d = Desk::new("Long", "let state = {}; function view() { return [{type: 'box', height: 3000, fill: 'card'}] }");
+    let look = |d: &mut Desk, saying: Option<&str>, asks: bool| {
+        for _ in 0..3 {
+            let status = Status { saying, asks, ..STATUS };
+            d.shell.draw(d.rt.state(), 1000, status, &mut Canvas::new(&mut d.px, W, H, W as usize), &mut d.fonts);
+            // Not for so long that it goes by itself.
+            (0..40).for_each(|_| { d.shell.glide(16); });
+        }
+        d.shell.read().into_iter().find(|r| matches!(r.role, Role::Said | Role::Saying)).map(|r| (r.text, (r.rect.x + 9, r.rect.y + 9)))
+    };
+    // As a page sends it: where it began, and then how far it went, against the way it went.
+    let pull = |d: &mut Desk, (x, y): (i32, i32), way: &[i32]| {
+        d.shell.finger(Some((x, y)));
+        way.iter().for_each(|by| d.shell.pan(x, y, 0, -by));
+    };
+    let swipe = |d: &mut Desk, at: (i32, i32), way: &[i32]| {
+        pull(d, at, way);
+        d.shell.finger(None);
+    };
+    d.shell.wheel(400);
+    // The tour says something about what is in the prompt.
+    d.key(Key::Char('h'));
+    let (hint, at) = look(&mut d, None, false).expect("the tour says nothing");
+    let page = d.shell.ends();
+    let still = d.draw();
+    pull(&mut d, at, &[10, 5]);
+    assert_ne!(d.draw(), still, "it doesn't go along");
+    d.shell.finger(None);
+    assert_eq!(look(&mut d, None, false).unwrap().0, hint, "a little isn't enough");
+    assert_eq!(d.draw(), still, "it isn't back in its place");
+    swipe(&mut d, at, &[10, 40, -45]);
+    assert_eq!(look(&mut d, None, false).unwrap().0, hint, "someone thought better of it");
+    swipe(&mut d, at, &[10, 40]);
+    // What is left of a flick isn't for the page.
+    (0..20).for_each(|_| { d.shell.pan(at.0, at.1, 0, -60); d.shell.glide(16); });
+    assert_eq!(d.shell.ends(), page, "the page went along");
+    assert_eq!(look(&mut d, None, false), None);
+    // Who starts the tour again wants to see it.
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+    assert_eq!(look(&mut d, None, false), None);
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    assert_eq!(look(&mut d, None, false).unwrap().0, hint);
+    d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+    d.key(Key::Backspace);
+
+    // What the system says.
+    d.typed("/nonsense");
+    let (_, at) = look(&mut d, None, false).unwrap();
+    swipe(&mut d, at, &[50]);
+    assert_eq!(look(&mut d, None, false), None);
+
+    // Up is for the page, and stays so.
+    d.typed("/nonsense");
+    let (_, at) = look(&mut d, None, false).unwrap();
+    d.shell.wheel(-99999);
+    look(&mut d, None, false);
+    assert!(d.shell.ends().0);
+    swipe(&mut d, at, &[-90, 40]);
+    assert!(look(&mut d, None, false).is_some() && !d.shell.ends().0);
+
+    // What came while the finger was there hasn't been read.
+    d.key(Key::Esc);
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+    let id = d.rt.pump(d.now).unwrap()[0].id;
+    d.rt.effect_done(d.now, id, EffectResult::Failed("no such model".into())).unwrap();
+    let (problem, at) = look(&mut d, None, false).unwrap();
+    pull(&mut d, at, &[50]);
+    d.shell.notify("Something else".into());
+    look(&mut d, None, false);
+    d.shell.finger(None);
+    let (words, at) = look(&mut d, None, false).unwrap();
+    assert_eq!(words, "Something else");
+    // It's in front of the problem, which still has to be read.
+    swipe(&mut d, at, &[50]);
+    let (words, at) = look(&mut d, None, false).expect("the problem went with it");
+    assert_eq!(words, problem);
+    swipe(&mut d, at, &[50]);
+    assert_eq!(look(&mut d, None, false), None);
+
+    // Of an answer that is still coming the rest goes too, and another one shows.
+    let (_, at) = look(&mut d, Some("I'm looking"), false).unwrap();
+    pull(&mut d, at, &[50]);
+    look(&mut d, Some("I'm looking for it"), false);
+    d.shell.finger(None);
+    assert_eq!(look(&mut d, Some("I'm looking for it now"), false), None);
+    assert_eq!(look(&mut d, Some("Found it"), false).unwrap().0, "Found it");
+    assert_eq!(look(&mut d, None, false), None);
+
+    // Work waits for the answer to a question.
+    let (question, at) = look(&mut d, None, true).unwrap();
+    swipe(&mut d, at, &[50]);
+    assert_eq!(look(&mut d, None, true).unwrap().0, question);
+}
+
+/// An answer that was swiped away while it was coming doesn't come back once it's whole.
+#[test]
+fn a_swiped_answer_stays_away() {
+    for swiped in [false, true] {
+        let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+        d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        let look = |d: &mut Desk, saying: Option<&str>| {
+            for _ in 0..3 {
+                d.shell.draw(d.rt.state(), 1000, Status { saying, ..STATUS }, &mut Canvas::new(&mut d.px, W, H, W as usize), &mut d.fonts);
+                (0..40).for_each(|_| { d.shell.glide(16); });
+            }
+            d.shell.read().into_iter().find(|r| matches!(r.role, Role::Said | Role::Saying)).map(|r| r.rect)
+        };
+        let at = look(&mut d, Some("All is")).unwrap();
+        if swiped {
+            d.shell.finger(Some((at.x + 9, at.y + 9)));
+            d.shell.pan(at.x + 9, at.y + 9, 0, -50);
+            d.shell.finger(None);
+        }
+        d.rt.effect_done(d.now, id, EffectResult::Ok(r#"{"say": "All is well.", "commands": [], "done": true}"#.into())).unwrap();
+        assert!(d.rt.state().chat.back().unwrap().text.contains("All is well."));
+        assert_eq!(look(&mut d, None).is_none(), swiped);
+    }
+}
+
 /// A finished text has no word alone on its last line, and lines of a title are about as long as
 /// each other. It takes no more lines than it has to, and nothing of it is lost.
 #[test]

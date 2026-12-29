@@ -1389,6 +1389,13 @@ without = "(!moved(b) || true)"
 test = "crates/sim/tests/screen.rs a_press_is_for_the_button_that_was_there"
 
 [[rule]]
+rule = "A swipe puts away only what was said when it began"
+file = "crates/shell/src/hand.rs"
+code = "step != tour || now != words"
+without = "false && now != words"
+test = "crates/sim/tests/screen.rs what_is_said_can_be_swiped_away"
+
+[[rule]]
 rule = "A finger's tap counts only on what the finger came down on"
 file = "crates/shell/src/lib.rs"
 code = "self.tapped(x, y)"
