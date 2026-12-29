@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Makes a program that Fir compiles wrong as small as it gets: less.py <file>. The result is in /tmp/fir-run/less.rs"""
+"""Makes a program that Fir compiles wrong as small as it gets: less.py <file>. The result is in target/run/less.rs"""
 import os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 import fuzz
-AT = "/tmp/fir-run/less"; os.makedirs(AT, exist_ok=True)
+AT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "target/run/less"); os.makedirs(AT, exist_ok=True)
 def bad(job):
     n, text = job; f = f"{AT}/{n}.rs"; open(f, "w").write(text)
     if fuzz.go([fuzz.FIR, "build", f, "-o", f"{AT}/{n}.f"], 20)[0]: return False
@@ -42,6 +42,6 @@ def main():
                 part = all[i:i + 48]; i += 48
                 for x, b in zip(part, p.map(bad, enumerate(part))):
                     if b: t = x; again = True; break
-                if again: open("/tmp/fir-run/less.rs", "w").write(t); break
+                if again: open(AT + ".rs", "w").write(t); break
     print(t)
 main()

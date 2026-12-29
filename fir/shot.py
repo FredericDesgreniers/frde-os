@@ -1,7 +1,8 @@
-import socket,json,sys,time
+import socket,json,os,sys,time
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
 s=socket.socket(socket.AF_UNIX); 
 for i in range(100):
-    try: s.connect('/tmp/fir-run/vm/qmp'); break
+    try: s.connect('target/run/vm/qmp'); break
     except OSError: time.sleep(.1)
 f=s.makefile('rw')
 def c(x,**a):

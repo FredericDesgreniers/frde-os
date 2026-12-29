@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 fn main() {
     println!("{}", std::env::args().count());
     println!("{:?}", std::env::var("NO_SUCH_THING_HERE"));
-    let p = format!("/tmp/fir-run/files-{}", std::process::id());
+    let p = format!("/tmp/fir-files-{}", std::process::id());
     let mut f = std::fs::File::create(&p).unwrap();
     for i in 0..20000 { writeln!(f, "line {i}").unwrap(); }
     drop(f);

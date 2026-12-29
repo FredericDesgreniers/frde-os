@@ -4,7 +4,9 @@ use crate::run::{number, Cell, Error, Machine, Res, Text, Value, MAX_LIST, MAX_S
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, string::ToString, vec, vec::Vec};
 use fos_json::{List as _, Object as _, Opened, Value as Json};
 
-/// What an object takes as [`Json`], and what each thing in it adds.
+/// What a value takes as [`Json`], what an object takes on top of that, and what each thing in it adds.
+/// Fixed, so that the same data fits whichever compiler made us.
+pub(crate) const VALUE: usize = 32;
 const OBJECT: usize = 128;
 const ENTRY: usize = 72;
 
@@ -1053,7 +1055,7 @@ impl Machine<'_> {
             }
             Value::Array(i) => {
                 let items = self.copy_list(*i)?;
-                self.hold(items.len() * size_of::<Json>())?;
+                self.hold(items.len() * VALUE)?;
                 let mut out = Vec::with_capacity(items.len());
                 for v in &items {
                     out.push(self.json_of(v, depth + 1, actions.as_deref_mut())?);
@@ -1245,7 +1247,7 @@ impl Read<'_, '_> {
 /// that is more. Otherwise many tiny values could fill the memory long before the disk.
 pub fn size(data: &Json) -> usize {
     fn memory(v: &Json) -> usize {
-        size_of::<Json>() + match v {
+        VALUE + match v {
             Json::Array(a) => a.iter().map(memory).sum(),
             Json::Object(o) => OBJECT + o.values().map(|v| ENTRY + memory(v)).sum::<usize>(),
             _ => 0,
