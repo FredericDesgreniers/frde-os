@@ -3,11 +3,11 @@ use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone
 
 /// Its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, values: *mut Value, room: usize, ending: bool }
+struct Own { me: *const Own, values: *mut Value, room: usize, ending: bool, pool: crate::rt::Pool }
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, values: 0 as *mut Value, room: 0, ending: false } }
+    const fn new() -> Own { Own { me: 0 as *const Own, values: 0 as *mut Value, room: 0, ending: false, pool: crate::rt::Pool::new() } }
     /// The memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -26,6 +26,10 @@ pub(crate) unsafe fn first() {
     FIRST.me = &raw const FIRST;
     x86_syscall(158, 0x1002, &raw const FIRST as usize as u64, 0, 0, 0, 0);
 }
+/// Only for the allocator, which never asks for it twice at once.
+#[inline]
+pub(crate) unsafe fn pool() -> &mut crate::rt::Pool { &mut (*own()).pool }
+#[inline]
 fn own() -> *mut Own { unsafe { x86_fs() as usize as *mut Own } }
 
 /// A value of which each thread has its own.
@@ -89,6 +93,7 @@ unsafe fn enter(s: *mut Start) {
         i += 1;
     }
     if (*s).own.room > 0 { SYSTEM.dealloc((*s).own.values as *mut u8, Layout::array::<Value>((*s).own.room).unwrap()); }
+    (*s).own.pool.end();
     x86_syscall(60, 0, 0, 0, 0, 0, 0);
 }
 /// Its stack, with what it starts with at the top. That's given back once the thread has ended.

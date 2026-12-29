@@ -35,39 +35,78 @@ fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
 pub struct System;
 #[repr(C)]
 struct Free { next: *mut Free }
+/// What each thread keeps for itself, so that it only has to ask the others now and then.
+pub(crate) struct Pool { lists: [*mut Free; 12], counts: [u32; 12] }
+impl Pool {
+    pub(crate) const fn new() -> Pool { Pool { lists: [0 as *mut Free; 12], counts: [0; 12] } }
+    /// Gives some back to all.
+    #[cold]
+    unsafe fn give(&mut self, c: usize, n: u32) {
+        let first = self.lists[c];
+        if first.is_null() || n == 0 { return }
+        let mut last = first;
+        let mut had = 1;
+        while had < n && !(*last).next.is_null() { last = (*last).next; had += 1; }
+        self.lists[c] = (*last).next;
+        self.counts[c] -= had;
+        lock();
+        (*last).next = LISTS[c];
+        LISTS[c] = first;
+        unlock();
+    }
+    pub(crate) unsafe fn end(&mut self) { for c in 0..12 { let n = self.counts[c]; self.give(c, n); } }
+    /// One to use, and some more to keep.
+    #[cold]
+    unsafe fn fill(&mut self, c: usize) -> *mut u8 {
+        let n = 16usize << c;
+        lock();
+        let mut out = 0 as *mut u8;
+        for _ in 0..(4096 >> c).clamp(1, 32) {
+            let mut p = LISTS[c] as *mut u8;
+            if !p.is_null() { LISTS[c] = (*(p as *mut Free)).next; } else {
+                // Every block starts at a multiple of its own size.
+                let at = AT.next_multiple_of(n);
+                if at + n > END { let m = map(1 << 22); if m.is_null() { break } AT = m as usize; END = AT + (1 << 22); p = m; } else { p = at as *mut u8; }
+                AT = p as usize + n;
+            }
+            if out.is_null() { out = p; } else { (*(p as *mut Free)).next = self.lists[c]; self.lists[c] = p as *mut Free; self.counts[c] += 1; }
+        }
+        unlock();
+        out
+    }
+}
 static mut LISTS: [*mut Free; 12] = [0 as *mut Free; 12];
 static mut AT: usize = 0;
 static mut END: usize = 0;
 static LOCK: crate::sync::atomic::AtomicBool = crate::sync::atomic::AtomicBool::new(false);
-fn class(l: Layout) -> usize { let n = l.size().max(l.align()).max(16); (n.next_power_of_two().trailing_zeros() - 4) as usize }
+fn lock() { while LOCK.swap(true, crate::sync::atomic::Ordering::Acquire) { crate::arch::pause() } }
+fn unlock() { LOCK.store(false, crate::sync::atomic::Ordering::Release); }
+#[inline]
+fn class(l: Layout) -> usize { let n = if l.size() > l.align() { l.size() } else { l.align() }.max(16); 60 - (n - 1).leading_zeros() as usize }
 unsafe fn map(n: usize) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, 0x22, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 #[default_allocator]
 pub static SYSTEM: System = System;
 unsafe impl GlobalAlloc for System {
+    #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let c = class(l);
         if c >= 12 { return map(l.size().next_multiple_of(4096)) }
-        while LOCK.swap(true, crate::sync::atomic::Ordering::Acquire) { crate::arch::pause() }
-        let mut p = LISTS[c] as *mut u8;
-        if !p.is_null() { LISTS[c] = (*(p as *mut Free)).next; } else {
-            let n = 16usize << c;
-            if END - AT < n { let m = map(1 << 22); if m.is_null() { LOCK.store(false, crate::sync::atomic::Ordering::Release); return m } AT = m as usize; END = AT + (1 << 22); }
-            // Every block starts at a multiple of its own size, because the sizes only go up within a page.
-            AT = AT.next_multiple_of(n);
-            if END - AT < n { let m = map(1 << 22); if m.is_null() { LOCK.store(false, crate::sync::atomic::Ordering::Release); return m } AT = m as usize; END = AT + (1 << 22); }
-            p = AT as *mut u8;
-            AT += n;
-        }
-        LOCK.store(false, crate::sync::atomic::Ordering::Release);
-        p
+        let pool = crate::thread::pool();
+        let p = pool.lists[c];
+        if p.is_null() { return pool.fill(c) }
+        pool.lists[c] = (*p).next;
+        pool.counts[c] -= 1;
+        p as *mut u8
     }
+    #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let c = class(l);
         if c >= 12 { x86_syscall(11, p as usize as u64, l.size().next_multiple_of(4096) as u64, 0, 0, 0, 0); return }
-        while LOCK.swap(true, crate::sync::atomic::Ordering::Acquire) { crate::arch::pause() }
-        (*(p as *mut Free)).next = LISTS[c];
-        LISTS[c] = p as *mut Free;
-        LOCK.store(false, crate::sync::atomic::Ordering::Release);
+        let pool = crate::thread::pool();
+        (*(p as *mut Free)).next = pool.lists[c];
+        pool.lists[c] = p as *mut Free;
+        pool.counts[c] += 1;
+        if pool.counts[c] > 256 { pool.give(c, 128); }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let new = Layout::from_size_align_unchecked(n, l.align());
