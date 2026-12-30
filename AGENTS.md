@@ -95,7 +95,7 @@ the limits and the rules that the tests enforce.
 - The simplest thing that works. Little code, few dependencies, no unused options.
 - A comment is the last resort, and the goal is none. First make the mistake impossible with a type or a boundary,
   then name the concept, then test the promise in a test named after it. Only what none of these can say
-  is a comment, and starts with `// WHY: ` or `// SAFETY: `. `./os check` refuses all others, but for the contract at the top of a layer.
+  is a comment, and starts with `// WHY: ` or `// SAFETY: `. `./os check` refuses every other new one, but for the contract at the top of a layer.
   Never add a type, a test or a longer name that is worse than no comment at all, or that makes the code slower.
 - Text on the screen is for people, not developers.
 - `log`, `harness`, `net`, `effects`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.

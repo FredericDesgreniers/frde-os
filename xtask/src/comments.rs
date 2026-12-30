@@ -1,9 +1,7 @@
-//! Finds comments that say something the code could say itself.
-use crate::vm::root;
-use std::{fs, path::Path, process::Command};
+use crate::{land::git, vm::root};
+use std::{collections::BTreeSet, fs};
 
-/// What still has comments from before this rule. Entries only ever leave.
-const NOT_YET: &[&str] = &[
+const NOT_YET_CLEANED: &[&str] = &[
     "crates/app/", "crates/effects/", "crates/far/", "crates/harness/", "crates/json-derive/", "crates/json/", "crates/kernel/",
     "crates/layout/", "crates/link/", "crates/log/", "crates/map/", "crates/net/", "crates/picture/", "crates/shell/", "crates/sim/",
     "crates/t3/", "crates/ui/", "crates/vault/", "crates/web/", "extensions/",
@@ -11,7 +9,7 @@ const NOT_YET: &[&str] = &[
     "xtask/",
 ];
 const PROGRAMS_FOR_THE_COMPILER_TO_JUDGE: &str = "frde-lang/tests/";
-const READ_BY_TOOLS: &[&str] = &["// <links>"];
+const BRANCHES_FROM_BEFORE_THE_RULE: &[&str] = &["compiled-apps"];
 
 #[derive(Debug, PartialEq)]
 struct Comment {
@@ -22,6 +20,11 @@ struct Comment {
 
 fn is_word(c: Option<&char>) -> bool {
     c.is_some_and(|c| c.is_alphanumeric() || *c == '_')
+}
+
+fn closes_all_it_opens(block: &[char]) -> bool {
+    let block: String = block.iter().collect();
+    block.matches("/*").count() <= block.matches("*/").count()
 }
 
 struct Reader<'a> {
@@ -46,6 +49,9 @@ impl Reader<'_> {
     fn skip_quoted(&mut self, quote: char) {
         self.at += 1;
         while let Some(&c) = self.code.get(self.at) {
+            if self.script && quote != '`' && c == '\n' {
+                return;
+            }
             if self.script && quote == '`' && self.ahead("${") {
                 self.at += 2;
                 self.read_code(true);
@@ -58,7 +64,7 @@ impl Reader<'_> {
         }
     }
     fn skip_raw_string(&mut self) -> bool {
-        let before = self.at.checked_sub(1).and_then(|b| self.code.get(b)).filter(|c| **c != 'b');
+        let before = self.at.checked_sub(1).and_then(|b| self.code.get(b)).filter(|c| !"bc".contains(**c));
         if self.script || self.code[self.at] != 'r' || is_word(before) {
             return false;
         }
@@ -91,6 +97,9 @@ impl Reader<'_> {
     fn keep_comment(&mut self, end: &str) {
         let start = self.at;
         self.skip_past(end);
+        while !self.script && end == "*/" && self.at < self.code.len() && !closes_all_it_opens(&self.code[start..self.at]) {
+            self.skip_past(end);
+        }
         if end == "\n" && self.code.get(self.at - 1) == Some(&'\n') {
             self.at -= 1;
         }
@@ -133,11 +142,14 @@ fn comments(file: &str, code: &str) -> Vec<Comment> {
     reader.found
 }
 
-/// Comments on lines right after each other are one.
-fn joined(all: Vec<Comment>) -> Vec<Vec<Comment>> {
+fn slashes(comment: &Comment) -> &str {
+    ["//!", "///"].into_iter().find(|s| comment.text.starts_with(s)).unwrap_or("//")
+}
+
+fn joined_when_on_consecutive_lines(all: Vec<Comment>) -> Vec<Vec<Comment>> {
     let mut out: Vec<Vec<Comment>> = vec![];
     for c in all {
-        match out.last_mut().filter(|run| run.last().is_some_and(|l| l.alone && c.alone && l.line + 1 == c.line)) {
+        match out.last_mut().filter(|run| run.last().is_some_and(|l| l.alone && c.alone && l.line + 1 == c.line && slashes(l) == slashes(&c))) {
             Some(run) => run.push(c),
             None => out.push(vec![c]),
         }
@@ -145,44 +157,77 @@ fn joined(all: Vec<Comment>) -> Vec<Vec<Comment>> {
     out
 }
 
+fn is_only_tested_examples(comment: &[Comment]) -> bool {
+    let mut inside = false;
+    comment.iter().all(|c| match c.text.strip_prefix("/// ```") {
+        Some(kind) => {
+            inside = !inside;
+            ["", "compile_fail", "should_panic"].contains(&kind.trim_end())
+        }
+        None => inside && slashes(c) == "///",
+    })
+}
+
 fn may_stay(file: &str, comment: &[Comment]) -> bool {
     let first = &comment[0];
     let gives_reason = ["// SAFETY: ", "// WHY: "].iter().any(|kind| first.text.starts_with(kind));
-    let is_layer_contract = || first.text.starts_with("//!") && ["src/lib.rs", "src/lib.frde", "src/main.rs", "src/main.frde"].iter().any(|top| file.ends_with(top));
+    let is_layer_contract = || first.line == 1 && first.text.starts_with("//!") && ["src/lib.rs", "src/lib.frde", "src/main.rs", "src/main.frde"].iter().any(|top| file.ends_with(top));
     let describes_extension = || file.starts_with("extensions/") && first.line == 1;
-    let is_tested_example = || comment.iter().any(|c| c.text.starts_with("/// ```"));
-    let read_by_tool = || READ_BY_TOOLS.contains(&first.text.trim_end());
-    gives_reason || is_layer_contract() || describes_extension() || is_tested_example() || read_by_tool()
+    gives_reason || is_layer_contract() || describes_extension() || is_only_tested_examples(comment)
 }
 
-fn refused(file: &str, code: &str) -> Vec<usize> {
-    joined(comments(file, code)).iter().filter(|c| !may_stay(file, c)).map(|c| c[0].line).collect()
+fn refused(file: &str, code: &str) -> Vec<Vec<Comment>> {
+    joined_when_on_consecutive_lines(comments(file, code)).into_iter().filter(|c| !may_stay(file, c)).collect()
 }
 
-fn judge(files: &[(String, String)], not_yet: &[&str]) -> Vec<String> {
-    let mut out = vec![];
-    let mut still: Vec<&str> = vec![];
-    for (file, code) in files.iter().filter(|(file, _)| !file.starts_with(PROGRAMS_FOR_THE_COMPILER_TO_JUDGE)) {
-        let lines = refused(file, code);
-        match not_yet.iter().find(|part| file.starts_with(**part)) {
-            Some(part) if !lines.is_empty() => still.push(part),
-            Some(_) => {}
-            None => out.extend(lines.iter().map(|line| {
-                format!("{file}:{line} has a comment. Say it with a type, a name or a test. If none of them can, start it with \"// WHY: \", or \"// SAFETY: \" for unsafe code.")
-            })),
+#[derive(Clone)]
+struct File {
+    name: String,
+    code: String,
+}
+
+fn refused_lines(files: &[File]) -> BTreeSet<String> {
+    files.iter().flat_map(|f| refused(&f.name, &f.code)).flatten().map(|c| c.text).collect()
+}
+
+fn judge(files: &[File], before_the_change: &[File], not_yet_cleaned: &[&str]) -> Vec<String> {
+    let old = refused_lines(before_the_change);
+    let (mut out, mut still) = (vec![], BTreeSet::<&str>::new());
+    for File { name, code } in files {
+        let part = not_yet_cleaned.iter().find(|part| name.starts_with(**part));
+        for comment in refused(name, code) {
+            still.extend(part);
+            if part.is_none() || comment.iter().any(|c| !old.contains(&c.text)) {
+                let line = comment[0].line;
+                out.push(format!("{name}:{line} has a comment. Say it with a type, a name or a test. If none of them can, start it with \"// WHY: \", or \"// SAFETY: \" for unsafe code."));
+            }
         }
     }
-    out.extend(not_yet.iter().filter(|part| !still.contains(part)).map(|part| format!("{part} has no such comments left. Remove it from NOT_YET in xtask/src/comments.rs.")));
+    let done = not_yet_cleaned.iter().filter(|part| !still.contains(*part));
+    out.extend(done.map(|part| format!("{part} has no such comments left. Remove it from NOT_YET_CLEANED in xtask/src/comments.rs.")));
     out
 }
 
+fn is_checked(file: &str) -> bool {
+    [".frde", ".rs", ".js", ".mjs"].iter().any(|end| file.ends_with(end)) && !file.starts_with(PROGRAMS_FOR_THE_COMPILER_TO_JUDGE)
+}
+
 pub fn problems() -> Vec<String> {
-    let list = Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output().expect("run git");
-    let list = String::from_utf8(list.stdout).unwrap();
-    let is_code = |f: &&str| [".frde", ".rs", ".js", ".mjs"].iter().any(|end| f.ends_with(end));
-    let read = |f: &str| fs::read_to_string(root().join(Path::new(f))).ok().map(|code| (f.to_string(), code));
-    let files: Vec<_> = list.split_terminator('\0').filter(is_code).filter_map(read).collect();
-    judge(&files, NOT_YET)
+    let git = |args: &[&str]| git(&root(), args).unwrap_or_else(|why| panic!("{why}"));
+    if BRANCHES_FROM_BEFORE_THE_RULE.contains(&&git(&["branch", "--show-current"])[..]) {
+        return vec![];
+    }
+    let base = git(&["merge-base", "main", "HEAD"]);
+    let list = |args: &[&str]| -> Vec<String> { git(args).split_terminator('\0').filter(|f| is_checked(f)).map(String::from).collect() };
+    let now = list(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).into_iter();
+    let now: Vec<File> = now.filter_map(|name| Some(File { code: fs::read_to_string(root().join(&name)).ok()?, name })).collect();
+    let changed_or_gone = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", &base]).into_iter();
+    let before: Vec<File> = changed_or_gone.map(|name| File { code: git(&["show", &format!("{base}:{name}")]), name }).collect();
+    let new = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", &base]);
+    let untracked = list(&["ls-files", "-z", "--others", "--exclude-standard"]);
+    let is_as_before = |f: &&File| !before.iter().any(|b| b.name == f.name) && !new.contains(&f.name) && !untracked.contains(&f.name);
+    let as_before: Vec<File> = now.iter().filter(is_as_before).cloned().collect();
+    judge(&now, &[before, as_before].concat(), NOT_YET_CLEANED)
 }
 
 #[cfg(test)]
@@ -191,7 +236,7 @@ mod tests {
 
     #[test]
     fn text_that_looks_like_a_comment_is_none() {
-        for code in ["let a = \"// no\";", "let a = r#\"\" // no\"#;", "let a = br\"\\\"; let b = '\"'; let c = \"// no\";", "fn f<'a>(x: &'a str) { \"\\\" // no\" }", "let a = '\\''; let b = \"// no\";"] {
+        for code in ["let a = \"// no\";", "let a = r#\"\" // no\"#;", "let a = cr#\"\" // no\"#;", "let a = br\"\\\"; let b = '\"'; let c = \"// no\";", "fn f<'a>(x: &'a str) { \"\\\" // no\" }", "let a = '\\''; let b = \"// no\";"] {
             assert_eq!(comments("a.frde", code), [], "{code}");
         }
         for code in ["let a = 'https://no';", "let a = `${b ? `//${c}` : {d: 1}.d} // no`;", "let a = /[/]\\/\\//;", "a.split(/\"/); let b = '// no';"] {
@@ -210,24 +255,60 @@ mod tests {
     }
 
     #[test]
-    fn only_reasons_and_contracts_may_stay() {
+    fn a_quote_in_the_text_of_a_page_hides_no_later_line() {
+        assert_eq!(comments("a.js", "<Text>Don't</Text>\n// yes").len(), 1);
+    }
+
+    #[test]
+    fn a_block_inside_a_block_ends_with_the_outer_one() {
+        assert_eq!(comments("a.rs", "/* a /* b */ c */ let a = \"/*\";").len(), 1);
+        assert_eq!(comments("a.js", "/* a /* b */ let c = 1; /* d */").len(), 2);
+    }
+
+    #[test]
+    fn only_reasons_contracts_and_tested_examples_may_stay() {
         let refused_in = |file: &str, code: &str| refused(file, code).len();
         for code in ["// WHY: it's slower\n// the other way.\nlet a = 1;", "// SAFETY: it's ours.\nunsafe {}", "/// ```\n/// f();\n/// ```\nfn f() {}"] {
             assert_eq!(refused_in("crates/a/src/b.frde", code), 0, "{code}");
         }
-        for code in ["// Adds one.\na += 1;", "/// Adds one.\nfn f() {}", "//! A part.\n", "a += 1; // Adds one.", "/* one */", "let a = 1; // one\n// WHY: this one may stay\n", "// WHY:\n"] {
+        for code in [
+            "// Adds one.\na += 1;",
+            "/// Adds one.\nfn f() {}",
+            "//! A part.\n",
+            "a += 1; // Adds one.",
+            "/* one */",
+            "let a = 1; // one\n// WHY: this one may stay\n",
+            "// WHY:\n",
+            "// WHY: it's slower\n/// Adds one.\nfn f() {}",
+            "/// Adds one.\n/// ```\n/// f();\n/// ```\nfn f() {}",
+            "/// ```text\n/// Adds one.\n/// ```\nfn f() {}",
+        ] {
             assert_eq!(refused_in("crates/a/src/b.frde", code), 1, "{code}");
         }
         assert_eq!(refused_in("crates/a/src/lib.frde", "//! A layer.\n"), 0);
+        assert_eq!(refused_in("crates/a/src/lib.frde", "mod b {\n//! Not at the top.\n}"), 1);
         assert_eq!(refused_in("extensions/a.js", "// A: an app\n// and more\nlet a;"), 0);
         assert_eq!(refused_in("extensions/a.js", "let a;\n// more"), 1);
     }
 
+    fn file(name: &str, code: &str) -> [File; 1] {
+        [File { name: name.into(), code: code.into() }]
+    }
+
     #[test]
-    fn what_is_done_stays_done() {
-        let files = |code: &str| [("crates/a/src/b.rs".to_string(), code.to_string())];
-        assert_eq!(judge(&files("// one"), &["crates/a/"]), [""; 0]);
-        assert!(judge(&files("// one"), &[])[0].starts_with("crates/a/src/b.rs:1 has a comment."));
-        assert!(judge(&files("let a;"), &["crates/a/"])[0].starts_with("crates/a/ has no such comments left."));
+    fn a_cleaned_part_stays_clean() {
+        let old = file("crates/a/src/b.rs", "// one");
+        assert!(judge(&old, &old, &[])[0].starts_with("crates/a/src/b.rs:1 has a comment."));
+        assert!(judge(&file("crates/a/src/b.rs", "let a;"), &old, &["crates/a/"])[0].starts_with("crates/a/ has no such comments left."));
+    }
+
+    #[test]
+    fn a_part_that_is_not_cleaned_yet_gets_no_new_comments() {
+        let old = file("crates/a/src/b.rs", "// one\nlet a;");
+        let now = |name: &str, code: &str| judge(&file(name, code), &old, &["crates/a/"]);
+        assert_eq!(now("crates/a/src/b.rs", "let a;\n// one"), [""; 0]);
+        assert_eq!(now("crates/a/src/moved.rs", "// one"), [""; 0]);
+        assert!(now("crates/a/src/b.rs", "// one\nlet a;\n// two")[0].starts_with("crates/a/src/b.rs:3 has a comment."));
+        assert!(now("crates/a/src/b.rs", "// one\n// and more")[0].starts_with("crates/a/src/b.rs:1 has a comment."));
     }
 }
