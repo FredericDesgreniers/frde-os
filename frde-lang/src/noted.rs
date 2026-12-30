@@ -73,6 +73,8 @@ pub struct Late {
     pub by: Option<(Whole, u32)>,
     pub from: [u32; 4],
     pub to: [u32; 4],
+    /// Whether everyone can find something of it without its name: an impl or a trait.
+    pub known: bool,
     module: u32,
 }
 static LATES: Mutex<Vec<Late>> = Mutex::new(vec![]);
@@ -84,13 +86,24 @@ pub fn late(make: impl FnOnce() -> u32) -> u32 {
     if let Some(l) = all.iter().find(|l| by.is_some() && l.by == by) {
         return l.module;
     }
-    let from = defs::counts();
+    let (from, impls) = (defs::counts(), defs::impls());
     let module = make();
-    all.push(Late { by, from, to: defs::counts(), module });
+    let to = defs::counts();
+    all.push(Late { by, from, to, known: to[3] > from[3] || defs::impls() > impls, module });
     module
 }
 pub fn lates() -> Vec<Late> {
     LATES.lock().unwrap().clone()
+}
+
+/// Words for a function or constant that are its own, also if a macro declared it in a body: which number that got is luck.
+pub fn words(w: Whole) -> String {
+    let (k, n) = match w { Whole::Fn(f) => (0, f), Whole::Const(c) => (1, c) };
+    if n < defs::early()[k] {
+        return format!("{k} {n}");
+    }
+    let l = LATES.lock().unwrap().iter().find(|l| (l.from[k]..l.to[k]).contains(&n)).copied();
+    l.and_then(|l| l.by.map(|(by, nth)| format!("{} {nth} {k} {}", words(by), n - l.from[k]))).unwrap_or_default()
 }
 
 // ---- What else it looked at ----

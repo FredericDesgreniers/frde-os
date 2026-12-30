@@ -2,9 +2,9 @@
 //! before any of them was made fast. If only the bodies of some functions changed since then, only those are looked at again.
 //!
 //! What is outside of bodies has to be the same to the last byte, also in the libraries, and so has everything that a body can
-//! change for others: one that ran while compiling, or that returns something that only its body names. Otherwise nothing
-//! counts. Then all that a body can ask is as it was, so what was right is still right, and the same comes out.
-//! Functions that ask in which line they are count as changed when that is another one.
+//! change for others: one that ran while compiling, that returns something that only its body names, or in which a macro
+//! declares an impl. Otherwise nothing counts. Then all that a body can ask is as it was, so what was right is still right,
+//! and the same comes out. Functions that ask in which line they are count as changed when that is another one.
 //!
 //! Numbers of functions and types are the same as long as nothing outside of bodies changed, which is looked at too. What
 //! macros declare in bodies, and closures, are told by whose they are. Places are told by their piece of the source.
@@ -86,6 +86,10 @@ fn outermost(mut w: Whole, lates: &[noted::Late]) -> Option<Whole> {
         w = lates.iter().find(|l| (l.from[k as usize]..l.to[k as usize]).contains(&n))?.by?.0;
     }
 }
+/// In which bodies macros declare something that everyone finds. `None` if one of them can't be told.
+fn known(lates: &[noted::Late]) -> Option<Vec<Whole>> {
+    lates.iter().filter(|l| l.known).map(|l| outermost(l.by?.0, lates)).collect::<Option<_>>().map(in_order)
+}
 fn whole(out: &mut Out, w: Whole) {
     match w {
         Whole::Fn(f) => out.n((f as u64) << 1),
@@ -136,7 +140,9 @@ impl Front {
     /// Once all that has to be is checked: everything that is known of the others. If it can't be read, nothing was kept.
     pub fn load(&mut self) -> bool {
         let Some(old) = &self.old else { return false };
-        match Loaded::new(old) {
+        // What declares an impl now didn't do so before: with that, others can come out different.
+        let new = known(&noted::lates()).is_none_or(|l| l.iter().any(|w| old.changed.contains(w)));
+        match Loaded::new(old).filter(|_| !new) {
             Some(l) => LOADED.set(l).is_ok(),
             None => {
                 self.old = None;
@@ -209,8 +215,8 @@ impl Old {
             }
         }
         // More rests on these than what was kept says.
-        let (ran, hides) = (many(from, read_whole)?, many(from, read_whole)?);
-        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
+        let (ran, hides, known) = (many(from, read_whole)?, many(from, read_whole)?, many(from, read_whole)?);
+        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).chain(&known).any(|w| changed.contains(w)) {
             return None;
         }
         let always = many(from, read_whole)?.into_iter().chain(hides).collect();
@@ -518,8 +524,7 @@ impl Saver {
         }
         placed.sort_unstable_by_key(|p| (p.1, p.2, p.3, key(p.0)));
         placed.dedup();
-        let mut ran: Vec<Whole> = ran.into_iter().collect();
-        ran.sort_unstable_by_key(|w| key(*w));
+        let ran = in_order(ran.into_iter().collect());
         let made = pieces.files.len() - own.files.len() - included.iter().map(|f| (&f.path, f.text)).collect::<Set<_>>().len();
         Some(Saver {
             pieces, made, lates, placed, ran, names: vec![], called: Map::default(), types: Out::default(), ty: Map::default(), closures: vec![], closure: Map::default(), things: vec![u32::MAX; globals() as usize],
@@ -873,9 +878,10 @@ impl Saver {
         let hides: Vec<u32> = (0..early()[0]).filter(|f| !sig(*f).opaque.is_empty()).collect();
         out.n(hides.len() as u64);
         hides.into_iter().for_each(|f| whole(&mut out, Whole::Fn(f)));
-        let mut always: Vec<Whole> = self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?;
-        always.sort_unstable_by_key(|w| key(*w));
-        always.dedup();
+        let known = known(&self.lates)?;
+        out.n(known.len() as u64);
+        known.into_iter().for_each(|w| whole(&mut out, w));
+        let always = in_order(self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?);
         out.n(always.len() as u64);
         always.into_iter().for_each(|w| whole(&mut out, w));
         out.n(self.names.len() as u64);
@@ -917,7 +923,11 @@ impl Saver {
         Some(file)
     }
 }
-/// To put them in order.
+fn in_order(mut l: Vec<Whole>) -> Vec<Whole> {
+    l.sort_unstable_by_key(|w| key(*w));
+    l.dedup();
+    l
+}
 fn key(w: Whole) -> (bool, u32) {
     match w { Whole::Fn(f) => (false, f), Whole::Const(c) => (true, c) }
 }

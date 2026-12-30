@@ -4,7 +4,7 @@
 //! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, or a web page.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
-//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `keep` looks over.
+//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod asm;
@@ -175,7 +175,7 @@ fn run() {
     let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
-    let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features)).collect::<Vec<_>>());
+    let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.uses)).collect::<Vec<_>>());
     // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
     let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);

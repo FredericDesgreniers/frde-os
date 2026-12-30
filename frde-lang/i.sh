@@ -60,7 +60,9 @@ half() {
   { echo "some words"; [ $1 -lt 10 ] || echo "and more"; } > $d/words.txt
   was=$(cat $o/kept/*.front 2> /dev/null | cksum); both again $d FRDE_WORDS=$(($1 < 11 ? 1 : 11))
   if [ $3 = wrong ]; then
-    grep -v ' ms  ' $d/again.txt | cmp - $d/full.txt && [ -s $d/full.txt ] && [ ! -e $d/full ] || { echo "keep: $d says that something else is wrong"; exit 1; }
+    # Which number a closure has in a mistake is luck.
+    for f in full again; do sed '/ ms  /d; s/closure#[0-9]*/closure/g' $d/$f.txt > $d/$f.said; done
+    cmp $d/full.said $d/again.said && [ -s $d/full.txt ] && [ ! -e $d/full ] || { echo "keep: $d says that something else is wrong"; exit 1; }
     return
   fi
   same $d; got=half; grep -q ' ms  declarations' $d/again.txt && got=anew
@@ -68,11 +70,15 @@ half() {
   [ $got = $3 ] || { echo "keep: $d should be $3, but it's $got"; exit 1; }
 }
 all_half() {
-  o=target/run/keep/half; mkdir -p $o; half 0 0 anew; half 0 same half
+  o=target/run/keep/half; mkdir -p $o/may
+  # Which libraries it may name counts too.
+  (cd $o/may; echo 'pub fn x() -> u32 { 5 }' > lib.rs; echo 'fn b() -> u32 { lib::x() } fn main() { println!("{}", b()) }' > prog.rs
+    FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs -o out && ! FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs::std -o out 2> /dev/null) || { echo "keep: a library is named that it may not name"; exit 1; }
+  half 0 0 anew; half 0 same half
   sed -n 's,^//= \([0-9]* [a-z]*\) .*,\1,p' tests/again.rs > $o/steps
   while read -r last how; do half $last $last $how; done < $o/steps
   # Damaged in who wrote it, in the list, in a function, or without its end.
-  last=$(tail -1 $o/steps | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
+  last=$(grep -v wrong $o/steps | tail -1 | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
   damage 5; half $last who anew; damage 400; half $last list anew
   damage $(seq $((size / 2)) $((size / 100)) $((size - 1))); half $last damaged half
   head -c $((size * 9 / 10)) $o/right > $kept; half $last short half

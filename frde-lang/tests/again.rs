@@ -24,7 +24,10 @@
 //= 21 anew a number outside of bodies
 //= 22 half a closure that a macro makes before others that it makes in the same body
 //= 23 half a macro that declares another type with the same name in a body
-use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug};
+//= 24 anew a macro that declares an impl in a body, which others find
+//= 25 half something else after that
+//= 26 wrong an impl that is gone from a body, and that another one needs
+use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug, rc::Rc};
 
 macro_rules! step {
     ($n:expr, $t:ty) => {
@@ -33,6 +36,14 @@ macro_rules! step {
         struct Step($t);
     };
 }
+macro_rules! bare {
+    ($t:ty) => {
+        const BY: $t = 3;
+        struct Bare($t);
+    };
+}
+macro_rules! also_is { ($t:ty, $n:expr) => { impl Is for $t { fn is(&self) -> u32 { $n } } }; }
+macro_rules! can_go { ($t:ty) => { unsafe impl Send for $t {} }; }
 macro_rules! adds {
     ($l:expr, $x:expr) => { each_of($l, |x| x as u64 + $x as u64) };
 }
@@ -58,6 +69,7 @@ fn plain(n: u32) -> u32 {
     n * 3 + 1 //-1
 //1     n * 5 + 1
 //19     // One more.
+//25     // And another.
 }
 #[inline(never)]
 fn each_of<T: Copy + Debug, R: Debug>(l: &[T], f: impl Fn(T) -> R) -> Vec<R> {
@@ -139,11 +151,42 @@ fn change(p: &mut Place, n: usize) {
 
 #[inline(never)]
 fn declares(n: u32) -> Vec<u32> {
-    step!(12, u32); //-23
-//23     step!(12, u64);
+    step!(12, u32);
     let l = vec![Step(n.into()), Step(STEP)];
-//12     show!(l[0] == Step(3));
     l.iter().map(|s| s.0 as u32).collect()
+}
+fn told<T: 'static>(_: &T) -> (&'static str, String) {
+    (std::any::type_name::<T>(), format!("{:?}", std::any::TypeId::of::<T>()))
+}
+#[inline(never)]
+fn bares(n: u8) -> usize {
+    bare!(u32); //-23
+//23     bare!(u64);
+//12     show!(n);
+    let l = [Bare(BY), Bare(n.into())];
+    let end = move |i: usize| l[i].0 as usize + std::mem::size_of::<Bare>();
+    show!(told(&end), told(&|n: u8| n + 1));
+    end(1)
+}
+
+trait Is { fn is(&self) -> u32 { 1 } }
+struct Mine(Rc<u32>);
+impl Is for &Mine {}
+#[inline(never)]
+fn gives() -> u32 {
+//24     also_is!(Mine, 2);
+    4
+}
+#[inline(never)]
+fn lets_go() -> u32 {
+    can_go!(Mine); //-26
+    6
+}
+#[inline(never)]
+fn finds() -> u32 {
+    let m = Mine(Rc::new(3));
+    let is = (&m).is();
+    std::thread::spawn(move || { let m = m; *m.0 }).join().unwrap() + is
 }
 #[inline(never)]
 fn also<T: Debug + Clone>(x: T) -> String {
@@ -198,6 +241,7 @@ fn main() {
     let mut p = Place { at: 1, all: [l[1], 2, 3, 4] };
     change(&mut p, l.len());
     show!(get(&p), std::any::type_name::<Place>(), std::any::TypeId::of::<Place>() == std::any::TypeId::of::<BTreeMap<u8, HashMap<u8, HashSet<u8>>>>());
+    show!(bares(l[1] as u8), gives(), lets_go(), finds());
     lots(&l);
     show!(stops(&l, 1));
 }

@@ -53,7 +53,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "is_plain" => Vl::One(b.f.int(T::I8, crate::mono::is_plain(t) as i64)),
         "is_copy" => Vl::One(b.f.int(T::I8, crate::mono::is_copy(t) as i64)),
         "type_name" => {
-            let s = t.to_string();
+            let s = told(t);
             let g = b.f.add(Op::Global(text(s.as_bytes()), 0), T::I64);
             Vl::Two(g, b.f.int(T::I64, s.len() as i64))
         }
@@ -367,6 +367,17 @@ fn vals_two(vals: &[Vl]) -> Vl {
         _ => unreachable!(),
     }
 }
+/// A type in the words that a program sees. Which number a closure has here is luck, so it gets the how manieth it is where it's written.
+fn told(t: Ty) -> String {
+    let text = t.to_string();
+    let mut parts = text.split("closure#");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for p in parts {
+        let (n, rest) = p.split_at(p.find(|c: char| !c.is_ascii_digit()).unwrap_or(p.len()));
+        out.push_str(&format!("closure#{}{rest}", crate::infer::closure(n.parse().unwrap()).of.map_or(0, |o| o.1)));
+    }
+    out
+}
 /// The same for the same type in every build, and different for every other type.
 use crate::pieces::steady;
 fn type_id(t: Ty) -> u64 {
@@ -375,13 +386,13 @@ fn type_id(t: Ty) -> u64 {
     if let Some(n) = ALL.get(&t) {
         return n;
     }
-    let mut s = t.to_string();
+    let mut s = told(t);
     // Two types can have the same name in different places.
     t.walk(&mut |t| match *t {
         Kind::Adt(a, _) => s.push_str(&steady(adt(a).name.span)),
         Kind::Closure(c, _) => {
             let it = crate::infer::closure(c);
-            s.push_str(&format!("{} {}", steady(it.at), it.of.map_or(0, |o| o.1)))
+            s.push_str(&it.of.map_or_else(|| steady(it.at), |(w, nth)| format!(" {} {nth}", crate::noted::words(w))))
         }
         Kind::FnDef(f, _) if crate::infer::as_ctor(f).is_none() => s.push_str(&steady(func(f).name.span)),
         _ => {}
