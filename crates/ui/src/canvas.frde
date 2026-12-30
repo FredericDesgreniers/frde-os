@@ -470,8 +470,12 @@ impl<'a> Canvas<'a> {
             // Gently at both ends.
             let part = (part * part * (768 - 2 * part)) >> 16;
             let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
-            if part > 0 {
-                self.row(seen.x, y, seen.w).iter_mut().zip(from).for_each(|(p, u)| *p = mix(*p, *u, part));
+            let row = self.row(seen.x, y, seen.w);
+            match part {
+                0 => {}
+                // Most of it, behind the pill.
+                256 => row.copy_from_slice(from),
+                _ => row.iter_mut().zip(from).for_each(|(p, u)| *p = mix(*p, *u, part)),
             }
         }
     }
