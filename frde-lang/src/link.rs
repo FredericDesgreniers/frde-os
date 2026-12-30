@@ -173,7 +173,9 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
             },
         }
     }
-    stop_if_failed();
+    if failed() {
+        return vec![];
+    }
     // What doesn't have to be in the file comes last.
     parts[2].sort_by_key(|p| p.empty);
 

@@ -28,7 +28,11 @@ for i in $(seq 2 $last); do same $i $i some; done
 same $((last - 1)) back none
 # Something that was damaged doesn't count: in the list, in a function, or because the end is missing.
 kept=$(echo $o/kept/*); cp $kept $o/right; size=$(stat -c %s $kept)
-damage() { cp $o/right $kept; printf '\003' | dd of=$kept bs=1 seek=$1 conv=notrunc 2> /dev/null; }
+# It gets another last bit, so it's never what it was.
+damage() {
+  cp $o/right $kept; b=$(od -An -tu1 -j$1 -N1 $o/right)
+  printf "\\$(printf %03o $((b ^ 1)))" | dd of=$kept bs=1 seek=$1 conv=notrunc 2> /dev/null
+}
 damage 100; same $last list all
 # Now there is only what is needed.
 cp $kept $o/right; size=$(stat -c %s $kept)
