@@ -183,7 +183,7 @@ fn a_demo_says_so_first() {
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
 
-const ABOUT: &str = "About me.md";
+const ABOUT: &str = "fred.md";
 const LINKS: [(&str, &str); 2] = [("LinkedIn", "https://www.linkedin.com/in/frederic-desgreniers/"), ("frde_os on GitHub", "https://github.com/FredericDesgreniers/frde-os")];
 
 impl Page {

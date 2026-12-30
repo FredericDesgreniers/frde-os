@@ -60,7 +60,7 @@ const LARGEST = [5120, 2880], LOWEST = 320;
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
 const HOME = "/os/", LINKED = false;
 const code = WebAssembly.compileStreaming(fetch(HOME + "os.bin?v=VERSION"));
-// On the homepage, this is who made it.
+// The website may show the machine under another name.
 const SITE = document.title;
 let worker, canvas, crashes = [], isOff = false;
 
