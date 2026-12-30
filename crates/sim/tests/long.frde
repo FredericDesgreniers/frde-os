@@ -56,7 +56,7 @@ impl Test {
     }
     fn start(&mut self, disk: SimDisk) {
         self.held = Rc::new(Held { hold: Cell::new(true), ..Default::default() });
-        let mut rt = Runtime::open(disk, self.now, &[], Spaces::new(self.held.clone())).ok().unwrap().0;
+        let mut rt = Runtime::open(disk, self.now, &[LAMP], Spaces::new(self.held.clone())).ok().unwrap().0;
         rt.network(self.now, Some("10.0.0.7".into())).unwrap();
         self.rt = Some(rt);
     }
@@ -97,6 +97,8 @@ impl Test {
         self.rt().state().views[app].error.clone()
     }
 }
+
+const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
 
 /// Counts very far for one key, and hardly for the others.
 const SLOW: &str = "let state = {n: 0, said: ''}
@@ -349,6 +351,26 @@ fn code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone() {
     t.held.full_for.set(None);
     let saved = save(&mut t);
     assert!(matches!(saved, Outcome::Done(_)) && !untried(&saved), "{saved:?}");
+}
+
+#[test]
+fn whoever_saves_an_app_hears_that_it_doesnt_fit_with_its_data() {
+    let code = |big: bool, words: &str| format!("let state = {{big: {big}, n: 0}}
+function tick() {{ if (state.big) {{ const l = Array(6000000).fill(0); state.n = l.length }} }}
+function view() {{ return ['{words}'] }}");
+    let mut t = Test::new(&[("Old", "let state = {big: true}; function view() { return ['x'] }")]);
+    for (name, big, untried) in [("New", false, false), ("Old", false, true), ("Large", true, true)] {
+        let save = json!({"do": "view.save", "name": name, "code": code(big, name)});
+        let now = t.now;
+        let said = t.rt().submit(now, Actor::User, fos_json::from_value(save).unwrap()).unwrap();
+        let Outcome::Done(what) = said else { panic!("{name}: {said:?}") };
+        assert_eq!(what.contains("Not all of it could be tried out"), untried, "{what}");
+        assert_eq!(t.var(name, "big"), big || untried);
+    }
+    t.held.full_for.set(Some("[\"try\""));
+    let now = t.now;
+    let said = t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "app.install", "name": "Lamp"})).unwrap()).unwrap();
+    assert!(matches!(&said, Outcome::Done(what) if what.contains("Not all of it could be tried out")), "{said:?}");
 }
 
 #[test]

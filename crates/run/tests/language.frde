@@ -239,6 +239,17 @@ fn code_that_doesnt_fit_now_isnt_wrong() {
 }
 
 #[test]
+fn a_trial_says_whether_it_all_fit() {
+    let code = "let state = {n: 0}; function tick() { const l = Array(6000000).fill(0); state.n = l.length } function view() { return ['x'] }";
+    let what = format!("[\"try\",{},null]", fos_json::to_string(code));
+    for (free, didnt_fit) in [(40, true), (400, false)] {
+        let said = fos_run::Room::default().serve(&what, &WithMemory(free, Cell::new(false)));
+        let said: Value = fos_json::from_str(&said).unwrap();
+        assert_eq!((&said["ok"]["didnt_fit"], &said["ok"]["error"]), (&json!(didnt_fit), &Value::Null), "{said}");
+    }
+}
+
+#[test]
 fn files_that_dont_fit_together_arent_wrong() {
     struct LessEachTime(Cell<usize>, Cell<bool>);
     impl Host for LessEachTime {
