@@ -384,7 +384,7 @@ impl<'a> Look<'a> {
     }
     fn assume_named(&mut self, l: &[Ty], exist: usize, only_of_arbitrary_lives: bool) {
         for (t, l) in self.needed_as_written_and_worked_out(l, exist) {
-            if !only_of_arbitrary_lives || self.rules.is(self.rules.life(l)) == Is::Arbitrary || self.lives_in(t).iter().any(|n| self.rules.is(*n) == Is::Arbitrary) {
+            if !only_of_arbitrary_lives || self.rules.is(self.rules.life(l)) == Is::Arbitrary || self.lives_a_borrow_can_be_in(t).iter().any(|n| self.rules.is(*n) == Is::Arbitrary) {
                 self.know(t, l);
             }
         }
@@ -636,7 +636,7 @@ impl<'a> Look<'a> {
     pub fn given(&mut self) -> Ty {
         self.rules.new_life(Is::Given, OUTERMOST)
     }
-    pub fn lives_in(&self, t: Ty) -> Vec<u32> {
+    pub fn lives_a_borrow_can_be_in(&self, t: Ty) -> Vec<u32> {
         let mut out = vec![];
         fn look(names: &dyn Names, r: &Rules, t: Ty, out: &mut Vec<u32>) {
             match *t {
@@ -1148,7 +1148,7 @@ impl<'a> Look<'a> {
         all
     }
     fn is_the_same_everywhere(&self, l: &[Ty]) -> bool {
-        l.iter().all(|t| self.lives_in(*t).iter().all(|n| self.rules.world_of(*n) == OUTERMOST))
+        l.iter().all(|t| self.lives_a_borrow_can_be_in(*t).iter().all(|n| self.rules.world_of(*n) == OUTERMOST))
     }
     // WHY: `SAME`, because what the call returns can say the types that it's called with, and not only something that fits.
     fn takes(&mut self, called_with: Ty, params: &[Ty]) {
@@ -1282,13 +1282,13 @@ impl<'a> Look<'a> {
             });
             mk(Kind::At(Life::OfFor { fors_between: depth, nth: n as u16 }))
         }))).collect();
-        if l.iter().any(|t| self.lives_in(*t).iter().any(|n| self.rules.world_of(*n) == world)) {
+        if l.iter().any(|t| self.lives_a_borrow_can_be_in(*t).iter().any(|n| self.rules.world_of(*n) == world)) {
             self.impossible("it can't be seen here for which lifetimes this can be called".into());
         }
         l
     }
     fn stays_as_written(&self, t: Ty) -> bool {
-        let any = |t: Ty| self.lives_in(t).iter().any(|n| self.rules.is(*n) == Is::Arbitrary && self.worlds_with_types_as_written.contains(&self.rules.world_of(*n)));
+        let any = |t: Ty| self.lives_a_borrow_can_be_in(t).iter().any(|n| self.rules.is(*n) == Is::Arbitrary && self.worlds_with_types_as_written.contains(&self.rules.world_of(*n)));
         !self.worlds_with_types_as_written.is_empty() && any(t) && self.needed_as_written(&[t], 0).into_iter().any(|(a, l)| !self.parts_that_last(a, false).is_empty() && (any(a) || any(l)))
     }
     pub fn erased(&self, t: Ty) -> Ty {
@@ -1459,6 +1459,12 @@ impl<'a> Look<'a> {
             None => s.impossible("nothing says how this can be called".into()),
         });
     }
+    pub fn with_new_lives(&mut self, t: Ty) -> Ty {
+        let mut new: Map<Ty, Ty> = Map::default();
+        let t = t.fold(&mut |t| if t.is_life() && !t.has(FOR) { Some(*new.entry(t).or_insert_with(|| self.fresh())) } else { (!t.has(LIFE)).then_some(t) });
+        self.show_exists(t);
+        t
+    }
 }
 // WHY: these only guess. The rules have to hold for whatever they choose, so a bad choice can only refuse something.
 impl Look<'_> {
@@ -1557,12 +1563,6 @@ impl Look<'_> {
         });
         let new = self.with_new_lives(new);
         self.norm(new)
-    }
-    pub fn with_new_lives(&mut self, t: Ty) -> Ty {
-        let mut new: Map<Ty, Ty> = Map::default();
-        let t = t.fold(&mut |t| if t.is_life() && !t.has(FOR) { Some(*new.entry(t).or_insert_with(|| self.fresh())) } else { (!t.has(LIFE)).then_some(t) });
-        self.show_exists(t);
-        t
     }
     pub fn with_dyns_for_any_life_of(&mut self, t: Ty, said: Ty) -> Ty {
         if !said.has(FOR) {

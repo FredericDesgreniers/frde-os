@@ -124,7 +124,7 @@ impl Loans<'_, '_, '_> {
         let mut until = vec![false; self.c.types_with_lives.len()];
         self.c.loans.iter().for_each(|l| if let Until::LastUseOf(l) = l.until { until[l as usize] = true });
         self.bits = self.c.types_with_lives.iter().zip(until).map(|(t, until)| {
-            if !until && self.c.look.lives_in(*t).is_empty() {
+            if !until && self.c.look.lives_a_borrow_can_be_in(*t).is_empty() {
                 return NONE;
             }
             k += BITS_PER_LOCAL;
@@ -253,7 +253,7 @@ impl Loans<'_, '_, '_> {
         let mut bits_by_life: Vec<Vec<u32>> = vec![vec![]; self.c.look.rules.len()];
         for (l, drops) in lives_when_dropped.into_iter().enumerate().filter(|x| self.bits[x.0] != NONE) {
             let b = self.bits[l];
-            self.c.look.lives_in(self.c.types_with_lives[l]).into_iter().for_each(|n| bits_by_life[n as usize].push(b));
+            self.c.look.lives_a_borrow_can_be_in(self.c.types_with_lives[l]).into_iter().for_each(|n| bits_by_life[n as usize].push(b));
             drops.into_iter().for_each(|n| bits_by_life[n as usize].push(b + DROPPED_LATER));
         }
         let loans = std::mem::take(&mut self.c.loans);
@@ -482,7 +482,7 @@ pub fn lives_looked_at_when_dropped(look: &mut Look, t: Ty) -> Vec<u32> {
         }
         seen.push(t);
         let it = dropping(look.names, t);
-        it.looks_at.iter().for_each(|t| out.extend(look.lives_in(*t)));
+        it.looks_at.iter().for_each(|t| out.extend(look.lives_a_borrow_can_be_in(*t)));
         for t in it.drops_too {
             let t = look.norm(t);
             inside(look, t, seen, out);
