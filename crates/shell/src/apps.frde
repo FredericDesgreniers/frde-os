@@ -64,7 +64,9 @@ impl Shown {
             return tree;
         }
         let stop = crate::pages::button("Stop", json!({"do": "app.stop", "name": self.name}));
-        let row = Node::Row { children: vec![crate::pages::small("Still working on it.", Tone::Muted), stop] };
+        let before = live.0.before(&self.name).join(", ");
+        let says = if before.is_empty() { "Still working on it.".into() } else { format!("Waiting for other apps that take long: {before}.") };
+        let row = Node::Row { children: vec![crate::pages::small(&says, Tone::Muted), stop] };
         Node::Column { children: vec![row, tree] }
     }
 

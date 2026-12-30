@@ -362,6 +362,13 @@ without = ""
 test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
 
 [[rule]]
+rule = "A turn isn't kept by what waits for an app that never ends"
+file = "crates/harness/src/state.frde"
+code = "(EffectKind::App { .. }, EffectState::Waiting { not_before: asked }) => Some(asked),"
+without = ""
+test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
+
+[[rule]]
 rule = "What an app that is still working was given goes with a file that it may quote"
 file = "crates/harness/src/types.frde"
 code = "core::mem::replace(input, Input::Tick) != Input::Tick"

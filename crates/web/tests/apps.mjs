@@ -32,6 +32,13 @@ async function apps() {
   wasm.take(now, 7, 0, 1);
   does({ size: [800, 600] });
   does({ online: true });
+  // What `walls.mjs` puts in the place of this has the same limits, but this is the one that counts.
+  const real = new WebAssembly.Instance(runs.code, { space: Object.fromEntries(WebAssembly.Module.imports(runs.code).map((i) => [i.name, () => 0])) }).exports;
+  for (const [what, most] of [[real.memory, 4096], [real.table, 1 << 20]]) {
+    let grew = true;
+    try { what.grow(most); } catch { grew = false; }
+    if (grew) throw new Error("an app can take more memory than it may");
+  }
   const shows = () => words.map((w) => w[1]).join(" | ");
   /** Goes on until the screen says this. */
   async function until(what, seconds = 20) {
@@ -127,7 +134,7 @@ async function apps() {
   await commands(...save("Key", `let state = {n: 0}; function key() { state.n++ } function view() { return [{type: "text", text: "Pressed " + state.n}] }`));
   await commands({ do: "app.key", name: "Key", key: "a" });
   await until(/Pressed 1/);
-  for (const who of spaces.keys()) spaces.set(who, () => { throw new WebAssembly.RuntimeError("unreachable") });
+  for (const who of spaces.keys()) spaces.set(who, { ask() { throw new WebAssembly.RuntimeError("unreachable"); }, held: () => 0 });
   await commands({ do: "app.restart", name: "Key" }, { do: "app.key", name: "Key", key: "a" });
   await until(/Pressed 2/);
   return `apps run, and the machine never waited longer than ${longest.toFixed()} ms`;

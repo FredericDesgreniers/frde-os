@@ -3,7 +3,7 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 use crate::{Event, Machine, Tab};
-use fos_harness::{names, Fatal, Host, Space, Spaces, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names, Fatal, Host, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_ui::quad::Programs;
@@ -64,11 +64,10 @@ extern "C" {
     fn trouble(text: *const u8, len: usize);
     /// Connect to the other computer again.
     fn reconnect();
-    /// The program that runs an app, for the calls below.
-    fn runs(code: *const u8, len: usize);
-    /// Let this space do this, and tell it to stop after so many milliseconds. Says how long the answer is, or less than 0 if it did what it can't,
-    /// such as saying more than `most`.
-    fn ask(who: f64, what: *const u8, len: usize, patience: f64, most: usize) -> i32;
+    /// The program that runs an app, for the calls below. An answer has at most `said` bytes, and the name of a file that it asks for `name`.
+    fn runs(code: *const u8, len: usize, said: usize, name: usize);
+    /// Let this space do this, and tell it to stop after so many milliseconds. Says how long the answer is, or less than 0 if it did what it can't.
+    fn ask(who: f64, what: *const u8, len: usize, patience: f64) -> i32;
     /// Put that answer here.
     fn answer(to: *mut u8);
     /// How many milliseconds that took.
@@ -90,7 +89,7 @@ impl Space for Page {
         // SAFETY: it's only used during this call, as below.
         let outer = HOST.replace(Some(unsafe { core::mem::transmute::<*const (dyn Host + '_), *const (dyn Host + 'static)>(host) }));
         // SAFETY: JavaScript only reads the text during the call. What it calls meanwhile finds the host there.
-        let len = unsafe { ask(who as f64, what.as_ptr(), what.len(), patience as f64, MAX_SAID) };
+        let len = unsafe { ask(who as f64, what.as_ptr(), what.len(), patience as f64) };
         HOST.set(outer);
         // SAFETY: it takes nothing and gives a number. The host is still there.
         unsafe { (*host).spent((took() * STEPS_PER_MS as f64) as u64) };
@@ -106,7 +105,7 @@ impl Space for Page {
     fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) {
         // Nobody can ask for one while it works, so it gets all of them.
         let files: fos_json::Map = host.files().into_iter().filter_map(|path| host.peek(&path).map(|text| (path, text.into()))).collect();
-        let json = fos_json::json!({"all": all, "now": host.now(), "files": files, "names": names(&*host), "most": MAX_SAID}).to_string();
+        let json = fos_json::json!({"all": all, "now": host.now(), "files": files, "names": names(&*host)}).to_string();
         JOBS.with_borrow_mut(|jobs| jobs.push((job, host, None)));
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { begin(job as f64, json.as_ptr(), json.len()) }
@@ -315,7 +314,7 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
 extern "C" fn start(name: usize, screen: f64, linked: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
     // SAFETY: JavaScript only reads the program during the call.
-    unsafe { runs(RUNS.as_ptr(), RUNS.len()) };
+    unsafe { runs(RUNS.as_ptr(), RUNS.len(), MAX_SAID, MAX_NAME) };
     let spaces = Spaces::new(Rc::new(Page));
     SPACES.with_borrow_mut(|s| *s = spaces.clone());
     let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..name]).into_owned());

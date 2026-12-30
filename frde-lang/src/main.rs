@@ -161,8 +161,11 @@ fn run() {
         } else if a == "--efi" {
             target = link::Target::Efi;
         } else if a == "--web" || a == "--node" {
-            target = link::Target::Web;
+            target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
+        } else if a == "--room" {
+            let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
+            target = link::Target::Web(Some(room));
         } else if let Some((name, path)) = a.split_once('=') {
             // name=path, name=path:feature,feature or name=path:feature:crate,crate
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
@@ -188,8 +191,9 @@ fn run() {
         out = Some(made.clone());
     }
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
-    let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
-    parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    let web = matches!(target, link::Target::Web(_));
+    let unix: &[&str] = if system == "linux" && !web { &["unix"] } else { &[] };
+    parse::configure(unix, &[("target_os", system), ("target_arch", if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
     let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.uses)).collect::<Vec<_>>());
     // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
@@ -304,6 +308,7 @@ Usage:
 
 Options:
   --web            make WebAssembly for a web page
+  --room <MB>      after --web: never let it have more memory than this
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory

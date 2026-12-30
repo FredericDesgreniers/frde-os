@@ -196,6 +196,51 @@ fn an_agent_isnt_kept_by_what_never_ends() {
     assert_eq!(t.error("Slow").as_deref(), Some(STOPPED_BY_AGENT));
 }
 
+/// What an agent wants of an app can also wait for something that never ends.
+#[test]
+fn an_agent_isnt_kept_by_what_waits_for_that() {
+    let forever = |app: &str| json!({"do": "app.run", "name": app, "action": "forever"});
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.steps = vec![json!({"say": "", "commands": [forever("Slow"), {"do": "app.key", "name": "Slow", "key": "b"}]}), json!({"say": "", "commands": [{"do": "app.stop", "name": "Slow"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(59_000);
+    assert_eq!(t.seen.len(), 1);
+    t.live(3000);
+    assert!(t.seen[1].contains("Slow has been working on that for 60 seconds") && t.seen[1].contains("Slow hasn't begun with that in 60 seconds, because it's still working on what came before"), "{}", t.seen[1]);
+    assert_eq!(t.error("Slow").as_deref(), Some(STOPPED_BY_AGENT));
+    assert!(t.rt().state().turns.is_empty());
+}
+
+#[test]
+fn only_so_many_work_at_once_and_an_agent_hears_which() {
+    let forever = |app: &str| json!({"do": "app.run", "name": app, "action": "forever"});
+    let names = ["A", "B", "C", "D", "E"];
+    let mut t = Test::new(&names.map(|n| (n, SLOW)));
+    names[..4].iter().for_each(|n| t.user(forever(n)));
+    t.steps = vec![
+        json!({"say": "", "commands": [{"do": "app.run", "name": "E", "action": "count"}]}),
+        json!({"say": "", "commands": [{"do": "view.read", "name": "E"}, {"do": "app.stop", "name": "B"}]}),
+    ];
+    t.live(2000);
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(500);
+    let beat = t.rt().beat();
+    t.live(29_500);
+    assert_eq!(t.rt().beat(), beat + 1, "the person sees that it waits");
+    let before = |t: &mut Test, app: &str| (t.rt().state().before(app).join(""), t.held.begun.borrow().len());
+    assert_eq!((before(&mut t, "D"), before(&mut t, "E")), ((String::new(), 4), ("ABCD".into(), 4)));
+    // Time while it was off doesn't count, because nothing could begin then.
+    t.restart();
+    t.live(59_000);
+    assert_eq!(t.seen.len(), 1);
+    t.live(3000);
+    assert!(t.seen[1].contains("only 4 apps can work on something long at once, and these do: A, B, C, D"), "{}", t.seen[1]);
+    assert!(t.seen[2].contains("or rather waiting, because only 4 apps"), "{}", t.seen[2]);
+    assert_eq!(before(&mut t, "E"), (String::new(), 4), "with one stopped, it has a place");
+    t.release();
+    assert!(t.rt().state().working("E").is_none() && t.rt().state().working("A").is_some());
+}
+
 #[test]
 fn what_is_erased_meanwhile_isnt_kept() {
     let code = "let state = {got: ''}

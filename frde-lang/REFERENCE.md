@@ -77,7 +77,7 @@ What is different:
 ## In a web page
 
 `--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
-`node.mjs` runs. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
+`node.mjs` runs. With `--room 256`, the browser never lets the program have more than 256 MB of memory. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
 used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
 

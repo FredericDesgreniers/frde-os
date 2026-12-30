@@ -156,41 +156,61 @@ const page = {
 // <spaces>
 /** Spaces that are kept at once. Another one that is needed again starts again. */
 const SPACES = 24;
-/** Bytes of memory that one may have, and the most in the name of a file. */
-const ROOM = 256 << 20, NAME_MOST = 4096;
+/** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
+const HELD = 1 << 30;
+/** Bytes that functions may take that one adds to itself, and about how many the browser needs for each besides its instructions. */
+const ADDED = 256 << 20, EACH = 12 << 10;
+/** What those can be made of: types, what they ask for, functions, their names and what they do. Memory of their own would have no limit. */
+const PARTS = [1, 2, 3, 7, 10];
 
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
- * @param {WebAssembly.Module} code
+ * @param {{ code: WebAssembly.Module, said: number, name: number }} runs The most that it may say, and that the name of a file can have, are from `crates/app`.
  * @param {{ now: number, read(path: string): Uint8Array | undefined, files(): Uint8Array }} host
  */
-function space(code, host) {
-  let own, found, until = 0;
+function space(runs, host) {
+  let own, found, until = 0, added = 0;
   const wrong = (what) => { throw new RangeError(what); };
   const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
   const find = (what) => ((found = what), what ? what.length : -1);
   const border = {
-    read: (at, n) => n >>> 0 > NAME_MOST ? wrong("a long name") : find(host.read(new TextDecoder().decode(bytes(at, n)))),
+    read: (at, n) => n >>> 0 > runs.name ? wrong("a long name") : find(host.read(new TextDecoder().decode(bytes(at, n)))),
     files: () => find(host.files()),
     take: (at) => bytes(at, found.length).set(found),
     now: () => host.now,
     more: () => (performance.now() < until ? 1 : 0),
     make(at, n) {
-      const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
+      const code = bytes(at, n);
+      if ((added += code.length + EACH) > ADDED) wrong("too many functions");
+      if (!parts(code).every((p) => PARTS.includes(p))) wrong("more than functions");
+      const one = new WebAssembly.Instance(new WebAssembly.Module(code), { program: own });
       const place = own.table.grow(1);
-      own.table.set(place, added.exports.run);
+      own.table.set(place, one.exports.run);
       return place;
     },
   };
-  own = new WebAssembly.Instance(code, { space: border }).exports;
-  /** What it says to this, in at most so many bytes. After so many milliseconds it's told to stop. */
-  return (what, patience, most) => {
+  own = new WebAssembly.Instance(runs.code, { space: border }).exports;
+  /** What it says to this. After so many milliseconds it's told to stop. */
+  const ask = (what, patience) => {
     until = performance.now() + patience;
     bytes(own.inbox(what.length), what.length).set(what);
     const length = own.serve() >>> 0;
-    if (length > most || own.memory.buffer.byteLength > ROOM) wrong("too much");
+    if (length > runs.said) wrong("too much");
     return bytes(own.said() >>> 0, length).slice();
   };
+  return { ask, held: () => own.memory.buffer.byteLength + added };
+}
+
+/** The kinds of parts that a program of WebAssembly has. */
+function parts(code) {
+  const all = [];
+  for (let at = 8; at < code.length;) {
+    all.push(code[at++]);
+    let size = 0, b, shift = 0;
+    do size += ((b = code[at++]) & 127) * 2 ** shift; while (b & 128 && (shift += 7) < 35);
+    at += size;
+  }
+  return all;
 }
 
 /** The spaces by their number, the one that was used last at the end. */
@@ -212,16 +232,17 @@ const files = {
 
 /** For the machine: runs apps in spaces. */
 const running = {
-  runs: (at, n) => (runs = new WebAssembly.Module(bytes(at, n))),
+  runs: (at, n, said, name) => (runs = { code: new WebAssembly.Module(bytes(at, n)), said, name }),
   /** Answers how long what it said is, or less than 0 if it did what it can't. */
-  ask(who, at, n, patience, most) {
+  ask(who, at, n, patience) {
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
       const one = spaces.get(who) ?? space(runs, files);
       spaces.delete(who);
       spaces.set(who, one);
-      said = one(what, patience, most);
-      if (spaces.size > SPACES) spaces.delete(spaces.keys().next().value);
+      said = one.ask(what, patience);
+      const held = () => [...spaces.values()].reduce((all, s) => all + s.held(), 0);
+      while (spaces.size > SPACES || held() > HELD) spaces.delete(spaces.keys().next().value);
       return said.length;
     } catch (e) {
       console.warn("An app was stopped", e);
@@ -263,7 +284,7 @@ const running = {
 Object.assign(page, running);
 
 /** In a worker of its own: does what `begin` was given, and says what came of it and which files it looked at. */
-function work({ all, now, files, names, most }) {
+function work({ all, now, files, names }) {
   const encode = (s) => new TextEncoder().encode(s), read = new Set();
   let listed = false;
   const one = space(runs, {
@@ -279,7 +300,7 @@ function work({ all, now, files, names, most }) {
     },
   });
   let last;
-  for (const what of all) last = one(encode(what), Infinity, most);
+  for (const what of all) last = one.ask(encode(what), Infinity);
   return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };
 }
 

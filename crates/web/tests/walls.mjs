@@ -14,20 +14,25 @@ async function walls() {
   const ASKS = [["read", 2], ["files", 0], ["take", 3], ["more", 0], ["make", 2]], [READ, FILES, TAKE, , MAKE] = ASKS.keys(), SERVE = ASKS.length + 1;
   const put = (n) => [0x41, ...signed(n)], call = (f) => [0x10, f], DROP = 0x1a, GROW = [0x40, 0], STOP = 0, ANSWER = 1024, DATA = 2048;
   function program({ inbox = put(ANSWER), serve = put(2), said = put(ANSWER), data = [] }) {
-    return new WebAssembly.Module(new Uint8Array([
+    const code = new WebAssembly.Module(new Uint8Array([
       ...HEAD,
       ...part(1, [[], [INT], [INT, INT]].map((takes) => [0x60, ...many(takes), 1, INT]).concat([[0x60, 1, INT, 0]])),
       ...part(2, ASKS.map(([name, type]) => [...word("space"), ...word(name), 0, type])),
       ...part(3, [[1], [0], [0]]),
-      ...part(4, [[0x70, 0, 1]]),
-      ...part(5, [[0, 1]]),
+      ...part(4, [[0x70, 1, 1, 100]]),
+      ...part(5, [[1, 1, ...leb(4096)]]),
       ...part(7, [[...word("memory"), 2, 0], [...word("table"), 1, 0], ...["inbox", "serve", "said"].map((name, i) => [...word(name), 0, ASKS.length + i])]),
       ...part(10, [inbox, serve, said].map((code) => many([0, ...code, 0x0b]))),
       ...part(11, [[0, ...put(DATA), 0x0b, ...many(data)]]),
     ]));
+    return { code, said: MOST, name: 4096 };
   }
-  // A function to add that wants more than its own program.
+  // Functions to add: one that wants more than its own program, one that brings a memory without a limit, and one that does nothing.
   const greedy = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(2, [[...word("page"), ...word("disk_write"), 0, 0]])];
+  const roomy = [...HEAD, ...part(5, [[0, 1]])];
+  const small = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(3, [[0]]), ...part(7, [[...word("run"), 0, 0]]), ...part(10, [[2, 0, 0x0b]])];
+  const forever = (code) => [0x03, 0x40, ...code, 0x0c, 0, 0x0b, ...put(0)];
+  const add = (code) => [...put(DATA), ...put(code.length), ...call(MAKE)];
 
   const WRONG = [
     ["stops itself", { serve: [STOP] }, /unreachable/],
@@ -41,10 +46,13 @@ async function walls() {
     ["says what is elsewhere", { serve: put(100), said: put(-4) }, /Invalid typed array length|offset/],
     ["says less than nothing", { serve: put(-1) }, /too much/],
     ["says more than anyone reads", { serve: [...put(2000), ...GROW, DROP, ...put(MOST + 1)] }, /too much/],
-    ["takes more memory than it may", { serve: [...put(5000), ...GROW, DROP, ...put(0)] }, /too much/],
+    // It has to be told that there is no more, or this goes on until the test gives up.
+    ["takes more memory than it may", { serve: [...forever([...put(1000), ...GROW, ...put(-1), 0x46, 0x04, 0x40, STOP, 0x0b]).slice(0, -2), ...put(0)] }, /unreachable/],
     ["wants to be told elsewhere", { inbox: put(-1) }, /Invalid typed array length|offset/],
-    ["adds what are no instructions", { serve: [...put(0), ...put(50), ...call(MAKE)] }, /WebAssembly.Module/],
-    ["adds what wants more than it has", { data: greedy, serve: [...put(DATA), ...put(greedy.length), ...call(MAKE)] }, /page/],
+    ["adds what are no instructions", { serve: [...put(0), ...put(8), ...call(MAKE)] }, /WebAssembly.Module/],
+    ["adds what wants more than it has", { data: greedy, serve: add(greedy) }, /page/],
+    ["adds memory without a limit", { data: roomy, serve: add(roomy) }, /more than functions/],
+    ["adds functions without an end", { data: small, serve: forever([...add(small), DROP]) }, /table|Table/],
   ];
 
   // What the page has of a machine. Whatever a program does, nothing else in its memory changes.
@@ -54,13 +62,13 @@ async function walls() {
   timer = 1;
   const what = new TextEncoder().encode("[]");
   bytes(0, what.length).set(what);
-  const ask = (who) => running.ask(who, 0, what.length, 40, MOST);
+  const ask = (who) => running.ask(who, 0, what.length, 40);
   runs = program({});
   if (ask(1) !== 2) throw new Error("a program that does nothing wrong was stopped");
   for (const [does, parts, why] of WRONG) {
     runs = program(parts);
     try {
-      space(runs, files)(what, 40, MOST);
+      space(runs, files).ask(what, 40);
     } catch (e) {
       if (!why.test(String(e))) throw new Error(`a program ${does}, and was stopped because of something else: ${e}`);
       if (ask(2) !== -1 || spaces.has(2)) throw new Error(`a program ${does}, and is still there`);
@@ -69,19 +77,22 @@ async function walls() {
     }
     throw new Error(`a program ${does}, and goes on`);
   }
+  // What takes too much together with the others goes, and those that were used last stay.
+  spaces.set(3, { held: () => HELD });
+  if (ask(1) !== 2 || spaces.has(3) || !spaces.has(1)) throw new Error("apps can hold more together than they may");
   if (bytes(what.length, INBOX - what.length).some((b) => b)) throw new Error("a program changed what isn't its own");
 
   /** Lets this go on at the side. */
   function begin(job, parts) {
-    const all = new TextEncoder().encode(JSON.stringify({ all: ["[]"], now: 7, files: { "a.md": "x" }, names: '["a.md"]', most: MOST }));
+    const all = new TextEncoder().encode(JSON.stringify({ all: ["[]"], now: 7, files: { "a.md": "x" }, names: '["a.md"]'}));
     bytes(0, all.length).set(all);
     runs = program(parts);
     running.begin(job, 0, all.length);
   }
   const until = async (done) => { for (const end = performance.now() + 20_000; !done();) { if (performance.now() > end) throw new Error(`nothing came of it: ${JSON.stringify(over)}`); await new Promise((r) => setTimeout(r, 5)); } };
-  // One without an end, one that does what it can't, one that says too much, and one that looks for what no file is called.
+  // One without an end that takes all the memory it can get, one that does what it can't, one that says too much, and one that looks for what no file is called.
   const name = [...new TextEncoder().encode("constructor")];
-  begin(1, { serve: [0x03, 0x40, 0x0c, 0, 0x0b, ...put(0)] });
+  begin(1, { serve: forever([...put(1000), ...GROW, DROP]) });
   begin(2, { serve: [STOP] });
   begin(3, { serve: put(-1) });
   begin(4, { data: name, serve: [...put(DATA), ...put(name.length), ...call(READ), ...put(-1), 0x47, 0x04, 0x40, STOP, 0x0b, ...put(2)] });

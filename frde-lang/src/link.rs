@@ -6,8 +6,8 @@ pub enum Target {
     /// Where it is in memory.
     Linux(u64),
     Efi,
-    /// WebAssembly, which `wasm.rs` puts together.
-    Web,
+    /// WebAssembly, which `wasm.rs` puts together, with at most so many MB of memory.
+    Web(Option<u32>),
 }
 /// Where the start is, where a check that failed ends, and the list of all checks.
 struct Own {
@@ -150,8 +150,8 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
 }
 
 pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::Kept) -> Vec<u8> {
-    if target == Target::Web {
-        return crate::wasm::link(roots);
+    if let Target::Web(room) = target {
+        return crate::wasm::link(roots, room);
     }
     let (order, codes) = gather(roots, |f, g| kept.code(f, || emit::emit(settled(f), g)), |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();
@@ -317,7 +317,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
         std::fs::write(p, s).unwrap();
     }
     match target {
-        Target::Web => unreachable!(),
+        Target::Web(_) => unreachable!(),
         Target::Linux(_) => {
             let mut out = elf(image, base, &places, PAGE + own.start as u64);
             if marked {

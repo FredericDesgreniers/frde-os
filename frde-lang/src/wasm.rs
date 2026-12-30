@@ -25,7 +25,7 @@ fn check_border(f: u32) {
     }
 }
 
-pub fn link(roots: &[Gid]) -> Vec<u8> {
+pub fn link(roots: &[Gid], room: Option<u32>) -> Vec<u8> {
     let (order, codes) = link::gather(roots, |f, _| emit(link::settled(f)), |c| c.leads().collect());
     let own = |f| code(Inst::Fn(f, &[]));
     let borders = whole::exports().into_iter().map(|(f, n)| {
@@ -33,7 +33,7 @@ pub fn link(roots: &[Gid]) -> Vec<u8> {
         (own(f), n)
     }).collect();
     let main = whole::main_fn().map(|m| [lang_fn("begin"), m, lang_fn("end")].map(own));
-    put_together(&order, &codes, own(lang_fn("check_failed")), borders, main)
+    put_together(&order, &codes, own(lang_fn("check_failed")), borders, main, room)
 }
 /// A program of nothing but these, for tests: each is found by its place in the list, by the others, and by the page if it gives nothing back.
 pub fn alone(all: Vec<Func>) -> Vec<u8> {
@@ -45,10 +45,12 @@ pub fn alone(all: Vec<Func>) -> Vec<u8> {
     let sig = (vec![I32, I64, I64, I64, I64, I32], vec![]);
     codes.insert(n, Code { sig, locals: vec![], bytes: vec![0, 0x0b], needs: vec![], sites: vec![], imports: vec![] });
     let borders = (0..n).filter(|k| codes[k].sig.1.is_empty()).map(|k| (k, sym(&k.to_string()))).collect();
-    put_together(&order, &codes, n, borders, None)
+    put_together(&order, &codes, n, borders, None, None)
 }
 /// `failed` is called when a check fails, `borders` are for the page, and `main` runs one after the other.
-fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec<(Gid, Sym)>, main: Option<[Gid; 3]>) -> Vec<u8> {
+/// Functions that can be added to a program with a limit while it runs.
+const ADDED: u64 = 1 << 16;
+fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec<(Gid, Sym)>, main: Option<[Gid; 3]>, room: Option<u32>) -> Vec<u8> {
     let mut types: Vec<Wants> = vec![];
     let mut type_of = |s: &Wants| types.iter().position(|t| t == s).unwrap_or_else(|| {
         types.push(s.clone());
@@ -202,11 +204,18 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     let mut b = vec![];
     sigs.iter().for_each(|s| leb(&mut b, *s as u64));
     section(&mut o, 3, Some(count), b);
-    let mut b = vec![0x70, 0];
-    leb(&mut b, placed.len() as u64 + 1);
+    // How many there are, and with a limit, how many there can be.
+    let size = |b: &mut Vec<u8>, now: u64, most: Option<u64>| {
+        b.push(most.is_some() as u8);
+        leb(b, now);
+        most.into_iter().for_each(|m| leb(b, m));
+    };
+    let mut b = vec![0x70];
+    let places = placed.len() as u64 + 1;
+    size(&mut b, places, room.map(|_| places + ADDED));
     section(&mut o, 4, Some(1), b);
-    let mut b = vec![0];
-    leb(&mut b, next.div_ceil(65536));
+    let mut b = vec![];
+    size(&mut b, next.div_ceil(65536), room.map(|mb| mb as u64 * 16));
     section(&mut o, 5, Some(1), b);
     let mut b = vec![I32, 1, 0x41];
     sleb(&mut b, STACK as i64);

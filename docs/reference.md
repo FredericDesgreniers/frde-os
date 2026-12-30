@@ -335,7 +335,8 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
   can't be written.
 - **Apps.** What runs an app, with its compiler, has unsafe code too, but it's not trusted: it runs in the outer ring of the processor, with page
   tables of its own, where only its own memory can be reached. It has six calls: what to do next, read a file, list them, take what was found, the time, and whether to
-  go on, and those for memory. Anything else ends it, and the app shows an error. On a web page, it's a program of WebAssembly with memory of its own. The
+  go on, and those for memory. Anything else ends it, and the app shows an error. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
+  never gives it more than 256 MB, and functions that it adds can take 256 MB more. The
   e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
   that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
 
@@ -684,7 +685,8 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   the line, and the old version stays.
 - What an app does for longer than about 40 ms goes on in the background. The app says that it's still working on it, with a button that
   stops it, and everything else goes on. There is no limit on how long that takes. What waits for the app comes after it, in
-  order. After a restart it begins again, because nothing of it was saved. An agent has `app.stop` for that. Only what can't go on
+  order. Four apps can do that at once, because each takes memory of its own, and a fifth says which it waits for. After a restart it begins again, because nothing of it was saved.
+  An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
   later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
 - An app can have 64 MB of values, so one that needs more shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than

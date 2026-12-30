@@ -7,7 +7,7 @@ use crate::{
     system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
-        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WORKING_MS,
+        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, JOBS_AT_ONCE, WORKING_MS,
     },
     quoted::Quoted,
     tools::{self, Frozen},
@@ -126,6 +126,8 @@ pub struct Runtime<D> {
     heard_versions: bool,
     /// What runs for each effect that an app works on.
     jobs: BTreeMap<u64, Job>,
+    /// How many of those, and of what waits for them, the person can see.
+    shown: usize,
     /// Without this, nobody can approve anything here.
     checks: Option<Checks>,
 }
@@ -134,8 +136,6 @@ struct Job {
     number: u64,
     /// What the app sees while it works.
     saw: Rc<Frozen>,
-    /// The person can see that it takes long.
-    shown: bool,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -144,9 +144,7 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
-/// Apps that may work on something long at the same time. Each takes memory of its own.
-const JOBS_AT_ONCE: usize = 4;
-/// How long a turn waits for one of those.
+/// How long a turn waits for an app that takes long, also if that has yet to begin.
 const LEFT_MS: u64 = 60_000;
 /// What is known of an app from its code. It's one entry, so that nothing of it outlives
 /// what it's from.
@@ -253,7 +251,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None, jobs: BTreeMap::new(),
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None, jobs: BTreeMap::new(), shown: 0,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -2258,7 +2256,7 @@ impl<D: BlockDevice> Runtime<D> {
         let Some(v) = self.state.views.get(name) else { return };
         let host = Rc::new(Frozen { state: self.state.frozen(name), quoted: Quoted::default(), named: Quoted::default(), steps: Cell::new(0) });
         let number = self.state.spaces.begin(&v.code, v.born, &v.vars, input, host.clone());
-        self.jobs.insert(id, Job { number, saw: host, shown: false });
+        self.jobs.insert(id, Job { number, saw: host });
     }
 
     /// Hears what came of what apps were working on.
@@ -2272,19 +2270,24 @@ impl<D: BlockDevice> Runtime<D> {
             let Some(id) = self.jobs.iter().find(|(_, j)| j.number == job).map(|(id, _)| *id) else { continue };
             self.job_done(id, ran);
         }
-        for (id, job) in self.jobs.iter_mut().filter(|(_, j)| !j.shown) {
-            let since = self.state.effects.get(id).map(|e| e.state);
-            job.shown = matches!(since, Some(EffectState::Running { since }) if self.now >= since + WORKING_MS);
-            self.beat += job.shown as u64;
-        }
+        let shown = self.state.effects.values().filter(|e| e.app_since().is_some_and(|since| self.now >= since + WORKING_MS)).count();
+        self.beat += (shown > self.shown) as u64;
+        self.shown = shown;
         // Whoever asked for it may have something else to do, or find that it never ends.
-        let late = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::App { .. }, EffectState::Running { since }) if self.now >= since + LEFT_MS);
+        let late = |e: &Effect| e.app_since().is_some_and(|since| self.now >= since + LEFT_MS);
         let late: Vec<(u64, Effect)> = self.state.effects.iter().filter(|(_, e)| e.turn.is_some() && late(e)).map(|(id, e)| (*id, e.clone())).collect();
         for (id, e) in late {
             let (Some(turn), EffectKind::App { name, .. }) = (e.turn, &e.kind) else { continue };
             self.emit(&Actor::System, Body::EffectLeft { id });
             if self.state.turns.contains_key(&turn) {
-                let what = format!("{name} has been working on that for {} seconds, so go on without it. It may be an endless loop, or just much work. view.read shows whether it's still working, and app.stop stops it.", LEFT_MS / 1000);
+                let seconds = LEFT_MS / 1000;
+                let before = self.state.before(name).join(", ");
+                let why = match e.state {
+                    EffectState::Running { .. } => format!("{name} has been working on that for {seconds} seconds"),
+                    _ if before.is_empty() => format!("{name} hasn't begun with that in {seconds} seconds, because it's still working on what came before"),
+                    _ => format!("{name} hasn't begun with that in {seconds} seconds, because only {JOBS_AT_ONCE} apps can work on something long at once, and these do: {before}"),
+                };
+                let what = format!("{why}. So go on without it. It may be an endless loop, or just much work. view.read shows whether an app is still working, and app.stop stops it.");
                 self.remark(&e.by, turn, what);
             }
         }
@@ -2377,13 +2380,10 @@ impl<D: BlockDevice> Runtime<D> {
         let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. }) && !matches!(e.kind, EffectKind::App { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         let mut news = Vec::new();
-        let mut apps = BTreeSet::new();
+        let first = self.state.at_work().into_iter().take(JOBS_AT_ONCE).map(|(id, _)| id);
+        ready.extend(first.filter(|id| matches!(self.state.effects[id].state, EffectState::Waiting { .. })));
         for (id, e) in &self.state.effects {
-            if let EffectKind::App { name, .. } = &e.kind {
-                // Each does one thing at a time, in the order in which they came.
-                if apps.insert(name) && apps.len() <= JOBS_AT_ONCE && matches!(e.state, EffectState::Waiting { .. }) {
-                    ready.push(*id);
-                }
+            if matches!(e.kind, EffectKind::App { .. }) {
                 continue;
             }
             let due = matches!(e.state, EffectState::Waiting { not_before } if now >= not_before);

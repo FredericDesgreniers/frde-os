@@ -206,6 +206,8 @@ pub const STOPPED_BY_YOU: &str = "you stopped it";
 pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
 /// From when on the person sees that an app is still working on something.
 pub const WORKING_MS: u64 = 1000;
+/// Apps that may work on something long at the same time. Each takes memory of its own.
+pub const JOBS_AT_ONCE: usize = 4;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -480,6 +482,15 @@ impl Effect {
     /// Takes out what may repeat a file.
     pub(crate) fn forget(&mut self) -> bool {
         self.kind.forget()
+    }
+
+    /// Since when an app works on this, or it waits for its turn there.
+    pub(crate) fn app_since(&self) -> Option<u64> {
+        match (&self.kind, self.state) {
+            (EffectKind::App { .. }, EffectState::Running { since }) => Some(since),
+            (EffectKind::App { .. }, EffectState::Waiting { not_before: asked }) => Some(asked),
+            _ => None,
+        }
     }
 
     /// The turn that waits for it.
@@ -1758,7 +1769,12 @@ impl State {
     fn recover_effects(&mut self) {
         let mut lost = Vec::new();
         let mut restarted = Vec::new();
+        let now = self.now;
         self.effects.retain(|id, e| {
+            // Nobody could work on it while the machine was off.
+            if matches!(e.kind, EffectKind::App { .. }) {
+                e.state = EffectState::Waiting { not_before: now };
+            }
             if matches!(e.state, EffectState::Running { .. }) {
                 // The restart is the proof that it happened.
                 if matches!(e.kind, EffectKind::Power { .. }) {
@@ -1916,10 +1932,30 @@ impl State {
     /// Since when an app is working on something that takes long, or has that before it.
     pub fn working(&self, app: &str) -> Option<u64> {
         let its = self.effects.values().filter(|e| matches!(&e.kind, EffectKind::App { name, .. } if name == app));
-        its.map(|e| match e.state {
-            EffectState::Running { since } => since,
-            _ => self.now,
-        }).min()
+        its.filter_map(Effect::app_since).min()
+    }
+
+    /// The apps that have something long to do, in the order in which they get to it, each with what it does first.
+    pub(crate) fn at_work(&self) -> Vec<(u64, &str)> {
+        let mut all: Vec<(u64, &str)> = vec![];
+        for (id, e) in &self.effects {
+            if let EffectKind::App { name, .. } = &e.kind {
+                if all.iter().all(|(_, n)| n != name) {
+                    all.push((*id, name));
+                }
+            }
+        }
+        all
+    }
+
+    /// Those that this app waits for before it can begin, because no more can work on something long at once.
+    pub fn before(&self, app: &str) -> Vec<&str> {
+        let mut all: Vec<&str> = self.at_work().into_iter().map(|(_, name)| name).collect();
+        if !all.iter().skip(JOBS_AT_ONCE).any(|n| *n == app) {
+            return vec![];
+        }
+        all.truncate(JOBS_AT_ONCE);
+        all
     }
 
     /// As much of this as an app can read, and of the apps only that one.
