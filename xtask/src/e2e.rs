@@ -190,10 +190,13 @@ fn real_https(m: &mut Machine) {
     // The streets on a map come from there too, and make it another picture than the one that is built in.
     m.type_line("/install Maps");
     m.expect("view Maps saved");
+    // Without a cable first, because they can be here before we have looked.
+    m.plug(false);
     m.type_line("/open Maps");
     m.expect("view Maps opened");
     thread::sleep(Duration::from_millis(300));
     let before = m.middle();
+    m.plug(true);
     let end = Instant::now() + vm::STUCK;
     while Instant::now() < end {
         thread::sleep(Duration::from_millis(500));

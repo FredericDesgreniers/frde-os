@@ -1,7 +1,7 @@
 //! Filling in thousands of shapes at once, as a map needs. Where `draw::cover` looks
 //! at every pixel, this only walks along the edges, and adds up what is to their right.
 //! All in whole numbers: the kernel has no others, and a city took seconds with those.
-use crate::canvas::mix;
+use crate::{canvas::mix, gpu::QUAD};
 use alloc::{vec, vec::Vec};
 
 /// Points and widths are in so many parts of a pixel.
@@ -19,6 +19,8 @@ pub(crate) struct Ink {
     change: Vec<i32>,
     /// From where to where that isn't zero, in each row.
     used: Vec<(usize, usize)>,
+    /// For a graphics processor, which adds up what these cover by itself, and how far all of them are moved. Then there are no cells.
+    shapes: Option<(Batches, (i32, i32))>,
     /// How much more work this may take. Afterwards no edge is added.
     pub work: u32,
 }
@@ -31,11 +33,85 @@ pub(crate) const MOST_WORK: u32 = 8_000_000;
 /// What looking at a point of a line counts for.
 const LOOK: u32 = 1;
 
+/// How many pixels of a shape a graphics processor does while we do one step.
+const AT_ONCE: i64 = 16;
+/// What a shape for it counts for besides. That is for its memory: a hostile tile could be millions of them.
+const SHAPE: u32 = 48;
+/// Its numbers are too small for places farther away than this.
+const FAR: i64 = 1 << 22;
+
 type Point = (i64, i64);
+/// Shapes for a graphics processor. In one piece they would need far more room while there come more.
+pub(crate) type Batches = Vec<Vec<[i32; QUAD]>>;
+const BATCH: usize = 4096;
 
 impl Ink {
     pub fn new(w: usize, h: usize, work: u32) -> Ink {
-        Ink { w, h, change: vec![0; (w + 2) * h], used: vec![(usize::MAX, 0); h], work }
+        Ink { w, h, change: vec![0; (w + 2) * h], used: vec![(usize::MAX, 0); h], shapes: None, work }
+    }
+    /// One for a graphics processor. The corner of the area is at `at` in what that draws.
+    pub fn shapes(w: usize, h: usize, at: (i32, i32), work: u32) -> Ink {
+        Ink { w, h, change: Vec::new(), used: Vec::new(), shapes: Some((Vec::new(), at)), work }
+    }
+    /// The shapes since the last time, for `order::COVER`.
+    pub fn taken(&mut self) -> Batches {
+        self.shapes.as_mut().map(|s| core::mem::take(&mut s.0)).unwrap_or_default()
+    }
+
+    /// The part of the area between an edge and what is below or above `middle`. All of these around an outline are what is in it.
+    fn beside(&mut self, a: Point, b: Point, middle: i64) {
+        if a.1 == b.1 {
+            return;
+        }
+        let near = |p: Point| p.0.abs().max(p.1.abs()) < FAR;
+        if near(a) && near(b) {
+            return self.shape([a, b, (middle, b.1), (middle, a.1)]);
+        }
+        // Only what is as high as the area. What is beside that is as good as at its side.
+        let (w, h) = (self.w as i64 * FINE, self.h as i64 * FINE);
+        let along = |v: i64, from: (i64, i64), to: (i64, i64)| from.1 + ((to.1 - from.1) as i128 * (v - from.0) as i128 / (to.0 - from.0) as i128) as i64;
+        let (top, foot) = (a.1.clamp(0, h), b.1.clamp(0, h));
+        if top == foot {
+            return;
+        }
+        let across = |y: i64| (along(y, (a.1, a.0), (b.1, b.0)), y);
+        let (a, b) = (across(top), across(foot));
+        let mut cuts = [0, w].map(|x| if (a.0 < x) != (b.0 < x) { along(x, a, b) } else { a.1 });
+        if (cuts[0] < cuts[1]) != (a.1 < b.1) {
+            cuts.swap(0, 1);
+        }
+        let mut from = a;
+        for y in cuts.into_iter().chain([b.1]) {
+            let to = if y == b.1 { b } else { (along(y, (a.1, a.0), (b.1, b.0)), y) };
+            let side = |p: Point| (p.0.clamp(0, w), p.1);
+            if from.1 != to.1 {
+                self.shape([side(from), side(to), (middle, to.1), (middle, from.1)]);
+                from = to;
+            }
+        }
+    }
+
+    fn shape(&mut self, corners: [Point; 4]) {
+        let Some((shapes, at)) = &mut self.shapes else { return };
+        let side = |f: fn(&Point) -> i64, long: usize| {
+            let (low, high) = corners.iter().map(f).fold((i64::MAX, i64::MIN), |(low, high), v| (low.min(v), high.max(v)));
+            ((low.div_euclid(FINE)).max(0), ((high + FINE - 1).div_euclid(FINE)).min(long as i64))
+        };
+        let ((x, right), (y, foot)) = (side(|p| p.0, self.w), side(|p| p.1, self.h));
+        if x >= right || y >= foot {
+            return;
+        }
+        let mut s = [0; QUAD];
+        s[..4].copy_from_slice(&[x as i32 + at.0, y as i32 + at.1, (right - x) as i32, (foot - y) as i32]);
+        for (to, p) in s[4..12].chunks_mut(2).zip(corners) {
+            to.copy_from_slice(&[p.0 as i32 + at.0 * FINE as i32, p.1 as i32 + at.1 * FINE as i32]);
+        }
+        match shapes.last_mut().filter(|b| b.len() < BATCH) {
+            Some(batch) => batch.push(s),
+            None => shapes.push(vec![s]),
+        }
+        // It looks at each pixel there, but at many of them at once.
+        self.spend(SHAPE + (((right - x) * (foot - y)) / AT_ONCE) as u32);
     }
 
     /// A closed outline. What goes around a hole has to turn the other way.
@@ -43,14 +119,15 @@ impl Ink {
         let mut points = points;
         let Some(first) = points.next() else { return };
         let mut before = first;
-        for p in points {
+        // Any height would do, but near to it there is less between them.
+        let middle = first.0.clamp(0, self.w as i64 * FINE);
+        for p in points.chain([first]) {
             if self.spent(1) {
                 return;
             }
-            self.edge(before, p);
+            if self.shapes.is_some() { self.beside(before, p, middle) } else { self.edge(before, p) }
             before = p;
         }
-        self.edge(before, first);
     }
 
     /// A line of this width. It has round corners where they can be seen.
@@ -79,7 +156,9 @@ impl Ink {
                 continue;
             }
             let (dx, dy) = (p.0 - from.0, p.1 - from.1);
-            let long = ((dx * dx + dy * dy) as u64).isqrt() as i64;
+            // Up close, a tile can be so large that its squares don't fit. Then a part of a pixel makes no difference.
+            let less = if dx.abs().max(dy.abs()) < 1 << 31 { 0 } else { 8 };
+            let long = ((((dx >> less).pow(2) + (dy >> less).pow(2)) as u64).isqrt() as i64) << less;
             if long == 0 {
                 continue;
             }
@@ -130,7 +209,11 @@ impl Ink {
 
     fn band(&mut self, a: Point, b: Point, (nx, ny): Point) {
         let all = [(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)];
-        (0..4).for_each(|i| self.edge(all[i], all[(i + 1) % 4]));
+        if self.shapes.is_none() {
+            (0..4).for_each(|i| self.edge(all[i], all[(i + 1) % 4]));
+        } else if !self.spent(4) {
+            if all.iter().all(|p| p.0.abs().max(p.1.abs()) < FAR) { self.shape(all) } else { self.outline(all.into_iter()) }
+        }
     }
 
     /// A circle, turning the same way as a band.
@@ -257,6 +340,7 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quad::covered;
 
     fn fine(p: (f64, f64)) -> Point {
         ((p.0 * FINE as f64) as i64, (p.1 * FINE as f64) as i64)
@@ -270,7 +354,20 @@ mod tests {
         let mut again = vec![0; w * h];
         ink.dry(0xffffff, 256, &mut again, w);
         assert!(again.iter().all(|p| *p == 0));
-        out.into_iter().map(|p| p & 255).collect()
+        // What a graphics processor makes of it is the same.
+        let mut shapes = Ink::shapes(w, h, (3, 5), MOST_WORK);
+        f(&mut shapes);
+        let mut sums = vec![0i32; w * h];
+        for s in shapes.taken().concat() {
+            for (x, y) in (s[1]..s[1] + s[3]).flat_map(|y| (s[0]..s[0] + s[2]).map(move |x| (x, y))) {
+                sums[(y - 5) as usize * w + (x - 3) as usize] += covered(&s, (x, y));
+            }
+        }
+        let out: Vec<_> = out.into_iter().map(|p| p & 255).collect();
+        for (i, (sum, p)) in sums.iter().zip(&out).enumerate() {
+            assert!(sum.unsigned_abs().min(255).abs_diff(*p) <= 3, "{sum} and {p} at {}, {}", i % w, i / w);
+        }
+        out
     }
 
     #[test]
@@ -318,10 +415,37 @@ mod tests {
         ink.outline([(10.0, 10.0), (90.0, 10.0), (90.0, 90.0)].map(fine).into_iter());
         ink.line([(10.0, 200.0), (400.0, 200.0)].map(fine).into_iter(), 4 * FINE, Some((0, 1)));
         assert!(ink.change == before);
+        // Nor does a graphics processor get more to do.
+        let mut ink = Ink::shapes(500, 500, (0, 0), MOST_WORK);
+        (0..MOST_WORK / 15_000).for_each(|_| ink.outline([(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0)].map(fine).into_iter()));
+        assert_eq!(ink.work, 0);
+        let most = ink.taken().concat().len();
+        assert!(most > 100, "{most}");
+        ink.outline([(10.0, 10.0), (90.0, 10.0), (90.0, 90.0)].map(fine).into_iter());
+        ink.line([(10.0, 200.0), (400.0, 200.0)].map(fine).into_iter(), 4 * FINE, Some((0, 1)));
+        assert!(ink.taken().is_empty());
         // Wide counts as much as high.
         let mut ink = Ink::new(500, 500, MOST_WORK);
         (0..MOST_WORK / 500 + 1).for_each(|_| ink.edge(fine((0.0, 1.2)), fine((499.5, 1.8))));
         assert_eq!(ink.work, 0);
+    }
+
+    /// A graphics processor has smaller numbers, so it gets no more of these than what is near. `filled` compares them.
+    #[test]
+    fn it_reaches_far() {
+        // The last is as far as a tile can say, on the sharpest screen and as close as it gets.
+        for far in [90.0, 20_000.0, 3_000_000.0, 13_000_000.0] {
+            let corners = [(-far, -far / 3.0), (far, -far / 2.0), (far / 2.0, far), (-far / 5.0, far / 4.0)].map(fine);
+            let all = filled(20, 14, |ink| ink.outline(corners.into_iter()));
+            assert!(all.iter().all(|p| *p == 255), "{far}");
+            // Others are up to a third of a pixel off in the sums for pixels, when they are this long.
+            for slope in [0.0, 0.25, 1.0, 4.0] {
+                let half = [(10.0 - far * slope, 7.0 - far), (10.0 + far * slope, 7.0 + far), (-3.0 * far, 7.0 + far), (-3.0 * far, 7.0 - far)].map(fine);
+                let part = filled(20, 14, |ink| ink.outline(half.into_iter()));
+                assert!(part[7 * 20 + 2] == 255 && part[7 * 20 + 17] == 0, "{far} {slope}: {part:?}");
+                filled(20, 14, |ink| ink.line(half[..2].iter().copied(), 3 * FINE, None));
+            }
+        }
     }
 
     #[test]

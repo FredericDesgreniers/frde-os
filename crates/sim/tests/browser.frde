@@ -223,6 +223,11 @@ fn a_tile_leads_to_whose_website_it_is() {
         p.run(1);
         assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())]);
     }
+    // On a low screen the file gets the room, not the text about the demo.
+    p.event(Event::Size(800, 360), b"").unwrap();
+    p.run(80);
+    assert!(p.shows(LINKS[0].0) && !p.shows("openrouter.ai"));
+    p.event(Event::Size(1280, 800), b"").unwrap();
     p.ask(&format!("/rm {ABOUT}"));
     p.ask("/home");
     p.run(80);
@@ -634,6 +639,7 @@ fn hostile_file(seed: u64) {
     assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: ABOUT.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
     p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
     p.reads_about();
+    assert!(p.shows(ABOUT), "{seed}");
     let buttons: Vec<_> = p.m().words().iter().filter(|w| w.role == Role::Button && LINKS.iter().any(|l| l.0 == w.text)).cloned().collect();
     assert!(buttons.len() <= LINKS.len(), "{seed}: {buttons:?}");
     assert!(!p.m().words().iter().any(|w| w.role == Role::Button && w.text == "Evil"), "{seed}");
