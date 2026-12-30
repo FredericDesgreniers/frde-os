@@ -262,6 +262,7 @@ const fn by_area(all: [(Area, u32); AREAS]) -> [u32; AREAS] {
     out
 }
 
+// WHY: all of these are quiet, so that what someone puts on the map stands out.
 pub(crate) struct MapLook {
     pub areas: [u32; AREAS],
     pub land: u32,

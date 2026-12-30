@@ -194,6 +194,7 @@ fn diff<'a>(mut lines: Vec<Change>) -> Item<'a> {
             '-' => "bad",
             _ => "",
         };
+        // WHY: at the edge it is quicker to see than a colour behind the words.
         let mut colored_edge = Frame { place: Place { width: Some(Size::Px(3)), y: Some(Pos::Stretch), ..Default::default() }, ..Default::default() };
         if !fill.is_empty() {
             colored_edge.fill = Fill(vec![fill.into()]);
