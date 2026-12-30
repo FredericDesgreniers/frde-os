@@ -1,6 +1,8 @@
 //! The system draws only what changed. Here that has to look the same as drawing all of it, and nothing may be drawn outside of
-//! what it said. Nothing is left to luck: `CHANGES` lists what can change on a screen, and each is tried alone, and every two of
-//! them in turn. Whoever adds a way to change the screen adds a line there. What once went wrong is in `ONCE`.
+//! what it said. Nothing is left to luck: `CHANGES` lists what can change on a screen. Each is tried by itself, wherever its row
+//! doesn't say that this would do nothing, and has to make a difference there. Every two of them are tried in turn, where only
+//! a press has to. Whoever adds a way to change the screen adds a line there. What once went wrong is in `ONCE`, and each step
+//! of that has to make a difference too.
 use fos_harness::*;
 use fos_json::{from_value, json, Value};
 use fos_shell::*;
@@ -216,7 +218,7 @@ impl Eyes {
     }
 }
 
-/// All that can change on a screen, on which pages or from which start that by itself wouldn't do anything, and how. The second time,
+/// All that can change on a screen, where that wouldn't do anything (on a page, from a start, or only when it's alone on a page), and how. The second time,
 /// most undo what they did.
 const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
     ("the page scrolls", &["Small"], |e| { let way = e.way(); e.shell.pan(e.size.0 / 2, 100, 0, 130 * way) }),
@@ -239,7 +241,7 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
     ("a pointer on a button", &[], |e| e.points(Eyes::button)),
     ("a pointer on the line", &[], |e| e.points(|e| if e.talks() { e.round() } else { e.at(&["Use the"]) })),
     ("a pointer on the pill", &[], |e| e.points(|e| e.round())),
-    ("a pointer on an edge", &["All", "Long", "Small"], |e| e.points(|e| if e.splits() && !e.talks() { e.at(&["Edge"]) } else { (3, 200) })),
+    ("a pointer on an edge", &["All", "Long", "Small", "in conversation"], |e| e.points(|e| if e.splits() && !e.talks() { e.at(&["Edge"]) } else { (3, 200) })),
     ("a finger comes down or lets go", &[], |e| { let i = if e.turn() { let at = e.button(); e.shell.down(at.0, at.1, e.rt.state()) } else { e.shell.up(5, 60, e.rt.state()) }; e.asks(i) }),
     ("a press changes the page", &[], |e| {
         let (at, was) = (e.button(), e.pressed());
@@ -259,13 +261,13 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
     ("something needs an answer", &[], |e| e.status.2 = !e.status.2),
     ("nothing is saved", &[], |e| e.status.0 = !e.status.0),
     ("panes", &[], |e| { let l = if e.splits() { json!(e.page) } else { json!({"row": [e.page, if e.page == "Long" { "All" } else { "Long" }]}) }; e.does(json!({"do": "layout.set", "layout": l})) }),
-    ("the next pane", &["All", "Long", "Small"], |e| e.key(Key::F(6))),
-    ("an edge is pulled", &["All", "Long", "Small"], |e| if e.splits() && !e.talks() {
+    ("the next pane", &["All", "Long", "Small", "in conversation"], |e| e.key(Key::F(6))),
+    ("an edge is pulled", &["All", "Long", "Small", "in conversation"], |e| if e.splits() && !e.talks() {
         let (x, y) = e.at(&["Edge"]);
         let to = if e.turn() { x + 30 } else { x - 30 };
         for i in [e.shell.down(x, y, e.rt.state()), { e.shell.drag(to, y); None }, e.shell.up(to, y, e.rt.state())] { e.asks(i) }
     }),
-    ("no motion, or motion", &["alone"], |e| { let calm = e.turn(); e.shell.calm(calm) }),
+    ("no motion, or motion", &["Small alone", "Long alone"], |e| { let calm = e.turn(); e.shell.calm(calm) }),
     ("another size", &[], |e| { let (w, h, n) = e.size; let w = if w % 10 == 0 { w - 61 } else { w + 61 }; e.size.0 = w; e.px = vec![0; (w * h * n * n) as usize] }),
 ];
 /// What has to be there before some of them can be seen, and on which pages it can't be.
@@ -282,12 +284,13 @@ fn used<T>(all: &[(&str, &[&str], T)], here: &[&str]) -> Vec<usize> {
 }
 
 /// Each by itself on a page that stands still, twice, and at some points of what then moves.
-fn alone(page: &str, size: (i32, i32, i32)) {
+fn alone(n: usize) {
+    let (page, size) = ALONE[n];
     at_once(&used(FIRST, &[page]), |first| {
         let (first, _, set) = FIRST[*first];
         let mut seen = vec![];
         tries(page, size, set, |_| {}, &mut |_, px| { seen.push(px.to_vec()); true })?;
-        for i in used(CHANGES, &[page, first, "alone"]) {
+        for i in used(CHANGES, &[page, first, &format!("{page} alone")]) {
             tries(page, size, set, |e| drop(e.change(i)), &mut |n, px| differs(px, &seen[n])).map_err(|wrong| format!("{page}, {first}: {}{wrong}", CHANGES[i].0))?;
         }
         Ok(())
@@ -320,6 +323,13 @@ fn differs(a: &[u32], b: &[u32]) -> bool {
 }
 
 #[test]
+fn every_change_is_tried_alone() {
+    for (i, (name, ..)) in CHANGES.iter().enumerate() {
+        assert!(ALONE.iter().any(|(page, _)| used(CHANGES, &[page, &format!("{page} alone")]).contains(&i)), "nothing would notice if this did nothing: {name}");
+    }
+}
+
+#[test]
 fn a_change_that_does_nothing_is_noticed() {
     let mut seen = vec![];
     tries("All", PHONE, |_| {}, |_| {}, &mut |_, px| { seen.push(px.to_vec()); true }).unwrap();
@@ -337,15 +347,23 @@ fn at_once<T: Sync>(all: &[T], f: impl Fn(&T) -> Result<(), String> + Sync) {
 /// These one after another on one page, each while the one before may still be moving. With `skips`, only every other picture
 /// is compared: that draws all of it, which would also mend what is kept from one picture to the next.
 fn row(page: &str, size: (i32, i32, i32), changes: &[usize], skips: bool) -> Result<(), String> {
+    row_without(None, page, size, changes, skips, &mut |_| {})
+}
+
+/// The same without one of the steps, and `seen` gets each picture.
+fn row_without(out: Option<usize>, page: &str, size: (i32, i32, i32), changes: &[usize], skips: bool, seen: &mut dyn FnMut(&[u32])) -> Result<(), String> {
     let mut e = Eyes::new(page, size, Fonts::new());
     let mut before = "";
     for (step, i) in changes.iter().enumerate() {
-        let what = e.change(*i);
+        let what = if out == Some(step) { "nothing" } else { e.change(*i) };
         // The first of four has come when the others follow, and two of them before anything else has moved.
         e.shell.glide([250, 0, 16, 0][step % 4]);
         if skips && step % 2 == 0 { e.draw(true); } else { e.look(true, &format!("{page}: {what} after {before}, step {step}"))?; }
+        seen(&e.px);
         before = what;
     }
+    e.wait(100, &format!("{page}: 100 ms after {before}"))?;
+    seen(&e.px);
     Ok(())
 }
 
@@ -375,7 +393,11 @@ const ONCE: &[(&str, (i32, i32, i32), &[&str])] = &[
 fn what_once_went_wrong() {
     for (page, size, names) in ONCE {
         let row_of = names.iter().map(|n| CHANGES.iter().position(|c| c.0 == *n).unwrap_or_else(|| panic!("{n} isn't in the table"))).collect::<Vec<_>>();
-        row(page, *size, &row_of, false).unwrap();
+        let pictures = |out| { let mut all = vec![]; row_without(out, page, *size, &row_of, false, &mut |px| all.push(px.to_vec())).unwrap(); all };
+        let all = pictures(None);
+        for (step, name) in names.iter().enumerate() {
+            assert!(all.iter().zip(&pictures(Some(step))).any(|(a, b)| differs(a, b)), "{page}: {name}, step {step} of {names:?}, does nothing");
+        }
     }
 }
 
@@ -383,13 +405,16 @@ fn what_once_went_wrong() {
 const SHARP: (i32, i32, i32) = (390, 420, 2);
 const PHONE: (i32, i32, i32) = (470, 600, 1);
 const PANES: (i32, i32, i32) = (900, 620, 1);
+/// Where each is tried by itself.
+const ALONE: &[(&str, (i32, i32, i32))] = &[("Small", PHONE), ("Long", PHONE), ("All", PHONE), ("Long", (1280, 460, 1)), ("Panes", PANES)];
 // `./os check` asks for a part of the long tests, and these find most of it.
-#[test] fn alone_on_a_small_page() { alone("Small", PHONE) }
-#[test] fn alone_on_a_long_page() { alone("Long", PHONE) }
-#[test] fn alone_on_a_page_with_everything() { alone("All", PHONE) }
+#[test] fn alone_on_a_small_page() { alone(0) }
+#[test] fn alone_on_a_long_page() { alone(1) }
+#[test] fn alone_on_a_page_with_everything() { alone(2) }
 #[test] fn pairs_on_a_small_page() { if all_rounds() { pairs("Small", PHONE, false, false) } }
 #[test] fn pairs_on_a_long_page() { if all_rounds() { pairs("Long", PHONE, false, false) } }
 #[test] fn pairs_on_a_page_with_everything() { if all_rounds() { pairs("All", PHONE, true, false) } }
 #[test] fn pairs_in_panes() { if all_rounds() { pairs("Panes", PANES, false, false) } }
 #[test] fn pairs_that_keep_what_was_drawn() { if all_rounds() { pairs("Small", SHARP, true, true) } }
-#[test] fn alone_on_a_wide_page() { if all_rounds() { alone("Long", (1280, 460, 1)) } }
+#[test] fn alone_on_a_wide_page() { if all_rounds() { alone(3) } }
+#[test] fn alone_in_panes() { if all_rounds() { alone(4) } }
