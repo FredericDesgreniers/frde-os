@@ -226,7 +226,7 @@ fn signs_in(m: &mut Machine) {
     let path = m.dir.join("disk.img");
     let disk = fs::read(&path).unwrap();
     assert!(!disk.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()), "the token is on the disk");
-    let rt = Runtime::open(Image(fs::OpenOptions::new().read(true).write(true).open(&path).unwrap()), 0, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let rt = fos_sim::open(Image(fs::OpenOptions::new().read(true).write(true).open(&path).unwrap()), 0, fos_sim::EXTENSIONS).ok().unwrap().0;
     // Signed in this time, and then there was no internet to go to.
     let error = rt.state().views["Calendar"].vars["state"]["error"].as_str().unwrap().to_string();
     assert!(error.contains("www.googleapis.com"), "{error}");
@@ -507,7 +507,7 @@ fn goes_back_in_time(m: &mut Machine) {
 
     // Look at what is really on the disk.
     let disk = Image(fs::File::options().read(true).write(true).open(m.dir.join("disk.img")).unwrap());
-    let mut rt = Runtime::open(disk, 0, fos_sim::EXTENSIONS).ok().expect("the disk opens").0;
+    let mut rt = fos_sim::open(disk, 0, fos_sim::EXTENSIONS).ok().expect("the disk opens").0;
     assert_eq!(&*rt.state().files["todo"].content, "first");
     assert!(!rt.state().files.contains_key("secret"));
     assert!(rt.state().views.is_empty(), "undo left the view");

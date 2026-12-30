@@ -20,7 +20,7 @@ use alloc::{
 };
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write;
-use fos_app::{App, Did, Host, Input, Start};
+use fos_app::{App, Did, Host, Input, Spaces, Start};
 use fos_json::{json, Value};
 
 /// Places to show at once.
@@ -429,6 +429,9 @@ impl Noting<'_> {
     }
 }
 impl Host for Noting<'_> {
+    fn spaces(&self) -> &Spaces {
+        self.live.spaces()
+    }
     fn now(&self) -> u64 {
         self.live.now()
     }
@@ -461,6 +464,9 @@ pub struct Reading<'a> {
     pub read: RefCell<Option<BTreeSet<String>>>,
 }
 impl Host for Reading<'_> {
+    fn spaces(&self) -> &Spaces {
+        self.host.spaces()
+    }
     fn now(&self) -> u64 {
         self.host.now()
     }

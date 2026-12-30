@@ -21,7 +21,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::{Cell, RefCell};
-use fos_app::{Did, Fault, Host, Input, Program};
+use fos_app::{Did, Fault, Host, Input, Program, Spaces};
 use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
 use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
@@ -219,8 +219,8 @@ impl<D: BlockDevice> Runtime<D> {
         Log::format(dev, salt, &write_state(&State::default())).map(Log::into_device).map_err(|_| Fatal::Disk)
     }
 
-    /// Replay the log and record this boot. `library` is what can be installed.
-    pub fn open(dev: D, now: u64, library: &'static [Extension]) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
+    /// Replay the log and record this boot. `library` is what can be installed, and apps run in `spaces`.
+    pub fn open(dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
         let opened = Log::open(dev).map_err(|(e, d)| (Fatal::Open(e), Some(d)))?;
         let first = opened.log.next_seq() - opened.events.len() as u64;
         let unreadable = |seq| (Fatal::Unreadable { seq }, None);
@@ -230,6 +230,7 @@ impl<D: BlockDevice> Runtime<D> {
             let ev: Event = fos_json::from_slice(raw).map_err(|_| unreadable(first + i as u64))?;
             state.apply(&ev);
         }
+        state.spaces = spaces;
         let report = OpenReport { log: opened.report, replayed: opened.events.len() };
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
@@ -1127,7 +1128,7 @@ impl<D: BlockDevice> Runtime<D> {
                 (Outcome::Done(done), answer)
             }
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
-            Err(Fault::Broke(error)) => {
+            Err(Fault::Broke(error) | Fault::Long(error)) => {
                 let input = logged.unwrap_or(input);
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: kept(&error, STOPPED_KEPT) });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
@@ -2288,6 +2289,7 @@ impl<D: BlockDevice> Past for Runtime<D> {
         }
         // Whoever looks, what is being erased is gone already. Seeing it now would
         // make a copy that nobody erases.
+        s.spaces = self.state.spaces.clone();
         let next = s.events + 1;
         Erasing::of(&self.state).state(&mut s, next);
         Some(s)
@@ -2346,7 +2348,7 @@ mod tests {
     #[test]
     fn undo_works_after_an_upgrade() {
         let disk = Runtime::format(Mem(vec![0; 1024 * BLOCK]), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        let mut rt = Runtime::open(disk, 1000, &[], Spaces::default()).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         rt.submit(1000, Actor::User, Command::FileWrite { path: "a".into(), content: "mine".into() }).unwrap();
         rt.state.files.get_mut("a").unwrap().event = 0;

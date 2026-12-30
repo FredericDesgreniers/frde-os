@@ -336,7 +336,11 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
 fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node, Fault> {
     m.c.looking = 1;
     let shown = match m.global("view") {
-        Some(f) => m.call(&f, &[], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))),
+        Some(f) => m.call(&f, &[], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))).and_then(|v| {
+            // It's gone over a few times until it's known to be right.
+            m.work(fos_app::size(&v))?;
+            Ok(v)
+        }),
         None => return Ok(without_a_screen(m)),
     };
     // It may quote whatever is there.

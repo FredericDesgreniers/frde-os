@@ -47,7 +47,7 @@ impl World {
     /// With this many blocks on its disk.
     fn with(blocks: u64, seed: u64) -> World {
         let disk = Runtime::format(SimDisk::new(blocks, seed), 1).unwrap();
-        let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
         let mut w = World { rt: Some(rt), door: Door::new(0, true), screens: BTreeMap::new(), there: VecDeque::new(), back: Lines::new(64 << 20), last: 0, up: 0, rng: Rng::new(seed), most: 1 << 20, started: false };
         // Before that, nobody can connect.
@@ -80,7 +80,7 @@ impl World {
     fn power_cut(&mut self) {
         let mut disk = self.rt.take().unwrap().into_device();
         disk.power_cycle();
-        self.rt = Some(Runtime::open(disk, NOW + self.up, EXTENSIONS).ok().unwrap().0);
+        self.rt = Some(fos_sim::open(disk, NOW + self.up, EXTENSIONS).ok().unwrap().0);
         self.door = Door::new(0, true);
         // What was halfway through the wire is lost.
         let lost = self.rng.below(self.there.len() as u64 + 1) as usize;

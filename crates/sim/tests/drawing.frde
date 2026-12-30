@@ -75,7 +75,7 @@ impl Eyes {
     fn with(page: &str, size: (i32, i32, i32), fonts: Fonts, gpu: Option<(Gpu, Graphics)>) -> Eyes {
         let (page, seed) = page.split_once(' ').map_or((page, None), |(page, n)| (page, n.parse().ok()));
         let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
         for (name, code) in [("All", ALL), ("Long", LONG), ("Small", SMALL)] {

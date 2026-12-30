@@ -980,7 +980,7 @@ const NOW: u64 = 1_798_380_000_000;
 
 fn runtime(seed: u64) -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(8192, seed), seed | 1).unwrap();
-    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -1030,7 +1030,7 @@ impl Desk {
     fn power_cut(&mut self) {
         let mut disk = std::mem::replace(&mut self.rt, runtime(9)).into_device();
         disk.power_cycle();
-        self.rt = Runtime::open(disk, self.w.now, EXTENSIONS).ok().unwrap().0;
+        self.rt = fos_sim::open(disk, self.w.now, EXTENSIONS).ok().unwrap().0;
         self.rt.network(self.w.now, Some("10.0.0.7".into())).unwrap();
         self.carrier = Carrier::new("http://host.test");
         self.w.keep(self.w.now, |_| false);
@@ -1289,7 +1289,7 @@ fn watching() {
     // The power fails, and it goes on afterwards.
     let mut disk = std::mem::replace(&mut rt, runtime(4)).into_device();
     disk.power_cycle();
-    rt = Runtime::open(disk, now, EXTENSIONS).ok().unwrap().0;
+    rt = fos_sim::open(disk, now, EXTENSIONS).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     assert_eq!(begun(&mut rt, &mut now, 70_000), first);
     // It can go on for longer than an app may ask for anything else, but not faster than this.
@@ -1452,7 +1452,7 @@ fn only_threads_are_told_again() {
     assert_eq!(ids.len(), 2);
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     assert_eq!(rt.pump(NOW + 1000).unwrap().iter().map(|s| s.id).collect::<Vec<_>>(), ids[..1]);
 }

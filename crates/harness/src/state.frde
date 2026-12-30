@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt;
-use fos_app::Input;
+use fos_app::{Input, Spaces};
 use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
 use fos_json::{json, FromJson, Sink, Source, ToJson, Value};
 use fos_layout::Layout;
@@ -674,6 +674,9 @@ pub struct State {
     /// Of the first, what can make way.
     #[json(skip)]
     fetched_bytes: usize,
+    /// Where its apps run.
+    #[json(skip)]
+    pub spaces: Spaces,
 }
 
 impl Default for State {
@@ -713,6 +716,7 @@ impl Default for State {
             typing: None,
             bytes: 0,
             timer_bytes: 0,
+            spaces: Spaces::default(),
             fetched_bytes: 0,
         }
     }
@@ -2160,6 +2164,9 @@ pub const FILES_LISTED: usize = 200;
 /// Live data for views, as of a moment.
 pub struct Live<'a>(pub &'a State, pub u64);
 impl fos_app::Host for Live<'_> {
+    fn spaces(&self) -> &Spaces {
+        &self.0.spaces
+    }
     fn now(&self) -> u64 {
         self.1
     }

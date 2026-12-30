@@ -1,5 +1,5 @@
 //! How an agent works on things larger than what it can see at once.
-#[path = "../../app/tests/cost/mod.frde"]
+#[path = "../../run/tests/cost/mod.frde"]
 mod cost;
 use cost::{used, worked};
 use fos_harness::*;
@@ -28,7 +28,7 @@ impl Desk {
     }
     fn with(files: &[(&str, &str)], blocks: u64) -> Desk {
         let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         for (path, content) in files {
             let done = rt.submit(1000, Actor::User, Command::FileWrite { path: path.to_string(), content: content.to_string() }).unwrap();
@@ -102,7 +102,7 @@ impl Desk {
     fn restart(self) -> Runtime<SimDisk> {
         let mut disk = self.rt.into_device();
         disk.power_cycle();
-        Runtime::open(disk, 2000, &[]).ok().unwrap().0
+        fos_sim::open(disk, 2000, &[]).ok().unwrap().0
     }
 }
 
@@ -1490,7 +1490,7 @@ fn asking_is_paid_for() {
     let Desk { rt, call, .. } = d;
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     let mut d = Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0 };
     let mut asked = vec![];

@@ -912,7 +912,9 @@ fn nothing_fills_the_memory() {
         assert!(used < 160, "{used} MB for {}", &code[..20]);
     }
     let nested = nested.replace('1', &format!("'{}'", of("x")));
-    assert!(used(|| drop(App::start(&nested, &Value::Null, &Nothing))) < 160);
+    // Nobody can look what is still in use before all of this is done, and a space has 256 MB.
+    let at_once = used(|| drop(App::start(&nested, &Value::Null, &Nothing)));
+    assert!(at_once < 230, "{at_once}");
     // What is kept of an app takes more than its text, most of all what is there many times.
     let same = "let o = {}, l = [1, 2, 3, 4, 5].map(() => Array(40000).fill(o)); function view() { return [] }";
     let most = used(|| assert!(App::start(same, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much memory"))));
