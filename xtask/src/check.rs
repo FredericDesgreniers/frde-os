@@ -370,7 +370,7 @@ pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn(
 fn running(programs: &[Program]) -> BTreeSet<String> {
     let cases = e2e::CASES.iter().map(|c| format!("e2e {}", c.0));
     let tests = programs.iter().flat_map(|p| not_ignored(&p.path).into_iter().map(move |test| { let (file, test) = p.place(&test); format!("{file} {test}") }));
-    cases.chain(tests).chain(lang::SCRIPTS.map(String::from)).collect()
+    cases.chain(tests).chain(lang::SCRIPTS.map(String::from)).chain(lang::IN_CHROME.map(String::from)).collect()
 }
 
 /// Attacks that the layers count on, but that don't happen.

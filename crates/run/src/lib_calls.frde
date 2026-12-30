@@ -204,7 +204,8 @@ impl Machine<'_> {
             }
             "read" => {
                 let path = self.text(&arg(0))?;
-                match self.host.read(&path) {
+                // Whoever keeps the files hears of no name that none can have.
+                match Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME).and_then(|p| self.host.read(p)) {
                     Some(s) => self.string(&s)?,
                     None => Value::Null,
                 }

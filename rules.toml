@@ -357,9 +357,16 @@ test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 [[rule]]
 rule = "What comes of a request or a message says nothing of a file that was erased"
 file = "crates/harness/src/state.frde"
-code = "about(&e.of, path)"
-without = "false"
+code = "e.hidden = true;"
+without = ""
 test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
+
+[[rule]]
+rule = "What an app that is still working was given goes with a file that it may quote"
+file = "crates/harness/src/types.frde"
+code = "core::mem::replace(input, Input::Tick) != Input::Tick"
+without = "false"
+test = "crates/sim/tests/long.frde what_it_was_given_is_erased_too"
 
 [[rule]]
 rule = "A turn remembers what was erased while the model was asked"
@@ -889,6 +896,13 @@ without = "Ok::<(), String>(())"
 test = "crates/sim/tests/screen.frde going_back_stops_when_storage_is_full"
 
 # What code can cost
+
+[[rule]]
+rule = "Long code pays for its length each time it runs"
+file = "crates/run/src/compile.frde"
+code = "1 + self.steps + self.vars as i64 / 2"
+without = "1 + self.vars as i64 / 2"
+test = "crates/run/tests/language.frde a_call_pays_for_what_is_in_it"
 
 [[rule]]
 rule = "Each round of a loop pays for all that is in it"
@@ -2102,28 +2116,49 @@ test = "crates/sim/tests/permissions.frde an_approval_works_once"
 
 [[rule]]
 rule = "What a space says that an app shows is looked over like anything from outside"
-file = "crates/app/src/space.frde"
+file = "crates/app/src/said.frde"
 code = "node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;"
 without = ""
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 
 [[rule]]
 rule = "Whatever a space gives as an app's variables is an object"
-file = "crates/app/src/space.frde"
+file = "crates/app/src/said.frde"
 code = "vars.as_ref().is_some_and(|v| !v.is_object())"
 without = "false"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 
 [[rule]]
 rule = "What a space says about an app's actions can only be so long"
-file = "crates/app/src/space.frde"
+file = "crates/app/src/said.frde"
 code = "left.checked_sub(name.len() + about.len())"
 without = "Some(left)"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 
 [[rule]]
 rule = "What a space says is wrong is said in few words"
-file = "crates/app/src/space.frde"
+file = "crates/app/src/said.frde"
 code = "said.get(k).and_then(Json::as_str).map(|why| start(&why, MAX_WHY))"
 without = "said.get(k).and_then(Json::as_str).map(String::from)"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says is refused before it's read if that would take too much memory"
+file = "crates/app/src/said.frde"
+code = "weight(s) <= MAX_READ"
+without = "true"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "A space can only say so much at once"
+file = "crates/app/src/said.frde"
+code = "s.len() <= MAX_SAID"
+without = "true"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "However often a space says that an app ticks, the machine has time for others"
+file = "crates/app/src/said.frde"
+code = "n.clamp(PACE.0, PACE.1)"
+without = "n"
 test = "crates/app/tests/hostile.frde a_space_that_lies"

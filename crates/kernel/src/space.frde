@@ -11,7 +11,7 @@ use crate::{
 };
 use alloc::{alloc::{alloc_zeroed, dealloc}, collections::{BTreeMap, VecDeque}, rc::Rc, string::String, vec, vec::Vec};
 use core::{alloc::Layout, cell::RefCell, ptr};
-use fos_harness::{Host, Space};
+use fos_harness::{names, Host, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 
 /// The program that every space runs.
 static PROGRAM: &[u8] = include_bytes!("../../../frde-lang/target/run/space.elf");
@@ -29,13 +29,8 @@ const PAGE: usize = 4096;
 const PIECE: usize = 1 << 16;
 /// Most that one program gets.
 const MOST: usize = 256 << 20;
-/// How many milliseconds the machine waits for a run, which can go on later, and for anything else.
-const PATIENCE: u64 = 40;
-const PATIENCE_ONCE: u64 = 400;
-/// And after that, for a program that doesn't look at the time.
+/// How many milliseconds after it was told to stop a program is ended that doesn't look at the time.
 const HANGS: u64 = 5000;
-/// What the harness counts for a millisecond of waiting.
-const STEPS_PER_MS: u64 = 75_000;
 
 // ---- Going there and back ----
 
@@ -482,7 +477,10 @@ impl Rooms {
             }
         }
     }
-    fn text(&self, r: &mut Room, at: u64, len: u64) -> Option<String> {
+    fn text(&self, r: &mut Room, at: u64, len: u64, most: usize) -> Option<String> {
+        if len > most as u64 {
+            return None;
+        }
         self.with_room(|| r.read(at, len)).and_then(|t| String::from_utf8(t).ok())
     }
     /// Everything that a program can ask for.
@@ -505,7 +503,7 @@ impl Rooms {
             // What came of the last thing. The answer is the next one, once there is one.
             1000 => {
                 r.waits = true;
-                return self.text(r, a, b).map(Step::Said);
+                return self.text(r, a, b, MAX_SAID).map(Step::Said);
             }
             1001 => {
                 let what = core::mem::take(&mut r.found);
@@ -517,11 +515,11 @@ impl Rooms {
                 0
             }
             1002 => {
-                found = Some(host.read(&self.text(r, a, b)?));
+                found = Some(host.read(&self.text(r, a, b, MAX_NAME)?));
                 0
             }
             1003 => {
-                found = Some(Some(fos_json::to_string(&host.files())));
+                found = Some(Some(names(host)));
                 0
             }
             1004 => host.now() as i64,
@@ -571,10 +569,9 @@ impl Rooms {
     }
 }
 impl Space for Rooms {
-    fn ask(&self, who: u64, what: &str, host: &dyn Host) -> Option<String> {
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Option<String> {
         let begun = uptime();
-        // A run can go on later, and nothing else can.
-        let until = begun + if what.starts_with("[\"run\"") { PATIENCE } else { PATIENCE_ONCE };
+        let until = begun + patience;
         // Something that it runs could ask for something else.
         let had = self.all.borrow_mut().remove(&who);
         let mut r = match had {

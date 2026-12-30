@@ -1,13 +1,17 @@
 //! What an app's space could say if someone took it over.
-use fos_app::{bundle, script, Did, Fault, Host, Input, Program, Space, Spaces, MAX_ACTIONS};
+use fos_app::{bundle, script, Did, Fault, Host, Input, Program, Space, Spaces, MAX_ACTIONS, MAX_SAID};
 use fos_json::json;
 use std::{cell::RefCell, rc::Rc};
+
+#[path = "../../run/tests/cost/mod.frde"]
+mod cost;
+use cost::used;
 
 /// Says what it's told to, whatever it's asked.
 #[derive(Default)]
 struct Liar(RefCell<Option<String>>);
 impl Space for Liar {
-    fn ask(&self, _: u64, _: &str, _: &dyn Host) -> Option<String> {
+    fn ask(&self, _: u64, _: &str, _: u64, _: &dyn Host) -> Option<String> {
         self.0.borrow().clone()
     }
     fn close(&self, _: u64) {}
@@ -68,6 +72,27 @@ fn a_space_that_lies() {
     assert!(did.commands.is_empty() && did.every == Some(16) && did.printed.is_empty());
     say(r#"{"ok":{"vars":{},"every":18446744073709551615}}"#);
     assert_eq!(run().unwrap().every, Some(86_400_000));
+    say(r#"{"ok":{"ticks":true}}"#);
+    let ticks = Program::new("", 0, &here).unwrap();
+    for (every, is) in [("0", Some(16)), ("18446744073709551615", Some(86_400_000)), ("-1", None), ("[]", None)] {
+        say(&format!(r#"{{"ok":{every}}}"#));
+        assert_eq!(ticks.every(&none, &here), is, "{every}");
+    }
+
+    // More than there is memory for once it's read, though it's text of a size that is fine. And text of a size that isn't.
+    for part in ["0,", "[],", "{},", "{\"a\":0},"] {
+        let what = format!(r#"{{"ok":{{"vars":{{}},"answer":[{}0]}}}}"#, part.repeat((32 << 20) / part.len()));
+        for done in [false, true] {
+            say(&what);
+            let used = used(|| assert!(if done { here.0.done().into_iter().all(|(_, did)| broken(did)) } else { broken(run()) }, "{part}"));
+            assert!(used < 80, "{used} MB for {part}");
+        }
+    }
+    say(&format!(r#"{{"ok":{{"vars":{{}},"answer":"{}"}}}}"#, "x".repeat(MAX_SAID)));
+    assert!(broken(run()));
+    // The same signs in a text take no more than they are.
+    say(&json!({"ok": {"vars": {"a": "[,{:\\\"".repeat(1 << 20)}}}).to_string());
+    assert!(run().is_ok());
 
     // Long texts where only a few words belong.
     for kind in ["broke", "refused", "long"] {

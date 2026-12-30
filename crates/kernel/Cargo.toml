@@ -13,7 +13,6 @@ test = false
 registers = []
 
 [dependencies]
-fos-json.workspace = true
 fos-link.workspace = true
 fos-log.workspace = true
 fos-harness.workspace = true

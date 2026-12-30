@@ -147,7 +147,7 @@ attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 # The kernel's place when the machine runs in a web page.
 [fos-web]
 uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui"]
-attacks = ["crates/sim/tests/browser.frde a_hostile_page_changes_nothing"]
+attacks = ["crates/sim/tests/browser.frde a_hostile_page_changes_nothing", "crates/web/tests/walls.mjs"]
 
 # The other end of the simulated network, which is other people's Rust and C.
 [fos-far]

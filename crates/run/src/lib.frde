@@ -33,7 +33,7 @@ mod web;
 use core::cell::{Cell, RefCell};
 pub use files::bundle;
 use fos_app::{buttons, length, start, Did, Fault, Input, Press, Ran, CALL, MAX_ACTIONS};
-pub use serve::{Local, Room};
+pub use serve::Room;
 use fos_json::{json, Map, Value as Json};
 use fos_ui::{At, Node};
 use heap::{Value, S};

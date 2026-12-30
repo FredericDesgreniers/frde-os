@@ -154,10 +154,10 @@ const page = {
 };
 
 // <spaces>
-/** How many milliseconds the machine waits for what an app does, and for what can't go on later. All that it does at once may take `MAX_WORK`. */
-const PATIENCE = 40, MOST = 400;
 /** Spaces that are kept at once. Another one that is needed again starts again. */
 const SPACES = 24;
+/** Bytes of memory that one may have, and the most in the name of a file. */
+const ROOM = 256 << 20, NAME_MOST = 4096;
 
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
@@ -166,10 +166,11 @@ const SPACES = 24;
  */
 function space(code, host) {
   let own, found, until = 0;
+  const wrong = (what) => { throw new RangeError(what); };
   const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
   const find = (what) => ((found = what), what ? what.length : -1);
   const border = {
-    read: (at, n) => find(host.read(new TextDecoder().decode(bytes(at, n)))),
+    read: (at, n) => n >>> 0 > NAME_MOST ? wrong("a long name") : find(host.read(new TextDecoder().decode(bytes(at, n)))),
     files: () => find(host.files()),
     take: (at) => bytes(at, found.length).set(found),
     now: () => host.now,
@@ -182,12 +183,13 @@ function space(code, host) {
     },
   };
   own = new WebAssembly.Instance(code, { space: border }).exports;
-  /** What it says to this, within so many milliseconds. */
-  return (what, patience) => {
+  /** What it says to this, in at most so many bytes. After so many milliseconds it's told to stop. */
+  return (what, patience, most) => {
     until = performance.now() + patience;
     bytes(own.inbox(what.length), what.length).set(what);
-    const length = own.serve();
-    return bytes(own.said(), length).slice();
+    const length = own.serve() >>> 0;
+    if (length > most || own.memory.buffer.byteLength > ROOM) wrong("too much");
+    return bytes(own.said() >>> 0, length).slice();
   };
 }
 
@@ -212,15 +214,13 @@ const files = {
 const running = {
   runs: (at, n) => (runs = new WebAssembly.Module(bytes(at, n))),
   /** Answers how long what it said is, or less than 0 if it did what it can't. */
-  ask(who, at, n) {
+  ask(who, at, n, patience, most) {
     const begun = performance.now(), what = bytes(at, n).slice();
-    // A run can go on later, and nothing else can.
-    const patience = what[2] === 114 ? PATIENCE : MOST;
     try {
       const one = spaces.get(who) ?? space(runs, files);
       spaces.delete(who);
       spaces.set(who, one);
-      said = one(what, patience);
+      said = one(what, patience, most);
       if (spaces.size > SPACES) spaces.delete(spaces.keys().next().value);
       return said.length;
     } catch (e) {
@@ -242,8 +242,12 @@ const running = {
       own.terminate();
       if (!jobs.delete(job) || !timer) return;
       run(() => {
-        if (what) bytes(wasm.host_box(what.length), what.length).set(what);
-        wasm.host_done(job, what ? 1 : 0);
+        if (what) {
+          const { read, said } = what, box = wasm.host_box(read.length + said.length);
+          bytes(box, read.length).set(read);
+          bytes(box + read.length, said.length).set(said);
+        }
+        wasm.host_done(job, what ? what.read.length : -1);
       });
     };
     own.onmessage = ({ data }) => over(data.over);
@@ -259,24 +263,24 @@ const running = {
 Object.assign(page, running);
 
 /** In a worker of its own: does what `begin` was given, and says what came of it and which files it looked at. */
-function work({ all, now, files }) {
+function work({ all, now, files, names, most }) {
   const encode = (s) => new TextEncoder().encode(s), read = new Set();
-  const names = Object.keys(files);
   let listed = false;
   const one = space(runs, {
     now,
     read(path) {
+      if (!Object.hasOwn(files, path)) return;
       read.add(path);
-      return Object.hasOwn(files, path) ? encode(files[path]) : undefined;
+      return encode(files[path]);
     },
     files() {
       listed = true;
-      return encode(JSON.stringify(names));
+      return encode(names);
     },
   });
   let last;
-  for (const what of all) last = one(encode(what), Infinity);
-  return encode(JSON.stringify({ said: new TextDecoder().decode(last), read: [...read], listed }));
+  for (const what of all) last = one(encode(what), Infinity, most);
+  return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };
 }
 
 function send(event, body = new Uint8Array()) {

@@ -52,7 +52,7 @@ pub use fos_log::history::Moment;
 pub use permits::{Checks, Passkey, Permission, Permits, Proof, What};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Changed, Chat, ChatItem, Code, Did, Effect, EffectState, Feedback, File, Finished, Live, Screen, Signal, ANY, State, Timer, Turn, View, FILES_LISTED, STOPPED_BY_AGENT, STOPPED_BY_YOU, WORKING_MS};
-pub use fos_app::{Host, Input, Press, Space, Spaces};
+pub use fos_app::{names, Host, Input, Press, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 pub use system::{system_app, FILES, HELP, HISTORY, HOME, SYSTEM};
 pub use tour::Tour;
 pub use types::*;

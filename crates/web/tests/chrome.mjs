@@ -13,10 +13,11 @@ export function inWorker(what, program) {
     const file = (type, body) => { a.setHeader("Content-Type", type); a.end(body); };
     if (q.url === "/page.wasm") return file("application/wasm", fs.readFileSync(program));
     if (q.url === "/worker.js") {
-      const say = `(${what})().then((well) => ({ well }), (e) => ({ wrong: String(e.stack ?? e) })).then((said) => fetch("/said", { method: "POST", body: JSON.stringify(said) }));`;
+      // Not in the workers that it starts itself.
+      const say = `if (self.name === "test") (${what})().then((well) => ({ well }), (e) => ({ wrong: String(e.stack ?? e) })).then((said) => fetch("/said", { method: "POST", body: JSON.stringify(said) }));`;
       return file("text/javascript", fs.readFileSync(path.join(here, "../page/worker.js"), "utf8") + "\n" + say);
     }
-    if (q.url !== "/said") return file("text/html", `<script>new Worker("/worker.js").onerror = (e) => fetch("/said", { method: "POST", body: JSON.stringify({ wrong: e.message }) });</script>`);
+    if (q.url !== "/said") return file("text/html", `<script>new Worker("/worker.js", { name: "test" }).onerror = (e) => fetch("/said", { method: "POST", body: JSON.stringify({ wrong: e.message }) });</script>`);
     const parts = [];
     q.on("data", (p) => parts.push(p)).on("end", () => { a.end(); over(JSON.parse(Buffer.concat(parts).toString())); });
   }).listen(0, "127.0.0.1", () => begin(server.address().port));

@@ -15,7 +15,7 @@
 //! An app holds nothing itself. It gets its variables and one [`Input`], and gives back the new
 //! variables and commands, so an app's state is a reduction of its inputs. Whoever asks keeps both.
 //!
-//! Owns: what goes into an app and comes out of it, how that is said to the space that it runs in, and what changed between two states of it.
+//! Owns: what goes into an app and comes out of it, how that is said to the space that it runs in, how long that may take, and what changed between two states of it.
 //! Never: keeps the system's copy of an app's variables, carries out its commands, or runs its code.
 //! Instead: the first two go in `harness`, the last in `run`; components go in `ui`, and what keeps a space apart in `kernel` and `web`.
 //! Distrusts: everything that comes back from a space, as if the app had taken it over.
@@ -25,6 +25,7 @@ extern crate alloc;
 
 mod base64;
 mod keep;
+mod said;
 mod size;
 mod space;
 
@@ -39,7 +40,8 @@ use fos_ui::Node;
 pub use base64::{base64, unbase64};
 pub use keep::{apply, diff, fits, Change};
 pub use size::{length, size, start, Start, VALUE};
-pub use space::{bundle, script, try_out, App, Program, Ran, Space, Spaces, MAX_ACTIONS};
+pub use said::MAX_SAID;
+pub use space::{bundle, names, script, try_out, App, Program, Ran, Space, Spaces, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";

@@ -191,11 +191,15 @@ fn try_page(page: &Path) -> Res<()> {
     Ok(())
 }
 
-/// Its programs for the graphics processor, which only a browser can run. Only who tests needs Chrome.
+/// What only a browser can run: its programs for the graphics processor, and the spaces of apps.
+pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
+
+/// Only who tests needs Chrome.
 fn try_in_chrome(page: &Path) -> Res<()> {
     let (passed, [chrome, worker]) = (Passed::shared(), ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
-    for (name, file) in [("graphics", "tests/draws.mjs"), ("spaces", "tests/apps.mjs")] {
-        let test = root().join("crates/web").join(file);
+    for file in IN_CHROME {
+        let test = root().join(file);
+        let name = &file.replace('/', "-");
         let all = hash(&[page, &test, &chrome, &worker]);
         if !passed.has(name, &all) {
             done(nice("node").arg(&test).arg(page))?;

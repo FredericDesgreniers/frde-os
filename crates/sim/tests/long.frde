@@ -7,13 +7,13 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 /// Whatever takes long is only done when a test says so.
 #[derive(Default)]
 struct Held {
-    all: fos_run::Local,
+    all: fos_sim::Local,
     hold: Cell<bool>,
     begun: RefCell<Vec<u64>>,
 }
 impl Space for Held {
-    fn ask(&self, who: u64, what: &str, host: &dyn fos_app::Host) -> Option<String> {
-        self.all.ask(who, what, host)
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Option<String> {
+        self.all.ask(who, what, patience, host)
     }
     fn close(&self, who: u64) {
         self.all.close(who);
@@ -208,4 +208,35 @@ function view() { return [{type: 'text', text: '' + state.got}] }";
     t.user(json!({"do": "file.erase", "path": "secret"}));
     t.release();
     assert_eq!(t.var("Reader", "got"), "nothing");
+}
+
+/// What it waits with can quote a file too: in the state, in what the disk has of the past, and in what was written down when it came.
+#[test]
+fn what_it_was_given_is_erased_too() {
+    let code = "let state = {got: 0}
+function key(k) { read('diary'); os({do: 'web.request', url: 'https://a.test/', tag: 't'}) }
+function event(e) { if (e.type != 'web') return; for (let i = 0; i < 20000000; i++) {} state.got = e.body.length }
+function view() { return [{type: 'text', text: '' + state.got}] }";
+    let mut t = Test::new(&[("Post", code)]);
+    t.user(json!({"do": "file.write", "path": "diary", "content": "dear diary"}));
+    t.user(json!({"do": "app.key", "name": "Post", "key": "a"}));
+    let now = t.now;
+    let asked = t.rt().pump(now).unwrap().pop().unwrap();
+    t.rt().effect_done(now, asked.id, EffectResult::Answer { status: 200, body: "you wrote xyzzy".into(), truncated: false }).unwrap();
+    assert!(t.rt().state().working("Post").is_some());
+    // Until it's in what is kept of the whole state too.
+    for n in 0..60 {
+        t.user(json!({"do": "file.write", "path": "other", "content": format!("{n}").repeat(20_000)}));
+        t.live(20);
+    }
+    let knows = |t: &mut Test| (fos_json::to_string(t.rt().state()).contains("xyzzy"), t.rt().device().holds("xyzzy"));
+    assert_eq!(knows(&mut t), (true, true));
+    t.user(json!({"do": "file.erase", "path": "diary"}));
+    assert!(!knows(&mut t).0);
+    t.live(20_000);
+    assert!(t.rt().state().erasing.is_empty() && t.rt().state().working("Post").is_some());
+    assert_eq!(knows(&mut t), (false, false));
+    t.restart();
+    t.release();
+    assert_eq!((t.var("Post", "got"), knows(&mut t)), (json!(0), (false, false)));
 }
