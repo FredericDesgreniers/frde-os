@@ -6,7 +6,7 @@ What it takes and refuses, what its proofs mean, how it's tested and how it's bu
 - [The commands](#the-commands)
 - [The language](#the-language)
 - [In a web page](#in-a-web-page)
-- [Why you can trust it](#why-you-can-trust-it)
+- [How it's tested](#how-its-tested)
 - [What a proof says, and what it doesn't](#what-a-proof-says-and-what-it-doesnt)
 - [How fast its programs are](#how-fast-its-programs-are)
 - [How it compiles](#how-it-compiles)
@@ -81,32 +81,30 @@ What is different:
 used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
 
-## Why you can trust it
+## How it's tested
 
+`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+
+| script | what it does |
+|---|---|
+| `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
+| `p.sh` | contracts and proofs |
+| `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
+| `b.sh` | broken functions have to be refused |
+| `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly, by comparing with the interpreter of `layers/ir` |
+| `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
+| `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
+| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept |
+| `tests.sh` | some of the system's tests, by hand |
+| `fuzz.py` | random programs, compared with rustc, by hand. `less.py` makes one that differs as small as possible |
+| `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
+| `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
+
+- What makes functions fast counts with the same functions of `simple.rs` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
+- `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself. rustc only makes one if there is none
+  yet on this computer, or if the approved one doesn't understand the new source. `make.sh` says so then.
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 1442 small programs, most of them wrong, and the answer is written down
-  for each. Those were rustc's answers too, except for two holes of rustc that are closed here: lifetimes of a function pointer that can't
-  exist, and something borrowed that is taken to last forever because the closure that could return such a thing does. No hole that we know of is open here.
-  That isn't a proof: each review so far found some in rare code, so this says it if one is open.
-- **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
-  one that differs as small as possible.
-- **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, looks at every number of which something is
-  known, and stops when it isn't so after all. `F=sound ./check.sh` looks over the program after each step, and
-  shows that every value is where the machine code expects it.
-- **Each layer gets tests of its own.** `ARCHITECTURE.md` says which layers there are and what is still to come. `b.sh` shows that
-  broken functions are refused. `r.sh` makes random functions, and looks whether they still do the same after they are made
-  fast, whole small programs of them too, and as WebAssembly in Node, by comparing with the interpreter of `layers/ir`. What makes them fast counts with the
-  same functions of `simple.rs` as that one, so a sum that is wrong in there shows in `d.sh` instead. `r.sh lives` makes
-  random programs, and none that is accepted may look at something that is gone. `r.sh rules` takes out the rules for that,
-  one at a time, and a test has to notice.
-- `d.sh` runs programs and compares what they say with what is written next to them, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
-  and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
-- **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
-  under three seconds. It's approved if all of these scripts are fine with it, and `i.sh` sees that it makes the same one
-  again, to the last byte, and that a program that changes step by step is the same with what was kept. rustc only makes one if there is none yet on this computer,
-  or if the approved one doesn't understand the new source. `make.sh` says so then.
-
-The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.
+- No hole in the check of lifetimes that we know of is open, but reviews found some in rare code. The compiler itself isn't proven.
 
 ## What a proof says, and what it doesn't
 
