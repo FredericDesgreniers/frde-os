@@ -1,6 +1,42 @@
 //! A function as bytes, and back. What is outside of it has another number each time that a program is compiled, so
 //! those have names here instead, from whoever knows what they are.
+//!
+//! A sum says whether some of these are the same. It's SipHash-2-4 with 128 bits, and not one of our own: two of those forgot
+//! all that came before some numbers, which a program can have in it. Each step of this one can be undone, so that can't be.
 use crate::*;
+
+/// One step of a sum. Whoever knows what comes out knows what went in.
+#[inline]
+pub fn stir([a, b, c, d]: [u64; 4]) -> [u64; 4] {
+    let (a, c) = (a.wrapping_add(b), c.wrapping_add(d));
+    let (b, d) = (b.rotate_left(13) ^ a, d.rotate_left(16) ^ c);
+    let (a, c) = (a.rotate_left(32).wrapping_add(d), c.wrapping_add(b));
+    let (b, d) = (b.rotate_left(17) ^ c, d.rotate_left(21) ^ a);
+    [a, b, c.rotate_left(32), d]
+}
+/// A sum of all of these bytes, so long that two that differ never have the same one by chance.
+pub fn sum(bytes: &[u8]) -> u128 {
+    // The key is the one of the numbers that others have published to compare with. It's no secret: nobody has to be kept out.
+    let (k, l) = (0x0706050403020100, 0x0f0e0d0c0b0a0908);
+    let mut v = [k ^ 0x736f6d6570736575, l ^ 0x646f72616e646f6d ^ 0xee, k ^ 0x6c7967656e657261, l ^ 0x7465646279746573];
+    let mut take = |n: u64| {
+        v[3] ^= n;
+        v = stir(stir(v));
+        v[0] ^= n;
+    };
+    let (all, rest) = bytes.as_chunks::<8>();
+    all.iter().for_each(|b| take(u64::from_le_bytes(*b)));
+    let mut last = [0; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    last[7] = bytes.len() as u8;
+    take(u64::from_le_bytes(last));
+    let mut end = |more: [u64; 4]| {
+        (0..4).for_each(|i| v[i] ^= more[i]);
+        v = stir(stir(stir(stir(v))));
+        (v[0] ^ v[1] ^ v[2] ^ v[3]) as u128
+    };
+    end([0, 0, 0xee, 0]) | end([0, 0xdd, 0, 0]) << 64
+}
 
 /// What things outside of a function are called, whoever looks and whenever.
 pub trait Names {

@@ -44,6 +44,30 @@ fn main() {
     refused("the wrong things", &|f| f.blocks[1].end = End::Goto(To { b: 3, args: vec![2] }));
     println!("every broken function is refused");
     written();
+    sums();
+}
+
+/// What others say that it has to be, and that no step of it forgets anything, whatever the numbers are.
+fn sums() {
+    let all: Vec<u8> = (0..16).collect();
+    for (n, right) in [(0, "a3817f04ba25a8e66df67214c7550293"), (1, "da87c1d86b99af44347659119b22fc45"), (2, "8177228da4a45dc7fca38bdef60affe4"), (3, "9c70b60c5267a94e5f33b6b02985ed51"), (16, "6ee2a4ca67b054bbfd3315bf85230577")] {
+        assert_eq!(sum(&all[..n]).to_le_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(), right, "of {n} bytes");
+    }
+    let undo = |[a, b, c, d]: [u64; 4]| {
+        let c = c.rotate_right(32);
+        let (b, d) = ((b ^ c).rotate_right(17), (d ^ a).rotate_right(21));
+        let (a, c) = (a.wrapping_sub(d).rotate_right(32), c.wrapping_sub(b));
+        let (b, d) = ((b ^ a).rotate_right(13), (d ^ c).rotate_right(16));
+        [a.wrapping_sub(b), b, c.wrapping_sub(d), d]
+    };
+    let mut l = vec![0, 1, !0, 1 << 23, 1 << 41, 1 << 63, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x8ebc68f09c88c6e3, 0xe7037ed1a03428db];
+    (0..30).for_each(|i| l.push(sum(&[i]) as u64));
+    for i in 0..l.len().pow(3) {
+        let v = [l[i % l.len()], l[i / l.len() % l.len()], l[i / l.len().pow(2)], l[i * 7 % l.len()]];
+        assert_eq!(undo(stir(v)), v);
+        assert_eq!(stir(undo(v)), v);
+    }
+    println!("no step of a sum forgets anything");
 }
 
 /// Everything outside has twice its number as a name, and one more later. Two things later have no name at all.

@@ -11,36 +11,16 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{defs::*, globals::*, infer::CLOSURES, ir::{self, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
+use crate::{defs::*, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
-// ---- Sums ----
+// ---- Names ----
 
-const ODD: [u64; 3] = [0x9e3779b97f4a7c15, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3];
+const ODD: [u64; 2] = [0x9e3779b97f4a7c15, 0xe7037ed1a0b428db];
 fn mul(a: u64, b: u64) -> u64 {
     let n = a as u128 * b as u128;
     n as u64 ^ (n >> 64) as u64
-}
-/// A sum of all of these bytes, so long that two that differ never have the same one by chance.
-fn sum(b: &[u8]) -> u128 {
-    let (mut p, mut q) = (ODD[0], ODD[1] ^ b.len() as u64);
-    let mut two = |x: u64, y: u64| {
-        // One of these can be 0 times something, for a number that is in a program on purpose. So what was there before stays
-        // in too. Then only one half can miss a number, and never both.
-        p = mul(p ^ x, ODD[1] ^ y) ^ p.rotate_left(23);
-        q = mul(q ^ y.rotate_left(32), ODD[2] ^ x) ^ q.rotate_left(41);
-    };
-    let (all, rest) = b.as_chunks::<16>();
-    for c in all {
-        let n = u128::from_le_bytes(*c);
-        two(n as u64, (n >> 64) as u64);
-    }
-    let mut last = [0; 16];
-    last[..rest.len()].copy_from_slice(rest);
-    let n = u128::from_le_bytes(last);
-    two(n as u64, (n >> 64) as u64);
-    (mul(p ^ ODD[2], q ^ ODD[0]) as u128) << 64 | mul(p.rotate_left(29) ^ ODD[1], q.rotate_left(17) ^ ODD[2]) as u128
 }
 fn name_of(l: &[u64]) -> u64 {
     l.iter().fold(ODD[0] ^ l.len() as u64, |n, x| mul(n ^ x, ODD[1]) ^ n.rotate_left(23))
@@ -48,8 +28,6 @@ fn name_of(l: &[u64]) -> u64 {
 fn text(s: &str) -> u64 {
     sum(s.as_bytes()) as u64
 }
-
-// ---- Names ----
 
 /// What everything in the program is called, and back.
 struct Names {
