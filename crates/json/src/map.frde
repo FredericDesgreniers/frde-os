@@ -2,39 +2,29 @@ use crate::Value;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use core::{fmt, iter, ops, slice};
 
-/// Up to this many keys, looking at each is faster than anything else.
-const FEW: usize = 8;
+const FEW_ENOUGH_TO_LOOK_AT_EACH: usize = 8;
 
-/// The keys and values of an object, in the order in which they were added.
 #[derive(Clone, Default)]
 pub struct Map {
     all: Vec<(String, Value)>,
-    /// Where each key is, with more than a few.
     index: Option<Box<Index>>,
 }
 
-/// Places in the list of all pairs, by key.
 #[derive(Clone)]
 enum Index {
-    /// By hash. The low bits hold its place in
-    /// the list, which counts from 1, and the ones above are those of its hash. At most a
-    /// quarter is in use, and a key is less than `FAR` after where it should be.
     Hashed(Vec<u32>),
-    /// Sorted by key. Whoever knows how the hashes are made can choose keys that all
-    /// have the same one, and this stays fast then, also for all keys that come after them.
     Sorted(BTreeMap<String, u32>),
 }
 const FREE: u32 = 0;
-const FAR: usize = 128;
+const MOST_STEPS_FROM_HOME: usize = 128;
+const SLOTS_PER_KEY: usize = 4;
 
 fn hash(key: &str) -> u32 {
-    // Any two numbers without a pattern.
-    const MIX: [u64; 2] = [0x9e37_79b9_7f4a_7c15, 0xd1b5_4a32_d192_ed03];
+    const WITHOUT_PATTERN: [u64; 2] = [0x9e37_79b9_7f4a_7c15, 0xd1b5_4a32_d192_ed03];
     let mix = |a: u64, b: u64| {
-        let all = u128::from(a ^ MIX[0]) * u128::from(b ^ MIX[1]);
+        let all = u128::from(a ^ WITHOUT_PATTERN[0]) * u128::from(b ^ WITHOUT_PATTERN[1]);
         all as u64 ^ (all >> 64) as u64
     };
-    // Two parts that cover all of up to 16 bytes, so that most keys take the same way.
     let b = key.as_bytes();
     let four = |b: &[u8; 4]| u64::from(u32::from_le_bytes(*b));
     let (first, last) = match (b.first_chunk(), b.last_chunk()) {
@@ -45,9 +35,10 @@ fn hash(key: &str) -> u32 {
         },
     };
     let mut h = b.len() as u64;
-    if b.len() > 16 {
-        // Those before the last eight, and some of these if they aren't whole.
-        for eight in b[8..b.len() - 1].as_chunks().0 {
+    const BOTH_ENDS_COVER: usize = 16;
+    if b.len() > BOTH_ENDS_COVER {
+        let between = &b[8..b.len() - 1];
+        for eight in between.as_chunks().0 {
             h = mix(h, u64::from_le_bytes(*eight));
         }
     }
@@ -55,18 +46,16 @@ fn hash(key: &str) -> u32 {
 }
 
 impl Index {
-    /// For pairs that have no key twice.
-    fn new(all: &[(String, Value)]) -> Index {
+    fn of_different_keys(all: &[(String, Value)]) -> Index {
         let mut index = Index::empty(all.len());
         for n in 0..all.len() {
-            index.add(all, n);
+            index.add_new_key(all, n);
         }
         index
     }
 
-    /// With room for this many.
-    fn empty(len: usize) -> Index {
-        Index::Hashed(vec![FREE; (len * 4).next_power_of_two()])
+    fn empty(room_for: usize) -> Index {
+        Index::Hashed(vec![FREE; (room_for * SLOTS_PER_KEY).next_power_of_two()])
     }
 
     fn sorted(all: &[(String, Value)]) -> Index {
@@ -77,13 +66,13 @@ impl Index {
         match self {
             Index::Hashed(slots) => {
                 let h = hash(key);
-                for place in places(h, slots.len()) {
+                for place in places_from_home(h, slots.len()) {
                     let slot = slots[place];
                     if slot == FREE {
                         break;
                     }
-                    let at = slot & low(slots);
-                    if slot - at == h & !low(slots) && all[at as usize - 1].0 == key {
+                    let at = slot & bits_of_the_place_in_the_list(slots);
+                    if slot - at == h & !bits_of_the_place_in_the_list(slots) && all[at as usize - 1].0 == key {
                         return Some(at as usize - 1);
                     }
                 }
@@ -93,17 +82,16 @@ impl Index {
         }
     }
 
-    /// Add the pair at `n`, whose key isn't there yet.
-    fn add(&mut self, all: &[(String, Value)], n: usize) {
+    fn add_new_key(&mut self, all: &[(String, Value)], n: usize) {
         match self {
-            Index::Hashed(slots) if slots.len() < 4 * (n + 1) => {
+            Index::Hashed(slots) if slots.len() < SLOTS_PER_KEY * (n + 1) => {
                 let mut more = vec![FREE; slots.len() * 2];
-                let near = all[..n].iter().zip(1..).all(|((k, _), at)| put(&mut more, hash(k), at));
-                *self = if near { Index::Hashed(more) } else { Index::sorted(&all[..n]) };
-                self.add(all, n);
+                let all_near = all[..n].iter().zip(1..).all(|((k, _), at)| put_near_home(&mut more, hash(k), at));
+                *self = if all_near { Index::Hashed(more) } else { Index::sorted(&all[..n]) };
+                self.add_new_key(all, n);
             }
             Index::Hashed(slots) => {
-                if !put(slots, hash(&all[n].0), n as u32 + 1) {
+                if !put_near_home(slots, hash(&all[n].0), n as u32 + 1) {
                     *self = Index::sorted(&all[..=n]);
                 }
             }
@@ -113,19 +101,18 @@ impl Index {
         }
     }
 
-    /// Forget the pair at `n` with this key, after which all later ones move up.
-    fn remove(&mut self, all: &[(String, Value)], key: &str, n: usize) {
+    fn remove_before_later_ones_move_up(&mut self, all: &[(String, Value)], key: &str, n: usize) {
         let place = n as u32 + 1;
         match self {
             Index::Hashed(slots) => {
-                let (mask, low) = (slots.len() - 1, low(slots));
-                if let Some(mut gap) = places(hash(key), slots.len()).find(|at| slots[*at] & low == place) {
+                let (mask, low) = (slots.len() - 1, bits_of_the_place_in_the_list(slots));
+                if let Some(mut gap) = places_from_home(hash(key), slots.len()).find(|at| slots[*at] & low == place) {
                     slots[gap] = FREE;
-                    // Nothing may be behind a gap that it was put past.
                     let mut at = (gap + 1) & mask;
                     while slots[at] != FREE {
-                        let past = at.wrapping_sub(hash(&all[(slots[at] & low) as usize - 1].0) as usize) & mask;
-                        if past >= (at.wrapping_sub(gap) & mask) {
+                        let steps_from_home = at.wrapping_sub(hash(&all[(slots[at] & low) as usize - 1].0) as usize) & mask;
+                        let was_put_past_the_gap = steps_from_home >= (at.wrapping_sub(gap) & mask);
+                        if was_put_past_the_gap {
                             slots.swap(gap, at);
                             gap = at;
                         }
@@ -142,22 +129,19 @@ impl Index {
     }
 }
 
-/// Where a hash may be, starting where it should be.
-fn places(hash: u32, len: usize) -> impl Iterator<Item = usize> {
+fn places_from_home(hash: u32, len: usize) -> impl Iterator<Item = usize> {
     let from = hash as usize;
-    (from..from + FAR).map(move |n| n & (len - 1))
+    (from..from + MOST_STEPS_FROM_HOME).map(move |n| n & (len - 1))
 }
 
-/// The bits that hold a place in the list.
-fn low(slots: &[u32]) -> u32 {
+fn bits_of_the_place_in_the_list(slots: &[u32]) -> u32 {
     slots.len() as u32 / 2 - 1
 }
 
-/// Whether there was a place for it that is near enough.
-fn put(slots: &mut [u32], hash: u32, at: u32) -> bool {
-    let free = places(hash, slots.len()).find(|place| slots[*place] == FREE);
+fn put_near_home(slots: &mut [u32], hash: u32, at: u32) -> bool {
+    let free = places_from_home(hash, slots.len()).find(|place| slots[*place] == FREE);
     if let Some(place) = free {
-        slots[place] = hash & !low(slots) | at;
+        slots[place] = hash & !bits_of_the_place_in_the_list(slots) | at;
     }
     free.is_some()
 }
@@ -172,9 +156,8 @@ impl Map {
         Map { all: Vec::new(), index: None }
     }
 
-    /// Of a key that is there twice, the last value counts, in the first place.
     pub(crate) fn from_pairs(mut all: Vec<(String, Value)>) -> Map {
-        if all.len() <= FEW {
+        if all.len() <= FEW_ENOUGH_TO_LOOK_AT_EACH {
             let mut n = 1;
             while n < all.len() {
                 if let Some(first) = all[..n].iter().position(|(k, _)| *k == all[n].0) {
@@ -188,29 +171,29 @@ impl Map {
         let mut index = Index::empty(all.len());
         for n in 0..all.len() {
             if matches!(index, Index::Sorted(_)) || index.find(&all, &all[n].0).is_some() {
-                return Map::from_doubles(all);
+                return Map::from_pairs_with_doubles_or_slow_keys(all);
             }
-            index.add(&all, n);
+            index.add_new_key(&all, n);
         }
         Map { all, index: Some(Box::new(index)) }
     }
 
-    /// The same when some keys may be there twice, or were made to be slow.
-    fn from_doubles(mut all: Vec<(String, Value)>) -> Map {
-        let mut sorted: Vec<u32> = (0..all.len() as u32).collect();
-        // Those with the same key stay in order.
-        sorted.sort_by(|a, b| all[*a as usize].0.cmp(&all[*b as usize].0));
+    fn from_pairs_with_doubles_or_slow_keys(mut all: Vec<(String, Value)>) -> Map {
+        let mut by_key_and_then_in_order: Vec<u32> = (0..all.len() as u32).collect();
+        by_key_and_then_in_order.sort_by(|a, b| all[*a as usize].0.cmp(&all[*b as usize].0));
         let mut keep = vec![false; all.len()];
-        let groups: Vec<(usize, usize)> =
-            sorted.chunk_by(|a, b| all[*a as usize].0 == all[*b as usize].0).map(|g| (g[0] as usize, g[g.len() - 1] as usize)).collect();
+        let groups: Vec<(usize, usize)> = by_key_and_then_in_order
+            .chunk_by(|a, b| all[*a as usize].0 == all[*b as usize].0)
+            .map(|g| (g[0] as usize, g[g.len() - 1] as usize))
+            .collect();
         for (first, last) in groups {
             keep[first] = true;
-            // The keys are the same, so only the value moves.
-            all.swap(first, last);
+            let (first_place_with_last_value, dropped) = (first, last);
+            all.swap(first_place_with_last_value, dropped);
         }
         let mut keep = keep.into_iter();
         all.retain(|_| keep.next() == Some(true));
-        let index = (all.len() > FEW).then(|| Box::new(Index::new(&all)));
+        let index = (all.len() > FEW_ENOUGH_TO_LOOK_AT_EACH).then(|| Box::new(Index::of_different_keys(&all)));
         Map { all, index }
     }
 
@@ -237,45 +220,41 @@ impl Map {
         self.place(key).is_some()
     }
 
-    /// Set a key, which stays where it was if it's there already. Gives what it had.
     pub fn insert(&mut self, key: String, value: Value) -> Option<Value> {
         if let Some(old) = self.get_mut(&key) {
             return Some(core::mem::replace(old, value));
         }
-        self.add(key, value);
+        self.add_new_key(key, value);
         None
     }
 
-    /// The value of a key, which is added if it isn't there.
     pub fn get_or_add(&mut self, key: &str) -> &mut Value {
         let n = self.place(key).unwrap_or_else(|| {
-            self.add(key.into(), Value::Null);
+            self.add_new_key(key.into(), Value::Null);
             self.all.len() - 1
         });
         &mut self.all[n].1
     }
 
-    /// Add a key that isn't there yet.
-    fn add(&mut self, key: String, value: Value) {
+    fn add_new_key(&mut self, key: String, value: Value) {
         self.all.push((key, value));
         match &mut self.index {
-            Some(index) => index.add(&self.all, self.all.len() - 1),
-            None => self.find_again(),
+            Some(index) => index.add_new_key(&self.all, self.all.len() - 1),
+            None => self.make_index_again(),
         }
     }
 
-    fn find_again(&mut self) {
-        self.index = (self.all.len() > FEW).then(|| Box::new(Index::new(&self.all)));
+    fn make_index_again(&mut self) {
+        self.index = (self.all.len() > FEW_ENOUGH_TO_LOOK_AT_EACH).then(|| Box::new(Index::of_different_keys(&self.all)));
     }
 
-    /// The others stay in order.
     pub fn remove(&mut self, key: &str) -> Option<Value> {
         let n = self.place(key)?;
         if let Some(index) = &mut self.index {
-            index.remove(&self.all, key, n);
+            index.remove_before_later_ones_move_up(&self.all, key, n);
         }
         let (_, value) = self.all.remove(n);
-        if self.all.len() <= FEW {
+        if self.all.len() <= FEW_ENOUGH_TO_LOOK_AT_EACH {
             self.index = None;
         }
         Some(value)
@@ -285,7 +264,7 @@ impl Map {
         let before = self.all.len();
         self.all.retain_mut(|(k, v)| keep(k, v));
         if self.all.len() != before {
-            self.find_again();
+            self.make_index_again();
         }
     }
 
@@ -306,12 +285,10 @@ impl Map {
     }
 }
 
-/// The order doesn't matter, as everywhere in JSON.
 impl PartialEq for Map {
     fn eq(&self, other: &Map) -> bool {
-        // Mostly they are in the same order, and then nothing has to be looked for.
-        self.len() == other.len()
-            && self.all.iter().zip(&other.all).all(|(a, b)| if a.0 == b.0 { a.1 == b.1 } else { other.get(&a.0) == Some(&a.1) })
+        let same_place_or_anywhere = |(a, b): (&(String, Value), &(String, Value))| if a.0 == b.0 { a.1 == b.1 } else { other.get(&a.0) == Some(&a.1) };
+        self.len() == other.len() && self.all.iter().zip(&other.all).all(same_place_or_anywhere)
     }
 }
 impl Eq for Map {}

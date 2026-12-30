@@ -1964,7 +1964,7 @@ test = "crates/json/tests/hostile.frde nothing_gets_too_deep"
 [[rule]]
 rule = "Keys that were made to have the same hash don't make an object slow"
 file = "crates/json/src/map.frde"
-code = "from + FAR"
+code = "from + MOST_STEPS_FROM_HOME"
 without = "from + len"
 test = "crates/json/tests/hostile.frde keys_made_to_collide_are_not_slow"
 
@@ -1978,8 +1978,8 @@ test = "crates/json/tests/form.frde every_number_reads_back_as_itself_and_is_the
 [[rule]]
 rule = "Half of a character is an error, instead of something else"
 file = "crates/json/src/read.frde"
-code = "(0xdc00..0xe000).contains(&low)"
-without = "((0xdc00..0xe000).contains(&low) || true)"
+code = "(0xdc00..0xe000).contains(&second)"
+without = "((0xdc00..0xe000).contains(&second) || true)"
 test = "crates/json/tests/hostile.frde broken_text_is_an_error"
 
 # Pictures
