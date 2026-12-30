@@ -4,7 +4,7 @@
 //! memory has right where they are used. What small numbers have above their own bits doesn't mean anything, as in the
 //! registers of x86-64. What is used once is made where it's used, and values that aren't needed at the same time share a
 //! local (`homes`), so that nothing else has to look for something better.
-use crate::{outer, regs::{places, Bits}};
+use crate::{outer, regs::{needed, places}};
 use frde_base::*;
 use frde_ir::*;
 
@@ -376,18 +376,12 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
             cross(v, *b);
         }));
     }
-    let mut live = Bits::new(f.blocks.len(), all.len());
-    let mut makes = Bits::new(f.blocks.len(), all.len());
-    for (k, v) in all.iter().enumerate() {
-        if home[*v as usize] != NONE {
-            makes.set(home[*v as usize], k as u32);
-        }
-    }
+    let mut wants = vec![];
     for b in order {
         let x = &f.blocks[*b as usize];
         let mut need = |v: V| read(f, &fold, v, &mut |v| {
-            if names[v as usize] != NONE && home[v as usize] != *b {
-                live.set(*b, names[v as usize]);
+            if home[v as usize] != *b {
+                wants.push((names[v as usize], *b));
             }
         });
         for i in x.all.iter().filter(|i| !fold[**i as usize] && !matches!(f.op(**i), Op::Second(_))) {
@@ -395,27 +389,12 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
         }
         x.end.uses(&mut need);
     }
-    let words = live.words;
-    let mut more = true;
-    while more {
-        more = false;
-        for b in order.iter().rev() {
-            for w in 0..words {
-                let out = f.blocks[*b as usize].end.targets().fold(0, |o, t| o | live.row(t.b)[w]);
-                let new = live.row(*b)[w] | out & !makes.row(*b)[w];
-                if new != live.row(*b)[w] {
-                    live.all[*b as usize * words + w] = new;
-                    more = true;
-                }
-            }
-        }
-    }
-    for b in order {
-        live.each(*b, |k| grow(&mut range[all[k as usize] as usize], spots[*b as usize].0));
-        for t in f.blocks[*b as usize].end.targets() {
-            live.each(t.b, |k| grow(&mut range[all[k as usize] as usize], spots[*b as usize].1));
-        }
-    }
+    let before = Before::new(f, order);
+    needed(&before, wants, |k| home[all[k as usize] as usize], |k, b| {
+        let range = &mut range[all[k as usize] as usize];
+        grow(range, spots[b as usize].0);
+        before[b as usize].iter().for_each(|q| grow(range, spots[*q as usize].1));
+    });
 
     // One after the other gets a local that nobody needs any more, and best the one it comes from or goes to.
     let mut todo: Vec<V> = (0..n as V).filter(|v| range[*v as usize].0 != u32::MAX && f.t(*v) != T::No).collect();

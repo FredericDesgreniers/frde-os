@@ -14,6 +14,11 @@ use std::rc::Rc;
 const STACK: usize = 1 << 16;
 /// How much of the processor's own stack functions may take. Each says about how much it needs, which is more than it does.
 const ROOM: i64 = 1 << 20;
+/// A step is what a built-in function does for a value or a few dozen letters. What the code of an app does by itself is much
+/// quicker than that, so each of its words and signs only counts as a part of one.
+const PARTS: i64 = 16;
+/// More steps than anyone waits for.
+const FOREVER: u64 = 1 << 56;
 /// Bytes that an app may hold at once.
 const MAX_HELD: usize = 64 << 20;
 /// After so many new bytes, it's time to look for what can go.
@@ -34,7 +39,7 @@ pub type Res<T> = core::result::Result<T, Error>;
 /// What the code reads and writes itself, at the places that `enter` has.
 #[repr(C)]
 pub struct Shared {
-    /// Steps until someone has to look, which may be sooner than all of them.
+    /// Parts of steps until someone has to look, which may be sooner than all of them.
     pub steps: i64,
     pub line: u32,
     /// Where the stack of values ends.
@@ -80,6 +85,8 @@ pub struct Machine<'h> {
     /// Bytes that are held, as far as that's known, and how many it can be until the next look.
     held: usize,
     clean_at: usize,
+    /// How many it can never be.
+    most: usize,
     /// Bytes that were ever asked for.
     allocated: usize,
     pub random: u64,
@@ -194,6 +201,7 @@ impl<'h> Machine<'h> {
             spent: 0,
             held: 0,
             clean_at: CLEAN,
+            most: MAX_ALLOC,
             allocated: 0,
             random,
             commands: vec![],
@@ -208,12 +216,12 @@ impl<'h> Machine<'h> {
     }
 
     fn left(&self) -> u64 {
-        (self.c.steps + self.kept).max(0) as u64
+        ((self.c.steps + self.kept).max(0) / PARTS) as u64
     }
     /// Steps for the next part of the work.
     pub fn refill(&mut self, steps: u64) {
         self.spent += self.granted - self.left();
-        (self.c.steps, self.kept, self.granted) = (steps as i64, 0, steps);
+        (self.c.steps, self.kept, self.granted) = ((steps.min(FOREVER) as i64) * PARTS, 0, steps.min(FOREVER));
     }
 
     /// Everything that exists now was there before the input.
@@ -369,11 +377,12 @@ impl<'h> Machine<'h> {
 
     /// Count work, so that built-ins on large values cost what they should.
     pub fn work(&mut self, n: usize) -> Res<()> {
-        if self.c.steps + self.kept < n as i64 {
+        let n = n as i64 * PARTS;
+        if self.c.steps + self.kept < n {
             (self.c.steps, self.kept) = (0, 0);
             return self.stop("this took too long: do less work at once, or check for an endless loop");
         }
-        self.c.steps -= n as i64;
+        self.c.steps -= n;
         Ok(())
     }
 
@@ -387,12 +396,22 @@ impl<'h> Machine<'h> {
         self.allocated += bytes;
         self.held += bytes;
         if self.held > self.clean_at {
-            if self.held > MAX_ALLOC {
+            if self.held > self.most {
                 return self.stop("this used too much memory");
             }
             self.look_soon();
         }
         Ok(())
+    }
+
+    /// Does something that can only take so much memory.
+    pub fn within<T>(&mut self, bytes: usize, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        let (most, clean_at) = (self.most, self.clean_at);
+        self.most = most.min(self.held + bytes);
+        self.clean_at = clean_at.min(self.most);
+        let out = f(self);
+        (self.most, self.clean_at) = (most, clean_at);
+        out
     }
 
     /// How much memory was counted so far.
@@ -601,7 +620,7 @@ impl<'h> Machine<'h> {
             Value::Null => out.add(self, "null")?,
             Value::Bool(b) => out.add(self, if *b { "true" } else { "false" })?,
             Value::Num(n) => {
-                self.work(3)?;
+                self.work(4)?;
                 out.add(self, &number(*n))?;
             }
             Value::Str(s) => out.add(self, s)?,
@@ -626,7 +645,10 @@ impl<'h> Machine<'h> {
                 _ => out.add(self, "[object Object]")?,
             },
             Value::Table(_) => out.add(self, "[object]")?,
-            Value::Date(t) => out.add(self, &crate::lib_calls::iso(*t))?,
+            Value::Date(t) => {
+                self.work(4)?;
+                out.add(self, &crate::lib_calls::iso(*t))?
+            }
             Value::Function(_) | Value::Native(_) => out.add(self, "[function]")?,
         }
         Ok(())

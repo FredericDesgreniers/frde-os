@@ -9,6 +9,8 @@ pub struct Code {
     pub needs: Vec<(u32, Need)>,
     /// What can go wrong in it: which check, and where that is in the source.
     pub sites: Vec<(u8, Span)>,
+    /// How much of the stack it takes while it runs, with where it goes back to.
+    pub stack: u32,
 }
 struct Emit<'a> {
     a: Asm,
@@ -195,7 +197,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
             }
         }
     }
-    Code { bytes: e.a.code, needs: e.a.needs, sites: e.sites }
+    Code { bytes: e.a.code, needs: e.a.needs, sites: e.sites, stack: (frame + pushed) as u32 }
 }
 
 impl Emit<'_> {

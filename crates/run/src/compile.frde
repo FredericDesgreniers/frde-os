@@ -42,6 +42,8 @@ pub struct Source {
     pub entries: Box<[core::cell::Cell<usize>]>,
     /// How often each can still be called or go around in a loop until it's worth making a better one.
     pub heat: Box<[core::cell::Cell<i64>]>,
+    /// What each takes of the processor's own stack: the plain one, and the quick one.
+    pub needs: Box<[[core::cell::Cell<i64>; 2]]>,
     texts: RefCell<Texts>,
 }
 #[derive(Clone, Debug)]
@@ -51,6 +53,8 @@ pub struct Global {
 }
 /// Calls and rounds of loops after which a function is made again, with more care.
 const HOT: i64 = 1000;
+/// What calling a part of the machine counts for, next to the words and signs of the code.
+const ASKING: i64 = 6;
 
 impl Source {
     pub fn new(tree: Vec<Stmt>, names: Names) -> Source {
@@ -61,10 +65,11 @@ impl Source {
         }).collect();
         let global_of = found.blocks[0].iter().enumerate().map(|(n, b)| (*b, n as u32)).collect();
         let parts = tree.len().div_ceil(PART).max(1);
-        let mut all = Source { tree, names, found, globals, global_of, parts, arrows: vec![true; parts], entries: Box::new([]), heat: Box::new([]), texts: RefCell::default() };
+        let mut all = Source { tree, names, found, globals, global_of, parts, arrows: vec![true; parts], entries: Box::new([]), heat: Box::new([]), needs: Box::new([]), texts: RefCell::default() };
         all.arrows = (0..parts).map(|_| true).chain((0..all.found.funcs.len()).map(|n| all.code(n).arrow)).collect();
         all.entries = all.arrows.iter().map(|_| core::cell::Cell::new(enter::unready as *const () as usize)).collect();
         all.heat = all.arrows.iter().map(|_| core::cell::Cell::new(HOT)).collect();
+        all.needs = all.arrows.iter().map(|_| Default::default()).collect();
         all
     }
     fn code(&self, n: usize) -> &Function {
@@ -72,8 +77,8 @@ impl Source {
         unsafe { &*(self.found.funcs[n].0 as *const Function) }
     }
     /// Makes the function with this number. One that is asked for often gets quick ways for what is usual, which take
-    /// longer to make.
-    pub fn make(&self, n: usize, quick: bool) -> Func {
+    /// longer to make. Also says how much work it was.
+    pub fn make(&self, n: usize, quick: bool) -> (Func, usize) {
         let mut texts = self.texts.borrow_mut();
         let s = Shared { all: self, found: &self.found, names: &self.names, texts: &mut texts };
         if n < self.parts {
@@ -319,6 +324,9 @@ impl<'a> Gen<'a> {
     }
     /// Calls a part of the machine that can go wrong.
     fn ask(&mut self, to: usize, args: &[V]) {
+        if !self.f.blocks[self.b as usize].cold {
+            self.steps += ASKING;
+        }
         let to = self.int(to as i64);
         let args = core::iter::once(self.machine).chain(args.iter().copied()).collect();
         let v = self.call(Callee::Ptr(to), args, T::I64);
@@ -829,22 +837,26 @@ impl<'a> Gen<'a> {
         f.body.all().iter().for_each(|s| self.statement(s));
     }
     /// The start of the function, now that it's known what it needs.
-    fn done(mut self, params: u32, rest: bool) -> Func {
+    fn done(mut self, params: u32, rest: bool) -> (Func, usize) {
         self.fill(0, X::Undefined);
         let zero = self.int(0);
         self.put_slot(self.went, zero);
         self.go(self.exit);
-        // What this takes of the processor's own stack isn't known yet, but it's never more than all its values.
-        let needs = self.f.add(Op::Int(0), T::I64);
+        // What this takes of the processor's own stack isn't known before it's made.
+        let needs = self.s.all.needs[self.n][self.quick as usize].as_ptr() as usize as i64;
         self.b = self.exit;
+        let needs_at = self.int(needs);
+        let needed = self.load(needs_at, 0, T::I64);
         let room = self.load(self.machine, enter::ROOM, T::I64);
-        let room = self.bin(Bin::Add, room, needs, T::I64);
+        let room = self.bin(Bin::Add, room, needed, T::I64);
         self.store(self.machine, enter::ROOM, room);
         let went = self.get_slot(self.went, T::I64);
         self.end(End::Return(vec![went]));
         self.b = 0;
+        let needs = self.int(needs);
+        let needed = self.load(needs, 0, T::I64);
         let room = self.load(self.machine, enter::ROOM, T::I64);
-        let room = self.bin(Bin::Sub, room, needs, T::I64);
+        let room = self.bin(Bin::Sub, room, needed, T::I64);
         self.store(self.machine, enter::ROOM, room);
         // Nothing here can be caught in this function, as none of it has run.
         self.ways.clear();
@@ -877,10 +889,10 @@ impl<'a> Gen<'a> {
         for n in params + 1 + rest as u32..self.vars {
             self.fill(n, X::Undefined);
         }
-        let steps = 1 + self.steps;
+        // Each variable is filled first.
+        let steps = 1 + self.steps + self.vars as i64 / 2;
         self.look(steps, self.vars);
         self.go(self.start);
-        self.f.all[needs as usize].op = Op::Int(64 + 8 * self.f.all.len() as i64);
         // What is being worked on comes after the variables.
         let less = (LATER - self.vars) as i32 * VALUE;
         for v in self.later {
@@ -894,8 +906,10 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        // Also what nothing leads to took a while.
+        let work = self.f.all.len();
         self.f.compact();
-        self.f
+        (self.f, work)
     }
     /// One that isn't quick is made again when it turns out to be used a lot.
     fn warmer(&mut self) {
@@ -1143,6 +1157,8 @@ impl<'a> Gen<'a> {
             StmtKind::Switch(value, cases) => {
                 let x = self.expr(value);
                 let x = self.hold(x);
+                // It goes through all of them, if nothing leads out.
+                self.steps += cases.all().len() as i64;
                 let (first, out, which) = (self.block(), self.block(), self.f.slot(8, 8));
                 let other = cases.all().iter().position(|c| c.0.is_none()).unwrap_or(cases.all().len());
                 let n = self.int(other as i64);

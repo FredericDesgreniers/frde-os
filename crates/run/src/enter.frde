@@ -61,15 +61,16 @@ fn text_at(s: i64) -> S {
 /// What stands for each function until it's called for the first time. Which one it is, is above the count.
 pub extern "C" fn unready(m: M, base: P, count: i64) -> i64 {
     // SAFETY: as in `tried`, and only for this.
-    let code = unsafe { &mut *m }.code.clone();
-    let entry = code.make((count >> 32) as usize, false);
+    let machine = unsafe { &mut *m };
+    let code = machine.code.clone();
+    let entry = code.make((count >> 32) as usize, false, machine.host);
     code.enter_at(entry, m, base, count)
 }
 /// This one is called often.
 pub extern "C" fn hot(m: M, n: i64) -> i64 {
     // SAFETY: as in `tried`, and only for this.
-    let code = unsafe { &mut *m }.code.clone();
-    code.make(n as usize, true) as i64
+    let m = unsafe { &mut *m };
+    m.code.clone().make(n as usize, true, m.host) as i64
 }
 pub extern "C" fn pause(m: M, top: P) -> i64 {
     tried(m, |m| m.pause(top))

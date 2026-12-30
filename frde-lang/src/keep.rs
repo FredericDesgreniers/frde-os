@@ -427,8 +427,9 @@ impl Keeper {
         })
     }
     fn write_code(&self, c: &Code) -> Option<Vec<u8>> {
-        let Code { bytes, needs, sites } = c;
-        let mut out = Out(Vec::with_capacity(bytes.len() + needs.len() * 13 + sites.len() * 11 + 12));
+        let Code { bytes, needs, sites, stack } = c;
+        let mut out = Out(Vec::with_capacity(bytes.len() + needs.len() * 13 + sites.len() * 11 + 16));
+        out.n(*stack as u64);
         out.n(bytes.len() as u64);
         out.0.extend_from_slice(bytes);
         out.n(needs.len() as u64);
@@ -485,6 +486,7 @@ impl Keeper {
             from.0 = rest;
             Some(bytes.to_vec())
         };
+        let stack = u(&mut from)?;
         let bytes = list(&mut from)?;
         let n = from.many()?;
         let mut needs = Vec::with_capacity(n);
@@ -514,7 +516,7 @@ impl Keeper {
             let what = from.byte()?;
             sites.push((what, Span(ir::Named::place(&self.names, from.whole()?)?.0.checked_add(u(&mut from)?)?)));
         }
-        from.0.is_empty().then(|| Code { bytes, needs, sites })
+        from.0.is_empty().then(|| Code { bytes, needs, sites, stack })
     }
     /// For a function as it was written, with what it hears of others.
     pub fn first(&self, f: &Func, near: &Map<Gid, Near>) -> Option<u128> {

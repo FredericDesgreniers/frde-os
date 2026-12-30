@@ -6,6 +6,7 @@ use crate::{
     run::Machine,
 };
 use core::cell::RefCell;
+use fos_app::Host;
 use frde_base::Map;
 use frde_code::{asm::Need, emit};
 use frde_fast::{Help, Means, World};
@@ -64,13 +65,15 @@ impl Code {
         Code { source, places, files, memory: RefCell::default() }
     }
     /// Makes a function, or makes it again as a quicker one, and says where it is.
-    pub fn make(&self, n: usize, quick: bool) -> usize {
-        let mut f = self.source.make(n, quick);
+    pub fn make(&self, n: usize, quick: bool, host: &dyn Host) -> usize {
+        let (mut f, work) = self.source.make(n, quick);
+        host.spent(work as u64 * if quick { 20 } else { 14 });
         if quick && f.steps() < BEST {
             f = frde_fast::optimise(f, &Alone);
         }
         frde_fast::settle(&mut f, &Alone);
         let c = emit::emit(f, n as Gid);
+        self.source.needs[n][quick as usize].set(c.stack as i64);
         let mut bytes = c.bytes;
         let constants: Vec<usize> = CONSTANTS.with_borrow_mut(|all| {
             let place = |b: &Blob| {

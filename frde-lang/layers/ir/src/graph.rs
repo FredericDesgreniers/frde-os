@@ -34,6 +34,10 @@ impl Before {
         }
         Before { from, all }
     }
+    /// How many blocks there are.
+    pub fn len(&self) -> usize {
+        self.from.len() - 1
+    }
     /// How many lead to each.
     pub fn counts(&self) -> Vec<u32> {
         self.from.windows(2).map(|w| w[1] - w[0]).collect()
@@ -67,9 +71,13 @@ impl Over {
         let around = order.iter().any(|b| before[*b as usize].iter().any(|q| at[*q as usize] >= at[*b as usize]));
         let mut parent = vec![NONE; n];
         parent[0] = 0;
+        // The last one that went up through each, so that no two ways to the same block go through one twice: thousands
+        // may lead to where a function ends.
+        let mut seen = vec![NONE; n];
         let mut more = true;
         while more {
             more = false;
+            seen.fill(NONE);
             for b in &order[1..] {
                 let mut p = NONE;
                 for q in &before[*b as usize] {
@@ -83,10 +91,12 @@ impl Over {
                     let mut q = *q;
                     while p != q {
                         while at[p as usize] > at[q as usize] {
+                            seen[p as usize] = *b;
                             p = parent[p as usize];
                         }
                         while at[q as usize] > at[p as usize] {
-                            q = parent[q as usize];
+                            // All that was gone through is below `p`.
+                            q = if std::mem::replace(&mut seen[q as usize], *b) == *b { p } else { parent[q as usize] };
                         }
                     }
                 }

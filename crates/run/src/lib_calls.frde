@@ -552,7 +552,7 @@ impl Machine<'_> {
             Value::Str(s) => self.text_method(&s.clone(), name, args)?,
             Value::Num(n) => self.number_method(*n, name, args)?,
             Value::Table(t) => self.table_method(*t, of, name, args)?,
-            Value::Date(t) => date_method(*t, name).map(|r| match r {
+            Value::Date(t) => self.work(4).map(|_| date_method(*t, name))?.map(|r| match r {
                 Ok(n) => Value::Num(n),
                 Err(s) => Value::Str(s.into()),
             }),

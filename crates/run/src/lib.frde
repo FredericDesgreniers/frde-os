@@ -100,9 +100,10 @@ impl Program {
     pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
         host.spent(files::PARSING * code.len() as u64);
         let code_len = code.len();
-        let code = Rc::new(read(code)?);
+        let (code, tree) = read(code)?;
+        let code = Rc::new(code);
         let start = STATEMENT * code.source.parts as u64;
-        let room = code.size() + code_len;
+        let room = tree + code.size() + code_len;
         let mut p = Program { code, room, constants: Map::new(), born, start, ticks: false, keys: false, hears: false, strict: false, actions: vec![] };
         let birth = AtBirth(host, born);
         let (mut m, initial) = p.top(&birth)?;
@@ -257,14 +258,16 @@ impl Program {
     }
 }
 
-/// Reads code, which may be made of several files, and makes it ready to run.
-fn read(code: &str) -> Result<Code, String> {
+/// Bytes that a word or sign in the code may take once it's read.
+const TREE: usize = 200;
+/// Reads code, which may be made of several files, and makes it ready to run. Also says about how much memory that takes.
+fn read(code: &str) -> Result<(Code, usize), String> {
     files::fits(code.len(), 0)?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
     let tree = parse::parse(code, &mut names).map_err(|(line, why)| at(&names.files, line, &why))?;
-    let files = core::mem::take(&mut names.files);
-    Ok(Code::new(compile::Source::new(tree, names), files))
+    let (files, room) = (core::mem::take(&mut names.files), names.size * TREE);
+    Ok((Code::new(compile::Source::new(tree, names), files), room))
 }
 
 /// What a script did.
@@ -279,7 +282,7 @@ pub struct Ran {
 /// Run code from the top, once.
 pub fn script(code: &str, host: &dyn Host) -> Ran {
     host.spent(files::PARSING * code.len() as u64);
-    let code = match read(code) {
+    let (code, _) = match read(code) {
         Ok(it) => it,
         Err(e) => return Ran { error: Some(e), ..Default::default() },
     };

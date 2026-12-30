@@ -416,7 +416,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
 }
 
 type Ranges = Vec<(u32, u32)>;
-fn overlap(a: &Ranges, b: &Ranges) -> bool {
+fn overlap(a: &[(u32, u32)], b: &[(u32, u32)]) -> bool {
     let (mut i, mut j) = (0, 0);
     if a.len() * 8 < b.len() {
         return a.iter().any(|r| hits(b, *r));
@@ -435,34 +435,84 @@ fn overlap(a: &Ranges, b: &Ranges) -> bool {
     }
     false
 }
-fn hits(all: &Ranges, r: (u32, u32)) -> bool {
+fn hits(all: &[(u32, u32)], r: (u32, u32)) -> bool {
     let i = all.partition_point(|x| x.1 <= r.0);
     i < all.len() && all[i].0 < r.1
 }
-fn join(a: &mut Ranges, b: &Ranges) {
+/// Only what comes after the first of the shorter one moves: a value of a long function can have thousands.
+fn join(a: &mut Ranges, b: &[(u32, u32)]) {
+    let short;
+    let b = if a.len() < b.len() {
+        short = std::mem::replace(a, b.to_vec());
+        &short
+    } else {
+        b
+    };
     if b.is_empty() {
         return;
     }
-    if a.last().is_none_or(|l| l.1 <= b[0].0) {
-        a.extend_from_slice(b);
-        return;
-    }
-    if b.len() == 1 {
-        let i = a.partition_point(|x| x.1 <= b[0].0);
-        a.insert(i, b[0]);
-        return;
-    }
-    let old = std::mem::take(a);
-    a.reserve(old.len() + b.len());
+    let old = a.split_off(a.partition_point(|x| x.1 <= b[0].0));
     let (mut i, mut j) = (0, 0);
-    while i < old.len() || j < b.len() {
-        if j == b.len() || i < old.len() && old[i].0 < b[j].0 {
+    while i < old.len() && j < b.len() {
+        if old[i].0 < b[j].0 {
             a.push(old[i]);
             i += 1;
         } else {
             a.push(b[j]);
             j += 1;
         }
+    }
+    a.extend_from_slice(&old[i..]);
+    a.extend_from_slice(&b[j..]);
+}
+
+/// When a register, or a place on the stack, is taken. A long function is in parts, since what comes next can be anywhere
+/// and moves all that is after it. What goes from one part to others is in each of them.
+#[derive(Default)]
+struct Taken {
+    first: Ranges,
+    more: Vec<Ranges>,
+}
+const PART: u32 = 12;
+impl Taken {
+    fn part(&self, at: u32) -> &[(u32, u32)] {
+        match at >> PART {
+            0 => &self.first,
+            k => self.more.get(k as usize - 1).map_or(&[], |p| p),
+        }
+    }
+    /// Which parts these are in, until one says that it's enough.
+    fn parts<'a>(mut l: &'a [(u32, u32)], mut each: impl FnMut(u32, &'a [(u32, u32)]) -> bool) -> bool {
+        while let Some(a) = l.first() {
+            let k = a.0 >> PART;
+            let (here, rest) = l.split_at(l.partition_point(|r| r.0 >> PART == k));
+            let last = &here[here.len() - 1..];
+            if each(k << PART, here) || (k + 1..=(last[0].1 - 1) >> PART).any(|k| each(k << PART, last)) {
+                return true;
+            }
+            l = rest;
+        }
+        false
+    }
+    fn hit(&self, l: &[(u32, u32)]) -> bool {
+        Taken::parts(l, |at, l| overlap(l, self.part(at)))
+    }
+    fn put(&mut self, l: &[(u32, u32)]) {
+        Taken::parts(l, |at, l| {
+            let k = (at >> PART) as usize;
+            if k > self.more.len() {
+                self.more.resize(k, vec![]);
+            }
+            join(if k == 0 { &mut self.first } else { &mut self.more[k - 1] }, l);
+            false
+        });
+    }
+    /// The first time from `a` to `z` that it's taken.
+    fn next(&self, a: u32, z: u32) -> Option<u32> {
+        (a >> PART..=(z - 1) >> PART).find_map(|k| {
+            let l = self.part(k << PART);
+            l.get(l.partition_point(|x| x.1 <= a)).filter(|x| x.0 < z).map(|x| x.0.max(a))
+        })
     }
 }
 
@@ -514,30 +564,47 @@ fn split(f: &mut Func) {
     }
 }
 
-pub struct Bits {
-    pub words: usize,
-    pub all: Vec<u64>,
+struct Bits {
+    words: usize,
+    all: Vec<u64>,
 }
 impl Bits {
-    pub fn new(rows: usize, n: usize) -> Bits {
+    fn new(rows: usize, n: usize) -> Bits {
         let words = n.div_ceil(64);
         Bits { words, all: vec![0; rows * words] }
     }
-    pub fn set(&mut self, r: B, i: u32) {
+    fn set(&mut self, r: B, i: u32) {
         self.all[r as usize * self.words + i as usize / 64] |= 1 << (i % 64);
     }
-    pub fn clear(&mut self, r: B, i: u32) {
+    fn clear(&mut self, r: B, i: u32) {
         self.all[r as usize * self.words + i as usize / 64] &= !(1 << (i % 64));
     }
-    pub fn row(&self, r: B) -> &[u64] {
+    fn row(&self, r: B) -> &[u64] {
         &self.all[r as usize * self.words..][..self.words]
     }
-    pub fn each(&self, r: B, mut f: impl FnMut(u32)) {
+    fn each(&self, r: B, mut f: impl FnMut(u32)) {
         for (w, x) in self.row(r).iter().enumerate() {
             let mut x = *x;
             while x != 0 {
                 f(w as u32 * 64 + x.trailing_zeros());
                 x &= x - 1;
+            }
+        }
+    }
+}
+
+/// Says of each value at the start of which blocks it's needed, once for each. `uses` are the blocks that use them, and
+/// `home` is the one that makes it. A long function has too many of both to have a place for each pair.
+pub fn needed(before: &Before, mut uses: Vec<(u32, B)>, home: impl Fn(u32) -> B, mut each: impl FnMut(u32, B)) {
+    uses.sort_unstable();
+    let mut seen: Vec<u32> = vec![NONE; before.len()];
+    let mut todo = vec![];
+    for (k, b) in uses {
+        todo.push(b);
+        while let Some(b) = todo.pop() {
+            if b != home(k) && std::mem::replace(&mut seen[b as usize], k) != k {
+                each(k, b);
+                todo.extend_from_slice(&before[b as usize]);
             }
         }
     }
@@ -738,14 +805,12 @@ fn place(f: &mut Func) -> Plan {
             end_reads(f, &fold, &x.end, &mut |v| see(v, *b));
         }
     }
-    let blocks = f.blocks.len();
-    let mut live = Bits::new(blocks, names.len());
-    let mut makes = Bits::new(blocks, names.len());
+    let mut uses = vec![];
     for b in &order {
         let x = &f.blocks[*b as usize];
         let mut need = |v: V| {
-            if cross[v as usize] != NONE && home[v as usize] != *b {
-                live.set(*b, cross[v as usize]);
+            if home[v as usize] != *b {
+                uses.push((cross[v as usize], *b));
             }
         };
         for i in &x.all {
@@ -754,35 +819,20 @@ fn place(f: &mut Func) -> Plan {
             }
         }
         end_reads(f, &fold, &x.end, &mut need);
-        for v in x.params.iter().chain(&x.all) {
-            if cross[*v as usize] != NONE {
-                makes.set(*b, cross[*v as usize]);
+    }
+    // What is needed after each block: the last one that was found, and which was found before each.
+    let mut out = vec![NONE; f.blocks.len()];
+    let mut others: Vec<(u32, u32)> = vec![];
+    let before = Before::new(f, &order);
+    needed(&before, uses, |k| home[names[k as usize] as usize], |k, b| {
+        for q in &before[b as usize] {
+            let last = &mut out[*q as usize];
+            if *last == NONE || others[*last as usize].0 != k {
+                others.push((k, *last));
+                *last = others.len() as u32 - 1;
             }
         }
-    }
-    let words = live.words;
-    let mut out = Bits::new(blocks, names.len());
-    if words > 0 {
-        loop {
-            let mut more = false;
-            for b in order.iter().rev() {
-                let b = *b as usize;
-                let nexts: Vec<B> = f.blocks[b].end.targets().map(|t| t.b).collect();
-                for w in 0..words {
-                    let o = nexts.iter().fold(0, |o, t| o | live.all[*t as usize * words + w]);
-                    out.all[b * words + w] = o;
-                    let i = live.all[b * words + w] | o & !makes.all[b * words + w];
-                    if i != live.all[b * words + w] {
-                        live.all[b * words + w] = i;
-                        more = true;
-                    }
-                }
-            }
-            if !more {
-                break;
-            }
-        }
-    }
+    });
     // From the end to the start: the ranges of each value come out backwards.
     let mut ranges: Vec<Ranges> = vec![vec![]; n];
     let mut weight = vec![0f32; n];
@@ -795,11 +845,14 @@ fn place(f: &mut Func) -> Plan {
         let cost = if x.cold { 0.001 } else { 8f32.powi(depth[*b as usize].min(6) as i32) };
         // `until` says up to where a value is needed in this block, if it is.
         let mut open: Vec<V> = vec![];
-        out.each(*b, |i| {
-            let v = names[i as usize];
+        let mut next = out[*b as usize];
+        while next != NONE {
+            let (k, before) = others[next as usize];
+            let v = names[k as usize];
             until[v as usize] = e + 2;
             open.push(v);
-        });
+            next = before;
+        }
         let mut need = |v: V, to: u32, until: &mut Vec<u32>, open: &mut Vec<V>| {
             weight[v as usize] += cost;
             if until[v as usize] == 0 {
@@ -967,6 +1020,11 @@ fn place(f: &mut Func) -> Plan {
             }
         }
     }
+    let mut taken: Vec<Taken> = taken.iter().map(|l| {
+        let mut t = Taken::default();
+        t.put(l);
+        t
+    }).collect();
     // What is used most for how long it's needed chooses first.
     let mut all: Vec<(f32, V)> = vec![];
     for v in 0..n {
@@ -977,7 +1035,7 @@ fn place(f: &mut Func) -> Plan {
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut loc = vec![Loc::No; n];
-    let mut stack: Vec<Ranges> = vec![];
+    let mut stack: Vec<Taken> = vec![];
     // When those are needed that are on the stack.
     let mut away: Map<V, Ranges> = Map::default();
     let mut used = 0u32;
@@ -988,11 +1046,11 @@ fn place(f: &mut Func) -> Plan {
     let mut within: Map<V, Vec<(V, V)>> = Map::default();
     let mut parted = vec![false; n];
     let mut whole = vec![Loc::No; n];
-    let find = |v: V, mine: &Ranges, taken: &[Ranges]| {
+    let find = |v: V, mine: &Ranges, taken: &[Taken]| {
         let float = f.t(v).is_float();
         let wishes: &[R] = wish.get(&v).map_or(&[], |w| w);
         let usual: &[R] = if float { &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } else { &INTS };
-        wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual).find(|r| !overlap(mine, &taken[**r as usize])).copied()
+        wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual).find(|r| !taken[**r as usize].hit(mine)).copied()
     };
     for (_, v) in all {
         let mut mine = std::mem::take(&mut ranges[v as usize]);
@@ -1037,7 +1095,7 @@ fn place(f: &mut Func) -> Plan {
                 let us = std::mem::take(&mut some[k].2);
                 k += 1;
                 if let Some(r) = find(v, &own, &taken) {
-                    join(&mut taken[r as usize], &own);
+                    taken[r as usize].put(&own);
                     used |= 1 << r;
                     for u in us {
                         loc[u as usize] = Loc::R(r);
@@ -1056,7 +1114,7 @@ fn place(f: &mut Func) -> Plan {
         }
         whole[v as usize] = match pick {
             Some(r) => {
-                join(&mut taken[r as usize], &mine);
+                taken[r as usize].put(&mine);
                 used |= 1 << r;
                 Loc::R(r)
             }
@@ -1064,14 +1122,14 @@ fn place(f: &mut Func) -> Plan {
                 if !groups.contains_key(&v) {
                     away.insert(v, mine.clone());
                 }
-                let s = match stack.iter().position(|s| !overlap(&mine, s)) {
+                let s = match stack.iter().position(|s| !s.hit(&mine)) {
                     Some(s) => s,
                     None => {
-                        stack.push(vec![]);
+                        stack.push(Taken::default());
                         stack.len() - 1
                     }
                 };
-                join(&mut stack[s], &mine);
+                stack[s].put(&mine);
                 Loc::S(s as u32)
             }
         };
@@ -1088,7 +1146,7 @@ fn place(f: &mut Func) -> Plan {
         pieces(f, &mut p, &end, &depth, &away, &mut taken);
     }
     for (i, at) in rare {
-        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && hits(&taken[*r as usize], (at, at + 1))).collect();
+        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && taken[*r as usize].hit(&[(at, at + 1)])).collect();
         if !l.is_empty() {
             p.spare = p.spare.max(l.len() as u32);
             p.saves.insert(i, l);
@@ -1098,7 +1156,7 @@ fn place(f: &mut Func) -> Plan {
 }
 
 /// What is on the stack gets a register for as long as one is free and it's used more than once.
-fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Ranges>, taken: &mut [Ranges]) {
+fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Ranges>, taken: &mut [Taken]) {
     let n = p.order.len();
     let mut index = vec![NONE; f.blocks.len()];
     p.order.iter().enumerate().for_each(|(i, b)| index[*b as usize] = i as u32);
@@ -1172,10 +1230,8 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Rang
                 let t = &taken[r as usize];
                 let mut c = u32::MAX;
                 for (a, z) in &live[live.partition_point(|x| x.1 <= from)..] {
-                    let a = (*a).max(from);
-                    let k = t.partition_point(|x| x.1 <= a);
-                    if k < t.len() && t[k].0 < *z {
-                        c = t[k].0.max(a);
+                    if let Some(at) = t.next((*a).max(from), *z) {
+                        c = at;
                         break;
                     }
                 }
@@ -1212,7 +1268,7 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Rang
                 continue;
             }
             let mine: Ranges = live.iter().filter(|x| x.1 > from && x.0 < to).map(|x| (x.0.max(from), x.1.min(to))).collect();
-            join(&mut taken[best as usize], &mine);
+            taken[best as usize].put(&mine);
             p.used |= 1 << best;
             if l[i].made && j + 1 == l.len() && mine == *live {
                 p.loc[v as usize] = Loc::R(best);

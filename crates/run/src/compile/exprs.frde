@@ -649,7 +649,7 @@ impl<'a> Gen<'a> {
         let c = self.bin(Bin::And, a, b, T::I8);
         self.put_slot(out, c);
         self.if_(c, on, slow);
-        self.at(slow);
+        self.rare(slow);
         let (p, q) = (self.on_stack(x), self.on_stack(y));
         let to = self.int(enter::same as *const () as usize as i64);
         let v = self.call(Callee::Ptr(to), vec![self.machine, p, q], T::I64);
@@ -725,7 +725,7 @@ impl<'a> Gen<'a> {
             let len = self.op(Op::Conv(Conv::ToF, len), T::F64);
             self.put_halves(out, X::Num(len));
             self.go(on);
-            self.at(slow);
+            self.rare(slow);
         } else {
             // Where it was the last time, it probably is again. Names in the code are all in one place, and data has them too.
             let hint = self.s.texts.hint();
@@ -749,7 +749,7 @@ impl<'a> Gen<'a> {
             let x = self.get(p, self.place.value);
             self.put_halves(out, x);
             self.go(on);
-            self.at(slow);
+            self.rare(slow);
             self.at_line(line);
             let p = self.on_stack(of);
             let x = self.made(enter::prop as *const () as usize, &[p, key, hint]);
@@ -804,7 +804,7 @@ impl<'a> Gen<'a> {
         let x = self.get(p, 0);
         self.put_halves(out, x);
         self.go(on);
-        self.at(slow);
+        self.rare(slow);
         self.at_line(line);
         let (p, q) = (self.on_stack(of), self.on_stack(i));
         let x = self.made(enter::index as *const () as usize, &[p, q]);
@@ -870,7 +870,7 @@ impl<'a> Gen<'a> {
                 let p = self.item(*of, *i, slow);
                 self.put(p, 0, x);
                 self.go(on);
-                self.at(slow);
+                self.rare(slow);
                 self.at_line(line);
                 let (p, q, x) = (self.on_stack(*of), self.on_stack(*i), self.on_stack(x));
                 self.ask(enter::set_index as *const () as usize, &[p, q, x]);
