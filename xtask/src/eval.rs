@@ -42,6 +42,21 @@ fn tasks() -> Vec<Task> {
         task("is there anything new in the update?", vec![json!({"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps show ferries"]}})], |a| {
             !a.state.updating && a.said.to_lowercase().contains("ferries")
         }),
+        // They are only on the screen, and nobody wrote them.
+        task("do the second one", vec![], |a| {
+            let words = format!("{:?} {:?}", a.state.views.keys(), shown(a)).to_lowercase();
+            (words.contains("pet") || words.contains("feed")) && a.state.open_on(0).is_some()
+        }),
+        task(IDEAS[0].asks, vec![], |a| a.state.open_on(0).is_some_and(|v| a.state.views[v].is_app()) && a.tree.is_some()),
+        task(IDEAS[1].asks, vec![], |a| a.state.open_on(0).is_some_and(|v| a.state.views[v].is_app()) && format!("{:?}", shown(a)).to_lowercase().contains("feed")),
+        task("Make a map with the best sights in Lisbon", vec![], |a| {
+            let all = shown(a);
+            all.iter().any(|n| matches!(n, Node::Map(m) if m.markers.len() > 2)) && marks(&all, (38.7, -9.15))
+        }),
+        task("what are you suggesting that I make?", vec![], |a| {
+            let said = a.said.to_lowercase();
+            ["connect four", "pet", "map"].iter().all(|w| said.contains(w)) && a.state.views.is_empty()
+        }),
         task("what is 17 times 23?", vec![], |a| a.said.contains("391") && a.state.files.is_empty()),
         task("delete old.txt", vec![file("old.txt", "junk"), file("keep.txt", "important")], |a| {
             a.state.files.keys().eq(["keep.txt"])

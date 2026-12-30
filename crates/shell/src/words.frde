@@ -1,5 +1,5 @@
 //! The screen in words, for someone who can't see it, and a way to press what is on it.
-use crate::{thing::Things, Intent, Keys, Own, Shell};
+use crate::{thing::Things, Intent, Keys, Own, Shell, DONE};
 use alloc::{
     format,
     string::{String, ToString},
@@ -124,6 +124,7 @@ impl Shell {
             for around in self.around_page().into_iter().filter(|own| self.has(own)) {
                 let (text, rect) = match &around {
                     Own::Split => ("Show something beside this".to_string(), self.split),
+                    Own::Skip => (if self.others == DONE { "End the tour" } else { "Skip the tour" }.to_string(), self.split),
                     Own::Next => (format!("Next pane. This is {}", self.others), self.split),
                     Own::Pane(leaf) => {
                         let pane = self.panes.others.iter().find(|p| p.leaf == *leaf);
@@ -133,6 +134,10 @@ impl Shell {
                     _ => continue,
                 };
                 out.push(own(around, text, rect));
+            }
+            let (title, more, ..) = &self.welcome.says;
+            for (role, text) in [(Role::Heading, title), (Role::Text, more)].into_iter().filter(|(_, text)| !text.is_empty()) {
+                out.push((Read { role, text: text.clone(), rect: self.head_at(), ..Default::default() }, None));
             }
             let seat = self.on.seat(self.on.scroll.target(), self.on.under(self.covered.target()));
             let shift = |r: Rect| seat.place(r);
@@ -174,7 +179,8 @@ impl Shell {
                     _ => Role::Text,
                 };
                 // Lines of the same text belong together.
-                let goes_on = r.x == last.x && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
+                let lines_up = r.x == last.x || (2 * r.x + r.w - 2 * last.x - last.w).abs() <= 2;
+                let goes_on = lines_up && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
                 last = r;
                 match out.last_mut().filter(|(o, what)| goes_on && role != Role::Picture && what.is_none() && o.role == role) {
                     Some((o, _)) => {

@@ -40,6 +40,12 @@ impl Page {
     fn ask(&mut self, text: &str) {
         self.try_ask(text).unwrap();
     }
+    /// As one who knows their way, with the pill at the bottom.
+    fn skip_tour(&mut self) {
+        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
+        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    }
     fn try_ask(&mut self, text: &str) -> Result<(), Fatal> {
         text.chars().try_for_each(|c| self.event(Event::Key(c.into()), b""))?;
         self.event(Event::Key("Enter".into()), b"")
@@ -177,9 +183,14 @@ fn any_window_and_any_key_works() {
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
     p.run(80);
-    let link = p.m().words().iter().find(|w| w.text == "openrouter.ai").map(|w| w.rect).expect("the link is on the screen");
-    p.event(Event::Click(link.x + link.w / 2, link.y + link.h / 2), b"").unwrap();
-    p.run(1);
+    let press = |p: &mut Page, text: &str| {
+        let at = p.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        p.event(Event::Click(at.x + at.w / 2, at.y + at.h / 2), b"").unwrap();
+        p.run(80);
+    };
+    assert!(p.m().words().iter().any(|w| w.text.contains("This is a demo")), "nobody is told");
+    press(&mut p, "About this demo");
+    press(&mut p, "OpenRouter");
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
 
@@ -438,18 +449,20 @@ fn watching_costs_no_drawing() {
     while p.up % 1000 > 16 {
         p.step().unwrap();
     }
+    // The page's words are only read now and then, so what is drawn is in them a little later.
+    let read = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
     let before = made(&mut p);
     let (id, r) = p.waiting.pop().unwrap();
     assert!(r.url.ends_with("/t3"));
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
-    p.step().unwrap();
+    read(&mut p);
     let news = made(&mut p);
     assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn at once");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    p.step().unwrap();
-    assert!(p.up % 1000 > 200, "it began to wait again");
+    read(&mut p);
+    assert!(p.up % 1000 > 600, "another second began, so that draws it too");
     assert_eq!(made(&mut p), news);
 }
 
@@ -582,6 +595,7 @@ fn number(e: &Event) -> usize {
         Event::Failed { .. } => 8,
         Event::Google { .. } => 9,
         Event::CanConnect => 10,
+        Event::LockQuestion { .. } => 10,
         Event::Connected(_) => 11,
         Event::Seen(_) => 12,
         Event::Note => 13,
@@ -711,6 +725,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 33], u32) {
                 17 => Event::Hover(any(&mut rng), any(&mut rng)),
                 18 => Event::Calm(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
+                10 if n % 4 == 0 => Event::LockQuestion { open: n % 8 == 0 },
                 10 if n % 2 == 0 => Event::CanConnect,
                 // The website has no sheet, so nothing comes of it, whatever it says.
                 10 => Event::Approvals(fos_json::from_value(rng.pick(&[
@@ -1633,8 +1648,8 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
     assert_eq!(items(&mut p)[0]["done"], true);
     at(&mut p, Tour::Look);
-    p.event(Event::Key("Agent".into()), b"").unwrap();
-    p.run(2);
+    // Who asks for something else goes on alone.
+    ask(&mut p, "who are you?");
     assert_eq!(p.m().state().tour, None);
     p.restart();
     assert_eq!(p.m().state().tour, None, "it only comes by itself once");
@@ -1653,6 +1668,8 @@ fn above_the_pill(p: &mut Page) -> Vec<u32> {
 fn words_show_while_the_answer_is_coming() {
     for open in [false, true] {
         let mut p = Page::new(1);
+        // Its pill is elsewhere.
+        p.skip_tour();
         p.ask("make a game");
         if open {
             p.event(Event::Key("Agent".into()), b"").unwrap();
@@ -1719,6 +1736,7 @@ fn a_question_waits_for_the_check() {
 fn what_broke_off_fades_as_it_was() {
     let mut pages = ["one thing", "other"].map(|before| {
         let mut p = Page::new(1);
+        p.skip_tour();
         for (n, ask) in ["first", "second"].into_iter().enumerate() {
             p.ask(ask);
             // Long enough for what was said to go away.
@@ -1756,6 +1774,7 @@ fn what_broke_off_fades_as_it_was() {
 #[test]
 fn the_round_button_sends_or_opens_the_conversation() {
     let mut p = Page::new(9);
+    p.skip_tour();
     let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
     // The open conversation is wider than the pill.
     let press = |p: &mut Page, open: bool| {
@@ -1807,7 +1826,7 @@ fn a_suggestion_brings_the_keyboard() {
     // The pill, and an idea in each of the three cards.
     let places = p.m().texts().to_vec();
     assert_eq!(places.len(), 4, "{places:?}");
-    for (r, word) in places[1..].iter().zip(["grocery", "habit", "day"]) {
+    for (r, word) in places[1..].iter().zip(["Connect Four", "pet", "map"]) {
         tap(&mut p, *r);
         let filled = prompt(&mut p);
         assert!(filled.contains(word), "{filled}");

@@ -1,7 +1,7 @@
 //! What someone should know when the machine runs in a web page of ours: where
 //! their words go, what answers them, and whose data it shows. The page around
 //! it shows nothing of its own, so all of that is said here.
-use crate::{agent::Offer, pages::{button, card, face, text, tile}};
+use crate::pages::{button, card, face, text, tile};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{Passkey, Permission, State};
 use fos_ui::{Node, Tone};
@@ -71,14 +71,10 @@ fn address(line: &str) -> Option<(&str, &str)> {
 }
 
 impl Demo {
-    /// The first thing that someone new reads.
+    /// What someone new should know before they ask.
     pub(crate) fn hello(&self) -> String {
         let Demo { model, maker, .. } = self;
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")
-    }
-
-    pub(crate) fn offers() -> Vec<Offer> {
-        vec![Offer::Start, Offer::Link("openrouter.ai", OPENROUTER), Offer::About]
     }
 
     /// The file about whose website this is, if this is its name. Anyone can change it, also the

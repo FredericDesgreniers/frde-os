@@ -257,7 +257,7 @@ impl<D: BlockDevice> Runtime<D> {
         let new = rt.state.events == 0;
         rt.emit(&Actor::System, Body::Booted);
         if new {
-            rt.emit(&Actor::System, Body::Tour { on: true });
+            rt.emit(&Actor::System, Body::Tour { on: true, lock: false });
         }
         rt.make_room_for_ours();
         rt.look_for_newer();
@@ -281,6 +281,15 @@ impl<D: BlockDevice> Runtime<D> {
             self.write_file(&Actor::System, path.into(), content);
         }
         self.emit(&Actor::System, Body::FileGiven { path: path.into() });
+        self.commit()
+    }
+
+    pub fn lock_question(&mut self, now: u64, open: bool) -> Result<(), Fatal> {
+        if self.state.tour != Some(if open { crate::Tour::Ask } else { crate::Tour::Lock }) {
+            return Ok(());
+        }
+        self.tick(now);
+        self.emit(&Actor::System, Body::Tour { on: true, lock: open });
         self.commit()
     }
 
@@ -1825,7 +1834,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(by, Body::MapMoved { name, map, to: to.into(), home: home.into() });
                 }
             }
-            Command::Tour { on } => self.emit(by, Body::Tour { on }),
+            Command::Tour { on } => self.emit(by, Body::Tour { on, lock: false }),
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),

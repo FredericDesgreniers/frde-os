@@ -24,6 +24,7 @@ mod pane;
 mod pages;
 mod thing;
 mod travel;
+mod welcome;
 mod words;
 
 use alloc::{
@@ -45,9 +46,13 @@ use history::{History, Look};
 use pages::built_in_page;
 use thing::Things;
 use travel::Here;
+use welcome::Welcome;
 pub use words::{Read, Role};
 use fos_json::Value;
 
+/// The way out of the tour, and at its end.
+const SKIP: &str = "Skip";
+const DONE: &str = "Done";
 /// Height of the status line.
 const TOP: i32 = 48;
 /// The room above a page without a title.
@@ -255,6 +260,8 @@ enum Own {
     Split,
     /// The next pane, where only one has room.
     Next,
+    /// The end of the tour, whenever someone wants that.
+    Skip,
     /// Another pane.
     Pane(Option<String>),
     /// Between two of them.
@@ -343,8 +350,6 @@ pub struct Shell {
     seen_open: u64,
     /// The opening that we said has ended. Elsewhere, it takes a while until the state shows that.
     left: Option<u64>,
-    /// Whether we said that the tour has ended, which takes as long.
-    toured: bool,
     notice: Option<String>,
     /// For how much longer that is said.
     notice_ms: u64,
@@ -367,8 +372,9 @@ pub struct Shell {
     line: Vec<Word>,
     history: History,
     demo: Option<Demo>,
-    /// Whether someone new has seen that it's a demo.
-    welcomed: bool,
+    welcome: Welcome,
+    /// Where the hand is that has the line of the tour.
+    pulls: Option<i32>,
     /// The step of the tour that shows, and the one that someone swiped away. The next one shows again.
     hinted: Option<Tour>,
     waved: Option<Tour>,
@@ -426,7 +432,6 @@ impl Shell {
             covered: Ease::default(),
             seen_open: opened_at(state, screen),
             left: None,
-            toured: false,
             notice: None,
             notice_ms: 0,
             agent: Agent::new(state),
@@ -441,7 +446,8 @@ impl Shell {
             line: Vec::new(),
             history: History::default(),
             demo: None,
-            welcomed: true,
+            welcome: Welcome { room: agent::PILL, ..Default::default() },
+            pulls: None,
             hinted: None,
             waved: None,
             asks: false,
@@ -454,7 +460,7 @@ impl Shell {
 
     /// This machine is a demo, and says so.
     pub fn demo(self, demo: Demo) -> Self {
-        Shell { demo: Some(demo), welcomed: false, ..self }
+        Shell { demo: Some(demo), ..self }
     }
 
     /// The page around this has a sheet where the person can approve something.
@@ -491,7 +497,7 @@ impl Shell {
 
     /// Go on as this screen, on a machine that may not have heard what we last told it.
     pub fn move_to(&mut self, screen: u64) {
-        (self.screen, self.left, self.toured) = (screen, None, false);
+        (self.screen, self.left) = (screen, None);
         self.forget_told();
     }
 
@@ -510,7 +516,8 @@ impl Shell {
 
     /// Fetch what the history page wants to show. True if there's something new to draw.
     pub fn recall(&mut self, all: &mut dyn Past) -> bool {
-        self.history.recall(all, self.screen)
+        let line = self.welcome.line.as_mut().is_some_and(|(_, line)| line.recall(all, self.screen));
+        self.history.recall(all, self.screen) | line
     }
 
     fn show(&mut self, page: Page) {
@@ -538,7 +545,6 @@ impl Shell {
             self.on.scroll = Ease::rest(was);
             (self.on.listed, self.on.read_at, self.on.tapped_at) = (0, None, None);
         }
-        self.welcomed |= page == Page::About;
         self.on.page = page;
         // What had the keys went with its page. A second Enter for that isn't for a draft.
         self.keys = if self.prompt.is_empty() || self.keys == Keys::Prompt { Keys::Prompt } else { Keys::Gone(0) };
@@ -611,7 +617,7 @@ impl Shell {
             Own::Theme => self.sky.w > 0 && !self.agent.is_open(),
             Own::Settle => self.settle.w > 0 && !self.agent.is_open(),
             Own::End => self.on.to_end.w > 0 && !self.agent.is_open(),
-            Own::Split | Own::Next => self.split.w > 0 && self.corner() == *own && !self.agent.is_open(),
+            Own::Split | Own::Next | Own::Skip => self.split.w > 0 && self.corner() == *own && !self.agent.is_open(),
             Own::Pane(leaf) => self.panes.others.iter().any(|p| p.seen && p.leaf == *leaf) && !self.agent.is_open(),
             Own::Edge(n) => *n < self.panes.edges.len() && !self.agent.is_open(),
             Own::Agent(touch) => self.agent.button(touch).is_some(),
@@ -621,6 +627,9 @@ impl Shell {
     /// What the button at the top right does: put something beside this, or show the next of those
     /// that there is no room for.
     fn corner(&self) -> Own {
+        if self.welcome.on {
+            return Own::Skip;
+        }
         if self.panes.layout.is_split() && self.panes.others.iter().any(|p| !p.seen) { Own::Next } else { Own::Split }
     }
 
@@ -683,19 +692,17 @@ impl Shell {
         self.go(page)
     }
 
-    /// Tell the system when the view it thinks is open has left the screen, when the conversation
-    /// has come up that the tour ends with, or when a question was swiped away.
+    /// Tell the system when the view it thinks is open has left the screen, when a hand let go of
+    /// the line that goes back, or when a question was swiped away.
     pub fn left(&mut self, state: &State) -> Option<Intent> {
         self.sync(state);
+        if self.welcome.dropped {
+            self.goes_back(state);
+        }
         self.unsaid().or_else(|| self.left_page(state).map(Intent::User))
     }
 
     fn left_page(&mut self, state: &State) -> Option<Command> {
-        self.toured &= state.tour == Some(Tour::Look);
-        if state.tour == Some(Tour::Look) && self.agent.is_open() && !self.toured {
-            self.toured = true;
-            return Some(Command::Tour { on: false });
-        }
         if core::mem::take(&mut self.skips) && self.asks {
             return Some(Command::AccountSkip { account: GOOGLE.into() });
         }
@@ -774,6 +781,10 @@ impl Shell {
                 self.step_edge(n, to);
                 return None;
             }
+        }
+        if matches!(key, Key::Left | Key::Right) && self.keys == Keys::Own(Own::Agent(Touch::Offer(Offer::Line))) {
+            self.steps_line(key == Key::Left);
+            return None;
         }
         match key {
             Key::Agent if self.keys == Keys::Prompt => self.agent.set_open(!self.agent.is_open()),
@@ -953,6 +964,7 @@ impl Shell {
                 self.next_pane();
                 None
             }
+            Own::Skip => Some(Intent::User(Command::Tour { on: false })),
             Own::Pane(leaf) => {
                 self.turn_to_leaf(leaf.as_deref());
                 None
@@ -1031,7 +1043,6 @@ impl Shell {
     fn suggest(&mut self, text: &str) {
         self.agent.set_open(false);
         self.agent.hush();
-        self.welcomed = true;
         self.prompt = text.into();
         self.marked = Selection::at(text.len());
         (self.keys, self.notice, self.caret_ms) = (Keys::Prompt, None, 0);
@@ -1129,6 +1140,10 @@ impl Shell {
 
     /// `at` is where on the control the pointer was.
     fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
+        // What the line shows is over, and can only be looked at.
+        if matches!(&self.on.page, Page::View(name) if self.before_that(name).is_some()) {
+            return None;
+        }
         let hit = self.on.scene.hits.get(i)?;
         if matches!(hit.target, Target::Button { .. } | Target::Zoom { .. }) {
             self.on.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
@@ -1204,6 +1219,10 @@ impl Shell {
                         self.outside = Some(demo::approvals(state, self.seen_now, action["approvals"].as_str()?));
                         return None;
                     }
+                    Page::Home if action["lock"] == true => {
+                        self.outside = Some(Outside::Lock);
+                        return None;
+                    }
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
                     // What a file says is only text there, so these buttons are our own too.
@@ -1239,6 +1258,7 @@ impl Shell {
         self.turn_here(x, y);
         let intent = self.land(x, y, state);
         self.let_go();
+        self.drops_line();
         self.in_order(intent)
     }
 
@@ -1255,6 +1275,9 @@ impl Shell {
         self.let_go();
         if matches!(self.keys, Keys::Own(_) | Keys::Gone(_)) {
             self.keys = Keys::Prompt;
+        }
+        if self.takes_line(x, y) {
+            return None;
         }
         match self.agent.click(x, y) {
             Touch::Elsewhere if self.agent.is_open() => {
@@ -1373,16 +1396,11 @@ impl Shell {
                 self.suggest(&text);
                 return None;
             }
-            Touch::Offer(Offer::EndTour) => return Some(Intent::User(Command::Tour { on: false })),
-            Touch::Offer(Offer::Start) => {
-                self.welcomed = true;
-                return self.go(Page::Home);
-            }
-            Touch::Offer(Offer::Link(_, url)) => {
-                self.outside = Some(Outside::Open(url.into()));
+            Touch::Offer(Offer::Line) => {
+                self.presses_line(state);
                 return None;
             }
-            Touch::Offer(Offer::About) => return self.go(Page::About),
+            Touch::Offer(Offer::Home) => return self.go(Page::Home),
             Touch::Offer(Offer::Connect) => {
                 self.outside = Some(Outside::Connect);
                 return None;
@@ -1473,7 +1491,7 @@ impl Shell {
     /// The pointer moved with its button down. If that began in a text, select up to
     /// here, and in a box that scrolls, take it along.
     pub fn drag(&mut self, x: i32, y: i32) {
-        if self.drags_edge(x, y) || self.holding(x, y) || self.drags_map(x, y) {
+        if self.pulls_line(x) || self.drags_edge(x, y) || self.holding(x, y) || self.drags_map(x, y) {
             return;
         }
         if let Some(from) = self.sliding {
@@ -1853,10 +1871,12 @@ impl Shell {
             // The question is in the bubble, which an open conversation hides.
             self.agent.set_open(false);
         }
+        self.guide(state, now, fonts, &t);
         let above = self.above().map(|(_, name)| name);
         self.arrange(c.size);
         // With a word where only one has room, or else it's an icon.
         self.others = match self.corner() {
+            Own::Skip => if state.tour == Some(Tour::Look) { DONE } else { SKIP }.into(),
             Own::Next => {
                 let at = self.panes.layout.leaves().iter().position(|l| *l == self.on.leaf.as_deref()).unwrap_or(0);
                 format!("{} of {}", at + 1, self.panes.others.len() + 1)
@@ -1902,6 +1922,11 @@ impl Shell {
             };
             again(self);
             self.asides(again);
+        }
+        if self.seat_pill(state) {
+            let now = self.seen_now;
+            self.lay_out(state, now, fonts, &t);
+            self.seat_pill(state);
         }
         let open = self.agent.is_open();
         if core::mem::replace(&mut self.was_open, open) != open && self.calm && self.stale != c.size {
@@ -1974,7 +1999,9 @@ impl Shell {
         let foot = self.all_seen().filter(|p| p.lift == 0).filter_map(|p| p.seated.top()).min().map(|y| y - RING);
         let question = self.asks.then(|| (ASKS.into(), Vec::from([Offer::Connect, Offer::NotNow])));
         let talk = Talk {
-            hint: question.or_else(|| self.hinted.and_then(|t| self.hint(t, state))),
+            hint: question.or_else(|| self.hint(state)),
+            line: self.welcome.line.as_ref().map(|(_, line)| line),
+            raised: self.welcome.pill,
             asks: self.asks,
             prompt: &self.prompt,
             marked: self.marked.within(&self.prompt),
@@ -1990,6 +2017,8 @@ impl Shell {
             foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
+        // What it says there came or went, so the page has to make room in the next picture.
+        self.hand.pushed |= self.welcome.pill.is_some() && self.agent.wants() != self.welcome.room;
         self.fades = self.fades.take().filter(|f| f.there.get() < 256 && f.old.size() == self.wall.2.size());
         if let Some(Fade { old, there, .. }) = &self.fades {
             c.appear(c.size, c.size, old, there.get() as u32);
@@ -2047,33 +2076,6 @@ impl Shell {
         beside
     }
 
-    /// What to say to someone who is being shown around, and what they can press.
-    fn hint(&self, tour: Tour, state: &State) -> Option<(String, Vec<Offer>)> {
-        let open = match &self.on.page {
-            // It's there to be read.
-            Page::About => return None,
-            Page::View(name) => Some(name.as_str()).filter(|n| !SYSTEM.contains(n)),
-            _ => None,
-        };
-        // On a low screen, such as a phone's on its side, a page would be hidden behind it.
-        if self.on.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
-            return None;
-        }
-        if let Some(demo) = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed) {
-            return Some((demo.hello(), Demo::offers()));
-        }
-        // Its ideas are on Home.
-        if tour == Tour::Ask && self.on.page != Page::Home && self.prompt.is_empty() {
-            return None;
-        }
-        let (words, ask) = match self.prompt.is_empty() {
-            true => tour.says(state, open),
-            false => ("Send me this, or change it first.", None),
-        };
-        let tries = ask.map(|ask| Offer::Try(ask.into()));
-        Some((words.into(), tries.into_iter().chain([Offer::EndTour]).collect()))
-    }
-
     /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go, and room for it with
     /// its ring. Above its page, it would be in the line at the top or another pane, and stay there when the page goes.
     fn way_to_end(&self) -> Rect {
@@ -2091,7 +2093,11 @@ impl Shell {
         let widest = slot.w - 2 * PAD;
         let at_end = self.ends_page() <= self.on.scroll.target();
         let live = Live(state, now);
+        let room = self.room_for_pill(state);
+        let before = if let Page::View(name) = &self.on.page { self.before_that(name) } else { None };
         let tree = match &self.on.page {
+            _ if before.is_some() => before.unwrap_or(Node::Divider),
+            Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room)),
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
@@ -2118,6 +2124,7 @@ impl Shell {
         let most = match self.on.page {
             // Lines of text shouldn't get longer than eyes can follow.
             Page::About | Page::Show(_) => READING,
+            Page::Home if room.is_some() => READING,
             Page::View(ref name) if SYSTEM.contains(&&name[..]) => READING,
             _ => self.on.tree.page(),
         };
@@ -2196,6 +2203,10 @@ impl Shell {
         self.paint_page(r, c, fonts, t);
         self.asides(|s| s.paint_page(r.intersect(&s.on.slot), c, fonts, t));
         self.paint_edges(c, t);
+        let head = self.head_at();
+        if !head.intersect(&r).is_empty() {
+            c.clipped(head, |c| self.welcome.head.draw(c, fonts, head, 0));
+        }
         for l in self.on.lit.iter().filter(|l| l.on == On::Line && l.much > 0) {
             c.rounded(l.rect, l.radius, t.text | (255 - l.much as u32) << 24);
         }
@@ -2204,7 +2215,7 @@ impl Shell {
             Some(Own::Theme) => self.sky_shape(),
             Some(Own::Settle) => self.settle_shape(),
             Some(Own::End) => self.on.to_end,
-            Some(Own::Split | Own::Next) => self.split_shape(),
+            Some(Own::Split | Own::Next | Own::Skip) => self.split_shape(),
             Some(Own::Pane(leaf)) => self.panes.others.iter().find(|p| p.leaf == leaf).map_or(Rect::default(), |p| p.slot.inset(RING)),
             Some(Own::Edge(n)) => self.panes.edges.get(n).map_or(Rect::default(), |e| pane::rect(e.area)),
             _ => Rect::default(),
@@ -2268,7 +2279,7 @@ impl Shell {
         match its_foot {
             None => {
                 // Gone before the pill begins, or before the bubble above it.
-                let end = if self.on.lift > 0 { bottom - covered } else { bottom - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE };
+                let end = if self.on.lift > 0 || self.on.bare { bottom - covered } else { bottom - covered - over.max(PILL_MIDDLE - agent::BOTTOM) - PILL_MIDDLE };
                 c.melt(foot, &below, (end - 40, end));
             }
             Some(foot) => {

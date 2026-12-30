@@ -142,9 +142,9 @@ publishes `main`, and needs the right to push to the website.
   from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
   A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
-  `shell/src/demo.frde`: someone new first reads which model gets their words, and that
+  `shell/src/demo.frde`: the first page says which model gets someone's words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page, the first message and the links that came with `fred.md` can open links. `page/model.json` names the
+  "Start over". Only that page and the links that came with `fred.md` can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
@@ -197,7 +197,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 67 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 72 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -460,10 +460,15 @@ The page fills the screen, and the agent is a layer on top of it.
   such as a file, that can be undone too.
   Timers and sent messages stay. Up to 500 names are known of one request, and
   1000 of the last ones together.
-- A new machine shows its person around: a line above the pill says what to try
-  next, and goes on once that has happened, in whatever way (`harness/src/tour.frde`). Ask for
-  something, use it by hand, let the agent go on from there, take that back, and open the
-  conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
+- A new machine shows its person around, and that has the whole screen (`shell/src/welcome.frde`). In place of Home
+  is a question with the pill right below it and three ideas, and then what is being made. After that, a headline
+  above the page says what to try next, and the agent suggests a request for it. Each step goes on once
+  that has happened, in whatever way (`harness/src/tour.frde`): ask for something, use it by hand, let the agent go
+  on from there, take that back, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
+  so does going on with something else at the end. Typing `tour` starts it again.
+- To take something back in the tour, drag the line above the pill: the page shows how it was at each moment, and can't be
+  used until the line is let go, which brings that moment back. With the keyboard, the arrows move along it and
+  Enter brings it back. On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.

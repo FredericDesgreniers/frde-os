@@ -4,14 +4,15 @@ use crate::{
     state::State,
     types::{Actor, Body, Event},
 };
-use alloc::string::String;
 use fos_app::Input;
 use fos_json::{FromJson, ToJson};
+use fos_ui::Node;
 
 /// What someone new does next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
 pub enum Tour {
+    Lock,
     /// Ask for something, and get a screen.
     Ask,
     /// Use that screen by hand.
@@ -20,17 +21,44 @@ pub enum Tour {
     Share,
     /// Take back what it did.
     Undo,
-    /// Find the conversation and the other screens.
+    /// Find what was made at Home, and go on from there.
     Look,
 }
 
+/// What a new machine suggests to make. Here, because the agent has to know
+/// what someone means by "the second one".
+pub const IDEAS: [Idea; 3] = [
+    Idea { title: "Connect Four", about: "Play against the computer.", asks: "Make a Connect Four game that I play against the computer" },
+    Idea { title: "A tiny pet", about: "Feed it, and it likes you.", asks: "Make a tiny pet that I can feed and play with" },
+    // Nobody knows where someone is, so they finish this one.
+    Idea { title: "A map of your town", about: "With its best sights.", asks: "Make a map with the best sights in " },
+];
+
+#[derive(Clone, Copy, Debug, ToJson)]
+pub struct Idea {
+    pub title: &'static str,
+    pub about: &'static str,
+    pub asks: &'static str,
+}
+
+/// What the tour tells the person now.
+pub struct Says {
+    pub title: &'static str,
+    pub more: &'static str,
+    /// Something they could ask.
+    pub ask: Option<&'static str>,
+}
+
 impl Tour {
-    /// Where this leaves the tour.
-    pub(crate) fn after(self, ev: &Event) -> Tour {
+    /// Where this leaves the tour. Nothing, if it was the end of it.
+    pub(crate) fn after(self, ev: &Event) -> Option<Tour> {
         let agent = matches!(ev.by, Actor::Agent { .. });
-        match (self, &ev.body) {
-            (Tour::Ask, Body::ViewOpened { .. }) if agent => Tour::Use,
+        Some(match (self, &ev.body) {
+            (Tour::Lock | Tour::Ask, Body::ViewOpened { .. }) if agent => Tour::Use,
+            (Tour::Lock, Body::TurnStarted { .. }) => Tour::Ask,
             (Tour::Use, Body::AppRan { input: Input::Press(_) | Input::Key(_), .. }) if !agent => Tour::Share,
+            // Not everything can be pressed, such as a map. Whoever asks for more goes on with that.
+            (Tour::Use, Body::TurnStarted { .. }) => Tour::Share,
             (Tour::Use, _) if matches!(ev.by, Actor::Press { .. }) => Tour::Share,
             (
                 Tour::Share,
@@ -38,37 +66,64 @@ impl Tour {
             ) if agent => Tour::Undo,
             // There are many ways to take something back, so any new request will do.
             (Tour::Undo, Body::Rewound { .. } | Body::TurnStarted { .. }) => Tour::Look,
+            // Who goes on by themselves doesn't need it any more.
+            (Tour::Look, Body::TurnStarted { .. }) => return None,
+            (Tour::Look, Body::ViewOpened { .. }) if !agent => return None,
             _ => self,
-        }
+        })
     }
 
-    /// What to tell the person, and something they could ask. `open` is the view on screen.
-    pub fn says(self, state: &State, open: Option<&str>) -> (&'static str, Option<&'static str>) {
-        let groceries = open.is_some_and(|name| {
-            let name = name.to_ascii_lowercase();
-            name.contains("grocer") || name.contains("shopping")
-        });
+    /// `open` is the view on screen.
+    pub fn says(self, state: &State, open: Option<&str>) -> Says {
+        let name = open.unwrap_or("").to_ascii_lowercase();
+        let named = |words: &[&str]| name.split(|c: char| !c.is_alphanumeric()).any(|w| words.contains(&w));
+        let groceries = name.contains("grocer") || name.contains("shopping");
+        let mut map = named(&["map", "sights"]);
+        if let Some(v) = open.and_then(|name| state.views.get(name)) {
+            v.tree.walk(&mut |n| map |= matches!(n, Node::Map(_)));
+        }
+        let game = named(&["connect", "four", "game"]);
+        let pet = named(&["pet"]);
+        // Something that is seen at once, and is fun to take back.
+        let change = match () {
+            _ if groceries => "Add what's missing for pancakes",
+            _ if game => "Paint the board bright pink",
+            _ if pet => "Give it a silly hat",
+            _ if map => "Add the best places for ice cream",
+            _ => "Surprise me with something fun here",
+        };
         // A model can answer with something to read, where there's nothing to try.
         let useful = open.and_then(|name| state.views.get(name)).is_some_and(|v| {
             let mut found = v.is_app();
             v.tree.walk(&mut |n| found |= n.press().is_some());
             found
         });
-        match self {
-            Tour::Ask => ("Hi! Ask for anything, and I'll make it. Here are some ideas.", None),
-            Tour::Use if open.is_none() => ("What you make stays. Open it from Home, and try it out.", None),
-            Tour::Use if !useful => ("I can change anything I make, as often as you like.", Some("Let me tick things off here")),
-            Tour::Use if groceries => ("It's yours now. Tick off something you already have.", None),
-            Tour::Use => ("It's yours now. Try it out.", None),
-            Tour::Share if groceries => ("I can see what you did, so we can do this together.", Some("Add what's missing for pancakes")),
-            Tour::Share => ("I can see what you did, so we can do this together.", Some("Add something useful to this")),
-            Tour::Undo => ("Not what you wanted? Nothing is ever lost.", Some("Take that back")),
-            Tour::Look => ("The round button shows all we said, and all your screens.", None),
-        }
+        let (title, more, ask) = match self {
+            Tour::Lock => ("Should only you be able to open this?", "Lock it with your face, your fingerprint or a security key.", None),
+            Tour::Ask => ("What should we make first?", "Ask for anything, and I'll make it.", None),
+            Tour::Use if open.is_none() => ("It's yours now.", "What you make stays here. Open it, and try it out.", None),
+            Tour::Use if map => ("It's yours now.", "Drag it to look around. I can add anything to it.", Some(change)),
+            Tour::Use if !useful => ("It's yours now.", "I can change anything I make, as often as you like.", Some("Let me tick things off here")),
+            Tour::Use if groceries => ("It's yours. Try it.", "Tick off something you already have.", None),
+            Tour::Use if game => ("It's yours. Try it.", "Make your first move.", None),
+            Tour::Use if pet => ("It's yours. Try it.", "Go on, it's hungry.", None),
+            Tour::Use => ("It's yours. Try it.", "Use it by hand, and I'll see what you did.", None),
+            Tour::Share => ("Now ask me to change it.", "I can see what you did, so we can do this together.", Some(change)),
+            Tour::Undo => ("Not what you wanted?", "Take it back. Nothing is ever lost.", Some("Take that back")),
+            Tour::Look if open.is_some() => ("Just like that.", "Nothing is ever lost, and what you make stays.", None),
+            Tour::Look => ("That's all there is to it.", "Ask, use it, change it, take it back. Type \"tour\" to see this again.", None),
+        };
+        Says { title, more, ask }
     }
 }
 
-/// The last words, for the conversation that the last step opens.
-pub(crate) fn goodbye() -> String {
-    "That's all there is to it: ask, use it, change it, take it back. Type \"tour\" to see this again.".into()
+/// Where a line to go back along begins for this view, which is when an agent had made it, and the last moment before
+/// a request changed it. Nothing, if none did since, or nobody knows any more.
+pub fn way_back(state: &State, view: &str) -> Option<(u64, u64)> {
+    let dids = state.finished.iter().map(|f| &f.did).chain(state.turns.values().map(|t| &t.did));
+    let all = dids.flat_map(|d| &d.changed).filter(|c| c.view && c.name == view && !c.over && c.was != c.event);
+    let last = all.clone().last().filter(|c| c.was.is_some())?;
+    // Before what someone did with it by hand, if that is known.
+    let made = all.clone().rev().find(|c| c.was.is_none()).and_then(|c| c.event);
+    Some((made.unwrap_or(last.before).min(last.before), last.before))
 }

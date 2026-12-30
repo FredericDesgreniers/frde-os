@@ -16,6 +16,8 @@ pub(crate) struct Pane {
     /// Where it is on the screen, how far above the bottom that ends, and whether there is room for it.
     pub slot: Rect,
     pub lift: i32,
+    /// The pill stands in the page, so it needs no room below that.
+    pub bare: bool,
     pub seen: bool,
     pub page: Page,
     pub fields: BTreeMap<String, String>,
@@ -77,6 +79,7 @@ impl Pane {
             leaf,
             slot: Rect::default(),
             lift: 0,
+            bare: false,
             seen: true,
             page: page.clone(),
             fields: BTreeMap::new(),
@@ -113,7 +116,7 @@ impl Pane {
 
     /// The room that the pill needs below the page, if it's in front of this one.
     pub fn foot(&self) -> i32 {
-        if self.lift == 0 { FOOT } else { 2 * BARE }
+        if self.lift == 0 && !self.bare { FOOT } else { 2 * BARE }
     }
 
     /// How much of it is covered when so much of the bottom of the screen is.
@@ -285,7 +288,9 @@ impl Shell {
 
     /// Give every pane its place. If there isn't room for all, only the one with the focus is there.
     pub(crate) fn arrange(&mut self, full: Rect) {
-        let room = Rect::new(0, TOP, full.w, full.h - TOP);
+        // Below the headline of the tour, if there is one.
+        let top = TOP + self.welcome.high;
+        let room = Rect::new(0, top, full.w, full.h - top);
         let placed = self.panes.layout.place(area(room));
         let mut moved = core::mem::replace(&mut self.panes.placed, room) != room;
         for (i, pane) in core::iter::once(&mut self.on).chain(&mut self.panes.others).enumerate() {

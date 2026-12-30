@@ -83,6 +83,11 @@ fn walk(theme: &str, size: (i32, i32, i32), ending: &str) -> Vec<(String, Photo)
     save("new", &mut Shell::new(rt.state()), rt.state(), None);
     rt.submit(now, Actor::User, Command::Tour { on: true }).unwrap();
     save("tour", &mut Shell::new(rt.state()), rt.state(), None);
+    let mut shell = Shell::new(rt.state());
+    rt.submit(now, Actor::User, Command::Prompt { text: "Make a grocery list I can tick off, with milk, eggs and bread".into() }).unwrap();
+    save("tour-works", &mut shell, rt.state(), None);
+    let turn = *rt.state().turns.keys().next().unwrap();
+    rt.submit(now, Actor::User, Command::CancelTurn { turn }).unwrap();
     rt.submit(now, Actor::User, Command::Tour { on: false }).unwrap();
 
     let answer = |rt: &mut Runtime<SimDisk>, asked: &str, answer: Value| {
@@ -99,6 +104,12 @@ fn walk(theme: &str, size: (i32, i32, i32), ending: &str) -> Vec<(String, Photo)
         {"do": "view.save", "name": "Reading", "tree": {"type": "column", "children": [{"type": "heading", "text": "Reading"}, {"type": "file", "path": "reading.md"}]}},
         {"do": "view.save", "name": "Budget", "tree": {"type": "column", "children": [{"type": "heading", "text": "Budget"}]}},
         {"do": "view.save", "name": "Kyoto trip", "tree": {"type": "column", "children": [{"type": "heading", "text": "Kyoto"}]}}], "done": true}));
+    // What the tour says about a page that the agent just made.
+    rt.submit(now, Actor::User, Command::Tour { on: true }).unwrap();
+    rt.submit(now, Actor::Agent { turn: 0 }, Command::ViewOpen { name: "Reading".into(), screen: None }).unwrap();
+    save("tour-page", &mut Shell::new(rt.state()), rt.state(), None);
+    rt.submit(now, Actor::User, Command::ViewClose { screen: None }).unwrap();
+    rt.submit(now, Actor::User, Command::Tour { on: false }).unwrap();
     let mut shell = Shell::new(rt.state());
     save("home", &mut shell, rt.state(), None);
     for (key, name) in [(2, "files"), (3, "history"), (4, "help")] {
