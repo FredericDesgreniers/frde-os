@@ -20,6 +20,16 @@ fn apart(file: &str) -> bool {
     file.starts_with("xtask/") || file.starts_with("docs/") || !file.contains('/') && file.ends_with(".md") || file.starts_with("crates/") && test(file)
 }
 
+/// The files in this folder, which is ours or a copy, without what is made from them.
+fn list(folder: &Path) -> Res<Vec<String>> {
+    if folder != root() {
+        let all = within(folder).into_iter().map(|f| f.strip_prefix(folder).unwrap().to_string_lossy().to_string());
+        return Ok(all.filter(|f| !f.starts_with("target/")).collect());
+    }
+    let list = said(Command::new("git").current_dir(folder).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]))?;
+    Ok(list.split_terminator('\0').filter(|f| folder.join(f).is_file()).map(String::from).collect())
+}
+
 /// Those of these files that can be in a program with the tests `its`. In doubt they are.
 fn inside(folder: &Path, files: &[String], its: &[String]) -> (Vec<PathBuf>, String) {
     let (mut rest, mut new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| apart(f) && !its.contains(f));
@@ -29,8 +39,11 @@ fn inside(folder: &Path, files: &[String], its: &[String]) -> (Vec<PathBuf>, Str
             text += &fs::read_to_string(folder.join(f)).unwrap_or_default();
         }
         all.append(&mut new);
-        // `include_str!` and `#[path]` have its whole name.
-        let named = |f: &String| text.contains(f.rsplit('/').next().unwrap()) || text.contains(&format!("mod {};", module(f)));
+        // `include_str!` and `#[path]` have its whole name. `mod` only finds what is in the same folder, and layers have modules that
+        // are called like a test elsewhere.
+        let beside = |f: &str, g: &str| f.rsplit_once('/').map(|f| f.0) == g.rsplit_once('/').map(|g| g.0);
+        let has = |g: &String, word: &str| fs::read_to_string(folder.join(g)).is_ok_and(|t| t.contains(word));
+        let named = |f: &String| text.contains(f.rsplit('/').next().unwrap()) || all.iter().any(|g| beside(f, g) && has(g, &format!("mod {};", module(f))));
         (new, rest) = rest.into_iter().partition(|f| named(f));
     }
     all.sort();
@@ -40,9 +53,7 @@ fn inside(folder: &Path, files: &[String], its: &[String]) -> (Vec<PathBuf>, Str
 /// All that decides what frde-lang makes of these `words`, as one name: what is in `folder`, which can be a copy of ours, but for
 /// other tests than `its`; the libraries, the compiler, the vault, and what the environment says.
 fn made_from(folder: &Path, its: &[String], words: &str) -> Res<String> {
-    let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]))?;
-    let files: Vec<String> = list.split_terminator('\0').filter(|f| folder.join(f).is_file()).map(String::from).collect();
-    let (mut all, text) = inside(folder, &files, its);
+    let (mut all, text) = inside(folder, &list(folder)?, its);
     for library in words.split_whitespace().filter_map(|w| Some(w.split_once("=/")?.1.split_once("/src/lib.rs")?.0)) {
         all.extend(within(&Path::new("/").join(library)));
     }
@@ -345,14 +356,15 @@ mod tests {
     #[test]
     fn what_goes_into_a_program_is_known() {
         let dir = std::env::temp_dir().join(format!("fos-inside-{}", std::process::id()));
-        let all = [("crates/a/src/lib.frde", "include_str!(\"words.txt\")"), ("crates/a/src/words.txt", "it says other.frde"), ("crates/a/tests/one.frde", "include_str!(\"../../../docs/deep.md\") mod helps;"),
+        let all = [("crates/a/src/lib.frde", "include_str!(\"words.txt\") mod other;"), ("crates/a/src/words.txt", "it says other.frde"), ("crates/a/tests/one.frde", "include_str!(\"../../../docs/deep.md\") mod helps;"),
             ("crates/a/tests/other.frde", ""), ("crates/a/tests/helps.frde", "#[path = \"far.frde\"] mod x;"), ("crates/a/tests/far.frde", ""), ("crates/a/tests/files/x.frde", ""),
             ("docs/deep.md", ""), ("docs/not.md", ""), ("README.md", ""), ("xtask/src/a.rs", ""), ("Cargo.lock", "")];
         for (f, text) in all {
             fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             fs::write(dir.join(f), text).unwrap();
         }
-        let files = all.map(|f| f.0.to_string());
+        let files = list(&dir).unwrap();
+        assert_eq!(files.iter().collect::<BTreeSet<_>>(), all.map(|f| f.0.to_string()).iter().collect());
         let of = |its: &[&str]| -> Vec<String> {
             let its: Vec<_> = its.iter().map(|f| f.to_string()).collect();
             inside(&dir, &files, &its).0.iter().map(|f| f.strip_prefix(&dir).unwrap().to_str().unwrap().to_string()).collect()
@@ -364,10 +376,11 @@ mod tests {
         assert_eq!(of(&["crates/a/tests/one.frde"]), one);
         fs::remove_dir_all(&dir).unwrap();
         // In ours, the reference is in the program that includes it, and in no other.
-        let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z"])).unwrap();
-        let files: Vec<String> = list.split_terminator('\0').map(String::from).collect();
-        let has = |test: &str| inside(&root(), &files, &[format!("crates/sim/tests/{test}.frde")]).0.contains(&root().join("docs/reference.md"));
-        assert_eq!([has("screen"), has("tools")], [true, false]);
+        let files = list(&root()).unwrap();
+        let has = |test: &str, file: &str| inside(&root(), &files, &[format!("crates/sim/tests/{test}.frde")]).0.contains(&root().join(file));
+        assert_eq!([has("screen", "docs/reference.md"), has("tools", "docs/reference.md")], [true, false]);
+        // `ui` has a module with this name.
+        assert_eq!([has("panes", "crates/sim/tests/panes.frde"), has("tools", "crates/sim/tests/panes.frde")], [true, false]);
     }
 
     /// The rules are tried in a copy, while someone can change what is in the checkout.
@@ -375,8 +388,7 @@ mod tests {
     fn a_copy_is_compiled_with_what_is_in_it() {
         let dir = std::env::temp_dir().join(format!("fos-copy-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--", "frde-lang", "crates", "Cargo.*"])).unwrap();
-        for f in list.split_terminator('\0').filter(|f| root().join(f).is_file()) {
+        for f in list(&root()).unwrap().iter().filter(|f| ["frde-lang/", "crates/", "Cargo."].iter().any(|p| f.starts_with(p))) {
             fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             fs::copy(root().join(f), dir.join(f)).unwrap();
         }
@@ -386,10 +398,15 @@ mod tests {
         // Whether the test in there passes.
         let look = |says: bool| {
             fs::write(&std, format!("{ours}\npub fn only_in_the_copy() -> bool {{ {says} }}\n")).unwrap();
-            let made = tests(&dir, &dir.join("made"), Some(&[test].into()), false).unwrap();
+            let made = tests(&dir, &dir.join("target/made"), Some(&[test].into()), false).unwrap();
             Command::new(&made[0].path).output().unwrap().status.success()
         };
         assert_eq!([look(true), look(false), look(true)], [true, false, true]);
+        // One that only the copy has counts too.
+        let from = || made_from(&dir, &[], "").unwrap();
+        let before = from();
+        fs::write(dir.join("frde-lang/std/only_here.frde"), "").unwrap();
+        assert_ne!(from(), before);
         fs::remove_dir_all(&dir).unwrap();
     }
 
