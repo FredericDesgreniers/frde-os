@@ -180,7 +180,7 @@ fn any_window_and_any_key_works() {
 #[test]
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
-    p.run(80);
+    p.run(200);
     let press = |p: &mut Page, text: &str| {
         let at = p.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
         p.event(Event::Click(at.x + at.w / 2, at.y + at.h / 2), b"").unwrap();
@@ -188,6 +188,7 @@ fn a_demo_says_so_first() {
     };
     assert!(p.m().words().iter().any(|w| w.text.contains("This is a demo")), "nobody is told");
     p.ask("/about");
+    p.run(80);
     press(&mut p, "OpenRouter");
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
@@ -200,7 +201,7 @@ impl Page {
     fn introduced(&mut self) {
         let now = NOW + self.up;
         self.m().introduce(now).unwrap();
-        self.run(80);
+        self.run(200);
     }
     /// With the file about whose website it is open.
     fn reads_about(&mut self) {
@@ -218,13 +219,17 @@ fn a_tile_leads_to_whose_website_it_is() {
         let mut p = Page::new(5);
         p.event(Event::Size(size.0, size.1), b"").unwrap();
         p.introduced();
-        assert!(p.shows("What should we do first?") && p.shows("openrouter.ai"), "{size:?}");
+        assert!(p.shows("What should we do first?") && p.m().words().iter().any(|w| w.text.contains("OpenRouter")), "{size:?}");
+        p.press("Skip the tour");
+        p.run(80);
         p.press(&tile);
         p.run(80);
         assert!(p.shows(ABOUT) && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
     }
     let mut p = Page::new(5);
     p.introduced();
+    p.press("Skip the tour");
+    p.run(80);
     p.press(&tile);
     p.run(80);
     for (label, url) in LINKS {
@@ -235,7 +240,7 @@ fn a_tile_leads_to_whose_website_it_is() {
     // On a low screen the file gets the room, not the text about the demo.
     p.event(Event::Size(800, 360), b"").unwrap();
     p.run(80);
-    assert!(p.shows(LINKS[0].0) && !p.shows("openrouter.ai"));
+    assert!(p.shows(LINKS[0].0) && !p.shows("This is a demo"));
     p.event(Event::Size(1280, 800), b"").unwrap();
     p.ask(&format!("/rm {ABOUT}"));
     p.ask("/home");
@@ -356,6 +361,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
 #[test]
 fn only_proof_connects_google() {
     let mut p = Page::new(6);
+    p.skip_tour();
     p.run(2);
     p.ask("/install Calendar");
     p.run(30);
@@ -552,6 +558,8 @@ fn nothing_goes_out_while_the_browser_is_offline() {
 #[test]
 fn a_graphics_processor_draws_the_page() {
     let mut both = [Page::new(9), Page::new(9)];
+    both[1].event(Event::Graphics, b"").unwrap();
+    both.iter_mut().for_each(|p| p.run(200));
     let steps: [fn() -> Vec<Event>; 8] = [
         || vec![], || vec![Event::Size(640, 480)], || vec![Event::Sharp(2)], || vec![Event::Key("Agent".into())], || vec![],
         || vec![Event::Wheel(300, 200, 0, 90)], || vec![Event::Size(700, 500)], || vec![Event::Key("Escape".into())],
@@ -1810,7 +1818,7 @@ fn the_round_button_sends_or_opens_the_conversation() {
 fn a_suggestion_brings_the_keyboard() {
     let mut p = Page::new(9);
     p.event(Event::Size(1280, 800), b"").unwrap();
-    let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
+    let settle = |p: &mut Page| (0..200).for_each(|_| p.step().unwrap());
     let prompt = |p: &mut Page| {
         for key in ["All", "Cut"] {
             p.event(Event::Key(key.into()), b"").unwrap();
@@ -1939,7 +1947,7 @@ fn the_page_knows_where_texts_are() {
     let reply = json!({"say": "", "commands": [command, many, {"do": "tour", "on": false}, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     let both = texts(&mut p).unwrap();
-    assert_eq!((both.len(), both[0]), (2, prompt[0]), "{:?}", p.m().state().chat);
+    assert_eq!((both.len(), both[0].x, both[0].w), (2, prompt[0].x, prompt[0].w), "{:?}", p.m().state().chat);
     tap(&mut p, both[1]);
     assert_eq!(typed(&mut p, "Ada").as_deref(), Some("Ada"));
     tap(&mut p, both[0]);

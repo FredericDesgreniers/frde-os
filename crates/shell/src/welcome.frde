@@ -214,10 +214,10 @@ impl Shell {
             self.welcome.locking = Locking::Offered;
         }
         if self.welcome.greeted == Greeted::Unknown {
-            let is_new = state.boots == 1 && matches!(state.tour, Some(Tour::Lock | Tour::Ask));
+            let is_new = state.boots == 1 && state.chat.is_empty();
             self.welcome.greeted = if is_new { Greeted::For(0) } else { Greeted::Already };
         }
-        if !state.turns.is_empty() || state.tour.is_none() {
+        if !state.turns.is_empty() || self.asks || !self.welcomes(state) {
             self.welcome.greeted = Greeted::Already;
         }
         let heads = self.heads(state);
@@ -259,7 +259,7 @@ impl Shell {
 
     pub(crate) fn does_without_pill(&self, state: &State) -> bool {
         let steps = self.welcomes(state) && state.turns.is_empty() && (self.welcome.greets() || state.tour == Some(Tour::Lock));
-        steps && self.prompt.is_empty() && self.notice.is_none() && !self.agent.is_open()
+        steps && self.prompt.is_empty() && self.notice.is_none() && !self.asks && !self.agent.is_open()
     }
 
     pub fn locking(&mut self, locking: Locking) {

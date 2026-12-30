@@ -2891,6 +2891,9 @@ fn an_idea_goes_to_the_prompt_first() {
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
     let mut shell = Shell::new(rt.state());
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    while shell.glide(100) {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    }
     assert_eq!(shell.key(Key::Tab, rt.state()), None);
     assert_eq!(shell.key(Key::Enter, rt.state()), None);
     assert_eq!(shell.key(Key::Char('!'), rt.state()), None);
