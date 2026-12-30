@@ -351,7 +351,7 @@ impl Room {
             }
         }
         // WHY: the heap finds the place of each quickly when they come in the order of their addresses, and a program can have very many.
-        blocks.sort_unstable();
+        blocks.sort_unstable_by_key(|(p, _)| *p as usize);
         // SAFETY: the program can't reach them any more.
         blocks.into_iter().for_each(|(p, size)| unsafe { self.give(p, size) });
     }

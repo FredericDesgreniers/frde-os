@@ -910,6 +910,8 @@ fn failed_flush_recovers(m: &mut Machine) {
     m.start();
     m.expect("PANIC: the disk failed during setup");
     m.expect("READY");
+    // WHY: the power goes off while nothing is being written, or repairing that takes the one error that the next start is to meet.
+    m.expect("network up");
     m.type_line("/write keep this");
     m.expect("wrote keep");
     m.kill();
@@ -917,8 +919,7 @@ fn failed_flush_recovers(m: &mut Machine) {
     m.start();
     m.expect("trying again");
     let open = m.expect("OPEN events=");
-    // The failed flush was for the boot record, which had in fact reached the
-    // disk. The retry must keep it: a boot, the tour, the file, and two more boots, plus
-    // the network coming up if there was time for it.
-    assert!(open.contains("boots=3") && ["events=5 ", "events=6 "].iter().any(|e| open.contains(e)), "{open}");
+    // WHY: the failed flush was for the boot record, which had in fact reached the disk, and the retry must keep it.
+    let a_boot_the_tour_the_network_the_file_and_two_more_boots = "events=6 ";
+    assert!(open.contains("boots=3") && open.contains(a_boot_the_tour_the_network_the_file_and_two_more_boots), "{open}");
 }
