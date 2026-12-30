@@ -1919,7 +1919,7 @@ fn words(o: &mut Vec<u8>, s: &str) {
 }
 
 pub fn link(roots: &[Gid]) -> Vec<u8> {
-    let (order, codes) = link::gather(roots, |f, _| emit(f), |c| c.leads().collect());
+    let (order, codes) = link::gather(roots, |f, _| emit(link::settled(f)), |c| c.leads().collect());
     let own = |f| code(Inst::Fn(f, &[]));
     let borders = whole::exports().into_iter().map(|(f, n)| {
         check_border(f);

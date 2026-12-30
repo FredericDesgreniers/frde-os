@@ -80,6 +80,31 @@ fn first_two() -> u64 {
 fn some_two(i: usize) -> u64 {
     TWO[i % 6]
 }
+/// The instructions for these need numbers and tables that are only made with them: one of 4 bytes, one of 8, and four in one.
+#[inline(never)]
+fn tenth(x: f32) -> f32 {
+    -x * 0.1
+}
+#[inline(never)]
+fn third_of(x: f64) -> f64 {
+    x / 3.0 + 0.7
+}
+#[inline(never)]
+fn four(l: &mut [u32]) {
+    for x in l {
+        *x = x.wrapping_mul(7).wrapping_add(3);
+    }
+}
+/// Each of these leads to itself in its instructions. When they change places, so does that.
+static mut SEEN: [u32; 2] = [0; 2];
+extern "interrupt" fn one(_: &mut [u64; 5]) {
+    unsafe { SEEN[0] = 1 } //-12
+//12     unsafe { SEEN[1] = 2 }
+}
+extern "interrupt" fn two(_: &mut [u64; 5]) {
+    unsafe { SEEN[1] = 2 } //-12
+//12     unsafe { SEEN[0] = 1 }
+}
 /// Who calls it can count on what it leaves alone.
 #[inline(never)]
 fn touches(a: &mut [u32; 4], b: &mut [u32; 4]) {
@@ -126,6 +151,9 @@ fn main() {
     println!("{} {} {}", even(l[2]), third(l[3]), odd(l[0]));
 //2     println!("{}", more(&l));
 //4     println!("{}", other(&l));
+    let mut m = l.clone();
+    four(&mut m);
+    println!("{} {} {m:?} {}", tenth(l[1] as f32), third_of(l[2] as f64), one as usize != two as usize);
     let all: [Box<dyn Say>; 2] = [Box::new(l), Box::new(vec!["a", "b"])]; //-9
 //9     let all: [Box<dyn Say>; 2] = [Box::new(l), Box::new(HashMap::from([(1, 2)]))];
     println!("{} {} {} {}", first_odd(), some_odd(all.len() - 2), first_two(), some_two(all.len() - 2));
