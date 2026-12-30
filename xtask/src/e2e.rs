@@ -37,6 +37,7 @@ pub const CASES: &[Case] = &[
     ("elsewhere", a_browser_shows_the_machine),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
+    ("busy", input_waits_for_the_processor),
     ("panic", kernel_panic_recovers),
     ("disk-error", failed_flush_recovers),
     ("registers", interrupts_leave_the_registers),
@@ -782,6 +783,25 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     m.move_mouse(300, 0);
     m.type_text("kept");
     wrote(m, "kept");
+}
+
+/// On a busy computer the machine's processor can stand still for a while. Nothing typed or pressed meanwhile may get lost,
+/// or other cases fail by bad luck.
+fn input_waits_for_the_processor(m: &mut Machine) {
+    boot(m);
+    m.while_held(|m| m.type_line("/write typed while nobody was there to take it"));
+    m.expect("wrote typed ");
+    // As in `keys_and_a_drag_edit_text`. What the drag didn't select stays in the file's name.
+    m.type_text("gone");
+    m.while_held(|m| {
+        m.move_mouse(100, 350);
+        m.button(true);
+        m.move_mouse(-400, 0);
+        m.button(false);
+    });
+    m.type_text("/write dragged");
+    m.type_line(" x");
+    m.expect("wrote dragged ");
 }
 
 fn kernel_panic_recovers(m: &mut Machine) {
