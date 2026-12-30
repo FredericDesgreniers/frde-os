@@ -123,6 +123,14 @@ fn boot(m: &mut Machine) {
 }
 
 /// Wait until the machine has an address too.
+fn skip_the_tour(m: &mut Machine) {
+    let (x, y) = if m.sharp { (2 * 511, 2 * -376) } else { (511, -376) };
+    m.move_mouse(x, y);
+    m.click();
+    m.expect("the tour ended");
+    m.move_mouse(-x, -y);
+}
+
 fn boot_online(m: &mut Machine) {
     boot(m);
     m.expect("network up, address 10.0.2.15");
@@ -492,6 +500,7 @@ fn asks_for_an_update(m: &mut Machine) {
     says(r#"{"now": {"name": "one"}}"#);
     boot_online(m);
     m.expect("runs version one");
+    skip_the_tour(m);
     says(r#"{"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps remember where you were", "A new sound for timers"], "more": 4}}"#);
     m.expect("version two is ready");
     thread::sleep(Duration::from_secs(1));
@@ -557,6 +566,7 @@ fn goes_back_in_time(m: &mut Machine) {
 
 fn mouse_presses_a_button(m: &mut Machine) {
     boot_online(m);
+    skip_the_tour(m);
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(400));
@@ -601,6 +611,7 @@ fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
     m.sharp = true;
     m.share_memory = true;
     boot_online(m);
+    skip_the_tour(m);
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(900));
@@ -782,6 +793,7 @@ fn someone_approves_in_a_browser(m: &mut Machine) {
 /// The keys for editing and a drag, as a real keyboard and mouse send them.
 fn keys_and_a_drag_edit_text(m: &mut Machine) {
     boot_online(m);
+    skip_the_tour(m);
     // Each leaves a name for the file, which the log then shows.
     let wrote = |m: &mut Machine, name: &str| {
         let from = m.seen.len();
@@ -853,6 +865,7 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
 /// or other cases fail by bad luck.
 fn input_waits_for_the_processor(m: &mut Machine) {
     boot(m);
+    skip_the_tour(m);
     m.while_held(|m| m.type_line("/write typed while nobody was there to take it"));
     m.expect("wrote typed ");
     // As in `keys_and_a_drag_edit_text`. What the drag didn't select stays in the file's name.
