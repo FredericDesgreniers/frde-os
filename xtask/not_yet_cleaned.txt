@@ -8,9 +8,7 @@ crates/ui/
 crates/web/
 extensions/
 frde-lang/layers/code/
-frde-lang/layers/ir/
 frde-lang/node.mjs
 frde-lang/page.mjs
 frde-lang/src/
-frde-lang/std/
 xtask/

@@ -1,37 +1,36 @@
-//! A list with two ends, in a ring.
 use crate::{fmt, ops::*, mem, cmp::Ordering, hash::{Hash, Hasher}};
-/// What is there starts at `start` and goes around. The slots of `b` outside of that are None.
-pub struct VecDeque<T> { b: Vec<Option<T>>, #[count] start: usize, #[count] len: usize }
+// WHY: it goes around, so that both ends can grow. All slots of the ring outside of that are None.
+pub struct VecDeque<T> { ring: Vec<Option<T>>, #[count] start: usize, #[count] len: usize }
 impl<T> VecDeque<T> {
-    pub const fn new() -> Self { VecDeque { b: Vec::new(), start: 0, len: 0 } }
+    pub const fn new() -> Self { VecDeque { ring: Vec::new(), start: 0, len: 0 } }
     pub fn with_capacity(n: usize) -> Self { let mut d = VecDeque::new(); d.room(n); d }
     #[inline] pub fn len(&self) -> usize { self.len }
     #[inline] pub fn is_empty(&self) -> bool { self.len == 0 }
-    pub fn capacity(&self) -> usize { self.b.len() }
-    #[inline] fn at(&self, i: usize) -> usize { let k = self.start.wrapping_add(i); if k >= self.b.len() { k - self.b.len() } else { k } }
-    fn room(&mut self, n: usize) { if n <= self.b.len() { return } let mut b = Vec::with_capacity(n.max(self.b.len() * 2).max(4)); while let Some(v) = self.pop_front() { b.push(Some(v)); } self.len = b.len(); self.start = 0; let cap = b.capacity().min(n.max(self.b.len() * 2).max(4)); while b.len() < cap { b.push(None); } self.b = b; }
+    pub fn capacity(&self) -> usize { self.ring.len() }
+    #[inline] fn at(&self, i: usize) -> usize { let k = self.start.wrapping_add(i); if k >= self.ring.len() { k - self.ring.len() } else { k } }
+    fn room(&mut self, n: usize) { if n <= self.ring.len() { return } let mut b = Vec::with_capacity(n.max(self.ring.len() * 2).max(4)); while let Some(v) = self.pop_front() { b.push(Some(v)); } self.len = b.len(); self.start = 0; let cap = b.capacity().min(n.max(self.ring.len() * 2).max(4)); while b.len() < cap { b.push(None); } self.ring = b; }
     pub fn reserve(&mut self, n: usize) { self.room(self.len + n) }
-    pub fn push_back(&mut self, v: T) { self.room(self.len + 1); let i = self.at(self.len); self.b[i] = Some(v); self.len += 1; }
-    pub fn push_front(&mut self, v: T) { self.room(self.len + 1); self.start = if self.start == 0 { self.b.len() - 1 } else { self.start - 1 }; let i = self.start; self.b[i] = Some(v); self.len += 1; }
-    pub fn pop_front(&mut self) -> Option<T> { if self.len == 0 { return None } let i = self.start; self.start = self.at(1); self.len -= 1; self.b[i].take() }
-    pub fn pop_back(&mut self) -> Option<T> { if self.len == 0 { return None } self.len -= 1; let i = self.at(self.len); self.b[i].take() }
-    pub fn get(&self, i: usize) -> Option<&T> { if i < self.len { self.b[self.at(i)].as_ref() } else { None } }
-    pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { if i < self.len { let i = self.at(i); self.b[i].as_mut() } else { None } }
+    pub fn push_back(&mut self, v: T) { self.room(self.len + 1); let i = self.at(self.len); self.ring[i] = Some(v); self.len += 1; }
+    pub fn push_front(&mut self, v: T) { self.room(self.len + 1); self.start = if self.start == 0 { self.ring.len() - 1 } else { self.start - 1 }; let i = self.start; self.ring[i] = Some(v); self.len += 1; }
+    pub fn pop_front(&mut self) -> Option<T> { if self.len == 0 { return None } let i = self.start; self.start = self.at(1); self.len -= 1; self.ring[i].take() }
+    pub fn pop_back(&mut self) -> Option<T> { if self.len == 0 { return None } self.len -= 1; let i = self.at(self.len); self.ring[i].take() }
+    pub fn get(&self, i: usize) -> Option<&T> { if i < self.len { self.ring[self.at(i)].as_ref() } else { None } }
+    pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { if i < self.len { let i = self.at(i); self.ring[i].as_mut() } else { None } }
     pub fn front(&self) -> Option<&T> { self.get(0) }
     pub fn back(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
     pub fn front_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
     pub fn back_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
     pub fn clear(&mut self) { while self.pop_back().is_some() {} }
     pub fn truncate(&mut self, n: usize) { while self.len > n { self.pop_back(); } }
-    pub fn swap(&mut self, a: usize, b: usize) { assert!(a < self.len && b < self.len); let (a, b) = (self.at(a), self.at(b)); self.b.swap(a, b) }
+    pub fn swap(&mut self, a: usize, b: usize) { assert!(a < self.len && b < self.len); let (a, b) = (self.at(a), self.at(b)); self.ring.swap(a, b) }
     pub fn insert(&mut self, i: usize, v: T) { assert!(i <= self.len, "index out of bounds"); self.push_back(v); let mut k = self.len - 1; while k > i { self.swap(k, k - 1); k -= 1; } }
     pub fn remove(&mut self, i: usize) -> Option<T> { if i >= self.len { return None } for k in i..self.len - 1 { self.swap(k, k + 1) } self.pop_back() }
     pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) { for _ in 0..self.len { let v = self.pop_front().unwrap(); if f(&v) { self.push_back(v) } } }
     pub fn contains(&self, v: &T) -> bool where T: PartialEq { self.iter().any(|x| x == v) }
     pub fn append(&mut self, o: &mut Self) { while let Some(v) = o.pop_front() { self.push_back(v) } }
     pub fn drain(&mut self, r: impl RangeBounds<usize>) -> crate::vec::IntoIter<T> { let r = crate::slice::range(r, self.len); let mut all: Vec<T> = mem::take(self).into_iter().collect(); let out: Vec<T> = all.drain(r).collect(); self.extend(all); out.into_iter() }
-    pub fn iter(&self) -> Iter<T> { let first = (self.b.len() - self.start).min(self.len); Iter { a: self.b[self.start..self.start + first].iter(), b: self.b[..self.len - first].iter() } }
-    pub fn iter_mut(&mut self) -> IterMut<T> { let first = (self.b.len() - self.start).min(self.len); let rest = self.len - first; let start = self.start; let (x, y) = self.b.split_at_mut(start); IterMut { a: y[..first].iter_mut(), b: x[..rest].iter_mut() } }
+    pub fn iter(&self) -> Iter<T> { let first = (self.ring.len() - self.start).min(self.len); Iter { a: self.ring[self.start..self.start + first].iter(), b: self.ring[..self.len - first].iter() } }
+    pub fn iter_mut(&mut self) -> IterMut<T> { let first = (self.ring.len() - self.start).min(self.len); let rest = self.len - first; let start = self.start; let (x, y) = self.ring.split_at_mut(start); IterMut { a: y[..first].iter_mut(), b: x[..rest].iter_mut() } }
 }
 pub struct Iter<T> { a: crate::slice::Iter<Option<T>>, b: crate::slice::Iter<Option<T>> }
 pub struct IterMut<T> { a: crate::slice::IterMut<Option<T>>, b: crate::slice::IterMut<Option<T>> }

@@ -13,8 +13,7 @@ pub use binary_heap::BinaryHeap;
 pub use crate::vec::TryReserveError;
 pub use crate::ops::Bound;
 pub(crate) use crate::hash::RandomState as State;
-/// The same maps and sets for the `hashbrown` library, with its way to find a place in them.
-pub mod quick {
+pub mod as_in_hashbrown {
     pub(crate) use crate::hash::QuickState as State;
     #[path = "../hash_map.frde"] pub mod hash_map;
     #[path = "../hash_set.frde"] pub mod hash_set;

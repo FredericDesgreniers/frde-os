@@ -40,11 +40,11 @@ impl char {
     #[inline] pub const fn eq_ignore_ascii_case(&self, o: &char) -> bool { self.to_ascii_lowercase() == o.to_ascii_lowercase() }
     pub fn is_whitespace(self) -> bool { matches!(self, ' ' | '\t'..='\r' | '\u{85}' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}') }
     pub fn is_control(self) -> bool { matches!(self, '\0'..='\x1f' | '\x7f'..='\u{9f}') }
-    pub fn is_alphabetic(self) -> bool { if self.is_ascii() { self.is_ascii_alphabetic() } else { unicode::has(&unicode::ALPHABETIC, self) } }
-    pub fn is_numeric(self) -> bool { if self.is_ascii() { self.is_ascii_digit() } else { unicode::has(&unicode::NUMERIC, self) } }
+    pub fn is_alphabetic(self) -> bool { if self.is_ascii() { self.is_ascii_alphabetic() } else { unicode::is_in_sorted(&unicode::ALPHABETIC, self) } }
+    pub fn is_numeric(self) -> bool { if self.is_ascii() { self.is_ascii_digit() } else { unicode::is_in_sorted(&unicode::NUMERIC, self) } }
     pub fn is_alphanumeric(self) -> bool { self.is_alphabetic() || self.is_numeric() }
-    pub fn is_lowercase(self) -> bool { if self.is_ascii() { self.is_ascii_lowercase() } else { unicode::has(&unicode::LOWERCASE, self) } }
-    pub fn is_uppercase(self) -> bool { if self.is_ascii() { self.is_ascii_uppercase() } else { unicode::has(&unicode::UPPERCASE, self) } }
+    pub fn is_lowercase(self) -> bool { if self.is_ascii() { self.is_ascii_lowercase() } else { unicode::is_in_sorted(&unicode::LOWERCASE, self) } }
+    pub fn is_uppercase(self) -> bool { if self.is_ascii() { self.is_ascii_uppercase() } else { unicode::is_in_sorted(&unicode::UPPERCASE, self) } }
     pub fn to_lowercase(self) -> Cased { if self.is_ascii() { Cased { c: [self.to_ascii_lowercase(), '\0', '\0'], at: 0, n: 1 } } else { unicode::cased(&unicode::TO_LOWER, &unicode::TO_LOWER_MANY, self) } }
     pub fn to_uppercase(self) -> Cased { if self.is_ascii() { Cased { c: [self.to_ascii_uppercase(), '\0', '\0'], at: 0, n: 1 } } else { unicode::cased(&unicode::TO_UPPER, &unicode::TO_UPPER_MANY, self) } }
     pub fn escape_debug(self) -> crate::string::IntoChars { let mut s = String::new(); fmt::escape(self, '\0', &mut s).ok(); s.into_chars() }
@@ -54,7 +54,6 @@ pub use self::from_u32_ as from_u32;
 pub fn from_u32_(n: u32) -> Option<char> { char::from_u32(n) }
 pub fn from_digit(n: u32, radix: u32) -> Option<char> { char::from_digit(n, radix) }
 pub const REPLACEMENT_CHARACTER: char = '\u{fffd}';
-/// A letter in the other case can be up to three letters.
 #[derive(Clone)]
 pub struct Cased { pub(crate) c: [char; 3], pub(crate) at: usize, pub(crate) n: usize }
 pub type ToLowercase = Cased;
@@ -70,7 +69,6 @@ impl From<char> for u32 { #[inline] fn from(c: char) -> u32 { c as u32 } }
 impl From<char> for u64 { #[inline] fn from(c: char) -> u64 { c as u64 } }
 impl TryFrom<char> for u8 { type Error = CharTryFromError; fn try_from(c: char) -> Result<u8, CharTryFromError> { if (c as u32) < 256 { Ok(c as u32 as u8) } else { Err(CharTryFromError) } } }
 impl crate::str::FromStr for char { type Err = CharTryFromError; fn from_str(s: &str) -> Result<char, CharTryFromError> { let mut c = s.chars(); match (c.next(), c.next()) { (Some(c), None) => Ok(c), _ => Err(CharTryFromError) } } }
-/// Reads UTF-16 and says where it's broken.
 pub fn decode_utf16<I: IntoIterator<Item = u16>>(i: I) -> DecodeUtf16<I::IntoIter> { DecodeUtf16 { of: i.into_iter(), seen: None } }
 pub struct DecodeUtf16<I> { of: I, seen: Option<u16> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

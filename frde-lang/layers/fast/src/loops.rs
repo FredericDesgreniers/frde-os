@@ -11,7 +11,7 @@ struct Twins {
 }
 fn can_copy(f: &Func, b: B, most: usize) -> bool {
     let x = &f.blocks[b as usize];
-    x.all.len() <= most && x.all.iter().all(|i| !matches!(f.op(*i), Op::Call(_) | Op::Special(..) | Op::Second(_)))
+    x.all.len() <= most && x.all.iter().all(|i| !matches!(f.op(*i), Op::Call(_) | Op::Special(..) | Op::SecondResult(_)))
 }
 impl Twins {
     fn copy(&mut self, f: &mut Func, n: B, args: Option<&[V]>) -> B {
@@ -34,7 +34,7 @@ impl Twins {
         for i in &old.all {
             let Ins { mut op, t, of } = f.all[*i as usize];
             each_use(&mut op, &mut [], &mut [], &mut |v| *v = *in_second.get(v).unwrap_or(v));
-            let v = f.simple(&mut op, t);
+            let v = f.known_or_made_simpler(&mut op, t);
             if op == Op::Gone {
                 continue;
             }
@@ -143,7 +143,7 @@ impl Twins {
 }
 
 pub fn thread_jumps(f: &mut Func) -> bool {
-    let order = f.order();
+    let order = f.reachable_in_order();
     let mut at = vec![NONE; f.blocks.len()];
     order.iter().enumerate().for_each(|(i, b)| at[*b as usize] = i as u32);
     let mut head_of_loop = vec![false; f.blocks.len()];
@@ -191,7 +191,7 @@ pub fn thread_jumps(f: &mut Func) -> bool {
                 (to, a) = (a, last_way_in[a as usize]);
             }
             let args = t.args.clone();
-            if tested_on_the_way_here.is_none() && !args.iter().any(|v| f.op(*v).floats()) || !can_copy(f, n, 8) || f.op(c).floats() {
+            if tested_on_the_way_here.is_none() && !args.iter().any(|v| f.op(*v).has_no_block()) || !can_copy(f, n, 8) || f.op(c).has_no_block() {
                 continue;
             }
             let Some(r) = tested_on_the_way_here.or_else(|| known_if_given(&args, f, n, c, 6)) else { continue };
@@ -213,11 +213,11 @@ pub fn thread_jumps(f: &mut Func) -> bool {
 }
 fn known_if_given(args: &[V], f: &mut Func, b: B, v: V, deep: u32) -> Option<i64> {
     let get = |f: &mut Func, v: V| -> Option<V> {
-        if f.op(v).floats() {
+        if f.op(v).has_no_block() {
             return Some(v);
         }
         if let Some(i) = f.blocks[b as usize].params.iter().position(|p| *p == v) {
-            return Some(args[i]).filter(|v| f.op(*v).floats());
+            return Some(args[i]).filter(|v| f.op(*v).has_no_block());
         }
         if deep == 0 || !f.blocks[b as usize].all.contains(&v) {
             return None;
@@ -238,12 +238,12 @@ fn known_if_given(args: &[V], f: &mut Func, b: B, v: V, deep: u32) -> Option<i64
         }
         _ => return None,
     }
-    let v = f.simple(&mut op, t)?;
+    let v = f.known_or_made_simpler(&mut op, t)?;
     f.as_int(v)
 }
 pub fn test_at_their_end(f: &mut Func) -> bool {
-    let over = Over::new(f);
-    let mut all = loops(f, &over);
+    let over = Dominators::new(f);
+    let mut all = loops_inner_first(f, &over);
     let mut twins = Twins::default();
     for i in 0..all.len() {
         let (inner, rest) = all.split_at_mut(i + 1);
@@ -251,7 +251,7 @@ pub fn test_at_their_end(f: &mut Func) -> bool {
         let h = l.head;
         let within = |b: B| l.inside.get(b as usize).copied().unwrap_or(false);
         let End::If(_, x, y) = &f.blocks[h as usize].end else { continue };
-        if h == 0 || within(x.b) == within(y.b) || l.ends.contains(&h) || !can_copy(f, h, 12) || f.blocks[h as usize].cold {
+        if h == 0 || within(x.b) == within(y.b) || l.leading_back.contains(&h) || !can_copy(f, h, 12) || f.blocks[h as usize].cold {
             continue;
         }
         let from: Vec<B> = (0..f.blocks.len() as B).filter(|b| !within(*b) && f.blocks[*b as usize].end.targets().any(|t| t.b == h)).collect();
@@ -275,7 +275,7 @@ pub fn test_at_their_end(f: &mut Func) -> bool {
 
 pub fn unroll_single_blocks(f: &mut Func) -> bool {
     let mut before_that_can_be_reached = vec![vec![]; f.blocks.len()];
-    for b in f.order() {
+    for b in f.reachable_in_order() {
         f.blocks[b as usize].end.targets().for_each(|t| before_that_can_be_reached[t.b as usize].push(b));
     }
     let mut twins = Twins::default();
@@ -352,7 +352,7 @@ fn times_if_always_as_many(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[
         let next = |params_now: &[Option<i64>], v: V| {
             let (p, by) = match f.op(v) {
                 Op::Int(n) => return Some(n),
-                Op::Bin(Bin::Add, q, s) | Op::Over(Bin::Add, _, q, s, _) => (q, f.as_int(s)?),
+                Op::Bin(Bin::Add, q, s) | Op::CheckedBin(Bin::Add, _, q, s, _) => (q, f.as_int(s)?),
                 _ => (v, 0),
             };
             params_now[params.iter().position(|q| *q == p)?].map(|n| sign(n.wrapping_add(by), f.t(v)))
@@ -367,13 +367,13 @@ fn times_if_always_as_many(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[
     })
 }
 pub fn unroll_several_blocks(f: &mut Func) -> bool {
-    let over = Over::new(f);
-    let all = loops(f, &over);
+    let over = Dominators::new(f);
+    let all = loops_inner_first(f, &over);
     let mut twins = Twins::default();
     let mut touches_one_that_was_unrolled = vec![false; f.blocks.len()];
     for l in &all {
         let h = l.head;
-        let (within, [latch]) = (|b: B| l.inside.get(b as usize).copied().unwrap_or(false), &l.ends[..]) else { continue };
+        let (within, [latch]) = (|b: B| l.inside.get(b as usize).copied().unwrap_or(false), &l.leading_back[..]) else { continue };
         let blocks: Vec<B> = over.order.iter().copied().filter(|b| within(*b)).collect();
         if blocks.len() < 2 || blocks.len() > 12 || h == 0 || all.iter().any(|o| o.head != h && within(o.head)) {
             continue;
@@ -386,7 +386,7 @@ pub fn unroll_several_blocks(f: &mut Func) -> bool {
         let args = |f: &Func, b: B| -> Vec<Vec<V>> { f.blocks[b as usize].end.targets().filter(|t| t.b == h).map(|t| t.args.clone()).collect() };
         let (first, back) = (args(f, from), args(f, *latch));
         let ([first], [back]) = (&first[..], &back[..]) else { continue };
-        let tests: Vec<B> = blocks.iter().copied().filter(|b| over.over(*b, *latch)).collect();
+        let tests: Vec<B> = blocks.iter().copied().filter(|b| over.dominates(*b, *latch)).collect();
         let Some(times) = times_if_always_as_many(f, h, &within, &tests, first, back) else { continue };
         if times * blocks.iter().map(|b| f.blocks[*b as usize].all.len() + 1).sum::<usize>() > 160 {
             continue;
@@ -425,8 +425,8 @@ struct Added {
     before_loop: B,
 }
 pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
-    let over = Over::new(f);
-    let all = loops(f, &over);
+    let over = Dominators::new(f);
+    let all = loops_inner_first(f, &over);
     if all.is_empty() {
         return false;
     }
@@ -453,9 +453,9 @@ pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
             for i in &f.blocks[*b as usize].all {
                 match f.op(*i) {
                     Op::Store(p, o, v) => writes.push((p, o, f.t(v).size())),
-                    Op::Copy(p, _, n) => writes.push((p, 0, n as u64)),
-                    Op::Fill(p, _, n) | Op::Move(p, _, n) => writes.push((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-                    Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => calls.push(*i),
+                    Op::CopyApartOrSame(p, _, n) => writes.push((p, 0, n as u64)),
+                    Op::Fill(p, _, n) | Op::CopyOverlapping(p, _, n) => writes.push((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
+                    Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) => calls.push(*i),
                     _ => {}
                 }
             }
@@ -471,7 +471,7 @@ pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
             let mut new = Vec::with_capacity(old.len());
             for i in old {
                 let mut same = true;
-                f.uses(i, &mut |v| same &= f.op(v).floats() || home[v as usize] != NONE && !within(home[v as usize], &added));
+                f.uses(i, &mut |v| same &= f.op(v).has_no_block() || home[v as usize] != NONE && !within(home[v as usize], &added));
                 let goes = same && match f.op(i) {
                     Op::Load(p, o) => (nothing_was_done_yet || read.contains(&(p, o, f.t(i)))) && still(f, p, o, f.t(i)),
                     Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, _, d) if !f.t(i).is_float() => f.as_int(d).is_some_and(|d| d != 0 && d != -1),
@@ -480,9 +480,9 @@ pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
                         !the_processor_does_it_along_the_way
                     }
                     Op::Un(..) => true,
-                    Op::Conv(c, x) => c == Conv::ToF || c == Conv::FtoF || c == Conv::ToI || f.t(x).is_float() != f.t(i).is_float(),
+                    Op::Conv(c, x) => c == Conv::SignedToFloat || c == Conv::FloatToFloat || c == Conv::FloatToSigned || f.t(x).is_float() != f.t(i).is_float(),
                     Op::Select(..) => true,
-                    Op::Check(..) | Op::Bound(..) | Op::Over(..) => nothing_was_done_yet,
+                    Op::StopIf(..) | Op::StopUnlessLess(..) | Op::CheckedBin(..) => nothing_was_done_yet,
                     _ => false,
                 };
                 if goes {
@@ -494,7 +494,7 @@ pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
                     more = true;
                     continue;
                 }
-                nothing_was_done_yet &= matches!(f.op(i), Op::Check(_, SURE, _) | Op::Note(..)) || f.op(i).pure() || f.op(i).floats();
+                nothing_was_done_yet &= matches!(f.op(i), Op::StopIf(_, CANNOT_FAIL, _) | Op::Note(..)) || f.op(i).can_go_if_unused() || f.op(i).has_no_block();
                 new.push(i);
             }
             f.blocks[*b as usize].all = new;
@@ -523,7 +523,7 @@ pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
 
 pub fn keep_large_numbers_in_registers(f: &mut Func) {
     let large = |f: &Func, v: V| f.t(v) == T::I64 && f.as_int(v).is_some_and(|n| i32::try_from(n).is_err() && u32::try_from(n).is_err());
-    let plain = |op: Op| matches!(op, Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Store(..) | Op::Over(..) | Op::Spills(..));
+    let plain = |op: Op| matches!(op, Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Store(..) | Op::CheckedBin(..) | Op::Overflows(..));
     let mut any = false;
     for i in f.blocks.iter().flat_map(|b| &b.all).filter(|i| plain(f.op(**i))) {
         f.uses(*i, &mut |v| any |= large(f, v));
@@ -531,9 +531,9 @@ pub fn keep_large_numbers_in_registers(f: &mut Func) {
     if !any {
         return;
     }
-    let over = Over::new(f);
+    let over = Dominators::new(f);
     let mut registers_left = 6;
-    let inner_first = loops(f, &over);
+    let inner_first = loops_inner_first(f, &over);
     for l in inner_first.iter().rev() {
         let blocks: Vec<B> = over.order.iter().copied().filter(|b| l.inside[*b as usize]).collect();
         let calls = |b: B| f.blocks[b as usize].all.iter().any(|i| matches!(f.op(*i), Op::Call(_)));
@@ -551,9 +551,9 @@ pub fn keep_large_numbers_in_registers(f: &mut Func) {
         }
         list.truncate(registers_left);
         registers_left -= list.len();
-        let to = over.parent[l.head as usize] as usize;
+        let to = over.nearest[l.head as usize] as usize;
         for v in list {
-            let h = f.add(Op::Hide(v), T::I64);
+            let h = f.add(Op::HideWhatIsKnown(v), T::I64);
             f.blocks[to].all.insert(0, h);
             held.insert(v, h);
         }
@@ -577,7 +577,7 @@ pub fn choose_without_jumping(f: &mut Func, kind: Choice) -> bool {
         Choice::KnownOnEachWay => 3,
     };
     let mut ins = vec![0u32; f.blocks.len()];
-    let order = f.order();
+    let order = f.reachable_in_order();
     for b in &order {
         f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
     }
@@ -609,15 +609,16 @@ pub fn choose_without_jumping(f: &mut Func, kind: Choice) -> bool {
             _ => continue,
         };
         let differ: Vec<V> = u.args.iter().zip(&w.args).filter(|(a, b)| a != b).map(|(a, _)| *a).collect();
-        // WHY: Otherwise a loop that is left or goes on wouldn't be one any more.
-        if u.b == b || all.len() > most_steps {
+        // WHY: the loop has to stay one, whether it's left or goes on.
+        let one_way_goes_around_a_loop = u.b == b;
+        if one_way_goes_around_a_loop || all.len() > most_steps {
             continue;
         }
         let fits = match kind {
             Choice::KnownOnEachWay => {
                 let needs_no_choice = |(a, b): (&V, &V)| {
                     let sure = |v: V| f.t(v) == T::I8 && matches!(f.as_int(v), Some(0 | 1));
-                    a == b || f.op(*a) == Op::Undef || f.op(*b) == Op::Undef || sure(*a) && f.is_truth(*b) || sure(*b) && f.is_truth(*a)
+                    a == b || f.op(*a) == Op::Undef || f.op(*b) == Op::Undef || sure(*a) && f.is_0_or_1(*b) || sure(*b) && f.is_0_or_1(*a)
                 };
                 u.args.iter().zip(&w.args).all(needs_no_choice)
             }
@@ -680,7 +681,7 @@ fn in_both_if_in_a_row(a: InARowAllAround, b: InARowAllAround, all: u128) -> Opt
     Some(InARowAllAround { first: (a.first + from) % all, count: to.saturating_sub(from) })
 }
 pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
-    let order = f.order();
+    let order = f.reachable_in_order();
     let mut ins = vec![0u32; f.blocks.len()];
     for b in &order {
         f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
@@ -692,7 +693,7 @@ pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
         n.end.uses(&mut |v| used[v as usize] += 1);
     }
     let test = |f: &Func, c: V| match f.op(c) {
-        Op::Cmp(k, x, n) if !f.t(x).is_float() && !f.op(x).floats() => f.as_int(n).map(|n| (x, those_for_which(k, n, f.t(x)))),
+        Op::Cmp(k, x, n) if !f.t(x).is_float() && !f.op(x).has_no_block() => f.as_int(n).map(|n| (x, those_for_which(k, n, f.t(x)))),
         _ => None,
     };
     let make = |f: &mut Func, x: V, InARowAllAround { first, count }: InARowAllAround, new: &mut Vec<V>| -> V {
@@ -713,8 +714,8 @@ pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
     let mut more = false;
     for b in order.into_iter().rev() {
         let b = b as usize;
-        // WHY: what was made for a later block is used once, there.
-        used.resize(f.all.len(), 1);
+        const ONCE_IN_A_LATER_BLOCK: u32 = 1;
+        used.resize(f.all.len(), ONCE_IN_A_LATER_BLOCK);
         let mut k = 0;
         while let Some(i) = f.blocks[b].all.get(k).copied() {
             if let Op::Bin(Bin::And, p, q) = f.op(i) {
@@ -765,7 +766,7 @@ pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
 // WHY: The number that counts a loop on is then worked out when the old one isn't needed any more, so both can be in the
 // same register.
 pub fn work_out_where_it_is_needed(f: &mut Func, depth: &[u32]) {
-    let order = f.order();
+    let order = f.reachable_in_order();
     const SEVERAL: B = NONE - 1;
     let mut used_in = vec![NONE; f.all.len()];
     for b in &order {
@@ -781,7 +782,7 @@ pub fn work_out_where_it_is_needed(f: &mut Func, depth: &[u32]) {
         let goes = |i: &V| {
             let y = used_in[*i as usize];
             let mut ins = 0;
-            f.uses(*i, &mut |v| ins += !f.op(v).floats() as u32);
+            f.uses(*i, &mut |v| ins += !f.op(v).has_no_block() as u32);
             y < SEVERAL && y != *b && depth[y as usize] <= depth[*b as usize] && ins == 1 && !f.t(*i).is_float() && matches!(f.op(*i), Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrU | Bin::ShrS, ..) | Op::Conv(..))
         };
         let all: Vec<V> = f.blocks[*b as usize].all.iter().copied().filter(goes).collect();

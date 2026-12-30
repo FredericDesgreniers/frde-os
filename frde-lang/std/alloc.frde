@@ -1,6 +1,5 @@
 pub use self::Layout_ as Layout;
 pub use crate::rt::System;
-/// Where memory comes from. A program says which one with `#[global_allocator]`.
 #[lang = "global_alloc"]
 pub unsafe trait GlobalAlloc {
     unsafe fn alloc(&self, l: Layout) -> *mut u8;
@@ -18,12 +17,11 @@ impl Layout_ {
     pub const fn from_size_align(size: usize, align: usize) -> Result<Layout, LayoutError> { if align.is_power_of_two() && size <= isize::MAX as usize - (align - 1) { Ok(Layout_ { size, align }) } else { Err(LayoutError) } }
     #[inline] pub const unsafe fn from_size_align_unchecked(size: usize, align: usize) -> Layout { Layout_ { size, align } }
     pub fn array<T>(n: usize) -> Result<Layout, LayoutError> { match crate::mem::size_of::<T>().checked_mul(n) { Some(s) => Layout::from_size_align(s, crate::mem::align_of::<T>()), None => Err(LayoutError) } }
-    #[inline] /// Never more than half of all addresses: whoever made it had to see to that.
+    // WHY: whoever made it had to see to that, with `from_size_align` or as unsafe code.
     #[inline] pub const fn size(&self) -> usize { crate::rt::assume(|| self.size <= isize::MAX as usize); self.size }
     #[inline] pub const fn align(&self) -> usize { self.align }
 }
 extern "frde" {
-    // The compiler sends these to the allocator that the program chose.
     fn the_alloc(size: usize, align: usize) -> *mut u8;
     fn the_alloc_zeroed(size: usize, align: usize) -> *mut u8;
     fn the_dealloc(p: *mut u8, size: usize, align: usize);
@@ -38,13 +36,11 @@ extern "frde" {
 #[cold]
 #[inline(never)]
 pub fn handle_alloc_error(l: Layout) -> ! { panic!("memory allocation of {} bytes failed", l.size) }
-/// More was asked for than there can ever be.
 #[cold]
 #[lang = "no_room"]
 #[inline(never)]
 pub(crate) fn no_room() -> ! { panic!("capacity overflow") }
-/// Memory for this, or an end to the program. Nothing takes no memory.
 #[inline]
-pub(crate) unsafe fn must(l: Layout) -> *mut u8 { if l.size == 0 { return l.align as *mut u8 } let p = alloc(l); if p.is_null() { handle_alloc_error(l) } p }
+pub(crate) unsafe fn alloc_or_stop(l: Layout) -> *mut u8 { if l.size == 0 { return l.align as *mut u8 } let p = alloc(l); if p.is_null() { handle_alloc_error(l) } p }
 #[inline]
 pub(crate) unsafe fn free(p: *mut u8, l: Layout) { if l.size != 0 { dealloc(p, l) } }

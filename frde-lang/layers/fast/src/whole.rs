@@ -2,7 +2,7 @@ use crate::{spans::*, *};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum PutIn {
-    Of(Of),
+    Of(SaidOfNumber),
     Param(Gid, u32),
     Ret(Gid, bool),
 }
@@ -15,11 +15,11 @@ pub struct Whole {
 pub struct WholeSeenFrom<'a> {
     pub whole: &'a Whole,
     pub me: Gid,
-    pub always: &'a dyn Fn(Of) -> Option<Span>,
+    pub always: &'a dyn Fn(SaidOfNumber) -> Option<Span>,
 }
 impl Facts for WholeSeenFrom<'_> {
-    fn of(&self, o: Of, t: T) -> Span {
-        if o == Of::NO || t.is_float() {
+    fn of(&self, o: SaidOfNumber, t: T) -> Span {
+        if o == SaidOfNumber::NOTHING || t.is_float() {
             return Span::all(t);
         }
         match (self.always)(o) {
@@ -40,7 +40,7 @@ impl Facts for WholeSeenFrom<'_> {
 #[derive(Default)]
 pub struct Told {
     params: Vec<Span>,
-    ofs: Map<Of, Span>,
+    ofs: Map<SaidOfNumber, Span>,
     rets: Map<Gid, [Span; 2]>,
     pub every_answer: Vec<Option<Span>>,
 }
@@ -52,7 +52,7 @@ impl Told {
             to.params.push(s);
             to.every_answer.push(Some(s));
         }
-        for i in f.all.iter().filter(|i| i.of != Of::NO) {
+        for i in f.all.iter().filter(|i| i.of != SaidOfNumber::NOTHING) {
             if let std::collections::hash_map::Entry::Vacant(e) = to.ofs.entry(i.of) {
                 let any_type_of_whole_number = T::I64;
                 let s = by.of(i.of, any_type_of_whole_number);
@@ -76,7 +76,7 @@ impl Told {
     }
 }
 impl Facts for Told {
-    fn of(&self, o: Of, t: T) -> Span {
+    fn of(&self, o: SaidOfNumber, t: T) -> Span {
         self.ofs.get(&o).filter(|_| !t.is_float()).copied().unwrap_or(Span::all(t))
     }
     fn param(&self, i: usize, t: T) -> Span {
@@ -92,8 +92,8 @@ impl Facts for Told {
 pub struct Start<'a> {
     pub all: &'a [(Gid, &'a Func)],
     pub called_by_anybody: &'a Set<Gid>,
-    pub always: &'a (dyn Fn(Of) -> Option<Span> + Sync),
-    pub before_it_runs: &'a (dyn Fn(Of) -> Option<Span> + Sync),
+    pub always: &'a (dyn Fn(SaidOfNumber) -> Option<Span> + Sync),
+    pub before_it_runs: &'a (dyn Fn(SaidOfNumber) -> Option<Span> + Sync),
 }
 impl Whole {
     fn at(&self, s: PutIn) -> Span {
@@ -116,7 +116,7 @@ impl Whole {
             };
             for v in f.blocks[0].params.iter().chain(f.blocks.iter().flat_map(|b| &b.all)) {
                 let x = f.all[*v as usize];
-                if x.of != Of::NO {
+                if x.of != SaidOfNumber::NOTHING {
                     ask(PutIn::Of(x.of));
                 }
                 match x.op {
@@ -134,12 +134,12 @@ impl Whole {
             }
         }
         for (_, f) in s.all {
-            for x in f.all.iter().filter(|x| x.of != Of::NO) {
-                let read_but_never_written = w.all.entry(PutIn::Of(x.of));
-                read_but_never_written.or_insert_with(|| ((s.before_it_runs)(x.of).unwrap_or(Span::all(x.t)), x.t));
+            for x in f.all.iter().filter(|x| x.of != SaidOfNumber::NOTHING) {
+                let also_if_nobody_writes_it = w.all.entry(PutIn::Of(x.of));
+                also_if_nobody_writes_it.or_insert_with(|| ((s.before_it_runs)(x.of).unwrap_or(Span::all(x.t)), x.t));
             }
         }
-        let overs = each(s.all, |x| Over::new(x.1));
+        let overs = each(s.all, |x| Dominators::new(x.1));
         let mut puts_when_last_gone_through: Vec<Vec<(PutIn, Span, T)>> = vec![vec![]; s.all.len()];
         let mut reached: Vec<bool> = s.all.iter().map(|x| s.called_by_anybody.contains(&x.0)).collect();
         let mut todo: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
@@ -219,7 +219,7 @@ impl Whole {
         }
         w
     }
-    fn puts_and_calls(&self, s: &Start, i: u32, over: &Over) -> (Vec<(PutIn, Span, T)>, Vec<Gid>) {
+    fn puts_and_calls(&self, s: &Start, i: u32, over: &Dominators) -> (Vec<(PutIn, Span, T)>, Vec<Gid>) {
         let (me, f) = s.all[i as usize];
         let (mut got, mut called): (Map<PutIn, (Span, T)>, Vec<Gid>) = Default::default();
         let mut put = |x: PutIn, n: Span, t: T| {
@@ -243,7 +243,7 @@ impl Whole {
         });
         (got.into_iter().map(|(x, (n, t))| (x, n, t)).collect(), called)
     }
-    pub fn what_names_stand_for(&self) -> Vec<(Of, Span, T)> {
+    pub fn what_names_stand_for(&self) -> Vec<(SaidOfNumber, Span, T)> {
         self.all.iter().filter_map(|(x, (s, t))| if let PutIn::Of(o) = x { Some((*o, *s, *t)) } else { None }).collect()
     }
 }

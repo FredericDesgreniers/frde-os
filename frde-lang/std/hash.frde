@@ -40,7 +40,7 @@ impl<H> Default for BuildHasherDefault<H> { fn default() -> Self { Self::new() }
 impl<H> Clone for BuildHasherDefault<H> { fn clone(&self) -> Self { Self::new() } }
 impl<H: Hasher + Default> BuildHasher for BuildHasherDefault<H> { type Hasher = H; #[inline] fn build_hasher(&self) -> H { H::default() } }
 
-/// SipHash 1-3, which keys that were made to collide can't slow down, as long as its own key is secret.
+// WHY: SipHash 1-3, because keys that were made to collide can't slow it down as long as its own key is secret.
 #[derive(Clone)]
 pub struct DefaultHasher { v0: u64, v1: u64, v2: u64, v3: u64, tail: u64, filled: u32, len: u64 }
 impl DefaultHasher {
@@ -87,16 +87,14 @@ impl Hasher for DefaultHasher {
         s.v0 ^ s.v1 ^ s.v2 ^ s.v3
     }
 }
-/// A key of its own for each map.
 #[derive(Clone)]
 pub struct RandomState { a: u64, b: u64 }
 impl RandomState { pub fn new() -> Self { static NEXT: crate::sync::atomic::AtomicU64 = crate::sync::atomic::AtomicU64::new(0); let n = NEXT.fetch_add(1, crate::sync::atomic::Ordering::Relaxed); let seed = crate::arch::cycles(); RandomState { a: seed ^ n.wrapping_mul(0x9e3779b97f4a7c15), b: seed.rotate_left(32).wrapping_add(n) } } }
 impl Default for RandomState { fn default() -> Self { Self::new() } }
 impl BuildHasher for RandomState { type Hasher = DefaultHasher; #[inline] fn build_hasher(&self) -> DefaultHasher { DefaultHasher::with_keys(self.a, self.b) } }
 
-/// What the `hashbrown` library uses: one multiplication for each word, of which both halves are folded together. Each map
-/// has a key of its own, but someone who can see how long things take could still make keys that collide. Where those come
-/// from outside, `RandomState` is the one to use.
+// WHY: quicker than `DefaultHasher`, but someone who can see how long things take could make keys that collide. Where those
+// come from outside, `RandomState` is the one to use.
 #[derive(Clone)]
 pub struct QuickHasher { at: u64, key: u64 }
 #[inline]

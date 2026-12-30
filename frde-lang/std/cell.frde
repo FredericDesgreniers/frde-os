@@ -1,5 +1,4 @@
 use crate::{fmt, mem, ops::{Deref, DerefMut}, cmp::Ordering};
-/// The only place from which something can be changed through a reference that is shared.
 #[lang = "unsafe_cell"]
 pub struct UnsafeCell<T: ?Sized> { v: T }
 impl<T: ?Sized> !Sync for UnsafeCell<T> {}
@@ -24,7 +23,6 @@ impl<T: Default> Default for Cell<T> { fn default() -> Self { Cell::new(T::defau
 impl<T: Copy + PartialEq> PartialEq for Cell<T> { fn eq(&self, o: &Self) -> bool { self.get() == o.get() } }
 impl<T: Copy + fmt::Debug> fmt::Debug for Cell<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }
 
-/// Checks while it runs that nobody else looks at what is being changed.
 pub struct RefCell<T: ?Sized> { out: Cell<isize>, v: UnsafeCell<T> }
 impl<T> RefCell<T> {
     #[inline] pub const fn new(v: T) -> Self { RefCell { out: Cell::new(0), v: UnsafeCell::new(v) } }
