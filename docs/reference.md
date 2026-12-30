@@ -284,6 +284,11 @@ ones copy (`crates/app/tests/cost`), which are the same however busy it is. So t
 and neither can use what is in the other. `./os check` enforces the first. For the
 second, `./os review` prints a brief for an agent that didn't write the change.
 
+`./os check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
+at the top of an extension, examples that are tested, and what starts with `// WHY: ` or `// SAFETY: `. The programs in
+`frde-lang/tests` are left alone, because comments are part of what they test. `NOT_YET` in `xtask/src/comments.rs` lists what still has older ones,
+and an entry has to go once its part is done.
+
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
