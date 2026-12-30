@@ -17,60 +17,47 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {lanes::four, prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Told, Whole}};
+pub use {lanes::four, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span}, whole::{WholeSeenFrom, Start, Told, Whole}};
 use whose::Whose;
 
-/// What a function is besides its code, for those who change others that call it.
 #[derive(Clone, Copy)]
 pub enum Means<'a> {
-    /// What it's asked is so. Nobody has to look.
-    Assume,
-    /// What something was before.
-    Old,
-    /// The outside of a function with a contract, as it was written.
-    Door(&'a Func),
+    AlwaysTrue,
+    ValueBefore,
+    OutsideOfContract(&'a Func),
     Other,
 }
-/// What a program has functions for when there is no instruction for it.
 #[derive(Clone, Copy, Debug)]
-pub enum Help {
+pub enum MemoryHelper {
     Move,
     Fill,
     Compare,
 }
-/// What is outside of the function that is looked at.
 pub trait World {
-    /// What is at an address that never changes.
-    fn data(&self, g: Gid) -> Option<&'static Blob>;
+    fn constant_data(&self, g: Gid) -> Option<&'static Blob>;
     fn means(&self, g: Gid) -> Means<'_>;
-    /// The function that does this.
-    fn helper(&self, h: Help) -> Gid;
-    /// Whether this is only called once.
-    fn once(&self, g: Gid) -> bool;
-    /// How it became, if it was made before. Those that don't pass `could_go_in` can be left out.
-    fn done(&self, g: Gid) -> Option<&Func>;
-    /// What calling it does, if it was made before.
+    fn helper(&self, h: MemoryHelper) -> Gid;
+    fn called_only_once(&self, g: Gid) -> bool;
+    fn body_to_inline(&self, g: Gid) -> Option<&Func>;
     fn does(&self, g: Gid) -> Option<Does> {
-        self.done(g).map(|f| f.does)
+        self.body_to_inline(g).map(|f| f.does)
     }
-    /// What the numbers of this function can be, if someone looked at the whole program.
-    fn facts(&self) -> Option<&dyn Facts> {
+    fn whole_program_facts(&self) -> Option<&dyn Facts> {
         None
     }
 }
 
-fn look(new: &[V], mut v: V) -> V {
-    while new[v as usize] != NONE {
-        v = new[v as usize];
+fn look(instead: &[V], mut v: V) -> V {
+    while instead[v as usize] != NONE {
+        v = instead[v as usize];
     }
     v
 }
-/// What a number can be at most, if that's easy to see.
-fn at_most(f: &Func, below: &dyn Fn(V) -> Option<i64>, v: V, deep: u32) -> Option<i64> {
+fn easy_upper_bound(f: &Func, below: &dyn Fn(V) -> Option<i64>, v: V, deep: u32) -> Option<i64> {
     if deep == 0 {
         return None;
     }
-    let most = |v: V| at_most(f, below, v, deep - 1);
+    let most = |v: V| easy_upper_bound(f, below, v, deep - 1);
     let r = match f.op(v) {
         Op::Int(n) => Some(n),
         Op::Bin(Bin::And, x, y) => match (most(x), most(y)) {
@@ -91,67 +78,73 @@ fn at_most(f: &Func, below: &dyn Fn(V) -> Option<i64>, v: V, deep: u32) -> Optio
     };
     r.filter(|r| (0..1 << 40).contains(r))
 }
-/// An address as a place after another one: which one, and how far at least and at most.
-fn reach(f: &Func, below: &dyn Fn(V) -> Option<i64>, mut v: V) -> (V, i64, i64) {
-    let (mut low, mut high) = (0, 0);
+#[derive(Clone, Copy)]
+struct PlaceAfter {
+    base: V,
+    least: i64,
+    most: i64,
+}
+fn place_after(f: &Func, below: &dyn Fn(V) -> Option<i64>, mut v: V) -> PlaceAfter {
+    let (mut least, mut most) = (0, 0);
     while let Op::Bin(Bin::Add, a, x) = f.op(v) {
         if let Some(n) = f.as_int(x) {
-            (low, high) = (low + n, high + n);
-        } else if let Some(n) = at_most(f, below, x, 5) {
-            high += n;
+            (least, most) = (least + n, most + n);
+        } else if let Some(n) = easy_upper_bound(f, below, x, 5) {
+            most += n;
         } else {
             break;
         }
         v = a;
     }
-    (v, low, high)
+    PlaceAfter { base: v, least, most }
 }
 struct Mem {
     all: Vec<(V, i32, T, V)>,
 }
 const MOST_KNOWN: usize = 32;
 impl Mem {
-    /// Forget what can be different after this was written.
-    fn wrote(&mut self, f: &Func, whose: &Whose, below: &dyn Fn(V) -> Option<i64>, p: V, off: i32, size: u64) {
+    fn forget_overwritten(&mut self, f: &Func, whose: &Whose, below: &dyn Fn(V) -> Option<i64>, p: V, off: i32, size: u64) {
         let mine = std::cell::OnceCell::new();
         self.all.retain(|(q, o, t, _)| {
             if *q == p {
                 return *o as i64 + t.size() as i64 <= off as i64 || off as i64 + size as i64 <= *o as i64;
             }
-            whose.strangers(f, p, *q) || {
-                // Another part of the same thing.
-                let (a, from, to) = *mine.get_or_init(|| reach(f, below, p));
-                let (b, start, end) = reach(f, below, *q);
-                a == b && (to + off as i64 + size as i64 <= start + *o as i64 || end + *o as i64 + t.size() as i64 <= from + off as i64)
-            }
+            let another_part_of_the_same = || {
+                let mine: PlaceAfter = *mine.get_or_init(|| place_after(f, below, p));
+                let other = place_after(f, below, *q);
+                mine.base == other.base && (mine.most + off as i64 + size as i64 <= other.least + *o as i64 || other.most + *o as i64 + t.size() as i64 <= mine.least + off as i64)
+            };
+            whose.never_lead_to_the_same(f, p, *q) || another_part_of_the_same()
         });
     }
-    fn called(&mut self, f: &Func, whose: &Whose, i: V) {
-        self.all.retain(|(q, ..)| !whose.hits(f, i, *q));
+    fn forget_what_the_call_may_change(&mut self, f: &Func, whose: &Whose, i: V) {
+        self.all.retain(|(q, ..)| !whose.may_be_changed_by(f, i, *q));
     }
 }
 
-/// Numbers that are known of values from some block on, in one list. Each says where the one before it is that is
-/// about the same value.
-#[derive(Default)]
-struct Notes {
-    last: Vec<u32>,
-    all: Vec<(B, i64, u32)>,
+struct NumberFromBlockOn {
+    from: B,
+    n: i64,
+    one_before_of_same_value: u32,
 }
-impl Notes {
-    fn add(&mut self, v: V, b: B, n: i64) {
-        if self.last.len() <= v as usize {
-            self.last.resize(v as usize + 1, NONE);
+#[derive(Default)]
+struct NumbersFromBlockOn {
+    newest_of_value: Vec<u32>,
+    all: Vec<NumberFromBlockOn>,
+}
+impl NumbersFromBlockOn {
+    fn add(&mut self, v: V, from: B, n: i64) {
+        if self.newest_of_value.len() <= v as usize {
+            self.newest_of_value.resize(v as usize + 1, NONE);
         }
-        let last = std::mem::replace(&mut self.last[v as usize], self.all.len() as u32);
-        self.all.push((b, n, last));
+        let one_before_of_same_value = std::mem::replace(&mut self.newest_of_value[v as usize], self.all.len() as u32);
+        self.all.push(NumberFromBlockOn { from, n, one_before_of_same_value });
     }
-    /// Those that are so in this block, the newest first.
-    fn of<'a>(&'a self, over: &'a Over, v: V, b: B) -> impl Iterator<Item = i64> + 'a {
-        let mut at = self.last.get(v as usize).copied().unwrap_or(NONE);
+    fn newest_first<'a>(&'a self, over: &'a Over, v: V, b: B) -> impl Iterator<Item = i64> + 'a {
+        let mut at = self.newest_of_value.get(v as usize).copied().unwrap_or(NONE);
         std::iter::from_fn(move || {
-            while let Some((from, n, next)) = self.all.get(at as usize) {
-                at = *next;
+            while let Some(NumberFromBlockOn { from, n, one_before_of_same_value }) = self.all.get(at as usize) {
+                at = *one_before_of_same_value;
                 if over.over(*from, b) {
                     return Some(*n);
                 }
@@ -160,8 +153,7 @@ impl Notes {
         })
     }
 }
-/// All that makes two steps come to the same, as two numbers. Where it is in the source isn't a part of it.
-fn key(op: Op, t: T) -> (u64, u64) {
+fn key_of_result(op: Op, t: T) -> (u64, u64) {
     let two = |x: u32, y: u32| (x as u64) << 32 | y as u64;
     let (kind, how, c, rest) = match op {
         Op::Int(n) => (0, 0, 0, n as u64),
@@ -177,21 +169,19 @@ fn key(op: Op, t: T) -> (u64, u64) {
         Op::Conv(c, x) => (7, c as u8, 0, two(x, 0)),
         Op::Cmp(c, x, y) => (8, c as u8, 0, two(x, y)),
         Op::Select(c, x, y) => (9, 0, c, two(x, y)),
-        Op::Over(b, s, x, y, _) => (10 + s as u8, b as u8, 0, two(x, y)),
+        Op::Over(b, s, x, y, _place_in_source) => (10 + s as u8, b as u8, 0, two(x, y)),
         Op::Spills(b, s, x, y) => (12 + s as u8, b as u8, 0, two(x, y)),
-        Op::Bound(x, y, _) => (14, 0, 0, two(x, y)),
+        Op::Bound(x, y, _place_in_source) => (14, 0, 0, two(x, y)),
         _ => unreachable!(),
     };
     ((kind as u64) << 48 | (how as u64) << 40 | (t as u64) << 32 | c as u64, rest)
 }
-/// Which step came to the same before, and in which block. It has room for as many as it's made for.
 struct Seen(Vec<((u64, u64), V, B)>);
 impl Seen {
-    fn new(most: usize) -> Seen {
+    fn with_room_for(most: usize) -> Seen {
         Seen(vec![((0, 0), NONE, 0); (most * 2 + 1).next_power_of_two()])
     }
-    /// Where this is, or would be.
-    fn at(&self, k: (u64, u64)) -> usize {
+    fn where_it_is_or_would_be(&self, k: (u64, u64)) -> usize {
         let most = self.0.len() - 1;
         let h = (k.0 ^ k.0 >> 29 ^ k.1.wrapping_mul(0x517c_c1b7_2722_0a95)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut i = (h >> 32) as usize & most;
@@ -201,25 +191,22 @@ impl Seen {
         i
     }
     fn place(&mut self, k: (u64, u64)) -> &mut ((u64, u64), V, B) {
-        let i = self.at(k);
+        let i = self.where_it_is_or_would_be(k);
         &mut self.0[i]
     }
     fn get(&self, op: Op, t: T) -> Option<(V, B)> {
-        let x = self.0[self.at(key(op, t))];
+        let x = self.0[self.where_it_is_or_would_be(key_of_result(op, t))];
         (x.1 != NONE).then_some((x.1, x.2))
     }
 }
-/// Gives the values that a block uses other names.
-fn rename(f: &mut Func, b: B, to: &mut dyn FnMut(&mut V)) {
+fn replace_values(f: &mut Func, b: B, to: &mut dyn FnMut(&mut V)) {
     let all = std::mem::take(&mut f.blocks[b as usize].all);
     all.iter().for_each(|i| f.change(*i, to));
     f.blocks[b as usize].all = all;
     f.blocks[b as usize].end.change(to);
 }
 
-/// One round over all of it. Says whether another one may find more.
-fn round(f: &mut Func, w: &dyn World) -> bool {
-    // A choice between less, the same and more is made by comparing.
+fn choose_of_three_by_comparing(f: &mut Func) {
     for b in 0..f.blocks.len() {
         let End::Switch(c, l, d) = &f.blocks[b].end else { continue };
         let Some((p, q, signed)) = f.three(*c) else { continue };
@@ -233,7 +220,8 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
         f.blocks[b].all.push(x);
         f.blocks[b].end = End::If(x, less, To::new(n));
     }
-    // What is copied in one go is a number like any other.
+}
+fn load_and_store_what_fits_in_a_number(f: &mut Func) {
     for b in 0..f.blocks.len() {
         let whole = |f: &Func, i: V| match f.op(i) {
             Op::Copy(p, q, n @ (1 | 2 | 4 | 8)) => Some((p, q, n)),
@@ -253,10 +241,9 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             f.blocks[b].all = new;
         }
     }
-    let over = Over::new(f);
-    let n = f.blocks.len();
-    // Whether something is written while anything is known of what is in memory.
-    let (mut steps, mut asks, mut known) = (0, false, vec![false; n]);
+}
+fn steps_and_whether_known_memory_is_written(f: &Func, over: &Over) -> (usize, bool) {
+    let (mut steps, mut writes, mut known) = (0, false, vec![false; f.blocks.len()]);
     for b in &over.order {
         let mut some = matches!(over.before[*b as usize][..], [q] if known[q as usize]);
         let all = &f.blocks[*b as usize].all;
@@ -265,29 +252,34 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             match f.op(*i) {
                 Op::Load(..) => some = true,
                 Op::Store(..) => {
-                    asks |= some;
+                    writes |= some;
                     some = true;
                 }
-                Op::Copy(..) | Op::Fill(..) | Op::Move(..) | Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => asks |= some,
+                Op::Copy(..) | Op::Fill(..) | Op::Move(..) | Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => writes |= some,
                 _ => {}
             }
         }
         known[*b as usize] = some;
     }
-    // Without a way back, new values are known to all that need them in the same round. Another one can
-    // only find more if the ways changed.
-    let mut turned = false;
-    let whose = if asks { Whose::new(f, &over.order) } else { Whose::nobody() };
-    // What has been shown to be at most this, and from where on.
-    let mut under = Notes::default();
+    (steps, writes)
+}
+
+fn round(f: &mut Func, w: &dyn World) -> bool {
+    choose_of_three_by_comparing(f);
+    load_and_store_what_fits_in_a_number(f);
+    let over = Over::new(f);
+    let n = f.blocks.len();
+    let (steps, asks) = steps_and_whether_known_memory_is_written(f, &over);
+    let mut ways_changed = false;
+    let whose = if asks { Whose::new(f, &over.order) } else { Whose::if_nobody_asks() };
+    let mut is_at_most = NumbersFromBlockOn::default();
     let mut new: Vec<V> = vec![NONE; f.all.len()];
-    // What is the same everywhere only has to be there once.
     f.known.clear();
-    let mut floats = Seen::new(f.all.iter().filter(|i| i.op.floats()).count());
+    let mut floats = Seen::with_room_for(f.all.iter().filter(|i| i.op.floats()).count());
     for v in 0..f.all.len() {
         let Ins { op, t, .. } = f.all[v];
         if op.floats() {
-            let k = key(op, t);
+            let k = key_of_result(op, t);
             let x = floats.place(k);
             if x.1 != NONE {
                 new[v] = x.1;
@@ -299,44 +291,41 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             }
         }
     }
-    let mut seen = Seen::new(steps);
-    // What a value is in a block and below it.
-    let mut facts = Notes::default();
+    let mut seen = Seen::with_room_for(steps);
+    let mut facts = NumbersFromBlockOn::default();
     let mut mem: Vec<Option<Mem>> = (0..n).map(|_| None).collect();
     let mut more = false;
-    let fact = |facts: &Notes, v: V, b: B| facts.of(&over, v, b).next();
+    let fact = |facts: &NumbersFromBlockOn, v: V, b: B| facts.newest_first(&over, v, b).next();
     for b in &over.order {
         let b = *b;
-        // A parameter that is the same on every way isn't needed.
         let before = &over.before[b as usize];
-        // A loop that nothing leads into any more would only be told about itself.
+        // WHY: A loop that nothing leads into any more would only be told about itself.
         let from_outside = || before.iter().any(|q| !over.over(b, *q) && f.blocks[*q as usize].end.targets().any(|t| t.b == b));
         if b != 0 && !f.blocks[b as usize].params.is_empty() && from_outside() {
             let params = f.blocks[b as usize].params.clone();
             for (k, p) in params.iter().enumerate() {
-                let mut same = NONE;
+                let mut same_on_every_way = NONE;
                 let mut several = false;
                 for q in before {
                     for t in f.blocks[*q as usize].end.targets().filter(|t| t.b == b) {
                         let v = look(&new, t.args[k]);
                         let same_int = |a: V, b: V| f.all[a as usize].t == f.all[b as usize].t && f.op(a).floats() && f.op(a) == f.op(b);
-                        if v == *p || v == same || same != NONE && same_int(v, same) {
+                        if v == *p || v == same_on_every_way || same_on_every_way != NONE && same_int(v, same_on_every_way) {
                             continue;
                         }
-                        several |= same != NONE;
-                        same = v;
+                        several |= same_on_every_way != NONE;
+                        same_on_every_way = v;
                     }
                 }
-                if !several && same != NONE {
-                    new[*p as usize] = same;
+                if !several && same_on_every_way != NONE {
+                    new[*p as usize] = same_on_every_way;
                     more = true;
                 }
             }
         }
-        if let [q] = before[..] {
-            // What was tested on the only way here is known.
+        if let [only_way_here] = before[..] {
             let mut learn = |v: V, n: i64| facts.add(v, b, n);
-            match &f.blocks[q as usize].end {
+            match &f.blocks[only_way_here as usize].end {
                 End::If(c, x, y) if x.b != y.b => {
                     let yes = x.b == b;
                     learn(*c, yes as i64);
@@ -356,7 +345,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                 }
                 _ => {}
             }
-            mem[b as usize] = mem[q as usize].as_ref().filter(|m| !m.all.is_empty()).map(|m| Mem { all: m.all.clone() });
+            mem[b as usize] = mem[only_way_here as usize].as_ref().filter(|m| !m.all.is_empty()).map(|m| Mem { all: m.all.clone() });
         }
         let mut m = mem[b as usize].take().unwrap_or(Mem { all: vec![] });
         let old = std::mem::take(&mut f.blocks[b as usize].all);
@@ -365,7 +354,6 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             f.change(i, &mut |v| *v = look(&new, *v));
             let t = f.t(i);
             let mut op = f.op(i);
-            // What a test says is known if the same was tested before.
             match &mut op {
                 Op::Check(c, ..) | Op::Select(c, ..) => {
                     if let Some(n) = fact(&facts, *c, b) {
@@ -395,10 +383,9 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                         more = true;
                         continue;
                     }
-                    // From one of two places that were both read before.
                     if let Op::Select(k, a, b) = f.op(p) {
-                        let there = |p: V| m.all.iter().find(|k| (k.0, k.1) == (p, o) && k.2 == t).map(|k| look(&new, k.3));
-                        if let (Some(a), Some(b)) = (there(a), there(b)) {
+                        let read_before = |p: V| m.all.iter().find(|k| (k.0, k.1) == (p, o) && k.2 == t).map(|k| look(&new, k.3));
+                        if let (Some(a), Some(b)) = (read_before(a), read_before(b)) {
                             if !t.is_float() {
                                 f.all[i as usize].op = Op::Select(k, a, b);
                                 more = true;
@@ -408,7 +395,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                         }
                     }
                     if let Op::Global(g, go) = f.op(p) {
-                        if let Some(v) = constant(f, w, g, go as i64 + o as i64, t) {
+                        if let Some(v) = read_constant(f, w, g, go as i64 + o as i64, t) {
                             new.resize(f.all.len(), NONE);
                             new[i as usize] = v;
                             more = true;
@@ -424,44 +411,38 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     if m.all.contains(&(p, o, vt, v)) {
                         continue;
                     }
-                    m.wrote(f, &whose, &|v| under.of(&over, v, b).min(), p, o, vt.size());
+                    m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, o, vt.size());
                     if m.all.len() < MOST_KNOWN {
                         m.all.push((p, o, vt, v));
                     }
                 }
-                Op::Copy(p, _, n) => m.wrote(f, &whose, &|v| under.of(&over, v, b).min(), p, 0, n as u64),
+                Op::Copy(p, _, n) => m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, 0, n as u64),
                 Op::Fill(p, _, n) | Op::Move(p, _, n) => {
                     let n = f.as_int(n).map_or(1 << 40, |n| n as u64);
-                    m.wrote(f, &whose, &|v| under.of(&over, v, b).min(), p, 0, n)
+                    m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, 0, n)
                 }
-                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.called(f, &whose, i),
+                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.forget_what_the_call_may_change(f, &whose, i),
                 Op::Bound(x, y, _) => {
                     if let Some(n @ 1..) = f.as_int(y) {
-                        under.add(x, b, n - 1);
+                        is_at_most.add(x, b, n - 1);
                     }
-                    // The same as a test before it.
-                    if let Some((v, d)) = seen.get(Op::Cmp(Cc::LtU, x, y), T::I8) {
-                        if over.over(d, b) && fact(&facts, v, b) == Some(1) {
-                            continue;
-                        }
+                    let same_test = seen.get(Op::Cmp(Cc::LtU, x, y), T::I8);
+                    if same_test.is_some_and(|(v, d)| over.over(d, b) && fact(&facts, v, b) == Some(1)) {
+                        continue;
                     }
-                    let k = key(op, T::No);
+                    let k = key_of_result(op, T::No);
                     let x = seen.place(k);
                     if x.1 != NONE && over.over(x.2, b) {
                         continue;
                     }
                     *x = (k, i, b);
                 }
-                Op::Check(c, ..) => {
-                    // From here on it's not so.
-                    facts.add(c, b, 0);
-                }
+                Op::Check(fails_if, ..) => facts.add(fails_if, b, 0),
                 Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Spills(..) | Op::Over(..) => {
-                    // The opposite may have been tested.
                     if let Op::Cmp(c, x, y) = op {
                         if !f.t(x).is_float() {
-                            let known = seen.get(Op::Cmp(c.not(), x, y), T::I8).filter(|k| over.over(k.1, b)).and_then(|k| fact(&facts, k.0, b));
-                            if let Some(n) = known {
+                            let opposite = seen.get(Op::Cmp(c.not(), x, y), T::I8).filter(|k| over.over(k.1, b)).and_then(|k| fact(&facts, k.0, b));
+                            if let Some(n) = opposite {
                                 let v = f.int(T::I8, (n == 0) as i64);
                                 new.resize(f.all.len(), NONE);
                                 new[i as usize] = v;
@@ -470,7 +451,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                             }
                         }
                     }
-                    let k = key(op, t);
+                    let k = key_of_result(op, t);
                     let x = seen.place(k);
                     if x.1 != NONE && over.over(x.2, b) {
                         new[i as usize] = x.1;
@@ -486,7 +467,6 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
         mem[b as usize] = Some(m);
         let mut end = std::mem::replace(&mut f.blocks[b as usize].end, End::Never);
         end.change(&mut |v| *v = look(&new, *v));
-        // A test of which the result is known.
         if let End::If(c, x, y) = &mut end {
             if let Some(n) = fact(&facts, *c, b) {
                 *c = f.int(T::I8, n);
@@ -494,13 +474,12 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             loop {
                 if let Some(n) = f.as_int(*c) {
                     end = End::Goto(if n != 0 { x.clone() } else { y.clone() });
-                    turned = true;
+                    ways_changed = true;
                     break;
                 }
-                // Turned around, so that nothing has to be turned around while it runs.
                 match f.op(*c) {
-                    Op::Bin(Bin::Xor, v, one) if f.as_int(one) == Some(1) => {
-                        *c = v;
+                    Op::Bin(Bin::Xor, opposite, one) if f.as_int(one) == Some(1) => {
+                        *c = opposite;
                         std::mem::swap(x, y);
                     }
                     Op::Cmp(cc @ (Cc::Eq | Cc::Ne), v, z) if f.as_int(z) == Some(0) && f.is_truth(v) => {
@@ -517,7 +496,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             while let Some((y, g)) = f.under(*c) {
                 *l = std::mem::take(l).into_iter().filter_map(|(n, t)| Some((g(n)?, t))).collect();
                 *c = y;
-                turned = true;
+                ways_changed = true;
             }
         }
         if let End::Switch(c, l, d) = &mut end {
@@ -525,12 +504,12 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             if let Some(n) = known {
                 let to = l.iter().find(|x| x.0 == n).map_or(&*d, |x| &x.1);
                 end = End::Goto(to.clone());
-                turned = true;
+                ways_changed = true;
             } else if let Op::Select(k, x, y) = f.op(*c) {
                 if let (Some(x), Some(y)) = (f.as_int(x), f.as_int(y)) {
                     let to = |n: i64| l.iter().find(|x| x.0 == n).map_or(&*d, |x| &x.1).clone();
                     end = End::If(k, to(x), to(y));
-                    turned = true;
+                    ways_changed = true;
                 }
             } else {
                 l.retain(|x| !same_way(&x.1, d));
@@ -545,23 +524,22 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                 let v = f.add(Op::Cmp(Cc::Eq, *c, n), T::I8);
                 out.push(v);
                 end = End::If(v, to.clone(), d.clone());
-                turned = true;
+                ways_changed = true;
             }
         }
         if let End::If(c, x, y) = &end {
             if x.b == y.b {
                 if same_way(x, y) {
                     end = End::Goto(x.clone());
-                    turned = true;
-                } else if let Some((k, op, t)) = least(f, *c, x, y) {
+                    ways_changed = true;
+                } else if let Some((k, op, t)) = min_or_max_of_fractions(f, *c, x, y) {
                     let v = f.add(op, t);
                     out.push(v);
                     let mut to = x.clone();
                     to.args[k] = v;
                     end = End::Goto(to);
-                    turned = true;
+                    ways_changed = true;
                 } else if x.args.iter().zip(&y.args).filter(|(a, b)| a != b).count() <= 2 && !x.args.iter().any(|v| f.t(*v).is_float()) {
-                    // Both ways end at the same place, so only the values differ.
                     let mut args = vec![];
                     for (p, q) in x.args.iter().zip(&y.args) {
                         let t = f.t(*p);
@@ -576,7 +554,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                         });
                     }
                     end = End::Goto(To { b: x.b, args });
-                    turned = true;
+                    ways_changed = true;
                 }
             }
         }
@@ -584,23 +562,23 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
         f.blocks[b as usize].all = out;
         f.blocks[b as usize].end = end;
     }
-    // Loops lead back to what was looked at before everything was known. If one has two starts, of which one just went
-    // away, what comes around is now what was only made after it was asked for.
+    // WHY: Loops lead back to what was looked at before everything was known. If one has two starts, of which one just
+    // went away, what comes around is now what was only made after it was asked for.
     if over.around {
-        over.order.iter().for_each(|b| rename(f, *b, &mut |v| *v = look(&new, *v)));
+        over.order.iter().for_each(|b| replace_values(f, *b, &mut |v| *v = look(&new, *v)));
     }
-    ways(f) | turned | more && over.around
+    // WHY: Without a way back, new values are known to all that need them in the same round. Then another one can only find
+    // more if the ways changed.
+    shorten_ways(f) | ways_changed | more && over.around
 }
-/// The smaller or the larger one of two fractions.
-fn least(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op, T)> {
+fn min_or_max_of_fractions(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op, T)> {
     let mut differ = (0..x.args.len()).filter(|k| x.args[*k] != y.args[*k]);
     let (Some(k), None) = (differ.next(), differ.next()) else { return None };
     let (Op::Cmp(cc @ (Cc::LtS | Cc::GtS), p, q), a, b) = (f.op(c), x.args[k], y.args[k]) else { return None };
     let less = (cc == Cc::LtS) == ((a, b) == (p, q));
     (f.t(p).is_float() && ((a, b) == (p, q) || (a, b) == (q, p))).then(|| (k, Op::Bin(if less { Bin::Min } else { Bin::Max }, a, b), f.t(p)))
 }
-/// Bits of a fraction that are looked at as a whole number, and then as a fraction again, stay where they are.
-pub fn masks(f: &mut Func) -> bool {
+pub fn mask_fractions_in_place(f: &mut Func) -> bool {
     let mut more = false;
     fn make(f: &mut Func, x: V, t: T, deep: u32, new: &mut Vec<V>) -> Option<(V, bool)> {
         match f.op(x) {
@@ -638,9 +616,8 @@ pub fn masks(f: &mut Func) -> bool {
 fn same_way(a: &To, b: &To) -> bool {
     a.b == b.b && a.args == b.args
 }
-/// A number that never changes.
-fn constant(f: &mut Func, w: &dyn World, g: Gid, at: i64, t: T) -> Option<V> {
-    let b = w.data(g)?;
+fn read_constant(f: &mut Func, w: &dyn World, g: Gid, at: i64, t: T) -> Option<V> {
+    let b = w.constant_data(g)?;
     if at < 0 || at as u64 + t.size() > b.bytes.len() as u64 {
         return None;
     }
@@ -653,30 +630,25 @@ fn constant(f: &mut Func, w: &dyn World, g: Gid, at: i64, t: T) -> Option<V> {
     Some(f.int(t, i64::from_le_bytes(n)))
 }
 
-/// Shorter ways: joins blocks that only follow each other, and goes past those that do nothing.
-fn ways(f: &mut Func) -> bool {
+fn go_past_blocks_that_only_decide(f: &mut Func, order: &[B]) -> bool {
     let mut more = false;
-    let order = f.order();
-    // A block that nothing is done in, except for the test that it ends with.
-    let idle = |f: &Func, n: B| match &f.blocks[n as usize].all[..] {
+    let only_decides = |f: &Func, n: B| match &f.blocks[n as usize].all[..] {
         [] => !matches!(f.blocks[n as usize].end, End::Return(_) | End::Never),
         [i] => matches!(f.op(*i), Op::Cmp(..)) && matches!(f.blocks[n as usize].end, End::If(c, ..) if c == *i),
         _ => false,
     };
-    // How often each value is used, to know which only matter in their own block.
-    let mut used = vec![];
-    let some = order.iter().any(|b| *b != 0 && idle(f, *b));
+    let mut used_at_most = vec![];
+    let some = order.iter().any(|b| *b != 0 && only_decides(f, *b));
     if some {
-        used = vec![0u32; f.all.len()];
-        for b in &order {
+        used_at_most = vec![0u32; f.all.len()];
+        for b in order {
             for i in &f.blocks[*b as usize].all {
-                f.uses(*i, &mut |v| used[v as usize] += 1);
+                f.uses(*i, &mut |v| used_at_most[v as usize] += 1);
             }
-            f.blocks[*b as usize].end.uses(&mut |v| used[v as usize] += 1);
+            f.blocks[*b as usize].end.uses(&mut |v| used_at_most[v as usize] += 1);
         }
     }
-    // For blocks that only decide: how often their parameters are used in them.
-    let own = |f: &Func, b: B, used: &[u32]| {
+    let params_are_only_used_in_it = |f: &Func, b: B, used_at_most: &[u32]| {
         let x = &f.blocks[b as usize];
         if x.params.len() > 8 {
             return false;
@@ -689,14 +661,14 @@ fn ways(f: &mut Func) -> bool {
         };
         x.all.iter().for_each(|i| f.uses(*i, &mut add));
         x.end.uses(&mut add);
-        x.params.iter().zip(count).all(|(p, n)| used[*p as usize] == n)
+        x.params.iter().zip(count).all(|(p, n)| used_at_most[*p as usize] == n)
     };
     for b in order.iter().filter(|_| some) {
         let mut end = std::mem::replace(&mut f.blocks[*b as usize].end, End::Never);
         for t in end.targets_mut() {
             for _ in 0..8 {
                 let n = t.b;
-                if n == *b || !idle(f, n) {
+                if n == *b || !only_decides(f, n) {
                     break;
                 }
                 let x = &f.blocks[n as usize];
@@ -706,7 +678,7 @@ fn ways(f: &mut Func) -> bool {
                     (End::If(c, p, q), test) => {
                         let v = match test {
                             None => f.as_int(put(*c, t)),
-                            Some(i) if i == c && used[*i as usize] == 1 => {
+                            Some(i) if i == c && used_at_most[*i as usize] == 1 => {
                                 let Op::Cmp(cc, p, q) = f.op(*i) else { unreachable!() };
                                 match (f.as_int(put(p, t)), f.as_int(put(q, t))) {
                                     (Some(m), Some(n)) => Some(compare(cc, m, n, f.t(p)) as i64),
@@ -727,16 +699,15 @@ fn ways(f: &mut Func) -> bool {
                     },
                     _ => break,
                 };
-                if next.b == n || !own(f, n, &used) {
+                if next.b == n || !params_are_only_used_in_it(f, n, &used_at_most) {
                     break;
                 }
                 let new = To { b: next.b, args: next.args.iter().map(|v| put(*v, t)).collect() };
-                // The block may still be used by others, so what goes past it is used once more.
                 for v in &new.args {
-                    if *v as usize >= used.len() {
-                        used.resize(f.all.len(), 0);
+                    if *v as usize >= used_at_most.len() {
+                        used_at_most.resize(f.all.len(), 0);
                     }
-                    used[*v as usize] += 1;
+                    used_at_most[*v as usize] += 1;
                 }
                 *t = new;
                 more = true;
@@ -744,18 +715,20 @@ fn ways(f: &mut Func) -> bool {
         }
         f.blocks[*b as usize].end = end;
     }
-    // One after the other.
-    let order = if more { f.order() } else { order };
+    more
+}
+fn join_blocks_that_only_follow_each_other(f: &mut Func, order: Vec<B>) -> bool {
+    let mut more = false;
     let mut new: Map<V, V> = Map::default();
-    let mut ins = vec![0u32; f.blocks.len()];
-    ins[0] = 1;
+    let mut ways_in = vec![0u32; f.blocks.len()];
+    ways_in[0] = 1;
     for b in &order {
-        f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
+        f.blocks[*b as usize].end.targets().for_each(|t| ways_in[t.b as usize] += 1);
     }
     for b in order {
         while let End::Goto(t) = &f.blocks[b as usize].end {
             let n = t.b;
-            if n == b || ins[n as usize] != 1 {
+            if n == b || ways_in[n as usize] != 1 {
                 break;
             }
             let args = t.args.clone();
@@ -775,27 +748,31 @@ fn ways(f: &mut Func) -> bool {
                 *v = *w;
             }
         };
-        f.order().into_iter().for_each(|b| rename(f, b, &mut |v| look(v)));
+        f.order().into_iter().for_each(|b| replace_values(f, b, &mut |v| look(v)));
     }
     more
 }
+fn shorten_ways(f: &mut Func) -> bool {
+    let order = f.order();
+    let more = go_past_blocks_that_only_decide(f, &order);
+    let order = if more { f.order() } else { order };
+    join_blocks_that_only_follow_each_other(f, order) | more
+}
 
-/// Leaves out what nobody uses.
-fn sweep(f: &mut Func) {
+fn drop_unused(f: &mut Func) {
     let order = f.order();
     let before = Before::new(f, &order);
     let mut live = vec![false; f.all.len()];
     let mut home: Vec<(B, u32)> = vec![(NONE, 0); f.all.len()];
     let mut todo: Vec<V> = vec![];
-    // What is written to a slot only matters if something that matters looks at it.
-    let into = |i: V| match f.op(i) {
+    let slot_written_to = |i: V| match f.op(i) {
         Op::Store(p, ..) | Op::Copy(p, ..) | Op::Fill(p, ..) => match f.op(p) {
             Op::Slot(s, _) => Some(s as usize),
             _ => None,
         },
         _ => None,
     };
-    let mut writes: Vec<Vec<V>> = vec![vec![]; f.slots.len()];
+    let mut writes_that_matter_once_it_is_looked_at: Vec<Vec<V>> = vec![vec![]; f.slots.len()];
     let mut mark = |v: V, todo: &mut Vec<V>| {
         if !std::mem::replace(&mut live[v as usize], true) {
             todo.push(v);
@@ -807,8 +784,8 @@ fn sweep(f: &mut Func) {
             home[*p as usize] = (*b, i as u32);
         }
         for i in &x.all {
-            if let Some(s) = into(*i) {
-                writes[s].push(*i);
+            if let Some(s) = slot_written_to(*i) {
+                writes_that_matter_once_it_is_looked_at[s].push(*i);
             } else if !f.op(*i).pure() {
                 mark(*i, &mut todo);
             }
@@ -827,11 +804,10 @@ fn sweep(f: &mut Func) {
             }
         }
         if let Op::Slot(s, _) = f.op(v) {
-            std::mem::take(&mut writes[s as usize]).into_iter().for_each(|w| mark(w, &mut todo));
+            std::mem::take(&mut writes_that_matter_once_it_is_looked_at[s as usize]).into_iter().for_each(|w| mark(w, &mut todo));
         }
-        // Where something is written to isn't looked at.
-        let mut to = into(v).is_some();
-        f.uses(v, &mut |u| if !std::mem::take(&mut to) { mark(u, &mut todo) });
+        let mut is_address_written_to = slot_written_to(v).is_some();
+        f.uses(v, &mut |u| if !std::mem::take(&mut is_address_written_to) { mark(u, &mut todo) });
     }
     for b in &order {
         let mut x = std::mem::replace(&mut f.blocks[*b as usize], Block { params: vec![], all: vec![], end: End::Never, cold: false });
@@ -861,29 +837,39 @@ fn sweep(f: &mut Func) {
         }
     }
 }
-/// Blocks that always end in a panic are put aside, and those that hardly ever run if that is wanted too.
-fn chill(f: &mut Func, rare: bool) {
+fn mark_cold(f: &mut Func, also_what_is_rare: bool) {
     let order = f.order();
     for b in order.iter().rev() {
         let x = &f.blocks[*b as usize];
         let cold = match &x.end {
             End::Never => true,
             e => e.targets().count() > 0 && e.targets().all(|t| f.blocks[t.b as usize].cold),
-        } || rare && x.all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].does.rare));
+        } || also_what_is_rare && x.all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].does.rare));
         f.blocks[*b as usize].cold = cold && *b != 0;
     }
 }
 
 const SMALL: usize = 40;
-const WANTED: usize = 120;
-/// From here on only what is hardly longer than calling it becomes a part of a function.
-const LARGEST: usize = 12_000;
-const TINY: usize = 6;
-/// Shorter than this, and what is only called once goes there.
-const ONCE: usize = 400;
+const SAVED_BY_NO_ARG_TO_PASS: usize = 2;
+const SAVED_BY_A_KNOWN_ARG: usize = 6;
+const LARGEST_IF_WANTED: usize = 120;
+const LARGE_CALLER: usize = 12_000;
+const HARDLY_LONGER_THAN_THE_CALL: usize = 6;
+const LARGEST_IF_CALLED_ONCE: usize = 400;
 
-/// Numbers that lie next to each other and are compared at the same time are compared as one.
-fn beside(f: &mut Func) -> bool {
+struct Position {
+    in_block: u32,
+    writes_before: u32,
+}
+#[derive(Clone, Copy)]
+struct ReadToCompare {
+    address: V,
+    offset: i32,
+    size: u64,
+    with: V,
+    comparison: V,
+}
+fn compare_neighbours_as_one(f: &mut Func) -> bool {
     let mut uses = vec![0u32; f.all.len()];
     let mut home = vec![NONE; f.all.len()];
     let order = f.order();
@@ -894,13 +880,12 @@ fn beside(f: &mut Func) -> bool {
         x.end.uses(&mut |v| uses[v as usize] += 1);
     }
     let mut more = false;
-    // Where each one is, and how much was written before it.
-    let mut at = vec![(0u32, 0u32); f.all.len()];
+    let mut at: Vec<Position> = f.all.iter().map(|_| Position { in_block: 0, writes_before: 0 }).collect();
     for b in &order {
-        let mut wrote = 0;
+        let mut writes_before = 0;
         for (k, i) in f.blocks[*b as usize].all.iter().enumerate() {
-            at[*i as usize] = (k as u32, wrote);
-            wrote += matches!(f.op(*i), Op::Store(..) | Op::Put(..) | Op::Copy(..) | Op::Move(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::Done(_) | Op::Look(_)) as u32;
+            at[*i as usize] = Position { in_block: k as u32, writes_before };
+            writes_before += matches!(f.op(*i), Op::Store(..) | Op::Put(..) | Op::Copy(..) | Op::Move(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::Done(_) | Op::Look(_)) as u32;
         }
         let ands: Vec<V> = f.blocks[*b as usize].all.iter().rev().copied().filter(|i| matches!(f.op(*i), Op::Bin(Bin::And, x, _) if matches!(f.op(x), Op::Bin(Bin::And, ..) | Op::Cmp(..)))).collect();
         let mut seen: Set<V> = Set::default();
@@ -908,8 +893,7 @@ fn beside(f: &mut Func) -> bool {
             if seen.contains(&top) {
                 continue;
             }
-            // Everything that has to be so.
-            let (mut todo, mut all) = (vec![top], vec![]);
+            let (mut todo, mut all_have_to_be_so) = (vec![top], vec![]);
             while let Some(v) = todo.pop() {
                 if let Op::Bin(Bin::And, x, y) = f.op(v) {
                     if v == top || uses[v as usize] == 1 && home[v as usize] == *b {
@@ -918,113 +902,108 @@ fn beside(f: &mut Func) -> bool {
                         continue;
                     }
                 }
-                all.push(v);
+                all_have_to_be_so.push(v);
             }
-            // Where each comparison reads: the address, the place there, how much, and what it's compared with.
             let read = |f: &Func, v: V| match f.op(v) {
                 Op::Load(p, o) if home[v as usize] == *b && uses[v as usize] == 1 && !f.t(v).is_float() => Some((p, o)),
                 _ => None,
             };
-            let mut parts: Vec<(V, i32, u64, V, V)> = vec![];
-            for v in &all {
+            let mut parts: Vec<ReadToCompare> = vec![];
+            for v in &all_have_to_be_so {
                 if let Op::Cmp(Cc::Eq, x, y) = f.op(*v) {
                     if home[*v as usize] == *b && uses[*v as usize] == 1 {
                         let (x, y) = if read(f, x).is_some() { (x, y) } else { (y, x) };
-                        if let Some((p, o)) = read(f, x) {
-                            parts.push((p, o, f.t(x).size(), y, *v));
+                        if let Some((address, offset)) = read(f, x) {
+                            parts.push(ReadToCompare { address, offset, size: f.t(x).size(), with: y, comparison: *v });
                         }
                     }
                 }
             }
-            parts.sort_by_key(|p| (p.0, p.1));
-            let Some(w) = parts.windows(2).find(|w| {
-                let ((p, o, s, x, _), (q, r, t, y, _)) = (w[0], w[1]);
-                let there = |v: V| at[if let Op::Cmp(_, x, y) = f.op(v) { if read(f, x).is_some() { x } else { y } } else { v } as usize].1;
-                let known = |v: V| f.as_int(v).is_some() || home[v as usize] != *b && home[v as usize] != NONE;
-                p == q && s == t && s < 8 && o as i64 + s as i64 == r as i64 && there(w[0].4) == there(w[1].4)
-                    && match (read(f, x), read(f, y)) {
-                        (Some((p, o)), Some((q, r))) => p == q && o as i64 + s as i64 == r as i64 && at[x as usize].1 == there(w[0].4) && at[y as usize].1 == there(w[0].4),
-                        _ => known(x) && known(y),
+            parts.sort_by_key(|p| (p.address, p.offset));
+            let Some([low, high]) = parts.windows(2).map(|w| [w[0], w[1]]).find(|[low, high]| {
+                let writes_before_read = |v: V| at[if let Op::Cmp(_, x, y) = f.op(v) { if read(f, x).is_some() { x } else { y } } else { v } as usize].writes_before;
+                let known_before = |v: V| f.as_int(v).is_some() || home[v as usize] != *b && home[v as usize] != NONE;
+                let size = low.size as i64;
+                let writes = writes_before_read(low.comparison);
+                low.address == high.address && low.size == high.size && size < 8 && low.offset as i64 + size == high.offset as i64 && writes == writes_before_read(high.comparison)
+                    && match (read(f, low.with), read(f, high.with)) {
+                        (Some((p, o)), Some((q, r))) => p == q && o as i64 + size == r as i64 && at[low.with as usize].writes_before == writes && at[high.with as usize].writes_before == writes,
+                        _ => known_before(low.with) && known_before(high.with),
                     }
-            }).map(|w| [w[0], w[1]]) else { continue };
-            let ((p, o, s, x, c), (_, _, _, y, d)) = (w[0], w[1]);
-            let t = T::int(s * 2);
+            }) else { continue };
+            let (x, y, c, d) = (low.with, high.with, low.comparison, high.comparison);
+            let t = T::int(low.size * 2);
             let mut new = vec![];
             let mut put = |f: &mut Func, mut op: Op, t: T| f.simple(&mut op, t).unwrap_or_else(|| {
                 let v = f.add(op, t);
                 new.push(v);
                 v
             });
-            let one = put(f, Op::Load(p, o), t);
+            let one = put(f, Op::Load(low.address, low.offset), t);
             let other = if let Some((q, r)) = read(f, x) { put(f, Op::Load(q, r), t) } else {
                 let (x, y) = (put(f, Op::Conv(Conv::Zero, x), t), put(f, Op::Conv(Conv::Zero, y), t));
-                let by = f.int(t, s as i64 * 8);
+                let by = f.int(t, low.size as i64 * 8);
                 let y = put(f, Op::Bin(Bin::Shl, y, by), t);
                 put(f, Op::Bin(Bin::Or, x, y), t)
             };
-            // At the last of what is read, where all of it is known to be there.
-            let last = [c, d].into_iter().flat_map(|c| if let Op::Cmp(_, x, y) = f.op(c) { [x, y] } else { [c, c] }).filter(|v| home[*v as usize] == *b).max_by_key(|v| at[*v as usize].0).unwrap();
-            // The one that is needed last asks for both, and the other one doesn't ask anything any more.
+            let after_which_all_of_it_is_there = [c, d].into_iter().flat_map(|c| if let Op::Cmp(_, x, y) = f.op(c) { [x, y] } else { [c, c] }).filter(|v| home[*v as usize] == *b).max_by_key(|v| at[*v as usize].in_block).unwrap();
             let l = std::mem::take(&mut f.blocks[*b as usize].all);
             let user = |f: &Func, c: V| l.iter().position(|i| matches!(f.op(*i), Op::Bin(Bin::And, x, y) if x == c || y == c)).unwrap();
-            let (c, d) = if user(f, c) > user(f, d) { (d, c) } else { (c, d) };
+            let (asked_first, asked_last) = if user(f, c) > user(f, d) { (d, c) } else { (c, d) };
             let sure = f.int(T::I8, 1);
-            f.change(l[user(f, c)], &mut |v| if *v == c { *v = sure });
-            f.all[d as usize].op = Op::Cmp(Cc::Eq, one, other);
+            f.change(l[user(f, asked_first)], &mut |v| if *v == asked_first { *v = sure });
+            f.all[asked_last as usize].op = Op::Cmp(Cc::Eq, one, other);
             let mut l: Vec<V> = l.into_iter().filter(|v| *v != c && *v != d).collect();
-            let k = l.iter().position(|v| *v == last).unwrap() + 1;
-            new.push(d);
+            let k = l.iter().position(|v| *v == after_which_all_of_it_is_there).unwrap() + 1;
+            new.push(asked_last);
             l.splice(k..k, new);
             f.blocks[*b as usize].all = l;
             more = true;
-            // The places have changed.
+            // WHY: `at` isn't right for this block any more.
             break;
         }
     }
     more
 }
 
-/// Comparisons the way the processor does them best. Last of all, because everything before this
-/// looks for them the way `simple` puts them.
-fn ask(f: &mut Func) -> bool {
+fn test_last_if_only_the_end_asks(f: &mut Func, b: usize) {
+    let End::If(c, ..) = f.blocks[b].end else { return };
+    let all = &f.blocks[b].all;
+    let at = all.iter().position(|i| *i == c);
+    let mut asked = false;
+    all.iter().for_each(|i| f.uses(*i, &mut |v| asked |= v == c));
+    if let (Some(k), false, Op::Cmp(Cc::Eq | Cc::Ne, ..)) = (at, asked, f.op(c)) {
+        f.blocks[b].all.remove(k);
+        f.blocks[b].all.push(c);
+    }
+}
+fn compare_as_the_processor_does_best(f: &mut Func) -> bool {
     let mut more = false;
     let order = f.order();
     let mut over = None;
-    let mut moved: Map<(V, i64), (V, B)> = Map::default();
+    let mut counted_on: Map<(V, i64), (V, B)> = Map::default();
     for b in order.into_iter().map(|b| b as usize) {
-        // What only the end of the block wants to know can wait until then.
-        if let End::If(c, ..) = f.blocks[b].end {
-            let all = &f.blocks[b].all;
-            let at = all.iter().position(|i| *i == c);
-            let mut asked = false;
-            all.iter().for_each(|i| f.uses(*i, &mut |v| asked |= v == c));
-            if let (Some(k), false, Op::Cmp(Cc::Eq | Cc::Ne, ..)) = (at, asked, f.op(c)) {
-                f.blocks[b].all.remove(k);
-                f.blocks[b].all.push(c);
-            }
-        }
+        test_last_if_only_the_end_asks(f, b);
         for k in 0..f.blocks[b].all.len() {
             let i = f.blocks[b].all[k];
             match f.op(i) {
                 Op::Bin(Bin::Add, p, n) if f.t(i).size() >= 4 && !f.t(i).is_float() => {
                     if let Some(n) = f.as_int(n) {
-                        moved.entry((p, n)).or_insert((i, b as B));
+                        counted_on.entry((p, n)).or_insert((i, b as B));
                     }
                 }
                 Op::Cmp(c, x, y) => {
                     let t = f.t(x);
-                    // Whether that was the last one is known from counting down to nothing, and then the old number isn't needed.
                     if let (Cc::Eq | Cc::Ne, Some(n)) = (c, f.as_int(y)) {
-                        if let (true, Some((v, _))) = (n != 0, moved.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.get_or_insert_with(|| Over::new(f)).over(m.1, b as B))) {
+                        if let (true, Some((counted_down, _))) = (n != 0, counted_on.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.get_or_insert_with(|| Over::new(f)).over(m.1, b as B))) {
                             let zero = f.int(t, 0);
-                            f.all[i as usize].op = Op::Cmp(c, *v, zero);
+                            f.all[i as usize].op = Op::Cmp(c, *counted_down, zero);
                             more = true;
                             continue;
                         }
                     }
-                    // Without making both wider first.
-                    let Op::Conv(Conv::Zero, p) = f.op(x) else { continue };
-                    let u = f.t(p);
+                    let Op::Conv(Conv::Zero, not_widened) = f.op(x) else { continue };
+                    let u = f.t(not_widened);
                     let q = match (f.op(y), f.as_int(y)) {
                         (Op::Conv(Conv::Zero, q), _) if f.t(q) == u => q,
                         (_, Some(n)) if cut(n, t) == cut(n, u) => f.int(u, sign(n, u)),
@@ -1037,7 +1016,7 @@ fn ask(f: &mut Func) -> bool {
                         Cc::GeS => Cc::GeU,
                         c => c,
                     };
-                    f.all[i as usize].op = Op::Cmp(c, p, q);
+                    f.all[i as usize].op = Op::Cmp(c, not_widened, q);
                     more = true;
                 }
                 _ => {}
@@ -1048,8 +1027,7 @@ fn ask(f: &mut Func) -> bool {
 }
 
 thread_local! {
-    /// Whether to show every step of what is being optimised, for whoever looks for a mistake here.
-    pub static TRACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static SHOW_EVERY_STEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 thread_local!(static LAST: std::cell::RefCell<Option<Func>> = const { std::cell::RefCell::new(None) });
 fn trace(what: &str, f: &Func) {
@@ -1059,19 +1037,17 @@ fn trace(what: &str, f: &Func) {
         }
         LAST.set(Some(f.clone()));
     }
-    if TRACE.get() {
+    if SHOW_EVERY_STEP.get() {
         eprintln!("---- {what}\n{f}");
     }
 }
-/// Whether any way leads back to where it was before.
-fn goes_around(f: &Func) -> bool {
+fn has_loop(f: &Func) -> bool {
     let mut seen = vec![false; f.blocks.len()];
     f.order().iter().any(|b| {
         seen[*b as usize] = true;
         f.blocks[*b as usize].end.targets().any(|t| seen[t.b as usize])
     })
 }
-/// Makes a function as good as it gets. `done` has those that it calls, if they were made before.
 pub fn optimise(raw: Func, w: &dyn World) -> Func {
     let mut f = raw;
     for c in &mut f.calls {
@@ -1083,147 +1059,149 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     inline(&mut f, w);
     work(f, w)
 }
-/// Goes on with a function that was done, now that `facts` can tell more.
-pub fn again(f: &Func, w: &dyn World) -> Func {
+fn forget_which_facts_they_are_about(f: &mut Func) {
+    f.all.iter_mut().for_each(|i| i.of = Of::NO);
+}
+pub fn optimise_again_with_facts(f: &Func, w: &dyn World) -> Func {
     let mut f = f.clone();
     for b in 0..f.blocks.len() {
         let mut all = std::mem::take(&mut f.blocks[b].all);
         all.retain(|i| !matches!(f.op(*i), Op::Note(..)));
         f.blocks[b].all = all;
     }
-    if let (true, Some(k)) = (cfg!(feature = "doubt"), w.facts()) {
-        prove::doubt_spans(&mut f, k);
+    if let (true, Some(k)) = (cfg!(feature = "doubt"), w.whole_program_facts()) {
+        prove::check_spans_when_it_runs(&mut f, k);
     }
-    prove::prove(&mut f, w.facts());
+    prove::leave_out_what_never_fails(&mut f, w.whole_program_facts());
     f = work(f, w);
-    // Nobody asks again.
-    f.all.iter_mut().for_each(|i| i.of = Of::NO);
+    forget_which_facts_they_are_about(&mut f);
     f
 }
 fn work(mut f: Func, w: &dyn World) -> Func {
     f.never_ends();
     trace("inlined", &f);
-    promote::promote(&mut f);
+    promote::take_the_stack_apart(&mut f);
     trace("promoted", &f);
-    // A round that found nothing doesn't have to be there again before something else has changed.
-    let mut stale = true;
+    let mut round_may_find_more = true;
     for _ in 0..6 {
         f.never_ends();
         let more = round(&mut f, w);
         trace("a round", &f);
-        sweep(&mut f);
-        // Most tables have a place for each value, also for those that are gone.
-        if f.all.len() > 2 * f.steps() {
+        drop_unused(&mut f);
+        let most_values_are_gone = f.all.len() > 2 * f.steps();
+        if most_values_are_gone {
             f.compact();
         }
         trace("swept", &f);
-        // An address that went through something else on the stack is known to be one now.
-        let more = more | loops::thread(&mut f);
+        let more = more | loops::thread_jumps(&mut f);
         trace("threaded", &f);
-        let more = more | copies::forward(&mut f) | copies::tables(&mut f, w);
+        let more = more | copies::read_from_the_original(&mut f) | copies::read_constant_tables_in_place(&mut f, w);
         trace("copied less", &f);
-        if !(promote::promote(&mut f) | more) {
-            stale = false;
+        let known_now_without_going_through_the_stack = promote::take_the_stack_apart(&mut f);
+        if !(known_now_without_going_through_the_stack | more) {
+            round_may_find_more = false;
             break;
         }
         trace("promoted again", &f);
     }
     for _ in 0..8 {
-        if !beside(&mut f) {
+        if !compare_neighbours_as_one(&mut f) {
             break;
         }
-        stale = round(&mut f, w);
-        sweep(&mut f);
+        round_may_find_more = round(&mut f, w);
+        drop_unused(&mut f);
         trace("side by side", &f);
     }
-    // Nothing after this makes a new loop.
-    let around = goes_around(&f);
-    if around && loops::turn(&mut f) {
-        promote::promote(&mut f);
-        stale = true;
+    let has_loops = has_loop(&f);
+    if has_loops && loops::test_at_their_end(&mut f) {
+        promote::take_the_stack_apart(&mut f);
+        round_may_find_more = true;
         trace("turned", &f);
     }
     for i in 0..3 {
-        if std::mem::replace(&mut stale, false) {
-            stale = round(&mut f, w);
-            sweep(&mut f);
+        if std::mem::replace(&mut round_may_find_more, false) {
+            round_may_find_more = round(&mut f, w);
+            drop_unused(&mut f);
         }
-        if around && i < 2 && (loops::unroll(&mut f) | loops::unfold(&mut f)) {
+        if has_loops && i < 2 && (loops::unroll_single_blocks(&mut f) | loops::unroll_several_blocks(&mut f)) {
             trace("unrolled", &f);
-            promote::promote(&mut f);
+            promote::take_the_stack_apart(&mut f);
             round(&mut f, w);
-            sweep(&mut f);
-            promote::promote(&mut f);
-            stale = round(&mut f, w);
-            sweep(&mut f);
+            drop_unused(&mut f);
+            promote::take_the_stack_apart(&mut f);
+            round_may_find_more = round(&mut f, w);
+            drop_unused(&mut f);
             trace("after unrolling", &f);
         }
-        let more = recall::recall(&mut f);
+        let more = recall::reuse_what_was_read_or_written(&mut f);
         trace("recalled", &f);
-        if !(around && loops::before(&mut f) | more) {
+        if !(has_loops && loops::move_out_what_stays_the_same(&mut f) | more) {
             break;
         }
-        stale = true;
+        round_may_find_more = true;
         trace("before loops", &f);
     }
     for _ in 0..2 {
-        if !prove::prove(&mut f, w.facts()) {
+        if !prove::leave_out_what_never_fails(&mut f, w.whole_program_facts()) {
             break;
         }
         trace("proven", &f);
-        stale = round(&mut f, w);
-        sweep(&mut f);
-        if around && loops::before(&mut f) || stale {
-            stale = round(&mut f, w);
-            sweep(&mut f);
+        round_may_find_more = round(&mut f, w);
+        drop_unused(&mut f);
+        if has_loops && loops::move_out_what_stays_the_same(&mut f) || round_may_find_more {
+            round_may_find_more = round(&mut f, w);
+            drop_unused(&mut f);
         }
         trace("after proofs", &f);
     }
-    if loops::choose(&mut f, true) {
+    if loops::choose_without_jumping(&mut f, loops::Choice::KnownOnEachWay) {
         trace("flags", &f);
-        stale = true;
+        round_may_find_more = true;
         round(&mut f, w);
-        sweep(&mut f);
+        drop_unused(&mut f);
         trace("flags are known", &f);
-        if loops::thread(&mut f) {
+        if loops::thread_jumps(&mut f) {
             trace("threaded once more", &f);
-            promote::promote(&mut f);
+            promote::take_the_stack_apart(&mut f);
             trace("promoted once more", &f);
             round(&mut f, w);
-            sweep(&mut f);
+            drop_unused(&mut f);
         }
-        if around && loops::turn(&mut f) {
-            promote::promote(&mut f);
+        if has_loops && loops::test_at_their_end(&mut f) {
+            promote::take_the_stack_apart(&mut f);
             round(&mut f, w);
-            sweep(&mut f);
+            drop_unused(&mut f);
             trace("turned again", &f);
         }
         trace("threaded again", &f);
     }
-    if masks(&mut f) | loops::ranges(&mut f) | stale {
+    if mask_fractions_in_place(&mut f) | loops::compare_once_with_both_limits(&mut f) | round_may_find_more {
         round(&mut f, w);
-        sweep(&mut f);
+        drop_unused(&mut f);
         trace("ranges", &f);
     }
     for _ in 0..3 {
-        if !loops::choose(&mut f, false) {
+        if !loops::choose_without_jumping(&mut f, loops::Choice::KeptBetweenLimits) {
             break;
         }
         trace("chosen", &f);
         round(&mut f, w);
-        sweep(&mut f);
+        drop_unused(&mut f);
     }
-    if ask(&mut f) {
-        sweep(&mut f);
+    // WHY: Last of all, because everything before this looks for comparisons the way `simple` puts them.
+    if compare_as_the_processor_does_best(&mut f) {
+        drop_unused(&mut f);
     }
     trace("done", &f);
-    f.does = whose::does(&f);
-    chill(&mut f, false);
+    if cfg!(feature = "sound") {
+        assert!(has_loops || !has_loop(&f), "a new loop");
+    }
+    f.does = whose::effects(&f);
+    mark_cold(&mut f, false);
     f.compact();
     f
 }
-/// Whether asking this twice in a row gives the same answer twice: nothing is changed, and nobody else is asked.
-fn steady(f: &Func) -> bool {
+fn gives_the_same_if_asked_twice(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
         matches!(
             f.op(*i),
@@ -1231,23 +1209,20 @@ fn steady(f: &Func) -> bool {
         )
     })
 }
-/// Whether it's always over soon.
-fn short(f: &Func) -> bool {
+fn is_over_soon(f: &Func) -> bool {
     let over = Over::new(f);
     f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.over(t.b, *b)))
 }
-/// Whether this is ever put where it's called, whoever does that. If not, it matters little to them how it is.
-pub fn could_go_in(f: &Func) -> bool {
+pub fn may_be_inlined(f: &Func) -> bool {
     let size = f.steps();
-    let most = SMALL + f.blocks[0].params.len() * (2 + 6);
-    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < ONCE || size <= WANTED || size <= most)
+    let most = SMALL + f.blocks[0].params.len() * (SAVED_BY_NO_ARG_TO_PASS + SAVED_BY_A_KNOWN_ARG);
+    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < LARGEST_IF_CALLED_ONCE || size <= LARGEST_IF_WANTED || size <= most)
 }
 fn inline(f: &mut Func, w: &dyn World) {
     let mut total = f.steps();
     let mut b = 0;
     let mut first = f.blocks.len();
-    // What was so before can't be relied on if it's something else each time.
-    let mut odd = false;
+    let mut an_old_value_is_unsteady = false;
     let mut doors = 0;
     while b < first {
         let mut at = b;
@@ -1257,10 +1232,10 @@ fn inline(f: &mut Func, w: &dyn World) {
             i += 1;
             let Op::Call(n) = f.op(c) else { continue };
             let Callee::Global(g) = f.calls[n as usize].to else { continue };
-            if matches!(w.means(g), Means::Assume) {
-                match w.done(g).filter(|i| !odd && steady(i) && short(i)) {
+            if matches!(w.means(g), Means::AlwaysTrue) {
+                match w.body_to_inline(g).filter(|i| !an_old_value_is_unsteady && gives_the_same_if_asked_twice(i) && is_over_soon(i)) {
                     Some(inner) => {
-                        at = splice(f, at, i - 1, c, inner);
+                        at = inline_call(f, at, i - 1, c, inner);
                         let one = f.int(T::I8, 1);
                         let no = f.add(Op::Bin(Bin::Xor, c, one), T::I8);
                         let sure = f.add(Op::Check(no, SURE, Span(0)), T::No);
@@ -1275,40 +1250,38 @@ fn inline(f: &mut Func, w: &dyn World) {
                 }
                 continue;
             }
-            let Some(inner) = w.done(g) else {
-                if let Some(inner) = match w.means(g) { Means::Door(f) => Some(f), _ => None }.filter(|_| doors < 8) {
+            let Some(inner) = w.body_to_inline(g) else {
+                if let Some(inner) = match w.means(g) { Means::OutsideOfContract(f) => Some(f), _ => None }.filter(|_| doors < 8) {
                     doors += 1;
-                    at = splice(f, at, i - 1, c, inner);
+                    at = inline_call(f, at, i - 1, c, inner);
                     i = 0;
                     first = f.blocks.len();
                 }
                 continue;
             };
-            odd |= matches!(w.means(g), Means::Old) && !steady(inner);
-            if !could_go_in(inner) {
+            an_old_value_is_unsteady |= matches!(w.means(g), Means::ValueBefore) && !gives_the_same_if_asked_twice(inner);
+            if !may_be_inlined(inner) {
                 continue;
             }
             let size = inner.steps();
             let args = f.calls[n as usize].args.len();
-            // What is known of the arguments makes some of it go away.
-            let sure = f.calls[n as usize].args.iter().filter(|a| matches!(f.op(**a), Op::Int(_) | Op::Global(..))).count();
+            let known_args = f.calls[n as usize].args.iter().filter(|a| matches!(f.op(**a), Op::Int(_) | Op::Global(..))).count();
             let ok = match inner.inline {
                 Inline::Always => true,
-                Inline::Want => size <= WANTED,
-                _ => size <= SMALL + args * 2 + sure * 6,
-            } || w.once(g) && size < ONCE;
-            if !ok || total + size > LARGEST && size > TINY + args && inner.inline != Inline::Always {
+                Inline::Want => size <= LARGEST_IF_WANTED,
+                _ => size <= SMALL + args * SAVED_BY_NO_ARG_TO_PASS + known_args * SAVED_BY_A_KNOWN_ARG,
+            } || w.called_only_once(g) && size < LARGEST_IF_CALLED_ONCE;
+            if !ok || total + size > LARGE_CALLER && size > HARDLY_LONGER_THAN_THE_CALL + args && inner.inline != Inline::Always {
                 continue;
             }
             total += size;
-            at = splice(f, at, i - 1, c, inner);
+            at = inline_call(f, at, i - 1, c, inner);
             i = 0;
         }
         b += 1;
     }
 }
-/// Puts a function where it's called. Returns the block with what comes after it.
-fn splice(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
+fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
     let Op::Call(n) = f.op(c) else { unreachable!() };
     let call = f.calls[n as usize].clone();
     let shift = f.all.len() as V;
@@ -1336,21 +1309,18 @@ fn splice(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
         }
         f.all.push(x);
     }
-    // What came after the call is a block of its own now, with the results as parameters.
-    let after = f.blocks[b].all.split_off(i + 1);
+    let mut after = f.blocks[b].all.split_off(i + 1);
     f.blocks[b].all.pop();
-    let rest = blocks + inner.blocks.len() as B;
+    let block_after = blocks + inner.blocks.len() as B;
     let end = std::mem::replace(&mut f.blocks[b].end, End::Goto(To { b: blocks, args: call.args }));
     let mut params = vec![];
     if call.rets.0 != T::No {
         f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0, of: Of::NO };
         params.push(c);
     }
-    let mut after = after;
     if call.rets.1 != T::No {
-        // The second result is asked for right after the call.
-        let s = after.iter().position(|v| f.op(*v) == Op::Second(c));
-        let v = match s {
+        let second_result = after.iter().position(|v| f.op(*v) == Op::Second(c));
+        let v = match second_result {
             Some(s) => after.remove(s),
             None => f.add(Op::Undef, call.rets.1),
         };
@@ -1363,21 +1333,18 @@ fn splice(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
         x.end.change(&mut |v| *v += shift);
         x.end.targets_mut().for_each(|t| t.b += blocks);
         if let End::Return(l) = &mut x.end {
-            x.end = End::Goto(To { b: rest, args: std::mem::take(l) });
+            x.end = End::Goto(To { b: block_after, args: std::mem::take(l) });
         }
         f.blocks.push(x);
     }
-    for (k, s) in inner.slots.iter().enumerate() {
-        let _ = s;
-        // Its slots are free again once it's done.
-        let d = f.add(Op::Done(slots + k as u32), T::No);
-        after.insert(0, d);
+    for k in 0..inner.slots.len() {
+        let slot_is_free = f.add(Op::Done(slots + k as u32), T::No);
+        after.insert(0, slot_is_free);
     }
     f.blocks.push(Block { params, all: after, end, cold: f.blocks[b].cold });
-    rest as usize
+    block_after as usize
 }
 
-/// Functions in an order where those that are called come first, as far as there is one.
 pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
     let mut seen: Set<Gid> = Set::default();
     let inside: Set<Gid> = all.iter().copied().collect();
@@ -1413,9 +1380,7 @@ pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<G
     out
 }
 
-/// Work on memory that takes a loop becomes a call.
-pub fn settle(f: &mut Func, w: &dyn World) {
-    // What was relied on has done its work.
+fn drop_what_was_relied_on(f: &mut Func) {
     let mut some = false;
     for b in 0..f.blocks.len() {
         let mut all = std::mem::take(&mut f.blocks[b].all);
@@ -1429,9 +1394,10 @@ pub fn settle(f: &mut Func, w: &dyn World) {
         f.blocks[b].all = all;
     }
     if some {
-        sweep(f);
+        drop_unused(f);
     }
-    // Short pieces of which only matters whether they are the same are read as numbers.
+}
+fn short_compares_only_asked_if_equal(f: &Func) -> Map<V, Vec<V>> {
     let mut asked: Map<V, Vec<V>> = Map::default();
     for b in &f.blocks {
         for i in &b.all {
@@ -1453,19 +1419,23 @@ pub fn settle(f: &mut Func, w: &dyn World) {
             b.end.uses(&mut |v| drop(asked.remove(&v)));
         }
     }
+    asked
+}
+pub fn settle(f: &mut Func, w: &dyn World) {
+    drop_what_was_relied_on(f);
+    let only_asked_if_equal = short_compares_only_asked_if_equal(f);
     for b in 0..f.blocks.len() {
-        count(f, b);
+        test_counter_after_counting(f, b);
         let old = std::mem::take(&mut f.blocks[b].all);
         let mut new = Vec::with_capacity(old.len());
         for i in old {
             let (name, args, t) = match f.op(i) {
                 Op::Bin(b @ (Bin::DivU | Bin::DivS | Bin::RemU | Bin::RemS), x, y) if f.as_int(y).is_some() => {
-                    divide(f, i, b, x, f.as_int(y).unwrap(), &mut new);
+                    divide_by_constant(f, i, b, x, f.as_int(y).unwrap(), &mut new);
                     new.push(i);
                     continue;
                 }
-                // A step that addresses can do by themselves, and one by 3, 5 or 9 that they can do as well.
-                Op::Bin(Bin::Mul, x, n) if f.t(i).size() >= 4 && !f.t(i).is_float() && f.as_int(n).is_some_and(|n| n > 0 && n & 1 == 0 && matches!(n >> n.trailing_zeros(), 3 | 5 | 9)) => {
+                Op::Bin(Bin::Mul, x, n) if f.t(i).size() >= 4 && !f.t(i).is_float() && f.as_int(n).is_some_and(|n| n > 0 && n & 1 == 0 && an_address_can_be_that_many_times_something(n >> n.trailing_zeros())) => {
                     let (n, t) = (f.as_int(n).unwrap(), f.t(i));
                     let (few, by) = (f.int(t, n >> n.trailing_zeros()), f.int(t, n.trailing_zeros() as i64));
                     let v = f.add(Op::Bin(Bin::Mul, x, few), t);
@@ -1484,14 +1454,14 @@ pub fn settle(f: &mut Func, w: &dyn World) {
                         }
                         continue;
                     }
-                    (Help::Fill, vec![p, v, n], T::No)
+                    (MemoryHelper::Fill, vec![p, v, n], T::No)
                 }
-                Op::Compare(p, q, n) if asked.contains_key(&i) => {
+                Op::Compare(p, q, n) if only_asked_if_equal.contains_key(&i) => {
                     let n = f.as_int(n).unwrap();
                     let t = match n { 8.. => T::I64, 4.. => T::I32, 2.. => T::I16, _ => T::I8 };
-                    // The second pair starts so that it ends with the last byte.
                     let mut all = vec![];
-                    for o in [0, n - t.size() as i64] {
+                    let ends_with_last_byte = n - t.size() as i64;
+                    for o in [0, ends_with_last_byte] {
                         if o > 0 || all.is_empty() {
                             let x = f.add(Op::Load(p, o as i32), t);
                             let y = f.add(Op::Load(q, o as i32), t);
@@ -1506,28 +1476,27 @@ pub fn settle(f: &mut Func, w: &dyn World) {
                         new.push(o);
                         (o, f.int(t, 0))
                     };
-                    for u in &asked[&i] {
+                    for u in &only_asked_if_equal[&i] {
                         let Op::Cmp(c, ..) = f.op(*u) else { unreachable!() };
                         f.all[*u as usize].op = Op::Cmp(c, x, y);
                     }
                     continue;
                 }
                 Op::Move(p, q, n) if f.as_int(n).is_some_and(|n| (1..=32).contains(&n)) => {
-                    // All of it is read before any of it is written.
                     let n = f.as_int(n).unwrap();
-                    let (mut at, mut puts) = (0, vec![]);
+                    let (mut at, mut writes_after_all_reads) = (0, vec![]);
                     while at < n {
                         let t = [T::I64, T::I32, T::I16, T::I8].into_iter().find(|t| t.size() as i64 <= n - at).unwrap();
                         let x = f.add(Op::Load(q, at as i32), t);
                         new.push(x);
-                        puts.push(f.add(Op::Store(p, at as i32, x), T::No));
+                        writes_after_all_reads.push(f.add(Op::Store(p, at as i32, x), T::No));
                         at += t.size() as i64;
                     }
-                    new.extend(puts);
+                    new.extend(writes_after_all_reads);
                     continue;
                 }
-                Op::Move(p, q, n) => (Help::Move, vec![p, q, n], T::No),
-                Op::Compare(p, q, n) => (Help::Compare, vec![p, q, n], T::I32),
+                Op::Move(p, q, n) => (MemoryHelper::Move, vec![p, q, n], T::No),
+                Op::Compare(p, q, n) => (MemoryHelper::Compare, vec![p, q, n], T::I32),
                 _ => {
                     new.push(i);
                     continue;
@@ -1540,15 +1509,18 @@ pub fn settle(f: &mut Func, w: &dyn World) {
         }
         f.blocks[b].all = new;
     }
-    chill(f, true);
-    loops::hold(f);
+    mark_cold(f, true);
+    loops::keep_large_numbers_in_registers(f);
     let depth = depths(f);
-    loops::later(f, &depth);
+    loops::work_out_where_it_is_needed(f, &depth);
 }
 
-/// Dividing by a number that is known takes a multiplication by a part of a power of two, which is much
-/// faster. (Granlund and Montgomery, "Division by invariant integers using multiplication".)
-fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
+fn an_address_can_be_that_many_times_something(n: i64) -> bool {
+    matches!(n, 3 | 5 | 9)
+}
+
+// WHY: Granlund and Montgomery, "Division by invariant integers using multiplication".
+fn divide_by_constant(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
     let t = f.t(i);
     let bits = t.size() as u32 * 8;
     let signed = matches!(b, Bin::DivS | Bin::RemS);
@@ -1562,6 +1534,7 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         v
     };
     let small = bits < 64;
+    let fits_at_most_once = !signed && d > 1 << 63;
     let w = if small { step(f, Op::Conv(if signed { Conv::Sign } else { Conv::Zero }, x), T::I64) } else { x };
     let shift = |f: &mut Func, step: &mut dyn FnMut(&mut Func, Op, T) -> V, how: Bin, v: V, n: u32| {
         if n == 0 {
@@ -1571,11 +1544,10 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         step(f, Op::Bin(how, v, n), T::I64)
     };
     let mut q = if signed && d.is_power_of_two() {
-        // What is below zero is rounded towards it.
         let k = d.trailing_zeros();
-        let below = shift(f, &mut step, Bin::ShrS, w, if k == 1 { 0 } else { 63 });
-        let below = shift(f, &mut step, Bin::ShrU, below, 64 - k);
-        let sum = step(f, Op::Bin(Bin::Add, w, below), T::I64);
+        let below_zero = shift(f, &mut step, Bin::ShrS, w, if k == 1 { 0 } else { 63 });
+        let to_round_towards_zero = shift(f, &mut step, Bin::ShrU, below_zero, 64 - k);
+        let sum = step(f, Op::Bin(Bin::Add, w, to_round_towards_zero), T::I64);
         if matches!(b, Bin::RemS) {
             let n = f.int(T::I64, -(d as i64));
             let mut p = step(f, Op::Bin(Bin::And, sum, n), T::I64);
@@ -1588,8 +1560,8 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         let q = shift(f, &mut step, Bin::ShrS, sum, k);
         if sign(by, t) < 0 { step(f, Op::Un(Un::Neg, q), T::I64) } else { q }
     } else if signed {
-        // The shortest one that is near enough for every number of this size.
-        let (s, m) = (1..=bits).map(|s| (s, (1u128 << (bits - 1 + s)) / d + 1)).find(|(s, m)| m * d - (1 << (bits - 1 + s)) <= 1 << s).unwrap();
+        let near_enough_for_all_numbers = |(s, m): &(u32, u128)| m * d - (1 << (bits - 1 + s)) <= 1 << s;
+        let (s, m) = (1..=bits).map(|s| (s, (1u128 << (bits - 1 + s)) / d + 1)).find(near_enough_for_all_numbers).unwrap();
         let k = f.int(T::I64, m as u64 as i64);
         let p = if small {
             let p = step(f, Op::Bin(Bin::Mul, w, k), T::I64);
@@ -1604,8 +1576,7 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         let below = shift(f, &mut step, Bin::ShrU, w, 63);
         let q = step(f, Op::Bin(Bin::Add, p, below), T::I64);
         if sign(by, t) < 0 { step(f, Op::Un(Un::Neg, q), T::I64) } else { q }
-    } else if bits == 64 && d > 1 << 63 {
-        // It fits once at most.
+    } else if fits_at_most_once {
         let k = f.int(t, by);
         let q = step(f, Op::Cmp(Cc::GeU, x, k), T::I8);
         step(f, Op::Conv(Conv::Zero, q), T::I64)
@@ -1624,9 +1595,8 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
             let p = step(f, Op::Bin(Bin::HighU, w, k), T::I64);
             shift(f, &mut step, Bin::ShrU, p, s)
         } else {
-            // One bit too long: the part that doesn't fit is added in halves.
-            let k = f.int(T::I64, m as u64 as i64);
-            let p = step(f, Op::Bin(Bin::HighU, w, k), T::I64);
+            let without_its_65th_bit = f.int(T::I64, m as u64 as i64);
+            let p = step(f, Op::Bin(Bin::HighU, w, without_its_65th_bit), T::I64);
             let rest = step(f, Op::Bin(Bin::Sub, w, p), T::I64);
             let half = shift(f, &mut step, Bin::ShrU, rest, 1);
             let p = step(f, Op::Bin(Bin::Add, half, p), T::I64);
@@ -1641,14 +1611,13 @@ fn divide(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V>) {
         let p = step(f, Op::Bin(Bin::Mul, q, d), t);
         Op::Bin(Bin::Sub, x, p)
     } else {
-        // The last step is the result.
-        f.op(new.pop().unwrap())
+        let result = new.pop().unwrap();
+        f.op(result)
     };
 }
 
-/// A test of a counter that is counted on in the same block looks at the new number instead: then the old one
-/// isn't needed any more, and the processor has already told whether it's zero.
-fn count(f: &mut Func, b: usize) {
+// WHY: Then the old number isn't needed any more, and the processor has already told whether the new one is zero.
+fn test_counter_after_counting(f: &mut Func, b: usize) {
     let End::If(c, ..) = f.blocks[b].end else { return };
     let Op::Cmp(cc @ (Cc::Eq | Cc::Ne), x, n) = f.op(c) else { return };
     let (Some(n), false) = (f.as_int(n), f.t(x).is_float()) else { return };

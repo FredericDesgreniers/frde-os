@@ -1072,6 +1072,9 @@ fn main() { let v = vec![1i32, 2]; let r: Vec<i32> = v.into_iter().map(|x| x + 1
 //# more_after_a_stray_brace
 fn main() {} }
 fn nobody_reads_this() {}
+//# super_for_from_further_out
+trait Sup<F> { fn get(&self) -> F; } trait Tr<'a>: Sup<for<'b> fn(&'b u8, &'a str) -> &'a str> {}
+fn g(f: &dyn for<'a> Tr<'a>) -> for<'b> fn(&'b u8, &'b str) -> &'b str { f.get() }
 //# hidden_gives_what_is_not_named
 trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; }
 fn mk<R: Default>(_: &R) -> impl A + 'static { || R::default() }

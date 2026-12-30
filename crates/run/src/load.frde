@@ -13,7 +13,7 @@ use frde_base::Map;
 use frde_code::{asm::Need, emit};
 #[cfg(target_arch = "wasm32")]
 use frde_code::web;
-use frde_fast::{Help, Means, World};
+use frde_fast::{Means, MemoryHelper, World};
 use frde_ir::{Blob, Func, Gid};
 use std::rc::Rc;
 
@@ -45,19 +45,19 @@ fn data(b: Blob) -> Gid {
 /// There is nothing outside of an app's functions that the compiler could know more of.
 struct Alone;
 impl World for Alone {
-    fn data(&self, _: Gid) -> Option<&'static Blob> {
+    fn constant_data(&self, _: Gid) -> Option<&'static Blob> {
         None
     }
     fn means(&self, _: Gid) -> Means<'_> {
         Means::Other
     }
-    fn helper(&self, h: Help) -> Gid {
+    fn helper(&self, h: MemoryHelper) -> Gid {
         unreachable!("no app moves memory by itself, but one wants {h:?}")
     }
-    fn once(&self, _: Gid) -> bool {
+    fn called_only_once(&self, _: Gid) -> bool {
         false
     }
-    fn done(&self, _: Gid) -> Option<&'static Func> {
+    fn body_to_inline(&self, _: Gid) -> Option<&'static Func> {
         None
     }
 }
