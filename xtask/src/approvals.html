@@ -132,17 +132,17 @@ function show(whole) {
   });
 }
 function overview() {
-  const first = !all.passkeys.length;
+  const first = !all.passkeys.length, onlyLater = first && !!window.ownPasskeys, here = can && !onlyLater;
   fill({
     head: "Approvals",
-    about: can ? first ? "Some things should only happen when you say so. You confirm them with Face ID, Touch ID or a security key, which no agent can do for you."
+    about: onlyLater ? "Set up your phone or a browser first. After that, this app can have a passkey too." : can ? first ? "Some things should only happen when you say so. You confirm them with Face ID, Touch ID or a security key, which no agent can do for you."
       : "These can approve requests. Adding or removing one needs an approval too." : elsewhere(),
-    names: can,
+    names: here,
     rows: [
       ...all.waiting.map(w => [JSON.parse(w).text, "Answer", () => show(w)]),
       ...all.passkeys.map(p => [p.name, "Remove", () => tell({ do: "passkey.remove", id: p.id })]).slice(all.passkeys.length > 1 ? 0 : all.passkeys.length),
       ],
-    buttons: [button("Close", () => dialog.close()), ...inBrowser(), ...(can ? [button(first ? "Set up this device" : "Add this device", add, true)] : [])],
+    buttons: [button("Close", () => dialog.close()), ...inBrowser(), ...(here ? [button(first ? "Set up this device" : "Add this device", add, true)] : [])],
   });
 }
 addEventListener("approvals", e => {

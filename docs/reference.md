@@ -516,7 +516,7 @@ press every button, but it can't sign. So far that is only which passkeys can ap
   that belongs to the page around the screen, since an app could draw one that looks the same. What it shows is read from the text that is signed.
 - Browsers only have passkeys on a page with `https://`, or on the computer itself, and a passkey only works at the address it was made at. The machine's
   own screen, `/screen` and the windows of home-made Mac apps have none. The first two can still refuse, and the last leads to the browser.
-  A Mac app that keeps a passkey itself, behind Touch ID, says so to the page with `ownPasskeys` and answers for `navigator.credentials`. Its passkey is
+  A Mac app that keeps a passkey itself, behind Touch ID, says so to the page with `ownPasskeys` and answers for `navigator.credentials`. Its passkey can never be the first one here, but is
   added and checked like any other. It's a bit weaker, since another program of the same person could copy it and ask for their finger.
 
 - The first passkey counts at once. `passkey.add` only takes it from the person at a screen: not from the agent, an app or any script.

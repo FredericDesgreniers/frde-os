@@ -82,7 +82,13 @@ async function add(name, button) {
 
 for (const part of ["Runtime", "Page", "WebAuthn"]) await chromes(`${part}.enable`);
 const phone = await device();
+const { identifier: ofTheApp } = await chromes("Page.addScriptToEvaluateOnNewDocument", { source: "window.ownPasskeys = true" });
 await chromes("Page.navigate", { url });
+await press("Approvals");
+await until(`${sheet}.open && ${sheet}.innerText.includes("Set up your phone or a browser first") && ${sheet}.querySelectorAll("button").length === 1`);
+await chromes("Page.removeScriptToEvaluateOnNewDocument", { identifier: ofTheApp });
+await chromes("Page.reload");
+await until(`!!${sheet} && !${sheet}.open`);
 await add("Phone", "Set up this device");
 await until(`[...document.querySelectorAll("button")].some((b) => (b.ariaLabel ?? b.textContent).includes("1 passkey"))`);
 const [key] = (await chromes("WebAuthn.getCredentials", { authenticatorId: phone })).credentials;
