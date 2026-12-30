@@ -1,21 +1,10 @@
-//! A disk that remembers which parts of it were ever written.
-//!
-//! The log looks through all of its disk when it opens. Where each read takes
-//! long, such as in a browser, that adds up, and nearly all of them find zeros.
-//! This keeps a map of what was written, twice before the rest, and answers for
-//! the other parts itself.
-//!
-//! A part gets on the map, and the map on the disk, before anything is written
-//! there. So the map may say too much after a power cut, but never too little.
 use crate::{crc32c, BlockDevice, IoError, OpenError, BLOCK};
 use alloc::vec;
 
-/// Blocks in a part: what the log reads at once.
-const PART: u64 = 64;
-/// The map fits in one sector, which a disk writes whole or not at all.
-const MAP: usize = 500;
+const BLOCKS_IN_PART: u64 = crate::SCAN_BLOCKS;
+const WRITTEN_WHOLE_OR_NOT_AT_ALL: usize = 512;
+const MAP: usize = WRITTEN_WHOLE_OR_NOT_AT_ALL - MAGIC.len() - size_of::<u32>();
 const MAGIC: &[u8; 8] = b"FRDEMAP1";
-/// Copies of the map, each in a block of its own before the rest.
 const MAPS: u64 = 2;
 
 pub struct Sparse<D> {
@@ -24,16 +13,12 @@ pub struct Sparse<D> {
 }
 
 impl<D: BlockDevice> Sparse<D> {
-    /// `new` says that the disk was just made, which saves looking for a damaged
-    /// map. It isn't believed if there is anything where the map goes.
-    /// Refuses a log that was made without a map, and leaves it as it was.
-    pub fn open(mut dev: D, new: bool) -> Result<Self, (OpenError, D)> {
-        if dev.blocks() <= MAPS || dev.blocks().div_ceil(PART) > MAP as u64 * 8 {
+    pub fn open(mut dev: D, just_made: bool) -> Result<Self, (OpenError, D)> {
+        if dev.blocks() <= MAPS || dev.blocks().div_ceil(BLOCKS_IN_PART) > MAP as u64 * 8 {
             return Err((OpenError::TooSmall, dev));
         }
         let mut copies = [[0; BLOCK]; MAPS as usize];
         for (i, copy) in copies.iter_mut().enumerate() {
-            // It could be the copy that says more.
             if dev.read(i as u64, copy).is_err() {
                 return Err((OpenError::Io, dev));
             }
@@ -42,30 +27,28 @@ impl<D: BlockDevice> Sparse<D> {
             return Err((OpenError::Foreign, dev));
         }
         let mut s = Sparse { dev, written: [0; MAP] };
-        // The map is on the disk before anything else is.
-        if new && copies == [[0; BLOCK]; 2] {
+        if just_made && copies == [[0; BLOCK]; MAPS as usize] {
             return Ok(s);
         }
-        let good = copies.map(|b| {
+        let undamaged = copies.map(|b| {
             let written = b[8..8 + MAP].try_into().unwrap();
             (b == Self::block(written)).then_some(written)
         });
-        // A disk can lose a write that it said it did, so believe the copy that says more.
-        let mut written = [0; MAP];
-        good.iter().flatten().for_each(|g| written.iter_mut().zip(g).for_each(|(w, g)| *w |= g));
-        if good.contains(&None) {
-            // One is damaged, or the first write never finished. Look at everything once.
-            let mut buf = vec![0; PART as usize * BLOCK];
-            for part in 0..s.blocks().div_ceil(PART) {
-                let buf = &mut buf[..PART.min(s.blocks() - part * PART) as usize * BLOCK];
-                // What can't be read now may hold something.
-                if s.dev.read(MAPS + part * PART, buf).is_err() || buf.iter().any(|b| *b != 0) {
+        let mut in_any_copy = [0; MAP];
+        undamaged.iter().flatten().for_each(|g| in_any_copy.iter_mut().zip(g).for_each(|(w, g)| *w |= g));
+        let mut written = in_any_copy;
+        if undamaged.contains(&None) {
+            let mut buf = vec![0; BLOCKS_IN_PART as usize * BLOCK];
+            for part in 0..s.blocks().div_ceil(BLOCKS_IN_PART) {
+                let buf = &mut buf[..BLOCKS_IN_PART.min(s.blocks() - part * BLOCKS_IN_PART) as usize * BLOCK];
+                let may_hold_something = s.dev.read(MAPS + part * BLOCKS_IN_PART, buf).is_err() || buf.iter().any(|b| *b != 0);
+                if may_hold_something {
                     written[part as usize / 8] |= 1 << (part % 8);
                 }
             }
         }
-        // Until both copies say this much, losing one could hide something.
-        if good != [Some(written); 2] && s.save(written).is_err() {
+        let both_copies_say_it = undamaged == [Some(written); MAPS as usize];
+        if !both_copies_say_it && s.save(written).is_err() {
             return Err((OpenError::Io, s.dev));
         }
         s.written = written;
@@ -99,16 +82,20 @@ impl<D: BlockDevice> Sparse<D> {
     }
 }
 
-/// The pieces of `len` bytes from `block` on, each in one part: its part, its
-/// first block, and which of the bytes.
-fn pieces(block: u64, len: usize) -> impl Iterator<Item = (u64, u64, core::ops::Range<usize>)> {
+struct Piece {
+    part: u64,
+    first_block: u64,
+    bytes: core::ops::Range<usize>,
+}
+
+fn pieces_in_one_part_each(block: u64, len: usize) -> impl Iterator<Item = Piece> {
     let end = block + (len / BLOCK) as u64;
     let mut at = block;
     core::iter::from_fn(move || {
-        let (from, part) = (at, at / PART);
-        at = end.min((part + 1) * PART);
+        let (first_block, part) = (at, at / BLOCKS_IN_PART);
+        at = end.min((part + 1) * BLOCKS_IN_PART);
         let byte = |b: u64| (b - block) as usize * BLOCK;
-        (from < end).then(|| (part, from, byte(from)..byte(at)))
+        (first_block < end).then(|| Piece { part, first_block, bytes: byte(first_block)..byte(at) })
     })
 }
 
@@ -117,9 +104,9 @@ impl<D: BlockDevice> BlockDevice for Sparse<D> {
         self.dev.blocks().saturating_sub(MAPS)
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        for (part, from, bytes) in pieces(block, buf.len()) {
+        for Piece { part, first_block, bytes } in pieces_in_one_part_each(block, buf.len()) {
             if self.has(part) {
-                self.dev.read(MAPS + from, &mut buf[bytes])?;
+                self.dev.read(MAPS + first_block, &mut buf[bytes])?;
             } else {
                 buf[bytes].fill(0);
             }
@@ -128,12 +115,12 @@ impl<D: BlockDevice> BlockDevice for Sparse<D> {
     }
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
         let mut written = self.written;
-        for (part, ..) in pieces(block, buf.len()) {
+        for Piece { part, .. } in pieces_in_one_part_each(block, buf.len()) {
             written[part as usize / 8] |= 1 << (part % 8);
         }
         if written != self.written {
-            // Setting up a disk clears what it already knows to be clear.
-            if buf.iter().all(|b| *b == 0) && pieces(block, buf.len()).all(|(part, ..)| !self.has(part)) {
+            let is_clear_already = || pieces_in_one_part_each(block, buf.len()).all(|p| !self.has(p.part));
+            if buf.iter().all(|b| *b == 0) && is_clear_already() {
                 return Ok(());
             }
             self.save(written)?;
