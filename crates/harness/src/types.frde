@@ -828,6 +828,8 @@ pub enum Body {
     UndoLost { turn: u64, gone: Vec<Back> },
     /// This file is to disappear from history too.
     EraseStarted { path: String },
+    /// The build brought this file, so it never does that again, whatever becomes of it.
+    FileGiven { path: String },
     Erased { path: String },
 }
 

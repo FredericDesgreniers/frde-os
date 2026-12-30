@@ -2004,3 +2004,24 @@ file = "crates/web/src/surface.frde"
 code = "if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }"
 without = "self.carrier.picture(&mut self.streets, up, &from)"
 test = "crates/sim/tests/browser.frde the_demo_asks_nobody_for_pictures"
+
+[[rule]]
+rule = "A file that comes with the build is saved together with the note that it was given"
+file = "crates/harness/src/runtime.frde"
+code = "self.write_file(&Actor::System, path.into(), content);"
+without = "self.write_file(&Actor::System, path.into(), content); self.commit()?;"
+test = "crates/sim/tests/browser.frde chaos_while_the_file_is_given"
+
+[[rule]]
+rule = "A file that comes with the build never takes the place of someone's own"
+file = "crates/harness/src/runtime.frde"
+code = "!self.state.files.contains_key(path)"
+without = "true"
+test = "crates/sim/tests/browser.frde a_file_of_the_same_name_is_left_alone"
+
+[[rule]]
+rule = "The file that the website begins with is only laid out as Markdown up to a size"
+file = "crates/shell/src/demo.frde"
+code = "path == name && f.content.len() <= LONGEST"
+without = "path == name && f.content.len() <= usize::MAX"
+test = "crates/sim/tests/browser.frde a_long_file_about_the_website_is_only_text"
