@@ -10,11 +10,13 @@ done
 awk -v d=$d 'sub(/^\/\/# /, "") { o = d "/" $1 ".want"; printf "" > o; next } { print > o }' tests/wrong/right.out
 one() {
   f=$1; b=${f%.rs}; k=$(basename $b); grep -q 'fn main' $f || echo 'fn main() {}' >> $f
-  timeout -s KILL 10 ${FRDE:-./target/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
+  timeout -s KILL 300 ${FRDE:-./target/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
   case $k in
     *+more) [ $e = 0 ] || { echo "$k: frde-lang refuses it now"; head -4 $b.err; };;
     *right-*) [ $e = 0 ] || { echo "$k: is right, and is refused"; head -4 $b.err; return; }
-      timeout -s KILL 10 $b.out 2>&1 | cmp -s - $b.want || echo "$k: prints something else";;
+      # This one waits for itself, so that is how it ends.
+      case $k in *-race_rw_guard_ref) s=10;; *) s=300;; esac
+      timeout -s KILL $s $b.out 2>&1 | cmp -s - $b.want || echo "$k: prints something else";;
     *) [ $e = 1 ] || echo "$k: is wrong, and isn't refused ($e)";;
   esac
 }

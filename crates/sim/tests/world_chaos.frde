@@ -15,6 +15,10 @@ fn runs(first: u64) {
     let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
     for seed in first..first + count {
+        // A test ends itself after five minutes, because then it's stuck. Whoever got to the next life isn't, so it
+        // begins again: on a busy computer, four long lives take more than that.
+        // SAFETY: this is `alarm` on 64-bit Linux, which touches no memory.
+        unsafe { std::arch::x86_syscall(37, 300, 0, 0, 0, 0, 0) };
         let mut w = World::new(seed);
         w.run(steps(seed));
         let s = &w.stats;

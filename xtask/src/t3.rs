@@ -961,7 +961,7 @@ mod tests {
         }
         // Everything else is one short request.
         let (mut text, mut part) = (String::new(), [0; 4096]);
-        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tcp.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
         let body = loop {
             let n = tcp.read(&mut part).unwrap_or(0);
             text.push_str(&String::from_utf8_lossy(&part[..n]));
@@ -1102,7 +1102,7 @@ mod tests {
         server.lock().unwrap().cut += 1;
         let since = Instant::now();
         while server.lock().unwrap().connected < 2 {
-            assert!(since.elapsed() < Duration::from_secs(20), "it never came back");
+            assert!(since.elapsed() < crate::vm::STUCK, "it never came back");
             thread::sleep(Duration::from_millis(20));
         }
         assert_eq!((send(1).0, send(2).0), (200, 200));
@@ -1173,7 +1173,7 @@ mod tests {
         assert!(off.bridge().waits(&late));
         let since = Instant::now();
         while off.bridge().waits(&late) || !off.files.lock().unwrap().is_empty() {
-            assert!(since.elapsed() < Duration::from_secs(10), "it's kept for nobody");
+            assert!(since.elapsed() < crate::vm::STUCK, "it's kept for nobody");
             thread::sleep(TURN);
         }
         off.over.store(true, SeqCst);
@@ -1285,7 +1285,7 @@ mod tests {
             let why = loop {
                 let (status, why) = ask(&t, "GET", "t3://agents", json!(null), false);
                 assert!(status == 503 || status == 504, "{status} {why}");
-                if !why.to_string().contains("onnecting") || since.elapsed() > Duration::from_secs(10) {
+                if !why.to_string().contains("onnecting") || since.elapsed() > crate::vm::STUCK {
                     break why;
                 }
                 thread::sleep(Duration::from_millis(50));

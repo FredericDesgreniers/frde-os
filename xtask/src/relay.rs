@@ -160,7 +160,7 @@ fn a_long_note_comes_in_parts() {
 fn browsers_only_get_and_say_their_own() {
     use std::{io::BufRead, net::TcpListener, time::Duration};
     let (machine, ours) = UnixStream::pair().unwrap();
-    machine.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    machine.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
     let relay = Relay::start(ours).unwrap();
     let mut heard = BufReader::new(machine.try_clone().unwrap());
     let mut line = || {
@@ -171,7 +171,7 @@ fn browsers_only_get_and_say_their_own() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let browser = || {
         let s = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
         let (theirs, r) = (listener.accept().unwrap().0, relay.clone());
         thread::spawn(move || r.serve(&theirs));
         s

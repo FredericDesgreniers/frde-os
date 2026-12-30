@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -50,13 +50,16 @@ pub fn run(only: &[String], landing: bool) {
     // A copy of our own, because the next build in this checkout replaces it.
     let efi = vm::root().join(format!("run/e2e/kernel-{}.efi", std::process::id()));
     fs::create_dir_all(efi.parent().unwrap()).unwrap();
+    // Not while we have the turn for e2e, or two checkouts could wait for each other.
+    let build = to_build(landing);
     fs::copy(vm::build(None), &efi).unwrap();
     no_large_registers(&efi);
+    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
+    drop(build);
     // First, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared();
-    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
     let hash = hash_with(&[&efi, &tested()], &(ours() + &vm::machine()));
     let wanted = |name: &str| match only {
         [] => !passed.has(&format!("e2e-{name}"), &hash),
@@ -191,7 +194,8 @@ fn real_https(m: &mut Machine) {
     m.expect("view Maps opened");
     thread::sleep(Duration::from_millis(300));
     let before = m.middle();
-    for _ in 0..60 {
+    let end = Instant::now() + vm::STUCK;
+    while Instant::now() < end {
         thread::sleep(Duration::from_millis(500));
         if m.middle() != before {
             m.screenshot("9-map");
@@ -236,7 +240,7 @@ fn agent_acts_without_asking(m: &mut Machine) {
     m.type_line("delete a file");
     m.expect_after(from, "deleted secret");
     // Sending happens alongside the end of the turn.
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + vm::STUCK;
     while m.outside.outbox.lock().unwrap().is_empty() && Instant::now() < end {
         thread::sleep(Duration::from_millis(20));
     }
@@ -629,7 +633,7 @@ impl Elsewhere {
     fn until(&mut self, what: &str, done: impl Fn(&fos_harness::State) -> bool) -> bool {
         while !self.tab.state().is_some_and(&done) {
             let up = self.from.elapsed().as_millis() as u64;
-            assert!(up < 30_000, "never got to: {what}");
+            assert!(self.from.elapsed() < vm::STUCK, "never got to: {what}");
             self.tab.step(1_800_000_000_000 + up, up).unwrap();
             for note in self.tab.notes() {
                 if self.socket.send(fos_json::to_string(&note).into()).is_err() {
@@ -708,7 +712,7 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
 
     // A page from another version is told so, and gets nothing else.
     let mut old = Elsewhere::new(port, &path.replace("v=1", "v=0"));
-    old.socket.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    old.socket.get_ref().set_read_timeout(Some(vm::STUCK)).unwrap();
     assert_eq!(old.socket.read().unwrap().into_data(), b"old"[..]);
     assert!(old.socket.read().is_err());
 
