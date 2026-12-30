@@ -2,7 +2,7 @@ use crate::{ease::Ease, hand::{Glow, On}, history::{History, RADIUS_OF_THE_KNOB}
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, HISTORY, THE_SYSTEM};
-use fos_ui::{line_ranges, CaretStop, span, stops, wrap, wrap_well, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
+use fos_ui::{line_ranges, CaretStop, span, stops, wrap, wrap_finished, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
 
 pub const PILL: i32 = 54;
 const PILL_W: i32 = 440;
@@ -806,7 +806,7 @@ impl Agent {
         if !keeps_what_it_had_while_it_fades {
             self.bubble_has_news_of = news;
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
-            let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
+            let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_finished(fonts, body, &n, most - side, true) });
             if lines.len() > LINES_IN_THE_BUBBLE {
                 if answers {
                     let all_but_the_newest = lines.len() - LINES_IN_THE_BUBBLE;
@@ -819,7 +819,7 @@ impl Agent {
                     last.push('…');
                 }
             }
-            self.words_in_the_bubble = Words { said: lines, color, undo_the_request: turn, is_a_problem: self.said_is_problem(talk, said), hint_of_the_tour: hint.map_or(Vec::new(), |(h, _)| wrap_well(fonts, body, h, most, true)) };
+            self.words_in_the_bubble = Words { said: lines, color, undo_the_request: turn, is_a_problem: self.said_is_problem(talk, said), hint_of_the_tour: hint.map_or(Vec::new(), |(h, _)| wrap_finished(fonts, body, h, most, true)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
             let kind = 1 + if answers { 1 } else { color << 2 | hint.is_some() as u32 };
             let before = core::mem::replace(&mut self.kind_of_words, kind);
@@ -1075,7 +1075,7 @@ impl Agent {
             let is_still_coming = item.at == 0 && item.turn.is_none();
             let is_news_of_an_app = item.app.is_some();
             let style = if is_news_of_an_app { Style::CAPTION } else { body };
-            let lines = if is_still_coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, style, &text, w, item.from == Chat::User) };
+            let lines = if is_still_coming { wrap(fonts, body, &text, w) } else { wrap_finished(fonts, style, &text, w, item.from == Chat::User) };
             let widest_line = lines.iter().map(|l| fonts.width(style, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
             Told { item: (*item).clone(), lines, widest_line, did, leads_to_its_app: leads_somewhere(state, item) }
@@ -1166,7 +1166,7 @@ impl Agent {
             y -= 14;
         }
         if self.told.is_empty() {
-            let lines = wrap_well(fonts, body, NOTHING_YET, self.told_width.max(100), false);
+            let lines = wrap_finished(fonts, body, NOTHING_YET, self.told_width.max(100), false);
             y -= lines.len() as i32 * line_h + 14;
             if let Some(c) = &mut c {
                 for (i, l) in lines.iter().enumerate() {
@@ -1311,7 +1311,7 @@ fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts
         words.insert_str(0, "Undone: ");
     }
     let w = w - undo_width(fonts) - 28;
-    let lines = wrap_well(fonts, Style::CAPTION, &words, w, false);
+    let lines = wrap_finished(fonts, Style::CAPTION, &words, w, false);
     let widest_line = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
     Changes { did: did.clone(), undo_the_request: undo, undone, lines, widest_line }
 }

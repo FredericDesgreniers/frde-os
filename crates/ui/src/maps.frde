@@ -482,50 +482,50 @@ impl Sheet {
                 }
                 let longest_piece_to_add_up = if gpu.is_some() { usize::MAX } else { 512 };
                 for area in pieces(area, longest_piece_to_add_up) {
-                let ground = if (0..n).contains(&y) { look.land } else { look.areas[Area::Water as usize] };
-                if let Some(gpu) = gpu {
-                    gpu.quad(self.id(), 0, area, area, [kind::ROUNDED, ground as i32, 256, 0, ground as i32, 256, 0, 0]);
-                } else {
-                for row in self.px.chunks_mut(self.w as usize).skip(area.y as usize).take(area.h as usize) {
-                    row[area.x as usize..][..area.w as usize].fill(ground);
-                }
-                }
-                if !(0..n).contains(&y) {
-                    continue;
-                }
-                let id = TileId { z: depth, x: x.rem_euclid(n) as u32, y: y as u32 };
-                let Some((source, tile)) = atlas.best(id) else { continue };
-                let up = depth - source.z;
-                let source_side = side * (1u32 << up) as f64;
-                let source_corner = ((x >> up) as f64 * source_side, (y >> up) as f64 * source_side);
-                let corner = |s: f64, at: i64, area: i32| (s * PARTS_OF_A_PIXEL as f64) as i64 - (at + area as i64) * PARTS_OF_A_PIXEL;
-                let to = Drawn {
-                    corner: (corner(source_corner.0, self.corner_in_the_world.0, area.x), corner(source_corner.1, self.corner_in_the_world.1, area.y)),
-                    unit_in_millionths: (source_side / SIDE as f64 * (PARTS_OF_A_PIXEL << 20) as f64) as i64,
-                    w: area.w,
-                    h: area.h,
-                    zoom: self.zoom,
-                    scale: scale as f64,
-                };
-                // WHY: the shapes of the densest streets there are count for more than their pixels do.
-                let most = if gpu.is_some() { 2 * MOST_WORK } else { MOST_WORK }.min(*work);
-                if most == 0 {
-                    continue;
-                }
-                let (w, h) = (area.w as usize, area.h as usize);
-                let left = if gpu.is_some() {
-                    let mut ink = Ink::for_a_gpu(w, h, (area.x - r.x, area.y - r.y), most);
-                    to.tile(tile, &mut ink, look, &mut |ink, step, color, strong| {
-                        let new = ink.take_shapes();
-                        if !new.is_empty() { layers.entry(step).or_insert_with(|| (color, strong, Vec::new())).2.extend(new) }
-                    });
-                    ink.work_left
-                } else {
-                    let (mut ink, start, stride) = (Ink::new(w, h, most), (area.y * self.w + area.x) as usize, self.w as usize);
-                    to.tile(tile, &mut ink, look, &mut |ink, _, color, strong| ink.colour_in_and_begin_again(color, strong, &mut self.px[start..], stride));
-                    ink.work_left
-                };
-                *work -= most - left;
+                    let ground = if (0..n).contains(&y) { look.land } else { look.areas[Area::Water as usize] };
+                    if let Some(gpu) = gpu {
+                        gpu.quad(self.id(), 0, area, area, [kind::ROUNDED, ground as i32, 256, 0, ground as i32, 256, 0, 0]);
+                    } else {
+                        for row in self.px.chunks_mut(self.w as usize).skip(area.y as usize).take(area.h as usize) {
+                            row[area.x as usize..][..area.w as usize].fill(ground);
+                        }
+                    }
+                    if !(0..n).contains(&y) {
+                        continue;
+                    }
+                    let id = TileId { z: depth, x: x.rem_euclid(n) as u32, y: y as u32 };
+                    let Some((source, tile)) = atlas.best(id) else { continue };
+                    let up = depth - source.z;
+                    let source_side = side * (1u32 << up) as f64;
+                    let source_corner = ((x >> up) as f64 * source_side, (y >> up) as f64 * source_side);
+                    let corner = |s: f64, at: i64, area: i32| (s * PARTS_OF_A_PIXEL as f64) as i64 - (at + area as i64) * PARTS_OF_A_PIXEL;
+                    let to = Drawn {
+                        corner: (corner(source_corner.0, self.corner_in_the_world.0, area.x), corner(source_corner.1, self.corner_in_the_world.1, area.y)),
+                        unit_in_millionths: (source_side / SIDE as f64 * (PARTS_OF_A_PIXEL << 20) as f64) as i64,
+                        w: area.w,
+                        h: area.h,
+                        zoom: self.zoom,
+                        scale: scale as f64,
+                    };
+                    // WHY: the shapes of the densest streets there are count for more than their pixels do.
+                    let most = if gpu.is_some() { 2 * MOST_WORK } else { MOST_WORK }.min(*work);
+                    if most == 0 {
+                        continue;
+                    }
+                    let (w, h) = (area.w as usize, area.h as usize);
+                    let left = if gpu.is_some() {
+                        let mut ink = Ink::for_a_gpu(w, h, (area.x - r.x, area.y - r.y), most);
+                        to.tile(tile, &mut ink, look, &mut |ink, step, color, strong| {
+                            let new = ink.take_shapes();
+                            if !new.is_empty() { layers.entry(step).or_insert_with(|| (color, strong, Vec::new())).2.extend(new) }
+                        });
+                        ink.work_left
+                    } else {
+                        let (mut ink, start, stride) = (Ink::new(w, h, most), (area.y * self.w + area.x) as usize, self.w as usize);
+                        to.tile(tile, &mut ink, look, &mut |ink, _, color, strong| ink.colour_in_and_begin_again(color, strong, &mut self.px[start..], stride));
+                        ink.work_left
+                    };
+                    *work -= most - left;
                 }
             }
         }

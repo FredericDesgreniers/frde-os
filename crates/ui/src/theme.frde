@@ -5,6 +5,7 @@ use fos_map::{Area, Way};
 const WCAG_CONTRAST_OF_TEXT: f32 = 4.5;
 const SOFT_BLACK: u32 = 0x10110f;
 
+// WHY: components take every colour from here, because one of their own would stay the same in the other theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub bg: u32,

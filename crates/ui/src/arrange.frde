@@ -1743,7 +1743,7 @@ mod tests {
         let mut fonts = Fonts::new();
         let mut lines = |above: &str| {
             let width = fonts.width(crate::Style::BODY, above);
-            crate::wrap_well(&mut fonts, crate::Style::BODY, &format!("{above} it"), width, false)
+            crate::wrap_finished(&mut fonts, crate::Style::BODY, &format!("{above} it"), width, false)
         };
         assert_eq!(lines("We went to the sea with"), ["We went to the sea", "with it"]);
         assert_eq!(lines("On extraordinarily"), ["On extraordinarily", "it"]);

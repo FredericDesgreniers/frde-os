@@ -493,7 +493,7 @@ pub fn line_ranges(fonts: &mut Fonts, style: Style, text: &str, width: i32) -> V
     line_ranges_by(text, width, |_, before, c| fonts.step_in_64ths(style, before, c))
 }
 
-pub fn wrap_well(fonts: &mut Fonts, style: Style, text: &str, width: i32, even: bool) -> Vec<String> {
+pub fn wrap_finished(fonts: &mut Fonts, style: Style, text: &str, width: i32, even: bool) -> Vec<String> {
     let mut advance = |_: usize, before, c| fonts.step_in_64ths(style, before, c);
     let lines = line_ranges_by(text, width, &mut advance);
     let lines = rebreak_finished_text(text, width, lines, even, advance);

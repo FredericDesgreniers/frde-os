@@ -4499,7 +4499,7 @@ fn lines_break_well() {
         let text = (0..rng.below(24)).map(|_| *rng.pick(&words)).collect::<Vec<_>>().join(" ");
         let (width, even) = (60 + rng.below(400) as i32, n % 2 == 0);
         let plain = fos_ui::wrap(&mut fonts, Style::BODY, &text, width);
-        let well = fos_ui::wrap_well(&mut fonts, Style::BODY, &text, width, even);
+        let well = fos_ui::wrap_finished(&mut fonts, Style::BODY, &text, width, even);
         let bare = |lines: &[String]| lines.concat().replace(' ', "");
         assert_eq!((well.len(), bare(&well)), (plain.len(), bare(&plain)), "{text:?} at {width}");
         assert!(well.iter().all(|l| fonts.width(Style::BODY, l) <= width + 1), "{well:?} at {width}");
@@ -4508,8 +4508,8 @@ fn lines_break_well() {
     assert!(better > 50, "only {better}");
     let said = "Added. I'll remind you on Friday at 9:00.";
     assert_eq!(fos_ui::wrap(&mut fonts, Style::BODY, said, 250).last().unwrap(), "9:00.");
-    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, false).last().unwrap(), "at 9:00.");
-    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, true)[1], "on Friday at 9:00.");
+    assert_eq!(fos_ui::wrap_finished(&mut fonts, Style::BODY, said, 250, false).last().unwrap(), "at 9:00.");
+    assert_eq!(fos_ui::wrap_finished(&mut fonts, Style::BODY, said, 250, true)[1], "on Friday at 9:00.");
 }
 
 /// What is as round as can be and has only a width is a circle, and a button is as high as the
