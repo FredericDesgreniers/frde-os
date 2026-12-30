@@ -38,7 +38,7 @@ fn main() {
             let mut all = vec![];
             for size in [1, 8, 16, 17, 40, 100, 129, 1000, 5000, 30000, 33000, 70000] {
                 let l = Layout::from_size_align(size, align).unwrap();
-                all.extend((0..3).map(|n| Block::new(l, n == round, (blocks + n) as u8 | 1)));
+                all.extend((0..3).map(|n| Block::new(l, n == round, ((blocks + n) % 255 + 1) as u8)));
                 blocks += 3;
             }
             for (n, b) in all.iter_mut().enumerate() {

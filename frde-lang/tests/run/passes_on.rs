@@ -57,6 +57,8 @@ fn main() {
         "copied, one from behind": n => n.copied().nth_back(4), nth_back 1;
         "cloned": n => n.cloned().fold(0, in_order), fold 1;
         "chain": n => n.clone().chain(n).fold(0, |a, v| in_order(a, *v)), fold 2;
+        "chain, one of the second": n => (0..0).map(|n: usize| &ALL[n]).chain(n).nth(4), nth 1;
+        "by reference, one": n => { let mut n = n; n.by_ref().skip(4).next() }, nth 1;
         "skip": n => n.skip(3).fold(0, |a, v| in_order(a, *v)), nth 1 fold 1;
         "skip, one": n => n.skip(3).nth(2), nth 2;
         "take, one": n => n.take(5).nth(2), nth 1;
