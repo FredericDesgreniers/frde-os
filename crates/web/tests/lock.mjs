@@ -268,7 +268,6 @@ await a.device();
 await a.lock();
 await has(a, { ...locked(2), ...OTHER });
 await a.run(`type("/about")`);
-// WHY: once only the page knew it, and the agent said that it wasn't.
 await a.until(`shown().includes("It's locked")`);
 await a.writes("later.txt", `${WORD}-later`);
 await has(a, { ...locked(2), ...OTHER });

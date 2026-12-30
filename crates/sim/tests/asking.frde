@@ -175,6 +175,28 @@ fn what_was_erased_can_not_be_asked_for() {
 }
 
 #[test]
+fn looking_for_a_file_that_was_not_there_goes_with_it_too() {
+    for (when, deleted) in [("ago: 0", true), ("ago: 1", true), ("event: 1", true), ("event: 1", false)] {
+        let mut m = Machine::new();
+        m.write("diary", "dear xyzzy");
+        if deleted {
+            m.does(json!({"do": "file.delete", "path": "diary"}));
+        }
+        for n in 0..35 {
+            m.write(&format!("{n}"), "-");
+        }
+        m.does(json!({"do": "prompt", "text": "look"}));
+        let model = m.rt.pump(m.now).unwrap().pop().unwrap();
+        let code = format!("print('xyzzy', read(['di', 'ary'].join(''), {{{when}}}))");
+        m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+        let printed = |m: &Machine| fos_json::to_string(&m.rt.state().turns).contains("xyzzy null");
+        assert!(printed(&m), "{when}");
+        m.does(json!({"do": "file.erase", "path": "diary"}));
+        assert!(!printed(&m), "{when}, deleted before: {deleted}");
+    }
+}
+
+#[test]
 fn a_search_does_not_tell_what_was_in_an_erased_file() {
     let mut m = Machine::new();
     m.write("diary", "dear xyzzy");

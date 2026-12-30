@@ -825,7 +825,7 @@ any moment in it can be looked at and brought back:
 - `/undo` takes back what the agent changed in its last request, and again the one
   before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
   `history.read` and `history.find`, and its scripts can ask for anything else.
-- A script can ask the log. `system()` is all that the system knows, now or at a moment such as `{ago: 3600}`, `events({kind, text, ago, before, most})`
+- A script can ask the log. `system()` is all that the system knows, now or at a moment such as `{ago: 3600}`, `events({kind, text, ago, since, before, most})`
   is what happened, and `read("a.txt", {ago: 3600})` is a file as it was. Counting, comparing and adding up is up to the script, so nobody has to build a
   command for each question. `print(Object.keys(system()))` says what there is, and a wrong kind of event names all of them. One script gets 5000 events
   or 4 MB of them at most, with texts cut to 2000 bytes, and hears where to go on. Apps can't ask, because what they do has to come out the same when it's done again.

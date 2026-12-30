@@ -832,7 +832,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.host_at(&self.state, self.now)
     }
 
-    fn host_at<'a>(&'a self, state: &'a State, now: u64) -> tools::Noting<'a> {
+    pub(crate) fn host_at<'a>(&'a self, state: &'a State, now: u64) -> tools::Noting<'a> {
         tools::Noting { live: Live(state, now), quoted: &self.quoted, named: &self.named, steps: &self.steps }
     }
 

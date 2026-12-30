@@ -87,10 +87,12 @@ impl<'a, D: BlockDevice> Asking<'a, D> {
             self.count(&rt, told.to_string().len() as u64 / 8);
             return Ok(told);
         }
-        let Some(s) = then else { return Ok(rt.host().read(&path).map_or(Value::Null, Value::from)) };
-        let Some(f) = s.files.get(&path) else { return Ok(Value::Null) };
-        rt.host().quoted.file(&s, &path);
-        Ok((&*f.content).into())
+        let now = rt.host().read(&path);
+        let found = match &then {
+            Some(s) => rt.host_at(s, s.now).read(&path),
+            None => now,
+        };
+        Ok(found.map_or(Value::Null, Value::from))
     }
 
     fn events(&self, rt: &mut Runtime<D>, about: &Map) -> Result<Value, String> {
