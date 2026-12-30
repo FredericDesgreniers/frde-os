@@ -481,6 +481,15 @@ fn primitive(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng) -> String) -> Value
                 json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": shapes})
             }
         },
+        5 if rng.below(3) == 0 => {
+            let mut children: Vec<_> = (0..rng.below(4)).map(|_| if rng.below(3) == 0 { tree(rng, depth + 1) } else { json!({"type": "text", "text": w(rng), "bold": rng.below(2) == 0}) }).collect();
+            children.insert(rng.below(children.len() as u64 + 1) as usize, rng.pick(&[json!(" a "), json!({"type": "br"}), json!({"type": "icon", "name": "sun"}), json!(5)]).clone());
+            let mut n = json!({"type": (*rng.pick(&["text", "heading", "button"])), "children": children, "color": any(rng, &colors), "action": {"do": "timer.set", "secs": 5, "label": "x"}});
+            if rng.below(2) == 0 {
+                n["primary"] = true.into();
+            }
+            n
+        }
         _ => {
             let children: Vec<_> = (0..rng.below(6)).map(|_| tree(rng, depth + 1)).collect();
             let mut f = json!({"type": "box", "children": children, "flow": (*rng.pick(&["column", "row", "wrap", "grid", "layers"]))});

@@ -222,6 +222,8 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
             }
         }
         let mut shell = Shell::new(rt.state());
+        // Some people want no motion, so what comes and goes fades over all of the screen.
+        shell.calm(seed % 10 == 7);
         // Some screens have twice as many pixels.
         let n = if seed % 20 == 5 { 2 } else { 1 };
         px = vec![0; (w * h * n * n) as usize];
@@ -716,19 +718,37 @@ fn instructions_match_the_system() {
         if e["do"].is_string() {
             commands.push(e["do"].as_str().unwrap());
             fos_json::from_value::<Command>(e.clone()).expect("a valid command");
-        } else if e["type"].is_string() {
-            nodes.push(e["type"].as_str().unwrap());
-            let node: Node = fos_json::from_value(e.clone()).expect("a valid component");
-            node.validate(&mut |a| fos_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string())).unwrap();
         } else {
             for c in e["commands"].as_array().unwrap() {
                 fos_json::from_value::<Command>(c.clone()).expect("a valid command");
             }
         }
     }
-    // The example app works too.
-    let app = INSTRUCTIONS.split("```").nth(1).unwrap();
-    fos_app::try_out(app, &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    // The screens and apps in the examples work, and not only the command that saves them.
+    let all = examples.iter().flat_map(|e| e["commands"].as_array().map_or(std::slice::from_ref(e), |c| &c[..]));
+    let codes: Vec<&str> = all.filter(|c| c["do"] == "view.save").filter_map(|c| c["code"].as_str()).collect();
+    assert!(codes.len() > 2);
+    let action = |a: &fos_json::Value| fos_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string());
+    // A component starts at the start of a line, and goes on while the lines after it are further in or close it.
+    let mut screens: Vec<String> = vec![];
+    for l in INSTRUCTIONS.split("```").step_by(2).flat_map(str::lines) {
+        match screens.last_mut() {
+            Some(s) if !s.is_empty() && (l.starts_with("  ") || l.starts_with("</")) => *s += &format!("\n{l}"),
+            _ => screens.push(if l.starts_with('<') { l.into() } else { String::new() }),
+        }
+    }
+    for code in codes {
+        fos_app::try_out(code, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(code);
+    }
+    for s in screens.iter().filter(|s| !s.is_empty()) {
+        nodes.push(s[1..].split(|c: char| !c.is_alphanumeric()).next().unwrap());
+        fos_app::try_out(s, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(s);
+    }
+    // The parts of an app work too.
+    for app in INSTRUCTIONS.split("```").skip(1).step_by(2) {
+        let shown = if app.contains("function view()") { "" } else { "function view() { return <Chip on>Today</Chip> }" };
+        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    }
     let reference = include_str!("../../../docs/reference.md");
     let apps: Vec<&str> = reference.split("```js\n").skip(1).map(|a| a.split("```").next().unwrap()).collect();
     assert!(apps.len() > 1);
@@ -3856,6 +3876,53 @@ fn a_fling_ends_with_its_box() {
     let moves = settle(&mut d);
     assert!(blue(&mut d) > 1000, "it didn't get there");
     assert!((2..30).contains(&moves), "it moved in {moves} pictures");
+}
+
+/// The page is painted where it's seen, and what the glass covers is kept beside it. When another page
+/// comes in, it fades from that one as it was without the glass, also after the conversation was over it.
+#[test]
+fn a_page_fades_from_the_one_before() {
+    let red = "let state = {}; function view() { return [{type: 'box', height: 3000, fill: ['#ff0000', '#00ff00']}] }";
+    let mut d = Desk::new("Red", red);
+    d.rt.submit(1000, Actor::User, Command::ViewSave { name: "Blue".into(), tree: None, code: Some(red.replace("#ff0000", "#0000ff")), file: None }).unwrap();
+    let settle = |d: &mut Desk| { d.draw(); while d.shell.glide(100) { d.draw(); } d.draw() };
+    let below = |px: &[u32]| px[(60 * W) as usize..].to_vec();
+    let go = |d: &mut Desk, name: &str| drop(d.rt.submit(1000, Actor::User, Command::ViewOpen { name: name.into(), screen: None }).unwrap());
+    for (opens, other) in [(false, "Blue"), (true, "Red")] {
+        let first = below(&settle(&mut d));
+        if opens {
+            d.key(Key::Agent);
+            assert!(below(&settle(&mut d)) != first);
+            d.key(Key::Agent);
+        }
+        assert!(below(&settle(&mut d)) == first, "the conversation left something behind");
+        go(&mut d, other);
+        assert!(below(&d.draw()) == first, "it doesn't begin with the page before");
+        assert!(below(&settle(&mut d)) != first);
+    }
+    // Not from what is on a canvas that is new.
+    go(&mut d, "Blue");
+    let mut small = vec![0; 800 * 600];
+    d.shell.draw(d.rt.state(), 1000, STATUS, &mut Canvas::new(&mut small, 800, 600, 800), &mut d.fonts);
+    assert!(!small.contains(&0), "nothing was there before");
+    // Without motion, the conversation fades away over all of the screen. Meanwhile, that isn't the page before.
+    let fades = |swaps: bool| {
+        let mut d = Desk::new("Red", red);
+        d.rt.submit(1000, Actor::User, Command::ViewSave { name: "Blue".into(), tree: None, code: Some(red.replace("#ff0000", "#0000ff")), file: None }).unwrap();
+        d.shell.calm(true);
+        settle(&mut d);
+        d.key(Key::Agent);
+        settle(&mut d);
+        d.key(Key::Agent);
+        d.draw();
+        d.shell.glide(60);
+        d.draw();
+        if swaps {
+            go(&mut d, "Blue");
+        }
+        d.draw()[(300 * W) as usize..(500 * W) as usize].to_vec()
+    };
+    assert!(fades(false) == fades(true));
 }
 
 /// Whoever reads further up keeps the same words in sight, also when something above them comes or goes.
