@@ -222,21 +222,22 @@ pub fn problems() -> Vec<String> {
 
 fn problems_in(dir: &Path) -> Vec<String> {
     let git_here = |args: &[&str]| git(dir, args).unwrap_or_else(|why| panic!("{why}"));
-    if BRANCHES_FROM_BEFORE_THE_RULE.contains(&&git_here(&["branch", "--show-current"])[..]) {
-        return vec![];
-    }
     let base = git_here(&["merge-base", "main", "HEAD"]);
     let list = |args: &[&str]| -> Vec<String> { git_here(args).split_terminator('\0').filter(|f| is_checked(f)).map(String::from).collect() };
     let now = list(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).into_iter();
     let now: Vec<File> = now.filter_map(|name| Some(File { code: fs::read_to_string(dir.join(&name)).ok()?, name })).collect();
+    let not_yet_cleaned = fs::read_to_string(dir.join(NOT_YET_CLEANED)).unwrap_or_default();
+    let not_yet_cleaned: Vec<&str> = not_yet_cleaned.lines().collect();
+    if BRANCHES_FROM_BEFORE_THE_RULE.contains(&&git_here(&["branch", "--show-current"])[..]) {
+        let all_count_as_old = &now;
+        return judge(&now, all_count_as_old, &not_yet_cleaned);
+    }
     let changed_or_gone = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", &base]).into_iter();
     let before: Vec<File> = changed_or_gone.map(|name| File { code: git_here(&["show", &format!("{base}:{name}")]), name }).collect();
     let new = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", &base]);
     let untracked = list(&["ls-files", "-z", "--others", "--exclude-standard"]);
     let is_as_before = |f: &&File| !before.iter().any(|b| b.name == f.name) && !new.contains(&f.name) && !untracked.contains(&f.name);
     let as_before: Vec<File> = now.iter().filter(is_as_before).cloned().collect();
-    let not_yet_cleaned = fs::read_to_string(dir.join(NOT_YET_CLEANED)).unwrap_or_default();
-    let not_yet_cleaned: Vec<&str> = not_yet_cleaned.lines().collect();
     let mut out = judge(&now, &[before, as_before].concat(), &not_yet_cleaned);
     if let Ok(list_before) = git(dir, &["show", &format!("{base}:{NOT_YET_CLEANED}")]) {
         out.extend(added(&not_yet_cleaned, &list_before.lines().collect::<Vec<_>>()));
@@ -364,6 +365,15 @@ mod tests {
         let sorted = |found: Vec<String>| found.into_iter().collect::<BTreeSet<_>>();
         assert_eq!(sorted(problems_in(&dir)), sorted(found.clone()));
         assert_eq!(found.len(), 4);
+
+        run(&["checkout", "-qb", BRANCHES_FROM_BEFORE_THE_RULE[0]]);
+        write(NOT_YET_CLEANED, "a/\n");
+        fs::create_dir_all(dir.join("new")).unwrap();
+        write("new/one.rs", "// five");
+        let found = problems_in(&dir);
+        assert!(found.len() == 1 && found[0].starts_with("new/one.rs:1 "), "it can't leave main with a part that isn't listed: {found:?}");
+        write(NOT_YET_CLEANED, "a/\nnew/\n");
+        assert_eq!(problems_in(&dir), [""; 0]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
