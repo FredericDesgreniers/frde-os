@@ -296,10 +296,44 @@ impl Pack {
         None
     }
 }
+/// What is there from the last time, as it is in the files. Nobody looked at it yet.
+pub struct Files {
+    /// Another compiler could make something else of the same.
+    pub who: u128,
+    pub front: File,
+    fast: File,
+}
+pub struct File {
+    pub path: std::path::PathBuf,
+    pub bytes: Vec<u8>,
+}
+impl Files {
+    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
+    pub fn read(folder: std::path::PathBuf, what: &str) -> Option<Files> {
+        let who = sum(&[&sum(&std::fs::read("/proc/self/exe").ok()?).to_le_bytes(), what.as_bytes()].concat());
+        std::fs::create_dir_all(&folder).ok()?;
+        let file = |name: String| {
+            let path = folder.join(name);
+            File { bytes: std::fs::read(&path).unwrap_or_default(), path }
+        };
+        // The first half is of one copy of the sources. What was made fast can be the same in others.
+        let here = text(&format!("{what} {}", crate::std_root().display()));
+        Some(Files { who, front: file(format!("{here:016x}.front")), fast: file(format!("{:016x}", text(what))) })
+    }
+}
+impl File {
+    /// Others can be at it too. Each writes its own, and the last one stays. If that doesn't work, there is nothing next time.
+    pub fn write(&self, bytes: Vec<u8>) {
+        let mine = self.path.with_extension(std::process::id().to_string());
+        if std::fs::write(&mine, bytes).and_then(|_| std::fs::rename(&mine, &self.path)).is_err() {
+            let _ = std::fs::remove_file(&mine);
+        }
+    }
+}
 /// All that is needed to make something again only if it has to be. Without it, everything is made.
 pub struct Keeper {
     names: Names,
-    path: std::path::PathBuf,
+    file: File,
     who: u128,
     old: Pack,
     needed: Vec<AtomicBool>,
@@ -309,24 +343,18 @@ pub struct Keeper {
 }
 pub struct Kept(Option<Keeper>);
 impl Kept {
-    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
-    pub fn new(folder: Option<std::path::PathBuf>, what: &str) -> Kept {
-        Kept(folder.and_then(|folder| {
-            // Another compiler could make something else of the same.
-            let me = std::fs::read("/proc/self/exe").ok()?;
-            let who = sum(&[&sum(&me).to_le_bytes(), what.as_bytes()].concat());
-            let path = folder.join(format!("{:016x}", text(what)));
-            let old = std::fs::read(&path).ok().and_then(|b| Pack::read(b, who)).unwrap_or_default();
-            std::fs::create_dir_all(folder).ok()?;
-            Some(Keeper {
+    pub fn new(files: Option<Files>) -> Kept {
+        Kept(files.map(|Files { who, mut fast, .. }| {
+            let old = Pack::read(std::mem::take(&mut fast.bytes), who).unwrap_or_default();
+            Keeper {
                 names: Names::new(),
-                path,
+                file: fast,
                 who,
                 needed: (0..old.lines).map(|_| AtomicBool::new(false)).collect(),
                 old,
                 new: Mutex::default(),
                 sums: (0..globals()).map(|_| OnceLock::new()).collect(),
-            })
+            }
         }))
     }
     /// What has this key, or else what `make` makes, and the sum of it.
@@ -369,7 +397,7 @@ impl Kept {
             let _ = k.sums[g as usize].set(sum);
         }
     }
-    /// Writes it down for the next time. If that doesn't work, there is nothing then.
+    /// Writes it down for the next time.
     pub fn save(&self) {
         let Some(k) = &self.0 else { return };
         let mut new = std::mem::take(&mut *k.new.lock().unwrap());
@@ -417,11 +445,7 @@ impl Kept {
         let list = sum(&out[32..]);
         out[16..32].copy_from_slice(&list.to_le_bytes());
         all.iter().for_each(|x| out.extend_from_slice(x.1));
-        // Others can be at it too. Each writes its own, and the last one stays.
-        let mine = k.path.with_extension(std::process::id().to_string());
-        if std::fs::write(&mine, out).and_then(|_| std::fs::rename(&mine, &k.path)).is_err() {
-            let _ = std::fs::remove_file(&mine);
-        }
+        k.file.write(out);
     }
 }
 impl Keeper {

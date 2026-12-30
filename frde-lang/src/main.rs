@@ -176,12 +176,15 @@ fn run() {
     parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
     let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features)).collect::<Vec<_>>());
-    defs::read_all(&sources);
-    clock.lap("read");
     // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
     let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
-    let mut front = front::Front::new(folder.as_deref(), &what);
+    // There is time for it while the sources are read.
+    let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
+    defs::read_all(&sources);
+    let mut before = before.and_then(|b| b.join().ok()?);
+    clock.lap("read");
+    let mut front = before.as_mut().map(front::Front::new);
     if front.as_ref().is_some_and(|f| f.same()) {
         clock.lap("what changed");
         let n = check(&|w| front.as_ref().unwrap().needs(w));
@@ -209,7 +212,7 @@ fn run() {
     if clock.1 {
         clock.lap("said");
     }
-    let kept = keep::Kept::new(folder, &what);
+    let kept = keep::Kept::new(before);
     if clock.1 {
         clock.lap("names");
     }

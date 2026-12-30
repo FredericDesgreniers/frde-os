@@ -10,9 +10,9 @@
 //! macros declare in bodies, and closures, are told by whose they are. Places are told by their piece of the source.
 //!
 //! It distrusts the file, like `keep`: another compiler could have written it, or something could have damaged it.
-use crate::{defs::*, globals::*, infer::closure, ir::{self, sum, Abi, Blob, Func, Gid, In, Of, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
+use crate::{defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Func, Gid, In, Of, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
 use crate::mir::Fns;
-use std::{path::{Path, PathBuf}, sync::OnceLock};
+use std::{path::Path, sync::OnceLock};
 
 /// Which numbers something has: those of functions, of constants, of types or of traits.
 #[derive(Clone, Copy)]
@@ -24,7 +24,7 @@ const HEAD: usize = 16 + 16 + 8;
 
 /// What was kept, and what of it still counts.
 pub struct Front {
-    path: PathBuf,
+    file: File,
     who: u128,
     old: Option<Old>,
 }
@@ -108,15 +108,10 @@ fn put_text(out: &mut Out, s: &str) {
 }
 
 impl Front {
-    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
-    pub fn new(folder: Option<&Path>, what: &str) -> Option<Front> {
-        let me = std::fs::read("/proc/self/exe").ok()?;
-        let who = sum(&[&sum(&me).to_le_bytes(), what.as_bytes()].concat());
-        // The same program in another copy of all this has other files.
-        let here = format!("{what} {}", crate::std_root().display());
-        let path = folder?.join(format!("{:016x}.front", sum(here.as_bytes()) as u64));
-        let old = std::fs::read(&path).ok().and_then(|b| Old::new(b.leak(), who));
-        Some(Front { path, who, old })
+    pub fn new(files: &mut Files) -> Front {
+        let file = File { path: std::mem::take(&mut files.front.path), bytes: vec![] };
+        let bytes = std::mem::take(&mut files.front.bytes).leak();
+        Front { old: Old::new(bytes, files.who), who: files.who, file }
     }
     /// Whether nothing outside of bodies changed.
     pub fn same(&self) -> bool {
@@ -144,11 +139,7 @@ impl Front {
             return;
         }
         let Some(bytes) = Saver::new(self.old.as_ref()).and_then(|s| s.save(self.who, all)) else { return };
-        // Others can be at it too. Each writes its own, and the last one stays.
-        let mine = self.path.with_extension(format!("front{}", std::process::id()));
-        if std::fs::write(&mine, bytes).and_then(|_| std::fs::rename(&mine, &self.path)).is_err() {
-            let _ = std::fs::remove_file(&mine);
-        }
+        self.file.write(bytes);
     }
 }
 /// So many functions are made again each time before it's worth it to write down all of them.
@@ -414,7 +405,7 @@ impl Loaded {
                 8 => numbers.read(from, N::Const)?.map(Global::Static),
                 9 => match it.blob(from) {
                     Some(b) => {
-                        it.things.push(Some(data(b)));
+                        it.things.push(Some(global(Global::Data(keep(b)))));
                         continue;
                     }
                     // Something in it is gone, or it's broken, and nobody can tell where the next one begins.
@@ -496,14 +487,15 @@ impl Saver {
     fn new(old: Option<&Old>) -> Option<Saver> {
         let lates = noted::lates();
         let own = sources();
-        let included: Vec<&'static File> = {
-            let read = noted::READ.lock().unwrap();
-            // The same one can be there more than once, and then it's in the same places.
-            let mut all: Vec<_> = files().into_iter().filter(|f| !is_source(f)).collect();
-            all.sort_by_key(|f| (&f.path, f.start));
-            all.dedup_by_key(|f| &f.path);
-            all.iter().all(|f| read.get(&f.path).is_some_and(|r| r.1)).then_some(all)?
-        };
+        // The same one can be there more than once, and then it's in the same places.
+        let mut included: Vec<_> = files().into_iter().filter(|f| !is_source(f)).collect();
+        included.sort_by_key(|f| (&f.path, f.start));
+        included.dedup_by_key(|f| &f.path);
+        let read = noted::READ.lock().unwrap();
+        if !included.iter().all(|f| read.get(&f.path).is_some_and(|r| r.1)) {
+            return None;
+        }
+        drop(read);
         let pieces = Pieces::with(own, included);
         let mut placed: Vec<Placed> = vec![];
         let mut ran: Set<Whole> = Set::default();
