@@ -9,6 +9,8 @@ use alloc::{vec, vec::Vec};
 
 /// Blurs are kept at a quarter of the size, since nobody can see the difference.
 const CELL: i32 = 4;
+/// How many cells are filled together.
+const AT_ONCE: usize = 32;
 /// How far from its edge glass bends the light.
 pub(crate) const LENS: i32 = 9;
 /// How far light gathers inside its upper edge, and how strong that is of 256. Then the same at the lower one.
@@ -35,7 +37,7 @@ struct Blur {
     w: i32,
     h: i32,
     px: Vec<u32>,
-    /// How far each pixel in a cell is on the way to the next cell, in 1/256.
+    /// How far each pixel in a cell is on the way to the next cell, in 1/256. For `AT_ONCE` cells and one more.
     steps: Vec<u32>,
 }
 
@@ -46,32 +48,32 @@ impl Blur {
         let cell = CELL * scale;
         let (w, h) = ((area.w + cell - 1) / cell, (area.h + cell - 1) / cell);
         let mut px = Vec::with_capacity((w * h) as usize);
-        let mut sums = vec![(0u32, 0u32); w as usize];
+        // Down each column first, because that goes along whole rows. Then what is in a cell is added across.
+        let (mut rb, mut g) = (vec![0u32; area.w as usize], vec![0u32; area.w as usize]);
         // A multiplication in place of a division by how many are in each sum.
         let share = (1u64 << 32) / (cell * cell) as u64 + 1;
         let part = |sum: u32| ((sum as u64 * share) >> 32) as u32;
         for y in 0..h {
-            sums.fill((0, 0));
+            rb.fill(0);
+            g.fill(0);
             for dy in 0..cell {
                 let sy = (area.y + (y * cell + dy).min(area.h - 1)) as usize;
                 let row = &pixels[sy * stride + area.x as usize..][..area.w as usize];
-                let (whole, rest) = row.as_chunks::<{ CELL as usize }>();
-                let add = |sum: &mut (u32, u32), p: u32, times: u32| {
-                    sum.0 += (p & 0xff00ff) * times;
-                    sum.1 += (p & 0x00ff00) * times;
-                };
-                for (sum, fours) in sums.iter_mut().zip(whole.chunks(scale as usize)) {
-                    fours.iter().flatten().for_each(|p| add(sum, *p, 1));
-                }
-                // The last one goes on as the picture ends.
-                if let (Some(sum), Some(last)) = (sums.last_mut(), row.last()) {
-                    rest.iter().for_each(|p| add(sum, *p, 1));
-                    add(sum, *last, (w * cell - area.w) as u32);
+                // At most 255 for each pixel of a cell, so it all fits.
+                for ((rb, g), p) in rb.iter_mut().zip(&mut g).zip(row) {
+                    *rb = rb.wrapping_add(p & 0xff00ff);
+                    *g = g.wrapping_add(p & 0x00ff00);
                 }
             }
-            px.extend(sums.iter().map(|(rb, g)| (part(rb >> 16) << 16) | (part(g >> 8) << 8) | part(rb & 0xffff)));
+            for (rb, g) in rb.chunks(cell as usize).zip(g.chunks(cell as usize)) {
+                // The last one goes on as the picture ends.
+                let more = cell as usize - rb.len();
+                let sum = |all: &[u32]| all.iter().sum::<u32>() + all[all.len() - 1] * more as u32;
+                let (rb, g) = (sum(rb), sum(g));
+                px.push((part(rb >> 16) << 16) | (part(g >> 8) << 8) | part(rb & 0xffff));
+            }
         }
-        let steps = (0..cell).map(|i| ((2 * i + 1) * 128 / cell) as u32).collect();
+        let steps = (0..(AT_ONCE as i32 + 1) * cell).map(|i| ((2 * (i % cell) + 1) * 128 / cell) as u32).collect();
         let mut blur = Blur { area, cell, w, h, px, steps };
         if !blur.px.is_empty() {
             blur.smooth();
@@ -117,18 +119,24 @@ impl Blur {
         // Where the middle of a pixel falls between those of two blurred ones, in 1/256.
         let v = ((2 * (y - self.area.y) + 1) * 128 / self.cell - 128).clamp(0, (self.h - 1) * 256);
         let row = |y: i32| &self.px[(y.min(self.h - 1) * self.w) as usize..][..self.w as usize];
+        let w = self.w as usize;
         line.clear();
         line.extend(row(v >> 8).iter().zip(row((v >> 8) + 1)).map(|(a, b)| mix(*a, *b, (v & 255) as u32)));
         // Across, that place goes through the same steps from each to the next.
         let x = x - self.area.x - self.cell / 2;
-        let (mut from, mut step) = (x.div_euclid(self.cell), x.rem_euclid(self.cell));
-        let at = |cell: i32| line[cell.clamp(0, self.w - 1) as usize];
-        let mut rest = out;
-        while !rest.is_empty() {
-            let (now, later) = rest.split_at_mut(rest.len().min((self.cell - step) as usize));
-            let (a, b) = (at(from), at(from + 1));
-            now.iter_mut().zip(&self.steps[step as usize..]).for_each(|(o, part)| *o = mix(a, b, *part));
-            (rest, from, step) = (later, from + 1, 0);
+        let (from, step) = (x.div_euclid(self.cell), x.rem_euclid(self.cell) as usize);
+        // Every one of them as wide as it is, so that the next one is always as far away.
+        let cell = self.cell as usize;
+        line.resize(w + (step + out.len()).div_ceil(cell) * cell + cell, 0);
+        let (short, wide) = line.split_at_mut(w);
+        for (fours, i) in wide.as_chunks_mut::<{ CELL as usize }>().0.chunks_mut(cell / CELL as usize).zip(from..) {
+            fours.fill([short[i.clamp(0, self.w - 1) as usize]; CELL as usize]);
+        }
+        let many = AT_ONCE * cell;
+        for (now, i) in out.chunks_mut(many).zip(0..) {
+            let near = &wide[step + i * many..];
+            let (a, b, parts) = (&near[..now.len()], &near[cell..][..now.len()], &self.steps[step..][..now.len()]);
+            now.iter_mut().zip(a).zip(b).zip(parts).for_each(|(((o, a), b), part)| *o = mix(*a, *b, *part));
         }
     }
 }
@@ -503,6 +511,17 @@ fn from_line(p: Spot, a: Spot, b: Spot) -> i32 {
     length(off.0 - to.0 * along / 256, off.1 - to.1 * along / 256)
 }
 
+/// To multiply with in place of a division by each number, in 1/2^24. That's exact for up to 16 bits.
+const SHARE: [u32; 256] = {
+    let mut all = [0; 256];
+    let mut i = 1;
+    while i < 256 {
+        all[i] = (1 << 24) / i as u32 + 1;
+        i += 1;
+    }
+    all
+};
+
 /// More of its own colour, as what is behind frosted glass has.
 fn vivid(p: u32) -> u32 {
     let part = |by: u32| (p >> by & 255) as i32;
@@ -516,7 +535,7 @@ pub(crate) fn behind_glass(p: u32, (glass, clear): (u32, u32), limit: u32, light
     let p = mix(vivid(p), glass, clear);
     let p = if light { !p & 0xffffff } else { p & 0xffffff };
     let most = (p & 0xff).max(p >> 8 & 0xff).max(p >> 16);
-    let p = if most > limit { mix(0, p, limit * 256 / most) } else { p };
+    let p = if most > limit { mix(0, p, ((limit as u64 * 256 * SHARE[most as usize] as u64) >> 24) as u32) } else { p };
     if light { !p & 0xffffff } else { p }
 }
 
