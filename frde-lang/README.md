@@ -33,8 +33,9 @@ target/frde run file.frde           # also: test, check, and build -o program
 ```
 
 What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
-`~/.cache/frde-lang/kept`, which takes more than half of the time off the kernel after a small change. The program is the same as a full one, to the last
-byte. `FRDE_KEEP=` makes everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
+`~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
+checked. Anything else that changes, such as a new function, an import or a comment between functions, has all of it checked again, but still makes only
+those functions fast that came out different. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
 
 `FRDE_TIMES=1` shows where the time goes. Without any words, `frde` tells what else it takes.
 
@@ -146,7 +147,8 @@ Numbers taken while other work runs on the machine differ by a few percent each 
 
 ## How it compiles
 
-Everything is read and compiled at once, on all processors, and nothing is kept between runs.
+Everything is read and compiled at once, on all processors. What can be kept from the last time are the steps after `lower` (`front.rs`, with
+`pieces.rs` to see which bodies changed and `noted.rs` for what they leave for others), and after them the fast steps and instructions (`keep.rs`).
 
 ```text
 lex, parse     words to a tree, and contracts to code

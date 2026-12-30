@@ -309,9 +309,8 @@ impl Loaded {
             });
         }
         let gone = |w: Whole| outermost(w, &lates).is_none_or(|w| old.changed.contains(&w));
-        // In a body that changed, places are somewhere else, and so is what `derive` wrote for one.
-        let bodies: Set<usize> = old.changed.iter().filter_map(|w| if let Whole::Fn(f) = w { func(*f).ast.body.map(|b| b as *const _ as usize) } else { None }).collect();
-        let mut pieces: Vec<Option<Span>> = old.pieces.all.iter().map(|p| p.body.is_none_or(|b| !bodies.contains(&(b as *const _ as usize))).then_some(Span(p.at))).collect();
+        let mut pieces: Vec<Option<Span>> = old.pieces.all.iter().map(|p| Some(Span(p.at))).collect();
+        // What `derive` wrote in a body that changed can be gone.
         let now: Map<u128, Span> = later().1.into_iter().map(|f| (text_of(f), Span(f.start))).collect();
         pieces.extend(many(from, long)?.into_iter().map(|n| now.get(&n).copied()));
         let closures = many(from, |from| {

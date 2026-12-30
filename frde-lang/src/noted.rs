@@ -1,7 +1,7 @@
 //! What the check of one body leaves for others to find: numbers of closures and of what macros declare in it, and what it
 //! looked at outside of the sources. All of it is told by whose body it was and the how manieth there, so it's found again
 //! when that is checked another time, now or when the program is compiled the next time.
-use crate::{defs, infer::{closure, Closure, AGAIN, CLOSURES}, ir::sum, mono::Inst, util::*};
+use crate::{defs, infer::{closure, Closure, CLOSURES, OPEN}, ir::sum, mono::Inst, util::*};
 pub use frde_lives::Whole;
 use std::{cell::RefCell, collections::BTreeMap, sync::Mutex};
 
@@ -16,7 +16,9 @@ thread_local! {
 /// Checks this body. It can be in the middle of another one that needs it.
 pub fn during<R>(whole: Option<Whole>, f: impl FnOnce() -> R) -> R {
     let was = NOW.replace(Now { whole, closures: 0, lates: 0 });
+    let open = OPEN.take();
     let r = f();
+    OPEN.set(open);
     NOW.set(was);
     r
 }
@@ -37,26 +39,30 @@ static IDS: Memo<(Whole, u32), u32> = Memo::new();
 pub fn closure_of(whole: Whole, nth: u32, at: Span) -> u32 {
     IDS.or((whole, nth), || CLOSURES.add(Closure::new(at, Some((whole, nth)))))
 }
+fn open(id: u32) {
+    let it = CLOSURES.get(id);
+    OPEN.with_borrow_mut(|l| l.insert(id, keep(Closure::new(it.at, it.of))));
+}
 /// The next closure in the body that is checked.
 pub fn next_closure(at: Span) -> u32 {
-    let Some((whole, nth)) = next(|n| &mut n.closures) else { return CLOSURES.add(Closure::new(at, None)) };
-    let id = closure_of(whole, nth, at);
-    if CLOSURES.get(id).kind.get().is_some() {
-        // For whoever checks it again, nothing is known of it yet.
-        AGAIN.with_borrow_mut(|l| l.insert(id, keep(Closure::new(at, Some((whole, nth))))));
-    }
+    let id = match next(|n| &mut n.closures) {
+        Some((whole, nth)) => closure_of(whole, nth, at),
+        None => CLOSURES.add(Closure::new(at, None)),
+    };
+    open(id);
     id
 }
-/// This one was built, so all is known of it.
-pub fn closed(id: u32) {
-    let now = closure(id);
-    if AGAIN.with_borrow_mut(|l| l.remove(&id)).is_some() {
+/// Builds a body with these closures in it. When that's done, all is known of them, also for others.
+pub fn closing<R>(ids: &[u32], build: impl FnOnce() -> R) -> R {
+    let was = OPEN.take();
+    ids.iter().for_each(|id| open(*id));
+    let r = build();
+    for (id, now) in OPEN.replace(was) {
         let it = CLOSURES.get(id);
         // Another thread may have been first, with the same.
-        if let (Some(kind), Some(holds)) = (now.kind.get(), now.holds.get()) {
-            let _ = (it.kind.set(*kind), it.holds.set(holds.clone()), now.sig.get().map(|s| it.sig.set(*s)));
-        }
+        let _ = (now.sig.get().map(|s| it.sig.set(*s)), now.holds.get().map(|h| it.holds.set(h.clone())), now.kind.get().map(|k| it.kind.set(*k)));
     }
+    r
 }
 
 // ---- What macros declare in a body ----

@@ -21,14 +21,20 @@
 //= 18 much a lot that nobody needed until now
 //= 19 half a line more in a body after that
 //= 20 anew what runs to know a constant after that
+//= 21 anew a number outside of bodies
+//= 22 half a closure that a macro makes before others that it makes in the same body
+//= 23 half a macro that declares another type with the same name in a body
 use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug};
 
 macro_rules! step {
-    ($n:expr) => {
-        const STEP: u32 = $n;
+    ($n:expr, $t:ty) => {
+        const STEP: $t = $n;
         #[derive(Clone, Debug, PartialEq)]
-        struct Step(u32);
+        struct Step($t);
     };
+}
+macro_rules! adds {
+    ($l:expr, $x:expr) => { each_of($l, |x| x as u64 + $x as u64) };
 }
 macro_rules! show {
     ($($x:expr),*) => { println!("{} {}", line!(), [$(format!("{:?}", $x)),*].join(" ")) };
@@ -40,11 +46,18 @@ fn above(n: u32) -> u32 {
 //5     let n = n ^ 1;
     n % 7
 }
+#[inline(never)]
+fn knows(i: usize) -> u32 {
+    RAN[i % 2] + OUTSIDE
+}
+const OUTSIDE: u32 = 5; //-21
+//21 const OUTSIDE: u32 = 6;
 const HERE: u32 = line!();
 #[inline(never)]
 fn plain(n: u32) -> u32 {
     n * 3 + 1 //-1
 //1     n * 5 + 1
+//19     // One more.
 }
 #[inline(never)]
 fn each_of<T: Copy + Debug, R: Debug>(l: &[T], f: impl Fn(T) -> R) -> Vec<R> {
@@ -62,6 +75,13 @@ fn closures(l: &[u32], by: u32) -> Vec<u32> {
 #[inline(never)]
 fn holds(l: &[u32], a: u64, b: String) -> Vec<String> {
     each_of(l, move |x| format!("{b}{}", x as u64 + a))
+}
+#[inline(never)]
+fn made(l: &[u32], n: u8) -> usize {
+//22     let all = [String::new(), n.to_string()];
+//22     show!(adds!(l, all[1].len()));
+    let (a, b) = (adds!(l, n), adds!(l, l[0]));
+    a.len() + b.len()
 }
 #[inline(never)]
 fn long(n: u32) -> u32 {
@@ -119,14 +139,15 @@ fn change(p: &mut Place, n: usize) {
 
 #[inline(never)]
 fn declares(n: u32) -> Vec<u32> {
-    step!(12);
-    let l = vec![Step(n), Step(STEP)];
+    step!(12, u32); //-23
+//23     step!(12, u64);
+    let l = vec![Step(n.into()), Step(STEP)];
 //12     show!(l[0] == Step(3));
-    l.iter().map(|s| s.0).collect()
+    l.iter().map(|s| s.0 as u32).collect()
 }
 #[inline(never)]
 fn also<T: Debug + Clone>(x: T) -> String {
-    step!(7);
+    step!(7, u8);
     let l = vec![(x.clone(), Step(STEP)); 2];
     let end = |n: usize| format!("{:?}", &l[n]);
     end(1)
@@ -173,11 +194,10 @@ fn lots(l: &[u32]) {
 fn main() {
     let l: Vec<u32> = std::env::args().map(|a| a.len() as u32).chain(1..9).collect();
     show!(plain(l[0]), closures(&l, 2), holds(&l, 3, "x".into()), long(l[1]), above(l[2]));
-    show!(HERE, RAN, asks(), declares(l[1]), inside(l[2]), included(), uses(&l));
+    show!(HERE, knows(0), made(&l, 3), asks(), declares(l[1]), inside(l[2]), included(), uses(&l));
     let mut p = Place { at: 1, all: [l[1], 2, 3, 4] };
     change(&mut p, l.len());
     show!(get(&p), std::any::type_name::<Place>(), std::any::TypeId::of::<Place>() == std::any::TypeId::of::<BTreeMap<u8, HashMap<u8, HashSet<u8>>>>());
     lots(&l);
-//19     // One more.
     show!(stops(&l, 1));
 }

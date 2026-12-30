@@ -46,12 +46,12 @@ impl Closure {
 }
 pub static CLOSURES: Table<Closure> = Table::new();
 thread_local! {
-    /// Those that are checked again here, though others know all of them already. What is still open mustn't be known here
-    /// too early, or something else could come out.
-    pub static AGAIN: std::cell::RefCell<Map<u32, &'static Closure>> = std::cell::RefCell::default();
+    /// Those of the body that is worked on here. Another thread can be at the same one, or be done with it. What is still open
+    /// here mustn't be known too early, or something else could come out.
+    pub static OPEN: std::cell::RefCell<Map<u32, &'static Closure>> = std::cell::RefCell::default();
 }
 pub fn closure(c: u32) -> &'static Closure {
-    AGAIN.with_borrow(|l| l.get(&c).copied()).unwrap_or_else(|| CLOSURES.get(c))
+    OPEN.with_borrow(|l| l.get(&c).copied()).unwrap_or_else(|| CLOSURES.get(c))
 }
 
 #[derive(Clone)]

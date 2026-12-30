@@ -69,7 +69,7 @@ Where the time goes when the compiler makes itself (one thread, 7.7 s; with all 
    that a pass reads memory in order. Nothing is taken apart and allocated again between passes.
 3. **Work on what changed.** Each pass says which blocks it touched, and the next ones only look there.
 4. **Keep it for next time.** As a layer is data in and data out, the result for a function that didn't change can be used again.
-   That comes last, and only works because no layer keeps anything.
+   That only works because no layer keeps anything, and nobody sees what another thread is still working on.
 
 ## The order
 
@@ -81,4 +81,5 @@ Everything works and lands after each step. One layer at a time, from the back, 
    when it's needed first. It isn't a library of its own yet.
 4. `x64`, `web` and `link`, tested against the interpreter. `r.sh` does that already for what is going to be `web`.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
-6. Results are kept between runs.
+6. ✓ Results are kept between runs, at two places: what `lower` made of a body, as long as nothing outside of bodies changed (`front.rs`), and
+   what `fast` and `x64` made of a function, as long as all that they could hear is the same (`keep.rs`). A full run gives the same, to the last byte.

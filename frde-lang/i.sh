@@ -21,10 +21,13 @@ both() {
   (cd $2 && env $3 FRDE_TIMES=1 FRDE_KEEP=../kept $frde $1.rs -o again > again.txt 2>&1); wait
 }
 same() { cmp $1/full $1/again || { echo "keep: $1 is another program with what was kept"; tail -3 $1/again.txt; exit 1; }; }
-# The byte that is so far in what was kept gets another last bit, so it's never what it was.
+# The bytes that are so far in what was kept get another last bit, so they're never what they were.
 damage() {
-  cp $o/right $kept; b=$(od -An -tu1 -j$1 -N1 $o/right)
-  printf "\\$(printf %03o $((b ^ 1)))" | dd of=$kept bs=1 seek=$1 conv=notrunc 2> /dev/null
+  cp $o/right $kept
+  for at in $@; do
+    b=$(od -An -tu1 -j$at -N1 $o/right)
+    printf "\\$(printf %03o $((b ^ 1)))" | dd of=$kept bs=1 seek=$at conv=notrunc 2> /dev/null
+  done
 }
 
 # What was made fast. In each step some functions are made again, but not all.
@@ -70,8 +73,8 @@ all_half() {
   while read -r last how; do half $last $last $how; done < $o/steps
   # Damaged in who wrote it, in the list, in a function, or without its end.
   last=$(tail -1 $o/steps | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
-  damage 5; half $last who anew; damage 60; half $last list anew
-  for i in 1 2 3; do damage $((size - size * i / 9)); half $last damaged$i half; done
+  damage 5; half $last who anew; damage 400; half $last list anew
+  damage $(seq $((size / 2)) $((size / 100)) $((size - 1))); half $last damaged half
   head -c $((size * 9 / 10)) $o/right > $kept; half $last short half
 }
 

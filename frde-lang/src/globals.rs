@@ -64,9 +64,9 @@ static FNS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
 static CONSTS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
 static CLOSED: Memo<u32, &'static mir::Body> = Memo::new();
 fn built(c: crate::tree::Checked, of: Whole) -> &'static mir::Body {
-    let (b, inner) = crate::build::build(c, of);
+    let ids: Vec<u32> = c.closures.iter().map(|c| c.id).collect();
+    let (b, inner) = crate::noted::closing(&ids, || crate::build::build(c, of));
     for (id, b) in inner {
-        crate::noted::closed(id);
         CLOSED.put(id, keep(b));
     }
     keep(b)
@@ -89,10 +89,7 @@ pub fn check(it: Whole) -> Option<crate::tree::Checked> {
     if there {
         return None;
     }
-    let c = match it { Whole::Fn(f) => crate::check::check_fn(f), Whole::Const(c) => crate::check::check_const(c) };
-    // It's built by another thread, if nobody was faster.
-    crate::infer::AGAIN.with_borrow_mut(|l| l.clear());
-    c
+    match it { Whole::Fn(f) => crate::check::check_fn(f), Whole::Const(c) => crate::check::check_const(c) }
 }
 /// Builds what `check` said of it.
 pub fn finish(it: Whole, c: crate::tree::Checked) {
