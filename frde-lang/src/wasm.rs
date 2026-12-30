@@ -1615,6 +1615,7 @@ impl Emit<'_> {
                 self.get(x);
                 self.a.op(if t == T::F64 { 0xbb } else { 0xb6 });
             }
+            Conv::All => unreachable!("only made for other machines"),
             Conv::Bits => {
                 self.get(x);
                 match (from, t) {

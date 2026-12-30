@@ -153,6 +153,7 @@ pub fn unfocus(page: &[u32], (full, scale): (Rect, i32), r: Rect, far: &mut [u32
     shows
 }
 
+#[inline]
 fn average(five: [u32; 5]) -> u32 {
     const FIFTH: u32 = 65536 / 5 + 1;
     let rb: u32 = five.iter().map(|p| p & 0xff00ff).sum();

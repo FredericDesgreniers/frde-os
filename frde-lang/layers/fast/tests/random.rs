@@ -740,6 +740,16 @@ fn rare() {
         put(f, Op::Bin(Bin::Xor, v, w), T::I64)
     });
     assert_eq!(check(&f, 5), Ok([0, 0]));
+    // Two places that are only copied to each other are read, but not by anything that matters.
+    let f = by_hand(|f, put, x, _| {
+        let [p, q] = [(); 2].map(|_| { let s = f.slot(400, 8); f.add(Op::Slot(s, 0), T::I64) });
+        put(f, Op::Store(p, 8, x), T::No);
+        put(f, Op::Copy(q, p, 400), T::No);
+        put(f, Op::Copy(p, q, 400), T::No);
+        x
+    });
+    assert_eq!(check(&f, 5), Ok([5, 0]));
+    assert_eq!(optimise(f, &Others(&[], 0)).steps(), 1);
 }
 
 /// With what the whole program says about its fields, its parameters and its results.
@@ -959,6 +969,179 @@ fn not_slow() {
         }
     }
 }
+/// Loops that go through rows of numbers, of the kind that `four` can do four times at once, and some that are almost of
+/// that kind. Says whether it did it with this one, and whether that made a difference to what was done.
+fn rows(seed: u64) -> (bool, bool) {
+    let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    (0..4).for_each(|_| { d.next(); });
+    let mut f = Func::new();
+    f.rets = (T::I64, T::I32);
+    let new = |f: &mut Func| {
+        f.blocks.push(Block { params: vec![], all: vec![], end: End::Never, cold: false });
+        f.blocks.len() - 1
+    };
+    let param = |f: &mut Func, b: usize, t: T| {
+        let v = f.add(Op::Param(f.blocks[b].params.len() as u32), t);
+        f.blocks[b].params.push(v);
+        v
+    };
+    let put = |f: &mut Func, b: usize, op: Op, t: T| {
+        let v = f.add(op, t);
+        f.blocks[b].all.push(v);
+        v
+    };
+    let [start, head, rare, body, end] = [(); 5].map(|_| new(&mut f));
+    f.blocks[rare].cold = true;
+    let [many, colour, to, from] = [T::I64, T::I32, T::I64, T::I64].map(|t| param(&mut f, start, t));
+    // Which numbers go on: places in the rows, with or without the next one next to them, and what counts them.
+    let t = if d.chance(30) { T::I32 } else { T::I64 };
+    let (up, first) = (d.chance(50), d.below(3) as i64);
+    let (one, size, less) = (f.int(t, 1), f.int(T::I64, 4), f.int(t, -1));
+    let limit = if t == T::I32 { put(&mut f, start, Op::Conv(Conv::Cut, many), t) } else { many };
+    let (counts, stop) = if up { (f.int(t, first), limit) } else { (limit, f.int(t, first)) };
+    let mut args = vec![counts, to, from];
+    let ahead = d.chance(40);
+    if ahead {
+        let next = put(&mut f, start, Op::Bin(Bin::Add, from, size), T::I64);
+        // Sometimes it isn't the next one.
+        args.push(if d.chance(10) { from } else { next });
+    }
+    let entry = To { b: head as B, args: args.clone() };
+    f.blocks[start].end = End::Goto(entry.clone());
+    if d.chance(20) {
+        // Another way there, from what hardly ever happens.
+        let (odd, never) = (new(&mut f), f.int(T::I64, 7));
+        f.blocks[odd].cold = true;
+        f.blocks[odd].end = End::Goto(entry.clone());
+        let c = put(&mut f, start, Op::Cmp(Cc::Eq, many, never), T::I8);
+        f.blocks[start].end = End::If(c, To::new(odd as B), entry);
+    }
+    let i = param(&mut f, head, t);
+    let (p, q) = (param(&mut f, head, T::I64), param(&mut f, head, T::I64));
+    let next = ahead.then(|| param(&mut f, head, T::I64));
+    let by_number = t == T::I64 && up && d.chance(40);
+    let place = |f: &mut Func, b: usize, base: V| if by_number {
+        let two = f.int(T::I64, 2);
+        let o = put(f, b, Op::Bin(Bin::Shl, i, two), T::I64);
+        put(f, b, Op::Bin(Bin::Add, base, o), T::I64)
+    } else if base == to { p } else { q };
+    let mut has = vec![colour];
+    let check = |f: &mut Func, d: &mut Dice, b: usize| if d.chance(25) {
+        let k = f.int(t, d.below(50) as i64);
+        let sort = [Cc::Eq, Cc::GeU, Cc::GeS, Cc::GtU, Cc::GtS, Cc::LtU, Cc::LeS, Cc::Ne][d.below(8)];
+        let c = put(f, b, Op::Cmp(sort, i, k), T::I8);
+        put(f, b, Op::Check(c, 3, Span(0)), T::No);
+    } else if d.chance(20) && t == T::I64 {
+        put(f, b, Op::Bound(i, many, Span(0)), T::No);
+    } else if d.chance(10) {
+        let k = f.int(T::I64, 9);
+        let c = put(f, b, Op::Cmp(Cc::Eq, many, k), T::I8);
+        put(f, b, Op::Check(c, 3, Span(0)), T::No);
+    };
+    // Sometimes there is something on the way that is hardly ever done.
+    let mut here = head;
+    let detour = d.chance(40).then(|| d.below(50) as i64);
+    let work = |f: &mut Func, d: &mut Dice, b: usize, has: &mut Vec<V>| {
+        for _ in 0..1 + d.below(5) {
+            let any = |f: &mut Func, d: &mut Dice, has: &[V]| if d.chance(20) { let n = d.number(); f.int(T::I32, n) } else { has[has.len() - 1 - d.below(has.len().min(4))] };
+            let v = match d.below(10) {
+                0..4 => {
+                    let base = if d.chance(70) { from } else { to };
+                    let p = place(f, b, base);
+                    let o = d.below(4) as i32 * 4 - 4;
+                    put(f, b, Op::Load(p, o), T::I32)
+                }
+                4 => put(f, b, Op::Load(if d.chance(50) { from } else { to }, d.below(40) as i32), T::I32),
+                5 => {
+                    let (x, n) = (any(f, d, has), f.int(T::I32, d.below(32) as i64));
+                    put(f, b, Op::Bin([Bin::Shl, Bin::ShrU, Bin::ShrS][d.below(3)], x, n), T::I32)
+                }
+                6 if d.chance(10) => {
+                    // This can't be done four times at once.
+                    let (x, y) = (any(f, d, has), any(f, d, has));
+                    put(f, b, Op::Bin(Bin::Rol, x, y), T::I32)
+                }
+                _ => {
+                    let (x, y) = (any(f, d, has), any(f, d, has));
+                    put(f, b, Op::Bin([Bin::Add, Bin::Sub, Bin::Mul, Bin::And, Bin::Or, Bin::Xor][d.below(6)], x, y), T::I32)
+                }
+            };
+            has.push(v);
+            if d.chance(40) {
+                let p = place(f, b, if d.chance(85) { to } else { from });
+                put(f, b, Op::Store(p, d.below(3) as i32 * 4 - 4, v), T::No);
+            }
+        }
+    };
+    check(&mut f, &mut d, here);
+    work(&mut f, &mut d, here, &mut has);
+    if let Some(k) = detour {
+        let k = f.int(t, k);
+        let c = put(&mut f, here, Op::Cmp(Cc::Eq, i, k), T::I8);
+        let (v, other) = (param(&mut f, body, T::I32), f.int(T::I32, 77));
+        f.blocks[rare].end = End::Goto(To { b: body as B, args: vec![other] });
+        f.blocks[here].end = End::If(c, To::new(rare as B), To { b: body as B, args: vec![has[has.len() - 1]] });
+        has.push(v);
+        here = body;
+        check(&mut f, &mut d, here);
+        work(&mut f, &mut d, here, &mut has);
+    }
+    let (last, at) = (has[has.len() - 1], place(&mut f, here, to));
+    put(&mut f, here, Op::Store(at, 0, last), T::No);
+    let j = put(&mut f, here, Op::Bin(Bin::Add, i, if up { one } else { less }), t);
+    let on = |f: &mut Func, v: V| put(f, here, Op::Bin(Bin::Add, v, size), T::I64);
+    let mut back = vec![j, on(&mut f, p)];
+    match next {
+        Some(n) => { let m = on(&mut f, n); back.extend([n, m]) }
+        None => back.push(on(&mut f, q)),
+    }
+    // It ends when it has come as far as this, said in any way.
+    let (sort, leaves) = match (d.below(4), up) {
+        (0, _) => (Cc::Eq, true),
+        (1, _) => (Cc::Ne, false),
+        (2, true) => (Cc::GeU, true),
+        (2, false) => (Cc::LeU, true),
+        (_, true) => (Cc::LtS, false),
+        (_, false) => (Cc::GtS, false),
+    };
+    let turned = d.chance(30);
+    let c = if turned { put(&mut f, here, Op::Cmp(sort.swap(), stop, j), T::I8) } else { put(&mut f, here, Op::Cmp(sort, j, stop), T::I8) };
+    let (again, out) = (To { b: head as B, args: back }, To { b: end as B, args: vec![p, last] });
+    let (x, y) = (param(&mut f, end, T::I64), param(&mut f, end, T::I32));
+    f.blocks[here].end = if leaves { End::If(c, out, again) } else { End::If(c, again, out) };
+    f.blocks[end].end = End::Return(vec![x, y]);
+    sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
+
+    let mut g = f.clone();
+    four(&mut g);
+    sound(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{g}"));
+    let (did, mut used) = (g.all.iter().any(|i| i.t == T::Four), false);
+    for _ in 0..if did { 12 } else { 0 } {
+        // Rows that are apart, the same, or a little behind each other, in the middle of an area.
+        let near = match d.below(4) { 0 => 0, 1 => d.below(25) as i64 * 4 - 48, 2 => d.below(50) as i64 - 25, _ => 2 * AREA };
+        let to = AREA + 64 + d.below(4) as i64;
+        let most = if d.chance(50) { 50 } else { 14 };
+        let args = [d.below(most) as i64, sign(d.number(), T::I32), to, if near > AREA { near + 64 } else { to + near }];
+        let run = |f: &Func| {
+            let areas = (0..2).map(|k| (0..384u64).map(|i| (seed ^ i << 8).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect();
+            let mut e = Eval { code: &|_| unreachable!(), areas, steps: 20_000 };
+            let r = e.run(f, &args);
+            e.areas.truncate(2);
+            (r, e.areas, e.steps)
+        };
+        let (want, is) = (run(&f), run(&g));
+        if matches!(want.0, Err(Stop::Long | Stop::Wrong(_))) {
+            continue;
+        }
+        // Also what it wrote before it stopped.
+        if (&want.0, &want.1) != (&is.0, &is.1) {
+            eprintln!("seed {seed} with {args:?}: {:?} became {:?}\n{f}\nbecame\n{g}", want.0, is.0);
+            std::process::exit(1);
+        }
+        used |= is.2 > want.2;
+    }
+    (did, used)
+}
 fn main() {
     rare();
     not_slow();
@@ -982,6 +1165,7 @@ fn main() {
             // And what is done last, when nothing else is put into it any more.
             let mut last = g.clone();
             settle(&mut last, &Others(&fast, 0));
+            four(&mut last);
             sound(&last).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{g}\nbecame at the end\n{last}"));
             before += f.steps();
             after += g.steps();
@@ -1023,6 +1207,12 @@ fn main() {
     let ends: usize = (first..first + n * 2).map(near_ends).sum();
     println!("{} steps near the ends: {ends} came out.", n * 2);
     assert!(ends > n as usize * 4);
+    let (mut did, mut used) = (0, 0);
+    for x in (first..first + n).map(rows) {
+        (did, used) = (did + x.0 as u64, used + x.1 as u64);
+    }
+    println!("{n} loops through rows: {did} go four at a time, and {used} of them did.");
+    assert!(did * 6 > n && used * 2 > did || n < 100);
     println!("{n} seeds: {returned} returned, {stopped} stopped and {long} took too long. {before} steps became {after}, with {calls} calls.");
     // Otherwise it looks at nothing.
     assert!(returned > stopped && stopped > 0 && after * 10 < before * 9 && calls * 4 > n as usize || n < 100);
