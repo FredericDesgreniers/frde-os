@@ -2336,9 +2336,10 @@ pub fn impls_for(t: u32, h: Head) -> impl Iterator<Item = u32> {
     // Without knowing the type, it can be any of them.
     all.chain(some.filter(move |_| h != Head::Any)).chain(late(t, h))
 }
-/// All names that functions of types have.
-pub fn all_inherent() -> Vec<(Head, Sym)> {
-    INHERENT.get().unwrap().iter().filter(|x| x.1.len() > 1).map(|x| *x.0).collect()
+/// All names that functions of types have in these impls.
+pub fn inherent_names(all: std::ops::Range<u32>) -> Vec<(Head, Sym)> {
+    let names = all.filter(|i| impl_trait(*i).is_none()).flat_map(|i| impl_(i).fns.iter().map(move |f| (head_of(impl_ty(i)), f.0)));
+    names.collect::<Set<_>>().into_iter().filter(|(h, n)| inherent(*h, *n).len() > 1).collect()
 }
 pub fn inherent(h: Head, name: Sym) -> &'static [(u32, u32)] {
     let usual: &'static [(u32, u32)] = INHERENT.get().unwrap().get(&(h, name)).map_or(&[], |v| v);

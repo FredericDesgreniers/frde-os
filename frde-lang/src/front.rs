@@ -456,7 +456,8 @@ impl Loaded {
             h.all.insert(match from.byte()? {
                 0 => Word::Open(said(from)?),
                 1 => Word::Any(ty(from)?),
-                _ => Word::Loses(ty(from)?, ty(from)?),
+                2 => Word::Loses(ty(from)?, ty(from)?),
+                _ => Word::Which(ty(from)?),
             });
         }
         for _ in 0..from.many()? {
@@ -706,6 +707,10 @@ impl Saver {
                     out.n(ty(a)?);
                     out.n(ty(b)?)
                 }
+                Word::Which(t) => {
+                    out.byte(3);
+                    out.n(ty(t)?)
+                }
             }
         }
         out.n(h.ran.len() as u64);
@@ -811,7 +816,7 @@ impl Saver {
         for w in with.iter().flatten().flat_map(|w| &w.1.all) {
             match w {
                 Word::Open(_) => {}
-                Word::Any(t) => drop(self.of(*t)?),
+                Word::Any(t) | Word::Which(t) => drop(self.of(*t)?),
                 Word::Loses(a, b) => drop((self.of(*a)?, self.of(*b)?)),
             }
         }

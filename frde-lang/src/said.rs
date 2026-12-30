@@ -11,7 +11,7 @@
 //! Every way in which memory gets another type comes here: `looks_like`, `leaves` and `is_a` for a cast, `loses_size`,
 //! `becomes` for `transmute`, `overlaps` for a union, `foreign`, and `any` for bytes that are written over it.
 //! What a function does of this is written down in its `Heard`, and only `Known` puts those of the whole program together.
-use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, lower::sig_of, mono::{Inst, methods}, ty::*, util::*};
+use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, lower::sig_of, own_fns::type_id, mono::{Inst, methods}, ty::*, util::*};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Said {
     Between(i64, i64),
@@ -35,6 +35,8 @@ pub enum Word {
     Any(Ty),
     /// An address of the one becomes one of the other, which doesn't say how large its last field is.
     Loses(Ty, Ty),
+    /// The number is asked for that tells this type from all others.
+    Which(Ty),
 }
 #[derive(Default)]
 struct Behind {
@@ -230,6 +232,11 @@ impl Heard {
     pub fn any(&mut self, t: Ty) {
         self.all.insert(Word::Any(t));
     }
+    /// The number that tells this type from all others.
+    pub fn which(&mut self, t: Ty) -> u64 {
+        self.all.insert(Word::Which(t));
+        type_id(t)
+    }
     /// Something that ran while compiling put this there.
     pub fn ran(&mut self, o: Of, n: i64, t: T) {
         self.put(o, Reach::one(n, t));
@@ -251,6 +258,8 @@ pub struct Known {
     open: Set<u32>,
     /// Which types got behind a `dyn`, and whether that one can be anything. Then they can be too, also those that come later.
     behind: Map<Ty, Behind>,
+    /// Which type has this number.
+    which: Map<u64, Ty>,
 }
 impl Known {
     pub fn new<'a>(all: impl Iterator<Item = &'a Heard>) -> Known {
@@ -275,6 +284,11 @@ impl Known {
                 self.open.extend(p);
             }
             Word::Loses(a, b) => self.loses(a, b),
+            Word::Which(t) => {
+                if *self.which.entry(type_id(t)).or_insert(t) != t {
+                    error(Span(0), format!("`{t}` has the same number as another type"));
+                }
+            }
         }
     }
     fn loses(&mut self, a: Ty, b: Ty) {

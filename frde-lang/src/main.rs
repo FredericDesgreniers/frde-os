@@ -70,7 +70,6 @@ impl Clock {
 /// Everything in the program.
 fn look(clock: &mut Clock) {
     declarations(([0; 4], 0), (defs::early(), defs::early_impls()));
-    each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
     clock.lap("declarations");
     let n = check(&|_| true);
     each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
@@ -90,6 +89,7 @@ fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
     each(&all(0), |f| fits::check_sig(*f));
     each(&impls, |i| fits::check_impl(*i));
     each(&traits, |t| fits::check_trait(*t));
+    each(&defs::inherent_names(from.1..to.1), |(h, n)| fits::check_inherent(*h, *n));
     each(&all(1), |c| fits::check_static(*c));
     if !failed() {
         each(&tables::declared(from.0[2]..to.0[2], from.1..to.1), tables::check);
@@ -221,6 +221,7 @@ fn run() {
     }
     stop_if_failed();
     let said = whole::known(&all);
+    stop_if_failed();
     if clock.1 {
         clock.lap("said");
     }

@@ -57,7 +57,10 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let g = b.f.add(Op::Global(text(s.as_bytes()), 0), T::I64);
             Vl::Two(g, b.f.int(T::I64, s.len() as i64))
         }
-        "type_id" => Vl::One(b.f.int(T::I64, type_id(t) as i64)),
+        "type_id" => Vl::One({
+            let n = b.heard.which(t);
+            b.f.int(T::I64, n as i64)
+        }),
         "drop_in_place" => {
             if drops(t) {
                 let mut args = vec![one(0)];
@@ -378,11 +381,10 @@ fn told(t: Ty) -> String {
     }
     out
 }
-/// The same for the same type in every build, and different for every other type.
+/// The same for the same type in every build, and different for every other type, which `said::Known` looks over.
 use crate::pieces::steady;
-fn type_id(t: Ty) -> u64 {
+pub fn type_id(t: Ty) -> u64 {
     static ALL: Memo<Ty, u64> = Memo::new();
-    static USED: std::sync::Mutex<Vec<(u64, Ty)>> = std::sync::Mutex::new(vec![]);
     if let Some(n) = ALL.get(&t) {
         return n;
     }
@@ -397,14 +399,7 @@ fn type_id(t: Ty) -> u64 {
         Kind::FnDef(f, _) if crate::infer::as_ctor(f).is_none() => s.push_str(&steady(func(f).name.span)),
         _ => {}
     });
-    let n = hash_of(s.as_str());
-    let mut used = USED.lock().unwrap();
-    if used.iter().any(|u| u.0 == n && u.1 != t) {
-        error(Span(0), format!("`{t}` has the same number as another type"));
-    }
-    used.push((n, t));
-    drop(used);
-    ALL.put(t, n)
+    ALL.put(t, hash_of(s.as_str()))
 }
 
 /// Goes through something in the largest pieces that it is aligned to.

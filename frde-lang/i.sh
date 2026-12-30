@@ -58,6 +58,7 @@ all_fast() {
 half() {
   d=$o/$2; mkdir -p $d; step $1 $prog > $d/$prog.rs
   { echo "some words"; [ $1 -lt 10 ] || echo "and more"; } > $d/words.txt
+  echo 'pub struct Twin(pub u32);' > $d/twin.rs
   was=$(cat $o/kept/*.front 2> /dev/null | cksum); both $prog $d FRDE_WORDS=$(($1 < 11 ? 1 : 11))
   if [ $3 = wrong ]; then
     # Which number a closure has in a mistake is luck.

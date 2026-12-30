@@ -25,6 +25,8 @@
 //= 22 half a closure that a macro makes before others that it makes in the same body
 //= 23 half a macro that declares another type with the same name in a body
 //= 24 half a body with something in it that is called through a table
+//= 25 wrong two types get the same number, and nobody else asked for one of them now
+//= 26 half and not any more
 use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug};
 
 macro_rules! bare {
@@ -153,6 +155,17 @@ fn bares(n: u8) -> usize {
     show!(told(&end), told(&|n: u8| n + 1));
     end(1)
 }
+// The same file twice, so its type is at the same place in both.
+#[path = "twin.rs"]
+mod one;
+#[path = "twin.rs"]
+mod two;
+#[inline(never)]
+fn twins(n: u32) -> bool {
+//25     show!(told(&two::Twin(n))); //-26
+//26     let n = n + 1;
+    told(&one::Twin(n)).0.len() > 3
+}
 #[inline(never)]
 fn boxed(n: u32) -> Vec<Box<dyn Fn(u32) -> u32>> {
 //24     let n = n + 1;
@@ -211,7 +224,7 @@ fn main() {
     let mut p = Place { at: 1, all: [l[1], 2, 3, 4] };
     change(&mut p, l.len());
     show!(get(&p), std::any::type_name::<Place>(), std::any::TypeId::of::<Place>() == std::any::TypeId::of::<BTreeMap<u8, HashMap<u8, HashSet<u8>>>>());
-    show!(bares(l[1] as u8), boxed(l[1]).iter().map(|f| f(3)).sum::<u32>());
+    show!(bares(l[1] as u8), boxed(l[1]).iter().map(|f| f(3)).sum::<u32>(), twins(3));
     lots(&l);
     show!(stops(&l, 1));
 }

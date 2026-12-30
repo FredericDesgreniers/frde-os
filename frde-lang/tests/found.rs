@@ -11,9 +11,12 @@
 //= 7 anew one that hides a type
 //= 8 wrong one that has itself in what it hides
 //= 9 wrong an impl without all that has to be in it
-//= 10 anew what lets something go to another thread
-//= 11 anew and something else
-//= 12 wrong and not any more
+//= 10 wrong a function that a type has already
+//= 11 wrong an impl that is there already
+//= 12 wrong something that is dropped, for what can be copied
+//= 13 anew what lets something go to another thread
+//= 14 anew and something else
+//= 15 wrong and not any more
 use std::rc::Rc;
 
 trait Is {
@@ -24,7 +27,14 @@ trait Must {
 }
 struct Mine(Rc<u32>);
 impl Is for &Mine {}
+impl Mine {
+    fn has(&self) -> u32 { 4 }
+}
+#[derive(Clone, Copy)]
+struct Easy(u32);
 macro_rules! is { ($t:ty, $n:expr) => { impl Is for $t { fn is(&self) -> u32 { $n } } }; }
+macro_rules! has { ($t:ty) => { impl $t { fn has(&self) -> u32 { 5 } } }; }
+macro_rules! drops { ($t:ty) => { impl Drop for $t { fn drop(&mut self) { println!("gone") } } }; }
 macro_rules! must { ($t:ty) => { impl Must for $t {} }; }
 macro_rules! goes { ($t:ty) => { unsafe impl Send for $t {} }; }
 macro_rules! named { ($n:expr) => { #[no_mangle] extern "C" fn has_a_name() -> u32 { $n } }; }
@@ -46,14 +56,17 @@ fn gives() -> u32 {
 //7     hides!(); //-8
 //8     itself!(); //-9
 //9     must!(Mine); //-10
-//10     goes!(Mine); //-12
+//10     has!(Mine); //-11
+//11     is!(&Mine, 3); //-12
+//12     drops!(Easy); //-13
+//13     goes!(Mine); //-15
     3
 }
 macro_rules! later { () => {
     fn later() -> u32 {
         let m = Mine(Rc::new(3));
         let n = (&m).is();
-//10         let n = n + std::thread::spawn(move || { let m = m; *m.0 }).join().unwrap();
+//13         let n = n + std::thread::spawn(move || { let m = m; *m.0 }).join().unwrap();
         n
     }
 }; }
@@ -72,9 +85,9 @@ fn calls() -> u32 {
 fn other(n: u32) -> u32 {
 //1     let n = n + 1;
 //5     let n = n + 2;
-//11     let n = n + 3;
+//14     let n = n + 3;
     n * 2
 }
 fn main() {
-    println!("{} {} {} {}", gives(), finds(), calls(), other(3));
+    println!("{} {} {} {}", gives(), finds(), calls(), other(3) + Mine(Rc::new(1)).has() + Easy(1).0);
 }
