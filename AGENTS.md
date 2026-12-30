@@ -12,7 +12,8 @@ the limits and the rules that the tests enforce.
   lose, such as half-typed text. An agent must be able to read and change all of it.
 - **Agents are unrestricted inside the machine.** What they do there can be undone. A
   request to a place outside that the person guards waits until they approve it with a passkey,
-  and nothing else does: see `docs/permissions.md`, which also says what of this is built. Every event records who caused it.
+  and nothing else does, but a change to the passkeys themselves, and only the person adds one:
+  see `docs/permissions.md`, which also says what of this is built. Every event records who caused it.
 - **T3 Code stays open.** Threads need no approval, on purpose, though whoever can write to one can go around all of this.
 - **Never limit what an agent can do** in another way. Only manage how much the model is shown at once,
   say what was left out, and let it read the rest. What doesn't fit is kept whole in a

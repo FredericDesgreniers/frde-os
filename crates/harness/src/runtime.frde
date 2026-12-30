@@ -2101,8 +2101,9 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// What comes of a new passkey. The first one counts at once, and the person has to approve the others with one that does.
     fn new_passkey(&self, by: &Actor, passkey: Passkey) -> Result<Body, String> {
+        let person = *by == Actor::User;
         // A script can be someone else's, whoever starts it.
-        if !(*by == Actor::User && !self.scripting) {
+        if self.scripting || !person {
             return Err("only the person can add a passkey, on one of their screens".into());
         }
         let (checks, permits) = (self.checks()?, &self.state.permits);

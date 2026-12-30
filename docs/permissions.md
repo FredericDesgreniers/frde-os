@@ -156,7 +156,7 @@ protects against mistakes and against tricks that don't know of that door, and n
 
 ## What the owner decides
 
-**Decided:** agents are unrestricted inside the machine, and only a request to a guarded place waits. Threads in T3 Code stay open.
+**Decided:** agents are unrestricted inside the machine, and only a request to a guarded place waits, or a change to the passkeys. Threads in T3 Code stay open.
 
 **Still open:** what is guarded. The proposal is anything that an account does beyond reading, and the services that ask for it. Both only exist
 once someone connects them, so nothing changes for others.
