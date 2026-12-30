@@ -15,6 +15,8 @@ pub const BESIDE: &str = ".";
 const FRESH_MS: u64 = 60_000;
 const MOST_FRESH: usize = 20;
 const MOST_WAITING: usize = 40;
+/// Tells the website that the page couldn't show that a person is here, so that it answers what to do about that.
+const UNPROVEN: &str = "X-Unproven";
 /// A sign-in counts for a little less than it says, so that it doesn't expire on its way.
 pub const SPARE_MS: u64 = 60_000;
 /// Where proof of who the visitor is may be shown.
@@ -87,6 +89,10 @@ pub struct Fetches {
     /// The start of answers from our own server, and whether that is news.
     parts: BTreeMap<u64, (Vec<u8>, bool)>,
     pub now: u64,
+    /// Requests that the website only takes from a person. They go again once the page has tried to show that one is here.
+    unproven: Vec<u64>,
+    /// What the page needs for that, if it has to start.
+    prove: Option<String>,
     /// Proof of who the visitor is at Google, and until when. Only in memory, and never in an answer that is kept.
     google: Option<(String, u64)>,
 }
@@ -95,7 +101,7 @@ impl Default for Fetches {
     fn default() -> Self {
         let sites = sites();
         let lines = sites.iter().map(|_| Default::default()).collect();
-        Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], parts: BTreeMap::new(), now: 0, google: None }
+        Fetches { sites, lines, new: vec![], busy: BTreeMap::new(), recent: VecDeque::new(), done: vec![], parts: BTreeMap::new(), now: 0, unproven: vec![], prove: None, google: None }
     }
 }
 
@@ -159,8 +165,40 @@ impl Fetches {
         }
     }
 
+    /// What the page has to show the website that a person is here with, if that's needed now.
+    pub fn take_prove(&mut self) -> Option<String> {
+        self.prove.take()
+    }
+
+    /// The page tried to show the website that a person is here. What waited for that goes again, only once.
+    pub fn proved(&mut self, worked: bool) {
+        for id in std::mem::take(&mut self.unproven) {
+            let Some((request, _)) = self.busy.get_mut(&id) else { continue };
+            request.headers.push((UNPROVEN.into(), if worked { "0" } else { "1" }.into()));
+            self.new.push((id, request.clone()));
+        }
+    }
+
+    /// Whether this answer says that the website first wants to know that a person is here.
+    fn wants_proof(&mut self, id: u64, r: &Response) -> bool {
+        let Some((request, None)) = self.busy.get(&id) else { return false };
+        if r.status != 401 || !request.url.starts_with(SERVICES) || request.headers.iter().any(|(name, _)| name == UNPROVEN) {
+            return false;
+        }
+        let said = fos_json::from_slice::<fos_json::Value>(&r.body).unwrap_or_default();
+        let Some(key) = said["sitekey"].as_str() else { return false };
+        self.prove = Some(key.into());
+        if !self.unproven.contains(&id) {
+            self.unproven.push(id);
+        }
+        true
+    }
+
     /// The page has an answer to one of its requests. Others are ignored.
     pub fn answered(&mut self, id: u64, mut r: Response) {
+        if self.wants_proof(id, &r) {
+            return;
+        }
         let Some((request, site)) = self.busy.remove(&id) else { return };
         self.parts.remove(&id);
         r.truncated |= r.body.len() > MAX_BODY;
@@ -224,6 +262,7 @@ impl Wire for Fetches {
         for (line, _) in &mut self.lines {
             line.retain(|(id, _)| wanted(*id));
         }
+        self.unproven.retain(|id| wanted(*id) || self.busy.remove(id).is_none());
     }
     fn finished(&mut self) -> Vec<(u64, Result<Response, Failure>)> {
         std::mem::take(&mut self.done)
@@ -293,6 +332,43 @@ mod tests {
             ask(&mut f, 3, method, url);
             assert!(f.due(0).is_empty() && f.finished()[0].1.as_ref().is_err_and(|e| !e.maybe), "{method} {url}");
         }
+    }
+
+    #[test]
+    fn the_website_hears_whether_a_person_is_here() {
+        let no = |body: &str| Response { status: 401, headers: vec![], body: body.into(), truncated: false };
+        let key = r#"{"sitekey":"k"}"#;
+        for worked in [true, false] {
+            let mut f = Fetches::default();
+            for id in [1, 2] {
+                f.start(0, id, To::Service, Request { body: b"q".to_vec(), ..Request::get("/os/api/model") });
+            }
+            f.due(0);
+            f.answered(1, no(key));
+            f.answered(2, no(key));
+            assert_eq!(f.take_prove().as_deref(), Some("k"));
+            assert!(f.take_prove().is_none() && f.due(0).is_empty() && f.finished().is_empty());
+            // Nobody waits for the second any more, so it doesn't go again.
+            f.keep(0, |id| id == 1);
+            f.proved(worked);
+            let again = f.due(0);
+            assert_eq!(again.len(), 1);
+            assert_eq!((again[0].0, &again[0].1.body[..]), (1, &b"q"[..]));
+            assert_eq!(again[0].1.headers, [(UNPROVEN.to_string(), if worked { "0" } else { "1" }.to_string())]);
+            // Only once, or it could go on forever.
+            f.proved(worked);
+            f.answered(1, no(key));
+            assert!(f.due(0).is_empty() && f.take_prove().is_none());
+            assert!(matches!(&f.finished()[..], [(1, Ok(r))] if r.status == 401));
+        }
+        // Only our own website can ask for it, and only in this way.
+        let mut f = Fetches::default();
+        f.start(0, 1, To::Service, Request::get("/os/api/model"));
+        f.start(0, 2, To::Site, Request::get("https://api.crossref.org/works"));
+        f.due(0);
+        f.answered(1, no("what"));
+        f.answered(2, no(key));
+        assert!(f.take_prove().is_none() && f.finished().len() == 2);
     }
 
     #[test]

@@ -28,6 +28,11 @@
   dialog::backdrop { background: #000a; }
   #agreed { font: inherit; font-size: 16px; color: inherit; background: #0b0c0e; border: 1px solid #2c3037; border-radius: 6px; padding: 6px 10px; width: 100%; }
   button:disabled { opacity: 0.5; cursor: default; }
+  /* Cloudflare's check, which nearly always finishes without showing anything. */
+  #person { position: fixed; z-index: 2; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; }
+  #person.asks { padding: 16px; background: #15171b; border: 1px solid #2c3037; border-radius: 8px; }
+  #person:not(.asks) p { display: none; }
+  #person p { margin: 0 0 12px; }
   h2 { margin: 0 0 8px; font-size: 18px; color: #f1f2f4; }
 </style>
 </head>
@@ -40,6 +45,7 @@
   <p id="here" class="heard" aria-live="polite"></p>
   <p id="said" class="heard" aria-live="polite"></p>
 </div>
+<div id="person" role="status"><p>Before the model answers, show that you're not a bot.</p></div>
 <dialog id="warning" aria-labelledby="careful">
   <h2 id="careful">Before you connect Google</h2>
   <p>This is an experimental OS, only connect if you're okay with the data on this account being potentially leaked. Using an account dedicated to this operating system is encouraged.</p>
@@ -84,9 +90,54 @@ const send = (event) => {
   // Whoever types may be about to ask something, so the way to the model opens already.
   if (!LINKED && event.key && performance.now() - warmed > 60_000) {
     warmed = performance.now();
-    fetch("/os/api/warm", { method: "POST" }).catch(() => {});
+    fetch("/os/api/warm", { method: "POST" }).then(async (r) => {
+      if (r.status === 401) await prove((await r.json()).sitekey);
+    }).catch(() => {});
   }
 };
+
+/**
+ * Shows the website that a person is here, because bots would use up the model's budget. Cloudflare looks at the browser, and
+ * only asks something if that doesn't settle it. Its program is loaded once it's needed. Returns whether it worked.
+ */
+let proving, turnstile;
+const prove = (sitekey) => proving ??= proof(sitekey).then(async (body) => (await fetch("/os/api/person", { method: "POST", body })).ok)
+  .catch((e) => (console.error(e), false))
+  .finally(() => (proving = undefined));
+function proof(sitekey) {
+  turnstile ??= new Promise((done, failed) => {
+    const script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    script.onload = () => done(window["turnstile"]);
+    script.onerror = () => {
+      turnstile = undefined;
+      failed(new Error("The check that you're not a bot didn't load"));
+    };
+    document.head.append(script);
+  });
+  const box = $("#person"), place = box.appendChild(document.createElement("div"));
+  let check, widget, late;
+  return new Promise((done, failed) => {
+    const no = (why) => failed(new Error(`The check that you're not a bot failed: ${why}`));
+    // The machine gives up on a call after two minutes, and the model needs its part of that.
+    late = setTimeout(no, 60_000, "it took too long");
+    turnstile.then((t) => {
+      if (!place.isConnected) return;
+      check = t;
+      widget = t.render(place, {
+        sitekey, theme: "dark", appearance: "interaction-only", callback: done,
+        "error-callback": (code) => (no(code), true),
+        "timeout-callback": () => no("nobody answered"),
+        "before-interactive-callback": () => box.classList.add("asks"),
+      });
+    }).catch(failed);
+  }).finally(() => {
+    clearTimeout(late);
+    if (widget) check.remove(widget);
+    place.remove();
+    box.classList.remove("asks");
+  });
+}
 
 function stop(why, canStart) {
   worker?.terminate();
@@ -138,6 +189,7 @@ async function start() {
     else if (data.open) open(data.open, "_blank", "noopener");
     else if (data.startOver) startOver();
     else if (data.connect) warn();
+    else if (data.prove) prove(data.prove).then((proved) => mine.postMessage({ proved }));
     else if (data.power === false) {
       stop("The machine is off.", true);
       isOff = true;
