@@ -26,7 +26,7 @@ const LARGE: usize = CHUNK / 4;
 const SORTS: usize = 64 + 33;
 /// How many bytes of one sort a thread has in one list. It has two, and gives others what is more than that. With only
 /// one, it could go back and forth between giving and taking.
-const LIST: usize = 1 << 15;
+const LIST: usize = 1 << 13;
 struct Heap {
     at: Cell<usize>,
     end: Cell<usize>,
@@ -202,7 +202,8 @@ unsafe impl GlobalAlloc for Bump {
         // At the end of a thread there may be no list any more.
         let _ = HEAP_.try_with(|h| {
             let p = p as *mut usize;
-            if h.over.get() {
+            // Of those that are large, every thread would soon have some of each size that nobody uses.
+            if n > LIST || h.over.get() {
                 *p = 0;
                 return SHARED[k].give(p as usize);
             }
@@ -332,7 +333,7 @@ impl Nodes {
         &self.all(&[v])[0]
     }
     pub fn all<T: Copy>(&self, l: &[T]) -> &[T] {
-        const { assert!(align_of::<T>() <= 16) }
+        const { assert!(align_of::<T>() <= 16 && size_of::<T>() > 0) }
         if l.is_empty() {
             return &[];
         }

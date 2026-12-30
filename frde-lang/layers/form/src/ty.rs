@@ -177,12 +177,36 @@ impl Deref for Ty {
 }
 
 const SHARDS: usize = 64;
-static ALL: [RwLock<Map<Kind, Ty>>; SHARDS] = [const { RwLock::new(Map::with_hasher(std::hash::BuildHasherDefault::new())) }; SHARDS];
+/// A type that is found by its kind, which is only in the type itself.
+struct ByKind(Ty);
+impl std::borrow::Borrow<Kind> for ByKind {
+    fn borrow(&self) -> &Kind {
+        &self.0
+    }
+}
+impl PartialEq for ByKind {
+    fn eq(&self, o: &ByKind) -> bool {
+        *self.0 == *o.0
+    }
+}
+impl Eq for ByKind {}
+impl Hash for ByKind {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        (*self.0).hash(h)
+    }
+}
+static ALL: [RwLock<Set<ByKind>>; SHARDS] = [const { RwLock::new(Set::with_hasher(std::hash::BuildHasherDefault::new())) }; SHARDS];
 static LISTS: [RwLock<Set<Tys>>; SHARDS] = [const { RwLock::new(Set::with_hasher(std::hash::BuildHasherDefault::new())) }; SHARDS];
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+/// So many types each thread finds without asking the others: the last one for each place, which its hash says.
+const NEAR: usize = 1 << 12;
 thread_local! {
-    static NEAR: RefCell<Map<Kind, Ty>> = RefCell::default();
-    static NEAR_LISTS: RefCell<Set<Tys>> = RefCell::default();
+    static NEAR_TYPES: RefCell<Vec<Option<Ty>>> = RefCell::new(vec![None; NEAR]);
+    static NEAR_LISTS: RefCell<Vec<Tys>> = RefCell::new(vec![&[]; NEAR]);
+}
+/// Which of the shards something is in, and its place in what a thread has.
+fn places(hash: u64) -> (usize, usize) {
+    ((hash >> 17) as usize % SHARDS, (hash >> 23) as usize % NEAR)
 }
 
 /// No type that someone wants is as big as this. Something generic can lead to itself with a bigger one each time, and that has no end.
@@ -191,22 +215,25 @@ const MOST: (u32, u32) = (1 << 20, 100);
 pub static ENDLESS: std::sync::OnceLock<fn(Ty)> = std::sync::OnceLock::new();
 
 pub fn mk(kind: Kind) -> Ty {
-    NEAR.with(|near| {
-        if let Some(t) = near.borrow().get(&kind) {
-            return *t;
+    NEAR_TYPES.with(|near| {
+        let (shard, at) = places(hash_of(&kind));
+        if let Some(t) = near.borrow()[at].filter(|t| **t == kind) {
+            return t;
         }
-        let shard = &ALL[(hash_of(&kind) >> 17) as usize % SHARDS];
-        let found = shard.read().unwrap().get(&kind).copied();
+        let found = ALL[shard].read().unwrap().get(&kind).map(|t| t.0);
         let t = found.unwrap_or_else(|| {
-            let mut w = shard.write().unwrap();
-            *w.entry(kind).or_insert_with(|| {
-                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let (mut size, mut deep) = (1u32, 1);
-                parts(&kind, &mut |t| (size, deep) = (size.saturating_add(t.0.size), deep.max(t.0.deep + 1)));
-                Ty(keep(TyS { flags: flags(&kind), kind, id, size, deep }))
-            })
+            let mut w = ALL[shard].write().unwrap();
+            if let Some(t) = w.get(&kind) {
+                return t.0;
+            }
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (mut size, mut deep) = (1u32, 1);
+            parts(&kind, &mut |t| (size, deep) = (size.saturating_add(t.0.size), deep.max(t.0.deep + 1)));
+            let t = Ty(keep(TyS { flags: flags(&kind), kind, id, size, deep }));
+            w.insert(ByKind(t));
+            t
         });
-        near.borrow_mut().insert(kind, t);
+        near.borrow_mut()[at] = Some(t);
         if t.is_huge() {
             ENDLESS.get().inspect(|f| f(t));
         }
@@ -218,13 +245,14 @@ pub fn list(v: &[Ty]) -> Tys {
         return &[];
     }
     NEAR_LISTS.with(|near| {
-        if let Some(l) = near.borrow().get(v) {
-            return *l;
+        let (shard, at) = places(hash_of(v));
+        let l = near.borrow()[at];
+        if l == v {
+            return l;
         }
-        let shard = &LISTS[(hash_of(v) >> 17) as usize % SHARDS];
-        let found = shard.read().unwrap().get(v).copied();
+        let found = LISTS[shard].read().unwrap().get(v).copied();
         let l = found.unwrap_or_else(|| {
-            let mut w = shard.write().unwrap();
+            let mut w = LISTS[shard].write().unwrap();
             if let Some(l) = w.get(v) {
                 return *l;
             }
@@ -232,7 +260,7 @@ pub fn list(v: &[Ty]) -> Tys {
             w.insert(l);
             l
         });
-        near.borrow_mut().insert(l);
+        near.borrow_mut()[at] = l;
         l
     })
 }

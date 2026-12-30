@@ -1187,7 +1187,7 @@ impl ir::Named for Itself {
     }
 }
 impl Packed {
-    fn new(Lowered { f, heard }: Lowered) -> Packed {
+    pub fn new(Lowered { f, heard }: Lowered) -> Packed {
         Packed {
             bytes: ir::write(&f, &Itself).expect("everything has a number").into(),
             heard,

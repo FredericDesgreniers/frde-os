@@ -104,13 +104,13 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
     while f < defs::funcs() || k < defs::konsts() {
         let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::Const)).filter(|w| needs(*w)).collect();
         (f, k) = (defs::funcs(), defs::konsts());
-        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(c))))).filter_map(|(w, c)| Some((w, c?))));
+        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(Box::new(c)))))).filter_map(|(w, c)| Some((w, c?))));
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());
     each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
     stop_if_failed();
-    each(&bodies, |(w, c)| globals::finish(*w, c.lock().unwrap().take().unwrap()));
+    each(&bodies, |(w, c)| globals::finish(*w, *c.lock().unwrap().take().unwrap()));
     stop_if_failed();
     bodies.len()
 }
@@ -231,9 +231,9 @@ fn run() {
     if clock.1 {
         clock.lap("said");
     }
-    let first_half = front.as_ref().and_then(|f| f.pack(&all));
-    if clock.1 && first_half.is_some() {
-        clock.lap("pack the first half");
+    if let Some(f) = front {
+        f.save(&all);
+        clock.lap("keep the first half");
     }
     globals::forget_bodies();
     let kept = keep::Kept::new(before);
@@ -277,10 +277,6 @@ fn run() {
     let told = if clock.1 { kept.told() } else { String::new() };
     kept.save();
     clock.lap(&format!("keep: {told}"));
-    if let Some((f, bytes)) = front.zip(first_half).filter(|_| !failed()) {
-        f.save(bytes);
-        clock.lap("keep the first half");
-    }
     stop_if_failed();
     if let (Some(p), Some(bytes)) = (out, bytes) {
         if let Err(e) = std::fs::write(&p, bytes) {
