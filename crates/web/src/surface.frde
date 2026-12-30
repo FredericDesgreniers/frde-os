@@ -268,7 +268,6 @@ impl Surface {
         None
     }
 
-    /// Draw what is new, and say which parts of the picture that is, in pixels.
     pub fn draw(&mut self, state: &State, now: u64, up: u64, beat: u64, status: Status) -> Vec<Rect> {
         self.dirty |= (state.showed, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
         if self.dirty {
