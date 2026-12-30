@@ -43,6 +43,29 @@ fn a_tile_weighs_what_it_keeps() {
 }
 
 #[test]
+fn of_two_cities_the_one_with_the_lower_rank_comes_first() {
+    let city = |which_rank: u8| field(2, &[field(2, &[0, 0, 1, which_rank, 2, 0]), vec![3 << 3, 1], field(4, &[9, 2, 2])].concat());
+    let says_number = |n: u8| field(4, &[5 << 3, n]);
+    let layer = [field(1, b"place"), city(1), city(2), city(3), field(3, b"class"), field(3, b"rank"), field(3, b"name"), field(4, &field(1, b"city")), says_number(7), says_number(2), says_number(9)];
+    let tile = Tile::read(&field(3, &layer.concat())).unwrap();
+    assert_eq!(tile.labels.iter().map(|l| l.rank).collect::<Vec<_>>(), [2, 7, 9]);
+}
+
+#[test]
+fn what_is_not_understood_is_left_out() {
+    let water = |unknown: &[u8]| {
+        let lake = [unknown, &[3 << 3, 3], &field(4, &[9, 0, 0, 3 << 3 | 2, 100, 0, 0, 100, 99, 0])].concat();
+        field(3, &[&field(1, b"water"), &field(2, &lake), unknown].concat())
+    };
+    let known = Tile::read(&water(b"")).unwrap();
+    assert_eq!(known.areas.len(), 1);
+    let unknown_fields = [field(15, b"new"), vec![14 << 3, 1]].concat();
+    let unknown_layer = field(3, &[field(1, b"new"), field(2, b"any")].concat());
+    assert_eq!(Tile::read(&[unknown_layer, unknown_fields.clone(), water(&unknown_fields)].concat()), Ok(known));
+    assert_eq!(named(b"place", "new", 1, &[9, 2, 2], &[("name", "Paris")]).labels, []);
+}
+
+#[test]
 fn what_many_things_share_is_short() {
     let named = |name: &str| Tile::read(&cities(1, name)).unwrap().labels.len();
     assert_eq!((named("Paris"), named(&"a ".repeat(120)), named(&"a ".repeat(200))), (1, 1, 0));

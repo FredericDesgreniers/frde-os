@@ -87,8 +87,8 @@ impl Album {
     pub fn want(&mut self, from: &str, room: (i32, i32)) {
         let sharp = |k: &Kept| {
             let file_has_no_better_one = room.0 <= k.read_for.0 && room.1 <= k.read_for.1;
-            let (w, h) = fit(k.picture.size, room);
-            file_has_no_better_one || k.picture.w >= w && k.picture.h >= h
+            let large_enough = |(w, h)| k.picture.w >= w && k.picture.h >= h;
+            file_has_no_better_one || large_enough(fit(k.picture.size_in_the_file, room))
         };
         let same = |(name, _): &(String, (i32, i32))| name == from;
         let there = match self.kept.get_mut(from) {
@@ -133,7 +133,7 @@ impl Album {
         match file.map(|f| Picture::read(f, room)) {
             Some(Ok(picture)) => {
                 self.failed.remove(&name);
-                self.sizes_of_all_that_came.insert(name.clone(), picture.size);
+                self.sizes_of_all_that_came.insert(name.clone(), picture.size_in_the_file);
                 if !self.keep_if_there_is_room(name.clone(), picture, room) {
                     self.failed.insert(name, Failed { times: 1, again: self.now + 15 * FIRST_WAIT_MS });
                 }
@@ -243,7 +243,7 @@ mod tests {
     }
 
     fn large() -> Picture {
-        Picture { size: (9999, 9999), w: 1024, h: 1024, px: vec![0; 1024 * 1024], solid: true }
+        Picture { size_in_the_file: (9999, 9999), w: 1024, h: 1024, px: vec![0; 1024 * 1024], solid: true }
     }
 
     #[test]
@@ -270,8 +270,8 @@ mod tests {
         let mut a = full_of_what_is_in_sight();
         ask_for(&mut a, "x");
         a.put("x", Some(SMALLEST_GIF));
-        assert_eq!(a.size("x"), Some((1, 1)));
         assert_eq!(a.look("x", (1, 1)), None);
+        assert_eq!(a.size("x"), Some((1, 1)), "its place on a page stays the same");
         assert_eq!(ask_for(&mut a, "x"), None);
         a.pass(15 * FIRST_WAIT_MS);
         assert_eq!(ask_for(&mut a, "x").as_deref(), Some("x"));

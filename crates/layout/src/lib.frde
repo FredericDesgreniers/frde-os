@@ -26,6 +26,7 @@ use alloc::{
 };
 use fos_json::{Error, FromJson, Map, Sink, Source, ToJson, Value};
 
+// WHY: it keeps the work of a layout small, whoever wrote it.
 pub const MAX_PANES: usize = 64;
 pub const MAX_DEPTH: usize = 8;
 pub const HOME: &str = "Home";

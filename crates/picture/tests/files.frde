@@ -30,7 +30,7 @@ fn files_look_as_they_should() {
     assert!(all.len() > 45, "{}", all.len());
     for (name, file, should) in all {
         let p = Picture::read(&file, ROOM).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        assert_eq!((p.w, p.h), p.size, "{name}");
+        assert_eq!((p.w, p.h), p.size_in_the_file, "{name}");
         let most_by_rounding_photos_in_another_way = 6;
         let most = if name.ends_with(".jpg") { most_by_rounding_photos_in_another_way } else { 0 };
         assert!(most_apart_where_it_is_seen(&p, &should) <= most, "{name}: {}", most_apart_where_it_is_seen(&p, &should));
@@ -44,7 +44,7 @@ fn smaller_ones_are_the_average() {
         let whole = Picture::read(&file, ROOM).unwrap();
         for room in [(12, 500), (500, 7), (5, 5), (1, 1)] {
             let p = Picture::read(&file, room).unwrap();
-            assert_eq!(((p.w, p.h), p.size, p.px.len() as i32), (fit(whole.size, room), whole.size, p.w * p.h), "{name}");
+            assert_eq!(((p.w, p.h), p.size_in_the_file, p.px.len() as i32), (fit(whole.size_in_the_file, room), whole.size_in_the_file, p.w * p.h), "{name}");
             let mean_of_what_is_seen = |px: &[u32], i: usize| px.iter().map(|p| rgba(*p)).map(|p| (p[i] * p[3]) as i64).sum::<i64>() / 255 / px.len() as i64;
             let real = |i: usize| should.chunks(4).map(|p| p[i] as i64 * p[3] as i64).sum::<i64>() / 255 / (should.len() / 4) as i64;
             (0..3).for_each(|i| assert!((mean_of_what_is_seen(&p.px, i) - real(i)).abs() <= 6, "{name} in {room:?}: {} and {}", mean_of_what_is_seen(&p.px, i), real(i)));
@@ -81,7 +81,7 @@ fn hostile_files() {
         let room = [(40, 40), (1, 900), (3000, 2)][r.below(3)];
         if let Ok(p) = Picture::read(&file, room) {
             let fits_in_the_room = p.w <= room.0 && p.h <= room.1 && p.px.len() == (p.w * p.h) as usize;
-            assert!(fits_in_the_room, "{}: {room:?}, {:?}, {}x{}, {}", all[n % all.len()].0, p.size, p.w, p.h, p.px.len());
+            assert!(fits_in_the_room, "{}: {room:?}, {:?}, {}x{}, {}", all[n % all.len()].0, p.size_in_the_file, p.w, p.h, p.px.len());
             read += 1;
         }
     }

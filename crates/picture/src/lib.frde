@@ -51,7 +51,7 @@ impl Kind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Picture {
-    pub size: (i32, i32),
+    pub size_in_the_file: (i32, i32),
     pub w: i32,
     pub h: i32,
     pub px: Vec<u32>,

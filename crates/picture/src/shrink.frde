@@ -43,23 +43,24 @@ impl Shrink {
             return;
         }
         self.row_made_smaller_across.fill([0; 4]);
-        let (steps_across_that_come, steps_across_that_are_made) = (tw, w);
-        let (mut at, mut left) = (0, steps_across_that_are_made);
+        let (steps_in_a_pixel_that_comes, steps_in_a_pixel_that_is_made) = (tw, w);
+        let (mut at, mut left) = (0, steps_in_a_pixel_that_is_made);
         for p in rgba.take(w) {
             let a = p[3] as u32;
             self.solid &= a == 255;
             let c = if a == 255 { p.map(u32::from) } else { [p[0] as u32 * a / 255, p[1] as u32 * a / 255, p[2] as u32 * a / 255, a] };
-            let mut wide = steps_across_that_come;
+            let mut wide = steps_in_a_pixel_that_comes;
             while wide > 0 && at < tw {
                 let part = wide.min(left);
                 self.row_made_smaller_across[at].iter_mut().zip(c).for_each(|(sum, c)| *sum += c * part as u32);
                 (wide, left) = (wide - part, left - part);
                 if left == 0 {
-                    (at, left) = (at + 1, steps_across_that_are_made);
+                    (at, left) = (at + 1, steps_in_a_pixel_that_is_made);
                 }
             }
         }
-        let mut high = th;
+        let (steps_in_a_row_that_comes, steps_in_a_row_that_is_made) = (th, h);
+        let mut high = steps_in_a_row_that_comes;
         while high > 0 {
             let part = high.min(self.steps_down_still_to_come);
             for (sum, row) in self.sum_so_far.iter_mut().zip(&self.row_made_smaller_across) {
@@ -67,7 +68,7 @@ impl Shrink {
             }
             (high, self.steps_down_still_to_come) = (high - part, self.steps_down_still_to_come - part);
             if self.steps_down_still_to_come == 0 {
-                self.steps_down_still_to_come = h;
+                self.steps_down_still_to_come = steps_in_a_row_that_is_made;
                 self.finish_row();
             }
         }
@@ -88,7 +89,7 @@ impl Shrink {
             self.solid = false;
             self.px.resize(tw * th, NOTHING_TO_SEE);
         }
-        Picture { size: (w as i32, h as i32), w: tw as i32, h: th as i32, px: self.px, solid: self.solid }
+        Picture { size_in_the_file: (w as i32, h as i32), w: tw as i32, h: th as i32, px: self.px, solid: self.solid }
     }
 }
 
@@ -98,7 +99,7 @@ pub(crate) fn sized(p: &Picture, (w, h): (i32, i32)) -> Picture {
     if w <= p.w && h <= p.h {
         let mut out = Shrink::to_exactly_not_larger((p.w as usize, p.h as usize), (w as usize, h as usize));
         p.px.chunks(p.w as usize).for_each(|row| out.row(row.iter().map(|v| rgba(*v))));
-        return Picture { size: p.size, ..out.done() };
+        return Picture { size_in_the_file: p.size_in_the_file, ..out.done() };
     }
     let between_the_middles_in_256ths = |n: i32, to: i32, from: i32| {
         let at = ((2 * n as i64 + 1) * from as i64 * 128 / to as i64 - 128).clamp(0, (from as i64 - 1) * 256);
@@ -120,7 +121,7 @@ pub(crate) fn sized(p: &Picture, (w, h): (i32, i32)) -> Picture {
             one(24) | one(16) | one(8) | one(0)
         }));
     }
-    Picture { size: p.size, w, h, px, solid: p.solid }
+    Picture { size_in_the_file: p.size_in_the_file, w, h, px, solid: p.solid }
 }
 
 pub(crate) fn turned(p: Picture, exif_orientation: u8) -> Picture {
@@ -145,8 +146,8 @@ pub(crate) fn turned(p: Picture, exif_orientation: u8) -> Picture {
             px.push(p.px[(fy * w + fx) as usize]);
         }
     }
-    let size = if aside { (p.size.1, p.size.0) } else { p.size };
-    Picture { size, w: nw, h: nh, px, solid: p.solid }
+    let size = if aside { (p.size_in_the_file.1, p.size_in_the_file.0) } else { p.size_in_the_file };
+    Picture { size_in_the_file: size, w: nw, h: nh, px, solid: p.solid }
 }
 
 #[cfg(test)]
