@@ -309,6 +309,58 @@ mod tests {
         fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 
+    /// The scripts that people and agents start by hand wait for the same turns, and also let a landing go first.
+    #[test]
+    fn scripts_take_turns_too() {
+        let dir = std::env::temp_dir().join(format!("fos-script-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet"]).unwrap();
+        let path = dir.join(".git/frde-os-test.lock");
+        let script = |then: &str| {
+            let mut c = Command::new("sh");
+            c.current_dir(&dir).env_remove("TURN").stderr(std::process::Stdio::null());
+            c.arg("-c").arg(format!(". {}; turn test; {then}", root().join("frde-lang/turn.sh").display()));
+            c
+        };
+        let there = |name: &str| dir.join(name).exists();
+        let until = |done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < crate::vm::STUCK, "stuck");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mine = turn_at(&path, "test", false);
+        assert!(script("true").env("TURN", "taken").status().unwrap().success(), "whoever started it has the turn");
+        let mut waits = script("touch ran").stderr(std::process::Stdio::piped()).spawn().unwrap();
+        // It's in line before the landing.
+        let mut says = [0; 7];
+        std::io::Read::read_exact(waits.stderr.as_mut().unwrap(), &mut says).unwrap();
+        assert_eq!(&says, b"waiting");
+        thread::sleep(Duration::from_millis(100));
+        assert!(!there("ran"), "both had the turn");
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _turn = turn_at(&path, "test", true);
+                thread::sleep(Duration::from_millis(100));
+                assert!(!there("ran"), "a landing goes first");
+            });
+            until(&|| mine.wanted());
+            drop(mine);
+        });
+        assert!(waits.wait().unwrap().success() && there("ran"));
+        // The other way round, until it says that it's over, also if it goes on.
+        let mut has = script("touch has; until [ -e go ]; do sleep 0.01; done; turn_over; until [ -e end ]; do sleep 0.01; done").spawn().unwrap();
+        until(&|| there("has"));
+        assert!(!free(File::open(&path).unwrap().try_lock()), "it has the turn");
+        fs::write(dir.join("go"), "").unwrap();
+        drop(turn_at(&path, "test", false));
+        assert!(has.try_wait().unwrap().is_none());
+        fs::write(dir.join("end"), "").unwrap();
+        assert!(has.wait().unwrap().success());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The parts of one check build side by side. They have one turn together, so none of them waits for another.
     #[test]
     fn building_is_one_turn_for_all_parts() {

@@ -50,7 +50,8 @@ pub fn compiler() -> Res<Command> {
 
 fn script(root: &Path, name: &str) -> Command {
     let mut c = nice("sh");
-    c.current_dir(root.join("frde-lang")).arg(name);
+    // The turn for it is ours to take, so it may not wait for one itself.
+    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken");
     c
 }
 
