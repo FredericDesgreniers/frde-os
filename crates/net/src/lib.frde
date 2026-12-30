@@ -17,6 +17,7 @@ extern crate alloc;
 mod http;
 mod stack;
 mod tcp;
+mod unpack;
 mod wire;
 
 pub use http::{html_to_text, readable, Request, Response, Url, MAX_BODY};

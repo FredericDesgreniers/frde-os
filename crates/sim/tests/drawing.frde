@@ -475,7 +475,8 @@ fn on_a_graphics_processor(page: &str, size: (i32, i32, i32)) {
             if step % 3 == 1 {
                 gpu.forget();
                 *graphics = Graphics::default();
-                both.iter_mut().for_each(|e| { e.shell.forget(); e.draw(true); });
+                // What would fade away is gone at once, so they are the same again a little later.
+                both.iter_mut().for_each(|e| { e.shell.forget(); e.draw(true); for _ in 0..12 { if e.shell.glide(100) { e.draw(false); } } });
                 same(&both, &format!("{page}: all was lost after {name}, step {step}"))?;
             }
         }

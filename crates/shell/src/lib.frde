@@ -85,7 +85,7 @@ const GLOW_MS: i64 = 220;
 /// How long what was pressed stays lit, and how fast what the pointer is on lights up.
 const PRESS_MS: i64 = 140;
 const HOVER_MS: i64 = 50;
-/// How the sun turns into the moon.
+/// How the sun turns into the moon, and all else into the other theme.
 const NIGHT_MS: i64 = 110;
 /// How strong those lights are, of 256.
 const OVER: i32 = 13;
@@ -263,6 +263,26 @@ enum Own {
     Agent(Touch),
 }
 
+/// The whole picture from before something changed, which goes over into the new one.
+struct Fade {
+    old: Layer,
+    /// How much there is of the new one, up to 256.
+    there: Ease,
+    /// The conversation came or went, and not only another theme.
+    talk: bool,
+}
+impl Fade {
+    fn from(c: &Canvas, talk: bool) -> Fade {
+        let mut there = Ease::rest(0);
+        there.aim(256);
+        Fade { old: c.read(c.size), there, talk }
+    }
+    fn step(&mut self, ms: u64) -> bool {
+        // Another theme comes along with its sun or moon.
+        if self.talk { self.there.step(ms, ARRIVE_MS) } else { self.there.spring(ms, NIGHT_MS) }
+    }
+}
+
 pub struct Shell {
     /// Which of the machine's screens this is.
     screen: u64,
@@ -290,9 +310,8 @@ pub struct Shell {
     sliding: Option<i32>,
     /// Nothing should fly around, because it makes some people sick.
     calm: bool,
-    /// For someone who wants no motion: the picture from before the conversation came or went, and
-    /// how much of the new one there is.
-    fades: Option<(Layer, Ease)>,
+    /// From one theme to the other. For someone who wants no motion, also when the conversation comes or goes.
+    fades: Option<Fade>,
     was_open: bool,
     /// What the page before this one looked like, while this one comes in, and from where it comes.
     before: Layer,
@@ -1506,7 +1525,7 @@ impl Shell {
     /// did, so that `draw_moved` has something to do.
     pub fn glide(&mut self, ms: u64) -> bool {
         self.clicked_ms = self.clicked_ms.saturating_add(ms);
-        let agent = self.agent.step(ms, self.keys == Keys::App, self.calm) | self.fades.as_mut().is_some_and(|(_, there)| there.step(ms, ARRIVE_MS));
+        let agent = self.agent.step(ms, self.keys == Keys::App, self.calm) | self.fades.as_mut().is_some_and(|f| f.step(ms));
         // Whoever is on it may still be reading, or about to press.
         if self.on_bubble() {
             self.agent.linger(ms);
@@ -1801,6 +1820,10 @@ impl Shell {
                 self.agent.forget();
                 // What it would fade from has the old size.
                 self.fades = None;
+            } else if self.stale != c.size {
+                // If all of it is new, what is on the canvas may not be a picture of this.
+                let talk = self.fades.as_ref().is_some_and(|f| f.talk);
+                self.fades = Some(Fade::from(c, talk));
             }
             self.wall = (state.theme.clone(), (c.size, c.scale()), c.wallpaper(&t));
             self.stale = c.size;
@@ -1862,9 +1885,7 @@ impl Shell {
         }
         let open = self.agent.is_open();
         if core::mem::replace(&mut self.was_open, open) != open && self.calm && self.stale != c.size {
-            let mut there = Ease::rest(0);
-            there.aim(256);
-            self.fades = Some((c.read(c.size), there));
+            self.fades = Some(Fade::from(c, true));
         }
         if self.fades.is_some() {
             self.stale = c.size;
@@ -1943,14 +1964,14 @@ impl Shell {
             lit: self.on.lit,
             caret: self.caret_shown(),
             playing: self.keys == Keys::App,
-            fading: self.fades.as_ref().is_some_and(|(_, there)| there.get() < 256),
+            fading: self.fades.as_ref().is_some_and(|f| f.talk && f.there.get() < 256),
             covered: (self.covered.get(), self.covered.target()),
             page: &self.on.page,
             foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
-        self.fades = self.fades.take().filter(|(old, there)| there.get() < 256 && old.size() == self.wall.2.size());
-        if let Some((old, there)) = &self.fades {
+        self.fades = self.fades.take().filter(|f| f.there.get() < 256 && f.old.size() == self.wall.2.size());
+        if let Some(Fade { old, there, .. }) = &self.fades {
             c.appear(c.size, c.size, old, there.get() as u32);
         } else if !self.agent.is_over_all() {
             self.drawn = Layer::default();

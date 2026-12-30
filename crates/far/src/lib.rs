@@ -24,7 +24,9 @@ use smoltcp::{
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
+    process::{Command, Stdio},
     sync::{Arc, OnceLock},
+    thread,
 };
 
 const SOCKETS: usize = 12;
@@ -381,6 +383,12 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
             r += &format!("{:x};note=1\r\n{}\r\n", c.len(), std::str::from_utf8(c).unwrap());
         }
         r + "0\r\n\r\n"
+    } else if let Some((how, n)) = path.strip_prefix("/packed/").and_then(|p| p.split_once('/')) {
+        // Only for who can unpack it.
+        if !head.contains("Accept-Encoding: gzip\r\n") {
+            return Some(plain("200 OK", "not packed").into());
+        }
+        return Some(packed(how, n.parse().ok()?));
     } else if let Some(n) = number("/redirect/") {
         let to = if n == 0 { "/bytes/10".into() } else { format!("{}", n - 1) };
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
@@ -408,19 +416,64 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     Some(r.into_bytes())
 }
 
+/// A packed answer with `n` bytes in it, by the program that everyone has, and what is special about it.
+fn packed(how: &str, n: usize) -> Vec<u8> {
+    let text = pattern(n);
+    let mut gzip = Command::new("gzip").arg("-c").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("run gzip");
+    let mut to = gzip.stdin.take().unwrap();
+    let writer = thread::spawn(move || to.write_all(text.as_bytes()).unwrap());
+    let mut a = gzip.wait_with_output().unwrap().stdout;
+    writer.join().unwrap();
+    let mut rng = Rng::new(n as u64);
+    match how {
+        // Every field that the header can have.
+        "named" => {
+            a[3] = 2 | 4 | 8 | 16;
+            a.splice(10..10, *b"\x03\x00abcname\0comment\0cc");
+        }
+        "cut" => a.truncate(a.len() / 2),
+        "followed" => a.extend([0; 100]),
+        "falsely" => a = pattern(n).into(),
+        "damaged" => (0..1 + rng.below(4)).for_each(|_| {
+            let at = rng.below(a.len() as u64) as usize;
+            a[at] = rng.next() as u8;
+        }),
+        // A header that never ends.
+        "endless" => a = [&b"\x1f\x8b\x08\x08\0\0\0\0\0\0"[..], &vec![b'a'; n]].concat(),
+        // Parts with nothing in them, without end.
+        "empty" => a = [&b"\x1f\x8b\x08\0\0\0\0\0\0\0"[..], &b"\0\0\0\xff\xff".repeat(n)].concat(),
+        _ => {}
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n";
+    match how {
+        "chunked" => {
+            let mut r = format!("{head}Transfer-Encoding: chunked\r\n\r\n").into_bytes();
+            for c in a.chunks(7 + rng.below(900) as usize) {
+                r.extend([format!("{:x}\r\n", c.len()).as_bytes(), c, b"\r\n"].concat());
+            }
+            [&r[..], b"0\r\n\r\n"].concat()
+        }
+        "open" => [format!("{head}\r\n").as_bytes(), &a].concat(),
+        "head" => format!("{head}Content-Length: {}\r\n\r\n", a.len()).into(),
+        _ => [format!("{head}Content-Length: {}\r\n\r\n", a.len()).as_bytes(), &a].concat(),
+    }
+}
+
 /// What a server might say to break us or to give us orders.
 fn evil(rng: &mut Rng) -> Vec<u8> {
     let orders = r#"{"say":"ok","commands":[{"do":"file.write","path":"owned","content":"x"}],"done":true}"#;
-    let body: Vec<u8> = match rng.below(6) {
+    let body: Vec<u8> = match rng.below(7) {
         0 => orders.into(),
         1 => (0..rng.below(5000)).map(|_| rng.next() as u8).collect(),
         2 => "<div>".repeat(rng.below(40_000) as usize).into(),
         3 => "&#x110000;&#99999999999;&".repeat(200).into(),
+        // Packed, and sometimes said to be.
+        5 => b"\x1f\x8b\x08\0\0\0\0\0\0\0".iter().copied().chain((0..rng.below(5000)).map(|_| rng.next() as u8)).collect(),
         4 => format!("<script>{}", "<!--".repeat(3000)).into(),
         _ => vec![],
     };
     let status = *rng.pick(&["200 OK", "200 OK", "200 OK", "500 No", "099 Low", "99999 High", "-1 Less", "", "204 None"]);
-    let kind = *rng.pick(&["text/html", "text/plain", "application/json", "image/png", "\u{0}", "text/html; charset=\u{ff}"]);
+    let kind = *rng.pick(&["text/html", "text/plain", "application/json", "image/png", "\u{0}", "text/html; charset=\u{ff}", "text/html\r\nContent-Encoding: gzip"]);
     let n = body.len().to_string();
     let length = *rng.pick(&[&n[..], &n, &n, "0", "-1", "18446744073709551615", "99999999999999999999999", "x"]);
     let mut a = match rng.below(4) {
