@@ -33,11 +33,16 @@
 const dialog = document.querySelector("#approvals"), $ = q => dialog.querySelector(q);
 const title = $("h2"), what = $("b"), note = $("p"), list = $("ul"), label = $("label"), name = $("input"), wrong = $("output"), row = $(".row");
 const HERE = location.hostname, browser = navigator.userAgent;
-// The windows of apps that someone made from a web page on a Mac say that they can, and then can't. They don't call themselves Safari.
-const isMacApp = /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
+// WHY: The windows of apps that someone made from a web page on a Mac say that they can, and then can't. They don't call themselves Safari.
+// An app that keeps passkeys itself sets `ownPasskeys`.
+const isMacApp = !window.ownPasskeys && /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
 const can = !isMacApp && isSecureContext && !!window.PublicKeyCredential;
 const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const decode = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const PROBLEMS = {
+  InvalidStateError: "This device has a passkey here already.",
+  NotFoundError: "This device has no passkey here yet. Add it under Approvals first.",
+};
 let all;
 
 function button(text, act, main) {
@@ -66,7 +71,7 @@ async function ask(how) {
     command = await how(signal);
   } catch (e) {
     if (!signal.aborted) console.error(e);
-    problem = e.name === "InvalidStateError" ? "This device has a passkey here already." : "That didn't work. Try again.";
+    problem = PROBLEMS[e.name] ?? "That didn't work. Try again.";
   }
   if (signal.aborted) return;
   if (command) return tell(command);

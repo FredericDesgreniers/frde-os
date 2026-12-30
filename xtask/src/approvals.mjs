@@ -110,4 +110,17 @@ await new Promise((r) => setTimeout(r, 500));
 if (!(await run(`${sheet}.open && !${sheet}.querySelector("output").textContent`))) over("What was asked before still did something on the sheet of another question.");
 await press("Approve", sheet);
 await until(`!${sheet}.open`);
+await until(`[...document.querySelectorAll("button")].some((b) => (b.ariaLabel ?? b.textContent).includes("2 passkeys"))`);
+
+const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)";
+await chromes("Emulation.setUserAgentOverride", { userAgent });
+async function sheetOfTheMacApp(offers) {
+  await chromes("Page.reload");
+  await until(`!document.querySelector("#approvals")?.open`);
+  await press("Approvals");
+  await until(`${sheet}.open && [...${sheet}.querySelectorAll("button")].some((b) => b.textContent === ${JSON.stringify(offers)})`);
+}
+await sheetOfTheMacApp("Open in the browser");
+await chromes("Page.addScriptToEvaluateOnNewDocument", { source: "window.ownPasskeys = true" });
+await sheetOfTheMacApp("Add this device");
 over();
