@@ -201,7 +201,10 @@ const files = (tab) => tab.run(`await (async () => {
     all[name] = has ? "readable" : b[136] || b[137] ? "locked" : "open";
   }
   return JSON.stringify(Object.fromEntries(Object.entries(all).sort()));
-})()`);
+})().catch((e) => {
+  if (e.name === "NotReadableError") return "written to while they were read";
+  throw e;
+})`);
 async function has(tab, wanted) {
   // Once its worker is gone, the browser needs a moment to let go of them.
   for (let i = 0; i < 100; i++, await pause(50)) if (await files(tab) === JSON.stringify(wanted)) return;
