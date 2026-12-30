@@ -402,7 +402,7 @@ The page fills the screen, and the agent is a layer on top of it.
   something, use it by hand, let the agent go on from there, take that back, and open the
   conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
-  turns into a moon, and back. A machine from when dark was the first theme keeps what it had.
+  turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
 - During a game the pill shrinks to its f. Ctrl+K brings it back, and Esc goes Home.
 - A view with a picture in it, such as a game, sits in the middle.

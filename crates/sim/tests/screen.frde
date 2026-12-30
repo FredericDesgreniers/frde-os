@@ -1552,12 +1552,17 @@ fn the_sun_turns_into_the_moon() {
         seen.dedup();
         assert!(seen.len() > 10, "{} pictures", seen.len());
         assert_eq!(find(&mut d, "Use the light theme"), at);
-        // For who gets sick from motion, it's there at once.
+        // For who gets sick from motion, nothing turns. One only fades into the other.
+        let moon = sky(&mut d, at);
         d.shell.calm(true);
         press(&mut d, at.x + at.w - 1);
         d.draw();
-        d.shell.glide(1);
-        assert!(d.rt.state().theme == "light" && sky(&mut d, at) == sun, "the sun is as it was, at once");
+        while d.shell.glide(16) {
+            let green = |p: u32| (p >> 8 & 0xff) as i32;
+            let between = |(p, (a, b)): (u32, (&u32, &u32))| (green(*a).min(green(*b)) - 3..=green(*a).max(green(*b)) + 3).contains(&green(p));
+            assert!(sky(&mut d, at).into_iter().zip(moon.iter().zip(&sun)).all(between), "it turns");
+        }
+        assert!(d.rt.state().theme == "light" && sky(&mut d, at) == sun, "the sun is as it was");
         d.shell.calm(false);
     }
     // With a mouse it counts once it's let go.
@@ -4390,6 +4395,52 @@ fn calm_things_fade() {
         assert!(far < 1500, "{far} pixels are elsewhere");
     }
     assert!(on_the_way[3] != closed && on_the_way[3] != open, "it only cuts");
+}
+
+/// One theme goes over into the other, all over the screen and without a jump, also for who wants no motion
+/// and when someone changes their mind on the way. What the agent said stays meanwhile.
+#[test]
+fn a_theme_fades_into_the_other() {
+    let light = |px: &[u32]| px.iter().map(|p| (p >> 8 & 0xff) as i64).sum::<i64>() / px.len() as i64;
+    for calm in [false, true] {
+        let mut d = Desk::new("Any", "let state = {}; function view() { return [{type: 'text', text: 'Hi'}] }");
+        d.typed("/nonsense");
+        d.shell.calm(calm);
+        for _ in 0..5 {
+            d.draw();
+            d.shell.glide(100);
+        }
+        let said = |d: &Desk| d.shell.read().iter().any(|r| r.role == Role::Said && r.text.contains("nonsense"));
+        let to = |d: &mut Desk, name: &str| drop(d.rt.submit(d.now, Actor::User, Command::ThemeSet { name: name.into() }).unwrap());
+        assert!(said(&d));
+        let bright = light(&d.draw());
+        to(&mut d, "dark");
+        let mut was = light(&d.draw());
+        assert!((was - bright).abs() < 3, "it jumps from {bright} to {was}");
+        let mut go = |d: &mut Desk, steps: usize, way: i64| {
+            for _ in 0..steps {
+                d.shell.glide(16);
+                let now = light(&d.draw());
+                assert!((-3..40).contains(&((now - was) * way)), "calm {calm}: from {was} to {now}");
+                assert!(said(d), "calm {calm}: what was said is gone");
+                was = now;
+            }
+            was
+        };
+        let half = go(&mut d, 8, -1);
+        to(&mut d, "light");
+        d.draw();
+        assert!((60..bright - 30).contains(&half), "it's at {half} after 128 ms, from {bright}");
+        assert!((go(&mut d, 60, 1) - bright).abs() < 3);
+        to(&mut d, "dark");
+        d.draw();
+        let dark = go(&mut d, 60, -1);
+        assert!(dark < 60, "{dark}");
+        // Then it's the picture that it would have been without all that.
+        let there = d.draw();
+        d.shell.forget();
+        assert!(d.draw() == there);
+    }
 }
 
 /// What is said stays while someone points at it, and a moment longer.
