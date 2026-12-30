@@ -2004,3 +2004,10 @@ file = "crates/web/src/surface.frde"
 code = "if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }"
 without = "self.carrier.picture(&mut self.streets, up, &from)"
 test = "crates/sim/tests/browser.frde the_demo_asks_nobody_for_pictures"
+
+[[rule]]
+rule = "A link in the file about whose website it is can only be pressed as it came, because the model writes there too"
+file = "crates/shell/src/demo.frde"
+code = "address(l).is_some() && came.lines().any(|c| c == *l)"
+without = "address(l).is_some()"
+test = "crates/sim/tests/browser.frde only_links_that_came_with_the_website_can_be_pressed"
