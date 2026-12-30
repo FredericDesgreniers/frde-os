@@ -14,7 +14,7 @@
 //!
 //! It distrusts the file, like `keep`: another compiler could have written it, or something could have damaged it.
 use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, Of, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
-use crate::mir::Fns;
+use crate::mir::FnTrait;
 use std::{path::Path, sync::OnceLock};
 
 /// Which numbers something has: those of functions, of constants, of types or of traits.
@@ -295,7 +295,7 @@ impl Numbers {
     }
 }
 const HOWS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
-const FNS: [Fns; 3] = [Fns::Ref, Fns::Mut, Fns::Once];
+const FNS: [FnTrait; 3] = [FnTrait::Fn, FnTrait::FnMut, FnTrait::FnOnce];
 fn one_ty(from: &mut In, all: &[Option<Ty>]) -> Option<Option<Ty>> {
     all.get(from.n()? as usize).copied()
 }

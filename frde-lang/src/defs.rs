@@ -145,7 +145,7 @@ impl Generics {
     }
     /// With its lifetimes too.
     pub fn full_identity(&self) -> Tys {
-        let lives = self.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n)));
+        let lives = self.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, *n)));
         list(&self.identity().iter().copied().chain(lives).collect::<Vec<_>>())
     }
     fn with(&self, g: ast::Generics, module: u32) -> Generics {
@@ -298,7 +298,7 @@ pub fn endless(t: Ty) {
         _ => return,
     };
     if crate_named(kw::std) != Some(module(home).root) {
-        give_up(name.span, format!("`{}` never ends: {why}", name.sym));
+        stop_with_error(name.span, format!("`{}` never ends: {why}", name.sym));
     }
 }
 pub fn fn_name(n: u32) -> String {
@@ -1371,26 +1371,26 @@ fn any_number() -> u32 {
     NEXT_ANY.load(Relaxed)
 }
 pub fn any_life() -> Ty {
-    mk(Kind::At(Life::Unplaced(NEXT_ANY.fetch_add(1, Relaxed))))
+    mk(Kind::At(Life::OfForNotKnownYet(NEXT_ANY.fetch_add(1, Relaxed))))
 }
 /// The parts of a `for<..>`, to which all lifetimes from this number on belong. They're counted in the order in which they
 /// come, so that two that say the same are the same.
 fn bound_here(all: Vec<Ty>, from: u32) -> Vec<Ty> {
     let mut seen: Vec<Ty> = vec![];
-    all.into_iter().map(|t| t.at_depth(0, &mut |t, depth| {
+    all.into_iter().map(|t| t.fold_with_fors_around(0, &mut |t, depth| {
         let mine = match *t {
-            Kind::At(Life::Unplaced(n)) => n >= from,
+            Kind::At(Life::OfForNotKnownYet(n)) => n >= from,
             // From a `for<..>` right inside of this one, of which nothing is left.
-            Kind::At(Life::Any(d, _)) => d == depth,
+            Kind::At(Life::OfFor { fors_between: d, nth: _ }) => d == depth,
             _ => return (!t.has(LIFE)).then_some(t),
         };
         mine.then(|| {
-            let t = if let Kind::At(Life::Any(_, n)) = *t { mk(Kind::At(Life::Any(0, n))) } else { t };
+            let t = if let Kind::At(Life::OfFor { fors_between: _, nth: n }) = *t { mk(Kind::At(Life::OfFor { fors_between: 0, nth: n })) } else { t };
             let n = seen.iter().position(|s| *s == t).unwrap_or_else(|| {
                 seen.push(t);
                 seen.len() - 1
             });
-            mk(Kind::At(Life::Any(depth, n as u16)))
+            mk(Kind::At(Life::OfFor { fors_between: depth, nth: n as u16 }))
         })
     })).collect()
 }
@@ -1401,12 +1401,12 @@ impl Lives {
     pub fn add(&self) -> Ty {
         let mut names = self.names.borrow_mut();
         names.push(kw::Under);
-        mk(Kind::Param(LIVES + names.len() as u32 - 1, kw::Under))
+        mk(Kind::Param(FIRST_LIFE_PARAM + names.len() as u32 - 1, kw::Under))
     }
     pub fn life(&self, name: Option<Sym>, at: Span) -> Ty {
         let t = self.find(name, at);
         // What can be any says nothing about for how long the rest lasts.
-        if !matches!(*t, Kind::At(Life::Unplaced(_))) && !self.seen.borrow().contains(&t) {
+        if !matches!(*t, Kind::At(Life::OfForNotKnownYet(_))) && !self.seen.borrow().contains(&t) {
             self.seen.borrow_mut().push(t);
         }
         t
@@ -1420,7 +1420,7 @@ impl Lives {
                 return b.1;
             }
             return match self.names.borrow().iter().rposition(|m| *m == n) {
-                Some(i) => mk(Kind::Param(LIVES + i as u32, n)),
+                Some(i) => mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, n)),
                 None => {
                     error(at, format!("there is no lifetime {n} here"));
                     crate::lives::fixed()
@@ -1431,7 +1431,7 @@ impl Lives {
             Unnamed::New => self.add(),
             Unnamed::Is(t) => t,
             Unnamed::Any => any_life(),
-            Unnamed::Open => mk(Kind::At(Life::Open(0))),
+            Unnamed::Open => mk(Kind::At(Life::ToFind(0))),
             Unnamed::No => {
                 error(at, "how long this can be used has to be said here, with a lifetime");
                 crate::lives::fixed()
@@ -1554,7 +1554,7 @@ impl<'a> Scope<'a> {
                     let life = life.map(|_| l.life(life, t.span));
                     let mut held = life.filter(|l| **l != *crate::lives::fixed()).into_iter().collect::<Vec<_>>();
                     for p in &out {
-                        p.each(&mut |t| if matches!(*t, Kind::Param(i, _) if i >= LIVES && i != u32::MAX) && !held.contains(&t) { held.push(t) });
+                        p.each(&mut |t| if matches!(*t, Kind::Param(i, _) if i >= FIRST_LIFE_PARAM && i != u32::MAX) && !held.contains(&t) { held.push(t) });
                     }
                     if !module(self.module).rust {
                         held.extend(l.seen.borrow().iter().filter(|t| !held.contains(t)).copied().collect::<Vec<_>>());
@@ -1800,7 +1800,7 @@ impl<'a> Scope<'a> {
             if self.lives.is_some() {
                 if let Some(ty) = crate::lives::impl_type(i, name.sym) {
                     let it = crate::lives::impl_in(i);
-                    let lives = it.bounds.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n)));
+                    let lives = it.bounds.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, *n)));
                     let own = impl_(i).types.iter().find(|x| x.0 == name.sym).map_or(0, |x| x.1.generics.lives.len());
                     let own = self.own_lives(own, seg);
                     // What it asks for wouldn't be seen any more in what it is.
@@ -1884,7 +1884,7 @@ impl<'a> Scope<'a> {
     fn same(&self, w: L<ast::Ty>, t: Ty) -> bool {
         match (&w.kind, *t) {
             (TyKind::Path(p), Kind::Param(_, n)) => p.of.is_none() && p.segs.len() == 1 && p.segs[0].name.sym == n,
-            (TyKind::Path(p), Kind::Proj(_, n, _)) => p.segs.len() > 1 && p.segs.last().unwrap().name.sym == n && quietly(|| self.path(p)).erase() == t.erase(),
+            (TyKind::Path(p), Kind::Proj(_, n, _)) => p.segs.len() > 1 && p.segs.last().unwrap().name.sym == n && quietly(|| self.path(p)).without_lives() == t.without_lives(),
             _ => false,
         }
     }
@@ -1903,7 +1903,7 @@ impl<'a> Scope<'a> {
     /// everyone could choose another one for the same.
     fn all_told(&self, all: &[Ty], from: u32, at: Span) {
         let Some((last, rest)) = all.split_last() else { return };
-        last.untold(rest, &mut |l| if matches!(*l, Kind::At(Life::Unplaced(n)) if n >= from) {
+        last.each_life_not_determined_by(rest, &mut |l| if matches!(*l, Kind::At(Life::OfForNotKnownYet(n)) if n >= from) {
             error(at, "nothing that it takes says which lifetime this is in what it returns");
         });
     }
