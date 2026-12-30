@@ -344,7 +344,6 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     }
     assert_eq!(press_all(&mut p, 6), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
-    // Nor does it pass for the prompt, for someone who only hears it.
     p.run(20);
     let words = p.m().words();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");

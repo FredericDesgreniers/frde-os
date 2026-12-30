@@ -34,8 +34,8 @@ pub enum Role {
 pub struct Read {
     pub role: Role,
     pub text: String,
-    /// What is in it, if `text` ends with that after its name: what was typed. For
-    /// the page, how often someone said where they are, so that they know if this is from before.
+    // WHY: `text` ends with this, and whoever types doesn't want to hear all of it again. For the page, it's how
+    // often someone said where they are, so that they know if this is from before.
     pub value: String,
     /// What tells it from others that say the same. Who chooses it has to know this.
     pub key: String,

@@ -200,8 +200,6 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
     assert!(!all_rounds() || !scrolls || moved > 20, "a box was only scrolled {moved} times");
 }
 
-/// With `scrolls`, it begins on a page with a box that scrolls, and comes back to it. Returns how often a box
-/// was scrolled.
 fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
     let mut fonts = Fonts::new();
     let mut px = vec![0u32; (W * H) as usize];
@@ -1668,9 +1666,8 @@ fn an_app_changed_from_outside() {
     assert_eq!((&d.data("Walk")["x"], &d.data("Walk")["extra"]), (&111.into(), &true.into()));
 }
 
-/// Whoever asks for it gets back a file, an app or everything as it was, and undoing that works as well.
 #[test]
-fn going_back_in_time() {
+fn going_back_brings_back_a_file_an_app_or_everything() {
     let mut d = Desk::new("Walker", WALKER);
     d.typed("/write plan first idea");
     for _ in 0..3 {

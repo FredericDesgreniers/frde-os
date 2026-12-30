@@ -1437,7 +1437,6 @@ fn sentence(item: &ChatItem) -> Cow<'_, str> {
     text.into()
 }
 
-/// The first of what it did, and how much more there was. The log has all of it.
 fn in_short(did: &Did) -> String {
     const NAMED: usize = 3;
     let mut words = did.what.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
