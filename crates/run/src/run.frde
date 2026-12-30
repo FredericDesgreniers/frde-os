@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// How many values can be on the stack: what functions were given, their variables, and what they are working on.
 const STACK: usize = 1 << 16;
 /// How much of the processor's own stack functions may take. Each says about how much it needs, which is more than it does.
-const ROOM: i64 = 1 << 20;
+const ROOM: i64 = if cfg!(target_arch = "wasm32") { 400 << 10 } else { 1 << 20 };
 /// A step is what a built-in function does for a value or a few dozen letters. What the code of an app does by itself is much
 /// quicker than that, so each of its words and signs only counts as a part of one.
 const PARTS: i64 = 16;

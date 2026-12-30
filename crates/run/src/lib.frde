@@ -23,7 +23,10 @@ mod parse;
 mod run;
 mod save;
 mod serve;
+#[cfg(not(target_arch = "wasm32"))]
 mod system;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use core::cell::{Cell, RefCell};
 pub use files::bundle;

@@ -50,7 +50,7 @@ pub use past::{Hit, Past};
 pub use fos_log::history::Moment;
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Changed, Chat, ChatItem, Code, Did, Effect, EffectState, Feedback, File, Finished, Live, Screen, Signal, ANY, State, Timer, Turn, View, FILES_LISTED, STOPPED_BY_AGENT, STOPPED_BY_YOU, WORKING_MS};
-pub use fos_app::{Input, Press, Space, Spaces};
+pub use fos_app::{Host, Input, Press, Space, Spaces};
 pub use system::{system_app, FILES, HELP, HISTORY, HOME, SYSTEM};
 pub use tour::Tour;
 pub use types::*;

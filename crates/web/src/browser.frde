@@ -3,11 +3,11 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 use crate::{Event, Machine, Tab};
-use fos_harness::Fatal;
+use fos_harness::{Fatal, Host, Space, Spaces};
 use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_ui::quad::Programs;
-use std::cell::RefCell;
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 const MEMORY_DISK: usize = 16 << 20;
 
@@ -60,6 +60,127 @@ extern "C" {
     fn trouble(text: *const u8, len: usize);
     /// Connect to the other computer again.
     fn reconnect();
+    /// The program that runs an app, for the calls below.
+    fn runs(code: *const u8, len: usize);
+    /// Let this space do this, and wait for it. Says how long the answer is, or less than 0 if it did what it can't.
+    fn ask(who: f64, what: *const u8, len: usize) -> i32;
+    /// Put that answer here.
+    fn answer(to: *mut u8);
+    /// How many milliseconds that took.
+    fn took() -> f64;
+    fn close(who: f64);
+    /// Let a space of its own do this on the side, in JSON, and then call `host_done`.
+    fn begin(job: f64, json: *const u8, len: usize);
+    fn end(job: f64);
+}
+
+/// Built from `crates/run`, for the browser.
+const RUNS: &[u8] = include_bytes!("../../../frde-lang/target/run/space.wasm");
+/// What an app does in a millisecond, counted as the steps that the system plans with.
+const STEPS_PER_MS: f64 = 75_000.0;
+
+/// Runs each app in a program of its own, which the page makes.
+struct Page;
+impl Space for Page {
+    fn ask(&self, who: u64, what: &str, host: &dyn Host) -> Option<String> {
+        let host: *const (dyn Host + '_) = host;
+        // SAFETY: it's only used during this call, as below.
+        let outer = HOST.replace(Some(unsafe { core::mem::transmute::<*const (dyn Host + '_), *const (dyn Host + 'static)>(host) }));
+        // SAFETY: JavaScript only reads the text during the call. What it calls meanwhile finds the host there.
+        let len = unsafe { ask(who as f64, what.as_ptr(), what.len()) };
+        HOST.set(outer);
+        // SAFETY: it takes nothing and gives a number. The host is still there.
+        unsafe { (*host).spent((took() * STEPS_PER_MS) as u64) };
+        let mut said = vec![0; usize::try_from(len).ok()?];
+        // SAFETY: JavaScript writes exactly as much as it said, during the call.
+        unsafe { answer(said.as_mut_ptr()) };
+        String::from_utf8(said).ok()
+    }
+    fn close(&self, who: u64) {
+        // SAFETY: it only takes a number.
+        unsafe { close(who as f64) }
+    }
+    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) {
+        // Nobody can ask for one while it works, so it gets all of them.
+        let files: fos_json::Map = host.files().into_iter().filter_map(|path| host.peek(&path).map(|text| (path, text.into()))).collect();
+        let json = fos_json::json!({"all": all, "now": host.now(), "files": files}).to_string();
+        JOBS.with_borrow_mut(|jobs| jobs.push((job, host, None)));
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { begin(job as f64, json.as_ptr(), json.len()) }
+    }
+    fn done(&self) -> Vec<(u64, Option<String>)> {
+        let done: Vec<_> = JOBS.with_borrow_mut(|jobs| jobs.extract_if(.., |j| j.2.is_some()).collect());
+        let one = |(job, host, over): (u64, Rc<dyn Host>, Option<Vec<u8>>)| {
+            let mut over: fos_json::Value = fos_json::from_slice(&over.unwrap_or_default()).ok()?;
+            // Whoever asked for it knows then what it may quote.
+            over["read"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).for_each(|p| drop(host.read(p)));
+            if over["listed"] == true {
+                host.files();
+            }
+            Some((job, over["said"].take().as_str().map(String::from)))
+        };
+        done.into_iter().map(|j| (j.0, j)).map(|(job, j)| one(j).unwrap_or((job, None))).collect()
+    }
+    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+        JOBS.with_borrow_mut(|jobs| jobs.retain(|(job, _, over)| {
+            if !wanted(*job) && over.is_none() {
+                // SAFETY: it only takes a number.
+                unsafe { end(*job as f64) }
+            }
+            wanted(*job)
+        }))
+    }
+}
+
+thread_local! {
+    /// Whoever waits for a space, which may ask it for things meanwhile.
+    static HOST: Cell<Option<*const dyn Host>> = const { Cell::new(None) };
+    /// What JavaScript wants from it, and what it said.
+    static BOX: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// What spaces do on the side, for whom, and what came of it. That is empty if it did what it can't.
+    static JOBS: RefCell<Vec<(u64, Rc<dyn Host>, Option<Vec<u8>>)>> = const { RefCell::new(Vec::new()) };
+}
+fn host<T>(what: impl FnOnce(&dyn Host) -> T) -> T {
+    let host = HOST.get().expect("only while someone waits");
+    // SAFETY: whoever put it there still waits.
+    what(unsafe { &*host })
+}
+fn found(text: Option<String>) -> i32 {
+    let len = text.as_ref().map_or(-1, |t| t.len() as i32);
+    BOX.set(text.unwrap_or_default().into_bytes());
+    len
+}
+/// Make room for `len` bytes from JavaScript for one of these, and say where.
+#[no_mangle]
+extern "C" fn host_box(len: usize) -> *mut u8 {
+    BOX.with_borrow_mut(|b| {
+        b.resize(len, 0);
+        b.as_mut_ptr()
+    })
+}
+#[no_mangle]
+extern "C" fn host_found() -> *const u8 {
+    BOX.with_borrow(|b| b.as_ptr())
+}
+#[no_mangle]
+extern "C" fn host_now() -> f64 {
+    host(|h| h.now() as f64)
+}
+/// Looks for the file that is named there, and says how long it is, or less than 0 if there is none.
+#[no_mangle]
+extern "C" fn host_read() -> i32 {
+    let path = String::from_utf8(BOX.take()).unwrap_or_default();
+    found(host(|h| h.read(&path)))
+}
+#[no_mangle]
+extern "C" fn host_files() -> i32 {
+    found(Some(fos_json::to_string(&host(|h| h.files()))))
+}
+/// A space is done with this. What it said is in the box, unless it did what it can't.
+#[no_mangle]
+extern "C" fn host_done(job: f64, well: i32) {
+    let over = if well == 1 { BOX.take() } else { vec![] };
+    JOBS.with_borrow_mut(|jobs| jobs.iter_mut().filter(|j| j.0 == job as u64).for_each(|j| j.2 = Some(over.clone())));
 }
 
 /// The page's own file, with its size in blocks.
@@ -138,6 +259,7 @@ thread_local! {
     static TAB: RefCell<Option<Tab<Disk>>> = const { RefCell::new(None) };
     /// What the page last heard about its screen, and what is wrong.
     static SAID: RefCell<(Option<u64>, Option<&'static str>)> = const { RefCell::new((None, None)) };
+    static SPACES: RefCell<Spaces> = RefCell::new(Spaces::default());
     /// The picture as a browser wants it: red first, and opaque.
     static PIXELS: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
 }
@@ -189,9 +311,13 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
 #[no_mangle]
 extern "C" fn start(name: usize, screen: f64, linked: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
+    // SAFETY: JavaScript only reads the program during the call.
+    unsafe { runs(RUNS.as_ptr(), RUNS.len()) };
+    let spaces = Spaces::new(Rc::new(Page));
+    SPACES.with_borrow_mut(|s| *s = spaces.clone());
     let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..name]).into_owned());
     let screen = (screen >= 0.0).then_some(screen as u64);
-    TAB.set(Some(if linked == 1 { Tab::linked(name, screen) } else { Tab::new(name, screen) }));
+    TAB.set(Some(if linked == 1 { Tab::linked(name, screen, spaces) } else { Tab::new(name, screen, spaces) }));
 }
 
 /// The machine is for this tab now, so start it. Without a disk (`bytes` is 0),
@@ -209,7 +335,7 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
         } else {
             Sparse::open(file, new == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(e))
         };
-        match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, true)) {
+        match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, true, SPACES.with_borrow(Clone::clone))) {
             Ok(m) => opened = Some(m),
             // It may work the next time, so let the worker start us again.
             Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),
@@ -225,7 +351,7 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
     let saved = opened.is_some();
     let mut m = opened.unwrap_or_else(|| {
         let disk = Disk::Memory(vec![0; MEMORY_DISK]);
-        Machine::open(disk, now as u64, salt as u64, false).expect("memory disk")
+        Machine::open(disk, now as u64, salt as u64, false, SPACES.with_borrow(Clone::clone)).expect("memory disk")
     });
     m.introduce(now as u64).expect("the disk was just opened");
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));

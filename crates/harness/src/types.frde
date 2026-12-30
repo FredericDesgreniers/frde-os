@@ -499,7 +499,7 @@ impl Web {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(tag = "kind", rename_all = "lowercase")]
 pub enum EffectKind {
     /// Ask the model for the next step of a turn. Harmless to repeat.

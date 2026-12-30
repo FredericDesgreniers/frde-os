@@ -46,6 +46,10 @@ pub struct Code {
     pub imports: Vec<(Gid, Wants)>,
 }
 impl Code {
+    /// About how much of the browser's own stack it takes, which nobody says.
+    pub fn stack(&self) -> u32 {
+        128 + 8 * (self.sig.0.len() + self.locals.len()) as u32
+    }
     pub fn leads(&self) -> impl Iterator<Item = Gid> + '_ {
         self.needs.iter().filter_map(|n| match n.1 { Need::Fn(g) | Need::At(g, _) => Some(g), _ => None })
     }
@@ -1719,4 +1723,244 @@ impl Emit<'_> {
 pub fn outside(s: &Wants) -> Wants {
     let cut = |l: &Vec<u8>| l.iter().map(|k| if *k == I64 { I32 } else { *k }).collect();
     (cut(&s.0), cut(&s.1))
+}
+
+// ---- A program as a whole ----
+
+/// The table of checks, and the names in it.
+pub const TABLE: Gid = u32::MAX;
+pub const SAID: Gid = u32::MAX - 1;
+/// One of our own functions. `failed` is called when a check fails.
+pub fn help(h: Help, failed: Gid) -> (Wants, Vec<u8>, Asm) {
+    let mut a = Asm::default();
+    let (x, y) = (0, 1);
+    let two = |r| (vec![I64, I64], vec![r]);
+    // x's part above 32 bits, or below.
+    let part = |a: &mut Asm, v: u32, high: Option<u8>| {
+        a.get(v);
+        match high {
+            Some(o) => {
+                a.i64(32);
+                a.op(o);
+            }
+            None => {
+                a.i64(0xffff_ffff);
+                a.op(0x83);
+            }
+        }
+    };
+    let out = match h {
+        // By parts of 32 bits, as on paper.
+        Help::HighU | Help::HighS => {
+            let up = if h == Help::HighS { 0x87 } else { 0x88 };
+            let (t, w) = (2, 3);
+            // t = xh * yl + (xl * yl >> 32)
+            part(&mut a, x, Some(up));
+            part(&mut a, y, None);
+            a.op(0x7e);
+            part(&mut a, x, None);
+            part(&mut a, y, None);
+            a.op(0x7e);
+            a.i64(32);
+            a.op(0x88);
+            a.op(0x7c);
+            a.set(t);
+            // w = xl * yh + low(t)
+            part(&mut a, x, None);
+            part(&mut a, y, Some(up));
+            a.op(0x7e);
+            part(&mut a, t, None);
+            a.op(0x7c);
+            a.set(w);
+            // xh * yh + high(t) + high(w)
+            part(&mut a, x, Some(up));
+            part(&mut a, y, Some(up));
+            a.op(0x7e);
+            part(&mut a, t, Some(up));
+            a.op(0x7c);
+            part(&mut a, w, Some(up));
+            a.op(0x7c);
+            (two(I64), vec![I64, I64])
+        }
+        Help::SpillsU => {
+            a.get(x);
+            a.get(y);
+            a.call(Need::Own(Help::HighU));
+            a.i64(0);
+            a.op(0x52);
+            (two(I32), vec![])
+        }
+        Help::SpillsS => {
+            // What is above has to be nothing but the sign of what is below.
+            a.get(x);
+            a.get(y);
+            a.call(Need::Own(Help::HighS));
+            a.get(x);
+            a.get(y);
+            a.op(0x7e);
+            a.i64(63);
+            a.op(0x87);
+            a.op(0x52);
+            (two(I32), vec![])
+        }
+        Help::Swap => {
+            let half = |a: &mut Asm, mask: i64, by: i64| {
+                // x = (x & mask) << by | (x >> by) & mask
+                a.get(x);
+                a.i64(mask);
+                a.op(0x83);
+                a.i64(by);
+                a.op(0x86);
+                a.get(x);
+                a.i64(by);
+                a.op(0x88);
+                a.i64(mask);
+                a.op(0x83);
+                a.op(0x84);
+            };
+            half(&mut a, 0x00ff_00ff_00ff_00ff, 8);
+            a.set(x);
+            half(&mut a, 0x0000_ffff_0000_ffff, 16);
+            a.i64(32);
+            a.op(0x89);
+            ((vec![I64], vec![I64]), vec![])
+        }
+        // The table of checks: what, where in the text its file's name is, how long that is, and the line.
+        Help::Fail | Help::FailIndex => {
+            let more = h == Help::FailIndex;
+            let field = |a: &mut Asm, o: i64| {
+                a.get(0);
+                a.i32(4);
+                a.op(0x74);
+                a.op(0xad);
+                a.op(0x42);
+                a.need(Need::At(TABLE, o));
+                a.op(0x7c);
+                a.op(0xa7);
+                a.mem(0x28, 0, 0);
+            };
+            field(&mut a, 0);
+            for k in [1, 2] {
+                if more { a.get(k) } else { a.i64(0) }
+            }
+            field(&mut a, 4);
+            a.op(0xad);
+            a.op(0x42);
+            a.need(Need::At(SAID, 0));
+            a.op(0x7c);
+            field(&mut a, 8);
+            a.op(0xad);
+            field(&mut a, 12);
+            a.call(Need::Fn(failed));
+            a.op(0);
+            ((if more { vec![I32, I64, I64] } else { vec![I32] }, vec![]), vec![])
+        }
+        Help::Outside => {
+            part(&mut a, 0, Some(0x88));
+            a.op(0x50);
+            a.op(0x45);
+            a.op(0x04);
+            a.op(0x40);
+            a.op(0);
+            a.op(0x0b);
+            a.get(0);
+            a.op(0xa7);
+            ((vec![I64], vec![I32]), vec![])
+        }
+    };
+    a.op(0x0b);
+    (out.0, out.1, a)
+}
+pub fn section(o: &mut Vec<u8>, id: u8, count: Option<usize>, body: Vec<u8>) {
+    let mut all = vec![];
+    if let Some(n) = count {
+        leb(&mut all, n as u64);
+    }
+    all.extend(body);
+    o.push(id);
+    leb(o, all.len() as u64);
+    o.extend(all);
+}
+pub fn words(o: &mut Vec<u8>, s: &str) {
+    leb(o, s.len() as u64);
+    o.extend(s.as_bytes());
+}
+pub fn signatures(o: &mut Vec<u8>, types: &[Wants]) {
+    let mut b = vec![];
+    for (p, r) in types {
+        b.push(0x60);
+        for l in [p, r] {
+            leb(&mut b, l.len() as u64);
+            b.extend(l);
+        }
+    }
+    section(o, 1, Some(types.len()), b);
+}
+/// What a function does, after what it keeps.
+pub fn body(o: &mut Vec<u8>, locals: &[u8], bytes: Vec<u8>) {
+    let mut all = vec![];
+    let mut runs: Vec<(u64, u8)> = vec![];
+    for k in locals {
+        match runs.last_mut() {
+            Some(r) if r.1 == *k => r.0 += 1,
+            _ => runs.push((1, *k)),
+        }
+    }
+    leb(&mut all, runs.len() as u64);
+    for (n, k) in runs {
+        leb(&mut all, n);
+        all.push(k);
+    }
+    all.extend(bytes);
+    leb(o, all.len() as u64);
+    o.extend(all);
+}
+
+/// One function for a program that runs already, as `run`. It takes the memory, the table and the stack from there, and only calls what
+/// is in the table. `at` says where constants are.
+pub fn joins(c: &Code, at: impl Fn(Gid) -> i64) -> Vec<u8> {
+    assert!(c.sites.is_empty() && c.imports.is_empty(), "nothing here can stop the program or ask the page");
+    let mut types: Vec<Wants> = vec![];
+    let mut type_of = |s: &Wants| types.iter().position(|t| t == s).unwrap_or_else(|| {
+        types.push(s.clone());
+        types.len() - 1
+    }) as u64;
+    let own = c.needs.iter().any(|n| matches!(n.1, Need::Own(_)));
+    let helps: Vec<(Wants, Vec<u8>, Asm)> = HELP.iter().filter(|h| own && !matches!(h, Help::Fail | Help::FailIndex)).map(|h| help(*h, 0)).collect();
+    let (mut bodies, mut sigs) = (vec![], vec![]);
+    let all = [(&c.sig, &c.locals, &c.bytes, &c.needs)].into_iter().chain(helps.iter().map(|(s, l, a)| (s, l, &a.b, &a.needs)));
+    for (s, locals, bytes, needs) in all {
+        sigs.push(type_of(s));
+        let (mut b, mut from) = (Vec::with_capacity(bytes.len() + needs.len() * 3), 0);
+        for (o, n) in needs {
+            b.extend(&bytes[from..*o as usize]);
+            from = *o as usize;
+            match n {
+                Need::Own(h) => leb(&mut b, 1 + HELP.iter().filter(|x| !matches!(x, Help::Fail | Help::FailIndex)).position(|x| x == h).unwrap() as u64),
+                Need::Type(s) => leb(&mut b, type_of(s)),
+                Need::At(g, o) => sleb(&mut b, at(*g) + o),
+                n => unreachable!("{n:?} is only in a whole program"),
+            }
+        }
+        b.extend(&bytes[from..]);
+        body(&mut bodies, locals, b);
+    }
+    let mut o = b"\0asm\x01\0\0\0".to_vec();
+    signatures(&mut o, &types);
+    let mut b = vec![];
+    for (name, what) in [("memory", &[2, 0, 0][..]), ("table", &[1, 0x70, 0, 0]), ("stack", &[3, I32, 1])] {
+        words(&mut b, "program");
+        words(&mut b, name);
+        b.extend(what);
+    }
+    section(&mut o, 2, Some(3), b);
+    let mut b = vec![];
+    sigs.iter().for_each(|s| leb(&mut b, *s));
+    section(&mut o, 3, Some(sigs.len()), b);
+    let mut b = vec![];
+    words(&mut b, "run");
+    b.extend([0, 0]);
+    section(&mut o, 7, Some(1), b);
+    section(&mut o, 10, Some(sigs.len()), bodies);
+    o
 }

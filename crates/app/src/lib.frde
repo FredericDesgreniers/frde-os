@@ -48,6 +48,10 @@ pub trait Host {
     fn spaces(&self) -> &Spaces;
     fn now(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
+    /// The same for whoever only passes it on, and says later whether anyone looked at it.
+    fn peek(&self, path: &str) -> Option<String> {
+        self.read(path)
+    }
     fn files(&self) -> Vec<String>;
     /// Hears how many steps code took, also when it failed. Who doesn't count them says why.
     fn spent(&self, steps: u64);

@@ -476,6 +476,9 @@ impl Host for Frozen {
     fn read(&self, path: &str) -> Option<String> {
         self.noting().read(path)
     }
+    fn peek(&self, path: &str) -> Option<String> {
+        Host::read(&self.noting().live, path)
+    }
     fn files(&self) -> Vec<String> {
         self.noting().files()
     }

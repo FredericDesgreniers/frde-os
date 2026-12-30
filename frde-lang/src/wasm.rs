@@ -5,148 +5,6 @@ pub use frde_code::web::*;
 /// The memory for the stack comes first, so that one that is too deep stops the program.
 const STACK: u64 = 2 << 20;
 
-fn help(h: Help, failed: Gid) -> (Wants, Vec<u8>, Asm) {
-    let mut a = Asm::default();
-    let (x, y) = (0, 1);
-    let two = |r| (vec![I64, I64], vec![r]);
-    // x's part above 32 bits, or below.
-    let part = |a: &mut Asm, v: u32, high: Option<u8>| {
-        a.get(v);
-        match high {
-            Some(o) => {
-                a.i64(32);
-                a.op(o);
-            }
-            None => {
-                a.i64(0xffff_ffff);
-                a.op(0x83);
-            }
-        }
-    };
-    let out = match h {
-        // By parts of 32 bits, as on paper.
-        Help::HighU | Help::HighS => {
-            let up = if h == Help::HighS { 0x87 } else { 0x88 };
-            let (t, w) = (2, 3);
-            // t = xh * yl + (xl * yl >> 32)
-            part(&mut a, x, Some(up));
-            part(&mut a, y, None);
-            a.op(0x7e);
-            part(&mut a, x, None);
-            part(&mut a, y, None);
-            a.op(0x7e);
-            a.i64(32);
-            a.op(0x88);
-            a.op(0x7c);
-            a.set(t);
-            // w = xl * yh + low(t)
-            part(&mut a, x, None);
-            part(&mut a, y, Some(up));
-            a.op(0x7e);
-            part(&mut a, t, None);
-            a.op(0x7c);
-            a.set(w);
-            // xh * yh + high(t) + high(w)
-            part(&mut a, x, Some(up));
-            part(&mut a, y, Some(up));
-            a.op(0x7e);
-            part(&mut a, t, Some(up));
-            a.op(0x7c);
-            part(&mut a, w, Some(up));
-            a.op(0x7c);
-            (two(I64), vec![I64, I64])
-        }
-        Help::SpillsU => {
-            a.get(x);
-            a.get(y);
-            a.call(Need::Own(Help::HighU));
-            a.i64(0);
-            a.op(0x52);
-            (two(I32), vec![])
-        }
-        Help::SpillsS => {
-            // What is above has to be nothing but the sign of what is below.
-            a.get(x);
-            a.get(y);
-            a.call(Need::Own(Help::HighS));
-            a.get(x);
-            a.get(y);
-            a.op(0x7e);
-            a.i64(63);
-            a.op(0x87);
-            a.op(0x52);
-            (two(I32), vec![])
-        }
-        Help::Swap => {
-            let half = |a: &mut Asm, mask: i64, by: i64| {
-                // x = (x & mask) << by | (x >> by) & mask
-                a.get(x);
-                a.i64(mask);
-                a.op(0x83);
-                a.i64(by);
-                a.op(0x86);
-                a.get(x);
-                a.i64(by);
-                a.op(0x88);
-                a.i64(mask);
-                a.op(0x83);
-                a.op(0x84);
-            };
-            half(&mut a, 0x00ff_00ff_00ff_00ff, 8);
-            a.set(x);
-            half(&mut a, 0x0000_ffff_0000_ffff, 16);
-            a.i64(32);
-            a.op(0x89);
-            ((vec![I64], vec![I64]), vec![])
-        }
-        // The table of checks: what, where in the text its file's name is, how long that is, and the line.
-        Help::Fail | Help::FailIndex => {
-            let more = h == Help::FailIndex;
-            let field = |a: &mut Asm, o: i64| {
-                a.get(0);
-                a.i32(4);
-                a.op(0x74);
-                a.op(0xad);
-                a.op(0x42);
-                a.need(Need::At(TABLE, o));
-                a.op(0x7c);
-                a.op(0xa7);
-                a.mem(0x28, 0, 0);
-            };
-            field(&mut a, 0);
-            for k in [1, 2] {
-                if more { a.get(k) } else { a.i64(0) }
-            }
-            field(&mut a, 4);
-            a.op(0xad);
-            a.op(0x42);
-            a.need(Need::At(NAMES, 0));
-            a.op(0x7c);
-            field(&mut a, 8);
-            a.op(0xad);
-            field(&mut a, 12);
-            a.call(Need::Fn(failed));
-            a.op(0);
-            ((if more { vec![I32, I64, I64] } else { vec![I32] }, vec![]), vec![])
-        }
-        Help::Outside => {
-            part(&mut a, 0, Some(0x88));
-            a.op(0x50);
-            a.op(0x45);
-            a.op(0x04);
-            a.op(0x40);
-            a.op(0);
-            a.op(0x0b);
-            a.get(0);
-            a.op(0xa7);
-            ((vec![I64], vec![I32]), vec![])
-        }
-    };
-    a.op(0x0b);
-    (out.0, out.1, a)
-}
-const TABLE: Gid = u32::MAX;
-const NAMES: Gid = u32::MAX - 1;
 
 /// What goes through a function on the border, in or out, has to fit through it. Smaller numbers don't either, because
 /// what is above their own bits doesn't mean anything here, and it would there. `Help::Outside` looks at a `usize`.
@@ -165,21 +23,6 @@ fn check_border(f: u32) {
             error(func(f).name.span, format!("a `{t}` doesn't fit between the program and a web page: a number there is an `i32`, `u32`, `usize`, `f32` or `f64`"));
         }
     }
-}
-
-fn section(o: &mut Vec<u8>, id: u8, count: Option<usize>, body: Vec<u8>) {
-    let mut all = vec![];
-    if let Some(n) = count {
-        leb(&mut all, n as u64);
-    }
-    all.extend(body);
-    o.push(id);
-    leb(o, all.len() as u64);
-    o.extend(all);
-}
-fn words(o: &mut Vec<u8>, s: &str) {
-    leb(o, s.len() as u64);
-    o.extend(s.as_bytes());
 }
 
 pub fn link(roots: &[Gid]) -> Vec<u8> {
@@ -241,7 +84,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     let (table, names) = link::site_table(&sites);
     at.insert(TABLE, next);
     image.extend(&table);
-    at.insert(NAMES, next + table.len() as u64);
+    at.insert(SAID, next + table.len() as u64);
     image.extend(&names);
     let mut blobs: Vec<(u64, &Blob)> = vec![];
     let mut empty = vec![];
@@ -306,22 +149,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
             }
         }
         b.extend(&bytes[from..]);
-        let mut all = vec![];
-        let mut runs: Vec<(u64, u8)> = vec![];
-        for k in locals {
-            match runs.last_mut() {
-                Some(r) if r.1 == *k => r.0 += 1,
-                _ => runs.push((1, *k)),
-            }
-        }
-        leb(&mut all, runs.len() as u64);
-        for (n, k) in runs {
-            leb(&mut all, n);
-            all.push(k);
-        }
-        all.extend(b);
-        leb(&mut bodies, all.len() as u64);
-        bodies.extend(all);
+        body(&mut bodies, locals, b);
     };
     for g in &fns {
         let c = &codes[g];
@@ -361,15 +189,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     let count = sigs.len();
 
     let mut o = b"\0asm\x01\0\0\0".to_vec();
-    let mut b = vec![];
-    for (p, r) in &types {
-        b.push(0x60);
-        for l in [p, r] {
-            leb(&mut b, l.len() as u64);
-            b.extend(l);
-        }
-    }
-    section(&mut o, 1, Some(types.len()), b);
+    signatures(&mut o, &types);
     let mut b = vec![];
     for (g, t) in &imports {
         let Global::Foreign(s) = get(*g) else { unreachable!() };
@@ -405,7 +225,12 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
         b.push(0);
         leb(&mut b, first + count as u64 - 1);
     }
-    section(&mut o, 7, Some(borders.len() + 1 + main.is_some() as usize), b);
+    // Whoever adds functions while the program runs needs these.
+    words(&mut b, "table");
+    b.extend([1, 0]);
+    words(&mut b, "stack");
+    b.extend([3, 0]);
+    section(&mut o, 7, Some(borders.len() + 3 + main.is_some() as usize), b);
     if !placed.is_empty() {
         let mut b = vec![0, 0x41, 1, 0x0b];
         leb(&mut b, placed.len() as u64);

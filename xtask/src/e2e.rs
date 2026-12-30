@@ -628,7 +628,7 @@ impl Elsewhere {
         let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
         socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
-        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None), socket, parts: vec![], from: Instant::now() };
+        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None, fos_sim::spaces()), socket, parts: vec![], from: Instant::now() };
         e.tab.event(0, fos_web::Event::Size(800, 600), b"").unwrap();
         e
     }

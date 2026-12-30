@@ -1,6 +1,7 @@
 //! Puts what `compile` made into memory where the processor runs it.
+#[cfg(not(target_arch = "wasm32"))]
+use crate::system::ask;
 use crate::{
-    system::ask,
     compile::Source,
     heap::Value,
     run::Machine,
@@ -8,7 +9,10 @@ use crate::{
 use core::cell::RefCell;
 use crate::Host;
 use frde_base::Map;
+#[cfg(not(target_arch = "wasm32"))]
 use frde_code::{asm::Need, emit};
+#[cfg(target_arch = "wasm32")]
+use frde_code::web;
 use frde_fast::{Help, Means, World};
 use frde_ir::{Blob, Func, Gid};
 use std::rc::Rc;
@@ -72,24 +76,8 @@ impl Code {
             f = frde_fast::optimise(f, &Alone);
         }
         frde_fast::settle(&mut f, &Alone);
-        let c = emit::emit(f, n as Gid);
-        self.source.needs[n][quick as usize].set(c.stack as i64);
-        let mut bytes = c.bytes;
-        let constants: Vec<usize> = CONSTANTS.with_borrow_mut(|all| {
-            let place = |b: &Blob| {
-                bytes.resize(bytes.len().next_multiple_of(16), 0);
-                bytes.extend(&b.bytes);
-                bytes.len() - b.bytes.len()
-            };
-            core::mem::take(all).iter().map(place).collect()
-        });
-        for (place, need) in c.needs {
-            let place = place as usize;
-            let Need::Near(g, off, after) = need else { unreachable!("nothing in an app can stop the machine: {need:?}") };
-            let far = constants[(g - DATA) as usize] as i64 + off as i64 - (place as i64 + 4 + after as i64);
-            bytes[place..place + 4].copy_from_slice(&(far as i32).to_le_bytes());
-        }
-        let memory = Memory::new(&bytes);
+        let (memory, stack) = place(f, n as Gid);
+        self.source.needs[n][quick as usize].set(stack as i64);
         let at = memory.at;
         self.source.entries[n].set(at);
         self.memory.borrow_mut().push(memory);
@@ -112,11 +100,43 @@ impl Code {
 /// Functions with more steps than this take longer to make better than anyone wants to wait.
 const BEST: usize = 20_000;
 
+/// Makes the instructions, and says how much of the stack they take.
+#[cfg(not(target_arch = "wasm32"))]
+fn place(f: Func, n: Gid) -> (Memory, u32) {
+    let c = emit::emit(f, n);
+    let mut bytes = c.bytes;
+    let constants: Vec<usize> = CONSTANTS.with_borrow_mut(|all| {
+        let place = |b: &Blob| {
+            bytes.resize(bytes.len().next_multiple_of(16), 0);
+            bytes.extend(&b.bytes);
+            bytes.len() - b.bytes.len()
+        };
+        core::mem::take(all).iter().map(place).collect()
+    });
+    for (place, need) in c.needs {
+        let place = place as usize;
+        let Need::Near(g, off, after) = need else { unreachable!("nothing in an app can stop the machine: {need:?}") };
+        let far = constants[(g - DATA) as usize] as i64 + off as i64 - (place as i64 + 4 + after as i64);
+        bytes[place..place + 4].copy_from_slice(&(far as i32).to_le_bytes());
+    }
+    (Memory::new(&bytes), c.stack)
+}
+/// The same in a web page, where instructions aren't in memory. The page knows them by a number.
+#[cfg(target_arch = "wasm32")]
+fn place(f: Func, _: Gid) -> (Memory, u32) {
+    let c = web::emit(f);
+    // They stay for as long as the program does, which is as long as the app's code.
+    let constants: Vec<i64> = CONSTANTS.with_borrow_mut(|all| core::mem::take(all).into_iter().map(|b| Vec::leak(b.bytes.to_vec()).as_ptr() as i64).collect());
+    let bytes = web::joins(&c, |g| constants[(g - DATA) as usize]);
+    (Memory { at: crate::web::add(&bytes), size: bytes.len() }, c.stack())
+}
+
 /// Memory that holds instructions. While it can be written, nothing in it can run, and the other way around.
 struct Memory {
     at: usize,
     size: usize,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Memory {
     fn new(bytes: &[u8]) -> Memory {
         let size = bytes.len().max(1).next_multiple_of(4096);
@@ -132,6 +152,7 @@ impl Memory {
         Memory { at, size }
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Memory {
     fn drop(&mut self) {
         // SAFETY: whoever has the code could still run it, and that's gone.

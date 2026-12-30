@@ -151,6 +151,132 @@ const page = {
   start_over: () => postMessage({ startOver: true }),
 };
 
+// <spaces>
+/** How many milliseconds the machine waits for what an app does, and for what can't go on later. All that it does at once may take `MAX_WORK`. */
+const PATIENCE = 40, MOST = 400;
+/** Spaces that are kept at once. Another one that is needed again starts again. */
+const SPACES = 24;
+
+/**
+ * A program that runs one app, with memory of its own. It can only reach what is here.
+ * @param {WebAssembly.Module} code
+ * @param {{ now: number, read(path: string): Uint8Array | undefined, files(): Uint8Array }} host
+ */
+function space(code, host) {
+  let own, found, until = 0;
+  const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
+  const find = (what) => ((found = what), what ? what.length : -1);
+  const border = {
+    read: (at, n) => find(host.read(new TextDecoder().decode(bytes(at, n)))),
+    files: () => find(host.files()),
+    take: (at) => bytes(at, found.length).set(found),
+    now: () => host.now,
+    more: () => (performance.now() < until ? 1 : 0),
+    make(at, n) {
+      const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
+      const place = own.table.grow(1);
+      own.table.set(place, added.exports.run);
+      return place;
+    },
+  };
+  own = new WebAssembly.Instance(code, { space: border }).exports;
+  /** What it says to this, within so many milliseconds. */
+  return (what, patience) => {
+    until = performance.now() + patience;
+    bytes(own.inbox(what.length), what.length).set(what);
+    const length = own.serve();
+    return bytes(own.said(), length).slice();
+  };
+}
+
+/** The spaces by their number, the one that was used last at the end. */
+const spaces = new Map(), jobs = new Map();
+let runs, said, asked = 0;
+/** The files of the machine, while it waits for a space. */
+const files = {
+  get now() {
+    return wasm.host_now();
+  },
+  read(path) {
+    const name = new TextEncoder().encode(path);
+    bytes(wasm.host_box(name.length), name.length).set(name);
+    const length = wasm.host_read();
+    return length < 0 ? undefined : bytes(wasm.host_found(), length).slice();
+  },
+  files: () => bytes(wasm.host_found(), wasm.host_files()).slice(),
+};
+
+/** For the machine: runs apps in spaces. */
+const running = {
+  runs: (at, n) => (runs = new WebAssembly.Module(bytes(at, n))),
+  /** Answers how long what it said is, or less than 0 if it did what it can't. */
+  ask(who, at, n) {
+    const begun = performance.now(), what = bytes(at, n).slice();
+    // A run can go on later, and nothing else can.
+    const patience = what[2] === 114 ? PATIENCE : MOST;
+    try {
+      const one = spaces.get(who) ?? space(runs, files);
+      spaces.delete(who);
+      spaces.set(who, one);
+      said = one(what, patience);
+      if (spaces.size > SPACES) spaces.delete(spaces.keys().next().value);
+      return said.length;
+    } catch (e) {
+      console.warn("An app was stopped", e);
+      spaces.delete(who);
+      return -1;
+    } finally {
+      asked = performance.now() - begun;
+    }
+  },
+  answer: (at) => bytes(at, said.length).set(said),
+  took: () => asked,
+  close: (who) => void spaces.delete(who),
+  /** Runs something without an end that anyone knows of in a worker of its own, which can be stopped. */
+  begin(job, at, n) {
+    const own = new Worker(self.location.href);
+    jobs.set(job, own);
+    const over = (what) => {
+      own.terminate();
+      if (!jobs.delete(job) || !timer) return;
+      run(() => {
+        if (what) bytes(wasm.host_box(what.length), what.length).set(what);
+        wasm.host_done(job, what ? 1 : 0);
+      });
+    };
+    own.onmessage = ({ data }) => over(data.over);
+    own.onerror = () => over();
+    own.postMessage({ job: JSON.parse(text(at, n)), runs });
+  },
+  end(job) {
+    jobs.get(job)?.terminate();
+    jobs.delete(job);
+  },
+};
+// </spaces>
+Object.assign(page, running);
+
+/** In a worker of its own: does what `begin` was given, and says what came of it and which files it looked at. */
+function work({ all, now, files }) {
+  const encode = (s) => new TextEncoder().encode(s), read = new Set();
+  const names = Object.keys(files);
+  let listed = false;
+  const one = space(runs, {
+    now,
+    read(path) {
+      read.add(path);
+      return Object.hasOwn(files, path) ? encode(files[path]) : undefined;
+    },
+    files() {
+      listed = true;
+      return encode(JSON.stringify(names));
+    },
+  });
+  let last;
+  for (const what of all) last = one(encode(what), Infinity);
+  return encode(JSON.stringify({ said: new TextDecoder().decode(last), read: [...read], listed }));
+}
+
 function send(event, body = new Uint8Array()) {
   if (!timer) return;
   run(() => {
@@ -529,6 +655,16 @@ others.onmessage = ({ data }) => {
 };
 
 onmessage = async ({ data }) => {
+  if (data.job) {
+    let over;
+    try {
+      runs = data.runs;
+      over = work(data.job);
+    } catch (e) {
+      console.warn("An app was stopped", e);
+    }
+    return postMessage({ over });
+  }
   if (data.program) return arrived(data.program);
   if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
   if (!data.canvas) return send(data);
