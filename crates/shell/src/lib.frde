@@ -47,7 +47,7 @@ use history::{History, Look};
 use pages::built_in_page;
 use thing::Things;
 use travel::Here;
-use welcome::Welcome;
+use welcome::{Greeted, Welcome};
 pub use words::{Read, Role};
 use fos_json::Value;
 
@@ -490,6 +490,7 @@ impl Shell {
     /// Take the place of this one, for the same listener.
     pub fn instead_of(mut self, old: &Shell) -> Self {
         self.stood = old.stood;
+        self.welcome.greeted = old.welcome.greeted;
         self
     }
 
@@ -746,6 +747,7 @@ impl Shell {
     }
 
     fn pushes(&mut self, key: Key, state: &State) -> Option<Intent> {
+        self.welcome.greeted = Greeted::Already;
         self.sync(state);
         (self.caret_ms, self.on.came) = (0, false);
         // A button that is gone has no focus, but what was meant to press it isn't for the prompt.
@@ -1048,6 +1050,7 @@ impl Shell {
     fn tour(&mut self) -> Option<Intent> {
         let _ = self.go(Page::Home);
         self.waved = None;
+        self.welcome.greeted = Greeted::For(0);
         Some(Intent::User(Command::Tour { on: true }))
     }
 
@@ -1584,6 +1587,9 @@ impl Shell {
         let turn = if self.calm { 0 } else { (self.turned_ms / (TURN_MS / TURNS as u64) % TURNS as u64) as i32 };
         let turns = core::mem::replace(&mut self.turn, turn) != turn;
         let mut page = self.glide_page(ms, covered || over, agent || pushed, turns);
+        if self.welcome.counts(ms) {
+            (self.on.travel.moved, page) = (true, true);
+        }
         if self.welcome.arrived.step(ms, ARRIVE_MS) {
             self.stale = self.stale.around(&self.head_at());
             page = true;
@@ -2096,7 +2102,7 @@ impl Shell {
         let before = if let Page::View(name) = &self.on.page { self.before_that(name) } else { None };
         let tree = match &self.on.page {
             _ if before.is_some() => before.unwrap_or(Node::Divider),
-            Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room, self.welcome.locking)),
+            Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room, &self.welcome)),
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),

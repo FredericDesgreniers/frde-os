@@ -33,6 +33,7 @@ try {
   #sky { position: absolute; top: 0; left: 50%; height: 100%; min-width: 100%; transform: translateX(-50%); }
   #front { position: absolute; inset: 0; display: grid; grid-template-rows: 1fr auto 1fr; justify-items: center; gap: 28px; padding: 16px; text-align: center; font-size: 15px; }
   #off[hidden] #front { opacity: 0; transform: scale(0.96); transition: opacity 0.25s ease-in 0.2s, transform 0.25s ease-in 0.2s; }
+  #off.greets[hidden] #front { opacity: 1; transform: none; transition: none; }
   #mark { grid-row: 2; width: 80px; height: 80px; }
   #below { grid-row: 3; display: grid; align-content: start; justify-items: center; gap: 16px; }
   #below p { margin: 0; max-width: 26rem; text-wrap: balance; }
@@ -288,7 +289,10 @@ async function start(why = "") {
       placeField();
       reach();
     }
-    else if (data.disk !== undefined) disk = data.disk;
+    else if (data.disk !== undefined) {
+      disk = data.disk;
+      off.classList.toggle("greets", data.greets);
+    }
     else if (data.theme) wear(data.theme);
     else if (data.maps) maps = data.maps;
     else if (data.words) describe(data.words);

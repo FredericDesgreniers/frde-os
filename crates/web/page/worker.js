@@ -854,7 +854,7 @@ async function take(opening) {
   const found = await opening;
   file = found?.file;
   if (!timer) return close();
-  postMessage({ disk: !!file });
+  postMessage({ disk: !!file, greets: !!found?.isNew });
   run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0));
   if (known?.locked) send({ lock_question: { open: false } });
   else if (file && found.isNew && (await program).canLock) send({ lock_question: { open: true } });

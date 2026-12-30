@@ -1114,7 +1114,7 @@ impl<'a> Ctx<'a> {
                 let only_decorates = self.theme.color(&i.color).filter(|c| i.size > ICON_IN_TEXT && c >> 24 > 0);
                 let color = only_decorates.unwrap_or_else(|| self.color(&i.color, bg, fg));
                 let size = icon_size(i).min(r.w);
-                if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
+                if let Some(name) = crate::icon_names().chain([crate::OWN_MARK]).find(|n| *n == i.name) {
                     let rect = Rect::new(r.x, r.y, size, size);
                     self.scene.ops.push(if i.spin { Op::Spin { rect, name, color, turn: 0 } } else { Op::Icon { rect, name, color } });
                     self.say(rect, name, What::Icon);
@@ -1194,7 +1194,7 @@ impl<'a> Ctx<'a> {
 /// A few sizes, so that few have to be kept.
 fn icon_size(i: &Icon) -> i32 {
     let wanted = if i.size == 0 { 18 } else { i.size.clamp(1, 999) };
-    [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96].into_iter().min_by_key(|s| (s - wanted).abs()).unwrap_or(18)
+    [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, 96].into_iter().min_by_key(|s| (s - wanted).abs()).unwrap_or(18)
 }
 
 #[cfg(test)]

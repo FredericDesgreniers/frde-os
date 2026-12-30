@@ -1,5 +1,5 @@
 //! Drawing any outline: what a path, an arc or an icon looks like in pixels.
-use crate::{canvas::{mix, Mask}, gpu::Spot, Canvas, Fonts, Rect};
+use crate::{canvas::{mix, Mask}, glass::{BAR, F, RADIUS, THICK}, gpu::Spot, Canvas, Fonts, Rect};
 use alloc::{vec, vec::Vec};
 use core::cell::Cell;
 
@@ -19,6 +19,9 @@ pub fn icon_names() -> impl Iterator<Item = &'static str> {
 
 /// The coverage of an icon this large, as a square, turned around its middle by this many degrees.
 pub(crate) fn icon(name: &str, size: i32, degrees: i32) -> Vec<u8> {
+    if name == OWN_MARK {
+        return own_mark(size);
+    }
     let ((sin, cos), middle) = (turn(degrees), size * UNIT / 2);
     let turned = |(x, y): (i32, i32)| {
         let (x, y) = ((x - middle) as i64, (y - middle) as i64);
@@ -32,6 +35,21 @@ pub(crate) fn icon(name: &str, size: i32, degrees: i32) -> Vec<u8> {
         // Lines are 2 of 24 wide. A large icon looks better with thinner ones.
         let width = size * UNIT / match size { ..=24 => 12, 25..=64 => 15, _ => 30 };
         stroke(&points, width.max(UNIT * 5 / 4), &mut out);
+    }
+    cover(&out, Rect::new(0, 0, size, size))
+}
+
+pub const OWN_MARK: &str = "frde_os";
+
+fn own_mark(size: i32) -> Vec<u8> {
+    let to_pixels = |n: i32| n * size * UNIT / (2 * (RADIUS + THICK));
+    let at = |(x, y): (i32, i32)| (size * UNIT / 2 + to_pixels(x), size * UNIT / 2 + to_pixels(y));
+    let ring = arc(at((0, 0)), to_pixels(RADIUS), 0, 360);
+    let letter = curve(&F.map(at));
+    let bar = [at((BAR.0, 0)), at((BAR.1, 0))];
+    let mut out = vec![];
+    for line in [&ring[..], &letter, &bar] {
+        stroke(line, to_pixels(2 * THICK), &mut out);
     }
     cover(&out, Rect::new(0, 0, size, size))
 }

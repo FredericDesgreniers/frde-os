@@ -41,9 +41,9 @@ impl Page {
         self.try_ask(text).unwrap();
     }
     fn skip_tour(&mut self) {
-        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[], fos_sim::spaces()).ok().unwrap().0;
         rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
-        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     }
     fn try_ask(&mut self, text: &str) -> Result<(), Fatal> {
         text.chars().try_for_each(|c| self.event(Event::Key(c.into()), b""))?;

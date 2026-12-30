@@ -2,10 +2,15 @@ use crate::{agent::{Offer, Touch}, demo::Demo, ease::Ease, history::{History, Lo
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_harness::{way_back, Command, EffectState, Live, State, Tour, When, SYSTEM};
 use fos_json::{json, FromJson, ToJson};
-use fos_ui::{layout, Align, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, Size, Text, Theme, Tone};
+use fos_ui::{layout, Align, Fill, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, OWN_MARK, Size, Text, Theme, Tone};
 
 const AIR: i32 = 28;
-const LOCK: i32 = 128;
+const LOCK: i32 = 96;
+const LINE: i32 = 144;
+// WHY: As large as the one in `index.html` that is there until the first picture, so that it only stays.
+const MARK: i32 = 80;
+// WHY: `worker.js` waits this long too.
+pub(crate) const MOVES_ON_MS: u64 = 2400;
 const WIDE: i32 = 720;
 const LOW: i32 = 440;
 
@@ -41,8 +46,17 @@ impl Locking {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Greeted {
+    #[default]
+    Unknown,
+    For(u64),
+    Already,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Moment {
+    greets: bool,
     pub tour: Tour,
     works: bool,
     locking: Locking,
@@ -50,7 +64,9 @@ pub(crate) struct Moment {
 
 #[derive(Default)]
 pub(crate) struct Welcome {
+    pub greeted: Greeted,
     pub locking: Locking,
+    pub locked_ms: u64,
     pub scene_was: Option<Moment>,
     pub arrived: Ease,
     pub head: Scene,
@@ -63,6 +79,21 @@ pub(crate) struct Welcome {
     pub on: bool,
 }
 
+impl Welcome {
+    fn greets(&self) -> bool {
+        matches!(self.greeted, Greeted::For(_))
+    }
+    pub(crate) fn counts(&mut self, ms: u64) -> bool {
+        if let Greeted::For(been) = self.greeted {
+            self.greeted = if been + ms < MOVES_ON_MS { Greeted::For(been + ms) } else { Greeted::Already };
+            return true;
+        }
+        let counts = self.locking == Locking::Done && self.locked_ms < MOVES_ON_MS;
+        self.locked_ms += if counts { ms } else { 0 };
+        counts
+    }
+}
+
 fn gap(room: i32) -> i32 {
     if room > 0 { room + 2 * AIR } else { AIR }
 }
@@ -71,6 +102,7 @@ fn gap(room: i32) -> i32 {
 pub(crate) struct Room {
     pub pill: i32,
     pub high: i32,
+    pub middle: i32,
     pub filled: bool,
     pub open: bool,
 }
@@ -83,7 +115,7 @@ fn space(high: i32) -> Node {
     boxed(Frame { place: Place { height: Some(Size::Px(high)), ..Default::default() }, ..Default::default() })
 }
 
-pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, locking: Locking) -> Node {
+pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, welcome: &Welcome) -> Node {
     let s = live.0;
     let roomy = width >= 560;
     let size = if roomy { 44 } else { 32 };
@@ -96,8 +128,12 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, loc
         };
         return column(vec![above, words("One moment.", size, Tone::Normal), space(8), words(now, 15, Tone::Muted), space(room.pill)]);
     }
+    if let Greeted::For(been) = welcome.greeted {
+        let mark = Node::Icon(Icon { name: OWN_MARK.into(), size: MARK, ..Default::default() });
+        return column(vec![space(room.middle - MARK / 2), row(vec![mark], MARK), space(AIR), words("Welcome", size, Tone::Normal), space(AIR), row(vec![until_it_moves_on(been)], 2)]);
+    }
     if s.tour == Some(Tour::Lock) {
-        return lock_page(locking, above, size);
+        return lock_page((welcome.locking, welcome.locked_ms), above, size);
     }
     let says = Tour::Ask.says(s, None);
     let more = if room.open { "Finish this, and send it." } else if room.filled { "Send me this, or change it first." } else { says.more };
@@ -112,20 +148,34 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, loc
     column(all)
 }
 
-fn lock_page(locking: Locking, above: Node, size: i32) -> Node {
+fn row(children: Vec<Node>, high: i32) -> Node {
+    boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() })
+}
+
+fn until_it_moves_on(been_ms: u64) -> Node {
+    let line = |wide: i32, color: &str| boxed(Frame { fill: Fill(vec![color.into()]), radius: 1, place: Place { width: Some(Size::Px(wide)), height: Some(Size::Px(2)), ..Default::default() }, ..Default::default() });
+    let been = (LINE as u64 * been_ms.min(MOVES_ON_MS) / MOVES_ON_MS) as i32;
+    boxed(Frame { flow: Flow::Row, children: vec![line(been, "text/50"), line(LINE - been, "text/10")], ..Default::default() })
+}
+
+fn lock_page((locking, ms): (Locking, u64), above: Node, size: i32) -> Node {
     let (title, more) = locking.says();
-    let row = |children, high| boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() });
     let shape = if locking == Locking::Done { "lock" } else { "lock-open" };
     let choices = vec![Node::Button { label: "Set up passkey".into(), primary: true, action: json!({"lock": true}) }, button("Not now", json!({"do": "tour", "on": true}))];
+    let below = match locking {
+        Locking::Done => vec![until_it_moves_on(ms)],
+        _ if locking.waits() => vec![],
+        _ => choices,
+    };
     column(vec![
         above,
         row(vec![Node::Icon(Icon { name: shape.into(), size: LOCK, color: "text/45".into(), ..Default::default() })], LOCK),
-        space(AIR),
+        space(2 * AIR),
         words(title, size, Tone::Normal),
         space(12),
         if more.is_empty() { space(22) } else { words(more, 15, Tone::Muted) },
         space(AIR),
-        row(if locking.waits() { vec![] } else { choices }, 44),
+        row(below, 44),
     ])
 }
 
@@ -166,6 +216,13 @@ impl Shell {
         if state.tour != Some(Tour::Lock) {
             self.welcome.locking = Locking::Offered;
         }
+        if self.welcome.greeted == Greeted::Unknown {
+            let is_new = state.boots == 1 && matches!(state.tour, Some(Tour::Lock | Tour::Ask));
+            self.welcome.greeted = if is_new { Greeted::For(0) } else { Greeted::Already };
+        }
+        if !state.turns.is_empty() || state.tour.is_none() {
+            self.welcome.greeted = Greeted::Already;
+        }
         let heads = self.heads(state);
         self.welcome.on = heads.is_some() || self.welcomes(state);
         let view = heads.as_ref().and_then(|(_, view)| view.clone());
@@ -204,12 +261,15 @@ impl Shell {
     }
 
     pub fn locking(&mut self, locking: Locking) {
-        self.welcome.locking = locking;
+        (self.welcome.locking, self.welcome.locked_ms) = (locking, 0);
     }
 
     pub(crate) fn scene_of_welcome(&self, state: &State) -> Option<Moment> {
         let tour = state.tour.filter(|_| self.welcomes(state))?;
-        Some(Moment { tour, works: !state.turns.is_empty(), locking: if tour == Tour::Lock { self.welcome.locking } else { Locking::Offered } })
+        if self.welcome.greets() {
+            return Some(Moment { greets: true, tour: Tour::Ask, works: false, locking: Locking::Offered });
+        }
+        Some(Moment { greets: false, tour, works: !state.turns.is_empty(), locking: if tour == Tour::Lock { self.welcome.locking } else { Locking::Offered } })
     }
 
     pub(crate) fn head_at(&self) -> Rect {
@@ -218,11 +278,11 @@ impl Shell {
     }
 
     pub(crate) fn room_for_pill(&self, state: &State) -> Option<Room> {
-        self.welcomes(state).then(|| Room { pill: gap(self.welcome.room), high: self.on.slot.h, filled: !self.prompt.trim().is_empty(), open: self.prompt.ends_with(" in ") })
+        self.welcomes(state).then(|| Room { pill: gap(self.welcome.room), high: self.on.slot.h, middle: self.wall.1 .0.h / 2 - self.on.slot.y - BARE, filled: !self.prompt.trim().is_empty(), open: self.prompt.ends_with(" in ") })
     }
 
     pub(crate) fn seat_pill(&mut self, state: &State) -> bool {
-        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.asks && self.on.scene_page == Page::Home;
+        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_page == Page::Home;
         let (was, wants) = (self.welcome.room, self.agent.wants());
         // WHY: As high as the page is with it, also while it isn't there, or it would jump back and forth.
         let high = self.on.scene.height - gap(was) + gap(wants) + 2 * BARE;
