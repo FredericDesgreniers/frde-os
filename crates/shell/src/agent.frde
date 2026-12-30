@@ -734,11 +734,21 @@ impl Agent {
         self.open || self.opened.get() > 0
     }
 
-    /// Take the glass away if it's in `r`, so that the page can be painted there.
+    /// Take the glass away if it's in `r`, all of which is painted next.
     pub fn lift(&mut self, r: Rect, c: &mut Canvas) {
         let covers = self.glass.covers;
-        if !self.under.is_empty() && !r.intersect(&covers).is_empty() {
-            c.put(covers, covers, &self.under);
+        if r.intersect(&covers) == covers {
+            // Nobody sees what is painted over at once.
+            self.under = Layer::default();
+        } else if !r.intersect(&covers).is_empty() {
+            self.uncover(c);
+        }
+    }
+
+    /// Put the page back where the glass was.
+    fn uncover(&mut self, c: &mut Canvas) {
+        if !self.under.is_empty() {
+            c.put(self.glass.covers, self.glass.covers, &self.under);
             self.under = Layer::default();
         }
     }
@@ -1027,14 +1037,15 @@ impl Agent {
         let old = &self.glass;
         let same = (old.covers, old.panel, &old.bubble) == (covers, panel, &bubble);
         let lifted = opened == 0 && self.under.is_empty();
-        let keep = same && !lifted && !old.px.is_empty() && dirty.intersect(&covers).is_empty();
+        let still = dirty.intersect(&covers).is_empty();
+        let keep = same && !lifted && !old.px.is_empty() && still;
         if !keep {
             dirty = dirty.around(&covers).around(&old.covers).intersect(&full);
         }
         if !page.is_empty() {
             self.behind(page, dirty, c);
         } else if !keep {
-            self.lift(full, c);
+            self.uncover(c);
         }
         if !keep {
             self.under = if opened == 0 { c.read(covers) } else { Layer::default() };
@@ -1042,7 +1053,8 @@ impl Agent {
                 bubble.iter().for_each(|b| draw_bubble(b, c, fonts, t));
                 c.glass(panel, RADIUS, 256, t);
             });
-            let px = if same { c.read(covers) } else { Layer::default() };
+            // While the page moves behind it, the next one is another one again.
+            let px = if same && still { c.read(covers) } else { Layer::default() };
             self.glass = Glass { covers, panel, opened, bubble, px };
         }
 
