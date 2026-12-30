@@ -198,12 +198,16 @@ impl Machine<'_> {
             Value::Object(i) => {
                 let props = self.copy_props(*i)?;
                 let mut out = Fields::default();
-                for (k, v) in &props {
+                for (n, (k, v)) in props.iter().enumerate() {
                     if matches!(v, Value::Undefined) {
                         continue;
                     }
                     let first = match first {
-                        Some(Value::Object(f)) => self.prop(*f, k)?,
+                        // It's mostly in the same place, and looking through all of a large object for each takes long.
+                        Some(Value::Object(f)) => match self.props(*f).get(n) {
+                            Some((name, v)) if name == k => Some(v.clone()),
+                            _ => self.prop(*f, k)?,
+                        },
                         _ => None,
                     };
                     let here = seen.add(at, Step::Key(k.clone()));

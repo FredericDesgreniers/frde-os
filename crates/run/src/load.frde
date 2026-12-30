@@ -48,7 +48,7 @@ impl World for Alone {
     fn data(&self, _: Gid) -> Option<&'static Blob> {
         None
     }
-    fn means(&self, _: Gid) -> Means {
+    fn means(&self, _: Gid) -> Means<'_> {
         Means::Other
     }
     fn helper(&self, h: Help) -> Gid {

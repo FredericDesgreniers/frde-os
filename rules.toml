@@ -2124,6 +2124,6 @@ test = "crates/app/tests/hostile.frde a_space_that_lies"
 [[rule]]
 rule = "What a space says is wrong is said in few words"
 file = "crates/app/src/space.frde"
-code = "let why = |k: &str| said.get(k).and_then(Json::as_str).map(|why| start(&why, MAX_WHY));"
-without = "let why = |k: &str| said.get(k).and_then(Json::as_str).map(String::from);"
+code = "said.get(k).and_then(Json::as_str).map(|why| start(&why, MAX_WHY))"
+without = "said.get(k).and_then(Json::as_str).map(String::from)"
 test = "crates/app/tests/hostile.frde a_space_that_lies"

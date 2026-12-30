@@ -78,17 +78,22 @@ fn a_space_that_lies() {
     assert!(Program::new("", 0, &here).is_err());
 
     // What components can't be.
-    for node in [json!({"type": "nothing"}), json!("text"), json!({"type": "column", "children": 7}), many()] {
+    for node in [json!({"type": "nothing"}), json!("text"), json!({"type": "column", "children": 7}), nested(), wide()] {
         say(&json!({"ok": node}).to_string());
         assert!(app.view(&none, &here).is_err(), "{:.100}", node.to_string());
     }
 }
 
-/// More than fits on a screen that anyone can use.
-fn many() -> fos_json::Value {
+/// More levels than anyone can use.
+fn nested() -> fos_json::Value {
     let mut node = json!({"type": "divider"});
     for _ in 0..200 {
         node = json!({"type": "column", "children": [node]});
     }
     node
+}
+
+/// More than fits on a screen. Each part of it is fine.
+fn wide() -> fos_json::Value {
+    json!({"type": "column", "children": vec![json!({"type": "divider"}); 100_000]})
 }

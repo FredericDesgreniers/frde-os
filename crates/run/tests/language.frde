@@ -906,6 +906,18 @@ fn nothing_fills_the_memory() {
         let used = used(|| assert!(App::start(code, &Value::Null, &host).is_err_and(|e| e.contains("took too long"))));
         assert!(used < 160, "{used} MB for {}", &host.0[..20]);
     }
+    // Nor can it if it may take as long as it wants.
+    struct Patient(Outside);
+    impl Host for Patient {
+        fn now(&self) -> u64 { 0 }
+        fn read(&self, path: &str) -> Option<String> { self.0.read(path) }
+        fn files(&self) -> Vec<String> { vec![] }
+        fn spent(&self, _: u64) {}
+        fn more(&self, _: u64) -> bool { true }
+    }
+    let host = Patient(Outside(format!("[{}0]", "{\"a\":0},".repeat((8 << 20) / 8 - 1))));
+    let most = used(|| assert!(App::start("function make() { JSON.parse(read('x')); return 1 } let a = make(); function view() { return [] }", &Value::Null, &host).is_err_and(|e| e.contains("too much memory"))));
+    assert!(most < 230, "{most} MB");
     let nested = format!("let a = {}1{}; function view() {{ return [] }}", "`${".repeat(100), "}`".repeat(100));
     for code in [of(";"), of("a,"), of("a=1;"), of("`${1}`;"), of("a.b;")] {
         let used = used(|| assert!(App::start(&code, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much code"))));
@@ -926,6 +938,9 @@ fn nothing_fills_the_memory() {
     let code = "function make() { const all = JSON.parse(read('x')); return {text: all.text.length, rows: all.rows} } let state = make(); function view() { return [] }";
     let app = App::start(code, &Value::Null, &host).unwrap().0;
     assert_eq!(app.vars["state"], json!({"text": all["text"].as_str().unwrap().len(), "rows": rows}));
+    // Nor is an object with many names.
+    let names: String = (0..50_000).map(|n| format!("\"{n}\":0,")).collect();
+    App::start("let a = JSON.parse(read('x')); function view() { return [] }", &Value::Null, &Outside(format!("{{{names}\"z\":0}}"))).unwrap();
     is("JSON.parse('{\"b\": 1, \"a\": 2, \"b\": 3}')", json!({"b": 3, "a": 2}));
     is("let why; try { JSON.parse('[1, 2') } catch (e) { why = e.message } out = why.startsWith(\"that isn't JSON\")", json!(true));
     is("let why; try { JSON.parse('1 2') } catch (e) { why = e.message } out = why.startsWith(\"that isn't JSON\")", json!(true));
@@ -1057,7 +1072,7 @@ fn trying_out_finds_what_would_break_later() {
 /// However many ways there are to use it, and whichever of them is slow.
 #[test]
 fn trying_out_stops() {
-    let work = "for (let i = 0; i < 100000; i++) {}";
+    let work = "for (let i = 0; i < 400000; i++) {}";
     let asks = "for (let i = 0; i < 20; i++) os({do: 'web.request', url: 'https://a.test', tag: 't' + i});";
     for slow in [
         format!("{asks} function event(e) {{ {work} }} function view() {{ return ['x'] }}"),
@@ -1068,7 +1083,7 @@ fn trying_out_stops() {
     ] {
         let host = Files(vec![], Default::default());
         try_out(&slow, &Value::Null, &host, &|_| Ok(())).unwrap();
-        assert!(host.1.get() < 15_000_000, "{} steps: {slow}", host.1.get());
+        assert!(host.1.get() < 12_000_000, "{} steps: {slow}", host.1.get());
     }
 }
 

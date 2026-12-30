@@ -22,7 +22,7 @@ for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:cor
   case $want$n in kernelt3|kernelfar|kernelsim|kernelweb|webt3|webfar|websim) continue;; esac
   # What runs the apps has the back half of the compiler, and only sees what the system shows of an app.
   case $want$n in runlayout|runharness|runvault|runnet|runeffects|runlink|runt3|runshell|runfar|kernelrun|webrun) continue;; esac
-  [ $n = run ] && a="$a $(./own.sh | head -n 4 | paste -sd' ')"
+  [ $n = run ] && a="$a $(sh own.sh | head -n 4 | paste -sd' ')"
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
     case $x in
       hashbrown) a="$a hashbrown=std/hashbrown.frde";;
