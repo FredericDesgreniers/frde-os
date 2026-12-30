@@ -712,6 +712,7 @@ name = "fos-net"
 version = "0.1.0"
 dependencies = [
  "fos-vault",
+ "miniz_oxide",
 ]
 
 [[package]]

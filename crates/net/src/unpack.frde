@@ -1,0 +1,124 @@
+//! Answers that come packed with gzip. They're unpacked as they arrive, so that a
+//! large one never holds everything else up at its end.
+//!
+//! The checksum at the end isn't looked at: TCP and TLS already refuse altered data, and the
+//! format itself says whether all of it is there.
+use crate::MAX_BODY;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use miniz_oxide::inflate::{
+    core::{decompress, inflate_flags, DecompressorOxide},
+    TINFLStatus,
+};
+
+/// The longest a gzip header can be before it's nonsense. A field in it can have 64 KB.
+const MAX_HEAD: usize = 80 << 10;
+/// Room to unpack into at first.
+const ROOM: usize = 16 << 10;
+/// The most room: for one byte more than is kept, to see whether there is more.
+const MOST: usize = MAX_BODY + 1;
+
+/// What an answer holds, plain, also if it comes packed. It never grows past `MAX_BODY`.
+#[derive(Default)]
+pub struct Content {
+    bytes: Vec<u8>,
+    packed: Option<Packed>,
+    /// There was more than fits.
+    pub full: bool,
+}
+
+enum Packed {
+    /// Its header, until all of it is here.
+    Head(Vec<u8>),
+    /// So many of `bytes` are filled. The rest is room.
+    Inside(Box<DecompressorOxide>, usize),
+    Over(usize),
+}
+
+impl Content {
+    pub fn new(packed: bool) -> Self {
+        Content { packed: packed.then(|| Packed::Head(Vec::new())), ..Default::default() }
+    }
+
+    pub fn add(&mut self, more: &[u8]) -> Result<(), String> {
+        let Some(packed) = &mut self.packed else {
+            let fits = more.len().min(MAX_BODY - self.bytes.len());
+            self.bytes.extend_from_slice(&more[..fits]);
+            self.full |= fits < more.len();
+            return Ok(());
+        };
+        match packed {
+            Packed::Head(head) => {
+                head.extend_from_slice(more);
+                // Some sites only say that it's packed.
+                if !head.starts_with(&[0x1f, 0x8b][..head.len().min(2)]) {
+                    let plain = core::mem::take(head);
+                    self.packed = None;
+                    return self.add(&plain);
+                }
+                let Some(start) = after_head(head) else {
+                    return if head.len() > MAX_HEAD { Err("the answer was garbled".into()) } else { Ok(()) };
+                };
+                let rest = head.split_off(start);
+                self.packed = Some(Packed::Inside(Box::default(), 0));
+                self.add(&rest)
+            }
+            Packed::Inside(state, filled) => {
+                let mut more = more;
+                const FLAGS: u32 = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
+                while !more.is_empty() && !self.full {
+                    if *filled == self.bytes.len() {
+                        self.bytes.resize((*filled * 2).clamp(ROOM, MOST), 0);
+                    }
+                    let (status, used, new) = decompress(state, more, &mut self.bytes, *filled, FLAGS);
+                    more = &more[used..];
+                    *filled += new;
+                    self.full = *filled == MOST;
+                    match status {
+                        TINFLStatus::NeedsMoreInput | TINFLStatus::HasMoreOutput => {}
+                        TINFLStatus::Done => {
+                            // Like browsers, ignore what follows.
+                            self.packed = Some(Packed::Over(*filled));
+                            return Ok(());
+                        }
+                        _ => return Err("the answer was garbled".into()),
+                    }
+                }
+                Ok(())
+            }
+            Packed::Over(_) => Ok(()),
+        }
+    }
+
+    /// All there is, and whether something is missing.
+    pub fn finish(self) -> (Vec<u8>, bool) {
+        let Content { mut bytes, packed, full } = self;
+        let (filled, whole) = match packed {
+            None => (bytes.len(), true),
+            // Without any content, as for HEAD, nothing is missing.
+            Some(Packed::Head(head)) => (0, head.is_empty()),
+            Some(Packed::Inside(_, filled)) => (filled, false),
+            Some(Packed::Over(filled)) => (filled, true),
+        };
+        bytes.truncate(filled.min(MAX_BODY));
+        (bytes, full || !whole)
+    }
+}
+
+/// Where the content begins, once the whole header is here.
+fn after_head(b: &[u8]) -> Option<usize> {
+    let flags = *b.get(3)?;
+    let mut at = 10;
+    if flags & 4 != 0 {
+        at += 2 + u16::from_le_bytes([*b.get(at)?, *b.get(at + 1)?]) as usize;
+    }
+    // A name and a comment, each with a zero at its end.
+    for flag in [8, 16] {
+        if flags & flag != 0 {
+            at += b.get(at..)?.iter().position(|b| *b == 0)? + 1;
+        }
+    }
+    if flags & 2 != 0 {
+        at += 2;
+    }
+    (b.len() >= at).then_some(at)
+}
