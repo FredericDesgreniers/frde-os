@@ -12,14 +12,6 @@ pub fn start(look: &mut Look, c: &Contract) -> Vec<Ty> {
 fn put_all(l: &[Ty], args: &[Ty], n: usize) -> Vec<Ty> {
     l.iter().map(|t| t.put(args, n)).collect()
 }
-/// The lifetimes and names that are known once a type is. That of a trait can be the same for others.
-fn tells(t: Ty) -> Vec<Ty> {
-    match *t {
-        Kind::Proj(..) => vec![],
-        _ if t.is_life() || matches!(*t, Kind::Param(..)) => vec![t],
-        _ => t.parts().iter().flat_map(|t| tells(*t)).collect(),
-    }
-}
 /// Whether all holds that was written down.
 fn end(look: &mut Look, why: impl Fn() -> String) {
     let wrong = look.wrong();
@@ -47,17 +39,13 @@ pub fn check_impl(i: u32, names: &dyn Names, whys: Whys) {
     let n = tr.contract.bounds.types;
     // Whoever uses one of its types doesn't see which lifetimes this is for, so those have to be in what it's for.
     // Or in what a type of a trait is said to be, if all is known that this one is for.
-    let known = |told: &[Ty], t: Ty| {
-        let mut known = true;
-        t.walk(&mut |t| known &= !all.contains(&t) || told.contains(&t));
-        known
-    };
-    let mut told: Vec<Ty> = args.iter().flat_map(|t| tells(*t)).collect();
-    let mut said: Vec<(Vec<Ty>, Ty)> = b.preds.iter().filter_map(|p| if let Pred::Proj(_, _, w, t) = p { Some((put_all(w, &all, b.types), t.put(&all, b.types))) } else { None }).collect();
-    while let Some(i) = said.iter().position(|(w, _)| w.iter().all(|t| known(&told, *t))) {
-        told.extend(tells(said.remove(i).1));
-    }
-    if it.types.iter().any(|(_, t)| !known(&told, t.put(&all, b.types))) {
+    let mut from = vec![];
+    args.iter().for_each(|t| tells(*t, &mut from));
+    let said: Vec<(Vec<Ty>, Ty)> = b.preds.iter().filter_map(|p| if let Pred::Proj(_, _, w, t) = p { Some((put_all(w, &all, b.types), t.put(&all, b.types))) } else { None }).collect();
+    told(&mut from, said.iter().map(|(w, t)| (&w[..], *t)).collect());
+    // Its own lifetimes are for whoever names it to say.
+    let own = |name: Sym| vec![mk(Kind::At(Life::Forever)); tr.types.iter().find(|a| a.name == name).map_or(0, |a| a.lives)];
+    if it.types.iter().any(|(n, t)| !is_told(t.put(&[&all[..], &own(*n)].concat(), b.types), &from)) {
         look.never("nothing says which lifetime this is in one of its types".into());
     }
     // That it has the trait is what is said here.

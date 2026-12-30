@@ -38,6 +38,8 @@ pub struct Look<'a> {
     pub guess: bool,
     /// The type of what is made in the end. It can say more of something that can be called than a guess.
     pub made: Option<Ty>,
+    /// Names that got a number, of which nobody said yet why they last.
+    unexplained: Vec<(Ty, bool, u32)>,
     /// The function whose `impl Trait` this makes, and what that really is.
     pub hides: Option<u32>,
     pub hidden: Vec<Option<(Ty, Tys)>>,
@@ -260,7 +262,7 @@ fn varies(names: &dyn Names, a: u32) -> &'static [u8] {
 impl<'a> Look<'a> {
     pub fn new(names: &'a dyn Names, whys: Whys<'a>, at: Span) -> Look<'a> {
         Look {
-            names, whys, rules: Rules::new(), env: vec![], kept: vec![], lives: 0, types: 0, all: vec![], at, world: 0, guess: false, made: None, hides: None, hidden: vec![],
+            names, whys, rules: Rules::new(), env: vec![], kept: vec![], lives: 0, types: 0, all: vec![], at, world: 0, guess: false, made: None, hides: None, hidden: vec![], unexplained: vec![],
             shown: Map::default(), worked_out: Map::default(), depth: 0, steps: 0,
         }
     }
@@ -513,10 +515,11 @@ impl<'a> Look<'a> {
         tr.types.iter().filter(|x| x.name == name).flat_map(|x| &x.asks).map(|(a, l)| (a.put(args, n), l.put(args, n))).collect()
     }
     /// All in this type lasts at least as long as that lifetime.
+    /// Counts on it that a type lasts so long, with all that its traits give: it has to be shown with `lasts`.
     pub fn know(&mut self, t: Ty, l: Ty) {
-        self.know_as(t, l, false);
+        self.know_as(t, l, true);
     }
-    /// With `given`, also all that its traits give: if that was shown too, and more is named of it than only the type.
+    /// Without `given`, only for a value of it: whoever shows it does that with the same `given`.
     fn know_as(&mut self, t: Ty, l: Ty, given: bool) {
         let t = self.norm(t);
         let l = self.rules.life(l);
@@ -541,23 +544,23 @@ impl<'a> Look<'a> {
         let l = if l.has(FOR) { 0 } else { self.rules.life(l) };
         let t = self.norm(t);
         let at = self.at;
-        for p in self.parts_that_last(t, given) {
+        for (p, given) in self.parts_that_last(t, given) {
             match *p {
                 Kind::Proj(..) | Kind::Opaque(..) if self.open(p) => {
                     let said = self.said_to_last(p);
                     let from = self.worked_out_from(p);
-                    self.rules.unsure(p, said, from, l, at);
+                    self.rules.unsure(p, given, said, from, l, at);
                 }
                 _ => {
-                    let n = self.number(p);
+                    let n = self.number(p, given);
                     self.rules.lasts(n, l, at);
                 }
             }
         }
     }
-    /// The lifetimes and names in a type, all of which have to last for it to last. With `given`, also those in what its traits give.
-    fn parts_that_last(&self, t: Ty, given: bool) -> Vec<Ty> {
-        fn look(me: &Look, t: Ty, given: bool, out: &mut Vec<Ty>) {
+    /// The lifetimes and names in a type, all of which have to last for it to last. With `given`, each also with what its traits give.
+    fn parts_that_last(&self, t: Ty, given: bool) -> Vec<(Ty, bool)> {
+        fn look(me: &Look, t: Ty, given: bool, out: &mut Vec<(Ty, bool)>) {
             let names = me.names;
             if !matters(names, t) && !t.is_life() {
                 return;
@@ -567,17 +570,14 @@ impl<'a> Look<'a> {
                 // One for any lifetimes, in a `for<..>` in here, has no name of its own. It lasts if all does that it's worked out from.
                 Kind::Proj(..) | Kind::Opaque(..) if t.loose() => t.parts().iter().for_each(|t| look(me, *t, given, out)),
                 Kind::At(_) | Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) => {
-                    if out.contains(&t) {
+                    let given = given && !t.is_life();
+                    if out.contains(&(t, given)) {
                         return;
                     }
-                    out.push(t);
-                    if given && !t.is_life() {
-                        // Of what is named, nobody has shown yet how long it lasts.
-                        let hides = if let Kind::Opaque(f, n, args) = *t { me.names.func(f).hidden(n, args) } else { vec![] };
-                        me.env.iter().map(|f| f.is).chain(hides).for_each(|p| match p {
-                            Pred::Proj(_, _, w, ret) if w[0] == t => look(me, ret, given, out),
-                            _ => {}
-                        });
+                    out.push((t, given));
+                    // What isn't known yet has no number, so what its traits give is asked for right here.
+                    if given && me.open(t) {
+                        me.gives_named(t).into_iter().for_each(|(_, t)| look(me, t, given, out));
                     }
                 }
                 // How many there are is only a number.
@@ -605,7 +605,15 @@ impl<'a> Look<'a> {
         out
     }
     fn names_in(&mut self, t: Ty, given: bool) -> Vec<u32> {
-        self.parts_that_last(t, given).into_iter().map(|p| self.number(p)).collect()
+        self.parts_that_last(t, given).into_iter().map(|(t, given)| self.number(t, given)).collect()
+    }
+    /// What is said of the types that the traits of a name give. Each with what that trait is about.
+    fn gives_named(&self, t: Ty) -> Vec<(Tys, Ty)> {
+        let hides = if let Kind::Opaque(f, n, args) = *t { self.names.func(f).hidden(n, args) } else { vec![] };
+        self.env.iter().map(|f| f.is).chain(hides).filter_map(|p| match p {
+            Pred::Proj(_, _, w, ret) if w[0] == t => Some((w, ret)),
+            _ => None,
+        }).collect()
     }
     /// Whether something in it is still to be found out.
     fn open(&self, t: Ty) -> bool {
@@ -613,24 +621,47 @@ impl<'a> Look<'a> {
         t.walk(&mut |t| open |= matches!(*t, Kind::At(Life::Open(_))));
         open
     }
-    /// The number of a lifetime, or of a type that is only a name here.
-    fn number(&mut self, t: Ty) -> u32 {
+    /// The number of a lifetime, or of a type that is only a name here. With `given`, that of the type with all that its traits give:
+    /// that lasts shorter than just a value of it, if one of those does.
+    fn number(&mut self, t: Ty, given: bool) -> u32 {
         if t.is_life() {
             return self.rules.life(t);
         }
-        if let Kind::Param(..) = *t {
-            return self.rules.name(t, None).0;
-        }
-        let from = self.worked_out_from(t);
-        let (n, new) = self.rules.name(t, from);
+        let (n, new) = self.rules.name(t, given);
         if new {
-            // Shown by who wrote the impl or uses the `dyn`, and for an `impl Trait` by the function that returns it.
-            for l in self.said_to_last(t) {
-                let world = self.rules.world_of(n);
-                self.rules.know(n, l, world);
-            }
+            self.unexplained.push((t, given, n));
         }
         n
+    }
+    /// Why each name lasts. Only at the end, because then all is known, and one can lead to itself: `T: Deref<Target = T::E>`.
+    fn explain(&mut self) {
+        while let Some((t, given, n)) = self.unexplained.pop() {
+            let world = self.rules.world_of(n);
+            if !matches!(*t, Kind::Param(..)) {
+                if let Some(from) = self.worked_out_from(t) {
+                    self.rules.is_from(n, from);
+                }
+            }
+            if !given {
+                // Shown by who wrote the impl or uses the `dyn`, and for an `impl Trait` by the function that returns it.
+                for l in self.said_to_last(t) {
+                    self.rules.know(n, l, world);
+                }
+                continue;
+            }
+            let value = self.number(t, false);
+            self.rules.know(value, n, world);
+            // Only a value of something is known to last if all that its traits give is named. Then it does if all those last.
+            let named = self.gives_named(t);
+            let from = named.iter().flat_map(|(_, t)| self.names_in(*t, true)).chain([value]).collect();
+            self.rules.is_from(n, from);
+            // What it gives lasts as long, if that follows from this type alone: that of a `Parser<'i>` can be another one for each `'i`.
+            for t in told(&mut vec![t], named.iter().map(|(w, t)| (&w[1..], *t)).collect()) {
+                for m in self.names_in(t, true) {
+                    self.rules.know(m, n, world);
+                }
+            }
+        }
     }
     /// The type of a trait lasts as long as all that it's worked out from. What a call returns doesn't: whoever is called can
     /// make that from something that its own type doesn't say.
@@ -947,6 +978,7 @@ impl<'a> Look<'a> {
         }
         self.hidden[n as usize] = Some((t, args));
         let all = self.given();
+        // Whoever has one shows that these last, with what their traits give: `worked_out_from`.
         for t in args {
             self.know(*t, all);
         }
@@ -1685,10 +1717,12 @@ impl<'a> Look<'a> {
     }
     /// All that doesn't hold.
     pub fn wrong(&mut self) -> Vec<Wrong> {
+        self.explain();
         let mut rules = std::mem::replace(&mut self.rules, Rules::new());
-        let wrong = rules.solve(&mut |r, t| {
+        let wrong = rules.solve(&mut |r, t, given| {
             std::mem::swap(r, &mut self.rules);
-            let n = self.number(t);
+            let n = self.number(t, given);
+            self.explain();
             std::mem::swap(r, &mut self.rules);
             n
         });
@@ -1767,5 +1801,30 @@ fn own_lives(names: &dyn Names, t: Ty) -> usize {
         }
         Kind::Opaque(f, n, _) => names.func(f).hides[n as usize].holds.len(),
         _ => 0,
+    }
+}
+/// What can be told from these: of all that is said, that of which it's told what it's about, and then what that tells too.
+pub fn told(from: &mut Vec<Ty>, mut said: Vec<(&[Ty], Ty)>) -> Vec<Ty> {
+    let mut out = vec![];
+    while let Some(i) = said.iter().position(|(w, _)| w.iter().all(|t| is_told(*t, from))) {
+        let t = said.remove(i).1;
+        tells(t, from);
+        out.push(t);
+    }
+    out
+}
+/// The lifetimes and names that are known once a type is. That of a trait can be the same for others.
+pub fn tells(t: Ty, told: &mut Vec<Ty>) {
+    match *t {
+        Kind::Proj(..) => {}
+        _ if t.is_life() || matches!(*t, Kind::Param(..)) => told.push(t),
+        _ => t.parts().iter().for_each(|t| tells(*t, told)),
+    }
+}
+pub fn is_told(t: Ty, told: &[Ty]) -> bool {
+    told.contains(&t) || match *t {
+        Kind::Param(..) => false,
+        _ if t.is_life() => t.has(FOR) || *t == Kind::At(Life::Forever),
+        _ => t.parts().iter().all(|t| is_told(*t, told)),
     }
 }

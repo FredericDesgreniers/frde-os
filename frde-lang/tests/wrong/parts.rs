@@ -871,3 +871,33 @@ use std::ops::Add;
 impl<'a, T> Add<&'a Mat<T>> for &'a Mat<T> where for<'x> &'x T: Add<&'x T, Output = T> { type Output = Mat<T>; fn add(self, o: &'a Mat<T>) -> Mat<T> { Mat(self.0.iter().zip(&o.0).map(|(a, b)| a + b).collect()) } }
 fn twice<T>(a: &Mat<T>) -> Mat<T> where for<'x> &'x T: Add<&'x T, Output = T> { a + a }
 fn main() { println!("{:?} {:?}", twice(&Mat(vec![1, 2])), twice(&Mat(vec![Mat(vec![1.5])]))); }
+//# told_parser
+trait Parser<'i> { type Out; fn parse(&self, i: &'i str) -> Self::Out; } struct Word;
+impl<'i> Parser<'i> for Word { type Out = &'i str; fn parse(&self, i: &'i str) -> &'i str { i.split(' ').next().unwrap() } }
+fn later<'i, P: Parser<'i, Out = &'i str> + 'static>(p: P, i: &'i str) -> Box<dyn Fn() -> String> { let w = p.parse(i); Box::new(move || w.to_string()) }
+fn main() { let l; { let s = String::from("abcabcabcabcabcabc d"); l = later(Word, &s); } println!("{}", l()); }
+//# told_add
+use std::ops::Add; struct U; impl<'r> Add<&'r str> for U { type Output = &'r str; fn add(self, o: &'r str) -> &'r str { o } }
+fn go<'r, F: Add<&'r str, Output = &'r str> + 'static>(f: F, p: &'r str) -> &'static str { f + p } fn main() { let r; { let s = String::from("abcabcabc"); r = go(U, &s); } println!("{r}"); }
+//# told_type
+use std::{fmt::Debug, ops::Add}; struct U; impl<T> Add<Option<T>> for U { type Output = Option<T>; fn add(self, o: Option<T>) -> Option<T> { o } }
+fn go<T: Debug, F: Add<Option<T>, Output = Option<T>> + 'static>(f: F, p: T) -> Box<dyn Debug> { Box::new(f + Some(p)) } fn main() { let r; { let s = String::from("abcabcabc"); r = go(U, &s[..]); } println!("{r:?}"); }
+//# told_struct
+trait G<'r> { type P; } struct U; impl<'r> G<'r> for U { type P = &'r str; } struct S<F: 'static>(F); impl<F> S<F> { fn go<'r>(self, p: &'r str) -> &'static str where F: G<'r, P = &'r str> { p } }
+fn main() { let r; { let s = String::from("abcabcabc"); r = S(U).go(&s); } println!("{r}"); }
+//# told_call
+trait Tr { type Q; } impl<T> Tr for T { type Q = (); } fn go<'r, F: Fn(&'r str) -> &'r str + Tr + 'static>(f: F, p: &'r str) -> &'static str { f(p) }
+fn main() { let r; { let s = String::from("abcabcabc"); r = go(|x| x, &s); } println!("{r}"); }
+//# told_value_only
+use std::fmt::Debug; trait A { type P; } struct W<F>(F); impl<R, F: for<'a> Fn(&'a str) -> R> A for W<F> { type P = R; } fn go<F: A + 'static>(_: F, p: F::P) -> Box<dyn Debug> where F::P: Debug { Box::new(p) }
+fn by<'r, R: Debug, F: Fn(&'r str) -> R + 'static>(f: F, p: <W<F> as A>::P) -> Box<dyn Debug> where W<F>: A, <W<F> as A>::P: Debug { go(W(f), p) }
+fn main() { let r; { let s = String::from("abcabcabc"); let q = String::from("q"); r = by::<&str, _>(|_: &str| "", &s[..]); } println!("{r:?}"); }
+//# right-told
+use std::ops::{Add, Deref, Index}; use std::fmt::Debug;
+trait El { type E; } impl El for Vec<u8> { type E = u8; } impl El for Box<u8> { type E = u8; }
+fn first<T: El + Index<usize, Output = <T as El>::E>>(t: &T) -> &T::E { &t[0] } fn behind<T: El + Deref<Target = <T as El>::E>>(t: &T) -> &T::E { &**t }
+trait Make: Fn() -> <Self as Make>::O { type O; } impl<O, F: Fn() -> O> Make for F { type O = O; } fn make<F: Make>(f: F) -> F::O { f() }
+trait Parser<'i> { type Out; fn parse(&self, i: &'i str) -> Self::Out; } struct Word; impl<'i> Parser<'i> for Word { type Out = &'i str; fn parse(&self, i: &'i str) -> &'i str { i.split(' ').next().unwrap() } }
+fn keep<T: 'static>(t: T) -> Box<T> { Box::new(t) } fn both<'i, P: Parser<'i, Out = &'i str> + 'static>(p: P, i: &'i str) -> (&'i str, Box<P>) { (p.parse(i), keep(p)) }
+fn plus<'r, F: Add<&'r str, Output = String> + 'static>(f: F, p: &'r str) -> Box<dyn Debug> { Box::new(*keep(f) + p) }
+fn main() { let s = String::from("ab cd"); println!("{} {} {}", first(&vec![1u8]), behind(&Box::new(2u8)), make(|| 3)); println!("{} {:?}", both(Word, &s).0, plus(String::from(">"), &s)); }

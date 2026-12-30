@@ -559,3 +559,6 @@ a
 Some("some") some
 //# parts-right-same_question
 Mat([2, 4]) Mat([Mat([3.0])])
+//# parts-right-told
+1 2 3
+ab ">ab cd"

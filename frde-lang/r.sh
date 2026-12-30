@@ -24,7 +24,7 @@ lives() {
 }
 # Without one of the rules in `layers/lives/rules.txt`, some of these have to be bad.
 rules() {
-  n=${1:-1000}; from=${2:-1}; all=target/run/rules; rm -rf $all; mkdir -p $all; ln -s "$(realpath ../crates)" $all/crates
+  n=${1:-1000}; from=${2:-1}; all=target/run/rules; rm -rf $all; mkdir -p $all; ln -sfn "$(realpath ../crates)" $all/crates
   $frde a=layers/lives/tests/random.rs -o $all/lives || return 1
   grep -v '^#' layers/lives/rules.txt | {
     i=0; while IFS= read -r rule; do

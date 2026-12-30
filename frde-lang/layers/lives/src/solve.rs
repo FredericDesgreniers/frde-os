@@ -23,12 +23,13 @@ struct Node {
     is: Is,
     world: u32,
     ty: Ty,
-    /// It lasts at least as long as all these together do. That's so for the type of a trait.
-    from: Option<Vec<u32>>,
+    /// It lasts at least as long as all of one of these do. That's so for the type of a trait.
+    from: Vec<Vec<u32>>,
 }
 /// The type of a trait has to last, but it depends on the solution which type that is.
 struct Unsure {
     ty: Ty,
+    given: bool,
     /// It's fine if one of these lasts so long.
     said: Vec<u32>,
     /// Or if all of these do.
@@ -46,7 +47,7 @@ pub struct Rules {
     nodes: Vec<Node>,
     /// The world around each.
     worlds: Vec<u32>,
-    types: Map<Ty, u32>,
+    types: Map<(Ty, bool), u32>,
     /// For each, what it has to last as long as.
     rules: Vec<Vec<(u32, Span)>>,
     unsure: Vec<Unsure>,
@@ -58,7 +59,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn new() -> Rules {
-        let forever = Node { is: Is::Forever, world: 0, ty: mk(Kind::At(Life::Forever)), from: None };
+        let forever = Node { is: Is::Forever, world: 0, ty: mk(Kind::At(Life::Forever)), from: vec![] };
         Rules { nodes: vec![forever], worlds: vec![0], types: Map::default(), rules: vec![vec![]], unsure: vec![], facts: vec![], never: vec![] }
     }
 
@@ -71,13 +72,13 @@ impl Rules {
             Is::All => Life::All(n),
             _ => Life::Open(n),
         }));
-        self.nodes.push(Node { is, world, ty, from: None });
+        self.nodes.push(Node { is, world, ty, from: vec![] });
         self.rules.push(vec![]);
         ty
     }
-    /// The number of a type that is only a name here, and whether it's a new one.
-    pub fn name(&mut self, ty: Ty, from: Option<Vec<u32>>) -> (u32, bool) {
-        if let Some(n) = self.types.get(&ty) {
+    /// The number of a type that is only a name here, for just a value of it or with all that it gives, and whether it's a new one.
+    pub fn name(&mut self, ty: Ty, given: bool) -> (u32, bool) {
+        if let Some(n) = self.types.get(&(ty, given)) {
             return (*n, false);
         }
         let n = self.nodes.len() as u32;
@@ -87,10 +88,13 @@ impl Rules {
             let w = self.nodes[self.life(t) as usize].world;
             world = if self.sees(w, world) { w } else { world };
         });
-        self.nodes.push(Node { is: Is::Type, world, ty, from });
+        self.nodes.push(Node { is: Is::Type, world, ty, from: vec![] });
         self.rules.push(vec![]);
-        self.types.insert(ty, n);
+        self.types.insert((ty, given), n);
         (n, true)
+    }
+    pub fn is_from(&mut self, n: u32, from: Vec<u32>) {
+        self.nodes[n as usize].from.push(from);
     }
     pub fn life(&self, t: Ty) -> u32 {
         match *t {
@@ -122,8 +126,8 @@ impl Rules {
             self.rules[a as usize].push((b, at));
         }
     }
-    pub fn unsure(&mut self, ty: Ty, said: Vec<u32>, from: Option<Vec<u32>>, than: u32, at: Span) {
-        self.unsure.push(Unsure { ty, said, from, than, at });
+    pub fn unsure(&mut self, ty: Ty, given: bool, said: Vec<u32>, from: Option<Vec<u32>>, than: u32, at: Span) {
+        self.unsure.push(Unsure { ty, given, said, from, than, at });
     }
     pub fn know(&mut self, a: u32, b: u32, world: u32) {
         if a != b && a != 0 && !self.facts.contains(&(a, b, world)) {
@@ -155,8 +159,18 @@ impl Rules {
         all
     }
     fn known(&self, a: u32, b: u32) -> bool {
+        self.known_in(a, b, &mut vec![])
+    }
+    /// With those that this is a reason for: nothing is a reason for itself.
+    fn known_in(&self, a: u32, b: u32, on: &mut Vec<u32>) -> bool {
+        if on.contains(&a) {
+            return false;
+        }
         let all = self.least(a, self.world_of(a), self.world_of(b));
-        all.contains(&b) || all.contains(&0) || all.iter().any(|n| self.nodes[*n as usize].from.as_ref().is_some_and(|l| l.iter().all(|n| self.known(*n, b))))
+        on.push(a);
+        let known = all.contains(&b) || all.contains(&0) || all.iter().any(|n| self.nodes[*n as usize].from.iter().any(|l| l.iter().all(|n| self.known_in(*n, b, on))));
+        on.pop();
+        known
     }
     /// Whoever can't see `a`, which stands for any lifetime, lasts as long as all of them if it lasts as long as one of these.
     fn cover(&self, a: u32, world: u32) -> Vec<u32> {
@@ -233,7 +247,7 @@ impl Rules {
     }
     /// Now that it's known what the lifetimes are, it's clear for each type of a trait which one it is, or it isn't and all
     /// that it's worked out from has to last.
-    fn decide(&mut self, open: &mut dyn FnMut(&mut Rules, Ty) -> u32) {
+    fn decide(&mut self, open: &mut dyn FnMut(&mut Rules, Ty, bool) -> u32) {
         for u in std::mem::take(&mut self.unsure) {
             if u.said.iter().any(|s| *s == 0 || *s == u.than || self.reach(*s).iter().any(|x| x.0 == u.than)) {
                 continue;
@@ -247,7 +261,7 @@ impl Rules {
                 (!t.has(LIFE)).then_some(t)
             });
             if sure {
-                let n = open(self, ty);
+                let n = open(self, ty, u.given);
                 if !self.known(n, u.than) && !self.all_last(&u) {
                     self.lasts(n, u.than, u.at);
                 }
@@ -262,7 +276,7 @@ impl Rules {
         u.from.as_ref().is_some_and(|l| l.iter().all(|n| self.known(*n, u.than) || self.reach(*n).iter().any(|x| x.0 == u.than)))
     }
     /// The rules that don't hold. `name` gives a type of a trait a number.
-    pub fn solve(&mut self, name: &mut dyn FnMut(&mut Rules, Ty) -> u32) -> Vec<Wrong> {
+    pub fn solve(&mut self, name: &mut dyn FnMut(&mut Rules, Ty, bool) -> u32) -> Vec<Wrong> {
         self.decide(name);
         let mut wrong = vec![];
         for a in 1..self.nodes.len() as u32 {
