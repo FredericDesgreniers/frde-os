@@ -78,6 +78,7 @@ impl Rules {
         if let Some(n) = self.types.get(&(ty, with_assocs)) {
             return (*n, false);
         }
+        // WHY: one of its lifetimes is in all worlds that the others are in, so there is an innermost one.
         let mut innermost = OUTERMOST;
         ty.walk(&mut |t| if t.is_life() && !t.has(FOR) {
             let world = self.world_of(self.life(t));

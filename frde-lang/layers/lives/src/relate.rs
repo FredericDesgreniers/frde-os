@@ -69,6 +69,7 @@ impl ClosureFromOutside {
             let about: Vec<&(Ty, Ty)> = f.outlives.iter().filter(|e| is_in(named(i), &[e.0, e.1])).collect();
             match about.iter().find(|e| self.is_of_signature(e.0) && takes(e.0)) {
                 Some(e) if about.iter().all(|e| e.1 == named(i) && e.0 != e.1) => f.really_from_params.push(ReallyFromParams { returned: i, taken: at(e.0) }),
+                // WHY: it's part of the closure's type, or someone else could see another one in what it returns.
                 _ => f.same_for_each_call.push(i),
             }
         }
