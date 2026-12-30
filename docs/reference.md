@@ -94,6 +94,19 @@ publishes `main`, and needs the right to push to the website.
   The disk gets it once, so who deletes it doesn't
   get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
   model can write there too, and over 4 KiB the whole file shows as any other.
+- **`/lock` puts the disk behind a passkey**, and so does the button on "About this demo". The passkey makes a secret, the
+  same each time (browsers call it PRF), and the disk's key is only kept sealed with that. So this page asks for the passkey before it shows
+  anything, and without it someone can only start over. There is no other way in. `page/worker.js` encrypts each block on its way to
+  the file, with a cipher from RustCrypto (`crates/vault/src/disk.rs`, a program of 9 KB for the page), and the machine doesn't notice.
+  - Before anything is locked, the passkey has to give the same secret twice. Then the whole disk is copied, compared, and only then the readable one is deleted.
+    Stopped at any moment, the machine is whole in one of the two, and the next start deletes the other. A browser or an SSD may still keep pieces of a file that was deleted.
+  - It asks once, until the last tab with the machine closes, or it restarts. The tabs give each other the key, only in memory.
+  - It protects from who gets the files: another account on the computer, a backup, a stolen disk. It doesn't protect from someone who uses
+    the browser while a tab is open, from extensions that may read the page, or from whoever can change the website, because that sends the program that asks for the passkey.
+  - Someone with the files still sees how much was written, and when. They can delete them, or put an older copy back.
+  - It's for this browser only. The passkey may be on other devices of the person, but the machine isn't.
+  - A lock can't be taken off or get a second passkey yet. Windows of web pages made into Mac apps, and some password managers, can't make the secret. The page then says so, and locks nothing.
+  - `crates/web/tests/lock.mjs` does all of this in Chrome, with a passkey that Chrome plays, and looks for the words in the browser's files.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
@@ -313,7 +326,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 
 What it doesn't do yet:
 
-- The disk isn't encrypted. Who has it can read everything, also history.
+- The disk isn't encrypted, but in a web page it can be, with `/lock`. Who has another one can read everything, also history.
 - An agent that reads a hostile page or file can be talked into something, and it
   may do anything, also send your files away. Its instructions tell it not to
   listen, which helps but guarantees nothing.

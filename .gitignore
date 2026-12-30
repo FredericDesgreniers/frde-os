@@ -1,3 +1,4 @@
 /target
 /run
 /crates/vault/piece/Cargo.lock
+/crates/vault/page/Cargo.lock
