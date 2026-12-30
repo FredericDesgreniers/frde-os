@@ -572,8 +572,9 @@ impl Reader<'_> {
 /// What `write` wrote, after what `Outside` takes of it.
 pub fn read(from: In, out: &Outside) -> Option<Func> {
     let mut r = Reader { from, out };
-    let mut all = Vec::with_capacity(r.from.many()?);
-    for _ in 0..all.capacity() {
+    let n = r.from.many()?;
+    let mut all = Vec::with_capacity(n);
+    for _ in 0..n {
         let b = r.from.byte()?;
         let of = if b & 128 != 0 { r.said()? } else { Of::NO };
         all.push(Ins { t: *TS.get(b as usize & 127)?, of, op: r.op()? });

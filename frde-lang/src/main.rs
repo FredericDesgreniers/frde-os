@@ -188,8 +188,8 @@ fn run() {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     stop_if_failed();
-    // In doubt, or when someone wants to see how it goes, nothing comes from before.
-    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok());
+    // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
+    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     let kept = keep::Kept::new(std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from), &what);
     if clock.1 {
         clock.lap("names");
@@ -212,9 +212,6 @@ fn run() {
     if clock.1 {
         clock.lap(&format!("narrow {}", whole::sorts(&all)));
     }
-    let told = if clock.1 { kept.told() } else { String::new() };
-    kept.save();
-    clock.lap(&format!("keep: {told}"));
     if !show.is_empty() {
         for g in &all {
             if let globals::Global::Code(i) = globals::get(*g) {
@@ -224,11 +221,18 @@ fn run() {
             }
         }
     }
+    // What is wrong with the program is no reason to make all of it again.
+    if failed() {
+        kept.save();
+    }
     stop_if_failed();
-    if let Some(p) = out {
-        let bytes = link::link(&roots, target, &with);
-        stop_if_failed();
-        clock.lap(&format!("link {} kB", bytes.len() / 1024));
+    let bytes = out.is_some().then(|| link::link(&roots, target, &with, &kept));
+    clock.lap(&format!("link {} kB", bytes.as_ref().map_or(0, |b| b.len()) / 1024));
+    let told = if clock.1 { kept.told() } else { String::new() };
+    kept.save();
+    clock.lap(&format!("keep: {told}"));
+    stop_if_failed();
+    if let (Some(p), Some(bytes)) = (out, bytes) {
         if let Err(e) = std::fs::write(&p, bytes) {
             return wrong(&format!("{p} can't be written: {e}"));
         }
