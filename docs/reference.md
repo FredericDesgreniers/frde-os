@@ -331,6 +331,9 @@ It is ours except for encryption, which comes from rustls and RustCrypto. The
 simulator tests it against a different TCP (smoltcp) and different TLS
 implementations (ring and AWS-LC).
 
+It asks sites to pack their answers with gzip, unless a request has a `Range` or `Accept-Encoding` of its own, and
+unpacks them as they arrive. If a packed answer stops early, what came is kept, and marked as not all of it.
+
 ## The screen
 
 The page fills the screen, and the agent is a layer on top of it.
@@ -953,7 +956,7 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
   PC needs NVMe, USB and its own network card driver.
 - **Network limits.** IPv4 only, and only outgoing connections. At most 8 MB of
-  an answer is downloaded.
+  an answer is kept, counted after unpacking.
 - **Large storage.** All files and apps are in memory and in each snapshot, so together
   they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
 - **Isolation.** Everything runs in one address space on one core. There are no

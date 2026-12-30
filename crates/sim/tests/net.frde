@@ -37,6 +37,55 @@ fn fetches_every_kind_of_answer() {
     assert_eq!(readable(&page, false).unwrap(), "A page\n\nHello & welcome");
 }
 
+/// Sites pack what they send if we ask, in every way that's allowed.
+#[test]
+fn packed_answers_are_unpacked() {
+    let mut i = internet(9, CLEAN);
+    for how in ["length", "chunked", "open", "named", "followed", "falsely"] {
+        for n in [0, 1, 16 << 10, 200_001] {
+            let r = fetch(&mut i, &format!("http://a.test/packed/{how}/{n}")).unwrap();
+            assert!(r.body == pattern(n).as_bytes() && !r.truncated, "{how} {n}: {} bytes", r.body.len());
+        }
+    }
+    assert_eq!(body(fetch(&mut i, "https://good.test/packed/chunked/300000")), pattern(300_000));
+    // HEAD says how the content would come, without any.
+    i.start(1, Request { method: "HEAD".into(), ..Request::get("http://a.test/packed/head/9") });
+    let r = i.finish(1, 60_000).remove(&1).unwrap().unwrap();
+    assert!(r.header("content-encoding").is_some() && r.body.is_empty() && !r.truncated);
+    // Whoever wants a part of it, or chose how it's packed, gets what they asked for.
+    for (name, value) in [("Range", "bytes=0-9"), ("accept-encoding", "identity")] {
+        i.start(1, Request { headers: vec![(name.into(), value.into())], ..Request::get("http://a.test/packed/length/9") });
+        assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), "not packed", "{name}");
+    }
+}
+
+/// Little that arrives can become a lot, or never become anything.
+#[test]
+fn hostile_packed_answers() {
+    let mut i = internet(10, CLEAN);
+    for (n, all) in [(MAX_BODY, true), (MAX_BODY + 1, false), (5 * MAX_BODY, false)] {
+        let r = fetch(&mut i, &format!("http://a.test/packed/length/{n}")).unwrap();
+        assert!(r.body == pattern(n.min(MAX_BODY)).as_bytes() && r.truncated != all, "{n}: {} bytes", r.body.len());
+    }
+    // What came is kept, and it's said that it isn't all.
+    let r = fetch(&mut i, "http://a.test/packed/cut/100000").unwrap();
+    assert!(r.truncated && r.body.len() > 10_000 && pattern(100_000).as_bytes().starts_with(&r.body));
+    let r = fetch(&mut i, "http://a.test/packed/empty/50000").unwrap();
+    assert!(r.truncated && r.body.is_empty());
+    assert!(reason(fetch(&mut i, "http://a.test/packed/endless/200000")).contains("garbled"));
+    let mut garbled = 0;
+    for n in 2000..2300 {
+        match fetch(&mut i, &format!("http://a.test/packed/damaged/{n}")) {
+            Ok(r) => assert!(r.body.len() <= MAX_BODY),
+            Err(f) => {
+                assert!(f.reason.contains("garbled"), "{n}: {}", f.reason);
+                garbled += 1;
+            }
+        }
+    }
+    assert!(garbled > 50, "only {garbled} were garbled");
+}
+
 #[test]
 fn explains_what_went_wrong() {
     let mut i = internet(2, CLEAN);
@@ -124,7 +173,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
                 i.start(id, r);
                 expect.push((id, None, text));
             } else {
-                let kind = *rng.pick(&["bytes", "chunked"]);
+                let kind = *rng.pick(&["bytes", "chunked", "packed/length", "packed/chunked"]);
                 i.start(id, Request::get(&format!("{secure}/{kind}/{n}")));
                 expect.push((id, Some(n), String::new()));
             }
@@ -186,7 +235,7 @@ fn fuzz(seeds: std::ops::Range<u64>) {
         for _ in 0..400 {
             i.step(4);
             if i.net.address().is_some() && rng.below(20) == 0 {
-                i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "https://good.test/bytes/9000", "https://quantum.test/bytes/9000", "http://a.test/open/3000"])));
+                i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "http://a.test/packed/chunked/90000", "https://good.test/bytes/9000", "https://quantum.test/bytes/9000", "http://a.test/open/3000"])));
             }
             for _ in 0..rng.below(4) {
                 let seen = i.record.as_ref().unwrap();
