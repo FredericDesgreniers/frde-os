@@ -1481,8 +1481,8 @@ test = "crates/sim/tests/screen.frde a_box_and_its_page_take_turns"
 [[rule]]
 rule = "A press on the side of a page goes to what is seen there, however far the page is scrolled"
 file = "crates/shell/src/lib.frde"
-code = "x - self.by.0 < *to"
-without = "x - self.by.0 < *to && false"
+code = "self.side.filter(|side| x < side.ends)"
+without = "self.side.filter(|side| x < side.ends && false)"
 test = "crates/sim/tests/screen.frde the_side_of_a_page_stays"
 
 [[rule]]
@@ -1607,8 +1607,8 @@ test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
 [[rule]]
 rule = "Enter for a button that is gone doesn't send what is still being written"
 file = "crates/shell/src/lib.frde"
-code = "matches!(self.keys, Keys::Gone(_))"
-without = "(matches!(self.keys, Keys::Gone(_)) && { self.keys = Keys::Prompt; false })"
+code = "if matches!(self.keys, Keys::Gone { .. })"
+without = "if (matches!(self.keys, Keys::Gone { .. }) && { self.keys = Keys::Prompt; false })"
 test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
 
 [[rule]]
@@ -1621,8 +1621,8 @@ test = "crates/sim/tests/screen.frde the_screen_can_be_heard"
 [[rule]]
 rule = "Drawing a page twice looks the same, also while something is said above the pill"
 file = "crates/shell/src/lib.frde"
-code = "self.covered.get() + self.over_was) - covered"
-without = "self.covered.get() + self.over_page()) - covered"
+code = "self.covered_by_a_keyboard.get() + self.over_page_as_drawn) - covered"
+without = "self.covered_by_a_keyboard.get() + self.over_page()) - covered"
 test = "crates/sim/tests/drawing.frde alone_on_a_small_page"
 
 # Panes

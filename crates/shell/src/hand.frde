@@ -131,7 +131,7 @@ struct Told {
 
 #[derive(Default)]
 pub(crate) struct Hand {
-    scrolls_across_and_down_until_the_movement_ends: [Option<Scrolls>; 2],
+    scrolls_until_the_movement_ends: [Option<Scrolls>; 2],
     that_began_at: (i32, i32),
     fling: Option<Fling>,
     pub(crate) moved_and_not_drawn_there_yet: bool,
@@ -154,8 +154,8 @@ fn follows_a_hand_past_the_end_ever_less(past: i32, high: i32) -> i32 {
 impl Shell {
     pub(crate) fn aim(&self, x: i32, y: i32) -> Option<(Aim, Lit)> {
         let lit = |on, rect, radius| Lit { on, rect, radius, much: Ease::default() };
-        let what_isnt_on_the_page_is_for_the_one_with_the_focus = self.panes.another_has_the_page_for_a_moment;
-        if what_isnt_on_the_page_is_for_the_one_with_the_focus {
+        let only_the_page_is_its_own = self.panes.another_has_the_page_for_a_moment;
+        if only_the_page_is_its_own {
             return if self.agent.is_open() || self.agent.covers(x, y) { None } else { self.aim_on_page(x, y) };
         }
         if self.agent.is_open() || self.agent.covers(x, y) {
@@ -390,7 +390,7 @@ impl Shell {
         self.hand.not_pushed_ms = self.hand.not_pushed_ms.saturating_add(ms);
         self.hand.bounced_until_nothing_pushes_it &= self.hand.not_pushed_ms < THE_END_GIVES_WAY_AGAIN_AFTER_MS;
         if self.hand.not_pushed_ms > ANOTHER_MOVEMENT_AFTER_MS && self.hand.finger_down_at_and_stays_ms.is_none() {
-            self.hand.scrolls_across_and_down_until_the_movement_ends = [None; 2];
+            self.hand.scrolls_until_the_movement_ends = [None; 2];
         }
         self.hand.still_counts_as_moving_ms = self.hand.still_counts_as_moving_ms.saturating_sub(ms);
         if let Some(SwipeDown::LetGoAndGoesOnForMs(left)) = &mut self.hand.swipe {
@@ -443,7 +443,7 @@ impl Shell {
         let Some(mut f) = self.hand.fling.take() else { return };
         let (dx, dy) = f.how_far_in(ms);
         self.scrolls(f.at.0, f.at.1, (dx, dy), How::WithTheHand);
-        for (way, on) in self.hand.scrolls_across_and_down_until_the_movement_ends.into_iter().enumerate() {
+        for (way, on) in self.hand.scrolls_until_the_movement_ends.into_iter().enumerate() {
             let to = f.pixels_in_a_ms_of_65536[way].signum() as i32;
             let is_a_box_at_its_end = matches!(on, Some(Scrolls::Box(n)) if !self.can_scroll(n, if way == 0 { (to, 0) } else { (0, to) }));
             if is_a_box_at_its_end {
@@ -458,7 +458,7 @@ impl Shell {
     }
 
     pub(crate) fn lets_go_of_page(&mut self) {
-        (self.hand.fling, self.hand.scrolls_across_and_down_until_the_movement_ends) = (None, [None; 2]);
+        (self.hand.fling, self.hand.scrolls_until_the_movement_ends) = (None, [None; 2]);
     }
 
     pub(crate) fn scrolls(&mut self, x: i32, y: i32, (dx, dy): (i32, i32), how: How) {
@@ -483,24 +483,24 @@ impl Shell {
             }
         }
         let its_way_is_decided_already = self.finger_at().is_some();
-        let mostly_as_nobody_moves_two_fingers_straight = |a: i32, b: i32| its_way_is_decided_already || a.unsigned_abs() >= b.unsigned_abs() / 2;
-        let dx_if_meant = if mostly_as_nobody_moves_two_fingers_straight(dx, dy) { dx } else { 0 };
-        let dy_if_meant = if mostly_as_nobody_moves_two_fingers_straight(dy, dx) { dy } else { 0 };
+        let is_meant = |a: i32, b: i32| its_way_is_decided_already || a.unsigned_abs() >= b.unsigned_abs() / 2;
+        let dx_if_meant = if is_meant(dx, dy) { dx } else { 0 };
+        let dy_if_meant = if is_meant(dy, dx) { dy } else { 0 };
         let (dx, dy) = (dx_if_meant, dy_if_meant);
         self.hand.not_pushed_ms = 0;
         let from = self.hand.that_began_at;
         if (x - from.0).abs().max((y - from.1).abs()) > A_HAND_SHAKES_BY {
-            (self.hand.scrolls_across_and_down_until_the_movement_ends, self.hand.that_began_at) = ([None; 2], (x, y));
+            (self.hand.scrolls_until_the_movement_ends, self.hand.that_began_at) = ([None; 2], (x, y));
         }
         for (way, by) in [(dx, 0), (0, dy)].into_iter().enumerate().filter(|(_, by)| *by != (0, 0)) {
             if way == 0 && self.agent.scrolls_names_if_on_them(x, y, dx) {
                 continue;
             }
-            let on = self.hand.scrolls_across_and_down_until_the_movement_ends[way].filter(|on| *on == Scrolls::PageOrConversation || !self.agent.is_open()).unwrap_or_else(|| {
+            let on = self.hand.scrolls_until_the_movement_ends[way].filter(|on| *on == Scrolls::PageOrConversation || !self.agent.is_open()).unwrap_or_else(|| {
                 let inner_to_outer = self.boxes_from_outer_to_inner_at(x, y).rev().filter(|_| self.on_page_with_nothing_in_front(x, y).is_some());
                 inner_to_outer.map(Scrolls::Box).find(|b| matches!(b, Scrolls::Box(n) if self.can_scroll(*n, by))).unwrap_or(Scrolls::PageOrConversation)
             });
-            self.hand.scrolls_across_and_down_until_the_movement_ends[way] = Some(on);
+            self.hand.scrolls_until_the_movement_ends[way] = Some(on);
             match on {
                 Scrolls::Box(n) => self.scroll_box(n, by, how),
                 Scrolls::PageOrConversation => self.scroll_by(by.1, how),
@@ -513,7 +513,7 @@ impl Shell {
             return;
         }
         let open = self.agent.is_open();
-        let end = self.most_scroll(self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_until_someone_acts()));
+        let end = self.most_scroll(self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_until_someone_acts()));
         let (scroll, pull, from, to, way, high) = if open {
             let counts_from_its_end = -1;
             let most = self.agent.most_scroll;

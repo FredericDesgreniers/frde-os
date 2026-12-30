@@ -103,7 +103,7 @@ impl Pane {
         if the_pill_is_in_front_of_it { FOOT } else { 2 * ABOVE_A_PAGE_WITHOUT_A_TITLE }
     }
 
-    pub fn covered_when_the_bottom_of_the_screen_is(&self, covered: i32) -> i32 {
+    pub fn covered_if_the_screen_is(&self, covered: i32) -> i32 {
         (covered - self.above_the_bottom).max(0)
     }
 
@@ -257,8 +257,8 @@ impl Shell {
             let (slot, seen) = match at {
                 Some(slot) => (slot, true),
                 None => {
-                    let only_the_one_with_the_focus_if_there_isnt_room_for_all = i == 0;
-                    (room, only_the_one_with_the_focus_if_there_isnt_room_for_all)
+                    let has_the_focus = i == 0;
+                    (room, has_the_focus)
                 }
             };
             moved |= (pane.slot, pane.seen) != (slot, seen);
@@ -266,8 +266,8 @@ impl Shell {
         }
         self.panes.edges = placed.map_or(Vec::new(), |p| p.edges);
         if moved {
-            let and_the_ring_of_an_edge_in_the_line_at_the_top = room.inset(-RING_STANDS_OUT_BY);
-            self.paint_again = self.paint_again.around(&and_the_ring_of_an_edge_in_the_line_at_the_top);
+            let with_the_rings_of_edges = room.inset(-RING_STANDS_OUT_BY);
+            self.paint_again = self.paint_again.around(&with_the_rings_of_edges);
         }
     }
 
@@ -323,12 +323,11 @@ impl Shell {
         self.on.pressed.much.aim(0);
         self.on.under_the_pointer.much.aim(0);
         core::mem::swap(&mut self.on, &mut self.panes.others[i]);
-        let caret_and_what_can_be_asked_for_are_others_now = true;
-        self.on.travel.moved_since_laid_out = caret_and_what_can_be_asked_for_are_others_now;
-        self.panes.others[i].travel.moved_since_laid_out = caret_and_what_can_be_asked_for_are_others_now;
+        // WHY: the caret goes along with the focus, and what an agent can be asked about both is new.
+        (self.on.travel.moved_since_laid_out, self.panes.others[i].travel.moved_since_laid_out) = (true, true);
         self.paint_again = self.paint_again.around(&self.room_for_all_panes());
-        let lights_that_may_be_in_the_line_at_the_top = self.on.lit_as_drawn.iter().chain(&self.panes.others[i].lit_as_drawn);
-        self.paint_again = lights_that_may_be_in_the_line_at_the_top.fold(self.paint_again, |all, l| all.around(&self.drawn_again_when_it_changes(*l)));
+        let lights_even_in_the_status_line = self.on.lit_as_drawn.iter().chain(&self.panes.others[i].lit_as_drawn);
+        self.paint_again = lights_even_in_the_status_line.fold(self.paint_again, |all, l| all.around(&self.drawn_again_when_it_changes(*l)));
     }
 
     pub(crate) fn turn_to(&mut self, i: usize) {

@@ -296,10 +296,10 @@ fn update(s: &State) -> Option<Node> {
     Some(card("An update is ready", inside))
 }
 
-fn question(p: &Permission, the_page_around_can_ask_for_a_passkey: bool) -> Node {
+fn question(p: &Permission, can_ask_for_a_passkey: bool) -> Node {
     let mut inside = vec![text(p.text.clone(), Tone::Normal), text(format!("Asked by {}.", p.asker), Tone::Muted)];
     let refuse = button("Refuse", json!({"do": "permission.end", "id": p.id}));
-    let both = if the_page_around_can_ask_for_a_passkey {
+    let both = if can_ask_for_a_passkey {
         vec![button("Answer", json!({"approvals": p.id})), refuse]
     } else {
         inside.push(text("To approve it, open this machine in a browser on your phone or computer.", Tone::Muted));
@@ -309,7 +309,7 @@ fn question(p: &Permission, the_page_around_can_ask_for_a_passkey: bool) -> Node
     card("This waits for you", inside)
 }
 
-pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, the_page_around_can_ask_for_a_passkey: bool, width: i32) -> Node {
+pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_a_passkey: bool, width: i32) -> Node {
     let s = live.0;
     let mut children = Vec::new();
     match page {
@@ -364,7 +364,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, the_page_aro
                     ],
                 ));
             }
-            children.extend(s.permits.open(live.1).map(|p| question(p, the_page_around_can_ask_for_a_passkey)));
+            children.extend(s.permits.open(live.1).map(|p| question(p, can_ask_for_a_passkey)));
             children.extend(update(s));
             for (name, _) in s.views.iter().filter(|(_, v)| v.newer) {
                 children.push(card(
@@ -377,8 +377,8 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, the_page_aro
             }
             if !new {
                 let one = |(name, view): (&String, &alloc::rc::Rc<View>)| app(face(icon_by_its_name(name, view.is_app()), same_color_on_every_start(name), 56), name, json!({"do": "view.open", "name": name}));
-                let screens_in_a_row_so_that_edges_line_up = 2 * tiles_in_a_row;
-                children.push(grid(screens_in_a_row_so_that_edges_line_up, s.views.iter().map(one).collect()));
+                let half_as_wide_as_the_tiles_above = 2 * tiles_in_a_row;
+                children.push(grid(half_as_wide_as_the_tiles_above, s.views.iter().map(one).collect()));
             }
             children.extend(demo.and_then(|d| d.tile(s)).map(|one| grid(tiles_in_a_row, vec![one])));
             if new {
@@ -398,7 +398,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, the_page_aro
                 tile(face("clock", 6, 40), "History", "Go back in time", json!({"do": "view.open", "name": HISTORY})),
                 tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
             ];
-            if the_page_around_can_ask_for_a_passkey {
+            if can_ask_for_a_passkey {
                 let about = match s.permits.passkeys.len() {
                     0 => "Set up Face ID or Touch ID".to_string(),
                     1 => "1 passkey".to_string(),

@@ -743,15 +743,15 @@ impl Shell {
             Key::Char(c) => self.edit(Edit::Insert(c)),
             Key::Backspace => self.edit(Edit::Erase(To::Left)),
             Key::Edit(Edit::Insert('\n')) if self.on_button() => return self.enter(state),
-            Key::Edit(Edit::Insert('\n')) if self.input_of_more_lines_and_if_enter_sends().is_none() => self.edit(Edit::Insert(' ')),
+            Key::Edit(Edit::Insert('\n')) if self.long_input_and_if_enter_sends().is_none() => self.edit(Edit::Insert(' ')),
             Key::Edit(edit) => self.edit(edit),
-            Key::Enter if self.input_of_more_lines_and_if_enter_sends().is_some_and(|(_, send)| !send) => self.edit(Edit::Insert('\n')),
+            Key::Enter if self.long_input_and_if_enter_sends().is_some_and(|(_, send)| !send) => self.edit(Edit::Insert('\n')),
             Key::Enter => return self.enter(state),
         }
         None
     }
 
-    fn input_of_more_lines_and_if_enter_sends(&self) -> Option<(&[InputLine], bool)> {
+    fn long_input_and_if_enter_sends(&self) -> Option<(&[InputLine], bool)> {
         match &self.on.scene.hits.get(self.keys.page()?)?.target {
             Target::Input { name, lines, .. } => {
                 let mut long = None;
@@ -766,7 +766,7 @@ impl Shell {
     }
 
     fn move_caret_by_lines(&mut self, by: i32) -> bool {
-        let Some((lines, _)) = self.input_of_more_lines_and_if_enter_sends() else { return false };
+        let Some((lines, _)) = self.long_input_and_if_enter_sends() else { return false };
         let caret = self.selected_in_the_input.caret;
         let on = lines.iter().rposition(|l| l.stops.iter().any(|s| s.byte == caret)).unwrap_or(0);
         let x = lines.get(on).and_then(|l| l.stops.iter().find(|s| s.byte == caret)).map_or(0, |s| s.x);
@@ -790,7 +790,7 @@ impl Shell {
 
     fn one_page(&self) -> i32 {
         let to_go_on_from = 40;
-        (self.on.content.h - self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target()) - self.on.room_for_the_pill() - self.foot_height() - to_go_on_from).max(100)
+        (self.on.content.h - self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target()) - self.on.room_for_the_pill() - self.foot_height() - to_go_on_from).max(100)
     }
 
     fn nothing_to_edit(&self) -> bool {
@@ -809,7 +809,7 @@ impl Shell {
         let Some(i) = self.keys.page() else {
             return edit::apply(edit, &mut self.prompt, &mut self.selected_in_the_prompt, &mut self.copied, edit::LINE);
         };
-        let most = if self.input_of_more_lines_and_if_enter_sends().is_some() { edit::LINES } else { edit::LINE };
+        let most = if self.long_input_and_if_enter_sends().is_some() { edit::LINES } else { edit::LINE };
         if let Some(Target::Input { name, value, .. }) = self.on.scene.hits.get(i).map(|h| &h.target) {
             let old = self.on.fields.get(name).unwrap_or(value);
             let mut text = old.clone();
@@ -1022,7 +1022,7 @@ impl Shell {
             self.on.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
             self.on.pressed.much.aim(0);
             self.on.pressed_and_did_nothing_since = true;
-            let seat = self.on.seat(0, self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target()));
+            let seat = self.on.seat(0, self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target()));
             let on_foot = seat.is_foot(hit.rect);
             let can_run_away = !on_foot && !seat.is_side(hit.rect);
             self.on.pressed_until_that_changed_something = can_run_away.then_some(hit.rect);
@@ -1209,11 +1209,11 @@ impl Shell {
     }
 
     fn on_page(&self, x: i32, y: i32) -> (i32, i32) {
-        self.on.seat(self.on.scroll.get() + self.on.pulled_past_its_end.get(), self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.get())).on_page(x, y)
+        self.on.seat(self.on.scroll.get() + self.on.pulled_past_its_end.get(), self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get())).on_page(x, y)
     }
 
     fn foot_height(&self) -> i32 {
-        self.on.seat(0, self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target())).foot.map_or(0, |foot| self.on.scene.height - foot.begins)
+        self.on.seat(0, self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target())).foot.map_or(0, |foot| self.on.scene.height - foot.begins)
     }
 
     pub(crate) fn is_timeline(&self, target: &Target) -> bool {
@@ -1372,10 +1372,7 @@ impl Shell {
             _ => &self.prompt,
         };
         *self.marked_mut() = edit::word_at(text, place);
-        self.forget_the_click_or_a_shaking_hand_loses_the_word();
-    }
-
-    fn forget_the_click_or_a_shaking_hand_loses_the_word(&mut self) {
+        // WHY: a drag starts at the last click, so a hand that shakes a little would lose the word again.
         self.last_click_in = None;
     }
 
@@ -1568,7 +1565,7 @@ impl Shell {
     }
 
     fn ends_page_once_nothing_moves(&self) -> i32 {
-        self.most_scroll(self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_until_someone_acts()))
+        self.most_scroll(self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_until_someone_acts()))
     }
 
     fn stay_at_the_end_or_where_someone_reads(&mut self, old: &Node, at_end: bool, before: &Scene) {
@@ -1611,7 +1608,7 @@ impl Shell {
             }
             all
         }
-        let end = (top + self.on.content.h - self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.get())).min(before.foot.unwrap_or(i32::MAX));
+        let end = (top + self.on.content.h - self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get())).min(before.foot.unwrap_or(i32::MAX));
         let now = places_unless_there_twice(&self.on.scene.says);
         let mut went = BTreeMap::<i32, usize>::new();
         for (text, was) in places_unless_there_twice(&before.says) {
@@ -1635,7 +1632,7 @@ impl Shell {
     }
 
     fn keep_what_was_drawn_in_reach(&mut self) {
-        let (now, then) = (self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page_as_drawn), self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_as_drawn));
+        let (now, then) = (self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page_as_drawn), self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_as_drawn));
         self.on.scroll.clamp(0, self.most_scroll(now.max(then)));
         self.on.scroll.aim(self.on.scroll.target().min(self.most_scroll(then)));
     }
@@ -1652,12 +1649,12 @@ impl Shell {
                 }
             }
             let h = Hit { rect, ..h };
-            let (foot, seat) = (self.foot_height(), self.on.seat(0, self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target())));
+            let (foot, seat) = (self.foot_height(), self.on.seat(0, self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target())));
             let is_always_in_sight = seat.is_foot(h.rect) || seat.is_side(h.rect);
             if is_always_in_sight {
                 return;
             }
-            let (at, room) = (self.on.scroll.target(), self.on.content.h - self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_until_someone_acts()) - self.on.room_for_the_pill() - foot);
+            let (at, room) = (self.on.scroll.target(), self.on.content.h - self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_until_someone_acts()) - self.on.room_for_the_pill() - foot);
             if h.rect.y < at {
                 self.on.scroll.aim((h.rect.y - 12).max(0));
             } else if h.rect.y + h.rect.h > at + room {
@@ -1875,14 +1872,14 @@ impl Shell {
 
     fn page_moved(&mut self, full: Rect, t: &Theme) -> Rect {
         let was = self.on.drawn_with;
-        let covered = self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.get());
+        let covered = self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get());
         let now = DrawnWith {
             light_in_the_room: self.agents_light_of_256.get(),
             glow_of_changed_cards: self.on.glow_of_those_cards.get().min(256),
             scroll: self.on.scroll.get() + self.on.pulled_past_its_end.get(),
             come_in_of_256: self.on.come_in_of_256.get(),
             covered,
-            by_the_agent_above_that: self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page_as_drawn) - covered,
+            by_the_agent_above_that: self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page_as_drawn) - covered,
             bar: self.on.bar.get(),
         };
         if now.light_in_the_room != was.light_in_the_room {
@@ -1927,7 +1924,7 @@ impl Shell {
 
     fn end_button_if_far_and_it_fits(&self) -> Rect {
         let follows = matches!(&self.on.tree, Node::Frame(f) if !f.follow.is_empty());
-        let far = self.most_scroll(self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_as_drawn)) - self.on.scroll.target() > END_BUTTON_SHOWS_FROM;
+        let far = self.most_scroll(self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target() + self.kept_free_as_drawn)) - self.on.scroll.target() > END_BUTTON_SHOWS_FROM;
         let above_the_foot = self.on.seated_as_drawn.page_ends_above(self.on.drawn_with.by_the_agent_above_that).map(|y| y - RING_STANDS_OUT_BY - END_BUTTON - 6);
         match above_the_foot {
             Some(y) if follows && far && !self.agent.is_open() && y - RING_STANDS_OUT_BY >= self.on.slot.y => Rect::new((self.on.slot.x + self.on.slot.w + self.on.scene.side.map_or(self.on.slot.x, |to| self.on.content.x + to) - END_BUTTON) / 2, y, END_BUTTON, END_BUTTON),

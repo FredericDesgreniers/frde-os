@@ -123,7 +123,7 @@ impl Shell {
             for (role, text) in [(Role::Heading, title), (Role::Text, more)].into_iter().filter(|(_, text)| !text.is_empty()) {
                 out.push((Read { role, text: text.clone(), rect: self.head_at(), ..Default::default() }, None));
             }
-            let seat = self.on.seat(self.on.scroll.target(), self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target()));
+            let seat = self.on.seat(self.on.scroll.target(), self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target()));
             let on_the_screen_even_if_scrolled_out_of_sight = |r: Rect| seat.place(r);
             let hits = &self.on.scene.hits;
             let mut labels: Vec<String> = hits.iter().map(|_| String::new()).collect();
