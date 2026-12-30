@@ -190,7 +190,7 @@ impl Ctx<'_> {
             }
             self.end_what_belongs_to(first);
         }
-        let version = self.fonts.maps().show(view);
+        let version = self.fonts.maps().show_and_get_version(view);
         let own = Rect::new(0, 0, r.w, r.h);
         let mut ops = vec![Op::Map { rect: own, name: m.id().into(), view, still: moved.still, version, light: t.light, only_names: false }];
         let mut work = MOST_ROWS_CROSSED;
@@ -290,7 +290,7 @@ impl Ctx<'_> {
         if m.label.is_empty() {
             return;
         }
-        let style = Style { size: 13, font: crate::Font::Semibold, even: false };
+        let style = Style { size: 13, font: crate::Font::Semibold, even_digits: false };
         let text = self.fitted(&m.label, style, 200.min(all.w - 40).max(20));
         let (w, h) = (self.fonts.width(style, &text) + 14, style.line_height() + 4);
         let half = if m.icon.is_empty() { 12 } else { 17 };

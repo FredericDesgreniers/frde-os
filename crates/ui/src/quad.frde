@@ -1,7 +1,7 @@
 use crate::{
-    canvas::{corner_coverage, gently, inked, inside, lit, mix, passed, rim, sides},
-    glass::{behind_glass, bend, blurred, faded, off, open, sheen, smoothed, soft, GRAIN, HILLS, HORIZON, LENS, SHEEN, SUN},
-    gpu::{how, kind, LONGEST, QUAD, SHEET},
+    canvas::{corner_coverage, slow_at_both_ends, inked, coverage_between, lit_from_above, mix, way_of_256, round_line_coverage, sides_of_a_line_in_256ths},
+    glass::{behind_glass, bent_by_the_lens, beside_the_round_corner, blurred, fades_softly, gathered_light, light_around_a_corner, off_the_middle_squared_of_1024, smoothed, GRAIN_THAT_HIDES_THE_STEPS, HILLS, HORIZON_OF_32, LENS_REACH, LIGHT_AT_THE_FOOT, LIGHT_AT_THE_TOP, SUN_OF_32},
+    gpu::{how, kind, LONGEST_SIDE, QUAD, SHEET_SIDE},
     Rect,
 };
 use alloc::{format, string::String, vec::Vec};
@@ -30,13 +30,13 @@ impl Programs {
         for (name, n) in [
             ("ROUNDED", kind::ROUNDED), ("LINED", kind::LINED), ("MASK", kind::MASK), ("LINE", kind::LINE), ("HALO", kind::HALO), ("GLOW", kind::GLOW),
             ("COPY", kind::COPY), ("PICTURE", kind::PICTURE), ("GROWN", kind::GROWN), ("GLASS", kind::GLASS), ("FAR", kind::FAR), ("WALL", kind::WALL), ("INK", kind::INK),
-            ("DOWN", how::DOWN), ("ASIDE", how::ASIDE), ("CORNERS", how::CORNERS), ("LENS", LENS), ("HORIZON", HORIZON),
+            ("DOWN", how::DOWN), ("ASIDE", how::ASIDE), ("CORNERS", how::CORNERS), ("LENS", LENS_REACH), ("HORIZON", HORIZON_OF_32),
         ] {
             numbers += &format!("const int {name} = {n};\n");
         }
-        let ([a, b, c, d], [left, down, reach], [x, y, z]) = (SHEEN, SUN, GRAIN);
-        numbers += &format!("const ivec4 SHEEN = ivec4({a}, {b}, {c}, {d});\nconst ivec3 SUN = ivec3({left}, {down}, {reach}), GRAIN = ivec3({x}, {y}, {z});\n");
-        let hills: Vec<String> = HILLS.iter().map(|(top, tall, many, from)| format!("ivec4({top}, {tall}, {many}, {from})")).collect();
+        let (top, foot, sun, [x, y, z]) = (LIGHT_AT_THE_TOP, LIGHT_AT_THE_FOOT, SUN_OF_32, GRAIN_THAT_HIDES_THE_STEPS);
+        numbers += &format!("const ivec4 SHEEN = ivec4({}, {}, {}, {});\nconst ivec3 SUN = ivec3({}, {}, {}), GRAIN = ivec3({x}, {y}, {z});\n", top.reach, top.strength_of_256, foot.reach, foot.strength_of_256, sun.left_of_the_middle, sun.down, sun.reach);
+        let hills: Vec<String> = HILLS.iter().map(|h| format!("ivec4({}, {}, {}, {})", h.down_of_256, h.tall_of_256, h.waves_to_a_height_of_65536, h.starts_at_of_65536)).collect();
         let many = hills.len();
         numbers += &format!("const ivec4 HILLS[{many}] = ivec4[{many}]({});\n", hills.join(", "));
         Programs {
@@ -45,8 +45,8 @@ impl Programs {
             cover_whole_picture: format!("{head}{}", include_str!("gpu/all.glsl")),
             blur_picture: format!("{head}{}", include_str!("gpu/smooth.glsl")),
             cover_with_shapes: format!("{head}{}", include_str!("gpu/cover.glsl")),
-            sheet: SHEET,
-            longest: LONGEST,
+            sheet: SHEET_SIDE,
+            longest: LONGEST_SIDE,
         }
     }
 }
@@ -100,24 +100,24 @@ fn color_and_strength(q: &[i32; QUAD], (x, y): (i32, i32), look: Option<&Seen>, 
             let part = ((y - top) * 256 / h.max(1)) as u32;
             (mix(color, n4 as u32, part), (covered(n3) * ((solid * (256 - part) + n5 as u32 * part) >> 8)) >> 8)
         }
-        kind::LINED => (color, (rim(n3, n4, from_side, from_top_or_foot) * lit(solid, n5 as u32, (y - top) / n6)) >> 8),
+        kind::LINED => (color, (round_line_coverage(n3, n4, from_side, from_top_or_foot) * lit_from_above(solid, n5 as u32, (y - top) / n6)) >> 8),
         kind::MASK => (color, (inked(mask(n3 as usize, x - left + n5, y - top + n6), n4 == 1) * solid) >> 8),
         kind::LINE => {
             let (along, across) = if n4 == 1 { (y, x) } else { (x, y) };
             let (start, end) = ((left, top), (w, h));
-            (color, (inside(sides(start, end, n3 as i64, along), across) * solid) >> 8)
+            (color, (coverage_between(sides_of_a_line_in_256ths(start, end, n3 as i64, along), across) * solid) >> 8)
         }
         kind::HALO => {
             let far = |v: i32, low: i32, long: i32| (low - v).max(v - low - long + 1).max(0);
             let off = (far(x, left + n3, w - 2 * n3), far(y, top + n3 + n5, h - 2 * n3));
-            let fade = faded(off, n3, n4, solid);
+            let fade = light_around_a_corner(off, n3, n4, solid);
             let (in_the_panel, in_its_straight_part) = (from_side.min(from_top_or_foot) >= 0, from_side.max(from_top_or_foot) >= n3);
-            (color, if in_the_panel && in_its_straight_part { 0 } else { open(fade, n3, from_side, from_top_or_foot) })
+            (color, if in_the_panel && in_its_straight_part { 0 } else { beside_the_round_corner(fade, n3, from_side, from_top_or_foot) })
         }
-        kind::GLOW => (color, soft(off(x - left, w) + off(y - top, h), 1024, solid)),
+        kind::GLOW => (color, fades_softly(off_the_middle_squared_of_1024(x - left, w) + off_the_middle_squared_of_1024(y - top, h), 1024, solid)),
         kind::COPY => (look().at(x - n6, y - n7), match n3 {
-            how::DOWN => gently(passed(y, n4, n5)),
-            how::ASIDE => passed(x, n4, n5),
+            how::DOWN => slow_at_both_ends(way_of_256(y, n4, n5)),
+            how::ASIDE => way_of_256(x, n4, n5),
             how::CORNERS => 256 - covered(n4),
             _ => solid,
         }),
@@ -134,8 +134,8 @@ fn color_and_strength(q: &[i32; QUAD], (x, y): (i32, i32), look: Option<&Seen>, 
         kind::GLASS => {
             let (from, n, above, below) = (look(), n6 / 4, y - top, top + h - 1 - y);
             let f = |p: u32| behind_glass(p, (color, solid), n7 as u32 & 255, n7 > 255);
-            let under = blurred((from.px, from.w, from.h), (n4, n5), n6, (x, y - bend(above, n) + bend(below, n)), f);
-            (mix(under, 0xff_ffff, sheen(above, below, n)), covered(n3))
+            let under = blurred((from.px, from.w, from.h), (n4, n5), n6, (x, y - bent_by_the_lens(above, n) + bent_by_the_lens(below, n)), f);
+            (mix(under, 0xff_ffff, gathered_light(above, below, n)), covered(n3))
         }
         kind::FAR => {
             let from = look();

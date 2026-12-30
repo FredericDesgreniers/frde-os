@@ -1,6 +1,6 @@
 //! A graphics processor that carries out the lists of `crates/ui/src/gpu.frde` on pixels. It refuses what a real one would
 //! only leave to chance, such as a picture that is gone. What a quad looks like, it asks `ui`.
-use fos_ui::{gpu::{kind, order, List, LONGEST, QUAD, SHEET}, quad::{simulated_blur, simulated_cover, simulated_pixel, Seen}, Canvas, Rect, Theme};
+use fos_ui::{gpu::{kind, order, List, LAYER_OF_A_SHAPE, LONGEST_SIDE, QUAD, SHEET_SIDE}, quad::{simulated_blur, simulated_cover, simulated_pixel, Seen}, Canvas, Rect, Theme};
 use std::collections::BTreeMap;
 
 struct Picture {
@@ -12,7 +12,7 @@ struct Picture {
 
 impl Picture {
     fn new(w: i32, h: i32, px: Vec<u32>) -> Picture {
-        assert!(w > 0 && h > 0 && w.max(h) <= LONGEST && px.len() as i32 == w * h, "a picture of {w} by {h}");
+        assert!(w > 0 && h > 0 && w.max(h) <= LONGEST_SIDE && px.len() as i32 == w * h, "a picture of {w} by {h}");
         Picture { w, h, px }
     }
     fn black(w: i32, h: i32) -> Picture {
@@ -38,7 +38,7 @@ pub struct Graphics {
 
 impl Default for Graphics {
     fn default() -> Self {
-        Graphics { pictures: BTreeMap::new(), sheets: [(); 2].map(|_| vec![None; (SHEET * SHEET) as usize]), copied: 0 }
+        Graphics { pictures: BTreeMap::new(), sheets: [(); 2].map(|_| vec![None; (SHEET_SIDE * SHEET_SIDE) as usize]), copied: 0 }
     }
 }
 
@@ -79,9 +79,9 @@ impl Graphics {
                 }
                 order::MASK => {
                     let (r, bytes) = (Rect::new(n[1], n[2], n[3], n[4]), &list.bytes[n[5] as usize..]);
-                    within(r, SHEET, SHEET);
+                    within(r, SHEET_SIDE, SHEET_SIDE);
                     for (y, row) in (r.y..r.y + r.h).zip(bytes.chunks(r.w as usize)) {
-                        let to = &mut self.sheets[n[0] as usize][(y * SHEET + r.x) as usize..][..r.w as usize];
+                        let to = &mut self.sheets[n[0] as usize][(y * SHEET_SIDE + r.x) as usize..][..r.w as usize];
                         to.iter_mut().zip(row).for_each(|(to, a)| *to = Some(*a));
                     }
                 }
@@ -98,7 +98,7 @@ impl Graphics {
                     let mut px = vec![0; (w * h * 4) as usize];
                     for q in &list.quads.as_chunks::<QUAD>().0[n[3] as usize..][..n[4] as usize] {
                         within(Rect::new(q[0], q[1], q[2], q[3]), w, h);
-                        let layer = usize::try_from(q[12]).ok().filter(|l| *l < 4).expect("one of four layers");
+                        let layer = usize::try_from(q[LAYER_OF_A_SHAPE]).ok().filter(|l| *l < 4).expect("one of four layers");
                         for (x, y) in (q[1]..q[1] + q[3]).flat_map(|y| (q[0]..q[0] + q[2]).map(move |x| (x, y))) {
                             let sum: &mut u32 = &mut px[(y * w + x) as usize * 4 + layer];
                             *sum = sum.wrapping_add_signed(simulated_cover(q, (x, y)));
@@ -141,8 +141,8 @@ impl Graphics {
         let covers = look.as_ref().is_some_and(|p| p.px.len() as i32 == p.w * p.h * 4);
         assert!(!looks && q[8] != kind::INK || covers == (q[8] == kind::INK), "{q:?} can't look at that");
         let mask = |sheet: usize, x: i32, y: i32| {
-            within(Rect::new(x, y, 1, 1), SHEET, SHEET);
-            self.sheets[sheet][(y * SHEET + x) as usize].expect("a mask is in the sheet before it's drawn")
+            within(Rect::new(x, y, 1, 1), SHEET_SIDE, SHEET_SIDE);
+            self.sheets[sheet][(y * SHEET_SIDE + x) as usize].expect("a mask is in the sheet before it's drawn")
         };
         for y in r.y..r.y + r.h {
             for x in r.x..r.x + r.w {
