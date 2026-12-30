@@ -1,5 +1,5 @@
 // WHY: this is Schubfach, by Raffaele Giulietti: "The Schubfach way to render doubles". Rust's own way
-// finds the same digits, but takes far longer.
+// finds as few digits, but takes far longer.
 use alloc::string::String;
 use core::fmt::NumBuffer;
 

@@ -37,8 +37,8 @@ fn hash(key: &str) -> u32 {
     let mut h = b.len() as u64;
     const BOTH_ENDS_COVER: usize = 16;
     if b.len() > BOTH_ENDS_COVER {
-        let between = &b[8..b.len() - 1];
-        for eight in between.as_chunks().0 {
+        let between_and_some_of_the_end = &b[8..b.len() - 1];
+        for eight in between_and_some_of_the_end.as_chunks().0 {
             h = mix(h, u64::from_le_bytes(*eight));
         }
     }
@@ -337,5 +337,22 @@ impl<'a> IntoIterator for &'a mut Map {
     type IntoIter = IterMut<'a>;
     fn into_iter(self) -> IterMut<'a> {
         self.iter_mut()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_byte_of_a_key_counts_for_its_hash() {
+        for len in 1..=40 {
+            let key = "k".repeat(len);
+            for at in 0..len {
+                let mut other = key.clone();
+                other.replace_range(at..=at, "o");
+                assert_ne!(hash(&key), hash(&other), "{len} {at}");
+            }
+        }
     }
 }

@@ -127,7 +127,6 @@ fn wrong<T>(v: &Value, wanted: &str) -> Result<T> {
     Err(Error::new(format!("invalid type: {found}, expected {wanted}")))
 }
 
-
 #[derive(Clone)]
 pub struct Text<'a> {
     all: &'a str,
@@ -540,7 +539,6 @@ impl<'a> Object for Inside<'_, 'a> {
     }
 }
 
-
 pub struct Pairs {
     left: vec::IntoIter<(String, Value)>,
     value_of_last_key: Value,
@@ -610,7 +608,6 @@ impl Object for Pairs {
         self.value_of_last_key.take()
     }
 }
-
 
 impl FromJson for Value {
     fn read<S: Source>(from: S) -> Result<Value> {

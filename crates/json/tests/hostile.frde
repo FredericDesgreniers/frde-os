@@ -57,8 +57,8 @@ fn a_changed_text_is_an_error_or_means_the_same_when_written_and_read_again() {
 
 #[test]
 fn nothing_gets_too_deep() {
-    const KERNEL_STACK: usize = 1 << 20;
-    let small = std::thread::Builder::new().stack_size(KERNEL_STACK);
+    const LESS_THAN_THE_KERNEL_HAS: usize = 1 << 20;
+    let small = std::thread::Builder::new().stack_size(LESS_THAN_THE_KERNEL_HAS);
     let run = small.spawn(|| {
         let nested = |n: usize| [("[", "]"), ("{\"a\":", "}")].map(|(a, b)| a.repeat(n) + "1" + &b.repeat(n));
         for text in nested(127) {

@@ -30,6 +30,8 @@ fn floats_look_as_they_always_did() {
         (12345678.901234567, "12345678.901234567"),
         (299792.458, "299792.458"),
         (4503599627370497.5, "4503599627370498.0"),
+        (1125899906842624.25, "1125899906842624.2"),
+        (1125899906842624.75, "1125899906842624.8"),
     ];
     for (n, text) in known {
         assert_eq!(to_string(&n), text);
@@ -59,7 +61,8 @@ fn every_number_reads_back_as_itself_and_is_the_shortest() {
         let text = to_string(&n);
         assert_eq!(from_str::<f64>(&text).unwrap().to_bits(), n.to_bits(), "{text}");
         let count_digits = |s: &str| s.split('e').next().unwrap().replace(['.', '-'], "").trim_matches('0').len();
-        assert_eq!(count_digits(&text), count_digits(&format!("{n:e}")));
+        let as_few_as_rust_but_maybe_others = count_digits(&format!("{n:e}"));
+        assert_eq!(count_digits(&text), as_few_as_rust_but_maybe_others);
     }
     for n in (0..20_000).map(|n| random_unlike_the_simulator_which_uses_this_crate(&mut seed) >> (n % 64)).chain([0, u64::MAX]) {
         assert_eq!(to_string(&n), n.to_string());
@@ -139,9 +142,10 @@ fn a_map_is_a_list_that_finds_things_faster() {
         for step in 0..size * 30 {
             let r = random_unlike_the_simulator_which_uses_this_crate(&mut seed);
             let key = format!("{}{}", ["", "a longer key, of more than sixteen "][r as usize % 2], (r >> 8) % size);
+            let mostly_adding = step < size * 15;
             let at = list.iter().position(|(k, _)| *k == key);
             match (r >> 40) % 8 {
-                more_first_and_fewer_later if (more_first_and_fewer_later < 6) == (step < size * 15) => {
+                n if (n < 6) == mostly_adding => {
                     let old = at.map(|at| core::mem::replace(&mut list[at].1, json!(step)));
                     if at.is_none() {
                         list.push((key.clone(), json!(step)));

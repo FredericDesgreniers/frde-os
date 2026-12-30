@@ -364,3 +364,50 @@ fn a_text_that_is_read_in_pieces_has_the_same_values_and_mistakes() {
         assert_eq!(say(read_str(text, all)), say(fos_json::from_str(text)), "{text}");
     }
 }
+
+#[test]
+fn a_value_has_to_be_read_after_its_key() {
+    use fos_json::{Object as _, Source as _};
+    fn second_after_only_the_keys<S: Source>(from: S) -> fos_json::Result<Value> {
+        let mut o = from.object("a map")?;
+        assert_eq!(o.key()?.unwrap().as_ref(), "a");
+        assert_eq!(o.key()?.unwrap().as_ref(), "b");
+        o.value().value()
+    }
+    assert!(read_str(r#"{"a":1,"b":2}"#, |text| second_after_only_the_keys(text)).is_err());
+    assert_eq!(second_after_only_the_keys(json!({"a": 1, "b": 2})).unwrap(), 2);
+}
+
+mod a_place_where_the_usual_names_mean_something_else {
+    #[derive(Debug, PartialEq, fos_json::FromJson, fos_json::ToJson)]
+    pub struct Fields {
+        pub a: u8,
+        #[json(default)]
+        pub b: ::core::option::Option<u8>,
+    }
+    #[derive(Debug, PartialEq, fos_json::FromJson, fos_json::ToJson)]
+    pub enum Choice {
+        Alone,
+        With { a: u8 },
+    }
+    #[derive(Debug, PartialEq, fos_json::FromJson, fos_json::ToJson)]
+    #[json(tag = "kind")]
+    pub enum Tagged {
+        One { a: u8 },
+    }
+
+    macro_rules! taken {
+        ($($name:ident)*) => { $(#[expect(dead_code, reason = "only its name matters")] struct $name;)* };
+    }
+    taken!(Some None Ok Err Option Result Default Clone AsRef String Vec Value Error PhantomData);
+    #[expect(dead_code, reason = "only its name matters")]
+    mod core {}
+}
+
+#[test]
+fn a_derived_type_can_be_where_the_usual_names_mean_something_else() {
+    use a_place_where_the_usual_names_mean_something_else::*;
+    assert_eq!(same::<Fields>(r#"{"a":1,"b":2}"#), Fields { a: 1, b: Some(2) });
+    assert_eq!(same::<Vec<Choice>>(r#"["Alone",{"With":{"a":1}}]"#), [Choice::Alone, Choice::With { a: 1 }]);
+    assert_eq!(same::<Tagged>(r#"{"kind":"One","a":1}"#), Tagged::One { a: 1 });
+}

@@ -78,7 +78,6 @@ struct Generics {
     clause: String,
 }
 
-
 fn unquote(s: &str) -> Res<String> {
     let inside = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|inside| format!("{inside:?}") == s);
     inside.map(String::from).ok_or(format!("{s} should be a text that needs no escapes"))
@@ -352,7 +351,6 @@ pub fn parse(s: TokenStream) -> Res<Type> {
     }
     Ok(out)
 }
-
 
 const J: &str = "::fos_json";
 const SOME: &str = "::core::option::Option::Some";
