@@ -1288,11 +1288,13 @@ impl Shell {
             let r = self.on.scene.hits[i].rect;
             self.grab(x, y);
             let intent = self.press(i, Some((px - r.x, py - r.y)), state);
-            if matches!(self.on.scene.hits.get(i).map(|h| &h.target), Some(Target::Map { .. })) {
+            // The press may have led to another page, where there is nothing like it.
+            let target = self.on.scene.hits.get(i).map(|h| &h.target);
+            if matches!(target, Some(Target::Map { .. })) {
                 self.twice(before, i, (px - r.x, py - r.y));
                 return intent;
             }
-            if matches!(self.on.scene.hits[i].target, Target::Input { .. }) {
+            if matches!(target, Some(Target::Input { .. })) {
                 self.point(x, y);
                 self.double(before);
             }
