@@ -1,5 +1,6 @@
 //! What only the person can allow. They do it with a passkey, because an agent can give every
 //! command that a person can, but it can't sign. So it doesn't matter who hands in an approval.
+//! Only `passkey.add` isn't for agents, or one could sign with a passkey of its own.
 //!
 //! The passkey signs the hash of the whole permission, also of its words. So nobody can show one
 //! thing and have another approved. See `docs/permissions.md`.

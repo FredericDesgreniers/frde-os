@@ -106,7 +106,8 @@ They are in the log like everything else, so every screen changes at once and Hi
 Rules that need a test and an entry in `rules.toml`:
 
 - "Used" is on the disk before the request goes out. After a power cut, a permission may be used up for nothing, but never used twice.
-- **Going back in history never brings back a permission**, a use or a passkey. `rewind` and `undo` leave all of it alone.
+- **Going back in history never brings back a permission**, a use or a passkey. `rewind` and `undo` leave all of it alone. No line does this, since
+  they only bring back what they name, so it has a test and no entry.
 - No command and no app can write any of this in another way.
 - A request that waits can't be changed. A different one is a new question.
 - A request that waits for a person doesn't hold up the agent's turn. The agent is told that it waits, and later how it ended.

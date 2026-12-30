@@ -62,7 +62,7 @@ pub struct Stats {
     /// How often the person approved something, and someone tried an approval again.
     pub approved: u64,
     pub replayed: u64,
-    /// Which commands agents gave. They can do all that a user can, so they must try it.
+    /// Which commands agents gave. They can give all that a user can, though `passkey.add` is refused, so they must try it.
     pub commands: BTreeSet<usize>,
 }
 

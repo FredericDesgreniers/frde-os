@@ -9,8 +9,8 @@
 //! State is a pure function of the events, so a restart replays to exactly
 //! where it was. Work in the outside world is an *effect*: its intent is logged
 //! before it starts and its result after it ends. An agent is just another
-//! source of commands, and may do anything the user can. Every event records who
-//! caused it. What only the person can allow, they sign with a passkey: see `permits`.
+//! source of commands, and may do anything the user can, but add a passkey. Every event
+//! records who caused it. What only the person can allow, they sign with a passkey: see `permits`.
 //!
 //! Apps are reductions too. Each input an app takes, from anyone, is an event
 //! that holds what it changed. Nothing of an app lives anywhere else. The

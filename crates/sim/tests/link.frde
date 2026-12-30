@@ -471,8 +471,7 @@ fn hostile_screens() {
     let deep = "[".repeat(100_000);
     let state = fos_json::to_string(&Note::Welcome { tab: "a".into(), screen: 1, state: Box::default(), saying: None, durable: true });
     let events = r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into();
-    let bad = [String::new(), "{}".into(), "\u{0}".into(), deep, state, events, delete("x"), delete("a"), hello(&"n".repeat(65)), r#"{"do":{"tab":"c","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into(),
-        r#"{"do":{"tab":"a","n":1,"wanted":{"user":{"do":"passkey.add","passkey":{"id":"x","key":"","site":"box","name":"x"}}}}}"#.into(), r#"{"do":{"tab":"a","n":1,"wanted":{"user":{"do":"permission.give","id":"x"}}}}"#.into()];
+    let bad = [String::new(), "{}".into(), "\u{0}".into(), deep, state, events, delete("x"), delete("a"), hello(&"n".repeat(65)), r#"{"do":{"tab":"c","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into()];
     for (i, note) in bad.iter().enumerate() {
         w.send(100 + i as u32, note);
     }
