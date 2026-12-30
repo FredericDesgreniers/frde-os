@@ -586,7 +586,7 @@ impl Sheet {
             }));
             let covered = gpu.cover(r.w, r.h, shapes);
             let mut look = [kind::INK, 0, 0, 0, 0, 0, 0, 0];
-            look[1..].iter_mut().zip(four).for_each(|(to, (color, strong, _))| *to = (color & 0xff_ffff | (*strong).min(255) << 24) as i32);
+            look[1..].iter_mut().zip(four).for_each(|(to, (color, strong, _))| *to = (*color & 0xff_ffff | (*strong).min(255) << 24) as i32);
             gpu.quad(self.id(), covered.id().unwrap_or(0), r, r, look);
         }
     }
