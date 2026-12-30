@@ -32,6 +32,8 @@ struct Blur {
     w: i32,
     h: i32,
     px: Vec<u32>,
+    /// How far each pixel in a cell is on the way to the next cell, in 1/256.
+    steps: Vec<u32>,
 }
 
 impl Blur {
@@ -42,29 +44,32 @@ impl Blur {
         let (w, h) = ((area.w + cell - 1) / cell, (area.h + cell - 1) / cell);
         let mut px = Vec::with_capacity((w * h) as usize);
         let mut sums = vec![(0u32, 0u32); w as usize];
+        // A multiplication in place of a division by how many are in each sum.
+        let share = (1u64 << 32) / (cell * cell) as u64 + 1;
+        let part = |sum: u32| ((sum as u64 * share) >> 32) as u32;
         for y in 0..h {
             sums.fill((0, 0));
             for dy in 0..cell {
                 let sy = (area.y + (y * cell + dy).min(area.h - 1)) as usize;
                 let row = &pixels[sy * stride + area.x as usize..][..area.w as usize];
                 let (whole, rest) = row.as_chunks::<{ CELL as usize }>();
-                let mut add = |i: usize, four: [u32; 4]| {
-                    let sum = &mut sums[i / scale as usize];
-                    sum.0 += four.iter().map(|p| p & 0xff00ff).sum::<u32>();
-                    sum.1 += four.iter().map(|p| p & 0x00ff00).sum::<u32>();
+                let add = |sum: &mut (u32, u32), p: u32, times: u32| {
+                    sum.0 += (p & 0xff00ff) * times;
+                    sum.1 += (p & 0x00ff00) * times;
                 };
-                whole.iter().enumerate().for_each(|(i, four)| add(i, *four));
+                for (sum, fours) in sums.iter_mut().zip(whole.chunks(scale as usize)) {
+                    fours.iter().flatten().for_each(|p| add(sum, *p, 1));
+                }
                 // The last one goes on as the picture ends.
-                if let Some(last) = row.last() {
-                    for i in whole.len()..(w * scale) as usize {
-                        add(i, core::array::from_fn(|k| *rest.get((i - whole.len()) * CELL as usize + k).unwrap_or(last)));
-                    }
+                if let (Some(sum), Some(last)) = (sums.last_mut(), row.last()) {
+                    rest.iter().for_each(|p| add(sum, *p, 1));
+                    add(sum, *last, (w * cell - area.w) as u32);
                 }
             }
-            let all = (cell * cell) as u32;
-            px.extend(sums.iter().map(|(rb, g)| (((rb >> 16) / all) << 16) | (((g >> 8) / all) << 8) | ((rb & 0xffff) / all)));
+            px.extend(sums.iter().map(|(rb, g)| (part(rb >> 16) << 16) | (part(g >> 8) << 8) | part(rb & 0xffff)));
         }
-        let mut blur = Blur { area, cell, w, h, px };
+        let steps = (0..cell).map(|i| ((2 * i + 1) * 128 / cell) as u32).collect();
+        let mut blur = Blur { area, cell, w, h, px, steps };
         if !blur.px.is_empty() {
             blur.smooth();
             blur.smooth();
@@ -119,7 +124,7 @@ impl Blur {
         while !rest.is_empty() {
             let (now, later) = rest.split_at_mut(rest.len().min((self.cell - step) as usize));
             let (a, b) = (at(from), at(from + 1));
-            now.iter_mut().zip(step..).for_each(|(o, i)| *o = mix(a, b, ((2 * i + 1) * 128 / self.cell) as u32));
+            now.iter_mut().zip(&self.steps[step as usize..]).for_each(|(o, part)| *o = mix(a, b, *part));
             (rest, from, step) = (later, from + 1, 0);
         }
     }
@@ -475,4 +480,51 @@ pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fast ways to add up and to divide give what counting pixel by pixel does, also where
+    /// the last cell sticks out of the picture.
+    #[test]
+    fn a_blur_is_exact() {
+        let mut seed = 1u32;
+        let mut next = |most: u32| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) % most };
+        for round in 0..300 {
+            let (stride, high) = (60, 40);
+            // Also all white, which is the largest sum.
+            let px: Vec<u32> = (0..stride * high).map(|_| if round % 9 == 0 { 0xffffff } else { next(1 << 24) }).collect();
+            let (x, y) = (next(20) as i32, next(20) as i32);
+            let area = Rect::new(x, y, 1 + next(40) as i32, 1 + next(20) as i32);
+            let scale = 1 + round % 3;
+            let blur = Blur::of(&px, stride, area, scale);
+            let cell = CELL * scale;
+            assert_eq!((blur.w, blur.h), ((area.w + cell - 1) / cell, (area.h + cell - 1) / cell));
+            let dot = |x: i32, y: i32, by: u32| px[(area.y + y.min(area.h - 1)) as usize * stride + (area.x + x.min(area.w - 1)) as usize] >> by & 255;
+            let middle = |i: i32| {
+                let (left, top) = (i % blur.w * cell, i / blur.w * cell);
+                let part = |by: u32| (0..cell * cell).map(|k| dot(left + k % cell, top + k / cell, by)).sum::<u32>() / (cell * cell) as u32;
+                part(16) << 16 | part(8) << 8 | part(0)
+            };
+            let mut plain = Blur { area, cell, w: blur.w, h: blur.h, px: (0..blur.w * blur.h).map(middle).collect(), steps: Vec::new() };
+            plain.smooth();
+            plain.smooth();
+            assert!(plain.px == blur.px, "round {round}: {area:?}");
+
+            let (from, y) = (area.x - 9 + next(20) as i32, area.y - 9 + next(40) as i32);
+            let (mut line, mut room) = (vec![0; 50], Vec::new());
+            blur.row(from, y, &mut line, &mut room);
+            let at = |x: i32, y: i32| blur.px[(y.clamp(0, blur.h - 1) * blur.w + x.clamp(0, blur.w - 1)) as usize];
+            // The cell before a place and how far it is from there to the next.
+            let split = |v: i32| (v.div_euclid(cell), ((2 * v.rem_euclid(cell) + 1) * 128 / cell) as u32);
+            let v = ((2 * (y - area.y) + 1) * 128 / cell - 128).clamp(0, (blur.h - 1) * 256);
+            for (i, p) in line.iter().enumerate() {
+                let (cx, across) = split(from + i as i32 - area.x - cell / 2);
+                let down = |x: i32| mix(at(x, v >> 8), at(x, (v >> 8) + 1), (v & 255) as u32);
+                assert_eq!(*p, mix(down(cx), down(cx + 1), across), "round {round}: {area:?} {from} {y} {i}");
+            }
+        }
+    }
 }
