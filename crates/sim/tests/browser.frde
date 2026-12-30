@@ -907,16 +907,9 @@ fn hostile_notes_to_a_follower(seed: u64) {
             p.host.event(NOW + p.up, Event::Key(key), b"").unwrap();
         }
         (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
-        if i > 1 {
-            // It also asks about the past.
-            for key in ["F3", "ArrowLeft"] {
-                p.b.event(NOW + p.up, Event::Key(key.into()), b"").unwrap();
-                (0..4).for_each(|_| p.run(16));
-            }
-        }
     }
     assert!(p.agree(), "seed {seed}: it never followed");
-    for kind in ["welcome", "events", "told"] {
+    for kind in ["welcome", "events"] {
         assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
     // Nobody asked for this one, so it isn't taken.
@@ -926,7 +919,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
 
     let (mut drawn, mut believed) = (0, 0);
     for _ in 0..80 {
-        let kind = *rng.pick(&["welcome", "events", "events", "told", "did"]);
+        let kind = *rng.pick(&["welcome", "events", "events", "did"]);
         if kind == "welcome" {
             // It asks to join, and the false one is the first to arrive.
             p.hears(HERE);

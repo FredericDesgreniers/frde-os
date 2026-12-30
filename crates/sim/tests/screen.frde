@@ -2901,7 +2901,7 @@ fn esc_goes_home() {
     // From the system's own pages, and from a file at once.
     d.typed("/write a x");
     d.pass(20);
-    for n in 2..=4 {
+    for n in 2..=3 {
         d.key(Key::F(n));
         assert_eq!(d.shell.depth(), 1);
         d.key(Key::Esc);

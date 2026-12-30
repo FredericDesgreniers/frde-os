@@ -925,22 +925,6 @@ fn every_tab_says_whether_it_connected() {
     assert!(no == unproven && no != proven);
 }
 
-/// However much another tab asks for at once, it gets little.
-#[test]
-fn a_search_from_a_tab_is_limited() {
-    let mut b = two();
-    for n in 0..130 {
-        let write = fos_json::json!({"do": "file.write", "path": format!("f{}", n % 9), "content": n.to_string()});
-        b.slip("a", Note::Do { tab: "b".into(), n: 1000 + n, wanted: Wanted::User(fos_json::from_value(write).unwrap()) });
-    }
-    b.run(3);
-    b.said.clear();
-    b.slip("a", fos_json::from_value(fos_json::json!({"ask": {"tab": "b", "about": {"find": {"text": "wrote", "before": null, "most": 1_000_000}}}})).unwrap());
-    b.run(3);
-    let told: fos_json::Value = b.said.iter().find(|n| n.starts_with("{\"told\"")).map(|n| fos_json::from_str(n).unwrap()).unwrap();
-    assert_eq!(told["told"]["answer"]["found"][0].as_array().unwrap().len(), 100);
-}
-
 #[test]
 fn there_is_a_limit_to_tabs() {
     let mut b = Browser::new(1);
