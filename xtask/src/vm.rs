@@ -370,10 +370,60 @@ impl Machine {
         }
     }
 
+    /// Do this while the machine's processor stands still, as it does when the computer is busy with other things. The rest of
+    /// QEMU goes on. The processor does too after half a second, since what we do may wait for it.
+    pub fn while_held(&mut self, what: impl FnOnce(&mut Self)) {
+        extern "C" {
+            fn ptrace(request: u32, ...) -> i64;
+            fn waitpid(id: i32, status: *mut i32, options: i32) -> i32;
+        }
+        const SEIZE: u32 = 0x4206;
+        const INTERRUPT: u32 = 0x4207;
+        const ANY_THREAD: i32 = 0x4000_0000;
+        let cpus = self.qmp("query-cpus-fast", json!({}));
+        let id = cpus["return"][0]["thread-id"].as_i64().expect("the machine has a processor") as i32;
+        let (held, wait) = channel();
+        thread::scope(|s| {
+            s.spawn(move || {
+                // It goes on when the thread that stopped it ends, so also after a panic.
+                // SAFETY: neither touches our memory, and it's a thread of QEMU, not one of ours.
+                let stopped = unsafe {
+                    ptrace(SEIZE, id, 0usize, 0usize) == 0
+                        && ptrace(INTERRUPT, id, 0usize, 0usize) == 0
+                        && waitpid(id, std::ptr::null_mut(), ANY_THREAD) == id
+                };
+                assert!(stopped, "can't stop the processor: {}", std::io::Error::last_os_error());
+                held.send(()).unwrap();
+                thread::sleep(Duration::from_millis(500));
+            });
+            wait.recv().expect("the processor stands still");
+            what(self);
+        });
+    }
+
+    /// Hand this to the keyboard or the mouse, and wait until the machine took all of it. They only hold 16 bytes each, and
+    /// what comes on top of that is lost. So this has to fit, which one press of some keys or one movement does.
+    fn input(&mut self, events: Vec<Value>) {
+        self.qmp("input-send-event", json!({"events": events}));
+        let end = Instant::now() + STUCK;
+        loop {
+            // The state of their controller, which nothing changes by looking. The lowest bit says that a byte waits to be read.
+            let asked = self.qmp.as_ref().expect("machine is on").call("human-monitor-command", json!({"command-line": "i /b 0x64"}));
+            // It's gone if that was the last key of `/off`. Whoever expects more of it hears that it stopped.
+            let Ok(said) = asked else { return };
+            let state = said["return"].as_str().and_then(|s| s.trim().rsplit_once("0x")).and_then(|(_, n)| u8::from_str_radix(n, 16).ok());
+            if state.unwrap_or_else(|| panic!("QEMU doesn't tell the controller's state: {said}")) & 1 == 0 {
+                return;
+            }
+            assert!(Instant::now() < end, "the machine doesn't take what is typed");
+            thread::sleep(Duration::from_micros(200));
+        }
+    }
+
     pub fn keys(&mut self, names: &[&str]) {
-        let keys: Vec<_> = names.iter().map(|k| json!({"type": "qcode", "data": k})).collect();
-        self.qmp("send-key", json!({"keys": keys, "hold-time": 1}));
-        thread::sleep(Duration::from_millis(6));
+        let key = |name: &&str, down: bool| json!({"type": "key", "data": {"key": {"type": "qcode", "data": name}, "down": down}});
+        let down = names.iter().map(|k| key(k, true));
+        self.input(down.chain(names.iter().rev().map(|k| key(k, false))).collect());
     }
 
     pub fn type_line(&mut self, text: &str) {
@@ -402,7 +452,7 @@ impl Machine {
         for i in 0..10 {
             let part = |d: i32| d * (i + 1) / 10 - d * i / 10;
             let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
-            self.qmp("input-send-event", json!({"events": [axis("x", part(dx)), axis("y", part(dy))]}));
+            self.input(vec![axis("x", part(dx)), axis("y", part(dy))]);
             thread::sleep(Duration::from_millis(15));
         }
     }
@@ -416,13 +466,13 @@ impl Machine {
     pub fn move_and_press(&mut self, dx: i32, dy: i32) {
         let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
         let down = json!({"type": "btn", "data": {"button": "left", "down": true}});
-        self.qmp("input-send-event", json!({"events": [axis("x", dx), axis("y", dy), down]}));
+        self.input(vec![axis("x", dx), axis("y", dy), down]);
         thread::sleep(Duration::from_millis(40));
     }
 
     pub fn button(&mut self, down: bool) {
         let event = json!({"type": "btn", "data": {"button": "left", "down": down}});
-        self.qmp("input-send-event", json!({"events": [event]}));
+        self.input(vec![event]);
         thread::sleep(Duration::from_millis(40));
     }
 

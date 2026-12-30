@@ -1,4 +1,4 @@
-use crate::{diary::{self, Told}, system::{system_app, SYSTEM}, tour::Tour, types::*};
+use crate::{diary::{self, Told}, permits::Permits, system::{system_app, SYSTEM}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -645,6 +645,9 @@ pub struct State {
     pub versions: Option<Versions>,
     /// Someone asked for the newest one, and it isn't clear yet what comes of that.
     pub updating: bool,
+    /// Who can approve requests, and what waits for that.
+    #[json(default)]
+    pub permits: Permits,
     pub turns: BTreeMap<u64, Turn>,
     pub effects: BTreeMap<u64, Effect>,
     pub chat: VecDeque<ChatItem>,
@@ -712,6 +715,7 @@ impl Default for State {
             network: None,
             versions: None,
             updating: false,
+            permits: Permits::default(),
             turns: BTreeMap::new(),
             effects: BTreeMap::new(),
             chat: VecDeque::new(),
@@ -1418,6 +1422,10 @@ impl State {
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
             Body::VersionsChanged { versions, heard } => self.hear_of_versions(versions.clone(), *heard),
+            Body::PermissionAsked { permission } => self.permits.asked(permission, ev.at),
+            Body::PermissionGiven { id, .. } | Body::PermissionEnded { id } => self.permits.ended(id),
+            Body::PasskeyAdded { passkey } => self.permits.passkeys.push(passkey.clone()),
+            Body::PasskeyRemoved { id, .. } => self.permits.removed(id),
             Body::CommandRejected { reason, .. } => {
                 if matches!(ev.by, Actor::User | Actor::Press { .. } | Actor::View { .. }) {
                     self.say(Chat::Error, reason.clone());
@@ -2041,6 +2049,11 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
             _ => format!("runs version {}", v.now.name),
         },
         Body::VersionsChanged { versions: None, .. } => "versions are unknown".to_string(),
+        Body::PermissionAsked { permission } => format!("the person was asked: {}", clip(&permission.text)),
+        Body::PermissionGiven { .. } => "the person approved a request".to_string(),
+        Body::PermissionEnded { .. } => "a request for approval ended without one".to_string(),
+        Body::PasskeyAdded { passkey } => format!("passkey {} added", clip(&passkey.name)),
+        Body::PasskeyRemoved { name, .. } => format!("passkey {} removed", clip(name)),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
         Body::EffectRequested { id, effect, of, .. } => {
             let kind = match effect {

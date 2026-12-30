@@ -1,0 +1,208 @@
+//! What only the person can allow. They do it with a passkey, because an agent can give every
+//! command that a person can, but it can't sign. So it doesn't matter who hands in an approval.
+//! Only `passkey.add` isn't for agents, or one could sign with a passkey of its own.
+//!
+//! The passkey signs the hash of the whole permission, also of its words. So nobody can show one
+//! thing and have another approved. See `docs/permissions.md`.
+use crate::types::Actor;
+use alloc::{format, string::{String, ToString}, vec::Vec};
+use fos_app::{base64, unbase64};
+use fos_json::{FromJson, ToJson, Value};
+
+/// How long a question waits for its answer.
+const ASKED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// Questions that wait for each asker, and for all of them.
+const ASKER_WAITS: usize = 5;
+const ALL_WAIT: usize = 20;
+const MOST_PASSKEYS: usize = 20;
+const MAX_NAME: usize = 60;
+/// Of what a passkey gives. A few hundred is usual.
+const MAX_PART: usize = 4000;
+/// The person was there, and showed that it's them: with a finger, their face or a PIN.
+const THERE_AND_KNOWN: u8 = 0b101;
+
+/// Cryptography comes from whoever runs the system, since there is none here.
+#[derive(Clone, Copy)]
+pub struct Checks {
+    /// SHA-256.
+    pub hash: fn(&[u8]) -> [u8; 32],
+    pub is_key: fn(&[u8]) -> bool,
+    /// Whether the owner of this key signed this, with this signature.
+    pub signed: fn(&[u8], &[u8], &[u8]) -> bool,
+}
+
+/// One of the person's devices that can approve. Its secret never leaves it.
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(deny_unknown_fields)]
+pub struct Passkey {
+    pub id: String,
+    /// The public key, as browsers give it.
+    pub key: String,
+    /// The address of the page that it was made on, without a port. It works nowhere else.
+    pub site: String,
+    /// What people call the device.
+    pub name: String,
+}
+
+/// What someone wants to be allowed.
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(tag = "kind")]
+pub enum What {
+    #[json(rename = "passkey.add")]
+    PasskeyAdd { passkey: Passkey },
+    #[json(rename = "passkey.remove")]
+    PasskeyRemove { id: String, name: String },
+}
+
+/// A question, and what is signed if the answer is yes.
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct Permission {
+    pub id: String,
+    pub asker: String,
+    pub what: What,
+    /// Milliseconds since 1970. After that it's worth nothing.
+    pub until: u64,
+    /// What the person reads. It's made here, never by who asks.
+    pub text: String,
+}
+
+/// What a passkey answers: all of it as it came, in base64.
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+#[json(deny_unknown_fields)]
+pub struct Proof {
+    pub passkey: String,
+    pub client: String,
+    pub auth: String,
+    pub signature: String,
+}
+
+/// Going back in history leaves this alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct Permits {
+    pub passkeys: Vec<Passkey>,
+    pub waiting: Vec<Permission>,
+}
+
+impl What {
+    fn text(&self) -> String {
+        match self {
+            What::PasskeyAdd { passkey } => format!("Let \"{}\" approve requests too, on {}", passkey.name, passkey.site),
+            What::PasskeyRemove { name, .. } => format!("No longer let \"{name}\" approve requests"),
+        }
+    }
+}
+
+impl Permission {
+    /// All of it as one text. The passkey signs the hash of this, so whoever shows the question reads it from here.
+    pub fn whole(&self) -> String {
+        fos_json::to_value(self).to_string()
+    }
+    /// What the passkey has to sign, in the letters that it uses.
+    pub fn challenge(&self, checks: &Checks) -> String {
+        for_web(&(checks.hash)(self.whole().as_bytes()))
+    }
+}
+
+fn for_web(bytes: &[u8]) -> String {
+    base64(bytes).trim_end_matches('=').replace('+', "-").replace('/', "_")
+}
+fn part(s: &str) -> Option<Vec<u8>> {
+    if s.len() > MAX_PART { None } else { unbase64(s) }
+}
+/// Letters of any language, and little else: some characters can't be seen, or turn around what comes after them.
+fn plain(c: char) -> bool {
+    c.is_alphanumeric() || " '’()-_.,+&".contains(c)
+}
+fn asker(by: &Actor) -> String {
+    match by {
+        Actor::User => "you".into(),
+        Actor::Agent { .. } => "the agent".into(),
+        Actor::Press { view } | Actor::View { name: view } => format!("the app {}", view.chars().map(|c| if plain(c) { c } else { '?' }).collect::<String>()),
+        Actor::System => "the system".into(),
+    }
+}
+fn fits(rule: bool, why: &str) -> Result<(), String> {
+    if rule { Ok(()) } else { Err(why.into()) }
+}
+
+impl Passkey {
+    fn check(&self, checks: &Checks) -> Result<(), String> {
+        let id = !self.id.is_empty() && self.id.len() <= 1500 && self.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b));
+        let key = part(&self.key).is_some_and(|k| (checks.is_key)(&k));
+        let site = !self.site.is_empty() && self.site.len() <= 253 && self.site.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b));
+        let name = !self.name.trim().is_empty() && self.name.len() <= MAX_NAME && self.name.chars().all(plain);
+        fits(id && key && site && name, "that isn't a passkey that can be used here")
+    }
+
+    /// Whether it approved what has this challenge, on a page of its own site.
+    fn approved(&self, challenge: &str, proof: &Proof, checks: &Checks) -> bool {
+        let (Some(key), Some(client), Some(auth), Some(signature)) = (part(&self.key), part(&proof.client), part(&proof.auth), part(&proof.signature)) else { return false };
+        let Ok(said) = fos_json::from_slice::<Value>(&client) else { return false };
+        // A page inside of someone else's page could be made to look like something else.
+        let own = said["type"] == "webauthn.get" && said["challenge"] == challenge && said["crossOrigin"] != true && said["topOrigin"].is_null();
+        let page = said["origin"].as_str().is_some_and(|o| self.is_from(o));
+        let there = auth.len() >= 37 && auth[..32] == (checks.hash)(self.site.as_bytes()) && auth[32] & THERE_AND_KNOWN == THERE_AND_KNOWN;
+        let all = [&auth[..], &(checks.hash)(&client)[..]].concat();
+        own && page && there && (checks.signed)(&key, &all, &signature)
+    }
+
+    /// The same site, on any port. Browsers treat this computer itself as safe without encryption.
+    fn is_from(&self, origin: &str) -> bool {
+        let plain = origin.strip_prefix("http://").filter(|_| self.site == "localhost");
+        let rest = origin.strip_prefix("https://").or(plain).and_then(|o| o.strip_prefix(self.site.as_str()));
+        rest.is_some_and(|r| r.is_empty() || r.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+    }
+}
+
+impl Permits {
+    /// Those that can still be answered.
+    pub fn open(&self, now: u64) -> impl Iterator<Item = &Permission> {
+        self.waiting.iter().filter(move |p| now < p.until)
+    }
+
+    /// Whether this passkey can be added. The first one counts at once, and the others need one that is there.
+    pub(crate) fn check_new(&self, new: &Passkey, checks: &Checks) -> Result<(), String> {
+        new.check(checks)?;
+        fits(self.passkeys.iter().all(|p| p.id != new.id), "that passkey is here already")?;
+        fits(self.passkeys.len() < MOST_PASSKEYS, "there are too many passkeys already")
+    }
+
+    pub(crate) fn removal(&self, id: &str) -> Result<What, String> {
+        let known = self.passkeys.iter().find(|p| p.id == id).ok_or("there is no such passkey")?;
+        // Without any, the next one would count at once, whoever makes it.
+        fits(self.passkeys.len() > 1, "that is the only passkey, so add another one first")?;
+        Ok(What::PasskeyRemove { id: known.id.clone(), name: known.name.clone() })
+    }
+
+    /// A question for the person. `event` is the number that it will have, which no other ever has.
+    pub(crate) fn question(&self, by: &Actor, what: What, now: u64, event: u64, checks: &Checks) -> Result<Permission, String> {
+        fits(!self.passkeys.is_empty(), "nobody can approve anything here yet: add a passkey first")?;
+        let asker = asker(by);
+        fits(self.open(now).all(|p| p.what != what), "that waits for an answer already")?;
+        let its = self.open(now).filter(|p| p.asker == asker).count();
+        fits(its < ASKER_WAITS && self.open(now).count() < ALL_WAIT, "too many questions wait for an answer already")?;
+        let mut p = Permission { id: String::new(), asker, text: what.text(), what, until: now.saturating_add(ASKED_MS) };
+        let said = format!("{event} {now} {}", fos_json::to_value(&p));
+        p.id = for_web(&(checks.hash)(said.as_bytes()));
+        Ok(p)
+    }
+
+    /// The question that this answers with yes, if it really is the person who says so.
+    pub(crate) fn approved(&self, id: &str, proof: &Proof, now: u64, checks: &Checks) -> Result<&Permission, String> {
+        let p = self.open(now).find(|p| p.id == id).ok_or("nothing with that id waits for an answer")?;
+        let key = self.passkeys.iter().find(|k| k.id == proof.passkey).ok_or("that passkey isn't known here")?;
+        fits(key.approved(&p.challenge(checks), proof, checks), "that isn't an approval of this")?;
+        Ok(p)
+    }
+
+    pub(crate) fn asked(&mut self, p: &Permission, now: u64) {
+        self.waiting.retain(|p| p.until > now);
+        self.waiting.push(p.clone());
+    }
+    pub(crate) fn ended(&mut self, id: &str) {
+        self.waiting.retain(|p| p.id != id);
+    }
+    pub(crate) fn removed(&mut self, id: &str) {
+        self.passkeys.retain(|p| p.id != id);
+    }
+}

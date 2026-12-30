@@ -3,7 +3,8 @@ use frde_lives::Whole;
 use crate::{
     ast::{self, BinOp, Expr, ExprKind, GArg, Lit, Name, PatKind, Stmt, L},
     defs::*,
-    infer::{as_ctor, ctor, risky_fn, show_pred, Closure, From, Has, Infer, Var, CLOSURES},
+    noted,
+    infer::{as_ctor, ctor, risky_fn, show_pred, From, Has, Infer, Var, CLOSURES},
     lives, mac,
     mir::Said,
     parse::Parser,
@@ -53,8 +54,6 @@ pub struct Check<'a> {
     me: Option<Ty>,
     /// The lifetimes that can be named in it. Nobody looks at those in a number.
     lives: Option<&'static [Sym]>,
-    /// Which body this is of, if it has a name.
-    whole: Option<Whole>,
     locals: Vec<Local>,
     names: Vec<(Sym, u32, u32)>,
     labels: Vec<Label>,
@@ -124,12 +123,14 @@ pub struct Hidden {
 }
 
 pub fn check_fn(f: u32) -> Option<Checked> {
+    noted::during(Some(Whole::Fn(f)), || check_fn_(f))
+}
+fn check_fn_(f: u32) -> Option<Checked> {
     let it = func(f);
     let s = sig(f);
     let body = it.ast.body?;
     let mut c = Check::new(it.module, &s.generics, it.owner, s.preds.clone());
     c.lives = Some(&lives::sig(f).bounds.lives);
-    c.whole = Some(Whole::Fn(f));
     let at = it.name.span;
     let mut hidden = vec![];
     // What it hides is found out like any other type that isn't written.
@@ -169,6 +170,9 @@ pub fn check_fn(f: u32) -> Option<Checked> {
     Some(c.done(params, ret, body))
 }
 pub fn check_const(n: u32) -> Option<Checked> {
+    noted::during(Some(Whole::Const(n)), || check_const_(n))
+}
+fn check_const_(n: u32) -> Option<Checked> {
     let it = konst(n);
     let env = match it.owner {
         Owner::Impl(i) => impl_preds(i).clone(),
@@ -177,7 +181,6 @@ pub fn check_const(n: u32) -> Option<Checked> {
     };
     let mut c = Check::new(it.module, &it.generics, it.owner, env);
     c.lives = Some(lives::owner_lives(it.owner));
-    c.whole = Some(Whole::Const(n));
     let ty = c.cx.normal(const_ty(n), it.name.span);
     c.ret = ty;
     let body = c.coerce_to(it.ast.value?.expr, ty);
@@ -186,6 +189,9 @@ pub fn check_const(n: u32) -> Option<Checked> {
 }
 /// An expression on its own, such as the length of an array.
 pub fn check_expr(s: &Scope, e: L<Expr>, ty: Ty) -> Checked {
+    noted::during(None, || check_expr_(s, e, ty))
+}
+fn check_expr_(s: &Scope, e: L<Expr>, ty: Ty) -> Checked {
     let mut c = Check::new(s.module, s.generics, Owner::None, vec![]);
     c.me = s.me;
     c.ret = ty;
@@ -202,7 +208,6 @@ impl<'a> Check<'a> {
         let me = Scope::of(module, generics, owner).me;
         Check {
             cx, module, generics, owner, me, lives: None,
-            whole: None,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
             ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0), sizes: vec![], ints: vec![],
         }
@@ -2320,7 +2325,7 @@ impl<'a> Check<'a> {
             }
         }
         let params = params.filter(|p| p.len() == c.params.len());
-        let id = CLOSURES.add(Closure { at, of: self.whole, sig: OnceLock::new(), kind: OnceLock::new(), holds: OnceLock::new() });
+        let id = noted::next_closure(at);
         self.closures.push(ClosureBody { id, params: vec![], ret: Ty::unit(), said: vec![], body: self.unit(at), moves: c.moves, around: self.in_closure, span: at });
         let n = self.closures.len();
         let around = std::mem::replace(&mut self.in_closure, n as u32);

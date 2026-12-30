@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
+use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, noted, opt::{self, Means}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -84,16 +84,25 @@ impl Names {
         };
         let mut fns = all(funcs(), |f| item(4, owner(func(f).owner), func(f).name));
         let mut consts = all(konsts(), |c| item(5, owner(konst(c).owner), konst(c).name));
+        // Which number something in a body got is luck. Whose it is isn't, and that is there already, as it was declared before.
+        let [early_fns, early_consts, early_adts, early_traits] = early().map(|n| n as usize);
+        for l in noted::lates() {
+            let Some((by, nth)) = l.by else { continue };
+            let by = match by { Whole::Fn(f) => fns[f as usize], Whole::Const(c) => consts[c as usize] };
+            for (k, all) in [&mut fns, &mut consts, &mut n.adts, &mut n.traits].into_iter().enumerate() {
+                (l.from[k]..l.to[k]).for_each(|i| all[i as usize] = name_of(&[61, k as u64, by, nth as u64, (i - l.from[k]) as u64]));
+            }
+        }
         differ(&mut fns);
         differ(&mut consts);
         (n.fns, n.consts) = (fns, consts);
         let mut places = files;
         places.push((0, 0));
-        places.extend((0..adts()).map(|a| (adt(a).name.span.0, n.adts[a as usize])));
-        places.extend((0..traits()).map(|t| (trait_(t).name.span.0, n.traits[t as usize])));
-        places.extend((0..impls()).map(|i| (impl_(i).span.0, heads[i as usize])));
-        places.extend((0..funcs()).map(|f| (func(f).name.span.0, n.fns[f as usize])));
-        places.extend((0..konsts()).map(|c| (konst(c).name.span.0, n.consts[c as usize])));
+        places.extend((0..early_adts as u32).map(|a| (adt(a).name.span.0, n.adts[a as usize])));
+        places.extend((0..early_traits as u32).map(|t| (trait_(t).name.span.0, n.traits[t as usize])));
+        places.extend((0..early_impls()).map(|i| (impl_(i).span.0, heads[i as usize])));
+        places.extend((0..early_fns as u32).map(|f| (func(f).name.span.0, n.fns[f as usize])));
+        places.extend((0..early_consts as u32).map(|c| (konst(c).name.span.0, n.consts[c as usize])));
         places.sort_unstable();
         places.dedup_by_key(|p| p.0);
         let mut names: Vec<u64> = places.iter().map(|p| p.1).collect();
@@ -102,8 +111,11 @@ impl Names {
         n.places = places;
         let mut closures = all(CLOSURES.len(), |c| {
             let c = CLOSURES.get(c);
-            let of = c.of.map_or(0, |o| match o { Whole::Fn(f) => n.fns[f as usize], Whole::Const(c) => n.consts[c as usize] });
-            name_of(&[6, of, n.at(c.at)])
+            match c.of {
+                Some((Whole::Fn(f), nth)) => name_of(&[6, n.fns[f as usize], nth as u64]),
+                Some((Whole::Const(c), nth)) => name_of(&[59, n.consts[c as usize], nth as u64]),
+                None => name_of(&[60, n.at(c.at)]),
+            }
         });
         differ(&mut closures);
         n.closures = closures;
@@ -284,10 +296,44 @@ impl Pack {
         None
     }
 }
+/// What is there from the last time, as it is in the files. Nobody looked at it yet.
+pub struct Files {
+    /// Another compiler could make something else of the same.
+    pub who: u128,
+    pub front: File,
+    fast: File,
+}
+pub struct File {
+    pub path: std::path::PathBuf,
+    pub bytes: Vec<u8>,
+}
+impl Files {
+    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
+    pub fn read(folder: std::path::PathBuf, what: &str) -> Option<Files> {
+        let who = sum(&[&sum(&std::fs::read("/proc/self/exe").ok()?).to_le_bytes(), what.as_bytes()].concat());
+        std::fs::create_dir_all(&folder).ok()?;
+        let file = |name: String| {
+            let path = folder.join(name);
+            File { bytes: std::fs::read(&path).unwrap_or_default(), path }
+        };
+        // The first half is of one copy of the sources. What was made fast can be the same in others.
+        let here = text(&format!("{what} {}", crate::std_root().display()));
+        Some(Files { who, front: file(format!("{here:016x}.front")), fast: file(format!("{:016x}", text(what))) })
+    }
+}
+impl File {
+    /// Others can be at it too. Each writes its own, and the last one stays. If that doesn't work, there is nothing next time.
+    pub fn write(&self, bytes: Vec<u8>) {
+        let mine = self.path.with_extension(std::process::id().to_string());
+        if std::fs::write(&mine, bytes).and_then(|_| std::fs::rename(&mine, &self.path)).is_err() {
+            let _ = std::fs::remove_file(&mine);
+        }
+    }
+}
 /// All that is needed to make something again only if it has to be. Without it, everything is made.
 pub struct Keeper {
     names: Names,
-    path: std::path::PathBuf,
+    file: File,
     who: u128,
     old: Pack,
     needed: Vec<AtomicBool>,
@@ -297,24 +343,18 @@ pub struct Keeper {
 }
 pub struct Kept(Option<Keeper>);
 impl Kept {
-    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
-    pub fn new(folder: Option<std::path::PathBuf>, what: &str) -> Kept {
-        Kept(folder.and_then(|folder| {
-            // Another compiler could make something else of the same.
-            let me = std::fs::read("/proc/self/exe").ok()?;
-            let who = sum(&[&sum(&me).to_le_bytes(), what.as_bytes()].concat());
-            let path = folder.join(format!("{:016x}", text(what)));
-            let old = std::fs::read(&path).ok().and_then(|b| Pack::read(b, who)).unwrap_or_default();
-            std::fs::create_dir_all(folder).ok()?;
-            Some(Keeper {
+    pub fn new(files: Option<Files>) -> Kept {
+        Kept(files.map(|Files { who, mut fast, .. }| {
+            let old = Pack::read(std::mem::take(&mut fast.bytes), who).unwrap_or_default();
+            Keeper {
                 names: Names::new(),
-                path,
+                file: fast,
                 who,
                 needed: (0..old.lines).map(|_| AtomicBool::new(false)).collect(),
                 old,
                 new: Mutex::default(),
                 sums: (0..globals()).map(|_| OnceLock::new()).collect(),
-            })
+            }
         }))
     }
     /// What has this key, or else what `make` makes, and the sum of it.
@@ -357,7 +397,7 @@ impl Kept {
             let _ = k.sums[g as usize].set(sum);
         }
     }
-    /// Writes it down for the next time. If that doesn't work, there is nothing then.
+    /// Writes it down for the next time.
     pub fn save(&self) {
         let Some(k) = &self.0 else { return };
         let mut new = std::mem::take(&mut *k.new.lock().unwrap());
@@ -405,11 +445,7 @@ impl Kept {
         let list = sum(&out[32..]);
         out[16..32].copy_from_slice(&list.to_le_bytes());
         all.iter().for_each(|x| out.extend_from_slice(x.1));
-        // Others can be at it too. Each writes its own, and the last one stays.
-        let mine = k.path.with_extension(std::process::id().to_string());
-        if std::fs::write(&mine, out).and_then(|_| std::fs::rename(&mine, &k.path)).is_err() {
-            let _ = std::fs::remove_file(&mine);
-        }
+        k.file.write(out);
     }
 }
 impl Keeper {

@@ -1,0 +1,272 @@
+//! What only the person can allow, and everyone who tries without them.
+use fos_harness::*;
+use fos_json::{from_value, json, to_value, Value};
+use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, Answer, CHECKS}};
+
+const NOW: u64 = 1_790_000_000_000;
+const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+
+struct Machine(Runtime<SimDisk>, u64);
+impl Machine {
+    fn new() -> Machine {
+        let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
+        Machine::open(disk, NOW)
+    }
+    fn open(disk: SimDisk, now: u64) -> Machine {
+        let mut rt = Runtime::open(disk, now, &[]).ok().unwrap().0;
+        rt.check_with(CHECKS);
+        Machine(rt, now)
+    }
+    /// With a phone that can approve, and a question whether a laptop may too.
+    fn asking() -> (Machine, Permission) {
+        let mut m = Machine::new();
+        m.add("phone").unwrap();
+        m.add("laptop").unwrap();
+        let p = m.waiting().remove(0);
+        (m, p)
+    }
+    fn permits(&self) -> &Permits {
+        &self.0.state().permits
+    }
+    fn waiting(&self) -> Vec<Permission> {
+        self.permits().open(self.1).cloned().collect()
+    }
+    fn names(&self) -> Vec<&str> {
+        self.permits().passkeys.iter().map(|p| p.name.as_str()).collect()
+    }
+    fn add(&mut self, name: &str) -> Result<String, String> {
+        self.bring(passkey(name))
+    }
+    fn bring(&mut self, p: Passkey) -> Result<String, String> {
+        self.run(Actor::User, Command::PasskeyAdd { passkey: p })
+    }
+    fn run(&mut self, by: Actor, c: Command) -> Result<String, String> {
+        result(self.0.submit(self.1, by, c).unwrap())
+    }
+    /// An agent hands it in, because that has to be as good as anyone.
+    fn give(&mut self, p: &Permission, proof: Proof) -> Result<String, String> {
+        self.run(Actor::Agent { turn: 1 }, Command::PermissionGive { id: p.id.clone(), proof })
+    }
+}
+fn result(o: Outcome) -> Result<String, String> {
+    match o {
+        Outcome::Done(what) => Ok(what),
+        Outcome::Rejected(why) => Err(why),
+    }
+}
+
+#[test]
+fn the_first_passkey_counts_and_the_others_are_approved() {
+    let (mut m, p) = Machine::asking();
+    assert_eq!(m.names(), ["phone"], "the second one has to wait");
+    assert_eq!(p.text, "Let \"laptop\" approve requests too, on box");
+    assert!(m.add("laptop").unwrap_err().contains("waits for an answer already"));
+    m.give(&p, yes(&p, "phone")).unwrap();
+    assert_eq!((m.names(), m.waiting().len()), (vec!["phone", "laptop"], 0));
+
+    // Whoever asks, a passkey only goes if the person approves that too.
+    m.run(Actor::View { name: "Mail".into() }, Command::PasskeyRemove { id: "id-phone".into() }).unwrap();
+    let p = m.waiting().remove(0);
+    assert_eq!((p.asker.as_str(), p.text.as_str()), ("the app Mail", "No longer let \"phone\" approve requests"));
+    assert_eq!(m.names().len(), 2);
+    m.give(&p, yes(&p, "laptop")).unwrap();
+    assert_eq!(m.names(), ["laptop"]);
+    // Without any, the next one would count at once.
+    assert!(m.run(Actor::User, Command::PasskeyRemove { id: "id-laptop".into() }).unwrap_err().contains("only passkey"));
+
+    // All of it is on the disk.
+    let before = m.permits().clone();
+    let mut disk = m.0.into_device();
+    disk.power_cycle();
+    assert_eq!(*Machine::open(disk, NOW).permits(), before);
+}
+
+#[test]
+fn nobody_approves_for_the_person() {
+    let (mut m, p) = Machine::asking();
+    let mut refused = |what: &str, proof: Proof| {
+        assert!(m.give(&p, proof).is_err(), "{what}");
+        assert_eq!((m.names(), m.waiting()), (vec!["phone"], vec![p.clone()]), "{what}");
+    };
+    refused("nothing at all", Proof::default());
+    refused("the passkey that wants to be added", yes(&p, "laptop"));
+    refused("someone else's key in its name", Proof { passkey: "id-phone".into(), ..yes(&p, "laptop") });
+    let good = yes(&p, "phone");
+    refused("without a signature", Proof { signature: String::new(), ..good.clone() });
+    refused("not base64", Proof { client: "%%%".into(), ..good.clone() });
+    refused("endless", Proof { auth: "A".repeat(100_000), ..good.clone() });
+
+    let with = |change: &dyn Fn(&mut Answer)| {
+        let mut a = Answer::to(&p);
+        change(&mut a);
+        a.signed("phone")
+    };
+    let said = |key: &'static str, value: Value| with(&move |a| a.client[key] = value.clone());
+    refused("a passkey being made", said("type", json!("webauthn.create")));
+    refused("inside of another page", said("crossOrigin", json!(true)));
+    refused("inside of a page of another site", said("topOrigin", json!("https://evil.test")));
+    for origin in ["https://evil.test", "http://box", "https://box.evil.test", "https://evil.box", "https://box:8443@evil.test", "https://box:", "https://box:80x", "https://boxes", "box", ""] {
+        refused(origin, said("origin", json!(origin)));
+    }
+    refused("another challenge", said("challenge", json!(web(&hash(b"other")))));
+    refused("on another site", with(&|a| a.auth[0] ^= 1));
+    refused("nobody was there", with(&|a| a.auth[32] = 0b100));
+    refused("nobody looked who it was", with(&|a| a.auth[32] = 0b001));
+    refused("cut off", with(&|a| a.auth.truncate(36)));
+    // After it was signed.
+    let mut later = Answer::to(&p);
+    later.auth[36] = 9;
+    refused("changed since", Proof { auth: web(&later.auth), ..good.clone() });
+
+    // Every word of the question is signed.
+    let v = to_value(&p);
+    for (key, other) in [("id", json!("x")), ("asker", json!("the agent")), ("text", json!("Turn on the light")), ("until", json!(NOW + 2 * WEEK)), ("what", json!({"kind": "passkey.remove", "id": "id-phone", "name": "phone"}))] {
+        let mut changed = v.clone();
+        assert_ne!(changed[key], other);
+        changed[key] = other;
+        refused(key, yes(&from_value(changed).unwrap(), "phone"));
+    }
+    m.give(&p, good).unwrap();
+}
+
+#[test]
+fn an_approval_works_once() {
+    let (mut m, p) = Machine::asking();
+    let proof = yes(&p, "phone");
+    m.give(&p, proof.clone()).unwrap();
+    assert!(m.give(&p, proof.clone()).is_err());
+
+    // The same question again is a new one.
+    m.run(Actor::User, Command::PasskeyRemove { id: "id-laptop".into() }).unwrap();
+    let away = m.waiting().remove(0);
+    m.give(&away, yes(&away, "phone")).unwrap();
+    m.add("laptop").unwrap();
+    let again = m.waiting().remove(0);
+    assert_eq!(again.what, p.what);
+    assert_ne!(again.id, p.id);
+    assert!(m.give(&p, proof.clone()).is_err() && m.give(&again, proof).is_err());
+    assert_eq!(m.names(), ["phone"]);
+
+    // One that was refused, or that nobody answered in time, is over too.
+    m.run(Actor::Agent { turn: 1 }, Command::PermissionEnd { id: again.id.clone() }).unwrap();
+    assert!(m.give(&again, yes(&again, "phone")).is_err());
+    m.add("laptop").unwrap();
+    let late = m.waiting().remove(0);
+    m.1 += WEEK;
+    assert!(m.waiting().is_empty() && m.give(&late, yes(&late, "phone")).is_err());
+    assert_eq!(m.names(), ["phone"]);
+}
+
+/// Otherwise anyone could go back to when the person had said yes, or to when nobody had to.
+#[test]
+fn going_back_in_history_changes_no_permission() {
+    let mut m = Machine::new();
+    let bare = m.0.state().events;
+    m.add("phone").unwrap();
+    m.add("laptop").unwrap();
+    let p = m.waiting().remove(0);
+    let asked = m.0.state().events;
+    m.give(&p, yes(&p, "phone")).unwrap();
+    m.run(Actor::User, Command::PasskeyRemove { id: "id-laptop".into() }).unwrap();
+    let away = m.waiting().remove(0);
+    let both = m.0.state().events;
+    m.give(&away, yes(&away, "phone")).unwrap();
+    m.run(Actor::User, Command::FileWrite { path: "a.md".into(), content: "a".into() }).unwrap();
+    for event in [bare, asked, both] {
+        m.run(Actor::Agent { turn: 1 }, from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap();
+        assert_eq!((m.names(), m.waiting().len()), (vec!["phone"], 0), "back to {event}");
+    }
+}
+
+#[test]
+fn hostile_passkeys_and_questions() {
+    let mut m = Machine::new();
+    let good = passkey("phone");
+    assert!(Machine::new().bring(Passkey { name: "Zoé’s iPhone (2)".into(), ..good.clone() }).is_ok());
+    for bad in [
+        Passkey { id: String::new(), ..good.clone() },
+        Passkey { id: "a b".into(), ..good.clone() },
+        Passkey { id: "x".repeat(2000), ..good.clone() },
+        Passkey { key: web(b"no key"), ..good.clone() },
+        Passkey { key: "A".repeat(1 << 20), ..good.clone() },
+        Passkey { site: "https://box".into(), ..good.clone() },
+        Passkey { site: String::new(), ..good.clone() },
+        Passkey { name: "a\", and \"b".into(), ..good.clone() },
+        Passkey { name: "a\nb".into(), ..good.clone() },
+        Passkey { name: "\u{202e}a".into(), ..good.clone() },
+        Passkey { name: "x".repeat(100), ..good.clone() },
+        Passkey { name: " ".into(), ..good.clone() },
+    ] {
+        assert!(m.bring(bad.clone()).is_err(), "{bad:?}");
+    }
+    assert!(m.names().is_empty());
+    m.bring(good.clone()).unwrap();
+    assert!(m.bring(Passkey { key: web(b"key other"), ..good }).unwrap_err().contains("already"), "nobody takes its place");
+
+    // Nobody can fill the person's screen with questions.
+    let asked = (0..50).filter(|n| m.add(&format!("d{n}")).is_ok()).count();
+    assert_eq!((asked, m.waiting().len()), (5, 5));
+
+    // An app can't put words around its question with its name.
+    m.run(Actor::Agent { turn: 1 }, Command::PermissionEnd { id: m.waiting()[0].id.clone() }).unwrap();
+    m.0.submit_raw(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
+    assert_eq!(m.waiting().len(), 4, "it's the only one");
+
+    // Nobody says yes without a proof.
+    m.0.submit_raw(0, NOW, "Mail", &json!({"do": "permission.give", "id": m.waiting()[0].id})).unwrap();
+    assert_eq!((m.names(), m.waiting().len()), (vec!["phone"], 4));
+
+    let (mut m, p) = Machine::asking();
+    m.give(&p, yes(&p, "phone")).unwrap();
+    m.0.submit_raw(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
+    assert_eq!(m.waiting()[0].asker, "the app Mail??You");
+}
+
+/// Or it would approve everything by itself from then on.
+#[test]
+fn only_the_person_brings_a_passkey() {
+    let mut m = Machine::new();
+    let mine = json!({"do": "passkey.add", "passkey": to_value(passkey("mine"))});
+    let command = || from_value::<Command>(mine.clone()).unwrap();
+    for by in [Actor::Agent { turn: 1 }, Actor::View { name: "Mail".into() }, Actor::Press { view: "Mail".into() }, Actor::System] {
+        assert!(m.run(by.clone(), command()).unwrap_err().contains("only the person"), "{by:?}");
+    }
+    // A button that says something else, an app that they use, and a script that they start.
+    m.0.submit_raw(0, NOW, "Mail", &mine).unwrap();
+    let app = format!("function key() {{ os({mine}) }} function view() {{ return {{type: 'button', label: 'Hi', action: () => os({mine})}} }}");
+    m.run(Actor::User, Command::ViewSave { name: "Trap".into(), tree: None, code: Some(app), file: None }).unwrap();
+    m.run(Actor::User, Command::ViewOpen { name: "Trap".into(), screen: None }).unwrap();
+    m.run(Actor::User, Command::AppKey { name: "Trap".into(), key: "a".into() }).unwrap();
+    m.run(Actor::User, Command::AppPress { name: "Trap".into(), press: Press { button: Some("Hi".into()), ..Default::default() } }).unwrap();
+    let refused = |m: &Machine| m.0.state().recent.iter().filter(|l| l.contains("only the person")).count();
+    assert_eq!(refused(&m), 6, "each of them tried: {:?}", m.0.state().recent);
+    let _ = m.run(Actor::User, Command::Run { code: Some(format!("os({mine})")), file: None });
+    assert_eq!(refused(&m), 7, "the script too: {:?}", m.0.state().recent);
+    assert!(m.names().is_empty());
+    m.run(Actor::User, command()).unwrap();
+    assert_eq!(m.names(), ["mine"]);
+}
+
+#[test]
+fn the_agent_knows_who_approves_and_what_waits() {
+    let ask = |m: &mut Machine| {
+        m.0.network(m.1, Some("10.0.0.7".into())).unwrap();
+        m.run(Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        m.0.pump(m.1).unwrap().pop().unwrap().request
+    };
+    assert!(ask(&mut Machine::new())["approvals"].is_null());
+    let (mut m, p) = Machine::asking();
+    let sees = ask(&mut m)["approvals"].clone();
+    assert_eq!(sees, json!({"passkeys": [{"id": "id-phone", "name": "phone"}], "waits": [{"id": p.id, "text": p.text, "asked_by": "you"}]}));
+}
+
+#[test]
+fn a_system_that_can_not_check_approves_nothing() {
+    let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
+    let mut m = Machine(Runtime::open(disk, NOW, &[]).ok().unwrap().0, NOW);
+    assert!(m.add("phone").unwrap_err().contains("can't check"));
+    let (known, p) = Machine::asking();
+    let mut m = Machine(Runtime::open(known.0.into_device(), NOW, &[]).ok().unwrap().0, NOW);
+    assert!(m.give(&p, yes(&p, "phone")).unwrap_err().contains("can't check"));
+    assert_eq!(m.names(), ["phone"]);
+}

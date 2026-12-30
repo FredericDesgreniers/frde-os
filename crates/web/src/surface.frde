@@ -2,7 +2,7 @@
 //! the machine is here or in another tab, because it only needs the state.
 use crate::{key, sites::{self, Fetches}, Event};
 use fos_effects::{Carrier, STREETS};
-use fos_harness::State;
+use fos_harness::{Command, State};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
 use fos_ui::{gpu::{Gpu, LONGEST}, Canvas, Fonts, Rect, TileId};
@@ -70,7 +70,7 @@ pub struct Surface {
 
 fn shell(screen: u64, state: &State, demo: bool) -> Shell {
     if !demo {
-        return Shell::on(screen, state);
+        return Shell::on(screen, state).approving();
     }
     let Model { name, maker, id } = fos_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
     Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits(), about: ABOUT })
@@ -225,6 +225,10 @@ impl Surface {
                 self.shell.stand(n, &said, state);
                 // They came from somewhere else, so where the next key leads is news to them, even if we were there.
                 (self.words, self.unread) = (vec![], true);
+            }
+            Event::Approvals(c) => {
+                let fine = matches!(c, Command::PasskeyAdd { .. } | Command::PasskeyRemove { .. } | Command::PermissionGive { .. } | Command::PermissionEnd { .. });
+                return (fine && !self.demo).then_some(Intent::User(c));
             }
             Event::Choose(n, said) => return self.shell.choose(n, &said, state),
             Event::Drag(x, y) => {

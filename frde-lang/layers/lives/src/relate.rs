@@ -123,9 +123,25 @@ impl Found {
         self.needs.iter().any(|e| is.iter().any(|l| is_in(*l, &[e.0, e.1])) && !self.is_same(c, e))
     }
 }
-pub static CLOSED: Memo<u32, &'static Closed> = Memo::new();
+thread_local! {
+    /// Those in the body that is checked. Nobody else needs them, and another thread can be at the same body: it mustn't see
+    /// those of which not all is known yet.
+    static CLOSED: std::cell::RefCell<Map<u32, &'static Closed>> = std::cell::RefCell::default();
+}
+/// Checks a body. It can be in the middle of another one that needs it.
+pub fn alone(check: impl FnOnce()) {
+    let was = CLOSED.take();
+    check();
+    CLOSED.set(was);
+}
+pub fn put_closed(c: u32, it: Closed) {
+    CLOSED.with_borrow_mut(|l| l.insert(c, keep(it)));
+}
+pub fn seen(c: u32) -> bool {
+    CLOSED.with_borrow(|l| l.contains_key(&c))
+}
 pub fn closed(c: u32) -> &'static Closed {
-    CLOSED.get(&c).expect("closures are looked at before what they are in")
+    CLOSED.with_borrow(|l| l.get(&c).copied()).expect("closures are looked at before what they are in")
 }
 
 /// Something that is known.

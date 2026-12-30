@@ -32,11 +32,13 @@ pub struct Graphics {
     pictures: BTreeMap<i32, Picture>,
     /// Nobody knows what is in a sheet of masks where none was put.
     sheets: [Vec<Option<u8>>; 2],
+    /// How many pixels it copied to look at them later.
+    pub copied: i64,
 }
 
 impl Default for Graphics {
     fn default() -> Self {
-        Graphics { pictures: BTreeMap::new(), sheets: [(); 2].map(|_| vec![None; (SHEET * SHEET) as usize]) }
+        Graphics { pictures: BTreeMap::new(), sheets: [(); 2].map(|_| vec![None; (SHEET * SHEET) as usize]), copied: 0 }
     }
 }
 
@@ -62,6 +64,7 @@ impl Graphics {
                     let (from, r) = (self.picture(n[1]), Rect::new(n[2], n[3], n[4], n[5]));
                     from.has(r);
                     let px = (r.y..r.y + r.h).flat_map(|y| &from.px[(y * from.w + r.x) as usize..][..r.w as usize]).copied().collect();
+                    self.copied += r.w as i64 * r.h as i64;
                     self.add(n[0], Picture::new(r.w, r.h, px));
                 }
                 order::LOAD => {

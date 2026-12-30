@@ -7,7 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Effect, EffectKind, EffectState, Live, State, Tour, View, FILES, FILES_LISTED, HELP, HISTORY};
+use fos_harness::{Effect, EffectKind, EffectState, Live, Permission, State, Tour, View, FILES, FILES_LISTED, HELP, HISTORY};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -307,8 +307,22 @@ fn update(s: &State) -> Option<Node> {
     Some(card("An update is ready", inside))
 }
 
-/// `width` is how much room there is.
-pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) -> Node {
+/// A question that waits for the person. Only the page around this can ask for a passkey, so without one they go elsewhere.
+fn question(p: &Permission, approves: bool) -> Node {
+    let mut inside = vec![text(p.text.clone(), Tone::Normal), text(format!("Asked by {}.", p.asker), Tone::Muted)];
+    let refuse = button("Refuse", json!({"do": "permission.end", "id": p.id}));
+    let both = if approves {
+        vec![button("Answer", json!({"approvals": p.id})), refuse]
+    } else {
+        inside.push(text("To approve it, open this machine in a browser on your phone or computer.", Tone::Muted));
+        vec![refuse]
+    };
+    inside.push(Node::Row { children: both });
+    card("This waits for you", inside)
+}
+
+/// `width` is how much room there is, and `approves` whether the page around this can ask for a passkey.
+pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bool, width: i32) -> Node {
     let s = live.0;
     let mut children = Vec::new();
     match page {
@@ -363,6 +377,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                     ],
                 ));
             }
+            children.extend(s.permits.open(live.1).map(|p| question(p, approves)));
             children.extend(update(s));
             for (name, _) in s.views.iter().filter(|(_, v)| v.newer) {
                 children.push(card(
@@ -394,11 +409,20 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                 n => format!("{n} files"),
             };
             children.push(heading("System"));
-            children.push(grid(tiles, vec![
+            let mut all = vec![
                 tile(face("folder", 6, 40), "Files", &count, json!({"do": "view.open", "name": FILES})),
                 tile(face("clock", 6, 40), "History", "Go back in time", json!({"do": "view.open", "name": HISTORY})),
                 tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
-            ]));
+            ];
+            if approves {
+                let about = match s.permits.passkeys.len() {
+                    0 => "Set up Face ID or Touch ID".to_string(),
+                    1 => "1 passkey".to_string(),
+                    n => format!("{n} passkeys"),
+                };
+                all.push(tile(face("lock", 6, 40), "Approvals", &about, json!({"approvals": ""})));
+            }
+            children.push(grid(tiles, all));
             children.extend(demo.into_iter().flat_map(Demo::section));
         }
     }
@@ -411,7 +435,7 @@ mod tests {
 
     #[test]
     fn every_sign_is_an_icon() {
-        for icon in SIGNS.iter().map(|s| s.1).chain(IDEAS.iter().map(|i| i.3)).chain(ASKS.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user"]) {
+        for icon in SIGNS.iter().map(|s| s.1).chain(IDEAS.iter().map(|i| i.3)).chain(ASKS.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user", "lock"]) {
             assert!(fos_ui::icon_names().any(|n| n == icon), "{icon}");
         }
     }

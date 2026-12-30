@@ -64,7 +64,8 @@ static FNS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
 static CONSTS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
 static CLOSED: Memo<u32, &'static mir::Body> = Memo::new();
 fn built(c: crate::tree::Checked, of: Whole) -> &'static mir::Body {
-    let (b, inner) = crate::build::build(c, of);
+    let ids: Vec<u32> = c.closures.iter().map(|c| c.id).collect();
+    let (b, inner) = crate::noted::closing(&ids, || crate::build::build(c, of));
     for (id, b) in inner {
         CLOSED.put(id, keep(b));
     }
@@ -82,18 +83,32 @@ pub fn const_body(c: u32) -> Option<&'static mir::Body> {
         CONSTS.put(c, b)
     })
 }
-pub fn put_fn(f: u32, c: crate::tree::Checked) {
-    if FNS.get(&f).is_none() {
-        FNS.put(f, Some(built(c, Whole::Fn(f))));
+/// The next step for something that nobody needed until now. What was built before stays.
+pub fn check(it: Whole) -> Option<crate::tree::Checked> {
+    let there = match it { Whole::Fn(f) => FNS.get(&f).is_some(), Whole::Const(c) => CONSTS.get(&c).is_some() };
+    if there {
+        return None;
     }
+    match it { Whole::Fn(f) => crate::check::check_fn(f), Whole::Const(c) => crate::check::check_const(c) }
 }
-pub fn put_const(k: u32, c: crate::tree::Checked) {
-    if CONSTS.get(&k).is_none() {
-        CONSTS.put(k, Some(built(c, Whole::Const(k))));
+/// Builds what `check` said of it.
+pub fn finish(it: Whole, c: crate::tree::Checked) {
+    match it {
+        Whole::Fn(f) if FNS.get(&f).is_none() => drop(FNS.put(f, Some(built(c, it)))),
+        Whole::Const(k) if CONSTS.get(&k).is_none() => drop(CONSTS.put(k, Some(built(c, it)))),
+        _ => {}
     }
 }
 pub fn closure_body(c: u32) -> &'static mir::Body {
-    CLOSED.get(&c).expect("a closure is built with what is around it")
+    CLOSED.get(&c).unwrap_or_else(|| {
+        // It's built with what is around it, which nobody may have needed until now.
+        match crate::infer::closure(c).of {
+            Some((Whole::Fn(f), _)) => drop(fn_body(f)),
+            Some((Whole::Const(k), _)) => drop(const_body(k)),
+            None => {}
+        }
+        CLOSED.get(&c).expect("a closure is in the body that it says")
+    })
 }
 
 // ---- What a program brings along ----

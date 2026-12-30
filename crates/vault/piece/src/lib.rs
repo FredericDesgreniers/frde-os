@@ -159,3 +159,15 @@ pub unsafe extern "C" fn vault_close(conn: *mut Conn) {
 pub unsafe extern "C" fn vault_random(to: *mut u8, n: usize) -> bool {
     n == 0 || fos_vault::random(core::slice::from_raw_parts_mut(to, n))
 }
+#[no_mangle]
+pub unsafe extern "C" fn vault_hash(of: Bytes, to: &mut [u8; 32]) {
+    *to = fos_vault::hash(of.get());
+}
+#[no_mangle]
+pub unsafe extern "C" fn vault_is_key(key: Bytes) -> bool {
+    fos_vault::is_key(key.get())
+}
+#[no_mangle]
+pub unsafe extern "C" fn vault_signed(key: Bytes, what: Bytes, signature: Bytes) -> bool {
+    fos_vault::signed(key.get(), what.get(), signature.get())
+}

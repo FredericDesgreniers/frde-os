@@ -2,8 +2,8 @@
 //! at any byte, the machine can lose power, and the screens say whatever they like.
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
 use fos_link::{clean, close, say, Door, Line, Lines, Note, Wanted, MOST, START};
-use fos_shell::Read;
-use fos_sim::{disk::SimDisk, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
+use fos_shell::{Outside, Read};
+use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
 use fos_web::{Event, Tab};
 use std::collections::{BTreeMap, VecDeque};
@@ -17,6 +17,7 @@ struct Screen {
     inbox: VecDeque<String>,
     /// What it wanted from the page.
     asked: Vec<Request>,
+    outside: Vec<Outside>,
     words: Vec<Read>,
     trouble: Option<&'static str>,
     /// Its connection brings nothing anymore, either way, and nobody was told.
@@ -59,7 +60,7 @@ impl World {
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut tab = Tab::linked(name.into(), screen, fos_sim::spaces());
         tab.event(NOW, Event::Size(0, 0), b"").unwrap();
-        self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], words: vec![], trouble: None, asleep: false, again: 0 });
+        self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], outside: vec![], words: vec![], trouble: None, asleep: false, again: 0 });
         self.connect(name);
     }
     fn connect(&mut self, name: &str) {
@@ -133,6 +134,7 @@ impl World {
         }
         let out = s.tab.step(now, up).unwrap();
         s.asked.extend(out.requests.into_iter().map(|(_, r)| r));
+        s.outside.extend(out.outside);
         s.trouble = out.trouble;
         s.words = out.words.unwrap_or(std::mem::take(&mut s.words));
         for note in s.tab.notes() {
@@ -211,6 +213,53 @@ fn a_screen_elsewhere_shows_the_same_machine() {
     w.screens.remove("b");
     w.run(700);
     assert_eq!(w.state().screens.keys().copied().collect::<Vec<_>>(), [0, 1]);
+}
+
+/// The machine never draws the sheet itself: apps could draw one that looks the same. So it hands the page all that is signed.
+#[test]
+fn the_page_has_a_sheet_for_approvals() {
+    let mut w = two();
+    w.rt.as_mut().unwrap().check_with(CHECKS);
+    w.event("a", Event::Size(1000, 1400));
+    w.run(60);
+    let press = |w: &mut World, name: &str, what: &str| {
+        w.run(60);
+        let words = &w.screens[name].words;
+        let n = words.iter().position(|r| r.text.starts_with(what)).unwrap_or_else(|| panic!("no {what} in {words:?}"));
+        let key = words[n].key.clone();
+        w.event(name, Event::Choose(n, key));
+        w.run(60);
+    };
+    let sheet = |w: &mut World| match w.screens.get_mut("a").unwrap().outside.pop() {
+        Some(Outside::Approvals(all)) => fos_json::from_str::<fos_json::Value>(&all).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    press(&mut w, "a", "Approvals");
+    assert_eq!(sheet(&mut w), fos_json::json!({"about": "", "passkeys": [], "waiting": []}));
+    for name in ["phone", "laptop"] {
+        w.event("a", Event::Approvals(Command::PasskeyAdd { passkey: passkey(name) }));
+        w.run(5);
+    }
+    let names = |w: &World| w.state().permits.passkeys.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&w), ["phone"]);
+    press(&mut w, "a", "Answer");
+    let all = sheet(&mut w);
+    let p = w.state().permits.waiting[0].clone();
+    assert_eq!((&all["about"], &all["passkeys"][0]["id"]), (&p.id.as_str().into(), &"id-phone".into()));
+    // What the page hashes is what the machine checks, and what the person reads is in it.
+    let whole = all["waiting"][0].as_str().unwrap();
+    assert_eq!(web(&hash(whole.as_bytes())), p.challenge(&CHECKS));
+    assert_eq!(fos_json::from_str::<fos_json::Value>(whole).unwrap()["text"], p.text);
+    w.event("a", Event::Approvals(Command::PermissionGive { id: p.id.clone(), proof: yes(&p, "phone") }));
+    w.run(5);
+    assert_eq!(names(&w), ["phone", "laptop"]);
+    // The sheet is for nothing else.
+    w.event("a", Event::Approvals(Command::FileWrite { path: "x".into(), content: "x".into() }));
+    // Refusing needs no passkey, so anyone can press it.
+    w.event("a", Event::Approvals(Command::PasskeyRemove { id: "id-laptop".into() }));
+    press(&mut w, "b", "Refuse");
+    assert_eq!((names(&w).len(), w.state().permits.waiting.len(), w.state().files.contains_key("x")), (2, 0, false));
+    w.agree();
 }
 
 /// The website says that it's a demo, and which model it has. A machine of someone's own is neither.

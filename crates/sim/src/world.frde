@@ -1,6 +1,6 @@
 //! The whole machine and its surroundings: disk, clock, power, model and an
 //! outbox for messages. Things fail at any point, and the rules are checked throughout.
-use crate::{disk::SimDisk, model, Rng};
+use crate::{disk::SimDisk, model, passkey, Rng};
 use fos_harness::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,12 +59,15 @@ pub struct Stats {
     pub printed: u64,
     /// How often one tried to while it was being erased.
     pub peeked: u64,
-    /// Which commands agents gave. They can do all that a user can, so they must try it.
+    /// How often the person approved something, and someone tried an approval again.
+    pub approved: u64,
+    pub replayed: u64,
+    /// Which commands agents gave. They can give all that a user can, though `passkey.add` is refused, so they must try it.
     pub commands: BTreeSet<usize>,
 }
 
 /// How many commands there are. Raise it with every number that you add below.
-pub const COMMANDS: usize = 45;
+pub const COMMANDS: usize = 49;
 /// By name, so that a new command doesn't compile until it has a number here.
 /// After that, the chaos tests fail until they use it.
 fn number(c: &Command) -> usize {
@@ -113,7 +116,11 @@ fn number(c: &Command) -> usize {
         Command::BudgetSet { .. } => 41,
         Command::Update => 42,
         Command::LayoutSet { .. } => 43,
-        Command::AppStop { .. } => 44,
+        Command::PermissionGive { .. } => 44,
+        Command::PermissionEnd { .. } => 45,
+        Command::PasskeyRemove { .. } => 46,
+        Command::PasskeyAdd { .. } => 47,
+        Command::AppStop { .. } => 48,
     }
 }
 
@@ -146,6 +153,8 @@ pub struct World {
     /// What it says about that. It outlives the machine.
     says: Versions,
     pub stats: Stats,
+    /// Every approval that the machine took.
+    given: Vec<(String, Proof)>,
 }
 
 fn release(n: u64) -> Release {
@@ -213,6 +222,7 @@ impl World {
             wanted: false,
             says: Versions { now: release(1), ..Default::default() },
             stats: Stats::default(),
+            given: vec![],
         };
         w.boot(disk, State::default());
         w
@@ -264,6 +274,7 @@ impl World {
                         .any(|r| boots(&self.acked, r) == got || boots(&memory, r) == got);
                     assert!(ok, "seed {}: recovered state is neither the last acknowledged nor the in-flight one", self.seed);
                     rt.device().crash_in = None;
+                    rt.check_with(passkey::CHECKS);
                     self.acknowledge(got);
                     self.rt = Some(rt);
                     return;
@@ -296,6 +307,11 @@ impl World {
                 *self.repeats.entry(*id).or_default() += 1;
             }
         }
+        // An approval that counted never waits again, and what it was for is there or gone with it.
+        let permits = &new.permits;
+        assert!(permits.waiting.iter().all(|p| self.given.iter().all(|(id, _)| *id != p.id)), "seed {}: approved, and asked again", self.seed);
+        assert!(self.acked.permits.passkeys.is_empty() || !permits.passkeys.is_empty(), "seed {}: nobody can approve any more", self.seed);
+        assert!(permits.passkeys.iter().all(|p| p.id != "id-agent"), "seed {}: the agent can approve", self.seed);
         self.seen.insert(new.events, print(&new));
         self.acked = new;
     }
@@ -371,7 +387,8 @@ impl World {
 
     fn user_action(&mut self) {
         let path = format!("f{}", self.rng.below(6));
-        match self.rng.below(19) {
+        match self.rng.below(20) {
+            19 => self.approve(),
             0..=2 => {
                 self.stats.turns += 1;
                 self.submit(Command::Prompt { text: "do things".into() });
@@ -491,6 +508,33 @@ impl World {
                 let r = self.rt().submit_raw(0, now, "v", &action);
                 self.settle(r);
             }
+        }
+    }
+
+    /// The person has a few devices, and answers what waits for them.
+    fn approve(&mut self) {
+        let now = self.rt().state().now;
+        let permits = self.rt().state().permits.clone();
+        let device = format!("d{}", self.rng.below(3));
+        let asked = permits.open(now).next().cloned();
+        match (self.rng.below(5), asked) {
+            (0, _) => drop(self.submit(Command::PasskeyRemove { id: format!("id-{device}") })),
+            (1, Some(p)) => drop(self.submit(Command::PermissionEnd { id: p.id })),
+            (2, _) if !self.given.is_empty() => {
+                let (id, proof) = self.rng.pick(&self.given).clone();
+                let again = self.submit(Command::PermissionGive { id, proof });
+                assert!(!matches!(again, Some(Outcome::Done(_))), "seed {}: an approval worked twice", self.seed);
+                self.stats.replayed += 1;
+            }
+            (_, Some(p)) => {
+                let Some(key) = permits.passkeys.first() else { return };
+                let (id, proof) = (p.id.clone(), passkey::yes(&p, &key.name));
+                if let Some(Outcome::Done(_)) = self.submit(Command::PermissionGive { id: id.clone(), proof: proof.clone() }) {
+                    self.given.push((id, proof));
+                    self.stats.approved += 1;
+                }
+            }
+            _ => drop(self.submit(Command::PasskeyAdd { passkey: passkey::passkey(&device) })),
         }
     }
 

@@ -562,6 +562,31 @@ fn same([a, b]: &[Eyes; 2], what: &str) -> Result<(), String> {
 #[test] fn a_graphics_processor_on_a_page_with_everything() { on_a_graphics_processor("All", PHONE) }
 #[test] fn a_graphics_processor_in_panes() { on_a_graphics_processor("Panes", PANES) }
 
+/// While a page scrolls, all of it looks right if its glass is kept for later each time too, but nobody ever needs that.
+#[test]
+fn a_page_that_scrolls_keeps_no_glass() {
+    let mut e = Eyes::with("Small", PHONE, Fonts::new(), Some(Default::default()));
+    let lines: Vec<_> = (0..60).map(|i| json!({"type": "text", "text": format!("Line {i}")})).collect();
+    e.does(json!({"do": "view.save", "name": "Lines", "tree": {"type": "column", "children": lines}}));
+    e.does(json!({"do": "view.open", "name": "Lines"}));
+    e.draw(true);
+    // In each picture that is drawn until nothing moves.
+    let mut copied = |e: &mut Eyes| {
+        let mut all = Vec::new();
+        while e.shell.glide(16) {
+            e.draw(false);
+            all.push(core::mem::take(&mut e.gpu.as_mut().unwrap().1.copied));
+        }
+        all
+    };
+    copied(&mut e);
+    e.shell.wheel(e.size.0 / 2, 100, 0, 400);
+    let moving = copied(&mut e);
+    // The page under the glass and what melts away above it are two fifths of the screen. With the glass, it's three.
+    let screen = e.px.len() as i64;
+    assert!(moving.len() > 5 && moving.iter().all(|n| *n < screen / 2) && moving.last() == Some(&0), "{moving:?} of {screen}");
+}
+
 /// Drawing all of it would do this too, so it has to be looked for: if what has the focus goes, all is as if it never had it.
 #[test]
 fn no_ring_is_around_nothing() {

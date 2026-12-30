@@ -365,7 +365,7 @@ fn start(rt: &mut Runtime<SimDisk>, now: u64) -> Start {
     starts.remove(0)
 }
 
-/// The agent can do whatever the user can, with nothing in between.
+/// The agent can do whatever the user can, but add a passkey, with nothing in between.
 #[test]
 fn an_agent_can_do_anything() {
     let mut rt = runtime();

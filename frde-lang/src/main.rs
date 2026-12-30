@@ -4,7 +4,7 @@
 //! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, or a web page.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
-//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `keep` looks over.
+//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod ast;
@@ -14,6 +14,7 @@ mod contract;
 mod globals;
 mod defs;
 mod fits;
+mod front;
 mod infer;
 mod json_derive;
 mod keep;
@@ -21,6 +22,7 @@ mod konst;
 mod layout;
 mod lex;
 mod link;
+mod noted;
 mod lives;
 mod lower;
 mod mac;
@@ -29,6 +31,7 @@ mod mono;
 mod own;
 mod own_fns;
 mod parse;
+mod pieces;
 mod run;
 mod said;
 mod tables;
@@ -38,6 +41,7 @@ mod whole;
 // Those of these that are layers of their own already.
 use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
+use noted::Whole;
 use util::*;
 
 #[global_allocator]
@@ -58,6 +62,53 @@ impl Clock {
     }
 }
 
+/// Everything in the program.
+fn look(clock: &mut Clock) {
+    declarations(([0; 4], 0), (defs::early(), defs::early_impls()));
+    clock.lap("declarations");
+    let n = check(&|_| true);
+    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
+    stop_if_failed();
+    clock.lap(&format!("check and build {n} functions"));
+}
+/// What was declared between these: how many functions, constants, types, traits and impls there were.
+fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
+    let all = |k: usize| (from.0[k]..to.0[k]).collect::<Vec<_>>();
+    let impls: Vec<u32> = (from.1..to.1).collect();
+    // An impl can be in the way of others for the same trait.
+    let mut traits = all(3);
+    traits.extend(impls.iter().filter_map(|i| Some(defs::impl_trait(*i)?.0)).filter(|t| *t < from.0[3]));
+    traits.sort_unstable();
+    traits.dedup();
+    each(&all(2), |a| fits::check_adt(*a));
+    each(&all(0), |f| fits::check_sig(*f));
+    each(&impls, |i| fits::check_impl(*i));
+    each(&traits, |t| fits::check_trait(*t));
+    each(&defs::inherent_names(from.1..to.1), |(h, n)| fits::check_inherent(*h, *n));
+    each(&all(1), |c| fits::check_static(*c));
+    if !failed() {
+        each(&tables::declared(from.0[2]..to.0[2], from.1..to.1), tables::check);
+    }
+}
+/// The bodies of those that `needs` wants, with all that is declared in them.
+fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
+    // Checking can declare more, in blocks that macros make.
+    let (mut f, mut k) = (0, 0);
+    let mut bodies = vec![];
+    while f < defs::funcs() || k < defs::konsts() {
+        let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::Const)).filter(|w| needs(*w)).collect();
+        (f, k) = (defs::funcs(), defs::konsts());
+        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w).map(|c| std::sync::Mutex::new(Some(c))))).filter_map(|(w, c)| Some((w, c?))));
+    }
+    declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
+    let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());
+    each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
+    stop_if_failed();
+    each(&bodies, |(w, c)| globals::finish(*w, c.lock().unwrap().take().unwrap()));
+    stop_if_failed();
+    bodies.len()
+}
+
 fn run() {
     let mut all: Vec<String> = std::env::args().skip(1).collect();
     let word = all.first().filter(|w| ["build", "check", "run", "test"].contains(&w.as_str())).cloned();
@@ -68,6 +119,11 @@ fn run() {
         if let (Some(at), "run" | "test") = (all.iter().position(|a| is_file(a)), word.as_str()) {
             its = all.split_off(at + 1);
         }
+    }
+    match all.first().map(|a| a.as_str()) {
+        Some("-h" | "--help" | "help") => return println!("{HELP}"),
+        Some("-V" | "--version") => return println!("frde {VERSION}"),
+        _ => {}
     }
     if all.is_empty() {
         eprintln!("{HELP}");
@@ -134,50 +190,31 @@ fn run() {
     let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
-    let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features)).collect::<Vec<_>>());
+    let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.uses)).collect::<Vec<_>>());
+    // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
+    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
+    // There is time for it while the sources are read.
+    let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
     defs::read_all(&sources);
+    let mut before = before.and_then(|b| b.join().ok()?);
     clock.lap("read");
-    // Checking can declare more, in blocks that macros make.
-    let bodies = std::sync::Mutex::new(vec![]);
-    each(&(0..defs::adts()).collect::<Vec<_>>(), |a| fits::check_adt(*a));
-    each(&(0..defs::funcs()).collect::<Vec<_>>(), |f| fits::check_sig(*f));
-    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| fits::check_impl(*i));
-    each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
-    each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
-    each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
-    if !util::failed() {
-        each(&tables::declared(), tables::check);
-    }
-    clock.lap("declarations");
-    let (mut f, mut k, mut n) = (0, 0, 0);
-    while f < defs::funcs() || k < defs::konsts() {
-        let fns: Vec<u32> = (f..defs::funcs()).collect();
-        let consts: Vec<u32> = (k..defs::konsts()).collect();
-        (f, k) = (defs::funcs(), defs::konsts());
-        n += each(&fns, |f| check::check_fn(*f).map(|c| bodies.lock().unwrap().push((Ok(*f), c))).is_some()).into_iter().filter(|b| *b).count();
-        each(&consts, |k| check::check_const(*k).map(|c| bodies.lock().unwrap().push((Err(*k), c))).is_some());
-    }
-    let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());
-    each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
-    clock.lap(&format!("check {n} functions"));
-    stop_if_failed();
-    let all: Vec<_> = std::mem::take(&mut *bodies.lock().unwrap()).into_iter().map(|(f, c)| (f, std::sync::Mutex::new(Some(c)))).collect();
-    let show = std::env::var("FRDE_SHOW").unwrap_or_default();
-    each(&all, |(f, c)| {
-        let c = c.lock().unwrap().take().unwrap();
-        match *f {
-            Ok(f) => {
-                globals::put_fn(f, c);
-                if !show.is_empty() && defs::fn_name(f) == show {
-                    eprintln!("{}\n{}", defs::fn_name(f), globals::fn_body(f).unwrap());
-                }
-            }
-            Err(k) => globals::put_const(k, c),
+    let mut front = before.as_mut().map(front::Front::new);
+    if front.as_ref().is_some_and(|f| f.same()) {
+        clock.lap("what changed");
+        let n = check(&|w| front.as_ref().unwrap().needs(w));
+        let there = front.as_mut().unwrap().load();
+        clock.lap(&format!("check {n} functions"));
+        if !there {
+            look(&mut clock);
         }
-    });
-    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
-    clock.lap("build");
-    stop_if_failed();
+    } else {
+        look(&mut clock);
+    }
+    let show = std::env::var("FRDE_SHOW").unwrap_or_default();
+    if !show.is_empty() {
+        (0..defs::funcs()).filter(|f| defs::fn_name(*f) == show).filter_map(globals::fn_body).for_each(|b| eprintln!("{show}\n{b}"));
+    }
     let roots = whole::roots();
     let mut all = roots.clone();
     all.extend(whole::to_prove());
@@ -186,18 +223,22 @@ fn run() {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     stop_if_failed();
-    // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
-    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
-    let kept = keep::Kept::new(std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from), &what);
+    let said = whole::known(&all);
+    stop_if_failed();
+    if clock.1 {
+        clock.lap("said");
+    }
+    let kept = keep::Kept::new(before);
     if clock.1 {
         clock.lap("names");
     }
+    let raw = all.clone();
     let left = whole::optimise(&all, &roots, &kept);
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&left)));
     }
     let asked = whole::asked(&all, &proven);
-    let left = whole::narrow(&left, &roots, &asked, &kept);
+    let left = whole::narrow(&left, &roots, &asked, &said, &kept);
     whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
@@ -229,6 +270,10 @@ fn run() {
     let told = if clock.1 { kept.told() } else { String::new() };
     kept.save();
     clock.lap(&format!("keep: {told}"));
+    if let Some(f) = front.filter(|_| !failed()) {
+        f.save(&raw);
+        clock.lap("keep the first half");
+    }
     stop_if_failed();
     if let (Some(p), Some(bytes)) = (out, bytes) {
         if let Err(e) = std::fs::write(&p, bytes) {
@@ -246,13 +291,28 @@ fn run() {
     }
 }
 
-const HELP: &str = "frde run <file> [words for it]    compile a program and run it
-frde test <file> [names]          run its tests
-frde check <file>                 only look for mistakes, and prove what has to be proven
-frde build <file> [-o <program>]  compile it to a program
---sure tells which functions can never fail, and --proven <file> lists those that have to be proven.
-More files: put name=path[:feature,feature[:library,library]] in front, for each library that it uses. The last part says which others that one can name.
---web makes WebAssembly for a page, and --node for `node.js` of this folder. --efi makes a program that starts without a system, --at <address> puts one for Linux there, --with <file> puts something finished in it.";
+/// As in Cargo.toml, which isn't there when the compiler makes itself.
+const VERSION: &str = "0.1.0";
+const HELP: &str = "frde-lang: Rust's rules, compiled in a blink, with proofs built in.
+
+Usage:
+  frde run <file> [arguments]       compile a program and run it
+  frde test <file> [names]          run its #[test] functions
+  frde check <file>                 look for mistakes and check proofs, without making a program
+  frde build <file> [-o <program>]  make a program
+
+Options:
+  --web            make WebAssembly for a web page
+  --node           make WebAssembly for node.mjs, which is next to the compiler's source
+  --efi            make a program that starts without an operating system
+    --at <address>   put a program for Linux there in memory
+  --sure           list which functions can never fail
+  --proven <file>  refuse the program unless the functions named in this file can never fail
+  --with <file>    link a finished piece of machine code into it
+  -h, --help       show this
+  -V, --version    show the version
+
+Libraries go in front, as name=path[:feature,feature[:library,library]]. The last part says which others it can name.";
 
 /// Programs that run tests, in which `debug_assert!` counts.
 fn testing(on: bool) {

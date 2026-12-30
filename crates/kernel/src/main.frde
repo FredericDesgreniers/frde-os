@@ -143,6 +143,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     // The rest is for the system, whatever apps do.
     let rooms = Rc::new(Rooms::new(boot.heap.len as usize / 2));
     let (mut rt, durable, notice) = open(clock(), &Spaces::new(rooms.clone()));
+    rt.check_with(fos_harness::Checks { hash: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     let mut network = Network::start();
     // Whoever runs this computer can show it elsewhere. The first screen is our own.
     let mut wire = Wire::find().map(|w| (w, Door::new(0, durable)));
