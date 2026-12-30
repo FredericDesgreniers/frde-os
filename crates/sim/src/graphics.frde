@@ -90,6 +90,8 @@ impl Graphics {
                 }
                 order::COVER => {
                     let (w, h) = (n[1], n[2]);
+                    // Each takes twice as much room as the screen, and a map has many.
+                    assert!(self.pictures.values().all(|p| p.px.len() as i32 == p.w * p.h), "the one before is free");
                     let mut px = vec![0; (w * h * 4) as usize];
                     for q in &list.quads.as_chunks::<QUAD>().0[n[3] as usize..][..n[4] as usize] {
                         within(Rect::new(q[0], q[1], q[2], q[3]), w, h);

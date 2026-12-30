@@ -319,6 +319,13 @@ pub(crate) struct Texture {
 }
 
 impl Texture {
+    /// Nothing looks at it again, so its room is free for the next one in the same list. The others go at the end of that.
+    pub(crate) fn done(mut self) {
+        let Some(id) = self.id() else { return };
+        self.gpu.0.borrow_mut().order(&[order::FREE, id]);
+        self.life = self.life.wrapping_sub(1);
+    }
+
     /// Its number, unless it's gone.
     pub fn id(&self) -> Option<i32> {
         (self.gpu.0.borrow().life == self.life).then_some(self.id)

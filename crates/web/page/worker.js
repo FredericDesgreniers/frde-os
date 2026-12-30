@@ -277,6 +277,9 @@ function graphics(gl, programs) {
     const old = all.get(0);
     if (old?.w !== w || old.h !== h) {
       if (old) drop(old);
+      // While someone pulls at the window, each size comes once, and those before would fill the memory.
+      spare.forEach(drop);
+      spare = [];
       all.set(0, make(w, h));
       gl.canvas.width = w;
       gl.canvas.height = h;
