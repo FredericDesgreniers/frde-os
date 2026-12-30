@@ -1,4 +1,6 @@
 //! The kernel's own heap, on an ordinary computer.
+#[path = "../../run/tests/cost/mod.frde"]
+mod cost;
 use fos_sim::Rng;
 use std::alloc::{GlobalAlloc, Layout};
 
@@ -43,6 +45,26 @@ fn it_says_how_much_is_left() {
         all.into_iter().for_each(|p| heap.dealloc(p, l));
     }
     assert_eq!(heap.left(), all_of_it);
+}
+
+#[test]
+fn many_pieces_are_given_back_quickly() {
+    const MANY: usize = 16_384;
+    let heap = heap::Heap::new();
+    let mut memory: Vec<u8> = Vec::with_capacity((MANY + 1) << 16);
+    let l = Layout::from_size_align(1 << 16, 1 << 16).unwrap();
+    // SAFETY: nobody else uses that memory, and each piece is given back once.
+    unsafe {
+        heap.init(memory.as_mut_ptr() as usize, memory.capacity());
+        let all: Vec<*mut u8> = (0..MANY).map(|_| heap.alloc(l)).collect();
+        assert!(all.windows(2).all(|two| (two[0] as usize) < two[1] as usize));
+        let before = cost::worked();
+        all.iter().step_by(2).for_each(|p| heap.dealloc(*p, l));
+        all.iter().skip(1).step_by(2).for_each(|p| heap.dealloc(*p, l));
+        let took = cost::worked() - before;
+        assert!(took < 200 * MANY as u64, "{took}");
+    }
+    assert_eq!(heap.left(), memory.capacity() >> 16 << 16);
 }
 
 /// Blocks of all sizes come and go, and nobody ever writes into what someone else has.

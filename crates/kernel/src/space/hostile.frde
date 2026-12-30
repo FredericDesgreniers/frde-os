@@ -160,7 +160,7 @@ pub fn check(rooms: &Rc<Rooms>) {
     assert!(done[&1].contains("70") && done[&2].contains("70") && done[&3].contains("more memory than is free"), "{done:?}");
     assert!(ask(1, open).contains("ok") && ask(1, view).contains("ok"));
     *for_the_system = HEAP.left() + 1;
-    rooms.work(uptime());
+    rooms.leave_the_system_its_part();
     *for_the_system = usual;
     assert!(ask(1, view).contains("closed"), "the system can't get its part of the memory back");
     rooms.close(1);

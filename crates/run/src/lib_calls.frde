@@ -68,6 +68,7 @@ pub fn built_in() -> impl Iterator<Item = (&'static str, &'static str)> {
     NATIVES.iter().map(|n| ("", *n)).chain(methods)
 }
 
+const QUOTED_AT_ONCE: usize = 64 << 10;
 const MAX_PRINTED: usize = 64 << 10;
 const CUT: &str = "(more was printed than fits)\n";
 
@@ -205,7 +206,9 @@ impl Machine<'_> {
             "read" => {
                 let path = self.text(&arg(0))?;
                 // Whoever keeps the files hears of no name that none can have.
-                match Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME).and_then(|p| self.host.read(p)) {
+                let path = Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME);
+                self.find_room_for(path.and_then(|p| self.host.length_of(p)).unwrap_or(0).saturating_mul(3))?;
+                match path.and_then(|p| self.host.read(p)) {
                     Some(s) => self.string(&s)?,
                     None => Value::Null,
                 }
@@ -360,18 +363,20 @@ impl Machine<'_> {
             "encodeURIComponent" => {
                 let s = self.text(&arg(0))?;
                 self.work(s.len() * 4)?;
-                let mut out = String::new();
-                for b in s.bytes() {
-                    match b {
-                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => out.push(b as char),
-                        _ => out += &format!("%{b:02X}"),
+                let stays = |b: u8| b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b);
+                let len = s.bytes().map(|b| if stays(b) { 1 } else { 3 }).sum();
+                self.make_text(len, || {
+                    let mut out = String::with_capacity(len);
+                    for b in s.bytes() {
+                        if stays(b) { out.push(b as char) } else { out += &format!("%{b:02X}") }
                     }
-                }
-                self.string(&out)?
+                    out
+                })?
             }
             "decodeURIComponent" => {
                 let s = self.text(&arg(0))?;
                 self.work(s.len())?;
+                self.find_room_for(s.len().saturating_mul(2))?;
                 match unescape(&s) {
                     Some(s) => self.string(&s)?,
                     None => return self.throw("that isn't encoded as it should be"),
@@ -380,14 +385,16 @@ impl Machine<'_> {
             "btoa" => {
                 let s = self.text(&arg(0))?;
                 self.work(s.len())?;
-                self.string(&base64(s.as_bytes()))?
+                self.make_text(s.len().div_ceil(3).saturating_mul(4), || base64(s.as_bytes()))?
             }
             "atob" => {
                 let s = self.text(&arg(0))?;
                 self.work(s.len())?;
-                match unbase64(&s) {
-                    Some(b) => self.string(&String::from_utf8_lossy(&b))?,
-                    None => return self.throw("that isn't base64"),
+                self.find_room_for(s.len())?;
+                let Some(b) = unbase64(&s) else { return self.throw("that isn't base64") };
+                match std::str::from_utf8(&b) {
+                    Ok(text) => self.string(text)?,
+                    Err(_) => self.make_text(b.len().saturating_mul(6), || String::from_utf8_lossy(&b).into_owned())?,
                 }
             }
             _ => return self.throw(&format!("{name} isn't a function")),
@@ -768,8 +775,10 @@ impl Machine<'_> {
         let arg = |n: usize| args.get(n).cloned().unwrap_or(Value::Undefined);
         let chars = |s: &str| s.chars().count();
         // Positions count characters. For plain ASCII those are bytes.
-        let cut = |s: &str, a: usize, b: usize| -> String {
-            if s.is_ascii() { s[a.min(b)..b].into() } else { s.chars().skip(a).take(b.saturating_sub(a)).collect() }
+        let part = |a: usize, b: usize| -> &str {
+            if s.is_ascii() { return &s[a.min(b)..b] }
+            let byte = |n: usize| s.char_indices().nth(n).map_or(s.len(), |(at, _)| at);
+            &s[byte(a.min(b))..byte(b)]
         };
         let position = |b: Option<usize>| found(b.map(|b| chars(&s[..b])));
         let first = if args.is_empty() { "".into() } else { self.text(&arg(0))? };
@@ -778,14 +787,22 @@ impl Machine<'_> {
         if name == "localeCompare" || name.ends_with("Case") {
             self.work((s.len() + first.len()) / 4)?;
         }
-        let out: String = match name {
-            "slice" => cut(s, place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?),
+        let longest = |s: &str| if s.is_ascii() { s.len() } else { s.len().saturating_mul(3) };
+        let out = match name {
+            "slice" => {
+                let (a, b) = (place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?);
+                self.string(part(a, b))?
+            }
             "substring" | "substr" => {
                 let mut at = |v: Option<&Value>, d: usize| v.map_or(Ok(d), |v| Ok(self.num(v)?.clamp(0.0, len as f64) as usize));
                 let (a, b) = (at(args.first(), 0)?, at(args.get(1), len)?);
-                if name == "substr" { cut(s, a, (a + b).min(len)) } else { cut(s, a.min(b), a.max(b)) }
+                let (a, b) = if name == "substr" { (a, (a + b).min(len)) } else { (a.min(b), a.max(b)) };
+                self.string(part(a, b))?
             }
-            "charAt" => cut(s, place(args.first(), len, 0, self)?, (place(args.first(), len, 0, self)? + 1).min(len)),
+            "charAt" => {
+                let a = place(args.first(), len, 0, self)?;
+                self.string(part(a, (a + 1).min(len)))?
+            }
             "at" => {
                 let n = place(args.first(), len, 0, self)?;
                 return self.get(&Value::Str(s.clone()), &Value::Num(n as f64)).map(Some);
@@ -810,12 +827,15 @@ impl Machine<'_> {
                 }));
             }
             "endsWith" => return Ok(Some(Value::Bool(s.ends_with(&*first)))),
-            "localeCompare" => return Ok(Some(Value::Num(s.to_lowercase().cmp(&first.to_lowercase()) as i32 as f64))),
-            "toUpperCase" | "toLocaleUpperCase" => s.to_uppercase(),
-            "toLowerCase" | "toLocaleLowerCase" => s.to_lowercase(),
-            "trim" => s.trim().into(),
-            "trimStart" => s.trim_start().into(),
-            "trimEnd" => s.trim_end().into(),
+            "localeCompare" => {
+                self.find_room_for(longest(s).saturating_add(longest(&first)))?;
+                return Ok(Some(Value::Num(s.to_lowercase().cmp(&first.to_lowercase()) as i32 as f64)));
+            }
+            "toUpperCase" | "toLocaleUpperCase" => self.make_text(longest(s), || s.to_uppercase())?,
+            "toLowerCase" | "toLocaleLowerCase" => self.make_text(longest(s), || s.to_lowercase())?,
+            "trim" => self.string(s.trim())?,
+            "trimStart" => self.string(s.trim_start())?,
+            "trimEnd" => self.string(s.trim_end())?,
             "concat" => {
                 let mut out = Text::default();
                 out.add(self, s)?;
@@ -826,15 +846,17 @@ impl Machine<'_> {
             }
             "repeat" => {
                 let n = self.num(&arg(0))?.max(0.0) as usize;
-                self.charge(n.saturating_mul(s.len()))?;
-                s.repeat(n)
+                let long = n.saturating_mul(s.len());
+                self.find_room_for(long.saturating_mul(2))?;
+                self.work(long / 64)?;
+                self.make_text(long, || s.repeat(n))?
             }
             "padStart" | "padEnd" => {
                 let want = self.num(&arg(0))?.clamp(0.0, 10_000.0) as usize;
                 self.work(want / 16)?;
                 let with = if args.len() > 1 { self.text(&arg(1))? } else { " ".into() };
                 let pad: String = if with.is_empty() { String::new() } else { with.chars().cycle().take(want.saturating_sub(len)).collect() };
-                if name == "padStart" { pad + s } else { s.to_string() + &pad }
+                self.make_text(pad.len() + s.len(), || if name == "padStart" { pad + s } else { s.to_string() + &pad })?
             }
             "replace" | "replaceAll" => {
                 let with = arg(1);
@@ -860,21 +882,26 @@ impl Machine<'_> {
             }
             "split" => {
                 let most = args.get(1).map_or(Ok(usize::MAX), |v| self.num(v).map(|n| n as usize))?;
-                let one = |m: &mut Self, part: &str| {
-                    m.work(1)?;
-                    m.hold(32)?;
-                    m.string(part)
-                };
-                let parts: Vec<Value> = match args.first() {
-                    None | Some(Value::Undefined) => [&**s].into_iter().take(most).map(|p| one(self, p)).collect::<Res<_>>()?,
-                    _ if first.is_empty() => s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()]).take(most).map(|p| one(self, p)).collect::<Res<_>>()?,
-                    _ => s.split(&*first).take(most).map(|p| one(self, p)).collect::<Res<_>>()?,
-                };
+                let (mut parts, mut letters, mut split) = (vec![], s.char_indices(), s.split(&*first));
+                let whole = matches!(args.first(), None | Some(Value::Undefined));
+                while parts.len() < most {
+                    let part = if whole {
+                        if parts.is_empty() { Some(&**s) } else { None }
+                    } else if first.is_empty() {
+                        letters.next().map(|(i, c)| &s[i..i + c.len_utf8()])
+                    } else {
+                        split.next()
+                    };
+                    let Some(part) = part else { break };
+                    self.work(1)?;
+                    let part = self.string(part)?;
+                    self.add_to(&mut parts, part)?;
+                }
                 return self.array(parts).map(Some);
             }
             _ => return Ok(None),
         };
-        self.string(&out).map(Some)
+        Ok(Some(out))
     }
 
     fn number_method(&mut self, n: f64, name: &str, args: &[Value]) -> Res<Option<Value>> {
@@ -1083,7 +1110,15 @@ impl Machine<'_> {
         // Quoting reads every letter.
         let quoted = |m: &mut Self, out: &mut Text, s: &str| {
             m.work(s.len() / 16)?;
-            out.add(m, &Json::String(s.to_string()).to_string())
+            out.add(m, "\"")?;
+            let mut left = s;
+            while !left.is_empty() {
+                let (part, rest) = left.split_at(left.floor_char_boundary(QUOTED_AT_ONCE));
+                let part = Json::String(part.to_string()).to_string();
+                out.add(m, &part[1..part.len() - 1])?;
+                left = rest;
+            }
+            out.add(m, "\"")
         };
         match v {
             Value::Array(i) => {
@@ -1190,9 +1225,9 @@ impl Read<'_, '_> {
             Opened::List(mut from) => {
                 let mut out = Vec::new();
                 while let Some(v) = from.next()? {
-                    let counted = self.to.hold(size_of::<Value>());
-                    self.within(counted)?;
-                    out.push(self.value(v)?);
+                    let v = self.value(v)?;
+                    let added = self.to.add_to(&mut out, v);
+                    self.within(added)?;
                 }
                 self.to.array(out)
             }

@@ -23,6 +23,7 @@ const MAX_NESTING: u32 = 120;
 const MAX_DEPTH: u32 = 300;
 
 pub const MEMORY_PER_TOKEN: usize = 250;
+const TOO_LARGE: &str = "this is too much code for the memory that is free: keep data in files, and the rest in more apps";
 
 pub type Result<T> = core::result::Result<T, (u32, String)>;
 
@@ -197,6 +198,7 @@ pub enum StmtKind {
 pub struct Names {
     /// How many words and signs the code has.
     pub size: usize,
+    pub too_large: bool,
     pub list: Vec<Rc<str>>,
     index: BTreeMap<Rc<str>, Sym>,
     /// What the code takes from other files, in the order it says so.
@@ -400,7 +402,7 @@ fn words(chars: &[char], i: &mut usize, line: &mut u32) -> String {
 
 fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     let mut take = |bytes: usize, line: u32| {
-        *room = room.checked_sub(bytes).ok_or((line, "this is too much code for the memory that is free: keep data in files, and the rest in more apps".to_string()))?;
+        *room = room.checked_sub(bytes).ok_or((line, TOO_LARGE.to_string()))?;
         Ok::<(), (u32, String)>(())
     };
     // As characters, and once more in the tokens.
@@ -642,7 +644,9 @@ fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool
 }
 
 pub fn parse(src: &str, names: &mut Names, mut room: usize) -> Result<Vec<Stmt>> {
-    let toks = tokens(src, 1, &mut room)?;
+    let toks = tokens(src, 1, &mut room);
+    names.too_large = matches!(&toks, Err((_, why)) if why == TOO_LARGE);
+    let toks = toks?;
     names.size = toks.len();
     let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];

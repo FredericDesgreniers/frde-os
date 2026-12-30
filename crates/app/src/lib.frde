@@ -117,6 +117,7 @@ pub enum Fault {
     Broke(String),
     /// It isn't done yet, and nobody waits for it any longer. It can run again where that keeps nobody waiting.
     Long(String),
+    Full(String),
 }
 
 impl Fault {
@@ -126,6 +127,7 @@ impl Fault {
             Fault::Refused(why) => Fault::Refused(more(why)),
             Fault::Broke(why) => Fault::Broke(more(why)),
             Fault::Long(why) => Fault::Long(more(why)),
+            Fault::Full(why) => Fault::Full(more(why)),
         }
     }
 }
@@ -133,7 +135,7 @@ impl Fault {
 impl From<Fault> for String {
     fn from(f: Fault) -> String {
         match f {
-            Fault::Refused(why) | Fault::Broke(why) | Fault::Long(why) => why,
+            Fault::Refused(why) | Fault::Broke(why) | Fault::Long(why) | Fault::Full(why) => why,
         }
     }
 }

@@ -35,6 +35,10 @@ impl Host for Border {
         // SAFETY: the page only reads the text during the call.
         found(unsafe { read(path.as_ptr(), path.len()) })
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        // SAFETY: the page only reads the text during the call.
+        usize::try_from(unsafe { read(path.as_ptr(), path.len()) } as isize).ok()
+    }
     fn files(&self) -> Vec<String> {
         // SAFETY: it takes nothing and gives a number.
         found(unsafe { files() }).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()

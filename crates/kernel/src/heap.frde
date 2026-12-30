@@ -24,6 +24,7 @@ struct State {
     /// By address, and never two that touch.
     spans: *mut Span,
     in_spans: usize,
+    near: *mut Span,
 }
 
 /// There is one core, and interrupt handlers never allocate, so no lock is needed.
@@ -31,7 +32,7 @@ pub struct Heap(Racy<State>);
 
 impl Heap {
     pub const fn new() -> Heap {
-        Heap(Racy::new(State { free: [ptr::null_mut(); CLASSES], spans: ptr::null_mut(), in_spans: 0 }))
+        Heap(Racy::new(State { free: [ptr::null_mut(); CLASSES], spans: ptr::null_mut(), in_spans: 0, near: ptr::null_mut() }))
     }
 
     /// # Safety
@@ -70,6 +71,7 @@ impl State {
                     rest
                 };
                 self.in_spans = self.in_spans.wrapping_sub(len);
+                self.near = ptr::null_mut();
                 return span.cast();
             }
             link = &mut (*span).next;
@@ -83,6 +85,9 @@ impl State {
         self.in_spans = self.in_spans.wrapping_add(len);
         let span = p.cast::<Span>();
         let (mut before, mut next) = (ptr::null_mut::<Span>(), self.spans);
+        if !self.near.is_null() && self.near < span {
+            (before, next) = (self.near, (*self.near).next);
+        }
         while !next.is_null() && next < span {
             (before, next) = (next, (*next).next);
         }
@@ -90,10 +95,12 @@ impl State {
         if !next.is_null() && p.add(len) == next.cast() {
             span.write(Span { len: len.wrapping_add((*next).len), next: (*next).next });
         }
+        self.near = span;
         if before.is_null() {
             self.spans = span;
         } else if before.cast::<u8>().add((*before).len) == p {
             before.write(Span { len: (*before).len.wrapping_add((*span).len), next: (*span).next });
+            self.near = before;
         } else {
             (*before).next = span;
         }

@@ -8,6 +8,7 @@ use fos_json::{json, Value as Json};
 #[derive(Default)]
 pub struct Room {
     program: Option<Program>,
+    why_not: Option<Fault>,
 }
 impl Room {
     /// What there is to say about this. Whoever asks knows how to read it: it's `space` in `app`.
@@ -17,6 +18,7 @@ impl Room {
             Err(Fault::Refused(why)) => json!({"refused": why}),
             Err(Fault::Broke(why)) => json!({"broke": why}),
             Err(Fault::Long(why)) => json!({"long": why}),
+            Err(Fault::Full(why)) => json!({"full": why}),
         };
         // An answer without a program has a mark of its own.
         let said = if said["ok"] == "closed" { json!({"closed": true}).to_string() } else { said.to_string() };
@@ -34,7 +36,12 @@ impl Room {
             "open" => {
                 // The old one goes first, since both may not fit.
                 self.program = None;
-                let p = Program::new(&text(&first), second.as_u64().unwrap_or(0), host).map_err(Fault::Broke)?;
+                let p = Program::new(&text(&first), second.as_u64().unwrap_or(0), host).map_err(|e| match e {
+                    Fault::Full(why) => Fault::Full(why),
+                    e => Fault::Broke(e.into()),
+                });
+                self.why_not = p.as_ref().err().cloned();
+                let p = p?;
                 let actions: Vec<Json> = p.actions.iter().map(|(name, about)| json!([name, about])).collect();
                 let about = json!({"room": p.room(), "ticks": p.ticks, "keys": p.keys, "hears": p.hears, "actions": actions});
                 self.program = Some(p);
@@ -51,7 +58,7 @@ impl Room {
             }
             _ => {}
         }
-        let Some(p) = &self.program else { return Ok("closed".into()) };
+        let Some(p) = &self.program else { return self.why_not.clone().map_or(Ok("closed".into()), Err) };
         Ok(match kind.as_str().unwrap_or("") {
             "begin" => {
                 let (vars, mut did) = p.begin(&first, host).map_err(Fault::Broke)?;

@@ -75,6 +75,9 @@ pub trait Host {
     fn more(&self, steps: u64) -> bool {
         steps < 1_000_000
     }
+    fn length_of(&self, _path: &str) -> Option<usize> {
+        None
+    }
     fn left(&self, held: usize) -> usize {
         LEFT_BY_WHO_DOESNT_SAY.saturating_sub(held)
     }
@@ -119,6 +122,9 @@ impl Host for AtBirth<'_> {
     fn more(&self, steps: u64) -> bool {
         self.0.more(steps)
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.0.length_of(path)
+    }
     fn left(&self, held: usize) -> usize {
         self.0.left(held)
     }
@@ -128,7 +134,7 @@ impl Host for AtBirth<'_> {
 }
 
 impl Program {
-    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
+    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, Fault> {
         host.spent(files::PARSING * code.len() as u64);
         let code_len = code.len();
         let (code, tree) = read(code, host)?;
@@ -141,9 +147,9 @@ impl Program {
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
         let shows = has("view");
         (p.ticks, p.keys, p.hears) = (has("tick"), has("key"), has("event"));
-        p.actions = actions(&mut m)?;
+        p.actions = actions(&mut m).map_err(Fault::Broke)?;
         if !shows && !p.hears && p.actions.is_empty() {
-            return Err("the app needs a function view() that returns components, or else actions or a function event()".into());
+            return Err(Fault::Broke("the app needs a function view() that returns components, or else actions or a function event()".into()));
         }
         let before = m.held();
         let constants = m.save(&initial, None).map_err(|e| explain(&mut m, e))?;
@@ -294,11 +300,19 @@ impl Program {
 /// Bytes that a word or sign in the code may take once it's read.
 const TREE: usize = 200;
 /// Reads code, which may be made of several files, and makes it ready to run. Also says about how much memory that takes.
-fn read(code: &str, host: &dyn Host) -> Result<(Code, usize), String> {
-    files::fits(code.len(), 0, host)?;
+fn read(code: &str, host: &dyn Host) -> Result<(Code, usize), Fault> {
+    files::fits(code.len(), 0, host).map_err(Fault::Full)?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
-    let tree = parse::parse(code, &mut names, host.left(0)).map_err(|(line, why)| at(&names.files, line, &why))?;
+    let tree = parse::parse(code, &mut names, host.left(0)).map_err(|(line, why)| (at(&names.files, line, &why), names.too_large));
+    let tree = match tree {
+        Ok(tree) => tree,
+        Err((why, true)) => {
+            host.has_too_little();
+            return Err(Fault::Full(why));
+        }
+        Err((why, false)) => return Err(Fault::Broke(why)),
+    };
     let (files, room) = (core::mem::take(&mut names.files), names.size * TREE);
     Ok((Code::new(compile::Source::new(tree, names), files), room))
 }
@@ -308,7 +322,7 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
     host.spent(files::PARSING * code.len() as u64);
     let (code, _) = match read(code, host) {
         Ok(it) => it,
-        Err(e) => return Ran { error: Some(e), ..Default::default() },
+        Err(e) => return Ran { error: Some(e.into()), ..Default::default() },
     };
     let mut m = Machine::new(Rc::new(code), host, host.now());
     // The memory they take is all that counts.
@@ -502,7 +516,7 @@ fn explain(m: &mut Machine, e: Error) -> Fault {
     Fault::Broke(match e {
         Error::Stop(why, line) => at(&m.code.files, line, &why),
         Error::Long(line) => return Fault::Long(at(&m.code.files, line, "this took too long: do less work at once, or check for an endless loop")),
-        Error::Full(line) => return Fault::Long(at(&m.code.files, line, "this needs more memory than is free: hold less of it at once")),
+        Error::Full(line) => return Fault::Full(at(&m.code.files, line, "this needs more memory than is free: hold less of it at once")),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
@@ -640,6 +654,9 @@ impl Host for Counting<'_> {
     fn more(&self, steps: u64) -> bool {
         self.host.more(steps)
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.host.length_of(path)
+    }
     fn left(&self, held: usize) -> usize {
         self.host.left(held)
     }
@@ -664,7 +681,7 @@ impl From<Fault> for End {
     fn from(e: Fault) -> Self {
         match e {
             // What takes long isn't wrong. It goes on by itself once the app is used.
-            Fault::Long(_) => End::Enough,
+            Fault::Long(_) | Fault::Full(_) => End::Enough,
             e => End::Wrong(e.into()),
         }
     }

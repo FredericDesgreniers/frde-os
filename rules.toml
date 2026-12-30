@@ -937,8 +937,8 @@ rule = "A text never grows larger than the memory that is free"
 file = "crates/run/src/run.frde"
 code = """
 m.charge(s.len())?;
-        self.0.push_str(s);"""
-without = "self.0.push_str(s);"
+        let len"""
+without = "let len"
 test = "crates/run/tests/language.frde a_text_is_paid_for_before_it_grows"
 
 [[rule]]
@@ -947,6 +947,27 @@ file = "crates/run/src/run.frde"
 code = "left < TOO_LITTLE_TO_GO_ON"
 without = "left == 0"
 test = "crates/run/tests/language.frde an_app_takes_what_is_free_and_no_more"
+
+[[rule]]
+rule = "What is made of a long text has to fit before it's made"
+file = "crates/run/src/run.frde"
+code = "self.find_room_for(longest.saturating_mul(2))?;"
+without = "let _ = longest;"
+test = "crates/run/tests/language.frde no_built_in_takes_more_than_is_free"
+
+[[rule]]
+rule = "Code that doesn't fit now may fit later, so it isn't a mistake"
+file = "crates/run/src/lib.frde"
+code = "Err((why, true)) =>"
+without = "Err((why, true)) if false =>"
+test = "crates/run/tests/language.frde code_that_doesnt_fit_now_isnt_wrong"
+
+[[rule]]
+rule = "Giving back many pieces in their order doesn't go over all that is free each time"
+file = "crates/kernel/src/heap.frde"
+code = "!self.near.is_null() && self.near < span"
+without = "false"
+test = "crates/sim/tests/heap.frde many_pieces_are_given_back_quickly"
 
 [[rule]]
 rule = "Asking an app for something that doesn't fit in memory doesn't stop the app"
@@ -1862,10 +1883,12 @@ without = "self.to.charge(0)"
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
-rule = "Each value in a list of JSON is counted before the next is read"
-file = "crates/run/src/lib_calls.frde"
-code = "self.to.hold(size_of::<Value>())"
-without = "self.to.hold(0)"
+rule = "Each value in a list that is read or split is counted before the next"
+file = "crates/run/src/run.frde"
+code = """
+self.hold(size_of::<Value>())?;
+        self.find_room_to_grow(list.len(), list.capacity(), 1)?;"""
+without = ""
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]

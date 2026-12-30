@@ -21,6 +21,7 @@ const PARTS: i64 = 16;
 const CLEAN: usize = 16 << 20;
 const TOO_LITTLE_TO_GO_ON: usize = 32 << 20;
 const MOST_THAT_A_COUNTED_BYTE_TAKES: usize = 4;
+const ALWAYS_FITS: usize = 1 << 20;
 pub const LONGEST_LIST: u32 = u32::MAX;
 
 pub enum Error {
@@ -105,6 +106,12 @@ pub struct Text(String);
 impl Text {
     pub fn add(&mut self, m: &mut Machine, s: &str) -> Res<()> {
         m.charge(s.len())?;
+        let len = self.0.len() + s.len();
+        if len > self.0.capacity() && len > ALWAYS_FITS {
+            m.find_room_for(2 * len + len / 4)?;
+            m.work(self.0.len() / 64)?;
+            self.0.reserve_exact(s.len() + len / 4);
+        }
         self.0.push_str(s);
         Ok(())
     }
@@ -411,6 +418,31 @@ impl<'h> Machine<'h> {
         self.look_soon();
         Ok(())
     }
+    pub fn find_room_for(&mut self, bytes: usize) -> Res<()> {
+        if bytes > ALWAYS_FITS && self.host.left(self.held) < bytes.saturating_add(TOO_LITTLE_TO_GO_ON) {
+            self.host.has_too_little();
+            return Err(Error::Full(self.c.line));
+        }
+        Ok(())
+    }
+    pub fn find_room_to_grow(&mut self, len: usize, capacity: usize, more: usize) -> Res<()> {
+        if more <= capacity - len {
+            return Ok(());
+        }
+        let grown = capacity.saturating_mul(2).max(len.saturating_add(more));
+        self.find_room_for(grown.saturating_mul(size_of::<Value>()))
+    }
+    pub fn add_to(&mut self, list: &mut Vec<Value>, v: Value) -> Res<()> {
+        self.hold(size_of::<Value>())?;
+        self.find_room_to_grow(list.len(), list.capacity(), 1)?;
+        list.push(v);
+        Ok(())
+    }
+    pub fn make_text(&mut self, longest: usize, make: impl FnOnce() -> String) -> Res<Value> {
+        self.find_room_for(longest.saturating_mul(2))?;
+        let made = make();
+        self.string(&made)
+    }
     fn find_room(&mut self, for_the_last: usize) -> Res<()> {
         let left = self.host.left(self.held - for_the_last).saturating_sub(for_the_last);
         if left < TOO_LITTLE_TO_GO_ON {
@@ -475,6 +507,7 @@ impl<'h> Machine<'h> {
 
     pub fn string(&mut self, s: &str) -> Res<Value> {
         self.charge(s.len())?;
+        self.hold(S::AROUND)?;
         Ok(Value::Str(s.into()))
     }
     pub fn array(&mut self, a: Vec<Value>) -> Res<Value> {

@@ -187,7 +187,7 @@ fn mistakes_are_explained_with_their_line() {
 
 #[test]
 fn a_text_is_paid_for_before_it_grows() {
-    fails("const s = 'x'.repeat(1000000), l = Array(10000).fill(s); out = `${l}`.length", "more memory than is free");
+    fails("const s = 'x'.repeat(1000000), l = Array(300).fill(s); out = `${l}`.length", "more memory than is free");
 }
 
 struct WithMemory(usize, Cell<bool>);
@@ -199,6 +199,35 @@ impl Host for WithMemory {
     fn more(&self, _: u64) -> bool { true }
     fn left(&self, held: usize) -> usize { (self.0 << 20).saturating_sub(held) }
     fn has_too_little(&self) { self.1.set(true) }
+}
+
+#[test]
+fn no_built_in_takes_more_than_is_free() {
+    let calls = ["slice(1)", "substring(1)", "substr(1)", "toUpperCase()", "toLowerCase()", "trim()", "trimStart()", "trimEnd()", "concat(k)", "concat('a')",
+        "repeat(2)", "padStart(9)", "padEnd(9)", "replace('q', 'z')", "replaceAll('q', 'zz')", "split('')", "split('q')", "localeCompare(k)"];
+    let calls = calls.map(|c| format!("k.{c}")).into_iter();
+    let calls = calls.chain(["encodeURIComponent", "decodeURIComponent", "btoa", "atob", "JSON.stringify", "String", "Error", "print", "Array.from", "JSON.parse"].map(|c| format!("{c}(k)")));
+    for call in calls {
+        for letters in ["abcd", "\u{e9}\u{390}", "////"] {
+            let code = format!("const k = '{letters}'.repeat({}); try {{ {call} }} catch (e) {{}}", (55 << 20) / letters.len());
+            let host = WithMemory(200, Cell::new(false));
+            let mut ran = Default::default();
+            let most = used(|| ran = fos_run::script(&code, &host));
+            assert!(most <= 200, "{call} of {letters} takes {most} MB: {:?}", ran.error);
+        }
+    }
+}
+
+#[test]
+fn code_that_doesnt_fit_now_isnt_wrong() {
+    let code = format!("let a; function view() {{ return ['x'] }} function f() {{ return\n{} }}", ";".repeat(300_000));
+    let open = format!("[\"open\",{},0]", fos_json::to_string(&code));
+    let (mut room, host) = (fos_run::Room::default(), WithMemory(40, Cell::new(false)));
+    for what in [&*open, r#"["view",{}]"#] {
+        assert!(room.serve(what, &host).starts_with(r#"{"full":"line 2: this is too much code"#), "{what:.10}");
+    }
+    assert!(host.1.get());
+    assert!(room.serve(&open, &WithMemory(400, Cell::new(false))).starts_with(r#"{"ok""#));
 }
 
 #[test]
@@ -548,7 +577,7 @@ fn only_so_much_is_read() {
         let most = used(|| {
             assert!(fos_run::script(&code, &host).error.unwrap().contains("too much code"));
             assert!(fos_run::bundle("", &code, &host).unwrap_err().contains("too much code"));
-            assert!(fos_run::Program::new(&code, 0, &host).err().unwrap().contains("too much code"));
+            assert!(String::from(fos_run::Program::new(&code, 0, &host).err().unwrap()).contains("too much code"));
         });
         assert!(most < 160, "{most} MB");
     }
@@ -966,7 +995,6 @@ fn nothing_fills_the_memory() {
         assert!(used < 160, "{used} MB for {}", &code[..20]);
     }
     let nested = nested.replace('1', &format!("'{}'", of("x")));
-    // Nobody can look what is still in use before all of this is done, and a space has 256 MB.
     let at_once = used(|| drop(App::start(&nested, &Value::Null, &Nothing)));
     assert!(at_once < 230, "{at_once}");
     // What is kept of an app takes more than its text, most of all what is there many times.

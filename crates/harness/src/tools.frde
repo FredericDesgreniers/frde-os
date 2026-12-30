@@ -557,7 +557,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         write!(out, "\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() }).map_err(more)?;
         for _ in 0..times {
             let did: Did = app.input(host, input.clone()).map_err(|e| match e {
-                Fault::Long(_) => "this takes longer, or more memory, than can be tried here. In the app it goes on in the background until it's done, unless it's an endless loop".to_string(),
+                Fault::Long(_) | Fault::Full(_) => "this takes longer, or more memory, than can be tried here. In the app it goes on in the background until it's done, unless it's an endless loop".to_string(),
                 e => e.into(),
             })?;
             answer = did.answer;

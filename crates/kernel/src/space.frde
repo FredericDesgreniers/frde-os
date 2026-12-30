@@ -288,8 +288,11 @@ impl Room {
         Ok((p.wrapping_add(within), size.min(len as usize - first) - within))
     }
     /// Nothing of this can be reached any more, until it's used again.
-    fn hide(&mut self, start: u64, len: u64) {
-        for at in (start..start + len).step_by(PAGE) {
+    fn hide(&mut self, start: u64) {
+        let Some(r) = self.regions.get(&start) else { return };
+        let (size, len) = (r.block as u64, r.len);
+        let used: Vec<u64> = r.blocks.iter().enumerate().filter(|(_, p)| !p.is_null()).map(|(n, _)| n as u64 * size).collect();
+        for at in used.into_iter().flat_map(|at| (start + at..start + (at + size).min(len)).step_by(PAGE)) {
             if let Ok(e) = self.slot(at, false) {
                 // SAFETY: as in `place`. The program isn't running, and the processor forgets what it knew when it does again.
                 unsafe { *e = 0 };
@@ -334,14 +337,23 @@ impl Room {
         (at + len <= AREA.1).then_some(at)
     }
     fn free(&mut self, start: u64) {
+        self.hide(start);
         let Some(r) = self.regions.remove(&start) else { return };
-        self.hide(start, r.len);
-        self.uncount(r.note());
         self.full = (AREA.0, 0);
-        if r.owns() {
-            // SAFETY: the program can't reach them any more.
-            r.blocks.iter().filter(|p| !p.is_null()).for_each(|p| unsafe { self.give(*p, r.block) });
+        self.free_all(vec![r]);
+    }
+    fn free_all(&mut self, regions: Vec<Region>) {
+        let mut blocks: Vec<(*mut u8, usize)> = vec![];
+        for r in regions {
+            self.uncount(r.note());
+            if r.owns() {
+                blocks.extend(r.blocks.iter().filter(|p| !p.is_null()).map(|p| (*p, r.block)));
+            }
         }
+        // WHY: the heap finds the place of each quickly when they come in the order of their addresses, and a program can have very many.
+        blocks.sort_unstable();
+        // SAFETY: the program can't reach them any more.
+        blocks.into_iter().for_each(|(p, size)| unsafe { self.give(p, size) });
     }
     /// The calls of Linux that the library makes for memory. What it asks for in another way than that isn't there.
     fn memory(&mut self, what: u64, [at, len, a, b]: [u64; 4]) -> Result<i64, No> {
@@ -360,7 +372,7 @@ impl Room {
             }
             // To read and run, or only to read. What can be written can never run.
             10 if whole && matches!(a, 1 | 5) => {
-                self.hide(at, len);
+                self.hide(at);
                 if let Some(r) = self.regions.get_mut(&at) {
                     r.how = if a == 5 { 0 } else { NO_EXEC };
                 }
@@ -379,7 +391,7 @@ impl Room {
                 let Some(to) = self.gap(new) else { return Ok(NO_MEMORY) };
                 let mut longer = Region::new(new, WRITE | NO_EXEC, &[]);
                 self.count(longer.note())?;
-                self.hide(at, len);
+                self.hide(at);
                 let Some(old) = self.regions.remove(&at) else { return Err(No::Wrong) };
                 self.uncount(old.note());
                 self.full = (AREA.0, 0);
@@ -428,10 +440,8 @@ impl Room {
 }
 impl Drop for Room {
     fn drop(&mut self) {
-        while let Some((at, _)) = self.regions.first_key_value() {
-            let at = *at;
-            self.free(at);
-        }
+        let regions = core::mem::take(&mut self.regions).into_values().collect();
+        self.free_all(regions);
         // SAFETY: it never runs again, and the processor uses the tables of the system.
         unsafe {
             self.uncount(self.found.len());
@@ -615,7 +625,9 @@ impl Rooms {
                 0
             }
             1002 => {
-                found = Some(host.read(&self.text(r, a, b, MAX_NAME)?));
+                let path = self.text(r, a, b, MAX_NAME)?;
+                r.find(vec![]);
+                found = Some(host.read(&path));
                 0
             }
             1003 => {
@@ -644,7 +656,6 @@ impl Rooms {
 
     /// Lets what goes on in the background do so until about this time.
     pub fn work(&self, end: u64) {
-        self.leave_the_system_its_part();
         // Its host may look for something in the meantime, but never starts or ends one.
         let Some(mut job) = self.next_job() else { return };
         match self.go_on_with(&mut job, end) {
@@ -656,7 +667,7 @@ impl Rooms {
             }
         }
     }
-    fn leave_the_system_its_part(&self) {
+    pub fn leave_the_system_its_part(&self) {
         while left_for(None) == 0 && (self.evict() || self.later_job_makes_way(Some(0))) {}
     }
     fn next_job(&self) -> Option<Job> {
@@ -693,7 +704,8 @@ impl Rooms {
                 job.next += 1;
             }
             match self.go(r, &*job.host, u64::MAX, end) {
-                Step::Said(s) => job.last = s,
+                Step::Said(s) if job.next == job.all.len() => job.last = s,
+                Step::Said(_) => {}
                 Step::Later => return Went::OnLater,
                 Step::MakesWay => return Went::NowhereForNow,
                 Step::Over => return Went::Over(None),

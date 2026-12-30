@@ -151,7 +151,7 @@ impl Drop for Program {
     }
 }
 impl Program {
-    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
+    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, Fault> {
         let spaces = host.spaces().clone();
         let who = spaces.number();
         // From here on, its space goes when it does.
@@ -159,7 +159,7 @@ impl Program {
         let about = p.spaces.ask(who, &p.open, ONCE, host)?.ok_or_else(nothing)?;
         (p.ticks, p.keys, p.hears) = (about.has("ticks"), about.has("keys"), about.has("hears"));
         p.room = about.room().saturating_add(EMPTY + p.open.len());
-        p.actions = about.about()?;
+        p.actions = about.about().map_err(Fault::Broke)?;
         Ok(p)
     }
 

@@ -88,6 +88,9 @@ struct Head {
     used: core::cell::Cell<bool>,
 }
 const HEAD: usize = size_of::<Head>();
+impl S {
+    pub const AROUND: usize = HEAD + 2 * size_of::<S>();
+}
 
 #[derive(Default)]
 struct Texts {
@@ -156,7 +159,7 @@ impl S {
             for n in from..t.all.len() {
                 let s = t.all[n];
                 if s.head().used.replace(false) {
-                    room += s.len();
+                    room += s.len() + S::AROUND;
                     t.all[to] = s;
                     to += 1;
                 } else {

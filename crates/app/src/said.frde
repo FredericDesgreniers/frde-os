@@ -51,6 +51,8 @@ impl Said {
             Fault::Refused(why)
         } else if let Some(why) = why("long") {
             Fault::Long(why)
+        } else if let Some(why) = why("full") {
+            Fault::Full(why)
         } else {
             why("broke").map_or_else(broke, Fault::Broke)
         })

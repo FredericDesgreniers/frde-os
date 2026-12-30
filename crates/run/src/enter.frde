@@ -234,7 +234,11 @@ pub extern "C" fn array(m: M, to: P, from: P, count: i64) -> i64 {
 /// More for the end of a list that is being made.
 fn add(m: &mut Machine, list: P, more: &[Value]) -> Res<()> {
     let Value::Array(i) = at(list) else { unreachable!() };
+    if more.is_empty() {
+        return Ok(());
+    }
     m.charge(more.len() * 32)?;
+    m.find_room_to_grow(m.list(i).len(), m.list(i).capacity(), more.len())?;
     m.list_mut(i)?.extend_from_slice(more);
     Ok(())
 }

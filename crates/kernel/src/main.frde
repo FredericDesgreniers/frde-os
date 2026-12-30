@@ -309,6 +309,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         if let Some(d) = &mut display {
             d.show(mouse);
         }
+        rooms.leave_the_system_its_part();
         // While packets are flowing or an app works, look for more instead of sleeping.
         if rt.working() {
             rooms.work(cpu::uptime() + WORK_MS);

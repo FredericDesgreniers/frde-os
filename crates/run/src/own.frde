@@ -35,6 +35,9 @@ impl Host for Border {
     fn read(&self, path: &str) -> Option<String> {
         found(call(READ, path.as_bytes()))
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        usize::try_from(call(READ, path.as_bytes())).ok()
+    }
     fn files(&self) -> Vec<String> {
         found(call(FILES, &[])).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
     }
