@@ -1,15 +1,15 @@
 //! Where apps run: each program in a space of its own, which nothing in the system can be reached from. What
 //! goes in and out is text, so what comes out is read as carefully as anything else from outside.
-use crate::{buttons, length, size, start, Did, Fault, Host, Input, CALL};
+use crate::{size, start, Did, Fault, Host, Input};
 use alloc::{
     format,
     rc::Rc,
-    string::{String, ToString},
+    string::String,
     vec,
     vec::Vec,
 };
 use core::cell::Cell;
-use fos_json::{json, Map, Value as Json};
+use fos_json::{json, Value as Json};
 use fos_ui::Node;
 
 /// Bytes that the names and descriptions of an app's actions may take together. An agent sees all of them in every step.

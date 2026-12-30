@@ -58,7 +58,7 @@ pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn an_old_disk_becomes_a_new_one() {
-    use fos_harness::{Actor, Body, Event, Moment, Past, Runtime, State};
+    use fos_harness::{Actor, Body, Event, Moment, Past, State};
     let dir = std::env::temp_dir().join(format!("fos-migrate-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("disk.img");

@@ -245,7 +245,7 @@ pub fn usual() -> bool {
 const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.
-/// Those that count what was done, as in `crates/app/tests/cost`, don't care about others.
+/// Those that count what was done, as in `crates/run/tests/cost`, don't care about others.
 fn measures_time(file: &str) -> bool {
     has(file, &["Instant::now", "elapsed()", "clock_gettime", "schedstat"])
 }
@@ -454,7 +454,9 @@ fn layers() -> Layers {
     all.extend(compiler);
     all
 }
-/// Neither may know the other. The system's list is the owner's, and this one can't be a way around it.
+/// What compiles apps, away from the system, and the parts of the compiler that it has: the half that makes instructions.
+const COMPILES: (&str, [&str; 4]) = ("fos-run", ["frde-base", "frde-code", "frde-fast", "frde-ir"]);
+/// Neither may know the other, except for that. The system's list is the owner's, and this one can't be a way around it.
 fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
     let of = |used: &str| used.split('/').next().unwrap().to_string();
     for (name, layer) in compiler {
@@ -466,8 +468,9 @@ fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
         }
     }
     system.iter().find_map(|(name, layer)| {
-        let used = layer.uses.iter().find(|u| compiler.contains_key(&of(u)))?;
-        Some(format!("{name} uses {used}, which is a part of the compiler. The system only runs the finished compiler."))
+        let may = |u: &String| name == COMPILES.0 && COMPILES.1.contains(&&u[..]);
+        let used = layer.uses.iter().find(|u| compiler.contains_key(&of(u)) && !may(u))?;
+        Some(format!("{name} uses {used}, which is a part of the compiler. The system only runs the finished compiler, and only what makes instructions of apps has a part of it."))
     })
 }
 
@@ -725,12 +728,12 @@ mod tests {
 
     #[test]
     fn what_measures_time_runs_alone() {
-        for (file, alone) in [("xtask/src/main", true), ("crates/sim/examples/scale", true), ("crates/sim/tests/tools", false), ("crates/app/tests/language", false), ("crates/json/tests/hostile", false),
+        for (file, alone) in [("xtask/src/main", true), ("crates/sim/examples/scale", true), ("crates/sim/tests/tools", false), ("crates/run/tests/language", false), ("crates/json/tests/hostile", false),
             ("crates/sim/tests/history", false), ("crates/sim/tests/screen", false), ("crates/ui/src/lib", false)] {
             let ending = if file.starts_with("xtask") { "rs" } else { "frde" };
             assert_eq!(measures_time(&format!("{file}.{ending}")), alone, "{file}");
         }
-        let counts = ["sim/tests/tools", "app/tests/language", "json/tests/hostile", "sim/tests/history", "sim/tests/screen"].map(|f| measures(&format!("crates/{f}.frde")));
+        let counts = ["sim/tests/tools", "run/tests/language", "json/tests/hostile", "sim/tests/history", "sim/tests/screen"].map(|f| measures(&format!("crates/{f}.frde")));
         assert_eq!(counts, [true, true, true, false, false]);
     }
 

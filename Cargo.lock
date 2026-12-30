@@ -619,7 +619,6 @@ version = "0.1.0"
 dependencies = [
  "fos-json",
  "fos-ui",
- "libm",
 ]
 
 [[package]]

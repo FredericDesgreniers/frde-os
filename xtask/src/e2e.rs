@@ -1,7 +1,7 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
 use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Page}, viewer, vm::{self, Machine}};
-use fos_harness::{Moment, Past, Runtime};
+use fos_harness::{Moment, Past};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
     collections::VecDeque,
