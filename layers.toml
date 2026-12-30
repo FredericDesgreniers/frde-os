@@ -141,7 +141,7 @@ attacks = [
 ]
 
 [fos-kernel]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "fos-vault"]
+uses = ["fos-effects", "fos-harness", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "fos-vault"]
 attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
