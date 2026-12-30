@@ -1,5 +1,6 @@
 use crate::{canvas::mix, see_through};
 use alloc::format;
+use fos_map::{Area, Way};
 
 const WCAG_CONTRAST_OF_TEXT: f32 = 4.5;
 const SOFT_BLACK: u32 = 0x10110f;
@@ -25,7 +26,7 @@ pub struct Theme {
     pub behind_typing: u32,
     pub glass: u32,
     pub glass_rim: u32,
-    pub glass_limit: u32,
+    pub farthest_glass_from_black_or_white: u32,
     pub light: bool,
     pub working_light: u32,
     pub sky: [u32; 3],
@@ -68,7 +69,7 @@ impl Theme {
         behind_typing: see_through(0x000000, 74),
         glass: see_through(0x5a6e76, 60),
         glass_rim: see_through(0xffffff, 52),
-        glass_limit: 52,
+        farthest_glass_from_black_or_white: 52,
         light: false,
         working_light: 0xf2b84b,
         sky: [0x0a1218, 0x10232b, 0x142e38],
@@ -95,7 +96,7 @@ impl Theme {
         behind_typing: see_through(0xffffff, 30),
         glass: see_through(0xffffff, 50),
         glass_rim: see_through(0xffffff, 15),
-        glass_limit: 34,
+        farthest_glass_from_black_or_white: 34,
         light: true,
         working_light: 0xffd78c,
         sky: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
@@ -193,42 +194,96 @@ impl Theme {
     }
 }
 
+pub(crate) struct Grades {
+    minor: u32,
+    main: u32,
+    motorway: u32,
+}
+
+impl Grades {
+    pub fn of(&self, way: Way) -> u32 {
+        match way {
+            Way::Motorway => self.motorway,
+            Way::Trunk | Way::Primary => self.main,
+            _ => self.minor,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NameOf {
+    Place,
+    Street,
+    Water,
+    Other,
+}
+
+pub(crate) struct NameColors {
+    place: u32,
+    street: u32,
+    water: u32,
+    other: u32,
+}
+
+impl NameColors {
+    pub fn of(&self, what: NameOf) -> u32 {
+        match what {
+            NameOf::Place => self.place,
+            NameOf::Street => self.street,
+            NameOf::Water => self.water,
+            NameOf::Other => self.other,
+        }
+    }
+}
+
+const AREAS: usize = 14;
+
+const fn by_area(all: [(Area, u32); AREAS]) -> [u32; AREAS] {
+    let mut out = [0; AREAS];
+    let mut i = 0;
+    while i < AREAS {
+        out[all[i].0 as usize] = all[i].1;
+        i += 1;
+    }
+    out
+}
+
 pub(crate) struct MapLook {
-    pub areas: [u32; 14],
+    pub areas: [u32; AREAS],
     pub land: u32,
     pub building_edge: u32,
-    pub roads_by_grade: [u32; 3],
-    pub edges_by_grade: [u32; 3],
+    pub roads: Grades,
+    pub edges: Grades,
     pub rail: u32,
     pub path: u32,
     pub border: u32,
-    pub names_by_kind: [u32; 4],
+    pub names: NameColors,
     pub name_halo: u32,
 }
 
 impl MapLook {
     pub const DARK: MapLook = MapLook {
-        areas: [0x1a2831, 0x1d2a34, 0x202b33, 0x1a2a26, 0x1b3029, 0x18332a, 0x2c2d27, 0x252e33, 0x2c3e49, 0x1e3a30, 0x0c2e43, 0x22303a, 0x1f2c35, 0x263640],
+        areas: by_area([(Area::Homes, 0x1a2831), (Area::Works, 0x1d2a34), (Area::Care, 0x202b33), (Area::Farm, 0x1a2a26), (Area::Grass, 0x1b3029), (Area::Wood, 0x18332a), (Area::Sand, 0x2c2d27), (Area::Rock, 0x252e33), (Area::Ice, 0x2c3e49), (Area::Pitch, 0x1e3a30), (Area::Water, 0x0c2e43), (Area::Paved, 0x22303a), (Area::Airfield, 0x1f2c35), (Area::Building, 0x263640)]),
         land: 0x16232b,
         building_edge: 0x324550,
-        roads_by_grade: [0x334651, 0x4a5b62, 0x71673f],
-        edges_by_grade: [0x121c23, 0x121c23, 0x151b1c],
+        roads: Grades { minor: 0x334651, main: 0x4a5b62, motorway: 0x71673f },
+        edges: Grades { minor: 0x121c23, main: 0x121c23, motorway: 0x151b1c },
         rail: 0x43535d,
         path: 0x384a53,
         border: 0x7d8f9d,
-        names_by_kind: [0xe3eaec, 0xb9c6cb, 0x86bcd6, 0xaebbc0],
+        names: NameColors { place: 0xe3eaec, street: 0xb9c6cb, water: 0x86bcd6, other: 0xaebbc0 },
         name_halo: 0x111b21,
     };
     pub const LIGHT: MapLook = MapLook {
-        areas: [0xecebe6, 0xe9e7ea, 0xf0e9e2, 0xeef0df, 0xd6e9ca, 0xc6e1b8, 0xf3e9ca, 0xe5e2dd, 0xf8fcfe, 0xbfe2ba, 0xabd4ea, 0xeae7e2, 0xe6e6ed, 0xdfdbd3],
+        areas: by_area([(Area::Homes, 0xecebe6), (Area::Works, 0xe9e7ea), (Area::Care, 0xf0e9e2), (Area::Farm, 0xeef0df), (Area::Grass, 0xd6e9ca), (Area::Wood, 0xc6e1b8), (Area::Sand, 0xf3e9ca), (Area::Rock, 0xe5e2dd), (Area::Ice, 0xf8fcfe), (Area::Pitch, 0xbfe2ba), (Area::Water, 0xabd4ea), (Area::Paved, 0xeae7e2), (Area::Airfield, 0xe6e6ed), (Area::Building, 0xdfdbd3)]),
         land: 0xf4f2ed,
         building_edge: 0xcdc7bc,
-        roads_by_grade: [0xffffff, 0xfdeebb, 0xf8cd7e],
-        edges_by_grade: [0xd8d3c9, 0xdcc88c, 0xd9a552],
+        roads: Grades { minor: 0xffffff, main: 0xfdeebb, motorway: 0xf8cd7e },
+        edges: Grades { minor: 0xd8d3c9, main: 0xdcc88c, motorway: 0xd9a552 },
         rail: 0xbab5b0,
         path: 0xc6baa8,
         border: 0x8f859f,
-        names_by_kind: [0x2c3236, 0x565249, 0x2f6d92, 0x665d52],
+        names: NameColors { place: 0x2c3236, street: 0x565249, water: 0x2f6d92, other: 0x665d52 },
         name_halo: 0xfaf9f6,
     };
 }

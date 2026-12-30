@@ -407,9 +407,17 @@ fn shapes_only_take_so_much_work() {
             assert!(pixels <= 2e8 * (side as f64 * side as f64 / 4e6).max(1.0), "{pixels} pixels");
         }
     }
-    // One that is only long keeps all its corners.
-    let route: Vec<_> = (0..3000).map(|i| [i as f64 * 0.002 - 3.0, (i % 7) as f64 * 0.01]).collect();
-    assert_eq!(work(&json!([{"path": route, "width": 6}]), 2000).2, 2 * (3000 + 2999));
+}
+
+#[test]
+fn a_long_and_detailed_route_keeps_all_its_corners() {
+    let _alone = alone();
+    let route = |up: f64| (0..3000).map(|i| [i as f64 * 0.002 - 3.0, (i % 7) as f64 * up]).collect::<Vec<_>>();
+    for (up, least_rows) in [(0.01, 0.0), (0.03, 100_000.0)] {
+        let (rows, _, points) = work(&json!([{"path": route(up), "width": 6}]), 2000);
+        assert!(rows > least_rows, "{rows} rows");
+        assert_eq!(points, 2 * (3000 + 2999));
+    }
 }
 
 /// Files that say they are as large as may be, on a page that is full of them, on the sharpest screen.

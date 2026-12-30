@@ -69,7 +69,7 @@ ivec3 wall(ivec2 p) {
     if (inside <= 0) continue;
     float from = float(i) / 4.0, down = float(inside >> 8) / float(max(h / 6, 1));
     vec3 shade = between(between(vec3(parts(more.x)), vec3(parts(more.z)), from), between(vec3(parts(more.y)), vec3(parts(more.w)), from), down);
-    if (i < 2) shade = between(shade, dawn, lit / float(2 << i));
+    if (i < HILLS_IN_THE_SUN) shade = between(shade, dawn, lit / float(2 << i));
     c = between(c, shade, float(inside) / float(max(256 * h / 800 * max(5 - 2 * i, 1), 256)));
   }
   // The steps between colours would show without this.

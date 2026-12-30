@@ -2,7 +2,7 @@ use crate::{draw::CURVE_POINTS_PER_STOP, icon_names, Map, Picture, prim::{refuse
 use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
-// WHY: a page of this many is still laid out in well under a tenth of a second.
+// WHY: all of a page is laid out again each time that something on it changes.
 pub const MAX_NODES: usize = 10_000;
 pub const MAX_DEPTH: usize = 14;
 pub const MAX_TEXT: usize = 512 << 10;
@@ -367,7 +367,7 @@ impl Node {
 
     pub fn as_before(mut v: Value) -> Value {
         let Some(o) = v.as_object_mut() else { return v };
-        let has: &[&str] = match o.get("type").and_then(Value::as_str).unwrap_or("") {
+        let had_before_there_were_primitives: &[&str] = match o.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => &["text", "tone", "mono"],
             "row" | "column" => &["children"],
             "input" => &["name", "label", "placeholder", "value"],
@@ -376,7 +376,7 @@ impl Node {
             _ => return v,
         };
         let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
-        o.retain(|k, _| k == "type" || has.contains(&k.as_str()));
+        o.retain(|k, _| k == "type" || had_before_there_were_primitives.contains(&k.as_str()));
         if let Some(Value::Array(all)) = o.get_mut("children") {
             all.iter_mut().for_each(|c| *c = Node::as_before(core::mem::take(c)));
         }
@@ -494,6 +494,7 @@ impl Node {
                 m.markers.iter_mut().for_each(|m| m.action = Value::Null);
             }
             Node::Picture(p) => p.action = Value::Null,
+            // WHY: by name, so that whoever adds a component decides here whether it can be pressed.
             Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
         }

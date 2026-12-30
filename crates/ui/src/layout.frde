@@ -84,7 +84,10 @@ impl Op {
     pub(crate) fn shows_outside_a_round_corner(&self, of: Rect, radius: i32) -> bool {
         let rect = match self {
             Op::Panel { rect, .. } | Op::Fill { rect, .. } | Op::Group { rect, .. } | Op::Shape { rect, .. } | Op::Shade { rect, .. } | Op::Map { rect, .. } | Op::Picture { rect, .. } => *rect,
-            Op::Text { .. } | Op::Icon { .. } | Op::Spin { .. } | Op::Line { .. } | Op::Ring { .. } => return false,
+            Op::Text { .. } | Op::Icon { .. } | Op::Spin { .. } | Op::Line { .. } | Op::Ring { .. } => {
+                let words_and_icons_get_that_close = false;
+                return words_and_icons_get_that_close;
+            }
         };
         let radius = radius.min(of.w / 2).min(of.h / 2);
         let at = |x: i32, y: i32| rect.contains(x, y);
@@ -179,12 +182,14 @@ pub struct Scene {
     pub(crate) ring: Option<RoundedRect>,
     caret: Option<usize>,
     pub height: i32,
-    pub foot: Option<i32>,
-    pub side: Option<i32>,
+    pub foot: Option<WhereItBegins>,
+    pub side: Option<WhereItEnds>,
     pub show_first: Option<i32>,
 }
 
 type RoundedRect = (Rect, i32);
+type WhereItBegins = i32;
+type WhereItEnds = i32;
 
 // WHY: cards are 16 apart, and shouldn't all darken what is between them.
 const CARD_SHADOW_REACH: i32 = 20;

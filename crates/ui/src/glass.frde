@@ -224,7 +224,7 @@ pub(crate) fn open(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
 
 impl Canvas<'_> {
     /// Glass over whatever has been drawn so far. However bright or dark that
-    /// is, text on the glass stays readable: see `Theme::limit`.
+    /// is, text on the glass stays readable: see `Theme::farthest_glass_from_black_or_white`.
     /// `shadow` is how much of its shadow there is, of 256.
     pub fn glass(&mut self, r: Rect, radius: i32, shadow: u32, t: &Theme) {
         let n = self.scale();
@@ -237,14 +237,14 @@ impl Canvas<'_> {
             }
             let back = gpu.blur(on, behind, CELL * n);
             self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
-            let (all, limit) = (r.times(n), t.glass_limit as i32 | (t.light as i32) << 8);
+            let (all, limit) = (r.times(n), t.farthest_glass_from_black_or_white as i32 | (t.light as i32) << 8);
             let round = (radius * n).min(all.w / 2).min(all.h / 2).max(0);
             let look = [kind::GLASS, (t.glass & 0xff_ffff) as i32, clear as i32, round, behind.x, behind.y, CELL * n, limit];
             gpu.quad(on, back.id().unwrap_or(0), all.intersect(&self.clip), all, look);
             return self.lined(r, radius, t.glass_rim, 60);
         }
         let back = Blur::of(self.pixels, self.stride, behind, n);
-        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.glass_limit, t.light));
+        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.farthest_glass_from_black_or_white, t.light));
         self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);

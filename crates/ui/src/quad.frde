@@ -1,6 +1,6 @@
 use crate::{
     canvas::{corner_coverage, gently, inked, inside, lit, mix, passed, rim, sides},
-    glass::{behind_glass, bend, blurred, faded, off, open, sheen, smoothed, soft, GRAIN, HILLS, HORIZON, LENS, SHEEN, SUN},
+    glass::{behind_glass, bend, blurred, faded, off, open, sheen, smoothed, soft, GRAIN, HILLS, HILLS_IN_THE_SUN, HORIZON, LENS, SHEEN, SUN},
     gpu::{how, kind, LONGEST, QUAD, SHEET},
     Rect,
 };
@@ -30,7 +30,7 @@ impl Programs {
         for (name, n) in [
             ("ROUNDED", kind::ROUNDED), ("LINED", kind::LINED), ("MASK", kind::MASK), ("LINE", kind::LINE), ("HALO", kind::HALO), ("GLOW", kind::GLOW),
             ("COPY", kind::COPY), ("PICTURE", kind::PICTURE), ("GROWN", kind::GROWN), ("GLASS", kind::GLASS), ("FAR", kind::FAR), ("WALL", kind::WALL), ("INK", kind::INK),
-            ("DOWN", how::DOWN), ("ASIDE", how::ASIDE), ("CORNERS", how::CORNERS), ("LENS", LENS), ("HORIZON", HORIZON),
+            ("DOWN", how::DOWN), ("ASIDE", how::ASIDE), ("CORNERS", how::CORNERS), ("LENS", LENS), ("HORIZON", HORIZON), ("HILLS_IN_THE_SUN", HILLS_IN_THE_SUN as i32),
         ] {
             numbers += &format!("const int {name} = {n};\n");
         }
@@ -57,7 +57,7 @@ impl Default for Programs {
     }
 }
 
-const SHAPES_PER_PIXEL: usize = 4;
+const LAYERS_PER_PIXEL: usize = 4;
 
 pub struct Seen<'a> {
     pub w: i32,
@@ -72,7 +72,7 @@ impl Seen<'_> {
     }
 
     fn covered_at(&self, x: i32, y: i32) -> &[u32] {
-        &self.px[(y * self.w + x) as usize * SHAPES_PER_PIXEL..][..SHAPES_PER_PIXEL]
+        &self.px[(y * self.w + x) as usize * LAYERS_PER_PIXEL..][..LAYERS_PER_PIXEL]
     }
 }
 

@@ -53,7 +53,7 @@ pub mod kind {
     /// The other picture, larger or smaller, and the colour around it. Where the corner
     /// of the shape is in it, across and down, and how far a pixel goes there, all in 1/65536 pixel.
     pub const GROWN: i32 = 8;
-    /// Its radius, where the blurred picture begins, how many pixels are one of that, and `limit`, with 256 added for a light theme.
+    /// Its radius, where the blurred picture begins, how many pixels are one of that, and `farthest_glass_from_black_or_white`, with 256 added for a light theme.
     pub const GLASS: i32 = 9;
     /// A blurred picture under a colour. An unused number, and then the same.
     pub const FAR: i32 = 10;
