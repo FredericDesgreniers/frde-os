@@ -68,13 +68,15 @@ pub struct Parser {
     no_struct: bool,
     /// The functions here belong to a type.
     member: bool,
+    /// It's a file, just as it was written.
+    plain: bool,
 }
 
 const END: Token = Token { t: T::Eof, sym: Sym(0), ctx: 0, span: Span(0) };
 
 impl Parser {
     pub fn new(toks: Ls<Token>, rust: bool) -> Parser {
-        Parser { toks, at: 0, blocks: vec![], inside: vec![], rust, no_struct: false, member: false }
+        Parser { toks, at: 0, blocks: vec![], inside: vec![], rust, no_struct: false, member: false, plain: false }
     }
     /// For what stands in an `impl`.
     pub fn member(toks: Ls<Token>, rust: bool) -> Parser {
@@ -270,6 +272,7 @@ impl Parser {
     // ---- Items ----
 
     pub fn file(&mut self) -> R<(Attrs, Vec<Item>)> {
+        self.plain = true;
         let mut head = vec![];
         let mut there = true;
         while self.is(P::Pound) && self.is_ahead(1, P::Not) {
@@ -611,11 +614,16 @@ impl Parser {
         let body = if self.eat(P::Semi) {
             None
         } else {
-            Some(self.body(|p| {
-                let span = p.span();
+            let (from, mut to) = (self.span(), Span(0));
+            let b = self.body(|p| {
                 let b = p.block()?;
-                Ok(Expr { kind: ExprKind::Block(b, None), span })
-            })?)
+                to = p.toks[p.at - 1].span;
+                Ok(Expr { kind: ExprKind::Block(b, None), span: from })
+            })?;
+            if self.plain {
+                crate::pieces::body(from, to, b);
+            }
+            Some(b)
         };
         let f = Fn { attrs, name, generics, params: keep_all(params), has_self, ret, body, is_unsafe, abi, parts: &[], role: Role::Plain, prove };
         Ok(keep(if contract.asks.is_empty() && contract.promises.is_empty() { f } else { contract.split(f, self.member, self.rust)? }))
@@ -1359,9 +1367,9 @@ impl Parser {
             if let ExprKind::Macro(path, toks) = e.kind {
                 if path.segs.last().is_some_and(|s| s.name.sym.str() == "thread_local") {
                     let toks = crate::mac::thread_locals(toks)?;
-                    let (was, at) = (std::mem::replace(&mut self.toks, toks), std::mem::replace(&mut self.at, 0));
+                    let was = (std::mem::replace(&mut self.toks, toks), std::mem::replace(&mut self.at, 0), std::mem::replace(&mut self.plain, false));
                     let more = self.items();
-                    (self.toks, self.at) = (was, at);
+                    (self.toks, self.at, self.plain) = was;
                     if there {
                         items.extend(more?);
                     }

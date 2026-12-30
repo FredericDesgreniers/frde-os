@@ -195,7 +195,7 @@ pub enum Thing<'a> {
     Adt(u32),
 }
 /// What has a body of its own.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Whole {
     Fn(u32),
     /// Or a static.

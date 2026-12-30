@@ -3,7 +3,7 @@
 //! it shows nothing of its own, so all of that is said here.
 use crate::{agent::Offer, pages::{button, card, face, text, tile}};
 use alloc::{format, string::String, vec, vec::Vec};
-use fos_harness::State;
+use fos_harness::{Passkey, Permission, State};
 use fos_ui::{Node, Tone};
 use fos_json::{json, Value};
 
@@ -33,6 +33,19 @@ pub enum Outside {
     Connect,
     /// Erase the disk, if the person is sure.
     StartOver,
+    /// Show what waits for the person's approval, and what they approve with, in JSON.
+    Approvals(String),
+}
+
+/// What the page's sheet needs. `about` is the question that someone wants to answer, or nothing for all of them.
+pub(crate) fn approvals(state: &State, now: u64, about: &str) -> Outside {
+    let one = |p: &Passkey| json!({"id": p.id, "name": p.name, "site": p.site});
+    let all = json!({
+        "about": about,
+        "passkeys": state.permits.passkeys.iter().map(one).collect::<Vec<_>>(),
+        "waiting": state.permits.open(now).map(Permission::whole).collect::<Vec<_>>(),
+    });
+    Outside::Approvals(format!("{all}"))
 }
 
 impl Outside {

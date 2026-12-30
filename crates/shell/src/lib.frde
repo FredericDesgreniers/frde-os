@@ -377,6 +377,8 @@ pub struct Shell {
     /// Someone swiped that away, which the system doesn't know yet.
     skips: bool,
     outside: Option<Outside>,
+    /// The page around this can ask for a passkey.
+    approves: bool,
     /// The time that the page was drawn for.
     seen_now: u64,
 }
@@ -445,6 +447,7 @@ impl Shell {
             asks: false,
             skips: false,
             outside: None,
+            approves: false,
             seen_now: 0,
         }
     }
@@ -452,6 +455,11 @@ impl Shell {
     /// This machine is a demo, and says so.
     pub fn demo(self, demo: Demo) -> Self {
         Shell { demo: Some(demo), welcomed: false, ..self }
+    }
+
+    /// The page around this has a sheet where the person can approve something.
+    pub fn approving(self) -> Self {
+        Shell { approves: true, ..self }
     }
 
     /// What was asked of the web page around this since the last time.
@@ -1187,6 +1195,10 @@ impl Shell {
                 }
                 match self.on.scene_page {
                     _ if action["show"].is_string() && (self.on.scene_page == Page::Home || self.on.scene_page.is(FILES)) => return self.go(Page::Show(action["show"].as_str()?.into())),
+                    Page::Home if action["approvals"].is_string() => {
+                        self.outside = Some(demo::approvals(state, self.seen_now, action["approvals"].as_str()?));
+                        return None;
+                    }
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
                     // What a file says is only text there, so these buttons are our own too.
@@ -2081,9 +2093,9 @@ impl Shell {
                     self.history.now = state.events;
                     self.history.page(state, widest.min(READING))
                 }
-                _ => built_in_page(&self.on.page, &live, None, widest.min(PAGE)),
+                _ => built_in_page(&self.on.page, &live, None, self.approves, widest.min(PAGE)),
             },
-            page => built_in_page(page, &live, self.demo.as_ref(), widest.min(PAGE)),
+            page => built_in_page(page, &live, self.demo.as_ref(), self.approves, widest.min(PAGE)),
         };
         // The past shows its own files and timers.
         let live = match self.history.state().filter(|_| self.on.page.is(HISTORY)) {

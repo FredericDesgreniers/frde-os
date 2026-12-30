@@ -172,7 +172,7 @@ pub fn check_hidden(f: u32) {
             if let Kind::Closure(c, args) = *t {
                 if !seen.contains(&t) && seen.len() < 200 {
                     seen.push(t);
-                    let held = CLOSURES.get(c).holds.get().map_or(&[][..], |l| l);
+                    let held = closure(c).holds.get().map_or(&[][..], |l| l);
                     found |= held.iter().any(|u| look(u.subst(args), of, seen));
                 }
             }
@@ -297,6 +297,10 @@ pub fn check_impl(i: u32) {
             }
         }
         "drop" => {
+            // One that a macro declares in a body comes after what can be copied was looked at.
+            if i >= early_impls() && impls_for(t_copy(), head_of(me)).next().is_some() {
+                error(it.span, "what can be copied can't do something when it's dropped");
+            }
             let Kind::Adt(a, with) = *me else { return error(it.span, "only a struct or an enum can say how it's dropped") };
             // It runs for all of them, so it can't be only for some.
             let plain = with.iter().enumerate().all(|(i, t)| matches!(**t, Kind::Param(..)) && !with[..i].contains(t));
@@ -365,7 +369,7 @@ fn same_fn(g: u32, f: u32, i: u32, args: Tys) {
 /// No type can have a trait in two ways.
 pub fn check_trait(t: u32) {
     twice(&trait_(t).generics);
-    let all: Vec<u32> = trait_impls(t).iter().copied().filter(|i| !impl_(*i).ast.negative).collect();
+    let all: Vec<u32> = impls_for(t, Head::Any).filter(|i| !impl_(*i).ast.negative).collect();
     let mut by: Map<Head, Vec<u32>> = Map::default();
     for i in &all {
         by.entry(head_of(impl_ty(*i))).or_default().push(*i);

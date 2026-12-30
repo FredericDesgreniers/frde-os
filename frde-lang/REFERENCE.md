@@ -28,8 +28,11 @@ An installed `frde` finds its library in `lib/frde/std` of the folder that it wa
 `FRDE_STD=<path to lib.frde>` chooses another one.
 
 What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
-`~/.cache/frde-lang/kept`, which takes more than half of the time off the kernel after a small change. The program is the same as a full one, to the last
-byte. `FRDE_KEEP=` makes everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
+`~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
+checked. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
+import, a comment between functions, or the inside of a function that runs while compiling, returns an `impl Trait` or declares something. The same goes for
+every change to a program in which a macro declares an impl inside a function. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes
+everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
 
 `FRDE_TIMES=1` shows where the time goes.
 
@@ -141,7 +144,8 @@ Numbers taken while other work runs on the machine differ by a few percent each 
 
 ## How it compiles
 
-Everything is read and compiled at once, on all processors, and nothing is kept between runs without `FRDE_KEEP`.
+Everything is read and compiled at once, on all processors. What can be kept from the last time are the steps after `lower` (`front.rs`, with
+`pieces.rs` to see which bodies changed and `noted.rs` for what they leave for others), and after them the fast steps and instructions (`keep.rs`).
 
 ```text
 lex, parse     words to a tree, and contracts to code

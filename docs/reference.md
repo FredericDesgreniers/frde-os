@@ -162,11 +162,12 @@ publishes `main`, and needs the right to push to the website.
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - `./os check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
-  drawing in `worker.js` has an automatic test. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+  drawing in `worker.js` and the sheet for approvals have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
 - The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`). The programs that run on a
   real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./os check`, which compares them with the pixels
   (`crates/web/tests/draws.mjs`). It takes about 10 seconds, only when one of them changed, and needs `google-chrome`, or another one that `CHROME` names.
   Chrome does there what a graphics processor would, so what only goes wrong on a certain one isn't found.
+- The e2e case `approvals` opens the page in that Chrome too. It adds passkeys and approves with one, on a device that Chrome plays.
 
 ## Test it
 
@@ -481,8 +482,13 @@ and which event led to it: a press leads to the commands that an app then gives,
 to the answers that these get later. What the agent does has the number of its request instead.
 
 The exception is what only the person can approve, with a passkey: Face ID, Touch ID or a security key. An agent can
-press every button, but it can't sign. So far that is only which passkeys can approve, and no page asks
-for one yet. [Permissions](permissions.md) says what comes next.
+press every button, but it can't sign. So far that is only which passkeys can approve.
+[Permissions](permissions.md) says what comes next, and [the lock](lock.md) what else a passkey could open.
+
+- What waits is on Home, with "Answer" and "Refuse". "Approvals" there lists the passkeys and adds this device. It opens a sheet
+  that belongs to the page around the screen, since an app could draw one that looks the same. What it shows is read from the text that is signed.
+- Browsers only have passkeys on a page with `https://`, or on the computer itself, and a passkey only works at the address it was made at. The machine's
+  own screen, `/screen` and the windows of home-made Mac apps have none. The first two can still refuse, and the last leads to the browser.
 
 - The first passkey counts at once. `passkey.add` only takes it from the person at a screen: not from the agent, an app or any script.
 - Another one, or removing one with `passkey.remove`, is a question that waits until a passkey that is there approves it. The last one can't be removed.

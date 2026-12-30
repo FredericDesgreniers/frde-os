@@ -32,14 +32,27 @@ pub enum Has {
 /// What is known of a closure from the outside.
 pub struct Closure {
     pub at: Span,
-    /// The body that it's in. With a macro, many can be at the same place.
-    pub of: Option<frde_lives::Whole>,
+    /// The body that it's in, and the how manieth it is there. With a macro, many can be at the same place.
+    pub of: Option<(frde_lives::Whole, u32)>,
     pub sig: OnceLock<(Tys, Ty)>,
     pub kind: OnceLock<Fns>,
     /// The types of what it holds.
     pub holds: OnceLock<Vec<Ty>>,
 }
+impl Closure {
+    pub fn new(at: Span, of: Option<(frde_lives::Whole, u32)>) -> Closure {
+        Closure { at, of, sig: OnceLock::new(), kind: OnceLock::new(), holds: OnceLock::new() }
+    }
+}
 pub static CLOSURES: Table<Closure> = Table::new();
+thread_local! {
+    /// Those of the body that is worked on here. Another thread can be at the same one, or be done with it. What is still open
+    /// here mustn't be known too early, or something else could come out.
+    pub static OPEN: std::cell::RefCell<Map<u32, &'static Closure>> = std::cell::RefCell::default();
+}
+pub fn closure(c: u32) -> &'static Closure {
+    OPEN.with_borrow(|l| l.get(&c).copied()).unwrap_or_else(|| CLOSURES.get(c))
+}
 
 #[derive(Clone)]
 pub struct Pending {
@@ -422,7 +435,7 @@ impl Infer {
                 if let Some((_, params, ret)) = self.closures.iter().find(|x| x.0 == c) {
                     return Some((params, *ret));
                 }
-                let (params, ret) = CLOSURES.get(c).sig.get()?;
+                let (params, ret) = closure(c).sig.get()?;
                 let params: Vec<Ty> = params.iter().map(|t| self.normal(t.subst(args), Span(0))).collect();
                 Some((list(&params), self.normal(ret.subst(args), Span(0))))
             }
@@ -536,7 +549,7 @@ impl Infer {
                 Kind::Tuple(l) => return self.all_have(t, l),
                 Kind::Array(e, _) if lang == "copy" => return self.all_have(t, list(&[e])),
                 Kind::Closure(c, a) => {
-                    let Some(holds) = CLOSURES.get(c).holds.get() else { return Has::Maybe };
+                    let Some(holds) = closure(c).holds.get() else { return Has::Maybe };
                     let holds: Vec<Ty> = holds.iter().map(|t| t.subst(a)).collect();
                     return self.all_have(t, list(&holds));
                 }
@@ -563,7 +576,7 @@ impl Infer {
                         "fn_mut" => Fns::Mut,
                         _ => Fns::Once,
                     };
-                    match CLOSURES.get(c).kind.get() {
+                    match closure(c).kind.get() {
                         Some(k) if *k > want => return Has::No,
                         Some(_) => {}
                         None => self.needs.push((c, want, Span(0))),
@@ -776,7 +789,7 @@ impl Infer {
                 }
                 self.all_have(t, list(&all))
             }
-            Kind::Closure(c, args) => match CLOSURES.get(c).holds.get() {
+            Kind::Closure(c, args) => match closure(c).holds.get() {
                 Some(h) => {
                     let h: Vec<Ty> = h.iter().map(|t| t.subst(args)).collect();
                     self.all_have(t, list(&h))

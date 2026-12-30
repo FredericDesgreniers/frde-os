@@ -138,8 +138,11 @@ dialog.onclose = () => { link.value = at.value = ""; ask(); };
 
 // All of these come first here, on their way to the page.
 const inside = e => dialog.open && dialog.contains(e.target);
+// The sheet for approvals is in front, and what happens there isn't for us.
+const behind = () => !dialog.open && !!document.querySelector("dialog[open]:not(#pairing)");
 addEventListener("keydown", e => { if (dialog.open) e.stopImmediatePropagation(); }, true);
 addEventListener("paste", e => {
+  if (behind()) return;
   if (inside(e)) return e.stopImmediatePropagation();
   const text = e.clipboardData.getData("text");
   // A picture that was copied. With words beside it, the words are what was meant.
@@ -149,10 +152,11 @@ addEventListener("paste", e => {
 for (const type of ["dragover", "drop"]) addEventListener(type, e => {
   if (!e.dataTransfer?.types.includes("Files")) return;
   e.preventDefault();
-  if (type === "drop" && !dialog.open) add([...e.dataTransfer.files]);
+  if (type === "drop" && !dialog.open && !behind()) add([...e.dataTransfer.files]);
 }, true);
 // Keyboards on phones can put it in the page's field by themselves. That field holds a space when it's empty.
 for (const type of ["input", "compositionend"]) addEventListener(type, e => {
+  if (behind()) return;
   if (inside(e)) { ask(); return e.stopImmediatePropagation(); }
   if (e.isComposing || !kept(e.target.value ?? "")) return;
   e.target.value = " ";

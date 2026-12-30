@@ -2085,6 +2085,13 @@ without = "true"
 test = "crates/sim/tests/permissions.frde the_first_passkey_counts_and_the_others_are_approved"
 
 [[rule]]
+rule = "The sheet for approvals can't ask for anything else"
+file = "crates/web/src/surface.frde"
+code = "fine && !self.demo"
+without = "{ let _ = fine; !self.demo }"
+test = "crates/sim/tests/link.frde the_page_has_a_sheet_for_approvals"
+
+[[rule]]
 rule = "A question is over after a while"
 file = "crates/harness/src/permits.frde"
 code = "now < p.until"

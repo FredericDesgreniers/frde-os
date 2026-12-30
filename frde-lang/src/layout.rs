@@ -1,6 +1,6 @@
 //! Where everything in a value is, and how small values travel in registers.
 pub use crate::ir::T;
-use crate::{defs::*, infer::CLOSURES, mono::*, ty::*, util::*};
+use crate::{defs::*, infer::closure, mono::*, ty::*, util::*};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape_ {
@@ -169,7 +169,7 @@ fn pointer(to: Ty, never_null: bool) -> Layout {
     }
 }
 pub fn holds(c: u32, args: Tys) -> Vec<Ty> {
-    CLOSURES.get(c).holds.get().unwrap().iter().map(|t| put(*t, args)).collect()
+    closure(c).holds.get().unwrap().iter().map(|t| put(*t, args)).collect()
 }
 /// The types of the fields of a variant, or of anything else that has fields.
 pub fn fields_of(t: Ty, v: u32) -> Vec<Ty> {
