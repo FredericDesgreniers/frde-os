@@ -57,7 +57,7 @@ impl World {
         w
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
-        let mut tab = Tab::linked(name.into(), screen);
+        let mut tab = Tab::linked(name.into(), screen, fos_sim::spaces());
         tab.event(NOW, Event::Size(0, 0), b"").unwrap();
         self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], words: vec![], trouble: None, asleep: false, again: 0 });
         self.connect(name);

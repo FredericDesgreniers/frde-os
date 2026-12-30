@@ -14,6 +14,8 @@ use fos_json::{json, Map, Value as Json};
 const MAX_DEPTH: u32 = 60;
 /// Bytes that all of it may take on its way out. The system holds it a few more times.
 const MAX_SAVED: usize = 48 << 20;
+/// And as text, in which some letters are written as six.
+const MAX_TEXT: usize = 32 << 20;
 
 /// An object as JSON. Even one with a single value takes hundreds of bytes, far more
 /// than its text, so there is no other way to make one from what an app has.
@@ -100,7 +102,13 @@ impl Machine<'_> {
     /// Every variable that can change, as JSON. Constants are left out while
     /// they are as in `constants`: the code makes them again.
     pub fn save(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
-        self.within(MAX_SAVED, |m| m.save_all(initial, constants))
+        let out = self.within(MAX_SAVED, |m| m.save_all(initial, constants))?;
+        let length = fos_app::length(&out, MAX_TEXT);
+        self.work(length.unwrap_or(MAX_TEXT) / 64)?;
+        if length.is_none() {
+            return self.stop("this keeps too much in its variables: put what is large in files");
+        }
+        Ok(out)
     }
     fn save_all(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
         let mut seen = Seen { cells: vec![0; self.cells()], ..Default::default() };

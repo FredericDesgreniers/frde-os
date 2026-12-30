@@ -5,10 +5,10 @@ use fos_app::{Fault, Space};
 use fos_json::{json, Value as Json};
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 
-/// Steps that it takes about as long as a frame to do.
-const FRAME: u64 = 20_000_000;
+/// Steps that nobody notices. At most about 50 ms on a slow machine.
+const FRAME: u64 = 2_000_000;
 /// And what runs once, for someone who asked for that, may take so many times that.
-const ONCE: u64 = 25;
+const ONCE: u64 = 3;
 
 /// What is in one space: the last program that was opened there.
 #[derive(Default)]
@@ -25,7 +25,10 @@ impl Room {
             Err(Fault::Long(why)) => json!({"long": why}),
         };
         // An answer without a program has a mark of its own.
-        if said["ok"] == "closed" { json!({"closed": true}).to_string() } else { said.to_string() }
+        let said = if said["ok"] == "closed" { json!({"closed": true}).to_string() } else { said.to_string() };
+        // Both sides write it, copy it and read it.
+        host.spent((what.len() + said.len()) as u64 / 16);
+        said
     }
 
     fn answer(&mut self, what: &str, host: &dyn Host) -> Result<Json, Fault> {
@@ -135,7 +138,7 @@ impl Space for Local {
     fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
         let (mut room, mut last) = (Room::default(), String::new());
         // Something without an end is never done, but nobody here has the time to find out.
-        let host = Next(&*host, 100 * FRAME, Cell::new(false));
+        let host = Next(&*host, 200 * FRAME, Cell::new(false));
         for what in all {
             last = room.serve(&what, &host);
         }
