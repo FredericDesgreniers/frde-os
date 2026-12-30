@@ -61,7 +61,7 @@ impl Marked {
 /// What one test entered, each time that it passed. Each file is for one time: what all of these functions did, the commit
 /// that it was built from or that others came on top of, which tenth of its rounds it did or `a` for all, and the functions'
 /// names. It's called after its content, so that one that is damaged or was only written in part is never believed.
-pub struct Test(PathBuf);
+pub struct Test(pub PathBuf);
 /// One of those times, if all of these functions still do that.
 pub struct Before {
     file: PathBuf,
@@ -91,6 +91,10 @@ impl Test {
             right.then(|| Before { file, commit: String::from_utf8_lossy(commit).to_string(), enough })
         }).collect()
     }
+    /// It runs again. If it's stopped now, that it passed says nothing any more.
+    pub fn forget(&self, known: &[Before]) {
+        known.iter().for_each(|k| gone(fs::remove_file(&k.file)));
+    }
     /// It passed, and these are the marks of its process and of the one that started it.
     pub fn add(&self, now: &Marked, commit: &str, tenth: Option<u8>, marks: [&[u8]; 2]) {
         let functions = now.all.len() - 1;
@@ -111,13 +115,34 @@ impl Test {
     }
 }
 
+/// A folder for the marks of what runs now. It's gone when this is dropped.
+pub struct Folder(pub PathBuf);
+impl Folder {
+    pub fn new(name: &str) -> Folder {
+        let all = root().join("target/marks");
+        let marks = all.join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
+        // Nothing from an earlier run may look like it's from this one, not even if its process had the same number.
+        gone(fs::remove_dir_all(&marks));
+        // What was stopped couldn't take its own away.
+        let dead = |f: &PathBuf| f.to_string_lossy().rsplit('-').next().is_some_and(|p| p.parse::<u32>().is_ok() && !Path::new("/proc").join(p).exists());
+        fs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path()).filter(dead).for_each(|f| drop(fs::remove_dir_all(f)));
+        fs::create_dir_all(&marks).unwrap();
+        Folder(marks)
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The tests of one program that run now.
 pub struct Run {
     now: Marked,
     tenth: Option<u8>,
     /// Each with the commit at which it passed, if it would do exactly the same again.
     tests: Vec<(String, Test, Option<String>)>,
-    marks: PathBuf,
+    marks: Folder,
 }
 impl Run {
     /// Without those that would do the same again, unless `every` one has to run. Nothing if the program has no marks.
@@ -129,31 +154,22 @@ impl Run {
             if known.iter().any(|k| k.enough) && !every {
                 return None;
             }
-            // If it's stopped now, that it passed says nothing any more.
-            known.iter().for_each(|k| gone(fs::remove_file(&k.file)));
+            its.forget(&known);
             let commit = known.into_iter().find(|k| k.enough).map(|k| k.commit);
             Some((t, its, commit))
         }).collect();
-        let all = root().join("target/marks");
-        let marks = all.join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
-        // Nothing from an earlier run may look like it's from this one, not even if its process had the same number.
-        gone(fs::remove_dir_all(&marks));
-        // What was stopped couldn't take its own away.
-        let dead = |f: &PathBuf| f.to_string_lossy().rsplit('-').next().is_some_and(|p| p.parse::<u32>().is_ok() && !Path::new("/proc").join(p).exists());
-        fs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path()).filter(dead).for_each(|f| drop(fs::remove_dir_all(f)));
-        fs::create_dir_all(&marks).unwrap();
-        Some(Run { now, tenth, tests, marks })
+        Some(Run { now, tenth, tests, marks: Folder::new(name) })
     }
     pub fn count(&self) -> usize {
         self.tests.len()
     }
     pub fn words(&self) -> Vec<String> {
-        [format!("--marks={}", self.marks.display()), "--exact".into()].into_iter().chain(self.tests.iter().map(|t| t.0.clone())).collect()
+        [format!("--marks={}", self.marks.0.display()), "--exact".into()].into_iter().chain(self.tests.iter().map(|t| t.0.clone())).collect()
     }
     /// Remembers what passed, and says which tests failed that would have been skipped.
     pub fn over(self) -> Vec<String> {
         let commit = git(&root(), &["rev-parse", "HEAD"]).unwrap_or_default();
-        let of = |name: &str| fs::read(self.marks.join(name)).ok();
+        let of = |name: &str| fs::read(self.marks.0.join(name)).ok();
         let runner = of("the runner").unwrap_or_default();
         self.tests.iter().filter_map(|(name, its, known)| match of(&format!("{name}.ok")) {
             Some(marks) => {
@@ -169,12 +185,6 @@ impl Run {
         }).collect()
     }
 }
-impl Drop for Run {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.marks);
-    }
-}
-
 /// What isn't there any more can't be believed. Something else than that it never was has to stop us.
 fn gone(removed: std::io::Result<()>) {
     assert!(removed.as_ref().err().is_none_or(|e| e.kind() == std::io::ErrorKind::NotFound), "{removed:?}");

@@ -13,6 +13,87 @@ use std::{
     process::Command,
 };
 
+/// Whether a file of ours goes into nothing that frde-lang compiles, unless something in there names it: the tools, the
+/// documentation, and the tests in `crates/*/tests`, each of which is a program or a module of one.
+fn apart(file: &str) -> bool {
+    let test = |f: &str| f.split_once("/tests/").is_some_and(|(_, name)| !name.contains('/') && name.ends_with(".frde"));
+    file.starts_with("xtask/") || file.starts_with("docs/") || !file.contains('/') && file.ends_with(".md") || file.starts_with("crates/") && test(file)
+}
+
+/// Those of these files that can be in a program with the tests `its`. In doubt they are.
+fn inside(folder: &Path, files: &[String], its: &[String]) -> (Vec<PathBuf>, String) {
+    let (mut rest, mut new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| apart(f) && !its.contains(f));
+    let (mut all, mut text) = (vec![], String::new());
+    while !new.is_empty() {
+        for f in new.iter().filter(|f| [".frde", ".rs"].iter().any(|e| f.ends_with(e))) {
+            text += &fs::read_to_string(folder.join(f)).unwrap_or_default();
+        }
+        all.append(&mut new);
+        // `include_str!` and `#[path]` have its whole name.
+        let named = |f: &String| text.contains(f.rsplit('/').next().unwrap()) || text.contains(&format!("mod {};", module(f)));
+        (new, rest) = rest.into_iter().partition(|f| named(f));
+    }
+    all.sort();
+    (all.into_iter().map(|f| folder.join(f)).collect(), text)
+}
+
+/// All that decides what frde-lang makes of these `words`, as one name: what is in `folder`, which can be a copy of ours, but for
+/// other tests than `its`; the libraries, the compiler, the vault, and what the environment says.
+fn made_from(folder: &Path, its: &[String], words: &str) -> Res<String> {
+    let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]))?;
+    let files: Vec<String> = list.split_terminator('\0').filter(|f| folder.join(f).is_file()).map(String::from).collect();
+    let (mut all, text) = inside(folder, &files, its);
+    for library in words.split_whitespace().filter_map(|w| Some(w.split_once("=/")?.1.split_once("/src/lib.rs")?.0)) {
+        all.extend(within(&Path::new("/").join(library)));
+    }
+    all.extend(["frde", "vault.elf"].map(|f| root().join("frde-lang/target").join(f)));
+    let mut said: Vec<_> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v)).filter(|(k, _)| k.starts_with("FRDE") || text.contains(&format!("env!(\"{k}\")"))).collect();
+    said.sort();
+    let names: Vec<_> = all.iter().map(|f| f.as_path()).collect();
+    Ok(hash_with(&names, &format!("{names:?} {folder:?} {words} {said:?}")))
+}
+
+/// Every file in there.
+fn within(folder: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<_> = fs::read_dir(folder).into_iter().flatten().flat_map(|e| e.map(|e| e.path())).collect();
+    all.sort();
+    all.into_iter().flat_map(|f| if f.is_dir() { within(&f) } else { vec![f] }).collect()
+}
+
+/// Makes this file, unless it's still the one that was made `from` exactly the same. With `every` it's made
+/// anyway, and that has to give the same again.
+fn once(passed: &Passed, to: &Path, every: bool, from: &dyn Fn() -> Res<String>, make: &dyn Fn() -> Res<()>) -> Res<()> {
+    let before = from()?;
+    let there = || to.is_file().then(|| hash_with(&[to], &before));
+    let was = there().filter(|t| passed.has("made", t));
+    if was.is_some() && !every {
+        return Ok(());
+    }
+    make()?;
+    let now = there().ok_or(format!("{} wasn't made", to.display()))?;
+    // Someone can have changed something meanwhile, and then nobody knows what it was made from.
+    if from()? != before {
+        return Ok(());
+    }
+    if let Some(was) = was.filter(|was| *was != now) {
+        passed.remove("made", &was);
+        return Err(format!("{} is another one now, although `./os check` would have said that nothing in it changed. Something goes into it that `made_from` in lang.rs doesn't know, or the compiler doesn't always do the same. Solve that before anything else.", to.display()));
+    }
+    passed.add("made", &now);
+    Ok(())
+}
+
+/// The kernel and what runs in a web page, if they aren't there yet as they would be now.
+pub fn system(every: bool) -> Res<()> {
+    let (passed, edition) = (Passed::shared(), root().join("extensions/computer.frde"));
+    compiler()?;
+    done(script(&root(), "vault.sh").arg("--if-older"))?;
+    let from = |layer: &str| made_from(&root(), &[], &said(script(&root(), "l.sh").arg(layer).env("V", "1"))?);
+    once(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false).map(drop))?;
+    once(&passed, &root().join("target/page.wasm"), every, &|| from("web"), &|| page().map(drop))?;
+    try_page(&root().join("target/page.wasm"))
+}
+
 /// The kernel with the extensions in this list. With `tested`, one that looks after its own registers and says how that went.
 pub fn kernel(edition: &Path, tested: bool) -> Res<PathBuf> {
     let to = root().join("target").join(if tested { "kernel-registers.efi" } else { "kernel.efi" });
@@ -33,13 +114,18 @@ pub fn page() -> Res<PathBuf> {
 /// The same, once the whole system has run in it, in Node. Nothing else goes online. Only who tests or publishes needs Node.
 pub fn tried_page() -> Res<PathBuf> {
     let to = page()?;
+    try_page(&to)?;
+    Ok(to)
+}
+
+fn try_page(page: &Path) -> Res<()> {
     let passed = Passed::shared();
-    let program = hash(&[&to, &root().join("frde-lang/page.mjs")]);
+    let program = hash(&[page, &root().join("frde-lang/page.mjs")]);
     if !passed.has("page", &program) {
-        done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(&to))?;
+        done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page))?;
         passed.add("page", &program);
     }
-    Ok(to)
+    Ok(())
 }
 
 /// The compiler, which makes itself if its source changed.
@@ -113,7 +199,8 @@ fn grouped(mut files: Vec<String>) -> Vec<(String, Vec<String>)> {
 }
 
 /// Build the test programs of the layers in `root`, which can be a copy: all, or those of these files.
-pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<Program>> {
+/// Those that are there as they would be now aren't made again, unless `every` one is.
+pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool) -> Res<Vec<Program>> {
     compiler()?;
     done(script(&root(), "vault.sh").arg("--if-older"))?;
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
@@ -128,21 +215,25 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
         let source = sources.join(format!("{test}.frde"));
         let modules: String = its.iter().map(|f| format!("#[path = \"../../{f}\"]\nmod {};\n", module(f))).collect();
         if !its.is_empty() {
-            fs::write(&source, modules).map_err(|e| e.to_string())?;
+            fs::write(&source, &modules).map_err(|e| e.to_string())?;
         }
         let whole = if its.is_empty() { test.as_ref() } else { source.as_os_str() };
         // Without the folder of this checkout, which would be in the program: it has to be the same in all of them.
         let words = said(script(copy, "l.sh").arg(layer).env("TEST", whole).env("V", "1"))?.replace(&format!("={}/", copy.display()), "=../");
         let path = to.join(format!("{layer}-{test}"));
-        let made = path.with_extension("new");
-        done(compiler()?
-            .current_dir(copy.join("frde-lang"))
-            .args(words.split_whitespace())
-            .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
-            // Not in a copy without rules, and not where steps are counted.
-            .args((only.is_none() && !measures(file)).then_some("--marks"))
-            .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
-        fs::rename(&made, &path).map_err(|e| e.to_string())?;
+        // Not where steps are counted.
+        let marks = (!measures(file)).then_some("--marks");
+        let from = || made_from(copy, if its.is_empty() { std::slice::from_ref(file) } else { its }, &format!("{words} {modules} {marks:?}"));
+        once(&Passed::shared(), &path, every, &from, &|| {
+            let made = path.with_extension("new");
+            done(compiler()?
+                .current_dir(copy.join("frde-lang"))
+                .args(words.split_whitespace())
+                .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
+                .args(marks)
+                .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
+            fs::rename(&made, &path).map_err(|e| e.to_string())
+        })?;
         Ok(Program { file: file.clone(), its: its.clone(), folder: format!("{folder}/"), path: path.to_str().unwrap().into() })
     });
     all.into_iter().collect()
@@ -239,6 +330,89 @@ mod tests {
         // Only what is wanted, as for the rules.
         let one = "crates/sim/tests/net.frde".to_string();
         assert_eq!(grouped(vec![one.clone()]), [(NEW_KEYS.to_string(), vec![one])]);
+    }
+
+    /// A file that goes into a program is never left out, and others don't make it again.
+    #[test]
+    fn what_goes_into_a_program_is_known() {
+        let dir = std::env::temp_dir().join(format!("fos-inside-{}", std::process::id()));
+        let all = [("crates/a/src/lib.frde", "include_str!(\"words.txt\")"), ("crates/a/src/words.txt", "it says other.frde"), ("crates/a/tests/one.frde", "include_str!(\"../../../docs/deep.md\") mod helps;"),
+            ("crates/a/tests/other.frde", ""), ("crates/a/tests/helps.frde", "#[path = \"far.frde\"] mod x;"), ("crates/a/tests/far.frde", ""), ("crates/a/tests/files/x.frde", ""),
+            ("docs/deep.md", ""), ("docs/not.md", ""), ("README.md", ""), ("xtask/src/a.rs", ""), ("Cargo.lock", "")];
+        for (f, text) in all {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::write(dir.join(f), text).unwrap();
+        }
+        let files = all.map(|f| f.0.to_string());
+        let of = |its: &[&str]| -> Vec<String> {
+            let its: Vec<_> = its.iter().map(|f| f.to_string()).collect();
+            inside(&dir, &files, &its).0.iter().map(|f| f.strip_prefix(&dir).unwrap().to_str().unwrap().to_string()).collect()
+        };
+        let always = ["Cargo.lock", "crates/a/src/lib.frde", "crates/a/src/words.txt", "crates/a/tests/files/x.frde"];
+        assert_eq!(of(&[]), always);
+        let mut one = [&always[..], &["crates/a/tests/one.frde", "crates/a/tests/helps.frde", "crates/a/tests/far.frde", "docs/deep.md"]].concat();
+        one.sort();
+        assert_eq!(of(&["crates/a/tests/one.frde"]), one);
+        fs::remove_dir_all(&dir).unwrap();
+        // In ours, the reference is in the program that includes it, and in no other.
+        let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z"])).unwrap();
+        let files: Vec<String> = list.split_terminator('\0').map(String::from).collect();
+        let has = |test: &str| inside(&root(), &files, &[format!("crates/sim/tests/{test}.frde")]).0.contains(&root().join("docs/reference.md"));
+        assert_eq!([has("screen"), has("tools")], [true, false]);
+    }
+
+    #[test]
+    fn only_what_would_be_the_same_is_not_made_again() {
+        let dir = std::env::temp_dir().join(format!("fos-once-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (to, source) = (dir.join("made"), dir.join("source"));
+        let passed = Passed::at(dir.join("passed"));
+        let from = || Ok(fs::read_to_string(&source).unwrap());
+        // Whether it was made, and how that went.
+        let go = |every: bool, make: &dyn Fn()| {
+            let ran = std::cell::Cell::new(false);
+            let r = once(&passed, &to, every, &from, &|| { ran.set(true); make(); Ok(()) });
+            (ran.get(), r.is_ok())
+        };
+        let copy = || { fs::copy(&source, &to).unwrap(); };
+        fs::write(&source, "1").unwrap();
+        assert_eq!([go(false, &copy), go(false, &copy), go(true, &copy), go(false, &copy)], [(true, true), (false, true), (true, true), (false, true)]);
+        // Someone put another one there, or took it away.
+        fs::write(&to, "x").unwrap();
+        assert_eq!([go(false, &copy), go(false, &copy)], [(true, true), (false, true)]);
+        fs::remove_file(&to).unwrap();
+        assert!(go(false, &copy).0);
+        // Changed while it was made: nobody knows from which it is.
+        fs::write(&source, "2").unwrap();
+        assert!(go(false, &|| { copy(); fs::write(&source, "3").unwrap() }).0);
+        fs::write(&source, "2").unwrap();
+        assert!(go(false, &copy).0);
+        // Something else goes into it that `from` doesn't know.
+        assert_eq!([go(false, &copy), go(true, &|| fs::write(&to, "other").unwrap())], [(false, true), (true, false)]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Each of these alone is enough to make it again.
+    #[test]
+    fn whatever_decides_is_in_the_name() {
+        let dir = std::env::temp_dir().join(format!("fos-from-{}", std::process::id()));
+        let library = dir.join("library/src/lib.rs");
+        for f in [&library, &dir.join("Cargo.lock"), &dir.join("library/src/deep/x.rs")] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, "1").unwrap();
+        }
+        let words = format!("a={}:feature", library.display());
+        let of = |words: &str| made_from(&dir, &[], words).unwrap();
+        let first = of(&words);
+        assert_eq!(of(&words), first);
+        assert_ne!(of(&words.replace("feature", "other")), first);
+        for f in ["library/src/deep/x.rs", "Cargo.lock"] {
+            fs::write(dir.join(f), "2").unwrap();
+            assert_ne!(of(&words), first, "{f}");
+            fs::write(dir.join(f), "1").unwrap();
+        }
+        assert_eq!(of(&words), first);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
