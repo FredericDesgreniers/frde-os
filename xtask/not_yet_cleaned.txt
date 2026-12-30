@@ -2,8 +2,6 @@ crates/app/
 crates/effects/
 crates/far/
 crates/harness/
-crates/json-derive/
-crates/json/
 crates/kernel/
 crates/layout/
 crates/link/
