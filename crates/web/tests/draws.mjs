@@ -2,13 +2,7 @@
 // Two machines get the same and have the same clock. One draws through `worker.js` with WebGL, and the other one pixels. They have
 // to look the same, and all kinds of quads and orders have to come up. Chrome works out what a graphics processor would, so
 // it runs anywhere. That is slow, so the pictures are small and few.
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-import http from "node:http";
-import os from "node:os";
-import path from "node:path";
-
-const here = path.dirname(new URL(import.meta.url).pathname);
+import { inWorker } from "./chrome.mjs";
 
 /** Goes on in the worker, after all that is in `worker.js`. */
 async function draws() {
@@ -24,6 +18,7 @@ async function draws() {
     const m = { px: undefined, drew: false, asked: [] };
     const text = (at, n) => new TextDecoder().decode(new Uint8Array(w.memory.buffer, at, n));
     const page = {
+      ...running,
       log: (at, n) => { if (text(at, n).includes("PANIC")) throw new Error(text(at, n)); },
       programs: (at, n) => (numbers = JSON.parse(text(at, n))),
       request: (at, n) => m.asked.push(JSON.parse(text(at, n))),
@@ -43,8 +38,9 @@ async function draws() {
       return j.length;
     };
     let now = 1.8e12, up = 0;
-    m.does = (event, body) => w.event(now, put(JSON.stringify(event), body));
-    m.step = (ms) => { now += ms; up += ms; m.drew = false; w.step(now, up); };
+    // What runs its apps asks the one that is on.
+    m.does = (event, body) => { wasm = w; w.event(now, put(JSON.stringify(event), body)); };
+    m.step = (ms) => { wasm = w; now += ms; up += ms; m.drew = false; w.step(now, up); };
     m.draws = (all, quads, bytes) => {
       for (let i = 0; i < all.length; i += 1 + LONG[all[i]]) {
         orders.add(all[i]);
@@ -53,9 +49,11 @@ async function draws() {
       paint(all, quads, bytes, m.w, m.h);
     };
     m.begin = () => { w.graphics(); paint = graphics(gl, numbers); m.does({ graphics: null }); };
+    wasm = w;
     w.start(put("tab"), -1, 0);
     if (fast) m.begin();
     m.does({ size: [W, H] });
+    wasm = w;
     w.take(now, 7, 0, 1);
     return m;
   }
@@ -135,40 +133,4 @@ async function draws() {
   return `${compared} pictures`;
 }
 
-const server = http.createServer((q, a) => {
-  const file = (type, body) => { a.setHeader("Content-Type", type); a.end(body); };
-  if (q.url === "/page.wasm") return file("application/wasm", fs.readFileSync(process.argv[2]));
-  if (q.url === "/worker.js") {
-    const say = `(${draws})().then((well) => ({ well }), (e) => ({ wrong: String(e.stack ?? e) })).then((said) => fetch("/said", { method: "POST", body: JSON.stringify(said) }));`;
-    return file("text/javascript", fs.readFileSync(path.join(here, "../page/worker.js"), "utf8") + "\n" + say);
-  }
-  if (q.url !== "/said") return file("text/html", `<script>new Worker("/worker.js").onerror = (e) => fetch("/said", { method: "POST", body: JSON.stringify({ wrong: e.message }) });</script>`);
-  const parts = [];
-  q.on("data", (p) => parts.push(p)).on("end", () => { a.end(); over(JSON.parse(Buffer.concat(parts).toString())); });
-}).listen(0, "127.0.0.1", () => begin(server.address().port));
-
-const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-draws-"));
-let chrome, noise = "", done = false;
-
-function begin(port) {
-  const args = ["--headless=new", `--user-data-dir=${folder}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", `http://127.0.0.1:${port}/`];
-  chrome = spawn(process.env.CHROME ?? "google-chrome", args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
-  chrome.stderr.on("data", (d) => (noise = (noise + d).slice(-2000)));
-  chrome.on("error", (e) => over({ wrong: `Chrome has to be there to try the programs for the graphics processor, as google-chrome or what CHROME says: ${e.message}` }));
-  chrome.on("exit", () => over({ wrong: `Chrome ended.\n${noise}` }));
-  setTimeout(() => over({ wrong: `Chrome said nothing in 3 minutes.\n${noise}` }), 180_000).unref();
-}
-
-function over({ well, wrong }) {
-  if (done) return;
-  done = true;
-  if (well) console.log(well); else console.error(wrong);
-  const end = () => {
-    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 9, retryDelay: 100 });
-    process.exit(well ? 0 : 1);
-  };
-  if (!chrome?.pid || chrome.exitCode !== null) return end();
-  chrome.on("exit", end);
-  // With all that it started.
-  process.kill(-chrome.pid, "SIGKILL");
-}
+inWorker(draws, process.argv[2]);

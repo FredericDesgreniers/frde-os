@@ -62,8 +62,8 @@ const ATS: [At; 5] = [At::Load, At::Store, At::Swap, At::Add, At::Cas];
 const ABIS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
 const INLINES: [Inline; 4] = [Inline::May, Inline::Want, Inline::Always, Inline::Never];
 const UNS: [Un; 7] = [Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt];
-const X86S: [X86; 25] = [
-    X86::Trap, X86::Pause, X86::Rdtsc, X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg, X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Syscall,
+const X86S: [X86; 27] = [
+    X86::Trap, X86::Pause, X86::Rdtsc, X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg, X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall,
     X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::Same, X86::Same64,
 ];
 fn at<X: PartialEq>(all: &[X], x: &X) -> u8 {

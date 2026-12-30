@@ -1,4 +1,3 @@
-//! How a test that frde-lang compiled and `far` in a program of its own talk to each other.
 use std::io::{Read, Result, Write};
 
 pub const NEW: u8 = 0;

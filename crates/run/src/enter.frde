@@ -1,0 +1,503 @@
+//! The parts of the machine that the code of an app calls: what is too long to be written out in each place.
+//!
+//! They get addresses on the stack of values, and all but a few answer 0, or 1 if something went wrong. Nothing here can
+//! make the code of an app wrong, but the code could make this wrong: it's `compile` that has to give the right addresses.
+use crate::{
+    heap::{Cell, Value, S},
+    lib_calls::{fixed, is_native, NATIVES},
+    run::{number, said, Error, Machine, Res, Shared, Text},
+};
+
+// Where the code finds what it needs itself. The machine starts with it, and each part takes 8 bytes.
+pub const STEPS: i32 = 0;
+pub const LINE: i32 = 8;
+pub const END: i32 = 16;
+pub const ROOM: i32 = 24;
+pub const CELLS: i32 = 32;
+pub const GLOBALS: i32 = 40;
+pub const SCOPE: i32 = 48;
+pub const OLD: i32 = 56;
+pub const OLD_SCOPES: i32 = 64;
+pub const LOOKING: i32 = 72;
+pub const CHANGED: i32 = 80;
+const _: () = assert!(size_of::<Shared>() == 88);
+/// Where a scope says which one is around it.
+pub const PARENT: i32 = 32;
+
+/// The operators that `binary` knows, by their number.
+pub const OPERATORS: [&str; 9] = ["+", "<", ">", "<=", ">=", "==", "!=", "in", "instanceof"];
+
+type M = *mut Machine<'static>;
+type P = *mut Value;
+
+fn tried(m: M, f: impl FnOnce(&mut Machine) -> Res<()>) -> i64 {
+    // SAFETY: the code only has the machine that runs it, which does nothing else meanwhile.
+    let m = unsafe { &mut *m };
+    match f(m) {
+        Ok(()) => 0,
+        Err(e) => {
+            m.wrong = Some(e);
+            1
+        }
+    }
+}
+/// What is at this place.
+fn at(p: P) -> Value {
+    // SAFETY: `compile` fills each place before it gives it to someone.
+    unsafe { p.read() }
+}
+fn put(p: P, v: Value) {
+    // SAFETY: `compile` only gives places on the stack that are there.
+    unsafe { p.write(v) }
+}
+fn some_at(p: P, n: i64) -> &'static [Value] {
+    // SAFETY: as with one of them. Nobody keeps this for longer than its call.
+    unsafe { core::slice::from_raw_parts(p, n as usize) }
+}
+fn text_at(s: i64) -> S {
+    S::from_at(s as usize)
+}
+
+/// What stands for each function until it's called for the first time. Which one it is, is above the count.
+pub extern "C" fn unready(m: M, base: P, count: i64) -> i64 {
+    // SAFETY: as in `tried`, and only for this.
+    let machine = unsafe { &mut *m };
+    let code = machine.code.clone();
+    let entry = code.make((count >> 32) as usize, false, machine.host);
+    code.enter_at(entry, m, base, count)
+}
+/// This one is called often.
+pub extern "C" fn hot(m: M, n: i64) -> i64 {
+    // SAFETY: as in `tried`, and only for this.
+    let m = unsafe { &mut *m };
+    m.code.clone().make(n as usize, true, m.host) as i64
+}
+pub extern "C" fn pause(m: M, top: P) -> i64 {
+    tried(m, |m| m.pause(top))
+}
+pub extern "C" fn too_deep(m: M) -> i64 {
+    tried(m, |m| m.too_deep())
+}
+pub extern "C" fn wrong(m: M, why: i64) -> i64 {
+    tried(m, |m| m.throw(&text_at(why)))
+}
+pub extern "C" fn only_looks(m: M) -> i64 {
+    tried(m, |m| m.only_looks())
+}
+/// Throws a value. `line` has where that was at first, if this isn't the first time.
+pub extern "C" fn throw(m: M, p: P, line: P) -> i64 {
+    tried(m, |m| {
+        let line = if line.is_null() { m.c.line } else if let Value::Num(n) = at(line) { n as u32 } else { 0 };
+        Err(Error::Thrown(at(p), line))
+    })
+}
+/// Takes what went wrong, if it can be caught.
+pub extern "C" fn caught(m: M, to: P, line: P) -> i64 {
+    tried(m, |m| match m.wrong.take() {
+        Some(Error::Thrown(v, n)) => {
+            put(to, v);
+            if !line.is_null() {
+                put(line, Value::Num(n as f64));
+            }
+            Ok(())
+        }
+        Some(e) => Err(e),
+        None => Ok(()),
+    })
+}
+/// What a name means that the app doesn't declare.
+pub extern "C" fn built_in(m: M, name: i64, to: P) -> i64 {
+    tried(m, |m| {
+        let n = text_at(name);
+        if let Some(v) = fixed("", &n) {
+            put(to, Value::Num(v));
+            return Ok(());
+        }
+        if let Some(native) = is_native("", &n) {
+            put(to, Value::Native(native));
+            return Ok(());
+        }
+        let hint = match &*n {
+            "setInterval" | "setTimeout" | "requestAnimationFrame" => ": define function tick() and set `every` instead",
+            "document" | "window" | "alert" => ": there is no web page here, so return components from view()",
+            "localStorage" => ": keep data in `state`, which is saved by itself",
+            "fetch" => ": use os({do: \"web.request\", …}) and event(e) instead",
+            _ => "",
+        };
+        m.throw(&format!("{} isn't defined{hint}", &*n))
+    })
+}
+
+/// An object for the variables of a block that functions may keep.
+pub extern "C" fn scope(m: M, around: i64, count: i64, to: P) -> i64 {
+    tried(m, |m| {
+        let n = m.alloc(Cell::Scope { vars: vec![Value::Unset; count as usize], parent: around as u32 })?;
+        put(to, Value::Scope(n));
+        Ok(())
+    })
+}
+/// A new one with the same in it, for the next round of a loop.
+pub extern "C" fn same_scope(m: M, old: i64, to: P) -> i64 {
+    tried(m, |m| {
+        let Cell::Scope { vars, parent } = m.cell(old as u32) else { unreachable!() };
+        let new = Cell::Scope { vars: vars.clone(), parent: *parent };
+        put(to, Value::Scope(m.alloc(new)?));
+        Ok(())
+    })
+}
+pub extern "C" fn function(m: M, code: i64, scope: i64, this: P, to: P) -> i64 {
+    tried(m, |m| {
+        let f = m.alloc(Cell::Function { code: code as u32, scope: scope as u32, this: at(this) })?;
+        put(to, Value::Function(f));
+        Ok(())
+    })
+}
+/// What a function was given beyond its first `n`, as a list, in the place after those.
+pub extern "C" fn rest(m: M, args: P, count: i64, n: i64) -> i64 {
+    tried(m, |m| {
+        let left = if count > n { some_at(args, count)[n as usize..].to_vec() } else { vec![] };
+        let left = m.array(left)?;
+        put(args.wrapping_add(n as usize), left);
+        Ok(())
+    })
+}
+
+pub extern "C" fn num(m: M, p: P, to: P) -> i64 {
+    tried(m, |m| {
+        let n = m.num(&at(p))?;
+        put(to, Value::Num(n));
+        Ok(())
+    })
+}
+pub extern "C" fn truthy(p: P) -> i64 {
+    Machine::truthy(&at(p)) as i64
+}
+pub extern "C" fn int32(n: f64) -> i64 {
+    crate::run::int32(n) as i64
+}
+pub extern "C" fn rem(a: f64, b: f64) -> f64 {
+    libm::fmod(a, b)
+}
+pub extern "C" fn pow(a: f64, b: f64) -> f64 {
+    libm::pow(a, b)
+}
+pub extern "C" fn chance(m: M) -> f64 {
+    // SAFETY: as in `tried`.
+    unsafe { &mut *m }.chance()
+}
+pub extern "C" fn same(m: M, a: P, b: P) -> i64 {
+    let (a, b) = (at(a), at(b));
+    // SAFETY: as in `tried`. What it takes is counted, and whoever is out of steps stops soon.
+    let _ = unsafe { &mut *m }.comparing(&a, 1);
+    Machine::same(&a, &b) as i64
+}
+pub extern "C" fn binary(m: M, op: i64, a: P, b: P, to: P) -> i64 {
+    tried(m, |m| {
+        let v = m.binary(OPERATORS[op as usize], &at(a), &at(b))?;
+        put(to, v);
+        Ok(())
+    })
+}
+pub extern "C" fn type_of(m: M, p: P, to: P) -> i64 {
+    tried(m, |_| {
+        put(to, Value::Str(Machine::kind(&at(p)).into()));
+        Ok(())
+    })
+}
+/// Makes a text of this.
+pub extern "C" fn text(m: M, p: P) -> i64 {
+    tried(m, |m| {
+        let s = m.text(&at(p))?;
+        put(p, Value::Str(s));
+        Ok(())
+    })
+}
+/// All of these as one text, in the place of the first.
+pub extern "C" fn template(m: M, p: P, count: i64) -> i64 {
+    tried(m, |m| {
+        let mut out = Text::default();
+        for v in some_at(p, count) {
+            out.write(m, v)?;
+        }
+        put(p, out.done());
+        Ok(())
+    })
+}
+
+pub extern "C" fn array(m: M, to: P, from: P, count: i64) -> i64 {
+    tried(m, |m| {
+        let v = m.array(some_at(from, count).to_vec())?;
+        put(to, v);
+        Ok(())
+    })
+}
+/// More for the end of a list that is being made.
+fn add(m: &mut Machine, list: P, more: &[Value]) -> Res<()> {
+    let Value::Array(i) = at(list) else { unreachable!() };
+    m.charge(more.len() * 32)?;
+    let all = m.list_mut(i)?;
+    all.extend_from_slice(more);
+    if all.len() > crate::run::MAX_LIST { m.stop("that list is too long") } else { Ok(()) }
+}
+pub extern "C" fn push(m: M, list: P, from: P, count: i64) -> i64 {
+    tried(m, |m| add(m, list, some_at(from, count)))
+}
+pub extern "C" fn extend(m: M, list: P, from: P) -> i64 {
+    tried(m, |m| {
+        let more = m.items(&at(from))?;
+        add(m, list, &more)
+    })
+}
+/// An object of these values, with the names that the code has for them.
+pub extern "C" fn object(m: M, p: P, count: i64, names: *const S) -> i64 {
+    tried(m, |m| {
+        let props = if count == 0 {
+            vec![]
+        } else {
+            // SAFETY: `compile` keeps a list of as many names there.
+            let names = unsafe { core::slice::from_raw_parts(names, count as usize) };
+            names.iter().copied().zip(some_at(p, count).iter().copied()).collect()
+        };
+        let v = m.object(props)?;
+        put(p, v);
+        Ok(())
+    })
+}
+fn object_at(p: P) -> u32 {
+    let Value::Object(i) = at(p) else { unreachable!() };
+    i
+}
+pub extern "C" fn add_prop(m: M, of: P, key: P, v: P) -> i64 {
+    tried(m, |m| {
+        let Value::Str(key) = at(key) else { unreachable!() };
+        m.set_prop(object_at(of), key, at(v))
+    })
+}
+pub extern "C" fn spread_into(m: M, of: P, from: P) -> i64 {
+    tried(m, |m| {
+        let o = object_at(of);
+        match at(from) {
+            Value::Object(from) => {
+                for (k, v) in m.copy_props(from)? {
+                    m.work(1)?;
+                    m.set_prop(o, k, v)?;
+                }
+            }
+            Value::Array(from) => {
+                for (i, v) in m.copy_list(from)?.into_iter().enumerate() {
+                    m.set_prop(o, format!("{i}").into(), v)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    })
+}
+
+/// A property by its name. `hint` keeps where it was, if there is one.
+pub extern "C" fn prop(m: M, of: P, name: i64, hint: *mut u64, to: P) -> i64 {
+    tried(m, |m| {
+        let (of, name) = (at(of), text_at(name));
+        let v = if let Value::Object(i) = of {
+            match m.place_of(i, &name)? {
+                Some(n) => {
+                    if !hint.is_null() {
+                        // SAFETY: `compile` made it for this place in the code.
+                        unsafe { hint.write(n as u64) };
+                    }
+                    m.props(i)[n].1
+                }
+                None => Value::Undefined,
+            }
+        } else {
+            m.get(&of, &Value::Str(name))?
+        };
+        put(to, v);
+        Ok(())
+    })
+}
+pub extern "C" fn index(m: M, of: P, i: P, to: P) -> i64 {
+    tried(m, |m| {
+        let v = m.get(&at(of), &at(i))?;
+        put(to, v);
+        Ok(())
+    })
+}
+pub extern "C" fn set_prop(m: M, of: P, name: i64, v: P, hint: *mut u64) -> i64 {
+    tried(m, |m| {
+        let (of, name, v) = (at(of), text_at(name), at(v));
+        let Value::Object(i) = of else { return m.set(&of, &Value::Str(name), v) };
+        // SAFETY: as in `prop`.
+        let n = unsafe { hint.read() } as usize;
+        if m.props(i).get(n).is_some_and(|p| p.0.at() == name.at()) {
+            m.props_mut(i)?[n].1 = v;
+            return Ok(());
+        }
+        m.set_prop(i, name, v)?;
+        let n = m.place_of(i, &name)?.unwrap_or(0);
+        // SAFETY: the same.
+        unsafe { hint.write(n as u64) };
+        Ok(())
+    })
+}
+pub extern "C" fn set_index(m: M, of: P, i: P, v: P) -> i64 {
+    tried(m, |m| m.set(&at(of), &at(i), at(v)))
+}
+pub extern "C" fn delete(m: M, of: P, key: P) -> i64 {
+    tried(m, |m| m.delete(&at(of), &at(key)))
+}
+
+/// What a pattern or a loop goes over. A list is that itself, so that a loop sees what is added to it.
+pub extern "C" fn items(m: M, p: P, to: P) -> i64 {
+    tried(m, |m| {
+        let v = match at(p) {
+            v @ Value::Array(_) => v,
+            v => {
+                let all = m.items(&v)?;
+                m.array(all)?
+            }
+        };
+        put(to, v);
+        Ok(())
+    })
+}
+pub extern "C" fn each(m: M, p: P, keys: i64, to: P) -> i64 {
+    if keys == 0 {
+        return items(m, p, to);
+    }
+    tried(m, |m| {
+        let all = m.keys(&at(p))?;
+        let v = m.array(all)?;
+        put(to, v);
+        Ok(())
+    })
+}
+/// The list without its first ones.
+pub extern "C" fn tail(m: M, p: P, n: i64, to: P) -> i64 {
+    tried(m, |m| {
+        let Value::Array(i) = at(p) else { unreachable!() };
+        let left = m.list(i).iter().skip(n as usize).copied().collect();
+        let v = m.array(left)?;
+        put(to, v);
+        Ok(())
+    })
+}
+/// Properties can be taken from this.
+pub extern "C" fn some(m: M, p: P) -> i64 {
+    tried(m, |m| match at(p) {
+        Value::Undefined | Value::Null => m.throw("can't take properties from nothing"),
+        _ => Ok(()),
+    })
+}
+/// An object without these names.
+pub extern "C" fn others(m: M, p: P, names: P, count: i64, to: P) -> i64 {
+    tried(m, |m| {
+        let v = if let Value::Object(i) = at(p) {
+            let used = if count == 0 { &[] } else { some_at(names, count) };
+            // Each is compared with each that was taken.
+            let taken: usize = used.iter().map(|k| if let Value::Str(k) = k { 1 + k.len() / 64 } else { 0 }).sum();
+            m.work(m.props(i).len() * taken / 4)?;
+            let is_used = |k: &S| used.iter().any(|u| matches!(u, Value::Str(u) if u == k));
+            let left = m.props(i).iter().filter(|(k, _)| !is_used(k)).copied().collect();
+            m.object(left)?
+        } else {
+            Value::Undefined
+        };
+        put(to, v);
+        Ok(())
+    })
+}
+
+/// A tag is another way to write a component, or a call of the function with that name. This makes the object that both get.
+pub extern "C" fn element(m: M, props: P, inside: P, name: i64, own: i64) -> i64 {
+    tried(m, |m| {
+        let (o, name) = (object_at(props), text_at(name));
+        let Value::Array(inside) = at(inside) else { unreachable!() };
+        // What `ui` says holds its words, if it's a component with words.
+        let words = if own == 0 { fos_ui::Node::words(&name) } else { None };
+        let (mut out, mut text) = (vec![], Text::default());
+        for v in m.copy_list(inside)? {
+            m.put_inside(v, words.is_some(), &mut out, &mut text)?;
+        }
+        said(&mut out, &mut text, words.is_some());
+        if name.is_empty() {
+            let v = m.array(out)?;
+            put(props, v);
+            return Ok(());
+        }
+        if own != 0 {
+            if !out.is_empty() {
+                let inside = if out.len() == 1 { out[0] } else { m.array(out)? };
+                m.set_prop(o, "children".into(), inside)?;
+            }
+            return Ok(());
+        }
+        m.set_prop(o, "type".into(), Value::Str(name))?;
+        // It names what is pressed, and people give one to everything in a list.
+        match (m.prop(o, "key")?, m.prop(o, "action")?) {
+            (Some(Value::Num(n)), Some(_)) => m.set_prop(o, "key".into(), Value::Str(number(n).into()))?,
+            (Some(_), None) => m.delete_prop(o, "key")?,
+            _ => {}
+        }
+        if let (Some(words), [Value::Str(_)]) = (words, &out[..]) {
+            m.set_prop(o, words.into(), out[0])?;
+        } else if !out.is_empty() {
+            let inside = m.array(out)?;
+            m.set_prop(o, "children".into(), inside)?;
+        }
+        Ok(())
+    })
+}
+
+/// Puts what is in the list after this place there instead, one by one, and says how many that are.
+pub extern "C" fn spread(m: M, this: P) -> i64 {
+    let mut count = 0;
+    let went = tried(m, |m| {
+        let first = this.wrapping_add(1);
+        let Value::Array(i) = at(first) else { unreachable!() };
+        count = m.list(i).len();
+        if first as usize + count * size_of::<Value>() > m.c.end {
+            return m.too_deep();
+        }
+        m.list(i).iter().enumerate().for_each(|(n, v)| put(first.wrapping_add(n), *v));
+        Ok(())
+    });
+    if went == 0 { count as i64 } else { -1 }
+}
+pub extern "C" fn call(m: M, f: P, this: P, count: i64) -> i64 {
+    tried(m, |m| m.call_at(&at(f), this, count as usize))
+}
+pub extern "C" fn native(m: M, n: i64, this: P, count: i64) -> i64 {
+    tried(m, |m| m.built_in(this, count as usize, |m, _, args| m.native(NATIVES[n as usize], args)))
+}
+pub extern "C" fn construct(m: M, what: i64, this: P, count: i64) -> i64 {
+    tried(m, |m| m.built_in(this, count as usize, |m, _, args| m.construct(&text_at(what), args)))
+}
+/// Whether `of.name?.(…)` has nothing to call.
+pub extern "C" fn lacks(m: M, of: P, name: i64) -> i64 {
+    // SAFETY: as in `tried`.
+    let m = unsafe { &mut *m };
+    let (of, name) = (at(of), text_at(name));
+    let own = match of {
+        Value::Object(i) => m.prop(i, &name).ok().flatten(),
+        Value::Native(_) => m.get(&of, &Value::Str(name)).ok(),
+        _ => return 0,
+    };
+    matches!(own, None | Some(Value::Undefined | Value::Null)) as i64
+}
+/// `this.name(…)`: either a function kept in an object, or a built-in one.
+pub extern "C" fn method(m: M, name: i64, this: P, count: i64) -> i64 {
+    tried(m, |m| {
+        let (of, name) = (at(this), text_at(name));
+        let own = match of {
+            Value::Object(i) => m.prop(i, &name)?,
+            Value::Native(_) => Some(m.get(&of, &Value::Str(name))?),
+            _ => None,
+        };
+        match own {
+            Some(f @ (Value::Function(_) | Value::Native(_))) => m.call_at(&f, this, count as usize),
+            Some(_) => m.throw(&format!("{} isn't a function", &*name)),
+            None => m.built_in(this, count as usize, |m, of, args| m.method(&of, &name, args)),
+        }
+    })
+}

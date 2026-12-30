@@ -19,6 +19,5 @@ pub use clip::{clip_area, clip_line, thin};
 pub use tile::{Area, Damaged, Label, Mark, Part, Street, Tile, Way, SIDE};
 pub use view::{apart, long, project, slant, unproject, Spot, TileId, View, DEEPEST, MOST_LAT, MOST_ZOOM};
 
-/// The whole world, which is there without a network: Natural Earth's land,
-/// lakes, borders and names, in the public domain.
+// WHY: this is there without a network. It's the land, lakes, borders and names of Natural Earth, which are in the public domain.
 pub const WORLD: &[u8] = include_bytes!("../../../assets/map/world.pbf");

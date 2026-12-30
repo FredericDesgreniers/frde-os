@@ -44,7 +44,7 @@ struct Desk {
 impl Desk {
     fn new(size: (i32, i32)) -> Desk {
         let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
         for (name, code) in [("A", LONG), ("B", LONG), ("Game", GAME), ("Leads", LEADS)] {
             let done = rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()), file: None }).unwrap();
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
@@ -320,7 +320,7 @@ fn it_is_kept_and_comes_back() {
     assert_eq!((d.layout(), d.open(), d.page().as_str()), (all.clone(), Some("B"), "B"));
     let mut disk = d.rt.into_device();
     disk.power_cycle();
-    let rt = Runtime::open(disk, d.now, &[]).ok().unwrap().0;
+    let rt = fos_sim::open(disk, d.now, &[]).ok().unwrap().0;
     assert_eq!((to_value(rt.state().layout_on(0)), rt.state().open_on(0)), (all, Some("B")));
     // A snapshot has it too, and one from before there were layouts is still a machine.
     let state = to_value(rt.state());

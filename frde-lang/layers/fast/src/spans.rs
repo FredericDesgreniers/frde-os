@@ -144,7 +144,7 @@ pub enum See<'a> {
     /// This check can't fail.
     Sure(V),
     /// The choice at the end of this block always comes out like this.
-    Always(B, V, bool),
+    Always(B, bool),
 }
 
 struct Go<'a> {
@@ -436,7 +436,7 @@ impl Go<'_> {
         match &self.f.blocks[b as usize].end {
             End::If(c, ..) => {
                 if let (Some(n), None) = (self.at(*c).just(), self.f.as_int(*c)) {
-                    see(See::Always(b, *c, n != 0));
+                    see(See::Always(b, n != 0));
                 }
             }
             End::Return(l) => see(See::Return(l.iter().map(|v| self.at(*v)).collect())),
@@ -492,7 +492,7 @@ impl Go<'_> {
         let f = self.f;
         let t = f.t(i);
         let seen = see.is_some();
-        let mut tell = |s: See| if let Some(see) = see { see(s) };
+        let tell = |s: See| if let Some(see) = see { see(s) };
         match f.op(i) {
             Op::Load(..) => self.k.of(f.all[i as usize].of, t),
             Op::Call(c) => {

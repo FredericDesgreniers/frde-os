@@ -3,10 +3,11 @@ use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, marks, m
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
-    Linux,
+    /// Where it is in memory.
+    Linux(u64),
     Efi,
-    /// WebAssembly, which `wasm.rs` puts together.
-    Web,
+    /// WebAssembly, which `wasm.rs` puts together, with at most so many MB of memory.
+    Web(Option<u32>),
 }
 /// Where the start is, where a check that failed ends, and the list of all checks.
 struct Own {
@@ -149,8 +150,8 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
 }
 
 pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::Kept) -> Vec<u8> {
-    if target == Target::Web {
-        return crate::wasm::link(roots);
+    if let Target::Web(room) = target {
+        return crate::wasm::link(roots, room);
     }
     let (order, codes) = gather(roots, |f, g| kept.code(f, || emit::emit(settled(f), g)), |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();
@@ -179,7 +180,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
     // What doesn't have to be in the file comes last.
     parts[2].sort_by_key(|p| p.empty);
 
-    let base: u64 = if target == Target::Linux { 0x400000 } else { 0x1_4000_0000 };
+    let base: u64 = if let Target::Linux(at) = target { at } else { 0x1_4000_0000 };
     let mut a = Asm::default();
     let check = code(Inst::Fn(lang_fn("check_failed"), &[]));
     let own = own_code(&mut a, target, check);
@@ -316,8 +317,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
         std::fs::write(p, s).unwrap();
     }
     match target {
-        Target::Web => unreachable!(),
-        Target::Linux => {
+        Target::Web(_) => unreachable!(),
+        Target::Linux(_) => {
             let mut out = elf(image, base, &places, PAGE + own.start as u64);
             if marked {
                 out.extend(marks::list(&order, &codes, with, &a));
@@ -341,7 +342,7 @@ fn base_of(n: i32, table: u64, files: u64) -> u64 {
 /// The few steps that no function of the program can be: the start, and the end of every check that fails.
 fn own_code(a: &mut Asm, target: Target, check: Gid) -> Own {
     let start = a.code.len() as u32;
-    if target == Target::Linux {
+    if let Target::Linux(_) = target {
         a.set(RBP, 0);
         a.mov(8, RDI, RSP);
         a.alu_int(Alu::And, 8, RSP, -16);

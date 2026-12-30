@@ -1,9 +1,8 @@
-//! The past is only on the machine's disk, so screens elsewhere ask about it.
 use alloc::{boxed::Box, string::String, vec::Vec};
 use fos_harness::{Hit, Moment, Past, State};
 use fos_json::{FromJson, ToJson};
 
-/// A question about the past, as in `Past`.
+// WHY: the past is only on the machine's disk, so screens elsewhere have to ask about it.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
 pub enum About {

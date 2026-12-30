@@ -1,0 +1,52 @@
+//! The border of a space on the real machine: a program for the outer ring of the processor, with memory of its own. It only has the calls of
+//! the system below, and those of Linux that the library needs for memory. `crates/kernel/src/space.frde` is the other side.
+use crate::{system::ask, Host, Room};
+
+/// Says what came of the last thing, waits for the next one, and says how long that is.
+const NEXT: usize = 1000;
+/// Puts what was asked or found last here.
+const TAKE: usize = 1001;
+/// Looks for a file, and says how long it is, or less than 0 if there is none.
+const READ: usize = 1002;
+/// The names of all files, in JSON. Says how long that is.
+const FILES: usize = 1003;
+const NOW: usize = 1004;
+/// 1 if whoever waits for this has the time for more.
+const MORE: usize = 1005;
+
+fn call(what: usize, about: &[u8]) -> isize {
+    // SAFETY: the system only reads the bytes during the call.
+    unsafe { ask(what, [about.as_ptr() as usize, about.len(), 0, 0, 0, 0]) as isize }
+}
+fn found(len: isize) -> Option<String> {
+    let mut bytes = vec![0u8; usize::try_from(len).ok()?];
+    // SAFETY: the system writes exactly as much as it said, during the call.
+    unsafe { ask(TAKE, [bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0, 0]) };
+    String::from_utf8(bytes).ok()
+}
+
+struct Border;
+impl Host for Border {
+    fn now(&self) -> u64 {
+        call(NOW, &[]) as u64
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        found(call(READ, path.as_bytes()))
+    }
+    fn files(&self) -> Vec<String> {
+        found(call(FILES, &[])).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
+    }
+    /// The system has a clock for that.
+    fn spent(&self, _: u64) {}
+    fn more(&self, _: u64) -> bool {
+        call(MORE, &[]) == 1
+    }
+}
+
+fn main() {
+    let (mut room, mut said) = (Room::default(), String::new());
+    loop {
+        let what = found(call(NEXT, said.as_bytes())).unwrap_or_default();
+        said = room.serve(&what, &Border);
+    }
+}

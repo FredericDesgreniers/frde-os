@@ -9,17 +9,14 @@ use alloc::{
 };
 use core::fmt;
 
-/// Something that can be written as JSON, which never fails.
 pub trait ToJson {
     fn write<S: Sink>(&self, to: S) -> S::Done;
 }
 
-/// Something that is an object, so that its fields can also be among others.
 pub trait ToFields {
     fn fields<O: ObjectOut>(&self, to: &mut O);
 }
 
-/// A place for one value: in a text, or as a [`Value`].
 pub trait Sink: Sized {
     type Done;
     type List: ListOut<Done = Self::Done>;
@@ -40,15 +37,12 @@ pub trait ListOut {
 pub trait ObjectOut {
     type Done;
     fn add(&mut self, key: &str, v: &(impl ToJson + ?Sized));
-    /// The same for a key that is known when this is built, together with how it's written.
-    fn add_known(&mut self, key: &str, written: &str, v: &(impl ToJson + ?Sized)) {
-        let _ = written;
+    fn add_known(&mut self, key: &str, quoted_with_colon: &str, v: &(impl ToJson + ?Sized)) {
+        let _ = quoted_with_colon;
         self.add(key, v);
     }
     fn end(self) -> Self::Done;
 }
-
-// Text.
 
 impl<'a> Sink for &'a mut String {
     type Done = ();
@@ -86,7 +80,6 @@ impl<'a> Sink for &'a mut String {
     }
 }
 
-/// Between the brackets of a list or an object.
 pub struct Between<'a> {
     out: &'a mut String,
     first: bool,
@@ -117,9 +110,9 @@ impl ObjectOut for Between<'_> {
         self.out.push(':');
         v.write(&mut *self.out);
     }
-    fn add_known(&mut self, _: &str, written: &str, v: &(impl ToJson + ?Sized)) {
+    fn add_known(&mut self, _: &str, quoted_with_colon: &str, v: &(impl ToJson + ?Sized)) {
         self.next();
-        self.out.push_str(written);
+        self.out.push_str(quoted_with_colon);
         v.write(&mut *self.out);
     }
     fn end(self) {
@@ -127,28 +120,25 @@ impl ObjectOut for Between<'_> {
     }
 }
 
-/// Which of eight bytes can't be in a JSON string as they are: the highest bit of each.
-fn specials(eight: [u8; 8]) -> u64 {
+fn highest_bit_of_each_special(eight: [u8; 8]) -> u64 {
     const fn each(b: u8) -> u64 {
         u64::from_ne_bytes([b; 8])
     }
     let n = u64::from_le_bytes(eight);
-    // Adding never goes into the next byte without the highest bits, so each is told apart.
-    let low = |n: u64| n & each(0x7f);
-    let small = low(n) + each(0x80 - 0x20);
-    let quote = low(n ^ each(b'"')) + each(0x7f);
-    let slash = low(n ^ each(b'\\')) + each(0x7f);
-    !(small & quote & slash | n) & each(0x80)
+    let without_highest_bits = |n: u64| n & each(0x7f);
+    let not_below_space = without_highest_bits(n) + each(0x80 - 0x20);
+    let not_a_quote = without_highest_bits(n ^ each(b'"')) + each(0x7f);
+    let not_a_backslash = without_highest_bits(n ^ each(b'\\')) + each(0x7f);
+    !(not_below_space & not_a_quote & not_a_backslash | n) & each(0x80)
 }
 fn is_special(b: u8) -> bool {
     b < 0x20 || b == b'"' || b == b'\\'
 }
 
-/// The first byte from `at` that can't be in a JSON string as it is.
-pub(crate) fn special(b: &[u8], mut at: usize) -> usize {
-    // Most texts are short, but the long ones are most of the work. So look at 8
-    // bytes, then at 32 at a time while there is nothing, and then at 8 again.
-    let found = |at: usize| b.get(at..).and_then(|b| b.first_chunk()).map(|eight| specials(*eight));
+pub(crate) fn first_special(b: &[u8], mut at: usize) -> usize {
+    // WHY: most texts are short, but the long ones are most of the work. So this looks at 8 bytes, then at
+    // 32 at a time while there is nothing, and then at 8 again.
+    let found = |at: usize| b.get(at..).and_then(|b| b.first_chunk()).map(|eight| highest_bit_of_each_special(*eight));
     let first = |found: u64| found.trailing_zeros() as usize / 8;
     match found(at) {
         Some(0) => at += 8,
@@ -156,7 +146,7 @@ pub(crate) fn special(b: &[u8], mut at: usize) -> usize {
         None => {}
     }
     while let Some(part) = b.get(at..).and_then(|b| b.first_chunk::<32>()) {
-        if part.as_chunks().0.iter().fold(0, |found, eight| found | specials(*eight)) != 0 {
+        if part.as_chunks().0.iter().fold(0, |found, eight| found | highest_bit_of_each_special(*eight)) != 0 {
             break;
         }
         at += 32;
@@ -170,8 +160,7 @@ pub(crate) fn special(b: &[u8], mut at: usize) -> usize {
     b[at..].iter().position(|b| is_special(*b)).map_or(b.len(), |n| at + n)
 }
 
-/// The last eight bytes as one number. If there are fewer, some are there twice.
-pub(crate) fn last_eight(b: &[u8]) -> u64 {
+pub(crate) fn last_eight_or_some_twice(b: &[u8]) -> u64 {
     if let Some(eight) = b.last_chunk() {
         return u64::from_le_bytes(*eight);
     }
@@ -183,9 +172,9 @@ pub(crate) fn last_eight(b: &[u8]) -> u64 {
     u64::from_le_bytes([first, mid, last, first, mid, last, first, first])
 }
 
-/// What goes after the `\` for a byte that has a short form, and 0 for the others.
-static ESCAPES: [u8; 128] = {
-    let mut all = [0; 128];
+const NO_SHORT_ESCAPE: u8 = 0;
+static SHORT_ESCAPES: [u8; 128] = {
+    let mut all = [NO_SHORT_ESCAPE; 128];
     let short = *b"\"\"\\\\\nn\rr\tt\x08b\x0cf";
     let mut n = 0;
     while n < short.len() {
@@ -198,28 +187,28 @@ static ESCAPES: [u8; 128] = {
 fn quote(s: &str, out: &mut String) {
     let (eights, rest) = s.as_bytes().as_chunks::<8>();
     out.push('"');
-    if eights.iter().all(|eight| specials(*eight) == 0) && specials(last_eight(s.as_bytes()).to_le_bytes()) == 0 {
+    let has_specials = |eight: [u8; 8]| highest_bit_of_each_special(eight) != 0;
+    if !eights.iter().any(|eight| has_specials(*eight)) && !has_specials(last_eight_or_some_twice(s.as_bytes()).to_le_bytes()) {
         out.push_str(s);
         return out.push('"');
     }
-    // What is left, and where that starts.
-    let (mut left, mut done) = (s, 0);
+    let (mut left, mut left_starts_at) = (s, 0);
     let mut escape = |at: usize| {
-        let (before, after) = left.split_at(at - done);
+        let (before, after) = left.split_at(at - left_starts_at);
         out.push_str(before);
         out.push('\\');
         let c = after.as_bytes()[0];
-        match ESCAPES[usize::from(c & 127)] {
-            0 => {
+        match SHORT_ESCAPES[usize::from(c & 127)] {
+            NO_SHORT_ESCAPE => {
                 out.push_str(if c < 16 { "u000" } else { "u001" });
                 out.push(b"0123456789abcdef"[usize::from(c & 15)] as char);
             }
             short => out.push(short as char),
         }
-        (left, done) = (&after[1..], at + 1);
+        (left, left_starts_at) = (&after[1..], at + 1);
     };
     for (n, eight) in eights.iter().enumerate() {
-        let mut found = specials(*eight);
+        let mut found = highest_bit_of_each_special(*eight);
         while found != 0 {
             escape(8 * n + found.trailing_zeros() as usize / 8);
             found &= found - 1;
@@ -234,8 +223,6 @@ fn quote(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// The same text as `to_string`, but never much of it at once, so that whoever only counts
-/// it or wants its start needs no room for the rest. The last piece is left in `out`.
 pub(crate) fn in_pieces(v: &Value, out: &mut String, to: &mut impl fmt::Write) -> fmt::Result {
     const PIECE: usize = 4096;
     let key = |k: &str, out: &mut String, to: &mut dyn fmt::Write| {
@@ -243,11 +230,10 @@ pub(crate) fn in_pieces(v: &Value, out: &mut String, to: &mut impl fmt::Write) -
         let mut left = k;
         while !left.is_empty() {
             let (piece, rest) = left.split_at(left.floor_char_boundary(PIECE));
-            let start = out.len();
+            let quote_before = out.len();
             quote(piece, out);
-            // Without the quotes around this piece.
             out.pop();
-            out.remove(start);
+            out.remove(quote_before);
             left = rest;
             if out.len() >= PIECE {
                 to.write_str(out)?;
@@ -290,10 +276,9 @@ pub(crate) fn in_pieces(v: &Value, out: &mut String, to: &mut impl fmt::Write) -
     Ok(())
 }
 
-/// JSON without spaces, with line breaks and two spaces for each level.
-pub(crate) fn spread(text: &str) -> String {
+pub(crate) fn with_line_breaks(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 2);
-    let (mut deep, mut quoted, mut escaped, mut last) = (0, false, false, ' ');
+    let (mut deep, mut quoted, mut escaped, mut last_outside_texts) = (0, false, false, ' ');
     let line = |out: &mut String, deep| {
         out.push('\n');
         out.extend(core::iter::repeat_n("  ", deep));
@@ -306,9 +291,8 @@ pub(crate) fn spread(text: &str) -> String {
             if matches!(c, '}' | ']') {
                 deep -= 1;
             }
-            // An empty list or object stays together.
-            let empty = matches!((last, c), ('{', '}') | ('[', ']'));
-            if !empty && (matches!(last, '{' | '[' | ',') || matches!(c, '}' | ']')) {
+            let empty = matches!((last_outside_texts, c), ('{', '}') | ('[', ']'));
+            if !empty && (matches!(last_outside_texts, '{' | '[' | ',') || matches!(c, '}' | ']')) {
                 line(&mut out, deep);
             }
             match c {
@@ -321,13 +305,10 @@ pub(crate) fn spread(text: &str) -> String {
         if c == ':' && !quoted {
             out.push(' ');
         }
-        // What is in a text says nothing.
-        last = if quoted { '"' } else { c };
+        last_outside_texts = if quoted { '"' } else { c };
     }
     out
 }
-
-// Values.
 
 pub(crate) struct Tree;
 impl Sink for Tree {
@@ -375,8 +356,6 @@ impl ObjectOut for Map {
     }
 }
 
-// What can be written.
-
 impl ToJson for Value {
     fn write<S: Sink>(&self, to: S) -> S::Done {
         to.value(self)
@@ -412,7 +391,6 @@ impl ToJson for Number {
         to.number(*self)
     }
 }
-/// Null, if JSON has no such number.
 impl ToJson for f64 {
     fn write<S: Sink>(&self, to: S) -> S::Done {
         match Number::from_f64(*self) {
@@ -503,7 +481,6 @@ tuple!(6 A 0 B 1 C 2 D 3 E 4 F 5);
 tuple!(7 A 0 B 1 C 2 D 3 E 4 F 5 G 6);
 tuple!(8 A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7);
 
-/// Something that can be the key of an object, which is always text.
 pub trait Key {
     fn with<R>(&self, f: impl FnOnce(&str) -> R) -> R;
 }

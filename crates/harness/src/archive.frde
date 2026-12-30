@@ -219,7 +219,7 @@ impl Archive {
             if self.ready.is_some() {
                 return Ok(Step::More);
             }
-            log.archived(log.base() - 1);
+            log.archived(log.seq_after_snapshot() - 1);
             return match log.commit_history() {
                 // The next checkpoint takes it along.
                 Ok(()) | Err(AppendError::Full) => Ok(Step::Done),
@@ -464,6 +464,7 @@ impl Erasing {
             }
             // A service may repeat what it was asked, and that had what the agent read.
             Body::EffectRetry { reason, .. } if self.0.iter().any(|(_, last)| n <= *last) => return gone(reason),
+            Body::EffectRequested { effect, of, .. } if self.made_from(of, n) => return effect.forget(),
             Body::EffectFinished { result, of, .. } if self.made_from(of, n) => return forget_answer(result),
             _ => return false,
         }
@@ -477,6 +478,9 @@ impl Erasing {
             for f in s.files.iter_mut().filter(|(p, f)| (*p == path || about(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f) {
                 f.content = "".into();
                 found = true;
+            }
+            for e in s.effects.values_mut().filter(|e| about(&e.of, path)) {
+                found |= e.forget();
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
                 found |= t.forget(path);

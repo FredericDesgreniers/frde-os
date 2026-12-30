@@ -10,7 +10,6 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicU64, Ordering},
 };
 
-/// What the program gives it: memory, and what to do when something is wrong.
 #[repr(C)]
 pub struct Host {
     alloc: unsafe extern "C" fn(usize, usize) -> *mut u8,
@@ -22,7 +21,6 @@ fn host() -> Option<&'static Host> {
     // SAFETY: whoever called `vault_start` said that it stays.
     unsafe { HOST.load(Ordering::Acquire).as_ref() }
 }
-/// It's called before anything else, and as often as one likes.
 #[no_mangle]
 pub extern "C" fn vault_start(host: &'static Host) {
     HOST.store(core::ptr::from_ref(host).cast_mut(), Ordering::Release);
@@ -85,18 +83,17 @@ pub struct Step {
     wire: Bytes,
     plain: Bytes,
     problem: Bytes,
-    ended: bool,
-    sent: bool,
+    said_goodbye: bool,
+    all_encrypted: bool,
 }
 pub struct Config {
     all: Arc<fos_vault::ClientConfig>,
     clock: fos_vault::Clock,
-    /// The seconds, in the program's own clock.
-    from: *const AtomicU64,
+    host_unix_seconds: *const AtomicU64,
 }
 impl Config {
     unsafe fn look_at_clock(&self) {
-        self.clock.set((*self.from).load(Ordering::Relaxed) * 1000);
+        self.clock.set((*self.host_unix_seconds).load(Ordering::Relaxed) * 1000);
     }
 }
 #[derive(Default)]
@@ -107,19 +104,17 @@ struct Last {
 }
 pub struct Conn {
     config: *const Config,
-    /// None if it couldn't be made.
-    tls: Option<fos_vault::Tls>,
-    /// What came of the last step, which whoever asked may still be reading.
-    last: Last,
+    tls_if_it_could_be_made: Option<fos_vault::Tls>,
+    maybe_still_read_by_the_host: Last,
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn vault_config(clock: *const AtomicU64, extra: *const Bytes, n: usize) -> *const Config {
     let extra: Vec<Vec<u8>> = (0..n).map(|i| (*extra.add(i)).get().to_vec()).collect();
     let own = fos_vault::Clock::default();
-    Box::into_raw(Box::new(Config { all: fos_vault::config(&own, &extra), clock: own, from: clock }))
+    Box::into_raw(Box::new(Config { all: fos_vault::config(&own, &extra), clock: own, host_unix_seconds: clock }))
 }
-/// It always gives a connection, so that the problem has a place to stay until it's closed.
+// WHY: a connection that can't be made is given too, so that the problem has a place to stay until it's closed.
 #[no_mangle]
 pub unsafe extern "C" fn vault_open(config: &Config, host: Bytes, step: &mut Step) -> *mut Conn {
     config.look_at_clock();
@@ -131,25 +126,25 @@ pub unsafe extern "C" fn vault_open(config: &Config, host: Bytes, step: &mut Ste
         Ok(tls) => (Some(tls), String::new()),
         Err(why) => (None, why),
     };
-    let conn = Box::new(Conn { config, tls, last: Last { problem, ..Last::default() } });
-    step.problem = Bytes::of(conn.last.problem.as_bytes());
+    let conn = Box::new(Conn { config, tls_if_it_could_be_made: tls, maybe_still_read_by_the_host: Last { problem, ..Last::default() } });
+    step.problem = Bytes::of(conn.maybe_still_read_by_the_host.problem.as_bytes());
     Box::into_raw(conn)
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_send(conn: &mut Conn, bytes: Bytes) {
-    if let Some(tls) = &mut conn.tls {
-        tls.send(bytes.get());
+    if let Some(tls) = &mut conn.tls_if_it_could_be_made {
+        tls.send_after_handshake(bytes.get());
     }
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_step(conn: &mut Conn, from: Bytes, step: &mut Step) {
     (*conn.config).look_at_clock();
-    let Some(tls) = &mut conn.tls else { return };
-    let l = &mut conn.last;
+    let Some(tls) = &mut conn.tls_if_it_could_be_made else { return };
+    let l = &mut conn.maybe_still_read_by_the_host;
     l.wire.clear();
     l.plain.clear();
     l.problem = tls.advance(from.get(), &mut l.wire, &mut l.plain).err().unwrap_or_default();
-    *step = Step { wire: Bytes::of(&l.wire), plain: Bytes::of(&l.plain), problem: Bytes::of(l.problem.as_bytes()), ended: tls.ended, sent: tls.sent() };
+    *step = Step { wire: Bytes::of(&l.wire), plain: Bytes::of(&l.plain), problem: Bytes::of(l.problem.as_bytes()), said_goodbye: tls.said_goodbye, all_encrypted: tls.all_encrypted() };
 }
 #[no_mangle]
 pub unsafe extern "C" fn vault_close(conn: *mut Conn) {

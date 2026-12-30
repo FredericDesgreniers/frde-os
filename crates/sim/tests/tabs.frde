@@ -54,7 +54,7 @@ impl Browser {
         }
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
-        let mut t = Tab::new(name.into(), screen);
+        let mut t = Tab::new(name.into(), screen, fos_sim::spaces());
         // Drawing isn't what this is about, and a small screen is quick.
         t.event(NOW, Event::Size(0, 0), b"").unwrap();
         if self.connects {
@@ -81,7 +81,7 @@ impl Browser {
         let Some(disk) = self.disk.take() else { return };
         let disk = Sparse::open(disk, std::mem::take(&mut self.new)).ok().unwrap();
         let now = NOW + self.up;
-        let m = Machine::open(disk, now, 1, self.durable).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
+        let m = Machine::open(disk, now, 1, self.durable, fos_sim::spaces()).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
         self.tabs.get_mut(name).unwrap().0.take(now, m).unwrap();
         (self.host, self.moves) = (Some(name.into()), self.moves + 1);
         self.pass(name);

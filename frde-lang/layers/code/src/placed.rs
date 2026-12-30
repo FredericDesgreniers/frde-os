@@ -4,7 +4,9 @@
 //!
 //! This is part of the compiler when it tests itself (`check.sh`), and it's right for this function
 //! whatever `regs.rs` does wrong: it's about the result.
-use crate::{ir::*, regs::*, util::*};
+use crate::regs::*;
+use frde_base::*;
+use frde_ir::*;
 
 /// Which values are in each place. More than one if they are the same.
 type State = Map<u32, Vec<V>>;

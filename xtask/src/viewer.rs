@@ -395,17 +395,11 @@ impl Viewer {
 #[cfg(test)]
 #[test]
 fn links_are_noticed() {
-    struct Nothing;
-    impl fos_app::Host for Nothing {
-        fn spent(&self, _: u64) {}
-        fn now(&self) -> u64 { 0 }
-        fn read(&self, _: &str) -> Option<String> { None }
-        fn files(&self) -> Vec<String> { vec![] }
-    }
+    let state = fos_sim::state();
     let code = PAIRING.split("// <links>").nth(1).unwrap();
     let find = |text: &str| {
         let code = format!("{code}\nlet found = findLink({}); function view() {{ return [] }}", json!(text));
-        let (app, _) = fos_app::App::start(&code, &json!({}), &Nothing).unwrap();
+        let (app, _) = fos_app::App::start(&code, &json!({}), &fos_harness::Live(&state, 0)).unwrap();
         app.vars["found"].as_str().unwrap().to_string()
     };
     let links = [

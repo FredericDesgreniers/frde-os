@@ -21,7 +21,7 @@ pub type Gid = u32;
 pub const NONE: V = u32::MAX;
 /// What people call something with an address. Whoever hands out the numbers knows.
 pub static NAMES: std::sync::OnceLock<fn(Gid) -> String> = std::sync::OnceLock::new();
-fn name(g: Gid) -> String {
+pub fn called(g: Gid) -> String {
     NAMES.get().map_or(format!("{g}"), |f| f(g))
 }
 
@@ -150,7 +150,7 @@ pub enum At {
 /// What only this processor has, with what goes in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum X86 {
-    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Syscall, Clone, Fs, RepMovs, RepStos,
+    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, Syscall, Clone, Fs, RepMovs, RepStos,
     /// Which of 16 bytes here and there are the same, a bit for each.
     Same,
     /// Whether 64 bytes are the same.
@@ -615,8 +615,8 @@ impl std::fmt::Display for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let v = |v: V| match self.all.get(v as usize).map(|i| i.op) {
             Some(Op::Int(n)) => format!("{n}"),
-            Some(Op::Global(g, 0)) => format!("@{}", name(g)),
-            Some(Op::Global(g, o)) => format!("@{}+{o}", name(g)),
+            Some(Op::Global(g, 0)) => format!("@{}", called(g)),
+            Some(Op::Global(g, o)) => format!("@{}+{o}", called(g)),
             Some(Op::Slot(s, 0)) => format!("s{s}"),
             Some(Op::Slot(s, o)) => format!("s{s}+{o}"),
             Some(Op::Undef) => "?".into(),
@@ -654,7 +654,7 @@ impl std::fmt::Display for Func {
                     Op::Done(s) => format!("Done s{s}"),
                     Op::Special(x, _) => format!("{x:?}"),
                     Op::Call(c) => match self.calls[c as usize].to {
-                        Callee::Global(g) => format!("Call {}", name(g)),
+                        Callee::Global(g) => format!("Call {}", called(g)),
                         _ => "Call".into(),
                     },
                     op => format!("{op:?}").split('(').next().unwrap().to_string(),

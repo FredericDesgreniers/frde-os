@@ -1,4 +1,3 @@
-//! Types that are read and written by what the derive makes, from text and from values.
 use fos_json::*;
 use std::{
     borrow::Cow,
@@ -7,8 +6,7 @@ use std::{
     rc::Rc,
 };
 
-/// Both ways to read, which must agree, and both ways to write.
-fn read<T: FromJson + ToJson + Debug + PartialEq>(text: &str) -> Result<T> {
+fn read_both_ways<T: FromJson + ToJson + Debug + PartialEq>(text: &str) -> Result<T> {
     let from_text = from_str::<T>(text);
     match (from_str(text).and_then(from_value::<T>), &from_text) {
         (Ok(a), Ok(b)) => {
@@ -22,12 +20,12 @@ fn read<T: FromJson + ToJson + Debug + PartialEq>(text: &str) -> Result<T> {
     from_text
 }
 fn same<T: FromJson + ToJson + Debug + PartialEq>(text: &str) -> T {
-    let v = read::<T>(text).unwrap();
+    let v = read_both_ways::<T>(text).unwrap();
     assert_eq!(to_string(&v), text);
     v
 }
 fn error<T: FromJson + ToJson + Debug + PartialEq>(text: &str) -> String {
-    let e = read::<T>(text).unwrap_err().to_string();
+    let e = read_both_ways::<T>(text).unwrap_err().to_string();
     e.split(" at line").next().unwrap().into()
 }
 
@@ -62,7 +60,7 @@ struct Plain {
 fn a_struct_is_an_object() {
     let p: Plain = same(r#"{"name":"é\n","days":3,"maybe":-4,"list":[[1,true]],"at once":"x","type":[1,2]}"#);
     assert_eq!((p.days, p.maybe, p.hidden, p.hidden_too), (3, Some(-4), 0, 7));
-    let p = read::<Plain>(r#" { "unknown" : [ { } , "\"" ] , "type":[1,2], "atOnce":"y", "name":"" } "#).unwrap();
+    let p = read_both_ways::<Plain>(r#" { "unknown" : [ { } , "\"" ] , "type":[1,2], "atOnce":"y", "name":"" } "#).unwrap();
     assert_eq!((p.days, p.maybe, p.list.len(), &*p.at_once), (7, None, 0, "y"));
     assert_eq!(to_string(&p), r#"{"name":"","maybe":null,"list":[],"at once":"y","type":[1,2]}"#);
 
@@ -87,7 +85,6 @@ struct Look {
     wide: i32,
 }
 
-/// Everything flattened: a struct with defaults, one that needs a field, and what is left.
 #[derive(Debug, PartialEq, FromJson, ToJson)]
 struct Mixed {
     first: u8,
@@ -111,13 +108,11 @@ enum What {
 fn fields_can_be_among_others() {
     let m: Mixed = same(r#"{"first":1,"color":"red","size":3,"wide":0,"kind":"some_thing","n":5,"a":{},"b":[1],"last":2}"#);
     let What::SomeThing { n: 5, more } = &m.what else { panic!("{m:?}") };
-    // The tag, and what others have taken, aren't part of the rest.
-    assert_eq!(more.keys().collect::<Vec<_>>(), ["a", "b"]);
-    // In any order, with the tag at the end.
-    let other = read::<Mixed>(r#"{"last":2,"a":{},"n":5,"b":[1],"size":3,"color":"red","first":1,"kind":"some_thing"}"#).unwrap();
-    assert_eq!(other, m);
-    assert_eq!(read::<Mixed>(r#"{"first":1,"kind":"nothing","last":2,"wide":40,"n":1}"#).unwrap().look.wide, 8);
-    assert_eq!(read::<What>(r#"{"color":"blue","kind":"look"}"#).unwrap(), What::Look(Look { color: "blue".into(), ..Look::default() }));
+    assert_eq!(more.keys().collect::<Vec<_>>(), ["a", "b"], "neither the tag nor what others have taken is left");
+    let in_another_order_with_the_tag_at_the_end = r#"{"last":2,"a":{},"n":5,"b":[1],"size":3,"color":"red","first":1,"kind":"some_thing"}"#;
+    assert_eq!(read_both_ways::<Mixed>(in_another_order_with_the_tag_at_the_end).unwrap(), m);
+    assert_eq!(read_both_ways::<Mixed>(r#"{"first":1,"kind":"nothing","last":2,"wide":40,"n":1}"#).unwrap().look.wide, 8);
+    assert_eq!(read_both_ways::<What>(r#"{"color":"blue","kind":"look"}"#).unwrap(), What::Look(Look { color: "blue".into(), ..Look::default() }));
     assert_eq!(error::<Mixed>(r#"{"first":1,"last":1}"#), "missing field `kind`");
     assert_eq!(error::<What>(r#"{"kind":"some_thing"}"#), "missing field `n`");
     assert_eq!(error::<What>(r#"{"kind":"other"}"#), "unknown variant `other`, expected one of `nothing`, `some_thing`, `a.look`");
@@ -141,28 +136,27 @@ enum Event {
 #[test]
 fn an_enum_is_a_name_and_what_is_in_it() {
     same::<Vec<Event>>(r#"["tick",{"key":"a"},{"click":[1,null]},{"run":{"action":"x","with":[1]}},{"run":{"action":"y"}}]"#);
-    assert_eq!(read::<Event>(r#"{"tick":null}"#).unwrap(), Event::Tick);
-    assert_eq!(read::<Event>(r#"{"k":"\u0061"}"#).unwrap(), Event::Key("a".into()));
+    assert_eq!(read_both_ways::<Event>(r#"{"tick":null}"#).unwrap(), Event::Tick);
+    assert_eq!(read_both_ways::<Event>(r#"{"k":"\u0061"}"#).unwrap(), Event::Key("a".into()));
     assert_eq!(error::<Event>(r#""key""#), "unknown variant `key`, expected one of `tick`, `key`, `click`, `run`");
     assert_eq!(error::<Event>(r#"{"key":"a","tick":null}"#), "expected only one variant");
     assert_eq!(error::<Event>(r#"{"run":{}}"#), "missing field `action`");
-    assert!(read::<Event>("{}").is_err() && read::<Event>("[]").is_err() && read::<Event>("null").is_err());
+    assert!(read_both_ways::<Event>("{}").is_err() && read_both_ways::<Event>("[]").is_err() && read_both_ways::<Event>("null").is_err());
 }
 
 #[derive(Debug, PartialEq, FromJson, ToJson)]
-#[json(deny_unknown_fields, first = "from_name")]
+#[json(deny_unknown_fields, first = "from_only_a_name")]
 struct Strict {
     name: String,
     of: Option<Box<Strict>>,
 }
-/// A shorter form, in which it's only a name.
-fn from_name(v: Value) -> Value {
+fn from_only_a_name(v: Value) -> Value {
     if v.is_string() { json!({"name": v}) } else { v }
 }
 
 #[test]
 fn a_type_can_be_strict_and_have_a_short_form() {
-    let s = read::<Strict>(r#"{"name":"a","of":{"name":"b","of":"c"}}"#).unwrap();
+    let s = read_both_ways::<Strict>(r#"{"name":"a","of":{"name":"b","of":"c"}}"#).unwrap();
     assert_eq!(s.of.unwrap().of.unwrap().name, "c");
     assert_eq!(error::<Strict>(r#"{"nam":"a"}"#), "unknown field `nam`, expected `name` or `of`");
 }
@@ -171,8 +165,8 @@ fn a_type_can_be_strict_and_have_a_short_form() {
 fn collections_are_lists_and_objects() {
     same::<BTreeMap<u64, VecDeque<Option<f64>>>>(r#"{"2":[1.5,null],"10":[]}"#);
     same::<Vec<(String, Rc<Vec<i8>>, Number)>>(r#"[["a",[-128],1.0]]"#);
-    assert!(read::<BTreeMap<u64, bool>>(r#"{"-1":true}"#).is_err());
-    assert!(read::<BTreeMap<u64, bool>>(r#"{"+1":true}"#).is_err());
+    assert!(read_both_ways::<BTreeMap<u64, bool>>(r#"{"-1":true}"#).is_err());
+    assert!(read_both_ways::<BTreeMap<u64, bool>>(r#"{"+1":true}"#).is_err());
 }
 
 #[derive(Debug, PartialEq, FromJson, ToJson)]
@@ -188,7 +182,7 @@ fn a_struct_without_names_is_what_is_in_it() {
     assert_eq!(same::<Size>("[1,2]"), Size(1, 2));
     assert_eq!(same::<Marker>("null"), Marker);
     assert_eq!(error::<Size>("[1]"), "invalid length 1, expected 2");
-    assert!(read::<Marker>("1").is_err() && read::<Meters>("[1.5]").is_err());
+    assert!(read_both_ways::<Marker>("1").is_err() && read_both_ways::<Meters>("[1.5]").is_err());
     same::<(char, Marker, (), Cow<str>, i8, u8, bool, [String; 2])>(r#"["é",null,null,"x",-1,1,true,["a","b"]]"#);
     assert_eq!(error::<char>(r#""ab""#), "invalid value: string \"ab\", expected a character");
 }
@@ -286,7 +280,7 @@ fn an_enum_can_be_told_apart_in_other_ways() {
     assert!(matches!(all[4..], [Any::Other(_), Any::Other(_)]));
 
     same::<Vec<Beside>>(r#"[{"t":"justThis"},{"t":"oneThing","c":[1]},{"t":"twoThings","c":[1,"a"]},{"t":"withNames","c":{"a":true}}]"#);
-    assert_eq!(read::<Beside>(r#"{"c":[7],"t":"oneThing"}"#).unwrap(), Beside::OneThing(vec![7]));
+    assert_eq!(read_both_ways::<Beside>(r#"{"c":[7],"t":"oneThing"}"#).unwrap(), Beside::OneThing(vec![7]));
     assert_eq!(error::<Beside>(r#"{"c":[7]}"#), "missing field `t`");
     assert_eq!(error::<Beside>(r#"{"t":"justThis","d":1}"#), "unknown field `d`, expected `t` or `c`");
     assert!(from_str::<Beside>(r#"{"t":"justThis","t":"justThis"}"#).is_err());
@@ -311,7 +305,6 @@ macro_rules! cases {
     })*};
 }
 
-/// In all the ways that serde knows.
 #[test]
 fn names_can_be_changed_all_at_once() {
     cases! {
@@ -343,9 +336,8 @@ fn a_field_can_be_written_in_its_own_way() {
     assert_eq!(same::<Color>(r#"{"rgb":"ff00aa"}"#).rgb, 0xff00aa);
 }
 
-/// Whoever reads a text in pieces gets all of it, and sees the same mistakes.
 #[test]
-fn a_text_can_be_read_in_pieces() {
+fn a_text_that_is_read_in_pieces_has_the_same_values_and_mistakes() {
     use fos_json::{List as _, Object as _};
     fn all(from: &mut Text) -> fos_json::Result<Value> {
         Ok(match from.open()? {
@@ -360,7 +352,7 @@ fn a_text_can_be_read_in_pieces() {
             Opened::Object(mut from) => {
                 let mut out = vec![];
                 while let Some(key) = from.key()? {
-                    out.push((key.into(), all(from.value())?));
+                    out.push((key.into(), all(from.value_of_last_key())?));
                 }
                 Value::Object(out.into_iter().collect())
             }
@@ -371,4 +363,51 @@ fn a_text_can_be_read_in_pieces() {
         let say = |r: fos_json::Result<Value>| r.map(|v| v.to_string()).map_err(|e| e.to_string());
         assert_eq!(say(read_str(text, all)), say(fos_json::from_str(text)), "{text}");
     }
+}
+
+#[test]
+fn a_value_has_to_be_read_after_its_key() {
+    use fos_json::{Object as _, Source as _};
+    fn second_after_only_the_keys<S: Source>(from: S) -> fos_json::Result<Value> {
+        let mut o = from.object("a map")?;
+        assert_eq!(o.key()?.unwrap().as_ref(), "a");
+        assert_eq!(o.key()?.unwrap().as_ref(), "b");
+        o.value_of_last_key().value()
+    }
+    assert!(read_str(r#"{"a":1,"b":2}"#, |text| second_after_only_the_keys(text)).is_err());
+    assert_eq!(second_after_only_the_keys(json!({"a": 1, "b": 2})).unwrap(), 2);
+}
+
+mod a_place_where_the_usual_names_mean_something_else {
+    #[derive(Debug, PartialEq, fos_json::FromJson, fos_json::ToJson)]
+    pub struct Fields {
+        pub a: u8,
+        #[json(default)]
+        pub b: ::core::option::Option<u8>,
+    }
+    #[derive(Debug, PartialEq, fos_json::FromJson, fos_json::ToJson)]
+    pub enum Choice {
+        Alone,
+        With { a: u8 },
+    }
+    #[derive(Debug, PartialEq, fos_json::FromJson, fos_json::ToJson)]
+    #[json(tag = "kind")]
+    pub enum Tagged {
+        One { a: u8 },
+    }
+
+    macro_rules! taken {
+        ($($name:ident)*) => { $(#[expect(dead_code, reason = "only its name matters")] struct $name;)* };
+    }
+    taken!(Some None Ok Err Option Result Default Clone AsRef String Vec Value Error PhantomData);
+    #[expect(dead_code, reason = "only its name matters")]
+    mod core {}
+}
+
+#[test]
+fn a_derived_type_can_be_where_the_usual_names_mean_something_else() {
+    use a_place_where_the_usual_names_mean_something_else::*;
+    assert_eq!(same::<Fields>(r#"{"a":1,"b":2}"#), Fields { a: 1, b: Some(2) });
+    assert_eq!(same::<Vec<Choice>>(r#"["Alone",{"With":{"a":1}}]"#), [Choice::Alone, Choice::With { a: 1 }]);
+    assert_eq!(same::<Tagged>(r#"{"kind":"One","a":1}"#), Tagged::One { a: 1 });
 }

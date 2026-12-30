@@ -60,7 +60,9 @@ impl Row<'_> {
     /// The numbers that go into the loop each go on by as much every time.
     fn params(&mut self, first: &[V], back: &[V]) -> Option<()> {
         let params = &self.f.blocks[self.way[0] as usize].params;
-        params.iter().for_each(|p| drop(self.goes.insert(*p, Goes::No)));
+        for p in params {
+            self.goes.insert(*p, Goes::No);
+        }
         let from: Vec<(V, i64)> = back.iter().map(|v| apart(self.f, &self.names, *v)).collect();
         let mut more = true;
         while more {

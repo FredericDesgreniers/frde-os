@@ -1,17 +1,14 @@
 use alloc::vec::Vec;
 use core::f64::consts::PI;
 
-/// The projection has no poles: this far north and south, the world is a square.
+// WHY: this projection has no poles. When it ends this far north and south, the world is a square.
 pub const MOST_LAT: f64 = 85.05;
 pub const MOST_ZOOM: f64 = 20.0;
-/// The most detailed tiles there are. Closer up, these are drawn larger.
 pub const DEEPEST: u8 = 14;
-/// How large the world is at zoom 0, as on every other map on the web.
-const WORLD: f64 = 256.0;
-/// No screen needs more tiles than this at once.
+const WORLD_PX_AT_ZOOM_0: f64 = 256.0;
+const EARTH_RADIUS_KM: f64 = 6371.0;
 const MOST_TILES: usize = 60;
 
-/// Where a map looks: the place in its middle, in degrees, and how close.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spot {
     pub lat: f64,
@@ -20,56 +17,48 @@ pub struct Spot {
 }
 
 impl Spot {
-    /// The same, within the world and without digits that nobody can see. What
-    /// isn't a number becomes 0.
     pub fn tidy(self) -> Spot {
-        let sane = |v: f64| if v.is_finite() { v } else { 0.0 };
+        let finite_or_zero = |v: f64| if v.is_finite() { v } else { 0.0 };
         let round = |v: f64, n: f64| libm::round(v * n) / n;
         Spot {
-            lat: round(sane(self.lat).clamp(-MOST_LAT, MOST_LAT), 1e6),
-            lon: round(around(sane(self.lon)), 1e6),
-            zoom: round(sane(self.zoom).clamp(0.0, MOST_ZOOM), 100.0),
+            lat: round(finite_or_zero(self.lat).clamp(-MOST_LAT, MOST_LAT), 1e6),
+            lon: round(from_minus_180_to_180(finite_or_zero(self.lon)), 1e6),
+            zoom: round(finite_or_zero(self.zoom).clamp(0.0, MOST_ZOOM), 100.0),
         }
     }
 }
 
-/// The same longitude, from -180 to 180.
-fn around(lon: f64) -> f64 {
+fn from_minus_180_to_180(lon: f64) -> f64 {
     if (-180.0..=180.0).contains(&lon) { lon } else { lon - 360.0 * libm::floor((lon + 180.0) / 360.0) }
 }
 
-/// How many kilometres it is from one place to another, straight over the round earth.
 pub fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
     let half = |a: f64, b: f64| libm::sin((b - a) * PI / 360.0);
     let (up, aside) = (half(a.0, b.0), half(a.1, b.1));
     let part = up * up + aside * aside * libm::cos(a.0 * PI / 180.0) * libm::cos(b.0 * PI / 180.0);
-    2.0 * 6371.0 * libm::asin(libm::sqrt(part.min(1.0)))
+    2.0 * EARTH_RADIUS_KM * libm::asin(libm::sqrt(part.min(1.0)))
 }
 
-/// How long a line is that goes this far across and down.
 pub fn long(dx: f64, dy: f64) -> f64 {
     libm::sqrt(dx * dx + dy * dy)
 }
 
-/// How many degrees it goes down for someone who reads along it, from -90 to 90.
 pub fn slant(dx: f64, dy: f64) -> i32 {
-    let (dx, dy) = if dx < 0.0 { (-dx, -dy) } else { (dx, dy) };
+    let as_it_is_read = if dx < 0.0 { (-dx, -dy) } else { (dx, dy) };
+    let (dx, dy) = as_it_is_read;
     libm::round(libm::atan2(dy, dx) * 180.0 / PI) as i32
 }
 
-/// Where a place is on the square world, from 0 to 1 to the east and to the south.
 pub fn project(lat: f64, lon: f64) -> (f64, f64) {
     let lat = lat.clamp(-MOST_LAT, MOST_LAT) * PI / 180.0;
     ((lon + 180.0) / 360.0, 0.5 - libm::log(libm::tan(PI / 4.0 + lat / 2.0)) / (2.0 * PI))
 }
 
-/// And back: its latitude and longitude.
 pub fn unproject((x, y): (f64, f64)) -> (f64, f64) {
     let lat = (2.0 * libm::atan(libm::exp((0.5 - y) * 2.0 * PI)) - PI / 2.0) * 180.0 / PI;
-    (lat.clamp(-MOST_LAT, MOST_LAT), around(x * 360.0 - 180.0))
+    (lat.clamp(-MOST_LAT, MOST_LAT), from_minus_180_to_180(x * 360.0 - 180.0))
 }
 
-/// One piece of the map: how many times the world was halved, and which piece that is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TileId {
     pub z: u8,
@@ -80,7 +69,6 @@ pub struct TileId {
 impl TileId {
     pub const WORLD: TileId = TileId { z: 0, x: 0, y: 0 };
 
-    /// The one that this is a quarter of.
     pub fn above(self) -> Option<TileId> {
         (self.z > 0).then(|| TileId { z: self.z - 1, x: self.x / 2, y: self.y / 2 })
     }
@@ -90,10 +78,8 @@ impl TileId {
     }
 }
 
-/// A map of some size, and what it shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    /// What is in its middle, as `project` says it.
     pub x: f64,
     pub y: f64,
     pub zoom: f64,
@@ -102,24 +88,22 @@ pub struct View {
 }
 
 impl View {
-    /// It never shows anything above or below the world, so a large map can't be far away.
     pub fn new(spot: Spot, w: i32, h: i32) -> View {
         let spot = spot.tidy();
         let (x, y) = project(spot.lat, spot.lon);
-        View { x, y, zoom: spot.zoom, w: w.max(1), h: h.max(1) }.within()
+        View { x, y, zoom: spot.zoom, w: w.max(1), h: h.max(1) }.within_the_world()
     }
 
-    fn within(mut self) -> View {
-        self.zoom = self.zoom.clamp(libm::log2(self.h as f64 / WORLD).clamp(0.0, MOST_ZOOM), MOST_ZOOM);
+    fn within_the_world(mut self) -> View {
+        self.zoom = self.zoom.clamp(libm::log2(self.h as f64 / WORLD_PX_AT_ZOOM_0).clamp(0.0, MOST_ZOOM), MOST_ZOOM);
         let half = (self.h as f64 / 2.0 / self.world()).min(0.5);
         self.y = self.y.clamp(half, 1.0 - half);
         self.x -= libm::floor(self.x);
         self
     }
 
-    /// How large the whole world would be.
     pub fn world(&self) -> f64 {
-        WORLD * libm::exp2(self.zoom)
+        WORLD_PX_AT_ZOOM_0 * libm::exp2(self.zoom)
     }
 
     pub fn spot(&self) -> Spot {
@@ -127,16 +111,13 @@ impl View {
         Spot { lat, lon, zoom: self.zoom }.tidy()
     }
 
-    /// Where a place is, from the top left corner. Of all the times that the world
-    /// goes around, it's the one closest to the middle.
     pub fn find(&self, lat: f64, lon: f64) -> (f64, f64) {
         let (x, y) = project(lat, lon);
         let dx = x - self.x;
-        ((dx - libm::round(dx)) * self.world() + self.w as f64 / 2.0, (y - self.y) * self.world() + self.h as f64 / 2.0)
+        let to_the_closest = dx - libm::round(dx);
+        (to_the_closest * self.world() + self.w as f64 / 2.0, (y - self.y) * self.world() + self.h as f64 / 2.0)
     }
 
-    /// The same for places that belong together, such as those along a route:
-    /// each is next to the one before it, also where the world starts again.
     pub fn follow(&self, places: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
         let world = self.world();
         let mut before: Option<f64> = None;
@@ -152,7 +133,6 @@ impl View {
             .collect()
     }
 
-    /// The latitude and longitude at this point.
     pub fn place(&self, x: f64, y: f64) -> (f64, f64) {
         let world = self.world();
         let (lat, lon) = unproject((self.x + (x - self.w as f64 / 2.0) / world, self.y + (y - self.h as f64 / 2.0) / world));
@@ -160,20 +140,17 @@ impl View {
         (round(lat), round(lon))
     }
 
-    /// Pulled along by this much.
     pub fn moved(&self, dx: f64, dy: f64) -> View {
-        View { x: self.x - dx / self.world(), y: self.y - dy / self.world(), ..*self }.within()
+        View { x: self.x - dx / self.world(), y: self.y - dy / self.world(), ..*self }.within_the_world()
     }
 
-    /// Closer by this much, while what is at `x, y` stays there.
     pub fn zoomed(&self, by: f64, x: f64, y: f64) -> View {
-        let near = View { zoom: self.zoom + by, ..*self }.within();
+        let near = View { zoom: self.zoom + by, ..*self }.within_the_world();
         let part = 1.0 / self.world() - 1.0 / near.world();
         let (dx, dy) = (x - self.w as f64 / 2.0, y - self.h as f64 / 2.0);
-        View { x: self.x + dx * part, y: self.y + dy * part, ..near }.within()
+        View { x: self.x + dx * part, y: self.y + dy * part, ..near }.within_the_world()
     }
 
-    /// All of these places, with some room around them, and no closer than `most`.
     pub fn around(places: &[(f64, f64)], w: i32, h: i32, most: f64) -> Option<Spot> {
         let mut at: Vec<(f64, f64)> = places.iter().map(|(lat, lon)| project(*lat, *lon)).collect();
         let first = at.first()?;
@@ -181,29 +158,26 @@ impl View {
         for p in &at {
             (top, bottom) = (top.min(p.1), bottom.max(p.1));
         }
-        // The world is round: it starts after the widest gap between them.
         at.sort_by(|a, b| a.0.total_cmp(&b.0));
         let (last, mut left) = (at.last()?.0, at[0].0);
-        let mut gap = left + 1.0 - last;
+        let mut widest_gap = left + 1.0 - last;
         for pair in at.windows(2) {
-            if pair[1].0 - pair[0].0 > gap {
-                (gap, left) = (pair[1].0 - pair[0].0, pair[1].0);
+            if pair[1].0 - pair[0].0 > widest_gap {
+                (widest_gap, left) = (pair[1].0 - pair[0].0, pair[1].0);
             }
         }
-        let wide = 1.0 - gap;
+        let wide = 1.0 - widest_gap;
         let room = |side: i32| (side - 96).max(side / 2).max(1) as f64;
-        let fits = |long: f64, side: i32| if long > 0.0 { libm::log2(room(side) / long / WORLD) } else { MOST_ZOOM };
+        let fits = |long: f64, side: i32| if long > 0.0 { libm::log2(room(side) / long / WORLD_PX_AT_ZOOM_0) } else { MOST_ZOOM };
         let zoom = fits(wide, w).min(fits(bottom - top, h)).min(most).max(0.0);
         let (lat, lon) = unproject((left + wide / 2.0, (top + bottom) / 2.0));
         Some(Spot { lat, lon, zoom }.tidy())
     }
 
-    /// How many times the tiles for it have been halved. Each is from 512 to 1024 wide.
     pub fn depth(&self) -> u8 {
         (libm::floor(self.zoom) - 1.0).clamp(0.0, DEEPEST as f64) as u8
     }
 
-    /// The tiles in it, those closest to the middle first, and in which round of the world each is.
     pub fn tiles(&self) -> Vec<(TileId, i32)> {
         let z = self.depth();
         let n = 1i64 << z;
@@ -227,10 +201,9 @@ impl View {
         out.into_iter().map(|(_, id, round)| (id, round)).collect()
     }
 
-    /// How long so many metres are at this latitude.
     pub fn long(&self, metres: f64, lat: f64) -> f64 {
-        const AROUND: f64 = 40_075_016.7;
-        metres / AROUND * self.world() / libm::cos(lat.clamp(-MOST_LAT, MOST_LAT) * PI / 180.0)
+        const AROUND_THE_EARTH_M: f64 = 40_075_016.7;
+        metres / AROUND_THE_EARTH_M * self.world() / libm::cos(lat.clamp(-MOST_LAT, MOST_LAT) * PI / 180.0)
     }
 }
 
@@ -239,10 +212,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn places_are_this_far_apart() {
+    fn places_are_this_far_apart_also_around_the_world() {
         let (paris, sydney) = ((48.8566, 2.3522), (-33.8688, 151.2093));
         assert!((apart(paris, sydney) - 16_960.0).abs() < 20.0);
-        // Also where one day ends and the next begins, and to the other side of the world.
         assert!((apart((0.0, 179.5), (0.0, -179.5)) - 111.2).abs() < 0.1);
         assert!((apart((90.0, 0.0), (-90.0, 0.0)) - 20_015.0).abs() < 1.0 && apart(paris, paris) == 0.0);
     }
@@ -261,8 +233,9 @@ mod tests {
         for (lat, lon) in [(0.0, 0.0), (48.8584, 2.2945), (-33.86, 151.21), (85.0, -179.9), (-85.0, 180.0)] {
             close(unproject(project(lat, lon)), (lat, lon), 1e-6);
         }
-        // On the equator, a map at zoom 0 shows it 156 km to a pixel.
-        assert!((View::new(Spot { lat: 0.0, lon: 0.0, zoom: 0.0 }, 200, 200).long(156_543.0, 0.0) - 1.0).abs() < 1e-4);
+        let at_zoom_0 = View::new(Spot { lat: 0.0, lon: 0.0, zoom: 0.0 }, 200, 200);
+        let metres_to_a_pixel = 156_543.0;
+        assert!((at_zoom_0.long(metres_to_a_pixel, 0.0) - 1.0).abs() < 1e-4);
     }
 
     #[test]
@@ -295,8 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn all_of_it_fits() {
-        // Tokyo and San Francisco are closer to each other over the ocean.
+    fn all_of_it_fits_also_over_the_ocean() {
         for (places, middle) in [(std::vec![(48.85, 2.35), (52.52, 13.4), (41.9, 12.5)], 7.9), (std::vec![(35.68, 139.69), (37.77, -122.42)], -171.4)] {
             let spot = View::around(&places, 600, 400, 15.0).unwrap();
             let v = View::new(spot, 600, 400);
@@ -321,8 +293,25 @@ mod tests {
     fn the_middle_comes_first() {
         let tiles = View::new(PARIS, 1200, 700).tiles();
         assert_eq!(tiles[0].0, TileId { z: 14, x: 8296, y: 5636 });
-        // Zoomed out, the same world is there more than once.
+    }
+
+    #[test]
+    fn far_away_the_same_world_is_there_more_than_once() {
         let far = View::new(Spot { lat: 0.0, lon: 0.0, zoom: 1.0 }, 1200, 400).tiles();
         assert_eq!(far.iter().map(|t| t.1).collect::<std::collections::BTreeSet<_>>().len(), 3);
+    }
+
+    #[test]
+    fn a_tile_is_from_512_to_1024_wide() {
+        for zoom in [1.0, 1.5, 7.99, 8.0, 14.3, 15.99] {
+            let v = View::new(Spot { zoom, ..PARIS }, 600, 400);
+            let wide = v.world() / libm::exp2(v.depth() as f64);
+            assert!((512.0..=1024.0).contains(&wide), "{zoom}: {wide}");
+        }
+    }
+
+    #[test]
+    fn a_name_along_a_line_is_never_upside_down() {
+        assert_eq!([slant(1.0, 0.0), slant(-1.0, 0.0), slant(1.0, 1.0), slant(-1.0, -1.0), slant(-1.0, 1.0)], [0, 0, 45, 45, -45]);
     }
 }

@@ -1,5 +1,4 @@
-//! PNG. Its rows are unpacked one at a time.
-use crate::{sane, Damaged, Picture, Shrink, MOST_PIXELS, MOST_WHOLE};
+use crate::{sane, Damaged, Picture, Shrink, MOST_PIXELS, MOST_PIXELS_READ_AS_A_WHOLE};
 use alloc::{vec, vec::Vec};
 use miniz_oxide::{inflate::stream::{inflate, InflateState}, DataFormat, MZError, MZFlush, MZStatus};
 
@@ -7,17 +6,16 @@ struct Head {
     w: usize,
     h: usize,
     depth: usize,
-    /// How many numbers a pixel has, and whether that is one from a list of colours, or has how solid it is.
-    parts: usize,
-    listed: bool,
-    alpha: bool,
+    numbers_per_pixel: usize,
+    number_is_from_list: bool,
+    last_number_is_alpha: bool,
 }
 
 impl Head {
     fn read(b: &[u8]) -> Result<(Head, bool), Damaged> {
         let &[w0, w1, w2, w3, h0, h1, h2, h3, depth, kind, 0, 0, woven @ (0 | 1)] = b else { return Err(Damaged) };
         let (w, h) = (u32::from_be_bytes([w0, w1, w2, w3]) as usize, u32::from_be_bytes([h0, h1, h2, h3]) as usize);
-        let (parts, depths): (_, &[u8]) = match kind {
+        let (numbers_per_pixel, depths): (_, &[u8]) = match kind {
             0 => (1, &[1, 2, 4, 8, 16]),
             2 => (3, &[8, 16]),
             3 => (1, &[1, 2, 4, 8]),
@@ -28,38 +26,35 @@ impl Head {
         if !depths.contains(&depth) {
             return Err(Damaged);
         }
-        sane(w, h, if woven == 1 { MOST_WHOLE } else { MOST_PIXELS })?;
-        Ok((Head { w, h, depth: depth as usize, parts, listed: kind == 3, alpha: kind & 4 != 0 }, woven == 1))
+        sane(w, h, if woven == 1 { MOST_PIXELS_READ_AS_A_WHOLE } else { MOST_PIXELS })?;
+        Ok((Head { w, h, depth: depth as usize, numbers_per_pixel, number_is_from_list: kind == 3, last_number_is_alpha: kind & 4 != 0 }, woven == 1))
     }
-    /// Bytes in a row this wide.
-    fn long(&self, w: usize) -> usize {
-        (w * self.parts * self.depth).div_ceil(8)
+    fn bytes_in_a_row(&self, w: usize) -> usize {
+        (w * self.numbers_per_pixel * self.depth).div_ceil(8)
     }
 }
 
-/// Unpacks what is in all of the file's parts with pixels.
 struct Unpack<'a> {
-    parts: core::slice::Iter<'a, &'a [u8]>,
+    parts_with_pixels: core::slice::Iter<'a, &'a [u8]>,
     now: &'a [u8],
     state: alloc::boxed::Box<InflateState>,
     over: bool,
 }
 
 impl Unpack<'_> {
-    /// Fill this. False if the file ends before that.
-    fn fill(&mut self, mut to: &mut [u8]) -> bool {
+    fn fill_unless_the_file_ends(&mut self, mut to: &mut [u8]) -> bool {
         while !to.is_empty() {
             if self.over {
                 return false;
             }
             if self.now.is_empty() {
-                self.now = self.parts.next().copied().unwrap_or(&[]);
+                self.now = self.parts_with_pixels.next().copied().unwrap_or(&[]);
             }
             let r = inflate(&mut self.state, self.now, to, MZFlush::None);
             self.now = &self.now[r.bytes_consumed..];
             to = &mut to[r.bytes_written..];
             self.over = match r.status {
-                Ok(MZStatus::Ok) | Err(MZError::Buf) => r.bytes_consumed + r.bytes_written == 0 && self.parts.len() == 0,
+                Ok(MZStatus::Ok) | Err(MZError::Buf) => r.bytes_consumed + r.bytes_written == 0 && self.parts_with_pixels.len() == 0,
                 _ => true,
             };
         }
@@ -67,19 +62,18 @@ impl Unpack<'_> {
     }
 }
 
-/// Undo what makes a row pack better. `before` is the one above it, and `step` how many bytes a pixel has.
-fn plain(way: u8, row: &mut [u8], before: &[u8], step: usize) -> Result<(), Damaged> {
-    match way {
+fn undo_filter(filter: u8, row: &mut [u8], above: &[u8], pixel_bytes: usize) -> Result<(), Damaged> {
+    match filter {
         0 => {}
-        1 => (step..row.len()).for_each(|i| row[i] = row[i].wrapping_add(row[i - step])),
-        2 => row.iter_mut().zip(before).for_each(|(v, up)| *v = v.wrapping_add(*up)),
+        1 => (pixel_bytes..row.len()).for_each(|i| row[i] = row[i].wrapping_add(row[i - pixel_bytes])),
+        2 => row.iter_mut().zip(above).for_each(|(v, up)| *v = v.wrapping_add(*up)),
         3 => (0..row.len()).for_each(|i| {
-            let left = if i >= step { row[i - step] as u16 } else { 0 };
-            row[i] = row[i].wrapping_add(((left + before[i] as u16) / 2) as u8);
+            let left = if i >= pixel_bytes { row[i - pixel_bytes] as u16 } else { 0 };
+            row[i] = row[i].wrapping_add(((left + above[i] as u16) / 2) as u8);
         }),
         4 => (0..row.len()).for_each(|i| {
-            let (a, c) = if i >= step { (row[i - step] as i16, before[i - step] as i16) } else { (0, 0) };
-            let b = before[i] as i16;
+            let (a, c) = if i >= pixel_bytes { (row[i - pixel_bytes] as i16, above[i - pixel_bytes] as i16) } else { (0, 0) };
+            let b = above[i] as i16;
             let (pa, pb, pc) = ((b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs());
             let best = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
             row[i] = row[i].wrapping_add(best as u8);
@@ -89,17 +83,14 @@ fn plain(way: u8, row: &mut [u8], before: &[u8], step: usize) -> Result<(), Dama
     Ok(())
 }
 
-/// What the numbers in a row mean.
 struct Colors {
-    /// Red, green, blue and how solid, for each that is in the list.
-    list: Vec<[u8; 4]>,
-    /// The one that can't be seen, as it's written.
-    clear: Option<[u16; 3]>,
+    list_rgba: Vec<[u8; 4]>,
+    transparent_as_written: Option<[u16; 3]>,
 }
 
 impl Colors {
     fn row<'a>(&'a self, head: &'a Head, row: &'a [u8], w: usize) -> impl Iterator<Item = [u8; 4]> + 'a {
-        let (depth, parts) = (head.depth, head.parts);
+        let (depth, parts) = (head.depth, head.numbers_per_pixel);
         let most = (1u32 << depth) - 1;
         let number = move |i: usize| -> u16 {
             match depth {
@@ -115,56 +106,59 @@ impl Colors {
         };
         (0..w).map(move |x| {
             let at = x * parts;
-            if head.listed {
-                return self.list.get(number(at) as usize).copied().unwrap_or([0, 0, 0, 255]);
+            if head.number_is_from_list {
+                return self.list_rgba.get(number(at) as usize).copied().unwrap_or([0, 0, 0, 255]);
             }
             let c = if parts >= 3 { [number(at), number(at + 1), number(at + 2)] } else { [number(at); 3] };
-            let a = if head.alpha { byte(number(at + parts - 1)) } else if self.clear == Some(c) { 0 } else { 255 };
+            let a = if head.last_number_is_alpha { byte(number(at + parts - 1)) } else if self.transparent_as_written == Some(c) { 0 } else { 255 };
             [byte(c[0]), byte(c[1]), byte(c[2]), a]
         })
     }
 }
 
+const LENGTH_AND_NAME: usize = 8;
+const CHECKSUM: usize = 4;
+
 pub(crate) fn read(data: &[u8], room: (i32, i32)) -> Result<Picture, Damaged> {
     let mut rest = data.get(8..).ok_or(Damaged)?;
     let mut head = None;
-    let mut colors = Colors { list: vec![], clear: None };
+    let mut colors = Colors { list_rgba: vec![], transparent_as_written: None };
     let mut packed: Vec<&[u8]> = vec![];
-    // Each part has a length, a name, what is in it, and a checksum. What unpacks to nonsense only looks wrong, so nobody checks that.
-    while let Some((lead, more)) = rest.split_at_checked(8) {
+    // WHY: the checksum after each part is skipped, because what unpacks to nonsense only looks wrong.
+    while let Some((lead, more)) = rest.split_at_checked(LENGTH_AND_NAME) {
         let long = u32::from_be_bytes([lead[0], lead[1], lead[2], lead[3]]) as usize;
         let body = &more[..long.min(more.len())];
         match &lead[4..] {
             b"IHDR" if head.is_none() => head = Some(Head::read(body)?),
-            b"PLTE" => colors.list = body.as_chunks::<3>().0.iter().take(256).map(|c| [c[0], c[1], c[2], 255]).collect(),
+            b"PLTE" => colors.list_rgba = body.as_chunks::<3>().0.iter().take(256).map(|c| [c[0], c[1], c[2], 255]).collect(),
             b"tRNS" => {
-                colors.list.iter_mut().zip(body).for_each(|(c, a)| c[3] = *a);
+                colors.list_rgba.iter_mut().zip(body).for_each(|(c, a)| c[3] = *a);
                 let n = |i: usize| body.get(2 * i..2 * i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
-                colors.clear = n(0).map(|first| [first, n(1).unwrap_or(first), n(2).unwrap_or(first)]);
+                colors.transparent_as_written = n(0).map(|first| [first, n(1).unwrap_or(first), n(2).unwrap_or(first)]);
             }
             b"IDAT" => packed.push(body),
             b"IEND" => break,
             _ => {}
         }
-        rest = more.get(long.saturating_add(4)..).unwrap_or(&[]);
+        rest = more.get(long.saturating_add(CHECKSUM)..).unwrap_or(&[]);
     }
     let (head, woven) = head.ok_or(Damaged)?;
-    if head.listed && colors.list.is_empty() {
+    if head.number_is_from_list && colors.list_rgba.is_empty() {
         return Err(Damaged);
     }
-    let mut from = Unpack { parts: packed.iter(), now: &[], state: InflateState::new_boxed(DataFormat::Zlib), over: false };
+    let mut from = Unpack { parts_with_pixels: packed.iter(), now: &[], state: InflateState::new_boxed(DataFormat::Zlib), over: false };
     let mut out = Shrink::new((head.w, head.h), room);
-    let step = (head.parts * head.depth).div_ceil(8);
+    let pixel_bytes = (head.numbers_per_pixel * head.depth).div_ceil(8);
     if !woven {
-        rows(&mut from, &head, (head.w, head.h), step, |_, row| out.row(colors.row(&head, row, head.w)))?;
+        rows(&mut from, &head, (head.w, head.h), pixel_bytes, |_, row| out.row(colors.row(&head, row, head.w)))?;
         return Ok(out.done());
     }
-    // Seven smaller pictures, whose pixels go between each other.
     let mut all = vec![[0u8; 4]; head.w * head.h];
-    for (x0, y0, dx, dy) in [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)] {
+    let pictures_between_each_other = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
+    for (x0, y0, dx, dy) in pictures_between_each_other {
         let (w, h) = (head.w.saturating_sub(x0).div_ceil(dx), head.h.saturating_sub(y0).div_ceil(dy));
         if w > 0 && h > 0 {
-            rows(&mut from, &head, (w, h), step, |y, row| {
+            rows(&mut from, &head, (w, h), pixel_bytes, |y, row| {
                 let line = (y0 + y * dy) * head.w;
                 colors.row(&head, row, w).enumerate().for_each(|(x, p)| all[line + x0 + x * dx] = p);
             })?;
@@ -174,18 +168,18 @@ pub(crate) fn read(data: &[u8], room: (i32, i32)) -> Result<Picture, Damaged> {
     Ok(out.done())
 }
 
-/// Hand out rows. If the file ends early, there are fewer, as long as there's at least one.
-fn rows(from: &mut Unpack, head: &Head, (w, h): (usize, usize), step: usize, mut each: impl FnMut(usize, &[u8])) -> Result<(), Damaged> {
-    let long = head.long(w);
-    let (mut row, mut before) = (vec![0; long + 1], vec![0; long + 1]);
+fn rows(from: &mut Unpack, head: &Head, (w, h): (usize, usize), pixel_bytes: usize, mut each: impl FnMut(usize, &[u8])) -> Result<(), Damaged> {
+    let long = head.bytes_in_a_row(w);
+    let (mut row, mut above) = (vec![0; long + 1], vec![0; long + 1]);
     for y in 0..h {
-        if !from.fill(&mut row) {
-            return if y > 0 { Ok(()) } else { Err(Damaged) };
+        if !from.fill_unless_the_file_ends(&mut row) {
+            let has_something = y > 0;
+            return if has_something { Ok(()) } else { Err(Damaged) };
         }
-        let way = row[0];
-        plain(way, &mut row[1..], &before[1..], step)?;
+        let filter = row[0];
+        undo_filter(filter, &mut row[1..], &above[1..], pixel_bytes)?;
         each(y, &row[1..]);
-        core::mem::swap(&mut row, &mut before);
+        core::mem::swap(&mut row, &mut above);
     }
     Ok(())
 }
