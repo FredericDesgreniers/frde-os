@@ -717,7 +717,7 @@ impl Emit<'_> {
         let t = self.t(v);
         let size = t.size();
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Second(_) => {}
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Note(..) | Op::Second(_) => {}
             Op::Bin(b, x, y) if t.is_float() => {
                 let op = match b {
                     Bin::Add => 0x58,

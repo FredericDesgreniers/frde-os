@@ -196,6 +196,8 @@ pub enum Op {
     Hide(V),
     /// What was in this slot isn't needed any more.
     Done(u32),
+    /// This number goes where that is said of it. Nothing happens here when the program runs.
+    Note(Of, V),
     Gone,
 }
 /// The number of a check that isn't one: it can't fail, which is there to be known.
@@ -204,6 +206,24 @@ pub const SURE: u8 = 255;
 pub struct Ins {
     pub op: Op,
     pub t: T,
+    /// What else is known of the number.
+    pub of: Of,
+}
+/// A name for something that is said of a number from elsewhere, such as in which field it was. Whoever hands them
+/// out knows what it means. 0 says nothing. It's this small so that a step takes no more room with it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Of([u8; 3]);
+impl Of {
+    pub const NO: Of = Of([0; 3]);
+    pub fn new(n: u32) -> Of {
+        let [a, b, c, d] = n.to_le_bytes();
+        assert!(d == 0, "more than 16 million things are said of numbers");
+        Of([a, b, c])
+    }
+    pub fn n(self) -> u32 {
+        let [a, b, c] = self.0;
+        u32::from_le_bytes([a, b, c, 0])
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Callee {
@@ -373,7 +393,7 @@ impl Func {
         v
     }
     pub fn add(&mut self, op: Op, t: T) -> V {
-        self.all.push(Ins { op, t });
+        self.all.push(Ins { op, t, of: Of::NO });
         self.all.len() as V - 1
     }
     pub fn as_int(&self, v: V) -> Option<i64> {
@@ -393,7 +413,7 @@ impl Func {
                 f(a);
                 f(b)
             }
-            Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) => f(a),
+            Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) | Op::Note(_, a) => f(a),
             Op::Select(a, b, c) | Op::Move(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
                 f(a);
                 f(b);
@@ -544,7 +564,7 @@ impl Func {
         }
     }
     pub fn steps(&self) -> usize {
-        self.blocks.iter().map(|b| b.all.len() + 1).sum()
+        self.blocks.iter().map(|b| b.all.iter().filter(|i| !matches!(self.op(**i), Op::Note(..))).count() + 1).sum()
     }
 }
 
@@ -555,7 +575,7 @@ pub fn each_use(op: &mut Op, calls: &mut [Call], lists: &mut [Vec<V>], f: &mut d
             f(a);
             f(b)
         }
-        Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) => f(a),
+        Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) | Op::Note(_, a) => f(a),
         Op::Select(a, b, c) | Op::Move(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
             f(a);
             f(b);

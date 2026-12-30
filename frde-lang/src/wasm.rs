@@ -1165,7 +1165,7 @@ impl Emit<'_> {
         let t = self.t(v);
         let wide = t == T::I64;
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Second(_) | Op::Fence => {}
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Note(..) | Op::Second(_) | Op::Fence => {}
             Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::Hide(_) => {
                 if self.slim[v as usize] && !self.fold[v as usize] {
                     self.make_narrow(v);

@@ -124,6 +124,7 @@ pub fn lang_fn(n: &str) -> u32 {
 pub struct World<'a> {
     pub once: &'a dyn std::ops::Fn(Gid) -> bool,
     pub done: &'a dyn std::ops::Fn(Gid) -> Option<&'static crate::ir::Func>,
+    pub facts: Option<&'a dyn crate::opt::Facts>,
 }
 impl crate::opt::World for World<'_> {
     fn data(&self, g: Gid) -> Option<&'static Blob> {
@@ -147,5 +148,8 @@ impl crate::opt::World for World<'_> {
     }
     fn done(&self, g: Gid) -> Option<&'static crate::ir::Func> {
         (self.done)(g)
+    }
+    fn facts(&self) -> Option<&dyn crate::opt::Facts> {
+        self.facts
     }
 }

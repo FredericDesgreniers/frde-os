@@ -1,5 +1,5 @@
 //! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
-use crate::{ast, opt, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
+use crate::{ast, opt, said, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
 /// What this is that something leads to.
@@ -114,7 +114,7 @@ pub fn sorts(all: &[Gid]) -> String {
     for g in all {
         n[match get(*g) {
             Global::Code(i) => {
-                steps += optimised(*g).unwrap_or(lower::lowered(i)).blocks.iter().map(|b| b.all.len()).sum::<usize>();
+                steps += made(*g).unwrap_or(lower::lowered(i)).blocks.iter().map(|b| b.all.len()).sum::<usize>();
                 0
             }
             Global::Data(_) => 1,
@@ -128,6 +128,42 @@ pub fn sorts(all: &[Gid]) -> String {
 static OPTIMISED: Memo<Gid, &'static Func> = Memo::new();
 pub fn optimised(g: Gid) -> Option<&'static Func> {
     OPTIMISED.get(&g)
+}
+static AGAIN: Memo<Gid, &'static Func> = Memo::new();
+/// How it's in the program.
+pub fn made(g: Gid) -> Option<&'static Func> {
+    AGAIN.get(&g).or_else(|| optimised(g))
+}
+/// Looks at the whole program at once, and then at each function again with what that says. `asked` are those that have to
+/// be right whoever calls them.
+pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid]) -> Vec<Gid> {
+    let code = |g: &Gid| matches!(get(*g), Global::Code(_));
+    let every: Vec<Gid> = in_program(&[all, asked].concat(), &|g| optimised(g).unwrap()).into_iter().collect();
+    let fns: Vec<(Gid, &'static Func)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
+    // What has an address can be called by anyone, and so can what the last steps put in.
+    let mut open: Set<Gid> = roots.iter().chain(asked).copied().filter(code).collect();
+    let w = World { once: &|_| false, done: &|_| None, facts: None };
+    for h in [opt::Help::Move, opt::Help::Fill, opt::Help::Compare] {
+        open.insert(opt::World::helper(&w, h));
+    }
+    for (g, f) in &fns {
+        open.extend(f.all.iter().filter_map(|i| if let Op::Global(g, _) = i.op { Some(g) } else { None }).filter(code));
+        if f.abi != Abi::Own {
+            open.insert(*g);
+        }
+    }
+    every.iter().filter(|g| !code(g)).for_each(|g| leads(*g, &mut |h| if code(&h) { drop(open.insert(h)) }));
+    let known = opt::Whole::new(&opt::Start { all: &fns, open: &open, always: &said::always, before: &said::before });
+    if std::env::var("FRDE_SAID").is_ok() {
+        let mut l: Vec<_> = known.said().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
+        l.sort();
+        l.iter().for_each(|l| eprintln!("{l}"));
+    }
+    each(&fns, |(g, f)| {
+        let facts = opt::From { whole: &known, me: *g, always: &said::always };
+        AGAIN.put(*g, keep(opt::again(f, &World { once: &|_| false, done: &optimised, facts: Some(&facts) })));
+    });
+    in_program(roots, &|g| made(g).unwrap())
 }
 /// All functions as good as they get, and what is still needed of everything.
 pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
@@ -211,7 +247,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
                 *h = first(*h);
             }
         }
-        let f = opt::optimise(f, &World { once: &once, done: &ready });
+        let f = opt::optimise(f, &World { once: &once, done: &ready, facts: None });
         OPTIMISED.put(g, keep(f));
         for h in &callers[g as usize] {
             if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {
@@ -221,9 +257,13 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
     });
     others.iter().for_each(|g| drop(OPTIMISED.put(*g, optimised(first(*g)).unwrap())));
     // From the roots again: much is part of others now. This is also the order in the program.
-    in_order(roots, |g, add| match get(g) {
+    in_program(roots, &|g| optimised(g).unwrap())
+}
+/// All that these lead to.
+fn in_program(from: &[Gid], how: &dyn std::ops::Fn(Gid) -> &'static Func) -> Vec<Gid> {
+    in_order(from, |g, add| match get(g) {
         Global::Code(_) => {
-            let f = optimised(g).unwrap();
+            let f = how(g);
             for i in &f.all {
                 if let Op::Global(g, _) = i.op {
                     add(g)
@@ -242,6 +282,11 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
 /// Functions that have to be shown not to fail, also those that nobody calls yet.
 pub fn to_prove() -> Vec<Gid> {
     (0..funcs()).filter(|f| func(*f).ast.prove && fn_generics(*f).names.is_empty()).map(|f| code(Inst::Fn(f, &[]))).collect()
+}
+/// Those of all that are needed that have to be proven: each `prove fn`, and those on the list.
+pub fn asked(all: &[Gid], names: &str) -> Vec<Gid> {
+    let names: Set<&str> = names.lines().map(str::trim).collect();
+    all.iter().copied().filter(|g| matches!(get(*g), Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.prove || !names.is_empty() && names.contains(&inst_name(i)[..]))).collect()
 }
 /// Complains about every `prove fn` in which something is left that could fail, given what it asks for.
 /// Running out of memory or stack, and never being done, are not looked at.
@@ -321,7 +366,7 @@ fn weak(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
     if out_of_memory(i) {
         return;
     }
-    let Some(f) = optimised(g) else { return to(Ok((Span(0), "this was compiled"))) };
+    let Some(f) = made(g) else { return to(Ok((Span(0), "this was compiled"))) };
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
             // What was shown is only looked at again to test the one who shows it.

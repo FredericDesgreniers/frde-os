@@ -9,6 +9,7 @@ use crate::{
     layout::*,
     mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
     mono::*,
+    said,
     ty::*,
     util::*,
 };
@@ -120,6 +121,40 @@ impl Build {
         }
         let n = self.word(off as i64 as u64);
         self.bin(Bin::Add, at, n)
+    }
+    /// This number goes where that is said of it.
+    fn note(&mut self, o: Of, x: V) {
+        if o != Of::NO {
+            self.put(Op::Note(o, x), T::No);
+        }
+    }
+    /// What the type says of a value that was just read, or that came from elsewhere. `o` is the name of the field it was in.
+    fn say(&mut self, v: Vl, t: Ty, o: Of) {
+        let mut one = |x: V, at: u64| {
+            if matches!(self.f.op(x), Op::Load(..) | Op::Param(_) | Op::Call(_) | Op::Second(_)) {
+                self.f.all[x as usize].of = if o != Of::NO { o } else { said::part(t, at) };
+            }
+        };
+        match (v, layout(t).shape) {
+            (Vl::One(x), _) => one(x, 0),
+            (Vl::Two(x, y), Shape_::Two(_, _, at)) => {
+                one(x, 0);
+                one(y, at);
+            }
+            // With a pointer to it.
+            (Vl::Two(_, y), _) => one(y, 8),
+            _ => {}
+        }
+    }
+    /// The name of the number that is at this place, if it's in a field.
+    fn field_at(&self, vars: &Locals, p: Place) -> Of {
+        let [before @ .., (Pj::Field(i), t)] = p.path else { return Of::NO };
+        let (v, before) = match before {
+            [before @ .., (Pj::Variant(v), _)] => (*v, before),
+            _ => (0, before),
+        };
+        let parent = before.last().map_or(vars.at[p.local as usize].1, |l| self.ty(l.1));
+        said::field(parent, v, *i, self.ty(*t))
     }
     fn load(&mut self, at: V, off: i32, t: T) -> V {
         self.put(Op::Load(at, off), t)
@@ -421,7 +456,11 @@ impl Build {
         if l.at.is_empty() {
             return;
         }
+        let tys = if fields.iter().any(|f| matches!(f.2, Vl::One(_))) { fields_of(t, v) } else { vec![] };
         for (i, fl, x) in fields {
+            if let Vl::One(x) = *x {
+                self.note(said::field(t, v, *i, tys[*i as usize]), x);
+            }
             self.store_as(at, off + l.at[v as usize][*i as usize] as i32, fl, *x);
         }
         match l.tag {
@@ -1126,7 +1165,11 @@ fn lower(i: Inst) -> Func {
     if to.is_some() {
         (b.f.points, b.f.only) = (1, 1);
     }
-    let vals: Vec<Vl> = params.iter().map(|t| b.entry(*t)).collect();
+    let vals: Vec<Vl> = params.iter().map(|t| {
+        let v = b.entry(*t);
+        b.say(v, *t, Of::NO);
+        v
+    }).collect();
     match i {
         Inst::Fn(f, _) => {
             let it = func(f);
@@ -1479,6 +1522,7 @@ impl Build {
             if tail(ty) != Tail::None {
                 pl.at = self.load(at, 0, T::I64);
                 pl.meta = self.load(at, 8, T::I64);
+                self.f.all[pl.meta as usize].of = said::length(ty);
             }
         }
         let mut variant = 0;
@@ -1489,6 +1533,9 @@ impl Build {
                     let (at, off) = (pl.at, pl.off);
                     pl.at = self.load(at, off, T::I64);
                     pl.meta = if tail(ty) != Tail::None { self.load(at, off + 8, T::I64) } else { NONE };
+                    if pl.meta != NONE {
+                        self.f.all[pl.meta as usize].of = said::length(ty);
+                    }
                     pl.off = 0;
                 }
                 Pj::Variant(v) => {
@@ -1561,6 +1608,8 @@ impl Build {
                 }
                 let l = layout(pl.ty);
                 let x = self.load_as(pl.at, pl.off, l);
+                let o = self.field_at(vars, *p);
+                self.say(x, pl.ty, o);
                 if own && matches!(v, Val::Copy(_)) { self.own_copy(x, l) } else { x }
             }
             Val::Con(c, t) => {
@@ -1677,6 +1726,10 @@ impl Build {
                         self.call_by(*k, t, vals[0], &args, ret, dest)
                     }
                 };
+                if let Vl::One(x) = v {
+                    let o = self.field_at(vars, *p);
+                    self.note(o, x);
+                }
                 if dest.is_none() {
                     self.store_as(pl.at, pl.off, lay, v);
                 }
@@ -1728,6 +1781,9 @@ impl Build {
         let v = match rv {
             Rv::Use(v) => self.val(vars, v, false),
             Rv::Ref(_, q) | Rv::Raw(_, q) => {
+                if !matches!(rv, Rv::Ref(false, _)) {
+                    said::open(self.field_at(vars, *q));
+                }
                 let q = self.place(vars, *q);
                 let at = self.addr(q.at, q.off);
                 if q.meta != NONE { Vl::Two(at, q.meta) } else { Vl::One(at) }
@@ -1771,6 +1827,9 @@ impl Build {
             Rv::Cast(v, from, to) => {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
+                if let (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) = (&*from, &*to) {
+                    said::looks_like(*a, *b);
+                }
                 self.cast(v, from, to)
             }
             Rv::Unsize(v, from, to) => {
@@ -1795,6 +1854,10 @@ impl Build {
             }
             Rv::Agg(..) | Rv::Repeat(..) => return self.agg(vars, p, ty, l, rv),
         };
+        if let Vl::One(x) = v {
+            let o = self.field_at(vars, p);
+            self.note(o, x);
+        }
         let to = self.place(vars, p);
         self.store_as(to.at, to.off, l, v);
     }

@@ -103,7 +103,7 @@ pub fn recall(f: &mut Func) -> bool {
                     sure[*b as usize] |= all & !none & 1 << k;
                 }
             }
-            first &= matches!(f.op(*i), Op::Check(_, SURE, _) | Op::Store(..)) || f.op(*i).pure();
+            first &= matches!(f.op(*i), Op::Check(_, SURE, _) | Op::Note(..) | Op::Store(..)) || f.op(*i).pure();
             let gone = places.gone(f, *i, all | none);
             let new = new.map_or(0, |n| 1 << n.0);
             (all, none) = (all & !gone | new, none & !gone | new);

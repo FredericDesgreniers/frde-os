@@ -1,0 +1,164 @@
+//! What is said of numbers beyond their type: which field one was in, or between what it always is.
+//!
+//! A field of a struct, a variant or a tuple that is a whole number gets a name here if only code that names the field can
+//! write it. Then what is put there anywhere in the program is all that can ever be read from it.
+//!
+//! What else could write it is looked for: whoever has the address of just this number, whoever makes something of one
+//! type look like another, and types with a form that others know too, such as devices. Such a field can be anything.
+//! Bytes that are written over something by their number aren't seen. That's a mistake in `unsafe` code anyway, as nobody
+//! can know where in such a type its fields are.
+use crate::{defs::*, ir::{Of, T}, layout::*, opt::Span, ty::*, util::*};
+use std::sync::Mutex;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Said {
+    Between(i64, i64),
+    /// Of this type, this variant and this field.
+    Field(Ty, u32, u32),
+}
+static ALL: Table<Said> = Table::new();
+static IDS: Memo<Said, u32> = Memo::new();
+/// Those that can be anything.
+static OPEN: Mutex<Option<Set<u32>>> = Mutex::new(None);
+/// What was put there by what ran while compiling.
+static RAN: Mutex<Option<Map<u32, Span>>> = Mutex::new(None);
+
+fn of(s: Said) -> Of {
+    // 0 says nothing.
+    Of::new(IDS.or(s, || ALL.add(s)) + 1)
+}
+fn between(lo: i64, hi: i64) -> Of {
+    of(Said::Between(lo, hi))
+}
+fn number(t: Ty) -> bool {
+    matches!(*t, Kind::Int(i) if i.size() < 16)
+}
+/// Whether someone outside of the program can know how it's laid out, or its parts lie on top of each other.
+fn fixed(a: u32) -> bool {
+    let it = adt(a);
+    it.shape == Shape::Union || it.repr.c || it.repr.packed || it.repr.transparent
+}
+/// The name of a number in a field, if that's what it is.
+pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> Of {
+    if !number(t) {
+        return Of::NO;
+    }
+    match *parent {
+        Kind::Adt(a, _) if fixed(a) => Of::NO,
+        Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => of(Said::Field(parent, v, i)),
+        _ => Of::NO,
+    }
+}
+/// How long a list of these can be at most. All of it is in memory, and addresses have 47 bits.
+pub fn length(t: Ty) -> Of {
+    let size = match *t {
+        Kind::Str => 1,
+        Kind::Slice(e) => layout(e).size,
+        _ => 0,
+    };
+    if size == 0 { Of::NO } else { between(0, ((1u64 << 47) / size) as i64) }
+}
+/// What is said of the part of a value that is at this place in it, by its type alone.
+pub fn part(t: Ty, at: u64) -> Of {
+    match *t {
+        Kind::Bool => between(0, 1),
+        Kind::Char => between(0, 0x10ffff),
+        Kind::Ref(_, u) if at == 8 => length(u),
+        Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
+            let l = layout(t);
+            if let Tag::Number { at: o, .. } = l.tag {
+                let Kind::Adt(a, _) = *t else { return Of::NO };
+                let n = numbers(a);
+                let (lo, hi) = (n.iter().min().copied().unwrap_or(0), n.iter().max().copied().unwrap_or(0));
+                return if o == at && lo >= 0 && hi < 128 { between(lo as i64, hi as i64) } else { Of::NO };
+            }
+            if l.at.len() != 1 || matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) {
+                return Of::NO;
+            }
+            for (i, (f, o)) in fields_of(t, 0).into_iter().zip(&l.at[0]).enumerate() {
+                if at >= *o && at < o + layout(f).size {
+                    return if number(f) { field(t, 0, i as u32, f) } else { part(f, at - o) };
+                }
+            }
+            Of::NO
+        }
+        _ => Of::NO,
+    }
+}
+/// The address of just this number is known to someone, who can write anything there.
+pub fn open(o: Of) {
+    if o != Of::NO {
+        OPEN.lock().unwrap().get_or_insert_default().insert(o.n());
+    }
+}
+/// All numbers with a name in a value of this type, not behind addresses.
+fn names(t: Ty, seen: &mut Vec<Ty>, to: &mut Set<u32>) {
+    if seen.contains(&t) {
+        return;
+    }
+    seen.push(t);
+    match *t {
+        Kind::Array(e, _) | Kind::Slice(e) => names(e, seen, to),
+        Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
+            let l = layout(t);
+            for v in 0..l.at.len() as u32 {
+                for (i, f) in fields_of(t, v).into_iter().enumerate() {
+                    let o = field(t, v, i as u32, f);
+                    if o != Of::NO { drop(to.insert(o.n())) } else { names(f, seen, to) }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+/// The same memory is looked at as two types from here on. What only one of them has a name for can be anything. A
+/// single byte, or nothing, stands for memory of which nobody says what it is.
+pub fn looks_like(a: Ty, b: Ty) {
+    let bytes = |t: Ty| matches!(*t, Kind::Dyn(_) | Kind::Str | Kind::Fn(..)) || matches!(*t, Kind::Slice(e) if layout(e).size <= 1) || !matches!(*t, Kind::Slice(_)) && layout(t).size <= 1;
+    if a == b || bytes(a) || bytes(b) {
+        return;
+    }
+    let (mut p, mut q) = (Set::default(), Set::default());
+    names(a, &mut vec![], &mut p);
+    names(b, &mut vec![], &mut q);
+    if p != q {
+        OPEN.lock().unwrap().get_or_insert_default().extend(p.iter().filter(|x| !q.contains(x)).chain(q.iter().filter(|x| !p.contains(x))));
+    }
+}
+/// The bytes of this type come from somewhere else.
+pub fn any(t: Ty) {
+    let mut p = Set::default();
+    names(t, &mut vec![], &mut p);
+    OPEN.lock().unwrap().get_or_insert_default().extend(p);
+}
+/// Something that ran while compiling put this there.
+pub fn ran(o: Of, n: i64, t: T) {
+    let s = Span::one(n, t);
+    RAN.lock().unwrap().get_or_insert_default().entry(o.n()).and_modify(|x| *x = x.join(s)).or_insert(s);
+}
+pub fn always(o: Of) -> Option<Span> {
+    match *ALL.get(o.n() - 1) {
+        Said::Between(lo, hi) => Some(Span { u: (lo as u64, hi as u64), s: (lo, hi) }),
+        Said::Field(..) => None,
+    }
+}
+/// What was there before the program starts, or `None` if it can be anything.
+pub fn before(o: Of) -> Option<Span> {
+    if OPEN.lock().unwrap().as_ref().is_some_and(|l| l.contains(&o.n())) {
+        return None;
+    }
+    Some(RAN.lock().unwrap().as_ref().and_then(|l| l.get(&o.n()).copied()).unwrap_or(Span::NONE))
+}
+pub fn name(o: Of) -> String {
+    match *ALL.get(o.n() - 1) {
+        Said::Between(lo, hi) => format!("{lo} to {hi}"),
+        Said::Field(t, v, i) => match *t {
+            Kind::Adt(a, _) => {
+                let it = &adt(a).variants[v as usize];
+                let f = it.fields.get(i as usize).map_or(i.to_string(), |f| f.name.str().to_string());
+                if adt(a).shape == Shape::Enum { format!("{t}::{}.{f}", it.name.sym.str()) } else { format!("{t}.{f}") }
+            }
+            _ => format!("{t}.{i}"),
+        },
+    }
+}

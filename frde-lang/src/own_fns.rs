@@ -123,6 +123,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             put!(Op::Move(one(1), one(0), n))
         }
         "fill_bytes" => {
+            crate::said::any(t);
             let s = b.word(sized().size);
             let n = b.bin(Bin::Mul, one(2), s);
             put!(Op::Fill(one(0), one(1), n))
@@ -139,6 +140,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 error(b.at, format!("`{t}` and `{}` aren't as large", args[1]));
                 return b.nothing(to);
             }
+            crate::said::looks_like(t, args[1]);
             if from.shape == to.shape && from.shape != Shape_::Memory {
                 return vals[0];
             }

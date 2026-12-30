@@ -149,7 +149,7 @@ impl Eval<'_> {
                 self.areas[first + s as usize].fill(0xa5);
                 0
             }
-            Op::Undef | Op::Fence | Op::Gone => 0,
+            Op::Undef | Op::Fence | Op::Gone | Op::Note(..) => 0,
             op => return Err(Stop::Wrong(format!("nothing is said of {op:?}"))),
         })
     }

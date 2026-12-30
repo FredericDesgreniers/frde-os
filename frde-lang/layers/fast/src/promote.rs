@@ -177,7 +177,7 @@ pub fn promote(f: &mut Func) -> bool {
                         }
                     }
                 }
-                Op::Done(_) => {}
+                Op::Done(_) | Op::Note(..) => {}
                 _ => f.uses(*i, &mut escape),
             }
         }

@@ -31,7 +31,7 @@ fn main() {
     refused("isn't parameter", &|f| f.blocks[0].params.swap(0, 1));
     refused("isn't parameter", &|f| f.all[5].op = Op::Int(1));
     // Before it's made, by itself, and where only some of the ways there have it.
-    refused("isn't known", &|f| f.blocks[0].all.insert(0, { f.all.push(Ins { op: Op::Un(Un::Not, 2), t: T::I8 }); 7 }));
+    refused("isn't known", &|f| f.blocks[0].all.insert(0, { f.all.push(Ins { op: Op::Un(Un::Not, 2), t: T::I8, of: Of::NO }); 7 }));
     refused("isn't known", &|f| f.all[3].op = Op::Bin(Bin::Add, 3, 1));
     refused("isn't known", &|f| f.all[4].op = Op::Bin(Bin::Sub, 3, 1));
     refused("isn't known", &|f| f.blocks[3].end = End::Return(vec![3]));

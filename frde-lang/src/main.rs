@@ -34,6 +34,7 @@ mod parse;
 mod placed;
 mod regs;
 mod run;
+mod said;
 mod tables;
 mod tree;
 pub mod wasm;
@@ -185,23 +186,28 @@ fn run() {
     }
     stop_if_failed();
     let left = whole::optimise(&all, &roots);
-    whole::check_proofs(&all);
+    if clock.1 {
+        clock.lap(&format!("optimise {}", whole::sorts(&left)));
+    }
+    let asked = whole::asked(&all, &proven);
+    let left = whole::narrow(&left, &roots, &asked);
+    whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
-        whole::check_listed(&all, &proven);
+        whole::check_listed(&asked, &proven);
     }
     if sure {
-        whole::tell_sure(&all);
+        whole::tell_sure(&left);
     }
     let all = left;
     if clock.1 {
-        clock.lap(&format!("optimise {}", whole::sorts(&all)));
+        clock.lap(&format!("narrow {}", whole::sorts(&all)));
     }
     if !show.is_empty() {
         for g in &all {
             if let globals::Global::Code(i) = globals::get(*g) {
                 if mono::inst_name(i).starts_with(&show) {
-                    eprintln!("{}\n{}", mono::inst_name(i), whole::optimised(*g).unwrap());
+                    eprintln!("{}\n{}", mono::inst_name(i), whole::made(*g).unwrap());
                 }
             }
         }
