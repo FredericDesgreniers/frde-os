@@ -135,31 +135,13 @@ fn a_restart_loses_nothing() {
     assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("fb"), json!(20000000)));
 }
 
-/// Whatever an app found to take the system down with, it only gets to do that so often. Restarts that someone wants, and updates, don't count.
+/// Whatever an app found to take the system down with, it only gets to do that so often.
 #[test]
 fn what_takes_the_system_down_doesnt_begin_again_forever() {
     let mut t = Test::new(&[("Slow", SLOW), ("Clock", CLOCK)]);
     t.steps = vec![json!({"say": "", "done": true, "commands": [{"do": "app.key", "name": "Slow", "key": "far"}]})];
     t.user(json!({"do": "prompt", "text": "go"}));
     t.live(100);
-    for _ in 0..5 {
-        t.user(json!({"do": "power", "reboot": true}));
-        let now = t.now;
-        assert!(t.rt().pump(now).unwrap().iter().any(|s| matches!(s.kind, EffectKind::Power { .. })));
-        t.restart();
-        t.live(100);
-        assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
-    }
-    let version = |name: &str| Versions { now: Release { name: name.into(), ..Default::default() }, ..Default::default() };
-    for name in ["one", "two", "three", "four", "five"] {
-        let now = t.now;
-        t.rt().versions(now, Some(version(name))).unwrap();
-        t.restart();
-        t.live(100);
-        assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
-    }
-    let now = t.now;
-    t.rt().versions(now, Some(version("six"))).unwrap();
     for times in 1..=3 {
         t.restart();
         t.live(100);

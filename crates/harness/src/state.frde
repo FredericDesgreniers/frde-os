@@ -204,9 +204,10 @@ const LABEL_TOLD: usize = 2000;
 /// What it says of an app that someone stopped, which didn't fail.
 pub const STOPPED_BY_YOU: &str = "you stopped it";
 pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
-/// An app that was working each of so many times that the system went down doesn't begin again by itself. Whatever it does, the system is there again then.
+/// What an app was working on each of so many times that the system went down doesn't begin again by itself. Whatever it does, the system stays there then.
+/// Nobody has to find out why it went down: all of that work was lost each time anyway.
 const WENT_DOWN_MOST: u32 = 3;
-pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so it didn't begin again";
+pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
 /// From when on the person sees that an app is still working on something.
 pub const WORKING_MS: u64 = 1000;
 /// Apps that may work on something long at the same time. Each takes memory of its own.
@@ -448,7 +449,7 @@ pub struct Effect {
     pub state: EffectState,
     #[json(default)]
     pub requested_at: u64,
-    /// How often the system went down while an app worked on this, though nobody told it to, and not for an update.
+    /// How often the system went down while an app worked on this, for whatever reason.
     #[json(default)]
     pub went_down: u32,
     pub attempts: u32,
@@ -1153,9 +1154,6 @@ impl State {
             (Some(_), Some(Heard::Newest)) => Some("This is the newest version.".into()),
             _ => None,
         };
-        if matches!(heard, Some(Heard::Updated | Heard::Failed)) {
-            self.effects.values_mut().for_each(|e| e.went_down = 0);
-        }
         // Whoever asked for one has their answer. If a power cut kept us from hearing that it was asked for, it's not asked again.
         let asked = self.updating;
         if says.is_some() || versions.is_none() {
@@ -1777,12 +1775,11 @@ impl State {
         let mut lost = Vec::new();
         let mut restarted = Vec::new();
         let now = self.now;
-        let told_to = self.effects.values().any(|e| matches!((&e.kind, e.state), (EffectKind::Power { .. }, EffectState::Running { .. })));
         self.effects.retain(|id, e| {
             // Nobody could work on it while the machine was off.
             if matches!(e.kind, EffectKind::App { .. }) {
                 e.requested_at = now;
-                e.went_down += (!told_to && matches!(e.state, EffectState::Running { .. })) as u32;
+                e.went_down += matches!(e.state, EffectState::Running { .. }) as u32;
             }
             if matches!(e.state, EffectState::Running { .. }) {
                 // The restart is the proof that it happened.
@@ -1957,8 +1954,8 @@ impl State {
         all
     }
 
-    /// Apps that worked on the same thing each time that the system went down, which is more than bad luck.
-    pub(crate) fn suspects(&self) -> Vec<String> {
+    /// Apps that worked on the same thing so many times.
+    pub(crate) fn interrupted(&self) -> Vec<String> {
         let its = self.effects.values().filter(|e| e.went_down >= WENT_DOWN_MOST);
         its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
     }

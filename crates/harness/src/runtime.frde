@@ -2261,7 +2261,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Hears what came of what apps were working on.
     fn take_jobs(&mut self) {
-        for name in self.state.suspects() {
+        for name in self.state.interrupted() {
             self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
         }
         let effects = &self.state.effects;
