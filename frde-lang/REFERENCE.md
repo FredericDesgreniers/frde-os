@@ -88,6 +88,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 | script | what it does |
 |---|---|
 | `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
+| `d.sh` | also installs `frde`, and runs the examples with it |
 | `p.sh` | contracts and proofs |
 | `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
 | `b.sh` | broken functions have to be refused |
