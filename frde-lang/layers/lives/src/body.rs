@@ -42,7 +42,7 @@ struct Outside {
 
 /// Checks a function or constant, and the closures in it.
 pub fn check(it: Whole, b: &Body, inner: &[(u32, Body)], names: &dyn Names, whys: Whys) {
-    look(b, Of::Whole, Around { it, inner, names, whys, begun: &RefCell::default() });
+    alone(|| look(b, Of::Whole, Around { it, inner, names, whys, begun: &RefCell::default() }));
 }
 fn look(b: &Body, of: Of, around: Around) {
     let mut look = Look::new(around.names, around.whys, b.span);
@@ -130,7 +130,7 @@ fn look(b: &Body, of: Of, around: Around) {
             // What has to be so for these to exist is for those to show who call it.
             held.iter().chain(&params).for_each(|t| look.assume_exists(*t, true));
             let name = |t: &Ty| named(*t, &ours);
-            CLOSED.put(c, keep(Closed { types: contract.bounds.types, lives, held: held.iter().map(name).collect(), params: params.iter().map(name).collect(), found: Default::default() }));
+            put_closed(c, Closed { types: contract.bounds.types, lives, held: held.iter().map(name).collect(), params: params.iter().map(name).collect(), found: Default::default() });
             let (by, me) = match *b.vars[1].ty {
                 Kind::Ref(m, t) => (Some(m), t),
                 _ => (None, b.vars[1].ty),
@@ -207,7 +207,7 @@ fn local(look: &mut Look, b: &Body, l: usize) -> Ty {
 /// Whether there is a closure in a type that nobody looked at yet, so that nothing can be asked about that type.
 fn unknown(t: Ty) -> bool {
     let mut is = false;
-    t.walk(&mut |t| is |= matches!(*t, Kind::Closure(c, _) if CLOSED.get(&c).is_none()));
+    t.walk(&mut |t| is |= matches!(*t, Kind::Closure(c, _) if !seen(c)));
     is
 }
 /// The types that a step has to know besides those of its places.
@@ -223,12 +223,12 @@ fn mentions(s: &Step) -> Vec<Ty> {
 fn ensure(look: &mut Look, around: Around, t: Ty) {
     let mut all = vec![];
     t.walk(&mut |t| if let Kind::Closure(c, _) = *t { all.push(c) });
-    for c in all.into_iter().filter(|c| CLOSED.get(c).is_none()) {
+    for c in all.into_iter().filter(|c| !seen(*c)) {
         let holds = around.names.holds(c);
         if around.begun.borrow().contains(&c) {
             // To know what it takes, one has to know that already.
             error(look.at, "a closure can't be given to itself, or be in what it holds");
-            CLOSED.put(c, keep(Closed { types: 0, lives: 0, held: holds.to_vec(), params: vec![], found: Default::default() }));
+            put_closed(c, Closed { types: 0, lives: 0, held: holds.to_vec(), params: vec![], found: Default::default() });
             continue;
         }
         holds.iter().for_each(|t| ensure(look, around, *t));
@@ -238,7 +238,7 @@ fn ensure(look: &mut Look, around: Around, t: Ty) {
 }
 /// Look at a closure once what it holds is known.
 fn closure(around: Around, c: u32, held: &[Ty], want: Option<Vec<Ty>>) {
-    if CLOSED.get(&c).is_none() {
+    if !seen(c) {
         let Some((_, b)) = around.inner.iter().find(|x| x.0 == c) else { unreachable!("a closure belongs to the body that it's in") };
         around.begun.borrow_mut().push(c);
         look(b, Of::Closure(c, held, want), around);

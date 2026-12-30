@@ -377,6 +377,9 @@ pub fn block_module(b: L<ast::Block>) -> Option<u32> {
 }
 /// Declare what is in a block that a macro made, while the function around it is being checked.
 pub fn late_block(m: u32, b: L<ast::Block>) -> u32 {
+    crate::noted::late(|| declare_late(m, b))
+}
+fn declare_late(m: u32, b: L<ast::Block>) -> u32 {
     let mut c = Collect::default();
     let it = module(m);
     let new = new_module(kw::Empty, Some(nearest(m)), Some(m), Some(it.root), it.rust, false);
@@ -477,6 +480,27 @@ pub fn path_in_crate(m: u32, name: Sym) -> String {
     }
 }
 
+/// How many functions, constants, types and traits there are.
+pub fn counts() -> [u32; 4] {
+    [FNS.len(), CONSTS.len(), ADTS.len(), TRAITS.len()]
+}
+/// What was known once all was read: how many of each, and which files that took.
+static EARLY: OnceLock<([u32; 4], u32, Set<u32>)> = OnceLock::new();
+pub fn early() -> [u32; 4] {
+    EARLY.get().unwrap().0
+}
+pub fn early_impls() -> u32 {
+    EARLY.get().unwrap().1
+}
+/// Where all of that is, in the order of its numbers.
+pub fn declared() -> impl Iterator<Item = Span> {
+    let &([fns, consts, adts, traits], impls, _) = EARLY.get().unwrap();
+    let names = (0..fns).map(|f| func(f).name.span).chain((0..consts).map(|c| konst(c).name.span)).chain((0..adts).map(|a| adt(a).name.span));
+    names.chain((0..traits).map(|t| trait_(t).name.span)).chain((0..impls).map(|i| impl_(i).span))
+}
+pub fn is_source(f: &File) -> bool {
+    EARLY.get().unwrap().2.contains(&f.start)
+}
 pub fn read_all(sources: &[Source]) {
     let mut c = Collect::default();
     let mut wave = vec![];
@@ -616,6 +640,7 @@ pub fn read_all(sources: &[Source]) {
     traits_end();
     index_impls();
     stop_if_failed();
+    let _ = EARLY.set((counts(), impls(), files().iter().map(|f| f.start).collect()));
 }
 
 /// A trait can't need itself. All that goes through what a trait needs counts on that.
@@ -2311,9 +2336,10 @@ pub fn impls_for(t: u32, h: Head) -> impl Iterator<Item = u32> {
     // Without knowing the type, it can be any of them.
     all.chain(some.filter(move |_| h != Head::Any)).chain(late(t, h))
 }
-/// All names that functions of types have.
-pub fn all_inherent() -> Vec<(Head, Sym)> {
-    INHERENT.get().unwrap().iter().filter(|x| x.1.len() > 1).map(|x| *x.0).collect()
+/// All names that functions of types have in these impls.
+pub fn inherent_names(all: std::ops::Range<u32>) -> Vec<(Head, Sym)> {
+    let names = all.filter(|i| impl_trait(*i).is_none()).flat_map(|i| impl_(i).fns.iter().map(move |f| (head_of(impl_ty(i)), f.0)));
+    names.collect::<Set<_>>().into_iter().filter(|(h, n)| inherent(*h, *n).len() > 1).collect()
 }
 pub fn inherent(h: Head, name: Sym) -> &'static [(u32, u32)] {
     let usual: &'static [(u32, u32)] = INHERENT.get().unwrap().get(&(h, name)).map_or(&[], |v| v);

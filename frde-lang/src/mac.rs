@@ -462,6 +462,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
     };
     let place = || {
         let (file, line, _) = span.place();
+        crate::noted::placed(span);
         [text(short(file), span), int(line as u128, span)]
     };
     let panic = |message: Expr| call(&["rt", "panic_at"], [vec![message], place().to_vec()].concat(), span);
@@ -593,6 +594,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                     error(span, format!("can't read {}", path.display()));
                     return Err(crate::parse::Fail);
                 };
+                crate::noted::read(&path, source.as_bytes(), true);
                 let f = add_file(&path.display().to_string(), source);
                 Parser::new(keep_all(lex(f)), rust).expr()?
             }
@@ -604,6 +606,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                     error(span, format!("can't read {}", path.display()));
                     return Err(crate::parse::Fail);
                 };
+                crate::noted::read(&path, &bytes, false);
                 if name.str() == "include_str" {
                     text(&String::from_utf8_lossy(&bytes), span)
                 } else {
@@ -614,7 +617,9 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                 let e = p.expr()?;
                 let key = known_text(&e).unwrap_or_default();
                 let own = ENV.read().unwrap().iter().find(|(k, _)| k == key.str()).map(|(_, v)| v.clone());
-                match own.or_else(|| std::env::var(key.str()).ok()) {
+                let value = own.or_else(|| std::env::var(key.str()).ok());
+                crate::noted::asked(key.str(), value.as_deref());
+                match value {
                     Some(v) if name.str() == "env" => text(&v, span),
                     Some(v) => call(&["option", "Option", "Some"], vec![text(&v, span)], span),
                     None if name.str() == "env" => {
@@ -638,8 +643,11 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                 Expr { kind: ExprKind::Lit(Lit::Bool(yes)), span }
             }
             "file" => place()[0],
-            "line" => Expr { kind: ExprKind::Lit(Lit::Int(span.place().1 as u128, kw::u32_)), span },
-            "column" => Expr { kind: ExprKind::Lit(Lit::Int(span.place().2 as u128, kw::u32_)), span },
+            "line" | "column" => {
+                crate::noted::placed(span);
+                let (_, line, column) = span.place();
+                int(if name.str() == "line" { line } else { column } as u128, span)
+            }
             "module_path" => text("", span),
             "compile_error" => {
                 let e = p.expr()?;

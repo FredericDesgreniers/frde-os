@@ -28,7 +28,15 @@ pub fn leads(g: Gid, f: &mut dyn FnMut(Gid)) {
     }
 }
 pub fn static_value(s: u32) -> Option<&'static Blob> {
-    run::value(Inst::Const(s, &[]), konst(s).name.span)
+    run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.blob)
+}
+/// What is known of numbers with a name in a program of these.
+pub fn known(all: &[Gid]) -> said::Known {
+    said::Known::new(all.iter().filter_map(|g| match get(*g) {
+        Global::Code(i) => Some(&lower::lowered_with(i).heard),
+        Global::Static(s) => run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.heard),
+        _ => None,
+    }))
 }
 /// These and what they lead to, always in the same order, whoever found something first.
 fn in_order(roots: &[Gid], leads: impl std::ops::Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
@@ -136,7 +144,7 @@ pub fn made(g: Gid) -> Option<&'static Func> {
 }
 /// Looks at the whole program at once, and then at each function again with what that says. `asked` are those that have to
 /// be right whoever calls them.
-pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], kept: &Kept) -> Vec<Gid> {
+pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], said: &said::Known, kept: &Kept) -> Vec<Gid> {
     let code = |g: &Gid| matches!(get(*g), Global::Code(_));
     let every: Vec<Gid> = in_program(&[all, asked].concat(), &|g| optimised(g).unwrap()).into_iter().collect();
     let fns: Vec<(Gid, &'static Func)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
@@ -153,7 +161,7 @@ pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], kept: &Kept) -> Vec<Gid
         }
     }
     every.iter().filter(|g| !code(g)).for_each(|g| leads(*g, &mut |h| if code(&h) { drop(open.insert(h)) }));
-    let known = opt::Whole::new(&opt::Start { all: &fns, open: &open, always: &said::always, before: &said::before });
+    let known = opt::Whole::new(&opt::Start { all: &fns, open: &open, always: &said::always, before: &|o| said.before(o) });
     if std::env::var("FRDE_SAID").is_ok() {
         let mut l: Vec<_> = known.said().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
         l.sort();

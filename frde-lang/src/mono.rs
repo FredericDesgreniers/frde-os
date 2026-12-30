@@ -3,7 +3,7 @@
 use crate::{
     check::HIDDEN,
     defs::*,
-    infer::{Fns, From, Has, Infer, CLOSURES},
+    infer::{Fns, From, Has, Infer, closure},
     ty::*,
     util::*,
 };
@@ -26,6 +26,17 @@ pub enum Inst {
     /// What a constant or a static starts as. It takes nothing, and returns the value.
     Const(u32, Tys),
     Kept(BodyRef, Tys),
+}
+impl Inst {
+    /// Whose body this is made from, if it has one that is written somewhere.
+    pub fn whole(self) -> Option<frde_lives::Whole> {
+        match self {
+            Inst::Fn(f, _) => Some(frde_lives::Whole::Fn(f)),
+            Inst::Const(c, _) => Some(frde_lives::Whole::Const(c)),
+            Inst::Closure(c, _) | Inst::Plain(c, _) => closure(c).of.map(|o| o.0),
+            Inst::Drop(_) | Inst::Call(..) | Inst::Make(..) | Inst::Clone(_) | Inst::Kept(..) => None,
+        }
+    }
 }
 /// A constant without a name. Each is itself.
 #[derive(Clone, Copy, Debug)]
@@ -255,7 +266,7 @@ pub fn drops(t: Ty) -> bool {
     }
     let b = match *t {
         Kind::Tuple(l) => l.iter().any(|t| drops(*t)),
-        Kind::Closure(c, args) => CLOSURES.get(c).holds.get().unwrap().iter().any(|t| drops(put(*t, args))),
+        Kind::Closure(c, args) => closure(c).holds.get().unwrap().iter().any(|t| drops(put(*t, args))),
         Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
             "manually_drop" => false,
             "box" => true,
@@ -278,7 +289,7 @@ pub fn frozen(t: Ty) -> bool {
     }
     let b = match *t {
         Kind::Tuple(l) => l.iter().all(|t| frozen(*t)),
-        Kind::Closure(c, args) => CLOSURES.get(c).holds.get().unwrap().iter().all(|t| frozen(put(*t, args))),
+        Kind::Closure(c, args) => closure(c).holds.get().unwrap().iter().all(|t| frozen(put(*t, args))),
         Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
             "unsafe_cell" => false,
             "box" => true,

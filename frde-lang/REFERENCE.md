@@ -1,0 +1,176 @@
+# The frde-lang reference
+
+What it takes and refuses, what its proofs mean, how it's tested and how it's built. For a first look, start with the
+[README](README.md). `ARCHITECTURE.md` has the plan for the compiler itself.
+
+- [The commands](#the-commands)
+- [The language](#the-language)
+- [In a web page](#in-a-web-page)
+- [How it's tested](#how-its-tested)
+- [What a proof says, and what it doesn't](#what-a-proof-says-and-what-it-doesnt)
+- [How fast its programs are](#how-fast-its-programs-are)
+- [How it compiles](#how-it-compiles)
+- [What isn't frde-lang](#what-isnt-frde-lang)
+
+## The commands
+
+`frde --help` lists what the compiler takes. In this folder there is also:
+
+```sh
+./install.sh [folder]   # frde and its std, in ~/.local or a folder of your choice
+./make.sh               # the compiler makes itself, to target/frde
+./bench.py [names]      # the table of the README, for this computer
+./k.sh                  # the whole kernel of frde_os, to target/run/kernel.efi
+./web.sh                # what runs in a web page, to target/run/web.wasm
+```
+
+An installed `frde` finds its library in `lib/frde/std` of the folder that it was installed to, so install it again rather than move it.
+`FRDE_STD=<path to lib.frde>` chooses another one.
+
+What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
+`~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
+checked. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
+import, a comment between functions, or the inside of a function that runs while compiling, returns an `impl Trait` or declares something. The same goes for
+every change to a program in which a macro declares an impl inside a function. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes
+everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
+
+`FRDE_TIMES=1` shows where the time goes.
+
+## The language
+
+It's Rust's language: ownership, borrowing, traits, generics, closures, pattern matching, `macro_rules!`,
+`const fn`, `unsafe`. The compiler also reads `.rs` files, with the rules of edition 2021, and so it uses some
+libraries of others. Next to `name.rs`, a file `name.frde` goes first.
+
+What is different:
+
+- **Contracts.** `requires` is what a function asks of its callers, `ensures |r|` what it promises about its
+  result, and `invariant` what is so before every round of a loop. In a promise, `old(x)` is what `x` was
+  before. They are always looked at, unless they are proven.
+- **`prove fn`** has to be shown to never fail, together with everything it calls.
+- Any function can run while compiling, not only a `const fn`.
+- A trait can be implemented for any type, anywhere. Two that overlap are refused, as the compiler sees the whole program.
+- There are no lifetimes to write where only one answer is possible, also in `impl Trait for Type<'_>`.
+- A few right programs are refused, because the compiler looks less far than Rust: a closure in a table of a `let`, whose two
+  parameters share a lifetime (name its type in a struct), `&` to a constant that could have a `Cell` in it but doesn't, and
+  `Send` for types that lead to each other through an `Arc` in a `Mutex`.
+- For lifetimes, a few more that Rust takes are refused: a list of `fn` pointers for one lifetime that gets one for any, and an impl of
+  `Send`, `Copy` or `Drop` that asks for a trait that its type doesn't ask for.
+- Also refused, though Rust takes it: calling a closure that changes something right where it is in a list (`v[0]()`, but a `Box<dyn FnMut()>` is fine there, and so is
+  `for f in &mut v { f() }`), giving away the rest of an array (`let [a, rest @ ..] = array`, but not of `&array`), and a `Box<dyn B>` as a `Box<dyn A>`.
+- What a type of a trait asks for (`type I<'a> where Self: 'a`) is counted on in a `for<'a>`, so `for_each` of an iterator that lends works
+  without `Self: 'static`, which Rust wants. It's shown where a real lifetime is put in. The same goes for all that a type
+  needs to exist, as in `for<'a> &'a C: IntoIterator`. Refused is only an impl that spells such a type out in a `dyn FnMut(..)` or `fn(..)` for any
+  lifetimes: write `Self::I<'_>` there, as the trait does. And a struct that keeps one, `struct Q<'a, T: L>(T::I<'a>)`, has to say `T: 'a`, as in
+  Rust. And what follows from a trait `for<'a>` is known for the same
+  lifetimes as that, which Rust forgets.
+- `F: 'static` is about what `F` returns too, not only about what it holds. So `fn f<T>(g: impl Fn() -> T + 'static)` needs a `T: 'static` where something
+  asks that of `g`, which Rust forgets. It's not about what a trait gives for something else: `P: Parser<'i> + 'static` says nothing of `'i`. And if all that is `Fn(&'i str) -> O` is a `P<'i, O = O>`, then `|i: &'i str| i` can't be given back as an `impl P<'i, O = &'i str> + 'static`, only as an `impl Fn(&'i str) -> &'i str + 'static`. And a lifetime of a `for<'a>` in what is returned has to be in what is taken: `for<'a> Fn() -> &'a str` is refused, as in Rust, also for `fn`.
+- A type that gets bigger each time it's in itself (`struct S<T>(T, Option<Box<S<(T, T)>>>)`) is refused where it's used.
+- A lifetime that is written inside a body is a promise, as in Rust, so `let x: &'static str = &s` is refused. What isn't written, or is `'_`, is
+  worked out. In three places it isn't looked at. That is safe, as the lifetimes there are worked out too: a function that is kept in a variable
+  first (`let g = id::<&'static str>; g(s)`), a lifetime that a function is given by its name without a call (`map(id::<'static>)`), and one in the
+  path of a pattern (`let W::<'static>(x) = w`).
+- There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
+- A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
+
+## In a web page
+
+`--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
+`node.mjs` runs. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
+used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
+`page.mjs` the whole system, before it goes online.
+
+## How it's tested
+
+`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+
+| script | what it does |
+|---|---|
+| `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
+| `d.sh` | also installs `frde`, and runs the examples with it |
+| `p.sh` | contracts and proofs |
+| `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
+| `b.sh` | broken functions have to be refused |
+| `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly, by comparing with the interpreter of `layers/ir` |
+| `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
+| `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
+| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept |
+| `tests.sh` | some of the system's tests, by hand |
+| `fuzz.py` | random programs, compared with rustc, by hand. `less.py` makes one that differs as small as possible |
+| `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
+| `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
+
+- What makes functions fast counts with the same functions of `simple.rs` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
+- `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself. rustc only makes one if there is none
+  yet on this computer, or if the approved one doesn't understand the new source. `make.sh` says so then.
+- A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
+- No hole in the check of lifetimes that we know of is open, but reviews found some in rare code. The compiler itself isn't proven.
+
+## What a proof says, and what it doesn't
+
+A `prove fn` never panics, overflows, goes out of bounds or breaks a contract, whatever it's given that it
+asked for. It can still run out of memory or stack, or go on forever. Whether the contract says what you
+meant is up to you. In `unsafe` code, it says nothing about whether a pointer leads somewhere. As in Rust, nobody may go on from
+`ptr::null()` or `ptr::dangling()` to something that is there.
+
+The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
+kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
+shows the rest: every place in the system that can still fail, 3299 so far, in the libraries too, which of its functions
+never can, and why the others aren't on that list.
+
+The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. At the end it
+looks at the whole program: what is ever put into a field, given to a function or returned by one is all that can come out
+of there again, so a field that only ever holds 0 to 3 needs no check where it's used. It takes two things for granted:
+
+- A number of 64 bits that starts at 2^62 or less and only grows by up to 8 at a time never passes 2^62 by half. That would take a processor years of doing
+  nothing else.
+- `unsafe` code only writes to the fields of a type by their name or as a whole, unless the program lets go of that
+  type somewhere: it says how it's laid out (`repr(C)`), it's turned from or into another type, a number or bytes, so is
+  a function or a `dyn` that takes or returns it, `&raw` gives the address of a part of it, or it's given to a function
+  that isn't compiled with it. Then those fields can be anything, and so can what is behind the
+  addresses in that type. What is in an `UnsafeCell`, such as in a `Cell` or a `Mutex`, always can.
+
+It doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
+something from outside. Contracts can't be written on the functions of a trait yet.
+
+## How fast its programs are
+
+Next to rustc with the settings of the kernel, on the same Linux computer (2026-12-29): whole pieces of the system's
+work take about 5% longer, and what the app language does about 2% longer. frde-lang looks for every overflow, and rustc doesn't
+there; with that it's 2% slower itself. What only works on many numbers at once is further behind, up to 1.4 times.
+Numbers taken while other work runs on the machine differ by a few percent each time. `./prof.sh` shows where a program spends its time.
+
+## How it compiles
+
+Everything is read and compiled at once, on all processors. What can be kept from the last time are the steps after `lower` (`front.rs`, with
+`pieces.rs` to see which bodies changed and `noted.rs` for what they leave for others), and after them the fast steps and instructions (`keep.rs`).
+
+```text
+lex, parse     words to a tree, and contracts to code
+defs, check    names, types, traits
+build          steps with places (MIR)
+own            who owns what, and what is given away
+layers/lives   how long each thing lasts: first all rules, then whether they hold. tables.rs tells it what is declared, and why
+               a type has a trait
+lower          values (SSA), one version for each set of types. run.rs runs them while compiling
+opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
+whole, spans   between what each number in the whole program is. said.rs has the names of the fields
+lanes          four times around a loop at once, where it goes through rows of 32-bit numbers. Not on a web page
+whose, recall  who else can know of an address, and what doesn't have to be read again
+regs, asm      registers and x86-64 machine code
+link           an ELF or EFI file
+```
+
+The standard library in `std/` is written in frde-lang.
+
+## What isn't frde-lang
+
+The compiler's source stays something that rustc understands too, because it makes the first one on a computer. What isn't compiled by it is the cryptography
+(`crates/vault`: rustls and RustCrypto). That was made and tested to take the same time whatever the secret is, by people
+who know how, and that depends on the compiler.
+It's linked into the kernel as finished machine code, in the versions that the project's `Cargo.lock` names, which
+`./os check` looks over for known holes. All of the unsafe border to it is in `crates/vault/src/lib.frde`.
+
+The other end of the simulated network (`crates/far`) is other people's code too, partly C, because a test against ourselves says little.
+For the tests it's a program of its own.
