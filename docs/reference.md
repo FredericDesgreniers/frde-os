@@ -103,13 +103,14 @@ publishes `main`, and needs the right to push to the website.
   the machine that is a power cut: a model call is made again, and an interrupted
   message is left to you. What was half typed in the other tabs stays. The machine also moves by itself, when it isn't
   busy, from a tab that nobody sees to one that you see, because browsers slow down
-  or stop hidden tabs. If one was stopped before it could move, the others say so.
+  or stop hidden tabs. A tab that hears that it will be stopped lets go of the disk, and starts again when it goes on. What was
+  half typed there is lost, and a new tab may have its screen by then. If one was stopped without hearing it, the others say so.
 - A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
   shows what it did. There can be 16 at once.
 - The past is only on the disk, so a tab asks the machine for what its History page shows.
   Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
-- Tabs with different versions of the page can't share a machine, so the older one loads itself again.
+- Tabs with different versions of the page can't share a machine, so a new tab says which one it has, and an older one loads itself again.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
