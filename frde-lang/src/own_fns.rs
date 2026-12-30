@@ -345,6 +345,12 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             b.stop();
             no
         }
+        "x86_switch" => special(b, X86::Switch, vec![one(0), one(1)], T::No),
+        "x86_outer" => {
+            special(b, X86::Outer, (0..4).map(one).collect(), T::No);
+            b.stop();
+            no
+        }
         "x86_rep_movs" => special(b, X86::RepMovs, (0..3).map(one).collect(), T::No),
         "x86_rep_stos" => special(b, X86::RepStos, (0..3).map(one).collect(), T::No),
         "x86_high" => special(b, X86::High, vec![one(0)], T::I8),

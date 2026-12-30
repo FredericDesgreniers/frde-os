@@ -19,6 +19,8 @@ mod heap;
 mod lib_calls;
 mod load;
 mod names;
+#[cfg(feature = "alone")]
+mod own;
 mod parse;
 mod run;
 mod save;

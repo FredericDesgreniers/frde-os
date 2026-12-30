@@ -79,7 +79,7 @@ fn run() {
     let mut with = vec![];
     let mut sure = false;
     let mut proven = String::new();
-    let mut target = link::Target::Linux;
+    let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
@@ -98,6 +98,9 @@ fn run() {
             marks::ON.store(true, std::sync::atomic::Ordering::Relaxed);
         } else if a == "--sure" {
             sure = true;
+        } else if a == "--at" {
+            let Some(at) = rest.next().and_then(|n| u64::from_str_radix(n.trim_start_matches("0x"), 16).ok()) else { return wrong("--at needs an address") };
+            target = link::Target::Linux(at);
         } else if a == "--efi" {
             target = link::Target::Efi;
         } else if a == "--web" || a == "--node" {
@@ -249,7 +252,7 @@ frde check <file>                 only look for mistakes, and prove what has to 
 frde build <file> [-o <program>]  compile it to a program
 --sure tells which functions can never fail, and --proven <file> lists those that have to be proven.
 More files: put name=path[:feature,feature[:library,library]] in front, for each library that it uses. The last part says which others that one can name.
---web makes WebAssembly for a page, and --node for `node.js` of this folder. --efi makes a program that starts without a system, --with <file> puts something finished in it.";
+--web makes WebAssembly for a page, and --node for `node.js` of this folder. --efi makes a program that starts without a system, --at <address> puts one for Linux there, --with <file> puts something finished in it.";
 
 /// Programs that run tests, in which `debug_assert!` counts.
 fn testing(on: bool) {

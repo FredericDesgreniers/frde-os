@@ -1686,6 +1686,34 @@ impl Emit<'_> {
                 self.a.rr(0, false, &[0xff], 2, S2, false);
                 raw(self, &[0x0f, 0x0b]);
             }
+            X86::Switch => {
+                self.into(S1, l[0]);
+                self.into(S2, l[1]);
+                // What a function has to give back as it was, and how fractions are rounded: push rbx, rbp and r12 to r15; sub rsp, 8; stmxcsr [rsp].
+                raw(self, &[0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 8, 0x0f, 0xae, 0x1c, 0x24]);
+                // Where it goes on is what the call puts on the stack, and that is a jump over the rest.
+                raw(self, &[0xe8, 2, 0, 0, 0, 0xeb, 0]);
+                let from = self.a.code.len();
+                self.a.store(8, M::at(S1, 0), RSP);
+                self.a.mov(8, RSP, S2);
+                raw(self, &[0xc3]);
+                self.a.code[from - 1] = (self.a.code.len() - from) as u8;
+                raw(self, &[0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 8, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b]);
+            }
+            X86::Outer => {
+                let all = [RDI, RSI, RDX, RCX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
+                self.moves(all);
+                // As if it had been interrupted there: push rcx, rsi, the flags, rdx and rdi.
+                raw(self, &[0x51, 0x56, 0x68, 2, 2, 0, 0, 0x52, 0x57]);
+                // Nothing of ours stays in a register.
+                for r in (0..16).filter(|r| *r != RSP) {
+                    self.a.set(r, 0);
+                }
+                for i in 0..16 {
+                    self.a.rr(0, false, &[0x0f, 0x57], i, i, false);
+                }
+                raw(self, &[0x48, 0xcf]);
+            }
             X86::RepMovs | X86::RepStos => {
                 let second = if x == X86::RepMovs { RSI } else { RAX };
                 let all = [RDI, second, RCX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
@@ -1874,6 +1902,8 @@ impl Emit<'_> {
         self.search(r, size, &l[mid + 1..], other);
     }
     /// What comes before a function that the processor calls by itself: everything has to be as it was afterwards.
+    /// The words right below what it's given are rax, rcx, rdx, rsi, rdi and r8 to r11, down from there, unless there's a number in between.
+    /// Whoever changes them there changes what the interrupted code finds.
     fn interrupt(&mut self, me: Gid) -> Option<u32> {
         let numbered = self.f.numbered;
         const ALL: [R; 9] = [RAX, RCX, RDX, RSI, RDI, 8, 9, 10, 11];

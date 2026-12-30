@@ -9,6 +9,8 @@ path = "../../target/rust/crates/run/src/lib.rs"
 [features]
 # What nobody can reach any more is cleared away at every place where that can happen, for the tests.
 clean = []
+# As a program of its own, for the real machine.
+alone = []
 
 [dependencies]
 fos-app.workspace = true

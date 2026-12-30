@@ -35,6 +35,10 @@ extern "frde" {
     fn x86_rdrand(out: *mut u64) -> bool;
     /// Runs the function on another stack, and never comes back from it.
     pub fn x86_enter(stack: u64, f: extern "C" fn(u64) -> !, arg: u64) -> !;
+    /// Goes on with what stopped on another stack, and puts where this one stopped into `from`. A new stack begins with where it starts.
+    pub fn x86_switch(from: *mut u64, to: u64);
+    /// Runs what is at `at` with this stack and these segments, as a program that the system doesn't trust. It finds nothing in the registers.
+    pub fn x86_outer(at: u64, stack: u64, code: u64, data: u64) -> !;
     /// The word at the start of what belongs to this thread.
     #[cfg(target_arch = "x86_64")]
     pub fn x86_fs() -> u64;

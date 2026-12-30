@@ -4,10 +4,11 @@
 //! the effects it asks for. If anything goes badly wrong the machine restarts,
 //! because the event log makes that a safe way to recover.
 //!
-//! Owns: boot, memory, interrupts, drivers, and the order of the main loop.
-//! Never: decides what a command, an effect or its result means, or lays out the screen.
+//! Owns: boot, memory, interrupts, drivers, the spaces that apps run in, and the order of the main loop.
+//! Never: runs an app's code in its own ring, decides what a command, an effect or its result means, or lays out the screen.
 //! Instead: rules go in `harness`, requests in `effects`, protocols in `net`, pages in `shell`.
-//! Distrusts: what is on the disk, and what the network card and the wire to other screens receive.
+//! Distrusts: what is on the disk, and what the network card and the wire to other screens receive,
+//! and what runs in a space.
 #![no_std]
 #![no_main]
 extern crate alloc;
@@ -24,23 +25,25 @@ mod heap;
 mod nic;
 mod ps2;
 mod serial;
+mod space;
 #[cfg(feature = "registers")]
 mod registers;
 mod virtio;
 mod wire;
 
-use alloc::{format, string::ToString, vec};
+use alloc::{format, rc::Rc, string::ToString, vec};
 use core::{panic::PanicInfo, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 use disk::Disk;
 use display::Display;
 use efi::Boot;
-use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime};
+use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, Spaces};
 use fos_link::Door;
 use fos_log::OpenError;
 use fos_shell::{Intent, Shell, Status};
 use fos_ui::{Fonts, TileId};
 use ps2::Input;
 use nic::Network;
+use space::Rooms;
 use wire::Wire;
 
 /// The list that `./os run --edition` names, or else `extensions/computer.frde`.
@@ -49,6 +52,8 @@ const MEMORY_DISK: usize = 32 << 20;
 /// Pixels scrolled per notch of the wheel.
 const WHEEL: i32 = 40;
 const FRAME_MS: u64 = 16;
+/// How long an app in the background goes on before everyone else is next.
+const WORK_MS: u64 = 8;
 
 #[no_mangle]
 extern "efiapi" fn efi_main(handle: usize, table: usize) -> usize {
@@ -81,12 +86,12 @@ fn panic(info: &PanicInfo) -> ! {
     cpu::power(None, false)
 }
 
-fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
+fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
     let mut notice = None;
     if let Some(mut dev) = disk::find() {
         // A disk can fail for a moment, so try again before giving up on it.
         for attempt in 0..3 {
-            match Runtime::open(dev, now, EXTENSIONS) {
+            match Runtime::open(dev, now, EXTENSIONS, spaces.clone()) {
                 Ok((rt, r)) => {
                     log!(
                         "OPEN events={} boots={} replayed={} repaired={} torn={}",
@@ -126,7 +131,7 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
     }
     log!("running from memory");
     let disk = Runtime::format(Disk::Memory(vec![0; MEMORY_DISK]), 1).expect("memory disk");
-    match Runtime::open(disk, now, EXTENSIONS) {
+    match Runtime::open(disk, now, EXTENSIONS, spaces.clone()) {
         Ok((rt, _)) => (rt, false, notice),
         Err((e, _)) => panic!("memory disk: {e:?}"),
     }
@@ -135,7 +140,9 @@ fn open(now: u64) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
 extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
-    let (mut rt, durable, notice) = open(clock());
+    // The rest is for the system, whatever apps do.
+    let rooms = Rc::new(Rooms::new(boot.heap.len as usize / 2));
+    let (mut rt, durable, notice) = open(clock(), &Spaces::new(rooms.clone()));
     let mut network = Network::start();
     // Whoever runs this computer can show it elsewhere. The first screen is our own.
     let mut wire = Wire::find().map(|w| (w, Door::new(0, durable)));
@@ -298,8 +305,10 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         if let Some(d) = &mut display {
             d.show(mouse);
         }
-        // While packets are flowing, look for more instead of sleeping.
-        if !busy {
+        // While packets are flowing or an app works, look for more instead of sleeping.
+        if rt.working() {
+            rooms.work(cpu::uptime() + WORK_MS);
+        } else if !busy {
             cpu::idle();
         }
     }

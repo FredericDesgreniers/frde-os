@@ -1,7 +1,7 @@
 #!/bin/sh
 # Like d.sh, but as WebAssembly in Node. Leaves out what needs files, other programs or threads.
 cd "$(dirname "$0")"; mkdir -p target/run
-[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::' tests/run/*.rs)
+[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs)
 bad=0; good=0
 for f in "$@"; do
   n=$(basename $f .rs); o=target/run/$n
