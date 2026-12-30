@@ -1412,6 +1412,41 @@ fn chaos() {
     assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
+/// The plug is pulled at each write while the website's file is given. It and the note that it was
+/// given come together or not at all, or it would never come, or come back to who deleted it.
+#[test]
+fn chaos_while_the_file_is_given() {
+    let mut cuts = 0;
+    for seed in 0..6 {
+        for at in 1.. {
+            let mut disk = SimDisk::new(2050, seed);
+            disk.crash_in = Some(at);
+            let Ok(sparse) = Sparse::open(disk, true) else { continue };
+            let Ok(mut m) = Machine::open(sparse, NOW, seed, true) else {
+                continue; // Cut during setup, which `log_chaos` is for.
+            };
+            let whole = m.introduce(NOW).is_ok();
+            let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
+            p.restart();
+            let s = p.m().state();
+            assert_eq!(s.files.contains_key(ABOUT), s.given.contains(ABOUT), "seed {seed}, cut at {at}");
+            assert!(!whole || s.given.contains(ABOUT), "seed {seed}, cut at {at}: what was saved is gone");
+            p.introduced();
+            assert!(p.m().state().files.contains_key(ABOUT), "seed {seed}, cut at {at}");
+            p.ask(&format!("/rm {ABOUT}"));
+            p.run(3);
+            p.restart();
+            p.introduced();
+            assert!(!p.m().state().files.contains_key(ABOUT), "seed {seed}, cut at {at}: it came back");
+            if whole {
+                break;
+            }
+            cuts += 1;
+        }
+    }
+    assert!(cuts >= 6, "only {cuts} power cuts");
+}
+
 /// The History page shows the past here too.
 #[test]
 fn the_past_is_shown() {

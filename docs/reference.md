@@ -89,7 +89,8 @@ publishes `main`, and needs the right to push to the website.
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
 - Where nothing else is open, the page begins with `fred.md`, a file about whose website it is,
   from `crates/web/page/fred.md`. The disk gets it once, so who deletes it doesn't
-  get it again. A link in it is a button only as long as its line is as it came, because the model can write there too.
+  get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
+  model can write there too, and over 4 KiB the whole file shows as any other.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
