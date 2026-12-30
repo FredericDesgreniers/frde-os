@@ -24,9 +24,12 @@ impl<D: BlockDevice> Ahead<D> {
     pub fn into_inner(self) -> D {
         self.dev
     }
-    pub fn inner(&mut self) -> &mut D {
-        self.piece_of_each_mirror = Default::default();
+    pub fn device_that_may_change(&mut self) -> &mut D {
+        self.forget_what_was_read_ahead();
         &mut self.dev
+    }
+    fn forget_what_was_read_ahead(&mut self) {
+        self.piece_of_each_mirror = Default::default();
     }
 }
 

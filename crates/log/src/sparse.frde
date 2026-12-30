@@ -1,7 +1,7 @@
 use crate::{crc32c, BlockDevice, IoError, OpenError, BLOCK};
 use alloc::vec;
 
-const BLOCKS_IN_PART: u64 = crate::SCAN_BLOCKS;
+const BLOCKS_IN_PART: u64 = 64;
 const WRITTEN_WHOLE_OR_NOT_AT_ALL: usize = 512;
 const MAP: usize = WRITTEN_WHOLE_OR_NOT_AT_ALL - MAGIC.len() - size_of::<u32>();
 const MAGIC: &[u8; 8] = b"FRDEMAP1";
