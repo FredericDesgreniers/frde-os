@@ -16,8 +16,19 @@
   :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 1px; }
   #screen { position: relative; height: 100%; background: #000; touch-action: pinch-zoom; user-select: none; }
   canvas { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); display: block; transform: translateY(var(--lift, 0)); transition: transform 0.2s ease-out; }
-  #off { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 16px; }
-  #off[hidden] { display: none; }
+  /* From the top, so that nothing moves when a line is added. */
+  #off { position: absolute; inset: 0; display: grid; place-content: start center; justify-items: center; gap: 12px; background: #000; text-align: center; padding: 30dvh 16px 16px; }
+  #off > * { margin: 0; }
+  /* The first picture comes up from behind it. */
+  #off[hidden] { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.3s, visibility 0.3s; }
+  #name { font: 600 40px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: -0.02em; color: #f1f2f4; }
+  #off:has(#boot:not([hidden])) #name span { animation: blink 1.1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  #boot { width: min(280px, 100vw - 32px); padding: 0; list-style: none; font: 13px/1.7 ui-monospace, Menlo, Consolas, monospace; color: #f1f2f4; }
+  #boot[hidden] { display: none; }
+  #boot li { display: flex; justify-content: space-between; }
+  #boot .done { color: #868b94; }
+  @media (prefers-reduced-motion: reduce) { #off #name span { animation: none !important; } #off[hidden] { transition: none; } }
   #words { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); overflow: hidden; opacity: 0; pointer-events: none; }
   #words > * { position: absolute; margin: 0; padding: 0; border: 0; min-height: 0; overflow: hidden; font-size: 13px; }
   .heard { position: absolute; margin: 0; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
@@ -33,7 +44,12 @@
 </head>
 <body>
 <div id="screen">
-  <div id="off"><p role="status">Starting…</p><button hidden>Turn on</button><button hidden>Start over</button></div>
+  <div id="off">
+    <p id="name" aria-label="frde_os">frde<span>_</span>os</p>
+    <p role="status">Starting…</p>
+    <ul id="boot" aria-hidden="true"></ul>
+    <button hidden>Turn on</button><button hidden>Start over</button>
+  </div>
   <input id="typed" aria-label="Ask for anything" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
   <!-- What the picture shows, for who can't see it. -->
   <div id="words"></div>
@@ -54,7 +70,7 @@
 <script type="module">
 const $ = (q) => document.querySelector(q);
 const screen = $("#screen"), off = $("#off"), typed = $("#typed"), warning = $("#warning"), agreed = $("#agreed");
-const [sign, on, over] = off.children;
+const [, sign, boot, on, over] = off.children;
 const LARGEST = [5120, 2880], LOWEST = 320;
 
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
@@ -88,19 +104,44 @@ const send = (event) => {
   }
 };
 
+/** Shows what the start is busy with. These are the real steps, and a start never waits to show one. */
+let doing = {};
+function begin(what) {
+  const line = document.createElement("li"), took = document.createElement("span");
+  line.append(what, took);
+  boot.append(line);
+  doing[what] = { line, took, since: performance.now() };
+}
+function done(what, how) {
+  if (!doing[what]) return;
+  const { line, took, since } = doing[what];
+  delete doing[what];
+  line.className = "done";
+  took.textContent = how ?? `${((performance.now() - since) / 1000).toFixed(1)} s`;
+}
+
 function stop(why, canStart) {
   worker?.terminate();
   worker = undefined;
   off.hidden = false;
   sign.textContent = why;
+  boot.hidden = true;
   on.hidden = over.hidden = !canStart;
 }
+
+const LOADING = "Loading the system", STARTING = "Starting the machine";
 
 /** Whether the graphics processor turned out to be of no use here, so the worker shouldn't try it again. */
 let plain = false;
 
-async function start() {
+async function start(why = "Starting…") {
   isOff = false;
+  sign.textContent = why;
+  doing = {};
+  boot.replaceChildren();
+  boot.hidden = false;
+  on.hidden = over.hidden = true;
+  begin(LOADING);
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
@@ -118,11 +159,16 @@ async function start() {
       calm();
       if (!PHONE && document.activeElement === document.body) typeAt();
       signIn();
-    } else if (data.shown) off.hidden = true;
+    } else if (data.shown) {
+      done(STARTING);
+      off.hidden = true;
+    } else if (data.begin) begin(data.begin);
+    else if (data.done) done(data.done, data.how);
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
     else if (data.trouble !== undefined) {
       off.hidden = !data.trouble;
       sign.textContent = data.trouble;
+      boot.hidden = true;
       on.hidden = over.hidden = true;
       if (data.trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
@@ -160,6 +206,9 @@ async function start() {
   } catch {
     return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
   }
+  if (worker !== mine) return;
+  done(LOADING);
+  begin(STARTING);
   mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden } });
 }
 
@@ -173,7 +222,7 @@ let next;
 function again(why) {
   stop(why, false);
   clearTimeout(next);
-  next = setTimeout(start, 700);
+  next = setTimeout(start, 700, why);
 }
 
 on.onclick = () => {

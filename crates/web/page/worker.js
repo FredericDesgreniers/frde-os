@@ -512,7 +512,11 @@ onmessage = async ({ data }) => {
   const first = elsewhere ? Promise.resolve(false) : new Promise((r) => lock("frde_os", { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
+    const what = "Opening the disk";
+    postMessage({ begin: what });
     opening = disk();
+    // Without one, everything works until the page is closed.
+    opening.then((found) => postMessage({ done: what, how: found ? undefined : "none" }));
     return hold();
   }));
   let size, online, seen;
