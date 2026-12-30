@@ -489,6 +489,9 @@ static EARLY: OnceLock<([u32; 4], u32, Set<u32>)> = OnceLock::new();
 pub fn early() -> [u32; 4] {
     EARLY.get().unwrap().0
 }
+pub fn early_impls() -> u32 {
+    EARLY.get().unwrap().1
+}
 /// Where all of that is, in the order of its numbers.
 pub fn declared() -> impl Iterator<Item = Span> {
     let &([fns, consts, adts, traits], impls, _) = EARLY.get().unwrap();

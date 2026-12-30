@@ -80,6 +80,8 @@ fn look(clock: &mut Clock) {
     }
     clock.lap("declarations");
     let n = check(&|_| true);
+    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
+    stop_if_failed();
     clock.lap(&format!("check and build {n} functions"));
 }
 /// The bodies of those that `needs` wants, with all that is declared in them.
@@ -191,8 +193,6 @@ fn run() {
     } else {
         look(&mut clock);
     }
-    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
-    stop_if_failed();
     let show = std::env::var("FRDE_SHOW").unwrap_or_default();
     if !show.is_empty() {
         (0..defs::funcs()).filter(|f| defs::fn_name(*f) == show).filter_map(globals::fn_body).for_each(|b| eprintln!("{show}\n{b}"));

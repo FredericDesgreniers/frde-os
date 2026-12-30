@@ -100,10 +100,9 @@ impl Names {
         places.push((0, 0));
         places.extend((0..early_adts as u32).map(|a| (adt(a).name.span.0, n.adts[a as usize])));
         places.extend((0..early_traits as u32).map(|t| (trait_(t).name.span.0, n.traits[t as usize])));
-        places.extend((0..impls()).map(|i| (impl_(i).span.0, heads[i as usize])));
+        places.extend((0..early_impls()).map(|i| (impl_(i).span.0, heads[i as usize])));
         places.extend((0..early_fns as u32).map(|f| (func(f).name.span.0, n.fns[f as usize])));
         places.extend((0..early_consts as u32).map(|c| (konst(c).name.span.0, n.consts[c as usize])));
-        // What macros declare in bodies can be at the same place each time.
         places.sort_unstable();
         places.dedup_by_key(|p| p.0);
         let mut names: Vec<u64> = places.iter().map(|p| p.1).collect();

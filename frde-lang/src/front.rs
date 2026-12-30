@@ -207,13 +207,11 @@ impl Old {
             }
         }
         // More rests on these than what was kept says.
-        let ran = many(from, read_whole)?;
-        let hides = |f: &u32| !sig(*f).opaque.is_empty();
-        let hidden: Vec<Whole> = (0..early()[0]).filter(hides).map(Whole::Fn).collect();
-        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hidden).any(|w| changed.contains(w)) {
+        let (ran, hides) = (many(from, read_whole)?, many(from, read_whole)?);
+        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
             return None;
         }
-        let always = many(from, read_whole)?.into_iter().chain(hidden).collect();
+        let always = many(from, read_whole)?.into_iter().chain(hides).collect();
         Some(Old { bytes, rest: HEAD + list.len() - from.0.len(), changed, always, placed, ran, pieces })
     }
 }
@@ -874,6 +872,9 @@ impl Saver {
         }
         out.n(self.ran.len() as u64);
         self.ran.iter().for_each(|w| whole(&mut out, *w));
+        let hides: Vec<u32> = (0..early()[0]).filter(|f| !sig(*f).opaque.is_empty()).collect();
+        out.n(hides.len() as u64);
+        hides.into_iter().for_each(|f| whole(&mut out, Whole::Fn(f)));
         let mut always: Vec<Whole> = self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?;
         always.sort_unstable_by_key(|w| key(*w));
         always.dedup();
