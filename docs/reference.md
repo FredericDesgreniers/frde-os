@@ -196,7 +196,8 @@ is in `main` by then. It takes no turn that a check or a landing waits for. What
 still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
 number follows the name of its page, something random was on it, and what it takes of that goes into the page itself.
 `systemctl --user disable --now frde-os-search.timer` ends it. A landing neither turns it on nor waits for it.
-It has rows of three until each had its turn. Without `~/.cache/frde-search/next`, it begins with the first ones again, as after a part that crashed or took more than half an hour.
+It has rows of three until each had its turn. A part that crashes or takes more than half an hour ends there, and what was left of it isn't tried: the
+next part comes after it. To begin with the first one again, take `~/.cache/frde-search/next` away.
 
 Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test
