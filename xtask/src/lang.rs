@@ -224,7 +224,7 @@ pub fn far() -> PathBuf {
 /// program, in which each file is a module: those that do the same every time, the slowest first, and those that encrypt. The
 /// others need a program of their own, because of their heap or because they count steps, and so does one that nobody put here.
 const TOGETHER: [(&str, &[&str]); 2] = [
-    (SAME, &["history", "world_chaos", "screen", "t3", "browser", "log_chaos", "tabs", "link", "extensions", "panes"]),
+    (SAME, &["history", "world_chaos", "screen", "drawing", "t3", "browser", "log_chaos", "tabs", "link", "extensions", "panes"]),
     (NEW_KEYS, &["effects", "net"]),
 ];
 pub const SAME: &str = "crates/sim/tests/together";

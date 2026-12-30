@@ -229,6 +229,11 @@ impl Shell {
         self.aim_on_page(x, y)
     }
 
+    /// Whether the page with the focus has a button here now, also while it moves.
+    pub fn has_button(&self, x: i32, y: i32) -> bool {
+        matches!(self.aim(x, y), Some((Aim::Page(_), _)))
+    }
+
     fn aim_on_page(&self, x: i32, y: i32) -> Option<(Aim, Lit)> {
         if !self.on.content.contains(x, y) {
             return None;
