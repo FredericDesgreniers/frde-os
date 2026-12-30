@@ -25,7 +25,7 @@ pub enum Line {
     TooLong(u32),
 }
 
-pub fn clean(note: &[u8]) -> bool {
+pub fn is_one_line(note: &[u8]) -> bool {
     note.iter().all(|b| *b >= b' ')
 }
 pub fn say(who: u32, note: &[u8]) -> Vec<u8> {

@@ -1,7 +1,7 @@
 //! A machine and the screens elsewhere that follow it over one wire. The wire can break
 //! at any byte, the machine can lose power, and the screens say whatever they like.
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
-use fos_link::{clean, close, say, Door, Host, Line, Lines, Note, Wanted, LONGEST_NOTE, START};
+use fos_link::{close, is_one_line, say, Door, Host, Line, Lines, Note, Wanted, LONGEST_NOTE, START};
 use fos_shell::{Outside, Read};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
@@ -139,7 +139,7 @@ impl World {
         s.words = out.words.unwrap_or(std::mem::take(&mut s.words));
         for note in s.tab.notes() {
             let note = fos_json::to_string(&note);
-            assert!(clean(note.as_bytes()));
+            assert!(is_one_line(note.as_bytes()));
             if let (Some(who), false) = (s.who, s.asleep) {
                 self.there.extend(say(who, note.as_bytes()));
             }
@@ -567,7 +567,7 @@ fn nobody_speaks_for_another() {
     assert_eq!(w.state().files.len(), 1);
     assert_eq!(w.screens["a"].who, Some(1), "someone else took its place");
     // More than one line at once would be in the name of another.
-    assert!(!clean(format!("x\n1 {}", delete("a")).as_bytes()));
+    assert!(!is_one_line(format!("x\n1 {}", delete("a")).as_bytes()));
     w.send(50, &delete("c"));
     w.run(5);
     assert_eq!(w.state().files.len(), 0, "it can still speak for itself");
