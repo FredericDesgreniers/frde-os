@@ -103,10 +103,12 @@ impl Whole {
                 w.all.entry(Spot::Of(x.of)).or_insert_with(|| ((s.before)(x.of).unwrap_or(Span::all(x.t)), x.t));
             }
         }
+        // How control can go through each doesn't change.
+        let overs = each(s.all, |x| Over::new(x.1));
         let mut reached: Vec<bool> = s.all.iter().map(|x| s.open.contains(&x.0)).collect();
         let mut todo: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
         while !todo.is_empty() {
-            let news = each(&todo, |i| w.go(s, *i));
+            let news = each(&todo, |i| w.go(s, *i, &overs[*i as usize]));
             let mut next: Set<u32> = Set::default();
             // All of the round first, and only then what grew takes a step.
             let mut grown: Map<Spot, Span> = Map::default();
@@ -158,7 +160,7 @@ impl Whole {
                     (*x, (first, *t))
                 })
                 .collect();
-            for (x, n, t) in each(&every, |i| w.go(s, *i)).into_iter().flat_map(|x| x.0) {
+            for (x, n, t) in each(&every, |i| w.go(s, *i, &overs[*i as usize])).into_iter().flat_map(|x| x.0) {
                 let e = all.entry(x).or_insert((Span::NONE, t));
                 e.0 = e.0.join(n);
             }
@@ -167,7 +169,7 @@ impl Whole {
         w
     }
     /// What one function puts where, and what it calls.
-    fn go(&self, s: &Start, i: u32) -> (Vec<(Spot, Span, T)>, Vec<Gid>) {
+    fn go(&self, s: &Start, i: u32, over: &Over) -> (Vec<(Spot, Span, T)>, Vec<Gid>) {
         let (me, f) = s.all[i as usize];
         let (mut got, mut called): (Map<Spot, (Span, T)>, Vec<Gid>) = Default::default();
         let mut put = |x: Spot, n: Span, t: T| {
@@ -176,8 +178,7 @@ impl Whole {
                 e.0 = e.0.join(n);
             }
         };
-        let over = Over::new(f);
-        spans(f, &over, &From { whole: self, me, always: s.always }, &mut |x| match x {
+        spans(f, over, &From { whole: self, me, always: s.always }, &mut |x| match x {
             See::Note(o, n, t) => put(Spot::Of(o), n, t),
             See::Call(c, l) => {
                 if let Callee::Global(h) = c.to {

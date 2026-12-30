@@ -308,6 +308,11 @@ impl Span {
 }
 /// Where the standard library is.
 pub static LIBRARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// Whether this is written in the standard library.
+pub fn in_library(at: Span) -> bool {
+    let all = LIBRARY.get().and_then(|l| l.parent());
+    file_of(at).is_some_and(|f| all.is_some_and(|l| std::path::Path::new(&f.path).starts_with(l)))
+}
 /// What a program says about where it's from: without the folders of this computer, which are nobody's business,
 /// and would make the same program another one in another folder.
 pub fn short(path: &str) -> &str {

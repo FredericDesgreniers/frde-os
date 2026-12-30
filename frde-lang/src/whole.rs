@@ -159,49 +159,69 @@ pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid]) -> Vec<Gid> {
         l.sort();
         l.iter().for_each(|l| eprintln!("{l}"));
     }
-    each(&fns, |(g, f)| {
+    let new = each(&fns, |(g, f)| {
         let facts = opt::From { whole: &known, me: *g, always: &said::always };
-        AGAIN.put(*g, keep(opt::again(f, &World { once: &|_| false, done: &optimised, facts: Some(&facts) })));
+        &*keep(opt::again(f, &World { once: &|_| false, done: &optimised, facts: Some(&facts) }))
+    });
+    // Some were only different in which fields their numbers are from.
+    let new: Map<Gid, &'static Func> = fns.iter().map(|x| x.0).zip(new).collect();
+    let ids: Vec<Gid> = fns.iter().map(|x| x.0).collect();
+    let firsts = alike(&opt::bottom_up(&ids, |g, to| all_calls(new[&g], to)), &|g| new[&g]);
+    each(&ids, |g| {
+        let mut f = new[g].clone();
+        for c in &mut f.calls {
+            if let Callee::Global(h) = &mut c.to {
+                *h = firsts.get(*h as usize).copied().unwrap_or(*h);
+            }
+        }
+        AGAIN.put(*g, keep(f));
     });
     in_program(roots, &|g| made(g).unwrap())
 }
-/// All functions as good as they get, and what is still needed of everything.
-pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
-    use std::sync::atomic::AtomicU32;
-    let is_code = |g: Gid| matches!(get(g), Global::Code(_));
-    let raw = |g: Gid| {
-        let Global::Code(i) = get(g) else { unreachable!() };
-        lower::lowered(i)
-    };
-    let all_calls = |f: &Func, to: &mut dyn FnMut(Gid)| {
-        for c in &f.calls {
-            if let Callee::Global(g) = c.to {
-                if is_code(g) {
-                    to(g)
-                }
+fn is_code(g: Gid) -> bool {
+    matches!(get(g), Global::Code(_))
+}
+fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
+    for c in &f.calls {
+        if let Callee::Global(g) = c.to {
+            if is_code(g) {
+                to(g)
             }
         }
-    };
-    let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
-    let order = opt::bottom_up(&code, |g, f| all_calls(raw(g), f));
-    let most = order.iter().max().map_or(0, |g| *g as usize + 1);
-    // For each function, the first one that is the same. That one is called instead, and the work is only done once.
-    // What the compiler knows by its name stays what it is.
-    let mut firsts: Vec<Gid> = (0..most as Gid).collect();
+    }
+}
+/// For each function, the first one that is the same. That one is called instead, and is there only once.
+/// `order` has what a function calls before it.
+fn alike(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> &'static Func + Sync)) -> Vec<Gid> {
+    let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
     let mut found: Map<u64, Vec<Gid>> = Map::default();
-    for (g, m) in order.iter().zip(each(&order, |g| opt::mark(raw(*g)))) {
+    for (g, m) in order.iter().zip(each(order, |g| opt::mark(how(*g)))) {
+        // What the compiler knows by its name stays what it is.
         if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
             continue;
         }
         let mut m = m;
-        all_calls(raw(*g), &mut |h| m = hash_of(&(m, firsts[h as usize])));
+        all_calls(how(*g), &mut |h| m = hash_of(&(m, firsts.get(h as usize).copied().unwrap_or(h))));
         let call = |a: Gid, b: Gid| a == b || firsts.get(a as usize).is_some_and(|a| firsts.get(b as usize) == Some(a));
         let like = found.entry(m).or_default();
-        match like.iter().find(|h| opt::same(raw(*g), raw(**h), &call)) {
+        match like.iter().find(|h| opt::same(how(*g), how(**h), &call)) {
             Some(h) => firsts[*g as usize] = *h,
             None => like.push(*g),
         }
     }
+    firsts
+}
+/// All functions as good as they get, and what is still needed of everything.
+pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
+    use std::sync::atomic::AtomicU32;
+    let raw = |g: Gid| {
+        let Global::Code(i) = get(g) else { unreachable!() };
+        lower::lowered(i)
+    };
+    let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
+    let order = opt::bottom_up(&code, |g, f| all_calls(raw(g), f));
+    let most = order.iter().max().map_or(0, |g| *g as usize + 1);
+    let firsts = alike(&order, &raw);
     let first = |g: Gid| firsts.get(g as usize).copied().unwrap_or(g);
     let calls = |f: &Func, to: &mut dyn FnMut(Gid)| all_calls(f, &mut |g| to(first(g)));
     let (order, others): (Vec<Gid>, Vec<Gid>) = order.into_iter().partition(|g| first(*g) == *g);

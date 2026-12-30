@@ -5,7 +5,8 @@
 //! steps. After that it goes around again to take back what was too much, which is right however often it's done.
 //!
 //! One thing is taken for granted, and nowhere else: a number of 64 bits that starts small and only ever grows by a few at
-//! a time doesn't come past 2^62. Each time takes the processor a step, and that many take it more than a lifetime.
+//! a time doesn't come past 2^62. Each time takes the processor a step, and even if it did nothing else, that would take it
+//! years.
 use crate::*;
 
 /// The least and the most, read without a sign and read with one. Both are so.

@@ -1,7 +1,7 @@
 //! A list with two ends, in a ring.
 use crate::{fmt, ops::*, mem, cmp::Ordering, hash::{Hash, Hasher}};
 /// What is there starts at `start` and goes around. The slots of `b` outside of that are None.
-pub struct VecDeque<T> { b: Vec<Option<T>>, start: usize, len: usize }
+pub struct VecDeque<T> { b: Vec<Option<T>>, #[count] start: usize, #[count] len: usize }
 impl<T> VecDeque<T> {
     pub const fn new() -> Self { VecDeque { b: Vec::new(), start: 0, len: 0 } }
     pub fn with_capacity(n: usize) -> Self { let mut d = VecDeque::new(); d.room(n); d }

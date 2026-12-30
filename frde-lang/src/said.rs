@@ -45,6 +45,8 @@ pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> Of {
     }
     match *parent {
         Kind::Adt(a, _) if fixed(a) => Of::NO,
+        // How many of something are in memory.
+        Kind::Adt(a, l) if adt(a).variants[v as usize].fields[i as usize].count && layout(l[0]).size > 0 => most(layout(l[0]).size),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => of(Said::Field(parent, v, i)),
         _ => Of::NO,
     }
@@ -56,7 +58,10 @@ pub fn length(t: Ty) -> Of {
         Kind::Slice(e) => layout(e).size,
         _ => 0,
     };
-    if size == 0 { Of::NO } else { between(0, ((1u64 << 47) / size) as i64) }
+    if size == 0 { Of::NO } else { most(size) }
+}
+fn most(size: u64) -> Of {
+    between(0, ((1u64 << 47) / size) as i64)
 }
 /// What is said of the part of a value that is at this place in it, by its type alone.
 pub fn part(t: Ty, at: u64) -> Of {
@@ -137,8 +142,7 @@ pub fn looks_like(a: Ty, b: Ty, at: Span) {
 /// Bytes, or an address that was a number, are taken for this type. Whoever does that knows what is there, and we don't.
 /// Only the standard library is believed that it's a place for a new one, except for `cast`, which others call.
 pub fn is_a(t: Ty, at: Span) {
-    let std = LIBRARY.get().and_then(|l| l.parent());
-    if !file_of(at).is_some_and(|f| std.is_some_and(|s| std::path::Path::new(&f.path).starts_with(s)) && !f.path.ends_with("/ptr.frde")) {
+    if !in_library(at) || at.place().0.ends_with("/ptr.frde") {
         any(t)
     }
 }

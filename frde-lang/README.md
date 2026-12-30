@@ -88,12 +88,12 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
   That isn't a proof: each review so far found some in rare code, so this says it if one is open.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
-- **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
-  stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
+- **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, looks at every number of which something is
+  known, and stops when it isn't so after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
 - **Each layer gets tests of its own.** `ARCHITECTURE.md` says which layers there are and what is still to come. `b.sh` shows that
   broken functions are refused. `r.sh` makes random functions, and looks whether they still do the same after they are made
-  fast, and as WebAssembly in Node, by comparing with the interpreter of `layers/ir`. What makes them fast counts with the
+  fast, whole small programs of them too, and as WebAssembly in Node, by comparing with the interpreter of `layers/ir`. What makes them fast counts with the
   same functions of `simple.rs` as that one, so a sum that is wrong in there shows in `d.sh` instead. `r.sh lives` makes
   random programs, and none that is accepted may look at something that is gone. `r.sh rules` takes out the rules for that,
   one at a time, and a test has to notice.
@@ -114,11 +114,19 @@ meant is up to you. In `unsafe` code, it says nothing about whether a pointer le
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
 kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
-shows the rest: 1050 of the system's 3839 functions can never fail so far, why the others aren't on that list, and every place that
-can still fail: 4294 of them, in the libraries too.
+shows the rest: every place in the system that can still fail, 3294 so far, in the libraries too, which of its functions
+never can, and why the others aren't on that list.
 
-The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. It
-doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
+The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. At the end it
+looks at the whole program: what is ever put into a field, given to a function or returned by one is all that can come out
+of there again, so a field that only ever holds 0 to 3 needs no check where it's used. It takes two things for granted:
+
+- A number of 64 bits that starts small and only grows by up to 8 at a time never passes 2^62. That would take a processor years of doing
+  nothing else.
+- `unsafe` code only writes to the fields of a type by their name or as a whole, unless the type says how it's laid out
+  (`repr(C)`), or it takes an address, a number or bytes for one of that type. Then those fields can be anything.
+
+It doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
 something from outside. Contracts can't be written on the functions of a trait yet.
 
 ## How fast its programs are
@@ -141,6 +149,7 @@ layers/lives   how long each thing lasts: first all rules, then whether they hol
                a type has a trait
 lower          values (SSA), one version for each set of types. run.rs runs them while compiling
 opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
+whole, spans   between what each number in the whole program is. said.rs has the names of the fields
 whose, recall  who else can know of an address, and what doesn't have to be read again
 regs, asm      registers and x86-64 machine code
 link           an ELF or EFI file

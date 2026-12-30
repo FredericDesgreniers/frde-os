@@ -1114,7 +1114,10 @@ pub fn again(f: &Func, w: &dyn World) -> Func {
         prove::doubt_spans(&mut f, k);
     }
     prove::prove(&mut f, w.facts());
-    work(f, w)
+    f = work(f, w);
+    // Nobody asks again.
+    f.all.iter_mut().for_each(|i| i.of = Of::NO);
+    f
 }
 fn work(mut f: Func, w: &dyn World) -> Func {
     f.never_ends();

@@ -174,6 +174,9 @@ pub struct Field {
     pub name: Sym,
     pub public: u32,
     pub ast: L<ast::Ty>,
+    /// It's how many of the type's first parameter there are somewhere in memory, or a place among them. The library says
+    /// so with `#[count]`, and it's up to its `unsafe` code that it stays so.
+    pub count: bool,
 }
 pub struct Variant {
     pub name: Name,
@@ -1000,7 +1003,13 @@ fn nearest(m: u32) -> u32 {
     }
 }
 fn fields(m: u32, f: ast::Fields) -> Vec<Field> {
-    f.all().iter().map(|f| Field { name: f.name.sym, public: seen(f.seen, m), ast: f.ty }).collect()
+    f.all().iter().map(|f| {
+        let count = f.attrs.iter().any(|a| a.name.str() == "count");
+        if count && !in_library(f.name.span) {
+            error(f.name.span, "only the standard library can say `count`");
+        }
+        Field { name: f.name.sym, public: seen(f.seen, m), ast: f.ty, count }
+    }).collect()
 }
 
 /// 0 if it isn't there, 3 if there is nothing more to find.
