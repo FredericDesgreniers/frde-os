@@ -1,9 +1,10 @@
-use fos_harness::{model_request, Tour};
+use fos_harness::{model_request, Actor, Command, Runtime, Tour};
 use fos_json::{json, Value};
 use fos_log::Sparse;
 use fos_net::Request;
-use fos_shell::{Locking, Outside, Read, Role};
-use fos_sim::{disk::SimDisk, model::scripted};
+use fos_shell::{Locking, Outside, Read, Role, Shell, Status};
+use fos_sim::{disk::SimDisk, model::scripted, passkey::{passkey, CHECKS}};
+use fos_ui::{Canvas, Fonts};
 use fos_web::{Event, Machine, SERVICES};
 
 const NOW: u64 = 1_800_000_000_000;
@@ -310,6 +311,23 @@ fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
     p.ask("/split");
     p.wait(60);
     assert_eq!((says(&mut p), p.tour()), ((false, false), Some(Tour::Undo)));
+    assert!(model_request(p.m.state(), &[], 0, None, Value::Null)["tour"].is_null());
+}
+
+#[test]
+fn what_waits_for_an_answer_comes_before_the_tour() {
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(4096, 1), 1).unwrap(), NOW, &[]).ok().unwrap().0;
+    rt.check_with(CHECKS);
+    let (mut shell, mut fonts, mut px) = (Shell::new(rt.state()), Fonts::new(), vec![0; 1280 * 800]);
+    let mut shows = |rt: &Runtime<SimDisk>, text: &str| {
+        shell.draw(rt.state(), NOW, Status::default(), &mut Canvas::new(&mut px, 1280, 800, 1280), &mut fonts);
+        shell.read().iter().any(|w| w.text == text)
+    };
+    let add = |rt: &mut Runtime<SimDisk>, name: &str| drop(rt.submit(NOW, Actor::User, Command::PasskeyAdd { passkey: passkey(name) }).unwrap());
+    add(&mut rt, "phone");
+    assert!(rt.state().tour == Some(Tour::Ask) && shows(&rt, "Welcome") && !shows(&rt, "Refuse"));
+    add(&mut rt, "laptop");
+    assert!(rt.state().tour == Some(Tour::Ask) && shows(&rt, "This waits for you") && shows(&rt, "Refuse"));
 }
 
 #[test]

@@ -461,6 +461,7 @@ function step(head, text, label, act) {
 }
 function askLock(has) {
   attempt = undefined;
+  inPlace = false;
   if (has) step("This machine is locked", "Its disk can only be read with your passkey. The next time you open this page, it asks for that.");
   else if (!HAS_PASSKEYS) step("Lock this machine", "This browser has no passkeys, so it can't lock the machine.");
   else step("Lock this machine", "After this it only opens with your passkey: Face ID, Touch ID or a security key. Its disk is encrypted already, but until now the key lies beside it. Without the passkey nobody can open it, and we can't either. All you can do then is start over.", "Make a passkey", make);

@@ -122,7 +122,6 @@ fn boot(m: &mut Machine) {
     m.expect("READY");
 }
 
-/// Wait until the machine has an address too.
 fn skip_the_tour(m: &mut Machine) {
     let (x, y) = if m.sharp { (2 * 511, 2 * -376) } else { (511, -376) };
     m.move_mouse(x, y);
@@ -131,6 +130,7 @@ fn skip_the_tour(m: &mut Machine) {
     m.move_mouse(-x, -y);
 }
 
+/// Wait until the machine has an address too.
 fn boot_online(m: &mut Machine) {
     boot(m);
     m.expect("network up, address 10.0.2.15");

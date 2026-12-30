@@ -133,7 +133,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         }),
         "version": state.versions.as_ref().map(|v| json!({"now": v.now, "ready": v.ready, "updating": state.updating})),
         "theme": state.theme,
-        "tour": state.tour.map(|t| {
+        "tour": state.tour.filter(|_| !state.layout_on(here).is_split()).map(|t| {
             let says = t.says(state, open_view);
             let mut tour = json!({"says": format!("{} {}", says.title, says.more).trim_end()});
             if t == Tour::Undo && open_view.is_some_and(|v| way_back(state, v).is_some()) {

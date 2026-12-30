@@ -468,7 +468,8 @@ The page fills the screen, and the agent is a layer on top of it.
   Timers and sent messages stay. Up to 500 names are known of one request, and
   1000 of the last ones together.
 - A new machine shows its person around, and that has the whole screen (`shell/src/welcome.frde`). In place of Home
-  is a question with the pill right below it and three ideas, and then what is being made. After that, a headline
+  is a question with the pill right below it and three ideas, and then what is being made. Only what waits for an answer from the
+  person brings Home back before that. News of updates can wait until the tour goes on. After that, a headline
   above the page says what to try next, and the agent suggests a request for it. Each step goes on once
   that has happened, in whatever way (`harness/src/tour.frde`): ask for something, use it by hand, let the agent go
   on from there, take that back, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and

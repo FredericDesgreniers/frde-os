@@ -182,7 +182,7 @@ fn column(children: Vec<Node>) -> Node {
 
 impl Shell {
     pub(crate) fn welcomes(&self, state: &State) -> bool {
-        let settled = !state.effects.values().any(|e| e.state == EffectState::Unknown);
+        let settled = !state.effects.values().any(|e| e.state == EffectState::Unknown) && state.permits.open(self.seen_now).next().is_none();
         matches!(state.tour, Some(Tour::Lock | Tour::Ask)) && self.on.page == Page::Home && !self.panes.layout.is_split() && settled
     }
 
