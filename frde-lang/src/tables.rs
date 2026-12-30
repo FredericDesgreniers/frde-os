@@ -157,7 +157,7 @@ impl<'a> Reasons<'a> {
     }
 }
 fn find(cx: &mut Infer, t: u32, args: Tys) -> Option<Why> {
-    cx.attempt(|cx| {
+    cx.settled(|cx| {
         let Has::Yes(f) = cx.has(t, args) else { return None };
         Some(match cx.confirm(t, args, f, Span(0))? {
             From::Impl(i, made) => {

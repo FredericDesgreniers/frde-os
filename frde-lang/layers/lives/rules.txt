@@ -78,5 +78,5 @@ relate.rs | named.iter().flat_map(|(_, t)| self.names_in(*t, true)).chain([value
 relate.rs | (&w[1..], *t)).collect()) | (&w[..0], *t)).collect()) | told_add | What a trait gives that is also about something else says nothing of how long that lasts
 relate.rs | .filter(|o| o.0.put(args, b.types) == t) | .filter(|_| true) | plugin_of_other | What a trait asks to last says that only of the type that it asks it of
 src/infer.rs | self.unsure = true;\n            return *h; | return *h; | kept_send_between | A type that could be sent if one that has it in it can isn't remembered as one that can
-src/infer.rs | return self.not_yet();\n        }\n        if let Some(i) = self.found | return Has::Maybe;\n        }\n        if let Some(i) = self.found | kept_send_inside | What is so only because of a question that is still open isn't remembered
-src/build.rs | cx.forget(); | (); | kept_copy | What was found before it was known what a closure holds is forgotten then
+src/infer.rs | Has::Yes(_) if self.guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
+src/infer.rs | Has::Yes(_) if !s.guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in
