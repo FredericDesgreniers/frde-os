@@ -193,7 +193,8 @@ them, and all tests of a program that always runs or that measures something.
 
 `./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
 a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
-how the test ends that isn't in its functions. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
+how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
+other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by

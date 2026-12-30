@@ -14,7 +14,7 @@ use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// The program itself, and behind it the list of its functions, if it was compiled with marks.
@@ -130,11 +130,17 @@ impl Run {
                 return None;
             }
             // If it's stopped now, that it passed says nothing any more.
-            known.iter().for_each(|k| drop(fs::remove_file(&k.file)));
+            known.iter().for_each(|k| gone(fs::remove_file(&k.file)));
             let commit = known.into_iter().find(|k| k.enough).map(|k| k.commit);
             Some((t, its, commit))
         }).collect();
-        let marks = root().join("target/marks").join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
+        let all = root().join("target/marks");
+        let marks = all.join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
+        // Nothing from an earlier run may look like it's from this one, not even if its process had the same number.
+        gone(fs::remove_dir_all(&marks));
+        // What was stopped couldn't take its own away.
+        let dead = |f: &PathBuf| f.to_string_lossy().rsplit('-').next().is_some_and(|p| p.parse::<u32>().is_ok() && !Path::new("/proc").join(p).exists());
+        fs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path()).filter(dead).for_each(|f| drop(fs::remove_dir_all(f)));
         fs::create_dir_all(&marks).unwrap();
         Some(Run { now, tenth, tests, marks })
     }
@@ -149,7 +155,7 @@ impl Run {
         let commit = git(&root(), &["rev-parse", "HEAD"]).unwrap_or_default();
         let of = |name: &str| fs::read(self.marks.join(name)).ok();
         let runner = of("the runner").unwrap_or_default();
-        let wrong = self.tests.iter().filter_map(|(name, its, known)| match of(&format!("{name}.ok")) {
+        self.tests.iter().filter_map(|(name, its, known)| match of(&format!("{name}.ok")) {
             Some(marks) => {
                 its.add(&self.now, &commit, self.tenth, [&marks, &runner]);
                 None
@@ -160,10 +166,18 @@ impl Run {
                 "THE MARKS ARE WRONG about {name}: it fails, but `./os check` would have skipped it, because every function that it enters is as it was when it passed. \
                  What it depends on and they don't see is in `git diff {commit}`, or it doesn't always do the same. Solve that before anything else: until then, checks can miss mistakes."
             )),
-        }).collect();
-        let _ = fs::remove_dir_all(&self.marks);
-        wrong
+        }).collect()
     }
+}
+impl Drop for Run {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.marks);
+    }
+}
+
+/// What isn't there any more can't be believed. Something else than that it never was has to stop us.
+fn gone(removed: std::io::Result<()>) {
+    assert!(removed.as_ref().err().is_none_or(|e| e.kind() == std::io::ErrorKind::NotFound), "{removed:?}");
 }
 
 #[cfg(test)]
@@ -175,7 +189,7 @@ mod tests {
         passed::each,
     };
     use std::{
-        path::Path,
+        process::Command,
         sync::atomic::{AtomicUsize, Ordering::Relaxed},
     };
 
@@ -424,6 +438,34 @@ mod tests {
         let program = build(&lib.replace("tenth()", "part()"), &tests.replace("tenth()", "part()"));
         it.run_tenth(&program, both(), Some(3));
         assert_eq!(enough(&program), [[1, 0, 0], [1, 0, 0]]);
+        // One that needs a tenth fails with all rounds, and nobody can say that the marks are why.
+        let program = build(lib, &tests.replace("a::rounds::tenth();", "assert!(a::rounds::tenth());"));
+        it.run_tenth(&program, both(), Some(3));
+        assert_eq!((enough(&program), it.run(&program, both())), ([[1, 0, 0], [1, 1, 1]], vec![]));
+        fs::remove_dir_all(&it.dir).unwrap();
+    }
+
+    /// A check can be stopped, and a later one can have the number of its process.
+    #[test]
+    fn what_an_earlier_run_left_is_no_result() {
+        let it = Try::new("marks-left");
+        let program = it.build("pub fn one() -> u32 { 1 }", "#[test] fn good() {} #[test] fn bad() { assert!(a::one() == 2); }", "", &[]);
+        let all = root().join("target/marks");
+        let mine = all.join(format!("{}-{}", it.name, std::process::id()));
+        fs::create_dir_all(&mine).unwrap();
+        let now = Marked::read(&fs::read(&program).unwrap()).unwrap();
+        fs::write(mine.join("bad.ok"), vec![1; (now.all.len() - 1).next_multiple_of(4096)]).unwrap();
+        let mut other = Command::new("true").spawn().unwrap();
+        let (dead, runs) = (all.join(format!("left-{}", other.id())), all.join("left-1"));
+        other.wait().unwrap();
+        [&dead, &runs].iter().for_each(|f| fs::create_dir_all(f).unwrap());
+        assert_eq!(it.run(&program, ["bad", "good"].map(String::from).into()), [""; 0]);
+        assert_eq!(["bad", "good"].map(|t| it.test(t).passed(&now, None).len()), [0, 1]);
+        assert_eq!([&mine, &dead, &runs].map(|f| f.exists()), [false, false, true], "only those whose process is gone");
+        fs::remove_dir(&runs).unwrap();
+        // Also when nobody asks how it ended.
+        drop(Run::new(&it.passed, &it.name, &fs::read(&program).unwrap(), BTreeSet::new(), None, true).unwrap());
+        assert!(!mine.exists());
         fs::remove_dir_all(&it.dir).unwrap();
     }
 
