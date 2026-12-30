@@ -408,7 +408,9 @@ impl Machine {
         let end = Instant::now() + STUCK;
         loop {
             // The state of their controller, which nothing changes by looking. The lowest bit says that a byte waits to be read.
-            let said = self.qmp("human-monitor-command", json!({"command-line": "i /b 0x64"}));
+            let asked = self.qmp.as_ref().expect("machine is on").call("human-monitor-command", json!({"command-line": "i /b 0x64"}));
+            // It's gone if that was the last key of `/off`. Whoever expects more of it hears that it stopped.
+            let Ok(said) = asked else { return };
             let state = said["return"].as_str().and_then(|s| s.trim().rsplit_once("0x")).and_then(|(_, n)| u8::from_str_radix(n, 16).ok());
             if state.unwrap_or_else(|| panic!("QEMU doesn't tell the controller's state: {said}")) & 1 == 0 {
                 return;
