@@ -90,7 +90,7 @@ impl Tour {
             found
         });
         let (title, more, ask) = match self {
-            Tour::Lock => ("Want to lock this machine?", "Then it only opens with your face, your fingerprint or a security key.", None),
+            Tour::Lock => ("Keep this just for you", "", None),
             Tour::Ask => ("What should we make first?", "Ask for anything, and I'll make it.", None),
             Tour::Use if open.is_none() => ("It's yours now.", "What you make stays here. Open it, and try it out.", None),
             Tour::Use if map => ("It's yours now.", "Drag it to look around. I can add anything to it.", Some(change)),

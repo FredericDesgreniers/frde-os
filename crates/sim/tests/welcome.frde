@@ -2,7 +2,7 @@ use fos_harness::{model_request, Tour};
 use fos_json::{json, Value};
 use fos_log::Sparse;
 use fos_net::Request;
-use fos_shell::{Outside, Read, Role};
+use fos_shell::{Locking, Outside, Read, Role};
 use fos_sim::{disk::SimDisk, model::scripted};
 use fos_web::{Event, Machine, SERVICES};
 
@@ -114,7 +114,7 @@ impl Page {
     }
 }
 
-const LOCK: &str = "Want to lock this machine?";
+const LOCK: &str = "Keep this just for you";
 
 fn page_that_can_lock(w: i32, h: i32) -> Page {
     let mut p = Page::new(w, h);
@@ -128,11 +128,22 @@ fn page_that_can_lock(w: i32, h: i32) -> Page {
 fn the_lock_is_the_first_question() {
     for (w, h) in [(1280, 800), (390, 760)] {
         let mut p = page_that_can_lock(w, h);
-        let (title, lock, later) = (p.at(LOCK), p.at("Lock it").rect, p.at("Not now").rect);
+        let (title, lock, later) = (p.at(LOCK), p.at("Set up passkey").rect, p.at("Not now").rect);
         assert!(title.role == Role::Heading && title.rect.y + title.rect.h < lock.y && lock.y + lock.h < h && later.y == lock.y);
         assert!(p.find("What should we make first?").is_none() && p.find("Connect Four").is_none());
-        p.press("Lock it");
-        assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock], Some(Tour::Lock)));
+        p.press("Set up passkey");
+        assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock { in_place: true }], Some(Tour::Lock)));
+        for (locking, says, can_go_on) in [
+            (Locking::AsksForPasskey, "Follow your browser.", false),
+            (Locking::Failed, "That didn't work.", true),
+            (Locking::AsksAgain, "Once more", false),
+            (Locking::Done, "Only your passkey opens it now.", false),
+        ] {
+            p.event(Event::Locking(locking));
+            p.wait(120);
+            assert!(p.find(says).is_some() && p.find("Not now").is_some() == can_go_on, "{locking:?}");
+            assert_eq!(p.at(if locking == Locking::Done { "It's yours" } else { LOCK }).rect.y, title.rect.y, "nothing jumps");
+        }
         p.event(Event::LockQuestion { open: false });
         p.wait(120);
         assert_eq!(p.tour(), Some(Tour::Ask));

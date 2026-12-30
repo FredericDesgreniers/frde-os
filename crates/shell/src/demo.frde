@@ -34,7 +34,7 @@ pub enum Outside {
     /// Erase the disk, if the person is sure.
     StartOver,
     /// Put the disk behind the person's passkey. The page asks for that, and says what it means.
-    Lock,
+    Lock { in_place: bool },
     /// Show what waits for the person's approval, and what they approve with, in JSON.
     Approvals(String),
 }
@@ -55,7 +55,7 @@ impl Outside {
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
-            _ if action["lock"] == true => Some(Outside::Lock),
+            _ if action["lock"] == true => Some(Outside::Lock { in_place: false }),
             _ => (action["start_over"] == true).then_some(Outside::StartOver),
         }
     }

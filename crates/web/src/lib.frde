@@ -95,6 +95,8 @@ pub enum Event {
     CanConnect,
     #[json(rename = "lock_question")]
     LockQuestion { open: bool },
+    #[json(rename = "locking")]
+    Locking(fos_shell::Locking),
     /// Whether that worked, for someone who just tried.
     Connected(bool),
     /// Whether the page could show the website that a person is here.

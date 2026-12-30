@@ -1,15 +1,58 @@
-use crate::{agent::{Offer, Touch}, demo::Demo, history::{History, Look}, pages::{boxed, button, face, ideas, ideas_upright, wide}, Keys, Own, Page, Shell, BARE, TOP};
+use crate::{agent::{Offer, Touch}, demo::Demo, ease::Ease, history::{History, Look}, pages::{boxed, button, ideas, ideas_upright, wide}, Keys, Own, Page, Shell, BARE, TOP};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_harness::{way_back, Command, EffectState, Live, State, Tour, When, SYSTEM};
-use fos_json::json;
-use fos_ui::{layout, Align, Flow, Fonts, Frame, Gap, Node, Pad, Place, Rect, Scene, Size, Text, Theme, Tone};
+use fos_json::{json, FromJson, ToJson};
+use fos_ui::{layout, Align, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, Size, Text, Theme, Tone};
 
 const AIR: i32 = 28;
+const LOCK: i32 = 128;
 const WIDE: i32 = 720;
 const LOW: i32 = 440;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "snake_case")]
+pub enum Locking {
+    #[default]
+    Offered,
+    AsksForPasskey,
+    AsksAgain,
+    Failed,
+    NeedsAnotherPasskey,
+    Unsure,
+    Done,
+}
+
+impl Locking {
+    fn says(self) -> (&'static str, &'static str) {
+        let title = if self == Locking::Done { "It's yours" } else { Tour::Lock.says(&State::default(), None).title };
+        let more = match self {
+            Locking::Offered => "",
+            Locking::AsksForPasskey => "Follow your browser.",
+            Locking::AsksAgain => "Once more, to make sure it works.",
+            Locking::Failed => "That didn't work. Try again?",
+            Locking::NeedsAnotherPasskey => "This passkey can't do that. Try another one?",
+            Locking::Unsure => "Load this page again to see if that worked.",
+            Locking::Done => "Only your passkey opens it now.",
+        };
+        (title, more)
+    }
+    fn waits(self) -> bool {
+        matches!(self, Locking::AsksForPasskey | Locking::AsksAgain | Locking::Done)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Moment {
+    pub tour: Tour,
+    works: bool,
+    locking: Locking,
+}
+
 #[derive(Default)]
 pub(crate) struct Welcome {
+    pub locking: Locking,
+    pub scene_was: Option<Moment>,
+    pub arrived: Ease,
     pub head: Scene,
     pub high: i32,
     pub says: (String, String, i32, u32),
@@ -40,7 +83,7 @@ fn space(high: i32) -> Node {
     boxed(Frame { place: Place { height: Some(Size::Px(high)), ..Default::default() }, ..Default::default() })
 }
 
-pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room) -> Node {
+pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, locking: Locking) -> Node {
     let s = live.0;
     let roomy = width >= 560;
     let size = if roomy { 44 } else { 32 };
@@ -54,7 +97,7 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room) -> 
         return column(vec![above, words("One moment.", size, Tone::Normal), space(8), words(now, 15, Tone::Muted), space(room.pill)]);
     }
     if s.tour == Some(Tour::Lock) {
-        return lock_page(s, above, size);
+        return lock_page(locking, above, size);
     }
     let says = Tour::Ask.says(s, None);
     let more = if room.open { "Finish this, and send it." } else if room.filled { "Send me this, or change it first." } else { says.more };
@@ -69,21 +112,20 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room) -> 
     column(all)
 }
 
-fn lock_page(s: &State, above: Node, size: i32) -> Node {
-    let says = Tour::Lock.says(s, None);
-    let row = |children| boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), justify: Some(Align::Center), place: wide(), children, ..Default::default() });
-    let choices = vec![Node::Button { label: "Lock it".into(), primary: true, action: json!({"lock": true}) }, button("Not now", json!({"do": "tour", "on": true}))];
+fn lock_page(locking: Locking, above: Node, size: i32) -> Node {
+    let (title, more) = locking.says();
+    let row = |children, high| boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() });
+    let shape = if locking == Locking::Done { "lock" } else { "lock-open" };
+    let choices = vec![Node::Button { label: "Set up passkey".into(), primary: true, action: json!({"lock": true}) }, button("Not now", json!({"do": "tour", "on": true}))];
     column(vec![
         above,
-        row(vec![face("lock", 6, 88)]),
+        row(vec![Node::Icon(Icon { name: shape.into(), size: LOCK, color: "text/45".into(), ..Default::default() })], LOCK),
         space(AIR),
-        words(says.title, size, Tone::Normal),
-        space(8),
-        words(says.more, 15, Tone::Muted),
+        words(title, size, Tone::Normal),
+        space(12),
+        if more.is_empty() { space(22) } else { words(more, 15, Tone::Muted) },
         space(AIR),
-        row(choices),
-        space(AIR),
-        words("Nobody can open it without your passkey, and we can't either. To do this later, type /lock.", 13, Tone::Muted),
+        row(if locking.waits() { vec![] } else { choices }, 44),
     ])
 }
 
@@ -121,6 +163,9 @@ impl Shell {
     }
 
     pub(crate) fn guide(&mut self, state: &State, now: u64, fonts: &mut Fonts, t: &Theme) {
+        if state.tour != Some(Tour::Lock) {
+            self.welcome.locking = Locking::Offered;
+        }
         let heads = self.heads(state);
         self.welcome.on = heads.is_some() || self.welcomes(state);
         let view = heads.as_ref().and_then(|(_, view)| view.clone());
@@ -152,7 +197,19 @@ impl Shell {
             };
             (self.welcome.high, self.welcome.head, self.welcome.says) = (scene.height, scene, says);
             self.stale = self.wall.1 .0;
+            self.swapped = true;
+            self.welcome.arrived = Ease::rest(0);
+            self.welcome.arrived.aim(256);
         }
+    }
+
+    pub fn locking(&mut self, locking: Locking) {
+        self.welcome.locking = locking;
+    }
+
+    pub(crate) fn scene_of_welcome(&self, state: &State) -> Option<Moment> {
+        let tour = state.tour.filter(|_| self.welcomes(state))?;
+        Some(Moment { tour, works: !state.turns.is_empty(), locking: if tour == Tour::Lock { self.welcome.locking } else { Locking::Offered } })
     }
 
     pub(crate) fn head_at(&self) -> Rect {

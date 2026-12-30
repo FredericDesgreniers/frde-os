@@ -276,7 +276,7 @@ async function start(why = "") {
       opens.hidden = over.hidden = true;
       say("Starting…", true);
       uncover();
-    } else if (data.lock !== undefined) askLock(data.lock);
+    } else if (data.lock !== undefined) data.inPlace ? lockInPlace(data.lock) : askLock(data.lock);
     else if (data.lockUp) lockedUp(data.lockUp);
     else if (data.trouble !== undefined) {
       trouble = data.trouble;
@@ -462,20 +462,26 @@ function askLock(has) {
   else step("Lock this machine", "After this it only opens with your passkey: Face ID, Touch ID or a security key. Its disk is encrypted already, but until now the key lies beside it. Without the passkey nobody can open it, and we can't either. All you can do then is start over.", "Make a passkey", make);
   if (!lock.open) lock.showModal();
 }
-async function make() {
-  go.disabled = true;
-  const salt = some(32), HERE = location.hostname, name = `frde_os on ${HERE}`;
-  const got = await ask((signal) => navigator.credentials.create({ signal, publicKey: {
+function newPasskey(salt) {
+  const HERE = location.hostname, name = `frde_os on ${HERE}`;
+  return ask((signal) => navigator.credentials.create({ signal, publicKey: {
     rp: { id: HERE, name: "frde_os" }, user: { id: some(16), name, displayName: name }, challenge: some(32),
     pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
     authenticatorSelection: { residentKey: "preferred", userVerification: "required" }, extensions: { prf: { eval: { first: salt } } },
   } }));
+}
+function madeBy(found, salt) {
+  const prf = found.getClientExtensionResults().prf;
+  if (prf?.enabled || prf?.results?.first) return { id: new Uint8Array(found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
+}
+async function make() {
+  go.disabled = true;
+  const salt = some(32), got = await newPasskey(salt);
   if (!got) return;
   go.disabled = false;
   if (got.failed) return wrong.textContent = "That didn't work. Try again.";
-  const prf = got.found.getClientExtensionResults().prf;
-  if (!prf?.enabled && !prf?.results?.first) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
-  const made = { id: new Uint8Array(got.found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
+  const made = madeBy(got.found, salt);
+  if (!made) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
   step("Now use it once", "Your passkey is made. Before anything is locked, use it to show that it opens the lock.", "Use it and lock", () => use(made));
 }
 /** Some browsers had passkeys that made another secret the next time. So it has to make the same one twice, and before anything is encrypted. */
@@ -489,15 +495,47 @@ async function use(made) {
   if (!same(made.first, got.found)) return wrong.textContent = "This passkey isn't the same each time, so it could lock you out. Nothing was locked. Try another one.";
   about.textContent = "Locking…";
   close.disabled = true;
+  lockWith(made, got.found);
+}
+function lockWith(made, secret) {
   attempt = crypto.randomUUID();
-  worker?.postMessage({ lock: { n: attempt, id: [...made.id], salt: made.salt, secret: got.found } });
+  worker?.postMessage({ lock: { n: attempt, id: [...made.id], salt: made.salt, secret } });
   // The tab with the machine can be gone.
   late = setTimeout(lockedUp, 30_000, { n: attempt, slow: true });
+}
+let inPlace = false, unproven;
+// WHY: A passkey that was made stays for another try, so that nobody gets two.
+async function lockInPlace(has) {
+  const shows = (locking) => send({ locking });
+  if (has) return shows("done");
+  shows("asks_for_passkey");
+  if (!unproven) {
+    const salt = some(32), got = await newPasskey(salt);
+    if (!got?.found) return shows("failed");
+    unproven = madeBy(got.found, salt);
+    if (!unproven) return shows("needs_another_passkey");
+  }
+  for (;;) {
+    shows("asks_again");
+    const made = unproven, got = await ask((signal) => secretOf(made, signal));
+    if (!got?.found) return shows("failed");
+    if (made.first) {
+      unproven = undefined;
+      if (!same(made.first, got.found)) return shows("needs_another_passkey");
+      inPlace = true;
+      return lockWith(made, got.found);
+    }
+    made.first = got.found;
+  }
 }
 let late, attempt;
 function lockedUp({ n, done = false, already = false, unsure = false, slow = false }) {
   if (n !== attempt) return;
   clearTimeout(late);
+  if (inPlace) {
+    inPlace = false;
+    return send({ locking: done || already ? "done" : unsure || slow ? "unsure" : "failed" });
+  }
   if (!lock.open) return;
   if (done) step("This machine is locked", "The next time you open this page, it asks for your passkey. Don't delete that, because nothing else opens the machine.");
   else if (already) step("It was locked already", "Another tab did that with another passkey, and only that one opens the machine. The one that you made here opens nothing, so you can remove it.");

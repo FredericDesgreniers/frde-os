@@ -96,7 +96,7 @@ const page = {
   disk_read: (from, at, n) => works(() => file.read(bytes(at, n), { at: from }) === n),
   disk_write: (to, at, n) => works(() => file.write(bytes(at, n), { at: to }) === n),
   disk_flush: () => works(() => (file.flush(), true)),
-  lock: () => postMessage({ lock: !!known?.locked }),
+  lock: (inPlace) => postMessage({ lock: !!known?.locked, inPlace: inPlace === 1 }),
   request: (at, n) => void carry(JSON.parse(text(at, n))),
   show(at, w, h, x, y, partW, partH) {
     if (context.canvas.width !== w || context.canvas.height !== h) {
@@ -843,7 +843,8 @@ const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
-  if (known?.locked) send({ lock_question: { open: false } });
+  // WHY: Someone reads first that it worked. If this tab closes before that, the next start does the same.
+  if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), 2400);
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
 });

@@ -265,6 +265,7 @@ struct Run {
 type Runs = Vec<Run>;
 /// The room at both sides of a name in code, inside of its panel.
 const AIR: i32 = 4;
+const ICON_IN_TEXT: i32 = 64;
 
 fn style_of(t: &Text) -> Style {
     let wanted = match t.size {
@@ -1110,7 +1111,8 @@ impl<'a> Ctx<'a> {
                 }
             }
             Kind::Icon(i) => {
-                let color = self.color(&i.color, bg, fg);
+                let only_decorates = self.theme.color(&i.color).filter(|c| i.size > ICON_IN_TEXT && c >> 24 > 0);
+                let color = only_decorates.unwrap_or_else(|| self.color(&i.color, bg, fg));
                 let size = icon_size(i).min(r.w);
                 if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
                     let rect = Rect::new(r.x, r.y, size, size);

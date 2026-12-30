@@ -37,6 +37,7 @@ use agent::{nearest, Agent, Offer, Talk, Touch, FOOT, PACE, PILL_MIDDLE};
 use apps::Shown;
 use pane::{Pane, Panes};
 pub use demo::{Demo, Outside};
+pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM, system_app, FILES, HELP, HISTORY, SYSTEM};
@@ -1084,7 +1085,7 @@ impl Shell {
             "about" if self.demo.is_some() => return self.go(Page::About),
             // The disk of any other machine isn't in the page.
             "lock" if self.demo.is_some() => {
-                self.outside = Some(Outside::Lock);
+                self.outside = Some(Outside::Lock { in_place: state.tour == Some(Tour::Lock) && self.welcomes(state) });
                 return None;
             }
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
@@ -1214,7 +1215,7 @@ impl Shell {
                         return None;
                     }
                     Page::Home if action["lock"] == true => {
-                        self.outside = Some(Outside::Lock);
+                        self.outside = Some(Outside::Lock { in_place: true });
                         return None;
                     }
                     Page::Home if action["about"] == true => return self.go(Page::About),
@@ -1583,6 +1584,10 @@ impl Shell {
         let turn = if self.calm { 0 } else { (self.turned_ms / (TURN_MS / TURNS as u64) % TURNS as u64) as i32 };
         let turns = core::mem::replace(&mut self.turn, turn) != turn;
         let mut page = self.glide_page(ms, covered || over, agent || pushed, turns);
+        if self.welcome.arrived.step(ms, ARRIVE_MS) {
+            self.stale = self.stale.around(&self.head_at());
+            page = true;
+        }
         self.asides(|s| page |= s.glide_page(ms, covered || over, agent || pushed, turns));
         let waits = self.wait(ms);
         page | pushed | turned | agent | over | waits | blinked | read | covered | self.glow.step(ms, GLOW_MS)
@@ -2091,7 +2096,7 @@ impl Shell {
         let before = if let Page::View(name) = &self.on.page { self.before_that(name) } else { None };
         let tree = match &self.on.page {
             _ if before.is_some() => before.unwrap_or(Node::Divider),
-            Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room)),
+            Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room, self.welcome.locking)),
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
@@ -2174,10 +2179,14 @@ impl Shell {
         });
         if self.on.scene_page != self.on.page {
             // Swapped at once, nobody would see what happened.
-            self.swapped = true;
-            self.on.arrived = Ease::rest(0);
-            self.on.arrived.aim(256);
+            self.comes_in();
             self.on.touched.clear();
+        }
+        let scene = self.scene_of_welcome(state);
+        let was = core::mem::replace(&mut self.welcome.scene_was, scene);
+        if self.on.scene_page == self.on.page && was != scene && was.is_some() && scene.is_some() {
+            self.on.from = if was.map(|w| w.tour) == scene.map(|s| s.tour) { 0 } else { ARRIVE };
+            self.comes_in();
         }
         self.notice_changes(&old, state);
         self.follow(&old, at_end, &old_scene);
@@ -2185,6 +2194,13 @@ impl Shell {
         self.keep_in_reach();
         self.press_goes_along();
         self.look_under();
+    }
+
+    fn comes_in(&mut self) {
+        self.swapped = true;
+        (self.on.over, self.on.pressed) = Default::default();
+        self.on.arrived = Ease::rest(0);
+        self.on.arrived.aim(256);
     }
 
     /// Paint every page and what is behind them. Nothing outside `r` changes.
@@ -2200,6 +2216,10 @@ impl Shell {
         let head = self.head_at();
         if !head.intersect(&r).is_empty() {
             c.clipped(head, |c| self.welcome.head.draw(c, fonts, head, 0));
+            let arrived = self.welcome.arrived.get();
+            if arrived < 256 && self.before.size() == self.wall.2.size() {
+                c.clipped(head, |c| c.appear(r, c.size, &self.before, (2 * arrived).min(256) as u32));
+            }
         }
         for l in self.on.lit.iter().filter(|l| l.on == On::Line && l.much > 0) {
             c.rounded(l.rect, l.radius, t.text | (255 - l.much as u32) << 24);

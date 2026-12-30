@@ -97,7 +97,7 @@ publishes `main`, and needs the right to push to the website.
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
   there is a lock, anyone who has the file can use it.
 - **`/lock` puts the key behind a passkey**, and so do the button on "About this demo" and the first question that someone new gets.
-  That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. The passkey makes a secret, the
+  That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. There the page itself says how it goes, without the sheet, and a passkey that was made stays for another try. The passkey makes a secret, the
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
   - Before anything is locked, the passkey has to give the same secret twice. Then the whole disk is copied to a file with a new key and compared. The start of

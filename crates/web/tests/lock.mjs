@@ -187,7 +187,7 @@ class Tab {
     await this.press("Close");
   }
   async answers(label) {
-    await this.until(`shown().includes("Want to lock this machine?")`);
+    await this.until(`shown().includes("Keep this just for you")`);
     await this.run(`(() => {
       const one = [...document.querySelectorAll("#words button")].find((b) => text(b) === ${JSON.stringify(label)});
       one.click();
@@ -548,7 +548,7 @@ async function moves() {
   }
 }
 async function asks_first() {
-  const LOCK = "Want to lock this machine?", NEXT = "What should we make first?";
+  const LOCK = "Keep this just for you", NEXT = "What should we make first?";
   const t = await Tab.open("/blank");
   const starts = async () => {
     await t.go("/blank");
@@ -558,16 +558,20 @@ async function asks_first() {
     await t.until(`shown().includes(${JSON.stringify(title)})`);
     if (await t.run(`shown().includes(${JSON.stringify(not)})`)) await fail(`it shows ${title} and ${not}`);
   };
-  await t.device();
   await t.go("/os");
-  await t.answers("Lock it");
-  await t.press("Cancel");
-  await starts();
-  await t.answers("Lock it");
-  await t.press("Make a passkey");
-  await t.press("Use it and lock");
-  await t.until(`sheet().startsWith("This machine is locked")`);
-  await t.press("Close");
+  await t.run(`(() => {
+    const own = navigator.credentials, [create, get] = [own.create.bind(own), own.get.bind(own)];
+    [window.made, window.refuses] = [0, true];
+    own.create = (...all) => (window.made++, create(...all));
+    own.get = (...all) => window.refuses ? Promise.reject(new Error("no")) : get(...all);
+  })()`);
+  await t.device();
+  await t.answers("Set up passkey");
+  await t.until(`shown().includes("That didn't work.")`);
+  await t.run(`(window.refuses = false, 0)`);
+  await t.answers("Set up passkey");
+  await t.until(`shown().includes("Only your passkey opens it now.")`);
+  if (await t.run(`made`) !== 1 || await t.run(`sheet()`)) await fail("it made two passkeys, or a sheet came up");
   await shows(NEXT, LOCK);
   await has(t, locked(2));
   await starts();
