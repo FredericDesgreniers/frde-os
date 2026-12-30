@@ -725,19 +725,37 @@ fn instructions_match_the_system() {
         if e["do"].is_string() {
             commands.push(e["do"].as_str().unwrap());
             fos_json::from_value::<Command>(e.clone()).expect("a valid command");
-        } else if e["type"].is_string() {
-            nodes.push(e["type"].as_str().unwrap());
-            let node: Node = fos_json::from_value(e.clone()).expect("a valid component");
-            node.validate(&mut |a| fos_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string())).unwrap();
         } else {
             for c in e["commands"].as_array().unwrap() {
                 fos_json::from_value::<Command>(c.clone()).expect("a valid command");
             }
         }
     }
-    // The example app works too.
-    let app = INSTRUCTIONS.split("```").nth(1).unwrap();
-    fos_app::try_out(app, &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    // The screens and apps in the examples work, and not only the command that saves them.
+    let all = examples.iter().flat_map(|e| e["commands"].as_array().map_or(std::slice::from_ref(e), |c| &c[..]));
+    let codes: Vec<&str> = all.filter(|c| c["do"] == "view.save").filter_map(|c| c["code"].as_str()).collect();
+    assert!(codes.len() > 2);
+    let action = |a: &fos_json::Value| fos_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string());
+    // A component starts at the start of a line, and goes on while the lines after it are further in or close it.
+    let mut screens: Vec<String> = vec![];
+    for l in INSTRUCTIONS.split("```").step_by(2).flat_map(str::lines) {
+        match screens.last_mut() {
+            Some(s) if !s.is_empty() && (l.starts_with("  ") || l.starts_with("</")) => *s += &format!("\n{l}"),
+            _ => screens.push(if l.starts_with('<') { l.into() } else { String::new() }),
+        }
+    }
+    for code in codes {
+        fos_app::try_out(code, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(code);
+    }
+    for s in screens.iter().filter(|s| !s.is_empty()) {
+        nodes.push(s[1..].split(|c: char| !c.is_alphanumeric()).next().unwrap());
+        fos_app::try_out(s, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(s);
+    }
+    // The parts of an app work too.
+    for app in INSTRUCTIONS.split("```").skip(1).step_by(2) {
+        let shown = if app.contains("function view()") { "" } else { "function view() { return <Chip on>Today</Chip> }" };
+        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+    }
     let reference = include_str!("../../../docs/reference.md");
     let apps: Vec<&str> = reference.split("```js\n").skip(1).map(|a| a.split("```").next().unwrap()).collect();
     assert!(apps.len() > 1);

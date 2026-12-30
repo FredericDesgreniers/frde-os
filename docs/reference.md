@@ -545,12 +545,21 @@ function tick() { state.count++ }
 function key(k) { if (k === " ") state.count = 0 }
 function event(e) { if (e.type === "timer") os({do: "theme.set", name: "light"}) }
 function view() {
-  return [
-    {type: "text", text: `${state.count} seconds`},
-    {type: "button", label: "Reset", action: () => { state.count = 0 }}
-  ];
+  return (
+    <column>
+      <text>{state.count} seconds</text>
+      <button action={() => { state.count = 0 }}>Reset</button>
+    </column>
+  );
 }
 ```
+
+Tags are JSX, read by the interpreter itself, and stand for plain data: `<text bold>Hi</text>` is
+`{type: "text", bold: true, text: "Hi"}`, which works too. A `text`, `heading` or `button` can also hold others, such as
+an icon, in `children`. A button shows those instead of its `label`, which is then only its name. In an app from before
+there were tags, these did nothing there, so it can look different now. A name with a capital is a function of the app,
+which gets what it's given, and what is between its tags as `children`. There are no hooks: what changes is in the app's
+variables. Code that is only tags is a screen without behaviour.
 
 An app is a reduction of the log and holds nothing itself. For each key, press,
 tick or system event, the harness loads the app's variables, runs the code once,
