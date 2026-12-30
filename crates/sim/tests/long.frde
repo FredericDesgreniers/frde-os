@@ -126,13 +126,43 @@ fn a_restart_loses_nothing() {
     t.user(json!({"do": "app.key", "name": "Slow", "key": "far"}));
     t.user(json!({"do": "app.key", "name": "Slow", "key": "b"}));
     t.live(100);
-    for _ in 0..3 {
+    for _ in 0..2 {
         t.restart();
         t.live(100);
         assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
     }
     t.release();
     assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("fb"), json!(20000000)));
+}
+
+/// Whatever an app found to take the system down with, it only gets to do that so often. It has nothing to do with how often the person restarts it.
+#[test]
+fn what_takes_the_system_down_doesnt_begin_again_forever() {
+    let mut t = Test::new(&[("Slow", SLOW), ("Clock", CLOCK)]);
+    t.steps = vec![json!({"say": "", "done": true, "commands": [{"do": "app.key", "name": "Slow", "key": "far"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(100);
+    for _ in 0..5 {
+        t.user(json!({"do": "power", "reboot": true}));
+        let now = t.now;
+        assert!(t.rt().pump(now).unwrap().iter().any(|s| matches!(s.kind, EffectKind::Power { .. })));
+        t.restart();
+        t.live(100);
+        assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
+    }
+    for times in 1..=3 {
+        t.restart();
+        t.live(100);
+        let error = t.error("Slow");
+        assert_eq!((t.held.begun.borrow().len(), error), if times < 3 { (1, None) } else { (0, Some(WENT_DOWN.into())) });
+    }
+    assert_eq!(t.error("Clock"), None);
+    assert!(t.seen.last().unwrap().contains("Slow won't finish that") && t.rt().state().turns.is_empty(), "{:?}", t.seen);
+    t.restart();
+    assert_eq!(t.error("Slow").as_deref(), Some(WENT_DOWN), "it stays stopped");
+    t.user(json!({"do": "app.restart", "name": "Slow"}));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "c"}));
+    assert_eq!((t.var("Slow", "said"), t.error("Slow")), (json!("c"), None));
 }
 
 #[test]

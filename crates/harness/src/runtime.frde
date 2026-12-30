@@ -7,7 +7,7 @@ use crate::{
     system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
-        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, JOBS_AT_ONCE, WORKING_MS,
+        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, JOBS_AT_ONCE, WENT_DOWN, WORKING_MS,
     },
     quoted::Quoted,
     tools::{self, Frozen},
@@ -256,6 +256,9 @@ impl<D: BlockDevice> Runtime<D> {
         rt.tick(now);
         let new = rt.state.events == 0;
         rt.emit(&Actor::System, Body::Booted);
+        for name in rt.state.suspects() {
+            rt.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
+        }
         if new {
             rt.emit(&Actor::System, Body::Tour { on: true });
         }

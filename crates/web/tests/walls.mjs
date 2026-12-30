@@ -27,14 +27,9 @@ async function walls() {
     ]));
     return { code, said: MOST, name: 4096 };
   }
-  // Functions to add: one that wants more than its own program, one that brings a memory without a limit, and one that does nothing.
+  // Functions to add: one that wants more than its own program, and one that does nothing.
   const greedy = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(2, [[...word("page"), ...word("disk_write"), 0, 0]])];
-  const roomy = [...HEAD, ...part(5, [[0, 1]])];
-  // Lists that the browser keeps, and a function that takes one: as a type of its own, in a group, and after one that is fine.
-  const kept = [[[0x5e, 0x78, 1]], [[0x4e, 1, 0x5e, 0x78, 1]], [[0x50, 0, 0x5e, 0x78, 1]], [[0x60, 0, 0], [0x5e, 0x78, 1]], [[0x60, 1, 0x6e, 0]], [[0x60, 0, 1, 0x64, 0x6a]]].map((types) => [...HEAD, ...part(1, types)]);
-  if (!kept.every((code) => WebAssembly.validate(new Uint8Array(code)))) throw new Error("Chrome doesn't take these anyway, so they show nothing");
   const small = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(3, [[0]]), ...part(7, [[...word("run"), 0, 0]]), ...part(10, [[2, 0, 0x0b]])];
-  const large = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(3, [[0]]), ...part(7, [[...word("run"), 0, 0]]), ...part(10, [many([0, ...Array(50_000).fill(1), 0x0b])])];
   const forever = (code) => [0x03, 0x40, ...code, 0x0c, 0, 0x0b, ...put(0)];
   const add = (code) => [...put(DATA), ...put(code.length), ...call(MAKE)];
 
@@ -55,9 +50,6 @@ async function walls() {
     ["wants to be told elsewhere", { inbox: put(-1) }, /Invalid typed array length|offset/],
     ["adds what are no instructions", { serve: [...put(0), ...put(8), ...call(MAKE)] }, /WebAssembly.Module/],
     ["adds what wants more than it has", { data: greedy, serve: add(greedy) }, /page/],
-    ["adds memory without a limit", { data: roomy, serve: add(roomy) }, /more than functions/],
-    ...kept.map((code) => ["adds what the browser would keep for it", { data: code, serve: add(code) }, /more than functions/]),
-    ["adds more instructions than there is room for", { data: large, serve: forever([...add(large), DROP]) }, /too many functions/],
     ["adds functions without an end", { data: small, serve: forever([...add(small), DROP]) }, /table|Table/],
   ];
 

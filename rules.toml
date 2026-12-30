@@ -369,6 +369,13 @@ without = "matches!(e.state, EffectState::Running { .. }) && e.app_since().is_so
 test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
 
 [[rule]]
+rule = "What takes the system down each time doesn't begin again forever"
+file = "crates/harness/src/state.frde"
+code = "e.went_down >= WENT_DOWN_MOST"
+without = "false"
+test = "crates/sim/tests/long.frde what_takes_the_system_down_doesnt_begin_again_forever"
+
+[[rule]]
 rule = "What an app that is still working was given goes with a file that it may quote"
 file = "crates/harness/src/types.frde"
 code = "core::mem::replace(input, Input::Tick) != Input::Tick"

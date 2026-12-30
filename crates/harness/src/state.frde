@@ -204,6 +204,9 @@ const LABEL_TOLD: usize = 2000;
 /// What it says of an app that someone stopped, which didn't fail.
 pub const STOPPED_BY_YOU: &str = "you stopped it";
 pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
+/// An app that was working each of so many times that the system went down doesn't begin again by itself. Whatever it does, the system is there again then.
+const WENT_DOWN_MOST: u32 = 3;
+pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so it didn't begin again";
 /// From when on the person sees that an app is still working on something.
 pub const WORKING_MS: u64 = 1000;
 /// Apps that may work on something long at the same time. Each takes memory of its own.
@@ -445,6 +448,9 @@ pub struct Effect {
     pub state: EffectState,
     #[json(default)]
     pub requested_at: u64,
+    /// How often the system went down, without being told to, while an app worked on this.
+    #[json(default)]
+    pub went_down: u32,
     pub attempts: u32,
     /// The turn that waits for it, though an app asked for it.
     #[json(default)]
@@ -1452,7 +1458,7 @@ impl State {
                 self.updating |= matches!(effect, EffectKind::Update { .. });
                 let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
+                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, went_down: 0, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
                 // A script can read a file, erase it, and then use what it read.
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
@@ -1768,10 +1774,12 @@ impl State {
         let mut lost = Vec::new();
         let mut restarted = Vec::new();
         let now = self.now;
+        let told_to = self.effects.values().any(|e| matches!((&e.kind, e.state), (EffectKind::Power { .. } | EffectKind::Update { .. }, EffectState::Running { .. })));
         self.effects.retain(|id, e| {
             // Nobody could work on it while the machine was off.
             if matches!(e.kind, EffectKind::App { .. }) {
                 e.requested_at = now;
+                e.went_down += (!told_to && matches!(e.state, EffectState::Running { .. })) as u32;
             }
             if matches!(e.state, EffectState::Running { .. }) {
                 // The restart is the proof that it happened.
@@ -1944,6 +1952,12 @@ impl State {
             }
         }
         all
+    }
+
+    /// Apps that worked on the same thing each time that the system went down, which is more than bad luck.
+    pub(crate) fn suspects(&self) -> Vec<String> {
+        let its = self.effects.values().filter(|e| e.went_down >= WENT_DOWN_MOST);
+        its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
     }
 
     /// Those that this app waits for before it can begin, because no more can work on something long at once.
