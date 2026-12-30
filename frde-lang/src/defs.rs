@@ -572,7 +572,8 @@ pub fn read_all(sources: &[Source]) {
                     for part in std::path::Path::new(&*p.str()).components() {
                         match part { std::path::Component::ParentDir if to.file_name().is_some() => drop(to.pop()), part => to.push(part) }
                     }
-                    vec![(to, dir.clone())]
+                    let its_folder = to.parent().unwrap_or(&dir).to_path_buf();
+                    vec![(to, its_folder)]
                 }
                 None => {
                     let inside = dir.join(plain);
