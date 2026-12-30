@@ -1,4 +1,5 @@
 //! Finds out the types in a body, and what its names mean.
+use frde_lives::Whole;
 use crate::{
     ast::{self, BinOp, Expr, ExprKind, GArg, Lit, Name, PatKind, Stmt, L},
     defs::*,
@@ -52,6 +53,8 @@ pub struct Check<'a> {
     me: Option<Ty>,
     /// The lifetimes that can be named in it. Nobody looks at those in a number.
     lives: Option<&'static [Sym]>,
+    /// Which body this is of, if it has a name.
+    whole: Option<Whole>,
     locals: Vec<Local>,
     names: Vec<(Sym, u32, u32)>,
     labels: Vec<Label>,
@@ -126,6 +129,7 @@ pub fn check_fn(f: u32) -> Option<Checked> {
     let body = it.ast.body?;
     let mut c = Check::new(it.module, &s.generics, it.owner, s.preds.clone());
     c.lives = Some(&lives::sig(f).bounds.lives);
+    c.whole = Some(Whole::Fn(f));
     let at = it.name.span;
     let mut hidden = vec![];
     // What it hides is found out like any other type that isn't written.
@@ -173,6 +177,7 @@ pub fn check_const(n: u32) -> Option<Checked> {
     };
     let mut c = Check::new(it.module, &it.generics, it.owner, env);
     c.lives = Some(lives::owner_lives(it.owner));
+    c.whole = Some(Whole::Const(n));
     let ty = c.cx.normal(const_ty(n), it.name.span);
     c.ret = ty;
     let body = c.coerce_to(it.ast.value?.expr, ty);
@@ -197,6 +202,7 @@ impl<'a> Check<'a> {
         let me = Scope::of(module, generics, owner).me;
         Check {
             cx, module, generics, owner, me, lives: None,
+            whole: None,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
             ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0), sizes: vec![], ints: vec![],
         }
@@ -2314,7 +2320,7 @@ impl<'a> Check<'a> {
             }
         }
         let params = params.filter(|p| p.len() == c.params.len());
-        let id = CLOSURES.add(Closure { at, sig: OnceLock::new(), kind: OnceLock::new(), holds: OnceLock::new() });
+        let id = CLOSURES.add(Closure { at, of: self.whole, sig: OnceLock::new(), kind: OnceLock::new(), holds: OnceLock::new() });
         self.closures.push(ClosureBody { id, params: vec![], ret: Ty::unit(), said: vec![], body: self.unit(at), moves: c.moves, around: self.in_closure, span: at });
         let n = self.closures.len();
         let around = std::mem::replace(&mut self.in_closure, n as u32);
