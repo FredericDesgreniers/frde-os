@@ -7,7 +7,6 @@ crates/json/
 crates/kernel/
 crates/layout/
 crates/link/
-crates/log/
 crates/map/
 crates/net/
 crates/picture/
