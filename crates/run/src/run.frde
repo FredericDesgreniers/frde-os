@@ -1,0 +1,1007 @@
+//! What the code of an app works with while it runs: its values, what there is to do with them, and how much of all that
+//! there may be. The code itself comes from `compile`, and asks for what is here through `enter`.
+//!
+//! A machine lives for one input. What nobody can reach any more is cleared away while it runs.
+use crate::{
+    heap::{Cell, Value, S},
+    lib_calls::{fixed, is_native},
+    load::Code,
+};
+use fos_app::Host;
+use std::rc::Rc;
+
+/// How many values can be on the stack: what functions were given, their variables, and what they are working on.
+const STACK: usize = 1 << 16;
+/// How much of the processor's own stack functions may take. Each says about how much it needs, which is more than it does.
+const ROOM: i64 = 1 << 20;
+/// Bytes that an app may hold at once.
+const MAX_HELD: usize = 64 << 20;
+/// After so many new bytes, it's time to look for what can go.
+const CLEAN: usize = 16 << 20;
+/// Bytes that can be there before anyone had the chance to look: built-in functions don't stop for that.
+const MAX_ALLOC: usize = 192 << 20;
+pub const MAX_LIST: usize = 100_000;
+pub const MAX_STR: usize = 8 << 20;
+
+pub enum Error {
+    /// Something the app can catch.
+    Thrown(Value, u32),
+    /// Over a limit. Nothing catches this.
+    Stop(String, u32),
+}
+pub type Res<T> = core::result::Result<T, Error>;
+
+/// What the code reads and writes itself, at the places that `enter` has.
+#[repr(C)]
+pub struct Shared {
+    /// Steps until someone has to look, which may be sooner than all of them.
+    pub steps: i64,
+    pub line: u32,
+    /// Where the stack of values ends.
+    pub end: usize,
+    /// What is left of the processor's stack.
+    pub room: i64,
+    pub cells: usize,
+    pub globals: usize,
+    /// The variables around the function that starts now.
+    pub scope: u64,
+    /// Cells before this one were there before the input.
+    pub old: u64,
+    /// And scopes before this one are gone after it.
+    pub old_scopes: u64,
+    /// `view()` is running, which only looks.
+    pub looking: u64,
+    /// A variable at the top level was changed.
+    pub changed: u64,
+}
+
+#[repr(C)]
+pub struct Machine<'h> {
+    pub c: Shared,
+    pub code: Rc<Code>,
+    cells: Vec<Cell>,
+    /// The first cell that is free, or 0.
+    free: u32,
+    pub globals: Vec<Value>,
+    stack: Vec<Value>,
+    /// The first place that isn't in use while something built in runs.
+    pub top: *mut Value,
+    /// What built-in functions still need while the code of the app runs for them.
+    pub roots: Vec<Value>,
+    /// What went wrong, until someone takes it.
+    pub wrong: Option<Error>,
+    /// How many texts there were before this machine.
+    texts: usize,
+    /// Steps that were taken out of `c.steps`, so that someone looks sooner.
+    kept: i64,
+    granted: u64,
+    /// Steps taken before the last refill.
+    spent: u64,
+    /// Bytes that are held, as far as that's known, and how many it can be until the next look.
+    held: usize,
+    clean_at: usize,
+    /// Bytes that were ever asked for.
+    allocated: usize,
+    pub random: u64,
+    /// Commands the app gave during this call.
+    pub commands: Vec<fos_json::Value>,
+    /// And how many it may give.
+    pub most_commands: usize,
+    pub given: usize,
+    /// What it printed, for whoever is trying it out.
+    pub printed: String,
+    pub host: &'h dyn Host,
+    /// For each cell that was there before this input, whether it changed.
+    pub touched: Vec<bool>,
+}
+
+/// A text that is being put together. It's paid for before it grows, and never
+/// gets longer than a text may be, so nothing can build a huge one by mistake.
+#[derive(Default)]
+pub struct Text(String);
+impl Text {
+    pub fn add(&mut self, m: &mut Machine, s: &str) -> Res<()> {
+        if self.0.len() + s.len() > MAX_STR {
+            return m.stop("that text is too long");
+        }
+        m.charge(s.len())?;
+        self.0.push_str(s);
+        Ok(())
+    }
+    /// The same, for any value.
+    pub fn write(&mut self, m: &mut Machine, v: &Value) -> Res<()> {
+        let s = m.text(v)?;
+        self.add(m, &s)
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn done(self) -> Value {
+        Value::Str(self.0.into())
+    }
+}
+impl core::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How the language writes a number.
+pub fn number(n: f64) -> String {
+    if n.is_nan() {
+        "NaN".into()
+    } else if n.is_infinite() {
+        if n > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+    } else if n == 0.0 {
+        "0".into()
+    } else if !(1e-6..1e21).contains(&n.abs()) {
+        let s = format!("{n:e}");
+        if s.contains("e-") { s } else { s.replace('e', "e+") }
+    } else {
+        format!("{n}")
+    }
+}
+
+pub fn int32(n: f64) -> i32 {
+    if !n.is_finite() {
+        return 0;
+    }
+    let m = libm::fmod(libm::trunc(n), 4294967296.0);
+    (if m < 0.0 { m + 4294967296.0 } else { m }) as u32 as i32
+}
+
+impl Drop for Machine<'_> {
+    fn drop(&mut self) {
+        self.host.spent(self.spent + self.granted - self.left());
+        // Nothing of it is marked, so all of it goes.
+        S::sweep(self.texts);
+    }
+}
+
+impl<'h> Machine<'h> {
+    pub fn new(code: Rc<Code>, host: &'h dyn Host, random: u64) -> Box<Self> {
+        let mut stack = Vec::with_capacity(STACK);
+        let start: *mut Value = stack.as_mut_ptr();
+        let globals = vec![Value::Unset; code.source.globals.len()];
+        let mut m = Box::new(Machine {
+            c: Shared {
+                steps: 0,
+                line: 0,
+                // What someone builds in puts there has room after it.
+                end: start as usize + (STACK - 64) * size_of::<Value>(),
+                room: ROOM,
+                cells: 0,
+                globals: globals.as_ptr() as usize,
+                scope: 0,
+                old: 0,
+                old_scopes: 0,
+                looking: 0,
+                changed: 0,
+            },
+            code,
+            // No scope has the number 0, so that it can say that there is none.
+            cells: vec![Cell::Free(0)],
+            free: 0,
+            globals,
+            stack,
+            top: start,
+            roots: vec![],
+            wrong: None,
+            texts: S::made(),
+            kept: 0,
+            granted: 0,
+            spent: 0,
+            held: 0,
+            clean_at: CLEAN,
+            allocated: 0,
+            random,
+            commands: vec![],
+            most_commands: 20,
+            given: 0,
+            printed: String::new(),
+            host,
+            touched: vec![],
+        });
+        m.c.cells = m.cells.as_ptr() as usize;
+        m
+    }
+
+    fn left(&self) -> u64 {
+        (self.c.steps + self.kept).max(0) as u64
+    }
+    /// Steps for the next part of the work.
+    pub fn refill(&mut self, steps: u64) {
+        self.spent += self.granted - self.left();
+        (self.c.steps, self.kept, self.granted) = (steps as i64, 0, steps);
+    }
+
+    /// Everything that exists now was there before the input.
+    pub fn settle(&mut self) {
+        self.touched = vec![false; self.cells.len()];
+        self.c.old = self.cells.len() as u64;
+        self.c.old_scopes = self.c.old;
+        self.c.changed = 0;
+        self.allocated = 0;
+        self.unsay();
+        self.printed.clear();
+    }
+
+    /// As if no command had been given.
+    pub fn unsay(&mut self) {
+        self.commands.clear();
+        self.given = 0;
+    }
+
+    /// `view()` is done, and what it left behind is only good for this input.
+    pub fn looked(&mut self) {
+        self.c.looking = 0;
+        self.c.old_scopes = self.cells.len() as u64;
+    }
+
+    pub fn changed(&self) -> bool {
+        self.c.changed != 0 || self.touched.contains(&true)
+    }
+
+    pub fn only_looks<T>(&mut self) -> Res<T> {
+        self.throw("view() only shows things, so it can't change them. Do that in tick, key, event or a button's action, or work on a copy, as in [...list].sort()")
+    }
+    /// Something in this cell is about to change.
+    fn touch(&mut self, i: u32) -> Res<()> {
+        if (i as usize) < self.touched.len() {
+            if self.c.looking != 0 {
+                return self.only_looks();
+            }
+            self.touched[i as usize] = true;
+        }
+        Ok(())
+    }
+
+    /// The top-level variables in order: name, value, and whether it's constant.
+    pub fn globals(&self) -> Vec<(Rc<str>, Value, bool)> {
+        let all = self.code.source.globals.iter().zip(&self.globals);
+        all.map(|(g, v)| (g.name.clone(), if let Value::Unset = v { Value::Undefined } else { *v }, g.constant)).collect()
+    }
+    pub fn set_global(&mut self, n: usize, v: Value) {
+        self.globals[n] = v;
+    }
+    pub fn global(&mut self, name: &str) -> Option<Value> {
+        let n = *self.code.places.get(name)?;
+        Some(self.globals[n as usize]).filter(|v| !matches!(v, Value::Unset))
+    }
+
+    // What is still in use.
+
+    /// The code stops here whenever its steps are up. `top` is where the part of the stack that is in use ends.
+    pub fn pause(&mut self, top: *mut Value) -> Res<()> {
+        self.c.steps += core::mem::take(&mut self.kept);
+        if self.c.steps < 0 {
+            self.c.steps = 0;
+            return self.stop("this took too long: do less work at once, or check for an endless loop");
+        }
+        if self.held > self.clean_at || cfg!(feature = "clean") {
+            self.clean(top);
+            if self.held > MAX_HELD {
+                return self.stop("this used too much memory");
+            }
+        }
+        if cfg!(feature = "clean") {
+            self.look_soon();
+        }
+        Ok(())
+    }
+    /// Makes the code stop at the next place where it can.
+    fn look_soon(&mut self) {
+        self.kept += self.c.steps;
+        self.c.steps = 0;
+    }
+
+    /// Finds everything that can still be reached, and gives back the rest.
+    fn clean(&mut self, top: *mut Value) {
+        let start: *const Value = self.stack.as_ptr();
+        // SAFETY: the code fills each place on the stack before it counts as in use, from the start up to here.
+        let stack = unsafe { core::slice::from_raw_parts(start, top.cast_const().offset_from(start) as usize) };
+        let old = self.c.old.max(self.c.old_scopes) as usize;
+        let mut seen = vec![false; self.cells.len()];
+        let mut left: Vec<u32> = (0..old as u32).collect();
+        seen[..old].fill(true);
+        let mut reach = |v: &Value, left: &mut Vec<u32>| match v {
+            Value::Str(s) => s.mark(),
+            v => {
+                if let Some(i) = v.cell() {
+                    if !core::mem::replace(&mut seen[i as usize], true) {
+                        left.push(i);
+                    }
+                }
+            }
+        };
+        let wrong = if let Some(Error::Thrown(v, _)) = &self.wrong { Some(v) } else { None };
+        stack.iter().chain(&self.globals).chain(&self.roots).chain(wrong).for_each(|v| reach(v, &mut left));
+        reach(&Value::Scope(self.c.scope as u32), &mut left);
+        while let Some(i) = left.pop() {
+            match &self.cells[i as usize] {
+                Cell::Object(all) => all.iter().for_each(|(k, v)| {
+                    k.mark();
+                    reach(v, &mut left);
+                }),
+                Cell::Array(all) => all.iter().for_each(|v| reach(v, &mut left)),
+                Cell::Table { entries, .. } => entries.iter().for_each(|(k, v)| {
+                    reach(k, &mut left);
+                    reach(v, &mut left);
+                }),
+                Cell::Scope { vars, parent } => {
+                    vars.iter().for_each(|v| reach(v, &mut left));
+                    reach(&Value::Scope(*parent), &mut left);
+                }
+                Cell::Function { scope, this, .. } => {
+                    reach(&Value::Scope(*scope), &mut left);
+                    reach(this, &mut left);
+                }
+                Cell::Free(_) => {}
+            }
+        }
+        self.free = 0;
+        let mut held = 0;
+        for i in (1..self.cells.len()).rev() {
+            if !seen[i] {
+                self.cells[i] = Cell::Free(self.free);
+                self.free = i as u32;
+            } else {
+                held += weight(&self.cells[i]);
+            }
+        }
+        self.held = held + S::sweep(self.texts);
+        self.clean_at = self.held + CLEAN.max(self.held / 2);
+    }
+
+    pub fn stop<T>(&self, why: &str) -> Res<T> {
+        Err(Error::Stop(why.into(), self.c.line))
+    }
+
+    pub fn throw<T>(&mut self, why: &str) -> Res<T> {
+        // It may have a long name in it, and finding the words takes a while.
+        self.charge(why.len())?;
+        self.work(10)?;
+        let message = Value::Str(why.into());
+        let e = self.alloc(Cell::Object(vec![("name".into(), Value::Str("Error".into())), ("message".into(), message)]))?;
+        Err(Error::Thrown(Value::Object(e), self.c.line))
+    }
+
+    /// Count work, so that built-ins on large values cost what they should.
+    pub fn work(&mut self, n: usize) -> Res<()> {
+        if self.c.steps + self.kept < n as i64 {
+            (self.c.steps, self.kept) = (0, 0);
+            return self.stop("this took too long: do less work at once, or check for an endless loop");
+        }
+        self.c.steps -= n as i64;
+        Ok(())
+    }
+
+    pub fn charge(&mut self, bytes: usize) -> Res<()> {
+        self.hold(bytes)?;
+        self.work(bytes / 64)
+    }
+
+    /// Count memory for which the work is paid elsewhere.
+    pub fn hold(&mut self, bytes: usize) -> Res<()> {
+        self.allocated += bytes;
+        self.held += bytes;
+        if self.held > self.clean_at {
+            if self.held > MAX_ALLOC {
+                return self.stop("this used too much memory");
+            }
+            self.look_soon();
+        }
+        Ok(())
+    }
+
+    /// How much memory was counted so far.
+    pub fn held(&self) -> usize {
+        self.allocated
+    }
+
+    pub fn alloc(&mut self, c: Cell) -> Res<u32> {
+        self.charge(weight(&c))?;
+        if let Cell::Free(next) = self.cells[self.free as usize] {
+            if self.free > 0 {
+                let i = core::mem::replace(&mut self.free, next);
+                self.cells[i as usize] = c;
+                return Ok(i);
+            }
+        }
+        self.cells.push(c);
+        self.c.cells = self.cells.as_ptr() as usize;
+        Ok(self.cells.len() as u32 - 1)
+    }
+    pub fn delete(&mut self, of: &Value, key: &Value) -> Res<()> {
+        let name = self.text(key)?;
+        match of {
+            Value::Object(i) => self.delete_prop(*i, &name)?,
+            Value::Array(i) => {
+                let list = self.list_mut(*i)?;
+                if let Some(v) = name.parse::<usize>().ok().and_then(|n| list.get_mut(n)) {
+                    *v = Value::Undefined;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    pub fn cell(&self, i: u32) -> &Cell {
+        &self.cells[i as usize]
+    }
+    /// How many there are, with those that are free.
+    pub fn cells(&self) -> usize {
+        self.cells.len()
+    }
+
+    // Values.
+
+    pub fn string(&mut self, s: &str) -> Res<Value> {
+        self.charge(s.len())?;
+        if s.len() > MAX_STR {
+            return self.stop("that text is too long");
+        }
+        Ok(Value::Str(s.into()))
+    }
+    pub fn array(&mut self, a: Vec<Value>) -> Res<Value> {
+        if a.len() > MAX_LIST {
+            return self.stop("that list is too long");
+        }
+        Ok(Value::Array(self.alloc(Cell::Array(a))?))
+    }
+    pub fn object(&mut self, props: Vec<(S, Value)>) -> Res<Value> {
+        Ok(Value::Object(self.alloc(Cell::Object(props))?))
+    }
+    pub fn list(&self, i: u32) -> &Vec<Value> {
+        match &self.cells[i as usize] {
+            Cell::Array(a) => a,
+            _ => unreachable!(),
+        }
+    }
+    /// A copy of a list, for code that may change the list while it's used.
+    pub fn copy_list(&mut self, i: u32) -> Res<Vec<Value>> {
+        self.charge(self.list(i).len() * 32)?;
+        Ok(self.list(i).to_vec())
+    }
+    pub fn copy_props(&mut self, i: u32) -> Res<Vec<(S, Value)>> {
+        self.charge(self.props(i).len() * 48)?;
+        Ok(self.props(i).to_vec())
+    }
+    pub fn copy_table(&mut self, i: u32) -> Res<(bool, Vec<(Value, Value)>)> {
+        let len = self.table(i).1.len();
+        self.charge(len * 64)?;
+        let (set, entries) = self.table(i);
+        Ok((set, entries.clone()))
+    }
+    pub fn list_mut(&mut self, i: u32) -> Res<&mut Vec<Value>> {
+        self.touch(i)?;
+        match &mut self.cells[i as usize] {
+            Cell::Array(a) => Ok(a),
+            _ => unreachable!(),
+        }
+    }
+    pub fn props(&self, i: u32) -> &Vec<(S, Value)> {
+        match &self.cells[i as usize] {
+            Cell::Object(p) => p,
+            _ => unreachable!(),
+        }
+    }
+    pub fn props_mut(&mut self, i: u32) -> Res<&mut Vec<(S, Value)>> {
+        self.touch(i)?;
+        match &mut self.cells[i as usize] {
+            Cell::Object(p) => Ok(p),
+            _ => unreachable!(),
+        }
+    }
+    pub fn table(&mut self, i: u32) -> (bool, &mut Vec<(Value, Value)>) {
+        match &mut self.cells[i as usize] {
+            Cell::Table { set, entries } => (*set, entries),
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn table_mut(&mut self, i: u32) -> Res<&mut Vec<(Value, Value)>> {
+        self.touch(i)?;
+        Ok(self.table(i).1)
+    }
+
+    /// Where a property is.
+    pub fn place_of(&mut self, i: u32, name: &str) -> Res<Option<usize>> {
+        let props = self.props(i);
+        // Long names of the same length may differ only at the end.
+        let long = name.len() / 64;
+        let alike = if long > 0 { props.iter().filter(|(k, _)| k.len() == name.len()).count() } else { 0 };
+        self.work(self.props(i).len() / 16 + alike * long)?;
+        Ok(self.props(i).iter().position(|(k, _)| **k == *name))
+    }
+
+    pub fn prop(&mut self, i: u32, name: &str) -> Res<Option<Value>> {
+        let at = self.place_of(i, name)?;
+        Ok(at.map(|at| self.props(i)[at].1.clone()))
+    }
+
+    pub fn set_prop(&mut self, i: u32, name: S, v: Value) -> Res<()> {
+        let at = self.place_of(i, &name)?;
+        if at.is_none() {
+            self.charge(48)?;
+        }
+        let props = self.props_mut(i)?;
+        match at {
+            Some(at) => props[at].1 = v,
+            None => props.push((name, v)),
+        }
+        Ok(())
+    }
+
+    pub fn delete_prop(&mut self, i: u32, name: &str) -> Res<()> {
+        // Also moves the ones after it.
+        self.work(self.props(i).len() / 16)?;
+        let at = self.place_of(i, name)?;
+        let props = self.props_mut(i)?;
+        if let Some(at) = at {
+            props.remove(at);
+        }
+        Ok(())
+    }
+
+    pub fn truthy(v: &Value) -> bool {
+        match v {
+            Value::Undefined | Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::Num(n) => *n != 0.0 && !n.is_nan(),
+            Value::Str(s) => !s.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// The number that this is. Reading it from a text is paid for, by how long it is.
+    pub fn num(&mut self, v: &Value) -> Res<f64> {
+        Ok(match v {
+            Value::Num(n) | Value::Date(n) => *n,
+            Value::Bool(b) => *b as u8 as f64,
+            Value::Null => 0.0,
+            Value::Str(s) => {
+                // Nobody writes a longer number, and reading one takes a while.
+                if s.len() > 400 {
+                    return Ok(f64::NAN);
+                }
+                self.work(s.len() / 8)?;
+                let s = s.trim();
+                if let Some(h) = s.strip_prefix("0x") {
+                    return Ok(u64::from_str_radix(h, 16).map_or(f64::NAN, |n| n as f64));
+                }
+                if s.is_empty() {
+                    0.0
+                } else if s.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c)) && !s.contains("inf") && !s.contains("nan") {
+                    s.parse().unwrap_or(f64::NAN)
+                } else {
+                    f64::NAN
+                }
+            }
+            _ => f64::NAN,
+        })
+    }
+
+    pub fn text(&mut self, v: &Value) -> Res<S> {
+        if let Value::Str(s) = v {
+            return Ok(s.clone());
+        }
+        let mut out = Text::default();
+        self.write(v, &mut out, 0)?;
+        // Whoever asked goes over it, as with one that was a text before.
+        self.work(out.0.len() / 16)?;
+        Ok(out.0.into())
+    }
+
+    fn write(&mut self, v: &Value, out: &mut Text, depth: u32) -> Res<()> {
+        self.work(1)?;
+        match v {
+            Value::Undefined | Value::Unset | Value::Scope(_) => out.add(self, "undefined")?,
+            Value::Null => out.add(self, "null")?,
+            Value::Bool(b) => out.add(self, if *b { "true" } else { "false" })?,
+            Value::Num(n) => {
+                self.work(3)?;
+                out.add(self, &number(*n))?;
+            }
+            Value::Str(s) => out.add(self, s)?,
+            Value::Array(i) => {
+                if depth > 20 {
+                    return self.throw("this list contains itself");
+                }
+                for (n, v) in self.copy_list(*i)?.iter().enumerate() {
+                    if n > 0 {
+                        out.add(self, ",")?;
+                    }
+                    if !matches!(v, Value::Undefined | Value::Null) {
+                        self.write(v, out, depth + 1)?;
+                    }
+                }
+            }
+            Value::Object(i) => match (self.prop(*i, "name")?, self.prop(*i, "message")?) {
+                (Some(Value::Str(n)), Some(Value::Str(m))) if *n == *"Error" => {
+                    out.add(self, "Error: ")?;
+                    out.add(self, &m)?
+                }
+                _ => out.add(self, "[object Object]")?,
+            },
+            Value::Table(_) => out.add(self, "[object]")?,
+            Value::Date(t) => out.add(self, &crate::lib_calls::iso(*t))?,
+            Value::Function(_) | Value::Native(_) => out.add(self, "[function]")?,
+        }
+        Ok(())
+    }
+
+    /// The same, counting what it takes to compare a long text.
+    pub fn equal(&mut self, a: &Value, b: &Value) -> Res<bool> {
+        self.comparing(a, 1)?;
+        Ok(Self::same(a, b))
+    }
+    /// Pays for comparing this with so many others.
+    pub fn comparing(&mut self, a: &Value, times: usize) -> Res<()> {
+        match a {
+            Value::Str(s) => self.work(s.len() / 64 * times),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Num(a), Value::Num(b)) | (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Object(a), Value::Object(b))
+            | (Value::Array(a), Value::Array(b))
+            | (Value::Function(a), Value::Function(b))
+            | (Value::Table(a), Value::Table(b)) => a == b,
+            (Value::Native(a), Value::Native(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn loosely(&mut self, a: &Value, b: &Value) -> Res<bool> {
+        use Value::*;
+        Ok(match (a, b) {
+            (Undefined | Null, Undefined | Null) => true,
+            (Undefined | Null, _) | (_, Undefined | Null) => false,
+            (Num(_) | Bool(_), Num(_) | Bool(_) | Str(_)) | (Str(_), Num(_) | Bool(_)) => self.num(a)? == self.num(b)?,
+            (Array(_) | Object(_), Str(_) | Num(_)) | (Str(_) | Num(_), Array(_) | Object(_)) => {
+                let (a, b) = (Value::Str(self.text(a)?), Value::Str(self.text(b)?));
+                self.equal(&a, &b)?
+            }
+            _ => self.equal(a, b)?,
+        })
+    }
+
+    pub fn kind(v: &Value) -> &'static str {
+        match v {
+            Value::Undefined => "undefined",
+            Value::Bool(_) => "boolean",
+            Value::Num(_) => "number",
+            Value::Str(_) => "string",
+            Value::Function(_) => "function",
+            Value::Native(n) if n.contains('.') || n.starts_with(char::is_lowercase) => "function",
+            _ => "object",
+        }
+    }
+
+    /// Everything `for … of` and `...` go through.
+    pub fn items(&mut self, v: &Value) -> Res<Vec<Value>> {
+        Ok(match v {
+            Value::Array(i) => {
+                self.work(self.list(*i).len())?;
+                self.copy_list(*i)?
+            }
+            Value::Str(s) => {
+                self.charge(s.len() * 32)?;
+                self.work(s.len())?;
+                s.chars().map(letter).collect()
+            }
+            Value::Table(i) => {
+                let (set, entries) = self.copy_table(*i)?;
+                self.work(entries.len())?;
+                if set {
+                    entries.into_iter().map(|(k, _)| k).collect()
+                } else {
+                    entries.into_iter().map(|(k, v)| self.array(vec![k, v])).collect::<Res<_>>()?
+                }
+            }
+            other => {
+                let what = Self::kind(other);
+                return self.throw(&format!("this is {what}, not a list"));
+            }
+        })
+    }
+
+    pub fn keys(&mut self, v: &Value) -> Res<Vec<Value>> {
+        let len = match v {
+            Value::Object(i) => self.props(*i).len(),
+            Value::Array(i) => self.list(*i).len(),
+            Value::Undefined | Value::Null => return self.throw("there is no object here"),
+            _ => 0,
+        };
+        self.charge(len * 40)?;
+        self.work(len)?;
+        Ok(match v {
+            Value::Object(i) => self.props(*i).iter().map(|(k, _)| Value::Str(k.clone())).collect(),
+            _ => (0..len).map(|n| Value::Str(format!("{n}").into())).collect(),
+        })
+    }
+
+    pub fn get(&mut self, of: &Value, key: &Value) -> Res<Value> {
+        if let (Value::Array(i), Value::Num(n)) = (of, key) {
+            let at = *n as usize;
+            return Ok(if at as f64 == *n { self.list(*i).get(at).cloned().unwrap_or(Value::Undefined) } else { Value::Undefined });
+        }
+        let name = self.text(key)?;
+        self.work(name.len() / 16)?;
+        let index = || name.parse::<usize>().ok();
+        Ok(match of {
+            Value::Object(i) => {
+                self.prop(*i, &name)?.unwrap_or(Value::Undefined)
+            }
+            Value::Array(i) if *name == *"length" => Value::Num(self.list(*i).len() as f64),
+            Value::Array(i) => index().and_then(|n| self.list(*i).get(n).cloned()).unwrap_or(Value::Undefined),
+            Value::Str(s) if *name == *"length" => {
+                self.work(s.len() / 64)?;
+                Value::Num(if s.is_ascii() { s.len() } else { s.chars().count() } as f64)
+            }
+            Value::Str(s) => match index() {
+                Some(n) => {
+                    self.work(s.len() / 64)?;
+                    let c = if s.is_ascii() { s.as_bytes().get(n).map(|b| *b as char) } else { s.chars().nth(n) };
+                    c.map_or(Value::Undefined, letter)
+                }
+                None => Value::Undefined,
+            },
+            Value::Table(i) if *name == *"size" => Value::Num(self.table(*i).1.len() as f64),
+            Value::Native(group) => match fixed(group, &name) {
+                Some(n) => Value::Num(n),
+                None => is_native(group, &name).map_or(Value::Undefined, Value::Native),
+            },
+            Value::Undefined | Value::Null => {
+                let what = if matches!(of, Value::Null) { "null" } else { "undefined" };
+                return self.throw(&format!("can't read {name} of {what}"));
+            }
+            _ => Value::Undefined,
+        })
+    }
+
+    pub fn set(&mut self, of: &Value, key: &Value, v: Value) -> Res<()> {
+        match of {
+            Value::Array(i) => {
+                let n = match key {
+                    Value::Num(n) => *n,
+                    Value::Str(s) if **s == *"length" => {
+                        let len = self.num(&v)?.clamp(0.0, MAX_LIST as f64) as usize;
+                        self.charge(len * 32)?;
+                        self.list_mut(*i)?.resize(len, Value::Undefined);
+                        return Ok(());
+                    }
+                    k => self.num(k)?,
+                };
+                if n < 0.0 || libm::floor(n) != n || n >= MAX_LIST as f64 {
+                    let n = number(n);
+                    return self.throw(&format!("a list has no place {n}"));
+                }
+                let (n, len) = (n as usize, self.list(*i).len());
+                if n >= len {
+                    self.charge((n + 1 - len) * 32)?;
+                    self.list_mut(*i)?.resize(n + 1, Value::Undefined);
+                }
+                self.list_mut(*i)?[n] = v;
+                Ok(())
+            }
+            Value::Object(i) => {
+                let name = self.text(key)?;
+                self.set_prop(*i, name, v)
+            }
+            other => {
+                let (what, name) = (Self::kind(other), self.text(key)?);
+                self.throw(&format!("can't set {name} of {what}"))
+            }
+        }
+    }
+
+    /// Texts and numbers that follow each other are one text, and what is left of `cond && x` is nothing.
+    pub fn put_inside(&mut self, v: Value, flat: bool, out: &mut Vec<Value>, text: &mut Text) -> Res<()> {
+        self.work(1)?;
+        match v {
+            Value::Null | Value::Undefined | Value::Bool(_) => {}
+            Value::Str(_) | Value::Num(_) => text.write(self, &v)?,
+            Value::Array(i) if flat => {
+                for v in self.copy_list(i)? {
+                    self.deeper(|m| m.put_inside(v, flat, out, text))?;
+                }
+            }
+            v => {
+                said(out, text, flat);
+                out.push(v);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn binary(&mut self, op: &str, a: &Value, b: &Value) -> Res<Value> {
+        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+            let (x, y) = (*x, *y);
+            match op {
+                "+" => return Ok(Value::Num(x + y)),
+                "<" => return Ok(Value::Bool(x < y)),
+                ">" => return Ok(Value::Bool(x > y)),
+                "<=" => return Ok(Value::Bool(x <= y)),
+                ">=" => return Ok(Value::Bool(x >= y)),
+                _ => {}
+            }
+        }
+        Ok(match op {
+            "===" => Value::Bool(self.equal(a, b)?),
+            "!==" => Value::Bool(!self.equal(a, b)?),
+            "==" => Value::Bool(self.loosely(a, b)?),
+            "!=" => Value::Bool(!self.loosely(a, b)?),
+            "+" => {
+                let simple = |v: &Value| matches!(v, Value::Num(_) | Value::Bool(_) | Value::Null | Value::Undefined);
+                if simple(a) && simple(b) {
+                    return Ok(Value::Num(self.num(a)? + self.num(b)?));
+                }
+                let mut out = Text::default();
+                out.write(self, a)?;
+                out.write(self, b)?;
+                out.done()
+            }
+            "<" | ">" | "<=" | ">=" => {
+                self.comparing(a, 1)?;
+                let order = match (a, b) {
+                    (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
+                    _ => self.num(a)?.partial_cmp(&self.num(b)?),
+                };
+                Value::Bool(order.is_some_and(|o| match op {
+                    "<" => o.is_lt(),
+                    ">" => o.is_gt(),
+                    "<=" => o.is_le(),
+                    _ => o.is_ge(),
+                }))
+            }
+            "in" => match b {
+                Value::Object(i) => {
+                    let k = self.text(a)?;
+                    Value::Bool(self.prop(*i, &k)?.is_some())
+                }
+                Value::Array(i) => {
+                    let n = self.num(a)?;
+                    Value::Bool((n as usize) < self.list(*i).len() && n >= 0.0)
+                }
+                _ => return self.throw("`in` needs an object"),
+            },
+            "instanceof" => Value::Bool(matches!(
+                (a, b),
+                (Value::Array(_), Value::Native(&"Array")) | (Value::Date(_), Value::Native(&"Date"))
+            )),
+            _ => {
+                let (x, y) = (self.num(a)?, self.num(b)?);
+                let (i, j) = (int32(x), int32(y));
+                Value::Num(match op {
+                    "-" => x - y,
+                    "*" => x * y,
+                    "/" => x / y,
+                    "%" => libm::fmod(x, y),
+                    "**" => libm::pow(x, y),
+                    "&" => (i & j) as f64,
+                    "|" => (i | j) as f64,
+                    "^" => (i ^ j) as f64,
+                    "<<" => i.wrapping_shl(j as u32) as f64,
+                    ">>" => i.wrapping_shr(j as u32) as f64,
+                    ">>>" => (i as u32).wrapping_shr(j as u32) as f64,
+                    _ => unreachable!(),
+                })
+            }
+        })
+    }
+
+
+    /// Calls a function of the app, or one that is built in.
+    pub fn call(&mut self, f: &Value, args: &[Value], this: Option<Value>) -> Res<Value> {
+        let at = self.top;
+        if at as usize + args.len() * size_of::<Value>() > self.c.end {
+            return self.too_deep();
+        }
+        // SAFETY: there is room for all of them, and nobody uses what comes after `top`.
+        unsafe {
+            at.write(this.unwrap_or(Value::Undefined));
+            args.iter().enumerate().for_each(|(n, v)| at.add(1 + n).write(*v));
+        }
+        let line = self.c.line;
+        self.call_at(f, at, args.len())?;
+        self.c.line = line;
+        // SAFETY: that's where it leaves what it returns.
+        Ok(unsafe { at.read() })
+    }
+    /// The same, with `this` and what it's given on the stack already. What it returns comes where `this` was.
+    pub fn call_at(&mut self, f: &Value, at: *mut Value, count: usize) -> Res<()> {
+        let i = match f {
+            Value::Function(i) => *i,
+            Value::Native(name) => {
+                let name: &'static str = name;
+                return self.built_in(at, count, |m, _, args| m.native(name, args));
+            }
+            _ => return self.throw("this isn't a function"),
+        };
+        let Cell::Function { code, scope, this } = self.cells[i as usize] else { unreachable!() };
+        if self.code.source.arrows[code as usize] {
+            // SAFETY: whoever calls this put `this` there.
+            unsafe { at.write(this) };
+        }
+        self.c.scope = scope as u64;
+        // Those that are built in and call each other need some too.
+        self.c.room -= 4096;
+        let went = self.code.clone().enter(code, self, at, count);
+        self.c.room += 4096;
+        match went {
+            0 => Ok(()),
+            _ => Err(self.wrong.take().unwrap_or_else(|| unreachable!("it says what went wrong"))),
+        }
+    }
+    /// Runs something built in with what is on the stack. What it still needs is in `roots` until it's done.
+    pub fn built_in(&mut self, at: *mut Value, count: usize, f: impl FnOnce(&mut Self, Value, &[Value]) -> Res<Value>) -> Res<()> {
+        let (top, roots) = (self.top, self.roots.len());
+        // SAFETY: that's where they are, and only what comes after them is used while this runs.
+        let (this, args) = unsafe { (at.read(), core::slice::from_raw_parts(at.add(1), count)) };
+        self.top = at.wrapping_add(1 + count);
+        let out = f(self, this, args);
+        self.top = top;
+        self.roots.truncate(roots);
+        // SAFETY: the same place.
+        unsafe { at.write(out?) };
+        Ok(())
+    }
+    /// For what goes into itself: it takes a part of the processor's stack each time.
+    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        const EACH: i64 = 1024;
+        if self.c.room < EACH {
+            return self.too_deep();
+        }
+        self.c.room -= EACH;
+        let out = f(self);
+        self.c.room += EACH;
+        out
+    }
+    pub fn too_deep<T>(&mut self) -> Res<T> {
+        self.stop("functions call each other too deeply")
+    }
+    /// Runs the code at the top level, which makes its variables.
+    pub fn program(&mut self) -> Res<()> {
+        for part in 0..self.code.source.parts {
+            let at = self.top;
+            // SAFETY: nothing runs, so all of the stack is free.
+            unsafe { at.write(Value::Undefined) };
+            if self.code.clone().enter(part as u32, self, at, 0) != 0 {
+                return Err(self.wrong.take().unwrap_or_else(|| unreachable!("it says what went wrong")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// About how many bytes this takes.
+fn weight(c: &Cell) -> usize {
+    64 + match c {
+        Cell::Object(p) => p.len() * 48,
+        Cell::Array(a) => a.len() * 32,
+        Cell::Table { entries, .. } => entries.len() * 64,
+        Cell::Scope { vars, .. } => vars.len() * 32,
+        _ => 0,
+    }
+}
+/// Between components, room is only there to line up the code. In a text it's part of it.
+pub fn said(out: &mut Vec<Value>, text: &mut Text, all: bool) {
+    let s = core::mem::take(text);
+    let s = if all { &*s } else { s.trim() };
+    if !s.is_empty() {
+        out.push(Value::Str(s.into()));
+    }
+}
+
+fn letter(c: char) -> Value {
+    Value::Str(S::letter(c))
+}

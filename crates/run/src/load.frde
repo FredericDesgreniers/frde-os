@@ -1,0 +1,137 @@
+//! Puts what `compile` made into memory where the processor runs it.
+use crate::{
+    system::ask,
+    compile::Source,
+    heap::Value,
+    run::Machine,
+};
+use core::cell::RefCell;
+use frde_base::Map;
+use frde_code::{asm::Need, emit};
+use frde_fast::{Help, Means, World};
+use frde_ir::{Blob, Func, Gid};
+use std::rc::Rc;
+
+/// The code of an app, ready to run.
+pub struct Code {
+    pub source: Source,
+    pub places: Map<Rc<str>, u32>,
+    /// Where each file starts, if it's made of several.
+    pub files: Vec<(u32, Rc<str>)>,
+    /// The instructions of all functions that were made. One that was made better may still run as it was before.
+    memory: RefCell<Vec<Memory>>,
+}
+
+type Entry = extern "C" fn(*mut Machine<'static>, *mut Value, i64) -> i64;
+
+/// Constants that the instructions read from memory get numbers from here on.
+const DATA: Gid = 1 << 28;
+std::thread_local!(static CONSTANTS: RefCell<Vec<Blob>> = const { RefCell::new(vec![]) });
+fn data(b: Blob) -> Gid {
+    CONSTANTS.with_borrow_mut(|all| {
+        let n = all.iter().position(|x| *x == b).unwrap_or_else(|| {
+            all.push(b);
+            all.len() - 1
+        });
+        DATA + n as Gid
+    })
+}
+
+/// There is nothing outside of an app's functions that the compiler could know more of.
+struct Alone;
+impl World for Alone {
+    fn data(&self, _: Gid) -> Option<&'static Blob> {
+        None
+    }
+    fn means(&self, _: Gid) -> Means {
+        Means::Other
+    }
+    fn helper(&self, h: Help) -> Gid {
+        unreachable!("no app moves memory by itself, but one wants {h:?}")
+    }
+    fn once(&self, _: Gid) -> bool {
+        false
+    }
+    fn done(&self, _: Gid) -> Option<&'static Func> {
+        None
+    }
+}
+
+impl Code {
+    pub fn new(source: Source, files: Vec<(u32, Rc<str>)>) -> Code {
+        frde_code::OUTER.get_or_init(|| frde_code::Outer { foreign: |_| false, panics: |_| false, data });
+        let places = source.globals.iter().enumerate().map(|(n, g)| (g.name.clone(), n as u32)).collect();
+        Code { source, places, files, memory: RefCell::default() }
+    }
+    /// Makes a function, or makes it again as a quicker one, and says where it is.
+    pub fn make(&self, n: usize, quick: bool) -> usize {
+        let mut f = self.source.make(n, quick);
+        if quick && f.steps() < BEST {
+            f = frde_fast::optimise(f, &Alone);
+        }
+        frde_fast::settle(&mut f, &Alone);
+        let c = emit::emit(f, n as Gid);
+        let mut bytes = c.bytes;
+        let constants: Vec<usize> = CONSTANTS.with_borrow_mut(|all| {
+            let place = |b: &Blob| {
+                bytes.resize(bytes.len().next_multiple_of(16), 0);
+                bytes.extend(&b.bytes);
+                bytes.len() - b.bytes.len()
+            };
+            core::mem::take(all).iter().map(place).collect()
+        });
+        for (place, need) in c.needs {
+            let place = place as usize;
+            let Need::Near(g, off, after) = need else { unreachable!("nothing in an app can stop the machine: {need:?}") };
+            let far = constants[(g - DATA) as usize] as i64 + off as i64 - (place as i64 + 4 + after as i64);
+            bytes[place..place + 4].copy_from_slice(&(far as i32).to_le_bytes());
+        }
+        let memory = Memory::new(&bytes);
+        let at = memory.at;
+        self.source.entries[n].set(at);
+        self.memory.borrow_mut().push(memory);
+        at
+    }
+    /// How much memory the instructions take.
+    pub fn size(&self) -> usize {
+        self.memory.borrow().iter().map(|m| m.size).sum()
+    }
+    /// Runs a function with what is on the stack, and says whether something went wrong.
+    pub fn enter(&self, n: u32, m: &mut Machine, at: *mut Value, count: usize) -> i64 {
+        self.enter_at(self.source.entries[n as usize].get(), core::ptr::from_mut(m).cast(), at, count as i64 | (n as i64) << 32)
+    }
+    pub fn enter_at(&self, entry: usize, m: *mut Machine<'static>, at: *mut Value, count: i64) -> i64 {
+        // SAFETY: that's what `compile` makes there: a function that takes these three.
+        let f: Entry = unsafe { core::mem::transmute(entry) };
+        f(m, at, count)
+    }
+}
+/// Functions with more steps than this take longer to make better than anyone wants to wait.
+const BEST: usize = 20_000;
+
+/// Memory that holds instructions. While it can be written, nothing in it can run, and the other way around.
+struct Memory {
+    at: usize,
+    size: usize,
+}
+impl Memory {
+    fn new(bytes: &[u8]) -> Memory {
+        let size = bytes.len().max(1).next_multiple_of(4096);
+        // New memory that is only ours, to read and write.
+        // SAFETY: nobody else has it, here and below.
+        let at = unsafe { ask(9, [0, size, 3, 0x22, usize::MAX, 0]) };
+        assert!(at % 4096 == 0, "there is no memory left for code");
+        // SAFETY: it's as long as that, and new.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+        // From now on to read and run.
+        // SAFETY: it's all of that memory, and nothing is written there after this.
+        assert!(unsafe { ask(10, [at, size, 5, 0, 0, 0]) } == 0, "code can't run here");
+        Memory { at, size }
+    }
+}
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // SAFETY: whoever has the code could still run it, and that's gone.
+        unsafe { ask(11, [self.at, self.size, 0, 0, 0, 0]) };
+    }
+}

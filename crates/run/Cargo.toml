@@ -1,0 +1,21 @@
+[package]
+name = "fos-run"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "../../target/rust/crates/run/src/lib.rs"
+
+[features]
+# What nobody can reach any more is cleared away at every place where that can happen, for the tests.
+clean = []
+
+[dependencies]
+fos-app.workspace = true
+frde-base.workspace = true
+frde-ir.workspace = true
+frde-fast.workspace = true
+frde-code.workspace = true
+fos-ui.workspace = true
+fos-json.workspace = true
+libm = "0.2"

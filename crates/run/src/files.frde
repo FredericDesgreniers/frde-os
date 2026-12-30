@@ -1,7 +1,8 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names, MAX_MEMORY, PER_TOKEN}, run::Host, start, MAX_WHY};
-use alloc::{collections::{BTreeMap, BTreeSet}, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
+use crate::{parse::{parse, Import, Names, MAX_MEMORY, PER_TOKEN}, MAX_WHY};
+use fos_app::{start, Host};
+use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// Comes before each file in the whole, so that errors can say where they are.
 const MARK: &str = "//# file ";

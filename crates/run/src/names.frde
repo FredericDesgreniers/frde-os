@@ -1,0 +1,414 @@
+//! Says which variable each name in the code means, before any of it runs: whose it is, whether a function
+//! inside of another one uses it too, and whether it's always a number.
+use crate::{lib_calls::is_native, parse::*};
+use frde_base::{Map, Set};
+
+/// A variable, in one place of the code.
+#[derive(Clone, Debug)]
+pub struct Bind {
+    pub name: Sym,
+    /// The function that it's in, by number, and the block. Those of block 0 are the app's own variables.
+    pub func: u32,
+    pub block: u32,
+    pub constant: bool,
+    /// A function inside of its own uses it, so it has to outlive a call.
+    pub shared: bool,
+    /// It's given something after it was made.
+    pub changes: bool,
+    /// It's this function, and nothing else ever.
+    pub code: Option<usize>,
+    /// It's this number, and nothing else ever.
+    pub fixed: Option<f64>,
+    pub number: bool,
+}
+
+/// The parts of the code are known by where they are: nothing moves them while it's compiled.
+pub fn at<T>(part: &T) -> usize {
+    core::ptr::from_ref(part) as usize
+}
+
+#[derive(Default)]
+pub struct Found {
+    pub binds: Vec<Bind>,
+    /// Which one a name means, by the part of the code that says it. One that isn't here is built in, or a mistake.
+    pub means: Map<usize, u32>,
+    /// The variables of each block, by its number.
+    pub blocks: Vec<Vec<u32>>,
+    /// The number of the block that each part of the code starts. Some start two, or are in the same place as
+    /// a part of them, so those are at an odd place: `| 1` for a body without braces, and `| 2` for what is around a function or a `catch`.
+    pub block_of: Map<usize, u32>,
+    /// Which block is around each.
+    pub outer: Vec<u32>,
+    /// Every function in the code: where it is, and the block that's around it.
+    pub funcs: Vec<(usize, u32)>,
+    /// Its place in those, by where it is.
+    pub func_of: Map<usize, u32>,
+}
+
+enum Given<'a> {
+    Value(&'a Expr),
+    Number,
+    Anything,
+}
+
+struct Look<'a> {
+    found: Found,
+    /// The blocks around this place, from the outside: their number, and whose they are.
+    around: Vec<(u32, u32, Map<Sym, u32>)>,
+    func: u32,
+    funcs: u32,
+    given: Vec<(u32, Given<'a>)>,
+}
+
+pub fn find(code: &[Stmt], names: &Names) -> Found {
+    let mut l = Look { found: Found::default(), around: vec![], func: 0, funcs: 1, given: vec![] };
+    l.open(0);
+    l.declare(code);
+    code.iter().for_each(|s| l.statement(s));
+    let (mut f, given) = (l.found, l.given);
+    // Each is taken for a number until something else is put in it, or something that isn't one after all.
+    let mut left: Set<u32> = given.iter().filter(|(b, _)| { let b = &f.binds[*b as usize]; !b.shared && b.block != 0 }).map(|g| g.0).collect();
+    left.iter().for_each(|b| f.binds[*b as usize].number = true);
+    loop {
+        let wrong: Vec<u32> = given.iter().filter(|(b, g)| left.contains(b) && match g {
+            Given::Value(e) => !f.is_number(e, names),
+            Given::Number => false,
+            Given::Anything => true,
+        }).map(|g| g.0).collect();
+        if wrong.is_empty() {
+            return f;
+        }
+        for b in wrong {
+            left.remove(&b);
+            f.binds[b as usize].number = false;
+        }
+    }
+}
+
+/// What is always a number with this name after `Math.`, whatever it's given.
+pub fn math<'a>(f: &'a Expr, found: &Found, names: &Names) -> Option<&'a str> {
+    let Kind::Member(of, name, false) = &f.kind else { return None };
+    let Kind::Var(s) = &of.kind else { return None };
+    let own = !found.means.contains_key(&at(&**of)) && &*names.list[*s as usize] == "Math" && is_native("Math", name).is_some();
+    own.then_some(&**name)
+}
+
+impl Found {
+    /// How many variables of this block functions inside of it use too.
+    pub fn shared(&self, block: u32) -> usize {
+        self.blocks[block as usize].iter().filter(|b| self.binds[**b as usize].shared).count()
+    }
+    /// The blocks around this one, with itself, that have an object for their variables, from the outside.
+    pub fn objects(&self, mut block: u32) -> Vec<u32> {
+        let mut all = vec![];
+        while block > 0 {
+            if self.shared(block) > 0 {
+                all.push(block);
+            }
+            block = self.outer[block as usize];
+        }
+        all.reverse();
+        all
+    }
+    pub fn of<T>(&self, part: &T) -> Option<(u32, &Bind)> {
+        self.means.get(&at(part)).map(|b| (*b, &self.binds[*b as usize]))
+    }
+    pub fn is_number(&self, e: &Expr, names: &Names) -> bool {
+        let is = |e: &Expr| self.is_number(e, names);
+        match &e.kind {
+            Kind::Num(_) | Kind::Update { .. } => true,
+            Kind::Unary(op, _) => matches!(*op, "-" | "+" | "~"),
+            Kind::Binary("+", a, b) => is(a) && is(b),
+            Kind::Binary(op, ..) => arithmetic(op),
+            Kind::Logic(_, a, b) | Kind::Cond(_, a, b) => is(a) && is(b),
+            Kind::Var(_) => self.of(e).is_some_and(|(_, b)| b.number || b.fixed.is_some()),
+            Kind::Assign(_, "", v) => is(v),
+            Kind::Assign(to, "+", v) => is(v) && matches!(&**to, Pattern::Name(_)) && self.of(&**to).is_some_and(|(_, b)| b.number),
+            Kind::Assign(_, op, _) => arithmetic(op),
+            Kind::Sequence(all) => all.all().last().is_some_and(is),
+            Kind::Call(f, _, false) => math(f, self, names).is_some(),
+            _ => false,
+        }
+    }
+}
+/// Those that give a number, whatever they get. `+` can also make a text.
+pub fn arithmetic(op: &str) -> bool {
+    matches!(op, "-" | "*" | "/" | "%" | "**" | "&" | "|" | "^" | "<<" | ">>" | ">>>")
+}
+
+impl<'a> Look<'a> {
+    fn open(&mut self, part: usize) {
+        let n = self.found.blocks.len() as u32;
+        self.found.blocks.push(vec![]);
+        self.found.outer.push(self.around.last().map_or(0, |a| a.0));
+        self.found.block_of.insert(part, n);
+        self.around.push((n, self.func, Map::default()));
+    }
+    fn close(&mut self) {
+        self.around.pop();
+    }
+    fn new(&mut self, name: Sym, constant: bool) -> u32 {
+        let (block, func, names) = self.around.last_mut().expect("there is always a block");
+        // Said twice in one block, it's the same one.
+        if let Some(b) = names.get(&name) {
+            let b = *b;
+            let it = &mut self.found.binds[b as usize];
+            (it.constant, it.changes, it.code) = (constant, true, None);
+            return b;
+        }
+        let b = self.found.binds.len() as u32;
+        names.insert(name, b);
+        self.found.blocks[*block as usize].push(b);
+        self.found.binds.push(Bind { name, func: *func, block: *block, constant, shared: false, changes: false, code: None, fixed: None, number: false });
+        b
+    }
+    fn mean(&mut self, part: usize, name: Sym) -> Option<u32> {
+        let b = *self.around.iter().rev().find_map(|(.., names)| names.get(&name))?;
+        self.found.means.insert(part, b);
+        let it = &mut self.found.binds[b as usize];
+        it.shared |= it.func != self.func && it.block != 0;
+        Some(b)
+    }
+
+    /// Everything that these declare in the block they are in. It's known from its start, as functions can be used before their line.
+    fn declare(&mut self, code: &'a [Stmt]) {
+        for s in code {
+            match &s.kind {
+                StmtKind::Function(name, f) => {
+                    let again = self.around.last().is_some_and(|a| a.2.contains_key(name));
+                    let b = self.new(*name, false);
+                    if !again {
+                        self.found.binds[b as usize].code = Some(at(&**f));
+                    }
+                    self.found.means.insert(at(s), b);
+                }
+                StmtKind::Declare { constant, items } => items.all().iter().for_each(|(to, _)| self.declare_in(to, *constant)),
+                _ => {}
+            }
+        }
+    }
+    fn declare_in(&mut self, to: &'a Pattern, constant: bool) {
+        let mut slot = |s: &'a Slot| self.declare_in(&s.to, constant);
+        match to {
+            Pattern::Name(n) => {
+                let b = self.new(*n, constant);
+                self.found.means.insert(at(to), b);
+            }
+            Pattern::Place(_) => {}
+            Pattern::Array(slots, rest) => {
+                slots.all().iter().flatten().for_each(&mut slot);
+                rest.iter().for_each(|r| self.declare_in(r, constant));
+            }
+            Pattern::Object(slots, rest) => {
+                slots.all().iter().for_each(|(_, s)| slot(s));
+                if let Some(r) = rest {
+                    let b = self.new(*r, constant);
+                    self.found.means.insert(at(to), b);
+                }
+            }
+        }
+    }
+
+    /// The values in a pattern. If it doesn't declare its names, they change.
+    fn pattern(&mut self, to: &'a Pattern, given: Given<'a>, declared: bool) {
+        let name = match to {
+            Pattern::Name(n) | Pattern::Object(_, Some(n)) => Some(*n),
+            _ => None,
+        };
+        if let Some(n) = name {
+            let b = if declared { self.found.means.get(&at(to)).copied() } else { self.mean(at(to), n) };
+            if let Some(b) = b {
+                let it = &mut self.found.binds[b as usize];
+                if !declared {
+                    (it.changes, it.code) = (true, None);
+                }
+                if let (true, Given::Value(Expr { kind: Kind::Num(n), .. })) = (it.constant && declared && !it.changes, &given) {
+                    it.fixed = Some(*n);
+                }
+                if let (true, Given::Value(Expr { kind: Kind::Function(f), .. })) = (it.constant && declared && !it.changes, &given) {
+                    // One with a name of its own needs to know itself, so it can't be called without that.
+                    it.code = f.name.is_none().then(|| at(&**f));
+                }
+                self.given.push((b, if let Pattern::Name(_) = to { given } else { Given::Anything }));
+            }
+        }
+        match to {
+            Pattern::Name(_) => {}
+            Pattern::Place(e) => self.expr(e),
+            Pattern::Array(slots, rest) => {
+                slots.all().iter().flatten().for_each(|s| self.slot(s, declared));
+                rest.iter().for_each(|r| self.pattern(r, Given::Anything, declared));
+            }
+            Pattern::Object(slots, _) => {
+                for (k, s) in slots.all() {
+                    self.key(k);
+                    self.slot(s, declared);
+                }
+            }
+        }
+    }
+    fn slot(&mut self, s: &'a Slot, declared: bool) {
+        s.default.iter().for_each(|e| self.expr(e));
+        self.pattern(&s.to, Given::Anything, declared);
+    }
+    fn key(&mut self, k: &'a Key) {
+        if let Key::Computed(e) = k {
+            self.expr(e);
+        }
+    }
+
+    fn block(&mut self, b: &'a Block) {
+        self.open(at(b));
+        self.declare(b.body.all());
+        b.body.all().iter().for_each(|s| self.statement(s));
+        self.close();
+    }
+
+    fn function(&mut self, f: &'a Function, named: bool) {
+        // A named function can call itself.
+        if let (true, Some(n)) = (named, f.name) {
+            self.open(at(f) | 2);
+            let b = self.new(n, false);
+            self.found.means.insert(at(&f.name), b);
+        }
+        let around = self.around.last().map_or(0, |a| a.0);
+        self.found.func_of.insert(at(f), self.found.funcs.len() as u32);
+        self.found.funcs.push((at(f), around));
+        let outer = core::mem::replace(&mut self.func, self.funcs);
+        self.funcs += 1;
+        self.open(at(f));
+        f.params.all().iter().for_each(|p| self.declare_in(&p.to, false));
+        f.rest.iter().for_each(|r| self.declare_in(r, false));
+        self.declare(f.body.all());
+        f.params.all().iter().for_each(|p| self.slot(p, true));
+        f.rest.iter().for_each(|r| self.pattern(r, Given::Anything, true));
+        f.body.all().iter().for_each(|s| self.statement(s));
+        self.close();
+        self.func = outer;
+        if named && f.name.is_some() {
+            self.close();
+        }
+    }
+
+    fn statement(&mut self, s: &'a Stmt) {
+        match &s.kind {
+            StmtKind::Expr(e) | StmtKind::Throw(e) => self.expr(e),
+            StmtKind::Declare { items, .. } => {
+                for (to, value) in items.all() {
+                    value.iter().for_each(|e| self.expr(e));
+                    self.pattern(to, value.as_ref().map_or(Given::Anything, Given::Value), true);
+                }
+            }
+            StmtKind::Function(_, f) => self.function(f, false),
+            StmtKind::Return(e) => e.iter().for_each(|e| self.expr(e)),
+            StmtKind::If(test, yes, no) => {
+                self.expr(test);
+                self.alone(yes);
+                no.iter().for_each(|s| self.alone(s));
+            }
+            StmtKind::Block(b) => self.block(b),
+            StmtKind::For { init, test, step, body, .. } => {
+                self.open(at(s));
+                if let Some(i) = init {
+                    self.declare(core::slice::from_ref(&**i));
+                    self.statement(i);
+                }
+                test.iter().for_each(|e| self.expr(e));
+                self.alone(body);
+                step.iter().for_each(|e| self.expr(e));
+                self.close();
+            }
+            StmtKind::ForEach { to, constant, list, body, .. } => {
+                self.expr(list);
+                self.open(at(s));
+                self.declare_in(to, *constant);
+                self.pattern(to, Given::Anything, true);
+                self.alone(body);
+                self.close();
+            }
+            StmtKind::While { test, body, .. } => {
+                self.expr(test);
+                self.alone(body);
+            }
+            StmtKind::Switch(value, cases) => {
+                self.expr(value);
+                cases.all().iter().filter_map(|c| c.0.as_ref()).for_each(|e| self.expr(e));
+                self.open(at(s));
+                cases.all().iter().for_each(|c| self.declare(c.1.all()));
+                cases.all().iter().flat_map(|c| c.1.all()).for_each(|s| self.statement(s));
+                self.close();
+            }
+            StmtKind::Try { body, catch, finally } => {
+                self.block(body);
+                if let Some((name, code)) = catch {
+                    self.open(at(catch) | 2);
+                    if let Some(p) = name {
+                        self.declare_in(p, false);
+                        self.pattern(p, Given::Anything, true);
+                    }
+                    self.block(code);
+                    self.close();
+                }
+                finally.iter().for_each(|b| self.block(b));
+            }
+            StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Empty => {}
+        }
+    }
+    /// The body of an `if` or a loop, which can be a declaration without a block around it.
+    fn alone(&mut self, s: &'a Stmt) {
+        self.open(at(s) | 1);
+        self.declare(core::slice::from_ref(s));
+        self.statement(s);
+        self.close();
+    }
+
+    fn expr(&mut self, e: &'a Expr) {
+        match &e.kind {
+            Kind::Undefined | Kind::Null | Kind::Bool(_) | Kind::Num(_) | Kind::Str(_) => {}
+            Kind::Template(_, all) | Kind::Sequence(all) => all.all().iter().for_each(|e| self.expr(e)),
+            Kind::Var(s) => drop(self.mean(at(e), *s)),
+            Kind::Array(all) | Kind::New(_, all) => all.all().iter().for_each(|a| self.expr(&a.value)),
+            Kind::Object(props) => self.props(props),
+            Kind::Function(f) => self.function(f, true),
+            Kind::Unary(_, a) | Kind::Member(a, ..) | Kind::Chain(a) => self.expr(a),
+            Kind::Binary(_, a, b) | Kind::Logic(_, a, b) | Kind::Index(a, b, _) => {
+                self.expr(a);
+                self.expr(b);
+            }
+            Kind::Cond(a, b, c) => [a, b, c].into_iter().for_each(|e| self.expr(e)),
+            Kind::Assign(to, op, v) => {
+                self.expr(v);
+                // With an operator, a number stays one if the whole is one.
+                let given = match *op {
+                    "" => Given::Value(v),
+                    op if arithmetic(op) => Given::Number,
+                    _ => Given::Value(e),
+                };
+                self.pattern(to, given, false);
+            }
+            Kind::Update { target, .. } => self.pattern(target, Given::Number, false),
+            Kind::Call(f, args, _) => {
+                self.expr(f);
+                args.all().iter().for_each(|a| self.expr(&a.value));
+            }
+            Kind::Element(it) => {
+                if let Some(own) = it.own {
+                    let _ = self.mean(at(&**it), own);
+                }
+                self.props(&it.props);
+                it.inside.all().iter().for_each(|e| self.expr(e));
+            }
+        }
+    }
+    fn props(&mut self, props: &'a Many<Prop>) {
+        for p in props.all() {
+            match p {
+                Prop::Value(k, v) => {
+                    self.key(k);
+                    self.expr(v);
+                }
+                Prop::Spread(e) => self.expr(e),
+            }
+        }
+    }
+}

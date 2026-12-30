@@ -16,10 +16,13 @@ lib() {
 # What a layer names in this part of its Cargo.toml.
 uses() { sed -n "/^\[$2\]/,/^\[/s/^\([a-z][a-z0-9_-]*\)[. ].*/\1/p" $C/$1/Cargo.toml | tr - _ | paste -sd,; }
 a="fos_json_derive=std/json_derive.frde"
-for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far sim web kernel; do
+for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
   d=${l#*:}; n=${l%%:*}
   # What starts the system has no use for the simulator.
   case $want$n in kernelt3|kernelfar|kernelsim|kernelweb|webt3|webfar|websim) continue;; esac
+  # What runs the apps has the back half of the compiler, and only sees what the system shows of an app.
+  case $want$n in runlayout|runharness|runvault|runnet|runeffects|runlink|runt3|runshell|runfar|kernelrun|webrun) continue;; esac
+  [ $n = run ] && a="$a $(./own.sh | head -n 4 | paste -sd' ')"
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
     case $x in
       hashbrown) a="$a hashbrown=std/hashbrown.frde";;

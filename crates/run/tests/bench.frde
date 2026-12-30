@@ -1,0 +1,44 @@
+use fos_app::{Host, Input};
+use fos_run::Program;
+use fos_json::Value;
+use std::time::Instant;
+use std::cell::Cell;
+struct H(Cell<u64>);
+impl Host for H {
+    fn now(&self) -> u64 { 1_798_365_600_000 }
+    fn read(&self, _: &str) -> Option<String> { None }
+    fn spent(&self, n: u64) { self.0.set(self.0.get() + n) }
+    fn files(&self) -> Vec<String> { vec![] }
+}
+fn best<T>(what: &str, h: &H, n: usize, mut f: impl FnMut() -> T) -> T {
+    let mut best = u128::MAX;
+    let mut out = None;
+    let mut steps = 0;
+    for _ in 0..n { h.0.set(0); let t = Instant::now(); let r = f(); best = best.min(t.elapsed().as_nanos()); steps = h.0.get(); out = Some(r); }
+    println!("  {what:<22} {:>10} us  {} steps", best as f64 / 1000.0, steps);
+    out.unwrap()
+}
+fn app(name: &str, code: &str) {
+    let h = H(Cell::new(0));
+    println!("{name}: {} bytes", code.len());
+    let p = best("parse + first run", &h, 12, || Program::new(code, 1, &h)).unwrap();
+    let (vars, _) = best("begin", &h, 12, || p.begin(&Value::Null, &h)).unwrap();
+    println!("  variables: {} bytes of JSON", format!("{vars}").len());
+    let r = best("input nobody handles", &h, 40, || p.run(&vars, &Input::Key("F9".into()), &h));
+    if let Err(e) = r { println!("  {e:?}") }
+    let r = best("tick", &h, 12, || p.run(&vars, &Input::Tick, &h));
+    if let Err(e) = r { println!("  {e:?}") }
+    let r = best("view", &h, 40, || p.view(&vars, &h));
+    if let Err(e) = r { println!("  {e}") }
+}
+#[test]
+fn bench() {
+    app("snake", include_str!("/home/frede/.t3/projects/frde-os/crates/sim/examples/snake.js"));
+    app("calendar", include_str!("/home/frede/.t3/projects/frde-os/extensions/calendar.js"));
+    app("mail", include_str!("/home/frede/.t3/projects/frde-os/extensions/mail.js"));
+    app("maps", include_str!("/home/frede/.t3/projects/frde-os/extensions/maps.js"));
+    app("small", include_str!("/tmp/claude-1000/-home-frede--t3-projects-frde-os/6bbf075e-acae-449c-885e-674d1ede1638/scratchpad/small.js"));
+    app("life", include_str!("/tmp/claude-1000/-home-frede--t3-projects-frde-os/6bbf075e-acae-449c-885e-674d1ede1638/scratchpad/life.js"));
+    app("threads", include_str!("/home/frede/.t3/projects/frde-os/extensions/threads.js"));
+    app("connect four", include_str!("/tmp/claude-1000/-home-frede--t3-projects-frde-os/6bbf075e-acae-449c-885e-674d1ede1638/scratchpad/c4.js"));
+}
