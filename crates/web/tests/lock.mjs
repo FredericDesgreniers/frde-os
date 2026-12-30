@@ -307,6 +307,8 @@ await b.until(`off().startsWith("That didn't work")`);
 await a.press("Unlock");
 await a.ready();
 await b.ready();
+await a.run(`type("/about")`);
+await a.until(`shown().includes("It's locked")`);
 for (const [name, more] of [["note.txt", ""], ["later.txt", "-later"], ["third.txt", "-third"]]) await a.shows(name, WORD + more);
 await b.close();
 
