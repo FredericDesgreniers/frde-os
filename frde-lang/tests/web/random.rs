@@ -65,7 +65,7 @@ fn run() {
                         Err(Stop::Check) => "stops - -".into(),
                         Ok(r) => format!("{} {} {}", r[0], cut(r[1], SECOND), hex(&areas)),
                     };
-                    writeln!(says, "{seed} {} {} {} {} {} {said}", start + k * 2 + 1, args[0], cut(args[1], T::I32), same as u8, hex(&before(args[0]))).unwrap();
+                    writeln!(says, "{seed} {} {} {} {} {} {said}", start + k * 2 + 1, args[0], cut(args[1], T::I32), same as u8, hex(&start_of_areas(args[0]))).unwrap();
                 }
             }
         }

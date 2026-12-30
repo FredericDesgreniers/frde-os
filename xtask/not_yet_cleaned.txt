@@ -8,7 +8,6 @@ crates/ui/
 crates/web/
 extensions/
 frde-lang/layers/code/
-frde-lang/layers/fast/
 frde-lang/layers/ir/
 frde-lang/node.mjs
 frde-lang/page.mjs

@@ -1,10 +1,7 @@
-//! Whether two functions are the same to the last step. Code for any type is there once for each type that it's
-//! used with, and more than half of all functions only differ in what the types were called.
 use frde_ir::*;
 use std::hash::{Hash, Hasher};
 
-/// A number that is the same for functions that are the same. Which others they call isn't in it.
-pub fn mark(f: &Func) -> u64 {
+pub fn hash_without_whom_it_calls(f: &Func) -> u64 {
     let mut h = frde_base::Fx::default();
     f.all.iter().for_each(|i| i.op.hash(&mut h));
     for b in &f.blocks {
@@ -15,9 +12,8 @@ pub fn mark(f: &Func) -> u64 {
     h.finish()
 }
 
-/// `call` says whether calling the first is the same as calling the second.
-pub fn same(f: &Func, g: &Func, call: &dyn Fn(Gid, Gid) -> bool) -> bool {
-    // All that a function is has a name here, so that nothing new can be forgotten.
+pub fn same(f: &Func, g: &Func, same_to_call: &dyn Fn(Gid, Gid) -> bool) -> bool {
+    // WHY: Everything is named, without `..`, so that whoever adds something has to say here whether it matters.
     let Func { all, blocks, calls, lists, slots, rets, abi, inline, never, careful, numbered, points, only, fixed, does, known: _ } = f;
     let Does { keeps, changes, wild, rare } = *does;
     (*rets, *abi, *inline, *never, *careful, *numbered) == (g.rets, g.abi, g.inline, g.never, g.careful, g.numbered)
@@ -28,7 +24,7 @@ pub fn same(f: &Func, g: &Func, call: &dyn Fn(Gid, Gid) -> bool) -> bool {
         && every(slots, &g.slots, |Slot { size, align, used }, y| (*size, *align, *used) == (y.size, y.align, y.used))
         && every(calls, &g.calls, |Call { to, args, rets, abi, never, does: _, at }, y| {
             let there = match (*to, y.to) {
-                (Callee::Global(a), Callee::Global(b)) => call(a, b),
+                (Callee::Global(a), Callee::Global(b)) => same_to_call(a, b),
                 (a, b) => a == b,
             };
             there && *args == y.args && (*rets, *abi, *never, *at) == (y.rets, y.abi, y.never, y.at)
