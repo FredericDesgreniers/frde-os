@@ -352,7 +352,7 @@ fn a_text_that_is_read_in_pieces_has_the_same_values_and_mistakes() {
             Opened::Object(mut from) => {
                 let mut out = vec![];
                 while let Some(key) = from.key()? {
-                    out.push((key.into(), all(from.value())?));
+                    out.push((key.into(), all(from.value_of_last_key())?));
                 }
                 Value::Object(out.into_iter().collect())
             }
@@ -372,7 +372,7 @@ fn a_value_has_to_be_read_after_its_key() {
         let mut o = from.object("a map")?;
         assert_eq!(o.key()?.unwrap().as_ref(), "a");
         assert_eq!(o.key()?.unwrap().as_ref(), "b");
-        o.value().value()
+        o.value_of_last_key().value()
     }
     assert!(read_str(r#"{"a":1,"b":2}"#, |text| second_after_only_the_keys(text)).is_err());
     assert_eq!(second_after_only_the_keys(json!({"a": 1, "b": 2})).unwrap(), 2);

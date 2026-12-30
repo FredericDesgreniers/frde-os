@@ -18,7 +18,7 @@ mod wire;
 
 pub use host::{carry_out, Host};
 pub use past::{About, Answer};
-pub use wire::{clean, close, say, Door, Line, Lines, MOST, START};
+pub use wire::{clean, close, say, Door, Line, Lines, LONGEST_NOTE, START};
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use fos_harness::{Command, Event, State};

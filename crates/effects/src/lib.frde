@@ -51,7 +51,7 @@ pub enum To {
 }
 
 const LARGEST_EXACT_IN_JAVASCRIPT: u64 = 1 << 53;
-pub const STREETS: u64 = LARGEST_EXACT_IN_JAVASCRIPT / 2;
+pub const FIRST_THAT_IS_NO_EFFECT: u64 = LARGEST_EXACT_IN_JAVASCRIPT / 2;
 const PLANET: &str = "https://tiles.openfreemap.org/planet";
 // WHY: there is a new edition of the map every week or so, and older ones go away.
 const LOOK_FOR_A_NEW_EDITION_MS: u64 = 24 * 60 * 60 * 1000;
@@ -122,7 +122,7 @@ impl Carrier {
             url: format!("{}{path}", self.services),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: body.into_bytes(),
-            only_here: false,
+            no_redirects: false,
         };
         let (request, kind) = match &s.kind {
             EffectKind::Model { .. } => (service("/model", s.request.to_string()), Kind::Service),
@@ -140,7 +140,6 @@ impl Carrier {
                 Some(account) => (service("/sign-in", json!({"account": account}).to_string()), Kind::SignIn { then: w.clone() }),
                 None => (plain(w), Kind::Web { raw: w.raw, signed_in_with: None }),
             },
-            // The system runs those by itself.
             EffectKind::Power { .. } | EffectKind::App { .. } => return false,
         };
         self.pending.retain(|(id, _)| *id != s.id);
@@ -155,7 +154,7 @@ impl Carrier {
     }
 
     pub fn keep(&mut self, net: &mut impl Wire, now: u64, wanted: impl Fn(u64) -> bool) {
-        let wanted = |id| id >= STREETS || wanted(id);
+        let wanted = |id| id >= FIRST_THAT_IS_NO_EFFECT || wanted(id);
         self.pending.retain(|(id, _)| wanted(*id));
         net.keep(now, wanted);
     }
@@ -175,11 +174,11 @@ impl Carrier {
 
     fn get(&mut self, net: &mut impl Wire, now: u64, url: String, kind: Kind) {
         let id = self.number(kind);
-        net.start(now, id, To::Streets, Request { only_here: true, ..Request::get(&url) });
+        net.start(now, id, To::Streets, Request { no_redirects: true, ..Request::get(&url) });
     }
 
     fn number(&mut self, kind: Kind) -> u64 {
-        let id = STREETS + self.numbers_given;
+        let id = FIRST_THAT_IS_NO_EFFECT + self.numbers_given;
         self.numbers_given += 1;
         self.pending.push((id, kind));
         id
@@ -194,7 +193,7 @@ impl Carrier {
             url: format!("{}/picture", self.services),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: json!({"from": from}).to_string().into_bytes(),
-            only_here: true,
+            no_redirects: true,
         };
         net.start(now, id, To::Service, request);
     }
@@ -209,7 +208,7 @@ impl Carrier {
             url: format!("{}/versions", self.services),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: json!({"seen": self.last_heard_of_versions}).to_string().into_bytes(),
-            only_here: true,
+            no_redirects: true,
         };
         net.start(now, id, To::Service, request);
     }
@@ -306,7 +305,7 @@ impl Carrier {
                 }
                 (Err(f), Kind::T3 { if_nothing_is_new: Some(_) }) => EffectResult::Failed(f.reason),
                 (Ok(r), kind) => answer(&r, kind),
-                (Err(f), _) if f.maybe => EffectResult::Unknown,
+                (Err(f), _) if f.may_have_had_an_effect => EffectResult::Unknown,
                 (Err(f), Kind::Web { signed_in_with: Some(s), .. }) => EffectResult::Failed(without_in_any_case(&f.reason, &s)),
                 (Err(f), _) => EffectResult::Failed(f.reason),
             };
@@ -330,7 +329,7 @@ fn plain(w: &Web) -> Request {
         url: w.url.clone(),
         headers: w.headers.clone().into_iter().collect(),
         body: w.body.clone().into_bytes(),
-        only_here: false,
+        no_redirects: false,
     }
 }
 

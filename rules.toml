@@ -1678,7 +1678,7 @@ test = "crates/sim/tests/effects.frde a_map_can_not_lead_elsewhere"
 [[rule]]
 rule = "Nothing about maps follows a redirect"
 file = "crates/effects/src/lib.frde"
-code = "Request { only_here: true, ..Request::get(&url) }"
+code = "Request { no_redirects: true, ..Request::get(&url) }"
 without = "Request::get(&url)"
 test = "crates/sim/tests/effects.frde a_map_follows_nobody"
 

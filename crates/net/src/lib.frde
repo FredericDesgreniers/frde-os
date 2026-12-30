@@ -39,12 +39,12 @@ const MAX_REDIRECTS: u32 = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: String,
-    pub maybe: bool,
+    pub may_have_had_an_effect: bool,
 }
 
 impl Failure {
     pub fn of(request: &Request, may_have_left: bool, reason: String) -> Self {
-        Failure { reason, maybe: may_have_left && !request.repeatable() }
+        Failure { reason, may_have_had_an_effect: may_have_left && !request.repeatable() }
     }
 }
 
@@ -99,7 +99,7 @@ impl Net {
             Ok(url) => {
                 self.jobs.insert(id, Job { request, url, phase: Phase::Resolve, redirects: 0, deadline: now + WHOLE_REQUEST_MS, may_have_left: false });
             }
-            Err(reason) => self.done.push((id, Err(Failure { reason, maybe: false }))),
+            Err(reason) => self.done.push((id, Err(Failure { reason, may_have_had_an_effect: false }))),
         }
     }
 
@@ -280,7 +280,7 @@ impl Job {
     }
 
     fn redirect(&mut self, r: Response) -> Result<Option<Response>, String> {
-        let to = r.header("location").filter(|_| !self.request.only_here && self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
+        let to = r.header("location").filter(|_| !self.request.no_redirects && self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
         let Some(to) = to else { return Ok(Some(r)) };
         self.redirects += 1;
         if self.redirects > MAX_REDIRECTS {

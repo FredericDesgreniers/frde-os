@@ -10,7 +10,7 @@ use fos_log::BlockDevice;
 
 // WHY: the machine can stop halfway through a line. This begins on a new one, so that nobody loses their place.
 pub const START: &[u8] = b"\nstart\n";
-pub const MOST: usize = 4 << 20;
+pub const LONGEST_NOTE: usize = 4 << 20;
 const MOST_WAITING: usize = 64 << 20;
 const BUSY: usize = 1 << 20;
 const LONGEST_NAME: usize = 64;
@@ -92,7 +92,7 @@ pub struct Door {
 
 impl Door {
     pub fn new(own_screen: u64, durable: bool) -> Self {
-        Door { host: Host::default(), lines: Lines::new(MOST), names: BTreeMap::new(), out: START.iter().copied().collect(), held_until_less_goes_out: VecDeque::new(), own_screen, durable }
+        Door { host: Host::default(), lines: Lines::new(LONGEST_NOTE), names: BTreeMap::new(), out: START.iter().copied().collect(), held_until_less_goes_out: VecDeque::new(), own_screen, durable }
     }
 
     pub fn listens(&self) -> bool {

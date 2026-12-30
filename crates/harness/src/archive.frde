@@ -219,7 +219,7 @@ impl Archive {
             if self.ready.is_some() {
                 return Ok(Step::More);
             }
-            log.archived(log.base() - 1);
+            log.archived(log.seq_after_snapshot() - 1);
             return match log.commit_history() {
                 // The next checkpoint takes it along.
                 Ok(()) | Err(AppendError::Full) => Ok(Step::Done),

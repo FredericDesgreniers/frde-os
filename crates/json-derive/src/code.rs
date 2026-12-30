@@ -436,8 +436,8 @@ fn code_to_read(all: &[Field], base: bool, strict: bool) -> CodeToReadFields {
         write!(partial, "::core::option::Option<{ty}>,").unwrap();
         write!(start, "{NONE},").unwrap();
         let read = match &f.with {
-            Some(with) => format!("{{ {J}::once(p.{n}.is_none(), {name:?})?; p.{n} = {SOME}({with}({J}::Object::value(o))?); true }}"),
-            None => format!("{J}::set(&mut p.{n}, {name:?}, {J}::Object::value(o))?"),
+            Some(with) => format!("{{ {J}::once(p.{n}.is_none(), {name:?})?; p.{n} = {SOME}({with}({J}::Object::value_of_last_key(o))?); true }}"),
+            None => format!("{J}::set(&mut p.{n}, {name:?}, {J}::Object::value_of_last_key(o))?"),
         };
         write!(take, "{} => {read},", pattern_of_names(name, &f.aliases)).unwrap();
         let missing = match &f.make_missing {
@@ -534,7 +534,7 @@ fn from_tagged(t: &Type, tag: &str, all: &[Variant]) -> Res<String> {
             if key == {tag:?} {{
                 {J}::once(!*tag_was_read, key)?;
                 *tag_was_read = true;
-                {J}::Source::skip({J}::Object::value(o))?;
+                {J}::Source::skip({J}::Object::value_of_last_key(o))?;
                 return {OK}(true);
             }}
             {OK}(match partial {{ {take} }})
@@ -568,7 +568,7 @@ fn make_variant_from_v(t: &Type, v: &Variant) -> String {
                     let o = &mut fields;
                     while let {SOME}(key) = {J}::Object::key(o)? {{
                         let key: &str = ::core::convert::AsRef::as_ref(&key);
-                        if !{{ {} }} {{ {J}::Source::skip({J}::Object::value(o))?; }}
+                        if !{{ {} }} {{ {J}::Source::skip({J}::Object::value_of_last_key(o))?; }}
                     }}
                     {it} {{ {} }}
                 }}",
@@ -606,7 +606,7 @@ fn from_name_or_name_with_content(t: &Type, all: &[Variant]) -> String {
         }}
         let mut all = {J}::Source::object(from, \"string or map\")?;
         let {SOME}(name) = {J}::Object::key(&mut all)? else {{ return {ERR}({J}::Error::new(\"expected the name of a variant\")) }};
-        let v = {J}::Object::value(&mut all);
+        let v = {J}::Object::value_of_last_key(&mut all);
         let out = match ::core::convert::AsRef::as_ref(&name) {{ {with} {unknown_with} }};
         if {J}::Object::key(&mut all)?.is_some() {{
             return {ERR}({J}::Error::new(\"expected only one variant\"));

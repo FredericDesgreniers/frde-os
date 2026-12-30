@@ -151,7 +151,7 @@ pub(crate) fn load<'a, D: BlockDevice>(log: &mut Log<D>, loaded: &'a mut Option<
         let mut new = None;
         let areas = [Some(log.live()), log.unarchived()];
         // What the numbers rule out doesn't have to be read.
-        let too_new = |area: usize| matches!(when, Moment::Event(n) if area == 0 && n + 1 < log.base());
+        let too_new = |area: usize| matches!(when, Moment::Event(n) if area == 0 && n + 1 < log.seq_after_snapshot());
         let skip = [too_new(0), too_new(1)];
         for (at, _) in areas.into_iter().zip(skip).filter(|(_, skip)| !skip) {
             new = at.and_then(|at| load_area(log, at, holds));
@@ -267,7 +267,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
         }
     }
     let (mut looked, mut passed) = (0, 0);
-    let mut at = log.find_history(Moment::Event(before.min(log.base()).saturating_sub(1)));
+    let mut at = log.find_history(Moment::Event(before.min(log.seq_after_snapshot()).saturating_sub(1)));
     // From one ring to the older one, each has only what is older.
     while let Some(e) = at {
         passed += 1;

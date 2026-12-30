@@ -57,7 +57,7 @@ pub trait Object {
     where
         Self: 'x;
     fn key(&mut self) -> Result<Option<Self::Key>>;
-    fn value(&mut self) -> Self::Item<'_>;
+    fn value_of_last_key(&mut self) -> Self::Item<'_>;
 }
 
 pub fn read_fields<T: FromFields, S: Source>(from: S, wanted: &str) -> Result<T> {
@@ -65,7 +65,7 @@ pub fn read_fields<T: FromFields, S: Source>(from: S, wanted: &str) -> Result<T>
     let mut o = from.object(wanted)?;
     while let Some(key) = o.key()? {
         if !T::take(&mut p, key.as_ref(), &mut o)? {
-            o.value().skip()?;
+            o.value_of_last_key().skip()?;
         }
     }
     T::done(p)
@@ -86,10 +86,10 @@ pub fn beside(from: impl Source, tag: &str, content: &str, nothing_else: bool) -
     let (mut name, mut inside) = (None, None);
     while let Some(key) = all.key()? {
         match key.as_ref() {
-            key if key == tag => set(&mut name, tag, all.value())?,
-            key if key == content => set(&mut inside, content, all.value())?,
+            key if key == tag => set(&mut name, tag, all.value_of_last_key())?,
+            key if key == content => set(&mut inside, content, all.value_of_last_key())?,
             key if nothing_else => return Err(unknown_field(key, &[tag, content])),
-            _ => all.value().skip().map(|()| true)?,
+            _ => all.value_of_last_key().skip().map(|()| true)?,
         };
     }
     match (name.ok_or_else(|| Error::new(format!("missing field `{tag}`")))?, inside) {
@@ -503,9 +503,9 @@ impl<'s, 'a> Source for &'s mut Text<'a> {
         let mut o = (&mut ahead).object("a map")?;
         while let Some(k) = o.key()? {
             if k == key {
-                return o.value().text("a string").map(|t| Some(t.into()));
+                return o.value_of_last_key().text("a string").map(|t| Some(t.into()));
             }
-            o.value().skip()?;
+            o.value_of_last_key().skip()?;
         }
         Ok(None)
     }
@@ -534,7 +534,7 @@ impl<'a> Object for Inside<'_, 'a> {
         let first = core::mem::replace(&mut self.first, false);
         self.text.more_keys(first)
     }
-    fn value(&mut self) -> &mut Text<'a> {
+    fn value_of_last_key(&mut self) -> &mut Text<'a> {
         self.text
     }
 }
@@ -604,7 +604,7 @@ impl Object for Pairs {
             k
         }))
     }
-    fn value(&mut self) -> Value {
+    fn value_of_last_key(&mut self) -> Value {
         self.value_of_last_key.take()
     }
 }
@@ -771,7 +771,7 @@ impl FromFields for Map {
         Ok(Map::new())
     }
     fn take<O: Object>(p: &mut Map, key: &str, from: &mut O) -> Result<bool> {
-        p.insert(key.into(), from.value().value()?);
+        p.insert(key.into(), from.value_of_last_key().value()?);
         Ok(true)
     }
     fn done(p: Map) -> Result<Map> {
@@ -799,7 +799,7 @@ impl<K: FromKey + Ord, V: FromJson> FromFields for BTreeMap<K, V> {
         Ok(BTreeMap::new())
     }
     fn take<O: Object>(p: &mut Self, key: &str, from: &mut O) -> Result<bool> {
-        p.insert(K::from_key(key.into())?, V::read(from.value())?);
+        p.insert(K::from_key(key.into())?, V::read(from.value_of_last_key())?);
         Ok(true)
     }
     fn done(p: Self) -> Result<Self> {

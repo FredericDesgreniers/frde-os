@@ -735,7 +735,7 @@ impl<D: BlockDevice> Log<D> {
     pub fn next_seq(&self) -> u64 {
         self.next_seq
     }
-    pub fn base(&self) -> u64 {
+    pub fn seq_after_snapshot(&self) -> u64 {
         self.seq_after_snapshot
     }
     pub fn live_from(&self) -> u64 {

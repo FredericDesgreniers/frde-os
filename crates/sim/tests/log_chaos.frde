@@ -84,7 +84,7 @@ fn archive(log: &mut Log<SimDisk>, rng: &mut Rng) -> Result<(), AppendError> {
         }
     }
     if damaged {
-        log.archived(log.base() - 1);
+        log.archived(log.seq_after_snapshot() - 1);
     }
     match log.commit_history() {
         Err(AppendError::Full) if rng.below(2) == 0 => {
@@ -1503,9 +1503,9 @@ fn events_that_are_only_in_the_snapshot_are_still_live() {
     log.append(&[b"saved"]).unwrap();
     let only_in_the_snapshot = log.next_seq();
     log.checkpoint(b"state", &[b"unsaved".to_vec()]).unwrap();
-    assert_eq!((log.live_from(), log.base()), (only_in_the_snapshot, only_in_the_snapshot + 1));
+    assert_eq!((log.live_from(), log.seq_after_snapshot()), (only_in_the_snapshot, only_in_the_snapshot + 1));
     let mut log = Log::open(log.into_device()).map_err(|(e, _)| e).unwrap().log;
     assert_eq!(log.live_from(), only_in_the_snapshot);
     log.checkpoint(b"state", &[]).unwrap();
-    assert_eq!(log.live_from(), log.base());
+    assert_eq!(log.live_from(), log.seq_after_snapshot());
 }

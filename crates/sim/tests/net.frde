@@ -108,7 +108,7 @@ fn https_works_and_rejects_impostors() {
         i.start(1, r);
         let f = i.finish(1, 60_000).remove(&1).unwrap().unwrap_err();
         assert!(f.reason.contains(why), "{site}: {}", f.reason);
-        assert!(!f.maybe && i.posted.is_empty(), "{site}: sent a secret to an impostor");
+        assert!(!f.may_have_had_an_effect && i.posted.is_empty(), "{site}: sent a secret to an impostor");
     }
     // Before any certificate was issued.
     i.start(1, Request::get("https://good.test/"));
@@ -275,11 +275,11 @@ fn chaos(seeds: std::ops::Range<u64>) {
                 }
                 (Err(f), _) => {
                     assert!(sent <= 1, "seed {seed}: post {id} arrived {sent} times");
-                    assert!(f.maybe || sent == 0, "seed {seed}: post {id} arrived, but we said it didn't");
+                    assert!(f.may_have_had_an_effect || sent == 0, "seed {seed}: post {id} arrived, but we said it didn't");
                     *reasons.entry(format!("{}{}", if pulled { "pulled: " } else { "" }, f.reason)).or_default() += 1;
                     // A pulled cable is a good reason to fail. Mere packet loss rarely is.
                     failed += !pulled as u32;
-                    unsure += f.maybe as u32;
+                    unsure += f.may_have_had_an_effect as u32;
                 }
             }
         }
@@ -505,7 +505,7 @@ fn a_pulled_cable_ends_requests_quickly() {
     (0..50).for_each(|_| i.step(4));
     i.plugged = false;
     let f = i.finish(1, 1000).remove(&1).unwrap().unwrap_err();
-    assert!(!f.maybe, "{f:?}");
+    assert!(!f.may_have_had_an_effect, "{f:?}");
     assert_eq!(i.net.address(), None);
 }
 

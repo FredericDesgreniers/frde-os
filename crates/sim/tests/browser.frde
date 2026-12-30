@@ -2011,7 +2011,7 @@ fn a_map_gets_its_streets_through_the_page() {
     p.event(ok(*id), about.as_bytes()).unwrap();
     let asked = step(&mut p);
     assert_eq!(asked.len(), 4, "a few at a time");
-    assert!(asked.iter().all(|(_, r)| r.only_here));
+    assert!(asked.iter().all(|(_, r)| r.no_redirects));
     assert!(asked.iter().all(|(_, r)| r.url.starts_with("https://tiles.openfreemap.org/planet/2026/5/")), "{asked:?}");
     let before = p.m().frame().0.to_vec();
     let events = p.m().state().events;

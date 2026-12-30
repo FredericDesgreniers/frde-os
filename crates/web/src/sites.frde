@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(f.due(0).len(), 1);
         for (method, url) in [("POST", "https://www.googleapis.com/x"), ("GET", "https://www.googleapis.com/..\\x"), ("GET", "https://www.googleapis.com:444/x"), ("GET", "")] {
             ask(&mut f, 3, method, url);
-            assert!(f.due(0).is_empty() && f.finished()[0].1.as_ref().is_err_and(|e| !e.maybe), "{method} {url}");
+            assert!(f.due(0).is_empty() && f.finished()[0].1.as_ref().is_err_and(|e| !e.may_have_had_an_effect), "{method} {url}");
         }
     }
 
@@ -426,6 +426,6 @@ mod tests {
             ask(&mut f, id, id);
         }
         let refused = f.finished();
-        assert!(!refused.is_empty() && refused.iter().all(|(_, r)| r.as_ref().is_err_and(|f| !f.maybe)));
+        assert!(!refused.is_empty() && refused.iter().all(|(_, r)| r.as_ref().is_err_and(|f| !f.may_have_had_an_effect)));
     }
 }
