@@ -50,6 +50,8 @@ pub fn scripted(req: &Value) -> String {
             "commands": [{"do": "app.set", "name": req["open_view"], "values": {"state.items": items}}],
             "done": true
         })
+    } else if has(&["back in time"]) {
+        json!({"say": "Everything is as it was.", "commands": [{"do": "rewind", "ago": 3}], "done": true})
     } else if has(&["take that back", "undo"]) {
         json!({"say": "It's back as it was.", "commands": [{"do": "undo"}], "done": true})
     } else if has(&["grocer", "habit"]) {

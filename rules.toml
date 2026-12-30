@@ -593,13 +593,6 @@ without = 'false'
 test = "crates/sim/tests/tools.frde code_may_have_words_of_deleted_files"
 
 [[rule]]
-rule = "The diary doesn't say why a turn failed, because that may repeat a file"
-file = "crates/harness/src/diary.frde"
-code = """"Couldn't finish".into()"""
-without = '''match &ev.body { Body::TurnEnded { error: Some(why), .. } => why.clone(), _ => String::new() }'''
-test = "crates/sim/tests/tools.frde errors_of_the_service_leave_with_the_file"
-
-[[rule]]
 rule = "What apps show the model of files counts as seen too"
 file = "crates/harness/src/state.frde"
 code = 'saw.iter().for_each(|p| remember(&mut t.seen, p));'
@@ -1361,13 +1354,6 @@ file = "crates/web/src/lib.frde"
 code = "!self.durable"
 without = "false"
 test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
-
-[[rule]]
-rule = "What another tab may ask of the past is limited"
-file = "crates/link/src/past.frde"
-code = "(*most).min(100)"
-without = "*most"
-test = "crates/sim/tests/tabs.frde a_search_from_a_tab_is_limited"
 
 [[rule]]
 rule = "There is a limit to screens"
@@ -2249,10 +2235,3 @@ file = "crates/harness/src/tour.frde"
 code = "ev.by != Actor::System && !only_looks(body)"
 without = "matches!(body, Body::TurnStarted { .. })"
 test = "crates/sim/tests/welcome.frde only_an_empty_machine_trusts_a_passkey_at_once"
-
-[[rule]]
-rule = "What the tour's line shows of the past can't be used, not even a map"
-file = "crates/ui/src/layout.frde"
-code = "self.hits.clear();"
-without = ""
-test = "crates/sim/tests/welcome.frde what_the_line_shows_is_only_to_look_at"

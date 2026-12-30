@@ -7,7 +7,7 @@
 //! gone. To the machine, that is a power cut.
 //!
 //! A tab can also show a machine on another computer. It then follows that one, and never has the disk.
-use crate::{distant::Distant, sites, surface::Surface, Event, Machine, Step};
+use crate::{sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, Spaces, State};
 use fos_link::{Note, Wanted};
 use fos_log::BlockDevice;
@@ -50,7 +50,6 @@ struct Follower {
     state: Option<State>,
     beat: u64,
     saying: Option<String>,
-    past: Distant,
     durable: bool,
     joined: bool,
     /// When we last asked to join.
@@ -81,7 +80,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>, linked: bool, spaces: Spaces) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
+            surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, durable: true, joined: false,
             asked: None, waiting: None, full: false, spaces, refused: false, checking: false, alive: false, quiet: None, dead: None, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
@@ -130,7 +129,6 @@ impl Follower {
             Note::Welcome { tab, screen, mut state, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
                 state.spaces = self.spaces.clone();
-                self.past.forget();
                 self.saying = saying;
                 if self.state.is_none() {
                     self.surface.restart(screen, &state);
@@ -152,7 +150,6 @@ impl Follower {
                 events.iter().for_each(|e| state.apply(e));
                 (self.beat, self.saying) = (beat, saying);
             }
-            Note::Told { tab, about, answer } if tab == me => self.past.hear(about, answer),
             Note::Did { tab, n, refused } if tab == me => {
                 if let (Some(_), Some(why)) = (self.sent.remove(&n), refused) {
                     self.surface.notify(why);
@@ -173,7 +170,7 @@ impl Follower {
         if std::mem::take(&mut self.alive) {
             (self.quiet, self.dead) = (None, None);
         }
-        let answered = self.joined && !self.checking && self.sent.is_empty() && !self.past.asking();
+        let answered = self.joined && !self.checking && self.sent.is_empty();
         if answered {
             (self.waiting, self.quiet, self.dead) = (None, None, None);
         } else {
@@ -200,10 +197,8 @@ impl Follower {
             }
         }
         if let Some(state) = &self.state {
-            let found = self.joined && self.past.show(state, |all| self.surface.shell.recall(all));
-            out.extend(self.past.questions().into_iter().map(|about| Note::Ask { tab: me.into(), about }));
             let status = Status { durable: self.durable, saying: self.saying.as_deref(), asks: self.surface.asks(state, connected) };
-            step.drawn = self.surface.draw(state, now, up, (self.beat, found), status);
+            step.drawn = self.surface.draw(state, now, up, self.beat, status);
             (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
             (step.words, step.depth) = self.surface.take_words(up);
             step.maps = self.surface.take_maps();

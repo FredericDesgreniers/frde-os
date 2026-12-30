@@ -2,7 +2,7 @@ use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
-    past::{self, Hit, Loaded, Past},
+    past::{self, Hit, Loaded},
     permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM},
     state::{
@@ -260,6 +260,7 @@ impl<D: BlockDevice> Runtime<D> {
             rt.emit(&Actor::System, Body::Tour { on: true, lock: false });
         }
         rt.make_room_for_ours();
+        rt.close_what_is_gone();
         rt.look_for_newer();
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
@@ -297,6 +298,13 @@ impl<D: BlockDevice> Runtime<D> {
     fn make_room_for_ours(&mut self) {
         for (name, to) in self.state.in_our_place(&self.state) {
             self.emit(&Actor::System, Body::ViewRenamed { name, to });
+        }
+    }
+
+    fn close_what_is_gone(&mut self) {
+        let shown: BTreeSet<String> = self.state.screens.values().flat_map(|s| s.views()).collect();
+        for name in shown.into_iter().filter(|name| !self.state.can_open(name)).collect::<Vec<_>>() {
+            self.emit(&Actor::System, Body::ViewDeleted { name });
         }
     }
 
@@ -2509,12 +2517,10 @@ fn check_name(name: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err("names must be 1 to 120 visible characters".into()) }
 }
 
-impl<D: BlockDevice> Past for Runtime<D> {
-    fn present(&self) -> &State {
-        &self.state
-    }
-
-    fn past(&mut self, when: Moment) -> Option<State> {
+impl<D: BlockDevice> Runtime<D> {
+    /// The state right after an event, or at a time. `None` if that isn't kept.
+    /// If something there is damaged, it's the closest moment before.
+    pub fn past(&mut self, when: Moment) -> Option<State> {
         self.looked = self.now;
         if match when {
             Moment::Event(n) => n >= self.state.events,
@@ -2540,16 +2546,8 @@ impl<D: BlockDevice> Past for Runtime<D> {
         Some(s)
     }
 
-    fn after(&mut self, n: u64) -> Option<u64> {
-        if n >= self.state.events {
-            return None;
-        }
-        // Starting one later finds the next stretch when this one ends here.
-        let l = past::load(&mut self.log, &mut self.loaded, Moment::Event(n + 1))?;
-        l.after(n)
-    }
-
-    fn oldest(&mut self) -> Option<(u64, u64)> {
+    /// The first moment that can be looked at: its event number and its time.
+    pub fn oldest(&mut self) -> Option<(u64, u64)> {
         let key = (self.log.generation(), self.keeper.moved);
         if self.oldest.is_none_or(|(k, _)| k != key) {
             self.oldest = Some((key, past::oldest(&mut self.log)?));
@@ -2557,7 +2555,9 @@ impl<D: BlockDevice> Past for Runtime<D> {
         self.oldest.map(|(_, o)| o)
     }
 
-    fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
+    /// What happened, by the words in its summary, newest first. The second part
+    /// is where to go on looking, if there may be more.
+    pub fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
         past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
     }
 }

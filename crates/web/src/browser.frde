@@ -409,13 +409,11 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Input => "input",
                 Role::Prompt => "prompt",
                 Role::Picture => "picture",
-                Role::Timeline(_) => "timeline",
-                Role::News => "news",
                 Role::Said => "said",
                 Role::Saying => "saying",
                 Role::Page => "page",
             };
-            fos_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, w.value, w.key, if let Role::Timeline(part) = w.role { Some(part) } else { None }])
+            fos_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, w.value, w.key])
         };
         let json = fos_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.

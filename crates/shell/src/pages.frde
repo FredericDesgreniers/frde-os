@@ -7,7 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, FILES_LISTED, HELP, HISTORY};
+use fos_harness::{Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, FILES_LISTED, HELP};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -257,16 +257,14 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
             ("The conversation", "Press the button at the right of the field at the bottom."),
             ("Light and dark", "Press the sun or the moon at the top left."),
             ("Undo", "Press it next to what the agent said, or in the conversation."),
-            ("History", "See how everything was at any moment, and bring it back."),
         ].map(|(title, about)| boxed(Frame { pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]), children: vec![named(title, about)], ..Default::default() })).into(), roomy),
         heading("Keyboard"),
         keys(&[
             ("Ctrl+K", "Talk to the agent. Again shows the conversation"),
             ("Tab", "Go to the next thing to press, and with Shift back"),
             ("Esc", "Close what is open, or go Home"),
-            ("F1 to F4", "Home, Files, History, Help"),
+            ("F1 to F3", "Home, Files, Help"),
             ("Up, Down, Page Up, Page Down", "Scroll"),
-            ("Left, Right", "In History, go through time"),
             ("Shift+Left, Shift+Right", "Select what you typed. With Ctrl, by word"),
             ("Ctrl+A, C, X, V", "Select all, copy, cut, paste"),
         ], roomy),
@@ -280,11 +278,10 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
             ("/write name text", "Save a file"),
             ("/mv name newname", "Rename a file"),
             ("/rm name", "Delete a file"),
-            ("/erase name", "Delete a file, also from History"),
+            ("/erase name", "Delete a file for good"),
             ("/get address [name]", "Download a web page into a file"),
             ("/timer seconds label", "Start a timer"),
             ("/undo", "Undo what the agent did last"),
-            ("/back seconds", "Put everything back as it was then"),
             ("/stop", "Stop what the agent is doing"),
             ("/install name", "Add an app that comes with the system"),
             ("/send person text", "Send a message"),
@@ -415,7 +412,6 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
             children.push(heading("System"));
             let mut all = vec![
                 tile(face("folder", 6, 40), "Files", &count, json!({"do": "view.open", "name": FILES})),
-                tile(face("clock", 6, 40), "History", "Go back in time", json!({"do": "view.open", "name": HISTORY})),
                 tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
             ];
             if approves {

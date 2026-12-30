@@ -231,10 +231,6 @@ pub struct Scene {
 const CARD_REACH: i32 = 20;
 
 impl Scene {
-    pub fn only_to_look_at(&mut self) {
-        self.hits.clear();
-    }
-
     /// Where the cards are, in the order of `Node::walk`. One that can't be seen is empty.
     pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
         self.cards.iter().copied()

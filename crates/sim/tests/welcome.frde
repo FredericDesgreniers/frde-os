@@ -65,9 +65,6 @@ impl Page {
     fn at(&mut self, begins: &str) -> Read {
         self.find(begins).unwrap_or_else(|| panic!("no {begins} in {:?}", self.m.words().iter().map(|w| &w.text).collect::<Vec<_>>()))
     }
-    fn line(&mut self) -> Read {
-        self.m.words().iter().find(|w| w.role == Role::Button && w.text == "Take it back").cloned().expect("there's no line")
-    }
     fn press(&mut self, begins: &str) {
         let r = self.at(begins).rect;
         self.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2));
@@ -79,30 +76,7 @@ impl Page {
     fn items(&self) -> Value {
         self.m.state().views["Groceries"].vars["state"]["items"].clone()
     }
-    fn pull(&mut self, to: i32, finger: bool) -> (i32, i32) {
-        let r = self.line().rect;
-        let (from, y) = (r.x + r.w - 56, r.y + r.h / 2);
-        let x = r.x + 52 + (r.w - 104) * to / 100;
-        self.event(if finger { Event::Touch(from, y) } else { Event::Down(from, y) });
-        for i in 1..=10 {
-            let (was, now) = (from + (x - from) * (i - 1) / 10, from + (x - from) * i / 10);
-            self.event(if finger { Event::Pan(from, y, was - now, 0) } else { Event::Drag(now, y) });
-            self.wait(3);
-        }
-        self.wait(10);
-        (x, y)
-    }
-    fn go_to_line(&mut self) {
-        for _ in 0..30 {
-            self.key("Tab");
-            self.wait(30);
-            if self.line().here {
-                return;
-            }
-        }
-        panic!("the keyboard doesn't get there");
-    }
-    fn at_the_line(w: i32, h: i32) -> Page {
+    fn at_the_end(w: i32, h: i32) -> Page {
         let mut p = Page::new(w, h);
         p.ask(LIST);
         p.run(20);
@@ -110,7 +84,7 @@ impl Page {
         p.run(1);
         p.ask("Add what's missing for pancakes");
         p.run(20);
-        assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
+        assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Look), 6));
         p
     }
 }
@@ -194,10 +168,10 @@ fn only_an_empty_machine_trusts_a_passkey_at_once() {
 
 #[test]
 fn a_lock_made_later_leaves_the_tour_where_it_is() {
-    let mut p = Page::at_the_line(1280, 800);
+    let mut p = Page::at_the_end(1280, 800);
     p.event(Event::LockQuestion { open: false });
     p.event(Event::LockQuestion { open: true });
-    assert_eq!(p.tour(), Some(Tour::Undo));
+    assert_eq!(p.tour(), Some(Tour::Look));
 }
 
 #[test]
@@ -207,7 +181,7 @@ fn the_agent_knows_about_the_lock_question() {
     assert!(told["tour"]["says"].as_str().unwrap().starts_with(LOCK) && told.get("ideas").is_none(), "{}", told["tour"]);
 }
 
-fn whole_way(w: i32, h: i32, finger: bool) {
+fn whole_way(w: i32, h: i32) {
     let mut p = Page::new(w, h);
     let (title, pill, idea) = (p.at("What should we do first?"), p.at("Type what you need").rect, p.at("Connect Four").rect);
     let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
@@ -237,12 +211,7 @@ fn whole_way(w: i32, h: i32, finger: bool) {
     p.key("Enter");
     p.run(20);
     assert_eq!(p.items().as_array().unwrap().len(), 6);
-    let (x, y) = p.pull(35, finger);
-    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
-    assert!(p.find("Eggs").is_some() && p.find("Flour").is_none());
-    p.event(if finger { Event::Touch(-1, -1) } else { Event::Up(x, y) });
-    p.run(2);
-    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Look), 3));
+    assert!(p.tour() == Some(Tour::Look) && p.find("Just like that.").is_some());
     p.press("Go to Home");
     p.run(2);
     assert!(p.find("That's all there is to it.").is_some() && p.find("Groceries").is_some());
@@ -253,13 +222,13 @@ fn whole_way(w: i32, h: i32, finger: bool) {
 }
 
 #[test]
-fn someone_new_is_shown_around_with_a_mouse() {
-    whole_way(1280, 800, false);
+fn someone_new_is_shown_around() {
+    whole_way(1280, 800);
 }
 
 #[test]
-fn someone_new_is_shown_around_with_a_finger() {
-    whole_way(390, 760, true);
+fn someone_new_is_shown_around_on_a_phone() {
+    whole_way(390, 760);
 }
 
 #[test]
@@ -299,8 +268,8 @@ fn the_pill_stands_still_at_any_height() {
 
 #[test]
 fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
-    let mut p = Page::at_the_line(1280, 800);
-    let says = |p: &mut Page| (p.find("Not what you wanted?").is_some(), p.find("Take it back").is_some());
+    let mut p = Page::at_the_end(1280, 800);
+    let says = |p: &mut Page| (p.find("Just like that.").is_some(), p.find("Go to Home").is_some());
     assert_eq!(says(&mut p), (true, true));
     p.event(Event::Size(800, 360));
     p.wait(60);
@@ -310,7 +279,7 @@ fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
     assert_eq!(says(&mut p), (true, true));
     p.ask("/split");
     p.wait(60);
-    assert_eq!((says(&mut p), p.tour()), ((false, false), Some(Tour::Undo)));
+    assert_eq!((says(&mut p), p.tour()), ((false, false), Some(Tour::Look)));
     assert!(model_request(p.m.state(), &[], 0, None, Value::Null)["tour"].is_null());
 }
 
@@ -353,73 +322,28 @@ fn a_first_try_that_fails_can_be_asked_again() {
 }
 
 #[test]
-fn the_line_only_takes_back_what_was_changed() {
-    let mut p = Page::at_the_line(1280, 800);
-    let (x, y) = p.pull(35, false);
-    assert!(p.find("Flour").is_none());
-    p.event(Event::Drag(x + 2000, y));
-    p.wait(20);
-    p.event(Event::Up(x + 2000, y));
-    p.run(2);
-    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
-    assert!(p.find("Flour").is_some());
-    let (x, y) = p.pull(-50, false);
-    p.event(Event::Up(x, y));
-    p.run(2);
-    assert_eq!(p.items().as_array().unwrap().len(), 3);
-    assert_eq!(p.items()[0]["done"], json!(false));
-}
-
-#[test]
-fn the_line_works_from_the_keyboard() {
-    let mut p = Page::at_the_line(1280, 800);
-    p.go_to_line();
-    p.key("Enter");
-    p.run(2);
-    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Look), 3));
-    assert_eq!(p.items()[0]["done"], json!(true));
-}
-
-#[test]
-fn what_the_line_shows_is_only_to_look_at() {
-    let mut p = Page::at_the_line(1280, 800);
-    p.go_to_line();
-    for _ in 0..40 {
-        p.key("ArrowLeft");
-        p.wait(20);
-    }
-    assert!(p.find("Flour").is_none());
-    let before = p.items();
-    p.press("Got it");
-    p.run(1);
-    assert_eq!(p.items(), before);
-    assert!(p.find("Flour").is_some());
-    p.press("Got it");
-    p.run(1);
-    assert_ne!(p.items(), before);
-}
-
-#[test]
 fn the_tour_ends_when_someone_goes_on() {
     let mut p = Page::new(1280, 800);
     p.press("Skip the tour");
     p.run(1);
     assert_eq!(p.tour(), None);
     assert!(p.find("Files").is_some());
-    let mut p = Page::at_the_line(1280, 800);
-    p.press("Skip the tour");
+    let mut p = Page::at_the_end(1280, 800);
+    p.press("End the tour");
     p.run(1);
     assert_eq!(p.tour(), None);
-    assert!(p.find("Not what you wanted?").is_none() && p.find("Drag the line").is_none());
-    let mut p = Page::at_the_line(1280, 800);
-    p.ask("Take that back");
-    p.run(20);
-    assert_eq!(p.tour(), Some(Tour::Look));
+    assert!(p.find("Just like that.").is_none() && p.find("Go to Home").is_none());
+    let mut p = Page::at_the_end(1280, 800);
     p.press("Go to Home");
     p.run(1);
     p.press("Groceries");
     p.run(1);
     assert_eq!(p.tour(), None);
+}
+
+#[test]
+fn a_tour_that_waited_for_an_undo_goes_on_at_its_end() {
+    assert_eq!(fos_json::from_str::<Tour>(r#""undo""#).unwrap(), Tour::Look);
 }
 
 #[test]
@@ -444,16 +368,16 @@ fn the_agent_knows_what_the_tour_shows() {
     p.press("Got it");
     p.run(1);
     let told = sees(&p);
-    assert!(told.get("ideas").is_none() && told["tour"].get("line").is_none(), "{}", told["tour"]);
+    assert!(told.get("ideas").is_none(), "{}", told["tour"]);
     let suggests = told["tour"]["suggests"].as_str().unwrap().to_string();
     p.at(&suggests);
     p.at(told["tour"]["says"].as_str().unwrap().split_once(". ").unwrap().0);
     p.ask(&suggests);
     p.run(20);
-    p.line();
+    p.at("Just like that.");
     let told = sees(&p);
-    assert!(told["tour"].get("line").is_some() && told["tour"].get("suggests").is_none(), "{}", told["tour"]);
-    p.press("Skip");
+    assert!(told["tour"]["says"].as_str().unwrap().starts_with("Just like that.") && told["tour"].get("suggests").is_none(), "{}", told["tour"]);
+    p.press("End the tour");
     p.run(1);
     let told = sees(&p);
     assert!(told["tour"].is_null() && told.get("ideas").is_none());

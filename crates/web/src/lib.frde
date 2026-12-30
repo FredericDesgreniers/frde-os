@@ -7,7 +7,6 @@
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, answers from the internet, and every program in a space, as if whoever made it had taken it over. It never gets at anything else, but a browser neither stops a program that the page waits for, nor says how much its instructions take. So such a program could end its own tab, with nothing saved lost.
 #[cfg(target_arch = "wasm32")]
 mod browser;
-mod distant;
 mod sites;
 mod surface;
 mod tabs;
@@ -382,9 +381,8 @@ impl<D: BlockDevice> Machine<D> {
         self.host.tell(&mut self.rt);
         out.give = self.heir();
         out.drawn = {
-            let fresh = self.surface.shell.recall(&mut self.rt);
             let status = Status { durable: self.durable, saying: self.rt.saying(), asks: self.surface.asks(self.rt.state(), self.fetches.knows_visitor(up)) };
-            self.surface.draw(self.rt.state(), now, up, (self.rt.beat(), fresh), status)
+            self.surface.draw(self.rt.state(), now, up, self.rt.beat(), status)
         };
         (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
         (out.words, out.depth) = self.surface.take_words(up);

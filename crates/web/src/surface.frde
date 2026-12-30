@@ -269,10 +269,9 @@ impl Surface {
     }
 
     /// Draw what is new, and say which parts of the picture that is, in pixels. `beat`
-    /// changes when apps may look different though the state is the same, and
-    /// comes with whether the shell found something to show in the past.
-    pub fn draw(&mut self, state: &State, now: u64, up: u64, (beat, found): (u64, bool), status: Status) -> Vec<Rect> {
-        self.dirty |= found || (state.showed, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
+    /// changes when apps may look different though the state is the same.
+    pub fn draw(&mut self, state: &State, now: u64, up: u64, beat: u64, status: Status) -> Vec<Rect> {
+        self.dirty |= (state.showed, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
         if self.dirty {
             (self.seen, self.said, self.asked) = ((state.showed, beat), status.saying.map(String::from), status.asks);
         }

@@ -19,7 +19,6 @@ mod demo;
 mod ease;
 mod edit;
 mod hand;
-mod history;
 mod pane;
 mod pages;
 mod thing;
@@ -40,10 +39,9 @@ pub use demo::{Demo, Outside};
 pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM, system_app, FILES, HELP, HISTORY, SYSTEM};
+use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, FILES, HELP, SYSTEM};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, TURNS, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
-use history::{History, Look};
 use pages::built_in_page;
 use thing::Things;
 use travel::Here;
@@ -316,8 +314,6 @@ pub struct Shell {
     clicked_ms: u64,
     /// How long ago the caret last had a reason to stay in sight.
     caret_ms: u64,
-    /// The hand holds the knob of History's timeline, and was here.
-    sliding: Option<i32>,
     /// Nothing should fly around, because it makes some people sick.
     calm: bool,
     /// From one theme to the other. For someone who wants no motion, also when the conversation comes or goes.
@@ -375,10 +371,8 @@ pub struct Shell {
     /// The part of the page that has to be painted again.
     stale: Rect,
     line: Vec<Word>,
-    history: History,
     demo: Option<Demo>,
     welcome: Welcome,
-    pulls: Option<i32>,
     /// The step of the tour that shows, and the one that someone swiped away. The next one shows again.
     hinted: Option<Tour>,
     waved: Option<Tour>,
@@ -415,7 +409,6 @@ impl Shell {
             clicked: None,
             clicked_ms: 0,
             caret_ms: 0,
-            sliding: None,
             calm: false,
             fades: None,
             was_open: false,
@@ -450,10 +443,8 @@ impl Shell {
             ringed: None,
             stale: Rect::default(),
             line: Vec::new(),
-            history: History::default(),
             demo: None,
             welcome: Welcome { room: agent::PILL, ..Default::default() },
-            pulls: None,
             hinted: None,
             waved: None,
             asks: false,
@@ -516,21 +507,7 @@ impl Shell {
         }
     }
 
-    /// The event that the history page is at, if it's in the past.
-    pub fn moment(&self) -> Option<u64> {
-        self.history.state().map(|s| s.events)
-    }
-
-    /// Fetch what the history page wants to show. True if there's something new to draw.
-    pub fn recall(&mut self, all: &mut dyn Past) -> bool {
-        let line = self.welcome.line.as_mut().is_some_and(|(_, line)| line.recall(all, self.screen));
-        self.history.recall(all, self.screen) | line
-    }
-
     fn show(&mut self, page: Page) {
-        if page.is(HISTORY) || self.on.page.is(HISTORY) {
-            self.history.see(Look::Now);
-        }
         self.on.scroll.arrive();
         if self.on.page != page {
             self.leaves_maps();
@@ -555,7 +532,6 @@ impl Shell {
         self.on.page = page;
         // What had the keys went with its page. A second Enter for that isn't for a draft.
         self.keys = if self.prompt.is_empty() || self.keys == Keys::Prompt { Keys::Prompt } else { Keys::Gone(0) };
-        self.let_go();
         (self.on.pull, self.on.bar) = Default::default();
         self.on.scrolled.clear();
         self.lets_go_of_page();
@@ -701,9 +677,6 @@ impl Shell {
 
     pub fn left(&mut self, state: &State) -> Option<Intent> {
         self.sync(state);
-        if self.welcome.dropped {
-            self.goes_back(state);
-        }
         self.unsaid().or_else(|| self.left_page(state).map(Intent::User))
     }
 
@@ -733,7 +706,7 @@ impl Shell {
     fn play(&mut self, key: Key) -> Option<Intent> {
         // Once you're typing to the agent, the arrows are for that.
         let playing = self.keys == Keys::App;
-        let free = !self.agent.is_open() && !self.shows_past() && (playing || self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone(_)));
+        let free = !self.agent.is_open() && (playing || self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone(_)));
         let app = self.on.app.as_ref().filter(|a| a.wants_keys() && free)?;
         let mut letter = [0; 4];
         let key = match key {
@@ -788,10 +761,6 @@ impl Shell {
                 return None;
             }
         }
-        if matches!(key, Key::Left | Key::Right) && self.keys == Keys::Own(Own::Agent(Touch::Offer(Offer::Line))) {
-            self.steps_line(key == Key::Left);
-            return None;
-        }
         match key {
             Key::Agent if self.keys == Keys::Prompt => self.agent.set_open(!self.agent.is_open()),
             Key::Agent => self.keys = Keys::Prompt,
@@ -838,12 +807,9 @@ impl Shell {
             Key::Edit(Edit::Move(To::End)) if self.nothing_to_edit() => self.scroll_by(i32::MAX / 2, How::Glide),
             Key::F(1) => return self.go(Page::Home),
             Key::F(2) => return self.go(Page::View(FILES.into())),
-            Key::F(3) => return self.go(Page::View(HISTORY.into())),
-            Key::F(4) => return self.go(Page::View(HELP.into())),
+            Key::F(3) => return self.go(Page::View(HELP.into())),
             Key::F(6) if !self.agent.is_open() => self.next_pane(),
             Key::F(_) => {}
-            Key::Left if self.walks_through_time() => self.history.see(Look::Earlier),
-            Key::Right if self.walks_through_time() => self.history.see(Look::Later),
             Key::Left => self.edit(Edit::Move(To::Left)),
             Key::Right => self.edit(Edit::Move(To::Right)),
             Key::Char(' ') if self.on_button() => return self.enter(state),
@@ -889,15 +855,6 @@ impl Shell {
         };
         self.edit(to);
         true
-    }
-
-    /// Whether the arrows are for the History page, and not for text that is being typed.
-    fn walks_through_time(&self) -> bool {
-        let typing = match self.keys.page().and_then(|i| self.on.scene.hits.get(i)) {
-            Some(hit) => matches!(hit.target, Target::Input { .. }),
-            None => !self.prompt.is_empty(),
-        };
-        self.on.page.is(HISTORY) && !self.agent.is_open() && !typing
     }
 
     /// As much as can be seen at once, less a little to go on from.
@@ -1039,7 +996,6 @@ impl Shell {
         let view = state.views.keys().find(|v| v.eq_ignore_ascii_case(name));
         view.map(|v| Page::View(v.clone())).or(match name.to_ascii_lowercase().as_str() {
             "home" => Some(Page::Home),
-            "events" => Some(Page::View(HISTORY.into())),
             "about" if self.demo.is_some() => Some(Page::About),
             name => system_app(name).map(|n| Page::View(n.into())),
         })
@@ -1078,7 +1034,7 @@ impl Shell {
         let rest = rest.trim();
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
         let command = match word {
-            "home" | "files" | "history" | "events" | "help" => return self.named(word, state).and_then(|p| self.go(p)),
+            "home" | "files" | "help" => return self.named(word, state).and_then(|p| self.go(p)),
             "tour" => return self.tour(),
             "split" => {
                 match self.named(rest, state) {
@@ -1104,11 +1060,6 @@ impl Shell {
             "mv" => pair().map(|(path, to)| Command::FileMove { path, to }),
             "erase" if !rest.is_empty() => Some(Command::FileErase { path: rest.into() }),
             "undo" => Some(Command::Undo { turn: None }),
-            "back" => rest.parse().ok().map(|secs| Command::Rewind {
-                point: When { ago: Some(secs), ..Default::default() },
-                file: None,
-                view: None,
-            }),
             "show" if !rest.is_empty() => {
                 return self.go(Page::Show(rest.into()));
             }
@@ -1203,14 +1154,6 @@ impl Shell {
                         return Some(Intent::User(c));
                     }
                 }
-                if self.on.scene_page.is(HISTORY) {
-                    let field = |name: &str| self.on.fields.get(name).cloned().unwrap_or_default();
-                    if self.history.action(action, field) {
-                        return None;
-                    }
-                    // After bringing something back, show how things are.
-                    self.history.see(Look::Now);
-                }
                 if let Some(text) = suggested(&self.on, action) {
                     let text = text.to_string();
                     self.suggest(&text);
@@ -1260,8 +1203,6 @@ impl Shell {
         }
         self.turn_here(x, y);
         let intent = self.land(x, y, state);
-        self.let_go();
-        self.drops_line();
         self.in_order(intent)
     }
 
@@ -1275,12 +1216,8 @@ impl Shell {
             return None;
         }
         self.held = None;
-        self.let_go();
         if matches!(self.keys, Keys::Own(_) | Keys::Gone(_)) {
             self.keys = Keys::Prompt;
-        }
-        if self.takes_line(x, y) {
-            return None;
         }
         match self.agent.click(x, y) {
             Touch::Elsewhere if self.agent.is_open() => {
@@ -1329,7 +1266,6 @@ impl Shell {
                 return None;
             };
             let r = self.on.scene.hits[i].rect;
-            self.grab(x, y);
             let intent = self.press(i, Some((px - r.x, py - r.y)), state);
             // The press may have led to another page, where there is nothing like it.
             let target = self.on.scene.hits.get(i).map(|h| &h.target);
@@ -1357,30 +1293,10 @@ impl Shell {
         self.on.seat(0, self.on.under(self.covered.target())).foot.map_or(0, |(f, _)| self.on.scene.height - f)
     }
 
-    /// Whether this is History's timeline. A view can have a canvas that calls itself that, but not there.
-    pub(crate) fn is_timeline(&self, target: &Target) -> bool {
-        self.on.scene_page.is(HISTORY) && matches!(target, Target::Canvas { action, .. } if action["see"] == "line")
-    }
-
     /// Where a hand here is on the page, unless the agent has something in front of it.
     fn reaches(&self, x: i32, y: i32) -> Option<(i32, i32)> {
         let on_page = self.on.content.contains(x, y) && !self.agent.is_open() && !self.agent.covers(x, y);
         on_page.then(|| self.on_page(x, y))
-    }
-
-    /// A hand takes hold of the timeline, if that is here.
-    fn grab(&mut self, x: i32, y: i32) -> bool {
-        let Some((px, py)) = self.reaches(x, y) else { return false };
-        let line = self.on.scene.hits.iter().find(|h| self.is_timeline(&h.target) && h.rect.contains(px, py));
-        let Some(rect) = line.map(|h| h.rect) else { return false };
-        self.history.grab(px - rect.x, rect.w);
-        self.sliding = Some(x);
-        true
-    }
-
-    pub(crate) fn let_go(&mut self) {
-        self.sliding = None;
-        self.history.let_go();
     }
 
     /// Press something of the agent's.
@@ -1397,10 +1313,6 @@ impl Shell {
             }
             Touch::Offer(Offer::Try(text)) => {
                 self.suggest(&text);
-                return None;
-            }
-            Touch::Offer(Offer::Line) => {
-                self.presses_line(state);
                 return None;
             }
             Touch::Offer(Offer::Home) => return self.go(Page::Home),
@@ -1494,12 +1406,7 @@ impl Shell {
     /// The pointer moved with its button down. If that began in a text, select up to
     /// here, and in a box that scrolls, take it along.
     pub fn drag(&mut self, x: i32, y: i32) {
-        if self.pulls_line(x) || self.drags_edge(x, y) || self.holding(x, y) || self.drags_map(x, y) {
-            return;
-        }
-        if let Some(from) = self.sliding {
-            self.history.pull(x.saturating_sub(from));
-            self.sliding = Some(x);
+        if self.drags_edge(x, y) || self.holding(x, y) || self.drags_map(x, y) {
             return;
         }
         if let (None, Some((n, at))) = (self.clicked, self.held) {
@@ -2021,7 +1928,6 @@ impl Shell {
         let question = self.asks.then(|| (ASKS.into(), Vec::from([Offer::Connect, Offer::NotNow])));
         let talk = Talk {
             hint: question.or_else(|| self.hint(state)),
-            line: self.welcome.line.as_ref().map(|(_, line)| line),
             raised: self.welcome.pill,
             asks: self.asks,
             prompt: &self.prompt,
@@ -2132,29 +2038,16 @@ impl Shell {
         let at_end = self.ends_page() <= self.on.scroll.target();
         let live = Live(state, now);
         let room = self.room_for_pill(state);
-        let before = if let Page::View(name) = &self.on.page { self.before_that(name) } else { None };
-        let is_past = before.is_some();
         let tree = match &self.on.page {
-            _ if is_past => before.unwrap_or(Node::Divider),
             Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room, &self.welcome)),
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
-                _ if name == HISTORY => {
-                    self.history.now = state.events;
-                    self.history.page(state, widest.min(READING))
-                }
                 _ => built_in_page(&self.on.page, &live, None, self.approves, widest.min(PAGE)),
             },
             page => built_in_page(page, &live, self.demo.as_ref(), self.approves, widest.min(PAGE)),
         };
-        // The past shows its own files and timers.
-        let live = match self.history.state().filter(|_| self.on.page.is(HISTORY)) {
-            Some(then) => Live(then, then.now),
-            None => live,
-        };
         let shown = match &self.on.page {
-            Page::View(name) if name == HISTORY => self.history.view(),
             Page::View(name) => state.views.get(name).map(|v| &**v),
             _ => None,
         };
@@ -2205,9 +2098,6 @@ impl Shell {
                 self.field_marked = Selection::at(usize::MAX);
                 scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, Some((i, self.field_marked)), &boxes);
             }
-        }
-        if is_past {
-            scene.only_to_look_at();
         }
         scene.show_caret(self.caret_shown(), t);
         scene.spin(self.turn);

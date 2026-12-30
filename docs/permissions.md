@@ -100,7 +100,7 @@ machine what it did when asked.
 - `passkey.add`: only from the person at a screen.
 
 **Events**: asked, given (with the whole approval, so it can be checked again later), used, ended, passkey added, passkey removed.
-They are in the log like everything else, so every screen changes at once and History shows who asked for what.
+They are in the log like everything else, so every screen changes at once and the agent can tell who asked for what.
 
 Rules that need a test and an entry in `rules.toml`:
 

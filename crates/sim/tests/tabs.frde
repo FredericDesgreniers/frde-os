@@ -415,69 +415,6 @@ fn a_machine_that_sleeps_is_not_waited_for_in_silence() {
     assert_eq!(b.state("b").files["late"].content.as_ref(), "x");
 }
 
-/// The past is on the disk, but every tab can look at it and bring it back.
-#[test]
-fn every_tab_can_look_back() {
-    let mut b = two();
-    b.ask("a", "/write plan first");
-    b.run(3);
-    b.ask("a", "/write plan second");
-    b.run(3);
-    b.ask("b", "history");
-    b.run(3);
-    let picture = |b: &Browser| b.tabs["b"].0.frame().0.to_vec();
-    let mut before = picture(&b);
-    for _ in 0..3 {
-        b.event("b", Event::Key("ArrowLeft".into()));
-        b.run(6);
-        let now = picture(&b);
-        assert!(now != before, "nothing new to see");
-        before = now;
-    }
-    // A machine that moves while a tab waits for an answer is asked again.
-    b.event("b", Event::Key("ArrowLeft".into()));
-    b.up += 16;
-    b.step("b");
-    b.tabs.get_mut("a").unwrap().1.clear();
-    b.open("c", None);
-    b.run(3);
-    b.move_to("c");
-    b.run(300);
-    assert!(b.trouble.is_empty());
-    assert!(picture(&b) != before, "nothing new to see");
-    b.ask("b", "/back 100000");
-    b.run(3);
-    assert!(b.state("c").files.is_empty());
-    b.agree();
-}
-
-/// A new tab looks back at what was open before it was there, the same as an old one.
-#[test]
-fn a_new_tab_sees_the_past_as_it_was() {
-    let mut b = two();
-    b.ask("a", "make a game");
-    b.run(20);
-    b.open("c", None);
-    b.run(5);
-    for tab in ["a", "c"] {
-        // What was open then is at the bottom.
-        b.event(tab, Event::Size(800, 900));
-        b.ask(tab, "history");
-    }
-    b.run(300);
-    // At the last moment, both only had History, which has nothing to bring back. Before that, while the
-    // new screen was there, it had something else, and before that too they are the same.
-    let mut same = vec![];
-    for _ in 0..12 {
-        for tab in ["a", "c"] {
-            b.keys(tab, &["ArrowLeft"]);
-        }
-        b.run(5);
-        same.push(b.picture("a") == b.picture("c"));
-    }
-    assert!(!same[1] && !same[2] && same[3..].iter().all(|s| *s), "{same:?}");
-}
-
 /// What was said before a tab opened isn't news there, wherever the machine is.
 #[test]
 fn a_new_tab_shows_no_old_words() {
@@ -498,44 +435,6 @@ fn a_new_tab_shows_no_old_words() {
         b.picture("c")
     };
     assert!(new(true) == new(false));
-}
-
-/// A search from there finds the same as one in the tab with the disk. These screens are as low as
-/// a phone's on its side, where the welcome doesn't hide the page.
-#[test]
-fn every_tab_can_search_the_past() {
-    let mut b = two();
-    b.ask("a", "/write plan first");
-    b.run(3);
-    // To the field for searching, and then to its button.
-    let keys = ["Tab", "Tab", "Tab", "w", "r", "o", "t", "e", "Tab", "Enter"];
-    for tab in ["a", "b"] {
-        b.ask(tab, "history");
-    }
-    b.run(100);
-    let mut before = vec![];
-    for key in keys {
-        before = b.picture("a");
-        for tab in ["a", "b"] {
-            b.event(tab, Event::Key(key.into()));
-        }
-        b.run(100);
-    }
-    assert!(b.picture("a") != before, "the search showed nothing");
-    assert!(b.picture("b") == b.picture("a"));
-    // The same search later finds more, further down.
-    for tab in ["a", "b"] {
-        b.event(tab, Event::Pan(160, 100, 0, 200));
-    }
-    b.command("b", fos_json::json!({"do": "file.write", "path": "more", "content": "x"}));
-    b.run(100);
-    before = b.picture("a");
-    for tab in ["a", "b"] {
-        b.keys(tab, &["Enter"]);
-    }
-    b.run(100);
-    assert!(b.picture("a") != before, "nothing more was found");
-    assert!(b.picture("b") == b.picture("a"));
 }
 
 /// Leaving a view is said once, however long the machine takes to hear it.

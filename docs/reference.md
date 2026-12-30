@@ -61,7 +61,7 @@ connected, that includes the events and mails that it looks up, or that are on s
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
 `plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
 `write a note`, `delete a file` and `make a game`. The network is real: `/get news.ycombinator.com` downloads a
-page. `/help` lists the commands that work without a model, `/undo` and `/back 60`
+page. `/help` lists the commands that work without a model, `/undo`
 among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
@@ -136,8 +136,7 @@ publishes `main`, and needs the right to push to the website.
   half typed there is lost, and a new tab may have its screen by then. If one was stopped without hearing it, the others say so.
 - A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
   shows what it did. There can be 16 at once.
-- The past is only on the disk, so a tab asks the machine for what its History page shows.
-  Two apps that tick at the same time take more room in old history than one after
+- Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so a new tab says which one it has, and an older one loads itself again.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
@@ -472,11 +471,9 @@ The page fills the screen, and the agent is a layer on top of it.
   person brings Home back before that. News of updates can wait until the tour goes on. After that, a headline
   above the page says what to try next, and the agent suggests a request for it. Each step goes on once
   that has happened, in whatever way (`harness/src/tour.frde`): ask for something, use it by hand, let the agent go
-  on from there, take that back, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
+  on from there, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
   so does going on with something else at the end. Typing `tour` starts it again.
-- To take something back in the tour, drag the line above the pill: the page shows how it was at each moment, and can't be
-  used until the line is let go, which brings that moment back. With the keyboard, the arrows move along it and
-  Enter brings it back. On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
+- On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
@@ -511,9 +508,9 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
   because an app has only one set of variables.
-- Home, Files, History and Help come with the system. They have names like any other view, for `view.open`, `view.close`
+- Home, Files and Help come with the system. They have names like any other view, for `view.open`, `view.close`
   and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
-  names, or delete them. A view that had one before is called "Files 2" since.
+  names, or delete them. A view that had one before is called "Files 2" since. There was a History page, and what still showed it on an old disk shows Home.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
   goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.
 - `view.open` takes the place of what has the focus, or goes there if it's on the screen already. What an app opens
@@ -768,7 +765,7 @@ const actions = {
   the app hearing of it, and news comes at most 4 times a second.
 - **`os({do: "notice", text})`** tells you something above the pill, wherever you are. A press on it
   opens the app. The conversation has only the latest notice of each app, as one small line
-  that also leads there, so an app should show by itself what it has to say. History has all of them.
+  that also leads there, so an app should show by itself what it has to say. The log has all of them.
 - **What an agent sees of it.** A request isn't over while an app still waits for an answer
   that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
   and sees what the page says, so that it notices an error that the app only shows.
@@ -825,17 +822,11 @@ does the same without it. Both only read: Google itself refuses anything else.
 ## History
 
 When the log is compacted, old events move to history, and
-any moment in it can be looked at and brought back:
+any moment in it can be looked at and brought back. People have Undo for that, and the agent has the rest:
 
-- The **History** page (F3) has a line to drag, whose knob stays under the hand and goes to the nearest
-  moment when it lets go, arrow keys to step through time,
-  the app that was open as it looked then, search, and buttons that bring back a
-  file, an app or everything. It says who did what: you, the agent, an app or the system,
-  and never takes an app's own name for who it was.
 - `/undo` takes back what the agent changed in its last request, and again the one
-  before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
-  `history.read` and `history.find`.
-- Going back is a new event, so History can take that back too. It doesn't unsend messages.
+  before. An agent has `undo`, `rewind`, `history.read` and `history.find`, so ask it for anything earlier.
+- Going back is a new event, so that can be taken back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
   files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model, a site or a person.
