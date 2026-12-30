@@ -294,7 +294,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
-- [Its README](../frde-lang/README.md) has the language, how it's tested and how fast it is.
+- [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
 
 ## Security
 

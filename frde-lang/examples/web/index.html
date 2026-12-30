@@ -1,0 +1,16 @@
+<!doctype html>
+<title>frde-lang in a web page</title>
+<canvas width="200" height="200"></canvas>
+<script type="module">
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("circle.wasm"), {});
+  const draw = document.querySelector("canvas").getContext("2d");
+  const all = draw.createImageData(200, 200);
+  requestAnimationFrame(function frame(now) {
+    for (let i = 0; i < 200 * 200; i++) {
+      const light = instance.exports.pixel((i % 200) / 100 - 1, Math.floor(i / 200) / 100 - 1, now / 1000);
+      all.data.set([light, light / 2, 0, 255], i * 4);
+    }
+    draw.putImageData(all, 0, 0);
+    requestAnimationFrame(frame);
+  });
+</script>

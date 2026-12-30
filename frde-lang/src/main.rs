@@ -74,6 +74,11 @@ fn run() {
             its = all.split_off(at + 1);
         }
     }
+    match all.first().map(|a| a.as_str()) {
+        Some("-h" | "--help" | "help") => return println!("{HELP}"),
+        Some("-V" | "--version") => return println!("frde {VERSION}"),
+        _ => {}
+    }
     if all.is_empty() {
         eprintln!("{HELP}");
         std::process::exit(2);
@@ -248,13 +253,27 @@ fn run() {
     }
 }
 
-const HELP: &str = "frde run <file> [words for it]    compile a program and run it
-frde test <file> [names]          run its tests
-frde check <file>                 only look for mistakes, and prove what has to be proven
-frde build <file> [-o <program>]  compile it to a program
---sure tells which functions can never fail, and --proven <file> lists those that have to be proven.
-More files: put name=path[:feature,feature[:library,library]] in front, for each library that it uses. The last part says which others that one can name.
---web makes WebAssembly for a page, and --node for `node.js` of this folder. --efi makes a program that starts without a system, --with <file> puts something finished in it.";
+/// As in Cargo.toml, which isn't there when the compiler makes itself.
+const VERSION: &str = "0.1.0";
+const HELP: &str = "frde-lang: Rust's rules, compiled in a blink, with proofs built in.
+
+Usage:
+  frde run <file> [arguments]       compile a program and run it
+  frde test <file> [names]          run its #[test] functions
+  frde check <file>                 look for mistakes and check proofs, without making a program
+  frde build <file> [-o <program>]  make a program
+
+Options:
+  --web            make WebAssembly for a web page
+  --node           make WebAssembly for node.mjs, which is next to the compiler's source
+  --efi            make a program that starts without an operating system
+  --sure           list which functions can never fail
+  --proven <file>  refuse the program unless the functions named in this file can never fail
+  --with <file>    link a finished piece of machine code into it
+  -h, --help       show this
+  -V, --version    show the version
+
+Libraries go in front, as name=path[:feature,feature[:library,library]]. The last part says which others it can name.";
 
 /// Programs that run tests, in which `debug_assert!` counts.
 fn testing(on: bool) {
