@@ -3,7 +3,6 @@ crates/harness/
 crates/kernel/
 crates/shell/
 crates/sim/
-crates/t3/
 crates/ui/
 crates/web/
 extensions/

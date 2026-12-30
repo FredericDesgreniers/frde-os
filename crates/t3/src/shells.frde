@@ -1,8 +1,4 @@
-//! Terminals of a thread: what they show, and what someone types in them.
-//!
-//! T3 Code does most things once because they have a name. What is typed has
-//! none there, so we remember here what was typed, and never send it twice.
-use crate::{clip, id_text, talk::why, text, vt::Screen, word, Bridge, Ticket, CALL_MS, MAX_WINDOW, UNWATCHED_MS};
+use crate::{clip, id_text, talk::why, text, vt::Screen, word_or_null, Bridge, Ticket, LONGEST_CALL_MS, MOST_BYTES_OF_A_CONVERSATION, FOLLOWED_AFTER_THE_LAST_LOOK_MS};
 use alloc::{
     format,
     string::{String, ToString},
@@ -10,54 +6,40 @@ use alloc::{
 };
 use fos_json::{json, Value};
 
-/// Terminals to follow at once.
-const MAX_SHELLS: usize = 4;
-/// What someone typed that we remember. Only what was on its way in a power cut is ever asked again.
-const MAX_TYPED: usize = 500;
-/// How much a terminal says about before we came, in bytes.
-const HISTORY: u64 = 96 << 10;
-/// The most to read of what arrives at once, in bytes.
-const MOST: usize = 256 << 10;
-/// When nothing came for this long, a command is probably done.
+const MOST_SHELLS_FOLLOWED: usize = 4;
+// WHY: only what was on its way in a power cut is ever asked again, so not all has to be remembered.
+const MOST_TYPED_REMEMBERED: usize = 500;
+const BYTES_FROM_BEFORE_WE_CAME: u64 = 96 << 10;
+const MOST_BYTES_READ_AT_ONCE: usize = 256 << 10;
 const QUIET_MS: u64 = 800;
-/// The size that T3 Code gives one that nobody has seen yet.
-const SIZE: (u64, u64) = (120, 30);
+const SIZE_BEFORE_ANYONE_SAW_IT: (u64, u64) = (120, 30);
 
-/// The thread, and the name of the terminal in it.
-pub(crate) type Key = (String, String);
+pub(crate) type ThreadAndTerminal = (String, String);
 
 pub(crate) struct Shell {
     pub machine: usize,
-    /// The request that it arrives on. Empty when it isn't followed.
-    pub request: String,
-    /// It should be opened if it isn't.
-    start: bool,
-    /// What it shows has arrived.
-    ready: bool,
-    /// The version in which it arrived over the connection there is now.
-    since: Option<u64>,
-    /// There may have been more than what arrived.
-    cut: bool,
-    /// Why it can't be shown.
-    pub refused: Option<(u16, String)>,
+    pub arrives_on: Option<String>,
+    open_if_it_is_not: bool,
+    has_arrived: bool,
+    arrived_over_this_connection_in: Option<u64>,
+    may_have_had_more: bool,
+    pub refused_because: Option<(u16, String)>,
     pub wanted: u64,
     screen: Screen,
     about: crate::rows::Published,
-    /// The last version that someone waited on, and since when it's that.
-    still: (u64, u64),
+    still_at_version_since_ms: (u64, u64),
 }
 
-/// Something that was typed, and what came of it.
+// WHY: T3 Code does most things once because they have a name. What is typed has none there, so we remember it here,
+// and never send it twice.
 pub(crate) struct Typed {
     pub machine: usize,
     pub request: String,
     pub result: Option<(u16, String)>,
 }
 
-/// The end of a text, which is all that anyone would still see, and whether something came before it.
-/// Reading it takes time for each letter.
-fn last(s: &str) -> (&str, bool) {
-    let from = s.ceil_char_boundary(s.len().saturating_sub(MOST));
+fn end_that_someone_would_still_see(s: &str) -> (&str, bool) {
+    let from = s.ceil_char_boundary(s.len().saturating_sub(MOST_BYTES_READ_AT_ONCE));
     (&s[from..], from > 0)
 }
 
@@ -65,113 +47,108 @@ fn size(v: &Value) -> Option<(u64, u64)> {
     Some((v["cols"].as_u64()?, v["rows"].as_u64()?))
 }
 
-/// What is known about one without looking at it.
-pub(crate) fn summary(t: &Value) -> Option<(Key, Value)> {
+pub(crate) fn summary(t: &Value) -> Option<(ThreadAndTerminal, Value)> {
     let key = (id_text(&t["threadId"])?, id_text(&t["terminalId"])?);
     let v = json!({"name": key.1, "label": clip(text(&t["label"]), 60), "busy": t["hasRunningSubprocess"] == true, "open": matches!(text(&t["status"]), "running" | "starting")});
     Some((key, v))
 }
 
 impl Bridge {
-    /// Follow a terminal, if we don't already. `again` looks anew at one that couldn't be shown.
-    pub(crate) fn follow_shell(&mut self, now: u64, key: &Key, again: bool) {
+    pub(crate) fn follow_shell(&mut self, now: u64, key: &ThreadAndTerminal, retry_if_refused: bool) {
         if !self.shells.contains_key(key) {
             let Some(machine) = self.home(&key.0) else { return };
-            while self.shells.len() >= MAX_SHELLS {
+            while self.shells.len() >= MOST_SHELLS_FOLLOWED {
                 let Some(oldest) = self.shells.iter().min_by_key(|(_, s)| s.wanted).map(|(k, _)| k.clone()) else { break };
-                self.leave(&oldest);
+                self.stop_following(&oldest);
             }
             self.version += 1;
-            let screen = Screen::new(SIZE.0, SIZE.1, self.version);
-            let shell = Shell { machine, request: String::new(), start: false, ready: false, since: None, cut: false, refused: None, wanted: now, screen, about: Default::default(), still: (0, 0) };
+            let screen = Screen::new(SIZE_BEFORE_ANYONE_SAW_IT.0, SIZE_BEFORE_ANYONE_SAW_IT.1, self.version);
+            let shell = Shell { machine, arrives_on: None, open_if_it_is_not: false, has_arrived: false, arrived_over_this_connection_in: None, may_have_had_more: false, refused_because: None, wanted: now, screen, about: Default::default(), still_at_version_since_ms: (0, 0) };
             self.shells.insert(key.clone(), shell);
         }
         let Some(s) = self.shells.get_mut(key) else { return };
         s.wanted = now;
-        if again && s.refused.take().is_some() {
-            (s.ready, s.still) = (false, (0, 0));
+        if retry_if_refused && s.refused_because.take().is_some() {
+            (s.has_arrived, s.still_at_version_since_ms) = (false, (0, 0));
             self.hang_up(key);
         }
         self.look_at(key);
     }
 
-    fn look_at(&mut self, key: &Key) {
-        let Some((machine, start)) = self.shells.get(key).filter(|s| s.request.is_empty() && s.refused.is_none()).map(|s| (s.machine, s.start)) else { return };
+    fn look_at(&mut self, key: &ThreadAndTerminal) {
+        let Some((machine, start)) = self.shells.get(key).filter(|s| s.arrives_on.is_none() && s.refused_because.is_none()).map(|s| (s.machine, s.open_if_it_is_not)) else { return };
         if !self.machines[machine].connected {
             return;
         }
         let folder = self.folder(machine, &key.0).filter(|_| start);
         if start && folder.is_none() {
-            // The list of threads says where, and `on_list` comes back here once it's there.
-            if let Some(s) = self.shells.get_mut(key).filter(|_| self.machines[machine].synced) {
-                (s.start, s.refused) = (false, Some((404, "its folder isn't known".into())));
+            let list_that_says_it_is_here = self.machines[machine].synced;
+            if let Some(s) = self.shells.get_mut(key).filter(|_| list_that_says_it_is_here) {
+                (s.open_if_it_is_not, s.refused_because) = (false, Some((404, "its folder isn't known".into())));
             }
             return;
         }
-        // Its size is for whoever has it on a larger screen to say.
-        let mut ask = json!({"threadId": key.0, "terminalId": key.1, "maxHistoryBytes": HISTORY});
+        // WHY: this asks for no size, because that is for whoever has it on a larger screen to say.
+        let mut ask = json!({"threadId": key.0, "terminalId": key.1, "maxHistoryBytes": BYTES_FROM_BEFORE_WE_CAME});
         match folder {
             Some(folder) => {
-                let own = self.own_folder(machine, &key.0);
+                let own = self.folder_of_its_own(machine, &key.0);
                 (ask["cwd"], ask["worktreePath"], ask["restartIfNotRunning"]) = (json!(folder), json!(own), json!(true));
             }
             None => ask["resume"] = json!(true),
         }
         let m = &mut self.machines[machine];
-        if m.shells.is_empty() {
-            m.shells = m.request("subscribeTerminalMetadata", &json!({}));
+        if m.terminals_request.is_empty() {
+            m.terminals_request = m.request("subscribeTerminalMetadata", &json!({}));
         }
         let request = m.request("terminal.attach", &ask);
         if let Some(s) = self.shells.get_mut(key) {
-            s.request = request;
+            s.arrives_on = Some(request);
         }
     }
 
-    fn hang_up(&mut self, key: &Key) {
+    fn hang_up(&mut self, key: &ThreadAndTerminal) {
         let Some(s) = self.shells.get_mut(key) else { return };
-        let request = core::mem::take(&mut s.request);
+        let request = s.arrives_on.take();
         let m = &mut self.machines[s.machine];
-        if m.connected && !request.is_empty() {
+        if let (true, Some(request)) = (m.connected, request) {
             m.out.push(json!({"_tag": "Interrupt", "requestId": request}).to_string());
         }
     }
 
-    /// Stop looking at one. It goes on without us.
-    fn leave(&mut self, key: &Key) {
+    fn stop_following(&mut self, key: &ThreadAndTerminal) {
         self.hang_up(key);
         self.shells.remove(key);
     }
 
     pub(crate) fn tidy_shells(&mut self, now: u64) {
-        let old: Vec<Key> = self.shells.iter().filter(|(_, s)| now >= s.wanted + UNWATCHED_MS).map(|(k, _)| k.clone()).collect();
-        old.iter().for_each(|k| self.leave(k));
+        let old: Vec<ThreadAndTerminal> = self.shells.iter().filter(|(_, s)| now >= s.wanted + FOLLOWED_AFTER_THE_LAST_LOOK_MS).map(|(k, _)| k.clone()).collect();
+        old.iter().for_each(|k| self.stop_following(k));
     }
 
     pub(crate) fn shells_up(&mut self, machine: usize) {
-        self.machines[machine].shells.clear();
-        let keys: Vec<Key> = self.shells.iter().filter(|(_, s)| s.machine == machine).map(|(k, _)| k.clone()).collect();
+        self.machines[machine].terminals_request.clear();
+        let keys: Vec<ThreadAndTerminal> = self.shells.iter().filter(|(_, s)| s.machine == machine).map(|(k, _)| k.clone()).collect();
         for key in keys {
             if let Some(s) = self.shells.get_mut(&key) {
-                (s.request, s.since, s.refused) = (String::new(), None, None);
+                (s.arrives_on, s.arrived_over_this_connection_in, s.refused_because) = (None, None, None);
             }
             self.look_at(&key);
         }
     }
 
-    /// The list of threads arrived, and with it their folders.
-    pub(crate) fn shells_synced(&mut self) {
-        let keys: Vec<Key> = self.shells.keys().cloned().collect();
+    pub(crate) fn folders_are_known(&mut self) {
+        let keys: Vec<ThreadAndTerminal> = self.shells.keys().cloned().collect();
         keys.iter().for_each(|k| self.look_at(k));
     }
 
     pub(crate) fn shells_down(&mut self, machine: usize) {
-        self.shells.values_mut().filter(|s| s.machine == machine).for_each(|s| s.request.clear());
+        self.shells.values_mut().filter(|s| s.machine == machine).for_each(|s| s.arrives_on = None);
         for t in self.typed.values_mut().filter(|t| t.machine == machine && t.result.is_none()) {
             t.result = Some((502, "the connection broke just then, so look whether it arrived".into()));
         }
     }
 
-    /// News about which terminals there are.
     pub(crate) fn on_shells(&mut self, machine: usize, v: &Value) {
         let m = &mut self.machines[machine];
         match text(&v["type"]) {
@@ -180,14 +157,13 @@ impl Bridge {
             "remove" => drop(m.terminals.remove(&(text(&v["threadId"]).into(), text(&v["terminalId"]).into()))),
             _ => return,
         }
-        let keys: Vec<Key> = self.shells.iter().filter(|(_, s)| s.machine == machine).map(|(k, _)| k.clone()).collect();
+        let keys: Vec<ThreadAndTerminal> = self.shells.iter().filter(|(_, s)| s.machine == machine).map(|(k, _)| k.clone()).collect();
         for key in keys {
             self.tell_about(&key, |_| {});
         }
     }
 
-    /// Change what is known about a terminal, other than what it shows.
-    fn tell_about(&mut self, key: &Key, change: impl FnOnce(&mut Value)) {
+    fn tell_about(&mut self, key: &ThreadAndTerminal, change: impl FnOnce(&mut Value)) {
         let Some(s) = self.shells.get_mut(key) else { return };
         let mut about = s.about.value.clone();
         if !about.is_object() {
@@ -202,31 +178,29 @@ impl Bridge {
         }
     }
 
-    /// News for a terminal.
-    pub(crate) fn on_shell(&mut self, key: &Key, v: &Value) {
+    pub(crate) fn on_shell(&mut self, key: &ThreadAndTerminal, v: &Value) {
         let version = self.version + 1;
         let Some(s) = self.shells.get_mut(key) else { return };
         match text(&v["type"]) {
             "snapshot" | "restarted" | "started" => {
                 let of = &v["snapshot"];
-                let (cols, rows) = size(of).unwrap_or(SIZE);
+                let (cols, rows) = size(of).unwrap_or(SIZE_BEFORE_ANYONE_SAW_IT);
                 s.screen = Screen::new(cols, rows, version);
-                let (history, cut) = last(text(&of["history"]));
+                let (history, cut) = end_that_someone_would_still_see(text(&of["history"]));
                 s.screen.write(history, version);
-                // The server keeps to the length that we ask for without a word, and then less can be left of it.
-                s.cut = cut || history.len() as u64 > HISTORY / 2;
-                // Whoever asked something in there has its answer by now.
-                s.screen.reply();
-                (s.ready, s.start, s.refused, s.since) = (true, false, None, Some(version));
+                // WHY: the server keeps to the length that we ask for without a word, and then less can be left of it.
+                s.may_have_had_more = cut || history.len() as u64 > BYTES_FROM_BEFORE_WE_CAME / 2;
+                let _answered_before_we_came = s.screen.reply();
+                (s.has_arrived, s.open_if_it_is_not, s.refused_because, s.arrived_over_this_connection_in) = (true, false, None, Some(version));
                 self.version = version;
                 self.tell_about(key, |a| {
-                    *a = json!({"state": word(&of["status"]), "code": of["exitCode"].as_i64(), "why": of["error"].as_str().map(|e| clip(e, 300)), "label": clip(text(&of["label"]), 60)});
+                    *a = json!({"state": word_or_null(&of["status"]), "code": of["exitCode"].as_i64(), "why": of["error"].as_str().map(|e| clip(e, 300)), "label": clip(text(&of["label"]), 60)});
                 });
             }
             "output" => {
-                let (data, cut) = last(text(&v["data"]));
+                let (data, cut) = end_that_someone_would_still_see(text(&v["data"]));
                 s.screen.write(data, version);
-                s.cut |= cut;
+                s.may_have_had_more |= cut;
                 self.version = version;
                 let reply = s.screen.reply();
                 if !reply.is_empty() {
@@ -246,17 +220,16 @@ impl Bridge {
             }
             "exited" => self.tell_about(key, |a| (a["state"], a["code"], a["busy"]) = (json!("exited"), json!(v["exitCode"].as_i64()), json!(false))),
             "error" => self.tell_about(key, |a| (a["state"], a["why"]) = (json!("error"), json!(clip(text(&v["message"]), 300)))),
-            "closed" => s.refused = Some((404, NONE.into())),
+            "closed" => s.refused_because = Some((404, NONE.into())),
             _ => {}
         }
     }
 
-    /// A terminal isn't followed any more, because of the server.
-    pub(crate) fn shell_ended(&mut self, key: &Key, exit: &Value) {
+    pub(crate) fn shell_ended(&mut self, key: &ThreadAndTerminal, exit: &Value) {
         let Some(s) = self.shells.get_mut(key) else { return };
-        (s.request, s.start) = (String::new(), false);
+        (s.arrives_on, s.open_if_it_is_not) = (None, false);
         let error = &exit["cause"][0]["error"];
-        s.refused = Some(match text(&error["_tag"]) {
+        s.refused_because = Some(match text(&error["_tag"]) {
             _ if exit["_tag"] == "Success" => (404, NONE.into()),
             "TerminalSessionLookupError" => (404, NONE.into()),
             "TerminalCwdNotFoundError" => (422, format!("its folder isn't there any more: {}", clip(text(&error["cwd"]), 300))),
@@ -264,36 +237,36 @@ impl Bridge {
         });
     }
 
-    pub(crate) fn shell(&mut self, now: u64, key: &Key, after: Option<&str>, words: Option<u64>, watch: bool, late: bool) -> Option<(u16, String)> {
+    pub(crate) fn shell(&mut self, now: u64, key: &ThreadAndTerminal, after: Option<&str>, words_asked_at: Option<u64>, watch: bool, late: bool) -> Option<(u16, String)> {
         let from = after;
-        let after = self.version_of(after);
+        let after = self.version_if_ours(after);
         let cursor = self.cursor();
         let Some(s) = self.shells.get_mut(key) else { return late.then(|| (404, "there's no such thread".into())) };
-        if let Some(no) = &s.refused {
+        if let Some(no) = &s.refused_because {
             return Some(no.clone());
         }
-        if !s.ready {
+        if !s.has_arrived {
             let (m, machine) = (&self.machines[s.machine], s.machine);
-            let hopeless = !m.connected && m.why != "connecting";
+            let hopeless = !m.connected && m.why_not_connected != "connecting";
             return (late || hopeless).then(|| (503, self.missing(machine)));
         }
         let latest = s.screen.version.max(s.about.version);
-        if let Some(asked) = words {
-            if s.still.0 != latest {
-                s.still = (latest, now);
+        if let Some(asked) = words_asked_at {
+            if s.still_at_version_since_ms.0 != latest {
+                s.still_at_version_since_ms = (latest, now);
             }
             let busy = s.about.value["busy"] == true;
-            let quiet = now >= s.still.1.max(asked) + QUIET_MS && !busy;
+            let quiet = now >= s.still_at_version_since_ms.1.max(asked) + QUIET_MS && !busy;
             let (text, before) = s.screen.words();
-            let v = json!({"cursor": cursor, "text": text, "before": before, "cut": s.cut, "state": s.about.value["state"], "code": s.about.value["code"], "busy": busy || !quiet});
+            let v = json!({"cursor": cursor, "text": text, "before": before, "cut": s.may_have_had_more, "state": s.about.value["state"], "code": s.about.value["code"], "busy": busy || !quiet});
             return (quiet || late).then(|| (200, v.to_string()));
         }
-        let after = after.filter(|v| *v >= s.screen.whole);
+        let after = after.filter(|v| *v >= s.screen.lines_have_these_numbers_since);
         let since = after.unwrap_or(0);
         if latest <= since {
             return (!watch || late).then(|| (204, String::new()));
         }
-        let mut v = s.screen.since(since, MAX_WINDOW);
+        let mut v = s.screen.since(since, MOST_BYTES_OF_A_CONVERSATION);
         (v["cursor"], v["from"], v["all"]) = (json!(cursor), json!(from), json!(after.is_none()));
         if s.about.version > since {
             v["about"] = s.about.value.clone();
@@ -301,23 +274,21 @@ impl Bridge {
         Some((200, v.to_string()))
     }
 
-    /// Do something with a terminal.
-    pub(crate) fn change_shell(&mut self, now: u64, key: Key, what: &str, id: &str, body: &Value) -> Result<Ticket, (u16, String)> {
+    pub(crate) fn change_shell(&mut self, now: u64, key: ThreadAndTerminal, what: &str, id: &str, body: &Value) -> Result<Ticket, (u16, String)> {
         let machine = self.home(&key.0).ok_or((404, "there's no such thread".to_string()))?;
         if what == "write" && self.typed.contains_key(id) {
-            return Ok(Ticket::Typed { id: id.into(), until: now + CALL_MS });
+            return Ok(Ticket::Typed { id: id.into(), until: now + LONGEST_CALL_MS });
         }
         if !self.machines[machine].connected {
-            // Nobody wants a command to run when they no longer expect it.
+            // WHY: this doesn't wait, because nobody wants a command to run when they no longer expect it.
             return Err((503, self.missing(machine)));
         }
         match what {
-            // One that is open stays as it is.
             "open" => {
                 self.follow_shell(now, &key, true);
                 self.hang_up(&key);
                 if let Some(s) = self.shells.get_mut(&key) {
-                    s.start = true;
+                    s.open_if_it_is_not = true;
                 }
                 self.look_at(&key);
                 Ok(Ticket::Answer(200, "{}".into()))
@@ -327,13 +298,13 @@ impl Bridge {
                 Ok(self.wait(now, machine, "terminal.close", payload, crate::Reading::Done(json!({}))))
             }
             "write" => {
-                // What we remember is gone when we start again, and then the same could come twice. And while the
+                // WHY: what we remember is gone when we start again, and then the same could come twice. And while the
                 // connection was gone, something else may have begun to run there.
-                let since = self.shells.get(&key).and_then(|s| s.since);
-                if !self.version_of(body["seen"].as_str()).is_some_and(|seen| since.is_some_and(|since| seen >= since)) {
+                let since = self.shells.get(&key).and_then(|s| s.arrived_over_this_connection_in);
+                if !self.version_if_ours(body["seen"].as_str()).is_some_and(|seen| since.is_some_and(|since| seen >= since)) {
                     return Err((409, "look at the terminal first, and say as `seen` which cursor that gave".into()));
                 }
-                let open = self.shells.get(&key).filter(|s| s.ready && s.refused.is_none() && !s.request.is_empty() && s.about.value["state"] == "running");
+                let open = self.shells.get(&key).filter(|s| s.has_arrived && s.refused_because.is_none() && s.arrives_on.is_some() && s.about.value["state"] == "running");
                 let screen = &open.ok_or((409, "that terminal isn't open".to_string()))?.screen;
                 let mut data = screen.text(body["text"].as_str().unwrap_or(""));
                 if let Some(name) = body["key"].as_str() {
@@ -342,9 +313,9 @@ impl Bridge {
                 if data.is_empty() || data.len() > crate::ask::MAX_TEXT {
                     return Err((400, "give a `text`, a `key`, or both, and not too long".into()));
                 }
-                while self.typed.len() >= MAX_TYPED {
-                    // What has no answer yet could still be asked again.
-                    let Some(at) = self.typed_order.iter().position(|id| self.typed.get(id).is_none_or(|t| t.result.is_some())) else {
+                while self.typed.len() >= MOST_TYPED_REMEMBERED {
+                    let can_be_forgotten = self.typed_order.iter().position(|id| self.typed.get(id).is_none_or(|t| t.result.is_some()));
+                    let Some(at) = can_be_forgotten else {
                         return Err((503, "too much is on its way to terminals already".into()));
                     };
                     self.typed_order.remove(at).map(|oldest| self.typed.remove(&oldest));
@@ -352,7 +323,7 @@ impl Bridge {
                 let request = self.machines[machine].request("terminal.write", &json!({"threadId": key.0, "terminalId": key.1, "data": data}));
                 self.typed.insert(id.into(), Typed { machine, request, result: None });
                 self.typed_order.push_back(id.into());
-                Ok(Ticket::Typed { id: id.into(), until: now + CALL_MS })
+                Ok(Ticket::Typed { id: id.into(), until: now + LONGEST_CALL_MS })
             }
             _ => Err((404, "a terminal can't do that".into())),
         }

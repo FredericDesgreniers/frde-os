@@ -1,5 +1,3 @@
-//! What a terminal shows, from what the programs in it write: enough of a
-//! terminal for shells, builds, test runners, and programs that fill the screen.
 use alloc::{
     collections::VecDeque,
     format,
@@ -9,89 +7,69 @@ use alloc::{
 };
 use fos_json::{json, Value};
 
-/// Lines to keep that have gone out at the top.
-const KEPT: usize = 300;
-/// Largest screen. T3 Code allows larger ones, that nobody could read here.
+const LINES_KEPT_ABOVE_THE_SCREEN: usize = 300;
+// WHY: T3 Code allows larger screens, but nobody could read those here.
 const MAX_COLS: usize = 400;
 const MAX_ROWS: usize = 150;
-/// Longest command to a terminal. A longer one isn't one that we know.
-const MAX_COMMAND: usize = 100;
-/// Most of what programs can make us say back at once.
-const MAX_REPLY: usize = 200;
+const LONGEST_COMMAND_THAT_WE_KNOW: usize = 100;
+const MOST_BYTES_ANSWERED_AT_ONCE: usize = 200;
 
-/// Colours by what they mean here, so that they fit the theme. The first is that of normal text.
-const COLORS: [&str; 9] = ["", "muted", "bad", "good", "warn", "blue", "purple", "cyan", "accent"];
+const COLORS_BY_WHAT_THEY_MEAN: [&str; 9] = ["", "muted", "bad", "good", "warn", "blue", "purple", "cyan", "accent"];
 const MUTED: u8 = 1;
 const ACCENT: u8 = 8;
-/// The eight of every terminal: black, red, green, yellow, blue, magenta, cyan and white.
-const EIGHT: [u8; 8] = [MUTED, 2, 3, 4, 5, 6, 7, 0];
+const NORMAL_TEXT: u8 = 0;
+const BLACK_RED_GREEN_YELLOW_BLUE_MAGENTA_CYAN_WHITE: [u8; 8] = [MUTED, 2, 3, 4, 5, 6, 7, NORMAL_TEXT];
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Look {
     color: u8,
     faint: bool,
-    /// Text and background trade places. Here it's a colour that stands out.
-    turned: bool,
+    text_and_background_trade_places: bool,
 }
 
-/// One place on the screen. `'\0'` is the second half of a wide letter.
 type Cell = (char, Look);
-const EMPTY: Cell = (' ', Look { color: 0, faint: false, turned: false });
+const SECOND_HALF_OF_A_WIDE_LETTER: char = '\0';
+const EMPTY: Cell = (' ', Look { color: 0, faint: false, text_and_background_trade_places: false });
 
 #[derive(Clone, Default)]
 struct Line {
     cells: Vec<Cell>,
-    /// The version in which it last changed.
     version: u64,
 }
 
 enum Reads {
     Text,
-    /// What comes after an escape.
     Escape,
-    /// The set of letters that is meant comes next: for which of the two.
-    Letters(Option<usize>),
+    LettersToUseIn(Option<usize>),
     Command(String),
-    /// A title and the like, up to its end. True after an escape in it.
-    Words(bool),
+    TitleOrLink { after_an_escape: bool },
 }
 
-/// Where the next letter goes, and how it looks.
 #[derive(Clone, Copy, Default)]
 struct Pen {
     row: usize,
     col: usize,
     look: Look,
-    /// The line is full. The next letter begins a new one, if there is a next.
-    full: bool,
+    next_letter_begins_a_line: bool,
 }
 
 pub struct Screen {
     pub cols: usize,
     pub rows: usize,
-    /// What went out at the top, and then the screen.
     lines: VecDeque<Line>,
-    /// The number of the first line that is kept, counted from the beginning.
-    first: u64,
-    /// What was there before a program took the whole screen, and the pen.
-    before: Option<(VecDeque<Line>, u64, Pen)>,
+    number_of_first_line: u64,
+    before_a_program_took_the_screen: Option<(VecDeque<Line>, u64, Pen)>,
     pen: Pen,
     saved: Pen,
-    /// The rows that move when a line is added at the end, from and up to.
-    moves: (usize, usize),
+    rows_that_move: (usize, usize),
     reads: Reads,
-    /// Which of the two sets of letters are lines and corners, and which is used.
-    drawing: [bool; 2],
+    set_draws_lines: [bool; 2],
     set: usize,
-    /// Programs asked for other codes from the arrows.
-    arrows: bool,
-    /// Programs asked to be told what is pasted.
-    pastes: bool,
-    /// Since this version, the lines have the numbers that they have.
-    pub whole: u64,
+    other_codes_for_arrows: bool,
+    is_told_what_is_pasted: bool,
+    pub lines_have_these_numbers_since: u64,
     pub version: u64,
-    /// What programs asked the terminal, answered.
-    reply: String,
+    answers_to_programs: String,
 }
 
 fn wide(c: char) -> usize {
@@ -103,8 +81,7 @@ fn wide(c: char) -> usize {
     }
 }
 
-/// The nearest of our colours.
-fn nearest(r: u32, g: u32, b: u32) -> u8 {
+fn nearest_of_ours(r: u32, g: u32, b: u32) -> u8 {
     let (most, least) = (r.max(g).max(b), r.min(g).min(b));
     if most - least < 40 {
         return if most < 160 { MUTED } else { 0 };
@@ -120,20 +97,18 @@ fn nearest(r: u32, g: u32, b: u32) -> u8 {
     }
 }
 
-/// One of the 256 colours: the eight, the eight again but brighter, a cube, and greys.
-fn numbered(n: u32) -> u8 {
+fn one_of_256(n: u32) -> u8 {
     match n {
-        0..=15 => if n == 8 { MUTED } else { EIGHT[n as usize % 8] },
+        0..=15 => if n == 8 { MUTED } else { BLACK_RED_GREEN_YELLOW_BLUE_MAGENTA_CYAN_WHITE[n as usize % 8] },
         16..=231 => {
             let part = |by: u32| (n - 16) / by % 6 * 51;
-            nearest(part(36), part(6), part(1))
+            nearest_of_ours(part(36), part(6), part(1))
         }
         _ => if n < 246 { MUTED } else { 0 },
     }
 }
 
-/// The lines and corners that some programs ask for with letters.
-fn drawn(c: char) -> char {
+fn line_or_corner(c: char) -> char {
     match c {
         'j' => '┘', 'k' => '┐', 'l' => '┌', 'm' => '└', 'n' => '┼', 'q' => '─', 't' => '├', 'u' => '┤', 'v' => '┴', 'w' => '┬', 'x' => '│', 'a' => '▒', '`' => '◆', '~' => '·',
         c => c,
@@ -144,8 +119,8 @@ impl Screen {
     pub fn new(cols: u64, rows: u64, version: u64) -> Screen {
         let (cols, rows) = Screen::fits(cols, rows);
         Screen {
-            cols, rows, lines: vec![Line { version, ..Default::default() }; rows].into(), first: 0, before: None, pen: Pen::default(), saved: Pen::default(), moves: (0, rows),
-            reads: Reads::Text, drawing: [false; 2], set: 0, arrows: false, pastes: false, whole: version, version, reply: String::new(),
+            cols, rows, lines: vec![Line { version, ..Default::default() }; rows].into(), number_of_first_line: 0, before_a_program_took_the_screen: None, pen: Pen::default(), saved: Pen::default(), rows_that_move: (0, rows),
+            reads: Reads::Text, set_draws_lines: [false; 2], set: 0, other_codes_for_arrows: false, is_told_what_is_pasted: false, lines_have_these_numbers_since: version, version, answers_to_programs: String::new(),
         }
     }
 
@@ -153,32 +128,30 @@ impl Screen {
         (cols.clamp(2, MAX_COLS as u64) as usize, rows.clamp(2, MAX_ROWS as u64) as usize)
     }
 
-    /// Someone made it larger or smaller. What is on it stays where it is.
     pub fn resize(&mut self, cols: u64, rows: u64, version: u64) {
         let (cols, rows) = Screen::fits(cols, rows);
         if (cols, rows) == (self.cols, self.rows) {
             return;
         }
-        (self.version, self.whole, self.cols) = (version, version, cols);
+        (self.version, self.lines_have_these_numbers_since, self.cols) = (version, version, cols);
         let fit = |lines: &mut VecDeque<Line>, pen: &mut Pen, was: usize| {
             let at = lines.len() - was + pen.row;
-            // What is empty under the pen can go.
-            while lines.len() > rows && lines.len() > at + 1 && lines.back().is_some_and(|l| l.cells.is_empty()) {
+            let empty_below_the_pen = |lines: &VecDeque<Line>| lines.len() > at + 1 && lines.back().is_some_and(|l| l.cells.is_empty());
+            while lines.len() > rows && empty_below_the_pen(lines) {
                 lines.pop_back();
             }
             while lines.len() < rows {
                 lines.push_back(Line { version, ..Default::default() });
             }
-            (pen.row, pen.col, pen.full) = ((at + rows).saturating_sub(lines.len()).min(rows - 1), pen.col.min(cols - 1), false);
+            (pen.row, pen.col, pen.next_letter_begins_a_line) = ((at + rows).saturating_sub(lines.len()).min(rows - 1), pen.col.min(cols - 1), false);
         };
         fit(&mut self.lines, &mut self.pen, self.rows);
-        if let Some((lines, _, pen)) = &mut self.before {
+        if let Some((lines, _, pen)) = &mut self.before_a_program_took_the_screen {
             fit(lines, pen, self.rows);
         }
-        (self.rows, self.moves, self.saved) = (rows, (0, rows), Pen::default());
+        (self.rows, self.rows_that_move, self.saved) = (rows, (0, rows), Pen::default());
     }
 
-    /// Take in what programs wrote.
     pub fn write(&mut self, s: &str, version: u64) {
         self.version = version;
         for c in s.chars() {
@@ -187,15 +160,14 @@ impl Screen {
         self.trim();
     }
 
-    /// What to send back to programs that asked something.
     pub fn reply(&mut self) -> String {
-        core::mem::take(&mut self.reply)
+        core::mem::take(&mut self.answers_to_programs)
     }
 
     fn trim(&mut self) {
-        while self.lines.len() > self.rows + KEPT {
+        while self.lines.len() > self.rows + LINES_KEPT_ABOVE_THE_SCREEN {
             self.lines.pop_front();
-            self.first += 1;
+            self.number_of_first_line += 1;
         }
     }
 
@@ -207,33 +179,32 @@ impl Screen {
 
     fn take(&mut self, c: char) {
         match (&mut self.reads, c) {
-            (Reads::Words(after), _) => match c {
+            (Reads::TitleOrLink { after_an_escape }, _) => match c {
                 '\u{7}' | '\u{9c}' | '\u{18}' | '\u{1a}' => self.reads = Reads::Text,
-                '\\' if *after => self.reads = Reads::Text,
-                // Whatever began it wasn't finished, and this is something else.
-                _ if *after => {
+                '\\' if *after_an_escape => self.reads = Reads::Text,
+                _ if *after_an_escape => {
                     self.reads = Reads::Escape;
                     self.take(c);
                 }
-                c => *after = c == '\u{1b}',
+                c => *after_an_escape = c == '\u{1b}',
             },
             (_, '\u{1b}') => self.reads = Reads::Escape,
             (_, '\u{18}' | '\u{1a}') => self.reads = Reads::Text,
             (_, c) if c.is_control() => self.control(c),
-            (Reads::Text, c) => self.put(if self.drawing[self.set] { drawn(c) } else { c }),
-            (Reads::Letters(which), c) => {
+            (Reads::Text, c) => self.put(if self.set_draws_lines[self.set] { line_or_corner(c) } else { c }),
+            (Reads::LettersToUseIn(which), c) => {
                 if let Some(n) = *which {
-                    self.drawing[n] = c == '0';
+                    self.set_draws_lines[n] = c == '0';
                 }
                 self.reads = Reads::Text;
             }
             (Reads::Escape, c) => {
                 self.reads = match c {
                     '[' => Reads::Command(String::new()),
-                    ']' | 'P' | 'X' | '^' | '_' => Reads::Words(false),
-                    '(' => Reads::Letters(Some(0)),
-                    ')' => Reads::Letters(Some(1)),
-                    ' '..='/' => Reads::Letters(None),
+                    ']' | 'P' | 'X' | '^' | '_' => Reads::TitleOrLink { after_an_escape: false },
+                    '(' => Reads::LettersToUseIn(Some(0)),
+                    ')' => Reads::LettersToUseIn(Some(1)),
+                    ' '..='/' => Reads::LettersToUseIn(None),
                     _ => Reads::Text,
                 };
                 match c {
@@ -245,7 +216,7 @@ impl Screen {
                         self.down();
                     }
                     'M' => {
-                        if self.pen.row == self.moves.0 { self.shift(self.moves.0, 1, false) } else { self.go(Some(self.pen.row.saturating_sub(1)), None) }
+                        if self.pen.row == self.rows_that_move.0 { self.move_rows_and_leave_empty_ones(self.rows_that_move.0, 1, false) } else { self.go(Some(self.pen.row.saturating_sub(1)), None) }
                     }
                     'c' => self.wipe(),
                     _ => {}
@@ -253,24 +224,23 @@ impl Screen {
             }
             (Reads::Command(so_far), c) => {
                 if !('@'..='~').contains(&c) {
-                    if so_far.len() < MAX_COMMAND {
+                    if so_far.len() < LONGEST_COMMAND_THAT_WE_KNOW {
                         so_far.push(c);
                     }
                     return;
                 }
                 let command = core::mem::take(so_far);
                 self.reads = Reads::Text;
-                if command.len() < MAX_COMMAND {
+                if command.len() < LONGEST_COMMAND_THAT_WE_KNOW {
                     self.command(&command, c);
                 }
             }
         }
     }
 
-    /// Begin again with nothing, not even what went out at the top.
     pub fn wipe(&mut self) {
-        let (cols, rows, version, reply) = (self.cols, self.rows, self.version, core::mem::take(&mut self.reply));
-        *self = Screen { reply, ..Screen::new(cols as u64, rows as u64, version) };
+        let (cols, rows, version, answers_to_programs) = (self.cols, self.rows, self.version, core::mem::take(&mut self.answers_to_programs));
+        *self = Screen { answers_to_programs, ..Screen::new(cols as u64, rows as u64, version) };
     }
 
     fn control(&mut self, c: char) {
@@ -288,7 +258,7 @@ impl Screen {
     fn go(&mut self, row: Option<usize>, col: Option<usize>) {
         self.pen.row = row.unwrap_or(self.pen.row).min(self.rows - 1);
         self.pen.col = col.unwrap_or(self.pen.col).min(self.cols - 1);
-        self.pen.full = false;
+        self.pen.next_letter_begins_a_line = false;
     }
 
     fn back(&mut self) {
@@ -297,24 +267,21 @@ impl Screen {
     }
 
     fn down(&mut self) {
-        self.pen.full = false;
-        if self.pen.row + 1 != self.moves.1 {
+        self.pen.next_letter_begins_a_line = false;
+        if self.pen.row + 1 != self.rows_that_move.1 {
             return self.go(Some(self.pen.row + 1), None);
         }
-        if self.moves.0 > 0 || self.before.is_some() || self.moves.1 < self.rows {
-            return self.shift(self.moves.0, 1, true);
+        if self.rows_that_move.0 > 0 || self.before_a_program_took_the_screen.is_some() || self.rows_that_move.1 < self.rows {
+            return self.move_rows_and_leave_empty_ones(self.rows_that_move.0, 1, true);
         }
-        // What goes out at the top of the whole screen is kept.
         self.lines.push_back(Line { version: self.version, ..Default::default() });
-        // Not only at the end: one long text could take all memory before it.
-        if self.lines.len() > 2 * (self.rows + KEPT) {
+        if self.lines.len() > 2 * (self.rows + LINES_KEPT_ABOVE_THE_SCREEN) {
             self.trim();
         }
     }
 
-    /// Move the rows from this one to the last that moves, and leave empty ones behind.
-    fn shift(&mut self, from: usize, by: usize, up: bool) {
-        let (to, base) = (self.moves.1, self.lines.len() - self.rows);
+    fn move_rows_and_leave_empty_ones(&mut self, from: usize, by: usize, up: bool) {
+        let (to, base) = (self.rows_that_move.1, self.lines.len() - self.rows);
         if from >= to {
             return;
         }
@@ -332,7 +299,7 @@ impl Screen {
         if wide == 0 {
             return;
         }
-        if self.pen.full || self.pen.col + wide > self.cols {
+        if self.pen.next_letter_begins_a_line || self.pen.col + wide > self.cols {
             self.go(None, Some(0));
             self.down();
         }
@@ -343,13 +310,12 @@ impl Screen {
         }
         cells[col] = (c, look);
         if wide == 2 {
-            cells[col + 1] = ('\0', look);
+            cells[col + 1] = (SECOND_HALF_OF_A_WIDE_LETTER, look);
         }
-        self.pen.full = col + wide >= self.cols;
+        self.pen.next_letter_begins_a_line = col + wide >= self.cols;
         self.pen.col = (col + wide).min(self.cols - 1);
     }
 
-    /// Empty a part of a row.
     fn clear(&mut self, row: usize, from: usize, to: usize) {
         let cells = &mut self.line(row).cells;
         if to >= cells.len() {
@@ -362,8 +328,8 @@ impl Screen {
         let private = all.starts_with(['?', '>', '=', '<']);
         let asked = all.trim_start_matches(['?', '>', '=', '<']);
         let numbers: Vec<usize> = asked.split(';').map(|p| p.split(':').next().unwrap_or("").parse().unwrap_or(0).min(9999)).collect();
-        // Without a number, most take 1.
-        let n = numbers[0].max(1);
+        let one_unless_said = numbers[0].max(1);
+        let n = one_unless_said;
         let Pen { row, col, .. } = self.pen;
         match end {
             'h' | 'l' if all.starts_with('?') => numbers.iter().for_each(|n| self.mode(*n, end == 'h')),
@@ -372,8 +338,8 @@ impl Screen {
             'c' => self.say("\u{1b}[?1;2c"),
             'n' if numbers[0] == 5 => self.say("\u{1b}[0n"),
             'n' if numbers[0] == 6 => self.say(&format!("\u{1b}[{};{}R", row + 1, col + 1)),
-            'A' => self.go(Some(row.saturating_sub(n).max(if row >= self.moves.0 { self.moves.0 } else { 0 })), None),
-            'B' | 'e' => self.go(Some((row + n).min(if row < self.moves.1 { self.moves.1 - 1 } else { self.rows })), None),
+            'A' => self.go(Some(row.saturating_sub(n).max(if row >= self.rows_that_move.0 { self.rows_that_move.0 } else { 0 })), None),
+            'B' | 'e' => self.go(Some((row + n).min(if row < self.rows_that_move.1 { self.rows_that_move.1 - 1 } else { self.rows })), None),
             'C' | 'a' => self.go(None, Some(col + n)),
             'D' => self.go(None, Some(col.saturating_sub(n))),
             'E' => self.go(Some(row + n), Some(0)),
@@ -392,11 +358,10 @@ impl Screen {
                         self.clear(row, 0, col + 1);
                     }
                     2 => (0..self.rows).for_each(|r| self.clear(r, 0, usize::MAX)),
-                    // What went out at the top.
                     3 if self.lines.len() > self.rows => {
                         let over = self.lines.len() - self.rows;
                         self.lines.drain(..over);
-                        self.first += over as u64;
+                        self.number_of_first_line += over as u64;
                     }
                     _ => {}
                 }
@@ -406,11 +371,11 @@ impl Screen {
                 1 => self.clear(row, 0, col + 1),
                 _ => self.clear(row, 0, usize::MAX),
             },
-            'L' | 'M' if (self.moves.0..self.moves.1).contains(&row) => {
-                self.shift(row, n, end == 'M');
+            'L' | 'M' if (self.rows_that_move.0..self.rows_that_move.1).contains(&row) => {
+                self.move_rows_and_leave_empty_ones(row, n, end == 'M');
                 self.go(None, Some(0));
             }
-            'S' | 'T' => self.shift(self.moves.0, n, end == 'S'),
+            'S' | 'T' => self.move_rows_and_leave_empty_ones(self.rows_that_move.0, n, end == 'S'),
             'P' => {
                 let cells = &mut self.line(row).cells;
                 let to = (col + n).min(cells.len());
@@ -431,7 +396,7 @@ impl Screen {
             'r' => {
                 let to = numbers.get(1).copied().filter(|n| *n > 0).unwrap_or(self.rows).min(self.rows);
                 if n < to {
-                    self.moves = (n - 1, to);
+                    self.rows_that_move = (n - 1, to);
                     self.go(Some(0), Some(0));
                 }
             }
@@ -443,24 +408,24 @@ impl Screen {
     }
 
     fn say(&mut self, s: &str) {
-        if self.reply.len() + s.len() <= MAX_REPLY {
-            self.reply += s;
+        if self.answers_to_programs.len() + s.len() <= MOST_BYTES_ANSWERED_AT_ONCE {
+            self.answers_to_programs += s;
         }
     }
 
     fn mode(&mut self, n: usize, on: bool) {
         match n {
-            1 => self.arrows = on,
-            2004 => self.pastes = on,
-            47 | 1047 | 1049 if on && self.before.is_none() => {
+            1 => self.other_codes_for_arrows = on,
+            2004 => self.is_told_what_is_pasted = on,
+            47 | 1047 | 1049 if on && self.before_a_program_took_the_screen.is_none() => {
                 let empty = vec![Line { version: self.version, ..Default::default() }; self.rows].into();
-                self.before = Some((core::mem::replace(&mut self.lines, empty), core::mem::take(&mut self.first), self.pen));
-                (self.whole, self.moves) = (self.version, (0, self.rows));
+                self.before_a_program_took_the_screen = Some((core::mem::replace(&mut self.lines, empty), core::mem::take(&mut self.number_of_first_line), self.pen));
+                (self.lines_have_these_numbers_since, self.rows_that_move) = (self.version, (0, self.rows));
             }
             47 | 1047 | 1049 if !on => {
-                if let Some((lines, first, pen)) = self.before.take() {
-                    (self.lines, self.first, self.pen) = (lines, first, pen);
-                    (self.whole, self.moves) = (self.version, (0, self.rows));
+                if let Some((lines, first, pen)) = self.before_a_program_took_the_screen.take() {
+                    (self.lines, self.number_of_first_line, self.pen) = (lines, first, pen);
+                    (self.lines_have_these_numbers_since, self.rows_that_move) = (self.version, (0, self.rows));
                 }
             }
             _ => {}
@@ -468,7 +433,8 @@ impl Screen {
     }
 
     fn look(&mut self, all: &str) {
-        // `38:2::1:2:3` and `38;2;1;2;3` are the same colour. The first can have a place more.
+        const TEXT_COLOR: u32 = 38;
+        // WHY: `38:2::1:2:3` and `38;2;1;2;3` are the same colour. The first can have a place more.
         let mut parts = all.split(';');
         let look = &mut self.pen.look;
         while let Some(part) = parts.next() {
@@ -476,23 +442,22 @@ impl Screen {
             match own.next().unwrap_or(0) {
                 0 => *look = Look::default(),
                 2 => look.faint = true,
-                7 => look.turned = true,
+                7 => look.text_and_background_trade_places = true,
                 22 => look.faint = false,
-                27 => look.turned = false,
-                n @ 30..=37 => look.color = EIGHT[n as usize - 30],
+                27 => look.text_and_background_trade_places = false,
+                n @ 30..=37 => look.color = BLACK_RED_GREEN_YELLOW_BLUE_MAGENTA_CYAN_WHITE[n as usize - 30],
                 39 => look.color = 0,
-                n @ 90..=97 => look.color = numbered(n - 82),
-                n @ (38 | 48 | 58) => {
+                n @ 90..=97 => look.color = one_of_256(n - 82),
+                n @ (TEXT_COLOR | 48 | 58) => {
                     let mut more: Vec<u32> = own.collect();
                     if more.is_empty() {
                         let mut next = || parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
                         let kind = next();
                         more = [kind].into_iter().chain((0..match kind { 5 => 1, 2 => 3, _ => 0 }).map(|_| next())).collect();
                     }
-                    // What is behind the text stays as it is here.
                     look.color = match (n, more[..].first(), &more[1.min(more.len())..]) {
-                        (38, Some(5), [n, ..]) => numbered(*n),
-                        (38, Some(2), [.., r, g, b]) => nearest(*r.min(&255), *g.min(&255), *b.min(&255)),
+                        (TEXT_COLOR, Some(5), [n, ..]) => one_of_256(*n),
+                        (TEXT_COLOR, Some(2), [.., r, g, b]) => nearest_of_ours(*r.min(&255), *g.min(&255), *b.min(&255)),
                         _ => look.color,
                     };
                 }
@@ -501,9 +466,8 @@ impl Screen {
         }
     }
 
-    /// The codes of a key, or nothing if there is no such key.
     pub fn key(&self, name: &str) -> Option<String> {
-        let arrow = |c: char| format!("\u{1b}{}{c}", if self.arrows { 'O' } else { '[' });
+        let arrow = |c: char| format!("\u{1b}{}{c}", if self.other_codes_for_arrows { 'O' } else { '[' });
         Some(match name {
             "enter" => "\r".into(),
             "tab" => "\t".into(),
@@ -526,15 +490,12 @@ impl Screen {
         })
     }
 
-    /// The codes of a text that someone wrote. Nothing in it is a key, except for the ends of lines.
     pub fn text(&self, s: &str) -> String {
         let plain: String = s.replace("\r\n", "\n").chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).map(|c| if c == '\n' { '\r' } else { c }).collect();
-        // A shell that knows it's pasted doesn't run each line of it on the way.
-        if self.pastes && plain.contains('\r') { format!("\u{1b}[200~{plain}\u{1b}[201~") } else { plain }
+        // WHY: a shell that knows it's pasted doesn't run each line of it on the way.
+        if self.is_told_what_is_pasted && plain.contains('\r') { format!("\u{1b}[200~{plain}\u{1b}[201~") } else { plain }
     }
 
-    /// What changed since a version, and how it is now: the number of the first line there is, and of
-    /// the one after the last, where the pen is, and the lines that are new, with parts that look different.
     pub fn since(&self, version: u64, most: usize) -> Value {
         let pen = self.lines.len() - self.rows + self.pen.row;
         let last = self.lines.iter().rposition(|l| !l.cells.is_empty()).map_or(0, |n| n + 1).max(pen + 1);
@@ -542,7 +503,7 @@ impl Screen {
         let mut lines: Vec<Value> = Vec::new();
         let mut size = 0;
         for (n, l) in self.lines.iter().enumerate().take(last).rev().filter(|(_, l)| l.version > version) {
-            let v = shown(self.first + n as u64, l);
+            let v = line_for_an_app(self.number_of_first_line + n as u64, l);
             size += v.to_string().len() + 1;
             if size > most && !lines.is_empty() {
                 from = n + 1;
@@ -552,53 +513,51 @@ impl Screen {
         }
         lines.reverse();
         json!({
-            // Of what doesn't fit, the end matters.
-            "first": self.first + from as u64, "end": self.first + last as u64, "pen": [self.first + pen as u64, self.pen.col],
-            "full": self.before.is_some(), "lines": lines,
+            "first": self.number_of_first_line + from as u64, "end": self.number_of_first_line + last as u64, "pen": [self.number_of_first_line + pen as u64, self.pen.col],
+            "full": self.before_a_program_took_the_screen.is_some(), "lines": lines,
         })
     }
 
-    /// All lines that are kept, as plain text, and how many came before them.
     pub fn words(&self) -> (String, u64) {
         let pen = self.lines.len() - self.rows + self.pen.row;
         let mut out: Vec<String> = self.lines.iter().take(pen + 1).map(plain).collect();
-        if self.before.is_some() {
+        if self.before_a_program_took_the_screen.is_some() {
             out = self.lines.iter().map(plain).collect();
         }
-        (out.join("\n").trim_end().into(), self.first)
+        (out.join("\n").trim_end().into(), self.number_of_first_line)
     }
 }
 
 fn plain(l: &Line) -> String {
-    let all: String = l.cells.iter().map(|c| c.0).filter(|c| *c != '\0').collect();
+    let all: String = l.cells.iter().map(|c| c.0).filter(|c| *c != SECOND_HALF_OF_A_WIDE_LETTER).collect();
     all.trim_end().into()
 }
 
-/// A line as an app gets it: its number, and a text or parts of one. Nothing says what is bold, because
-/// our bold letters aren't all as wide as each other, and columns have to stay below each other.
-fn shown(n: u64, l: &Line) -> Value {
-    let color = |look: Look| if look.turned { ACCENT } else if look.faint && look.color == 0 { MUTED } else { look.color };
+// WHY: this doesn't say what is bold, because our bold letters aren't all as wide as each other, and columns have to
+// stay below each other.
+fn line_for_an_app(n: u64, l: &Line) -> Value {
+    let color = |look: Look| if look.text_and_background_trade_places { ACCENT } else if look.faint && look.color == 0 { MUTED } else { look.color };
     let text = plain(l);
     if l.cells.iter().all(|(c, look)| *c == ' ' || color(*look) == 0) {
         return json!({"n": n, "text": text});
     }
     let mut parts: Vec<(String, u8)> = Vec::new();
     let mut left = text.chars().count();
-    for (c, look) in l.cells.iter().filter(|c| c.0 != '\0') {
+    for (c, look) in l.cells.iter().filter(|c| c.0 != SECOND_HALF_OF_A_WIDE_LETTER) {
         if left == 0 {
             break;
         }
         left -= 1;
+        let is_space_whose_color_nobody_sees = *c == ' ';
         match parts.last_mut() {
-            // Nobody sees the colour of a space.
-            Some((s, color_of)) if *c == ' ' || *color_of == color(*look) => s.push(*c),
+            Some((s, color_of)) if is_space_whose_color_nobody_sees || *color_of == color(*look) => s.push(*c),
             _ => parts.push((c.to_string(), color(*look))),
         }
     }
     let spans: Vec<Value> = parts.into_iter().map(|(text, color)| {
         let mut v = json!({"text": text});
         if color > 0 {
-            v["color"] = json!(COLORS[color as usize]);
+            v["color"] = json!(COLORS_BY_WHAT_THEY_MEAN[color as usize]);
         }
         v
     }).collect();
@@ -618,20 +577,47 @@ mod tests {
         t.lines.iter().skip(t.lines.len() - t.rows).map(plain).collect()
     }
 
+    fn check(cases: &[(&str, [&str; 4])]) {
+        for (written, shows) in cases {
+            assert_eq!(rows(&after(written)), shows, "{written:?}");
+        }
+    }
+
     #[test]
-    fn what_programs_write() {
-        for (written, shows) in [
+    fn writing_goes_on_where_the_pen_is() {
+        check(&[
             ("one\r\ntwo", ["one", "two", "", ""]),
-            // Progress writes over itself.
-            ("10%\r100%\r\x1b[Kdone", ["done", "", "", ""]),
             ("abc\x08\x08X", ["aXc", "", "", ""]),
-            // A full line only goes on when there is more.
+            ("a\tb", ["a       b", "", "", ""]),
+        ]);
+    }
+
+    #[test]
+    fn progress_writes_over_itself() {
+        check(&[
+            ("10%\r100%\r\x1b[Kdone", ["done", "", "", ""]),
+        ]);
+    }
+
+    #[test]
+    fn a_full_line_only_goes_on_when_there_is_more() {
+        check(&[
             ("0123456789", ["0123456789", "", "", ""]),
             ("0123456789\r\nx", ["0123456789", "x", "", ""]),
             ("0123456789x", ["0123456789", "x", "", ""]),
-            ("a\tb", ["a       b", "", "", ""]),
-            // Out at the top.
+        ]);
+    }
+
+    #[test]
+    fn lines_go_out_at_the_top() {
+        check(&[
             ("1\r\n2\r\n3\r\n4\r\n5", ["2", "3", "4", "5"]),
+        ]);
+    }
+
+    #[test]
+    fn programs_change_what_is_on_the_screen() {
+        check(&[
             ("a\r\nb\r\nc\x1b[2;1Hnew\x1b[1;1H\x1b[J", ["", "", "", ""]),
             ("a\r\nb\r\nc\x1b[1A\x1b[2K", ["a", "", "c", ""]),
             ("a\r\nb\r\nc\x1b[2;1H\x1b[L", ["a", "", "b", "c"]),
@@ -641,16 +627,31 @@ mod tests {
             ("abcdef\x1b[1;3H\x1b[2P", ["abef", "", "", ""]),
             ("abc\x1b[1;2H\x1b[2@", ["a  bc", "", "", ""]),
             ("abcdef\x1b[1;2H\x1b[3X", ["a   ef", "", "", ""]),
-            // Titles, links, and what nobody knows, also cut off in the middle.
+        ]);
+    }
+
+    #[test]
+    fn titles_links_and_what_nobody_knows_are_left_out_also_when_cut_off() {
+        check(&[
             ("\x1b]0;a title\x07ok\x1b]8;;https://a.test\x1b\\!", ["ok!", "", "", ""]),
             ("\x1b[?25l\x1b[>4;1m\x1b[?2026h\x1b[1 q\x1b=ok\x1b[12", ["ok", "", "", ""]),
             ("\x1bPq#0;2\x1b\\ok\x1b]0;x\x1b[31mred", ["okred", "", "", ""]),
+        ]);
+    }
+
+    #[test]
+    fn letters_can_be_lines_or_wide() {
+        check(&[
             ("\x1b(0lqk\x1b(B lqk", ["┌─┐ lqk", "", "", ""]),
             ("日本x\r\n12345678é日", ["日本x", "12345678é", "日", ""]),
+        ]);
+    }
+
+    #[test]
+    fn what_was_there_comes_back_after_a_program_that_took_the_screen() {
+        check(&[
             ("shell\x1b[?1049h\x1b[Hvim\x1b[?1049l$", ["shell$", "", "", ""]),
-        ] {
-            assert_eq!(rows(&after(written)), shows, "{written:?}");
-        }
+        ]);
         assert!(after("a\x1b[?1049hvim").words().0.ends_with("vim"));
     }
 
@@ -663,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn only_what_is_new() {
+    fn only_what_is_new_is_told_and_its_end_matters_most() {
         let mut t = after("one\r\ntwo\r\n");
         t.write("three", 3);
         let new = t.since(2, 9999);
@@ -671,30 +672,33 @@ mod tests {
         for n in 0..1000 {
             t.write(&format!("\r\nline {n}"), 4 + n);
         }
-        assert_eq!((t.first, t.lines.len()), (1003 - KEPT as u64 - 4, KEPT + 4));
+        assert_eq!((t.number_of_first_line, t.lines.len()), (1003 - LINES_KEPT_ABOVE_THE_SCREEN as u64 - 4, LINES_KEPT_ABOVE_THE_SCREEN + 4));
         let some = t.since(0, 200);
         assert_eq!((&some["end"], some["lines"].as_array().unwrap().last().unwrap()), (&json!(1003), &json!({"n": 1002, "text": "line 999"})));
         assert_eq!(some["first"], some["lines"][0]["n"]);
-        // One long text can't take more than many short ones.
-        t.write(&"x\n".repeat(100_000), 2000);
-        assert!(t.lines.len() == KEPT + 4 && t.lines.capacity() < 4 * KEPT);
     }
 
     #[test]
-    fn what_is_said_back() {
+    fn one_long_text_takes_no_more_than_many_short_ones() {
+        let mut t = after("");
+        t.write(&"x\n".repeat(100_000), 2000);
+        assert!(t.lines.len() == LINES_KEPT_ABOVE_THE_SCREEN + 4 && t.lines.capacity() < 4 * LINES_KEPT_ABOVE_THE_SCREEN);
+    }
+
+    #[test]
+    fn keys_pastes_and_answers_are_as_programs_expect_them() {
         let mut t = after("ab\x1b[6n\x1b[c\x1b[5n");
         assert_eq!(t.reply(), "\x1b[1;3R\x1b[?1;2c\x1b[0n");
         t.write(&"\x1b[c".repeat(1000), 3);
-        assert!(t.reply().len() <= MAX_REPLY && t.reply().is_empty());
+        assert!(t.reply().len() <= MOST_BYTES_ANSWERED_AT_ONCE && t.reply().is_empty());
         assert_eq!((t.key("up"), t.key("ctrl-c"), t.key("ctrl-"), t.key("x")), (Some("\x1b[A".into()), Some("\x03".into()), None, None));
         assert_eq!(t.text("a\x1b[201~\nb\u{3}"), "a[201~\rb");
         t.write("\x1b[?1h\x1b[?2004h", 4);
         assert_eq!((t.key("up").unwrap().as_str(), t.text("a\nb").as_str(), t.text("ls").as_str()), ("\x1bOA", "\x1b[200~a\rb\x1b[201~", "ls"));
     }
 
-    /// Whatever comes, in whatever pieces, it goes on and stays small.
     #[test]
-    fn nonsense() {
+    fn whatever_comes_it_goes_on_and_stays_small() {
         let bits = ["\x1b[", "\x1b", "[", "?", ";", "9999", "1", "4", "0", "H", "r", "J", "K", "L", "M", "P", "@", "X", "S", "T", "m", "h", "l", "1049", "日", "x", "\r", "\n", "\t", "\x08", "\x1b]", "\x07", "\\", "\x1b(0", "38;5;", "38:2:", "u", "s", "\x1b7", "\x1b8", "\x1bM", "\x1bc", "\u{9b}", "A", "B"];
         let mut n = 7_u64;
         let mut next = |most: usize| {

@@ -1785,14 +1785,14 @@ test = "crates/sim/tests/browser.frde watching_costs_no_drawing"
 [[rule]]
 rule = "A program that never stops printing doesn't push everything else out of history"
 file = "crates/t3/src/lib.frde"
-code = "news && self.told > now + NEWS_BURST_MS"
+code = "news && self.news_so_far_would_be_told_by > now + NEWS_BURST_MS"
 without = "false"
 test = "crates/sim/tests/t3.frde a_terminal_that_never_stops"
 
 [[rule]]
 rule = "What isn't encrypted only goes to where nobody can read along"
 file = "crates/t3/src/trust.frde"
-code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip))"
+code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale_encrypts_the_way_to(ip))"
 without = "true"
 test = "crates/sim/tests/t3.frde what_is_not_encrypted_stays_private"
 
@@ -1987,7 +1987,7 @@ test = "crates/json/tests/hostile.frde broken_text_is_an_error"
 [[rule]]
 rule = "A picture is only fetched from where T3 Code gives them out"
 file = "crates/t3/src/pictures.frde"
-code = 'answer["relativeUrl"].as_str().filter(|p| is_path(p))'
+code = 'answer["relativeUrl"].as_str().filter(|p| stays_on_that_computer(p))'
 without = 'answer["relativeUrl"].as_str()'
 test = "crates/sim/tests/t3.frde a_picture_only_comes_from_its_place"
 

@@ -1,7 +1,4 @@
-//! Files for a message. The machine never gets what is in one: whoever holds the connections
-//! offers a file by its name, an app that knows what is open says which thread it's for, and T3
-//! Code gives it a place to go. What an app then sends with a message is only what it's called there.
-use crate::{ask::No, text, Bridge, Reading, Ticket, CALL_MS};
+use crate::{ask::No, text, Bridge, Reading, Ticket, LONGEST_CALL_MS};
 use alloc::{
     format,
     string::{String, ToString},
@@ -9,15 +6,12 @@ use alloc::{
 };
 use fos_json::{json, Value};
 
-/// The largest file. A relay or a tunnel on the way to T3 Code doesn't take more.
+// WHY: a relay or a tunnel on the way to T3 Code doesn't take a larger file.
 pub const MAX_FILE: u64 = 50 << 20;
-/// The largest picture that T3 Code shows to a model as one. A larger one goes as a file.
-const MAX_PICTURE: u64 = 10 << 20;
+const LARGEST_PICTURE_THAT_A_MODEL_SEES: u64 = 10 << 20;
 const PICTURES: &[&str] = &["image/gif", "image/jpeg", "image/png", "image/webp"];
-/// Files to know about at once, and to send with one message.
-const MAX_FILES: usize = 24;
-/// Where T3 Code takes files. An answer that names another place is refused.
-const PLACE: &str = "/api/attachments/upload/";
+const MOST_FILES_AT_ONCE: usize = 24;
+const WHERE_T3_CODE_TAKES_FILES: &str = "/api/attachments/upload/";
 
 pub(crate) struct File {
     id: String,
@@ -25,41 +19,36 @@ pub(crate) struct File {
     mime: String,
     size: u64,
     state: State,
-    /// When it got into this state.
-    since: u64,
+    in_this_state_since: u64,
     pub(crate) version: u64,
 }
 
 enum State {
-    /// No app has said yet what it's for.
-    New,
-    /// T3 Code was asked where it can go.
-    Asked,
+    NoAppSaidWhatFor,
+    AskedWhereToGo,
     Ready { machine: usize, path: String, place: String },
-    /// On its way there.
-    Going { place: String },
-    Here { place: String },
+    OnItsWay { place: String },
+    Arrived { place: String },
     Failed(String),
 }
 
-/// A file to send to this path of a computer.
+// WHY: this has no content, because the machine never gets what is in a file. Whoever holds the connections sends it to
+// `path`, and an app only learns what it's called there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Upload {
     pub file: String,
     pub path: String,
 }
 
-/// What a file is called there: letters, digits, `-` and `_`.
-fn is_place(s: &str) -> bool {
+fn is_a_name_that_t3_code_gives(s: &str) -> bool {
     (1..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn is_path(s: &str) -> bool {
-    let token = s.strip_prefix(PLACE).filter(|t| t.len() <= 4000).unwrap_or("");
+    let token = s.strip_prefix(WHERE_T3_CODE_TAKES_FILES).filter(|t| t.len() <= 4000).unwrap_or("");
     !token.trim_matches('.').is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// The last part of a name, in one line. What comes after its dot says what it is, so that stays.
 fn plain_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let last: String = last.chars().filter(|c| !c.is_control()).collect();
@@ -70,8 +59,8 @@ fn plain_name(name: &str) -> String {
     if last.len() <= 200 {
         return last.into();
     }
-    let end = last.rsplit_once('.').map(|(_, e)| e).filter(|e| e.len() <= 12).map_or(String::new(), |e| format!(".{e}"));
-    format!("{}{end}", last[..last.floor_char_boundary(180)].trim_end())
+    let ending_that_says_what_it_is = last.rsplit_once('.').map(|(_, e)| e).filter(|e| e.len() <= 12).map_or(String::new(), |e| format!(".{e}"));
+    format!("{}{ending_that_says_what_it_is}", last[..last.floor_char_boundary(180)].trim_end())
 }
 
 fn plain_mime(mime: &str) -> String {
@@ -82,35 +71,33 @@ fn plain_mime(mime: &str) -> String {
 }
 
 fn kind(mime: &str, size: u64) -> &'static str {
-    if PICTURES.contains(&mime) && size <= MAX_PICTURE { "image" } else { "file" }
+    if PICTURES.contains(&mime) && size <= LARGEST_PICTURE_THAT_A_MODEL_SEES { "image" } else { "file" }
 }
 
-/// What an app sends along with a message, in T3 Code's words.
 pub(crate) fn attached(body: &Value) -> Result<Vec<Value>, No> {
     let wrong = || (400, "`files` has something that isn't a file which was added".to_string());
     let all = match &body["files"] {
         Value::Null => return Ok(Vec::new()),
         v => v.as_array().ok_or_else(wrong)?,
     };
-    if all.len() > MAX_FILES {
-        return Err((400, format!("that's more than {MAX_FILES} files for one message")));
+    if all.len() > MOST_FILES_AT_ONCE {
+        return Err((400, format!("that's more than {MOST_FILES_AT_ONCE} files for one message")));
     }
     all.iter().map(|f| {
         let size = f["size"].as_u64().filter(|n| (1..=MAX_FILE).contains(n)).ok_or_else(wrong)?;
-        let place = f["place"].as_str().filter(|p| is_place(p)).ok_or_else(wrong)?;
+        let place = f["place"].as_str().filter(|p| is_a_name_that_t3_code_gives(p)).ok_or_else(wrong)?;
         let mime = plain_mime(text(&f["mime"]));
         Ok(json!({"type": kind(&mime, size), "id": place, "name": plain_name(text(&f["name"])), "mimeType": mime, "sizeBytes": size}))
     }).collect()
 }
 
 impl File {
-    /// How it is, for the app.
     pub(crate) fn news(&self) -> Value {
         let mut v = json!({"id": self.id, "name": self.name, "mime": self.mime, "size": self.size});
         v["state"] = json!(match &self.state {
-            State::New => "new",
-            State::Asked | State::Ready { .. } | State::Going { .. } => "coming",
-            State::Here { place } => {
+            State::NoAppSaidWhatFor => "new",
+            State::AskedWhereToGo | State::Ready { .. } | State::OnItsWay { .. } => "coming",
+            State::Arrived { place } => {
                 v["place"] = json!(place);
                 "here"
             }
@@ -132,11 +119,10 @@ impl Bridge {
         self.version += 1;
         let version = self.version;
         if let Some(f) = self.file(id) {
-            (f.state, f.version, f.since) = (state, version, now.unwrap_or(f.since));
+            (f.state, f.version, f.in_this_state_since) = (state, version, now.unwrap_or(f.in_this_state_since));
         }
     }
 
-    /// Someone has a file for a message. Returns how it's called until it arrived.
     pub fn offer(&mut self, now: u64, name: &str, mime: &str, size: u64) -> Result<String, String> {
         let name = plain_name(name);
         if size == 0 {
@@ -145,42 +131,36 @@ impl Bridge {
         if size > MAX_FILE {
             return Err(format!("{name} is larger than {} MB", MAX_FILE >> 20));
         }
-        if self.files.len() >= MAX_FILES {
-            // An app that knows how it ended doesn't need it here.
-            let over = self.files.iter().position(|f| matches!(f.state, State::Here { .. } | State::Failed(_)));
-            self.files.remove(over.ok_or("Too many files at once. Wait until some have arrived")?);
+        if self.files.len() >= MOST_FILES_AT_ONCE {
+            let app_knows_how_it_ended = self.files.iter().position(|f| matches!(f.state, State::Arrived { .. } | State::Failed(_)));
+            self.files.remove(app_knows_how_it_ended.ok_or("Too many files at once. Wait until some have arrived")?);
         }
         self.version += 1;
-        // The word tells it from those of another bridge.
-        let id = format!("{}-{}", self.word, self.version);
-        self.files.push(File { id: id.clone(), name, mime: plain_mime(mime), size, state: State::New, since: now, version: self.version });
+        let id = format!("{}-{}", self.word_that_no_other_bridge_has, self.version);
+        self.files.push(File { id: id.clone(), name, mime: plain_mime(mime), size, state: State::NoAppSaidWhatFor, in_this_state_since: now, version: self.version });
         Ok(id)
     }
 
-    /// Whether an app took this file, or doesn't want it. `None` as long as none has said.
     pub fn taken(&self, file: &str) -> Option<bool> {
         match self.files.iter().find(|f| f.id == file) {
-            Some(File { state: State::New, .. }) => None,
+            Some(File { state: State::NoAppSaidWhatFor, .. }) => None,
             found => Some(found.is_some()),
         }
     }
 
-    /// Whether this file is on its way to T3 Code.
     pub fn waits(&self, file: &str) -> bool {
-        self.files.iter().any(|f| f.id == file && matches!(f.state, State::Asked | State::Ready { .. } | State::Going { .. }))
+        self.files.iter().any(|f| f.id == file && matches!(f.state, State::AskedWhereToGo | State::Ready { .. } | State::OnItsWay { .. }))
     }
 
-    /// Nobody took it, so it's gone.
     pub fn withdraw(&mut self, file: &str) {
-        self.files.retain(|f| f.id != file || !matches!(f.state, State::New));
+        self.files.retain(|f| f.id != file || !matches!(f.state, State::NoAppSaidWhatFor));
     }
 
-    /// An app says what this file is for, or that it isn't for anything.
     pub(crate) fn take(&mut self, now: u64, file: &str, body: &Value) -> Result<Ticket, No> {
         let gone = || (404, "that file isn't there any more. Add it again".to_string());
         let f = self.file(file).ok_or_else(gone)?;
-        if !matches!(f.state, State::New) {
-            // Asking again does it once.
+        let was_said_before = !matches!(f.state, State::NoAppSaidWhatFor);
+        if was_said_before {
             return Ok(Ticket::Answer(200, "{}".into()));
         }
         let payload = json!({"type": kind(&f.mime, f.size), "name": f.name, "mimeType": f.mime, "sizeBytes": f.size});
@@ -192,34 +172,32 @@ impl Bridge {
                 return Ok(Ticket::Answer(200, "{}".into()));
             }
         };
-        self.becomes(file, Some(now), State::Asked);
+        self.becomes(file, Some(now), State::AskedWhereToGo);
         Ok(self.wait(now, machine, "attachments.createUploadUrl", payload, Reading::Upload { file: file.into() }))
     }
 
-    /// T3 Code said where it can go, or why it can't.
     pub(crate) fn placed(&mut self, machine: usize, file: &str, answer: Result<&Value, String>) -> (u16, String) {
         let state = match answer {
             Err(why) => State::Failed(why),
-            Ok(v) => match (v["attachmentId"].as_str().filter(|p| is_place(p)), v["relativeUrl"].as_str().filter(|p| is_path(p))) {
+            Ok(v) => match (v["attachmentId"].as_str().filter(|p| is_a_name_that_t3_code_gives(p)), v["relativeUrl"].as_str().filter(|p| is_path(p))) {
                 (Some(place), Some(path)) => State::Ready { machine, path: path.into(), place: place.into() },
                 _ => State::Failed("T3 Code named no place for it".into()),
             },
         };
-        if self.file(file).is_some_and(|f| matches!(f.state, State::Asked)) {
+        if self.file(file).is_some_and(|f| matches!(f.state, State::AskedWhereToGo)) {
             self.becomes(file, None, state);
         }
-        // How it goes on comes with the news, also when it fails.
-        (200, "{}".into())
+        let news_will_say_how_it_goes_on = (200, "{}".into());
+        news_will_say_how_it_goes_on
     }
 
-    /// Files that can go to this computer now, each once.
     pub fn uploads(&mut self, machine: usize) -> Vec<Upload> {
         let mut out = Vec::new();
         for f in &mut self.files {
             match &f.state {
                 State::Ready { machine: m, path, place } if *m == machine => {
                     out.push(Upload { file: f.id.clone(), path: path.clone() });
-                    f.state = State::Going { place: place.clone() };
+                    f.state = State::OnItsWay { place: place.clone() };
                 }
                 _ => {}
             }
@@ -227,20 +205,18 @@ impl Bridge {
         out
     }
 
-    /// It arrived, or it never will.
     pub fn uploaded(&mut self, file: &str, done: Result<(), &str>) {
         let state = match (self.file(file).map(|f| &f.state), done) {
-            (Some(State::Going { place }), Ok(())) => State::Here { place: place.clone() },
-            (Some(State::Asked | State::Ready { .. } | State::Going { .. }), Err(why)) => State::Failed(why.into()),
+            (Some(State::OnItsWay { place }), Ok(())) => State::Arrived { place: place.clone() },
+            (Some(State::AskedWhereToGo | State::Ready { .. } | State::OnItsWay { .. }), Err(why)) => State::Failed(why.into()),
             _ => return,
         };
         self.becomes(file, None, state);
     }
 
-    /// Without an answer, or without a connection to send it over, it doesn't go later either: nobody
-    /// would know why it still waits, and what is in it is kept meanwhile.
+    // WHY: one that is late doesn't go later either: nobody would know why it still waits, and what is in it is kept meanwhile.
     pub(crate) fn tidy_files(&mut self, now: u64) {
-        let late: Vec<String> = self.files.iter().filter(|f| matches!(f.state, State::Asked | State::Ready { .. }) && now >= f.since + CALL_MS).map(|f| f.id.clone()).collect();
+        let late: Vec<String> = self.files.iter().filter(|f| matches!(f.state, State::AskedWhereToGo | State::Ready { .. }) && now >= f.in_this_state_since + LONGEST_CALL_MS).map(|f| f.id.clone()).collect();
         for id in late {
             self.becomes(&id, None, State::Failed("T3 Code didn't answer, so that computer may be off".into()));
         }
