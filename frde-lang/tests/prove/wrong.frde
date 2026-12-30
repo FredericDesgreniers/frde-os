@@ -181,3 +181,9 @@ static S: &u8 = &1;
 fn get<'a,'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
 fn mk() -> for<'b> fn(&'static &'static u8, &'b str) -> &'static str { let g: for<'a,'b> fn(&'a &'b u8, &'b str) -> &'a str = get; g }
 fn main() { let r; { let s = String::from("gone gone gone gone"); r = mk()(&S, &s); } println!("{r}"); }
+//# proof_ring refused `g` has to be proven
+// In a ring of functions that call each other, one that fails takes the others with it, whichever is looked at first.
+#[inline(never)] prove fn first(a: &[u8]) -> u8 { f(1, a) }
+#[inline(never)] fn f(n: u32, a: &[u8]) -> u8 { let x = if n > 0 { g(n - 1, a) } else { 0 }; x ^ a[n as usize] }
+#[inline(never)] prove fn g(n: u32, a: &[u8]) -> u8 { if n > 0 { f(n - 1, a) } else { 1 } }
+fn main() { println!("{} {}", first(&[1, 2]), g(9, &[1])); }

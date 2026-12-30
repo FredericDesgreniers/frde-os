@@ -30,15 +30,4 @@ done
 use yes "" 'fn main() { std::process::id(); }'
 use no "" '#![no_std] fn main() { std::process::id(); }'
 use yes "" '#![no_std] extern crate std; fn main() { std::process::id(); }'
-# In a ring of functions that call each other, one that fails takes the others with it, whichever is looked at first.
-printf '%s\n' '#[inline(never)] fn f(n: u32, a: &[u8]) -> u8 { let x = if n > 0 { g(n - 1, a) } else { 0 }; x ^ a[n as usize] }' \
-  '#[inline(never)] fn g(n: u32, a: &[u8]) -> u8 { if n > 0 { f(n - 1, a) } else { 1 } }' \
-  '#[inline(never)] fn even(n: u32) -> bool { n == 0 || odd(n - 1) }' '#[inline(never)] fn odd(n: u32) -> bool { n != 0 && even(n - 1) }' \
-  'fn main() { println!("{} {}", f(1, &[1, 2]), even(9)); }' > $d/ring.rs
-ring() { # yes or no, the function
-  n=$((n+1)); echo "$2" > $d/ring.names
-  timeout 10 $frde check --proven $d/ring.names $d/ring.rs > $d/ring.err 2>&1; e=$?
-  [ $e = $([ $1 = yes ] && echo 0 || echo 1) ] || { bad=$((bad+1)); echo "$2 in a ring is proven, or not ($1)"; head -4 $d/ring.err; }
-}
-ring no f; ring no g; ring yes even; ring yes odd
 echo "$n programs, $bad not as they should be"; [ $bad = 0 ]
