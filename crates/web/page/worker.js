@@ -121,6 +121,7 @@ const page = {
   maps: (at, n) => postMessage({ maps: JSON.parse(text(at, n)) }),
   words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
   depth: (depth) => postMessage({ depth }),
+  theme: (at, n) => postMessage({ theme: text(at, n) }),
   copied: (at, n) => postMessage({ copied: text(at, n) }),
   power(reboot) {
     others.postMessage({ power: reboot === 1 });
@@ -512,11 +513,7 @@ onmessage = async ({ data }) => {
   const first = elsewhere ? Promise.resolve(false) : new Promise((r) => lock("frde_os", { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
-    const what = "Opening the disk";
-    postMessage({ begin: what });
     opening = disk();
-    // Without one, everything works until the page is closed.
-    opening.then((found) => postMessage({ done: what, how: found ? undefined : "none" }));
     return hold();
   }));
   let size, online, seen;

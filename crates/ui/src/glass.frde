@@ -369,9 +369,6 @@ impl Canvas<'_> {
     /// opens, the f is pulled out into the ring, which turns amber and is lit
     /// from the direction `angle`. `open` goes up to 256.
     pub fn mark(&mut self, (x, y): (i32, i32), angle: i32, open: i32, t: &Theme) {
-        // In sixteenths of a pixel, like F.
-        const RADIUS: i32 = 136;
-        const HALF: i32 = 15;
         let color = mix(t.text, t.fills[0], open as u32);
         let light = (wave(angle + 0x4000), wave(angle));
         let letter = letter(open);
@@ -381,7 +378,7 @@ impl Canvas<'_> {
             let (dx, dy) = ((px * 16 + 8) / n, (py * 16 + 8) / n);
             let d = length(dx, dy);
             let near = letter.iter().map(|(a, b)| from_line((dx, dy), *a, *b)).fold((d - RADIUS).abs(), i32::min);
-            let covered = ((HALF - near) * 16 * n + 128).clamp(0, 256);
+            let covered = ((THICK - near) * 16 * n + 128).clamp(0, 256);
             if covered == 0 {
                 return 0;
             }
@@ -479,7 +476,12 @@ impl Canvas<'_> {
 }
 
 /// The f of the mark, from its foot to where it meets the ring.
-const F: [Spot; 10] = [(-32, 80), (-32, -16), (-28, -46), (-16, -71), (1, -89), (23, -101), (47, -105), (72, -102), (96, -89), (118, -68)];
+pub(crate) const F: [Spot; 10] = [(-32, 80), (-32, -16), (-28, -46), (-16, -71), (1, -89), (23, -101), (47, -105), (72, -102), (96, -89), (118, -68)];
+/// From where to where its bar goes.
+pub(crate) const BAR: (i32, i32) = (-74, 20);
+/// How large the ring of the mark is, and half of how thick its line is, in sixteenths of a pixel, like F.
+pub(crate) const RADIUS: i32 = 136;
+pub(crate) const THICK: i32 = 15;
 
 /// The lines that are left of the f when the mark is this far open.
 fn letter(open: i32) -> Vec<(Spot, Spot)> {
@@ -495,7 +497,7 @@ fn letter(open: i32) -> Vec<(Spot, Spot)> {
     }
     if open < 256 {
         // The bar draws back into the stem.
-        left.push(((part(-74, F[0].0, open, 256), 0), (part(20, F[0].0, open, 256), 0)));
+        left.push(((part(BAR.0, F[0].0, open, 256), 0), (part(BAR.1, F[0].0, open, 256), 0)));
     }
     left
 }
@@ -548,17 +550,18 @@ pub(crate) const SUN: [i32; 3] = [8, 18, 24];
 /// What makes the grain that hides the steps between its colours.
 pub(crate) const GRAIN: [i32; 3] = [4398, 382, 53];
 
+/// Where the top of a hill is, in 1/256 pixel, `x` pixels to the right of the middle of a picture that is `h` high.
+/// So a narrow screen shows the middle of a wide one, and not all of it squeezed.
+pub(crate) fn ridge(x: i32, h: i32, (top, tall, many, from): (i32, i32, i32, i32)) -> i32 {
+    let at = |part: i32| wave(((x as i64 * part as i64 / h.max(1) as i64) as i32).wrapping_add(from));
+    h * top + tall * h / 256 * (at(many) + at(many * 5 / 2) / 3)
+}
+
 /// Hills under a sky, as far as the eye can see, `w` by `h` pixels. Mist lies
 /// between them, so that each stands out from the one behind it.
 pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
     const COUNT: usize = HILLS.len();
-    // A narrow screen shows the middle of a wide one, and not all of it squeezed.
-    let line = |x: i32, (top, tall, many, from): (i32, i32, i32, i32)| {
-        let at = |part: i32| wave((((x - w / 2) as i64 * part as i64 / h.max(1) as i64) as i32).wrapping_add(from));
-        // In 1/256 pixel.
-        h * top + tall * h / 256 * (at(many) + at(many * 5 / 2) / 3)
-    };
-    let lines: Vec<[i32; COUNT]> = (0..w).map(|x| HILLS.map(|hill| line(x, hill))).collect();
+    let lines: Vec<[i32; COUNT]> = (0..w).map(|x| HILLS.map(|hill| ridge(x - w / 2, h, hill))).collect();
     // Colours in 1/256 of what a screen can show, which `grain` then hides the steps between.
     type Fine = [u32; 3];
     let fine = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v << 8);

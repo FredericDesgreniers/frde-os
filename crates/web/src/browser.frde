@@ -35,6 +35,8 @@ extern "C" {
     fn words(json: *const u8, len: usize);
     /// How many steps back there are.
     fn depth(n: i32);
+    /// The name of the theme, so that the page can start with its sky the next time.
+    fn theme(name: *const u8, len: usize);
     /// Text for the clipboard.
     fn copied(text: *const u8, len: usize);
     /// Open an address in a new tab.
@@ -297,6 +299,10 @@ extern "C" fn step(now: f64, up: f64) {
     if let Some(n) = out.depth {
         // SAFETY: it takes a number.
         unsafe { depth(n as i32) }
+    }
+    if let Some(name) = out.theme {
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { theme(name.as_ptr(), name.len()) }
     }
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.
