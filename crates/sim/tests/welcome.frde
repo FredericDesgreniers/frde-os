@@ -279,7 +279,7 @@ fn the_pill_stands_still_at_any_height() {
     for w in [1280, 390] {
         let mut p = Page::new(w, 800);
         let mut docked = Vec::new();
-        for h in (420..800).step_by(10) {
+        for h in (420..800).step_by(10).chain((420..800).step_by(10).rev()) {
             p.event(Event::Size(w, h));
             p.wait(60);
             let at = |p: &Page| p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
@@ -290,9 +290,26 @@ fn the_pill_stands_still_at_any_height() {
             }
             docked.push(settled.y > h - 90);
         }
-        assert!(docked[0] && !docked[docked.len() - 1]);
-        assert_eq!(docked.windows(2).filter(|d| d[0] != d[1]).count(), 1, "{w}: {docked:?}");
+        let (up, down) = docked.split_at(docked.len() / 2);
+        assert!(up[0] && !up[up.len() - 1] && up.iter().eq(down.iter().rev()), "{w}: {docked:?}");
+        assert_eq!(up.windows(2).filter(|d| d[0] != d[1]).count(), 1, "{w}: {docked:?}");
     }
+}
+
+#[test]
+fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
+    let mut p = Page::at_the_line(1280, 800);
+    let says = |p: &mut Page| (p.find("Not what you wanted?").is_some(), p.find("Take it back").is_some());
+    assert_eq!(says(&mut p), (true, true));
+    p.event(Event::Size(800, 360));
+    p.wait(60);
+    assert_eq!(says(&mut p), (false, false));
+    p.event(Event::Size(1280, 800));
+    p.wait(60);
+    assert_eq!(says(&mut p), (true, true));
+    p.ask("/split");
+    p.wait(60);
+    assert_eq!((says(&mut p), p.tour()), ((false, false), Some(Tour::Undo)));
 }
 
 #[test]

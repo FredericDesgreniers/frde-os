@@ -374,7 +374,8 @@ mod tests {
 
     #[test]
     fn the_page_moves_on_when_the_line_is_full() {
-        assert!(include_str!("../../web/page/worker.js").contains(&format!("const MOVES_ON_MS = {MOVES_ON_MS};")));
+        let page = include_str!("../../web/page/worker.js");
+        assert!(page.contains(&format!("const MOVES_ON_MS = {MOVES_ON_MS};")) && page.contains("send({ lock_question: { open: false } }), MOVES_ON_MS)"));
     }
 
     #[test]

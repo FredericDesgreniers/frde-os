@@ -237,11 +237,6 @@ fn a_tile_leads_to_whose_website_it_is() {
         p.run(1);
         assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())]);
     }
-    // On a low screen the file gets the room, not the text about the demo.
-    p.event(Event::Size(800, 360), b"").unwrap();
-    p.run(80);
-    assert!(p.shows(LINKS[0].0) && !p.shows("This is a demo"));
-    p.event(Event::Size(1280, 800), b"").unwrap();
     p.ask(&format!("/rm {ABOUT}"));
     p.ask("/home");
     p.run(80);
@@ -558,13 +553,13 @@ fn nothing_goes_out_while_the_browser_is_offline() {
 #[test]
 fn a_graphics_processor_draws_the_page() {
     let mut both = [Page::new(9), Page::new(9)];
-    both[1].event(Event::Graphics, b"").unwrap();
-    both.iter_mut().for_each(|p| p.run(200));
     let steps: [fn() -> Vec<Event>; 8] = [
         || vec![], || vec![Event::Size(640, 480)], || vec![Event::Sharp(2)], || vec![Event::Key("Agent".into())], || vec![],
         || vec![Event::Wheel(300, 200, 0, 90)], || vec![Event::Size(700, 500)], || vec![Event::Key("Escape".into())],
     ];
     for (step, sent) in steps.into_iter().enumerate() {
+        // WHY: A new processor drops what is fading, so the greeting has to be over before the next one comes.
+        if step == 3 { both.iter_mut().for_each(|p| p.run(200)); }
         // Whenever nothing else happens, it's a new one.
         if sent().is_empty() { both[1].event(Event::Graphics, b"").unwrap(); }
         for p in &mut both {
@@ -601,7 +596,6 @@ fn number(e: &Event) -> usize {
         Event::Failed { .. } => 8,
         Event::Google { .. } => 9,
         Event::CanConnect => 10,
-        Event::LockQuestion { .. } | Event::Locking(_) => 10,
         Event::Connected(_) => 11,
         Event::Seen(_) => 12,
         Event::Note => 13,
@@ -624,6 +618,8 @@ fn number(e: &Event) -> usize {
         Event::Graphics => 30,
         Event::Proved(_) => 31,
         Event::Approvals(_) => 32,
+        Event::LockQuestion { .. } => 33,
+        Event::Locking(_) => 34,
     }
 }
 
@@ -631,7 +627,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 33], 0);
+    let (mut sent, mut moved) = ([0; 35], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
@@ -683,8 +679,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 33], u32) {
-    let (mut sent, mut moved) = ([0; 33], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 35], u32) {
+    let (mut sent, mut moved) = ([0; 35], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -1948,6 +1944,7 @@ fn the_page_knows_where_texts_are() {
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     let both = texts(&mut p).unwrap();
     assert_eq!((both.len(), both[0].x, both[0].w), (2, prompt[0].x, prompt[0].w), "{:?}", p.m().state().chat);
+    assert!(both[0].y > 700 - 90 && both[1].y < both[0].y);
     tap(&mut p, both[1]);
     assert_eq!(typed(&mut p, "Ada").as_deref(), Some("Ada"));
     tap(&mut p, both[0]);
