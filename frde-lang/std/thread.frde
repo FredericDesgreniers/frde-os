@@ -1,14 +1,13 @@
-//! Threads on Linux, and what each of them has for itself.
 use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_fs, x86_syscall}, cell::UnsafeCell, intrinsics, marker::PhantomData, mem, rc::Rc, sync::{Arc, atomic::{AtomicU32, AtomicUsize, Ordering::*}}, time::Duration};
 
-/// Its own address comes first, because that is all that the processor knows how to find.
+// WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
 struct Own { me: *const Own, values: *mut Value, room: usize, ending: bool, pool: crate::rt::Pool }
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
     const fn new() -> Own { Own { me: 0 as *const Own, values: 0 as *mut Value, room: 0, ending: false, pool: crate::rt::Pool::new() } }
-    /// The memory is the system's own, because the allocator of the program can have a value for each thread too.
+    // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
             let room = (i + 1).next_power_of_two().max(8);
@@ -28,13 +27,12 @@ pub(crate) unsafe fn first() {
     FIRST.me = &raw const FIRST;
     x86_syscall(158, 0x1002, &raw const FIRST as usize as u64, 0, 0, 0, 0);
 }
-/// Only for the allocator, which never asks for it twice at once.
 #[inline]
+// SAFETY: only the allocator asks for it, and never twice at once.
 pub(crate) unsafe fn pool() -> &mut crate::rt::Pool { &mut (*own()).pool }
 #[inline]
 fn own() -> *mut Own { unsafe { x86_fs() as usize as *mut Own } }
 
-/// A value of which each thread has its own.
 pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize }
 unsafe impl<T> Sync for LocalKey<T> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +65,7 @@ impl<T> LocalKey<T> {
             let me = own();
             if id > (*me).room || (*(*me).values.add(id - 1)).at.is_null() {
                 if (*me).ending { return None }
-                // Making it can ask for others.
+                // WHY: before there is a place for it, because making it can ask for others.
                 let v = (self.make)();
                 let at = SYSTEM.alloc(Layout::new::<T>());
                 if at.is_null() { intrinsics::abort() }
@@ -112,17 +110,16 @@ unsafe fn enter(s: *mut Start) {
     (*s).own.pool.end();
     x86_syscall(60, 0, 0, 0, 0, 0, 0);
 }
-/// Its stack, with what it starts with at the top. That's given back once the thread has ended.
 struct Running { start: *mut Start, alive: *const AtomicU32 }
 unsafe impl Send for Running {}
 unsafe impl Sync for Running {}
 impl Running {
-    /// `run` can hold on to what only lives until `wait` is over.
+    // SAFETY: whoever calls this sees to it that what `run` borrows lasts until `wait` is over.
     unsafe fn start(run: Box<dyn FnOnce()>, alive: *const AtomicU32, size: usize) -> Running {
         let n = size.next_multiple_of(4096) + 8192;
         let stack = x86_syscall(9, 0, n as u64, 3, 0x20022, !0, 0);
         if stack < 0 { panic!("there is no memory for a thread") }
-        // Whoever goes on below its end stops there.
+        // WHY: whoever goes on below its end stops there.
         x86_syscall(10, stack as u64, 4096, 0, 0, 0, 0);
         let top = stack as usize + n - mem::size_of::<Start>().next_multiple_of(64);
         let s = top as *mut Start;
@@ -139,7 +136,7 @@ impl Running {
     fn wait(&mut self) {
         if self.start.is_null() { return }
         unsafe {
-            // Linux sets it to 0 at the very end, and wakes who waits.
+            // WHY: Linux sets it to 0 at the very end, and wakes who waits.
             loop { let v = (*self.alive).load(SeqCst); if v == 0 { break } x86_syscall(202, self.alive as usize as u64, 0, v as u64, 0, 0, 0); }
             let (at, n) = (*self.start).stack;
             x86_syscall(11, at as u64, n as u64, 0, 0, 0, 0);
@@ -154,13 +151,13 @@ impl<T> JoinHandle<T> {
     pub fn join(mut self) -> Result<T> { self.r.wait(); Ok(unsafe { (*self.s.result.get()).take().unwrap() }) }
     pub fn is_finished(&self) -> bool { self.s.alive.load(SeqCst) == 0 }
 }
+// SAFETY: whoever calls this sees to it that what `f` borrows lasts until `wait` is over.
 unsafe fn launch<T: Send>(f: impl FnOnce() -> T + Send, size: usize) -> (Running, Arc<Shared<T>>) {
     let s = Arc::new(Shared { alive: AtomicU32::new(0), result: UnsafeCell::new(None) });
     let t = s.clone();
     let run: Box<dyn FnOnce()> = Box::new(move || { let v = f(); unsafe { *t.result.get() = Some(v); } });
-    // It can use what is borrowed: whoever calls this sees to it that all of that lasts long enough.
     let run: Box<dyn FnOnce()> = mem::transmute(run);
-    // The one that is told about the end has to be there until then.
+    // WHY: the one that is told about the end has to be there until then.
     let alive = &raw const s.alive;
     mem::forget(s.clone());
     (Running::start(run, alive, size), s)
@@ -175,8 +172,8 @@ impl Builder {
     pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> crate::result::Result<JoinHandle<T>, AccessError> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }; Ok(JoinHandle { r, s }) }
     pub fn spawn_scoped<'scope, 'env, T: Send + 'scope>(self, s: &'scope Scope<'scope, 'env>, f: impl FnOnce() -> T + Send + 'scope) -> crate::result::Result<ScopedJoinHandle<'scope, T>, AccessError> { Ok(s.with_stack(f, self.size.unwrap_or(8 << 20))) }
 }
-/// Within it, threads can use what is outside of it, because it only ends after them. What is made inside of it is gone
-/// before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
+// WHY: threads can use what is outside of it, because it only ends after them. What is made inside of it is gone
+// before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
 pub struct Scope<'scope, 'env: 'scope> { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
 pub struct ScopedJoinHandle<'scope, T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
 impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); Ok((*self.s.result.get()).take().unwrap()) } } }

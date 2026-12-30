@@ -12,7 +12,6 @@ pub trait Write {
 impl<W: Write + ?Sized> Write for &mut W { fn write_str(&mut self, s: &str) -> Result { (**self).write_str(s) } fn write_char(&mut self, c: char) -> Result { (**self).write_char(c) } }
 impl dyn Write { pub fn write_fmt(&mut self, a: Arguments) -> Result { write(self, a) } }
 
-/// The text around the values, and the values. The compiler makes these from `format_args!`.
 #[lang = "arguments"]
 #[derive(Clone, Copy)]
 pub struct Arguments { template: &[u8], args: &[Argument] }
@@ -21,13 +20,12 @@ impl Arguments {
 }
 impl Display for Arguments { fn fmt(&self, f: &mut Formatter) -> Result { write(f.out, *self) } }
 impl Debug for Arguments { fn fmt(&self, f: &mut Formatter) -> Result { write(f.out, *self) } }
-/// Something to show, with the function that shows it. Its type is gone, but the two were put together while it was known.
 #[lang = "argument"]
 #[derive(Clone, Copy)]
 pub struct Argument { v: *const u8, f: fn(*const u8, &mut Formatter) -> Result, of: crate::marker::PhantomData<&u8> }
 #[inline]
+// SAFETY: `f` is only ever called with this `v`, which has the type that it shows.
 pub fn argument<T>(v: &T, f: fn(&T, &mut Formatter) -> Result) -> Argument { Argument { v: v as *const T as *const u8, f: unsafe { mem::transmute(f) }, of: crate::marker::PhantomData } }
-/// Stands in for how to show a number that is only a width.
 pub fn no_format(_: &usize, _: &mut Formatter) -> Result { Ok(()) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,10 +38,10 @@ pub struct Formatter { out: &mut dyn Write, o: Options }
 
 pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
     let (t, mut at) = (a.template, 0);
-    // The compiler made the template, so what it says is there is there.
     let number = |at: &mut usize| { let n = t[*at] as usize | (t[*at + 1] as usize) << 8 | (t[*at + 2] as usize) << 16 | (t[*at + 3] as usize) << 24; *at += 4; n };
     while at < t.len() {
         match t[at] {
+            // SAFETY: the compiler made the template, and this is text in it.
             0 => { let n = t[at + 1] as usize | (t[at + 2] as usize) << 8; at += 3; out.write_str(unsafe { crate::str::from_utf8_unchecked(&t[at..at + n]) })?; at += n; }
             1 => { let x = &a.args[t[at + 1] as usize]; at += 2; (x.f)(x.v, &mut Formatter { out, o: PLAIN })?; }
             _ => {
@@ -84,7 +82,6 @@ impl<'a> Formatter<'a> {
         for _ in before..room { self.out.write_char(fill)?; }
         Ok(())
     }
-    /// Text, cut off at the precision and filled up to the width.
     pub fn pad(&mut self, s: &str) -> Result {
         if self.o.width.is_none() && self.o.precision.is_none() { return self.out.write_str(s) }
         let s = match self.o.precision { Some(p) => match s.char_indices().nth(p) { Some((i, _)) => &s[..i], None => s }, None => s };
@@ -123,9 +120,10 @@ through!(Display Debug LowerHex UpperHex Octal Binary);
 impl<T: ?Sized> Pointer for &T { fn fmt(&self, f: &mut Formatter) -> Result { Pointer::fmt(&(*self as *const T), f) } }
 impl<T: ?Sized> Pointer for &mut T { fn fmt(&self, f: &mut Formatter) -> Result { Pointer::fmt(&&raw const **self, f) } }
 
-/// Whether it isn't below zero, and how far it is from it, if it's a whole number of at most 64 bits.
+type NotBelowZero = bool;
+type FromZero = u64;
 #[inline]
-pub(crate) fn whole<T: ?Sized>(v: &T) -> Option<(bool, u64)> {
+pub(crate) fn whole_of_at_most_64_bits<T: ?Sized>(v: &T) -> Option<(NotBelowZero, FromZero)> {
     use crate::intrinsics as i;
     // SAFETY: what is read has the type that was asked about.
     unsafe {
@@ -135,31 +133,30 @@ pub(crate) fn whole<T: ?Sized>(v: &T) -> Option<(bool, u64)> {
     }
     None
 }
-pub(crate) fn decimal(up: bool, n: u64) -> String {
+pub(crate) fn decimal(up: NotBelowZero, from_zero: FromZero) -> String {
     let mut d = Digits::new();
-    let d = d.decimal(n);
+    let d = d.decimal(from_zero);
     let mut s = String::with_capacity(d.len() + 1);
     if !up { s.push('-'); }
     s.push_str(d);
     s
 }
-/// Room for the digits of any whole number.
-pub struct Digits { b: [u8; 128] }
+const MOST_DIGITS: usize = u128::BITS as usize;
+pub struct Digits { b: [u8; MOST_DIGITS] }
 impl Digits {
-    /// SAFETY: only what was written is read.
     #[inline]
+    // SAFETY: only what was written is read.
     pub fn new() -> Digits { Digits { b: unsafe { crate::intrinsics::uninit() } } }
     pub fn decimal(&mut self, mut v: u64) -> &str {
-        let mut at = 128;
+        let mut at = MOST_DIGITS;
         while v >= 100 { let r = (v % 100) as usize * 2; v /= 100; at -= 2; self.b[at] = PAIRS[r]; self.b[at + 1] = PAIRS[r + 1]; }
         if v >= 10 { let r = v as usize * 2; at -= 2; self.b[at] = PAIRS[r]; self.b[at + 1] = PAIRS[r + 1]; } else { at -= 1; self.b[at] = b'0' + v as u8; }
         unsafe { crate::str::from_utf8_unchecked(&self.b[at..]) }
     }
-    fn long(&mut self, mut v: u128) -> &str { let mut at = 128; loop { at -= 1; self.b[at] = b'0' + (v % 10) as u8; v /= 10; if v == 0 { break } } unsafe { crate::str::from_utf8_unchecked(&self.b[at..]) } }
-    fn bits(&mut self, mut v: u128, by: u32, upper: bool) -> &str { let mut at = 128; let mask = (1u128 << by) - 1; loop { let d = (v & mask) as u8; at -= 1; self.b[at] = if d < 10 { b'0' + d } else if upper { b'A' - 10 + d } else { b'a' - 10 + d }; v >>= by; if v == 0 { break } } unsafe { crate::str::from_utf8_unchecked(&self.b[at..]) } }
+    fn long(&mut self, mut v: u128) -> &str { let mut at = MOST_DIGITS; loop { at -= 1; self.b[at] = b'0' + (v % 10) as u8; v /= 10; if v == 0 { break } } unsafe { crate::str::from_utf8_unchecked(&self.b[at..]) } }
+    fn bits(&mut self, mut v: u128, by: u32, upper: bool) -> &str { let mut at = MOST_DIGITS; let mask = (1u128 << by) - 1; loop { let d = (v & mask) as u8; at -= 1; self.b[at] = if d < 10 { b'0' + d } else if upper { b'A' - 10 + d } else { b'a' - 10 + d }; v >>= by; if v == 0 { break } } unsafe { crate::str::from_utf8_unchecked(&self.b[at..]) } }
 }
 static PAIRS: [u8; 200] = *b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
-/// Rust's name for it.
 pub struct NumBuffer<T> { d: Digits, of: crate::marker::PhantomData<T> }
 impl<T> NumBuffer<T> { pub fn new() -> Self { NumBuffer { d: Digits::new(), of: crate::marker::PhantomData } } }
 macro_rules! ints {
@@ -193,14 +190,13 @@ impl Display for str { #[inline] fn fmt(&self, f: &mut Formatter) -> Result { f.
 impl Display for char { fn fmt(&self, f: &mut Formatter) -> Result { f.pad(self.encode_utf8(&mut [0; 4])) } }
 impl Display for ! { fn fmt(&self, _: &mut Formatter) -> Result { *self } }
 impl Debug for ! { fn fmt(&self, _: &mut Formatter) -> Result { *self } }
-/// A character as it would be written in a program. `quote` is what surrounds it.
-pub(crate) fn escape(c: char, quote: char, out: &mut dyn Write) -> Result {
+pub(crate) fn escape(c: char, surrounded_by: char, out: &mut dyn Write) -> Result {
     match c {
         '\0' => out.write_str("\\0"), '\t' => out.write_str("\\t"), '\n' => out.write_str("\\n"), '\r' => out.write_str("\\r"), '\\' => out.write_str("\\\\"),
-        '"' if quote == '"' || quote == '\0' => out.write_str("\\\""),
-        '\'' if quote == '\'' || quote == '\0' => out.write_str("\\'"),
+        '"' if surrounded_by == '"' || surrounded_by == '\0' => out.write_str("\\\""),
+        '\'' if surrounded_by == '\'' || surrounded_by == '\0' => out.write_str("\\'"),
         ' '..='~' => out.write_char(c),
-        _ if crate::unicode::has(&crate::unicode::HIDDEN, c) => write(out, format_args!("\\u{{{:x}}}", c as u32)),
+        _ if crate::unicode::is_in_sorted(&crate::unicode::SHOWN_AS_A_NUMBER, c) => write(out, format_args!("\\u{{{:x}}}", c as u32)),
         _ => out.write_char(c),
     }
 }
@@ -217,10 +213,9 @@ tuple!(A 0 B 1 C 2 D 3 E 4 F 5);
 tuple!(A 0 B 1 C 2 D 3 E 4 F 5 G 6);
 tuple!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7);
 
-/// Moves every line further in, for `{:#?}`.
-struct Indented { out: &mut dyn Write, start: bool }
-impl Write for Indented { fn write_str(&mut self, s: &str) -> Result { for l in s.split_inclusive('\n') { if self.start { self.out.write_str("    ")?; } self.start = l.ends_with('\n'); self.out.write_str(l)?; } Ok(()) } }
-fn inside(f: &mut Formatter, g: &mut dyn FnMut(&mut Formatter) -> Result) -> Result { let o = f.o; let mut out = Indented { out: &mut *f.out, start: true }; let mut f = Formatter { out: &mut out, o }; g(&mut f)?; f.write_str(",\n") }
+struct Indented { out: &mut dyn Write, at_line_start: bool }
+impl Write for Indented { fn write_str(&mut self, s: &str) -> Result { for l in s.split_inclusive('\n') { if self.at_line_start { self.out.write_str("    ")?; } self.at_line_start = l.ends_with('\n'); self.out.write_str(l)?; } Ok(()) } }
+fn inside(f: &mut Formatter, g: &mut dyn FnMut(&mut Formatter) -> Result) -> Result { let o = f.o; let mut out = Indented { out: &mut *f.out, at_line_start: true }; let mut f = Formatter { out: &mut out, o }; g(&mut f)?; f.write_str(",\n") }
 pub struct DebugStruct<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool }
 impl DebugStruct {
     pub fn field(&mut self, name: &str, v: &dyn Debug) -> &mut Self {
@@ -253,7 +248,6 @@ impl DebugMap {
     pub fn entries<K: Debug, V: Debug, I: IntoIterator<Item = (K, V)>>(&mut self, i: I) -> &mut Self { for (k, v) in i { self.entry(&k, &v); } self }
     pub fn finish(&mut self) -> Result { self.ok?; self.f.write_str("}") }
 }
-/// Shows something with a closure.
 pub struct FromFn<F> { f: F }
 pub fn from_fn<F: Fn(&mut Formatter) -> Result>(f: F) -> FromFn<F> { FromFn { f } }
 impl<F: Fn(&mut Formatter) -> Result> Display for FromFn<F> { fn fmt(&self, f: &mut Formatter) -> Result { (self.f)(f) } }

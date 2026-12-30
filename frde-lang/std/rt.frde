@@ -1,4 +1,3 @@
-//! What the compiler calls, and what holds a program up on Linux if it doesn't bring its own.
 use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::Gate};
 extern "frde" { fn the_panic(i: &PanicInfo) -> !; }
 #[cold]
@@ -10,11 +9,10 @@ pub fn assert_failed<A: fmt::Debug + ?Sized, B: fmt::Debug + ?Sized>(op: &str, l
 fn not_so(op: &str, l: &dyn fmt::Debug, r: &dyn fmt::Debug, why: Option<fmt::Arguments>, file: &static str, line: u32) -> ! {
     match why { Some(w) => panic_at(format_args!("assertion `left {op} right` failed: {w}\n  left: {l:?}\n right: {r:?}"), file, line), None => panic_at(format_args!("assertion `left {op} right` failed\n  left: {l:?}\n right: {r:?}"), file, line) }
 }
-/// Every check that the compiler adds ends here. `what` says which one.
 #[lang = "check_failed"]
 #[cold]
-fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
-    match what {
+fn check_failed(which: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
+    match which {
         0 => panic_at(format_args!("index out of bounds: the len is {b} but the index is {a}"), file, line),
         1 => panic_at(format_args!("attempt to add with overflow"), file, line),
         2 => panic_at(format_args!("attempt to subtract with overflow"), file, line),
@@ -31,21 +29,16 @@ fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
     }
 }
 
-/// Memory from Linux: small blocks in lists by size, large ones from the system itself.
 pub struct System;
-/// A block that nobody uses: the one after it, and for the first of a batch in `LISTS`, the next batch.
 #[repr(C)]
-struct Free { next: *mut Free, batch: *mut Free }
-/// What each thread keeps for itself, so that it only has to ask the others now and then.
-pub(crate) struct Pool { lists: [*mut Free; SIZES], counts: [u32; SIZES] }
-/// So many sizes of small blocks: every 16 bytes up to 128, and then four for every doubling, up to 32 kB.
-const SIZES: usize = 40;
-const fn size(c: usize) -> usize requires c < SIZES { if c < 8 { (c + 1) * 16 } else { (32 << (c - 8 >> 2)) * (5 + (c & 3)) } }
+struct Free { next: *mut Free, next_batch: *mut Free }
+pub(crate) struct Pool { lists: [*mut Free; SMALL_SIZES], counts: [u32; SMALL_SIZES] }
+const SMALL_SIZES: usize = 40;
+const fn small_size(c: usize) -> usize requires c < SMALL_SIZES { if c < 8 { (c + 1) * 16 } else { (32 << (c - 8 >> 2)) * (5 + (c & 3)) } }
 impl Pool {
-    pub(crate) const fn new() -> Pool { Pool { lists: [0 as *mut Free; SIZES], counts: [0; SIZES] } }
-    /// Gives some back to all.
+    pub(crate) const fn new() -> Pool { Pool { lists: [0 as *mut Free; SMALL_SIZES], counts: [0; SMALL_SIZES] } }
     #[cold]
-    unsafe fn give(&mut self, c: usize, n: u32) requires c < SIZES {
+    unsafe fn give_to_all(&mut self, c: usize, n: u32) requires c < SMALL_SIZES {
         let first = self.lists[c];
         if first.is_null() || n == 0 { return }
         let mut last = first;
@@ -55,32 +48,30 @@ impl Pool {
         self.counts[c] = self.counts[c].wrapping_sub(had);
         (*last).next = 0 as *mut Free;
         LOCK.enter();
-        (*first).batch = LISTS[c];
-        LISTS[c] = first;
+        (*first).next_batch = BATCHES_FOR_ALL[c];
+        BATCHES_FOR_ALL[c] = first;
         LOCK.leave();
     }
-    pub(crate) unsafe fn end(&mut self) { for c in 0..SIZES { let n = self.counts[c]; self.give(c, n); } }
-    /// One to use, and some more to keep.
+    pub(crate) unsafe fn end(&mut self) { for c in 0..SMALL_SIZES { let n = self.counts[c]; self.give_to_all(c, n); } }
     #[cold]
-    unsafe fn fill(&mut self, c: usize) -> *mut u8 requires c < SIZES {
-        let n = size(c);
-        // Others wait while we have the lock, so everything that takes longer comes after it.
+    unsafe fn take_and_keep_some(&mut self, c: usize) -> *mut u8 requires c < SMALL_SIZES {
+        let n = small_size(c);
+        // WHY: others wait while we have the lock, so everything that takes longer comes after it.
         LOCK.enter();
-        let first = LISTS[c];
+        let first = BATCHES_FOR_ALL[c];
         if !first.is_null() {
-            LISTS[c] = (*first).batch;
+            BATCHES_FOR_ALL[c] = (*first).next_batch;
             LOCK.leave();
             self.lists[c] = (*first).next;
             let mut p = self.lists[c];
             while !p.is_null() { self.counts[c] = self.counts[c].wrapping_add(1); p = (*p).next; }
             return first as *mut u8
         }
-        // Every block starts at a multiple of its own size, if that is a power of two.
-        let step = n & n.wrapping_neg();
-        let aligned = |at: usize| at.wrapping_add(step.wrapping_sub(1)) & step.wrapping_neg();
+        let largest_power_of_two_in_it = n & n.wrapping_neg();
+        let aligned = |at: usize| at.wrapping_add(largest_power_of_two_in_it.wrapping_sub(1)) & largest_power_of_two_in_it.wrapping_neg();
         let mut at = aligned(AT);
         if at.wrapping_add(n) > END {
-            let m = map_as(1 << 22, DIRTY);
+            let m = map_as(1 << 22, MAY_BE_DIRTY);
             if m.is_null() { LOCK.leave(); return m }
             at = aligned(m as usize);
             END = (m as usize).wrapping_add(1 << 22);
@@ -88,7 +79,7 @@ impl Pool {
         let many = (65536 / n).clamp(1, 32).min(END.wrapping_sub(at) / n);
         AT = at.wrapping_add(n.wrapping_mul(many));
         LOCK.leave();
-        // In the order in which they are in memory, because what is made together is mostly read together.
+        // WHY: in the order in which they are in memory, because what is made together is mostly read together.
         for k in (1..many).rev() {
             let p = at.wrapping_add(n.wrapping_mul(k)) as *mut Free;
             (*p).next = self.lists[c];
@@ -98,40 +89,35 @@ impl Pool {
         at as *mut u8
     }
 }
-/// For all threads, the batches of blocks of each size.
-static mut LISTS: [*mut Free; SIZES] = [0 as *mut Free; SIZES];
+static mut BATCHES_FOR_ALL: [*mut Free; SMALL_SIZES] = [0 as *mut Free; SMALL_SIZES];
 static mut AT: usize = 0;
 static mut END: usize = 0;
 static LOCK: Gate = Gate::new();
-/// Which of the sizes is enough for this, or more than there are.
 #[inline]
-fn class(l: Layout) -> usize {
+fn smallest_that_fits(l: Layout) -> usize {
     let n = if l.align() > 16 { l.size().max(l.align()).next_power_of_two() } else { l.size() };
     if n <= 128 { return n.max(1) - 1 >> 4 }
     let n = n - 1;
     let b = 63 - n.leading_zeros() as usize;
     b * 4 - 20 + (n >> (b - 2) & 3)
 }
-/// It doesn't have to be empty. Linux clears it even so.
-const DIRTY: u64 = 0x4000022;
+const MAY_BE_DIRTY: u64 = 0x4000022;
 unsafe fn map(n: usize) -> *mut u8 { map_as(n, 0x22) }
 unsafe fn map_as(n: usize, how: u64) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, how, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
-/// How much is asked of Linux for this much: one of a few sizes, so that what is given back fits the next one.
-fn large(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
-/// Large blocks that were given back, in a list for each of those sizes. Getting them from Linux again would take
-/// longer than using them.
-static mut KEPT: [*mut Free; 80] = [0 as *mut Free; 80];
+// WHY: one of a few sizes, so that what is given back fits the next one.
+fn asked_of_linux(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
+// WHY: getting them from Linux again would take longer than using them.
+const KEPT_SIZES: usize = 80;
+static mut KEPT: [*mut Free; KEPT_SIZES] = [0 as *mut Free; KEPT_SIZES];
 static mut HOLDS: usize = 0;
 static mut NEXT: usize = 0;
-/// On a web page, where asking for more is quick, and phones have less.
+// WHY: on a web page asking for more is quick, and phones have less.
 const MOST_KEPT: usize = if cfg!(target_arch = "wasm32") { 1 << 22 } else { 1 << 26 };
-/// How large the blocks in a list are.
-const fn size_kept(k: usize) -> usize requires k < 80 { (1 << (k / 8 + 12)) * (k % 8 + 8) }
-/// Which list, and how much is asked for. Nothing for what is too large to be kept.
-fn which(n: usize) -> (usize, usize) { let n = large(n); if n > MOST_KEPT / 4 { return (80, n) } let low = 63 - n.leading_zeros() as usize; (((low.max(15) - 15) * 8 + (n >> (low - 3) & 7)).min(79), n) }
+const fn size_in_list(k: usize) -> usize requires k < KEPT_SIZES { (1 << (k / 8 + 12)) * (k % 8 + 8) }
+fn list_and_size(n: usize) -> (usize, usize) { let n = asked_of_linux(n); let too_large_to_keep = n > MOST_KEPT / 4; if too_large_to_keep { return (KEPT_SIZES, n) } let low = 63 - n.leading_zeros() as usize; (((low.max(15) - 15) * 8 + (n >> (low - 3) & 7)).min(KEPT_SIZES - 1), n) }
 unsafe fn kept(n: usize) -> *mut u8 {
-    let (k, n) = which(n);
-    if k >= 80 { return 0 as *mut u8 }
+    let (k, n) = list_and_size(n);
+    if k >= KEPT_SIZES { return 0 as *mut u8 }
     LOCK.enter();
     let p = KEPT[k];
     if !p.is_null() { KEPT[k] = (*p).next; HOLDS = HOLDS.wrapping_sub(n); }
@@ -139,16 +125,16 @@ unsafe fn kept(n: usize) -> *mut u8 {
     p as *mut u8
 }
 #[cold]
-unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { map_as(large(n), DIRTY) } else { p } }
+unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { map_as(asked_of_linux(n), MAY_BE_DIRTY) } else { p } }
 #[cold]
 unsafe fn give_large(p: *mut u8, n: usize) {
-    let (k, n) = which(n);
-    if k < 80 {
+    let (k, n) = list_and_size(n);
+    if k < KEPT_SIZES {
         LOCK.enter();
-        // What was used last is what is needed next, so when there is no room, others make place. They take turns.
+        // WHY: what was used last is what is needed next, so when there is no room, others make place. They take turns.
         while HOLDS.wrapping_add(n) > MOST_KEPT {
-            NEXT = if NEXT >= 79 { 0 } else { NEXT + 1 };
-            let (p, n) = (KEPT[NEXT], size_kept(NEXT));
+            NEXT = if NEXT >= KEPT_SIZES - 1 { 0 } else { NEXT + 1 };
+            let (p, n) = (KEPT[NEXT], size_in_list(NEXT));
             if !p.is_null() { KEPT[NEXT] = (*p).next; HOLDS = HOLDS.wrapping_sub(n); x86_syscall(11, p as usize as u64, n as u64, 0, 0, 0, 0); }
         }
         (*(p as *mut Free)).next = KEPT[k];
@@ -164,33 +150,33 @@ pub static SYSTEM: System = System;
 unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let c = class(l);
-        if c >= SIZES { return take_large(l.size()) }
+        let c = smallest_that_fits(l);
+        if c >= SMALL_SIZES { return take_large(l.size()) }
         let pool = crate::thread::pool();
         let p = pool.lists[c];
-        if p.is_null() { return pool.fill(c) }
+        if p.is_null() { return pool.take_and_keep_some(c) }
         pool.lists[c] = (*p).next;
         pool.counts[c] = pool.counts[c].wrapping_sub(1);
         p as *mut u8
     }
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        let c = class(l);
-        if c >= SIZES { return give_large(p, l.size()) }
+        let c = smallest_that_fits(l);
+        if c >= SMALL_SIZES { return give_large(p, l.size()) }
         let pool = crate::thread::pool();
         (*(p as *mut Free)).next = pool.lists[c];
         pool.lists[c] = p as *mut Free;
         pool.counts[c] = pool.counts[c].wrapping_add(1);
-        if pool.counts[c] > 256 { pool.give(c, 128); }
+        if pool.counts[c] > 256 { pool.give_to_all(c, 128); }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let new = Layout::from_size_align_unchecked(n, l.align());
-        if class(l) == class(new) && class(l) < SIZES { return p }
-        if class(l) >= SIZES && class(new) >= SIZES { 
-            let (had, new) = (large(l.size()), large(n));
+        if smallest_that_fits(l) == smallest_that_fits(new) && smallest_that_fits(l) < SMALL_SIZES { return p }
+        if smallest_that_fits(l) >= SMALL_SIZES && smallest_that_fits(new) >= SMALL_SIZES { 
+            let (had, new) = (asked_of_linux(l.size()), asked_of_linux(n));
             if had == new { return p }
-            // Copying what isn't much is quicker than asking Linux to move it.
-            // One that is there already has its memory, which Linux would have to find for what is added here.
+            // WHY: copying what isn't much is quicker than asking Linux to move it. One that is there already has its memory, which
+            // Linux would have to find for what is added here.
             let q = if l.size() < 1 << 22 { kept(n) } else { 0 as *mut u8 };
             if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); give_large(p, l.size()); return q }
             if new > 1 << 20 { let r = x86_syscall(25, p as usize as u64, had as u64, new as u64, 1, 0, 0); return if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
@@ -199,20 +185,18 @@ unsafe impl GlobalAlloc for System {
         if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); self.dealloc(p, l); }
         q
     }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if class(l) >= SIZES { let p = kept(l.size()); if p.is_null() { return map(large(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if smallest_that_fits(l) >= SMALL_SIZES { let p = kept(l.size()); if p.is_null() { return map(asked_of_linux(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
 fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::panic::say(i); exit(101) }
 pub fn exit(code: i32) -> ! { unsafe { x86_syscall(231, code as u64, 0, 0, 0, 0, 0); crate::intrinsics::abort() } }
-
-// ---- What takes more than a few steps of the processor ----
 
 #[lang = "fmod64"]
 fn fmod64(a: f64, b: f64) -> f64 {
     let (mut x, y, sign) = (a.to_bits() & !(1 << 63), b.to_bits() & !(1 << 63), a.to_bits() & (1 << 63));
     if y == 0 || x >= 0x7ff << 52 || y > 0x7ff << 52 { return f64::NAN }
     if x < y { return a }
-    // Long division, one bit at a time, which is exact.
+    // WHY: one bit at a time, which is exact.
     let split = |v: u64| { let e = (v >> 52) as i32; if e == 0 { let z = v.leading_zeros() as i32 - 11; (v << z as u32, 1 - z) } else { (v & ((1 << 52) - 1) | 1 << 52, e) } };
     let ((mut m, mut e), (n, f)) = (split(x), split(y));
     loop { if m >= n { m -= n; } if e == f { break } m <<= 1; e -= 1; }
@@ -267,10 +251,10 @@ fn rem_i128(a: i128, b: i128) -> i128 { let r = div_rem(a.unsigned_abs(), b.unsi
 #[lang = "u128_to_f64"]
 fn u128_to_f64(a: u128) -> f64 {
     if a == 0 { return 0.0 }
-    // The highest 64 bits, where the last one says whether anything below it was cut off.
     let z = a.leading_zeros();
     let top = a << z;
-    let m = (top >> 64) as u64 | ((top as u64 != 0) as u64);
+    let something_is_cut_off = top as u64 != 0;
+    let m = (top >> 64) as u64 | something_is_cut_off as u64;
     let f = m as f64;
     f * f64::from_bits(((64 - z as i64 + 1023) as u64) << 52)
 }
@@ -290,18 +274,15 @@ fn f64_to_i128(a: f64) -> i128 {
     if a < 0.0 { if m >= 1 << 127 { i128::MIN } else { -(m as i128) } } else if m >= 1 << 127 { i128::MAX } else { m as i128 }
 }
 
-// ---- Memory ----
-
 #[inline]
 unsafe fn word(p: *const u8, o: usize) -> u64 { crate::intrinsics::read(p.add(o) as *const u64) }
 #[inline]
 unsafe fn put_word(p: *mut u8, o: usize, v: u64) { crate::intrinsics::write(p.add(o) as *mut u64, v) }
-/// Bytes that this thread copied or filled with single instructions. The processor counts each of those as one, however
-/// much it does, so whoever counts the work of a program needs this too. Only programs with tests have it.
+// WHY: the processor counts a copy of any length as one instruction, so whoever counts the work of a program needs this too.
 thread_local! { pub static COPIED: crate::cell::Cell<u64> = const { crate::cell::Cell::new(0) }; }
 #[inline]
 fn copied(n: usize) -> bool { COPIED.set(COPIED.get().wrapping_add(n as u64)); true }
-/// Everything is read before anything is written that it could be under, so these may overlap.
+// SAFETY: these may overlap, because everything is read before anything is written that it could be under.
 #[lang = "mem_move"]
 #[inline(never)]
 unsafe fn mem_move(to: *mut u8, from: *const u8, n: usize) {
@@ -312,17 +293,16 @@ unsafe fn mem_move(to: *mut u8, from: *const u8, n: usize) {
             put_word(to, 0, a); put_word(to, 8, b); put_word(to, n - 16, c); put_word(to, n - 8, d);
             return;
         }
-        // The last 16 bytes, for when what is left isn't enough for a whole step.
         if (to as usize).wrapping_sub(from as usize) >= n {
-            let (c, d) = (word(from, n - 16), word(from, n - 8));
+            let last_16 = [word(from, n - 16), word(from, n - 8)];
             let mut o = 0;
-            // On a web page this is right for all of them, also behind each other.
+            // WHY: on a web page this is right for all of them, also behind each other.
             if cfg!(target_arch = "wasm32") && n >= 128 { i::x86_rep_movs(to, from, n); return }
-            // The processor is quick with much at once, but not if the one is right behind the other.
+            // WHY: the processor is quick with much at once, but not if the one is right behind the other.
             if n >= 1024 && (from as usize).wrapping_sub(to as usize) >= 64 { debug_assert!(copied(n)); i::x86_rep_movs(to, from, n); return }
             while i::sub_wrap(n, o) > 64 { i::copy_apart(from.add(o) as *const [u8; 64], to.add(o) as *mut [u8; 64], 1); o = i::add_wrap(o, 64); }
             while i::sub_wrap(n, o) > 16 { i::copy_apart(from.add(o) as *const [u8; 16], to.add(o) as *mut [u8; 16], 1); o = i::add_wrap(o, 16); }
-            put_word(to, n - 16, c); put_word(to, n - 8, d);
+            put_word(to, n - 16, last_16[0]); put_word(to, n - 8, last_16[1]);
         } else {
             if cfg!(target_arch = "wasm32") && n >= 128 { i::x86_rep_movs(to, from, n); return }
             let (a, b) = (word(from, 0), word(from, 8));
@@ -366,7 +346,6 @@ unsafe fn mem_compare(a: *const u8, b: *const u8, n: usize) -> i32 {
     if n >= 8 {
         let mut o = 0;
         if n >= 64 {
-            // Where two times 16 bytes aren't the same is found below.
             let whole = n & !63;
             while i::x86_same64(a.add(o), b.add(o)) { o = i::add_wrap(o, 64); if o == whole { break } }
             while i::sub_wrap(n, o) >= 32 && i::x86_same(a.add(o), b.add(o)) & i::x86_same(a.add(o + 16), b.add(o + 16)) == 0xffff { o = i::add_wrap(o, 32); }
@@ -384,14 +363,11 @@ unsafe fn mem_compare(a: *const u8, b: *const u8, n: usize) -> i32 {
     0
 }
 
-// ---- The start and the end of a program on Linux ----
-
 static mut ARGS: *const usize = 0 as *const usize;
 #[lang = "begin"]
 unsafe fn begin(stack: *const usize) { ARGS = stack; crate::thread::first(); }
 #[lang = "end"]
 fn end() -> ! { exit(0) }
-/// What the program was started with, from its own name on.
 pub fn arg(n: usize) -> Option<&static str> {
     unsafe {
         if ARGS.is_null() || n >= *ARGS { return None }
@@ -402,37 +378,28 @@ pub fn arg(n: usize) -> Option<&static str> {
     }
 }
 
-// ---- Contracts ----
-
-/// This is so: it was looked at just before, by whoever this is between. The compiler takes the answer
-/// for true, or doesn't ask at all.
+// WHY: it was looked at just before, by whoever this is between, so the compiler takes the answer for true, or doesn't ask at all.
 #[lang = "assume"]
 #[inline]
 pub fn assume<F: FnOnce() -> bool>(f: F) -> bool { f() }
-/// What something was before a function did its work.
 #[lang = "old"]
 #[inline]
 pub fn old<T: Copy, F: FnOnce() -> T>(f: F) -> T { f() }
-
-// ---- What C programs find in their library ----
 
 #[no_mangle]
 unsafe extern "C" fn mmap(at: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8 { let r = x86_syscall(9, at as usize as u64, n as u64, prot as u64, flags as u64, fd as i64 as u64, off as u64); if r < 0 { !0usize as *mut u8 } else { r as usize as *mut u8 } }
 #[no_mangle]
 unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall(228, clock as i64 as u64, to as usize as u64, 0, 0, 0, 0) as i32 }
 
-// ---- Tests ----
-
-/// From here on, the marks of this process are in this file, with those that it has already. The file is the memory itself,
-/// so they are all there however this ends, also those of other threads. `link.rs` says where that memory is.
+// WHY: the file is the memory itself, so that the marks are all there however this ends, also those of other threads.
 fn keep_marks(file: &str) {
     const HERE: u64 = 0x1000_0000;
-    // SAFETY: only the marks are there, and nobody holds on to them.
+    // SAFETY: only the marks are there, which `marks.rs` puts at the same address, and nobody holds on to them.
     unsafe {
         let f = x86_syscall(2, file.as_ptr() as usize as u64, 0x242, 0o644, 0, 0, 0) as u64;
-        // Linux stops where the marks do.
+        // WHY: Linux stops where the marks do.
         let n = x86_syscall(1, f, HERE, 1 << 24, 0, 0, 0);
-        // Nobody may think that nothing was entered.
+        // WHY: nobody may think that nothing was entered.
         if n <= 0 || x86_syscall(9, HERE, n as u64, 3, 0x11, f, 0) != HERE as i64 { crate::println!("{file} can't keep the marks"); exit(1) }
         x86_syscall(3, f, 0, 0, 0, 0, 0);
     }
@@ -441,10 +408,7 @@ fn keep_marks(file: &str) {
 #[repr(C)]
 pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
 extern "frde" { fn the_tests() -> &static &static [Test]; }
-/// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
-/// With words after the name of the program, only those that have one of them in their name, or with `--exact` that name.
-/// `--list` only says which there are, `--one` runs them one after the other, and `--at-once=32` that many side by side instead of 16. Those that are skipped aren't in it at all.
-/// It takes the other words that rustc's have, and says how it ended as they do.
+// WHY: every test runs in a process of its own, so that one that breaks doesn't take the others along.
 #[lang = "run_tests"]
 fn run_tests() {
     let all = unsafe { *the_tests() };
@@ -465,14 +429,13 @@ fn run_tests() {
         for t in rest { crate::println!("{}: test", t.name); }
         return;
     }
-    // `--marks=folder` keeps which functions were entered, by us and by each test. The compiler has to be asked for that too.
     let marks = |name: &str| if let Some(m) = folder { keep_marks(&crate::format!("{m}/{name}\0")) };
     marks("the runner");
     loop {
         if running.len() < together {
             if let Some(t) = rest.next() {
                 let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
-                // It ends with whoever started it, and after five minutes.
+                // WHY: it ends with whoever started it, and after five minutes, so that none is left behind.
                 if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } marks(t.name); (t.f)(); exit(0) }
                 running.push((p, t));
                 continue;
@@ -485,7 +448,7 @@ fn run_tests() {
         let t = running.swap_remove(i).1;
         if (state != 0) == t.fails {
             good += 1;
-            // Only what is over and was right has this name. A panic that is wanted could come from anywhere.
+            // WHY: only what is over and was right has this name. A panic that is wanted could come from anywhere.
             if let (Some(m), false) = (folder, t.fails) { let _ = crate::fs::rename(crate::format!("{m}/{}", t.name), crate::format!("{m}/{}.ok", t.name)); }
         } else {
             bad += 1;
