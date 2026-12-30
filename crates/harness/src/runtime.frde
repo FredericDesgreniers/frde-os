@@ -256,9 +256,6 @@ impl<D: BlockDevice> Runtime<D> {
         rt.tick(now);
         let new = rt.state.events == 0;
         rt.emit(&Actor::System, Body::Booted);
-        for name in rt.state.suspects() {
-            rt.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
-        }
         if new {
             rt.emit(&Actor::System, Body::Tour { on: true });
         }
@@ -2264,6 +2261,9 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Hears what came of what apps were working on.
     fn take_jobs(&mut self) {
+        for name in self.state.suspects() {
+            self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
+        }
         let effects = &self.state.effects;
         self.jobs.retain(|id, _| effects.get(id).is_some_and(|e| matches!(e.state, EffectState::Running { .. })));
         let jobs = &self.jobs;
