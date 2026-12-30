@@ -285,6 +285,10 @@ impl Ty {
     pub fn has(self, f: u8) -> bool {
         self.0.flags & f != 0
     }
+    /// Its number, which nothing else has while this runs.
+    pub fn id(self) -> u32 {
+        self.0.id
+    }
     pub fn is_huge(self) -> bool {
         self.0.size > MOST.0 || self.0.deep > MOST.1
     }

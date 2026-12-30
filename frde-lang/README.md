@@ -32,6 +32,10 @@ target/frde run file.frde           # also: test, check, and build -o program
 ./web.sh                            # what runs in a web page, to target/run/web.wasm
 ```
 
+What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made in
+`~/.cache/frde-lang/kept`, which takes half of the time off the kernel after a small change. The program is the same as a full one, to the last
+byte. `FRDE_KEEP=` makes everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
+
 `FRDE_TIMES=1` shows where the time goes. Without any words, `frde` tells what else it takes.
 
 ## The language
@@ -101,7 +105,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
 - **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
   under three seconds. It's approved if all of these scripts are fine with it, and `i.sh` sees that it makes the same one
-  again, to the last byte. rustc only makes one if there is none yet on this computer,
+  again, to the last byte, and that a program that changes step by step is the same with what was kept. rustc only makes one if there is none yet on this computer,
   or if the approved one doesn't understand the new source. `make.sh` says so then.
 
 The compiler itself isn't proven. A proof is as good as the compiler that found it, which is the reason for `doubt`.

@@ -4,7 +4,7 @@
 //! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, or a web page.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
-//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses.
+//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `keep` looks over.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod asm;
@@ -18,6 +18,7 @@ mod emit;
 mod fits;
 mod infer;
 mod json_derive;
+mod keep;
 mod konst;
 mod layout;
 mod lex;
@@ -134,6 +135,8 @@ fn run() {
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    // Which program this is, wherever it's compiled.
+    let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features)).collect::<Vec<_>>());
     defs::read_all(&sources);
     clock.lap("read");
     // Checking can declare more, in blocks that macros make.
@@ -185,12 +188,18 @@ fn run() {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     stop_if_failed();
-    let left = whole::optimise(&all, &roots);
+    // In doubt, or when someone wants to see how it goes, nothing comes from before.
+    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok());
+    let kept = keep::Kept::new(std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from), &what);
+    if clock.1 {
+        clock.lap("names");
+    }
+    let left = whole::optimise(&all, &roots, &kept);
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&left)));
     }
     let asked = whole::asked(&all, &proven);
-    let left = whole::narrow(&left, &roots, &asked);
+    let left = whole::narrow(&left, &roots, &asked, &kept);
     whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
@@ -203,6 +212,9 @@ fn run() {
     if clock.1 {
         clock.lap(&format!("narrow {}", whole::sorts(&all)));
     }
+    let told = if clock.1 { kept.told() } else { String::new() };
+    kept.save();
+    clock.lap(&format!("keep: {told}"));
     if !show.is_empty() {
         for g in &all {
             if let globals::Global::Code(i) = globals::get(*g) {

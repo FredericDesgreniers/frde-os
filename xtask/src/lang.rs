@@ -126,18 +126,25 @@ pub fn system(every: bool) -> Res<()> {
     compiler()?;
     done(script(&root(), "vault.sh").arg("--if-older"))?;
     let from = |layer: &str| made_from(&root(), &[], &said(script(&root(), "l.sh").arg(layer).env("V", "1"))?);
-    once(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false).map(drop))?;
+    once(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false, false).map(drop))?;
     once(&passed, &root().join("target/page.wasm"), every, &|| from("web"), &|| page().map(drop))?;
     try_page(&root().join("target/page.wasm"))
 }
 
 /// The kernel with the extensions in this list. With `tested`, one that looks after its own registers and says how that went.
-pub fn kernel(edition: &Path, tested: bool) -> Res<PathBuf> {
+/// With `quick`, functions that didn't change come from the last time. That's for whoever tries something: what is checked
+/// and what others get is made in full.
+pub fn kernel(edition: &Path, tested: bool, quick: bool) -> Res<PathBuf> {
     let to = root().join("target").join(if tested { "kernel-registers.efi" } else { "kernel.efi" });
     let features = if tested { "registers" } else { "" };
     compiler()?;
-    done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition).env("FEATURES", features))?;
+    done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition).env("FEATURES", features).env("FRDE_KEEP", if quick { kept() } else { PathBuf::new() }))?;
     Ok(to)
+}
+
+/// Where the compiler keeps functions for the next time. `l.sh` says the same.
+fn kept() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").expect("a home")).join(".cache/frde-lang/kept")
 }
 
 /// What runs in a web page.
@@ -168,7 +175,9 @@ fn try_page(page: &Path) -> Res<()> {
 /// The compiler, which makes itself if its source changed.
 pub fn compiler() -> Res<Command> {
     done(&mut script(&root(), "make.sh"))?;
-    Ok(nice(root().join("frde-lang/target/frde").to_str().unwrap()))
+    let mut c = nice(root().join("frde-lang/target/frde").to_str().unwrap());
+    c.env("FRDE_KEEP", "");
+    Ok(c)
 }
 
 /// The std that is compiled with what is in this folder. The compiler would take the one of the checkout that it was made in, also for
@@ -179,8 +188,8 @@ fn library(folder: &Path) -> PathBuf {
 
 fn script(root: &Path, name: &str) -> Command {
     let mut c = nice("sh");
-    // The turn for it is ours to take, so it may not wait for one itself.
-    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken").env("FRDE_STD", library(root));
+    // The turn for it is ours to take, so it may not wait for one itself. And nothing comes from the last time, whoever runs us.
+    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken").env("FRDE_KEEP", "").env("FRDE_STD", library(root));
     c
 }
 

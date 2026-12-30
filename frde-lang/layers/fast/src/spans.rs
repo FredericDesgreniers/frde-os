@@ -530,7 +530,7 @@ impl Go<'_> {
                 if p.is_none() || q.is_none() {
                     return Span::NONE;
                 }
-                let r = spread(b, p.ends(signed), q.ends(signed));
+                let r = outcomes(b, p.ends(signed), q.ends(signed));
                 let l = Span::all(t).ends(signed);
                 if r.0 >= l.0 && r.1 <= l.1 {
                     tell(See::Sure(i));
@@ -592,7 +592,7 @@ impl Go<'_> {
                         Some(n) if b == Bin::Add => (n as i128, n as i128),
                         _ => q.ends(signed),
                     };
-                    let r = spread(b, p.ends(signed), q);
+                    let r = outcomes(b, p.ends(signed), q);
                     if r.0 >= l.0 && r.1 <= l.1 { Span::from(r.0, r.1, signed, t) } else { Span::all(t) }
                 };
                 let r = one(true).meet(one(false), t);
@@ -731,7 +731,7 @@ impl Go<'_> {
     }
 }
 /// Between what the result is of two that are between these.
-pub fn spread(b: Bin, x: (i128, i128), y: (i128, i128)) -> (i128, i128) {
+pub fn outcomes(b: Bin, x: (i128, i128), y: (i128, i128)) -> (i128, i128) {
     match b {
         Bin::Add => (x.0 + y.0, x.1 + y.1),
         Bin::Sub => (x.0 - y.1, x.1 - y.0),
