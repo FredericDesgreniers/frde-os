@@ -93,6 +93,10 @@ pub enum Event {
     /// The page can connect a Google account.
     #[json(rename = "can_connect")]
     CanConnect,
+    #[json(rename = "lock_question")]
+    LockQuestion { open: bool },
+    #[json(rename = "locking")]
+    Locking(fos_shell::Locking),
     /// Whether that worked, for someone who just tried.
     Connected(bool),
     /// Whether the page could show the website that a person is here.
@@ -308,6 +312,7 @@ impl<D: BlockDevice> Machine<D> {
                     self.hear(now, note)?;
                 }
             }
+            Event::LockQuestion { open } => self.rt.lock_question(now, open)?,
             Event::Gone(tab) => self.host.gone(&tab),
             event => {
                 if let Some(intent) = self.surface.input(event, self.rt.state()) {

@@ -803,7 +803,11 @@ pub enum Body {
     /// What a step of a turn cost.
     Spent { turn: u64, millionths: u64 },
     /// Someone new is shown around from the start, or that is over.
-    Tour { on: bool },
+    Tour {
+        on: bool,
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
+        lock: bool,
+    },
     /// We got an address on the network, or lost it.
     NetworkChanged { address: Option<String> },
     /// The computer that runs this one said something else about versions of the system, or no longer does.

@@ -84,6 +84,7 @@ for (const part of ["Runtime", "Page", "WebAuthn"]) await chromes(`${part}.enabl
 const phone = await device();
 const { identifier: ofTheApp } = await chromes("Page.addScriptToEvaluateOnNewDocument", { source: "window.ownPasskeys = true" });
 await chromes("Page.navigate", { url });
+await press("Skip the tour");
 await press("Approvals");
 await until(`${sheet}.open && ${sheet}.innerText.includes("Set up your phone or a browser first") && ${sheet}.querySelectorAll("button").length === 1`);
 await chromes("Page.removeScriptToEvaluateOnNewDocument", { identifier: ofTheApp });

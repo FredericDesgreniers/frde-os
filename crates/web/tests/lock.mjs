@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 
 // Chrome only asks for a passkey in one tab at a time, so each of these gets a Chrome of its own. Without a name, all of them run.
-const PARTS = ["uses", "twice", "moves", "stop", "fail", "lie"], [, me, site, only] = process.argv;
+const PARTS = ["uses", "asks_first", "twice", "moves", "stop", "fail", "lie"], [, me, site, only] = process.argv;
 if (!only) {
   const run = (part) => new Promise((r) => {
     const child = spawn(process.execPath, [me, site, part], { stdio: ["ignore", "inherit", "inherit"] });
@@ -185,6 +185,14 @@ class Tab {
     await this.press("Use it and lock");
     await this.until(`sheet().includes("The next time you open this page")`);
     await this.press("Close");
+  }
+  async answers(label) {
+    await this.until(`shown().includes("Keep this just for you")`);
+    await this.run(`(() => {
+      const one = [...document.querySelectorAll("#words button")].find((b) => text(b) === ${JSON.stringify(label)});
+      one.click();
+      return !!one;
+    })()`);
   }
   async close() {
     this.socket.close();
@@ -425,6 +433,12 @@ await c.shows("last.txt", `${WORD}-last`);
 
 /** A new machine at this address, with a file in it. */
 async function fresh(t) {
+  await without_a_disk(t);
+  await t.ready();
+  await t.writes("note.txt", WORD);
+  await t.run(`(window.hit = "", window.trouble = new BroadcastChannel("trouble"), trouble.onmessage = ({ data }) => (window.hit ||= data.hit, window.took ||= data.took), 0)`);
+}
+async function without_a_disk(t) {
   await t.go("/blank");
   await t.until(`await (async () => {
     const folder = await navigator.storage.getDirectory();
@@ -434,9 +448,6 @@ async function fresh(t) {
     } catch { return false; }
   })()`);
   await t.go("/os");
-  await t.ready();
-  await t.writes("note.txt", WORD);
-  await t.run(`(window.hit = "", window.trouble = new BroadcastChannel("trouble"), trouble.onmessage = ({ data }) => (window.hit ||= data.hit, window.took ||= data.took), 0)`);
 }
 /** Whatever happened, the machine is whole after a start. Returns whether it's locked. */
 async function whole(t, names, what) {
@@ -539,8 +550,64 @@ async function moves() {
     if (also && await whose(a, 2) !== "1,0,2") await fail("the machine moved: the lock isn't that of the second");
   }
 }
+async function asks_first() {
+  const LOCK = "Keep this just for you", NEXT = "What should we do first?";
+  const t = await Tab.open("/blank");
+  const starts = async () => {
+    await t.go("/blank");
+    await t.go("/os");
+  };
+  const shows = async (title, not) => {
+    await t.until(`shown().includes(${JSON.stringify(title)})`);
+    if (await t.run(`shown().includes(${JSON.stringify(not)})`)) await fail(`it shows ${title} and ${not}`);
+  };
+  const watches = (tells) => t.run(`(() => {
+    const own = navigator.credentials, [create, get] = [own.create.bind(own), own.get.bind(own)];
+    const real = PublicKeyCredential.prototype.getClientExtensionResults;
+    [window.made, window.used, window.refuses] = [0, 0, true];
+    own.create = (...all) => (window.made++, create(...all));
+    own.get = (...all) => (window.used++, window.refuses ? Promise.reject(new Error("no")) : get(...all));
+    PublicKeyCredential.prototype.getClientExtensionResults = function () {
+      const said = real.call(this);
+      if (!this.response.attestationObject) return said;
+      if (${tells} && !said.prf.results?.first) throw new Error("this Chrome says no secret while it makes a passkey");
+      return ${tells} ? said : { prf: { enabled: true } };
+    };
+  })()`);
+  const locks = async (made, used, leaves_at_once) => {
+    await t.until(`shown().includes("Only your passkey opens it now.")`);
+    const touches = await t.run(`JSON.stringify([made, used, sheet()])`);
+    if (touches !== JSON.stringify([made, used, ""])) await fail(`it made, used and showed ${touches}`);
+    if (!leaves_at_once) await shows(NEXT, LOCK);
+    await starts();
+    await has(t, locked(2));
+    await t.press("Unlock");
+    await shows(NEXT, LOCK);
+  };
+  await t.device();
+  part = "a browser that gives the secret while it makes the passkey";
+  await t.go("/os");
+  await watches(true);
+  await t.answers("Set up passkey");
+  await locks(1, 0, false);
+  part = "a browser that only gives it once the passkey is used";
+  await without_a_disk(t);
+  await watches(false);
+  await t.answers("Set up passkey");
+  await t.until(`shown().includes("That didn't work.")`);
+  await t.run(`(window.refuses = false, 0)`);
+  await t.answers("Set up passkey");
+  await locks(1, 2, true);
+  part = "not now";
+  await without_a_disk(t);
+  await t.answers("Not now");
+  await shows(NEXT, LOCK);
+  await starts();
+  await shows(NEXT, LOCK);
+  await has(t, open(1));
+}
 if (only !== "uses") {
   part = only;
-  await ({ twice, moves }[only] ?? each)(only);
+  await ({ twice, moves, asks_first }[only] ?? each)(only);
 }
 over();

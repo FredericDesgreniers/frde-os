@@ -45,8 +45,7 @@ extern "C" {
     fn connect();
     /// Erase the disk, if the person is sure.
     fn start_over();
-    /// Put the disk behind the person's passkey, once they've read what that means.
-    fn lock();
+    fn lock(in_place: i32);
     /// Show the sheet for approvals, with this in it, in JSON.
     fn approvals(json: *const u8, len: usize);
     /// Show the website that a person is here, with this key, and then send `Event::Proved`.
@@ -452,8 +451,8 @@ extern "C" fn step(now: f64, up: f64) {
         Some(Outside::Connect) => unsafe { connect() },
         // SAFETY: it takes nothing.
         Some(Outside::StartOver) => unsafe { start_over() },
-        // SAFETY: it takes nothing.
-        Some(Outside::Lock) => unsafe { lock() },
+        // SAFETY: it only takes a number.
+        Some(Outside::Lock { in_place }) => unsafe { lock(in_place as i32) },
         None => {}
     }
     let drawn = TAB.with_borrow(|t| {

@@ -1,7 +1,7 @@
 //! What someone should know when the machine runs in a web page of ours: where
 //! their words go, what answers them, and whose data it shows. The page around
 //! it shows nothing of its own, so all of that is said here.
-use crate::{agent::Offer, pages::{button, card, face, text, tile}};
+use crate::pages::{button, card, face, text, tile};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{Passkey, Permission, State};
 use fos_ui::{Node, Tone};
@@ -33,8 +33,7 @@ pub enum Outside {
     Connect,
     /// Erase the disk, if the person is sure.
     StartOver,
-    /// Put the disk behind the person's passkey. The page asks for that, and says what it means.
-    Lock,
+    Lock { in_place: bool },
     /// Show what waits for the person's approval, and what they approve with, in JSON.
     Approvals(String),
 }
@@ -55,7 +54,7 @@ impl Outside {
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
-            _ if action["lock"] == true => Some(Outside::Lock),
+            _ if action["lock"] == true => Some(Outside::Lock { in_place: false }),
             _ => (action["start_over"] == true).then_some(Outside::StartOver),
         }
     }
@@ -71,14 +70,9 @@ fn address(line: &str) -> Option<(&str, &str)> {
 }
 
 impl Demo {
-    /// The first thing that someone new reads.
     pub(crate) fn hello(&self) -> String {
         let Demo { model, maker, .. } = self;
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")
-    }
-
-    pub(crate) fn offers() -> Vec<Offer> {
-        vec![Offer::Start, Offer::Link("openrouter.ai", OPENROUTER), Offer::About]
     }
 
     /// The file about whose website this is, if this is its name. Anyone can change it, also the

@@ -1,0 +1,385 @@
+use crate::{agent::{Offer, Touch}, demo::{Demo, Outside}, ease::Ease, history::{History, Look}, pages::{boxed, button, ideas, ideas_upright, wide}, Keys, Own, Page, Shell, BARE, TOP};
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
+use fos_harness::{way_back, Command, EffectState, Live, State, Tour, When, SYSTEM};
+use fos_json::{json, FromJson, ToJson};
+use fos_ui::{layout, Align, Fill, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, OWN_MARK, Size, Text, Theme, Tone};
+
+const AIR: i32 = 28;
+const LOCK: i32 = 96;
+const LINE: i32 = 144;
+const MARK: i32 = 80;
+pub(crate) const MOVES_ON_MS: u64 = 2400;
+const WIDE: i32 = 720;
+const TWO_EVEN_LINES: i32 = 480;
+const LOW: i32 = 440;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "snake_case")]
+pub enum Locking {
+    #[default]
+    Offered,
+    AsksForPasskey,
+    AsksAgain,
+    Failed,
+    NeedsAnotherPasskey,
+    Unsure,
+    Done,
+}
+
+impl Locking {
+    fn says(self) -> (&'static str, &'static str) {
+        let title = if self == Locking::Done { "It's yours" } else { Tour::Lock.says(&State::default(), None).title };
+        let more = match self {
+            Locking::Offered => "",
+            Locking::AsksForPasskey => "Follow your browser.",
+            Locking::AsksAgain => "Once more, to lock it.",
+            Locking::Failed => "That didn't work. Try again?",
+            Locking::NeedsAnotherPasskey => "This passkey can't do that. Try another one?",
+            Locking::Unsure => "Load this page again to see if that worked.",
+            Locking::Done => "Only your passkey opens it now.",
+        };
+        (title, more)
+    }
+    fn waits(self) -> bool {
+        matches!(self, Locking::AsksForPasskey | Locking::AsksAgain | Locking::Done)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Greeted {
+    #[default]
+    Unknown,
+    For(u64),
+    Already,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Moment {
+    pub greets: bool,
+    pub tour: Tour,
+    works: bool,
+    locking: Locking,
+}
+
+#[derive(Default)]
+pub(crate) struct Welcome {
+    pub greeted: Greeted,
+    pub locking: Locking,
+    pub locked_ms: u64,
+    pub scene_was: Option<Moment>,
+    pub arrived: Ease,
+    pub head: Scene,
+    pub high: i32,
+    pub says: (String, String, i32, u32),
+    pub room: i32,
+    pub pill: Option<i32>,
+    pub line: Option<(String, History)>,
+    pub dropped: bool,
+    pub on: bool,
+}
+
+impl Welcome {
+    fn greets(&self) -> bool {
+        matches!(self.greeted, Greeted::For(_))
+    }
+    pub(crate) fn counts(&mut self, ms: u64) -> bool {
+        if let Greeted::For(been) = self.greeted {
+            self.greeted = if been + ms < MOVES_ON_MS { Greeted::For(been + ms) } else { Greeted::Already };
+            return true;
+        }
+        let counts = self.locking == Locking::Done && self.locked_ms < MOVES_ON_MS;
+        self.locked_ms += if counts { ms } else { 0 };
+        counts
+    }
+}
+
+fn gap(room: i32) -> i32 {
+    if room > 0 { room + 2 * AIR } else { AIR }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    pub pill: i32,
+    pub high: i32,
+    pub middle: i32,
+    pub filled: bool,
+    pub open: bool,
+}
+
+fn words(text: &str, size: i32, tone: Tone) -> Node {
+    Node::Text(Box::new(Text { text: text.into(), size, bold: (size > 20).then_some(true), tone, align: Some(Align::Center), place: wide(), ..Default::default() }))
+}
+
+fn space(high: i32) -> Node {
+    boxed(Frame { place: Place { height: Some(Size::Px(high)), ..Default::default() }, ..Default::default() })
+}
+
+pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, welcome: &Welcome) -> Node {
+    let s = live.0;
+    let roomy = width >= 560;
+    let size = if roomy { 44 } else { 32 };
+    let above = space(((room.high - 560) / 3).clamp(4, 140));
+    if let Some(turn) = s.turns.values().next_back() {
+        let now = match () {
+            _ if s.network.is_none() => "Waiting for the network.",
+            _ if turn.steps > 1 => "I'm going over it once more.",
+            _ => "This can take a minute.",
+        };
+        return column(vec![above, words("One moment.", size, Tone::Normal), space(8), words(now, 15, Tone::Muted), space(room.pill)]);
+    }
+    if let Greeted::For(been) = welcome.greeted {
+        let mark = Node::Icon(Icon { name: OWN_MARK.into(), size: MARK, ..Default::default() });
+        return column(vec![space(room.middle - MARK / 2), row(vec![mark], MARK), space(AIR), words("Welcome", size, Tone::Normal), space(AIR), row(vec![until_it_moves_on(been)], 2)]);
+    }
+    if s.tour == Some(Tour::Lock) {
+        return lock_page((welcome.locking, welcome.locked_ms), above, size);
+    }
+    let says = Tour::Ask.says(s, None);
+    let more = if room.open { "Finish this, and send it." } else if room.filled { "Send me this, or change it first." } else { says.more };
+    let mut all = vec![above, words(says.title, size, Tone::Normal), space(8), words(more, 15, Tone::Muted), space(room.pill), if roomy { ideas_upright() } else { ideas(1) }];
+    if let Some(demo) = demo {
+        let side = ((width - TWO_EVEN_LINES) / 2).max(0);
+        let hello = boxed(Frame { pad: Pad([0, side, 0, side]), place: wide(), children: vec![words(&demo.hello(), 13, Tone::Muted)], ..Default::default() });
+        all.extend([space(AIR), hello]);
+    }
+    column(all)
+}
+
+fn row(children: Vec<Node>, high: i32) -> Node {
+    boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() })
+}
+
+fn until_it_moves_on(been_ms: u64) -> Node {
+    let line = |wide: i32, color: &str| boxed(Frame { fill: Fill(vec![color.into()]), radius: 1, place: Place { width: Some(Size::Px(wide)), height: Some(Size::Px(2)), ..Default::default() }, ..Default::default() });
+    let been = (LINE as u64 * been_ms.min(MOVES_ON_MS) / MOVES_ON_MS) as i32;
+    boxed(Frame { flow: Flow::Row, children: vec![line(been, "text/50"), line(LINE - been, "text/10")], ..Default::default() })
+}
+
+fn lock_page((locking, ms): (Locking, u64), above: Node, size: i32) -> Node {
+    let (title, more) = locking.says();
+    let shape = if locking == Locking::Done { "lock" } else { "lock-open" };
+    let choices = vec![Node::Button { label: "Set up passkey".into(), primary: true, action: json!({"lock": true}) }, button("Not now", json!({"do": "tour", "on": true}))];
+    let below = match locking {
+        Locking::Done => vec![until_it_moves_on(ms)],
+        _ if locking.waits() => vec![],
+        _ => choices,
+    };
+    column(vec![
+        above,
+        row(vec![Node::Icon(Icon { name: shape.into(), size: LOCK, color: "text/45".into(), ..Default::default() })], LOCK),
+        space(2 * AIR),
+        words(title, size, Tone::Normal),
+        space(12),
+        if more.is_empty() { space(22) } else { words(more, 15, Tone::Muted) },
+        space(AIR),
+        row(below, 44),
+    ])
+}
+
+fn column(children: Vec<Node>) -> Node {
+    boxed(Frame { children, place: wide(), ..Default::default() })
+}
+
+impl Shell {
+    pub(crate) fn welcomes(&self, state: &State) -> bool {
+        let settled = !state.effects.values().any(|e| e.state == EffectState::Unknown) && state.permits.open(self.seen_now).next().is_none();
+        matches!(state.tour, Some(Tour::Lock | Tour::Ask)) && self.on.page == Page::Home && !self.panes.layout.is_split() && settled
+    }
+
+    fn heads(&self, state: &State) -> Option<(Tour, Option<String>)> {
+        let tour = state.tour.filter(|t| !matches!(t, Tour::Lock | Tour::Ask) && self.waved != Some(*t) && !self.asks)?;
+        let view = match &self.on.page {
+            Page::Home => None,
+            Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(name.clone()),
+            _ => return None,
+        };
+        let room = self.wall.1 .0.h - self.covered.target() >= LOW;
+        (room && !self.panes.layout.is_split()).then_some((tour, view))
+    }
+
+    pub(crate) fn hint(&self, state: &State) -> Option<(String, Vec<Offer>)> {
+        let (tour, view) = self.heads(state)?;
+        let (words, offer) = match tour.says(state, view.as_deref()).ask {
+            _ if !self.prompt.is_empty() => ("Send me this, or change it first.", None),
+            _ if self.welcome.line.is_some() => ("Drag the line back to before I changed it.", Some(Offer::Line)),
+            Some(ask) => ("For example:", Some(Offer::Try(ask.into()))),
+            None if tour == Tour::Look && view.is_some() => ("See where you find it again.", Some(Offer::Home)),
+            None => return None,
+        };
+        Some((words.into(), offer.into_iter().collect()))
+    }
+
+    pub(crate) fn guide(&mut self, state: &State, now: u64, fonts: &mut Fonts, t: &Theme) {
+        if state.tour != Some(Tour::Lock) {
+            self.welcome.locking = Locking::Offered;
+        }
+        if self.welcome.greeted == Greeted::Unknown {
+            let is_new = state.boots == 1 && state.chat.is_empty();
+            self.welcome.greeted = if is_new { Greeted::For(0) } else { Greeted::Already };
+        }
+        if !state.turns.is_empty() || self.asks || !self.welcomes(state) {
+            self.welcome.greeted = Greeted::Already;
+        }
+        let heads = self.heads(state);
+        self.welcome.on = heads.is_some() || self.welcomes(state);
+        let view = heads.as_ref().and_then(|(_, view)| view.clone());
+        let back = view.as_ref().filter(|_| state.tour == Some(Tour::Undo) && state.turns.is_empty()).and_then(|v| Some((v, way_back(state, v)?)));
+        match back {
+            Some((name, (from, _))) => match &mut self.welcome.line {
+                Some((of, line)) if *of == **name => line.now = state.events,
+                line => *line = Some((name.clone(), History::since(from, state.events, name))),
+            },
+            None => self.drop_line(),
+        }
+        let on_it = self.pulls.is_some() || self.welcome.dropped || self.keys == Keys::Own(Own::Agent(Touch::Offer(Offer::Line)));
+        if let Some((_, line)) = self.welcome.line.as_mut().filter(|(_, line)| !on_it && line.chosen().is_some()) {
+            line.see(Look::Now);
+        }
+        let says = heads.map_or(Default::default(), |(tour, view)| {
+            let says = tour.says(state, view.as_deref());
+            (String::from(says.title), String::from(says.more))
+        });
+        let wide = (self.wall.1 .0.w - 32).min(WIDE);
+        let says = (says.0, says.1, wide, t.text);
+        if says != self.welcome.says {
+            let scene = if says.0.is_empty() {
+                Scene::default()
+            } else {
+                let size = if wide >= 560 { 30 } else { 25 };
+                let all = Frame { gap: Gap(4, 4), pad: Pad([4, 0, 10, 0]), children: vec![words(&says.0, size, Tone::Normal), words(&says.1, 15, Tone::Muted)], ..Default::default() };
+                layout(&boxed(all), wide, fonts, t, &Live(state, now), &BTreeMap::new(), None)
+            };
+            (self.welcome.high, self.welcome.head, self.welcome.says) = (scene.height, scene, says);
+            self.stale = self.wall.1 .0;
+            self.swapped = true;
+            self.welcome.arrived = Ease::rest(0);
+            self.welcome.arrived.aim(256);
+        }
+    }
+
+    pub(crate) fn does_without_pill(&self, state: &State) -> bool {
+        let steps = self.welcomes(state) && state.turns.is_empty() && (self.welcome.greets() || state.tour == Some(Tour::Lock));
+        steps && self.prompt.is_empty() && self.notice.is_none() && !self.asks && !self.agent.is_open()
+    }
+
+    pub fn locking(&mut self, locking: Locking) {
+        (self.welcome.locking, self.welcome.locked_ms) = (locking, 0);
+    }
+
+    pub(crate) fn scene_of_welcome(&self, state: &State) -> Option<Moment> {
+        let tour = state.tour.filter(|_| self.welcomes(state))?;
+        if self.welcome.greets() {
+            return Some(Moment { greets: true, tour: Tour::Ask, works: false, locking: Locking::Offered });
+        }
+        Some(Moment { greets: false, tour, works: !state.turns.is_empty(), locking: if tour == Tour::Lock { self.welcome.locking } else { Locking::Offered } })
+    }
+
+    pub(crate) fn head_at(&self) -> Rect {
+        let (full, w) = (self.wall.1 .0, (self.wall.1 .0.w - 32).min(WIDE));
+        Rect::new((full.w - w) / 2, TOP, w, self.welcome.high)
+    }
+
+    pub(crate) fn room_for_pill(&self, state: &State) -> Option<Room> {
+        self.welcomes(state).then(|| Room { pill: gap(self.welcome.room), high: self.on.slot.h, middle: self.wall.1 .0.h / 2 - self.on.slot.y - BARE, filled: !self.prompt.trim().is_empty(), open: self.prompt.ends_with(" in ") })
+    }
+
+    pub(crate) fn seat_pill(&mut self, state: &State) -> bool {
+        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_page == Page::Home;
+        let (was, wants) = (self.welcome.room, self.agent.wants());
+        let high_with_pill = self.on.scene.height - gap(was) + gap(wants) + 2 * BARE;
+        let fits = asks && !self.agent.is_open() && high_with_pill <= self.on.content.h - self.on.under(self.covered.target());
+        let first = if state.turns.is_empty() { self.on.scene.hits.first().map(|h| h.rect.y) } else { Some(self.on.scene.height) };
+        let first = first.filter(|_| fits);
+        self.welcome.room = if first.is_some() { wants } else { 0 };
+        self.welcome.pill = first.filter(|_| was > 0).map(|y| self.on.content.y + y - AIR - self.on.scroll.get());
+        if core::mem::replace(&mut self.on.bare, self.welcome.pill.is_some()) != self.on.bare {
+            self.stale = self.wall.1 .0;
+        }
+        asks && self.welcome.room != was
+    }
+
+    pub(crate) fn before_that(&self, name: &str) -> Option<Node> {
+        let (of, line) = self.welcome.line.as_ref()?;
+        line.as_it_was().filter(|_| of == name).cloned()
+    }
+
+    pub(crate) fn shows_past(&self) -> bool {
+        matches!(&self.on.page, Page::View(name) if self.before_that(name).is_some())
+    }
+
+    pub(crate) fn asks_to_lock(&mut self, state: &State) {
+        self.outside = Some(Outside::Lock { in_place: state.tour == Some(Tour::Lock) && self.welcomes(state) });
+    }
+
+    pub(crate) fn drop_line(&mut self) {
+        if self.welcome.line.take().is_some() {
+            self.pulls = None;
+        }
+    }
+
+    pub(crate) fn takes_line(&mut self, x: i32, y: i32) -> bool {
+        let Some(at) = self.agent.line_at(x, y) else { return false };
+        let Some((_, line)) = &mut self.welcome.line else { return false };
+        line.grab(x - at.x, at.w);
+        self.pulls = Some(x);
+        true
+    }
+
+    pub(crate) fn pulls_line(&mut self, x: i32) -> bool {
+        let (Some(from), Some((_, line))) = (&mut self.pulls, &mut self.welcome.line) else { return false };
+        line.pull(x.saturating_sub(core::mem::replace(from, x)));
+        self.hand.pushed = true;
+        true
+    }
+
+    pub(crate) fn drops_line(&mut self) -> bool {
+        let had = self.pulls.take().is_some();
+        self.welcome.dropped |= had;
+        had
+    }
+
+    pub(crate) fn goes_back(&mut self, state: &State) {
+        self.welcome.dropped = false;
+        let Some((name, line)) = &mut self.welcome.line else { return };
+        line.let_go();
+        let chosen = line.chosen();
+        line.see(Look::Now);
+        if let Some(at) = chosen.filter(|at| state.views.get(name).is_some_and(|v| *at < v.event)) {
+            let point = When { event: Some(at), ..Default::default() };
+            self.panes.then.push(crate::Intent::User(Command::Rewind { point, file: None, view: Some(name.clone()) }));
+        }
+    }
+
+    pub(crate) fn steps_line(&mut self, back: bool) {
+        if let Some((_, line)) = &mut self.welcome.line {
+            line.see(if back { Look::Earlier } else { Look::Later });
+        }
+    }
+
+    pub(crate) fn presses_line(&mut self, state: &State) {
+        let Some((name, line)) = &mut self.welcome.line else { return };
+        if line.chosen().is_none() {
+            if let Some((_, before)) = way_back(state, name) {
+                line.see(Look::At(fos_harness::Moment::Event(before)));
+            }
+        }
+        self.goes_back(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MARK, MOVES_ON_MS};
+    use alloc::format;
+
+    #[test]
+    fn the_page_moves_on_when_the_line_is_full() {
+        let page = include_str!("../../web/page/worker.js");
+        assert!(page.contains(&format!("const MOVES_ON_MS = {MOVES_ON_MS};")) && page.contains("send({ lock_question: { open: false } }), MOVES_ON_MS)"));
+    }
+
+    #[test]
+    fn the_mark_stays_as_large_as_while_it_loads() {
+        assert!(include_str!("../../web/page/index.html").contains(&format!("#mark {{ grid-row: 2; width: {MARK}px; height: {MARK}px; }}")));
+    }
+}

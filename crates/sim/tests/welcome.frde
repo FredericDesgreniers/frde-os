@@ -1,0 +1,460 @@
+use fos_harness::{model_request, Actor, Command, Runtime, Tour};
+use fos_json::{json, Value};
+use fos_log::Sparse;
+use fos_net::Request;
+use fos_shell::{Locking, Outside, Read, Role, Shell, Status};
+use fos_sim::{disk::SimDisk, model::scripted, passkey::{passkey, CHECKS}};
+use fos_ui::{Canvas, Fonts};
+use fos_web::{Event, Machine, SERVICES};
+
+const NOW: u64 = 1_800_000_000_000;
+const LIST: &str = "Make a grocery list I can tick off, with milk, eggs and bread";
+
+struct Page {
+    m: Machine<Sparse<SimDisk>>,
+    size: (i32, i32),
+    up: u64,
+    waiting: Vec<(u64, Request)>,
+    outside: Vec<Outside>,
+}
+
+impl Page {
+    fn new(w: i32, h: i32) -> Page {
+        let disk = Sparse::open(SimDisk::new(2050, 7), true).ok().unwrap();
+        let mut p = Page { m: Machine::open(disk, NOW, 7, true, fos_sim::spaces()).ok().unwrap(), size: (w, h), up: 0, waiting: vec![], outside: vec![] };
+        p.event(Event::Size(w, h));
+        p.run(4);
+        p
+    }
+    fn event(&mut self, e: Event) {
+        self.m.event(NOW + self.up, e, b"").unwrap();
+    }
+    fn wait(&mut self, steps: u32) {
+        for _ in 0..steps {
+            self.up += 16;
+            let out = self.m.step(NOW + self.up, self.up).unwrap();
+            self.waiting.extend(out.requests);
+            self.outside.extend(out.outside);
+        }
+    }
+    fn answer(&mut self, status: u16) {
+        for (id, r) in std::mem::take(&mut self.waiting) {
+            let model = r.url == format!("{SERVICES}/model");
+            let reply = if model && status == 200 { scripted(&fos_json::from_slice(&r.body).unwrap()) } else { String::new() };
+            let status = if model { status } else { 404 };
+            self.m.event(NOW + self.up, Event::Answer { id, status, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        }
+    }
+    fn run(&mut self, times: u32) {
+        for _ in 0..times {
+            self.wait(12);
+            self.answer(200);
+        }
+        self.wait(120);
+    }
+    fn key(&mut self, name: &str) {
+        self.event(Event::Key(name.into()));
+    }
+    fn ask(&mut self, text: &str) {
+        text.chars().for_each(|c| self.event(Event::Key(c.into())));
+        self.key("Enter");
+    }
+    fn find(&mut self, begins: &str) -> Option<Read> {
+        self.m.words().iter().find(|w| w.text.starts_with(begins)).cloned()
+    }
+    fn at(&mut self, begins: &str) -> Read {
+        self.find(begins).unwrap_or_else(|| panic!("no {begins} in {:?}", self.m.words().iter().map(|w| &w.text).collect::<Vec<_>>()))
+    }
+    fn line(&mut self) -> Read {
+        self.m.words().iter().find(|w| w.role == Role::Button && w.text == "Take it back").cloned().expect("there's no line")
+    }
+    fn press(&mut self, begins: &str) {
+        let r = self.at(begins).rect;
+        self.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2));
+        self.wait(2);
+    }
+    fn tour(&self) -> Option<Tour> {
+        self.m.state().tour
+    }
+    fn items(&self) -> Value {
+        self.m.state().views["Groceries"].vars["state"]["items"].clone()
+    }
+    fn pull(&mut self, to: i32, finger: bool) -> (i32, i32) {
+        let r = self.line().rect;
+        let (from, y) = (r.x + r.w - 56, r.y + r.h / 2);
+        let x = r.x + 52 + (r.w - 104) * to / 100;
+        self.event(if finger { Event::Touch(from, y) } else { Event::Down(from, y) });
+        for i in 1..=10 {
+            let (was, now) = (from + (x - from) * (i - 1) / 10, from + (x - from) * i / 10);
+            self.event(if finger { Event::Pan(from, y, was - now, 0) } else { Event::Drag(now, y) });
+            self.wait(3);
+        }
+        self.wait(10);
+        (x, y)
+    }
+    fn go_to_line(&mut self) {
+        for _ in 0..30 {
+            self.key("Tab");
+            self.wait(30);
+            if self.line().here {
+                return;
+            }
+        }
+        panic!("the keyboard doesn't get there");
+    }
+    fn at_the_line(w: i32, h: i32) -> Page {
+        let mut p = Page::new(w, h);
+        p.ask(LIST);
+        p.run(20);
+        p.press("Got it");
+        p.run(1);
+        p.ask("Add what's missing for pancakes");
+        p.run(20);
+        assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
+        p
+    }
+}
+
+const LOCK: &str = "Keep this just for you";
+
+fn page_that_can_lock(w: i32, h: i32) -> Page {
+    let mut p = Page::new(w, h);
+    p.event(Event::LockQuestion { open: true });
+    p.wait(120);
+    assert_eq!(p.tour(), Some(Tour::Lock));
+    p
+}
+
+#[test]
+fn the_lock_is_the_first_question() {
+    for (w, h) in [(1280, 800), (390, 760)] {
+        let mut p = page_that_can_lock(w, h);
+        let (title, lock, later) = (p.at(LOCK), p.at("Set up passkey").rect, p.at("Not now").rect);
+        assert!(title.role == Role::Heading && title.rect.y + title.rect.h < lock.y && lock.y + lock.h < h && later.y == lock.y);
+        assert!(p.find("What should we do first?").is_none() && p.find("Connect Four").is_none());
+        p.press("Set up passkey");
+        assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock { in_place: true }], Some(Tour::Lock)));
+        for (locking, says, can_go_on) in [
+            (Locking::AsksForPasskey, "Follow your browser.", false),
+            (Locking::Failed, "That didn't work.", true),
+            (Locking::AsksAgain, "Once more", false),
+            (Locking::Done, "Only your passkey opens it now.", false),
+        ] {
+            p.event(Event::Locking(locking));
+            p.wait(120);
+            assert!(p.find(says).is_some() && p.find("Not now").is_some() == can_go_on, "{locking:?}");
+            assert_eq!(p.at(if locking == Locking::Done { "It's yours" } else { LOCK }).rect.y, title.rect.y, "nothing jumps");
+        }
+        p.event(Event::LockQuestion { open: false });
+        p.wait(120);
+        assert_eq!(p.tour(), Some(Tour::Ask));
+        assert!(p.find("What should we do first?").is_some() && p.find(LOCK).is_none());
+    }
+}
+
+#[test]
+fn a_lock_can_wait_or_be_passed_over() {
+    let mut p = page_that_can_lock(1280, 800);
+    p.press("Not now");
+    p.wait(120);
+    assert_eq!((p.tour(), p.outside.len()), (Some(Tour::Ask), 0));
+    assert!(p.find("Connect Four").is_some());
+
+    let mut p = page_that_can_lock(1280, 800);
+    p.ask(LIST);
+    p.wait(90);
+    assert!(p.find("One moment.").is_some());
+    p.run(20);
+    assert_eq!(p.tour(), Some(Tour::Use));
+
+    let mut p = page_that_can_lock(1280, 800);
+    p.press("Skip the tour");
+    p.run(1);
+    assert_eq!(p.tour(), None);
+    p.event(Event::LockQuestion { open: true });
+    p.event(Event::LockQuestion { open: false });
+    assert_eq!(p.tour(), None);
+}
+
+#[test]
+fn only_an_empty_machine_trusts_a_passkey_at_once() {
+    let mut p = page_that_can_lock(1280, 800);
+    p.ask("/theme dark");
+    p.wait(20);
+    p.ask("/lock");
+    p.wait(20);
+    assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock { in_place: true }], Some(Tour::Lock)));
+    p.ask("/write note.txt hello");
+    p.wait(20);
+    assert_eq!(p.tour(), Some(Tour::Ask));
+    p.ask("/lock");
+    p.wait(20);
+    assert_eq!(p.outside, [Outside::Lock { in_place: false }]);
+}
+
+#[test]
+fn a_lock_made_later_leaves_the_tour_where_it_is() {
+    let mut p = Page::at_the_line(1280, 800);
+    p.event(Event::LockQuestion { open: false });
+    p.event(Event::LockQuestion { open: true });
+    assert_eq!(p.tour(), Some(Tour::Undo));
+}
+
+#[test]
+fn the_agent_knows_about_the_lock_question() {
+    let p = page_that_can_lock(1280, 800);
+    let told = model_request(p.m.state(), &[], 0, None, Value::Null);
+    assert!(told["tour"]["says"].as_str().unwrap().starts_with(LOCK) && told.get("ideas").is_none(), "{}", told["tour"]);
+}
+
+fn whole_way(w: i32, h: i32, finger: bool) {
+    let mut p = Page::new(w, h);
+    let (title, pill, idea) = (p.at("What should we do first?"), p.at("Type what you need").rect, p.at("Connect Four").rect);
+    let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+    assert_eq!(title.role, Role::Heading);
+    assert!(title.rect.y + title.rect.h < prompt.y && prompt.y + prompt.h < idea.y, "{:?} {prompt:?} {idea:?} {pill:?}", title.rect);
+    assert!(p.find("This is a demo").is_some() && p.find("Files").is_none());
+    p.press("A map of your town");
+    p.wait(60);
+    assert!(p.find("Finish this, and send it.").is_some());
+    p.press("Connect Four");
+    p.wait(60);
+    assert!(p.find("Send me this").is_some());
+    for _ in 0..100 { p.key("Backspace"); }
+    p.ask(LIST);
+    p.wait(90);
+    assert!(p.find("One moment.").is_some() && p.find(LIST).is_some());
+    let docked = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+    assert!(docked.y < h - 90, "it stays where it was asked: {docked:?}");
+    p.run(20);
+    assert_eq!(p.tour(), Some(Tour::Use));
+    let title = p.at("It's yours. Try it.");
+    assert!(title.role == Role::Heading && title.rect.y < p.at("Milk").rect.y);
+    p.press("Got it");
+    p.run(1);
+    assert_eq!(p.tour(), Some(Tour::Share));
+    p.press("Add what's missing for pancakes");
+    p.key("Enter");
+    p.run(20);
+    assert_eq!(p.items().as_array().unwrap().len(), 6);
+    let (x, y) = p.pull(35, finger);
+    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
+    assert!(p.find("Eggs").is_some() && p.find("Flour").is_none());
+    p.event(if finger { Event::Touch(-1, -1) } else { Event::Up(x, y) });
+    p.run(2);
+    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Look), 3));
+    p.press("Go to Home");
+    p.run(2);
+    assert!(p.find("That's all there is to it.").is_some() && p.find("Groceries").is_some());
+    p.press("End the tour");
+    p.run(2);
+    assert_eq!(p.tour(), None);
+    assert!(p.find("That's all there is to it.").is_none());
+}
+
+#[test]
+fn someone_new_is_shown_around_with_a_mouse() {
+    whole_way(1280, 800, false);
+}
+
+#[test]
+fn someone_new_is_shown_around_with_a_finger() {
+    whole_way(390, 760, true);
+}
+
+#[test]
+fn a_low_screen_keeps_the_pill_at_the_bottom() {
+    for (w, h) in [(390, 560), (800, 400), (320, 568)] {
+        let mut p = Page::new(w, h);
+        let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+        assert!(prompt.y > h - 90, "{prompt:?}");
+        p.event(Event::Pan(w / 2, 100, 0, 3000));
+        p.wait(60);
+        let last = p.at("This is a demo").rect;
+        assert!(last.y + last.h <= prompt.y, "{last:?} is behind {prompt:?}");
+    }
+}
+
+#[test]
+fn the_pill_stands_still_at_any_height() {
+    for w in [1280, 390] {
+        let mut p = Page::new(w, 800);
+        let mut docked = Vec::new();
+        for h in (420..800).step_by(10).chain((420..800).step_by(10).rev()) {
+            p.event(Event::Size(w, h));
+            p.wait(60);
+            let at = |p: &Page| p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+            let settled = at(&p);
+            for _ in 0..6 {
+                p.wait(7);
+                assert_eq!(at(&p), settled, "{w} x {h}");
+            }
+            docked.push(settled.y > h - 90);
+        }
+        let (up, down) = docked.split_at(docked.len() / 2);
+        assert!(up[0] && !up[up.len() - 1] && up.iter().eq(down.iter().rev()), "{w}: {docked:?}");
+        assert_eq!(up.windows(2).filter(|d| d[0] != d[1]).count(), 1, "{w}: {docked:?}");
+    }
+}
+
+#[test]
+fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
+    let mut p = Page::at_the_line(1280, 800);
+    let says = |p: &mut Page| (p.find("Not what you wanted?").is_some(), p.find("Take it back").is_some());
+    assert_eq!(says(&mut p), (true, true));
+    p.event(Event::Size(800, 360));
+    p.wait(60);
+    assert_eq!(says(&mut p), (false, false));
+    p.event(Event::Size(1280, 800));
+    p.wait(60);
+    assert_eq!(says(&mut p), (true, true));
+    p.ask("/split");
+    p.wait(60);
+    assert_eq!((says(&mut p), p.tour()), ((false, false), Some(Tour::Undo)));
+    assert!(model_request(p.m.state(), &[], 0, None, Value::Null)["tour"].is_null());
+}
+
+#[test]
+fn what_waits_for_an_answer_comes_before_the_tour() {
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(4096, 1), 1).unwrap(), NOW, &[]).ok().unwrap().0;
+    rt.check_with(CHECKS);
+    let (mut shell, mut fonts, mut px) = (Shell::new(rt.state()), Fonts::new(), vec![0; 1280 * 800]);
+    let mut shows = |rt: &Runtime<SimDisk>, text: &str| {
+        shell.draw(rt.state(), NOW, Status::default(), &mut Canvas::new(&mut px, 1280, 800, 1280), &mut fonts);
+        shell.read().iter().any(|w| w.text == text)
+    };
+    let add = |rt: &mut Runtime<SimDisk>, name: &str| drop(rt.submit(NOW, Actor::User, Command::PasskeyAdd { passkey: passkey(name) }).unwrap());
+    add(&mut rt, "phone");
+    assert!(rt.state().tour == Some(Tour::Ask) && shows(&rt, "Welcome") && !shows(&rt, "Refuse"));
+    add(&mut rt, "laptop");
+    assert!(rt.state().tour == Some(Tour::Ask) && shows(&rt, "This waits for you") && shows(&rt, "Refuse"));
+}
+
+#[test]
+fn a_first_try_that_fails_can_be_asked_again() {
+    let mut p = Page::new(1280, 800);
+    p.ask(LIST);
+    for _ in 0..200 {
+        p.wait(60);
+        p.answer(500);
+        if p.m.state().turns.is_empty() {
+            break;
+        }
+    }
+    p.wait(120);
+    assert!(p.m.state().turns.is_empty() && p.tour() == Some(Tour::Ask));
+    let (title, idea) = (p.at("What should we do first?").rect, p.at("Connect Four").rect);
+    let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+    let said = p.m.words().iter().find(|w| w.role == Role::Said).unwrap().rect;
+    assert!(title.y + title.h < said.y && said.y + said.h <= prompt.y && prompt.y + prompt.h < idea.y, "{title:?} {said:?} {prompt:?} {idea:?}");
+    p.ask(LIST);
+    p.run(20);
+    assert_eq!(p.tour(), Some(Tour::Use));
+}
+
+#[test]
+fn the_line_only_takes_back_what_was_changed() {
+    let mut p = Page::at_the_line(1280, 800);
+    let (x, y) = p.pull(35, false);
+    assert!(p.find("Flour").is_none());
+    p.event(Event::Drag(x + 2000, y));
+    p.wait(20);
+    p.event(Event::Up(x + 2000, y));
+    p.run(2);
+    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
+    assert!(p.find("Flour").is_some());
+    let (x, y) = p.pull(-50, false);
+    p.event(Event::Up(x, y));
+    p.run(2);
+    assert_eq!(p.items().as_array().unwrap().len(), 3);
+    assert_eq!(p.items()[0]["done"], json!(false));
+}
+
+#[test]
+fn the_line_works_from_the_keyboard() {
+    let mut p = Page::at_the_line(1280, 800);
+    p.go_to_line();
+    p.key("Enter");
+    p.run(2);
+    assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Look), 3));
+    assert_eq!(p.items()[0]["done"], json!(true));
+}
+
+#[test]
+fn what_the_line_shows_is_only_to_look_at() {
+    let mut p = Page::at_the_line(1280, 800);
+    p.go_to_line();
+    for _ in 0..40 {
+        p.key("ArrowLeft");
+        p.wait(20);
+    }
+    assert!(p.find("Flour").is_none());
+    let before = p.items();
+    p.press("Got it");
+    p.run(1);
+    assert_eq!(p.items(), before);
+    assert!(p.find("Flour").is_some());
+    p.press("Got it");
+    p.run(1);
+    assert_ne!(p.items(), before);
+}
+
+#[test]
+fn the_tour_ends_when_someone_goes_on() {
+    let mut p = Page::new(1280, 800);
+    p.press("Skip the tour");
+    p.run(1);
+    assert_eq!(p.tour(), None);
+    assert!(p.find("Files").is_some());
+    let mut p = Page::at_the_line(1280, 800);
+    p.press("Skip the tour");
+    p.run(1);
+    assert_eq!(p.tour(), None);
+    assert!(p.find("Not what you wanted?").is_none() && p.find("Drag the line").is_none());
+    let mut p = Page::at_the_line(1280, 800);
+    p.ask("Take that back");
+    p.run(20);
+    assert_eq!(p.tour(), Some(Tour::Look));
+    p.press("Go to Home");
+    p.run(1);
+    p.press("Groceries");
+    p.run(1);
+    assert_eq!(p.tour(), None);
+}
+
+#[test]
+fn the_agent_knows_what_the_tour_shows() {
+    let sees = |p: &Page| model_request(p.m.state(), &[], 0, None, Value::Null);
+    let mut p = Page::new(1280, 800);
+    let told = sees(&p);
+    assert_eq!(told["tour"]["says"], "What should we do first? Type it, or start with one of these.");
+    let ideas = told["ideas"].as_array().unwrap().clone();
+    assert_eq!(ideas.len(), 3);
+    for idea in &ideas {
+        p.at(idea["title"].as_str().unwrap());
+    }
+    p.press(ideas[1]["title"].as_str().unwrap());
+    p.wait(40);
+    let asks = ideas[1]["asks"].as_str().unwrap();
+    assert!(asks.contains("pet") && p.m.words().iter().any(|w| w.role == Role::Prompt && w.value == asks), "{:?}", p.m.words());
+
+    let mut p = Page::new(1280, 800);
+    p.ask(LIST);
+    p.run(20);
+    p.press("Got it");
+    p.run(1);
+    let told = sees(&p);
+    assert!(told.get("ideas").is_none() && told["tour"].get("line").is_none(), "{}", told["tour"]);
+    let suggests = told["tour"]["suggests"].as_str().unwrap().to_string();
+    p.at(&suggests);
+    p.at(told["tour"]["says"].as_str().unwrap().split_once(". ").unwrap().0);
+    p.ask(&suggests);
+    p.run(20);
+    p.line();
+    let told = sees(&p);
+    assert!(told["tour"].get("line").is_some() && told["tour"].get("suggests").is_none(), "{}", told["tour"]);
+    p.press("Skip");
+    p.run(1);
+    let told = sees(&p);
+    assert!(told["tour"].is_null() && told.get("ideas").is_none());
+}

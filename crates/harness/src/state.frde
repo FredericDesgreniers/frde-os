@@ -1199,7 +1199,7 @@ impl State {
             self.pressed = ev.cause.unwrap_or(first);
         }
         let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
-        self.tour = self.tour.map(|t| t.after(ev));
+        self.tour = self.tour.and_then(|t| t.after(ev));
         match &ev.body {
             Body::Booted => {
                 self.boots = self.boots.saturating_add(1);
@@ -1425,11 +1425,8 @@ impl State {
                 let all = turns.chain(self.finished.iter_mut().map(|f| (f.root, &mut f.spent)));
                 all.filter(|(r, _)| Some(*r) == root).for_each(|(_, spent)| *spent = spent.saturating_add(*millionths));
             }
-            Body::Tour { on } => {
-                let before = core::mem::replace(&mut self.tour, on.then_some(Tour::Ask));
-                if !on && before == Some(Tour::Look) {
-                    self.say(Chat::Agent, crate::tour::goodbye());
-                }
+            Body::Tour { on, lock } => {
+                self.tour = on.then_some(if *lock { Tour::Lock } else { Tour::Ask });
             }
             Body::NetworkChanged { address } => {
                 self.network = address.clone();
@@ -2078,8 +2075,9 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::ViewDeleted { name } => format!("view {name} deleted"),
         Body::ViewRenamed { name, to } => format!("view {name} renamed to {to}"),
         Body::MapMoved { name, map, to, .. } => format!("{name}: {} moved to {}, {} at zoom {}", if map == "map" { "the map" } else { map }, to.center.0, to.center.1, to.zoom),
-        Body::Tour { on: true } => "the tour started".to_string(),
-        Body::Tour { on: false } => "the tour ended".to_string(),
+        Body::Tour { lock: true, .. } => "asked about a lock".to_string(),
+        Body::Tour { on: true, .. } => "the tour started".to_string(),
+        Body::Tour { on: false, .. } => "the tour ended".to_string(),
         Body::ThemeChanged { name } => format!("theme {name}"),
         Body::BudgetChanged { millionths } => format!("each request may cost {}", dollars(*millionths)),
         Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),

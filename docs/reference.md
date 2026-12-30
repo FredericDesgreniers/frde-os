@@ -48,7 +48,7 @@ this computer can open it. Let something else pass it on to your own devices, su
 address is in `run/<name>/viewer-key`: remove that file to get another one.
 
 Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
-and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
+and a real model drives it. Ask in your own words: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
@@ -99,10 +99,14 @@ publishes `main`, and needs the right to push to the website.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
   there is a lock, anyone who has the file can use it.
-- **`/lock` puts the key behind a passkey**, and so does the button on "About this demo". The passkey makes a secret, the
+- **`/lock` puts the key behind a passkey**, and so do the button on "About this demo" and the first question that someone new gets.
+  That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. There the page itself says how it goes, without the sheet, and a passkey that was made stays for another try. The passkey makes a secret, the
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
-  - Before anything is locked, the passkey has to give the same secret twice. Then the whole disk is copied to a file with a new key and compared. The start of
+  - Before anything is locked, the passkey has to give the same secret twice, because a few browsers made another one each time. Only the first question
+    to someone new trusts the first secret, on a machine with nothing on it yet: once someone puts anything there, that question is over. That takes one touch, or two where a browser only gives the secret once the passkey is used.
+    In a browser with that mistake, the next visit can't open the machine, and all that's left is to start over.
+  - Then the whole disk is copied to a file with a new key and compared. The start of
     that file is written last, which makes it count, and then the old one is deleted. Stopped at any moment, the machine is whole in one of
     the two, and the next start deletes the other. Only if the power goes in the seconds after it's done, that
     depends on how soon the browser wrote down which files there are.
@@ -145,9 +149,9 @@ publishes `main`, and needs the right to push to the website.
   from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
   A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
-  `shell/src/demo.frde`: someone new first reads which model gets their words, and that
+  `shell/src/demo.frde`: the first page says which model gets someone's words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page, the first message and the links that came with `fred.md` can open links. `page/model.json` names the
+  "Start over". Only that page and the links that came with `fred.md` can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
@@ -200,7 +204,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 67 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 72 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -464,10 +468,16 @@ The page fills the screen, and the agent is a layer on top of it.
   such as a file, that can be undone too.
   Timers and sent messages stay. Up to 500 names are known of one request, and
   1000 of the last ones together.
-- A new machine shows its person around: a line above the pill says what to try
-  next, and goes on once that has happened, in whatever way (`harness/src/tour.frde`). Ask for
-  something, use it by hand, let the agent go on from there, take that back, and open the
-  conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
+- A new machine shows its person around, and that has the whole screen (`shell/src/welcome.frde`). In place of Home
+  is a question with the pill right below it and three ideas, and then what is being made. Only what waits for an answer from the
+  person brings Home back before that. News of updates can wait until the tour goes on. After that, a headline
+  above the page says what to try next, and the agent suggests a request for it. Each step goes on once
+  that has happened, in whatever way (`harness/src/tour.frde`): ask for something, use it by hand, let the agent go
+  on from there, take that back, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
+  so does going on with something else at the end. Typing `tour` starts it again.
+- To take something back in the tour, drag the line above the pill: the page shows how it was at each moment, and can't be
+  used until the line is let go, which brings that moment back. With the keyboard, the arrows move along it and
+  Enter brings it back. On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
@@ -552,7 +562,7 @@ will be familiar.
 |---|---|
 | `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
 | `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
-| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
+| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
