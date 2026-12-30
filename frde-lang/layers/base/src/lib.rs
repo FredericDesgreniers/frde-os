@@ -354,6 +354,13 @@ pub fn error(at: Span, what: impl Into<String>) {
     ERROR_COUNT.fetch_add(1, Relaxed);
     ERRORS.lock().unwrap().push((at, what.into()));
 }
+/// Say what is wrong and stop at once, because going on would have no end.
+pub fn give_up(at: Span, what: String) -> ! {
+    QUIET.set(false);
+    error(at, what);
+    stop_if_failed();
+    unreachable!()
+}
 pub fn failed() -> bool {
     ERROR_COUNT.load(Relaxed) > 0
 }
@@ -362,7 +369,8 @@ pub fn stop_if_failed() {
     if !failed() {
         return;
     }
-    let mut all = std::mem::take(&mut *ERRORS.lock().unwrap());
+    // Kept locked until the end, so that no other thread says the same again.
+    let mut all = ERRORS.lock().unwrap();
     all.sort();
     all.dedup();
     let most = std::env::var("FRDE_ERRORS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);

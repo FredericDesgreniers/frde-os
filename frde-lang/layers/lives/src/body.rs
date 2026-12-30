@@ -26,8 +26,9 @@ struct Around<'a, 'b> {
 /// What a body is of.
 enum Of<'a> {
     Whole,
-    /// A closure, with the types of what it holds as they are around it.
-    Closure(u32, &'a [Ty]),
+    /// A closure, with the types of what it holds as they are around it, and what is said where it goes of what it takes and,
+    /// last, returns.
+    Closure(u32, &'a [Ty], Option<Vec<Ty>>),
 }
 /// What of a closure those have to see to who make it and call it.
 struct Outside {
@@ -49,6 +50,8 @@ fn look(b: &Body, of: Of, around: Around) {
     // What it returns, where that can only be seen from its body.
     let mut ret = None;
     let mut closure = None;
+    // Which lifetime of what a closure takes is which one of what is said where it goes.
+    let mut is: Vec<(Ty, Ty)> = vec![];
     let (contract, said) = match around.it {
         Whole::Fn(f) => {
             let f = around.names.func(f);
@@ -83,7 +86,7 @@ fn look(b: &Body, of: Of, around: Around) {
                 }
             }
         }
-        Of::Closure(c, held) => {
+        Of::Closure(c, held, ref want) => {
             let mut ours = vec![];
             look.guess = true;
             let held: Vec<Ty> = held.iter().map(|t| t.fold(&mut |t| if t.is_life() && !t.has(FOR) {
@@ -95,7 +98,7 @@ fn look(b: &Body, of: Of, around: Around) {
             let lives = ours.len();
             // It can be given other closures.
             b.vars[2..=b.params].iter().for_each(|v| ensure(&mut look, around, v.ty));
-            let params: Vec<Ty> = (2..=b.params).map(|l| {
+            let mut params: Vec<Ty> = (2..=b.params).map(|l| {
                 let mut new = |s: &mut Look| {
                     ours.push(s.given());
                     ours[ours.len() - 1]
@@ -112,6 +115,15 @@ fn look(b: &Body, of: Of, around: Around) {
                 }
             }).collect();
             look.guess = false;
+            // Lifetimes that are the same where it goes are the same here.
+            if let Some(want) = want {
+                want.iter().zip(&params).for_each(|(w, t)| pair(*w, *t, 0, &mut |w, t| if ours.contains(&t) { is.push((w, t)) }));
+                let one = |l: Ty| {
+                    let w = is.iter().find(|x| x.1 == l)?.0;
+                    if *w == Kind::At(Life::Forever) { Some(w) } else { is.iter().find(|x| x.0 == w).map(|x| x.1) }
+                };
+                params.iter_mut().for_each(|t| *t = t.fold(&mut |t| one(t)));
+            }
             // What has to be so for these to exist is for those to show who call it.
             held.iter().chain(&params).for_each(|t| look.assume_exists(*t, true));
             let name = |t: &Ty| named(*t, &ours);
@@ -146,7 +158,14 @@ fn look(b: &Body, of: Of, around: Around) {
     c.callable(first);
     if let Some(out) = &mut closure {
         // That what it returns exists is for those to show who call it too. A lifetime that someone wrote there stays.
-        let t = c.tys[0].fold(&mut |t| if matches!(*t, Kind::At(Life::Open(_))) {
+        let mut told: Vec<(Ty, Ty)> = vec![];
+        if let Of::Closure(.., Some(want)) = &of {
+            // One that is also in what it takes is that one.
+            pair(want[want.len() - 1], c.tys[0], 0, &mut |w, t| told.extend(if *w == Kind::At(Life::Forever) { Some((t, w)) } else { is.iter().find(|x| x.0 == w).map(|x| (t, x.1)) }));
+        }
+        let t = c.tys[0].fold(&mut |t| if let Some(l) = told.iter().find(|x| x.0 == t) {
+            Some(l.1)
+        } else if matches!(*t, Kind::At(Life::Open(_))) {
             out.ours.push(c.look.given());
             Some(out.ours[out.ours.len() - 1])
         } else {
@@ -211,16 +230,31 @@ fn ensure(look: &mut Look, around: Around, t: Ty) {
         }
         holds.iter().for_each(|t| ensure(look, around, *t));
         let held: Vec<Ty> = holds.iter().map(|t| look.fill(*t)).collect();
-        closure(around, c, &held);
+        closure(around, c, &held, None);
     }
 }
 /// Look at a closure once what it holds is known.
-fn closure(around: Around, c: u32, held: &[Ty]) {
+fn closure(around: Around, c: u32, held: &[Ty], want: Option<Vec<Ty>>) {
     if CLOSED.get(&c).is_none() {
         let Some((_, b)) = around.inner.iter().find(|x| x.0 == c) else { unreachable!("a closure belongs to the body that it's in") };
         around.begun.borrow_mut().push(c);
-        look(b, Of::Closure(c, held), around);
+        look(b, Of::Closure(c, held, want), around);
         around.begun.borrow_mut().retain(|x| *x != c);
+    }
+}
+/// The lifetimes of two types that are at the same place in both. Those of the first are the ones of the `for<..>` around it, and
+/// what lasts forever.
+fn pair(w: Ty, t: Ty, depth: u16, f: &mut dyn FnMut(Ty, Ty)) {
+    match *w {
+        Kind::At(Life::Any(d, n)) if d == depth && t.is_life() => f(mk(Kind::At(Life::Any(0, n))), t),
+        Kind::At(Life::Forever) if t.is_life() => f(w, t),
+        _ => {
+            let (x, y) = (w.parts(), t.parts());
+            if x.len() == y.len() && w.with_parts(&y) == t {
+                let depth = depth + matches!(*w, Kind::Fn(..) | Kind::Dyn(_)) as u16;
+                x.iter().zip(y).for_each(|(w, t)| pair(*w, t, depth, f));
+            }
+        }
     }
 }
 /// A type of a closure as others see it.
@@ -244,7 +278,7 @@ impl Check<'_, '_> {
             wrong.iter().for_each(|w| error(w.at, self.why(w)));
             return !bad && wrong.is_empty();
         };
-        let mut found = Found { ret: named(self.tys[0], &out.ours), all: out.ours.len(), needs: vec![], once: false };
+        let mut found = Found { ret: named(self.tys[0], &out.ours), all: out.ours.len(), needs: vec![], once: false, fixed: vec![], same: vec![] };
         for w in wrong {
             let (a, b) = (self.look.rules.ty(w.a), self.look.rules.ty(w.b));
             // Whoever calls it knows the lifetimes of the function around it, and all of its own.
@@ -262,7 +296,7 @@ impl Check<'_, '_> {
                 bad = true;
             }
         }
-        let _ = closed(out.id).found.set(found);
+        closed(out.id).set(found);
         !bad
     }
     fn why(&self, w: &Wrong) -> String {
@@ -297,7 +331,7 @@ impl Check<'_, '_> {
                         }
                     }
                     Step::Call(p, ..) if !p.path.is_empty() => add(&mut self.once, p.local, 2),
-                    Step::Bound(_, p) => add(&mut self.once, p.local, 2),
+                    Step::Bound(_, p) | Step::Hold(_, p) => add(&mut self.once, p.local, 2),
                     _ => {}
                 }
             }
@@ -367,9 +401,11 @@ impl Check<'_, '_> {
             }
             Val::Con(Con::Fn(said), t) => {
                 let Kind::FnDef(f, args) = **t else { return None };
-                let types = list(&self.look.types_for(f, args, &[], Some(said)));
-                self.look.call_fn(f, types, Some(said));
-                Some(mk(Kind::FnDef(f, types)))
+                let mut all = self.look.types_for(f, args, &[], Some(said));
+                all.extend(fixed(self.around.names.func(f)).map(|_| self.look.fresh()));
+                let all = list(&all);
+                self.look.call_fn(f, all, Some(said));
+                Some(mk(Kind::FnDef(f, all)))
             }
             Val::Con(Con::Static(c), t) => {
                 let of = self.around.names.konst(*c).ty;
@@ -529,6 +565,37 @@ impl Check<'_, '_> {
             _ => None,
         })
     }
+    /// What is said where something that can be called goes, of what it takes and, last, returns.
+    fn wants(&self, l: Loc, depth: u32) -> Option<Vec<Ty>> {
+        let names = self.around.names;
+        let call = |t: u32| matches!(names.trait_(t).is, Known::Call(_));
+        let sig = |mut t: Ty| loop {
+            t = match *t {
+                Kind::In(_, x) | Kind::Ref(_, x) => x,
+                Kind::Adt(a, args) if a == names.boxed() => args[0],
+                Kind::Fn(..) => return Ok(t.parts()),
+                Kind::Dyn([b, ..]) if call(b.of) => return Ok([b.args[0].parts(), b.binds.iter().map(|x| x.1).collect()].concat()),
+                _ => return Err(t),
+            }
+        };
+        if let Some(Ok(l)) = self.goes(l, 0).map(sig) {
+            return Some(l);
+        }
+        let mine = |v: &Val| matches!(v, Val::Copy(p) | Val::Move(p) if p.local == l && p.path.is_empty());
+        self.b.blocks.iter().flat_map(|b| &b.steps).find_map(|(s, _)| match s {
+            Step::Set(p, Rv::Use(v)) if depth < 20 && p.path.is_empty() && mine(v) => self.wants(p.local, depth + 1),
+            Step::Set(p, Rv::Ref(_, q)) if depth < 20 && p.path.is_empty() && *q == Place::of(l) => self.wants(p.local, depth + 1),
+            Step::Call(_, Callee::Fn(f, ..), all) => {
+                let f = names.func(*f);
+                let t = sig(*f.params.get(all.iter().position(mine)?)?).err()?;
+                let said = &f.contract.bounds.preds;
+                let takes = said.iter().find_map(|p| if let Pred::Trait(u, w) = p { (call(*u) && w[0] == t).then(|| w[1].parts()) } else { None })?;
+                let ret = said.iter().find_map(|p| if let Pred::Proj(u, _, w, ret) = p { (call(*u) && w[0] == t).then_some(*ret) } else { None });
+                Some([takes, vec![ret.unwrap_or(Ty::error())]].concat())
+            }
+            _ => None,
+        })
+    }
     /// Does something about a step that makes this. What someone wrote can say more of what can be called in it than a guess.
     fn towards<R>(&mut self, to: Loc, f: impl FnOnce(&mut Self) -> R) -> R {
         let was = self.look.made;
@@ -591,7 +658,8 @@ impl Check<'_, '_> {
                             None => self.look.fill(*t),
                         });
                     }
-                    closure(self.around, *c, &held);
+                    let want = self.wants(to.local, 0);
+                    closure(self.around, *c, &held, want);
                     self.look.fill(plain)
                 }
                 Rv::Agg(Agg::Array, _, l) => {
@@ -674,7 +742,10 @@ impl Check<'_, '_> {
                         self.look.relate(ret, to, 1);
                     }
                     // Dropping something calls code that counts on it that the type exists, and values only have types that do.
-                    Step::Drop(_) | Step::Free(_) | Step::Dead(_) | Step::Bound(..) => {}
+                    Step::Drop(_) | Step::Free(_) | Step::Dead(_) => {}
+                    // An array has always as many.
+                    Step::Bound(_, p) if length(b.place_ty(*p)).is_some() => {}
+                    Step::Bound(l, p) | Step::Hold(l, p) => self.loans.push(Loan { place: *p, mutable: false, waits: None, until: Until::Used(*l), at: (i, k), span: *at }),
                 }
             }
         }
@@ -761,6 +832,6 @@ impl Check<'_, '_> {
         let own = self.look.fresh();
         self.look.lasts(own, life);
         let life = self.look.rules.life(own);
-        self.loans.push(Loan { place: q, mutable, waits: self.waits(p, mutable).then_some(p.local), life, at, span });
+        self.loans.push(Loan { place: q, mutable, waits: self.waits(p, mutable).then_some(p.local), until: Until::Lasts(life), at, span });
     }
 }

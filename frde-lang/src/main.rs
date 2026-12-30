@@ -252,6 +252,7 @@ fn main() {
     let _ = util::LIBRARY.set(std_root());
     let _ = ir::NAMES.set(globals::name);
     let _ = ty::NAMES.set(defs::called);
+    let _ = ty::ENDLESS.set(defs::endless);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);

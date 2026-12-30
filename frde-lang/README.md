@@ -62,6 +62,9 @@ What is different:
   lifetimes: write `Self::I<'_>` there, as the trait does. And a struct that keeps one, `struct Q<'a, T: L>(T::I<'a>)`, has to say `T: 'a`, as in
   Rust. And what follows from a trait `for<'a>` is known for the same
   lifetimes as that, which Rust forgets.
+- `F: 'static` is about what `F` returns too, not only about what it holds. So `fn f<T>(g: impl Fn() -> T + 'static)` needs a `T: 'static` where something
+  asks that of `g`, which Rust forgets. And a lifetime of a `for<'a>` in what is returned has to be in what is taken: `for<'a> Fn() -> &'a str` is refused, as in Rust, also for `fn`.
+- A type that gets bigger each time it's in itself (`struct S<T>(T, Option<Box<S<(T, T)>>>)`) is refused where it's used.
 - A lifetime that is written inside a body is a promise, as in Rust, so `let x: &'static str = &s` is refused. What isn't written, or is `'_`, is
   worked out. In three places it isn't looked at. That is safe, as the lifetimes there are worked out too: a function that is kept in a variable
   first (`let g = id::<&'static str>; g(s)`), a lifetime that a function is given by its name without a call (`map(id::<'static>)`), and one in the
@@ -79,8 +82,10 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 1338 small programs, most of them wrong, and the answer is written down
-  for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
+- **As safe as Rust.** `w.sh` has 1393 small programs, most of them wrong, and the answer is written down
+  for each. Those were rustc's answers too, except for two holes of rustc that are closed here: lifetimes of a function pointer that can't
+  exist, and something borrowed that is taken to last forever because the closure that could return such a thing does. No hole that we know of is open here.
+  That isn't a proof: each review so far found some in rare code, so this says it if one is open.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
 - **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and

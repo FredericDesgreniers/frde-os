@@ -168,8 +168,11 @@ pub enum Step {
     Free(Place),
     /// Nothing may use this any more.
     Dead(Loc),
-    /// Stop unless this number is a place in that.
+    /// Stop unless this number is a place in that. Until the last use of the number, that place holds, as for `Hold`.
     Bound(Loc, Place),
+    /// What is in this place was looked at, and until the last use of the local that is counted on. So until then nothing changes
+    /// it, or what leads to it. Nothing happens here when the program runs.
+    Hold(Loc, Place),
 }
 #[derive(Clone, Copy, Debug)]
 pub enum End {
@@ -257,6 +260,6 @@ pub fn uses(s: &Step, f: &mut dyn FnMut(&Val)) {
             }
             l.iter().for_each(f);
         }
-        Step::Drop(_) | Step::Free(_) | Step::Dead(_) | Step::Bound(..) => {}
+        Step::Drop(_) | Step::Free(_) | Step::Dead(_) | Step::Bound(..) | Step::Hold(..) => {}
     }
 }

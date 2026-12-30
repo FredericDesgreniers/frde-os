@@ -10,6 +10,9 @@ enum Reach {
     Deep,
     /// What goes away with it.
     Drop,
+    /// What was found out about it: that changes with it, and with all that leads to it, also through a reference. Of a list
+    /// that is only how many there are, and that is with what leads to it.
+    Known,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Does {
@@ -26,9 +29,17 @@ pub struct Loan {
     pub mutable: bool,
     /// It's only used once the function is called that it's for. Until then others can still look.
     pub waits: Option<Loc>,
-    pub life: u32,
+    pub until: Until,
     pub at: (usize, usize),
     pub span: Span,
+}
+/// How long it's needed.
+#[derive(Clone, Copy)]
+pub enum Until {
+    /// While something with this lifetime is.
+    Lasts(u32),
+    /// Until the last use of this local. Nobody has a reference then, but what was found out about the place is counted on.
+    Used(Loc),
 }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Touch {
@@ -36,17 +47,34 @@ pub enum Touch {
     Drop,
     Def,
 }
+fn indexes(p: Place, f: &mut dyn FnMut(Loc, Touch)) {
+    p.path.iter().for_each(|x| if let Pj::Index(l) = x.0 { f(l, Touch::Use) });
+}
+fn used(v: &Val, f: &mut dyn FnMut(Loc, Touch)) {
+    if let Val::Copy(p) | Val::Move(p) = v {
+        f(p.local, Touch::Use);
+        indexes(*p, f);
+    }
+}
 /// For each local that a step uses, needs only to drop, or gives a value.
 pub fn touches(s: &Step, f: &mut dyn FnMut(Loc, Touch)) {
-    uses(s, &mut |v| if let Val::Copy(p) | Val::Move(p) = v { f(p.local, Touch::Use) });
+    uses(s, &mut |v| used(v, f));
     match s {
-        Step::Set(_, Rv::Ref(_, q) | Rv::Raw(_, q) | Rv::Len(q) | Rv::Discr(q)) => f(q.local, Touch::Use),
-        Step::Bound(_, p) => f(p.local, Touch::Use),
-        Step::Drop(p) => f(p.local, Touch::Drop),
+        Step::Set(_, Rv::Ref(_, q) | Rv::Raw(_, q) | Rv::Len(q) | Rv::Discr(q)) => used(&Val::Copy(*q), f),
+        Step::Bound(_, p) => used(&Val::Copy(*p), f),
+        Step::Hold(l, p) => {
+            f(*l, Touch::Use);
+            used(&Val::Copy(*p), f)
+        }
+        Step::Drop(p) => {
+            indexes(*p, f);
+            f(p.local, Touch::Drop)
+        }
         Step::Dead(l) => f(*l, Touch::Def),
         _ => {}
     }
     if let Step::Set(p, _) | Step::Call(p, ..) = s {
+        indexes(*p, f);
         if p.path.is_empty() {
             f(p.local, Touch::Def);
         } else if p.path.iter().any(|x| x.0 == Pj::Deref) {
@@ -109,8 +137,10 @@ impl Loans<'_, '_, '_> {
     fn liveness(&mut self) {
         let n = self.c.b.blocks.len();
         let mut k = 0;
-        self.bits = self.c.tys.iter().map(|t| {
-            if self.c.look.lives_in(*t).is_empty() {
+        let mut until = vec![false; self.c.tys.len()];
+        self.c.loans.iter().for_each(|l| if let Until::Used(l) = l.until { until[l as usize] = true });
+        self.bits = self.c.tys.iter().zip(until).map(|(t, until)| {
+            if !until && self.c.look.lives_in(*t).is_empty() {
                 return NONE;
             }
             k += 2;
@@ -194,14 +224,16 @@ impl Loans<'_, '_, '_> {
     fn at_end(&self, i: usize) -> Vec<u64> {
         let mut live = self.after[i].clone();
         let b = &self.c.b.blocks[i];
-        let used = match b.end {
-            End::Switch(Val::Copy(p) | Val::Move(p), ..) => p.local,
-            End::Return => 0,
-            _ => return live,
+        let mut on = |l: Loc, _| {
+            let b = self.bits[l as usize];
+            if b != NONE {
+                live[b as usize / 64] |= 1 << (b % 64);
+            }
         };
-        let b = self.bits[used as usize];
-        if b != NONE {
-            live[b as usize / 64] |= 1 << (b % 64);
+        match &b.end {
+            End::Switch(v, ..) => used(v, &mut on),
+            End::Return => on(0, Touch::Use),
+            _ => {}
         }
         live
     }
@@ -253,12 +285,16 @@ impl Loans<'_, '_, '_> {
     fn loan(&mut self, l: &Loan, with: &[Vec<u32>], all: &[Loan]) {
         let mut needs = vec![0u64; self.words];
         let mut forever = false;
-        for (n, _) in self.c.look.rules.reach(l.life) {
-            forever |= self.c.look.rules.is(n) != Is::Open;
-            if let Some(w) = with.get(n as usize) {
-                w.iter().for_each(|b| needs[*b as usize / 64] |= 1 << (b % 64));
-            }
+        let mut on = |b: u32| needs[b as usize / 64] |= 1 << (b % 64);
+        match l.until {
+            Until::Used(u) => on(self.bits[u as usize]),
+            Until::Lasts(life) => for (n, _) in self.c.look.rules.reach(life) {
+                forever |= self.c.look.rules.is(n) != Is::Open;
+                with.get(n as usize).into_iter().flatten().for_each(|b| on(*b));
+            },
         }
+        // What was found out is used by a step before that changes anything.
+        let known = matches!(l.until, Until::Used(_)) as usize;
         let b = self.c.b;
         // Once it isn't waiting any more, that is so for the rest of the way.
         let mut seen = vec![[false; 2]; b.blocks.len()];
@@ -267,7 +303,7 @@ impl Loans<'_, '_, '_> {
             self.all_live(i);
             let steps = &b.blocks[i].steps;
             for k in from..=steps.len() {
-                let needed = forever || self.live[i].as_ref().unwrap()[k].iter().zip(&needs).any(|(a, b)| a & b != 0);
+                let needed = forever || self.live[i].as_ref().unwrap()[(k + known).min(steps.len())].iter().zip(&needs).any(|(a, b)| a & b != 0);
                 if !needed {
                     continue 'next;
                 }
@@ -284,7 +320,7 @@ impl Loans<'_, '_, '_> {
                         if let Val::Move(p) = v {
                             waits &= l.waits != Some(p.local);
                             if let Some(o) = all.iter().find(|o| o.waits == Some(p.local) && p.path.is_empty() && !std::ptr::eq(*o, l)) {
-                                if self.overlap(l.place, o.place, Reach::Deep) {
+                                if self.overlap(l.place, o.place, if known > 0 { Reach::Known } else { Reach::Deep }) {
                                     bad = Some(Does::Borrow(true));
                                 }
                             }
@@ -355,6 +391,7 @@ impl Loans<'_, '_, '_> {
             Step::Free(p) => f(*p, Reach::Drop, Does::End),
             Step::Dead(l) => f(Place::of(*l), Reach::Shallow, Does::End),
             Step::Bound(_, p) => count(*p, f),
+            Step::Hold(..) => {}
         }
     }
     fn clash(&self, l: &Loan, waits: bool, p: Place, reach: Reach, does: Does) -> bool {
@@ -362,7 +399,7 @@ impl Loans<'_, '_, '_> {
         if p.local != l.place.local || (!l.mutable || waits) && matches!(does, Does::Read | Does::Borrow(false)) {
             return false;
         }
-        self.overlap(l.place, p, reach)
+        self.overlap(l.place, p, if let Until::Used(_) = l.until { Reach::Known } else { reach })
     }
     /// Whether doing something with a place, as far as that reaches, does it with what is borrowed.
     fn overlap(&self, lent: Place, p: Place, reach: Reach) -> bool {
@@ -377,6 +414,7 @@ impl Loans<'_, '_, '_> {
             let Some((b, _)) = p.path.get(i) else {
                 // The borrowed place is further inside.
                 match (*a, *ty(i)) {
+                    _ if reach == Reach::Known => return true,
                     (Pj::Deref, _) if reach == Reach::Shallow => return false,
                     (Pj::Deref, Kind::Ref(false, _) | Kind::Ptr(..)) => return false,
                     (Pj::Deref, Kind::Ref(true, _)) if reach == Reach::Drop => return false,
@@ -403,13 +441,15 @@ impl Loans<'_, '_, '_> {
                 (Pj::Deref | Pj::Field(_) | Pj::Variant(_), _) => return true,
             }
         }
-        true
+        reach != Reach::Known || !matches!(*ty(lent.path.len()), Kind::Slice(_))
     }
     fn say(&self, l: &Loan, does: Does, at: Span) {
         let var = &self.c.b.vars[l.place.local as usize];
         let name = var.name.map_or("this value".to_string(), |n| format!("`{n}`"));
         let how = if l.mutable { "borrowed to be changed" } else { "borrowed" };
         let what = match does {
+            // Of that, only what was there before the change goes away.
+            Does::End | Does::Drop if matches!(l.until, Until::Used(_)) => "changed",
             Does::End | Does::Drop if var.name.is_none() => return error(l.span, "what is borrowed here is gone at the end of the statement, but it's still needed after that: keep it in a variable"),
             Does::End | Does::Drop => return error(l.span, format!("{name} doesn't last as long as this borrow of it is needed")),
             Does::Read => "looked at",
@@ -418,7 +458,10 @@ impl Loans<'_, '_, '_> {
             Does::Borrow(true) => "borrowed to be changed",
             Does::Borrow(false) => "borrowed",
         };
-        error(at, format!("{name} can't be {what} here, because it's {how} at {} and that is needed later", l.span));
+        error(at, match l.until {
+            Until::Used(_) => format!("{name} can't be {what} here, because it was looked at, at {}, and what was found there is counted on later", l.span),
+            Until::Lasts(_) => format!("{name} can't be {what} here, because it's {how} at {} and that is needed later", l.span),
+        });
     }
 }
 

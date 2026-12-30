@@ -155,10 +155,10 @@ extern "C" fn start() { unsafe { give(1) } ONE.store(give as usize, std::sync::a
 fn call<'e>(f: for<'a> fn(&'a &'e u8, &'e str) -> &'a str, t: &'e str) -> &'static str { static S: &u8 = &1; f(&S, t) }
 fn get<'a, 'e>(_: &'a &'e u8, t: &'e str) -> &'a str { t }
 fn main() { let r; { let s = String::from("gone"); r = call(get, &s); } println!("{r}"); }
-//# lifetimes_that_a_pointer_returns refused `s` doesn't last as long as
+//# lifetimes_that_a_pointer_returns refused this may not last as long as it has to here
 fn g<'a,'b>(x: &'b str) -> (&'a str, Option<&'a &'b u8>) { (x, None) }
 fn main() { let f: for<'a> fn(&'a str) -> (&'static str, Option<&'static &'a u8>) = g; let r; { let s = String::from("gone gone gone"); r = f(&s).0; } println!("{r}"); }
-//# lifetimes_that_a_pointer_returns_too refused `s` doesn't last as long as
+//# lifetimes_that_a_pointer_returns_too refused this may not last as long as it has to here
 fn f<'a,'b>(x: &'b str) -> (&'a str, Option<&'a &'b u8>) { (x, None) }
 fn main() { let g: for<'b> fn(&'b str) -> (&'static str, Option<&'static &'b u8>) = f; let r; { let s = String::from("gone gone gone gone"); r = g(&s).0; } println!("{r}"); }
 //# ptr_weaken_in_struct refused this has to last forever

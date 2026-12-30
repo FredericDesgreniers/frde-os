@@ -12,12 +12,12 @@ pub fn start(look: &mut Look, c: &Contract) -> Vec<Ty> {
 fn put_all(l: &[Ty], args: &[Ty], n: usize) -> Vec<Ty> {
     l.iter().map(|t| t.put(args, n)).collect()
 }
-/// The lifetimes that are known once a type is. That of a trait can be the same for others.
-fn lives_told(t: Ty) -> Vec<Ty> {
+/// The lifetimes and names that are known once a type is. That of a trait can be the same for others.
+fn tells(t: Ty) -> Vec<Ty> {
     match *t {
         Kind::Proj(..) => vec![],
-        _ if t.is_life() => vec![t],
-        _ => t.parts().iter().flat_map(|t| lives_told(*t)).collect(),
+        _ if t.is_life() || matches!(*t, Kind::Param(..)) => vec![t],
+        _ => t.parts().iter().flat_map(|t| tells(*t)).collect(),
     }
 }
 /// Whether all holds that was written down.
@@ -46,13 +46,19 @@ pub fn check_impl(i: u32, names: &dyn Names, whys: Whys) {
     let args = look.norm_all(&put_all(args, &all, b.types));
     let n = tr.contract.bounds.types;
     // Whoever uses one of its types doesn't see which lifetimes this is for, so those have to be in what it's for.
-    let said = b.preds.iter().filter_map(|p| if let Pred::Proj(_, _, _, t) = p { Some(t.put(&all, b.types)) } else { None });
-    let head: Vec<Ty> = args.iter().copied().chain(said).collect();
-    let told = head.iter().flat_map(|t| lives_told(*t)).collect::<Vec<_>>();
-    for (_, ty) in &it.types {
-        ty.put(&all, b.types).walk(&mut |t| if all[b.types..].contains(&t) && !told.contains(&t) {
-            look.never("nothing says which lifetime this is in one of its types".into());
-        });
+    // Or in what a type of a trait is said to be, if all is known that this one is for.
+    let known = |told: &[Ty], t: Ty| {
+        let mut known = true;
+        t.walk(&mut |t| known &= !all.contains(&t) || told.contains(&t));
+        known
+    };
+    let mut told: Vec<Ty> = args.iter().flat_map(|t| tells(*t)).collect();
+    let mut said: Vec<(Vec<Ty>, Ty)> = b.preds.iter().filter_map(|p| if let Pred::Proj(_, _, w, t) = p { Some((put_all(w, &all, b.types), t.put(&all, b.types))) } else { None }).collect();
+    while let Some(i) = said.iter().position(|(w, _)| w.iter().all(|t| known(&told, *t))) {
+        told.extend(tells(said.remove(i).1));
+    }
+    if it.types.iter().any(|(_, t)| !known(&told, t.put(&all, b.types))) {
+        look.never("nothing says which lifetime this is in one of its types".into());
     }
     // That it has the trait is what is said here.
     look.show(&tr.asked(), &args);

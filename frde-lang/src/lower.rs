@@ -1705,6 +1705,7 @@ impl Build {
                 let n = self.len(vars, *p);
                 self.put(Op::Bound(i, n, self.at), T::No);
             }
+            Step::Hold(..) => {}
         }
     }
     fn val_ty(&mut self, vars: &Locals, v: &Val) -> Ty {

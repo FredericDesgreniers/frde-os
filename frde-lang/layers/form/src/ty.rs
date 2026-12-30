@@ -137,6 +137,9 @@ pub struct TyS {
     pub kind: Kind,
     pub flags: u8,
     pub id: u32,
+    /// How many types it's made of, and how many are in each other.
+    size: u32,
+    deep: u32,
 }
 #[derive(Clone, Copy)]
 pub struct Ty(&'static TyS);
@@ -182,6 +185,11 @@ thread_local! {
     static NEAR_LISTS: RefCell<Set<Tys>> = RefCell::default();
 }
 
+/// No type that someone wants is as big as this. Something generic can lead to itself with a bigger one each time, and that has no end.
+const MOST: (u32, u32) = (1 << 20, 100);
+/// Told of a type that is too big, if it has a name. Whoever hands out the names says what is wrong then.
+pub static ENDLESS: std::sync::OnceLock<fn(Ty)> = std::sync::OnceLock::new();
+
 pub fn mk(kind: Kind) -> Ty {
     NEAR.with(|near| {
         if let Some(t) = near.borrow().get(&kind) {
@@ -193,10 +201,15 @@ pub fn mk(kind: Kind) -> Ty {
             let mut w = shard.write().unwrap();
             *w.entry(kind).or_insert_with(|| {
                 let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Ty(keep(TyS { flags: flags(&kind), kind, id }))
+                let (mut size, mut deep) = (1u32, 1);
+                parts(&kind, &mut |t| (size, deep) = (size.saturating_add(t.0.size), deep.max(t.0.deep + 1)));
+                Ty(keep(TyS { flags: flags(&kind), kind, id, size, deep }))
             })
         });
         near.borrow_mut().insert(kind, t);
+        if t.is_huge() {
+            ENDLESS.get().inspect(|f| f(t));
+        }
         t
     })
 }
@@ -243,6 +256,26 @@ fn flags(k: &Kind) -> u8 {
     }
 }
 
+fn parts(k: &Kind, f: &mut dyn FnMut(Ty)) {
+    match *k {
+        Kind::Ref(_, a) | Kind::Ptr(_, a) | Kind::Slice(a) => f(a),
+        Kind::Array(a, b) | Kind::In(a, b) => {
+            f(a);
+            f(b);
+        }
+        Kind::Tuple(l) | Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) | Kind::Proj(_, _, l) | Kind::Opaque(_, _, l) => l.iter().for_each(|t| f(*t)),
+        Kind::Fn(_, l, r) => {
+            l.iter().for_each(|t| f(*t));
+            f(r);
+        }
+        Kind::Dyn(b) => b.iter().for_each(|b| {
+            b.args.iter().for_each(|t| f(*t));
+            b.binds.iter().for_each(|b| f(b.1));
+        }),
+        _ => {}
+    }
+}
+
 impl Ty {
     #[inline]
     pub fn flags(self) -> u8 {
@@ -251,6 +284,9 @@ impl Ty {
     #[inline]
     pub fn has(self, f: u8) -> bool {
         self.0.flags & f != 0
+    }
+    pub fn is_huge(self) -> bool {
+        self.0.size > MOST.0 || self.0.deep > MOST.1
     }
     pub fn unit() -> Ty {
         mk(Kind::Tuple(&[]))
@@ -376,14 +412,23 @@ impl Ty {
     }
     /// Everything directly in a type.
     pub fn parts(self) -> Vec<Ty> {
-        match *self {
-            Kind::Ref(_, a) | Kind::Ptr(_, a) | Kind::Slice(a) => vec![a],
-            Kind::Array(a, b) | Kind::In(a, b) => vec![a, b],
-            Kind::Tuple(l) | Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) | Kind::Proj(_, _, l) | Kind::Opaque(_, _, l) => l.to_vec(),
-            Kind::Fn(_, l, r) => l.iter().copied().chain([r]).collect(),
-            Kind::Dyn(b) => b.iter().flat_map(|b| b.args.iter().copied().chain(b.binds.iter().map(|x| x.1))).collect(),
-            _ => vec![],
+        let mut out = vec![];
+        parts(&self, &mut |t| out.push(t));
+        out
+    }
+    /// Whether a lifetime is known once this type is. That in a type of a trait can be another one for the same.
+    pub fn tells(self, is: &dyn Fn(Ty) -> bool) -> bool {
+        is(self) || !matches!(*self, Kind::Proj(..)) && self.parts().iter().any(|t| t.tells(is))
+    }
+    /// The lifetimes in this type that aren't known once those types are. What is in there as a whole is known.
+    pub fn untold(self, by: &[Ty], f: &mut dyn FnMut(Ty)) {
+        if by.iter().any(|t| t.tells(&|t| t == self)) {
+            return;
         }
+        if self.is_life() {
+            return f(self);
+        }
+        self.parts().iter().for_each(|t| t.untold(by, f));
     }
     /// The same with other parts, in the order of `parts`.
     pub fn with_parts(self, new: &[Ty]) -> Ty {

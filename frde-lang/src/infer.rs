@@ -62,6 +62,8 @@ pub struct Infer {
     pub depth: u32,
     /// What `auto` found for the question that is being answered.
     autos: Map<(u32, Ty), Has>,
+    /// The questions that are being answered, of those with something unknown in them.
+    asking: Vec<(u32, Tys)>,
     /// Look behind `impl Trait`, which only code that is made for a machine may do.
     pub reveal: bool,
 }
@@ -351,9 +353,37 @@ impl Infer {
             return Has::Maybe;
         }
         self.depth += 1;
+        let open = args.iter().any(|a| a.has(INFER));
+        if open {
+            // What is unknown can be made of something unknown again, and then the same question comes back without an end.
+            let q = (t, self.alike(args));
+            if self.asking.contains(&q) {
+                self.depth -= 1;
+                return Has::Maybe;
+            }
+            self.asking.push(q);
+        }
         let h = self.has_inner(t, args);
+        if open {
+            self.asking.pop();
+        }
         self.depth -= 1;
         h
+    }
+    /// The same for all that only differ in which unknown types are in them.
+    fn alike(&self, l: Tys) -> Tys {
+        let mut seen = vec![];
+        list(&self.full_all(l).iter().map(|t| t.fold(&mut |t| match *t {
+            Kind::Infer(n) => {
+                let i = seen.iter().position(|s| *s == n).unwrap_or_else(|| {
+                    seen.push(n);
+                    seen.len() - 1
+                });
+                let kind = match self.vars[n as usize] { Var::Int => 1, Var::Float => 2, _ => 0 };
+                Some(mk(Kind::Infer(i as u32 * 3 + kind)))
+            }
+            _ => (!t.has(INFER)).then_some(t),
+        })).collect::<Vec<_>>())
     }
     fn has_inner(&mut self, t: u32, args: Tys) -> Has {
         let me = self.look(args[0]);

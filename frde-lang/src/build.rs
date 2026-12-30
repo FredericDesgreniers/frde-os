@@ -625,9 +625,9 @@ struct Tree {
     hidden: bool,
     span: Span,
     seen: usize,
+    /// What was found out on the way here: about which place, whether that is how many there are in it, and which numbers it can
+    /// still be. Those are left out for what isn't a number.
     known: Vec<(Place, bool, Rest)>,
-    /// What is taken apart.
-    of: Place,
 }
 enum Test {
     Variant(u32),
@@ -1538,7 +1538,7 @@ impl<'a> Build<'a> {
     /// Binds the names in a pattern. If it doesn't fit, goes there, or it has to fit.
     fn bind(&mut self, from: Place, p: Pt, none: Option<Blk>) {
         let on = self.block();
-        let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![], of: from };
+        let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![] };
         let mut names = vec![];
         bound(p, &mut |n, _| if !names.contains(&n) { names.push(n) });
         for n in &names {
@@ -1563,7 +1563,7 @@ impl<'a> Build<'a> {
         }
         let mut t = Tree {
             arms: vec![None; arms.len()], guards: arms.iter().map(|a| a.guard).collect(),
-            none: None, hidden: false, span: at, seen: 0, known: vec![], of: from,
+            none: None, hidden: false, span: at, seen: 0, known: vec![],
         };
         let cases = arms.iter().enumerate().map(|(i, a)| Case { tests: vec![(from, a.pat)], binds: vec![], arm: i }).collect();
         self.tree(&mut t, cases);
@@ -1628,7 +1628,12 @@ impl<'a> Build<'a> {
                 None => i += 1,
             }
         }
-        match self.test(pat) {
+        let test = self.test(pat);
+        let known = t.known.len();
+        if !matches!(test, Test::Range(..)) {
+            t.known.push((p, false, vec![]));
+        }
+        match test {
             Test::Variant(_) => {
                 let Kind::Adt(a, _) = *self.ty(pat.ty) else { return };
                 let mut named: Vec<u32> = vec![];
@@ -1650,9 +1655,7 @@ impl<'a> Build<'a> {
                     to.push((*v as i128, b));
                     self.at = b;
                     let left = cases.iter().filter_map(|c| self.with_variant(c, p, a, *v)).collect();
-                    let known = t.known.len();
                     self.tree(t, left);
-                    t.known.truncate(known);
                 }
                 let other = self.block();
                 self.at = other;
@@ -1716,12 +1719,13 @@ impl<'a> Build<'a> {
                 self.tree(t, cases);
             }
         }
+        t.known.truncate(known);
     }
     /// Numbers, or how many there are of something.
     #[allow(clippy::too_many_arguments)]
     fn numbers(&mut self, t: &mut Tree, cases: Vec<Case>, p: Place, pat: Pt, len: bool, lo: i128, hi: i128) {
         let ty = if len { Ty::usize() } else { self.ty(pat.ty) };
-        let known = t.known.iter().rposition(|k| k.0 == p && k.1 == len);
+        let known = t.known.iter().rposition(|k| k.0 == p && k.1 == len && !k.2.is_empty());
         let rest: Rest = known.map_or_else(|| whole(ty), |k| t.known[k].2.clone());
         let v = if len {
             let l = self.local(ty, pat.span);
@@ -1837,34 +1841,21 @@ impl<'a> Build<'a> {
             self.blocks.len() as Blk - 1
         });
         let Some(g) = guard else { return self.goto(to) };
-        // Where to go on was found out before the condition, so it can't change that.
-        let known = t.of.local & OUTER != 0 || !t.of.path.is_empty() || self.vars[t.of.local as usize].name.is_some();
-        // A closure may have taken only parts of it along.
-        let of: Vec<Place> = if !known || c.binds.iter().any(|b| b.1 == Some(true)) {
-            vec![]
-        } else if t.of.local & OUTER != 0 {
-            let all = self.env.captures[self.me as usize - 1].clone();
-            all.iter().filter(|c| c.local | OUTER == t.of.local).map(|c| self.found(Place { local: t.of.local, path: c.path })).collect()
-        } else {
-            vec![t.of]
-        };
-        let still: Vec<(Place, Ty)> = of
-            .into_iter()
-            .map(|of| {
-                let ty = self.place_ty(of).refer(false);
-                let l = Place::of(self.local(ty, g.span));
-                self.set(l, Rv::Ref(false, of), g.span);
-                (l, ty)
-            })
-            .collect();
+        // Where to go on was found out before the condition, and a copy was made before it too, so it can't change what those are from.
+        let held = Place::of(self.local(Ty::unit(), g.span));
+        self.unit(held, g.span);
+        let on: Vec<Place> = t.known.iter().map(|k| k.0).chain(c.binds.iter().filter(|b| b.1.is_none()).map(|b| b.2)).collect();
+        for p in &on {
+            self.step(Step::Hold(held.local, *p), g.span);
+        }
         let (yes, no) = (self.block(), self.block());
         self.cond(g, yes, no);
         self.lent.truncate(lent);
         for b in [no, yes] {
             self.at = b;
-            for &(l, ty) in &still {
-                let end = self.local(ty, g.span);
-                self.set(Place::of(end), Rv::Use(Val::Copy(l)), g.span);
+            // Here all of that is counted on, and so is the way there.
+            for p in &on {
+                self.step(Step::Hold(held.local, *p), g.span);
             }
         }
         for (n, how, p, span) in &c.binds {

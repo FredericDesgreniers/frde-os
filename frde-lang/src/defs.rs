@@ -287,6 +287,17 @@ pub fn called(n: Named) -> String {
         Named::Fn(f) => fn_name(f),
     }
 }
+/// A type got bigger than any that someone wants. What is the program's own is to blame, and not what it uses of `std`.
+pub fn endless(t: Ty) {
+    let (home, name, why) = match *t {
+        Kind::Adt(a, _) => (adt(a).module, adt(a).name, "in it is always another one, with a bigger type each time"),
+        Kind::FnDef(f, _) if as_ctor(f).is_none() => (func(f).module, func(f).name, "it leads to itself with a bigger type each time"),
+        _ => return,
+    };
+    if crate_named(kw::std) != Some(module(home).root) {
+        give_up(name.span, format!("`{}` never ends: {why}", name.sym));
+    }
+}
 pub fn fn_name(n: u32) -> String {
     let f = func(n);
     match f.owner {
@@ -1430,11 +1441,13 @@ impl<'a> Scope<'a> {
             TyKind::Array(t, n) => mk(Kind::Array(self.ty(t), self.number(n))),
             TyKind::Tuple(l) => Ty::tuple(&l.iter().map(|t| self.ty(t)).collect::<Vec<_>>()),
             TyKind::Fn(abi, l, r, lives, risky) => {
+                let at = t.span;
                 let (t, from) = self.any(lives, true, || {
                     let l: Vec<Ty> = l.iter().map(|t| self.ty(t)).collect();
                     self.one_of(&l);
                     mk(Kind::Fn(How { abi: abi_of(abi), risky }, list(&l), r.map_or(Ty::unit(), |r| self.ty(r))))
                 });
+                self.all_told(&t.parts(), from, at);
                 t.with_parts(&bound_here(t.parts(), from))
             }
             TyKind::Never => Ty::never(),
@@ -1824,12 +1837,21 @@ impl<'a> Scope<'a> {
                 self.bound_inner(b, me, out);
                 me
             });
-            self.all_bound(&mut out[n..], from);
+            self.all_bound(&mut out[n..], from, b.path.span);
         }
     }
+    /// What comes last here is what the rest leads to. So each lifetime in it that can be any has to be in the rest: else
+    /// everyone could choose another one for the same.
+    fn all_told(&self, all: &[Ty], from: u32, at: Span) {
+        let Some((last, rest)) = all.split_last() else { return };
+        last.untold(rest, &mut |l| if matches!(*l, Kind::At(Life::Unplaced(n)) if n >= from) {
+            error(at, "nothing that it takes says which lifetime this is in what it returns");
+        });
+    }
     /// Each of these is a `for<..>` for the lifetimes from this number on. The same one has the same number in all of them.
-    fn all_bound(&self, all: &mut [Pred], from: u32) {
+    fn all_bound(&self, all: &mut [Pred], from: u32, at: Span) {
         if self.lives.is_some() {
+            all.iter().filter(|p| matches!(p, Pred::Proj(..))).for_each(|p| self.all_told(&p.parts(), from, at));
             let mut new = &bound_here(all.iter().flat_map(|p| p.parts()).collect(), from)[..];
             for p in all {
                 let (mine, rest) = new.split_at(p.parts().len());
@@ -1887,7 +1909,7 @@ impl<'a> Scope<'a> {
                 w.bounds.iter().for_each(|b| self.bound(b, t, out));
                 t
             });
-            self.all_bound(&mut out[n..], from);
+            self.all_bound(&mut out[n..], from, w.ty.span);
         }
         if let Some(l) = self.lives {
             for (what, life) in g.outlives {

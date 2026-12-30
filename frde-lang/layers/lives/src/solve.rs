@@ -158,22 +158,20 @@ impl Rules {
         let all = self.least(a, self.world_of(a), self.world_of(b));
         all.contains(&b) || all.contains(&0) || all.iter().any(|n| self.nodes[*n as usize].from.as_ref().is_some_and(|l| l.iter().all(|n| self.known(*n, b))))
     }
-    /// Whoever can't see `a`, which stands for any lifetime, lasts as long as all of them if it lasts as long as this.
-    fn cover(&self, a: u32, world: u32) -> u32 {
-        let mut all = vec![a];
+    /// Whoever can't see `a`, which stands for any lifetime, lasts as long as all of them if it lasts as long as one of these.
+    fn cover(&self, a: u32, world: u32) -> Vec<u32> {
+        let (mut all, mut out) = (vec![a], vec![]);
         let mut i = 0;
         while i < all.len() {
             for (x, y, w) in &self.facts {
                 if *y == all[i] && !all.contains(x) && self.sees(self.world_of(a), *w) {
-                    if self.sees(world, self.world_of(*x)) {
-                        return *x;
-                    }
-                    all.push(*x);
+                    // What is around those that it does see says nothing more.
+                    if self.sees(world, self.world_of(*x)) { out.push(*x) } else { all.push(*x) }
                 }
             }
             i += 1;
         }
-        0
+        out
     }
 
     // ---- What follows ----
@@ -185,19 +183,31 @@ impl Rules {
         seen[from as usize] = true;
         let mut out = vec![(from, Span(0))];
         let mut unseen = vec![false];
+        // Those that it doesn't see and has to last as long as.
+        let mut all = vec![];
         let mut i = 0;
-        while i < out.len() {
+        loop {
+            if i == out.len() {
+                // If it lasts as long as one of those that are known to last so long, that's enough. Which one is only clear once
+                // the rest is.
+                let Some((m, at)) = all.pop() else { break };
+                let cover = self.cover(m, world);
+                if !cover.iter().any(|k| seen[*k as usize]) {
+                    let k = cover.first().copied().unwrap_or(0);
+                    if !std::mem::replace(&mut seen[k as usize], true) {
+                        out.push((k, at));
+                        unseen.push(false);
+                    }
+                }
+                continue;
+            }
             let (n, at) = out[i];
             for (m, here) in &self.rules[n as usize] {
                 let at = if at.0 == 0 { *here } else { at };
                 // It can't be the same as something that it doesn't see, so it has to last as long as all that that could be.
                 let far = self.is(*m) == Is::All && !self.sees(world, self.world_of(*m));
-                if far && !self.known(from, *m) {
-                    let k = self.cover(*m, world);
-                    if !std::mem::replace(&mut seen[k as usize], true) {
-                        out.push((k, at));
-                        unseen.push(false);
-                    }
+                if far && !self.known(from, *m) && !all.iter().any(|x: &(u32, Span)| x.0 == *m) {
+                    all.push((*m, at));
                 }
                 if !std::mem::replace(&mut seen[*m as usize], true) {
                     out.push((*m, at));

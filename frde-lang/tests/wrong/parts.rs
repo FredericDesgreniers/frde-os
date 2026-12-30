@@ -527,8 +527,7 @@ trait L { type I<'a> where Self: 'a; } trait Look { fn l(&self) {} } impl<T> Loo
 trait L { type I<'a> where Self: 'a; } struct Q<'t>(&'t u8); impl<'t> L for Q<'t> { type I<'a> = &'a () where Self: 'a; }
 trait Ex<'a> { fn ex(self) -> Box<dyn Fn() -> u8 + 'a>; }
 impl<'t> Ex<'t> for Q<'t> { fn ex(self) -> Box<dyn Fn() -> u8 + 't> { let r = self.0; Box::new(move || *r) } }
-fn call<'t, F: for<'a> Fn(<Q<'t> as L>::I<'a>, Q<'t>) -> Box<dyn Fn() -> u8 + 'a>>(f: F, q: Q<'t>) -> Box<dyn Fn() -> u8> { f(&(), q) }
-fn main() { let r; { let n = 7u8; r = call(|_, q| { let r = q.0; Box::new(move || *r) }, Q(&n)); } println!("{}", r()); }
+fn call<'t, F: for<'a> Fn(&'a (), <Q<'t> as L>::I<'a>, Q<'t>) -> Box<dyn Fn() -> u8 + 'a>>(f: F, q: Q<'t>) -> Box<dyn Fn() -> u8> { f(&(), &(), q) }
 //# asks_worked_out_pointer
 trait L { type I<'a> where Self: 'a; } struct Q<'t>(&'t u8); impl<'t> L for Q<'t> { type I<'a> = &'a () where Self: 'a; } trait Get { fn get(&self) -> u8; } impl<'t> Get for Q<'t> { fn get(&self) -> u8 { *self.0 } }
 fn h<'a, T: L + Get + 'a>(_: T::I<'a>, x: T) -> Box<dyn Get + 'a> { Box::new(x) }
@@ -691,3 +690,184 @@ trait L<'b> { type I<'a> where 'b: 'a; fn g<'a>(x: &'b str) -> Self::I<'a> where
 struct V; impl<'b> L<'b> for V { type I<'a> = &'a str where 'b: 'a; fn g<'a>(x: &'b str) -> &'a str where 'b: 'a { x } } fn main() { let s = String::from("k"); f::<V>(&s, |x| println!("{x}")); }
 //# asks_for_any_known more
 trait L { type I<'a> where Self: 'a; } struct Q<'t>(&'t u8); impl<'t> L for Q<'t> { type I<'a> = &'a u8 where Self: 'a; } fn f<'t, F: Fn(<Q<'t> as L>::I<'_>)>(g: F, q: Q<'t>) { let l = 5; let _k = &q; g(&l) } fn main() { let n = 3; f(|x| println!("{x}"), Q(&n)); }
+
+// What was found out about a place is counted on until its last use, also through a reference: nothing changes it meanwhile.
+//# hold_guard_ref
+fn main() { let (mut a, mut b) = (Some(String::from("abc")), None); let mut x = &mut a; match *x { Some(_) if { x = &mut b; false } => {} Some(ref s) => println!("{s}"), None => {} } }
+//# hold_guard_mut
+fn main() { let mut a = Some(String::from("abc")); let x = &mut a; match *x { Some(_) if { *x = None; false } => {} Some(ref s) => println!("{s}"), None => {} } }
+//# hold_guard_ref_mut
+fn main() { let mut a = Some(5); let x = &mut a; match *x { Some(5) if { *x = None; true } => {} Some(ref mut s) => *s = 1, None => {} } }
+//# hold_guard_box
+fn main() { let mut x = Box::new(Some(String::from("abc"))); match *x { Some(_) if { *x = None; false } => {} Some(ref s) => println!("{s}"), None => {} } }
+//# hold_guard_deep
+fn main() { let mut a = Some(Box::new(Some(5))); let x = &mut a; match *x { Some(_) if { if let Some(b) = x { **b = None; } *x = None; false } => {} _ => {} } }
+//# hold_guard_shorter
+fn main() { let (mut a, mut b) = ([1, 2, 3], [9]); let mut x: &mut [i32] = &mut a; match *x { [_, _, 4] if { x = &mut b; false } => {} [_, _, ref c] => println!("{c}"), _ => {} } }
+//# hold_guard_number
+fn main() { let mut a = (5, 6); let x = &mut a; match *x { (5, _) if { x.0 = 6; false } => {} (5, n) => println!("{n}"), _ => {} } }
+//# hold_guard_copied
+fn main() { let mut a = (Some(5), 6); let x = &mut a; match x.0 { Some(n) if { x.0 = None; n > 1 } => println!("{n}"), _ => {} } }
+//# hold_guard_index
+fn main() { let mut v = vec![3, 4]; match v[1] { 4 if { v.clear(); true } => println!("4"), _ => {} } }
+//# hold_index
+fn main() { let (mut a, mut b) = ([1, 2, 3], [9]); let mut x: &mut [i32] = &mut a; x[2] += { x = &mut b; 1 }; let mut y: &mut [&mut [i32]] = &mut [x]; y[0][{ y = &mut []; 0 }] = 1; }
+//# hold_index_ref
+fn main() { let (mut a, mut b) = ([1, 2, 3], [9]); let mut x: &[i32] = &a; let mut l = [&[1, 2][..], &[3][..]]; let mut y: &mut [&[i32]] = &mut l; println!("{}", y[1][{ y = &mut []; 0 }]); }
+//# hold_index_box
+fn main() { let mut x: Box<[Vec<u8>]> = vec![vec![1], vec![2]].into(); println!("{}", x[1][..].len() + x[{ x = Box::new([]); 1 }].len()); let y = &x[1]; x = Box::new([]); println!("{y:?}"); }
+//# hold_index_list
+fn main() { let (mut a, mut b) = ([[1, 2], [3, 4]], [[5, 6]]); let mut x: &mut [[i32; 2]] = &mut a; x[1][{ x = &mut b; 0 }] = 7; }
+//# right-hold
+struct S<'a> { l: &'a mut [u32], n: u32 }
+fn main() {
+    let mut a = Some(String::from("abc")); let x = &mut a;
+    match *x { Some(ref s) if s.len() > 9 => {} Some(ref mut s) => s.push('d'), None => {} }
+    if let Some(s) = &*x && s.len() == 4 { println!("{s}"); }
+    let (mut l, mut n) = ([1, 2, 3], 0); let y: &mut [u32] = &mut l;
+    y[1] = { y[0] = 5; 6 }; y[0] += { n += 1; n }; let mut i = 0; y[i] = { i = 2; 9 };
+    match y { [_, m, ..] if { n += 1; *m == 6 } => println!("{m} {n} {i}"), _ => {} }
+    let mut s = S { l: y, n: 1 }; s.l[2] += { s.n = 4; s.n }; let k = s.l[1] as usize - 5; s.l[k] = s.l[0] + s.l[2];
+    match s.n { 4 if { s.l[0] = 8; true } => println!("{:?}", s.l), _ => {} }
+    let mut g = [[1, 2], [3, 4]]; g[1][{ g[0] = [7, 7]; 0 }] = 5; println!("{g:?}");
+    let mut e = (Some(3), 1); let r = &mut e; match r.0 { Some(n) if { r.1 = n; r.1 > 2 } => println!("{r:?}"), _ => {} }
+}
+
+// Which lifetime is in what a call returns is told by the type of what is called and by what it takes. Else everyone who looks
+// at the same thing could see another one.
+//# result_peek
+fn main() { let mut q = (0..3).map(|_| "").peekable(); { let s = String::from("a"); *q.peek_mut().unwrap() = &s[..]; } println!("{:?}", q.next()); }
+//# result_in_a_part
+fn main() { let mut q = (0..3).map(|_| (1, "")).peekable(); { let s = String::from("a"); q.peek_mut().unwrap().1 = &s[..]; } println!("{:?}", q.next()); }
+//# result_field
+struct S<I: Iterator>(I, I::Item); fn main() { let q; { let s = String::from("a"); q = S((0..3).map(|_| ""), &s[..]); } println!("{}", q.1); }
+//# result_name
+fn e<'a>(_: u8) -> &'a str { "" } struct S<I: Iterator>(I, I::Item); fn main() { let q; { let s = String::from("a"); q = S((0..3).map(e), &s[..]); } println!("{}", q.1); }
+//# result_own_trait
+trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; } struct S<F: A>(F, F::P); fn put<F: A>(f: F, p: F::P) -> S<F> { S(f, p) } fn get<F: A>(s: S<F>) -> F::P { s.1 }
+fn main() { let q; { let s = String::from("a"); q = put(|| "", &s[..]); } println!("{}", get(q)); }
+//# result_of_what_it_takes
+trait A<X> { type P; } impl<X, R, F: Fn(X) -> R> A<X> for F { type P = R; } struct S<X, F: A<X>>(F, F::P, X); fn put<X, F: A<X>>(f: F, x: X, p: F::P) -> S<X, F> { S(f, p, x) } fn get<X, F: A<X>>(s: S<X, F>) -> F::P { s.1 }
+fn main() { let k = String::from("k"); let t; { let s = String::from("a"); t = put(|x| x, &k[..], &s[..]); } println!("{}", get(t)); }
+//# result_for_any
+fn call(f: &dyn for<'x> Fn() -> &'x str) -> &'static str { f() }
+//# result_for_any_where
+fn call<F>(f: F) -> &'static str where for<'x> F: Fn() -> &'x str { f() }
+//# result_for_any_pointer
+fn main() { let f: for<'a> fn() -> &'a str = || ""; println!("{}", f()); }
+
+// `T: 'a` says the same of all that the traits of `T` give. What a closure returns can be that, so it counts too, and Rust
+// forgets it.
+//# gives_item
+use std::fmt::Debug; fn go<I: Iterator + 'static>(_: I, p: I::Item) -> Box<dyn Debug> where I::Item: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("a"); r = go((0..3).map(|_| ""), &s[..]); } println!("{r:?}"); }
+//# gives_name
+use std::fmt::Debug; fn e<'a>(_: u8) -> &'a str { "" } fn go<I: Iterator + 'static>(_: I, p: I::Item) -> Box<dyn Debug> where I::Item: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("a"); r = go((0..3).map(e), &s[..]); } println!("{r:?}"); }
+//# gives_own_trait
+use std::fmt::Debug; trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; } fn go<F: A + 'static>(_: F, p: F::P) -> Box<dyn Debug> where F::P: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("a"); r = go(|| "", &s[..]); } println!("{r:?}"); }
+//# gives_known_only_of_the_call
+use std::fmt::Debug; trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; } fn go<F: A + 'static>(_: F, p: F::P) -> Box<dyn Debug> where F::P: Debug { Box::new(p) }
+fn by<R: Debug, F: Fn() -> R + 'static>(f: F, p: R) -> Box<dyn Debug> { go(f, p) }
+//# gives_field
+use std::fmt::*; struct S<I: Iterator>(I, I::Item); struct W<T>(T); impl<I: Iterator> Debug for W<S<I>> where I::Item: Debug { fn fmt(&self, f: &mut Formatter) -> Result { self.0.1.fmt(f) } }
+fn main() { let r: Box<dyn Debug>; { let s = String::from("a"); r = Box::new(W(S((0..3).map(|_| ""), &s[..]))); } println!("{r:?}"); }
+//# gives_opaque
+use std::fmt::Debug; fn mk<I: Iterator>(_: I, p: I::Item) -> impl Debug where I::Item: Debug { p } fn main() { let r: Box<dyn Debug>; { let s = String::from("a"); r = Box::new(mk((0..3).map(|_| ""), &s[..])); } println!("{r:?}"); }
+//# gives_opaque_call
+use std::fmt::Debug; fn mk<'s>(_: &'s str) -> impl Fn() -> &'s str + 'static { || "" } trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; } fn go<F: A + 'static>(_: F, p: F::P) -> Box<dyn Debug> where F::P: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("a"); r = go(mk(&s), &s[..]); } println!("{r:?}"); }
+//# gives_ref
+use std::fmt::Debug; fn go<'a, I: Iterator>(_: &'a I, p: I::Item) -> Box<dyn Debug + 'a> where I::Item: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("a"); let c = Box::leak(Box::new((0..3).map(|_| ""))); r = go(&*c, &s[..]); } println!("{r:?}"); }
+//# gives_method
+use std::fmt::Debug; trait A<P> { fn go(self, p: P) -> Box<dyn Debug> where Self: 'static; } impl<I: Iterator> A<I::Item> for I where I::Item: Debug { fn go(self, p: I::Item) -> Box<dyn Debug> where Self: 'static { Box::new(p) } }
+fn main() { let r; { let s = String::from("a"); r = (0..3).map(|_| "").go(&s[..]); } println!("{r:?}"); }
+//# gives_nothing_held more
+fn by<T: Default>() -> Box<dyn Fn() -> T> { Box::new(T::default) } fn main() { println!("{:?}", by::<Option<&str>>()()); }
+//# right-gives
+use std::fmt::Debug;
+struct P<T> { f: Box<dyn Fn() -> T> }
+impl<T> P<T> { fn of<F: Fn() -> T + 'static>(f: F) -> Self { P { f: Box::new(f) } } fn map<U: 'static, F: Fn(T) -> U + 'static>(self, f: F) -> P<U> where T: 'static { let g = self.f; P { f: Box::new(move || f(g())) } } }
+impl<T: Default> P<T> { fn new() -> Self { P { f: Box::new(|| T::default()) } } }
+struct Q<'a> { f: Box<dyn Fn(&'a str) -> Option<&'a str>> } impl<'a> Q<'a> { fn new() -> Self { Q { f: Box::new(|x| x.get(1..)) } } }
+fn boxed<I: Iterator + 'static>(i: I) -> Box<dyn Iterator<Item = I::Item>> { Box::new(i.peekable()) }
+fn all<T: Default>() -> Box<dyn Iterator<Item = T>> { Box::new((0..2).map(|_| T::default())) }
+fn mk<T: Default>() -> impl Fn() -> T + 'static { || T::default() } fn bx<T: Default>() -> Box<dyn Fn() -> T> { Box::new(mk::<T>()) }
+fn ap<'a, R, F: Fn(&'a str) -> R>(f: F, s: &'a str) -> R { f(s) } fn id<'a>(x: &'a str) -> &'a str { x } fn len(x: &'static str) -> usize { x.len() }
+struct C<'n> { b: &'n Vec<u8>, t: Vec<u8> } impl C<'_> { fn with<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R { f(self) } fn add(&mut self, k: &u8, n: u8) -> u8 { self.t.push(*k); n } fn go(&mut self) { for k in self.b { let n = self.with(|c| c.add(k, c.b[0])); self.t.push(n); } } }
+fn main() {
+    let s = String::from("abc"); let p = P::of(|| None::<&str>); let mut x = (p.f)(); println!("{x:?}"); x = Some(&s);
+    println!("{x:?} {} {:?}", (P::of(|| 5).map(|x| x + 1).f)(), (P::<Option<&str>>::new().f)());
+    println!("{:?} {:?} {:?} {}", (Q::new().f)(&s), boxed((0..3).map(|_| "x")).collect::<Vec<_>>(), all::<u8>().collect::<Vec<_>>(), bx::<u8>()());
+    let mut q = (0..3).map(|_| "").peekable(); *q.peek_mut().unwrap() = &s[..]; let f: fn(&str) -> &str = id;
+    println!("{:?} {} {} {} {}", q.next(), ap(id, &s), ap(|x| &x[1..], &s), ap(f, &s), ap(len, "q"));
+    let b = vec![1, 2]; let mut c = C { b: &b, t: vec![] }; c.go(); println!("{:?}", c.t);
+}
+
+// What a struct asks for in a `for<..>` is shown by who names it, because its `Drop` counts on it.
+//# struct_any_drop
+trait T<'a> { fn get(&self) -> &'a str; } impl<'a, 'b: 'a> T<'a> for &'b str { fn get(&self) -> &'a str { self } } struct S<F: for<'a> T<'a>>(F); impl<F: for<'a> T<'a>> Drop for S<F> { fn drop(&mut self) { let x: &'static str = self.0.get(); println!("{x}"); } }
+fn go<'b>(s: &'b str) { let k: S<&'static str> = S("k"); let mut k: S<&'b str> = k; k.0 = s; }
+//# right-struct_any
+trait T<'a> { fn get(&'a self) -> &'a str; } impl<'a> T<'a> for String { fn get(&'a self) -> &'a str { self } } struct S<F: for<'a> T<'a>>(F); impl<F: for<'a> T<'a>> Drop for S<F> { fn drop(&mut self) { println!("{}", self.0.get()); } }
+struct C<F: Fn(&str) -> usize>(F); fn mk<F: Fn(&str) -> usize>(f: F) -> C<F> { C(f) } fn main() { let _s: S<String> = S("a".into()); let _v = vec![S(String::from("b"))]; println!("{}", (mk(|x| x.len()).0)("abc")); }
+
+// Which lifetimes an impl is for is told by what it's for, or by a type of a trait if all is told that this one is for.
+//# impl_told
+trait Q<'a> { type Y; } struct Z; impl<'a> Q<'a> for Z { type Y = &'a (); } trait T { type O; } impl<'a, 'b> T for Z where Z: Q<'a, Y = &'b ()> { type O = &'b str; }
+//# impl_told_type
+trait Q<'a> { type Y; } struct Z; impl<'a> Q<'a> for Z { type Y = &'a (); } trait V { type W; } impl<'b> V for &'b () { type W = &'b str; } trait T { type O; } impl<'a, U: V> T for Z where Z: Q<'a, Y = U> { type O = U::W; }
+//# right-impl_told
+trait Q<'a> { type Y; } struct Z<'a>(&'a u8); impl<'a> Q<'a> for Z<'a> { type Y = &'a str; } trait T { type O; } impl<'a, 'b> T for Z<'a> where Z<'a>: Q<'a, Y = &'b str> { type O = &'b str; }
+trait F { type O; fn fst(self) -> Option<Self::O>; } impl<'a, T: 'a, I: Iterator<Item = &'a T>> F for I { type O = &'a T; fn fst(mut self) -> Option<&'a T> { self.next() } } fn main() { let s = String::from("a"); let r: <Z as T>::O = &s; println!("{r} {:?}", [1, 2].iter().fst()); }
+
+// A type that always has a bigger one in it, or something that always leads to itself with a bigger one, has no end.
+//# endless_struct
+struct S<T>(T, Option<Box<S<(T, T)>>>); fn main() { let s = S(1, None); println!("{}", s.0); }
+//# endless_two
+struct A<T>(T, Option<Box<B<T>>>); struct B<T>(Option<Box<A<Vec<T>>>>); fn main() { let s = A(1, None); println!("{}", s.0); }
+//# endless_array
+enum E<T> { A(T), B(Box<E<[T; 2]>>) } fn n<T>(e: E<T>) -> u8 { match e { E::A(_) => 0, E::B(_) => 1 } } fn main() { println!("{}", n(E::A(5u8))); }
+//# endless_fn
+fn f<T: Copy>(t: T, n: u32) -> u32 { if n == 0 { 0 } else { f((t, t), n - 1) } } fn main() { println!("{}", f(1u8, 3)); }
+//# endless_method
+trait T { fn d(self, n: u32) -> u32; } impl<X> T for X { fn d(self, n: u32) -> u32 { if n == 0 { 0 } else { (self, 1u8).d(n - 1) } } } fn main() { println!("{}", 5u8.d(3)); }
+//# right-not_endless
+struct S<T>(T, Option<Box<S<T>>>); struct L<T>(T, Option<Box<L<u8>>>); fn main() { let s = S(1, Some(Box::new(S(2, None)))); let l = L("a", Some(Box::new(L(3, None)))); println!("{} {} {}", s.0 + s.1.unwrap().0, l.0, l.1.unwrap().0); let t = ((((((((1u8, 2), 3), 4), 5), 6), 7), 8), 9); println!("{t:?}"); }
+//# closure_needs
+fn main() { let f = |v: &mut Vec<&u8>, x: &u8| v.push(x); let mut v = vec![]; { let y = 1; f(&mut v, &y); } println!("{:?}", v); }
+//# closure_needs_forever
+fn st(t: &'static str) -> &'static str { t } fn main() { let f = |x: &str| st(x); let r; { let y = String::from("a"); r = f(&y); } println!("{}", r); }
+//# closure_needs_cell
+use std::cell::RefCell; fn main() { let v: RefCell<Vec<&u8>> = RefCell::new(vec![]); let f = |x| v.borrow_mut().push(x); { let y = 1; f(&y); } println!("{:?}", v); }
+//# impl_types_exist
+trait T { type O; } impl<'a, 'b> T for (&'a u8, &'b u8) { type O = &'a &'b u8; }
+//# impl_types_exist_struct
+trait T { type O; } struct S<'a, U: 'a>(&'a U); impl<'a, U> T for (&'a u8, U) { type O = S<'a, U>; }
+//# result_named_item
+use std::fmt::Debug;
+fn bx<T: Debug, I: Iterator<Item = T> + 'static>(i: I, p: T) -> Box<dyn Debug> { go(i, p) } fn go<I: Iterator + 'static>(_: I, p: I::Item) -> Box<dyn Debug> where I::Item: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("some text here"); r = bx((0..3).map(|_| ""), &s[..]); } println!("{r:?}"); }
+//# result_named_opaque
+use std::fmt::Debug;
+fn mk<R>(r: fn() -> R) -> impl Iterator<Item = R> + 'static { (0..3).map(move |_| r()) } fn go<I: Iterator + 'static>(_: I, p: I::Item) -> Box<dyn Debug> where I::Item: Debug { Box::new(p) }
+fn main() { let r; { let s = String::from("some text here"); r = go(mk(|| ""), &s[..]); } println!("{r:?}"); }
+//# result_opt
+use std::fmt::Debug;
+fn main() { let mut q = (0..3).filter_map(|n| if n > 0 { Some("") } else { None }).peekable(); { let s = String::from("some text here"); *q.peek_mut().unwrap() = &s[..]; } println!("{:?}", q.next()); }
+//# right-result
+fn bx<T, I: Iterator<Item = T> + 'static>(i: I) -> Box<dyn Iterator<Item = T>> { Box::new(i.peekable()) }
+fn al<'a, T, R>(x: &'a [T], f: impl Fn(&'a T) -> R + 'a) -> impl Iterator<Item = R> + 'a { x.iter().map(f) }
+fn it<T: Default + 'static>() -> Box<dyn Iterator<Item = T>> { bx((0..2).map(|_| T::default())) }
+fn main() {
+    println!("{:?} {:?} {:?}", it::<u8>().collect::<Vec<_>>(), al(&[1, 2], |x| x + 1).collect::<Vec<_>>(), bx((0..2).map(|_| "x")).collect::<Vec<_>>());
+    let s = String::from("some"); let mut q = (0..3).map(|_| "").peekable(); *q.peek_mut().unwrap() = &s[..]; println!("{:?} {}", q.next(), [1, 2].iter().map(|_| "x").fold(&s[..], |a, b| if a.len() > b.len() { a } else { b }));
+}
+//# right-same_question
+use std::ops::Add;
+#[derive(Debug)] struct Mat<T>(Vec<T>);
+impl<'a, T> Add<&'a Mat<T>> for &'a Mat<T> where for<'x> &'x T: Add<&'x T, Output = T> { type Output = Mat<T>; fn add(self, o: &'a Mat<T>) -> Mat<T> { Mat(self.0.iter().zip(&o.0).map(|(a, b)| a + b).collect()) } }
+fn twice<T>(a: &Mat<T>) -> Mat<T> where for<'x> &'x T: Add<&'x T, Output = T> { a + a }
+fn main() { println!("{:?} {:?}", twice(&Mat(vec![1, 2])), twice(&Mat(vec![Mat(vec![1.5])]))); }

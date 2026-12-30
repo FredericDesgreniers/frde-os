@@ -65,22 +65,60 @@ pub struct Found {
     pub needs: Vec<(Ty, Ty)>,
     /// It returns something borrowed from itself, so it can only be called once.
     pub once: bool,
+    /// Which of the lifetimes that aren't in what it holds are the same for each call, because what it takes doesn't tell them.
+    /// They're part of its type, behind those of what it holds. Else someone else could see something else in what it returns.
+    pub fixed: Vec<usize>,
+    /// Which one is another one, that is in what it takes: the second is the first.
+    pub same: Vec<(usize, usize)>,
 }
 impl Closed {
     /// Whether this is a lifetime in what it takes or returns.
     fn own(&self, t: Ty) -> bool {
         matches!(*t, Kind::Param(i, _) if i != u32::MAX && i >= LIVES + self.lives as u32)
     }
+    /// One of those.
+    fn named(&self, i: usize) -> Ty {
+        mk(Kind::Param(LIVES + (self.lives + i) as u32, kw::Under))
+    }
+    /// Its body was looked at.
+    pub fn set(&self, mut f: Found) {
+        let named = |i: usize| self.named(i);
+        let takes = |t: Ty| self.params.iter().any(|p| p.tells(&|l| l == t));
+        let at = |t: Ty| if let Kind::Param(i, _) = *t { (i - LIVES) as usize - self.lives } else { unreachable!() };
+        let mut open = vec![];
+        f.ret.untold(&self.params, &mut |l| open.push(l));
+        for i in (0..f.all - self.lives).filter(|i| open.contains(&named(*i))) {
+            // All that is known of it can be that others last as long. Then it can just as well be one of those that it takes.
+            let about: Vec<&(Ty, Ty)> = f.needs.iter().filter(|e| is_in(named(i), &[e.0, e.1])).collect();
+            match about.iter().find(|e| self.own(e.0) && takes(e.0)) {
+                Some(e) if about.iter().all(|e| e.1 == named(i) && e.0 != e.1) => f.same.push((at(e.0), i)),
+                _ => f.fixed.push(i),
+            }
+        }
+        let _ = self.found.set(f);
+    }
+    /// All its lifetimes, where these are in its type. For those that can be others for each call, `new` says which.
+    fn lives_for(&self, args: Tys, mut new: impl FnMut(usize) -> Ty) -> Vec<Ty> {
+        let mut all: Vec<Ty> = args.iter().take(self.types + self.lives).copied().collect();
+        let Some(f) = self.found.get() else { return all };
+        all.extend((0..f.all - self.lives).map(|i| match f.fixed.iter().position(|x| *x == i) {
+            Some(n) => args.get(self.types + self.lives + n).copied().unwrap_or(mk(Kind::At(Life::Forever))),
+            None => new(i),
+        }));
+        let own = self.types + self.lives;
+        f.same.iter().for_each(|(a, b)| all[own + b] = all[own + a]);
+        all
+    }
 }
 impl Found {
     /// All that this says is that something it takes is what it returns.
-    fn returned(&self, c: &Closed, (a, b): &(Ty, Ty)) -> bool {
-        let ret = |t: Ty| {
-            let mut is = false;
-            self.ret.walk(&mut |u| is |= u == t);
-            is
-        };
-        c.own(*a) && c.own(*b) && ret(*b) && !ret(*a) && self.needs.iter().filter(|e| e.1 == *b || e.0 == *b).count() == 1
+    fn is_same(&self, c: &Closed, e: &(Ty, Ty)) -> bool {
+        self.same.iter().any(|(a, b)| *e == (c.named(*a), c.named(*b)))
+    }
+    /// Whether something else is asked of this one.
+    fn tied(&self, c: &Closed, i: usize) -> bool {
+        let is: Vec<Ty> = std::iter::once(i).chain(self.same.iter().filter(|x| x.0 == i).map(|x| x.1)).map(|i| c.named(i)).collect();
+        self.needs.iter().any(|e| is.iter().any(|l| is_in(*l, &[e.0, e.1])) && !self.is_same(c, e))
     }
 }
 pub static CLOSED: Memo<u32, &'static Closed> = Memo::new();
@@ -113,6 +151,18 @@ fn put_pred(p: Pred, args: &[Ty], n: usize) -> Pred {
 }
 fn pairs(l: &[Ty]) -> impl Iterator<Item = (Ty, Ty)> + '_ {
     l.chunks(2).map(|w| (w[0], w[1]))
+}
+/// Whether something is said here of this type.
+fn about(p: Pred, is: &dyn Fn(Ty) -> bool) -> bool {
+    let mut found = false;
+    p.parts().iter().for_each(|t| t.walk(&mut |t| found |= is(t)));
+    found
+}
+impl Func {
+    /// What it says of the `impl Trait` with this number, for these arguments.
+    fn hidden(&self, n: u32, args: Tys) -> Vec<Pred> {
+        self.hides[n as usize].preds.iter().map(|p| put_pred(*p, args, self.contract.bounds.types)).collect()
+    }
 }
 /// How many of the parts of this exist: what it's for and, for a call, what is returned. The type of a trait is only named.
 fn exist_of(names: &dyn Names, p: Pred) -> usize {
@@ -262,7 +312,7 @@ impl<'a> Look<'a> {
         known.into_iter().for_each(|(a, l)| self.know(a, l));
         // Shown by who uses it, and so is that these types exist.
         for (t, l) in &b.outlives {
-            self.know(t.put(all, b.types), l.put(all, b.types));
+            self.know_as(t.put(all, b.types), l.put(all, b.types), !self.only_called(b, *t));
         }
         for t in &c.exist {
             self.assume_exists(t.put(all, b.types), true);
@@ -282,11 +332,31 @@ impl<'a> Look<'a> {
             self.prove(p);
         }
         for (t, l) in &b.outlives {
-            self.lasts(t.put(all, b.types), l.put(all, b.types));
+            self.lasts_as(t.put(all, b.types), l.put(all, b.types), !self.only_called(b, *t));
         }
         for t in &c.exist {
             self.exists(t.put(all, b.types));
         }
+    }
+    /// Whether all that is said of this type is that it can be called.
+    fn only_called(&self, b: &Bounds, me: Ty) -> bool {
+        let is = |t: u32| matches!(self.names.trait_(t).is, Known::Call(_));
+        matches!(*me, Kind::Param(..)) && b.preds.iter().any(|p| matches!(p, Pred::Trait(t, w) if is(*t) && w[0] == me)) && self.all_named(&b.preds, me, false)
+    }
+    /// Whether all that the traits of this type give is named where they're said: `F: Fn() -> T + 'static` says nothing of `T`,
+    /// because nobody takes how long that lasts from `F`.
+    fn all_named(&self, said: &[Pred], me: Ty, any: bool) -> bool {
+        said.iter().all(|p| match p {
+            Pred::Trait(t, w) if about(*p, &|t| t == me) => self.gives(*t, &mut |u, name| {
+                any && w[0] == me && w.len() == 1 && said.iter().any(|p| matches!(p, Pred::Proj(v, n, x, _) if *v == u && *n == name && x[0] == me && x.len() == 1))
+            }),
+            _ => true,
+        })
+    }
+    /// Whether this is so for all types of a trait and those that it needs. What a call returns is always named.
+    fn gives(&self, t: u32, is: &mut dyn FnMut(u32, Sym) -> bool) -> bool {
+        let tr = self.names.trait_(t);
+        matches!(tr.is, Known::Call(_)) || tr.types.iter().all(|a| is(t, a.name)) && tr.supers.iter().all(|p| if let Pred::Trait(u, _) = p { self.gives(*u, is) } else { true })
     }
     /// One more thing that is known, with what follows from it. In which order they come doesn't matter: of two reasons for the
     /// same, the one counts that asks for less.
@@ -395,7 +465,7 @@ impl<'a> Look<'a> {
         if !t.has(LIFE | PARAM) {
             return;
         }
-        let mut lasts = |a: Ty, l: Ty, f: &mut dyn FnMut(Exists)| if !a.loose() && !l.loose() { f(Exists::Lasts(a, l)) };
+        let lasts = |a: Ty, l: Ty, f: &mut dyn FnMut(Exists)| if !a.loose() && !l.loose() { f(Exists::Lasts(a, l)) };
         match *t {
             Kind::In(l, r) if exist => match *r {
                 Kind::Ref(_, x) => lasts(x, l, f),
@@ -407,7 +477,9 @@ impl<'a> Look<'a> {
                 for (t, l) in &b.outlives {
                     lasts(t.put(args, b.types), l.put(args, b.types), f);
                 }
-                b.preds.iter().map(|p| put_pred(*p, args, b.types)).filter(|p| !p.loose()).for_each(|p| f(Exists::Has(p)));
+                if !args.iter().any(|t| t.loose()) {
+                    b.preds.iter().for_each(|p| f(Exists::Has(put_pred(*p, args, b.types))));
+                }
             }
             Kind::Proj(tr, name, args) => {
                 self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, f));
@@ -442,25 +514,34 @@ impl<'a> Look<'a> {
     }
     /// All in this type lasts at least as long as that lifetime.
     pub fn know(&mut self, t: Ty, l: Ty) {
+        self.know_as(t, l, false);
+    }
+    /// With `given`, also all that its traits give: if that was shown too, and more is named of it than only the type.
+    fn know_as(&mut self, t: Ty, l: Ty, given: bool) {
         let t = self.norm(t);
         let l = self.rules.life(l);
         // That something for any lifetimes lasts says nothing of what it's worked out from.
         let t = t.at_depth(0, &mut |t, _| (matches!(*t, Kind::Proj(..) | Kind::Opaque(..)) && t.loose()).then(Ty::unit));
-        for n in self.names_in(t) {
+        for n in self.names_in(t, given) {
             let world = self.world;
             self.rules.know(n, l, world);
         }
     }
-    /// It has to last at least as long as that.
+    /// It has to last at least as long as that, and so does all that its traits give: `T: 'a` says the same of `T::Item`. What a
+    /// closure returns can be that, and isn't in what it holds.
     pub fn lasts(&mut self, t: Ty, l: Ty) {
+        self.lasts_as(t, l, true);
+    }
+    /// The same for just a value of it. That's enough where nobody can ask what its traits give without saying so.
+    fn value_lasts(&mut self, t: Ty, l: Ty) {
+        self.lasts_as(t, l, false);
+    }
+    fn lasts_as(&mut self, t: Ty, l: Ty, given: bool) {
         // For any at all is forever.
         let l = if l.has(FOR) { 0 } else { self.rules.life(l) };
         let t = self.norm(t);
-        self.lasts_n(t, l);
-    }
-    fn lasts_n(&mut self, t: Ty, l: u32) {
         let at = self.at;
-        for p in self.parts_that_last(t) {
+        for p in self.parts_that_last(t, given) {
             match *p {
                 Kind::Proj(..) | Kind::Opaque(..) if self.open(p) => {
                     let said = self.said_to_last(p);
@@ -474,36 +555,57 @@ impl<'a> Look<'a> {
             }
         }
     }
-    /// The lifetimes and names in a type, all of which have to last for it to last.
-    fn parts_that_last(&self, t: Ty) -> Vec<Ty> {
-        fn look(names: &dyn Names, t: Ty, out: &mut Vec<Ty>) {
+    /// The lifetimes and names in a type, all of which have to last for it to last. With `given`, also those in what its traits give.
+    fn parts_that_last(&self, t: Ty, given: bool) -> Vec<Ty> {
+        fn look(me: &Look, t: Ty, given: bool, out: &mut Vec<Ty>) {
+            let names = me.names;
             if !matters(names, t) && !t.is_life() {
                 return;
             }
             match *t {
                 Kind::At(Life::Any(..)) | Kind::Param(u32::MAX, _) => {}
                 // One for any lifetimes, in a `for<..>` in here, has no name of its own. It lasts if all does that it's worked out from.
-                Kind::Proj(..) | Kind::Opaque(..) if t.loose() => t.parts().iter().for_each(|t| look(names, *t, out)),
+                Kind::Proj(..) | Kind::Opaque(..) if t.loose() => t.parts().iter().for_each(|t| look(me, *t, given, out)),
                 Kind::At(_) | Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) => {
-                    if !out.contains(&t) {
-                        out.push(t);
+                    if out.contains(&t) {
+                        return;
+                    }
+                    out.push(t);
+                    if given && !t.is_life() {
+                        // Of what is named, nobody has shown yet how long it lasts.
+                        let hides = if let Kind::Opaque(f, n, args) = *t { me.names.func(f).hidden(n, args) } else { vec![] };
+                        me.env.iter().map(|f| f.is).chain(hides).for_each(|p| match p {
+                            Pred::Proj(_, _, w, ret) if w[0] == t => look(me, ret, given, out),
+                            _ => {}
+                        });
                     }
                 }
                 // How many there are is only a number.
-                Kind::Array(x, _) => look(names, x, out),
+                Kind::Array(x, _) => look(me, x, given, out),
                 Kind::Closure(c, args) => {
                     let c = closed(c);
-                    c.held.iter().for_each(|h| look(names, h.put(args, c.types), out));
+                    c.held.iter().for_each(|h| look(me, h.put(args, c.types), given, out));
+                    if let (Some(f), true) = (c.found.get(), given) {
+                        // What it takes is for whoever calls it to say.
+                        look(me, f.ret.put(&c.lives_for(args, |_| mk(Kind::At(Life::Forever))), c.types), given, out);
+                    }
                 }
-                _ => t.parts().iter().for_each(|t| look(names, *t, out)),
+                // There's nothing in it.
+                Kind::FnDef(..) if !given => {}
+                // What is in a struct can be what the traits of its types give, if it says which ones those have.
+                Kind::Adt(a, args) => {
+                    let b = &names.adt(a).contract.bounds;
+                    args.iter().enumerate().for_each(|(i, t)| look(me, *t, given || b.preds.iter().any(|p| about(*p, &|t| matches!(*t, Kind::Param(n, _) if n as usize == i))), out));
+                }
+                _ => t.parts().iter().for_each(|t| look(me, *t, given, out)),
             }
         }
         let mut out = vec![];
-        look(self.names, t, &mut out);
+        look(self, t, given, &mut out);
         out
     }
-    fn names_in(&mut self, t: Ty) -> Vec<u32> {
-        self.parts_that_last(t).into_iter().map(|p| self.number(p)).collect()
+    fn names_in(&mut self, t: Ty, given: bool) -> Vec<u32> {
+        self.parts_that_last(t, given).into_iter().map(|p| self.number(p)).collect()
     }
     /// Whether something in it is still to be found out.
     fn open(&self, t: Ty) -> bool {
@@ -535,7 +637,7 @@ impl<'a> Look<'a> {
     fn worked_out_from(&mut self, t: Ty) -> Option<Vec<u32>> {
         match *t {
             Kind::Proj(tr, ..) if matches!(self.names.trait_(tr).is, Known::Call(_)) => None,
-            _ => Some(t.parts().iter().flat_map(|t| self.names_in(*t)).collect()),
+            _ => Some(t.parts().iter().flat_map(|t| self.names_in(*t, true)).collect()),
         }
     }
     /// How long the trait or function says that a type lasts.
@@ -577,7 +679,7 @@ impl<'a> Look<'a> {
                 }
                 Kind::Closure(c, args) => {
                     let c = closed(c);
-                    c.held.iter().for_each(|h| look(names, r, h.put(args, c.types), out));
+                    c.held.iter().map(|h| h.put(args, c.types)).chain(args[c.types..].iter().skip(c.lives).copied()).for_each(|h| look(names, r, h, out));
                 }
                 _ if matters(names, t) => t.parts().iter().for_each(|t| look(names, r, *t, out)),
                 _ => {}
@@ -669,11 +771,11 @@ impl<'a> Look<'a> {
             Kind::Slice(x) => self.filled(x, depth, new).slice(),
             Kind::Array(x, n) => mk(Kind::Array(self.filled(x, depth, new), n)),
             Kind::Tuple(l) => mk(Kind::Tuple(self.filled_all(l, depth, new, 0))),
-            Kind::FnDef(f, l) => mk(Kind::FnDef(f, self.filled_all(l, depth, new, 0))),
-            Kind::Adt(_, l) | Kind::Closure(_, l) | Kind::Proj(_, _, l) | Kind::Opaque(_, _, l) => {
+            Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) | Kind::Proj(_, _, l) | Kind::Opaque(_, _, l) => {
                 let l = self.filled_all(l, depth, new, own_lives(self.names, t));
                 mk(match *t {
                     Kind::Adt(a, _) => Kind::Adt(a, l),
+                    Kind::FnDef(f, _) => Kind::FnDef(f, l),
                     Kind::Closure(c, _) => Kind::Closure(c, l),
                     Kind::Proj(tr, n, _) => Kind::Proj(tr, n, l),
                     Kind::Opaque(f, n, _) => Kind::Opaque(f, n, l),
@@ -864,8 +966,11 @@ impl<'a> Look<'a> {
                     _ => None,
                 }));
             }
+            let mut me = None;
+            h.preds.iter().for_each(|p| p.parts()[0].walk(&mut |t| if matches!(*t, Kind::Opaque(g, k, _) if Some(g) == self.hides && k as usize == i) { me = Some(t) }));
+            let named = me.is_some_and(|me| self.all_named(&h.preds, me, true));
             for l in &h.lasts {
-                self.lasts(t, l.put(args, n));
+                self.lasts_as(t, l.put(args, n), !named);
             }
         }
     }
@@ -880,8 +985,7 @@ impl<'a> Look<'a> {
                 tr.types.iter().filter(|a| a.name == name).flat_map(|a| &a.preds).map(|p| put_pred(*p, args, tr.contract.bounds.types)).collect()
             }
             Kind::Opaque(f, n, args) => {
-                let f = self.names.func(f);
-                f.hides[n as usize].preds.iter().map(|p| put_pred(*p, args, f.contract.bounds.types)).collect()
+                self.names.func(f).hidden(n, args)
             }
             Kind::In(_, d) => {
                 let Kind::Dyn(b) = *d else { return vec![] };
@@ -1115,9 +1219,10 @@ impl<'a> Look<'a> {
     fn is_far(&self, l: &[Ty]) -> bool {
         l.iter().all(|t| self.lives_in(*t).iter().all(|n| self.rules.world_of(*n) == 0))
     }
+    /// These are the types that it's called with, and not only something that fits: what it returns can say the same.
     fn takes(&mut self, given: Ty, params: &[Ty]) {
         match *given {
-            Kind::Tuple(l) if l.len() == params.len() => l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, CO)),
+            Kind::Tuple(l) if l.len() == params.len() => l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, SAME)),
             _ => self.never("this isn't what it can be called with".into()),
         }
     }
@@ -1142,8 +1247,7 @@ impl<'a> Look<'a> {
                 if often && f.once {
                     self.never("this closure returns something borrowed from itself, so it can only be called once".into());
                 }
-                let mut all = args.to_vec();
-                all.extend((c.lives..f.all).map(|_| self.fresh()));
+                let all = c.lives_for(args, |_| self.fresh());
                 for (a, b) in &f.needs {
                     self.lasts(a.put(&all, c.types), b.put(&all, c.types));
                 }
@@ -1185,11 +1289,15 @@ impl<'a> Look<'a> {
     pub fn call_fn(&mut self, f: u32, args: Tys, said: Option<&Said>) -> (Vec<Ty>, Ty) {
         let it = self.names.func(f);
         let b = &it.contract.bounds;
-        let mut all = args.to_vec();
-        all.extend(b.lives.iter().map(|_| self.fresh()));
+        let (types, kept) = args.split_at(b.types);
+        let mut all = types.to_vec();
+        all.extend((0..b.lives.len()).map(|_| self.fresh()));
+        if !kept.is_empty() {
+            fixed(it).zip(kept).for_each(|(n, l)| all[b.types + n] = *l);
+        }
         self.is_written(&all, b.types, it.me, said);
         // Also those that it only has in it.
-        args.iter().for_each(|t| self.exists(*t));
+        types.iter().for_each(|t| self.exists(*t));
         self.call_with(it, &all)
     }
     pub fn call_with(&mut self, it: &Func, all: &[Ty]) -> (Vec<Ty>, Ty) {
@@ -1263,7 +1371,7 @@ impl<'a> Look<'a> {
     /// Whether this asks for something of a lifetime that can be any in a type.
     fn keeps(&self, t: Ty) -> bool {
         let any = |t: Ty| self.lives_in(t).iter().any(|n| self.rules.is(*n) == Is::All && self.kept.contains(&self.rules.world_of(*n)));
-        !self.kept.is_empty() && any(t) && self.needed(&[t], 0).into_iter().any(|(a, l)| !self.parts_that_last(a).is_empty() && (any(a) || any(l)))
+        !self.kept.is_empty() && any(t) && self.needed(&[t], 0).into_iter().any(|(a, l)| !self.parts_that_last(a, false).is_empty() && (any(a) || any(l)))
     }
     /// A type as the rest of the compiler knows it: without lifetimes, and with all types of traits worked out, also those that are
     /// kept here as they're written.
@@ -1387,7 +1495,8 @@ impl<'a> Look<'a> {
             (Kind::Array(x, _), Kind::Slice(y)) => self.relate(x, y, how),
             (_, Kind::In(l, d)) if matches!(*d, Kind::Dyn(_)) => {
                 let Kind::Dyn(bounds) = *d else { return };
-                self.lasts(a, l);
+                // All that its traits give is in the `dyn` too.
+                self.value_lasts(a, l);
                 // From now on, what it says is all that is known, so all of that has to be so.
                 bounds.iter().flat_map(|b| self.says(b, a)).collect::<Vec<_>>().into_iter().for_each(|p| self.prove(p));
             }
@@ -1461,46 +1570,22 @@ impl<'a> Look<'a> {
             Kind::FnDef(f, args) => {
                 let it = self.names.func(f);
                 let b = &it.contract.bounds;
-                let mut all = args.to_vec();
+                let (types, kept) = args.split_at(b.types);
                 // Only what it's given can come with any lifetime.
-                for n in 0..b.lives.len() {
-                    let l = mk(Kind::Param(LIVES + n as u32, b.lives[n]));
-                    all.push(if is_in(l, it.params) { any(n) } else { self.fresh() });
-                }
+                let mut all = types.to_vec();
+                all.extend((0..b.lives.len()).map(any));
+                fixed(it).zip(kept).for_each(|(n, l)| all[b.types + n] = *l);
                 Some((put_deep(it.params, &all, b.types)?, put_deep(&[it.ret], &all, b.types)?[0]))
             }
             Kind::Closure(c, args) => {
                 let c = closed(c);
                 let f = c.found.get()?;
                 // Only what the closure doesn't tie to anything else can be any lifetime.
-                let mut new: Vec<Option<Ty>> = vec![None; f.all - c.lives];
-                let mut returned = vec![];
-                for (a, b) in &f.needs {
-                    let at = |t: Ty| if let Kind::Param(i, _) = *t { (i - LIVES) as usize - c.lives } else { 0 };
-                    if f.returned(c, &(*a, *b)) {
-                        returned.push((at(*a), at(*b)));
-                        continue;
-                    }
-                    for t in [*a, *b] {
-                        t.walk(&mut |t| if c.own(t) {
-                            new[at(t)] = Some(self.fresh());
-                        });
-                    }
-                }
                 let mut n = 0;
-                for i in 0..new.len() {
-                    if new[i].is_none() && is_in(mk(Kind::Param(LIVES + (c.lives + i) as u32, kw::Under)), &c.params) {
-                        new[i] = Some(any(n));
-                        n += 1;
-                    }
-                }
-                for (a, b) in returned {
-                    new[b] = new[a];
-                }
-                for t in &mut new {
-                    t.get_or_insert_with(|| self.fresh());
-                }
-                let all: Vec<Ty> = args.iter().copied().chain(new.into_iter().flatten()).collect();
+                let all = c.lives_for(args, |i| if f.tied(c, i) { self.fresh() } else {
+                    n += 1;
+                    any(n - 1)
+                });
                 Some((put_deep(&c.params, &all, c.types)?, put_deep(&[f.ret], &all, c.types)?[0]))
             }
             _ => {
@@ -1515,7 +1600,7 @@ impl<'a> Look<'a> {
     pub fn ties(&self, t: Ty) -> bool {
         let Kind::Closure(c, _) = *t else { return false };
         let c = closed(c);
-        c.found.get().is_some_and(|f| f.needs.iter().any(|e| c.own(e.0) && c.own(e.1) && !f.returned(c, e)))
+        c.found.get().is_some_and(|f| f.needs.iter().any(|e| c.own(e.0) && c.own(e.1) && !f.is_same(c, e)))
     }
     /// Something that can be called becomes a pointer to it, that says with which lifetimes.
     pub fn point(&mut self, t: Ty, to: Ty) {
@@ -1661,11 +1746,21 @@ fn is_in(l: Ty, all: &[Ty]) -> bool {
     all.iter().for_each(|t| t.walk(&mut |t| found |= t == l));
     found
 }
+/// The lifetimes in what a function returns that what it takes doesn't tell. They're part of its type, as for a closure.
+pub fn fixed(f: &'static Func) -> impl Iterator<Item = usize> {
+    let mut all = vec![];
+    f.ret.untold(f.params, &mut |l| if let Kind::Param(i, _) = *l { all.push((i - LIVES) as usize) });
+    (0..f.contract.bounds.lives.len()).filter(move |n| all.contains(n))
+}
 /// How many lifetimes a type has in its own list.
 fn own_lives(names: &dyn Names, t: Ty) -> usize {
     match *t {
         Kind::Adt(a, _) => names.adt(a).contract.bounds.lives.len(),
-        Kind::Closure(c, _) => closed(c).lives,
+        Kind::Closure(c, _) => {
+            let c = closed(c);
+            c.lives + c.found.get().map_or(0, |f| f.fixed.len())
+        }
+        Kind::FnDef(f, _) => fixed(names.func(f)).count(),
         Kind::Proj(tr, n, _) => {
             let tr = names.trait_(tr);
             tr.contract.bounds.lives.len() + tr.types.iter().find(|a| a.name == n).map_or(0, |a| a.lives)
