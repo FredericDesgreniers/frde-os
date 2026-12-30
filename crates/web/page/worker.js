@@ -171,6 +171,8 @@ const SPARE = 60;
  * @param programs What `crates/ui/src/quad.frde` has for it: the programs, how wide a sheet of masks is, and the longest side of a picture.
  */
 function graphics(gl, programs) {
+  // Without one of these it can't add up what covers a pixel.
+  if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) throw new Error("The graphics processor can't draw maps");
   if (gl.getParameter(gl.MAX_TEXTURE_SIZE) < programs.longest) throw new Error("The graphics processor has no room for a large screen");
   function program(vertex, fragment) {
     const p = gl.createProgram();
@@ -187,7 +189,8 @@ function graphics(gl, programs) {
     }
     return { p, at: (name) => gl.getUniformLocation(p, name) };
   }
-  const colour = program(programs.place, programs.colour), smooth = program(programs.all, programs.smooth);
+  const colour = program(programs.place, programs.colour), smooth = program(programs.all, programs.smooth), cover = program(programs.place, programs.cover);
+  const coverSize = cover.at("size");
   const [size, area, cell, way] = [colour.at("size"), smooth.at("area"), smooth.at("cell"), smooth.at("way")];
   gl.useProgram(colour.p);
   ["other", "kept", "once"].forEach((name, i) => gl.uniform1i(colour.at(name), i));
@@ -220,13 +223,13 @@ function graphics(gl, programs) {
   /** The pictures by their number, and those that wait for another use. */
   const all = new Map();
   let spare = [], count = 0;
-  function make(w, h) {
-    const i = spare.findIndex((s) => s.w === w && s.h === h);
+  function make(w, h, format = gl.RGBA8) {
+    const i = spare.findIndex((s) => s.w === w && s.h === h && s.format === format);
     if (i >= 0) return spare.splice(i, 1)[0];
-    const t = texture(gl.RGBA8, w, h), on = gl.createFramebuffer();
+    const t = texture(format, w, h), on = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, on);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-    return { t, on, w, h, since: 0 };
+    return { t, on, w, h, format, since: 0 };
   }
   function free(one) {
     one.since = count;
@@ -267,11 +270,19 @@ function graphics(gl, programs) {
     return other;
   }
 
+  /** The quads from here on, one for each time that a corner is drawn. */
+  const quadsFrom = (first) => {
+    for (let k = 0; k < 4; k++) gl.vertexAttribIPointer(k, 4, gl.INT, 64, first * 64 + k * 16);
+  };
+
   return (/** @type {Int32Array} */ orders, numbers, bytes, w, h) => {
     count++;
     const old = all.get(0);
     if (old?.w !== w || old.h !== h) {
       if (old) drop(old);
+      // While someone pulls at the window, each size comes once, and those before would fill the memory.
+      spare.forEach(drop);
+      spare = [];
       all.set(0, make(w, h));
       gl.canvas.width = w;
       gl.canvas.height = h;
@@ -286,7 +297,7 @@ function graphics(gl, programs) {
           gl.enable(gl.BLEND);
           gl.uniform2f(size, target.w, target.h);
           gl.bindTexture(gl.TEXTURE_2D, from ? all.get(from).t : nothing);
-          for (let k = 0; k < 4; k++) gl.vertexAttribIPointer(k, 4, gl.INT, 64, first * 64 + k * 16);
+          quadsFrom(first);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, many);
           break;
         }
@@ -326,6 +337,22 @@ function graphics(gl, programs) {
         case 6: { // BLUR
           const [id, from, x, y, w, h, n] = next(7);
           all.set(id, blur(all.get(from), x, y, w, h, n));
+          break;
+        }
+        case 7: { // COVER
+          const [id, w, h, first, many] = next(5), one = make(w, h, gl.RGBA16F);
+          all.set(id, one);
+          on(one);
+          gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
+          gl.useProgram(cover.p);
+          gl.uniform2f(coverSize, w, h);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.ONE, gl.ONE);
+          gl.bindTexture(gl.TEXTURE_2D, nothing);
+          quadsFrom(first);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, many);
+          gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+          gl.useProgram(colour.p);
           break;
         }
       }

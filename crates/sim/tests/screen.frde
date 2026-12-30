@@ -3,7 +3,7 @@ use fos_harness::*;
 use fos_json::json;
 use fos_shell::*;
 use fos_sim::{disk::SimDisk, graphics::Graphics, model, rounds::{all_rounds, least, rounds}, Rng};
-use fos_ui::{gpu::Gpu, *};
+use fos_ui::{gpu::{self, Gpu}, *};
 use std::collections::BTreeMap;
 
 const W: i32 = 1280;
@@ -4971,7 +4971,9 @@ fn hostile_tiles(seeds: std::ops::Range<u64>) {
     let state = State::default();
     let area = Rect::new(20, 30, 260, 200);
     let mut fonts = Fonts::new();
-    let mut taken = 0;
+    // Some are on a graphics processor too, which refuses shapes that are outside of its picture.
+    let (gpu, mut graphics) = (Gpu::new(), Graphics::default());
+    let (mut taken, mut covers) = (0, 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let center = [rng.below(180) as f64 - 90.0, rng.below(360) as f64 - 180.0];
@@ -4983,6 +4985,17 @@ fn hostile_tiles(seeds: std::ops::Range<u64>) {
             scene.draw(&mut Canvas::new(&mut px, 300, 260, 300), &mut fonts, area, 0);
             for (i, p) in px.iter().enumerate() {
                 assert!(area.contains(i as i32 % 300, i as i32 / 300) || *p == 0xdead_beef, "seed {seed}: drew outside of the map");
+            }
+            if seed % 3 == 0 {
+                let mut c = Canvas::on_gpu(&gpu, 300, 260, 1);
+                c.fill(c.size, 0xad_beef);
+                scene.draw(&mut c, &mut fonts, area, 0);
+                gpu.work(|list| {
+                    covers += list.quads.as_chunks::<{ gpu::QUAD }>().0.iter().filter(|q| q[8] == gpu::kind::INK).count();
+                    graphics.paint(list, 300, 260);
+                });
+                let out = graphics.screen().iter().enumerate().find(|(i, p)| !area.contains(*i as i32 % 300, *i as i32 / 300) && **p & 0xff_ffff != 0xad_beef);
+                assert!(out.is_none() && graphics.has() < 12, "seed {seed}: {out:?} is outside of the map, and there are {} pictures", graphics.has());
             }
             while let Some(id) = fonts.maps().wanted() {
                 let from = rng.below(good.len() as u64 - 900) as usize;
@@ -5006,7 +5019,7 @@ fn hostile_tiles(seeds: std::ops::Range<u64>) {
             fonts.maps().pass(rng.below(3000));
         }
     }
-    assert!(taken > 100, "only {taken} made a difference");
+    assert!(taken > 100 && covers > 20, "only {taken} made a difference, and {covers} were drawn by a graphics processor");
 }
 #[test] fn hostile_tiles_a() { hostile_tiles(0..250) }
 #[test] fn hostile_tiles_b() { hostile_tiles(250..500) }

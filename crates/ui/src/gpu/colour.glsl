@@ -166,6 +166,22 @@ void main() {
       colour = blend(blurred(p, false), colour, a);
       a = 256;
       break;
+    case INK: {
+      vec4 on = abs(texelFetch(other, p - shape.xy, 0));
+      ivec4 strong = ivec4(look.y, look.z, look.w, more.x) >> 24 & 255, cover = ivec4(min(on, 1.0) * 256.0 + 0.5) * (strong + (strong >> 7)) + 128 >> 8;
+      int inks[4] = int[4](look.y, look.z, look.w, more.x);
+      // What is left of the colour below, and what comes over it.
+      float left = 1.0;
+      vec3 over = vec3(0);
+      for (int i = 0; i < 4; i++) {
+        float part = float(cover[i]) / 256.0;
+        over = over * (1.0 - part) + vec3(parts(inks[i])) * part;
+        left *= 1.0 - part;
+      }
+      if (left >= 1.0) discard;
+      result = vec4(over / 255.0 / (1.0 - left), 1.0 - left);
+      return;
+    }
     case WALL:
       colour = wall(p);
       a = 256;

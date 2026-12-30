@@ -515,7 +515,7 @@ pub fn run(landing: bool) {
             let _turn = its;
             match lang::system(landing) {
                 Ok(()) => {
-                    println!("ok     the kernel builds, and the web page runs");
+                    println!("ok     the kernel builds, and the web page runs and draws in Chrome");
                     true
                 }
                 Err(why) => {

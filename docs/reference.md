@@ -162,15 +162,17 @@ publishes `main`, and needs the right to push to the website.
 - What is at the bottom glides along with that keyboard and ends close above it, and an input that
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
-- The page and `worker.js` have no automatic test. `./os check` only finds names in them that
-  don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
-  The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`), but not the programs that run
-  on a real one (`crates/ui/src/gpu/`). Whoever changes those has to compare them with the pixels in a browser.
+- `./os check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
+  drawing in `worker.js` has an automatic test. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+- The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`). The programs that run on a
+  real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./os check`, which compares them with the pixels
+  (`crates/web/tests/draws.mjs`). It takes about 10 seconds, only when one of them changed, and needs `google-chrome`, or another one that `CHROME` names.
+  Chrome does there what a graphics processor would, so what only goes wrong on a certain one isn't found.
 
 ## Test it
 
 ```sh
-./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
+./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 67 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
@@ -286,7 +288,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - `xtask` uses some layers too. `os` gives rustc a copy of them in `target/rust`, with names that it knows. So
   a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
-  the compiler makes itself again to the last byte, and runs what goes into the web page once in Node. That takes `node`. rustc
+  the compiler makes itself again to the last byte, and runs what goes into the web page once in Node and in Chrome. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
 - `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
@@ -434,7 +436,8 @@ The page fills the screen, and the agent is a layer on top of it.
 
 On our own kernel, everything is drawn by the processor. In a browser with WebGL 2, the graphics processor does it:
 the machine sends it a list of what to colour in (`crates/ui/src/gpu.frde`), and `worker.js` carries that out. Colours may
-differ a little, at most 6 of 255 in the tests. The ground of a map is still drawn by the processor, so moving one costs nearly as much as before.
+differ a little, at most 6 of 255 in the tests. For the ground of a map, the machine only sends the outlines, and the graphics processor adds up what they
+cover (`order::COVER`). When a map moves, only the strip that comes into sight is drawn.
 A browser that has no WebGL 2, or only a slow one, gets pixels as our kernel does. When the graphics processor loses what
 it had, all of it is drawn again, and if it isn't back in 5 seconds, the page starts the machine again without it.
 
