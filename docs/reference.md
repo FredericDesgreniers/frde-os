@@ -183,11 +183,13 @@ probably does others. `./os land` and `./os check --all` do all of them, and so 
 a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
 asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+
 Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test
 keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
 when all of these had the same numbers. Code that only moved is the same. What can't be known runs: a test that never
-passed or was stopped, one that asks for its rounds and only passed with another tenth of them, one that has to panic, and all tests of a program that always runs or that measures something.
+passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
+them, and all tests of a program that always runs or that measures something.
 
 `./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
 a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
