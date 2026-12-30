@@ -1,6 +1,6 @@
 //! Interactive apps, as the rest of the system sees them. An app is code in a small language, a subset of
 //! JavaScript, that a view runs on the machine itself: no model is involved
-//! while someone uses it. `run` has the language, and runs it in a space of its own.
+//! while someone uses it. `run` has the language. It's in a [`Space`], away from the system, and this only talks to it.
 //!
 //! An app is made of a few well-known names. It needs `view`, or `actions` or
 //! `event` to be of use without a screen:
@@ -15,16 +15,17 @@
 //! An app holds nothing itself. It gets its variables and one [`Input`], and gives back the new
 //! variables and commands, so an app's state is a reduction of its inputs. Whoever asks keeps both.
 //!
-//! Owns: what goes into an app and comes out of it, and what changed between two states of it.
+//! Owns: what goes into an app and comes out of it, how that is said to the space that it runs in, and what changed between two states of it.
 //! Never: keeps the system's copy of an app's variables, carries out its commands, or runs its code.
-//! Instead: the first two go in `harness`, the last in `run`; components go in `ui`.
-//! Distrusts: everything that comes back from an app.
+//! Instead: the first two go in `harness`, the last in `run`; components go in `ui`, and what keeps a space apart in `kernel` and `web`.
+//! Distrusts: everything that comes back from a space, as if the app had taken it over.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 mod keep;
 mod size;
+mod space;
 
 use alloc::{
     format,
@@ -36,12 +37,15 @@ use fos_json::{FromJson, Map, ToJson, Value as Json};
 use fos_ui::Node;
 pub use keep::{apply, diff, fits, Change};
 pub use size::{length, size, start, Start, VALUE};
+pub use space::{bundle, script, try_out, App, Program, Ran, Space, Spaces, MAX_ACTIONS};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
 
 /// What the machine offers to a running app.
 pub trait Host {
+    /// Where to run it.
+    fn spaces(&self) -> &Spaces;
     fn now(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
     fn files(&self) -> Vec<String>;
@@ -103,6 +107,27 @@ pub enum Fault {
     Refused(String),
     /// The app's code failed. Its variables are as they were.
     Broke(String),
+    /// It isn't done yet, and nobody waits for it any longer. It can run again where that keeps nobody waiting.
+    Long(String),
+}
+
+impl Fault {
+    /// Says more about it, of the same kind.
+    pub fn say(self, more: impl FnOnce(String) -> String) -> Fault {
+        match self {
+            Fault::Refused(why) => Fault::Refused(more(why)),
+            Fault::Broke(why) => Fault::Broke(more(why)),
+            Fault::Long(why) => Fault::Long(more(why)),
+        }
+    }
+}
+/// For whoever only wants to know why.
+impl From<Fault> for String {
+    fn from(f: Fault) -> String {
+        match f {
+            Fault::Refused(why) | Fault::Broke(why) | Fault::Long(why) => why,
+        }
+    }
 }
 
 /// What an input made the app do.

@@ -1,0 +1,152 @@
+//! What a space does: it's told what to run, one thing after the other, and says what came of it. All of it is text, because
+//! only that goes from one space to another.
+use crate::{bundle, script, try_out, Host, Program};
+use fos_app::{Fault, Space};
+use fos_json::{json, Value as Json};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
+
+/// Steps that it takes about as long as a frame to do.
+const FRAME: u64 = 20_000_000;
+/// And what runs once, for someone who asked for that, may take so many times that.
+const ONCE: u64 = 25;
+
+/// What is in one space: the last program that was opened there.
+#[derive(Default)]
+pub struct Room {
+    program: Option<Program>,
+}
+impl Room {
+    /// What there is to say about this. Whoever asks knows how to read it: it's `space` in `app`.
+    pub fn serve(&mut self, what: &str, host: &dyn Host) -> String {
+        let said = match self.answer(what, host) {
+            Ok(v) => json!({"ok": v}),
+            Err(Fault::Refused(why)) => json!({"refused": why}),
+            Err(Fault::Broke(why)) => json!({"broke": why}),
+            Err(Fault::Long(why)) => json!({"long": why}),
+        };
+        // An answer without a program has a mark of its own.
+        if said["ok"] == "closed" { json!({"closed": true}).to_string() } else { said.to_string() }
+    }
+
+    fn answer(&mut self, what: &str, host: &dyn Host) -> Result<Json, Fault> {
+        let mut what: Json = fos_json::from_str(what).map_err(|e| Fault::Broke(format!("that isn't JSON: {e}")))?;
+        let mut part = |n: usize| what.get_mut(n).map_or(Json::Null, Json::take);
+        let (kind, first, second) = (part(0), part(1), part(2));
+        let text = |v: &Json| v.as_str().unwrap_or("").to_string();
+        match kind.as_str().unwrap_or("") {
+            "open" => {
+                // The old one goes first, since both may not fit.
+                self.program = None;
+                let p = Program::new(&text(&first), second.as_u64().unwrap_or(0), host).map_err(Fault::Broke)?;
+                let actions: Vec<Json> = p.actions.iter().map(|(name, about)| json!([name, about])).collect();
+                let about = json!({"room": p.room(), "ticks": p.ticks, "keys": p.keys, "hears": p.hears, "actions": actions});
+                self.program = Some(p);
+                return Ok(about);
+            }
+            "bundle" => return bundle(&text(&first), &text(&second), host).map(Json::from).map_err(Fault::Broke),
+            "script" => {
+                let ran = script(&text(&first), &Patient(host));
+                return Ok(json!({"error": ran.error, "did": {"commands": ran.commands, "printed": ran.printed}}));
+            }
+            "try" => {
+                let tried = try_out(&text(&first), &second, host);
+                return Ok(json!({"commands": tried.commands, "actions": tried.actions, "error": tried.error}));
+            }
+            _ => {}
+        }
+        let Some(p) = &self.program else { return Ok("closed".into()) };
+        Ok(match kind.as_str().unwrap_or("") {
+            "begin" => {
+                let (vars, mut did) = p.begin(&first, host).map_err(Fault::Broke)?;
+                did.vars = Some(vars);
+                did.say()
+            }
+            "every" => json!(p.every(&first, host)),
+            "run" => {
+                let input = fos_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
+                p.run(&first, &input, host)?.say()
+            }
+            "view" => fos_json::to_value(p.view(&first, host).map_err(Fault::Broke)?),
+            _ => return Err(Fault::Broke("nobody here knows what that means".into())),
+        })
+    }
+}
+
+/// For what runs only once.
+struct Patient<'a>(&'a dyn Host);
+impl Host for Patient<'_> {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read(path)
+    }
+    fn files(&self) -> Vec<String> {
+        self.0.files()
+    }
+    fn spent(&self, steps: u64) {
+        self.0.spent(steps);
+    }
+    fn more(&self, steps: u64) -> bool {
+        self.0.more(steps / ONCE)
+    }
+}
+
+/// Runs programs right here, next to everything else, for tests and tools. It counts steps instead of time, so that the same
+/// always comes out the same.
+#[derive(Default)]
+pub struct Local {
+    rooms: RefCell<HashMap<u64, Room>>,
+    /// What someone began, with the time from which on it's done if it ever is.
+    jobs: RefCell<Vec<(u64, Option<String>)>>,
+}
+/// The host of the system, as the language knows it.
+struct Next<'a>(&'a dyn fos_app::Host, u64, Cell<bool>);
+impl Host for Next<'_> {
+    fn now(&self) -> u64 {
+        self.0.now()
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read(path)
+    }
+    fn files(&self) -> Vec<String> {
+        self.0.files()
+    }
+    fn spent(&self, steps: u64) {
+        self.0.spent(steps);
+    }
+    fn more(&self, steps: u64) -> bool {
+        let more = steps < self.1;
+        self.2.set(self.2.get() || !more);
+        more
+    }
+}
+impl Space for Local {
+    fn ask(&self, who: u64, what: &str, host: &dyn fos_app::Host) -> Option<String> {
+        // Something that it runs could ask for something else.
+        let mut room = self.rooms.borrow_mut().remove(&who).unwrap_or_default();
+        let said = room.serve(what, &Next(host, FRAME, Cell::new(false)));
+        self.rooms.borrow_mut().insert(who, room);
+        Some(said)
+    }
+    fn close(&self, who: u64) {
+        self.rooms.borrow_mut().remove(&who);
+    }
+    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
+        let (mut room, mut last) = (Room::default(), String::new());
+        // Something without an end is never done, but nobody here has the time to find out.
+        let host = Next(&*host, 100 * FRAME, Cell::new(false));
+        for what in all {
+            last = room.serve(&what, &host);
+        }
+        if !host.2.get() {
+            self.jobs.borrow_mut().push((job, Some(last)));
+        }
+    }
+    fn done(&self) -> Vec<(u64, Option<String>)> {
+        self.jobs.take()
+    }
+    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+        self.jobs.borrow_mut().retain(|(job, _)| wanted(*job));
+    }
+}

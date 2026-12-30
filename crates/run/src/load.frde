@@ -6,7 +6,7 @@ use crate::{
     run::Machine,
 };
 use core::cell::RefCell;
-use fos_app::Host;
+use crate::Host;
 use frde_base::Map;
 use frde_code::{asm::Need, emit};
 use frde_fast::{Help, Means, World};

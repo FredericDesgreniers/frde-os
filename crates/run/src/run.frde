@@ -7,7 +7,7 @@ use crate::{
     lib_calls::{fixed, is_native},
     load::Code,
 };
-use fos_app::Host;
+use crate::Host;
 use std::rc::Rc;
 
 /// How many values can be on the stack: what functions were given, their variables, and what they are working on.
@@ -17,8 +17,6 @@ const ROOM: i64 = 1 << 20;
 /// A step is what a built-in function does for a value or a few dozen letters. What the code of an app does by itself is much
 /// quicker than that, so each of its words and signs only counts as a part of one.
 const PARTS: i64 = 16;
-/// More steps than anyone waits for.
-const FOREVER: u64 = 1 << 56;
 /// Bytes that an app may hold at once.
 const MAX_HELD: usize = 64 << 20;
 /// After so many new bytes, it's time to look for what can go.
@@ -33,6 +31,8 @@ pub enum Error {
     Thrown(Value, u32),
     /// Over a limit. Nothing catches this.
     Stop(String, u32),
+    /// Whoever waits for it had enough of that.
+    Long(u32),
 }
 pub type Res<T> = core::result::Result<T, Error>;
 
@@ -221,7 +221,18 @@ impl<'h> Machine<'h> {
     /// Steps for the next part of the work.
     pub fn refill(&mut self, steps: u64) {
         self.spent += self.granted - self.left();
-        (self.c.steps, self.kept, self.granted) = ((steps.min(FOREVER) as i64) * PARTS, 0, steps.min(FOREVER));
+        (self.c.steps, self.kept, self.granted) = (steps as i64 * PARTS, 0, steps);
+    }
+    /// More steps, and at least so many, unless that takes longer than whoever waits for it wants to.
+    fn more(&mut self, needed: u64) -> Res<()> {
+        if !self.host.more(self.spent + self.granted - self.left() + needed) {
+            (self.c.steps, self.kept) = (0, 0);
+            return Err(Error::Long(self.c.line));
+        }
+        let steps = needed.max(crate::STEPS);
+        self.c.steps += steps as i64 * PARTS;
+        self.granted += steps;
+        Ok(())
     }
 
     /// Everything that exists now was there before the input.
@@ -284,8 +295,7 @@ impl<'h> Machine<'h> {
     pub fn pause(&mut self, top: *mut Value) -> Res<()> {
         self.c.steps += core::mem::take(&mut self.kept);
         if self.c.steps < 0 {
-            self.c.steps = 0;
-            return self.stop("this took too long: do less work at once, or check for an endless loop");
+            self.more(0)?;
         }
         if self.held > self.clean_at || cfg!(feature = "clean") {
             self.clean(top);
@@ -377,12 +387,11 @@ impl<'h> Machine<'h> {
 
     /// Count work, so that built-ins on large values cost what they should.
     pub fn work(&mut self, n: usize) -> Res<()> {
-        let n = n as i64 * PARTS;
-        if self.c.steps + self.kept < n {
-            (self.c.steps, self.kept) = (0, 0);
-            return self.stop("this took too long: do less work at once, or check for an endless loop");
+        let parts = n as i64 * PARTS;
+        if self.c.steps + self.kept < parts {
+            self.more(n as u64)?;
         }
-        self.c.steps -= n;
+        self.c.steps -= parts;
         Ok(())
     }
 

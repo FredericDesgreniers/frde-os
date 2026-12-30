@@ -1,6 +1,7 @@
 //! The app language, checked through what apps show and keep.
-use fos_app::{apply, diff, fits, Host, Input, Press};
-use fos_run::{try_out, App};
+use fos_app::{apply, diff, fits, Input, Press};
+use fos_run::Host;
+use fos_run::App;
 use fos_ui::Node;
 use fos_json::{json, Value};
 use std::cell::Cell;
@@ -20,6 +21,16 @@ impl Host for Nothing {
     fn files(&self) -> Vec<String> {
         vec!["a.txt".into()]
     }
+    fn more(&self, steps: u64) -> bool {
+        steps < 5_000_000
+    }
+}
+
+/// What is wrong with an app, if something is.
+fn try_out(code: &str, saved: &Value, host: &dyn Host, valid: &dyn Fn(&Value) -> Result<(), String>) -> Result<(), String> {
+    let tried = fos_run::try_out(code, saved, host);
+    tried.commands.iter().chain(&tried.actions).try_for_each(valid)?;
+    tried.error.map_or(Ok(()), Err)
 }
 
 /// Run `code`, and return what it leaves in `out` as JSON.
@@ -841,6 +852,9 @@ fn timed(code: &str, much: u64) -> (u64, u64, isize) {
         fn spent(&self, steps: u64) {
             self.2.set(self.2.get() + steps);
         }
+        fn more(&self, steps: u64) -> bool {
+            steps < 5_000_000
+        }
     }
     let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0), much);
     let mut ran = Default::default();
@@ -1256,6 +1270,9 @@ impl Host for Files<'_> {
     }
     fn spent(&self, steps: u64) {
         self.1.set(self.1.get() + steps);
+    }
+    fn more(&self, steps: u64) -> bool {
+        steps < 5_000_000
     }
 }
 
