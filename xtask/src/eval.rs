@@ -809,6 +809,8 @@ fn score(name: &str, detail: bool) {
     let mut secs: Vec<f64> = runs.iter().flat_map(|(_, r)| &r.calls).map(|a| a.secs).collect();
     secs.sort_by(f64::total_cmp);
     let cost: f64 = runs.iter().flat_map(|(_, r)| &r.calls).filter_map(|a| a.cost).sum();
+    let sum = |f: fn(&Answer) -> u64| runs.iter().flat_map(|(_, r)| &r.calls).map(f).sum::<u64>();
+    let (tokens_in, kept) = (sum(|a| a.tokens_in), sum(|a| a.tokens_kept));
     let passed = runs.iter().filter(|(_, r)| r.passed).count();
     let mut out = format!(
         "{name:<40} {:>7} {:>9.1} {:>9.1} {:>6.1} {:>10.5}\n",
@@ -818,6 +820,7 @@ fn score(name: &str, detail: bool) {
         secs.len() as f64 / runs.len() as f64,
         cost / runs.len() as f64,
     );
+    out += &format!("  tokens in {tokens_in}, {:.0}% of them cached, cost ${cost:.3}\n", 100.0 * kept as f64 / tokens_in.max(1) as f64);
     for (i, t) in tasks.iter().enumerate() {
         let failed: Vec<&Run> = runs.iter().filter(|(n, r)| *n == i && !r.passed).map(|(_, r)| r).collect();
         if !failed.is_empty() {
