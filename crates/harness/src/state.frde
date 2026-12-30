@@ -201,6 +201,11 @@ const WAITING_TURN: usize = 1024 + 2 * MAX_PROMPT;
 const AROUND_TIMER: usize = 80;
 /// How much of a timer's label apps hear when it goes off.
 const LABEL_TOLD: usize = 2000;
+/// What it says of an app that someone stopped, which didn't fail.
+pub const STOPPED_BY_YOU: &str = "you stopped it";
+pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
+/// From when on the person sees that an app is still working on something.
+pub const WORKING_MS: u64 = 1000;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -466,11 +471,17 @@ impl Effect {
             EffectKind::Model { .. } => "A question to the model".into(),
             EffectKind::Power { .. } => "Turning off".into(),
             EffectKind::Update { .. } => "Asking for an update".into(),
+            EffectKind::App { name, .. } => format!("What {name} was working on"),
         }
     }
 }
 
 impl Effect {
+    /// Takes out what may repeat a file.
+    pub(crate) fn forget(&mut self) -> bool {
+        self.kind.forget()
+    }
+
     /// The turn that waits for it.
     fn waiter(&self) -> Option<u64> {
         match self.by {
@@ -1059,7 +1070,7 @@ impl State {
                 format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
             }
             Body::EffectRequested { effect, of, .. } => format!("asked to {}", wanted(effect, of)),
-            Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => {
+            Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } | Body::EffectLeft { id } => {
                 format!("{}: {}", describe(body, Some(self)), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind, &e.of)))
             }
             body => describe(body, Some(self)),
@@ -1454,6 +1465,11 @@ impl State {
                     e.state = EffectState::Waiting { not_before: *not_before };
                 }
             }
+            Body::EffectLeft { id } => {
+                if let Some(e) = self.effects.get_mut(id) {
+                    e.turn = None;
+                }
+            }
             Body::EffectFinished { id, result, .. } => self.finish(*id, result),
             Body::Rewound { time, what, back, turn, .. } => {
                 for Back { name, view, event } in back {
@@ -1491,7 +1507,10 @@ impl State {
                     self.set_file(&made, None);
                     self.asked().for_each(|t| t.forget(&made));
                 }
-                self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
+                self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| {
+                    e.hidden = true;
+                    e.forget();
+                });
             }
             Body::Erased { path } => {
                 self.erasing.remove(path);
@@ -1759,6 +1778,11 @@ impl State {
     fn finish(&mut self, id: u64, result: &EffectResult) {
         let Some(e) = self.effects.get_mut(&id) else { return };
         let what = match &e.kind {
+            // What the app did has an event of its own.
+            EffectKind::App { .. } => {
+                self.effects.remove(&id);
+                return;
+            }
             EffectKind::Send { .. } | EffectKind::Web(_) => e.what(),
             EffectKind::Update { .. } => {
                 let by = e.by.clone();
@@ -1881,10 +1905,26 @@ impl State {
         self.effects.iter().filter(move |(_, e)| wanted(e) && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 
+    /// Since when an app is working on something that takes long, or has that before it.
+    pub fn working(&self, app: &str) -> Option<u64> {
+        let its = self.effects.values().filter(|e| matches!(&e.kind, EffectKind::App { name, .. } if name == app));
+        its.map(|e| match e.state {
+            EffectState::Running { since } => since,
+            _ => self.now,
+        }).min()
+    }
+
+    /// As much of this as an app can read, and of the apps only that one.
+    pub(crate) fn frozen(&self, app: &str) -> State {
+        let views = self.views.get_key_value(app).map(|(name, v)| (name.clone(), v.clone()));
+        State { files: self.files.clone(), turns: self.turns.clone(), views: views.into_iter().collect(), now: self.now, ..State::default() }
+    }
+
     /// Whether a turn is still waiting for something it started.
     pub fn busy(&self, id: u64) -> bool {
         self.effects.values().any(|e| match &e.kind {
             EffectKind::Model { turn } => *turn == id,
+            EffectKind::App { .. } => e.turn == Some(id),
             _ => (e.by == Actor::Agent { turn: id } || e.turn == Some(id)) && e.state != EffectState::Unknown,
         })
     }
@@ -1936,6 +1976,7 @@ fn wanted(effect: &EffectKind, of: &[String]) -> String {
         EffectKind::Web(w) => clip(&w.describe()),
         EffectKind::Power { reboot } => if *reboot { "restart" } else { "shut down" }.to_string(),
         EffectKind::Update { .. } => "update the system".to_string(),
+        EffectKind::App { name, .. } => format!("go on in {name}"),
     }
 }
 
@@ -2008,6 +2049,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
                 EffectKind::Web(_) => wanted(effect, of),
                 EffectKind::Power { .. } => "power".to_string(),
                 EffectKind::Update { .. } => "update".to_string(),
+                EffectKind::App { .. } => wanted(effect, of),
             };
             format!("effect {id} requested: {kind}")
         }
@@ -2029,6 +2071,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::FileGiven { path } => format!("the system won't bring {path} again"),
         Body::Erased { path } => format!("erased {path} from history"),
+        Body::EffectLeft { .. } => "went on without it".to_string(),
         Body::EffectResolved { id, again } => {
             format!("effect {id} {}", if *again { "repeated" } else { "dropped" })
         }

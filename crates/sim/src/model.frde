@@ -263,7 +263,8 @@ pub fn word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(71) {
+    match rng.below(72) {
+        71 => json!({"do": "app.stop", "name": "app"}),
         48 | 49 => json!({"do": "file.edit", "path": secret(rng), "new": format!("{} more", word(rng))}),
         50 => json!({"do": "file.edit", "path": secret(rng), "old": "x", "new": format!("{} ", word(rng))}),
         51 => json!({"do": "file.edit", "path": path, "old": "x", "new": "yz", "all": rng.below(2) == 0}),
@@ -333,7 +334,7 @@ fn command(rng: &mut Rng, turn: u64) -> Value {
         14 => json!({"do": "format.disk"}),
         15 | 16 => json!({"do": "web.request", "url": "a.test", "save": (*rng.pick(&[None, Some(&path)]))}),
         20 | 21 => {
-            let bad = *rng.pick(&["", "", "nope()", "while (1) {}", "("]);
+            let bad = *rng.pick(&["", "", "nope()", "while (1) {}", "(", "if (state.n % 4 == 1) for (let i = 0; i < 2000000; i++) {}"]);
             let code = format!("let state = {{n: 0}}; let every = 300; function tick() {{ state.n++; {bad} }} function key(k) {{ state.k = k }} function event(e) {{ if (e.type == 'timer') os({{do: 'file.write', path: 'f1', content: 'x'}}) }} function view() {{ return [{{type: 'button', label: 'go', action: () => {{ state.n = 0 }}}}, {{type: 'canvas', width: 9999 - {}, height: 90, shapes: [{{line: [-5, 1, 999999, state.n], color: 'red'}}, {{circle: [5, 5, 99999]}}], action: (x, y) => {{ state.x = x }}}}, {{type: 'map', center: [48.86, 2.35 + state.n % 2], action: (lat, lon) => {{ state.x = lat }}}}] }}", rng.below(2) * 9000);
             json!({"do": "view.save", "name": *rng.pick(&["v", "app"]), "code": code})
         }

@@ -50,6 +50,9 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Valu
     if let Some(e) = &v.error {
         out["error"] = e.as_str().into();
     }
+    if let Some(since) = state.working(name) {
+        out["working"] = format!("still, for {} seconds, on something that takes long. Its variables are from before that", host.now().saturating_sub(since) / 1000).into();
+    }
     out
 }
 

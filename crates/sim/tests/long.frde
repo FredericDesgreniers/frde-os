@@ -1,0 +1,211 @@
+//! Apps that work on something for longer than others can wait: it goes on by itself, survives a restart, and can be stopped.
+use fos_harness::*;
+use fos_json::{json, Value};
+use fos_sim::disk::SimDisk;
+use std::{cell::{Cell, RefCell}, rc::Rc};
+
+/// Whatever takes long is only done when a test says so.
+#[derive(Default)]
+struct Held {
+    all: fos_run::Local,
+    hold: Cell<bool>,
+    begun: RefCell<Vec<u64>>,
+}
+impl Space for Held {
+    fn ask(&self, who: u64, what: &str, host: &dyn fos_app::Host) -> Option<String> {
+        self.all.ask(who, what, host)
+    }
+    fn close(&self, who: u64) {
+        self.all.close(who);
+    }
+    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
+        self.begun.borrow_mut().push(job);
+        self.all.begin(job, all, host);
+    }
+    fn done(&self) -> Vec<(u64, Option<String>)> {
+        if self.hold.get() { vec![] } else { self.all.done() }
+    }
+    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+        self.begun.borrow_mut().retain(|j| wanted(*j));
+        self.all.keep(wanted);
+    }
+}
+
+struct Test {
+    rt: Option<Runtime<SimDisk>>,
+    held: Rc<Held>,
+    now: u64,
+    /// What the model says in each step, and what it was shown.
+    steps: Vec<Value>,
+    seen: Vec<String>,
+}
+impl Test {
+    fn new(apps: &[(&str, &str)]) -> Test {
+        let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
+        let mut t = Test { rt: None, held: Rc::default(), now: 1000, steps: vec![], seen: vec![] };
+        t.start(disk);
+        for (name, code) in apps {
+            t.user(json!({"do": "view.save", "name": name, "code": code}));
+        }
+        t
+    }
+    fn start(&mut self, disk: SimDisk) {
+        self.held = Rc::new(Held { hold: Cell::new(true), ..Default::default() });
+        let mut rt = Runtime::open(disk, self.now, &[], Spaces::new(self.held.clone())).ok().unwrap().0;
+        rt.network(self.now, Some("10.0.0.7".into())).unwrap();
+        self.rt = Some(rt);
+    }
+    fn rt(&mut self) -> &mut Runtime<SimDisk> {
+        self.rt.as_mut().unwrap()
+    }
+    fn restart(&mut self) {
+        let disk = self.rt.take().unwrap().into_device();
+        self.start(disk);
+    }
+    fn user(&mut self, c: Value) {
+        let now = self.now;
+        let did = self.rt().submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+        assert!(matches!(did, Outcome::Done(_)), "{did:?}");
+    }
+    fn live(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            let now = self.now;
+            for s in self.rt().pump(now).unwrap() {
+                assert!(matches!(s.kind, EffectKind::Model { .. }), "{:?}", s.kind);
+                self.seen.push(s.request.to_string());
+                let step = if self.steps.is_empty() { json!({"say": "ok", "done": true}) } else { self.steps.remove(0) };
+                self.rt().effect_done(now, s.id, EffectResult::Ok(step.to_string())).unwrap();
+            }
+            self.now += 20;
+        }
+    }
+    fn release(&mut self) {
+        self.held.hold.set(false);
+        self.live(200);
+        self.held.hold.set(true);
+    }
+    fn var(&mut self, app: &str, name: &str) -> Value {
+        self.rt().state().views[app].vars["state"][name].clone()
+    }
+    fn error(&mut self, app: &str) -> Option<String> {
+        self.rt().state().views[app].error.clone()
+    }
+}
+
+/// Counts very far for one key, and hardly for the others.
+const SLOW: &str = "let state = {n: 0, said: ''}
+function far() { let n = 0; for (let i = 0; i < 20000000; i++) n += 1; return n }
+function key(k) { if (k == 'far') state.n += far(); state.said += k[0] }
+let actions = {count: {about: 'counts', run: () => far()}, forever: {about: 'never ends', run: () => { while (true) {} }}}
+function view() { return [{type: 'text', text: '' + state.said}] }";
+const CLOCK: &str = "let state = {n: 0}; let every = 100; function tick() { state.n++ } function view() { return [{type: 'text', text: '' + state.n}] }";
+
+#[test]
+fn everything_else_goes_on() {
+    let mut t = Test::new(&[("Slow", SLOW), ("Clock", CLOCK)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "far"}));
+    // These come after it, and not before.
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "b"}));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "c"}));
+    t.live(3000);
+    assert_eq!(t.var("Slow", "said"), "", "it isn't done");
+    assert!(t.rt().state().working("Slow").is_some());
+    assert!(t.var("Clock", "n").as_u64() > Some(20));
+    t.release();
+    assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("fbc"), json!(20000000)));
+    assert_eq!((t.rt().state().working("Slow"), t.error("Slow")), (None, None));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "d"}));
+    assert_eq!(t.var("Slow", "said"), "fbcd", "what is quick is done at once again");
+}
+
+#[test]
+fn a_restart_loses_nothing() {
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "far"}));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "b"}));
+    t.live(100);
+    for _ in 0..3 {
+        t.restart();
+        t.live(100);
+        assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
+    }
+    t.release();
+    assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("fb"), json!(20000000)));
+}
+
+#[test]
+fn what_others_change_meanwhile_stays() {
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "far"}));
+    t.live(100);
+    t.user(json!({"do": "app.set", "name": "Slow", "values": {"state.n": 5}}));
+    t.release();
+    assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("f"), json!(20000005)));
+    // With new code, nobody knows what a key would have meant.
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "far"}));
+    t.live(100);
+    t.user(json!({"do": "view.save", "name": "Slow", "code": "let state = {n: 1, said: 'new'}; function key(k) { state.said = k } function view() { return [{type: 'text', text: '' + state.said}] }"}));
+    t.release();
+    assert_eq!((t.var("Slow", "said"), t.error("Slow")), (json!("f"), None));
+    assert!(t.rt().state().effects.is_empty());
+}
+
+#[test]
+fn it_can_be_stopped() {
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.user(json!({"do": "app.run", "name": "Slow", "action": "forever"}));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "b"}));
+    t.live(2000);
+    t.user(json!({"do": "app.stop", "name": "Slow"}));
+    t.live(100);
+    assert_eq!(t.error("Slow").as_deref(), Some(STOPPED_BY_YOU));
+    assert!(t.held.begun.borrow().is_empty() && t.rt().state().effects.is_empty());
+    t.user(json!({"do": "app.restart", "name": "Slow"}));
+    t.user(json!({"do": "app.key", "name": "Slow", "key": "c"}));
+    assert_eq!((t.var("Slow", "said"), t.error("Slow")), (json!("c"), None));
+}
+
+#[test]
+fn an_agent_waits_for_it() {
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.steps = vec![json!({"say": "", "done": true, "commands": [{"do": "app.run", "name": "Slow", "action": "count"}]})];
+    t.user(json!({"do": "prompt", "text": "count"}));
+    t.live(5000);
+    assert_eq!(t.seen.len(), 1, "it has nothing to go on with yet");
+    t.release();
+    assert_eq!(t.seen.len(), 2);
+    assert!(t.seen[1].contains("20000000"), "{}", t.seen[1]);
+    assert!(t.rt().state().turns.is_empty());
+}
+
+#[test]
+fn an_agent_isnt_kept_by_what_never_ends() {
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.steps = vec![
+        json!({"say": "", "commands": [{"do": "app.run", "name": "Slow", "action": "forever"}]}),
+        json!({"say": "", "commands": [{"do": "view.read", "name": "Slow"}, {"do": "app.stop", "name": "Slow"}]}),
+    ];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(59_000);
+    assert_eq!(t.seen.len(), 1);
+    t.live(3000);
+    assert!(t.seen.len() >= 3 && t.seen[1].contains("has been working on that for 60 seconds"), "{:?}", t.seen);
+    assert!(t.seen[2].contains("that takes long"), "{}", t.seen[2]);
+    assert_eq!(t.error("Slow").as_deref(), Some(STOPPED_BY_AGENT));
+}
+
+#[test]
+fn what_is_erased_meanwhile_isnt_kept() {
+    let code = "let state = {got: ''}
+function key(k) { for (let i = 0; i < 20000000; i++) {} state.got = read('secret') ?? 'nothing' }
+function view() { return [{type: 'text', text: '' + state.got}] }";
+    let mut t = Test::new(&[("Reader", code)]);
+    t.user(json!({"do": "file.write", "path": "secret", "content": "hunter2"}));
+    t.user(json!({"do": "app.key", "name": "Reader", "key": "a"}));
+    t.live(100);
+    t.user(json!({"do": "file.erase", "path": "secret"}));
+    t.release();
+    assert_eq!(t.var("Reader", "got"), "nothing");
+}

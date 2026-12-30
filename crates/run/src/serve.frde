@@ -9,6 +9,8 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 const FRAME: u64 = 2_000_000;
 /// And what runs once, for someone who asked for that, may take so many times that.
 const ONCE: u64 = 3;
+/// What goes on in the background, in tests.
+const LONG: u64 = 20;
 
 /// What is in one space: the last program that was opened there.
 #[derive(Default)]
@@ -138,7 +140,7 @@ impl Space for Local {
     fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
         let (mut room, mut last) = (Room::default(), String::new());
         // Something without an end is never done, but nobody here has the time to find out.
-        let host = Next(&*host, 200 * FRAME, Cell::new(false));
+        let host = Next(&*host, LONG * FRAME, Cell::new(false));
         for what in all {
             last = room.serve(&what, &host);
         }

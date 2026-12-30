@@ -61,6 +61,7 @@ Answer with one JSON object and nothing else:
 {"do": "app.key", "name": "Clicker", "key": "ArrowUp"}
 {"do": "app.set", "name": "Clicker", "values": {"state.n": 5}}
 {"do": "app.restart", "name": "Clicker", "fresh": true}
+{"do": "app.stop", "name": "Clicker"}
 {"do": "app.try", "file": "apps/snake/main.js", "inputs": [{"key": "ArrowUp"}, {"ticks": 20}, {"button": "Add", "form": {"what": "Milk"}}, {"at": [120, 40]}, {"action": "search", "with": {"words": "milk"}}]}
 {"do": "app.run", "name": "Mail", "action": "search", "with": {"words": "invoice"}}
 {"do": "app.install", "name": "Calendar"}

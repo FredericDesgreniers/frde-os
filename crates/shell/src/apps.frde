@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{Press, Program};
-use fos_harness::{Code, Command, Live, State, View};
+use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, WORKING_MS};
 use fos_ui::{At, Node, Tone};
 use fos_json::{json, Value};
 
@@ -58,7 +58,14 @@ impl Shown {
             (Some(e), _) | (None, Err(e)) => Err(e.clone()),
             (None, Ok(p)) => p.view(&view.vars, live),
         };
-        tree.unwrap_or_else(|why| self.problem(&why))
+        let tree = tree.unwrap_or_else(|why| self.problem(&why));
+        let long = |since: u64| live.1 >= since + WORKING_MS;
+        if view.error.is_some() || !live.0.working(&self.name).is_some_and(long) {
+            return tree;
+        }
+        let stop = crate::pages::button("Stop", json!({"do": "app.stop", "name": self.name}));
+        let row = Node::Row { children: vec![crate::pages::small("Still working on it.", Tone::Muted), stop] };
+        Node::Column { children: vec![row, tree] }
     }
 
     fn problem(&self, why: &str) -> Node {
@@ -70,6 +77,10 @@ impl Shown {
             button("Try again", false, restart(false)),
             button("Erase its data and restart", false, restart(true)),
         ];
+        if why == STOPPED_BY_YOU || why == STOPPED_BY_AGENT {
+            let words = vec![Node::text("Its data is as it was.", Tone::Normal), Node::Row { children: vec![button("Start again", true, restart(false))] }];
+            return Node::Column { children: vec![Node::Heading { text: self.name.clone() }, Node::Card { title: format!("{} is stopped", self.name), children: words }] };
+        }
         let words = vec![Node::text("Your data is safe.", Tone::Normal), crate::pages::small(why, Tone::Muted), Node::Row { children: buttons }];
         let card = Node::Card { title: format!("{} stopped working", self.name), children: words };
         Node::Column { children: vec![Node::Heading { text: self.name.clone() }, card] }

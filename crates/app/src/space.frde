@@ -60,11 +60,13 @@ impl Spaces {
             space.close(who);
         }
     }
-    /// Runs one input as `Program::run` does, for as long as it takes. What comes of it is in `done` later, under the same `job`.
-    pub fn begin(&self, job: u64, code: &str, born: u64, vars: &Json, input: &Input, host: Rc<dyn Host>) {
+    /// Runs one input as `Program::run` does, for as long as it takes. What comes of it is in `done` later, under the number that this returns.
+    pub fn begin(&self, code: &str, born: u64, vars: &Json, input: &Input, host: Rc<dyn Host>) -> u64 {
+        let job = self.number();
         if let Some((space, _)) = &self.0 {
             space.begin(job, vec![open(code, born), run(vars, input)], host);
         }
+        job
     }
     pub fn done(&self) -> Vec<(u64, Result<Did, Fault>)> {
         let all = self.0.as_ref().map_or(vec![], |(space, _)| space.done());
@@ -285,7 +287,7 @@ impl App {
         let (vars, did) = program.begin(saved, host)?;
         Ok((App { program, vars }, did))
     }
-    pub fn input(&mut self, host: &dyn Host, input: Input) -> Result<Did, String> {
+    pub fn input(&mut self, host: &dyn Host, input: Input) -> Result<Did, Fault> {
         let did = self.program.run(&self.vars, &input, host)?;
         if let Some(v) = &did.vars {
             self.vars = v.clone();

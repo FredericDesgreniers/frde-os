@@ -6,10 +6,10 @@ use crate::{
     system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
-        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
+        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WORKING_MS,
     },
     quoted::Quoted,
-    tools,
+    tools::{self, Frozen},
     types::*,
 };
 use alloc::{
@@ -123,6 +123,16 @@ pub struct Runtime<D> {
     missing: Option<&'static str>,
     /// Whether we know since we started which version this is.
     heard_versions: bool,
+    /// What runs for each effect that an app works on.
+    jobs: BTreeMap<u64, Job>,
+}
+
+struct Job {
+    number: u64,
+    /// What the app sees while it works.
+    saw: Rc<Frozen>,
+    /// The person can see that it takes long.
+    shown: bool,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -131,6 +141,10 @@ const LOOKED_MS: u64 = 60_000;
 /// this much of an app's own motion, and nothing that anyone did.
 const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
+/// Apps that may work on something long at the same time. Each takes memory of its own.
+const JOBS_AT_ONCE: usize = 4;
+/// How long a turn waits for one of those.
+const LEFT_MS: u64 = 60_000;
 /// What is known of an app from its code. It's one entry, so that nothing of it outlives
 /// what it's from.
 struct Learned {
@@ -236,7 +250,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, jobs: BTreeMap::new(),
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -383,7 +397,44 @@ impl<D: BlockDevice> Runtime<D> {
         if let Some(news) = &mut self.news {
             news.push(ev.clone());
         }
+        let over = match &ev.body {
+            Body::ViewSaved { name, .. } | Body::AppFailed { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } => Some(name.clone()),
+            _ => None,
+        };
+        let erased = matches!(ev.body, Body::EraseStarted { .. });
         self.batch.push((ev, raw));
+        if let Some(name) = over {
+            self.drop_inputs(&name);
+        }
+        // Whoever may have read a file that goes now has to begin again without it.
+        while let Some(id) = self.jobs.keys().next().copied().filter(|_| erased) {
+            self.again(id, "a file was erased");
+        }
+    }
+
+    /// Has an app begin again with what it was working on.
+    fn again(&mut self, id: u64, reason: &str) {
+        self.jobs.remove(&id);
+        self.emit(&Actor::System, Body::EffectRetry { id, not_before: self.now, reason: reason.into() });
+    }
+
+    /// Someone stopped, changed or deleted this app, so it won't get to what it still had to do.
+    fn drop_inputs(&mut self, app: &str) {
+        let its = |e: &Effect| matches!(&e.kind, EffectKind::App { name, .. } if name == app);
+        let left: Vec<(u64, Effect)> = self.state.effects.iter().filter(|(_, e)| its(e)).map(|(id, e)| (*id, e.clone())).collect();
+        if left.is_empty() {
+            return;
+        }
+        // Those who hear of it may quote something else than whoever did this.
+        let (quoted, named) = (self.quoted.take(), self.named.take());
+        for (id, e) in left {
+            self.jobs.remove(&id);
+            self.finished(id, EffectResult::Failed("it didn't get to that".into()));
+            if let Some(turn) = e.turn.filter(|t| self.state.turns.contains_key(t)) {
+                self.remark(&e.by, turn, format!("{app} won't finish that: it was stopped or changed before."));
+            }
+        }
+        (self.quoted, self.named) = (quoted, named);
     }
 
     /// Record something that is about a certain screen, if one was named.
@@ -1000,7 +1051,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.asker = to.asker.or(to.turn);
         self.loose = to.turn.is_none();
         self.shared = match (to.asker, &to.by, &to.kind) {
-            (Some(turn), Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. })) => self.state.used_since(name, turn, to.cause),
+            (Some(turn), Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. }) | EffectKind::App { .. }) => self.state.used_since(name, turn, to.cause),
             (asker, ..) => asker.is_none(),
         };
         let out = what(self);
@@ -1073,10 +1124,42 @@ impl<D: BlockDevice> Runtime<D> {
         if self.runs > MAX_RUNS {
             return (self.reject(by, &what, "apps are setting each other off in circles".into()), None);
         }
+        // What it reads now isn't in what it was given.
+        let given = if logged.is_some() { self.quotes(false) } else { vec![] };
+        // It does one thing after the other.
+        if self.state.working(name).is_some() {
+            return self.later(by, name, input, logged, heard, given);
+        }
+        let program = self.program(name);
+        let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&self.state.views[name].vars, &input, &self.host()));
+        if let Err(Fault::Long(_)) = ran {
+            return self.later(by, name, input, logged, heard, given);
+        }
+        self.settle(by, name, input, logged, heard, ran)
+    }
+
+    /// Give an app this once it has the time, while everyone else goes on.
+    fn later(&mut self, by: &Actor, name: &str, input: Input, logged: Option<Input>, heard: Option<u64>, of: Vec<String>) -> (Outcome, Option<Value>) {
+        let what = format!("{name}: {}", input.describe());
+        let effect = EffectKind::App { name: name.into(), input, logged, heard };
+        if let Err(why) = self.room(0, self.state.effect_size(&effect, &of)) {
+            return (self.reject(by, &what, why), None);
+        }
+        let id = self.state.next_id();
+        let turn = match by {
+            Actor::Agent { turn } => Some(*turn).filter(|t| self.state.turns.contains_key(t)),
+            _ => self.awaits(by),
+        };
+        self.emit(by, Body::EffectRequested { id, effect, turn, of });
+        (Outcome::Done(format!("{what}. It's still working on that")), None)
+    }
+
+    /// What an app did with an input, or why it didn't.
+    fn settle(&mut self, by: &Actor, name: &str, input: Input, logged: Option<Input>, heard: Option<u64>, ran: Result<Did, Fault>) -> (Outcome, Option<Value>) {
+        let what = format!("{name}: {}", input.describe());
         let waited_for = !self.loose && self.asker.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.asked < MAX_ASKED);
         let alone = matches!(input, Input::Tick | Input::Event(_)) && !waited_for;
         let background = input == Input::Tick && self.every(name) >= BACKGROUND_MS;
-        let program = self.program(name);
         // To go on watching after an answer is free, since that comes only when there's something new.
         let watched = match &input {
             Input::Event(e) if e["type"] == "web" => e["tag"].clone(),
@@ -1084,7 +1167,6 @@ impl<D: BlockDevice> Runtime<D> {
         };
         let counts = |c: &&Value| watched.is_null() || c["watch"] != true || c["tag"] != watched || c["do"] != "web.request";
         let v = &self.state.views[name];
-        let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&v.vars, &input, &self.host()));
         let ran = ran.and_then(|did: Did| {
             let gave = did.commands.iter().filter(counts).count() as u64;
             let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * gave;
@@ -1193,14 +1275,14 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run_hearing(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
-        let behind = |v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last;
+        let behind = |n: &str, v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last && self.state.working(n).is_none();
         // Whoever has waited longest goes first. After them those that didn't hear anything
         // when they were looked at, though a file may have changed that.
         let order = |n: &String, v: &crate::View| match self.learned.get(n) {
             Some(l) if !l.hears => (true, l.at),
             _ => (false, v.heard),
         };
-        let mut names: Vec<((bool, u64), String)> = self.state.views.iter().filter(|(_, v)| behind(v)).map(|(n, v)| (order(n, v), n.clone())).collect();
+        let mut names: Vec<((bool, u64), String)> = self.state.views.iter().filter(|(n, v)| behind(n, v)).map(|(n, v)| (order(n, v), n.clone())).collect();
         names.sort();
         for (_, name) in names {
             let Some(known) = self.learned(&name) else { return };
@@ -1211,7 +1293,7 @@ impl<D: BlockDevice> Runtime<D> {
             let news: Vec<_> = self.state.signals.iter().filter(|s| s.n > heard && s.n <= last).cloned().collect();
             for s in news {
                 // An earlier one may have stopped or deleted it.
-                if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.heard < s.n) && !self.busy() {
+                if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.heard < s.n) && !self.busy() && self.state.working(&name).is_none() {
                     self.screen = self.home_of(&name);
                     self.drive(&Actor::View { name: name.clone() }, &name, Input::Event(s.event), Some(s.n));
                 }
@@ -1229,7 +1311,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             let every = self.every(&name);
             // An earlier one may have stopped or deleted it.
-            let due = self.state.views.get(&name).is_some_and(|v| runs(v) && self.now >= v.ticked.saturating_add(every));
+            let due = self.state.views.get(&name).is_some_and(|v| runs(v) && self.now >= v.ticked.saturating_add(every)) && self.state.working(&name).is_none();
             if every >= BACKGROUND_MS && due {
                 self.screen = self.home_of(&name);
                 self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
@@ -1252,7 +1334,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             let every = self.every(&name);
             let last = *self.ticking.entry(name.clone()).or_insert(self.now);
-            if every < BACKGROUND_MS && self.now >= last + every {
+            if every < BACKGROUND_MS && self.now >= last + every && self.state.working(&name).is_none() {
                 // Don't try to catch up on ticks that were missed.
                 self.ticking.insert(name.clone(), self.now);
                 self.screen = self.home_of(&name);
@@ -1367,7 +1449,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon), "the center of a map is its latitude, from -90 to 90, and its longitude, from -180 to 180")?;
                 need(zoom.is_none_or(|z| (0.0..=20.0).contains(&z)), "the zoom of a map goes from 0 to 20")
             }
-            Command::AppRestart { name, .. } => {
+            Command::AppRestart { name, .. } | Command::AppStop { name } => {
                 need(s.views.get(name).is_some_and(|v| v.is_app()), &format!("there's no app called {}", clip(name)))
             }
             Command::ViewClose { screen: Some(n) } | Command::ViewOpen { screen: Some(n), .. } | Command::LayoutSet { screen: Some(n), .. } if !s.screens.contains_key(n) => {
@@ -1680,6 +1762,10 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 Err(e) => return self.reject(by, &done, e),
             },
+            Command::AppStop { name } => {
+                let error = if matches!(by, Actor::User | Actor::Press { .. }) { STOPPED_BY_YOU } else { STOPPED_BY_AGENT };
+                self.emit(by, Body::AppFailed { name, input: Input::Tick, error: error.into() });
+            }
             Command::AppRestart { name, fresh } => {
                 let v = &self.state.views[&name];
                 let old = if fresh { Value::Null } else { v.vars["state"].clone() };
@@ -1787,7 +1873,7 @@ impl<D: BlockDevice> Runtime<D> {
         // Where it goes may be from a file that was read, and what comes back says that too.
         let of = match effect {
             EffectKind::Web(_) | EffectKind::Send { .. } => self.quotes(false),
-            EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. } => vec![],
+            EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. } | EffectKind::App { .. } => vec![],
         };
         self.emit(by, Body::EffectRequested { id, effect, turn, of });
     }
@@ -2102,6 +2188,81 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(true)
     }
 
+    /// Whether an app is working on something that others don't wait for, so the machine can't rest.
+    pub fn working(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    /// Lets an app work on something that takes long.
+    fn start_job(&mut self, id: u64) {
+        let Some(EffectKind::App { name, input, .. }) = self.state.effects.get(&id).map(|e| &e.kind) else { return };
+        let Some(v) = self.state.views.get(name) else { return };
+        let host = Rc::new(Frozen { state: self.state.frozen(name), quoted: Quoted::default(), named: Quoted::default(), steps: Cell::new(0) });
+        let number = self.state.spaces.begin(&v.code, v.born, &v.vars, input, host.clone());
+        self.jobs.insert(id, Job { number, saw: host, shown: false });
+    }
+
+    /// Hears what came of what apps were working on.
+    fn take_jobs(&mut self) {
+        let effects = &self.state.effects;
+        self.jobs.retain(|id, _| effects.get(id).is_some_and(|e| matches!(e.state, EffectState::Running { .. })));
+        let jobs = &self.jobs;
+        self.state.spaces.keep(&|job| jobs.values().any(|j| j.number == job));
+        let done = self.state.spaces.done();
+        for (job, ran) in done {
+            let Some(id) = self.jobs.iter().find(|(_, j)| j.number == job).map(|(id, _)| *id) else { continue };
+            self.job_done(id, ran);
+        }
+        for (id, job) in self.jobs.iter_mut().filter(|(_, j)| !j.shown) {
+            let since = self.state.effects.get(id).map(|e| e.state);
+            job.shown = matches!(since, Some(EffectState::Running { since }) if self.now >= since + WORKING_MS);
+            self.beat += job.shown as u64;
+        }
+        // Whoever asked for it may have something else to do, or find that it never ends.
+        let late = |e: &Effect| matches!((&e.kind, e.state), (EffectKind::App { .. }, EffectState::Running { since }) if self.now >= since + LEFT_MS);
+        let late: Vec<(u64, Effect)> = self.state.effects.iter().filter(|(_, e)| e.turn.is_some() && late(e)).map(|(id, e)| (*id, e.clone())).collect();
+        for (id, e) in late {
+            let (Some(turn), EffectKind::App { name, .. }) = (e.turn, &e.kind) else { continue };
+            self.emit(&Actor::System, Body::EffectLeft { id });
+            if self.state.turns.contains_key(&turn) {
+                let what = format!("{name} has been working on that for {} seconds, so go on without it. It may be an endless loop, or just much work. view.read shows whether it's still working, and app.stop stops it.", LEFT_MS / 1000);
+                self.remark(&e.by, turn, what);
+            }
+        }
+    }
+
+    fn job_done(&mut self, id: u64, ran: Result<Did, Fault>) {
+        let Some(Job { saw, .. }) = self.jobs.remove(&id) else { return };
+        let Some(effect) = self.state.effects.get(&id).cloned() else { return };
+        let EffectKind::App { name, input, logged, heard } = effect.kind.clone() else { return };
+        let same = |a: &crate::View, b: &crate::View| a.born == b.born && a.code == b.code && a.vars == b.vars;
+        // Someone changed its variables, and this knows nothing of that.
+        if !matches!((self.state.views.get(&name), saw.state.views.get(&name)), (Some(now), Some(then)) if same(now, then)) {
+            return self.again(id, "it changed meanwhile");
+        }
+        // Nobody waits for this one, so it only takes that long if it can't go on.
+        let ran = ran.map_err(|e| if let Fault::Long(why) = e { Fault::Broke(why) } else { e });
+        self.led_by(effect.cause, |rt| rt.answer(&effect, |rt| {
+            let asked_on = effect.turn.and_then(|t| rt.state.turns.get(&t)).map(|t| rt.state.place(t.screen));
+            rt.screen = asked_on.unwrap_or_else(|| rt.home_of(&name));
+            rt.finished(id, EffectResult::Ok(String::new()));
+            rt.quoted.clear();
+            rt.quoted.list(&effect.of);
+            rt.quoted.add(&saw.quoted);
+            rt.named.clear();
+            rt.named.add(&saw.named);
+            rt.steps.set(rt.steps.get() + saw.steps.get().min(MAX_WORK / 8));
+            let (out, answer) = rt.settle(&effect.by, &name, input, logged, heard, ran);
+            let Some(turn) = effect.turn.filter(|t| rt.state.turns.contains_key(t)) else { return };
+            let text = match (out, answer) {
+                (Outcome::Done(did), None) => did,
+                (Outcome::Done(_), Some(answer)) => rt.quote(format!("{name} answered"), &answer),
+                (Outcome::Rejected(why), _) => format!("rejected, {why}"),
+            };
+            rt.result(&effect.by, turn, String::new(), text, false);
+        }));
+    }
+
     /// Do whatever is due, and return the work the machine should now start.
     pub fn pump(&mut self, now: u64) -> Result<Vec<Start>, Fatal> {
         self.tick(now);
@@ -2119,6 +2280,7 @@ impl<D: BlockDevice> Runtime<D> {
         // before them the next time. If the model still has to wait then, it's asked before
         // anything else the time after, with what is known by then. Then it's their turn again.
         let waited = core::mem::take(&mut self.waited);
+        self.take_jobs();
         if waited == 0 {
             self.run_apps();
         }
@@ -2126,7 +2288,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
         for (id, e) in &self.state.effects {
-            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() {
+            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() && !matches!(e.kind, EffectKind::App { .. }) {
                 overdue.push(*id);
             }
         }
@@ -2153,10 +2315,18 @@ impl<D: BlockDevice> Runtime<D> {
         // Without a network, whatever needs one waits for it.
         let online = self.state.network.is_some();
         let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
-        let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. });
+        let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. }) && !matches!(e.kind, EffectKind::App { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         let mut news = Vec::new();
+        let mut apps = BTreeSet::new();
         for (id, e) in &self.state.effects {
+            if let EffectKind::App { name, .. } = &e.kind {
+                // Each does one thing at a time, in the order in which they came.
+                if apps.insert(name) && apps.len() <= JOBS_AT_ONCE && matches!(e.state, EffectState::Waiting { .. }) {
+                    ready.push(*id);
+                }
+                continue;
+            }
             let due = matches!(e.state, EffectState::Waiting { not_before } if now >= not_before);
             if e.kind.watches() {
                 if let (EffectState::Waiting { not_before }, true, true) = (e.state, due, online) {
@@ -2215,6 +2385,9 @@ impl<D: BlockDevice> Runtime<D> {
         if self.urgent || self.now >= self.since + TICKS_WAIT_MS {
             self.commit()?;
         }
+        for id in &ready {
+            self.start_job(*id);
+        }
         // A snapshot must not be ahead of the events that led to it.
         if self.batch.is_empty() {
             self.keep()?;
@@ -2227,6 +2400,7 @@ impl<D: BlockDevice> Runtime<D> {
             .filter_map(|id| {
                 let kind = self.state.effects.get(&id)?.kind.clone();
                 let request = match kind {
+                    EffectKind::App { .. } => return None,
                     EffectKind::Model { turn } => {
                         let app = asking.get(&id)?.as_ref().and_then(|name| apps.get(name));
                         model_request(&self.state, self.library, turn, app.cloned(), actions.clone())
