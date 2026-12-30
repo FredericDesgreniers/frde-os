@@ -107,8 +107,8 @@ publishes `main`, and needs the right to push to the website.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
-  `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table alone, and right after each
-  other. A new way to change the screen needs a line there. `random_input` compares it for input that is left to luck.
+  `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table alone, and every
+  two of them in turn. A new way to change the screen needs a line there. `random_input` compares it for input that is left to luck.
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and

@@ -1,39 +1,42 @@
 //! The system draws only what changed. Here that has to look the same as drawing all of it, and nothing may be drawn outside of
-//! what it said. Nothing is left to luck: `CHANGES` lists what can change on a screen, and each is tried alone and right after each
-//! other. Whoever adds a way to change the screen adds a line there. What once went wrong is in `ONCE`.
+//! what it said. Nothing is left to luck: `CHANGES` lists what can change on a screen, and each is tried alone, and every two of
+//! them in turn. Whoever adds a way to change the screen adds a line there. What once went wrong is in `ONCE`.
 use fos_harness::*;
 use fos_json::{from_value, json, Value};
 use fos_shell::*;
 use fos_sim::{disk::SimDisk, rounds::all_rounds};
 use fos_ui::*;
 
-/// A page with all that is drawn in a way of its own: a side, a foot, a box that scrolls, cards, and what turns in each of them.
+/// A page with all that is drawn in a way of its own: a side, a foot, boxes that scroll, cards, and what turns in each of them.
+/// Wherever it is scrolled to, there is something to press and a field in a box. What there is more of has a number.
 const ALL: &str = r##"
 let state = {n: 3};
 const spin = () => ({type: "icon", name: "refresh-cw", size: 20, spin: true});
-const go = (name) => ({type: "button", label: name, action: () => state.n = (state.n + 1) % 6});
+const go = (i) => ({type: "button", label: "Press " + i, action: () => state.n = (state.n + 1) % 6});
+const box = (k) => ({type: "box", scroll: 900, height: 160, children: [spin(), ...Array.from({length: 12}, (_, i) => ({type: "input", name: "Field " + (12 * k + i)}))]});
 function view() { return {type: "box", follow: "talk", children: [
-  {type: "box", side: true, children: [spin(), go("Side"), {type: "input", name: "find"}, ...Array.from({length: 20}, (_, i) => ({type: "box", height: 40, fill: i == state.n ? "accent" : "card"}))]},
-  go("Go"), {type: "card", title: "Card " + state.n, children: [{type: "text", text: "Wyj".repeat(1 + state.n)}, spin()]},
-  {type: "box", scroll: 900, height: 160, children: [spin(), ...Array.from({length: 12}, (_, i) => ({type: "input", name: "i" + i}))]},
-  {type: "chart", label: "Chart", points: [1, 5, state.n, 2].map((value) => ({label: "p", value}))},
+  {type: "box", side: true, children: [spin(), {type: "input", name: "find"}, ...Array.from({length: 20}, (_, i) => ({type: "box", height: 40, fill: i == state.n ? "accent" : "card"}))]},
   {type: "canvas", width: 200, height: 60, shapes: [{line: [0, 5, 190, 5 + 10 * state.n], color: "red", width: 3}]},
-  ...Array.from({length: 8 + 2 * state.n}, (_, i) => ({type: "box", height: 90, fill: "card", label: "Row", action: () => {}})),
-  spin(), {type: "text", text: "The end"},
-  {type: "box", foot: true, pad: 8, fill: "surface", children: [{type: "input", name: "text"}, {type: "row", children: [go("Send"), spin()]}]},
+  go(0), {type: "card", title: "Card " + state.n, children: [{type: "text", text: "Wyj".repeat(1 + state.n)}, spin()]}, box(0), go(21),
+  {type: "chart", label: "Chart", points: [1, 5, state.n, 2].map((value) => ({label: "p", value}))}, go(1),
+  ...Array.from({length: 8 + 2 * state.n}, (_, i) => i % 2 == 0 ? box(1 + i) : {type: "box", height: 90, fill: "card", children: [{type: "row", children: [go(2 + i), spin()]}]}),
+  box(20), spin(), go(20),
+  {type: "box", foot: true, pad: 8, fill: "surface", children: [{type: "input", name: "text"}, {type: "row", children: [{type: "button", label: "Post", action: () => state.n = 0}, spin()]}]},
 ]} }"##;
 const LONG: &str = r##"
 let state = {n: 3};
-function view() { return [{type: "button", label: "Go", action: () => state.n = (state.n + 1) % 6}, {type: "input", name: "a"}, ...Array.from({length: 9 + state.n}, (_, i) => ({type: "card", title: "Row " + i, children: [{type: "text", text: i == 2 ? "It is " + state.n : "x"}]}))] }"##;
-/// Little, so that one change can't hide behind another. It has a foot far below the rest.
+const box = (k) => ({type: "box", scroll: 900, height: 120, children: Array.from({length: 12}, (_, i) => ({type: "input", name: "Field " + (12 * k + i)}))});
+const go = (i) => ({type: "button", label: "Press " + i, action: () => state.n = (state.n + 1) % 6});
+function view() { return [go(0), {type: "input", name: "a"}, ...Array.from({length: 9 + state.n}, (_, i) => i % 2 == 0 ? box(i) : {type: "card", title: "Row " + i, children: [{type: "row", children: [go(1 + i), {type: "text", text: i == 1 ? "It is " + state.n : "x"}]}]})] }"##;
+/// Little, so that one change can't hide behind another. It has a foot far below the rest, and nothing to scroll.
 const SMALL: &str = r##"
-let state = {n: 0};
-function view() { return {type: "box", width: state.n == 4 ? 300 : 0, children: [{type: "button", label: "Go", action: () => state.n = (state.n + 1) % 6}, {type: "input", name: "a"},
+let state = {n: 3};
+function view() { return {type: "box", width: state.n == 4 ? 300 : 0, children: [{type: "button", label: "Press 0", action: () => state.n = (state.n + 1) % 6}, {type: "input", name: "a"},
   ...Array.from({length: state.n % 3}, (_, i) => ({type: "text", text: "Line " + i})), state.n == 5 && {type: "box", width: 90, height: 40, x: 9, fill: "card"},
   {type: "box", foot: true, children: [{type: "text", text: "Foot " + state.n}]}]} }"##;
+
 struct Eyes {
     page: String,
-    here: bool,
     rt: Runtime<SimDisk>,
     shell: Shell,
     fonts: Fonts,
@@ -54,12 +57,15 @@ impl Eyes {
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
         for (name, code) in [("All", ALL), ("Long", LONG), ("Small", SMALL)] {
-            let done = rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()), file: None }).unwrap();
-            assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+            // Each has another one that differs a little, to go to.
+            for (name, code) in [(name.to_string(), code.to_string()), (format!("{name} too"), code.replace("{n: 3}", "{n: 2}"))] {
+                let done = rt.submit(1000, Actor::User, Command::ViewSave { name, tree: None, code: Some(code), file: None }).unwrap();
+                assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+            }
         }
         let shell = Shell::new(rt.state());
         let px = vec![0; (size.0 * size.1 * size.2 * size.2) as usize];
-        let mut e = Eyes { page: page.into(), here: true, rt, shell, fonts, size, px, status: (true, None, false), change: 0, turned: 0 };
+        let mut e = Eyes { page: page.into(), rt, shell, fonts, size, px, status: (true, None, false), change: 0, turned: 0 };
         match page {
             "Panes" => { e.page = "All".into(); e.does(json!({"do": "layout.set", "layout": {"row": ["All", "Long"]}})) }
             _ => e.does(json!({"do": "view.open", "name": page})),
@@ -91,10 +97,39 @@ impl Eyes {
         let i = self.shell.key(k, self.rt.state());
         self.asks(i);
     }
-    /// The middle of what says this, or of the screen.
-    fn at(&self, text: &str) -> (i32, i32) {
-        let r = self.shell.read().iter().find(|w| w.text.starts_with(text) && !w.rect.is_empty()).map_or(Rect::new(0, 0, self.size.0, self.size.1), |w| w.rect);
-        (r.x + r.w / 2, r.y + r.h / 2)
+    /// The conversation is in front of the page and the line at the top.
+    fn talks(&self) -> bool {
+        !self.shell.read().iter().any(|w| w.text.starts_with("Use the"))
+    }
+    fn splits(&self) -> bool {
+        self.rt.state().layout_on(0).is_split()
+    }
+    /// The middle of the first thing below there on the screen whose words begin like one of these.
+    fn at(&self, words: &[&str], from: i32) -> (i32, i32) {
+        let all = self.shell.read();
+        let on = Rect::new(0, from, self.size.0, self.size.1 - from);
+        let middle = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
+        let its = all.iter().filter(|w| words.iter().any(|its| w.text.starts_with(its)) && !w.rect.is_empty()).map(|w| middle(w.rect));
+        its.into_iter().find(|(x, y)| on.contains(*x, *y)).unwrap_or_else(|| panic!("{}: no {words:?} on the screen, only {:?}", CHANGES[self.change].0, all.iter().map(|w| (&w.text, w.rect)).collect::<Vec<_>>()))
+    }
+    /// The button in the pill, whatever it does now.
+    fn round(&self) -> (i32, i32) {
+        self.at(&["Open the conversation", "Close the conversation", "Send", "Stop"], 0)
+    }
+    /// The same on the page, or that button while the conversation is in front of it.
+    fn on_page(&self, words: &str) -> (i32, i32) {
+        // What is higher is behind the line at the top.
+        if self.talks() { self.round() } else { self.at(&[words], 50) }
+    }
+    /// The pointer goes there, or away.
+    fn points(&mut self, at: fn(&Eyes) -> (i32, i32)) {
+        let to = if self.turn() { Some(at(self)) } else { None };
+        self.shell.hover(to);
+    }
+    /// Which way there is more of the page: one with `follow` begins at its end.
+    fn way(&mut self) -> i32 {
+        let turn = self.turn();
+        if turn == (self.page != "All") { 1 } else { -1 }
     }
     /// Draw what changed: after something `new`, or only after `glide`.
     fn draw(&mut self, new: bool) -> [Rect; 2] {
@@ -125,7 +160,7 @@ impl Eyes {
     }
     fn change(&mut self, i: usize) -> &'static str {
         self.change = i;
-        CHANGES[i].1(self);
+        CHANGES[i].2(self);
         CHANGES[i].0
     }
     /// Every other time that this change comes.
@@ -135,59 +170,72 @@ impl Eyes {
     }
 }
 
-/// All that can change on a screen, in any situation. The second time, most undo what they did.
-const CHANGES: &[(&str, fn(&mut Eyes))] = &[
-    ("the page scrolls", |e| { let by = if e.turn() { 130 } else { -130 }; e.shell.pan(e.size.0 / 2, 100, 0, by) }),
-    ("it glides", |e| { let by = if e.turn() { 400 } else { -400 }; e.shell.wheel(e.size.0 / 2, 100, 0, by) }),
-    ("a box scrolls", |e| { let at = e.at("i2"); e.shell.wheel(at.0, at.1, 40, 70) }),
-    ("it's pulled past its end", |e| e.shell.pan(e.size.0 / 2, 100, 0, -500)),
-    ("the focus goes on", |e| e.key(Key::Tab)),
-    ("the focus goes back", |e| e.key(Key::BackTab)),
-    ("a letter", |e| e.key(Key::Char('W'))),
-    ("the letter goes", |e| e.key(Key::Backspace)),
-    ("the conversation opens or closes", |e| { let to = e.turn(); if to { e.key(Key::Esc) } e.key(Key::Agent); if !to { e.key(Key::Esc) } }),
-    ("a keyboard comes or goes", |e| { let to = if e.turn() { 180 } else { 0 }; e.shell.cover(to) }),
-    ("another theme", |e| { let name = if e.rt.state().theme == "dark" { "light" } else { "dark" }; e.does(json!({"do": "theme.set", "name": name})) }),
-    ("a notice", |e| if e.turn() { e.shell.notify("Something happened that takes a few more words to say than fit in one line of it.".into()) } else { e.shell.quiet() }),
-    ("a pointer on a button", |e| { let at = e.at("Go"); e.shell.hover(Some(at)) }),
-    ("a pointer on the line", |e| { let at = e.at("Use the"); e.shell.hover(Some(at)) }),
-    ("a pointer on the pill", |e| e.shell.hover(Some((e.size.0 / 2 + 190.min(e.size.0 / 2 - 40), e.size.1 - 45)))),
-    ("a pointer on an edge", |e| e.shell.hover(Some((e.size.0 / 2, 200)))),
-    ("a finger comes down", |e| { let at = e.at("Go"); let i = e.shell.down(at.0, at.1, e.rt.state()); e.asks(i) }),
-    ("the finger lets go elsewhere", |e| { let i = e.shell.up(5, 60, e.rt.state()); e.asks(i) }),
-    ("a press changes the page", |e| { let at = e.at("Go"); let i = e.shell.click(at.0, at.1, e.rt.state()); e.asks(i) }),
-    ("another page", |e| { e.here = !e.here; let to = if e.here { e.page.clone() } else { "Small".into() }; e.does(json!({"do": "view.open", "name": to})) }),
-    ("the agent works or answers", |e| match e.rt.state().turns.is_empty() {
+/// All that can change on a screen, on which pages that wouldn't do anything, and how. The second time, most undo what they did.
+const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
+    ("the page scrolls", &["Small"], |e| { let way = e.way(); e.shell.pan(e.size.0 / 2, 100, 0, 130 * way) }),
+    ("it glides", &["Small"], |e| { let way = e.way(); e.shell.wheel(e.size.0 / 2, 100, 0, 400 * way) }),
+    ("it's pulled past its end", &["Small"], |e| { let way = e.way(); e.shell.pan(e.size.0 / 2, 100, 0, -500 * way) }),
+    ("a box scrolls", &["Small"], |e| { let (way, at) = (e.way(), e.on_page("Field")); e.shell.wheel(at.0, at.1, 40 * way, -70 * way) }),
+    ("the focus goes on", &[], |e| e.key(Key::Tab)),
+    ("the focus goes back", &[], |e| e.key(Key::BackTab)),
+    ("whoever hears the screen goes elsewhere", &[], |e| {
+        let (all, there) = (e.shell.read(), e.turn());
+        let on = |words: &str| all.iter().position(|w| w.text.starts_with(words) && !w.rect.is_empty());
+        let n = if there { on("To the end").or(on("Press")) } else { on("Use the") }.unwrap_or(0);
+        e.shell.stand(n, &all[n].key, e.rt.state())
+    }),
+    ("a letter comes or goes", &[], |e| { let key = if e.turn() { Key::Char('W') } else { Key::Backspace }; e.key(key) }),
+    ("the conversation opens or closes", &[], |e| { let key = if e.talks() { Key::Esc } else { Key::Agent }; e.key(key) }),
+    ("a keyboard comes or goes", &[], |e| { let to = if e.turn() { 120 } else { 0 }; e.shell.cover(to) }),
+    ("another theme", &[], |e| { let name = if e.rt.state().theme == "dark" { "light" } else { "dark" }; e.does(json!({"do": "theme.set", "name": name})) }),
+    ("a notice", &[], |e| if e.turn() { e.shell.notify("Something happened that takes a few more words to say than fit in one line of it.".into()) } else { e.shell.quiet() }),
+    ("a pointer on a button", &[], |e| e.points(|e| e.on_page("Press"))),
+    ("a pointer on the line", &[], |e| e.points(|e| e.at(&[if e.talks() { "Ask" } else { "Use the" }], 0))),
+    ("a pointer on the pill", &[], |e| e.points(Eyes::round)),
+    ("a pointer on an edge", &["All", "Long", "Small"], |e| e.points(|e| if e.splits() && !e.talks() { e.at(&["Edge"], 0) } else { (3, 200) })),
+    ("a finger comes down or lets go", &[], |e| { let i = if e.turn() { let at = e.on_page("Press"); e.shell.down(at.0, at.1, e.rt.state()) } else { e.shell.up(5, 60, e.rt.state()) }; e.asks(i) }),
+    ("a press changes the page", &[], |e| { let at = e.on_page("Press"); let i = e.shell.click(at.0, at.1, e.rt.state()); e.asks(i) }),
+    ("another page", &[], |e| { let to = if e.turn() { format!("{} too", e.page) } else { e.page.clone() }; e.does(json!({"do": "view.open", "name": to})) }),
+    ("the agent works or answers", &[], |e| match e.rt.state().turns.is_empty() {
         true => e.does(json!({"do": "prompt", "text": "Do it"})),
         false => for s in e.rt.pump(1000).unwrap() { e.rt.effect_done(1000, s.id, EffectResult::Ok(json!({"say": "It is done, and this is what I changed for you.", "done": true}).to_string())).unwrap(); },
     }),
-    ("the agent changes cards", |e| { let word = if e.turn() { "Line " } else { "Row " }; let code = LONG.replace("Row ", word);
+    ("the agent changes cards", &["All", "Small"], |e| { let word = if e.turn() { "Line " } else { "Row " }; let code = LONG.replace("Row ", word);
         if e.rt.state().turns.is_empty() { e.does(json!({"do": "prompt", "text": "Do it"})) }
         let reply = json!({"say": "ok", "commands": [{"do": "view.save", "name": "Long", "code": code}], "done": true}).to_string();
         for s in e.rt.pump(1000).unwrap() { e.rt.effect_done(1000, s.id, EffectResult::Ok(reply.clone())).unwrap(); } }),
-    ("an answer is on its way", |e| e.status.1 = match e.status.1 { None => Some("It begins"), Some("It begins") => Some("It begins, and goes on for more than one line, as answers often do, until it's all there."), _ => None }),
-    ("something needs an answer", |e| e.status.2 = !e.status.2),
-    ("nothing is saved", |e| e.status.0 = !e.status.0),
-    ("panes", |e| { let l = if e.rt.state().layout_on(0).is_split() { json!(e.page) } else { json!({"row": [e.page, if e.page == "Long" { "All" } else { "Long" }]}) }; e.does(json!({"do": "layout.set", "layout": l})) }),
-    ("the next pane", |e| e.key(Key::F(6))),
-    ("an edge is pulled", |e| { let i = e.shell.down(e.size.0 / 2, 200, e.rt.state()); e.asks(i); let x = e.size.0 / 2 + 30; e.shell.drag(x, 200); let i = e.shell.up(x, 200, e.rt.state()); e.asks(i) }),
-    ("no motion, or motion", |e| { let calm = e.turn(); e.shell.calm(calm) }),
-    ("another size", |e| { let (w, h, n) = e.size; let w = if w % 10 == 0 { w - 61 } else { w + 61 }; e.size.0 = w; e.px = vec![0; (w * h * n * n) as usize] }),
+    ("an answer is on its way", &[], |e| e.status.1 = match e.status.1 { None => Some("It begins"), Some("It begins") => Some("It begins, and goes on for more than one line, as answers often do, until it's all there."), _ => None }),
+    ("something needs an answer", &[], |e| e.status.2 = !e.status.2),
+    ("nothing is saved", &[], |e| e.status.0 = !e.status.0),
+    ("panes", &[], |e| { let l = if e.splits() { json!(e.page) } else { json!({"row": [e.page, if e.page == "Long" { "All" } else { "Long" }]}) }; e.does(json!({"do": "layout.set", "layout": l})) }),
+    ("the next pane", &["All", "Long", "Small"], |e| e.key(Key::F(6))),
+    ("an edge is pulled", &["All", "Long", "Small"], |e| if e.splits() && !e.talks() {
+        let (x, y) = e.at(&["Edge"], 0);
+        let to = if e.turn() { x + 30 } else { x - 30 };
+        for i in [e.shell.down(x, y, e.rt.state()), { e.shell.drag(to, y); None }, e.shell.up(to, y, e.rt.state())] { e.asks(i) }
+    }),
+    ("no motion, or motion", &[], |e| { let calm = e.turn(); e.shell.calm(calm) }),
+    ("another size", &[], |e| { let (w, h, n) = e.size; let w = if w % 10 == 0 { w - 61 } else { w + 61 }; e.size.0 = w; e.px = vec![0; (w * h * n * n) as usize] }),
 ];
-/// What has to be there before some of them can be seen.
-const FIRST: &[(&str, fn(&mut Eyes))] = &[
-    ("", |_| {}),
-    ("scrolled", |e| e.shell.pan(e.size.0 / 2, 100, 0, 300)),
-    ("in conversation", |e| e.key(Key::Agent)),
-    ("no motion", |e| e.shell.calm(true)),
-    ("over a keyboard", |e| e.shell.cover(250)),
+/// What has to be there before some of them can be seen, and on which pages it can't be.
+const FIRST: &[(&str, &[&str], fn(&mut Eyes))] = &[
+    ("", &[], |_| {}),
+    ("scrolled", &["Small"], |e| { let way = e.way(); e.shell.pan(e.size.0 / 2, 100, 0, 300 * way) }),
+    ("in conversation", &[], |e| e.key(Key::Agent)),
+    ("no motion", &[], |e| e.shell.calm(true)),
+    ("over a keyboard", &[], |e| e.shell.cover(250)),
 ];
+/// Which of them there are on this page.
+fn used<T>(all: &[(&str, &[&str], T)], page: &str) -> Vec<usize> {
+    (0..all.len()).filter(|i| !all[*i].1.contains(&page)).collect()
+}
 
 /// Each by itself on a page that stands still, twice, and at some points of what then moves.
 fn alone(page: &str, size: (i32, i32, i32)) {
-    at_once(FIRST, |(first, set)| {
+    at_once(&used(FIRST, page), |first| {
+        let (first, _, set) = FIRST[*first];
         let mut fonts = Fonts::new();
-        for i in 0..CHANGES.len() {
+        for i in used(CHANGES, page) {
             let mut e = Eyes::new(page, size, fonts);
             set(&mut e);
             e.look(true, first)?;
@@ -218,36 +266,33 @@ fn row(page: &str, size: (i32, i32, i32), changes: &[usize], skips: bool) -> Res
     let mut before = "";
     for (step, i) in changes.iter().enumerate() {
         let what = e.change(*i);
-        let said = format!("{page}: {what} after {before}, step {step}");
-        if skips { e.draw(true); } else { e.look(true, &said)?; }
-        e.wait([20, 60, 20, 250][step % 4], &format!("{said}, later"))?;
+        // The first of four has come when the others follow, and two of them before anything else has moved.
+        e.shell.glide([250, 0, 16, 0][step % 4]);
+        if skips && step % 2 == 0 { e.draw(true); } else { e.look(true, &format!("{page}: {what} after {before}, step {step}"))?; }
         before = what;
     }
     Ok(())
 }
 
-/// Each right after each, also itself, in as many steps as there are pairs.
+/// Every two of them, one after the other and then again: the first goes while the second still comes, and the other way around.
 fn pairs(page: &str, size: (i32, i32, i32), skips: bool) {
-    let n = CHANGES.len();
-    let all: Vec<usize> = (0..n).flat_map(|i| core::iter::once(i).chain((i + 1..n).flat_map(move |j| [i, j]))).chain([0]).collect();
-    // Each part begins with the last one of the part before.
-    let parts: Vec<&[usize]> = (0..4).map(|k| &all[k * n * n / 4..=(k + 1) * n * n / 4]).collect();
+    let all = used(CHANGES, page);
+    let all: Vec<usize> = all.iter().enumerate().flat_map(|(n, i)| all[n + 1..].iter().flat_map(move |j| [*i, *j, *i, *j])).collect();
+    let parts: Vec<&[usize]> = all.chunks(all.len().div_ceil(16) * 4).collect();
     at_once(&parts, |part| row(page, size, part, skips));
 }
 
-/// Rows that need more than two steps, or that once left something behind on the screen, as short as they can be.
+/// Rows that once left something behind on the screen, as short as they can be. A check tries these, but not all pairs.
 /// `what_turns` in `screen.frde` has another, for what turns while the conversation opens.
 const ONCE: &[(&str, (i32, i32, i32), &[&str])] = &[
-    ("Panes", PANES, &["a pointer on the line", "the next pane"]),
+    // The light in the line at the top belongs to the pane with the focus, also while it fades.
+    ("Panes", PANES, &["a pointer on the line", "the next pane", "a pointer on the line", "the next pane"]),
+    // The ring around an edge reaches into that line.
+    ("Panes", PANES, &["the focus goes back", "an edge is pulled", "the focus goes back", "an edge is pulled"]),
     // A page that was still coming in.
-    ("All", PANES, &["another page", "no motion, or motion"]),
-    ("All", PANES, &["the focus goes on", "the focus goes on", "a press changes the page", "the focus goes on"]),
+    ("Long", PHONE, &["another size", "another page", "nothing is saved", "a finger comes down or lets go"]),
     // The button to the end stood where the bubble was going, and not where it was drawn.
-    ("All", PHONE, &["an answer is on its way", "another size", "something needs an answer"]),
-    // The ring gets to another pane.
-    ("Panes", PANES, &["the focus goes back", "the focus goes back", "the focus goes back"]),
-    // Only some of what turns was where the page was drawn again anyway.
-    ("Panes", PANES, &["another size", "a press changes the page", "another page", "the agent works or answers"]),
+    ("All", PHONE, &["a keyboard comes or goes", "something needs an answer"]),
 ];
 #[test]
 fn what_once_went_wrong() {
@@ -257,22 +302,29 @@ fn what_once_went_wrong() {
     }
 }
 
-/// A change that changes nothing, or only the caret, would test nothing.
+/// What a change that does nothing on its page would test is nothing. So each is compared with what happens without it.
 #[test]
 fn every_change_shows() {
-    let mut most = vec![0; CHANGES.len()];
-    for page in ["All", "Panes"] {
-        for (i, most) in most.iter_mut().enumerate() {
-            let mut e = Eyes::new(page, PANES, Fonts::new());
-            let before = e.px.clone();
-            e.change(i);
-            e.draw(true);
-            (0..3).for_each(|_| if e.shell.glide(60) { e.draw(false); });
-            // Another size is another picture.
-            *most = if e.px.len() != before.len() { i32::MAX } else { (*most).max(e.px.iter().zip(&before).filter(|(a, b)| a != b).count() as i32) };
+    fn pictures(page: &str, change: impl Fn(&mut Eyes)) -> Vec<Vec<u32>> {
+        let mut e = Eyes::new(page, PANES, Fonts::new());
+        change(&mut e);
+        (0..4).map(|_| { e.shell.glide(60); e.draw(true); e.px.clone() }).collect()
+    }
+    fn differ(a: &[Vec<u32>], b: &[Vec<u32>]) -> usize {
+        a.iter().zip(b).map(|(a, b)| if a.len() != b.len() { a.len() } else { a.iter().zip(b).filter(|(a, b)| a != b).count() }).max().unwrap()
+    }
+    let moves = |e: &mut Eyes| drop(e.does(json!({"do": "theme.set", "name": "dark"})));
+    for page in ["Small", "Long", "All", "Panes"] {
+        let without = [pictures(page, |_| {}), pictures(page, moves)];
+        assert_eq!(differ(&without[0], &pictures(page, |_| {})), 0);
+        for i in used(CHANGES, page) {
+            // Some only show while something else moves.
+            let still = differ(&without[0], &pictures(page, |e| drop(e.change(i))));
+            let n = if still > 40 { still } else { differ(&without[1], &pictures(page, |e| { moves(e); e.change(i); })) };
+            // A caret that begins to blink anew is less.
+            assert!(n > 40, "{page}: {} changes only {n} pixels", CHANGES[i].0);
         }
     }
-    CHANGES.iter().zip(most).for_each(|((what, _), n)| assert!(n > 40, "{what}: only {n} pixels change"));
 }
 
 /// The sharp one is small, as it has four times as many pixels.
