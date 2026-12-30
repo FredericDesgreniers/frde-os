@@ -317,11 +317,25 @@ mod tests {
         // And back again, although others ran meanwhile.
         assert_eq!(left(LIB, TESTS, "one"), set(""));
 
+        // The same program, but what is in this line of its list does something else.
+        let other = |line: usize| {
+            let list = apart(&whole).1.unwrap();
+            let before: usize = list.split_inclusive(|b| *b == b'\n').take(line).map(<[u8]>::len).sum();
+            let mut other = whole.clone();
+            other[whole.len() - 18 - list.len() + before] ^= 1;
+            Marked::read(&other).unwrap()
+        };
         // What runs before all functions belongs to every test.
-        let list = whole.len() - apart(&whole).1.unwrap().len() - 18;
-        let mut other = whole.clone();
-        other[list] ^= 1;
-        assert_eq!(it.left(&Marked::read(&other).unwrap()).len(), names().count());
+        assert_eq!(it.left(&other(0)).len(), names().count());
+        // And so does what the one that starts them enters after that.
+        let marks = |at: usize| {
+            let mut marks = vec![0; (first.all.len() - 1).next_multiple_of(4096)];
+            marks[at] = 1;
+            marks
+        };
+        let its = it.test("made up");
+        its.add(&first, COMMIT, [&marks(3), &marks(5)]);
+        assert_eq!([&first, &other(4), &other(5), &other(6)].map(|now| its.passed(now).len()), [1, 0, 1, 0]);
 
         // What isn't whole is never believed.
         let its = it.test("cube").0;
@@ -369,7 +383,8 @@ mod tests {
         let it = Try::new("marks-land");
         let file = it.dir.join("file");
         let lib = |n: u32| format!("#[inline(never)] pub fn one() -> u32 {{ {n} }}");
-        let tests = format!("#[test] fn one() {{ assert!(a::one() > 0); }} #[test] fn two() {{ assert!(std::fs::read({file:?}).is_ok()); }}");
+        let (next, path) = (it.dir.join("next"), it.dir.join("path"));
+        let tests = format!("#[test] fn one() {{ assert!(a::one() > 0); let _ = std::fs::rename({next:?}, {path:?}); }} #[test] fn two() {{ assert!(std::fs::read({file:?}).is_ok()); }}");
         let build = |n| it.build(&lib(n), &tests, "", &[]);
         let (one, two) = (build(1), build(2));
         let name = "crates/sim/tests/history.frde";
@@ -386,6 +401,14 @@ mod tests {
         assert!(checks(&two, true));
         fs::remove_file(&file).unwrap();
         assert!(checks(&two, true), "now all of it passed");
+        // Another one is built while this one runs, so nobody knows which one it was.
+        fs::write(&file, "").unwrap();
+        let three = build(3);
+        fs::hard_link(&three, &path).unwrap();
+        fs::hard_link(&two, &next).unwrap();
+        assert!(!checks(&path, false) && !next.exists());
+        let its = Test::of(&it.passed, name, "one");
+        assert!(its.passed(&Marked::read(&fs::read(&three).unwrap()).unwrap()).is_empty());
         // And it's said.
         let names = || ["one", "two"].map(String::from).into();
         fs::write(&file, "").unwrap();
