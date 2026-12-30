@@ -524,7 +524,8 @@ function view() {
 ```
 
 Tags are JSX, read by the interpreter itself, and stand for plain data: `<text bold>Hi</text>` is
-`{type: "text", bold: true, text: "Hi"}`, which works too, so older apps do as they are. A name with a capital is a
+`{type: "text", bold: true, text: "Hi"}`, which works too, so older apps do as they are. A `text`, `heading`
+or `button` can also hold others, such as an icon, in `children`. A button shows those instead of its `label`, which is then only its name. A name with a capital is a
 function of the app, which gets what it's given, and what is between its tags as `children`. There are no hooks: what
 changes is in the app's variables. Code that is only tags is a screen without behaviour.
 

@@ -432,6 +432,7 @@ impl Node {
             "input" => &["name", "label", "placeholder", "value"],
             "canvas" => &["width", "height", "background", "shapes", "action"],
             "card" => &["title", "children"],
+            "button" => &["label", "primary", "action"],
             _ => return v,
         };
         let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
