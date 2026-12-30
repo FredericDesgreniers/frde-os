@@ -48,7 +48,7 @@ impl Shell {
     fn chooses(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
         self.stand(n, key, state);
         match self.keys.clone() {
-            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) || self.would_go_to_a_time_that_nobody_chose(i) => None,
+            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) => None,
             Keys::Page(i) => {
                 let does = self.press(i, None, state);
                 let still_listens_where_it_pressed = self.keys == Keys::App;
@@ -60,10 +60,6 @@ impl Shell {
             Keys::Own(own) => self.press_own(own, state),
             Keys::Prompt | Keys::App | Keys::Gone(_) => None,
         }
-    }
-
-    fn would_go_to_a_time_that_nobody_chose(&self, i: usize) -> bool {
-        self.is_timeline(&self.on.scene.hits[i].target)
     }
 
     pub fn stand(&mut self, n: usize, key: &str, state: &State) {
