@@ -70,7 +70,7 @@ fn look(b: &Body, of: Of, around: Around) {
             for (i, t) in said.into_iter().enumerate() {
                 let t = look.norm(t.put(&all, contract.bounds.types));
                 let plain = b.vars[i].ty;
-                if t.erase() == plain && !(i == 0 && look.hides.is_some()) {
+                if look.erased(t) == plain && !(i == 0 && look.hides.is_some()) {
                     tys.push(t);
                 } else if i == 0 && look.can_call(plain) {
                     ret = Some(t);
@@ -103,7 +103,7 @@ fn look(b: &Body, of: Of, around: Around) {
                 let plain = b.vars[l].ty;
                 let said = said_of(b, l).map(|t| look.written(t, &mut new));
                 match said {
-                    Some(t) if !t.has(ERROR) && t.erase() == plain => t,
+                    Some(t) if !t.has(ERROR) && look.erased(t) == plain => t,
                     _ => {
                         let mine = look.filled(plain, 0, &mut |s, _| new(s));
                         said.iter().for_each(|t| look.relate(mine, *t, SAME));
@@ -344,7 +344,7 @@ impl Check<'_, '_> {
             };
             variant = 0;
             t = match u {
-                Some(u) if u.erase() == *plain => u,
+                Some(u) if self.look.erased(u) == *plain => u,
                 _ => {
                     self.look.never(format!("what is in a `{}` isn't a `{plain}`", t.erase()));
                     return self.look.fill(p.path[p.path.len() - 1].1);
@@ -543,7 +543,7 @@ impl Check<'_, '_> {
     fn made(&mut self, s: &Step, plain: Ty) -> Option<Ty> {
         if let (Step::Set(to, Rv::Unsize(..) | Rv::FnPtr(..)), false) = (s, self.b.said.is_empty()) {
             // Someone wrote what it becomes in the end.
-            if let Some(t) = self.goes(to.local, 0).filter(|t| t.erase() == plain && !t.loose()) {
+            if let Some(t) = self.goes(to.local, 0).filter(|t| self.look.erased(*t) == plain && !t.loose()) {
                 return Some(t);
             }
         }
@@ -562,7 +562,7 @@ impl Check<'_, '_> {
                 Rv::FnPtr(from, _) => {
                     let Kind::Fn(abi, ..) = *plain else { return None };
                     if let (true, Some(t)) = (self.look.ties(*from), self.goes(to.local, 0)) {
-                        if t.erase() == plain {
+                        if self.look.erased(t) == plain {
                             return Some(t.fold(&mut |t| match *t {
                                 Kind::Param(i, _) if i >= LIVES => Some(self.look.fresh()),
                                 _ => (!t.has(LIFE)).then_some(t),
@@ -629,7 +629,7 @@ impl Check<'_, '_> {
             }
             _ => return None,
         };
-        (t.erase() == plain).then_some(t)
+        (self.look.erased(t) == plain).then_some(t)
     }
     fn types(&mut self) {
         let b = self.b;

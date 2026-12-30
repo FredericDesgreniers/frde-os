@@ -11,11 +11,10 @@ relate.rs | self.exists(t.put(all, b.types)); | let _ = t; | random | Whoever us
 relate.rs | self.prove(put_pred(*p, all, b.types)); | let _ = p; | random | Whoever uses something shows which traits its types have
 relate.rs | self.relate(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.relate(*x, *y, how); | cell | What can be changed behind a type can't become something that lasts shorter
 relate.rs | self.relate(x, y, behind(m, x, y, how)), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
-relate.rs | from.iter().for_each(|t| s.exists(*t)); | (); | fn_pointer_to_another | A function only becomes a pointer that is called with what can exist
 relate.rs | s.relate(ret, to[l.len()], CO); | let _ = ret; | random | What a function returns lasts as long as its pointer says
 relate.rs | self.lasts(a, l); | (); | random | What is in a `dyn` lasts as long as that says
 relate.rs | self.lasts(a.put(&all, c.types), b.put(&all, c.types)); | let _ = (a, b); | random | Whoever calls a closure sees to what it needs
-relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | call_pointer_static | What something is called with can exist
+relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | named_closure | What something is called with can exist
 relate.rs | self.lasts(t, all); | let _ = all; | opaque1 | What an `impl Trait` hides is only what it says it can hold
 solve.rs | let free = self.is(b) == Is::Open && self.sees(self.world_of(b), self.world_of(a)); | let free = self.is(b) == Is::Open; | hr_generic_fact | What is right for any lifetime can't depend on one from outside
 solve.rs | if a == b || free | if a == b || free || self.is(a) == Is::Given && self.is(b) == Is::Given | random | Whoever uses it gives two lifetimes that have nothing to do with each other
@@ -54,11 +53,10 @@ layers/form/src/mir.rs | never(n < from || len.is_some_and(|l| n + to >= l)), | 
 layers/form/src/mir.rs | never(n <= to), | never(true), | random | The same, counted from the end
 layers/form/src/mir.rs | never(len.is_some_and(|l| a + y >= l || b + x >= l)) | never(true) | sl_cut_cut | Two parts of a list can have the same in them
 src/check.rs | ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)), | ex(EK::Cast(x), to, at)), | random | A pointer that can't change anything any more is still to the same
-relate.rs | self.show_when(&l[n..]); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
-relate.rs | self.show_when(&l[2..]); | (); | asks_worked_out_call | What is called with any lifetimes is only called with those that it was shown for
-relate.rs | self.follows(p, s); | (); | asks_super | What a trait needs is known for the same lifetimes as the trait
-relate.rs | self.follows(out[i], s); | (); | asks_super_type | The same for what is said of a type
-relate.rs | if matches!(*t, Kind::Proj(..)) && is_in(t, &l) { | if !t.has(ERROR) { | asks_worked_out_pointer | What a type of a trait asks for isn't forgotten when that's worked out
 relate.rs | && t.loose()).then(Ty::unit)); | && false).then(Ty::unit)); | asks_known_of_dyn | That something for any lifetimes lasts says nothing of what it's worked out from
-relate.rs | self.lasts(a.put(args, types), l.put(args, types)); | let _ = (a, l); | asks_static | Whoever puts a lifetime in a type of a trait shows what that asks for
-relate.rs | from.iter().take(exist).for_each(|t| s.exists(*t)); | (); | asks_super_dyn | A `dyn` for any lifetimes is only used as one for those with which what it says can exist
+relate.rs | self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, f)); | (); | asks_real_in_bound | Whoever puts a lifetime in a type of a trait shows what that asks for
+relate.rs | pairs(&l[n..]).for_each(|(a, l)| self.lasts(a, l)); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
+relate.rs | pairs(&l[2..]).for_each(|(a, l)| self.lasts(a, l)); | (); | asks_worked_out_call | What is called with any lifetimes is only called with those that it was shown for
+relate.rs | if s.has(FOR) { new.when.clone() } | if s.has(ERROR) { new.when.clone() } | asks_super | What a trait needs is known for the same lifetimes as the trait
+relate.rs | self.show_named(&l, exist); | let _ = exist; | named_dyn | What is in a type for any lifetimes is only used with those with which that can exist
+relate.rs | self.needed(&p.parts(), exist_of(self.names, p)).into_iter().for_each(|(a, l)| self.lasts(a, l)); | (); | named_where | Whoever uses something shows that what its bounds name can exist

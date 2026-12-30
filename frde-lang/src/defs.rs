@@ -1730,7 +1730,12 @@ impl<'a> Scope<'a> {
                     let it = crate::lives::impl_in(i);
                     let lives = it.bounds.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n)));
                     let own = impl_(i).types.iter().find(|x| x.0 == name.sym).map_or(0, |x| x.1.generics.lives.len());
-                    let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(self.own_lives(own, seg)).collect();
+                    let own = self.own_lives(own, seg);
+                    // What it asks for wouldn't be seen any more in what it is.
+                    if let Some((t, args)) = it.of.filter(|of| !crate::lives::type_asks(of.0, name.sym).is_empty()) {
+                        return mk(Kind::Proj(t, name.sym, list(&[args, &own[..]].concat())));
+                    }
+                    let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(own).collect();
                     return ty.put(&all, it.bounds.types);
                 }
             }

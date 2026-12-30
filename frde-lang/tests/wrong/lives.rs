@@ -314,7 +314,8 @@ fn main() { let s = String::from("x"); let a: Box<dyn Any> = Box::new(&s[..]); l
 trait It { type O; fn o(self) -> Self::O; }
 impl<'a,'b> It for (&'b str, std::marker::PhantomData<&'a ()>) { type O = (&'a str, Option<&'a &'b ()>); fn o(self) -> Self::O { (self.0, None) } }
 fn main() { let r: &'static str; { let s = String::from("gone gone gone"); r = (&s[..], std::marker::PhantomData).o().0; } println!("{r}"); }
-//# asyncish_never
+// Whoever uses it shows what is named here: `named_where` and `named_in_impl` are that.
+//# asyncish_never more
 fn f<'a,'b>(x: &'b str) -> Result<&'a str, std::convert::Infallible> where &'a &'b u8: Copy { Ok(x) }
 fn main() {}
 //# atomicptr_variance
@@ -1445,7 +1446,8 @@ struct St<T: 'static>(PhantomData<T>);
 trait Tr<X> { type O; } impl<U, X> Tr<X> for U { type O = (); }
 fn f<T: Debug, U: Tr<St<T>>>(x: T, _: U::O) -> Box<dyn Debug> { Box::new(x) }
 fn main() { let r; { let s = String::from("gone gone gone gone"); r = f::<&str, u8>(&s, ()); } println!("{r:?}"); }
-//# new10
+// Whoever uses it shows what is named here: `named_where` and `named_in_impl` are that.
+//# new10 more
 use std::{fmt::Debug, marker::PhantomData};
 struct St<T: 'static>(PhantomData<T>);
 struct S<T>(T); trait Tr<X> { type O; } impl<U, X> Tr<X> for U { type O = (); }

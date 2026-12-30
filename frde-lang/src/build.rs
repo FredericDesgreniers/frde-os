@@ -568,7 +568,6 @@ fn simple(e: E) -> bool {
 pub fn is_plain(t: Ty) -> bool {
     matches!(*t, Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Ptr(..) | Kind::Fn(..))
 }
-/// Whether something has to happen when a value of this type goes away, as far as can be said here.
 /// All closures in a type, and in what those hold.
 fn closures_in(t: Ty, out: &mut Vec<u32>) {
     t.walk(&mut |t| if let Kind::Closure(c, _) = *t {
@@ -578,6 +577,7 @@ fn closures_in(t: Ty, out: &mut Vec<u32>) {
         }
     });
 }
+/// Whether something has to happen when a value of this type goes away, as far as can be said here.
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => false,

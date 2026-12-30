@@ -519,8 +519,6 @@ trait L { type I<'a> where Self: 'a; fn g(&mut self) -> Self::I<'_>; } fn f<T: L
 impl L for Vec<u8> { type I<'a> = &'a mut Vec<u8>; fn g(&mut self) -> &mut Vec<u8> { self } } fn main() { println!("{}", f(vec![1], |v| { v.push(2); v.len() })); }
 //# right-asks_in_signature
 trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>(x: T::I<'s>, g: impl Fn(T::I<'_>)) { g(x) } fn h<'a, T: L>(x: T::I<'a>) -> Option<T::I<'a>> { Some(x) }
-//# asks_real_in_call
-trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>(mut f: impl FnMut(T::I<'_>), x: impl Fn() -> T::I<'s>) { f(x()) }
 //# asks_real_in_bound
 trait L { type I<'a> where Self: 'a; } fn need<'s, T: L>() where T::I<'s>: Copy {} fn f<'s, T: L>() where for<'a> T::I<'a>: Copy { need::<'s, T>() }
 //# asks_fact_outside
@@ -550,10 +548,6 @@ trait L { type I<'a> where Self: 'a; } trait M { type O; } impl<X> M for X { typ
 fn g<'t, F: for<'a> Has<'a, <<Q<'t> as L>::I<'a> as M>::O>>(f: F) -> &'static str { f.get() } fn main() { let r; { let s = String::from("gone gone"); r = g(Q(&s)); } println!("{r}"); }
 //# asks_super_dyn
 trait Sup<'a> { fn get(&self) -> &'a str; } trait Tr<'a, X>: Sup<'a> {} fn g<'t>(f: &dyn for<'a> Tr<'a, &'a &'t u8>) -> &'static str { f.get() }
-//# asks_static
-trait L { type I<'a> where Self: 'a; } fn f<T: L>(mut f: impl FnMut(T::I<'static>)) {}
-//# asks_real_said
-trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>() where T::I<'s>: Copy {}
 //# asks_known_of_dyn
 trait L { type I<'a>; } impl<X> L for X { type I<'a> = &'a (); } trait Get { fn get(&self) -> u8; } impl Get for &u8 { fn get(&self) -> u8 { **self } }
 fn f<'x, T: L + Get>(_: &'x dyn Fn(T::I<'_>), t: T) -> Box<dyn Get + 'x> { Box::new(t) }
@@ -574,6 +568,62 @@ trait Sup<'a> { fn get(&self) -> &'a str; } trait Tr<'a, X>: Sup<'a> {} trait H<
 trait Tr<'a, X> { fn n(&self, x: X); } fn g<'t, 'b>(f: &dyn for<'a> Tr<'a, &'a &'t u8>, x: &'b &'t u8) { let h: &dyn Tr<'b, &'b &'t u8> = f; h.n(x); f.n(x) }
 //# right-asks_dyn_less_box
 trait Tr<'a> { fn n(&self) -> &'a u8; } fn g<'b>(f: Box<dyn for<'a> Tr<'a>>) -> Box<dyn Tr<'b>> { f }
+// What a type needs to exist, or a type of a trait to be named, is counted on wherever it's written, and whoever puts a lifetime or type in
+// shows it. The first two were accepted by the check that was here before.
+//# named_call
+trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } } fn f<'s, C: Get>(c: C, f: for<'a> fn(Option<<&'a C as IntoIterator>::Item>, C) -> Box<dyn Get + 'a>) -> Box<dyn Get + 's> where for<'x> &'x C: IntoIterator { f(None, c) } fn main() { let r: Box<dyn Get>; { let b = 5u8; r = f(vec![&b], |_, c| Box::new(c)); } println!("{}", r.get()); }
+//# named_dyn
+trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } } trait Sup<'a, C> { fn mk(&self, c: C) -> Box<dyn Get + 'a>; } trait Tr<'a, X, C>: Sup<'a, C> {} struct K; impl<'a, C: Get + 'a> Sup<'a, C> for K { fn mk(&self, c: C) -> Box<dyn Get + 'a> { Box::new(c) } } impl<'a, C: Get + 'a, X> Tr<'a, X, C> for K {}
+fn h<C: Get>() -> Box<dyn for<'a> Tr<'a, &'a C, C>> { Box::new(K) } fn main() { let r: Box<dyn Get>; { let b = 5u8; r = h::<Vec<&u8>>().mk(vec![&b]); } println!("{}", r.get()); }
+//# named_where
+trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } } fn f<'s, C: Get>(c: C, _: &'s ()) -> Box<dyn Get + 's> where &'s C: Copy { Box::new(c) } fn main() { let r: Box<dyn Get>; { let b = 5u8; r = f(vec![&b], &()); } println!("{}", r.get()); }
+//# named_closure
+use std::cell::Cell;
+struct Pair<'a, 'b>(&'a &'b (), Cell<&'a str>);
+fn longer<'y>(v: &'y str) -> &'static str { let p: Pair<'static, 'static> = Pair(&&(), Cell::new("")); let f = |p: &Pair<'_, 'y>, v: &'y str| p.1.set(v); f(&p, v); p.1.get() }
+fn main() { let r = { let s = String::from("gone"); longer(&s) }; println!("{r}"); }
+//# named_argument
+trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } } fn f<'s, C: Get>(_: Option<<&'s C as IntoIterator>::Item>, c: C) -> Box<dyn Get + 's> where for<'x> &'x C: IntoIterator { Box::new(c) } fn main() { let r: Box<dyn Get>; { let b = 5u8; r = f(None, vec![&b]); } println!("{}", r.get()); }
+//# named_in_impl
+use std::{fmt::Debug, marker::PhantomData};
+struct St<T: 'static>(PhantomData<T>);
+struct S<T>(T); trait Tr<X> { type O; } impl<U, X> Tr<X> for U { type O = (); }
+trait C { type A; const F: fn(Self::A) -> Box<dyn Debug>; fn go(&self, a: Self::A) -> Box<dyn Debug>; }
+impl<T: Debug> C for S<(T, <u8 as Tr<St<T>>>::O)> { type A = T; const F: fn(T) -> Box<dyn Debug> = |x| Box::new(x); fn go(&self, x: T) -> Box<dyn Debug> { Box::new(x) } }
+fn main() { let r; { let b = 5u8; r = <S<(&u8, ())> as C>::F(&b); } println!("{r:?}"); }
+//# right-named_item
+fn show<C>(c: &C) where for<'a> &'a C: IntoIterator, for<'a> <&'a C as IntoIterator>::Item: std::fmt::Debug { for x in c { println!("{x:?}") } } fn main() { let b = 5u8; show(&vec![&b, &b]); show(&[1]); }
+//# right-named_item_other_order
+fn show<C>(c: &C) where for<'a> <&'a C as IntoIterator>::Item: std::fmt::Debug, for<'a> &'a C: IntoIterator { for x in c { println!("{x:?}") } } fn main() { let b = 5u8; show(&vec![&b]); }
+//# right-named_item_called
+fn each<C>(c: &C, f: impl Fn(<&C as IntoIterator>::Item)) where for<'a> &'a C: IntoIterator { for x in c { f(x) } } fn main() { let b = 5u8; each(&vec![&b], |x| println!("{x}")); }
+//# right-named_item_len
+fn n<C>(c: &C) -> usize where for<'a> &'a C: IntoIterator, for<'a> <&'a C as IntoIterator>::IntoIter: ExactSizeIterator { c.into_iter().len() } fn main() { let b = 5u8; println!("{}", n(&vec![&b, &b])); }
+//# right-named_item_add
+use std::ops::Add; fn f<T>(a: &T, b: &T) where for<'a> &'a T: Add<&'a T>, for<'a> <&'a T as Add<&'a T>>::Output: std::fmt::Debug { println!("{:?}", a + b) } fn main() { f(&1, &2); }
+//# right-named_item_impl
+struct Set<C>(C); impl<C> std::fmt::Debug for Set<C> where for<'a> &'a C: IntoIterator, for<'a> <&'a C as IntoIterator>::Item: std::fmt::Debug { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { for x in &self.0 { write!(f, "{x:?};")? } Ok(()) } } fn main() { let b = 5u8; println!("{:?}", Set(vec![&b, &b])); }
+//# named_dyn_borrows more
+trait Li { type I<'a> where Self: 'a; fn each(&mut self, f: &mut dyn FnMut(Self::I<'_>)); fn all<F: FnMut(Self::I<'_>)>(&mut self, f: F); }
+struct W<'t>(&'t [u8]); impl<'t> Li for W<'t> { type I<'a> = &'a [u8] where Self: 'a; fn each(&mut self, f: &mut dyn FnMut(Self::I<'_>)) { f(self.0) } fn all<F: FnMut(Self::I<'_>)>(&mut self, mut f: F) { f(self.0) } }
+fn main() { let b = [1u8, 2]; let mut n = 0; W(&b).each(&mut |x| n += x.len()); W(&b).all(|x| n += x.len()); println!("{n}"); }
+// If the impl says instead what the type is, it could be called with any at all, for which the one who calls it hasn't shown it.
+//# named_dyn_spelled
+trait Get { fn get(&self) -> u8; }
+trait Li: Sized { type I<'a> where Self: 'a; fn each(self, f: &dyn for<'a> Fn(Self::I<'a>, Self) -> Box<dyn Get + 'a>) -> Box<dyn Get>; }
+struct W<'t>(&'t u8); impl Get for W<'_> { fn get(&self) -> u8 { *self.0 } }
+impl<'t> Li for W<'t> { type I<'a> = &'a () where Self: 'a; fn each(self, f: &dyn for<'a> Fn(&'a (), Self) -> Box<dyn Get + 'a>) -> Box<dyn Get> { f(&(), self) } }
+fn mk<'a, T: Li + Get + 'a>(_: T::I<'a>, s: T) -> Box<dyn Get + 'a> { Box::new(s) }
+fn g<T: Li + Get>(t: T) -> Box<dyn Get> { t.each(&|x, s| mk::<T>(x, s)) }
+fn main() { let r; { let b = 5u8; r = g(W(&b)); } println!("{}", r.get()); }
+//# named_order more
+trait Sup<'a> { fn get(&self) -> &'a str { "s" } } trait Tr<'a, X>: Sup<'a> {} fn f<'t, F: for<'a> Tr<'a, &'a &'t u8> + for<'a> Sup<'a>>(f: F) -> &'static str { f.get() } fn g<'t, F: for<'a> Sup<'a> + for<'a> Tr<'a, &'a &'t u8>>(f: F) -> &'static str { f.get() }
+//# asks_real_in_call more
+trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>(mut f: impl FnMut(T::I<'_>), x: impl Fn() -> T::I<'s>) { f(x()) }
+//# asks_static more
+trait L { type I<'a> where Self: 'a; } fn f<T: L>(mut f: impl FnMut(T::I<'static>)) {}
+//# asks_real_said more
+trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>() where T::I<'s>: Copy {}
 // Rust wants `Self: 'static` for these, or for another reason a `where` that isn't needed.
 //# asks_for_any_each more
 trait Li { type I<'a> where Self: 'a; fn next(&mut self) -> Option<Self::I<'_>>; fn each<F: FnMut(Self::I<'_>)>(&mut self, mut f: F) { while let Some(x) = self.next() { f(x) } } }

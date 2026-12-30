@@ -513,3 +513,17 @@ hi
 //# parts-right-asks_super_type_short
 //# parts-right-asks_dyn_less
 //# parts-right-asks_dyn_less_box
+//# parts-right-named_item
+5
+5
+1
+//# parts-right-named_item_other_order
+5
+//# parts-right-named_item_called
+5
+//# parts-right-named_item_len
+2
+//# parts-right-named_item_add
+3
+//# parts-right-named_item_impl
+5;5;
