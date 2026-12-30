@@ -121,6 +121,15 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
     }
 }
 pub const INLINE_COPY: u32 = 192;
+/// When its result is written, for a step that is at this number.
+fn done(f: &Func, r: Rule, v: V, at: u32) -> u32 {
+    match f.op(v) {
+        // Together with the first one, by the call right before it.
+        Op::Second(_) => at,
+        _ if r.after => at + 2,
+        _ => at + 1,
+    }
+}
 
 /// The registers and places on the stack for these, one after the other.
 pub fn args(abi: Abi, types: impl Iterator<Item = T>) -> Vec<Loc> {
@@ -184,6 +193,10 @@ pub fn direct(f: &Func, fold: &[bool], v: V) -> Option<(V, i32)> {
 }
 /// Everything that an instruction reads from a register or from the stack.
 pub fn reads(f: &Func, fold: &[bool], v: V, to: &mut dyn FnMut(V, usize)) {
+    // The call itself puts it where it belongs.
+    if let Op::Second(_) = f.op(v) {
+        return;
+    }
     let mut n = 0;
     f.uses(v, &mut |u| {
         read(f, fold, u, n, to);
@@ -801,7 +814,7 @@ fn place(f: &mut Func) -> Plan {
             let r = rule(f, &fold, *i);
             let v = *i as usize;
             if f.t(*i) != T::No {
-                let from = if r.after { p + 2 } else { p + 1 };
+                let from = done(f, r, *i, p);
                 let to = std::mem::take(&mut until[v]).max(from + 1);
                 ranges[v].push((from, to));
             }
@@ -1114,7 +1127,7 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Rang
                     uses.entry(v).or_default().push(Use { at, to: if r.late >> n & 1 == 1 { at + 2 } else { at + 1 }, cost, block: k as u32, made: false });
                 });
                 if away.contains_key(i) {
-                    let at = if r.after { at + 2 } else { at + 1 };
+                    let at = done(f, r, *i, at);
                     uses.entry(*i).or_default().push(Use { at, to: at + 1, cost, block: k as u32, made: true });
                 }
             }
