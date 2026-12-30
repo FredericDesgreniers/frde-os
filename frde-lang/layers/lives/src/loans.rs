@@ -325,6 +325,12 @@ impl Loans<'_, '_, '_> {
     }
     /// What a step does with places, in order.
     fn does(&self, s: &Step, f: &mut dyn FnMut(Place, Reach, Does)) {
+        // How many there are in a list is with the pointer to it, and nothing that is done to its elements changes that.
+        fn count(list: Place, f: &mut dyn FnMut(Place, Reach, Does)) {
+            if let Some(i) = list.path.iter().rposition(|x| x.0 == Pj::Deref) {
+                f(Place { local: list.local, path: &list.path[..i] }, Reach::Shallow, Does::Read);
+            }
+        }
         uses(s, &mut |v| match v {
             Val::Copy(p) => f(*p, Reach::Deep, Does::Read),
             Val::Move(p) => f(*p, Reach::Deep, Does::Move),
@@ -337,16 +343,18 @@ impl Loans<'_, '_, '_> {
                         f(*q, Reach::Deep, Does::Borrow(*m && !self.c.waits(*p, *m)));
                     }
                     Rv::Raw(m, q) => f(*q, Reach::Deep, Does::Borrow(*m)),
-                    Rv::Len(q) | Rv::Discr(q) => f(*q, Reach::Shallow, Does::Read),
+                    Rv::Discr(q) => f(*q, Reach::Shallow, Does::Read),
+                    Rv::Len(q) => count(*q, f),
                     _ => {}
                 }
                 f(*p, Reach::Shallow, Does::Assign);
             }
             Step::Call(p, ..) => f(*p, Reach::Shallow, Does::Assign),
             Step::Drop(p) => f(*p, Reach::Drop, Does::Drop),
-            Step::Free(p) => f(*p, Reach::Shallow, Does::End),
+            // What is still in the box goes with it.
+            Step::Free(p) => f(*p, Reach::Drop, Does::End),
             Step::Dead(l) => f(Place::of(*l), Reach::Shallow, Does::End),
-            Step::Bound(_, p) => f(*p, Reach::Shallow, Does::Read),
+            Step::Bound(_, p) => count(*p, f),
         }
     }
     fn clash(&self, l: &Loan, waits: bool, p: Place, reach: Reach, does: Does) -> bool {
@@ -363,6 +371,9 @@ impl Loans<'_, '_, '_> {
         }
         let ty = |i: usize| if i == 0 { self.c.b.vars[lent.local as usize].ty } else { lent.path[i - 1].1 };
         for (i, (a, _)) in lent.path.iter().enumerate() {
+            if reach == Reach::Drop && i >= p.path.len() && dropping(self.c.look.names, ty(i)).runs {
+                return true;
+            }
             let Some((b, _)) = p.path.get(i) else {
                 // The borrowed place is further inside.
                 match (*a, *ty(i)) {
@@ -373,6 +384,12 @@ impl Loans<'_, '_, '_> {
                 }
             };
             match (*a, *b) {
+                (Pj::Index(_) | Pj::Nth(..) | Pj::Last(..) | Pj::Cut(..), _) => match a.meets(*b, length(ty(i))) {
+                    Meets::Never => return false,
+                    // From here on they aren't counted in the same way.
+                    Meets::Maybe if matches!(a, Pj::Cut(..)) || matches!(b, Pj::Cut(..)) => return true,
+                    Meets::Always | Meets::Maybe => {}
+                },
                 (a, b) if a == b => {}
                 (Pj::Field(_), Pj::Field(_)) => {
                     let t = if let Some((Pj::Variant(_), _)) = i.checked_sub(1).map(|i| lent.path[i]) { return false } else { ty(i) };
@@ -382,11 +399,8 @@ impl Loans<'_, '_, '_> {
                     return true;
                 }
                 (Pj::Variant(_), Pj::Variant(_)) => return false,
-                (Pj::Nth(_), Pj::Nth(_)) | (Pj::Last(_), Pj::Last(_)) => return false,
-                (Pj::Nth(n), Pj::Cut(from, _)) | (Pj::Cut(from, _), Pj::Nth(n)) if n < from => return false,
-                (Pj::Last(n), Pj::Cut(_, to)) | (Pj::Cut(_, to), Pj::Last(n)) if n <= to => return false,
-                (Pj::Cut(..), _) | (_, Pj::Cut(..)) => return true,
-                _ => {}
+                // Of the same place these can only be the same, so nobody knows what this is.
+                (Pj::Deref | Pj::Field(_) | Pj::Variant(_), _) => return true,
             }
         }
         true
@@ -408,6 +422,50 @@ impl Loans<'_, '_, '_> {
     }
 }
 
+/// What dropping a value of a type does. Nothing else says so: which lifetimes it needs then (`dropped`) and what of the borrowed
+/// it touches (`overlap`) both come from here.
+struct Dropping {
+    /// Code of its own runs. That can read and change all that the value has, and what that leads to.
+    runs: bool,
+    /// What that code can look at, but for what it promises not to. Those lifetimes have to be there still.
+    sees: Vec<Ty>,
+    /// What is dropped with it. A box gives back its memory after that.
+    inside: Vec<Ty>,
+}
+fn dropping(names: &dyn Names, t: Ty) -> Dropping {
+    let only = |inside: Vec<Ty>| Dropping { runs: false, sees: vec![], inside };
+    let any = || Dropping { runs: true, sees: vec![t], inside: vec![] };
+    match *t {
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Const(_) | Kind::At(_) | Kind::Infer(_) | Kind::Error => only(vec![]),
+        // What is behind these belongs to someone else.
+        Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) => only(vec![]),
+        Kind::In(_, r) if matches!(*r, Kind::Ref(..)) => only(vec![]),
+        // It can be anything that lasts so long.
+        Kind::In(..) | Kind::Dyn(_) | Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) => any(),
+        Kind::Tuple(l) => only(l.to_vec()),
+        Kind::Slice(x) | Kind::Array(x, _) => only(vec![x]),
+        Kind::Closure(c, args) => {
+            let c = closed(c);
+            only(c.held.iter().map(|t| t.put(args, c.types)).collect())
+        }
+        Kind::Adt(a, args) => {
+            let it = names.adt(a);
+            let n = it.contract.bounds.types;
+            let mut inside: Vec<Ty> = it.fields.iter().flatten().map(|f| f.put(args, n)).collect();
+            match (it.is, it.drops) {
+                (Special::Kept, _) => only(vec![]),
+                (Special::Box, _) => only(vec![args[0]]),
+                (_, Drops::Yes) => any(),
+                (_, Drops::Blind) => {
+                    inside.extend(&args[..n]);
+                    Dropping { runs: true, sees: args[n..].to_vec(), inside }
+                }
+                // Nobody knows what is in a union.
+                (_, Drops::No) => only(if it.union { vec![] } else { inside }),
+            }
+        }
+    }
+}
 /// The lifetimes that a value looks at when it's dropped.
 pub fn dropped(look: &mut Look, t: Ty) -> Vec<u32> {
     fn inside(look: &mut Look, t: Ty, seen: &mut Vec<Ty>, out: &mut Vec<u32>) {
@@ -415,35 +473,11 @@ pub fn dropped(look: &mut Look, t: Ty) -> Vec<u32> {
             return;
         }
         seen.push(t);
-        match *t {
-            Kind::In(_, r) if matches!(*r, Kind::Ref(..)) => {}
-            // It can be anything that lasts so long, and look at it.
-            Kind::In(..) | Kind::Opaque(..) | Kind::Proj(..) => out.extend(look.lives_in(t)),
-            Kind::Tuple(l) => l.iter().for_each(|t| inside(look, *t, seen, out)),
-            Kind::Slice(x) | Kind::Array(x, _) => inside(look, x, seen, out),
-            Kind::Closure(c, args) => {
-                let c = closed(c);
-                c.held.iter().for_each(|t| inside(look, t.put(args, c.types), seen, out));
-            }
-            Kind::Adt(a, args) => {
-                let it = look.names.adt(a);
-                let n = it.contract.bounds.types;
-                match (it.is, it.drops) {
-                    (Special::Kept, _) => return,
-                    (Special::Box, _) => return inside(look, args[0], seen, out),
-                    (_, Drops::Yes) => return out.extend(look.lives_in(t)),
-                    (_, Drops::Blind) => {
-                        args[n..].iter().for_each(|l| out.extend(look.lives_in(*l)));
-                        args[..n].iter().for_each(|t| inside(look, *t, seen, out));
-                    }
-                    (_, Drops::No) => {}
-                }
-                for f in it.fields.iter().flatten() {
-                    let f = look.norm(f.put(args, n));
-                    inside(look, f, seen, out);
-                }
-            }
-            _ => {}
+        let it = dropping(look.names, t);
+        it.sees.iter().for_each(|t| out.extend(look.lives_in(*t)));
+        for t in it.inside {
+            let t = look.norm(t);
+            inside(look, t, seen, out);
         }
     }
     let mut out = vec![];

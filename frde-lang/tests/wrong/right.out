@@ -347,3 +347,149 @@ gone 2
 D(4) 5 b
 gone 4
 gone 1
+//# parts-right-drop_plain_reborrow
+1
+//# parts-right-drop_plain_assigned
+[7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7] [1]
+//# parts-right-drop_blind_box_deref
+100
+//# parts-right-drop_plain_returned
+7
+//# parts-right-drop_closure_plain
+[7, 1, 3]
+//# parts-right-drop_partly_moved_on
+[1, 7]
+//# parts-right-box_partly_moved_mut
+6
+//# parts-right-box_partly_moved_inside
+1a
+//# parts-right-drop_generic
+1
+//# parts-right-drop_blind_vec_holds
+//# parts-right-drop_dyn_ref_blind
+//# parts-right-drop_closure_of_ref
+//# parts-right-drop_manually
+//# parts-right-drop_two_same_scope
+//# parts-right-plain_two_cyclic
+//# parts-right-drop_behind_two
+7
+//# parts-right-un_mut_dyn_shorter
+1
+//# parts-right-cast_ptr_same
+//# parts-right-cast_ptr_same_mut
+//# parts-right-cl_none
+7
+//# parts-right-cl_vec_push
+7
+//# parts-right-cl_nested
+8
+//# parts-right-cl_nested_both
+6
+//# parts-right-cl_param_is_closure
+1
+//# parts-right-cl_param_fn_closure
+2
+//# parts-right-cl_in_struct
+21
+//# parts-right-cl_struct_new
+1
+//# parts-right-cl_map
+3
+//# parts-right-cl_loop
+6
+//# parts-right-cl_inner_vec
+3
+//# parts-right-cl_inner_vec_returned
+3
+//# parts-right-cl_any_life
+1
+3
+//# parts-right-cl_any_life_ret
+a
+//# parts-right-cl_array
+2true
+//# parts-right-cl_option_take
+1
+//# parts-right-cl_mem_replace
+2
+//# parts-right-cl_tuple
+20
+//# parts-right-cl_default
+1
+//# parts-right-cl_kept_ref
+2
+//# parts-right-cl_phantom
+//# parts-right-cl_iter_adapters
+[2, 3]
+//# parts-right-cl_holds_vec_of
+0
+2
+//# parts-right-cl_box_dyn_in_held
+1
+//# parts-right-sl_ends
+["b", "a"]
+//# parts-right-sl_ends_middle
+["by", "cx", "a"]
+//# parts-right-sl_two_each
+["2", "1", "4", "3"]
+//# parts-right-sl_two_patterns_longer
+["b", "a"]
+//# parts-right-sl_cut_first
+["aa", "ba"]
+//# parts-right-sl_array_ends
+["3", "2", "1"]
+//# parts-right-sl_shared
+3
+//# parts-right-sl_ref_mut_binding
+["3", "2", "1"]
+//# parts-right-sl_nested
+[("b", "d"), ("a", "c")]
+//# parts-right-sl_nested_two_patterns
+[("b", "a")]
+//# parts-right-sl_or
+["3", "2", "1"]
+//# parts-right-sl_match_arms
+["1a", "2", "3c"]
+//# parts-right-sl_move_array_ends
+13
+//# parts-right-sl_move_array_middle_drops
+13
+gone 3
+gone 1
+gone 2
+//# parts-right-sl_box_slice
+["3", "2", "1"]
+//# parts-right-sl_vec_kept_past
+["3", "2", "1"]
+//# parts-right-sl_cut_len
+[2, 9, 9, 2]
+//# parts-right-sl_copy
+13[5, 2, 3]
+[2, 3]
+//# parts-right-x_call_mut_in_list
+2
+//# parts-right-x_iter_mut_closures
+2
+//# parts-right-x_said_part_closure
+a1
+//# parts-right-x_said_part_closure_right
+1
+//# parts-right-x_not_made
+true
+//# parts-right-x_param_of_param
+3
+//# parts-right-x_deep_nest
+7
+//# parts-right-x_len_changed
+[5, 2, 3]
+//# parts-right-x_len_changed_same
+[7, 2, 3][1]
+//# parts-right-x_lent_slot
+[2, 2, 2]
+//# parts-right-x_box_len
+[2, 1]
+//# parts-right-x_drop_match_moved
+1
+//# parts-right-x_drop_manual
+//# parts-right-call_pointer
+here

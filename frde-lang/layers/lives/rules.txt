@@ -1,4 +1,4 @@
-# The rules that matter most, and how each is taken out: the file, what is there, what goes there instead, who has to notice
+# The rules that matter most, and how each is taken out: the file (of `lives`, if it says no folder), what is there, what goes there instead, who has to notice
 # that (`random` programs, or this one in `tests/wrong`), and the rule. `./r.sh rules` does that one at a time.
 declared.rs | look.show(&asks, &args); | let _ = &asks; | impl_self_static | An impl shows what its trait asks for
 declared.rs | to.iter().zip(params).for_each(|(a, b)| look.relate(*a, b, 1)); | let _ = params; | impl_method_wf | A function of an impl takes all that its trait says
@@ -9,22 +9,22 @@ declared.rs | look.exists(ty); | (); | random | The types of an impl can exist
 relate.rs | self.lasts(t.put(all, b.types), l.put(all, b.types)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
 relate.rs | self.exists(t.put(all, b.types)); | let _ = t; | random | Whoever uses something shows that its types can exist
 relate.rs | self.prove(put_pred(*p, all, b.types)); | let _ = p; | random | Whoever uses something shows which traits its types have
-relate.rs | SAME } else { (*v).max(CO) }); | CO } else { CO }); | cell | What can be changed behind a type can't become something that lasts shorter
-relate.rs | self.relate(x, y, if m && !(is_dyn(x) && is_dyn(y)) { SAME } else { how }), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
+relate.rs | self.relate(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.relate(*x, *y, how); | cell | What can be changed behind a type can't become something that lasts shorter
+relate.rs | self.relate(x, y, behind(m, x, y, how)), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
 relate.rs | from.iter().for_each(|t| s.exists(*t)); | (); | fn_pointer_to_another | A function only becomes a pointer that is called with what can exist
 relate.rs | s.relate(ret, to[l.len()], CO); | let _ = ret; | random | What a function returns lasts as long as its pointer says
 relate.rs | self.lasts(a, l); | (); | random | What is in a `dyn` lasts as long as that says
 relate.rs | self.lasts(a.put(&all, c.types), b.put(&all, c.types)); | let _ = (a, b); | random | Whoever calls a closure sees to what it needs
-relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | random | What something is called with can exist
+relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | call_pointer_static | What something is called with can exist
 relate.rs | self.lasts(t, all); | let _ = all; | opaque1 | What an `impl Trait` hides is only what it says it can hold
 solve.rs | let free = self.is(b) == Is::Open && self.sees(self.world_of(b), self.world_of(a)); | let free = self.is(b) == Is::Open; | hr_generic_fact | What is right for any lifetime can't depend on one from outside
 solve.rs | if a == b || free | if a == b || free || self.is(a) == Is::Given && self.is(b) == Is::Given | random | Whoever uses it gives two lifetimes that have nothing to do with each other
 body.rs | self.look.relate(ret, to, 1); | let _ = (ret, to); | random | What a call returns is what the function says
-body.rs | self.look.relate(t, inner, if *m { SAME } else { 1 });\n                self.borrow | self.borrow | const_local_ref3 | A reference is to something of the type that it says
+body.rs | self.look.lend(t, inner, *m);\n                self.borrow | self.borrow | const_local_ref3 | A reference is to something of the type that it says
 body.rs | self.look.lasts(l, life); | (); | random | What is borrowed through a reference can't last longer than that
 body.rs | self.look.lasts(holds, life); | (); | closure_gives_what_it_holds | What a closure holds is gone after its only call
-loans.rs | args[..n].iter().for_each(|t| inside(look, *t, seen, out)); | (); | dropck3 | What is dropped can still look at what is in it
-loans.rs | (_, Drops::Yes) => return out.extend(look.lives_in(t)), | (_, Drops::Yes) => {} | drop_uses | Something that does more when it's dropped looks at all that it has
+loans.rs | inside.extend(&args[..n]); | let _ = &mut inside; | dropck3 | What is dropped can still look at what is in it
+loans.rs | let any = || Dropping { runs: true, sees: vec![t], inside: vec![] }; | let any = || Dropping { runs: true, sees: vec![], inside: vec![] }; | drop_uses | Something that does more when it's dropped looks at all that it has
 loans.rs | if p.local != l.place.local || | if p.local != l.place.local || matches!(does, Does::End) || matches!(does, Does::Drop) || | random | What is still needed can't go away
 loans.rs | (!l.mutable || waits) && matches! | matches! | mut_arg_then_read | What is borrowed to be changed can't be looked at
 body.rs | Some(said) => look.as_written(said, t), | Some(_) => look.fill(t), | said_let | A local is of the type that someone wrote for it
@@ -37,3 +37,20 @@ body.rs | self.look.const_with(it, &types, *said) | self.look.const_with(it, &ty
 relate.rs | self.relate(mine, t, SAME); | let _ = t; | said_let_with_a_hole | Where only a part of a type is written, that part is so
 relate.rs | self.relate(*mine, t, SAME); | let _ = (mine, t); | said_turbofish_life | Something generic is used with what someone wrote behind its name
 relate.rs | self.relate(me, t, SAME); | let _ = (me, t); | said_type_before_name_life | What belongs to a type is used with the one that someone wrote before its name
+loans.rs | if reach == Reach::Drop && i >= p.path.len() && dropping(self.c.look.names, ty(i)).runs { | if false { | random | Something with its own `Drop` can change what is behind a `&mut` in it
+loans.rs | Step::Free(p) => f(*p, Reach::Drop, Does::End), | Step::Free(p) => f(*p, Reach::Shallow, Does::End), | random | What is still in a box is gone with it
+relate.rs | self.unsize(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.unsize(*x, *y, how); | random | What can be changed in something can't become something that lasts shorter when it's made unsized
+relate.rs | (Kind::Array(x, _), Kind::Slice(y)) => self.relate(x, y, how), | (Kind::Array(..), Kind::Slice(_)) => {} | random | A list has the same in it when nobody knows how long it is
+relate.rs | (Kind::Fn(..), Kind::Fn(..)) => self.relate(a, b, CO), | (Kind::Fn(..), Kind::Fn(..)) => {} | random | A function that is made `unsafe` takes and returns the same
+relate.rs | Kind::Array(x, _) if x.erase() == y.erase() => self.lend(x, y, m), | Kind::Array(..) => {} | random | A pointer to a list as one to its first element is to the same
+relate.rs | (Kind::In(..), Kind::In(..)) if is_dyn(x) => self.relate(x, y, CO), | (Kind::In(..), Kind::In(..)) if is_dyn(x) => {} | cast_ptr_dyn | A pointer to a `dyn` says how long that lasts
+relate.rs | self.relate(a, b, behind(mutable, a, b, CO)); | self.relate(a, b, CO); | reborrow_mut | What is lent to be changed can't become something that lasts shorter
+body.rs | _ => !unknown(self.b.vars[p.local as usize].ty) && !mentions(s).into_iter().any(unknown), | _ => true, | random | All that has a closure in it waits until that was looked at
+src/own.rs | (_, false) => self.look(s, *p, false, at), | (_, false) => {} | random | What is given away can't be written through
+src/own.rs | self.look(s, around.place, false, at); | let _ = around; | mv_write_part_of_moved | A part of what is given away can't be given a new value
+src/own.rs | != Meets::Never && self.all(*k) | == Meets::Always && self.all(*k) | random | If an element of a list is given away, any that isn't known can be that one
+layers/form/src/mir.rs | never(a + b < n.max(m)), | never(true), | random | The first and the last element can be the same
+layers/form/src/mir.rs | never(n < from || len.is_some_and(|l| n + to >= l)), | never(true), | random | An element can be in the rest of the list, counted from the start
+layers/form/src/mir.rs | never(n <= to), | never(true), | random | The same, counted from the end
+layers/form/src/mir.rs | never(len.is_some_and(|l| a + y >= l || b + x >= l)) | never(true) | sl_cut_cut | Two parts of a list can have the same in them
+src/check.rs | ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)), | ex(EK::Cast(x), to, at)), | random | A pointer that can't change anything any more is still to the same

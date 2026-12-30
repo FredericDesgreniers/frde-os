@@ -1,5 +1,6 @@
 //! A body: which types with lifetimes its locals have, and what each of its steps asks for.
 use crate::{declared::start, loans::*, relate::*, solve::{Is, Wrong}, *};
+use std::cell::RefCell;
 
 pub struct Check<'a, 'b> {
     pub look: &'b mut Look<'a>,
@@ -19,6 +20,8 @@ struct Around<'a, 'b> {
     inner: &'b [(u32, Body)],
     names: &'a dyn Names,
     whys: Whys<'a>,
+    /// The closures that are being looked at, but of which nothing is known yet.
+    begun: &'b RefCell<Vec<u32>>,
 }
 /// What a body is of.
 enum Of<'a> {
@@ -38,7 +41,7 @@ struct Outside {
 
 /// Checks a function or constant, and the closures in it.
 pub fn check(it: Whole, b: &Body, inner: &[(u32, Body)], names: &dyn Names, whys: Whys) {
-    look(b, Of::Whole, Around { it, inner, names, whys });
+    look(b, Of::Whole, Around { it, inner, names, whys, begun: &RefCell::default() });
 }
 fn look(b: &Body, of: Of, around: Around) {
     let mut look = Look::new(around.names, around.whys, b.span);
@@ -90,6 +93,8 @@ fn look(b: &Body, of: Of, around: Around) {
                 (!t.has(LIFE)).then_some(t)
             })).collect();
             let lives = ours.len();
+            // It can be given other closures.
+            b.vars[2..=b.params].iter().for_each(|v| ensure(&mut look, around, v.ty));
             let params: Vec<Ty> = (2..=b.params).map(|l| {
                 let mut new = |s: &mut Look| {
                     ours.push(s.given());
@@ -167,13 +172,55 @@ fn look(b: &Body, of: Of, around: Around) {
 fn said_of(b: &Body, l: usize) -> Option<Ty> {
     b.said.iter().find(|s| s.0 as usize == l).map(|s| s.1)
 }
-/// The type of a local. Those that can be called are looked at in `callable`, if nobody wrote what they are.
+/// The type of a local. Those that can be called are looked at in `callable`, if nobody wrote all of what they are.
 fn local(look: &mut Look, b: &Body, l: usize) -> Ty {
     let t = b.vars[l].ty;
     match said_of(b, l) {
+        Some(_) if unknown(t) => Ty::error(),
         Some(said) => look.as_written(said, t),
         None if look.can_call(t) => Ty::error(),
         None => look.fill(t),
+    }
+}
+/// Whether there is a closure in a type that nobody looked at yet, so that nothing can be asked about that type.
+fn unknown(t: Ty) -> bool {
+    let mut is = false;
+    t.walk(&mut |t| is |= matches!(*t, Kind::Closure(c, _) if CLOSED.get(&c).is_none()));
+    is
+}
+/// The types that a step has to know besides those of its places.
+fn mentions(s: &Step) -> Vec<Ty> {
+    match s {
+        Step::Set(_, Rv::Cast(_, a, b) | Rv::Unsize(_, a, b) | Rv::FnPtr(a, b)) => vec![*a, *b],
+        Step::Call(_, Callee::Fn(_, l, _), _) => l.to_vec(),
+        Step::Call(_, Callee::Ptr(_, t) | Callee::By(_, t), _) => vec![*t],
+        _ => vec![],
+    }
+}
+/// Look at the closures in a type without knowing where they come from.
+fn ensure(look: &mut Look, around: Around, t: Ty) {
+    let mut all = vec![];
+    t.walk(&mut |t| if let Kind::Closure(c, _) = *t { all.push(c) });
+    for c in all.into_iter().filter(|c| CLOSED.get(c).is_none()) {
+        let holds = around.names.holds(c);
+        if around.begun.borrow().contains(&c) {
+            // To know what it takes, one has to know that already.
+            error(look.at, "a closure can't be given to itself, or be in what it holds");
+            CLOSED.put(c, keep(Closed { types: 0, lives: 0, held: holds.to_vec(), params: vec![], found: Default::default() }));
+            continue;
+        }
+        holds.iter().for_each(|t| ensure(look, around, *t));
+        let held: Vec<Ty> = holds.iter().map(|t| look.fill(*t)).collect();
+        closure(around, c, &held);
+    }
+}
+/// Look at a closure once what it holds is known.
+fn closure(around: Around, c: u32, held: &[Ty]) {
+    if CLOSED.get(&c).is_none() {
+        let Some((_, b)) = around.inner.iter().find(|x| x.0 == c) else { unreachable!("a closure belongs to the body that it's in") };
+        around.begun.borrow_mut().push(c);
+        look(b, Of::Closure(c, held), around);
+        around.begun.borrow_mut().retain(|x| *x != c);
     }
 }
 /// A type of a closure as others see it.
@@ -288,7 +335,7 @@ impl Check<'_, '_> {
                     let c = closed(c);
                     Some(c.held[i as usize].put(args, c.types))
                 }
-                (Pj::Index(_) | Pj::Nth(_) | Pj::Last(_), Kind::Slice(x) | Kind::Array(x, _)) => Some(x),
+                (Pj::Index(_) | Pj::Nth(..) | Pj::Last(..), Kind::Slice(x) | Kind::Array(x, _)) => Some(x),
                 (Pj::Cut(..), Kind::Slice(x) | Kind::Array(x, _)) => Some(match **plain {
                     Kind::Array(_, n) => mk(Kind::Array(x, n)),
                     _ => x.slice(),
@@ -362,6 +409,13 @@ impl Check<'_, '_> {
         let mut open: Vec<Loc> = std::iter::once(0).chain(first..self.tys.len()).filter(|l| *self.tys[*l] == Kind::Error).map(|l| l as Loc).collect();
         while !open.is_empty() {
             let n = open.len();
+            // Someone wrote a part of these, and now the rest is known.
+            open.retain(|l| {
+                let (l, plain) = (*l as usize, self.b.vars[*l as usize].ty);
+                let Some(said) = said_of(self.b, l).filter(|_| !unknown(plain)) else { return true };
+                self.tys[l] = self.look.as_written(said, plain);
+                false
+            });
             self.look.guess = true;
             for b in &self.b.blocks {
                 for (s, at) in &b.steps {
@@ -370,7 +424,11 @@ impl Check<'_, '_> {
                         continue;
                     }
                     self.look.at = *at;
-                    let mut known = true;
+                    // A closure is looked at where it's made, because only there it's known what it holds. All others wait for that.
+                    let mut known = match s {
+                        Step::Set(_, Rv::Agg(Agg::Closure(c), ..)) => !self.around.names.holds(*c).iter().any(|t| unknown(*t)),
+                        _ => !unknown(self.b.vars[p.local as usize].ty) && !mentions(s).into_iter().any(unknown),
+                    };
                     touches(s, &mut |l, t| known &= t == Touch::Def || !open.contains(&l));
                     if !known {
                         continue;
@@ -384,37 +442,25 @@ impl Check<'_, '_> {
                 }
             }
             if open.len() == n {
-                let l = open.remove(0) as usize;
+                let makes = |l: &Loc| self.b.blocks.iter().flat_map(|b| &b.steps).any(|(s, _)| matches!(s, Step::Set(p, Rv::Agg(Agg::Closure(_), ..)) if *p == Place::of(*l)));
+                let l = open.remove(open.iter().position(makes).unwrap_or(0)) as usize;
                 let plain = self.b.vars[l].ty;
                 if odd() {
                     eprintln!("{}: nothing says what _{l} {plain} is", self.b.vars[l].span);
                 }
-                self.ensure(plain);
-                self.tys[l] = self.look.guessed(plain);
+                ensure(self.look, self.around, plain);
+                if said_of(self.b, l).is_some() {
+                    open.push(l as Loc);
+                } else {
+                    self.tys[l] = self.look.guessed(plain);
+                }
             }
             self.look.guess = false;
         }
-    }
-    /// Look at the closures in a type without knowing where they come from.
-    fn ensure(&mut self, t: Ty) {
-        let mut all = vec![];
-        t.walk(&mut |t| if let Kind::Closure(c, _) = *t { all.push(c) });
-        for c in all {
-            if CLOSED.get(&c).is_none() {
-                let holds = self.around.names.holds(c);
-                holds.iter().for_each(|t| self.ensure(*t));
-                let held = holds.iter().map(|t| self.look.fill(*t)).collect::<Vec<_>>();
-                self.closure(c, &held);
-            }
-        }
-    }
-    /// Look at a closure once what it holds is known.
-    fn closure(&mut self, c: u32, held: &[Ty]) {
-        if CLOSED.get(&c).is_none() {
-            match self.around.inner.iter().find(|x| x.0 == c) {
-                Some((_, b)) => look(b, Of::Closure(c, held), self.around),
-                None => unreachable!("closures are looked at before what they are in"),
-            }
+        // The rest is in something that is never made.
+        if !self.around.inner.is_empty() {
+            self.b.vars.iter().for_each(|v| ensure(self.look, self.around, v.ty));
+            self.b.blocks.iter().flat_map(|b| &b.steps).for_each(|(s, _)| mentions(s).into_iter().for_each(|t| ensure(self.look, self.around, t)));
         }
     }
     /// What is said of the type of a local where it goes: a field, or what is made in the end.
@@ -545,7 +591,7 @@ impl Check<'_, '_> {
                             None => self.look.fill(*t),
                         });
                     }
-                    self.closure(*c, &held);
+                    closure(self.around, *c, &held);
                     self.look.fill(plain)
                 }
                 Rv::Agg(Agg::Array, _, l) => {
@@ -635,34 +681,25 @@ impl Check<'_, '_> {
     }
     fn set(&mut self, p: Place, to: Ty, r: &Rv, at: (usize, usize), span: Span) {
         let not = |s: &mut Self| s.look.never(format!("this doesn't make a `{}`", to.erase()));
+        // Each way in which a value of one type becomes one of another is one of these. What they ask for is next to each other in
+        // `relate`: `relate`, `lend`, `unsize`, `cast` and `point`.
         match r {
             Rv::Use(v) => self.into(v, to),
             Rv::Ref(m, q) => {
                 let t = self.place(*q);
                 let Kind::In(life, r) = *to else { return not(self) };
                 let Kind::Ref(_, inner) = *r else { return not(self) };
-                self.look.relate(t, inner, if *m { SAME } else { 1 });
+                self.look.lend(t, inner, *m);
                 self.borrow(p, *q, *m, life, at, span);
             }
             Rv::Raw(m, q) => {
                 let t = self.place(*q);
                 let Kind::Ptr(_, inner) = *to else { return not(self) };
-                self.look.relate(t, inner, if *m { SAME } else { 1 });
+                self.look.lend(t, inner, *m);
             }
-            Rv::Cast(v, from, _) => {
+            Rv::Cast(v, ..) => {
                 if let Some(t) = self.val(v) {
-                    match (*t, *to) {
-                        (Kind::In(_, r), Kind::Ptr(m, y)) => {
-                            if let Kind::Ref(_, x) = *r {
-                                if x.erase() == y.erase() {
-                                    self.look.relate(x, y, if m { SAME } else { 1 });
-                                }
-                            }
-                        }
-                        _ if *from == to.erase() => self.look.relate(t, to, 1),
-                        // One pointer to another, or a number: what is behind those is for `unsafe` to know.
-                        _ => {}
-                    }
+                    self.look.cast(t, to);
                 }
             }
             Rv::Unsize(v, ..) => {

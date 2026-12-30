@@ -1,18 +1,22 @@
 //! Random small programs, for the check of lifetimes and types: random compiler folder [how many] [first seed] [show].
 //!
 //! Nobody knows of these programs whether they're right. But one that the compiler accepts is run, and may never look at
-//! something that is gone: each value notes when it goes away, and `look` sees whether that happened. That would be a hole.
+//! something that is gone: each value notes when it goes away, and `look` sees whether that happened. That would be a hole. So would
+//! be something that changes while someone looks at it: `still` sees that.
 //! And what is accepted for any type has to be accepted for one of them too.
 //!
-//! Three kinds: `hand_on` hands something borrowed through functions, traits, constants, closures and pointers that say other
+//! Five kinds: `hand_on` hands something borrowed through functions, traits, constants, closures and pointers that say other
 //! things of its lifetime. `keep` puts something of a type that isn't known in a box that lasts longer. `body` does things
-//! with variables in a row. Sometimes they write a lifetime inside a body, which is a promise like any other.
+//! with variables in a row. `parts` does that too, with things that have parts: what does something of its own when it's dropped,
+//! moves out of fields and arrays, patterns for lists, cells that become unsized, pointers, and closures in lists. `trap` ends with something that is mostly wrong: a part of something is
+//! kept, that goes away or is given away.
+//! Sometimes they write a lifetime inside a body, which is a promise like any other.
 //! They're many in a file, because most of the time goes to reading `std`.
 use std::{collections::HashMap, fmt::Write, process::Command};
 
 /// What each program starts with.
 const START: &str = r#"#![allow(warnings)]
-use std::{cell::Cell, marker::PhantomData, sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, sync::{Mutex, atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}}};
 const MOST: usize = 4096;
 static GONE: [AtomicBool; MOST] = [const { AtomicBool::new(false) }; MOST];
 static BAD: AtomicBool = AtomicBool::new(false);
@@ -32,6 +36,8 @@ impl<T: Look> Look for Vec<T> { fn look(&self) { for x in self { x.look() } } }
 impl<T: Look, U: Look> Look for (T, U) { fn look(&self) { self.0.look(); self.1.look() } }
 pub fn id<T>(x: T) -> T { x }
 pub fn look<T: Look + ?Sized>(x: &T) { x.look() }
+pub fn num(v: &V) -> usize { v.0 }
+pub fn still(v: &V, n: usize) { look(v); if v.0 != n { BAD.store(true, SeqCst) } }
 pub fn coin() -> bool { static N: AtomicUsize = AtomicUsize::new(0); N.fetch_add(1, SeqCst) % 3 != 1 }
 pub struct Pair<'a, 'b>(Option<&'a &'b V>);
 pub struct Bound<'a, 'b: 'a>(&'a u8, &'b u8);
@@ -39,6 +45,19 @@ pub struct H<T>(PhantomData<T>);
 pub trait Wit<'a, 'b> { type O; }
 pub struct U;
 impl<'a, 'b: 'a> Wit<'a, 'b> for U { type O = Pair<'a, 'b>; }
+/// It changes what it leads to when it's dropped.
+pub struct D<'a>(&'a mut V);
+impl Drop for D<'_> { fn drop(&mut self) { *self.0 = new(); } }
+/// Nothing happens when it's dropped.
+#[derive(Clone, Copy)]
+pub struct C(usize, usize);
+impl Look for C { fn look(&self) { if self.1 != !self.0 { BAD.store(true, SeqCst); } } }
+/// Use the memory that was given back.
+pub fn noise() { let all: Vec<Box<[usize; 4]>> = (0..8).map(|_| Box::new([7; 4])).collect(); look(&C(all.len(), !all.len())); }
+pub struct Own<U, T: ?Sized> { c: Cell<U>, t: T }
+pub fn put<'a>(c: &RefCell<[&'a V]>, x: &'a V) { c.borrow_mut()[0] = x }
+pub fn put_in<'a>(c: &Mutex<[&'a V]>, x: &'a V) { c.lock().unwrap()[0] = x }
+pub fn put_own<'a>(c: &Own<&'a V, [u8]>, x: &'a V) { c.c.set(x) }
 pub struct P { a: V, b: V }
 impl Look for P { fn look(&self) { self.a.look(); self.b.look() } }
 "#;
@@ -564,12 +583,35 @@ enum Is {
     Does,
     /// A `Vec<&mut V>`
     Muts,
+    // The rest is for `parts`.
+    /// `D(&mut V)`, in a box or not.
+    Drops,
+    BoxDrops,
+    /// `(D, V)`, `(&mut V, V)` and `(Box<V>, V)`.
+    Pair,
+    Lent,
+    Boxes,
+    /// `[V; 3]` and `&mut [V]`.
+    Array,
+    Slice,
+    /// `Box<(V, C)>` and `&C`.
+    Half,
+    Small,
+    /// Each with a list of `&V` in it.
+    Cells,
+    Locked,
+    Owned,
+    /// Closures in a list or an `Option`.
+    DoesAll,
+    DoesMaybe,
 }
+const PARTS: &[Is] = &[Is::Drops, Is::BoxDrops, Is::Pair, Is::Lent, Is::Lent, Is::Boxes, Is::Array, Is::Slice, Is::Half];
 struct Row<'a> {
     d: &'a mut Dice,
     vars: Vec<(String, Is)>,
     n: usize,
     out: String,
+    parts: bool,
 }
 impl Row<'_> {
     fn var(&mut self, of: &[Is]) -> Option<String> {
@@ -578,12 +620,12 @@ impl Row<'_> {
     }
     /// A place with a `V` in it.
     fn place(&mut self) -> Option<String> {
-        let kind = self.d.one(&[Is::Value, Is::Value, Is::Boxed, Is::Fields, Is::Many, Is::Ref, Is::Mut]);
+        let kind = if self.parts && self.d.chance(60) { self.d.one(PARTS) } else { self.d.one(&[Is::Value, Is::Value, Is::Boxed, Is::Fields, Is::Many, Is::Ref, Is::Mut]) };
         self.place_in(kind)
     }
     /// One that can be changed.
     fn open(&mut self) -> Option<String> {
-        let kind = self.d.one(&[Is::Value, Is::Value, Is::Boxed, Is::Fields, Is::Many, Is::Mut]);
+        let kind = if self.parts && self.d.chance(60) { self.d.one(PARTS) } else { self.d.one(&[Is::Value, Is::Value, Is::Boxed, Is::Fields, Is::Many, Is::Mut]) };
         self.place_in(kind)
     }
     fn place_in(&mut self, kind: Is) -> Option<String> {
@@ -591,7 +633,12 @@ impl Row<'_> {
         Some(match kind {
             Is::Boxed | Is::Ref | Is::Mut => format!("*{v}"),
             Is::Fields => format!("{v}.{}", self.d.one(&["a", "b"])),
-            Is::Many => format!("{v}[{}]", self.d.below(2)),
+            Is::Many | Is::Slice => format!("{v}[{}]", self.d.below(2)),
+            Is::Array => format!("{v}[{}]", self.d.below(3)),
+            Is::Drops | Is::BoxDrops => format!("*{v}.0"),
+            Is::Pair => self.d.one(&["*#.0.0", "#.1"]).replace('#', &v),
+            Is::Lent | Is::Boxes => self.d.one(&["*#.0", "*#.0", "#.1"]).replace('#', &v),
+            Is::Half => format!("{v}.0"),
             _ => v,
         })
     }
@@ -612,7 +659,257 @@ impl Row<'_> {
         self.vars.retain(|v| was.contains(v));
     }
     fn step(&mut self, depth: usize) {
-        let _ = self.try_step(depth);
+        // Often there is nothing yet to do it with.
+        for _ in 0..if self.parts { 5 } else { 1 } {
+            let done = if self.parts && self.d.chance(70) { self.part_step(depth) } else { self.try_step(depth) };
+            if done.is_some() {
+                return;
+            }
+        }
+    }
+    /// A pattern for a list, that calls one element of it `name`.
+    fn list(&mut self, name: &str, array: bool) -> String {
+        let mut all: Vec<&str> = vec!["_"; 1 + self.d.below(3)];
+        let i = self.d.below(all.len());
+        all[i] = name;
+        if array || self.d.chance(75) {
+            all.insert(self.d.below(all.len() + 1), "..");
+        }
+        format!("[{}]", all.join(", "))
+    }
+    /// Two parts of a list. If they're the same, the second one changes the first while someone looks at it.
+    fn lists(&mut self, v: &str, array: bool) {
+        let array = array && self.d.chance(40);
+        let of = if array { format!("&mut {v}") } else { "s".into() };
+        let then = "let r = &*a; let n = num(r); *b = new(); still(r, n);";
+        let two = [self.list("a", array), self.list("b", array)];
+        let one = self.d.one(&["[a, .., b]", "[a, b, ..]", "[_, a, .., b]", "[a, m @ .., b]", "[a, .., b, _]"]);
+        let rest = self.d.one(&["[_, m @ ..]", "[m @ .., _]", "[_, m @ .., _]", "[m @ .., _, _]"]);
+        let _ = writeln!(self.out, "{{ let s = &mut {v}[..];");
+        let _ = match self.d.below(4) {
+            0 => writeln!(self.out, "if let {one} = {of} {{ {then} }}"),
+            1 => writeln!(self.out, "if let {} = {of} {{ if let {rest} = {of} {{ if let Some(b) = m.{}() {{ {then} }} }} }}", two[0], self.d.one(&["first_mut", "last_mut"])),
+            _ => writeln!(self.out, "if let {} = {of} {{ if let {} = {of} {{ {then} }} }}", two[0], two[1]),
+        };
+        self.out += "}\n";
+    }
+    fn part_step(&mut self, depth: usize) -> Option<()> {
+        match self.d.below(29) {
+            0 | 1 => {
+                let p = self.open()?;
+                let (is, v) = self.d.one(&[(Is::Drops, "D(&mut #)"), (Is::BoxDrops, "Box::new(D(&mut #))"), (Is::Pair, "(D(&mut #), new())")]);
+                self.new(is, &v.replace('#', &p));
+            }
+            2 => {
+                let (v, p) = (self.var(&[Is::Drops])?, self.open()?);
+                let _ = writeln!(self.out, "{v} = D(&mut {p});");
+            }
+            3 | 4 => {
+                let p = self.open()?;
+                self.new(Is::Lent, &format!("(&mut {p}, new())"));
+            }
+            5 => self.new(Is::Boxes, "(Box::new(new()), new())"),
+            6 => self.new(Is::Array, "[new(), new(), new()]"),
+            7 => self.new(Is::Half, "Box::new((new(), C(5, !5)))"),
+            // Only a part is given away, and the rest is still there.
+            8 | 9 => {
+                let (is, part) = self.d.one(&[(Is::Lent, Is::Mut), (Is::Boxes, Is::Boxed), (Is::Half, Is::Value)]);
+                let v = self.var(&[is])?;
+                self.new(part, &format!("{v}.0"));
+            }
+            10 => {
+                let v = self.var(&[Is::Array])?;
+                self.n += 1;
+                let n = format!("v{}", self.n);
+                let i = self.d.below(3);
+                let all: Vec<&str> = (0..3).map(|k| if k == i { &n[..] } else { "_" }).collect();
+                let _ = writeln!(self.out, "let [{}] = {v};", all.join(", "));
+                self.vars.push((n, Is::Value));
+            }
+            11 => {
+                let v = self.var(&[Is::Array])?;
+                let i = self.d.below(3);
+                let how = self.d.one(&["look(&#[i]);", "#[i] = new();"]).replace('#', &v);
+                let _ = writeln!(self.out, "{{ let i = {i}; {how} }}");
+            }
+            12 => {
+                let v = self.var(&[Is::Array, Is::Many])?;
+                self.new(Is::Slice, &format!("&mut {v}[..]"));
+            }
+            13..=15 => {
+                let v = self.var(&[Is::Array, Is::Many])?;
+                let array = self.vars.iter().any(|x| x.0 == v && x.1 == Is::Array);
+                self.lists(&v, array);
+            }
+            16 => {
+                let (is, v) = self.d.one(&[(Is::Cells, "RefCell::new([&S, &S])"), (Is::Locked, "Mutex::new([&S, &S])"), (Is::Owned, "Own { c: Cell::new(&S), t: [1, 2] }")]);
+                self.new(is, v);
+            }
+            17..=19 => {
+                let (is, f) = self.d.one(&[(Is::Cells, "put"), (Is::Locked, "put_in"), (Is::Owned, "put_own")]);
+                let (v, p) = (self.var(&[is])?, self.place()?);
+                let _ = writeln!(self.out, "{f}(&{v}, &{p});");
+            }
+            20 => {
+                let p = self.place()?;
+                let from = self.d.one(&["fn(&'static V) -> &'static V", "fn(&V) -> &V"]);
+                let to = self.d.one(&["fn(&V) -> &'static V", "fn(&V) -> &V", "fn(&'static V) -> &'static V"]);
+                self.new(Is::Ref, &format!("{{ let f: {from} = |x| x; let g: unsafe {to} = f; unsafe {{ g(&{p}) }} }}"));
+            }
+            21 => {
+                let p = self.place()?;
+                let l = self.d.one(&["", "", "'static "]);
+                let v = if self.d.chance(50) {
+                    format!("{{ let l = [&{p}, &S]; unsafe {{ *(&l as *const &{l}V) }} }}")
+                } else {
+                    format!("{{ let mut l = &{p}; let m: *mut &V = &mut l; let c: *const &{l}V = m; unsafe {{ *c }} }}")
+                };
+                self.new(Is::Ref, &v);
+            }
+            22 => {
+                let v = self.var(&[Is::Half])?;
+                self.new(Is::Small, &format!("&{v}.1"));
+            }
+            23 | 24 => {
+                let p = self.place()?;
+                self.n += 1;
+                let v = format!("v{}", self.n);
+                let make = format!("|| look(&{p})");
+                // In each other too.
+                let make = if self.d.chance(25) { format!("|| {{ let mut f = None; f = Some({make}); f.unwrap()() }}") } else { make };
+                let is = if self.d.chance(50) {
+                    let _ = writeln!(self.out, "let mut {v} = Vec::new(); {v}.push({make});");
+                    Is::DoesAll
+                } else {
+                    let _ = writeln!(self.out, "let mut {v} = None; {v} = Some({make});");
+                    Is::DoesMaybe
+                };
+                self.vars.push((v, is));
+            }
+            25 if depth < 3 => {
+                self.out += "{\n";
+                self.block(depth);
+                self.out += "}\nnoise();\n";
+            }
+            26 => {
+                let v = self.var(&[Is::Drops, Is::BoxDrops, Is::Pair, Is::Boxes, Is::Lent, Is::Half])?;
+                let _ = writeln!(self.out, "drop({v});");
+                self.vars.retain(|x| x.0 != v);
+            }
+            _ => {
+                let i = self.d.below(self.vars.len());
+                let (v, is) = self.vars[i].clone();
+                self.see(&v, is);
+            }
+        }
+        Some(())
+    }
+    /// Something is made, a part of it is kept, and then it goes away or is given away.
+    fn trap(&mut self) {
+        let p = self.open().unwrap_or_else(|| {
+            self.new(Is::Value, "new()");
+            format!("v{}", self.n)
+        });
+        let v = match self.d.below(11) {
+            0..=2 => {
+                if self.d.chance(30) {
+                    self.new(Is::Array, "[new(), new(), new()]");
+                    return self.lists(&format!("v{}", self.n), true);
+                }
+                let (what, then) = ("[new(), new(), new()]", "let r = &*a; let n = num(r); *b = new(); still(r, n);");
+                match self.d.below(3) {
+                    // One counted from the front and one from the back, in a list of which nobody knows here how long it is.
+                    0 => {
+                        let (a, b) = (self.d.one(&["a", "_, a", "_, _, a"]), self.d.one(&["b", "b, _", "b, _, _"]));
+                        format!("let mut c = {what}; let s = &mut c[..]; if let [{a}, ..] = s {{ if let [.., {b}] = s {{ {then} }} }}")
+                    }
+                    // One, and the rest that it can be in.
+                    1 => {
+                        let (a, m, b) = self.d.one(&[("_, a, ..", "_, m @ ..", "first"), ("_, _, a, ..", "_, m @ ..", "last"), ("a, ..", "m @ .., _", "first"), (".., a, _", "m @ .., _", "last"), (".., a", "_, m @ ..", "last")]);
+                        format!("let mut c = {what}; let s = &mut c[..]; if let [{a}] = s {{ if let [{m}] = s {{ if let Some(b) = m.{b}_mut() {{ {then} }} }} }}")
+                    }
+                    // One that was given away, by a number that isn't known.
+                    _ => {
+                        let (i, a) = self.d.one(&[(0, "n, ..]"), (1, "_, n, _]"), (2, ".., n]")]);
+                        let i = if self.d.chance(75) { i } else { self.d.below(3) };
+                        format!("let mut c = {what}; let i = {i}; let [{a} = c; let k = num(&n); c[i] = new(); still(&n, k);")
+                    }
+                }
+            }
+            // Out of something that is dropped.
+            3 | 4 => {
+                let make = self.d.one(&["D(&mut #)", "Box::new(D(&mut #))", "(D(&mut #),)", "[D(&mut #)]", "Some(D(&mut #))", "(&mut #,)", "Box::new((&mut #,))", "(new(), D(&mut #))"]);
+                let part = match make.as_bytes() {
+                    [b'(', b'D', ..] => "c.0.0",
+                    [b'(', b'n', ..] => "c.1.0",
+                    [b'[', ..] => "c[0].0",
+                    [b'S', ..] => "c.as_ref().unwrap().0",
+                    _ => "c.0",
+                };
+                let end = self.d.one(&["", "drop(c);", "let e = c; drop(e);"]);
+                format!("let r: &V; let n; {{ let c = {}; r = &*{part}; n = num(r); {end} }} still(r, n);", make.replace('#', &p))
+            }
+            // Out of a box of which a part was given away.
+            5 => {
+                let (a, b) = self.d.one(&[("(new(), C(5, !5))", "c.0"), ("((new(), 1), C(5, !5))", "c.0.0"), ("(Box::new(new()), C(5, !5))", "c.0")]);
+                let away = self.d.one(&["drop(#);", "let n = #; look(&n);", "let n = move || look(&#); n();"]).replace('#', b);
+                format!("let r; {{ let c = Box::new({a}); r = &c.1; {away} }} noise(); look(r);")
+            }
+            // Into something that lasts longer.
+            6 => {
+                let (make, put, see) = self.d.one(&[
+                    ("RefCell::new([&S, &S])", "put(&c, &t)", "c.borrow()[0]"),
+                    ("Mutex::new([&S, &S])", "put_in(&c, &t)", "c.lock().unwrap()[0]"),
+                    ("Own { c: Cell::new(&S), t: [1, 2] }", "put_own(&c, &t)", "c.c.get()"),
+                    ("std::rc::Rc::new(RefCell::new([&S, &S]))", "{ let d: std::rc::Rc<RefCell<[&V]>> = c.clone(); put(&d, &t) }", "c.borrow()[0]"),
+                ]);
+                format!("let c = {make}; {{ let t = new(); {put}; }} look({see});")
+            }
+            // Made into something that says more.
+            7 | 8 => {
+                let l = self.d.one(&["", "'static ", "'static "]);
+                let how = match self.d.below(4) {
+                    0 => format!("{{ let l = [&t, &S]; unsafe {{ *(&l as *const &{l}V) }} }}"),
+                    1 => format!("{{ let mut l = &t; let m: *mut &V = &mut l; let c: *const &{l}V = m; unsafe {{ *c }} }}"),
+                    2 => format!("{{ let l = [&t, &S]; let s: &[&{l}V] = &l; s[0] }}"),
+                    _ => {
+                        let from = self.d.one(&["fn(&'static V) -> &'static V", "fn(&V) -> &V"]);
+                        format!("{{ let f: {from} = |x| x; let g: unsafe fn(&V) -> &{l}V = f; unsafe {{ g(&t) }} }}")
+                    }
+                };
+                format!("let r: &V; {{ let t = new(); r = {how}; }} look(r);")
+            }
+            // What was given away changes, by way of where it was.
+            _ => {
+                let i = self.d.below(3);
+                let (make, away, write) = self.d.one(&[
+                    ("(&mut #, 1)", "let n = c.0;", "*c.0 = new();"),
+                    ("(&mut #, 1)", "let (n, _) = c;", "*c.0 = new();"),
+                    ("(&mut #, 1)", "let n; if coin() { n = c.0; } else { n = &mut o; }", "*c.0 = new();"),
+                    ("((&mut #, 1), 1)", "let n = c.0; let n = n.0;", "*c.0.0 = new();"),
+                    ("(Box::new(new()), 1)", "let n = c.0;", "*c.0 = new();"),
+                    ("Box::new((&mut #, 1))", "let n = c.0;", "*c.0 = new();"),
+                    ("[new(), new(), new()]", "let [n, _, _] = c;", "c[i] = new();"),
+                    ("[new(), new(), new()]", "let [.., n] = c;", "c[i] = new();"),
+                    ("[new(), new(), new()]", "let [_, n, _] = c;", "let [_, .., x] = &mut c; *x = new();"),
+                    ("[Box::new(new()), Box::new(new())]", "let [n, _] = c;", "let [m @ .., _] = &mut c; *m[0] = new();"),
+                ]);
+                format!("let mut o = new(); let i = {i}; let mut c = {}; {away} let k = num(&n); {write} still(&n, k);", make.replace('#', &p))
+            }
+        };
+        let _ = writeln!(self.out, "{{ {v} }}");
+    }
+    /// Look at all that can be gone without this.
+    fn see(&mut self, v: &str, is: Is) {
+        let _ = match is {
+            Is::Cells => writeln!(self.out, "look({v}.borrow()[0]);"),
+            Is::Locked => writeln!(self.out, "look({v}.lock().unwrap()[0]);"),
+            Is::Owned => writeln!(self.out, "look({v}.c.get());"),
+            Is::DoesAll => writeln!(self.out, "for f in &{v} {{ f(); }}"),
+            Is::DoesMaybe => writeln!(self.out, "if let Some(f) = &{v} {{ f(); }}"),
+            Is::Ref | Is::Refs | Is::Maybe | Is::Muts | Is::Mut | Is::Small => writeln!(self.out, "look(&{v});"),
+            _ => Ok(()),
+        };
     }
     fn try_step(&mut self, depth: usize) -> Option<()> {
         match self.d.below(31) {
@@ -736,19 +1033,26 @@ impl Row<'_> {
         Some(())
     }
 }
-fn body(d: &mut Dice) -> String {
-    let mut r = Row { d, vars: vec![], n: 0, out: String::new() };
+fn body(d: &mut Dice, parts: bool, trap: bool) -> String {
+    let mut r = Row { d, vars: vec![], n: 0, out: String::new(), parts };
     r.new(Is::Value, "new()");
     let k = r.d.one(&[Is::Boxed, Is::Fields, Is::Many]);
     r.new(k, match k { Is::Boxed => "Box::new(new())", Is::Fields => "P { a: new(), b: new() }", _ => "vec![new(), new()]" });
     r.new(Is::Ref, "&S");
-    for _ in 0..4 + r.d.below(12) {
+    if parts {
+        let (is, v) = r.d.one(&[(Is::Lent, "(&mut v1, new())"), (Is::Drops, "D(&mut v1)"), (Is::Boxes, "(Box::new(new()), new())"), (Is::Array, "[new(), new(), new()]"), (Is::Half, "Box::new((new(), C(5, !5)))")]);
+        r.new(is, v);
+    }
+    for _ in 0..if trap { r.d.below(4) } else { 4 + r.d.below(12) } {
         r.step(0);
+    }
+    if trap {
+        r.trap();
     }
     // What is still there is looked at once more.
     for (v, is) in r.vars.clone() {
-        if matches!(is, Is::Ref | Is::Refs | Is::Maybe | Is::Muts | Is::Mut) && r.d.chance(60) {
-            let _ = writeln!(r.out, "look(&{v});");
+        if r.d.chance(60) {
+            r.see(&v, is);
         }
     }
     format!("pub fn run() {{\n{}}}\n", r.out)
@@ -756,7 +1060,7 @@ fn body(d: &mut Dice) -> String {
 
 // ---- All of it ----
 
-const KINDS: [&str; 3] = ["hand_on", "keep", "body"];
+const KINDS: [&str; 5] = ["hand_on", "keep", "body", "parts", "trap"];
 struct Program {
     seed: u64,
     kind: usize,
@@ -767,11 +1071,11 @@ struct Program {
 fn make(seed: u64) -> Program {
     let d = &mut Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     (0..8).for_each(|_| { d.next(); });
-    let kind = d.one(&[0, 0, 1, 2]);
+    let kind = d.one(&[0, 0, 1, 2, 3, 3, 4, 4]);
     let (text, filled) = match kind {
         0 => (hand_on(d), None),
         1 => keep(d),
-        _ => (body(d), None),
+        _ => (body(d, kind >= 3, kind == 4), None),
     };
     Program { seed, kind, text, filled }
 }
@@ -905,8 +1209,8 @@ fn main() {
     }
     for (k, [n, fine, filled]) in KINDS.iter().zip(count) {
         println!("{k}: {n} programs, {fine} accepted, {filled} with the types filled in");
-        // One that looks at nothing finds nothing.
-        if many >= 1000 && fine * 20 < n {
+        // One that looks at nothing finds nothing. But most traps are wrong.
+        if *k != "trap" && many >= 1000 && fine * 20 < n {
             println!("{k}: too few of them are accepted to say something");
             bad += 1;
         }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")"; d=target/run/wrong; mkdir -p target/run/wrong; rm -f targe
 n=0
 for f in ${@:-tests/wrong/*.rs}; do
   k=$(basename $f .rs)
-  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".rs"; next } { print > o }' $f
+  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".rs"; next } o { print > o }' $f
 done
 awk -v d=$d 'sub(/^\/\/# /, "") { o = d "/" $1 ".want"; printf "" > o; next } { print > o }' tests/wrong/right.out
 one() {

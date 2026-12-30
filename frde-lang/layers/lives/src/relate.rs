@@ -97,6 +97,11 @@ fn put_pred(p: Pred, args: &[Ty], n: usize) -> Pred {
 fn is_dyn(t: Ty) -> bool {
     matches!(*t, Kind::In(_, d) if matches!(*d, Kind::Dyn(_)))
 }
+/// How the types behind two pointers go together, if the second can be used to change what is there. Which type is behind a
+/// `dyn` can't change, so that can count as one that lasts shorter.
+fn behind(mutable: bool, x: Ty, y: Ty, how: u8) -> u8 {
+    if mutable && !(is_dyn(x) && is_dyn(y)) { SAME } else { how }
+}
 /// For each type and lifetime that a struct is generic over, whether something that lasts longer can be used in its place
 /// (`CO`), or something shorter (`CONTRA`), or neither.
 fn varies(names: &dyn Names, a: u32) -> &'static [u8] {
@@ -656,8 +661,7 @@ impl<'a> Look<'a> {
                 self.relate(l, m, how);
                 self.relate(x, y, how);
             }
-            // Which type is behind a pointer to a `dyn` can't change, so that can count as one that lasts shorter.
-            (Kind::Ref(_, x), Kind::Ref(m, y)) | (Kind::Ptr(_, x), Kind::Ptr(m, y)) => self.relate(x, y, if m && !(is_dyn(x) && is_dyn(y)) { SAME } else { how }),
+            (Kind::Ref(_, x), Kind::Ref(m, y)) | (Kind::Ptr(_, x), Kind::Ptr(m, y)) => self.relate(x, y, behind(m, x, y, how)),
             (Kind::Slice(x), Kind::Slice(y)) | (Kind::Array(x, _), Kind::Array(y, _)) => self.relate(x, y, how),
             (Kind::Tuple(l), Kind::Tuple(k)) if l.len() == k.len() => l.iter().zip(k).for_each(|(x, y)| self.relate(*x, *y, how)),
             (Kind::Adt(d, l), Kind::Adt(e, k)) if d == e && l.len() == k.len() => {
@@ -1178,9 +1182,13 @@ impl<'a> Look<'a> {
         matches!(*t, Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..))
     }
 
+    /// Something of the first type is borrowed as if it's of the second.
+    pub fn lend(&mut self, a: Ty, b: Ty, mutable: bool) {
+        self.relate(a, b, behind(mutable, a, b, CO));
+    }
     /// A pointer to something of a type becomes one to something that is only known by its trait or has a length that isn't known.
     pub fn unsize(&mut self, a: Ty, b: Ty, how: u8) {
-        if a.erase() == b.erase() {
+        if a.is_life() || a.erase() == b.erase() {
             return self.relate(a, b, how);
         }
         match (*a, *b) {
@@ -1208,8 +1216,52 @@ impl<'a> Look<'a> {
                 // From now on, what it says is all that is known, so all of that has to be so.
                 bounds.iter().flat_map(|b| self.says(b, a)).collect::<Vec<_>>().into_iter().for_each(|p| self.prove(p));
             }
-            (Kind::Adt(d, l), Kind::Adt(e, k)) if d == e && l.len() == k.len() => l.iter().zip(k).for_each(|(x, y)| self.unsize(*x, *y, how)),
-            _ => self.relate(a, b, how),
+            (Kind::Adt(d, l), Kind::Adt(e, k)) if d == e && l.len() == k.len() => {
+                // As in `relate`: what can change in there stays the same.
+                for ((x, y), v) in l.iter().zip(k).zip(varies(self.names, d)) {
+                    self.unsize(*x, *y, if how == SAME { SAME } else { (*v).max(CO) });
+                }
+            }
+            _ => self.never(format!("a `{}` can't be made into a `{}`", a.erase(), b.erase())),
+        }
+    }
+    /// What someone makes into another type with `as`, or what happens by itself without a step of its own.
+    pub fn cast(&mut self, a: Ty, b: Ty) {
+        match (*a, *b) {
+            (Kind::Never | Kind::Error, _) | (_, Kind::Error) => {}
+            // What is behind a pointer is for `unsafe` to know, but not how long a `dyn` lasts: that says what can be called.
+            (Kind::Ptr(_, x), Kind::Ptr(_, y)) => self.cast_dyn(x, y),
+            // An `unsafe fn` too, or one that is called in another way.
+            (Kind::Fn(..), Kind::Fn(..)) => self.relate(a, b, CO),
+            _ if a.erase() == b.erase() => self.relate(a, b, CO),
+            (Kind::In(_, r), Kind::Ptr(m, y)) => match *r {
+                Kind::Ref(_, x) => match *x {
+                    _ if x.erase() == y.erase() => self.lend(x, y, m),
+                    // The first of a list.
+                    Kind::Array(x, _) if x.erase() == y.erase() => self.lend(x, y, m),
+                    // Something else is for `unsafe` to know.
+                    _ => {}
+                },
+                _ => self.never("this isn't a pointer".into()),
+            },
+            // Numbers, and pointers as numbers.
+            (Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Adt(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::In(..), Kind::Int(_) | Kind::Float(_) | Kind::Char) => {}
+            (Kind::Int(_) | Kind::Fn(..) | Kind::FnDef(..), Kind::Ptr(..)) => {}
+            _ => self.never(format!("nobody knows how a `{}` becomes a `{}`", a.erase(), b.erase())),
+        }
+    }
+    fn cast_dyn(&mut self, x: Ty, y: Ty) {
+        match (*x, *y) {
+            _ if x.erase() != y.erase() => {}
+            (Kind::In(..), Kind::In(..)) if is_dyn(x) => self.relate(x, y, CO),
+            // It can be the last thing in a struct.
+            (Kind::Adt(d, l), Kind::Adt(..)) => {
+                let last = self.names.adt(d).contract.bounds.types.wrapping_sub(1);
+                if let (Some(x), Kind::Adt(_, k)) = (l.get(last), *y) {
+                    self.cast_dyn(*x, k[last]);
+                }
+            }
+            _ => {}
         }
     }
     // ---- Which types to choose ----

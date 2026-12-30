@@ -478,7 +478,7 @@ impl<'a> Check<'a> {
                 }
                 self.cx.unify(a, b).then(|| ex(EK::RawRef(n, ex(EK::Deref(x), a, at)), to, at))
             }
-            (Kind::Ptr(m, a), Kind::Ptr(n, b)) if m && !n => self.cx.unify(a, b).then(|| ex(EK::Cast(x), to, at)),
+            (Kind::Ptr(m, a), Kind::Ptr(n, b)) if m && !n => self.cx.unify(a, b).then(|| ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)),
             (Kind::Adt(d, a), Kind::Adt(e, b)) if d == e && !a.is_empty() && adt(d).lang.is_some_and(|l| matches!(l.str(), "box" | "rc" | "arc")) => {
                 if let Some(ok) = self.unsizes(a[0], b[0], at) {
                     return ok.then(|| ex(EK::Unsize(x), to, at));
@@ -1401,7 +1401,9 @@ impl<'a> Check<'a> {
                 let from = self.known(x.ty);
                 // What would happen by itself can also be asked for.
                 let plain = !(self.is_number(from) && (self.is_number(to) || self.cx.unknown(to)));
-                if plain && from != to && !(self.cx.unknown(from) && self.is_number(to)) {
+                // From one pointer to another, `as` can also say that it's for another lifetime.
+                let pointers = matches!((*from, *self.cx.look(to)), (Kind::Ptr(..), Kind::Ptr(..)));
+                if plain && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
                     let y = self.cx.commit(|_| Some(())).and_then(|_| self.quiet_coerce(x, to));
                     if let Some(y) = y {
                         return as_said(ex(y.kind, to, at));
@@ -1813,6 +1815,11 @@ impl<'a> Check<'a> {
                         let ret = self.cx.normal(mk(Kind::Proj(once, kw::Output, of)), at);
                         let Kind::Tuple(params) = *self.known(given) else { break };
                         let xs = self.arguments(params, ret, args, want, at);
+                        // It changes something, so what it's in has to be reached that way.
+                        let mut has = |t: u32| matches!(self.cx.has(t, of), Has::Yes(_));
+                        if has(t_fn_mut()) && !has(t_fn()) {
+                            x = self.changing(x);
+                        }
                         return ex(EK::CallBy(x, keep_all(xs)), ret, at);
                     }
                 }

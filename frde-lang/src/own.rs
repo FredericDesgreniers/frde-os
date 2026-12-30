@@ -144,8 +144,8 @@ impl Own<'_> {
                 (Kind::Adt(a, _), Pj::Deref) if a == a_box() => None,
                 (Kind::Ref(..), Pj::Deref) => Some("is only lent"),
                 (_, Pj::Deref) => Some("is behind a pointer"),
-                (Kind::Array(..), Pj::Nth(_) | Pj::Last(_)) => None,
-                (_, Pj::Index(_) | Pj::Nth(_) | Pj::Last(_) | Pj::Cut(..)) => Some("is one of several, and the others would stay"),
+                (Kind::Array(..), Pj::Nth(..)) => None,
+                (_, Pj::Index(_) | Pj::Nth(..) | Pj::Last(..) | Pj::Cut(..)) => Some("is one of several, and the others would stay"),
                 (Kind::Adt(a, _), _) if adt(a).lang.is_none_or(|l| l.str() != "manually_drop") && impls_for(t_drop(), head_of(t)).next().is_some() => Some("is part of something that is needed whole when it's dropped"),
                 _ => None,
             };
@@ -165,29 +165,16 @@ impl Own<'_> {
         }
         let mut n = p.local;
         let mut t = self.b.vars[p.local as usize].ty;
-        'down: for (i, (pj, u)) in p.path.iter().enumerate() {
+        for (i, (pj, u)) in p.path.iter().enumerate() {
             // Any field of a union is all of it.
             if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) {
                 return (n, true);
             }
             t = *u;
-            for k in &self.nodes[n as usize].kids {
-                let q = self.nodes[*k as usize].place;
-                let same = match (q.path[i].0, *pj) {
-                    (a, b) if a == b => true,
-                    // Elements of an array counted from its end.
-                    (Pj::Nth(a), Pj::Last(b)) | (Pj::Last(b), Pj::Nth(a)) => {
-                        let t = if i == 0 { self.b.vars[p.local as usize].ty } else { p.path[i - 1].1 };
-                        matches!(*t, Kind::Array(_, n) if *n == Kind::Const((a + b) as i128))
-                    }
-                    _ => false,
-                };
-                if same {
-                    n = *k;
-                    continue 'down;
-                }
+            match self.nodes[n as usize].kids.iter().find(|k| self.nodes[**k as usize].place.path[i].0 == *pj) {
+                Some(k) => n = *k,
+                None => return (n, false),
             }
-            return (n, false);
         }
         (n, true)
     }
@@ -279,13 +266,23 @@ impl Own<'_> {
 
     // ---- Mistakes ----
 
-    fn look(&mut self, s: &State, p: Place, whole: bool, at: Span) {
+    /// Whether there may be nothing in this place, or with `whole` in a part of it.
+    fn gone(&self, s: &State, p: Place, whole: bool) -> bool {
         let (n, exact) = self.node(p);
-        let mut bad = bit(&s.not, n);
-        if exact && whole {
-            bad |= self.all(n).any(|n| bit(&s.not, n));
+        if bit(&s.not, n) {
+            return true;
         }
-        if !bad || self.said.contains(&p.local) {
+        if exact {
+            return whole && self.all(n).any(|n| bit(&s.not, n));
+        }
+        // It's in something of which only parts can be gone. In a list, those can be what this is or has in it.
+        let i = self.nodes[n as usize].place.path.len();
+        let len = length(self.ty(Place { local: p.local, path: &p.path[..i] }));
+        let part = |k: u32| self.nodes[k as usize].place.path[i].0;
+        matches!(p.path[i].0, Pj::Index(_) | Pj::Cut(..)) && self.nodes[n as usize].kids.iter().any(|k| part(*k).meets(p.path[i].0, len) != Meets::Never && self.all(*k).any(|n| bit(&s.not, n)))
+    }
+    fn look(&mut self, s: &State, p: Place, whole: bool, at: Span) {
+        if !self.gone(s, p, whole) || self.said.contains(&p.local) {
             return;
         }
         self.said.push(p.local);
@@ -327,7 +324,7 @@ impl Own<'_> {
                 self.give(s, &v);
             }
             match step {
-                Step::Set(_, Rv::Ref(_, p) | Rv::Raw(_, p) | Rv::Len(p) | Rv::Discr(p)) => self.look(s, *p, !matches!(step, Step::Set(_, Rv::Len(_) | Rv::Discr(_))), at),
+                Step::Set(_, Rv::Ref(_, p) | Rv::Raw(_, p) | Rv::Len(p) | Rv::Discr(p)) => self.look(s, *p, !matches!(step, Step::Set(_, Rv::Len(_))), at),
                 Step::Bound(_, p) => self.look(s, *p, false, at),
                 _ => {}
             }
@@ -340,10 +337,12 @@ impl Own<'_> {
                     self.changes(*p, at);
                 }
                 if !p.path.is_empty() {
-                    let (n, exact) = self.node(*p);
-                    let around = if exact { self.nodes[n as usize].parent } else { n };
-                    if around != NONE && bit(&s.not, around) {
-                        self.look(s, Place::of(p.local), false, at);
+                    // What it's in has to be there, or what leads to it.
+                    match self.node(*p) {
+                        (_, false) => self.look(s, *p, false, at),
+                        (n, true) => if let Some(around) = self.nodes.get(self.nodes[n as usize].parent as usize) {
+                            self.look(s, around.place, false, at);
+                        },
                     }
                 }
             }
@@ -561,7 +560,7 @@ impl Own<'_> {
             Kind::Array(e, len) => {
                 let Kind::Const(len) = *len else { return };
                 for i in 0..len as u64 {
-                    let q = p.to(Pj::Nth(i), e);
+                    let q = p.to(Pj::Nth(i, 0), e);
                     match self.node(q) {
                         (k, true) => self.open(at, s, k, q, span),
                         _ => self.when(at, s, n, span, |o, at| o.plain(*at, q, span)),

@@ -120,6 +120,13 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
                 by => t.refer(by == By::Mut),
             };
         }
+        let mut inside = vec![];
+        out.iter().for_each(|c| closures_in(c.ty, &mut inside));
+        // Like a struct that has itself in it, it would need room without an end.
+        if inside.contains(&c.closures[n].id) {
+            error(it.at, "this closure would have itself in what it holds");
+            out.clear();
+        }
         let _ = it.holds.set(out.iter().map(|c| c.ty).collect());
         if let Some(s) = cx.closures.iter().find(|x| x.0 == c.closures[n].id) {
             let _ = it.sig.set((cx.full_all(s.1), cx.full(s.2)));
@@ -562,6 +569,15 @@ pub fn is_plain(t: Ty) -> bool {
     matches!(*t, Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Ptr(..) | Kind::Fn(..))
 }
 /// Whether something has to happen when a value of this type goes away, as far as can be said here.
+/// All closures in a type, and in what those hold.
+fn closures_in(t: Ty, out: &mut Vec<u32>) {
+    t.walk(&mut |t| if let Kind::Closure(c, _) = *t {
+        if !out.contains(&c) {
+            out.push(c);
+            CLOSURES.get(c).holds.get().into_iter().flatten().for_each(|t| closures_in(*t, out));
+        }
+    });
+}
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => false,
@@ -1256,7 +1272,7 @@ impl<'a> Build<'a> {
                 self.set(to, Rv::Agg(Agg::Closure(id), ty, keep_all(v)), at);
             }
             // It's of that type already.
-            EK::Cast(a) if self.ty(a.ty) == ty => self.make(to, a),
+            EK::Cast(a) if self.ty(a.ty) == ty && !matches!(*ty, Kind::Ptr(..)) => self.make(to, a),
             EK::Cast(a) => {
                 let t = self.ty(a.ty);
                 let v = self.value(a);
@@ -1335,6 +1351,7 @@ impl<'a> Build<'a> {
             }
             EK::Neg(a) => matches!(a.kind, EK::Int(_) | EK::Float(_)),
             EK::FnPtr(a) => matches!(a.kind, EK::Fn(_)),
+            EK::Closure(n) => self.env.captures[n as usize].is_empty(),
             EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.keeps(a),
             EK::Tuple(l) | EK::Array(l) => l.iter().all(|a| self.keeps(a)),
             EK::Repeat(a, _) => self.keeps(a),
@@ -1789,8 +1806,9 @@ impl<'a> Build<'a> {
         self.goto(yes);
     }
     /// It fits. Bind its names, and if it has a condition, go on with the others when that fails.
-    fn fits(&mut self, t: &mut Tree, c: Case, others: Vec<Case>) {
+    fn fits(&mut self, t: &mut Tree, mut c: Case, others: Vec<Case>) {
         let guard = t.guards[c.arm];
+        c.binds.iter_mut().for_each(|b| b.2 = with_least(t, b.2));
         let lent = self.lent.len();
         for (n, how, p, span) in &c.binds {
             let l = Place::of(self.places[*n as usize].unwrap());
@@ -1924,14 +1942,16 @@ impl<'a> Build<'a> {
         let (Kind::Slice(e) | Kind::Array(e, _)) = *self.ty(pat.ty) else { return vec![] };
         let mut out: Vec<(Place, Pt)> = vec![];
         for (i, q) in a.iter().enumerate() {
-            out.push((p.to(Pj::Nth(i as u64), e), q));
+            out.push((p.to(Pj::Nth(i as u64, 0), e), q));
         }
         if let Some(Some(q)) = rest {
             let t = self.ty(q.ty);
             out.push((p.to(Pj::Cut(a.len() as u64, b.len() as u64), t), q));
         }
+        let len = length(self.ty(pat.ty));
         for (i, q) in b.iter().enumerate() {
-            out.push((p.to(Pj::Last((b.len() - i) as u64), e), q));
+            let last = (b.len() - i) as u64;
+            out.push((p.to(len.map_or(Pj::Last(last, 0), |n| Pj::Nth(n.saturating_sub(last), 0)), e), q));
         }
         out
     }
@@ -2040,6 +2060,21 @@ impl<'a> Build<'a> {
         let f = trait_(t_eq()).fns[0].1;
         self.step(Step::Call(Place::of(ok), Callee::Fn(f, list(&[t, t]), None), keep_all(vec![x, y])), at);
     }
+}
+/// The place, where each part of a list says how many there are at least. Only from that it can be seen that the first and the
+/// last one aren't the same.
+fn with_least(t: &Tree, p: Place) -> Place {
+    let mut out = Place::of(p.local);
+    for (i, (pj, ty)) in p.path.iter().enumerate() {
+        let list = Place { local: p.local, path: &p.path[..i] };
+        let least = || t.known.iter().rev().find(|k| k.1 && k.0 == list).and_then(|k| k.2.first()).map_or(0, |r| r.0 as u64);
+        out = out.to(match *pj {
+            Pj::Nth(n, _) => Pj::Nth(n, least()),
+            Pj::Last(n, _) => Pj::Last(n, least()),
+            pj => pj,
+        }, *ty);
+    }
+    out
 }
 /// A case for each side of a `|`.
 fn spread(c: Case, at: usize) -> impl Iterator<Item = Case> {

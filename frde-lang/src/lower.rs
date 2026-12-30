@@ -1517,11 +1517,11 @@ impl Build {
                     pl.at = self.bin(Bin::Add, pl.at, o);
                     pl.meta = NONE;
                 }
-                Pj::Nth(n) => {
+                Pj::Nth(n, _) => {
                     pl.off += (n * layout(ty).size) as i32;
                     pl.meta = NONE;
                 }
-                Pj::Last(n) => {
+                Pj::Last(n, _) => {
                     let size = layout(ty).size;
                     if let Kind::Array(_, k) = *pl.ty {
                         let Kind::Const(k) = *k else { unreachable!() };
