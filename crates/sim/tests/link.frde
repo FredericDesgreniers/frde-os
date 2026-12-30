@@ -606,7 +606,6 @@ fn who_is_back_ends_the_connection_that_it_lost() {
     assert!(said_by(&mut w, &say(lost, delete("a").as_bytes())).is_empty(), "the old one can still speak");
 }
 
-
 /// What nobody reads can't fill the memory. A crowd can't either.
 #[test]
 fn a_wire_that_nobody_reads() {

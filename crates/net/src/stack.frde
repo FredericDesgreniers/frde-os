@@ -137,7 +137,6 @@ impl Stack {
         }
     }
 
-
     pub fn receive(&mut self, now: u64, frame: &[u8]) {
         let _ = self.accept(now, frame);
     }
@@ -224,7 +223,6 @@ impl Stack {
         Some(())
     }
 
-
     fn send_tcp(&mut self, now: u64, port: u16, peer: (Ip, u16), o: Out) {
         let Some(from) = self.address() else { return };
         let s = Segment {
@@ -309,7 +307,6 @@ impl Stack {
         }
         self.connections.retain(|_, c| c.released_until.is_none_or(|t| now < t && c.tcp.error.is_none()));
     }
-
 
     fn poll_dhcp(&mut self, now: u64) {
         if self.lease.as_ref().is_some_and(|l| now >= l.end) {
@@ -419,7 +416,6 @@ impl Stack {
         Some(())
     }
 
-
     pub fn resolve(&mut self, now: u64, name: &str) -> Resolved {
         let name = name.trim_end_matches('.').to_ascii_lowercase();
         if let Some((r, until)) = self.names.get(&name) {
@@ -507,7 +503,6 @@ impl Stack {
         self.remember(now, name, r, life);
         Some(())
     }
-
 
     pub fn connect(&mut self, now: u64, to: (Ip, u16)) -> u16 {
         let mut port;

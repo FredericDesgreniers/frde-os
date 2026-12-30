@@ -118,7 +118,8 @@ impl Host {
     pub fn say(&mut self, note: Note) {
         self.out.push(note);
     }
-    // WHY: nobody has to save anything before passing these on. All in it is durable but an app's own ticks.
+    // WHY: nobody has to save anything before passing these on. The events in it are durable already, but for an app's own
+    // ticks. Those and what the agent hasn't finished saying are fine to lose.
     pub fn notes(&mut self) -> Vec<Note> {
         core::mem::take(&mut self.out)
     }

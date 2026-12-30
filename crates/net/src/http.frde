@@ -427,6 +427,16 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_is_not_used_again_when_the_end_of_an_answer_is_still_on_its_way() {
+        for (end, reusable) in [("0\r\n\r\n", true), ("0\r\n\r", false), ("0\r\n", false), ("0\r\nTrailer: 1\r\n\r\n", false)] {
+            let mut r = Reader::new("GET");
+            let answer = r.read(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n{end}").as_bytes(), false);
+            assert_eq!(answer.unwrap().unwrap().body, b"hi");
+            assert_eq!(r.reusable(), reusable, "{end:?}");
+        }
+    }
+
+    #[test]
     fn what_is_no_text_is_not_readable() {
         let answer = |kind: &str, body: &[u8]| Response { headers: Vec::from([("Content-Type".into(), kind.into())]), body: body.to_vec(), ..Default::default() };
         assert_eq!(readable(&answer("image/png", &[0xff, 0xd8]), false), None);
