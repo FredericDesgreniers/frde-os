@@ -1090,7 +1090,12 @@ fn a_page_that_is_gone_makes_room_for_home() {
             if kept == "events" {
                 log.append(&[was]).unwrap();
             }
-            let rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+            assert_eq!((rt.state().open_on(0), rt.state().layout_on(0)), (open, layout(is)), "{kept}");
+            let point = When { event: Some(1), ..Default::default() };
+            assert_eq!(rt.past(Moment::Event(1)).unwrap().open_on(0), Some("History"), "{kept}");
+            rt.submit(2000, Actor::User, Command::ViewOpen { name: "Help".into(), screen: None }).unwrap();
+            rt.submit(2000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
             assert_eq!((rt.state().open_on(0), rt.state().layout_on(0)), (open, layout(is)), "{kept}");
         }
     }

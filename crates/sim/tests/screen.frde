@@ -5491,7 +5491,7 @@ fn a_new_text_is_written_on_at_its_end() {
     d.pass(20);
     d.draw();
     // Half-typed text is its writer's.
-    assert!(d.shell.read().iter().any(|r| r.value == "abcd"));
+    assert!(d.shell.read().iter().any(|r| r.typed == "abcd"));
     let fill = d.shell.read().into_iter().find(|r| r.text == "Fill").unwrap().rect;
     let pressed = d.shell.click(fill.x + 5, fill.y + 5, d.rt.state());
     d.carry_out(pressed);
@@ -5499,7 +5499,7 @@ fn a_new_text_is_written_on_at_its_end() {
     d.draw();
     d.key(Key::Char('!'));
     d.draw();
-    assert!(d.shell.read().iter().any(|r| r.value == "something longer!"), "{:?}", d.shell.read().iter().map(|r| &r.value).collect::<Vec<_>>());
+    assert!(d.shell.read().iter().any(|r| r.typed == "something longer!"), "{:?}", d.shell.read().iter().map(|r| &r.typed).collect::<Vec<_>>());
 }
 
 /// Who presses "New" can type at once. Who is typing somewhere else isn't interrupted.

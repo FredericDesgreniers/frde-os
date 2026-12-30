@@ -360,7 +360,7 @@ fn the_agent_knows_what_the_tour_shows() {
     p.press(ideas[1]["title"].as_str().unwrap());
     p.wait(40);
     let asks = ideas[1]["asks"].as_str().unwrap();
-    assert!(asks.contains("pet") && p.m.words().iter().any(|w| w.role == Role::Prompt && w.value == asks), "{:?}", p.m.words());
+    assert!(asks.contains("pet") && p.m.words().iter().any(|w| w.role == Role::Prompt && w.typed == asks), "{:?}", p.m.words());
 
     let mut p = Page::new(1280, 800);
     p.ask(LIST);

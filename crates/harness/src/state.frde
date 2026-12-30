@@ -788,6 +788,26 @@ impl State {
         self.views.contains_key(name) || SYSTEM.contains(&name)
     }
 
+    fn close_everywhere(&mut self, name: &str) {
+        let events = self.events;
+        for s in self.screens.values_mut().filter(|s| s.shows(name)) {
+            // Its pane closes, unless there is no other.
+            let left = s.layout().without(Some(name)).unwrap_or_else(|| Layout::one(None));
+            let open = s.open.clone().filter(|o| o != name || s.layout.is_none());
+            let first = || left.leaves()[0].map(String::from);
+            let open = if left.has(open.as_deref()) { open } else { first() };
+            s.lay_out(left, open, events);
+        }
+    }
+
+    pub(crate) fn shown_but_gone(&self) -> BTreeSet<String> {
+        self.screens.values().flat_map(Screen::views).filter(|name| !self.can_open(name)).collect()
+    }
+
+    pub(crate) fn close_what_is_gone(&mut self) {
+        self.shown_but_gone().iter().for_each(|name| self.close_everywhere(name));
+    }
+
     /// Someone may have named a view like an app of the system before that had a name: which, and what
     /// it's called by now. One that has no name since gets one that nothing else has, then or now.
     pub(crate) fn in_our_place(&self, now: &State) -> Vec<(String, String)> {
@@ -1382,15 +1402,7 @@ impl State {
             }
             Body::ViewDeleted { name } => {
                 self.set_view(name, None);
-                let events = self.events;
-                for s in self.screens.values_mut().filter(|s| s.shows(name)) {
-                    // Its pane closes, unless there is no other.
-                    let left = s.layout().without(Some(name)).unwrap_or_else(|| Layout::one(None));
-                    let open = s.open.clone().filter(|o| o != name || s.layout.is_none());
-                    let first = || left.leaves()[0].map(String::from);
-                    let open = if left.has(open.as_deref()) { open } else { first() };
-                    s.lay_out(left, open, events);
-                }
+                self.close_everywhere(name);
             }
             Body::ViewRenamed { name, to } => self.rename_view(name, to),
             Body::MapMoved { name, map, to, home } => {

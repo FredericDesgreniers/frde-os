@@ -374,7 +374,7 @@ fn tasks() -> Vec<Task> {
             |a| !a.state.screens[&0].layout().is_split() && a.state.open_on(0) == Some("Notes") && a.state.views.len() == 2,
         ),
         task(
-            "Put the history under the counter",
+            "Put the files under the counter",
             counter().into_iter().chain([json!({"do": "layout.set", "layout": {"row": ["Counter", "Files"]}, "focus": "Counter"})]).collect(),
             |a| json!(a.state.screens[&0].layout())["column"] == json!(["Counter", "Files"]) && a.state.views["Counter"].code == counter()[0]["code"].as_str().unwrap(),
         ),

@@ -219,6 +219,7 @@ impl Before {
         for (name, to) in &renamed {
             then.rename_view(name, to);
         }
+        then.close_what_is_gone();
         Before(then, renamed)
     }
 
@@ -302,8 +303,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn close_what_is_gone(&mut self) {
-        let shown: BTreeSet<String> = self.state.screens.values().flat_map(|s| s.views()).collect();
-        for name in shown.into_iter().filter(|name| !self.state.can_open(name)).collect::<Vec<_>>() {
+        for name in self.state.shown_but_gone() {
             self.emit(&Actor::System, Body::ViewDeleted { name });
         }
     }

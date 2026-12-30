@@ -411,9 +411,10 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Picture => "picture",
                 Role::Said => "said",
                 Role::Saying => "saying",
-                Role::Page => "page",
+                Role::Page { .. } => "page",
             };
-            fos_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, w.value, w.key])
+            let value = if let Role::Page { stood } = w.role { stood.to_string() } else { w.typed.clone() };
+            fos_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, value, w.key])
         };
         let json = fos_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.
