@@ -12,16 +12,16 @@ awk -v d=$d 'sub(/^\/\/# /, "") { n = $1; k = $2; sub(/^[^ ]* [^ ]* ?/, ""); pri
 for f in $d/*.frde; do
   b=${f%.frde}; n=$((n+1)); read -r k what < $b.want
   [ $k = web ] && w=--web && k=refused || w=
-  timeout 10 $frde a=$f $w -o $b.out > $b.err 2>&1; e=$?
+  timeout 300 $frde a=$f $w -o $b.out > $b.err 2>&1; e=$?
   if [ $k = refused ]; then ok=$([ $e = 1 ] && grep -qF -- "$what" $b.err && echo y)
-  else ok=$([ $e = 0 ] && ! timeout 10 $b.out > $b.err 2>&1 && grep -qF -- "$what" $b.err && echo y); fi
+  else ok=$([ $e = 0 ] && ! timeout 300 $b.out > $b.err 2>&1 && grep -qF -- "$what" $b.err && echo y); fi
   [ "$ok" ] || { bad=$((bad+1)); echo "$(basename $b): $k $what"; head -4 $b.err; }
 done
 # A crate only sees the others that it's said to use, and `std` only if it doesn't do without.
 echo 'pub fn f() {}  #[macro_export] macro_rules! m { () => {} }' > $d/one.rs
 use() { # yes or no, the crates it may name, and the program
   n=$((n+1)); echo "$3" > $d/two.rs
-  timeout 10 $frde one=$d/one.rs:: two=$d/two.rs::$2 -o $d/two > $d/two.err 2>&1; e=$?
+  timeout 300 $frde one=$d/one.rs:: two=$d/two.rs::$2 -o $d/two > $d/two.err 2>&1; e=$?
   [ $e = $([ $1 = yes ] && echo 0 || echo 1) ] || { bad=$((bad+1)); echo "a crate that may use '$2' ($1): $3"; head -4 $d/two.err; }
 }
 for p in 'fn main() { one::f() }' 'fn main() { ::one::f() }' 'use one::f; fn main() { f() }' 'use one as o; fn main() { o::f() }' 'extern crate one; fn main() { one::f() }' 'fn main() { one::m!() }'; do

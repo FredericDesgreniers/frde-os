@@ -296,6 +296,11 @@ fn f64_to_i128(a: f64) -> i128 {
 unsafe fn word(p: *const u8, o: usize) -> u64 { crate::intrinsics::read(p.add(o) as *const u64) }
 #[inline]
 unsafe fn put_word(p: *mut u8, o: usize, v: u64) { crate::intrinsics::write(p.add(o) as *mut u64, v) }
+/// Bytes that this thread copied or filled with single instructions. The processor counts each of those as one, however
+/// much it does, so whoever counts the work of a program needs this too. Only programs with tests have it.
+thread_local! { pub static COPIED: crate::cell::Cell<u64> = const { crate::cell::Cell::new(0) }; }
+#[inline]
+fn copied(n: usize) -> bool { COPIED.set(COPIED.get().wrapping_add(n as u64)); true }
 /// Everything is read before anything is written that it could be under, so these may overlap.
 #[lang = "mem_move"]
 #[inline(never)]
@@ -314,7 +319,7 @@ unsafe fn mem_move(to: *mut u8, from: *const u8, n: usize) {
             // On a web page this is right for all of them, also behind each other.
             if cfg!(target_arch = "wasm32") && n >= 128 { i::x86_rep_movs(to, from, n); return }
             // The processor is quick with much at once, but not if the one is right behind the other.
-            if n >= 1024 && (from as usize).wrapping_sub(to as usize) >= 64 { i::x86_rep_movs(to, from, n); return }
+            if n >= 1024 && (from as usize).wrapping_sub(to as usize) >= 64 { debug_assert!(copied(n)); i::x86_rep_movs(to, from, n); return }
             while i::sub_wrap(n, o) > 64 { i::copy_apart(from.add(o) as *const [u8; 64], to.add(o) as *mut [u8; 64], 1); o = i::add_wrap(o, 64); }
             while i::sub_wrap(n, o) > 16 { i::copy_apart(from.add(o) as *const [u8; 16], to.add(o) as *mut [u8; 16], 1); o = i::add_wrap(o, 16); }
             put_word(to, n - 16, c); put_word(to, n - 8, d);
@@ -342,7 +347,7 @@ unsafe fn mem_fill(to: *mut u8, b: u8, n: usize) {
     use crate::intrinsics as i;
     let w = i::mul_wrap(b as u64, 0x0101010101010101);
     if n >= 8 {
-        if n >= 512 { i::x86_rep_stos(to, w, n / 8); }
+        if n >= 512 { debug_assert!(copied(n)); i::x86_rep_stos(to, w, n / 8); }
         else {
             let pair = [w, w];
             let mut o = 0;

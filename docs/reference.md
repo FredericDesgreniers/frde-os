@@ -184,12 +184,20 @@ passed or was stopped, one that has to panic, and all tests of a program that al
 a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
-Only one checkout at a time runs tests, one runs e2e and one lands. The others
-wait, and say so. A landing goes first: whoever runs test programs or
+Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
+wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
+side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing
+changed since a whole `./os check` was fine doesn't wait for that one: it only compiles
+the system and the test programs again, to see that they're the same. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
-the rest. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules, which have a time limit. Three test programs run at a time, and
+the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
+for the tests of the rules. Three test programs run at a time, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
+
+What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
+The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
+ones copy (`crates/app/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
+`/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
 
 ## Layers
 
