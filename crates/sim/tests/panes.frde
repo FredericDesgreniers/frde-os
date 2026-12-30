@@ -490,3 +490,17 @@ fn the_systems_apps_are_like_any_other() {
         assert!(matches!(d.tries(wrong.clone()), Outcome::Rejected(_)), "{wrong}");
     }
 }
+
+/// What is pressed can lead to a pane with less on it, or nothing yet.
+#[test]
+fn a_press_can_lead_to_a_pane_with_less_on_it() {
+    for size in [BIG, (390, 800)] {
+        let mut d = Desk::new(size);
+        (10..50).for_each(|n| d.does(json!({"do": "file.write", "path": format!("{n}.md"), "content": "x"})));
+        d.does(json!({"do": "layout.set", "layout": {"row": ["Files", "Home"]}, "focus": "Files"}));
+        let rows = d.shell.read().into_iter().filter(|w| w.text.contains(".md") && w.rect.y > 60 && w.rect.y + w.rect.h < 600);
+        let row = rows.max_by_key(|w| w.rect.y).unwrap().rect;
+        d.click(row.x + 20, row.y + row.h / 2);
+        assert!(d.page().ends_with(".md"), "{}", d.page());
+    }
+}

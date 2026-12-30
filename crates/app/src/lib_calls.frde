@@ -82,7 +82,7 @@ fn unescape(s: &str) -> Option<String> {
 }
 
 /// Texts are UTF-8 here, so unlike in a browser, any text can be encoded.
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for c in bytes.chunks(3) {
@@ -95,7 +95,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 /// Also takes the letters that are used in web addresses, and an end that is missing.
-fn unbase64(s: &str) -> Option<Vec<u8>> {
+pub fn unbase64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut n, mut bits) = (0u32, 0);
     for b in s.trim_end_matches('=').bytes().filter(|b| !b.is_ascii_whitespace()) {

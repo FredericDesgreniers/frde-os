@@ -136,6 +136,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
     let (mut rt, durable, notice) = open(clock());
+    rt.check_with(fos_harness::Checks { hash: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     let mut network = Network::start();
     // Whoever runs this computer can show it elsewhere. The first screen is our own.
     let mut wire = Wire::find().map(|w| (w, Door::new(0, durable)));

@@ -3,6 +3,7 @@ use crate::{
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Past},
+    permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
@@ -123,6 +124,8 @@ pub struct Runtime<D> {
     missing: Option<&'static str>,
     /// Whether we know since we started which version this is.
     heard_versions: bool,
+    /// Without this, nobody can approve anything here.
+    checks: Option<Checks>,
 }
 
 /// How long the past stays in memory after someone looked at it.
@@ -235,7 +238,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -1431,6 +1434,17 @@ impl<D: BlockDevice> Runtime<D> {
                 "there's nothing to settle",
             ),
             Command::AccountSkip { account } => need(s.wants(account).next().is_some(), "nothing waits for that account"),
+            Command::PermissionGive { id, proof } => {
+                let checks = self.checks()?;
+                match &s.permits.approved(id, proof, self.now, &checks)?.what {
+                    What::PasskeyAdd { passkey } => s.permits.check_new(passkey, &checks),
+                    What::PasskeyRemove { id, .. } => s.permits.removal(id).map(|_| ()),
+                }
+            }
+            Command::PermissionEnd { id } => need(s.permits.waiting.iter().any(|p| p.id == *id), "nothing with that id waits for an answer"),
+            Command::PasskeyRemove { id } => s.permits.removal(id).map(|_| ()),
+            // That depends on who says so, see `new_passkey`.
+            Command::PasskeyAdd { .. } => Ok(()),
         }
     }
 
@@ -1768,6 +1782,27 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::Resolve { id, again } => self.emit(by, Body::EffectResolved { id, again }),
             Command::AccountSkip { account } => self.go_without(by, &account),
+            Command::PermissionGive { id, proof } => {
+                let Some(asked) = self.state.permits.waiting.iter().find(|p| p.id == id).cloned() else { return Outcome::Done(done) };
+                self.emit(by, Body::PermissionGiven { id, proof });
+                self.emit(by, match asked.what {
+                    What::PasskeyAdd { passkey } => Body::PasskeyAdded { passkey },
+                    What::PasskeyRemove { id, name } => Body::PasskeyRemoved { id, name },
+                });
+            }
+            Command::PermissionEnd { id } => self.emit(by, Body::PermissionEnded { id }),
+            Command::PasskeyAdd { passkey } => match self.new_passkey(by, passkey) {
+                Ok(body) => self.emit(by, body),
+                Err(why) => return self.reject(by, &done, why),
+            },
+            Command::PasskeyRemove { id } => {
+                let permits = &self.state.permits;
+                let asked = self.checks().and_then(|c| permits.question(by, permits.removal(&id)?, self.now, self.state.events + 1, &c));
+                match asked {
+                    Ok(permission) => self.emit(by, Body::PermissionAsked { permission }),
+                    Err(why) => return self.reject(by, &done, why),
+                }
+            }
         }
         Outcome::Done(done)
     }
@@ -2071,6 +2106,30 @@ impl<D: BlockDevice> Runtime<D> {
             self.commit()?;
         }
         Ok(())
+    }
+
+    /// How to look at signatures.
+    pub fn check_with(&mut self, checks: Checks) {
+        self.checks = Some(checks);
+    }
+    fn checks(&self) -> Result<Checks, String> {
+        self.checks.ok_or_else(|| "this system can't check approvals here".into())
+    }
+
+    /// What comes of a new passkey. The first one counts at once, and the person has to approve the others with one that does.
+    fn new_passkey(&self, by: &Actor, passkey: Passkey) -> Result<Body, String> {
+        let person = *by == Actor::User;
+        // A script can be someone else's, whoever starts it.
+        if self.scripting || !person {
+            return Err("only the person can add a passkey, on one of their screens".into());
+        }
+        let (checks, permits) = (self.checks()?, &self.state.permits);
+        permits.check_new(&passkey, &checks)?;
+        if permits.passkeys.is_empty() {
+            return Ok(Body::PasskeyAdded { passkey });
+        }
+        let permission = permits.question(by, What::PasskeyAdd { passkey }, self.now, self.state.events + 1, &checks)?;
+        Ok(Body::PermissionAsked { permission })
     }
 
     /// The computer that runs this one said which versions of the system there are, or that it doesn't know of any.

@@ -700,6 +700,20 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
     e.type_line("plan my day");
     assert!(e.until("a view on its own screen", |s| s.open_on(1) == Some("Today") && s.open_on(0).is_none()));
 
+    // The kernel hands over the cryptography that looks at keys. The broken one comes first, and would count if it didn't.
+    let hex = "3059301306072a8648ce3d020106082a8648ce3d03010703420004d642b9ef465e613679c5d930cbc04a4457c480a6eab52a9b32fe1dd0d73151b8976d9ac9b38a17e71516f948c513b654dc838dec30561756b5c7aa05868534a9";
+    let key: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..][..2], 16).unwrap()).collect();
+    let mut broken = key.clone();
+    broken[40] ^= 1;
+    for (n, name, key) in [(900, "broken", broken), (901, "whole", key)] {
+        let passkey = fos_json::json!({"id": name, "key": fos_app::base64(&key), "site": "localhost", "name": name});
+        let note = fos_json::json!({"do": {"tab": "elsewhere", "n": n, "wanted": {"user": {"do": "passkey.add", "passkey": passkey}}}});
+        e.socket.send(fos_json::to_string(&note).into()).unwrap();
+    }
+    assert!(e.until("a passkey", |s| !s.permits.passkeys.is_empty()));
+    let names: Vec<_> = e.tab.state().unwrap().permits.passkeys.iter().map(|p| &p.name).collect();
+    assert_eq!(names, ["whole"]);
+
     // A page from another version is told so, and gets nothing else.
     let mut old = Elsewhere::new(port, &path.replace("v=1", "v=0"));
     old.socket.get_ref().set_read_timeout(Some(vm::STUCK)).unwrap();

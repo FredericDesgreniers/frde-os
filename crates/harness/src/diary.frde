@@ -90,6 +90,11 @@ pub(crate) fn told(ev: &Event) -> Option<Told> {
             Heard::Ready => "An update was ready".into(),
             Heard::Withdrawn => return None,
         },
+        Body::PermissionAsked { permission } => format!("Asked for your approval: {}", clip(&permission.text)),
+        Body::PermissionGiven { .. } => "Approved with a passkey".into(),
+        Body::PermissionEnded { .. } => "Didn't approve".into(),
+        Body::PasskeyAdded { passkey } => format!("{} can approve requests", clip(&passkey.name)),
+        Body::PasskeyRemoved { name, .. } => format!("{} can no longer approve requests", clip(name)),
         Body::CommandRejected { reason, .. } => format!("Couldn't do that: {}", clip(reason)),
         Body::EffectFinished { result, of, .. } => match result {
             EffectResult::Failed(_) if !of.is_empty() => "Didn't go through".into(),

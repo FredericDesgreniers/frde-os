@@ -479,8 +479,18 @@ Everything, without asking: files, timers, views, messages, web requests with
 any method, prompting itself, and restarting. Every event records who caused it,
 and which event led to it: a press leads to the commands that an app then gives, and
 to the answers that these get later. What the agent does has the number of its request instead.
-`Runtime::run` in `crates/harness` is the one place every command passes, so
-that is where a later layer could judge them.
+
+The exception is what only the person can approve, with a passkey: Face ID, Touch ID or a security key. An agent can
+press every button, but it can't sign. So far that is only which passkeys can approve, and no page asks
+for one yet. [Permissions](permissions.md) says what comes next.
+
+- The first passkey counts at once. `passkey.add` only takes it from the person at a screen: not from the agent, an app or any script.
+- Another one, or removing one with `passkey.remove`, is a question that waits until a passkey that is there approves it. The last one can't be removed.
+- `permission.give` hands in an approval. Anyone may, since only the signature counts. `permission.end` refuses, or takes a question back.
+- An approval works once, for exactly the words that the person saw, and only on the site of the page where the passkey was made.
+- At most 5 questions wait for each asker and 20 in all, for a week each. There can be 20 passkeys.
+- Going back in history changes none of this.
+- Whoever controls the computer that runs the machine can go around it, and so can whoever can write to [your threads](#your-threads-in-t3-code).
 
 ## What screens are made of
 

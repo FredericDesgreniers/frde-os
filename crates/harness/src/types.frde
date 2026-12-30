@@ -1,4 +1,5 @@
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use crate::permits::{Passkey, Permission, Proof};
 use fos_app::{Change, Input, Press};
 use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
@@ -332,6 +333,18 @@ pub enum Command {
     /// Go on without this account, for all that waits until someone connects it.
     #[json(rename = "account.skip")]
     AccountSkip { account: String },
+    /// The person made this on their device. Only they can say so, on a screen: an agent could make one of its own.
+    #[json(rename = "passkey.add")]
+    PasskeyAdd { passkey: Passkey },
+    /// Hand in the person's approval. Anyone may, since only the signature counts.
+    #[json(rename = "permission.give")]
+    PermissionGive { id: String, proof: Proof },
+    /// Take a question back, or answer it with no.
+    #[json(rename = "permission.end")]
+    PermissionEnd { id: String },
+    /// Ask the person to no longer let one of their passkeys approve.
+    #[json(rename = "passkey.remove")]
+    PasskeyRemove { id: String },
 }
 
 /// Which part of a text to show, in characters.
@@ -466,6 +479,10 @@ impl Command {
             Power { reboot: false } => "Shut the computer down".into(),
             Update => "Update the system".into(),
             AccountSkip { account } => format!("Go on without {account}"),
+            PasskeyAdd { .. } => "Add a passkey".into(),
+            PermissionGive { .. } => "Approve a request".into(),
+            PermissionEnd { .. } => "Refuse a request".into(),
+            PasskeyRemove { .. } => "Ask to remove a passkey".into(),
             Resolve { id, again } => format!("{} effect {id}", if *again { "Repeat" } else { "Drop" }),
         }
     }
@@ -826,6 +843,13 @@ pub enum Body {
     },
     /// A request can't be undone for these, because what was there before isn't kept.
     UndoLost { turn: u64, gone: Vec<Back> },
+    /// The person is asked, and nothing happens until they approve it.
+    PermissionAsked { permission: Permission },
+    /// They did, and this proves it. What it led to follows in the same batch.
+    PermissionGiven { id: String, proof: Proof },
+    PermissionEnded { id: String },
+    PasskeyAdded { passkey: Passkey },
+    PasskeyRemoved { id: String, name: String },
     /// This file is to disappear from history too.
     EraseStarted { path: String },
     /// The build brought this file, so it never does that again, whatever becomes of it.

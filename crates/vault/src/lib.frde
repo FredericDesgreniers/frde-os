@@ -35,12 +35,42 @@ extern "C" {
     fn vault_step(conn: usize, from: Bytes, step: *mut Step);
     fn vault_close(conn: usize);
     fn vault_random(to: *mut u8, n: usize) -> bool;
+    fn vault_hash(of: Bytes, to: &mut [u8; 32]);
+    fn vault_is_key(key: Bytes) -> bool;
+    fn vault_signed(key: Bytes, what: Bytes, signature: Bytes) -> bool;
 }
 
 /// Random numbers from the processor. False if there are none.
 pub fn random(to: &mut [u8]) -> bool {
     // SAFETY: it writes only what it's given, all of it.
     unsafe { vault_random(to.as_mut_ptr(), to.len()) }
+}
+
+/// SHA-256.
+pub fn hash(of: &[u8]) -> [u8; 32] {
+    let mut to = [0; 32];
+    // SAFETY: these only read what they're given, and this one fills all of `to`. They may need memory.
+    unsafe {
+        vault_start(&HOST);
+        vault_hash(Bytes::of(of), &mut to);
+    }
+    to
+}
+/// Whether this key, as browsers give it, belongs to a passkey that `signed` knows.
+pub fn is_key(key: &[u8]) -> bool {
+    // SAFETY: as for `hash`.
+    unsafe {
+        vault_start(&HOST);
+        vault_is_key(Bytes::of(key))
+    }
+}
+/// Whether the owner of `key` signed `what`.
+pub fn signed(key: &[u8], what: &[u8], signature: &[u8]) -> bool {
+    // SAFETY: as for `hash`.
+    unsafe {
+        vault_start(&HOST);
+        vault_signed(Bytes::of(key), Bytes::of(what), Bytes::of(signature))
+    }
 }
 
 /// The wall clock, for checking certificate dates.

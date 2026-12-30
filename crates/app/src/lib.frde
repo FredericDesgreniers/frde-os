@@ -47,7 +47,7 @@ use core::cell::RefCell;
 use fos_ui::{At, Node};
 pub use files::bundle;
 pub use keep::{apply, diff, fits, Change};
-pub use lib_calls::size;
+pub use lib_calls::{base64, size, unbase64};
 pub use run::Host;
 pub use size::{length, start, Start};
 use core::cell::Cell;
