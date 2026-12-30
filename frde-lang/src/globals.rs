@@ -94,23 +94,23 @@ pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
 pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = crate::check::check_const(c, &nodes).map(|b| built(b, Whole::Const(c)));
+        let b = crate::check::check_const(c, &nodes).map(|b| built(b, Whole::ConstOrStatic(c)));
         CONSTS.put(c, b)
     })
 }
 /// The next step for something that nobody needed until now. What was built before stays.
 pub fn check(it: Whole, nodes: &Nodes) -> Option<crate::tree::Checked<'_>> {
-    let there = match it { Whole::Fn(f) => FNS.get(&f).is_some(), Whole::Const(c) => CONSTS.get(&c).is_some() };
+    let there = match it { Whole::Fn(f) => FNS.get(&f).is_some(), Whole::ConstOrStatic(c) => CONSTS.get(&c).is_some() };
     if there {
         return None;
     }
-    match it { Whole::Fn(f) => crate::check::check_fn(f, nodes), Whole::Const(c) => crate::check::check_const(c, nodes) }
+    match it { Whole::Fn(f) => crate::check::check_fn(f, nodes), Whole::ConstOrStatic(c) => crate::check::check_const(c, nodes) }
 }
 /// Builds what `check` said of it.
 pub fn finish(it: Whole, c: crate::tree::Checked) {
     match it {
         Whole::Fn(f) if FNS.get(&f).is_none() => drop(FNS.put(f, Some(built(c, it)))),
-        Whole::Const(k) if CONSTS.get(&k).is_none() => drop(CONSTS.put(k, Some(built(c, it)))),
+        Whole::ConstOrStatic(k) if CONSTS.get(&k).is_none() => drop(CONSTS.put(k, Some(built(c, it)))),
         _ => {}
     }
 }
@@ -119,7 +119,7 @@ pub fn closure_body(c: u32) -> Arc<mir::Body> {
         // It's built with what is around it, which nobody may have needed until now.
         match crate::infer::closure(c).of {
             Some((Whole::Fn(f), _)) => drop(fn_body(f)),
-            Some((Whole::Const(k), _)) => drop(const_body(k)),
+            Some((Whole::ConstOrStatic(k), _)) => drop(const_body(k)),
             None => {}
         }
         CLOSED.get(&c).expect("a closure is in the body that it says")

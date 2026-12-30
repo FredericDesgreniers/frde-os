@@ -82,6 +82,7 @@ pub struct Impl {
     pub fns: Vec<(Sym, FnId)>,
     pub consts: Vec<(Sym, ConstId)>,
 }
+const SELF_OF_TRAIT: u32 = 0;
 pub struct Trait {
     pub name: Sym,
     pub contract: Contract,
@@ -162,7 +163,7 @@ pub enum Thing<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Whole {
     Fn(u32),
-    Const(u32),
+    ConstOrStatic(u32),
 }
 pub fn check(it: Thing, names: &dyn Names, whys: Whys) {
     match it {

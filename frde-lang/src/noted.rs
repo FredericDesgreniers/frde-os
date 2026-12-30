@@ -95,7 +95,7 @@ pub fn lates() -> Vec<Late> {
 
 /// Words for a function or constant that are its own, also if a macro declared it in a body: which number that got is luck.
 pub fn words(w: Whole) -> String {
-    let (k, n) = match w { Whole::Fn(f) => (0, f), Whole::Const(c) => (1, c) };
+    let (k, n) = match w { Whole::Fn(f) => (0, f), Whole::ConstOrStatic(c) => (1, c) };
     if n < defs::early()[k] {
         return format!("{k} {n}");
     }

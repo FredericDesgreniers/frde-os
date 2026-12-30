@@ -45,7 +45,7 @@ fn look(b: &Body, of: Of, around: Around) {
             let f = around.names.func_or_constructor(f);
             (&f.contract, [&[f.ret], f.params].concat())
         }
-        Whole::Const(c) => {
+        Whole::ConstOrStatic(c) => {
             let c = around.names.konst(c);
             (&c.contract, vec![c.ty])
         }
@@ -56,7 +56,7 @@ fn look(b: &Body, of: Of, around: Around) {
             match around.it {
                 Whole::Fn(f) => look.returns_impl_traits_of = (!around.names.func_or_constructor(f).impl_traits.is_empty()).then_some(f),
                 // WHY: nobody but who writes a constant shows that its type can exist.
-                Whole::Const(_) => look.show_exists(said[0].put(&all, contract.bounds.type_count)),
+                Whole::ConstOrStatic(_) => look.show_exists(said[0].put(&all, contract.bounds.type_count)),
             }
             for (i, t) in said.into_iter().enumerate() {
                 let t = look.norm(t.put(&all, contract.bounds.type_count));

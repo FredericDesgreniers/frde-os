@@ -65,9 +65,9 @@ impl ClosureFromOutside {
         let mut open = vec![];
         f.ret.each_life_not_determined_by(&self.params, &mut |l| open.push(l));
         for i in (0..f.life_count - self.held_lives).filter(|i| open.contains(&named(*i))) {
-            // WHY: all that is known of it is that others last as long, so it can just as well be one of those that it takes.
             let about: Vec<&(Ty, Ty)> = f.outlives.iter().filter(|e| is_in(named(i), &[e.0, e.1])).collect();
             match about.iter().find(|e| self.is_of_signature(e.0) && takes(e.0)) {
+                // WHY: all that is known of it is that others last as long, so it can just as well be one of those that it takes.
                 Some(e) if about.iter().all(|e| e.1 == named(i) && e.0 != e.1) => f.really_from_params.push(ReallyFromParams { returned: i, taken: at(e.0) }),
                 // WHY: it's part of the closure's type, or someone else could see another one in what it returns.
                 _ => f.same_for_each_call.push(i),
@@ -100,6 +100,7 @@ thread_local! {
     // WHY: for each thread, because another one can be at the same body, and it mustn't see closures of which not all is known yet.
     static CLOSED: std::cell::RefCell<Map<ClosureId, &'static ClosureFromOutside>> = std::cell::RefCell::default();
 }
+// WHY: this can be in the middle of the check of another body that needs it, and that still needs its own closures afterwards.
 pub fn with_no_closures_seen(check: impl FnOnce()) {
     let was = CLOSED.take();
     check();
@@ -261,10 +262,11 @@ impl<'a> Look<'a> {
     }
 
     pub fn assume(&mut self, c: &Contract, all: &[Ty]) {
-        let b = &c.bounds;
+        let Contract { type_params: _, bounds, must_exist } = c;
+        let Bounds { type_count, lives: _, preds, outlives, const_params } = bounds;
         let mut facts = std::mem::take(&mut self.facts);
-        for p in &b.preds {
-            let p = put_pred(*p, all, b.type_count);
+        for p in preds {
+            let p = put_pred(*p, all, *type_count);
             self.add_with_what_follows(&mut facts, p, self.outlives_it_is_only_said_for(p), true);
         }
         // WHY: what follows from a trait is shown by who wrote the impl or uses the `dyn`, and the rest by who uses this, in `show`.
@@ -282,30 +284,31 @@ impl<'a> Look<'a> {
             self.facts[i] = self.with_types_worked_out(f);
         }
         named_or_asked_by_a_trait.into_iter().for_each(|(a, l)| self.know(a, l));
-        for (t, l) in &b.outlives {
-            self.know_as(t.put(all, b.type_count), l.put(all, b.type_count), !self.is_only_said_to_be_callable(b, *t));
+        for (t, l) in outlives {
+            self.know_as(t.put(all, *type_count), l.put(all, *type_count), !self.is_only_said_to_be_callable(bounds, *t));
         }
-        for t in &c.must_exist {
-            self.assume_exists(t.put(all, b.type_count));
+        for t in must_exist {
+            self.assume_exists(t.put(all, *type_count));
         }
-        for i in &b.const_params {
+        for i in const_params {
             self.know(all[*i as usize], mk(Kind::At(Life::Static)));
         }
     }
     pub fn show(&mut self, c: &Contract, all: &[Ty]) {
-        let b = &c.bounds;
-        for p in &b.preds {
-            let p = put_pred(*p, all, b.type_count);
+        let Contract { type_params: _, bounds, must_exist } = c;
+        let Bounds { type_count, lives: _, preds, outlives, const_params: _numbers_always_last } = bounds;
+        for p in preds {
+            let p = put_pred(*p, all, *type_count);
             if !p.is_for_any_lives() {
                 self.needed_as_written(&p.parts(), parts_that_exist(self.names, p)).into_iter().for_each(|(a, l)| self.must_outlive(a, l));
             }
             self.prove(p);
         }
-        for (t, l) in &b.outlives {
-            self.must_outlive_as(t.put(all, b.type_count), l.put(all, b.type_count), !self.is_only_said_to_be_callable(b, *t));
+        for (t, l) in outlives {
+            self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), !self.is_only_said_to_be_callable(bounds, *t));
         }
-        for t in &c.must_exist {
-            self.show_exists(t.put(all, b.type_count));
+        for t in must_exist {
+            self.show_exists(t.put(all, *type_count));
         }
     }
     fn is_only_said_to_be_callable(&self, b: &Bounds, me: Ty) -> bool {
@@ -452,7 +455,7 @@ impl<'a> Look<'a> {
     fn outlives_by_trait(&self, t: u32, args: Tys, f: &mut dyn FnMut(Ty)) {
         let tr = self.names.trait_(t);
         let b = &tr.contract.bounds;
-        b.outlives.iter().filter(|o| matches!(*o.0, Kind::Param(0, _))).for_each(|o| f(o.1.put(args, b.type_count)));
+        b.outlives.iter().filter(|o| matches!(*o.0, Kind::Param(SELF_OF_TRAIT, _))).for_each(|o| f(o.1.put(args, b.type_count)));
         tr.supers.iter().filter_map(|s| super_of(*s, args, tr)).for_each(|s| if let Pred::Trait(u, with) = s {
             let says_it_of_the_same_type = with[0] == args[0];
             if says_it_of_the_same_type {
@@ -588,6 +591,7 @@ impl<'a> Look<'a> {
             let value = self.number(t, false);
             self.rules.know(value, n, world);
             let named = self.said_assocs(t);
+            // WHY: a value alone is only shown to last where all that its traits give is named, so those and the value are all of it.
             let from = named.iter().flat_map(|(_, t)| self.names_in(*t, true)).chain([value]).collect();
             self.rules.lasts_if(n, from);
             for t in told(&mut vec![t], named.iter().map(|(w, t)| (&w[1..], *t)).collect()) {
@@ -1107,7 +1111,7 @@ impl<'a> Look<'a> {
         let was = self.world;
         let far = self.is_the_same_everywhere(args);
         if far {
-            self.world = 0;
+            self.world = OUTERMOST;
         }
         let it = self.names.imp(i);
         let b = &it.contract.bounds;
@@ -1144,7 +1148,7 @@ impl<'a> Look<'a> {
         all
     }
     fn is_the_same_everywhere(&self, l: &[Ty]) -> bool {
-        l.iter().all(|t| self.lives_in(*t).iter().all(|n| self.rules.world_of(*n) == 0))
+        l.iter().all(|t| self.lives_in(*t).iter().all(|n| self.rules.world_of(*n) == OUTERMOST))
     }
     // WHY: `SAME`, because what the call returns can say the types that it's called with, and not only something that fits.
     fn takes(&mut self, called_with: Ty, params: &[Ty]) {
@@ -1325,7 +1329,7 @@ impl<'a> Look<'a> {
         let was = self.world;
         let far = self.is_the_same_everywhere(args);
         if far {
-            self.world = 0;
+            self.world = OUTERMOST;
         }
         self.depth += 1;
         let ty = self.projected(t, name, args, same);
@@ -1445,8 +1449,19 @@ impl<'a> Look<'a> {
             _ => {}
         }
     }
-    // WHY: whatever `call_as` and those after it choose, the rules have to hold for it. So a bad choice can only refuse something.
-
+    pub fn point(&mut self, t: Ty, to: Ty) {
+        let Kind::Fn(_, l, _) = *to else { return self.impossible("this isn't a pointer to a function".into()) };
+        self.for_all(&to.parts(), usize::MAX, |s, to| match s.call(t, true) {
+            Some((params, ret)) => {
+                to.iter().zip(params).for_each(|(a, p)| s.relate(*a, p, LONGER_FITS));
+                s.relate(ret, to[l.len()], LONGER_FITS);
+            }
+            None => s.impossible("nothing says how this can be called".into()),
+        });
+    }
+}
+// WHY: these only guess. The rules have to hold for whatever they choose, so a bad choice can only refuse something.
+impl Look<'_> {
     pub fn call_as(&mut self, t: Ty) -> Option<(Vec<Ty>, Ty)> {
         let (mut l, ret) = self.call_as_said(t)?;
         l.push(ret);
@@ -1490,16 +1505,6 @@ impl<'a> Look<'a> {
         let Kind::Closure(c, _) = *t else { return false };
         let c = closed(c);
         c.found.get().is_some_and(|f| f.outlives.iter().any(|e| c.is_of_signature(e.0) && c.is_of_signature(e.1) && !f.only_says_what_is_from_params(c, e)))
-    }
-    pub fn point(&mut self, t: Ty, to: Ty) {
-        let Kind::Fn(_, l, _) = *to else { return self.impossible("this isn't a pointer to a function".into()) };
-        self.for_all(&to.parts(), usize::MAX, |s, to| match s.call(t, true) {
-            Some((params, ret)) => {
-                to.iter().zip(params).for_each(|(a, p)| s.relate(*a, p, LONGER_FITS));
-                s.relate(ret, to[l.len()], LONGER_FITS);
-            }
-            None => s.impossible("nothing says how this can be called".into()),
-        });
     }
     pub fn as_unsized(&mut self, a: Ty, b: Ty) -> Ty {
         if self.erased(a) == b {
@@ -1585,6 +1590,8 @@ impl<'a> Look<'a> {
             _ => t.parts().iter().any(|t| self.may_be_for_any_life(*t)),
         }
     }
+}
+impl Look<'_> {
     pub fn all_wrong(&mut self) -> Vec<Wrong> {
         self.explain();
         let mut rules = std::mem::replace(&mut self.rules, Rules::new());

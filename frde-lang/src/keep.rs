@@ -88,7 +88,7 @@ impl Names {
         let [early_fns, early_consts, early_adts, early_traits] = early().map(|n| n as usize);
         for l in noted::lates() {
             let Some((by, nth)) = l.by else { continue };
-            let by = match by { Whole::Fn(f) => fns[f as usize], Whole::Const(c) => consts[c as usize] };
+            let by = match by { Whole::Fn(f) => fns[f as usize], Whole::ConstOrStatic(c) => consts[c as usize] };
             for (k, all) in [&mut fns, &mut consts, &mut n.adts, &mut n.traits].into_iter().enumerate() {
                 (l.from[k]..l.to[k]).for_each(|i| all[i as usize] = name_of(&[61, k as u64, by, nth as u64, (i - l.from[k]) as u64]));
             }
@@ -113,7 +113,7 @@ impl Names {
             let c = CLOSURES.get(c);
             match c.of {
                 Some((Whole::Fn(f), nth)) => name_of(&[6, n.fns[f as usize], nth as u64]),
-                Some((Whole::Const(c), nth)) => name_of(&[59, n.consts[c as usize], nth as u64]),
+                Some((Whole::ConstOrStatic(c), nth)) => name_of(&[59, n.consts[c as usize], nth as u64]),
                 None => name_of(&[60, n.at(c.at)]),
             }
         });

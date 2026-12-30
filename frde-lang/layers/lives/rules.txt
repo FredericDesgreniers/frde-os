@@ -6,9 +6,9 @@ declared.rs | look.relate(ret, to, LONGER_FITS); | (); | impl_method_wf | A func
 declared.rs | look.show_exists(t.put(&all, it.contract.bounds.type_count)); | let _ = t; | struct_holds_static_only | The types in a struct can exist
 declared.rs | a.outlives.iter().for_each(|l| look.must_outlive(ty, l.put(&inside, n))); | (); | impl_type_lasts | The types of an impl last as long as its trait says
 declared.rs | look.show_exists(ty); | (); | impl_types_exist | The types of an impl can exist
-relate.rs | self.must_outlive_as(t.put(all, b.type_count), l.put(all, b.type_count), !self.is_only_said_to_be_callable(b, *t)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
-relate.rs | self.show_exists(t.put(all, b.type_count)); | let _ = t; | random | Whoever uses something shows that its types can exist
-relate.rs | self.prove(p);\n        }\n        for (t, l) in &b.outlives {\n            self.must_outlive_as | let _ = p;\n        }\n        for (t, l) in &b.outlives {\n            self.must_outlive_as | random | Whoever uses something shows which traits its types have
+relate.rs | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), !self.is_only_said_to_be_callable(bounds, *t)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
+relate.rs | self.show_exists(t.put(all, *type_count)); | let _ = t; | random | Whoever uses something shows that its types can exist
+relate.rs | self.prove(p);\n        }\n        for (t, l) in outlives {\n            self.must_outlive_as | let _ = p;\n        }\n        for (t, l) in outlives {\n            self.must_outlive_as | random | Whoever uses something shows which traits its types have
 relate.rs | self.relate(*x, *y, if how == SAME { SAME } else { (*v).max(LONGER_FITS) }); | let _ = v; self.relate(*x, *y, how); | cell | What can be changed behind a type can't become something that lasts shorter
 relate.rs | self.relate(x, y, variance_behind_pointers(m, x, y, how)), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
 relate.rs | s.relate(ret, to[l.len()], LONGER_FITS); | let _ = ret; | random | What a function returns lasts as long as its pointer says
@@ -71,12 +71,13 @@ relate.rs | _ => f.same_for_each_call.push(i), | _ => {} | result_peek | A lifet
 relate.rs | f.ret.each_life_not_determined_by(f.params, &mut |l| if let | Ty::unit().each_life_not_determined_by(f.params, &mut |l| if let | result_name | The same for a function by its name
 relate.rs | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, SAME)), | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, LONGER_FITS)), | result_of_what_it_takes | What a call returns is told by just the types that it's called with
 src/defs.rs | self.all_told(&p.parts(), from, at) | () | result_for_any | Nobody can say of a call that it returns any lifetime that one wants
-relate.rs | self.must_outlive_as(t.put(all, b.type_count), l.put(all, b.type_count), !self | self.must_outlive_as(t.put(all, b.type_count), l.put(all, b.type_count), false && !self | gives_item | That something lasts says the same of all that its traits give, also of what a closure returns
+relate.rs | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), !self | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), false && !self | gives_item | That something lasts says the same of all that its traits give, also of what a closure returns
 relate.rs | with_assocs || b.preds.iter() | with_assocs && b.preds.iter() | gives_field | What is in a struct can be what the traits of its types give
 relate.rs | |t| self.names_in(*t, true)).collect()) | |t| self.names_in(*t, false)).collect()) | gives_opaque | What an `impl Trait` or a type of a trait is worked out from is also what its types give
 relate.rs | named.iter().flat_map(|(_, t)| self.names_in(*t, true)).chain([value]) | [value].into_iter() | gives_known_only_of_the_call | Of what is only known to be called, nobody has shown how long what it returns lasts
 relate.rs | (&w[1..], *t)).collect()) | (&w[..0], *t)).collect()) | told_add | What a trait gives that is also about something else says nothing of how long that lasts
 relate.rs | .filter(|o| o.0.put(args, b.type_count) == t) | .filter(|_| true) | plugin_of_other | What a trait asks to last says that only of the type that it asks it of
+relate.rs | self.must_outlive_as(t, l.put(args, n), !named); | self.must_outlive_as(t, l.put(args, n), false); | hidden_gives_what_is_not_named | A function that hides what lasts shows that all of it lasts, where not all that its traits give is named
 src/infer.rs | self.unsure = true;\n            return *h; | return *h; | kept_send_between | A type that could be sent if one that has it in it can isn't remembered as one that can
 src/infer.rs | Has::Yes(_) if self.guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
 src/infer.rs | Has::Yes(_) if !s.guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in

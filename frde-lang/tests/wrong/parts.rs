@@ -1072,3 +1072,7 @@ fn main() { let v = vec![1i32, 2]; let r: Vec<i32> = v.into_iter().map(|x| x + 1
 //# more_after_a_stray_brace
 fn main() {} }
 fn nobody_reads_this() {}
+//# hidden_gives_what_is_not_named
+trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; }
+fn mk<R: Default>(_: &R) -> impl A + 'static { || R::default() }
+fn main() { let _ = mk(&"a"); }
