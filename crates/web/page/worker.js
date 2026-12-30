@@ -192,7 +192,7 @@ function graphics(gl, programs) {
   }
   const colour = program(programs.place, programs.colour), smooth = program(programs.all, programs.smooth), cover = program(programs.place, programs.cover);
   const coverSize = cover.at("size");
-  const [size, area, cell, way] = [colour.at("size"), smooth.at("area"), smooth.at("cell"), smooth.at("way")];
+  const [size, area, cell] = [colour.at("size"), smooth.at("area"), smooth.at("cell")];
   gl.useProgram(colour.p);
   ["other", "kept", "once"].forEach((name, i) => gl.uniform1i(colour.at(name), i));
 
@@ -247,28 +247,21 @@ function graphics(gl, programs) {
 
   function blur(from, x, y, w, h, n) {
     const [cw, ch] = [Math.ceil(w / n), Math.ceil(h / n)];
-    let [to, other] = [make(cw, ch), make(cw, ch)];
+    const small = make(cw, ch), done = make(cw, ch);
     gl.useProgram(smooth.p);
     gl.bindVertexArray(none);
     gl.disable(gl.BLEND);
-    const pass = (source, cells, across, down) => {
+    gl.uniform4i(area, x, y, w, h);
+    for (const [to, source, cells] of [[small, from, n], [done, small, 0]]) {
       on(to);
       gl.bindTexture(gl.TEXTURE_2D, source.t);
       gl.uniform1i(cell, cells);
-      gl.uniform2i(way, across, down);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      [to, other] = [other, to];
-    };
-    gl.uniform4i(area, x, y, w, h);
-    pass(from, n, 0, 0);
-    for (let i = 0; i < 2; i++) {
-      pass(other, 0, 1, 0);
-      pass(other, 0, 0, 1);
     }
-    free(to);
+    free(small);
     gl.useProgram(colour.p);
     gl.bindVertexArray(null);
-    return other;
+    return done;
   }
 
   /** The quads from here on, one for each time that a corner is drawn. */
