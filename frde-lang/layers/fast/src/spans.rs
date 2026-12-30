@@ -159,6 +159,8 @@ struct Go<'a> {
     along: Vec<Span>,
     /// Where the ways of each block start.
     first: Vec<u32>,
+    /// Whether what comes into each block changed since somebody looked.
+    fresh: Vec<bool>,
 }
 /// A block on the way to the one where we are.
 struct Step {
@@ -184,14 +186,11 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
         _ if i.op.floats() => Span::all(i.t),
         _ => Span::NONE,
     });
-    let mut g = Go { f, over, k, now: now.collect(), was: vec![], ways, along: vec![Span::NONE; many as usize], first };
+    let mut g = Go { f, over, k, now: now.collect(), was: vec![], ways, along: vec![Span::NONE; many as usize], first, fresh: vec![true; n] };
     // Those right below each: the last one, and for each the one before it.
     let (mut below, mut beside) = (vec![NONE; n], vec![NONE; n]);
     for b in over.order.iter().skip(1) {
         beside[*b as usize] = std::mem::replace(&mut below[over.parent[*b as usize] as usize], *b);
-    }
-    for p in &f.blocks[0].params {
-        g.now[*p as usize] = Span::NONE;
     }
     for (i, p) in f.blocks[0].params.iter().enumerate() {
         g.now[*p as usize] = k.param(i, f.t(*p)).meet(k.of(f.all[*p as usize].of, f.t(*p)), f.t(*p));
@@ -217,7 +216,11 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
             }
             let x = &f.blocks[b as usize];
             let mut news = !done[b as usize] || path.last().is_some_and(|s: &Step| s.news);
-            if b != 0 {
+            if b != 0 && !std::mem::replace(&mut g.fresh[b as usize], false) {
+                if !done[b as usize] {
+                    continue;
+                }
+            } else if b != 0 {
                 // What comes in on all ways.
                 new.clear();
                 new.resize(x.params.len(), Span::NONE);
@@ -292,6 +295,10 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
         round += 1;
         if down > 0 || !more {
             down += 1;
+        }
+        if down == 1 {
+            // From now on only what comes in counts, and not what was there before.
+            g.fresh.fill(true);
         }
     }
 }
@@ -457,8 +464,10 @@ impl Go<'_> {
             };
             let way = &mut self.ways[self.first[b as usize] as usize + k];
             let from = way.1 as usize;
-            more |= std::mem::replace(&mut way.0, open) != open;
+            let mut news = std::mem::replace(&mut way.0, open) != open;
             if !open || t.args.is_empty() {
+                self.fresh[t.b as usize] |= news;
+                more |= news;
                 continue;
             }
             // What a choice says is known on the way too.
@@ -470,8 +479,10 @@ impl Go<'_> {
             }
             for (i, v) in t.args.iter().enumerate() {
                 let s = self.at(*v);
-                more |= std::mem::replace(&mut self.along[from + i], s) != s;
+                news |= std::mem::replace(&mut self.along[from + i], s) != s;
             }
+            self.fresh[t.b as usize] |= news;
+            more |= news;
             self.back(back);
         }
         // Only what goes back to a block that was done matters for another round.
