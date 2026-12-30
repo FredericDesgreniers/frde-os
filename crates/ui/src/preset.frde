@@ -357,12 +357,13 @@ impl<'a> Ctx<'a> {
             Node::List { items } => rows(items.iter().map(|i| (i.title.clone(), i.detail.clone(), i.badge.clone(), i.tone)).collect(), "Nothing here yet."),
             Node::Divider => line(),
             Node::Button { label, primary, action } => {
+                let so_that_letters_line_up_as_on_a_board = Some(Size::Px(LEAST_WIDTH_OF_A_BUTTON));
                 let look = Frame {
                     fill: Fill(vec![if *primary { "accent" } else { "control" }.into()]),
                     radius: CONTROL_RADIUS,
                     pad: Pad([ABOVE_THE_WORDS_OF_A_BUTTON, 16, CONTROL - ABOVE_THE_WORDS_OF_A_BUTTON - Style::BODY.line_height(), 16]),
                     action: if action.is_null() { PRESSABLE_WITHOUT_A_COMMAND } else { action.clone() },
-                    place: Place { width: Some(Size::Fit), min_width: Some(Size::Px(LEAST_WIDTH_OF_A_BUTTON)), ..Default::default() },
+                    place: Place { width: Some(Size::Fit), min_width: so_that_letters_line_up_as_on_a_board, ..Default::default() },
                     ..Default::default()
                 };
                 let text = Text { text: label.clone(), bold: Some(true), lines: 1, align: Some(Align::Center), ..Default::default() };

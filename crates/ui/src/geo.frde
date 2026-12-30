@@ -366,9 +366,9 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
     let points = view.follow(s.path.iter().map(|p| (p[0], p[1])));
     match s.width.filter(|w| *w > 0.0) {
         Some(width) => {
-            let edge = see_through(if t.light { 0xffffff } else { 0x10181d }, 30);
+            let clear_of_the_streets_it_follows = see_through(if t.light { 0xffffff } else { 0x10181d }, 30);
             let all = lines(&points, width + 3.0, work);
-            push_if_it_fits(all, edge, work);
+            push_if_it_fits(all, clear_of_the_streets_it_follows, work);
             let all = lines(&points, width, work);
             push_if_it_fits(all, color, work);
         }

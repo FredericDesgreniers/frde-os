@@ -684,6 +684,7 @@ pub fn layout_scrolled(
     }
     cx.emit(&page, from + (width - from - main) / 2, 0, theme.bg, None);
     (cx.scene.height, cx.scene.foot, cx.scene.show_first) = (h, page.foot(), page.top_of_what_is_sought());
+    // WHY: every test that shows a page looks for it here.
     debug_assert!(width < NARROWEST_THAT_EVERYTHING_FITS || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
     cx.scene
 }

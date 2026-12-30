@@ -174,10 +174,10 @@ fn read(lines: &[&str], deep: u32) -> Vec<Block> {
                 _ => (mark, words),
             };
             out.push(Block::Point { deep: (far / 2).min(4) as i32, mark: mark.to_string(), words: spans(&joined(words, rest)) });
-                } else if s.contains('|') && lines.get(at).is_some_and(|l| is_below_the_names_of_columns(l)) {
-                    at += 1;
-                    let names = cells_with_the_rest_in_the_last(s, MOST_COLUMNS_THAT_FIT);
-                    let rows = lines_that_go_on(&mut at, &|l| l.contains('|'));
+        } else if s.contains('|') && lines.get(at).is_some_and(|l| is_below_the_names_of_columns(l)) {
+            at += 1;
+            let names = cells_with_the_rest_in_the_last(s, MOST_COLUMNS_THAT_FIT);
+            let rows = lines_that_go_on(&mut at, &|l| l.contains('|'));
             let row = |all: &[&str]| (0..names.len()).map(|i| spans(all.get(i).unwrap_or(&""))).collect::<Vec<_>>();
             let rows = rows.iter().map(|r| row(&cells_with_the_rest_in_the_last(r, names.len())));
             out.push(Block::Table { names_and_rows: [row(&names)].into_iter().chain(rows).collect() });
@@ -442,14 +442,14 @@ mod tests {
             Block::Code { language: "rust".into(), code: in_colours("rust", "let a = [1];\n\n# no title") },
             Block::Words(w("End")),
         ]);
-        }
+    }
 
-        #[test]
-        fn code_that_is_still_being_written_is_code() {
-            assert_eq!(blocks("```\nlet a"), vec![Block::Code { language: String::new(), code: vec![mono("let a")] }]);
-        }
+    #[test]
+    fn code_that_is_still_being_written_is_code() {
+        assert_eq!(blocks("```\nlet a"), vec![Block::Code { language: String::new(), code: vec![mono("let a")] }]);
+    }
 
-        #[test]
+    #[test]
     fn a_change_says_its_lines_with_their_numbers_but_not_what_git_says_about_the_file() {
         let shown = |text: &str| {
             let Block::Diff(d) = blocks(text).remove(0) else { panic!("{text}") };
@@ -559,12 +559,12 @@ mod tests {
         }
         assert!(words > 50_000, "{words}");
         assert_eq!(blocks(&">".repeat(9000)).len(), 1);
-        }
+    }
 
-        #[test]
-        fn no_word_of_code_or_of_a_change_is_lost_or_said_twice() {
-            let mut seed = 5u64;
-            let code = ["'", "\"", "`", "\\", "/*", "*/", "//", "#", "--", "<!--", "-->", "\n", " ", "let", "word", "word", "1", "𝄞", "@@ -", "@@ -1 +1 @@", "@", "+", "-"];
+    #[test]
+    fn no_word_of_code_or_of_a_change_is_lost_or_said_twice() {
+        let mut seed = 5u64;
+        let code = ["'", "\"", "`", "\\", "/*", "*/", "//", "#", "--", "<!--", "-->", "\n", " ", "let", "word", "word", "1", "𝄞", "@@ -", "@@ -1 +1 @@", "@", "+", "-"];
         for i in 0..20_000 {
             let text = nonsense_with_no_word_twice(&code, &mut seed);
             let language = ["rust", "js", "python", "sql", "html", "json", "css"][i % 7];

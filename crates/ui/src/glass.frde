@@ -48,6 +48,7 @@ impl Blur {
         for y in 0..h {
             rb.fill(0);
             g.fill(0);
+            // WHY: along whole rows and not cell by cell, so that four pixels are added at once.
             for dy in 0..cell {
                 let sy = (area.y + (y * cell + dy).min(area.h - 1)) as usize;
                 let row = &pixels[sy * stride + area.x as usize..][..area.w as usize];
@@ -117,6 +118,7 @@ impl Blur {
             fours.fill([short[i.clamp(0, self.w - 1) as usize]; CELL as usize]);
         }
         let many = CELLS_FILLED_TOGETHER * cell;
+        // WHY: `wide` has a colour for every pixel, so that the next one is always as far away and four are mixed at once.
         for (now, i) in out.chunks_mut(many).zip(0..) {
             let near = &wide[step + i * many..];
             let (a, b, parts) = (&near[..now.len()], &near[cell..][..now.len()], &self.way_to_the_next_cell_of_256[step..][..now.len()]);
