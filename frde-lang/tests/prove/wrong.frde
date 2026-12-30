@@ -416,3 +416,19 @@ struct H { p: *const [u16] }
     v[z.len() >> 47]
 }
 fn main() { let b = 1u16; let h = H { p: std::ptr::slice_from_raw_parts(&b, std::env::args().count() << 60) }; println!("{}", get(&[1, 2, 3, 4], &h)); }
+//# field_far_from_nothing stops index out of bounds
+#[repr(align(16))] struct W { a: usize, b: usize }
+#[repr(align(16))] struct L([usize; 2]);
+#[inline(never)] fn get(v: &[u8; 4], s: &W) -> u8 { v[s.a] ^ v[s.b] }
+fn main() { let x = std::env::args().count() * 200; let l = L([x, x]); let n = &raw const l as usize; println!("{}", get(&[1, 2, 3, 4], unsafe { &*(0 as *const W).wrapping_add(n / 16) })); }
+//# field_next_to_another stops index out of bounds
+struct X { b: usize }
+#[repr(C)] struct C { n: usize, x: X }
+#[inline(never)] fn put(c: &mut C, x: usize) { unsafe { let p = &raw mut c.n; p.add(1).write(x) } }
+#[inline(never)] fn get(v: &[u8; 4], s: &X) -> u8 { v[s.b] }
+fn main() { let mut c = C { n: 0, x: X { b: 1 } }; put(&mut c, std::env::args().count() * 200); println!("{} {}", c.n, get(&[1, 2, 3, 4], &c.x)); }
+//# field_next_to_another_by_its_place stops index out of bounds
+struct C { n: usize, i: (u8, usize), b: usize }
+#[inline(never)] fn put(c: &mut C, x: usize) { unsafe { let p = &raw mut c.n; p.offset((std::mem::offset_of!(C, b) as isize - std::mem::offset_of!(C, n) as isize) / 8).write(x) } }
+#[inline(never)] fn get(v: &[u8; 4], s: &C) -> u8 { v[s.b] ^ v[s.i.1] }
+fn main() { let mut c = C { n: 0, i: (0, 1), b: 1 }; put(&mut c, std::env::args().count() * 200); println!("{} {}", c.n, get(&[1, 2, 3, 4], &c)); }

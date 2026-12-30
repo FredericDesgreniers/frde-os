@@ -1800,6 +1800,13 @@ impl Build {
                 if !matches!(rv, Rv::Ref(false, _)) {
                     said::open(self.field_at(vars, *q));
                 }
+                // From a raw address of one part, others can go on to the parts next to it.
+                if let Rv::Raw(..) = rv {
+                    let whole = q.path.iter().rposition(|l| l.0 == Pj::Deref);
+                    if q.path[whole.map_or(0, |n| n + 1)..].iter().any(|l| matches!(l.0, Pj::Field(_))) {
+                        said::leaves(whole.map_or(vars.at[q.local as usize].1, |n| self.ty(q.path[n].1)), self.at);
+                    }
+                }
                 let q = self.place(vars, *q);
                 let at = self.addr(q.at, q.off);
                 if q.meta != NONE { Vl::Two(at, q.meta) } else { Vl::One(at) }

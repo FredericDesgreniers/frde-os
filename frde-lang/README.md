@@ -110,7 +110,8 @@ The compiler itself isn't proven. A proof is as good as the compiler that found 
 
 A `prove fn` never panics, overflows, goes out of bounds or breaks a contract, whatever it's given that it
 asked for. It can still run out of memory or stack, or go on forever. Whether the contract says what you
-meant is up to you. In `unsafe` code, it says nothing about whether a pointer leads somewhere.
+meant is up to you. In `unsafe` code, it says nothing about whether a pointer leads somewhere. As in Rust, nobody may go on from
+`ptr::null()` or `ptr::dangling()` to something that is there.
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
 kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
@@ -125,7 +126,8 @@ of there again, so a field that only ever holds 0 to 3 needs no check where it's
   nothing else.
 - `unsafe` code only writes to the fields of a type by their name or as a whole, unless the program lets go of that
   type somewhere: it says how it's laid out (`repr(C)`), it's turned from or into another type, a number or bytes, so is
-  a function or a `dyn` that takes or returns it, or it's given to a function that isn't compiled with it. Then those fields can be anything, and so can what is behind the
+  a function or a `dyn` that takes or returns it, `&raw` gives the address of a part of it, or it's given to a function
+  that isn't compiled with it. Then those fields can be anything, and so can what is behind the
   addresses in that type. What is in an `UnsafeCell`, such as in a `Cell` or a `Mutex`, always can.
 
 It doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or

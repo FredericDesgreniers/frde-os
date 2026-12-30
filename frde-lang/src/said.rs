@@ -269,10 +269,10 @@ pub fn is_a(t: Ty, at: Span) {
         any(t)
     }
 }
-/// The same for an address that is this very number. Nothing can be at 0, and where the library takes one that is only as
-/// far from it as it has to be, it's for a list with nothing in it.
+/// The same for an address that is this very number. Where the library takes 0, or one that is only as far from it as it
+/// has to be, nothing is there. Others can go on from it to something that is.
 pub fn is_at(t: Ty, n: i64, at: Span) {
-    if n != 0 && !(in_library(at) && n == layout(t).align as i64) {
+    if !in_library(at) || n != 0 && n != layout(t).align as i64 {
         is_a(t, at)
     }
 }
