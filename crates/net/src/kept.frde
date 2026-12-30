@@ -45,7 +45,13 @@ impl Kept {
     /// Let go of those that are old, that the site has closed, or on which it says something that nobody asked for:
     /// that could be taken for the next answer.
     pub fn tend(&mut self, now: u64, stack: &mut Stack) {
-        self.0.extract_if(.., |c| now >= c.until || !quiet(c, stack)).for_each(|c| stack.release(now, c.port, false));
+        self.0.retain_mut(|c| {
+            let stays = now < c.until && quiet(c, stack);
+            if !stays {
+                stack.release(now, c.port, false);
+            }
+            stays
+        });
     }
 }
 

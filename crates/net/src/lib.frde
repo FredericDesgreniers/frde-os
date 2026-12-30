@@ -164,13 +164,16 @@ impl Job {
                 }
                 // What may change something has a connection of its own.
                 if let Some((port, mut tls)) = self.request.repeatable().then(|| kept.take(&self.url.origin())).flatten() {
+                    let message = message(&self.request, &self.url);
                     let wire = match &mut tls {
-                        Some(t) => encrypted(t, &message(&self.request, &self.url))?,
-                        None => message(&self.request, &self.url),
+                        Some(t) => encrypted(t, &message),
+                        None => Ok(message),
                     };
-                    if let Some(c) = stack.tcp(port) {
-                        c.send(&wire);
-                    }
+                    let (Ok(wire), Some(c)) = (wire, stack.tcp(port)) else {
+                        stack.release(now, port, true);
+                        return Ok(None);
+                    };
+                    c.send(&wire);
                     self.phase = Phase::Exchange { port, tls, reader: Reader::new(&self.request.method), heard: now, used: true };
                     return Ok(None);
                 }
