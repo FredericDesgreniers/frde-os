@@ -325,7 +325,9 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
             let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));
-            children.push(if s.files.contains_key(path) {
+            children.push(if let Some(ours) = demo.and_then(|d| d.file(path, s)) {
+                ours
+            } else if s.files.contains_key(path) {
                 card("", vec![Node::File { path: path.clone() }])
             } else if s.effects.values().any(coming) {
                 text(if s.network.is_some() { "Loading…" } else { "Waiting for the network…" }, Tone::Muted)

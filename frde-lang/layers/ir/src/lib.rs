@@ -1,16 +1,17 @@
 //! Code for a machine that isn't chosen yet. Every value is made once and fits in a register;
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
 //!
-//! Owns: the form of this code, its text, what each step means when all that goes into it is known, and what is wrong in a function.
+//! Owns: the form of this code, its text, how it's kept as bytes, what each step means when all that goes into it is known, and what is wrong in a function.
 //! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
-//! Distrusts: whoever made or changed a function: `sound` looks it over.
+//! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read` makes a function of them or nothing.
+mod bytes;
 mod eval;
 mod graph;
 mod simple;
 mod wrong;
 use frde_base::*;
-pub use {eval::*, graph::*, simple::*, wrong::*};
+pub use {bytes::*, eval::*, graph::*, simple::*, wrong::*};
 
 
 pub type V = u32;

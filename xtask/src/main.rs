@@ -61,7 +61,7 @@ fn main() {
     let edition = args.iter().find_map(|a| a.strip_prefix("--edition="));
     match args.first().map(String::as_str) {
         Some("build") => {
-            println!("{}", vm::build(edition).display());
+            println!("{}", vm::build(edition, false).display());
             // `run` needs this too, and then has it at once.
             land::or_stop(site::linked());
         }
@@ -116,7 +116,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, updates: Option<&
         eprintln!("{why}");
         std::process::exit(2);
     });
-    let efi = vm::build(edition);
+    let efi = vm::build(edition, true);
     let dir = vm::root().join("run").join(name);
     if fresh {
         let _ = std::fs::remove_file(dir.join("disk.img"));

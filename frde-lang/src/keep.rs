@@ -1,0 +1,562 @@
+//! What was made of functions the last time that this program was compiled, and the instructions for them, so that only those
+//! are made again for which something changed.
+//!
+//! Every function that is kept has a key: a sum of all that whoever made it could hear. That is its own steps, and what
+//! `whole::around` or `opt::Told` answered it, which is all that they were able to ask. So the key is the same exactly if it
+//! would come out the same, and there is nothing that says which functions depend on what, and that could be wrong.
+//!
+//! Numbers of functions, data and places are other ones each time, so in a key and in what is kept they have names. A name
+//! only has to be the only one like it in one program: what makes a function knows none of them, and has the same names
+//! before and after. The only one that it can look behind is that of data, which is a sum of all that is in it. That a name mostly stays what it is, also when lines or functions around it change, is what makes
+//! this fast, and not what makes it right.
+//!
+//! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
+use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
+use frde_lives::Whole;
+use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
+
+// ---- Names ----
+
+const ODD: [u64; 2] = [0x9e3779b97f4a7c15, 0xe7037ed1a0b428db];
+fn mul(a: u64, b: u64) -> u64 {
+    let n = a as u128 * b as u128;
+    n as u64 ^ (n >> 64) as u64
+}
+fn name_of(l: &[u64]) -> u64 {
+    l.iter().fold(ODD[0] ^ l.len() as u64, |n, x| mul(n ^ x, ODD[1]) ^ n.rotate_left(23))
+}
+fn text(s: &str) -> u64 {
+    sum(s.as_bytes()) as u64
+}
+
+/// What everything in the program is called, and back.
+struct Names {
+    things: Vec<u64>,
+    saids: Vec<u64>,
+    /// Where something begins that has a name, in order. Places are so far after one of these.
+    places: Vec<(u32, u64)>,
+    adts: Vec<u64>,
+    traits: Vec<u64>,
+    fns: Vec<u64>,
+    consts: Vec<u64>,
+    closures: Vec<u64>,
+    types: Memo<u32, u64>,
+    thing: Map<u64, Gid>,
+    said: Map<u64, Of>,
+    place: Map<u64, u32>,
+}
+/// If two have the same one, the second gets another one. In one body, what comes later has the higher number, so that
+/// this is the same each time.
+fn differ(l: &mut [u64]) {
+    let mut seen: Map<u64, u64> = Map::with_capacity_and_hasher(l.len(), Default::default());
+    for n in l {
+        while let Some(more) = seen.get_mut(n) {
+            *more += 1;
+            *n = name_of(&[*n, *more]);
+        }
+        seen.insert(*n, 0);
+    }
+}
+fn all<R: Send>(n: u32, f: impl std::ops::Fn(u32) -> R + Sync) -> Vec<R> {
+    each(&(0..n).collect::<Vec<_>>(), |i| f(*i))
+}
+impl Names {
+    fn new() -> Names {
+        let files: Vec<(u32, u64)> = files().iter().map(|f| (f.start, text(short(&f.path)))).collect();
+        let file = |s: Span| files[..files.partition_point(|f| f.0 <= s.0)].last().map_or(0, |f| f.1);
+        let mut n = Names {
+            things: vec![], saids: vec![], places: vec![], adts: vec![], traits: vec![], fns: vec![], consts: vec![], closures: vec![],
+            types: Memo::new(), thing: Map::default(), said: Map::default(), place: Map::default(),
+        };
+        let item = |k: u64, of: u64, name: crate::ast::Name| name_of(&[k, file(name.span), of, text(name.sym.str())]);
+        n.adts = all(adts(), |a| item(1, 0, adt(a).name));
+        n.traits = all(traits(), |t| item(2, 0, trait_(t).name));
+        differ(&mut n.adts);
+        differ(&mut n.traits);
+        let heads: Vec<u64> = all(impls(), |i| {
+            let (t, of) = impl_head(i);
+            name_of(&[3, file(impl_(i).span), n.ty(*t), of.map_or(0, |(t, l)| name_of(&[n.traits[t as usize], n.tys(l)]))])
+        });
+        let owner = |o: Owner| match o {
+            Owner::None => 0,
+            Owner::Impl(i) => heads[i as usize],
+            Owner::Trait(t) => n.traits[t as usize],
+        };
+        let mut fns = all(funcs(), |f| item(4, owner(func(f).owner), func(f).name));
+        let mut consts = all(konsts(), |c| item(5, owner(konst(c).owner), konst(c).name));
+        differ(&mut fns);
+        differ(&mut consts);
+        (n.fns, n.consts) = (fns, consts);
+        let mut places = files;
+        places.push((0, 0));
+        places.extend((0..adts()).map(|a| (adt(a).name.span.0, n.adts[a as usize])));
+        places.extend((0..traits()).map(|t| (trait_(t).name.span.0, n.traits[t as usize])));
+        places.extend((0..impls()).map(|i| (impl_(i).span.0, heads[i as usize])));
+        places.extend((0..funcs()).map(|f| (func(f).name.span.0, n.fns[f as usize])));
+        places.extend((0..konsts()).map(|c| (konst(c).name.span.0, n.consts[c as usize])));
+        places.sort_unstable();
+        places.dedup_by_key(|p| p.0);
+        let mut names: Vec<u64> = places.iter().map(|p| p.1).collect();
+        differ(&mut names);
+        places.iter_mut().zip(names).for_each(|(p, n)| p.1 = n);
+        n.places = places;
+        let mut closures = all(CLOSURES.len(), |c| {
+            let c = CLOSURES.get(c);
+            let of = c.of.map_or(0, |o| match o { Whole::Fn(f) => n.fns[f as usize], Whole::Const(c) => n.consts[c as usize] });
+            name_of(&[6, of, n.at(c.at)])
+        });
+        differ(&mut closures);
+        n.closures = closures;
+        // What is in data is what it's called, with what the addresses in it are of.
+        let mut things = all(globals(), |g| match get(g) {
+            Global::Code(i) => n.inst(i),
+            Global::Foreign(s) => name_of(&[7, text(s.str())]),
+            Global::Static(c) => name_of(&[8, n.consts[c as usize]]),
+            Global::Data(b) => {
+                let s = sum(&b.bytes);
+                name_of(&[9, s as u64, (s >> 64) as u64, b.align as u64])
+            }
+        });
+        fn linked(g: Gid, all: &mut [u64], done: &mut [bool]) -> u64 {
+            if let (Global::Data(b), false) = (get(g), std::mem::replace(&mut done[g as usize], true)) {
+                for l in &b.links {
+                    let to = linked(l.1, all, done);
+                    all[g as usize] = name_of(&[all[g as usize], l.0 as u64, to, l.2 as u64]);
+                }
+            }
+            all[g as usize]
+        }
+        let mut done = vec![false; things.len()];
+        (0..things.len() as Gid).for_each(|g| drop(linked(g, &mut things, &mut done)));
+        differ(&mut things);
+        n.things = things;
+        let mut saids = all(said::said(), |o| match said::stands_for(Of::new(o + 1)) {
+            Ok((lo, hi)) => name_of(&[10, lo as u64, hi as u64]),
+            Err((t, v, i)) => name_of(&[11, n.ty(t), v as u64, i as u64]),
+        });
+        differ(&mut saids);
+        n.saids = saids;
+        n.thing = n.things.iter().zip(0..).map(|(n, g)| (*n, g)).collect();
+        n.said = n.saids.iter().zip(1..).map(|(n, o)| (*n, Of::new(o))).collect();
+        n.place = n.places.iter().map(|(at, n)| (*n, *at)).collect();
+        n
+    }
+    fn at(&self, s: Span) -> u64 {
+        let (near, by) = ir::Names::place(self, s);
+        name_of(&[near, by as u64])
+    }
+    fn tys(&self, l: Tys) -> u64 {
+        name_of(&l.iter().map(|t| self.ty(*t)).collect::<Vec<_>>())
+    }
+    fn ty(&self, t: Ty) -> u64 {
+        if let Some(n) = self.types.get(&t.id()) {
+            return n;
+        }
+        let n = match *t {
+            Kind::Int(i) => name_of(&[20, text(&format!("{i:?}"))]),
+            Kind::Float(n) => name_of(&[21, n as u64]),
+            Kind::Bool => 22,
+            Kind::Char => 23,
+            Kind::Str => 24,
+            Kind::Never => 25,
+            Kind::Error => 26,
+            Kind::Ref(m, t) => name_of(&[27, m as u64, self.ty(t)]),
+            Kind::Ptr(m, t) => name_of(&[28, m as u64, self.ty(t)]),
+            Kind::Slice(t) => name_of(&[29, self.ty(t)]),
+            Kind::Array(t, n) => name_of(&[30, self.ty(t), self.ty(n)]),
+            Kind::Tuple(l) => name_of(&[31, self.tys(l)]),
+            Kind::Adt(a, l) => name_of(&[32, self.adts[a as usize], self.tys(l)]),
+            Kind::Fn(how, l, r) => name_of(&[33, how.abi as u64, how.risky as u64, self.tys(l), self.ty(r)]),
+            Kind::FnDef(f, l) => match as_ctor(f) {
+                Some((a, v)) => name_of(&[44, self.adts[a as usize], v as u64, self.tys(l)]),
+                None => name_of(&[34, self.fns[f as usize], self.tys(l)]),
+            },
+            Kind::Closure(c, l) => name_of(&[35, self.closures[c as usize], self.tys(l)]),
+            Kind::Dyn(l) => name_of(&l.iter().map(|b| name_of(&[36, self.traits[b.of as usize], self.tys(b.args), name_of(&b.binds.iter().flat_map(|(n, t)| [text(n.str()), self.ty(*t)]).collect::<Vec<_>>())])).collect::<Vec<_>>()),
+            Kind::Param(n, s) => name_of(&[37, n as u64, text(s.str())]),
+            Kind::Proj(t, s, l) => name_of(&[38, self.traits[t as usize], text(s.str()), self.tys(l)]),
+            Kind::Opaque(f, n, l) => name_of(&[39, f as u64, n as u64, self.tys(l)]),
+            Kind::Infer(n) => name_of(&[40, n as u64]),
+            Kind::At(l) => name_of(&[41, text(&format!("{l:?}"))]),
+            Kind::In(a, b) => name_of(&[42, self.ty(a), self.ty(b)]),
+            Kind::Const(n) => name_of(&[43, n as u64, (n >> 64) as u64]),
+        };
+        self.types.put(t.id(), n)
+    }
+    fn inst(&self, i: Inst) -> u64 {
+        match i {
+            Inst::Fn(f, l) => name_of(&[50, self.fns[f as usize], self.tys(l)]),
+            Inst::Closure(c, l) => name_of(&[51, self.closures[c as usize], self.tys(l)]),
+            Inst::Drop(t) => name_of(&[52, self.ty(t)]),
+            Inst::Call(k, t, u) => name_of(&[53, k as u64, self.ty(t), self.ty(u)]),
+            Inst::Plain(c, l) => name_of(&[54, self.closures[c as usize], self.tys(l)]),
+            Inst::Make(a, v, l) => name_of(&[55, self.adts[a as usize], v as u64, self.tys(l)]),
+            Inst::Clone(t) => name_of(&[56, self.ty(t)]),
+            Inst::Const(c, l) => name_of(&[57, self.consts[c as usize], self.tys(l)]),
+            Inst::Kept(b, l) => name_of(&[58, self.at(b.0.span), self.tys(l)]),
+        }
+    }
+}
+impl ir::Names for Names {
+    fn thing(&self, g: Gid) -> Option<u64> {
+        self.things.get(g as usize).copied()
+    }
+    fn said(&self, o: Of) -> Option<u64> {
+        self.saids.get(o.n() as usize - 1).copied()
+    }
+    fn place(&self, s: Span) -> (u64, u32) {
+        let (at, name) = self.places[self.places.partition_point(|p| p.0 <= s.0) - 1];
+        (name, s.0 - at)
+    }
+}
+impl ir::Named for Names {
+    fn thing(&self, n: u64) -> Option<Gid> {
+        self.thing.get(&n).copied()
+    }
+    fn said(&self, n: u64) -> Option<Of> {
+        self.said.get(&n).copied()
+    }
+    fn place(&self, n: u64) -> Option<Span> {
+        self.place.get(&n).map(|n| Span(*n))
+    }
+}
+
+// ---- What is kept ----
+
+/// The file starts with who wrote it, a sum of all of its list, how long that is, and how often it was written. Then
+/// comes the list, in the order of the keys, and then what is in it.
+const HEAD: usize = 16 + 16 + 4 + 4;
+const LINE: usize = 16 + 16 + 8 + 4 + 4;
+/// One that nobody needed for so many times is forgotten.
+const TIMES: u32 = 8;
+#[derive(Clone, Copy)]
+struct Line {
+    key: u128,
+    sum: u128,
+    at: u64,
+    len: u32,
+    /// When it was last needed.
+    when: u32,
+}
+fn number<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
+    b[at..at + N].try_into().unwrap()
+}
+#[derive(Default)]
+struct Pack {
+    bytes: Vec<u8>,
+    lines: usize,
+    times: u32,
+}
+impl Pack {
+    /// Nothing if someone else wrote it, or if it isn't as it was written.
+    fn read(bytes: Vec<u8>, who: u128) -> Option<Pack> {
+        if bytes.len() < HEAD || u128::from_le_bytes(number(&bytes, 0)) != who {
+            return None;
+        }
+        let (lines, times) = (u32::from_le_bytes(number(&bytes, 32)) as usize, u32::from_le_bytes(number(&bytes, 36)));
+        let list = bytes.get(32..HEAD + lines * LINE)?;
+        (u128::from_le_bytes(number(&bytes, 16)) == sum(list)).then_some(Pack { bytes, lines, times })
+    }
+    fn line(&self, i: usize) -> Line {
+        let (b, at) = (&self.bytes, HEAD + i * LINE);
+        Line {
+            key: u128::from_le_bytes(number(b, at)),
+            sum: u128::from_le_bytes(number(b, at + 16)),
+            at: u64::from_le_bytes(number(b, at + 32)),
+            len: u32::from_le_bytes(number(b, at + 40)),
+            when: u32::from_le_bytes(number(b, at + 44)),
+        }
+    }
+    fn of(&self, l: &Line) -> Option<&[u8]> {
+        self.bytes.get(l.at as usize..l.at as usize + l.len as usize)
+    }
+    fn find(&self, key: u128) -> Option<(usize, Line)> {
+        let (mut from, mut to) = (0, self.lines);
+        while from < to {
+            let mid = (from + to) / 2;
+            let l = self.line(mid);
+            match l.key.cmp(&key) {
+                std::cmp::Ordering::Equal => return Some((mid, l)),
+                std::cmp::Ordering::Less => from = mid + 1,
+                std::cmp::Ordering::Greater => to = mid,
+            }
+        }
+        None
+    }
+}
+/// All that is needed to make something again only if it has to be. Without it, everything is made.
+pub struct Keeper {
+    names: Names,
+    path: std::path::PathBuf,
+    who: u128,
+    old: Pack,
+    needed: Vec<AtomicBool>,
+    new: Mutex<Vec<(u128, u128, Vec<u8>)>>,
+    /// The sum of each function as it became, if everything in it has a name.
+    sums: Vec<OnceLock<u128>>,
+}
+pub struct Kept(Option<Keeper>);
+impl Kept {
+    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
+    pub fn new(folder: Option<std::path::PathBuf>, what: &str) -> Kept {
+        Kept(folder.and_then(|folder| {
+            // Another compiler could make something else of the same.
+            let me = std::fs::read("/proc/self/exe").ok()?;
+            let who = sum(&[&sum(&me).to_le_bytes(), what.as_bytes()].concat());
+            let path = folder.join(format!("{:016x}", text(what)));
+            let old = std::fs::read(&path).ok().and_then(|b| Pack::read(b, who)).unwrap_or_default();
+            std::fs::create_dir_all(folder).ok()?;
+            Some(Keeper {
+                names: Names::new(),
+                path,
+                who,
+                needed: (0..old.lines).map(|_| AtomicBool::new(false)).collect(),
+                old,
+                new: Mutex::default(),
+                sums: (0..globals()).map(|_| OnceLock::new()).collect(),
+            })
+        }))
+    }
+    /// What has this key, or else what `make` makes, and the sum of it.
+    pub fn or(&self, key: impl FnOnce(&Keeper) -> Option<u128>, make: impl FnOnce() -> Func) -> (&'static Func, Option<u128>) {
+        let Some(k) = &self.0 else { return (keep(make()), None) };
+        let Some(key) = key(k) else { return (keep(make()), None) };
+        if let Some((f, sum)) = k.find(key) {
+            return (keep(f), Some(sum));
+        }
+        let f = make();
+        let Some(b) = ir::write(&f, &k.names) else { return (keep(f), None) };
+        let n = sum(&b);
+        k.new.lock().unwrap().push((key, n, b));
+        (keep(f), Some(n))
+    }
+    /// The instructions for this one, or else those that `make` makes. All that goes into them is what it's made of, except in
+    /// one for interrupts, which leads to itself.
+    pub fn code(&self, f: &Func, make: impl FnOnce() -> Code) -> Code {
+        let Some(k) = self.0.as_ref().filter(|_| f.abi != Abi::Interrupt) else { return make() };
+        let Some(mut key) = ir::write(f, &k.names) else { return make() };
+        key.extend(b"code");
+        let key = sum(&key);
+        if let Some(c) = k.old(key, |b| k.read_code(b)) {
+            return c.0;
+        }
+        let c = make();
+        if let Some(b) = k.write_code(&c) {
+            k.new.lock().unwrap().push((key, sum(&b), b));
+        }
+        c
+    }
+    /// How much was made, and how much came from before.
+    pub fn told(&self) -> String {
+        let Some(k) = &self.0 else { return "nothing".into() };
+        format!("{} kept, {} new", k.needed.iter().filter(|n| n.load(Relaxed)).count(), k.new.lock().unwrap().len())
+    }
+    /// This is how that one became.
+    pub fn is(&self, g: Gid, sum: Option<u128>) {
+        if let (Some(k), Some(sum)) = (&self.0, sum) {
+            let _ = k.sums[g as usize].set(sum);
+        }
+    }
+    /// Writes it down for the next time. If that doesn't work, there is nothing then.
+    pub fn save(&self) {
+        let Some(k) = &self.0 else { return };
+        let mut new = std::mem::take(&mut *k.new.lock().unwrap());
+        if new.is_empty() {
+            return;
+        }
+        new.sort_unstable_by_key(|n| n.0);
+        new.dedup_by_key(|n| n.0);
+        let now = k.old.times + 1;
+        let mut all: Vec<(Line, &[u8])> = new.iter().map(|(key, sum, b)| (Line { key: *key, sum: *sum, at: 0, len: b.len() as u32, when: now }, &b[..])).collect();
+        let mut rest = vec![];
+        for i in 0..k.old.lines {
+            let l = k.old.line(i);
+            let Some(b) = k.old.of(&l) else { continue };
+            if k.needed[i].load(Relaxed) {
+                all.push((Line { when: now, ..l }, b));
+            } else if now - l.when < TIMES {
+                rest.push((l, b));
+            }
+        }
+        // Those that nobody needed this time never take more room than the others.
+        rest.sort_by_key(|(l, _)| std::cmp::Reverse(l.when));
+        let mut room: usize = all.iter().map(|x| x.1.len()).sum();
+        all.extend(rest.into_iter().take_while(|(_, b)| {
+            room = room.saturating_sub(b.len());
+            room > 0
+        }));
+        all.sort_unstable_by_key(|x| x.0.key);
+        // One that was damaged is made again, and is there twice now.
+        all.dedup_by_key(|x| x.0.key);
+        let mut at = HEAD + all.len() * LINE;
+        let mut out = Vec::with_capacity(at + all.iter().map(|x| x.1.len()).sum::<usize>());
+        out.extend(k.who.to_le_bytes());
+        out.extend([0; 16]);
+        out.extend((all.len() as u32).to_le_bytes());
+        out.extend(now.to_le_bytes());
+        for (l, b) in &all {
+            out.extend(l.key.to_le_bytes());
+            out.extend(l.sum.to_le_bytes());
+            out.extend((at as u64).to_le_bytes());
+            out.extend(l.len.to_le_bytes());
+            out.extend(l.when.to_le_bytes());
+            at += b.len();
+        }
+        let list = sum(&out[32..]);
+        out[16..32].copy_from_slice(&list.to_le_bytes());
+        all.iter().for_each(|x| out.extend_from_slice(x.1));
+        // Others can be at it too. Each writes its own, and the last one stays.
+        let mine = k.path.with_extension(std::process::id().to_string());
+        if std::fs::write(&mine, out).and_then(|_| std::fs::rename(&mine, &k.path)).is_err() {
+            let _ = std::fs::remove_file(&mine);
+        }
+    }
+}
+impl Keeper {
+    /// What has this key, if `read` can make something of it, and the sum of it.
+    fn old<R>(&self, key: u128, read: impl FnOnce(In) -> Option<R>) -> Option<(R, u128)> {
+        let (i, l) = self.old.find(key)?;
+        let r = read(In(self.old.of(&l).filter(|b| sum(b) == l.sum)?))?;
+        self.needed[i].store(true, Relaxed);
+        Some((r, l.sum))
+    }
+    fn find(&self, key: u128) -> Option<(Func, u128)> {
+        self.old(key, |mut from| {
+            let out = Outside::read(&mut from, &self.names)?;
+            ir::read(from, &out)
+        })
+    }
+    fn write_code(&self, c: &Code) -> Option<Vec<u8>> {
+        let Code { bytes, needs, sites } = c;
+        let mut out = Out(Vec::with_capacity(bytes.len() + needs.len() * 13 + sites.len() * 11 + 12));
+        out.n(bytes.len() as u64);
+        out.0.extend_from_slice(bytes);
+        out.n(needs.len() as u64);
+        for (at, n) in needs {
+            out.n(*at as u64);
+            match n {
+                Need::Near(g, off, after) => {
+                    // Numbers and tables that only the instructions need are made with them, after all others got a name.
+                    match (ir::Names::thing(&self.names, *g), get(*g)) {
+                        (Some(n), _) => {
+                            out.byte(0);
+                            out.whole(n);
+                        }
+                        (None, Global::Data(b)) => {
+                            out.byte(5);
+                            out.n(b.align as u64);
+                            out.n(b.bytes.len() as u64);
+                            out.0.extend_from_slice(&b.bytes);
+                            out.n(b.links.len() as u64);
+                            for (at, g, by) in &b.links {
+                                out.n(*at as u64);
+                                out.whole(ir::Names::thing(&self.names, *g)?);
+                                out.i(*by);
+                            }
+                        }
+                        _ => return None,
+                    }
+                    out.i(*off as i64);
+                    out.byte(*after);
+                }
+                Need::Site(n) => {
+                    out.byte(1);
+                    out.n(*n as u64);
+                }
+                Need::Fail(two) => out.byte(2 + *two as u8),
+                Need::Line => out.byte(4),
+                Need::Mark => return None,
+            }
+        }
+        out.n(sites.len() as u64);
+        for (what, s) in sites {
+            out.byte(*what);
+            let (near, by) = ir::Names::place(&self.names, *s);
+            out.whole(near);
+            out.n(by as u64);
+        }
+        Some(out.0)
+    }
+    fn read_code(&self, mut from: In) -> Option<Code> {
+        let u = |from: &mut In| u32::try_from(from.n()?).ok();
+        let list = |from: &mut In| {
+            let n = from.many()?;
+            let (bytes, rest) = from.0.split_at(n);
+            from.0 = rest;
+            Some(bytes.to_vec())
+        };
+        let bytes = list(&mut from)?;
+        let n = from.many()?;
+        let mut needs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let at = u(&mut from)?;
+            needs.push((at, match from.byte()? {
+                kind @ (0 | 5) => {
+                    let g = if kind == 0 {
+                        ir::Named::thing(&self.names, from.whole()?)?
+                    } else {
+                        let (align, bytes, n) = (u(&mut from)?, list(&mut from)?, from.many()?);
+                        let links = (0..n).map(|_| Some((u(&mut from)?, ir::Named::thing(&self.names, from.whole()?)?, from.i()?))).collect::<Option<_>>()?;
+                        data(Blob { bytes, links, align })
+                    };
+                    Need::Near(g, from.i()?.try_into().ok()?, from.byte()?)
+                }
+                1 => Need::Site(u(&mut from)?),
+                2 => Need::Fail(false),
+                3 => Need::Fail(true),
+                4 => Need::Line,
+                _ => return None,
+            }));
+        }
+        let n = from.many()?;
+        let mut sites = Vec::with_capacity(n);
+        for _ in 0..n {
+            let what = from.byte()?;
+            sites.push((what, Span(ir::Named::place(&self.names, from.whole()?)?.0.checked_add(u(&mut from)?)?)));
+        }
+        from.0.is_empty().then(|| Code { bytes, needs, sites })
+    }
+    /// For a function as it was written, with what it hears of others.
+    pub fn first(&self, f: &Func, near: &Map<Gid, Near>) -> Option<u128> {
+        let mut out = Out(ir::write(f, &self.names)?);
+        // Whoever makes it asks by the name, so the order doesn't matter.
+        let mut all = near.iter().map(|(g, n)| Some((ir::Names::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
+        all.sort_unstable_by_key(|x| x.0);
+        for (name, g, n) in all {
+            let Near { once, means, does, done } = n;
+            out.whole(name);
+            let (kind, door) = match means {
+                Means::Other => (0, None),
+                Means::Assume => (1, None),
+                Means::Old => (2, None),
+                Means::Door(f) => (3, Some(f)),
+            };
+            out.byte(kind | (*once as u8) << 2 | (does.is_some() as u8) << 3 | (done.is_some() as u8) << 4);
+            does.iter().for_each(|d| out.does(d));
+            if done.is_some() {
+                out.0.extend(self.sums[g as usize].get()?.to_le_bytes());
+            }
+            if let Some(f) = door {
+                out.0.extend(sum(&ir::write(f, &self.names)?).to_le_bytes());
+            }
+        }
+        out.byte(1);
+        Some(sum(&out.0))
+    }
+    /// For one that was made already, with what is known of the numbers in the program.
+    pub fn again(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
+        let mut out = Out(self.sums[g as usize].get()?.to_le_bytes().to_vec());
+        for s in told {
+            match s {
+                None => out.byte(0),
+                Some(opt::Span { u, s, slow }) => {
+                    out.byte(1 + *slow as u8);
+                    [u.0, u.1].into_iter().for_each(|n| out.n(n));
+                    [s.0, s.1].into_iter().for_each(|n| out.i(n));
+                }
+            }
+        }
+        out.byte(2);
+        Some(sum(&out.0))
+    }
+}

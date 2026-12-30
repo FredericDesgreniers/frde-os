@@ -43,6 +43,8 @@ extern "C" {
     fn connect();
     /// Erase the disk, if the person is sure.
     fn start_over();
+    /// Show the website that a person is here, with this key, and then send `Event::Proved`.
+    fn prove(key: *const u8, len: usize);
     fn power(reboot: i32);
     /// Tell the other tabs, in JSON.
     fn tell(json: *const u8, len: usize);
@@ -219,10 +221,11 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
         }
     }
     let saved = opened.is_some();
-    let m = opened.unwrap_or_else(|| {
+    let mut m = opened.unwrap_or_else(|| {
         let disk = Disk::Memory(vec![0; MEMORY_DISK]);
         Machine::open(disk, now as u64, salt as u64, false).expect("memory disk")
     });
+    m.introduce(now as u64).expect("the disk was just opened");
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));
     tab(|t| {
         t.take(now as u64, m)?;
@@ -301,6 +304,10 @@ extern "C" fn step(now: f64, up: f64) {
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { copied(text.as_ptr(), text.len()) }
+    }
+    if let Some(key) = out.prove {
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { prove(key.as_ptr(), key.len()) }
     }
     match out.outside {
         // SAFETY: JavaScript only reads the text during the call.

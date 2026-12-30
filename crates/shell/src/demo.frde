@@ -3,11 +3,15 @@
 //! it shows nothing of its own, so all of that is said here.
 use crate::{agent::Offer, pages::{button, card, text}};
 use alloc::{format, string::String, vec, vec::Vec};
+use fos_harness::State;
 use fos_ui::{Node, Tone};
 use fos_json::{json, Value};
 
 const OPENROUTER: &str = "https://openrouter.ai";
 const SOURCE: &str = "https://github.com/FredericDesgreniers/frde-os";
+
+/// A longer file about whose website this is shows like any other.
+const LONGEST: usize = 4 << 10;
 
 pub struct Demo {
     /// The model, who made it, and its name at OpenRouter.
@@ -16,6 +20,8 @@ pub struct Demo {
     pub id: String,
     /// The services it can read from, as many of them ask: a text and a link.
     pub credits: Vec<(String, String)>,
+    /// The file about whose website this is, as it came: its name, and what it says.
+    pub about: (&'static str, &'static str),
 }
 
 /// Something that only the web page around the machine can do.
@@ -43,6 +49,11 @@ fn link(label: &str, url: &str) -> Node {
     button(label, json!({"open": url}))
 }
 
+/// What a line that is only a link says, and where it leads.
+fn address(line: &str) -> Option<(&str, &str)> {
+    line.strip_prefix('[')?.strip_suffix(')')?.split_once("](")
+}
+
 impl Demo {
     /// The first thing that someone new reads.
     pub(crate) fn hello(&self) -> String {
@@ -52,6 +63,17 @@ impl Demo {
 
     pub(crate) fn offers() -> Vec<Offer> {
         vec![Offer::Start, Offer::Link("openrouter.ai", OPENROUTER), Offer::About]
+    }
+
+    /// The file about whose website this is, if this is its name. Anyone can change it, also the
+    /// model, so the buttons are the links that came with it, as long as it still has them.
+    pub(crate) fn file(&self, path: &str, state: &State) -> Option<Node> {
+        let (name, came) = self.about;
+        let now = &state.files.get(path).filter(|f| path == name && f.content.len() <= LONGEST)?.content;
+        let links = || came.lines().filter(|c| address(c).is_some());
+        let words: Vec<&str> = now.lines().filter(|l| !links().any(|c| c == *l)).collect();
+        let buttons = links().filter(|c| now.lines().any(|l| l == *c)).filter_map(address).map(|(label, url)| link(label, url)).collect();
+        Some(card("", vec![Node::Markdown { text: words.join("\n"), mark: String::new() }, Node::Row { children: buttons }]))
     }
 
     /// For Home, where people find it later.
@@ -79,7 +101,8 @@ impl Demo {
                 row(vec![link("Source code", SOURCE), button("Start over", json!({"start_over": true}))]),
             ]),
             card("What it can reach", {
-                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered.")];
+                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),
+                    say("Before the model answers, your browser also asks Cloudflare, which carries this website, to check that you're not a bot.")];
                 // More than this don't fit next to each other.
                 all.extend(credits.chunks(3).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
                 all

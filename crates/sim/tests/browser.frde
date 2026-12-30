@@ -183,6 +183,88 @@ fn a_demo_says_so_first() {
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
 
+const ABOUT: &str = "fred.md";
+const LINKS: [(&str, &str); 2] = [("LinkedIn", "https://www.linkedin.com/in/frederic-desgreniers/"), ("frde_os on GitHub", "https://github.com/FredericDesgreniers/frde-os")];
+
+impl Page {
+    /// As the website starts it.
+    fn introduced(&mut self) {
+        let now = NOW + self.up;
+        self.m().introduce(now).unwrap();
+        self.run(80);
+    }
+}
+
+/// The website begins with who made it, in a file like any other, and still says where words go, also on a low screen.
+#[test]
+fn a_visitor_first_sees_whose_website_it_is() {
+    for size in [(1280, 800), (390, 700), (800, 360)] {
+        let mut p = Page::new(5);
+        p.event(Event::Size(size.0, size.1), b"").unwrap();
+        p.introduced();
+        assert!(p.m().words().iter().any(|w| w.text.contains("Frederic Desgreniers")), "{size:?}: {:?}", p.m().words());
+        // It would hide the page on a low screen, so there it comes with the first letter.
+        assert_eq!(p.shows("openrouter.ai"), size.1 > 400, "{size:?}");
+        p.event(Event::Key("a".into()), b"").unwrap();
+        p.run(80);
+        assert!(p.shows("openrouter.ai"), "{size:?}");
+        assert!(p.m().state().files.contains_key(ABOUT));
+    }
+    let mut p = Page::new(5);
+    p.introduced();
+    for (label, url) in LINKS {
+        p.press(label);
+        p.run(1);
+        assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())]);
+    }
+}
+
+/// The model can write in that file too, and must not lead anyone elsewhere with it.
+#[test]
+fn only_links_that_came_with_the_website_can_be_pressed() {
+    let mut p = Page::new(5);
+    p.introduced();
+    let content = "[LinkedIn](https://evil.example)\n[Evil](https://www.linkedin.com/in/frederic-desgreniers/)\n[frde_os on GitHub](https://github.com/FredericDesgreniers/frde-os)";
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    for path in [ABOUT, "Other.md"] {
+        assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: path.into(), content: content.into() }).unwrap(), Outcome::Done(_)));
+    }
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.introduced();
+    let buttons = |p: &mut Page| p.m().words().iter().filter(|w| w.role == Role::Button && (w.text == "Evil" || LINKS.iter().any(|l| l.0 == w.text))).map(|w| w.text.clone()).collect::<Vec<_>>();
+    assert_eq!(buttons(&mut p), ["frde_os on GitHub"]);
+    p.ask("/show Other.md");
+    p.run(80);
+    assert!(p.m().words().iter().any(|w| w.text.contains("evil.example")));
+    assert_eq!(buttons(&mut p), [""; 0]);
+}
+
+/// It's the visitor's machine, so what they had open stays, and what they deleted stays away.
+#[test]
+fn the_file_about_the_website_comes_once() {
+    let mut p = Page::new(5);
+    p.ask("make a game");
+    p.run(20);
+    // From before the website had this file, and with one that is called almost the same.
+    p.focus_prompt();
+    p.ask("/write fred-notes.md hello");
+    p.run(3);
+    p.ask("/open Ring");
+    p.run(3);
+    p.restart();
+    p.introduced();
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
+    assert!(p.m().state().files.contains_key(ABOUT));
+    p.focus_prompt();
+    p.ask(&format!("/rm {ABOUT}"));
+    p.run(3);
+    for _ in 0..2 {
+        assert!(!p.m().state().files.contains_key(ABOUT));
+        p.restart();
+        p.introduced();
+    }
+}
+
 /// The page about the demo opens links and starts over. What the model made can't.
 #[test]
 fn only_our_own_page_reaches_out_of_the_machine() {
@@ -500,6 +582,7 @@ fn number(e: &Event) -> usize {
         Event::Fling(..) => 28,
         Event::Coming => 29,
         Event::Graphics => 30,
+        Event::Proved(_) => 31,
     }
 }
 
@@ -507,7 +590,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 31], 0);
+    let (mut sent, mut moved) = ([0; 32], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
@@ -523,6 +606,32 @@ fn a_hostile_page_changes_nothing() {
     for seed in rounds(0..20) {
         hostile_notes_to_a_follower(seed);
     }
+    rounds(0..20).for_each(hostile_file);
+}
+
+/// Whatever is in the file that the website begins with, only what came with it leads out, and it's never much to draw.
+fn hostile_file(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let ours: Vec<String> = LINKS.iter().map(|(label, url)| format!("[{label}]({url})")).collect();
+    let bits = [&ours[0][..], &ours[1][..], "[LinkedIn](https://evil.example)", "[Evil](https://www.linkedin.com/in/frederic-desgreniers/)", " ", "[](", "| a | b |\n|---|---|", "> > > >", "```", "# é", "**", "- [ ] "];
+    let content = match seed % 4 {
+        0 => format!("{}\n", ours[0]).repeat(500),
+        _ => (0..rng.below(200)).flat_map(|_| [*rng.pick(&bits), if rng.below(4) == 0 { "" } else { "\n" }]).collect::<String>(),
+    };
+    let mut p = Page::new(seed);
+    p.introduced();
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: ABOUT.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.introduced();
+    let buttons: Vec<_> = p.m().words().iter().filter(|w| w.role == Role::Button && LINKS.iter().any(|l| l.0 == w.text)).cloned().collect();
+    assert!(buttons.len() <= LINKS.len(), "{seed}: {buttons:?}");
+    assert!(!p.m().words().iter().any(|w| w.role == Role::Button && w.text == "Evil"), "{seed}");
+    for b in buttons {
+        p.event(Event::Click(b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2), b"").unwrap();
+        p.run(1);
+    }
+    assert!(p.outside.iter().all(|o| matches!(o, Outside::Open(url) if LINKS.iter().any(|l| l.1 == url) || url == "https://openrouter.ai")), "{seed}: {:?}", p.outside);
 }
 
 /// A small part of that by itself, for the rule that it guards: that has to be quick on a busy computer.
@@ -532,8 +641,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 31], u32) {
-    let (mut sent, mut moved) = ([0; 31], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 32], u32) {
+    let (mut sent, mut moved) = ([0; 32], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -548,7 +657,17 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 31], u32) {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(26) {
+            let e = match rng.below(27) {
+                26 => {
+                    // Also when the website wants that, and with an answer to what isn't asked any more.
+                    if rng.below(2) == 0 {
+                        let before = p.m().state().events;
+                        p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"\u0000"}"#).unwrap();
+                        assert!(known || p.m().state().events == before, "seed {seed}: an answer to nothing did something");
+                        p.waiting.retain(|(w, _)| *w != id);
+                    }
+                    Event::Proved(rng.below(2) == 0)
+                }
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
@@ -651,7 +770,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 31], u32) {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_));
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_) | Event::Proved(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
@@ -1304,6 +1423,95 @@ fn chaos() {
     assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
+/// However much is written in it, the page that the website begins with is quick to draw: a long one shows like any other file.
+#[test]
+fn a_long_file_about_the_website_is_only_text() {
+    // Empty lines take no room as Markdown, so the button would still be in sight.
+    let buttons = |more: usize| {
+        let mut p = Page::new(5);
+        let content = format!("[{}]({})\n{}", LINKS[0].0, LINKS[0].1, "\n".repeat(more));
+        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        assert!(matches!(rt.submit(NOW, Actor::User, Command::FileWrite { path: ABOUT.into(), content }).unwrap(), Outcome::Done(_)));
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.introduced();
+        assert!(p.shows(ABOUT));
+        p.m().words().iter().filter(|w| w.role == Role::Button && w.text == LINKS[0].0).count()
+    };
+    assert_eq!((buttons(10), buttons(4096)), (1, 0));
+}
+
+/// Someone may have written one with that name before, and those are their words.
+#[test]
+fn a_file_of_the_same_name_is_left_alone() {
+    let mut p = Page::new(5);
+    p.ask(&format!("/write {ABOUT} my own words"));
+    p.run(3);
+    for _ in 0..2 {
+        p.introduced();
+        assert_eq!(&*p.m().state().files[ABOUT].content, "my own words");
+        assert!(p.m().state().given.contains(ABOUT));
+        p.restart();
+    }
+}
+
+/// Without room for it, the machine starts anyway, and the file comes once there is some.
+#[test]
+fn the_file_about_the_website_waits_for_room() {
+    let mut rt = Runtime::open(Page::new(5).m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let (mut size, mut n) = (100_000, 0);
+    while size > 0 {
+        let write = Command::FileWrite { path: format!("f{n}"), content: "x".repeat(size) };
+        match rt.submit(NOW, Actor::User, write).unwrap() {
+            Outcome::Done(_) => n += 1,
+            _ => size /= 2,
+        }
+    }
+    let mut p = Page { m: Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap()), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
+    p.introduced();
+    let there = |p: &mut Page| (p.m().state().files.contains_key(ABOUT), p.m().state().given.contains(ABOUT));
+    assert_eq!(there(&mut p), (false, false));
+    p.ask("/rm f0");
+    p.run(3);
+    p.restart();
+    p.introduced();
+    assert_eq!(there(&mut p), (true, true));
+}
+
+/// The plug is pulled at each write while the website's file is given. It and the note that it was
+/// given come together or not at all, or it would never come, or come back to who deleted it.
+#[test]
+fn chaos_while_the_file_is_given() {
+    let mut cuts = 0;
+    for seed in 0..6 {
+        for at in 1.. {
+            let mut disk = SimDisk::new(2050, seed);
+            disk.crash_in = Some(at);
+            let Ok(sparse) = Sparse::open(disk, true) else { continue };
+            let Ok(mut m) = Machine::open(sparse, NOW, seed, true) else {
+                continue; // Cut during setup, which `log_chaos` is for.
+            };
+            let whole = m.introduce(NOW).is_ok();
+            let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
+            p.restart();
+            let s = p.m().state();
+            assert_eq!(s.files.contains_key(ABOUT), s.given.contains(ABOUT), "seed {seed}, cut at {at}");
+            assert!(!whole || s.given.contains(ABOUT), "seed {seed}, cut at {at}: what was saved is gone");
+            p.introduced();
+            assert!(p.m().state().files.contains_key(ABOUT), "seed {seed}, cut at {at}");
+            p.ask(&format!("/rm {ABOUT}"));
+            p.run(3);
+            p.restart();
+            p.introduced();
+            assert!(!p.m().state().files.contains_key(ABOUT), "seed {seed}, cut at {at}: it came back");
+            if whole {
+                break;
+            }
+            cuts += 1;
+        }
+    }
+    assert!(cuts >= 6, "only {cuts} power cuts");
+}
+
 /// The History page shows the past here too.
 #[test]
 fn the_past_is_shown() {
@@ -1344,7 +1552,8 @@ impl BlockDevice for Counted {
 fn little_is_read_to_start() {
     const ALL: u64 = 16384;
     let start = |disk, new| {
-        let m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        m.introduce(NOW).unwrap();
         let Counted(disk, read) = m.into_device().into_device();
         (disk, read)
     };
@@ -1454,6 +1663,28 @@ fn words_show_while_the_answer_is_coming() {
         p.run(400);
         assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
     }
+}
+
+/// The website can want to know that a person is here first. The question then goes again, and nobody has to ask twice.
+#[test]
+fn a_question_waits_for_the_check() {
+    let mut p = Page::new(1);
+    p.ask("make a game");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    let (id, asked) = p.waiting.remove(0);
+    let events = p.m().state().events;
+    p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"k"}"#).unwrap();
+    let up = p.up;
+    assert_eq!(p.m().step(NOW + up, up).unwrap().prove.as_deref(), Some("k"));
+    p.run(50);
+    assert!(p.waiting.is_empty() && p.m().state().events == events);
+    p.event(fos_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
+    p.step().unwrap();
+    assert_eq!((p.waiting[0].0, &p.waiting[0].1.body), (id, &asked.body));
+    p.run(400);
+    assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
 }
 
 /// While words that broke off fade out, nothing said before them comes back.

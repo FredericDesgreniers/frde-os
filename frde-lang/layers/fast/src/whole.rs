@@ -47,6 +47,60 @@ impl Facts for From<'_> {
         }
     }
 }
+/// All that one function can ask, answered beforehand. So whoever knows these answers knows all that it hears.
+#[derive(Default)]
+pub struct Told {
+    params: Vec<Span>,
+    ofs: Map<Of, Span>,
+    rets: Map<Gid, [Span; 2]>,
+    /// The same, one after the other. Nothing where nothing is known.
+    pub all: Vec<Option<Span>>,
+}
+impl Told {
+    pub fn new(f: &Func, by: &From) -> Told {
+        let mut to = Told::default();
+        for (i, p) in f.blocks[0].params.iter().enumerate() {
+            let s = by.param(i, f.t(*p));
+            to.params.push(s);
+            to.all.push(Some(s));
+        }
+        for i in f.all.iter().filter(|i| i.of != Of::NO) {
+            // It's the same for each type, but nothing is known of what isn't a whole number.
+            if let std::collections::hash_map::Entry::Vacant(e) = to.ofs.entry(i.of) {
+                let s = by.of(i.of, T::I64);
+                e.insert(s);
+                to.all.push(Some(s));
+            }
+        }
+        for c in &f.calls {
+            let Callee::Global(g) = c.to else { continue };
+            if by.whole.inside.contains(&g) {
+                if let std::collections::hash_map::Entry::Vacant(e) = to.rets.entry(g) {
+                    let l = [false, true].map(|second| by.ret(c, second, T::I64));
+                    e.insert(l);
+                    to.all.extend(l.map(Some));
+                }
+            } else {
+                to.all.push(None);
+            }
+        }
+        to
+    }
+}
+impl Facts for Told {
+    fn of(&self, o: Of, t: T) -> Span {
+        self.ofs.get(&o).filter(|_| !t.is_float()).copied().unwrap_or(Span::all(t))
+    }
+    fn param(&self, i: usize, t: T) -> Span {
+        self.params.get(i).copied().unwrap_or(Span::all(t))
+    }
+    fn ret(&self, c: &Call, second: bool, t: T) -> Span {
+        match c.to {
+            Callee::Global(g) if !t.is_float() => self.rets.get(&g).map_or(Span::all(t), |l| l[second as usize]),
+            _ => Span::all(t),
+        }
+    }
+}
 /// What has to be known about a program to begin with.
 pub struct Start<'a> {
     pub all: &'a [(Gid, &'static Func)],

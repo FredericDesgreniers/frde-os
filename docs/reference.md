@@ -87,6 +87,10 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
+- Where nothing else is open, the page begins with `fred.md`, a file about whose website it is,
+  from `crates/web/page/fred.md`. The disk gets it once, so who deletes it doesn't
+  get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
+  model can write there too, and over 4 KiB the whole file shows as any other.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
@@ -114,7 +118,8 @@ publishes `main`, and needs the right to push to the website.
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page and the first message can open links. `page/model.json` names the
+  "Start over". On a low screen the first message would hide the page, so there it comes with the first
+  letter that someone types. Only that page, the first message and the links that came with `fred.md` can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
@@ -124,10 +129,16 @@ publishes `main`, and needs the right to push to the website.
   kernel the machine still waits for the whole answer.
 - When you start typing, at most once a minute, the page asks the website to
   connect to the model already.
+- The website only lets people use the model, because bots would use up its budget. It answers 401 to who it doesn't know,
+  and the page then runs Cloudflare's Turnstile, which rarely asks anything. The website trades its proof for a
+  cookie that holds for a day and one address, and the machine asks again, once (`sites.frde`). It usually happens when you start typing.
+  `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` at the website turn it on. Everything but the model works without it,
+  and the website tells who fails it. Turnstile's program runs in our page and can't be compared with a known one, so it could reach what the
+  page can. That trusts nobody new: Cloudflare already carries the whole website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.frde` keeps to the pace that they ask
-  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
+  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to
@@ -275,6 +286,8 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, and runs what goes into the web page once in Node and in Chrome. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
+- `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
+  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.

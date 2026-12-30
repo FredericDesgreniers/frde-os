@@ -21,7 +21,7 @@ use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::{gpu::Gpu, Rect};
 use fos_json::FromJson;
 use sites::Fetches;
-use surface::Surface;
+use surface::{Surface, ABOUT};
 
 pub use sites::SERVICES;
 pub use tabs::Tab;
@@ -95,6 +95,8 @@ pub enum Event {
     CanConnect,
     /// Whether that worked, for someone who just tried.
     Connected(bool),
+    /// Whether the page could show the website that a person is here.
+    Proved(bool),
 }
 
 /// The key we know for a browser's name of it.
@@ -165,6 +167,8 @@ pub struct Step {
     pub copied: Option<String>,
     /// What only the page can do for someone who asks for it.
     pub outside: Option<Outside>,
+    /// Show the website that a person is here, with this key.
+    pub prove: Option<String>,
     /// Turn off, or on again.
     pub power: Option<bool>,
     /// The tab that should have the machine from now on.
@@ -212,6 +216,14 @@ impl<D: BlockDevice> Machine<D> {
             surface: Surface::new(screen, rt.state(), true), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
             online: true, durable, host: Host::default(),
         })
+    }
+
+    /// Begin with the file about whose website this is.
+    pub fn introduce(&mut self, now: u64) -> Result<(), Fatal> {
+        let (path, content) = ABOUT;
+        self.rt.bring(now, path, content)?;
+        self.surface.restart(self.screen, self.rt.state());
+        Ok(())
     }
 
     pub fn state(&self) -> &State {
@@ -288,6 +300,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::Part { id } => self.fetches.grew(id, body),
             Event::Failed { id, reason } => self.fetches.failed(id, reason),
             Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
+            Event::Proved(worked) => self.fetches.proved(worked),
             Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor(self.fetches.now)),
             Event::Note => {
                 if let Ok(note) = fos_json::from_slice(body) {
@@ -357,6 +370,7 @@ impl<D: BlockDevice> Machine<D> {
             }
         }
         out.requests = self.fetches.due(up);
+        out.prove = self.fetches.take_prove();
         self.borrowed.take_if(|since| up >= *since + BORROWED_MS);
         self.host.tidy(&mut self.rt, now, up, self.screen)?;
         self.host.tell(&mut self.rt);

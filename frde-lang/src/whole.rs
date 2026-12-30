@@ -1,5 +1,5 @@
 //! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
-use crate::{ast, opt, said, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
+use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
 /// What this is that something leads to.
@@ -136,13 +136,13 @@ pub fn made(g: Gid) -> Option<&'static Func> {
 }
 /// Looks at the whole program at once, and then at each function again with what that says. `asked` are those that have to
 /// be right whoever calls them.
-pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid]) -> Vec<Gid> {
+pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], kept: &Kept) -> Vec<Gid> {
     let code = |g: &Gid| matches!(get(*g), Global::Code(_));
     let every: Vec<Gid> = in_program(&[all, asked].concat(), &|g| optimised(g).unwrap()).into_iter().collect();
     let fns: Vec<(Gid, &'static Func)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
     // What has an address can be called by anyone, and so can what the last steps put in.
     let mut open: Set<Gid> = roots.iter().chain(asked).copied().filter(code).collect();
-    let w = World { once: &|_| false, done: &|_| None, facts: None };
+    let w = World::default();
     for h in [opt::Help::Move, opt::Help::Fill, opt::Help::Compare] {
         open.insert(opt::World::helper(&w, h));
     }
@@ -160,8 +160,8 @@ pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid]) -> Vec<Gid> {
         l.iter().for_each(|l| eprintln!("{l}"));
     }
     let new = each(&fns, |(g, f)| {
-        let facts = opt::From { whole: &known, me: *g, always: &said::always };
-        &*keep(opt::again(f, &World { once: &|_| false, done: &optimised, facts: Some(&facts) }))
+        let facts = opt::Told::new(f, &opt::From { whole: &known, me: *g, always: &said::always });
+        kept.or(|k| k.again(*g, &facts.all), || opt::again(f, &World { facts: Some(&facts), ..World::default() })).0
     });
     // Some were only different in which fields their numbers are from.
     let new: Map<Gid, &'static Func> = fns.iter().map(|x| x.0).zip(new).collect();
@@ -211,8 +211,39 @@ fn alike(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> &'static Func + Sync)) -
     }
     firsts
 }
+/// All that `f` can hear of others while it's made: of those that it calls, and of what those call that can become a part of it.
+/// `ready` has those that it waited for. Of the rest nobody knows whether they are done, which is only luck, so what one of
+/// those calls is heard of only if it knew that one itself: `knew` has which those are.
+fn around(f: &Func, once: &dyn std::ops::Fn(Gid) -> bool, ready: &dyn std::ops::Fn(Gid) -> Option<&'static Func>, knew: &dyn std::ops::Fn(Gid, Gid) -> Option<&'static Func>) -> Map<Gid, Near> {
+    let mut out: Map<Gid, Near> = Map::default();
+    // With whose it is, if it's one that is done.
+    let mut todo = vec![(f, None)];
+    let mut first = true;
+    while let Some((f, of)) = todo.pop() {
+        for c in &f.calls {
+            let Callee::Global(g) = c.to else { continue };
+            let made = if first { ready(g) } else { of.and_then(|h| knew(h, g)) };
+            // More can be known of it through another one.
+            if out.get(&g).is_some_and(|n| n.does.is_some() || made.is_none()) {
+                continue;
+            }
+            let means = means(g);
+            // One of these is looked into however it is.
+            let done = made.filter(|f| matches!(means, opt::Means::Assume | opt::Means::Old) || opt::could_go_in(f));
+            // Until it's made, all there is of one with a contract is its outside.
+            let means = if let (opt::Means::Door(_), Some(_)) = (means, made) { opt::Means::Other } else { means };
+            out.insert(g, Near { once: done.is_some() && once(g), means, does: made.map(|f| f.does), done });
+            todo.extend(done.map(|f| (f, Some(g))));
+            if let opt::Means::Door(f) = means {
+                todo.push((f, None));
+            }
+        }
+        first = false;
+    }
+    out
+}
 /// All functions as good as they get, and what is still needed of everything.
-pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
+pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     use std::sync::atomic::AtomicU32;
     let raw = |g: Gid| {
         let Global::Code(i) = get(g) else { unreachable!() };
@@ -253,6 +284,8 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
         }
     }
     roots.iter().for_each(|g| called[*g as usize] += 2);
+    // Which of those that it still calls were done before each.
+    let known: Vec<std::sync::OnceLock<Vec<Gid>>> = (0..most).map(|_| std::sync::OnceLock::new()).collect();
     let start = order.iter().copied().filter(|g| waits[*g as usize].load(Relaxed) == 0).collect();
     spread(start, |g, more| {
         if let Ok(n) = std::env::var("FRDE_STEPS") {
@@ -267,8 +300,14 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
                 *h = first(*h);
             }
         }
-        let f = opt::optimise(f, &World { once: &once, done: &ready, facts: None });
-        OPTIMISED.put(g, keep(f));
+        let knew = |h: Gid, k: Gid| known[first(h) as usize].get().filter(|l| l.contains(&first(k))).and_then(|_| optimised(first(k)));
+        let w = World { near: around(&f, &once, &ready, &knew), facts: None };
+        let (f, sum) = kept.or(|k| k.first(&f, &w.near), || opt::optimise(f.clone(), &w));
+        kept.is(g, sum);
+        let mut here = vec![];
+        all_calls(f, &mut |h| if w.near.get(&h).is_some_and(|n| n.does.is_some()) { here.push(first(h)) });
+        let _ = known[g as usize].set(here);
+        OPTIMISED.put(g, f);
         for h in &callers[g as usize] {
             if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {
                 more.push(*h);

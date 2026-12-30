@@ -17,10 +17,11 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {lanes::four, prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Whole}};
+pub use {lanes::four, prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Told, Whole}};
 use whose::Whose;
 
 /// What a function is besides its code, for those who change others that call it.
+#[derive(Clone, Copy)]
 pub enum Means {
     /// What it's asked is so. Nobody has to look.
     Assume,
@@ -46,8 +47,12 @@ pub trait World {
     fn helper(&self, h: Help) -> Gid;
     /// Whether this is only called once.
     fn once(&self, g: Gid) -> bool;
-    /// How it became, if it was made before.
+    /// How it became, if it was made before. Those that don't pass `could_go_in` can be left out.
     fn done(&self, g: Gid) -> Option<&'static Func>;
+    /// What calling it does, if it was made before.
+    fn does(&self, g: Gid) -> Option<Does> {
+        self.done(g).map(|f| f.does)
+    }
     /// What the numbers of this function can be, if someone looked at the whole program.
     fn facts(&self) -> Option<&dyn Facts> {
         None
@@ -874,6 +879,8 @@ const WANTED: usize = 120;
 /// From here on only what is hardly longer than calling it becomes a part of a function.
 const LARGEST: usize = 12_000;
 const TINY: usize = 6;
+/// Shorter than this, and what is only called once goes there.
+const ONCE: usize = 400;
 
 /// Numbers that lie next to each other and are compared at the same time are compared as one.
 fn beside(f: &mut Func) -> bool {
@@ -1069,7 +1076,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     let mut f = raw;
     for c in &mut f.calls {
         if let Callee::Global(g) = c.to {
-            c.does = w.done(g).map_or(Does::ALL, |f| f.does);
+            c.does = w.does(g).unwrap_or(Does::ALL);
         }
     }
     trace("raw", &f);
@@ -1229,6 +1236,12 @@ fn short(f: &Func) -> bool {
     let over = Over::new(f);
     f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.over(t.b, *b)))
 }
+/// Whether this is ever put where it's called, whoever does that. If not, it matters little to them how it is.
+pub fn could_go_in(f: &Func) -> bool {
+    let size = f.steps();
+    let most = SMALL + f.blocks[0].params.len() * (2 + 6);
+    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < ONCE || size <= WANTED || size <= most)
+}
 fn inline(f: &mut Func, w: &dyn World) {
     let mut total = f.steps();
     let mut b = 0;
@@ -1272,7 +1285,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 continue;
             };
             odd |= matches!(w.means(g), Means::Old) && !steady(inner);
-            if inner.abi != Abi::Own || inner.inline == Inline::Never {
+            if !could_go_in(inner) {
                 continue;
             }
             let size = inner.steps();
@@ -1283,7 +1296,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 Inline::Always => true,
                 Inline::Want => size <= WANTED,
                 _ => size <= SMALL + args * 2 + sure * 6,
-            } || w.once(g) && size < 400;
+            } || w.once(g) && size < ONCE;
             if !ok || total + size > LARGEST && size > TINY + args && inner.inline != Inline::Always {
                 continue;
             }
