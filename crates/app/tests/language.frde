@@ -424,6 +424,17 @@ fn only_so_much_comes_out() {
         });
         assert!(most < 100, "{most} MB: {list}");
     }
+    // Nor how the words in one look, which goes to each of them.
+    let many = |n: u32| format!("Array({n}).fill({{type: 'button', size: 9, bold: true, mono: true, strike: true, lines: 1, color: '{}', action: {{do: 'x'}}, children: Array(200).fill('a')}})", "c".repeat(40));
+    for button in ["{type: 'button', color: k, action: {do: 'x'}, children: Array(300).fill('a')}", "{type: 'text', size: [k], children: [{type: 'icon'}, Array(300).fill('a')]}", &many(200), &many(600)] {
+        let most = used(|| {
+            let code = format!("const k = 'x'.repeat(1000000); let on = 0; function key() {{ on = 1 }} function view() {{ return on ? {button} : ['x'] }}");
+            let (mut app, _) = App::start(&code, &Value::Null, &Nothing).unwrap();
+            app.input(&Nothing, Input::Key("a".into())).unwrap();
+            let _ = app.view(&Nothing);
+        });
+        assert!(most < 100, "{most} MB: {button}");
+    }
     // What is typed goes in many places, or is written with six letters for each.
     for (places, typed) in [(2000, "x".repeat(100_000)), (200_000, "x".repeat(1000)), (1, "\u{1}".repeat(5_000_000))] {
         let press = Press { button: Some("b".into()), form: fos_json::from_value(json!({"a": typed})).unwrap(), ..Default::default() };
@@ -660,6 +671,9 @@ fn deep_code_is_paid_for() {
         ("while (0) {", "}"),
         ("new Set(() => {", "});"),
         ("return () => {", "};"),
+        ("a = <b>{() => {", "}}</b>;"),
+        ("a = <b c={() => {", "}}/>;"),
+        ("a = <b {...() => {", "}}><c/></b>;"),
     ];
     let read = |code: &str| {
         let host = Files(vec![], Default::default());
@@ -908,6 +922,19 @@ function view() {
 }
 "#;
 
+const TAGS: &str = r#"
+let state = {n: 0, names: ["a", "b"]};
+const Row = ({name, children}) => <row gap={8} > <text bold > {name} </text> {children} </row>;
+function view() {
+  return ( <column gap="8" >
+    <heading > <icon name="sun" /> {state.n} </heading>
+    { state.n > 1 && <text > many <text color="good" > more </text> <br /> &amp; less </text> }
+    { state.names.map((n, i) => <Row key={i} name={n} > <button action={() => { state.n++; state.names.push("c") }} > Add {n} </button> </Row> ) }
+    <canvas width={100} height={50} shapes={[ {rect: [0, 0, 5, 5]} ]} action={(x, y) => { state.at = [x, y] }} />
+  </column> );
+}
+"#;
+
 fn press(app: &mut App, label: &str, form: Value) {
     let form = form.as_object().unwrap().clone();
     app.input(&Nothing, Input::Press(Press { button: Some(label.into()), form, ..Default::default() })).unwrap();
@@ -1135,7 +1162,7 @@ fn differences_say_what_changed() {
 /// Garbage in must give an error, not a crash or a hang.
 #[test]
 fn fuzz() {
-    let words: Vec<&str> = "let const function => ( ) { } [ ] , ; : . ?. ... = == + - * / % ** ! ? ?? && || ++ -- a b c state view tick 0 1 2.5 'x' `t${ } ` return if else for while of in break continue try catch throw new Set Map Array delete typeof os read this null undefined true .map( .push( .length .splice( .slice( .sort( .split( .repeat( Math.max( JSON.stringify( Object.keys( \n"
+    let words: Vec<&str> = "let const function => ( ) { } [ ] , ; : . ?. ... = == + - * / % ** ! ? ?? && || ++ -- a b c state view tick 0 1 2.5 'x' `t${ } ` return if else for while of in break continue try catch throw new Set Map Array delete typeof os read this null undefined true .map( .push( .length .splice( .slice( .sort( .split( .repeat( Math.max( JSON.stringify( Object.keys( <text> </text> <row> </row> <row <a <A </A> /> > < </ <> </> gap={ a={...b} key={1} &amp; {/* */} <br/> \n"
         .split(' ').collect();
     let mut seed = 7u64;
     let mut next = |n: usize| {
@@ -1148,7 +1175,7 @@ fn fuzz() {
         let code: String = if next(5) == 0 {
             (0..next(30)).map(|_| words[next(words.len())].to_string() + " ").collect()
         } else {
-            let mut parts: Vec<&str> = COUNTER.split_inclusive(' ').collect();
+            let mut parts: Vec<&str> = [COUNTER, TAGS][next(2)].split_inclusive(' ').collect();
             for _ in 0..1 + next(2) {
                 let i = next(parts.len());
                 parts[i] = words[next(words.len())];
@@ -1301,4 +1328,68 @@ fn scripts_are_held_in() {
     assert_eq!((fos_app::start(&12345, 5), fos_app::length(&12345, 5), fos_app::length(&12345, 4)), ("12345".into(), Some(5), None));
     assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));
     assert!(run("let s = 'x'; while (true) s += s").error.is_some());
+}
+
+/// Tags are another way to write the same components.
+#[test]
+fn tags() {
+    is("<row gap={8} fill='card' scroll><text bold>Hi</text><icon name=\"sun\"/></row>",
+        json!({"type": "row", "gap": 8, "fill": "card", "scroll": true, "children": [{"type": "text", "bold": true, "text": "Hi"}, {"type": "icon", "name": "sun"}]}));
+    // Words and values are one text, and only what lines up the code is left out.
+    is("const n = 3; out = <text>\n  You have {n} {n > 1 ? 'mails' : 'mail'},\n  {false && 'never'}and {[1, 2]} more &amp; &lt;b&gt; &middot;\n</text>", json!({"type": "text", "text": "You have 3 mails,and 12 more & <b> ·"}));
+    is("<text>Read <text bold color=\"accent\">this</text> first</text>", json!({"type": "text", "children": ["Read ", {"type": "text", "bold": true, "color": "accent", "text": "this"}, " first"]}));
+    is("[<heading>A</heading>, <button primary>Go {1}</button>, <heading text=\"B\"/>]", json!([{"type": "heading", "text": "A"}, {"type": "button", "primary": true, "label": "Go 1"}, {"type": "heading", "text": "B"}]));
+    is("<box>{[1, 2].map(i => <badge>{i}</badge>)}{/* nothing */}{} {null}</box>", json!({"type": "box", "children": [[{"type": "badge", "text": "1"}, {"type": "badge", "text": "2"}]]}));
+    is("<><divider/>a {1}<column/></>", json!([{"type": "divider"}, "a 1", {"type": "column"}]));
+    // Their own components are functions.
+    is("const Chip = ({on, children}) => <box fill={on ? 'accent' : 'card'}>{children}</box>; const more = {on: true}; out = <Chip {...more}>Hi</Chip>", json!({"type": "box", "fill": "accent", "children": ["Hi"]}));
+    is("const Two = p => p.children; out = <Two><divider/><divider/></Two>", json!([{"type": "divider"}, {"type": "divider"}]));
+    // Less is still less, and a key is for what can be pressed.
+    is("let a = 1, b = 2; out = [a <b, (a) <b, a < b ? <divider/> : 0, `${<text>{`x${a}`}</text>.text}`]", json!([true, true, {"type": "divider"}, "x1"]));
+    is("[<text key={1}>a</text>, <text key={2} action={{do: 'x'}}>a</text>]", json!([{"type": "text", "text": "a"}, {"type": "text", "key": "2", "action": {"do": "x"}, "text": "a"}]));
+    // Also after what is counted, as in apps from before there were tags.
+    is("let i = 0, n = 0; while (i++ < 5) n++; while (n-- > 0 && n-- <i) {} out = [i, n, i-- <9, null <1, true <2, i++ / 2]", json!([6, -2, true, true, true, 2.5]));
+    for word in "break case catch class const continue default delete do else export false finally for function if import in instanceof let new null return switch throw true try typeof var void while".split(' ') {
+        is(&format!("let o = {{{word}: 1}}, n = 2; out = [o.{word} <n, o?.{word} <n, o.{word}++ <n, o.{word} / n]"), json!([true, true, true, 1]));
+    }
+    is("<text>1 < 2, it's > 0 }</text>", json!({"type": "text", "text": "1 < 2, it's > 0 }"}));
+    for (code, why) in [
+        ("out = <row>\n<text>a</row>", "</row> comes before the </text> of line 5"),
+        ("out = <row>", "<row> is missing its </row>"),
+        ("out = <row", "unexpected ( in <row>"),
+        ("out = <row gap={1", "a { is missing its }"),
+        ("out = <row gap=8/>", "write gap=\"text\" or gap={value}"),
+        ("out = <row>{1</row>", "a { is missing its }"),
+        ("out = <divider/>\n<divider/>", "several components side by side"),
+        ("out = <Nope/>", "Nope"),
+        ("const a = []; a.push(a); out = <text>{a}</text>", "too deeply"),
+    ] {
+        fails(code, why);
+    }
+    fails(&format!("out = {}{}", "<box>".repeat(3000), "</box>".repeat(3000)), "nested too deeply");
+}
+
+/// What people put in a text or a button in JSX: more than words.
+#[test]
+fn more_than_words_in_a_text() {
+    let same = |code: &str, tree: Value| {
+        let (app, _) = App::start(code, &Value::Null, &Nothing).expect(code);
+        assert_eq!(app.view(&Nothing).expect(code), fos_json::from_value::<Node>(tree).unwrap(), "{code}");
+    };
+    same("<button primary action={{do: 'view.close'}}> <icon name=\"x\"/> Close </button>", json!({"type": "row", "gap": 8, "pad": [8, 16], "radius": 12, "justify": "center", "width": "fit",
+        "fill": "accent", "action": {"do": "view.close"}, "children": [{"type": "icon", "name": "x"}, {"type": "text", "text": "Close", "bold": true}]}));
+    same("<text>a <text bold>{1}</text><br/>b</text>", json!({"type": "text", "spans": ["a ", {"text": "1", "bold": true}, "\n", "b"]}));
+    same("<column><column/><card title=\"A\"/></column>", json!({"type": "column", "children": [{"type": "column", "children": []}, {"type": "card", "title": "A", "children": []}]}));
+    same("<text size={13} color=\"muted\" pad={4}><icon name=\"sun\"/>Warm <text color=\"good\">now</text></text>", json!({"type": "row", "gap": 8, "pad": 4, "children": [
+        {"type": "icon", "name": "sun", "color": "muted"}, {"type": "text", "text": "Warm", "size": 13, "color": "muted"}, {"type": "text", "text": "now", "size": 13, "color": "good"}]}));
+}
+
+/// Code that is only tags is a screen.
+#[test]
+fn a_screen_of_only_tags() {
+    let code = "<column>\n  <heading>Hello</heading>\n  <button action={{do: 'view.close'}}>Close</button>\n</column>";
+    let (app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
+    let same = json!({"type": "column", "children": [{"type": "heading", "text": "Hello"}, {"type": "button", "label": "Close", "action": {"do": "view.close"}}]});
+    assert_eq!(app.view(&Nothing).unwrap(), fos_json::from_value::<Node>(same).unwrap());
+    assert!(App::start(&format!("{code}\nlet a = 1"), &Value::Null, &Nothing).err().unwrap().contains("after the screen"));
 }

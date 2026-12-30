@@ -558,7 +558,7 @@ fn tell(host: &Noting, commands: &[Value], others: usize, printed: &str, out: &m
 /// An app's code, or a view's tree, to work on as a file.
 pub fn source(s: &State, name: &str) -> String {
     match s.views.get(name) {
-        Some(v) if v.is_app() => v.code.clone(),
+        Some(v) if v.is_app() => v.code.to_string(),
         _ => describe(s, name, &Live(s, s.now), usize::MAX)["tree"].to_string(),
     }
 }

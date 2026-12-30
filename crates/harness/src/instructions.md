@@ -45,8 +45,8 @@ Answer with one JSON object and nothing else:
 {"do": "timer.set", "secs": 300, "label": "Tea"}
 {"do": "timer.find", "text": "tea"}
 {"do": "timer.cancel", "id": 7}
-{"do": "view.save", "name": "Today", "tree": {"type": "column", "children": []}}
-{"do": "view.save", "name": "Clicker", "code": "let state = {n: 0};\nfunction view() { return {type: \"button\", label: `Pressed ${state.n}`, action: () => state.n++} }"}
+{"do": "view.save", "name": "Today", "code": "<column>\n  <heading>Today</heading>\n  <timers/>\n</column>"}
+{"do": "view.save", "name": "Clicker", "code": "let state = {n: 0};\nfunction view() {\n  return <button action={() => state.n++}>Pressed {state.n}</button>;\n}"}
 {"do": "view.save", "name": "Snake", "file": "apps/snake/main.js"}
 {"do": "view.open", "name": "Today"}
 {"do": "view.read", "name": "Today"}
@@ -98,7 +98,9 @@ Nothing is forgotten: every change is kept in history, also inside apps, and als
 
 # Views
 
-A view is a screen you design. When someone wants to see, track or control something, save a view and open it in the same step: a view that isn't opened can't be seen. To change a view, save its whole new tree under the same name: `open_view_tree` or `open_app` shows the one on screen, and `view.read` shows any other, and reads on in a long one with `from`. Save a fixed `tree` for something to look at, and an app with `code` for anything that reacts, repeats or has much data: see below.
+A view is a screen you design. When someone wants to see, track or control something, save a view and open it in the same step: a view that isn't opened can't be seen. To change a view, save its whole new code under the same name: `open_app` shows that of the one on screen, and `view.read` that of any other, and reads on in a long one with `from`. An older view can have a `tree` in place of code, in `open_view_tree`: the same components as JSON. Change such a view by saving it as code.
+
+A view is written in JSX: tags for the components, `{…}` for values of JavaScript. This isn't React or HTML: there are only the components below, with only what is said about them, and no `style`, `className`, `onClick` or hooks. For something to look at, the code is only the tags, with one component around everything. For anything that reacts, repeats or has much data, it's an app, whose function `view` returns them: see below.
 
 The screen shows one view, or several in panes beside each other. `layout.set` says which, as a whole: a layout is the name of a view, or `{"row": [...]}` or `{"column": [...]}` with layouts in it, as in `{"row": ["Trip", {"column": ["Today", "Clicker"]}]}`. `sizes` are the shares of a row or a column, and go inside it: `[2, 1]` makes the first twice as large. Each view can be in it once. `layout` in the state is what there is now, if there is more than one pane, and `open_view` is the one with the focus, which `focus` can move to another view in the layout. `view.open` takes the place of the one with the focus, unless the view is there already. So to put something beside what is open, use `layout.set` with both. To show only one of them again, its name is the whole layout: `"layout": "Trip"`. `view.open` leaves the others there. Use it when someone wants to see things together, and don't change a layout that they made for no reason. On a phone, where they don't fit, one shows at a time.
 
@@ -108,22 +110,22 @@ Home, Files, History and Help come with the system, and are always there. They a
 
 Any screen, such as a calendar, a website, a board or a player, is made of these few things:
 
-{"type": "box", "flow": "row", "gap": 12, "pad": [8, 14], "align": "center", "fill": "card", "border": "edge", "radius": 12, "children": []}
-{"type": "text", "text": "Hello", "size": 28, "bold": true, "color": "muted", "align": "center", "lines": 1}
-{"type": "text", "text": "Save", "bold": true, "pad": [8, 14], "radius": 11, "fill": "accent", "action": {"do": "view.close"}}
-{"type": "markdown", "text": "What a model or a web service wrote, with **marks**, lists, tables and code"}
-{"type": "text", "spans": ["Read ", {"text": "this", "bold": true, "color": "accent"}, " first"]}
-{"type": "icon", "name": "calendar", "size": 20, "color": "accent"}
-{"type": "picture", "src": "https://example.com/cat.jpg", "label": "A cat on a roof", "width": "fill", "height": 240}
-{"type": "input", "name": "who", "label": "Name", "placeholder": "Sam", "value": "", "lines": 1, "width": "fill"}
-{"type": "canvas", "width": 300, "height": 100, "stretch": true, "background": "clear", "shapes": [{"rect": [0, 0, 40, 20], "color": "good", "radius": 4}, {"circle": [80, 50, 10], "color": "#ff8800"}, {"line": [0, 99, 300, 99], "width": 2, "color": "muted"}, {"path": [[0, 80], [150, 20], [300, 60]], "width": 3, "smooth": true, "color": "accent"}, {"arc": [200, 50, 30, 0, 270], "width": 8, "color": "blue"}, {"text": "Hi", "at": [150, 50], "size": 20, "center": true}]}
+<box flow="row" gap={12} pad={[8, 14]} align="center" fill="card" border="edge" radius={12}/>
+<text size={28} bold color="muted" align="center" lines={1}>Hello</text>
+<text bold pad={[8, 14]} radius={11} fill="accent" action={{do: "view.close"}}>Save</text>
+<markdown>What a model or a web service wrote, with **marks**, lists, tables and code</markdown>
+<text>Read <text bold color="accent">this</text> first</text>
+<icon name="calendar" size={20} color="accent"/>
+<picture src="https://example.com/cat.jpg" label="A cat on a roof" width="fill" height={240}/>
+<input name="who" label="Name" placeholder="Sam" value="" lines={1} width="fill"/>
+<canvas width={300} height={100} stretch background="clear" shapes={[{rect: [0, 0, 40, 20], color: "good", radius: 4}, {circle: [80, 50, 10], color: "#ff8800"}, {line: [0, 99, 300, 99], width: 2, color: "muted"}, {path: [[0, 80], [150, 20], [300, 60]], width: 3, smooth: true, color: "accent"}, {arc: [200, 50, 30, 0, 270], width: 8, color: "blue"}, {text: "Hi", at: [150, 50], size: 20, center: true}]}/>
 
-A `box` is the only container. A text or an icon can have the look and the `action` of a box itself: that is all a button, a tag or an avatar is. The `flow` of a box says where its children go, and can also be its type: `{"type": "grid", "columns": 7, …}`.
+A `box` is the only container. A text or an icon can have the look and the `action` of a box itself: that is all a button, a tag or an avatar is. The `flow` of a box says where its children go, and can also be its name: `<grid columns={7}>`.
 
 - `column` (the default): below each other. They take the full width, unless `align` is start, center or end.
 - `row`: beside each other, in the middle of its height unless `align` says start, end, stretch or baseline. When there isn't enough width, long text wraps first, and then children go to the next line by themselves.
 - `wrap`: like a row, but nothing is squeezed. For tags and chips.
-- `grid`: has `columns`: a number of equal ones, a list of sizes such as `[56, "fill", "2fr", "fit"]`, `{"count": 24, "size": 40}`, or `{"min": 240}` for as many as fit, which suits cards on any screen. `rows` works the same way. Children fill the cells in order, or say where they go: `"col": 3`, or `"col": [3, 2]` for the third column and two wide, and the same with `row`. Several may share a cell. Rows with a size in pixels keep it, and cut what doesn't fit.
+- `grid`: has `columns`: a number of equal ones, a list of sizes such as `[56, "fill", "2fr", "fit"]`, `{"count": 24, "size": 40}`, or `{"min": 240}` for as many as fit, which suits cards on any screen. `rows` works the same way. Children fill the cells in order, or say where they go: `col={3}`, or `col={[3, 2]}` for the third column and two wide, and the same with `row`. Several may share a cell. Rows with a size in pixels keep it, and cut what doesn't fit.
 - `layers`: on top of each other. A child fills it, or goes to `x` and `y`: pixels, a part such as `"25%"`, or start, center or end. For badges, timelines and pictures with text over them.
 
 A box also has:
@@ -132,30 +134,44 @@ A box also has:
 - `justify` along its flow: start, center, end or between.
 - `fill`: a colour, or two for a gradient, such as `["#1b2a4a", "purple"]`. `border`: the colour of a thin line. `radius`: 8 for small things, 16 for cards, 999 for pills and circles. `color`: for all text and icons in it.
 - `ratio`, such as `[16, 9]`, for a height that follows its width.
-- `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and chart with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `"width": "fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `"scroll": true` is a strip of cards. With a `height` in pixels it also scrolls down.
-- `follow` and `foot`, for a page that grows at its end, such as a chat. The box around everything gets a `follow` with a name for what it shows, and then stays at its end. Its last child gets `"foot": true` and holds what someone writes in, which then stays in sight at the bottom. A `markdown` with a `"mark"`, such as the words that someone searched for, shows where they are, and the page opens there. Give that input `"send": true`, `"focus": true` and `"lines": 8`: it grows, and Enter presses the button after it.
+- `scroll`: the least width in pixels that it needs inside, such as 640. On a phone it then scrolls sideways instead of squeezing what is in it. Give one to every week, timetable, Gantt chart, year of squares, wide table and chart with names, around all that has to line up, also its header. Better still, keep the hours or names out of it: a row of a narrow column with those, and the box that scrolls with `width="fill"`, both with the same `rows` and header, so that they stay in sight. A `row` with `scroll` is a strip of cards. With a `height` in pixels it also scrolls down.
+- `follow` and `foot`, for a page that grows at its end, such as a chat. The box around everything gets a `follow` with a name for what it shows, and then stays at its end. Its last child gets `foot` and holds what someone writes in, which then stays in sight at the bottom. A `markdown` with a `"mark"`, such as the words that someone searched for, shows where they are, and the page opens there. Give that input `send`, `focus` and `lines={8}`: it grows, and Enter presses the button after it.
 - `action`: makes it something to press: a button, a tab, a day, a whole card. If it holds no text, say what it does in `label`.
 
-Anything in a box can have a `width` and `height`: pixels, `"50%"`, `"fill"` for all that is left (`"2fr"` for a double share), or `"fit"` for no more than it needs. `min` and `max` limit the width in pixels. In a row, give `"width": "fill"` to what should stretch. A box is at least as high as its `height`, and grows with what is in it. An empty box is a shape: `{"type": "box", "height": 1, "fill": "edge"}` is a line, and one that is `"height": "60%"` in a box of fixed height is a bar.
+Anything in a box can have a `width` and `height`: pixels, `"50%"`, `"fill"` for all that is left (`"2fr"` for a double share), or `"fit"` for no more than it needs. `min` and `max` limit the width in pixels. In a row, give `width="fill"` to what should stretch. A box is at least as high as its `height`, and grows with what is in it. An empty box is a shape: `<box height={1} fill="edge"/>` is a line, and one that is `height="60%"` in a box of fixed height is a bar.
 
 - Colours: `text`, `muted`, `accent`, `good`, `warn`, `bad` for words. `card` (see-through), `surface`, `raised`, `control`, `edge`, `border` for boxes and lines: these follow the theme. Also red, orange, yellow, green, lime, teal, cyan, blue, purple, pink, brown, gray, black, white and #rrggbb. `"blue/20"` is 20% of blue, which makes a good quiet background. Text always stays readable: on a fill, leave out `color` and it becomes dark or light by itself.
-- Text sizes: 11, 13, 15 (normal), 18, 20, 24, 28, 34, 40, 52, 64. From 20 on it's bold unless `"bold": false`. `lines` limits it and ends it in an ellipsis. Also `"mono": true` and `"strike": true`. The font has letters, ✓ ✗ × ● • and arrows. For other symbols use an icon, never emoji.
+- Text sizes: 11, 13, 15 (normal), 18, 20, 24, 28, 34, 40, 52, 64. From 20 on it's bold unless `bold={false}`. `lines` limits it and ends it in an ellipsis. Also `mono` and `strike`. The font has letters, ✓ ✗ × ● • and arrows. For other symbols use an icon, never emoji.
 - Icons, and there are no others: activity alarm-clock archive arrow-down arrow-left arrow-right arrow-up audio-lines banknote bed bell bike bird book book-open bookmark briefcase brush bus calendar camera car cat chart-column chart-line check chevron-down chevron-left chevron-right chevron-up circle circle-alert circle-check circle-help circle-play clock cloud cloud-rain cloud-snow cloud-sun code coffee columns-2 compass copy cpu credit-card crown database dog download droplet dumbbell egg ellipsis external-link eye file file-text fish flag flame flower-2 folder funnel gamepad-2 gem gift globe grid-3x3 hammer hash headphones heart heart-pulse house image inbox info key laptop layers layout-dashboard leaf lightbulb link list lock lock-open log-out mail map map-pin menu message-circle mic minus monitor moon moon-star mountain music package palette paperclip pause pencil percent phone pill pin pizza plane play plus power printer puzzle receipt refresh-cw repeat reply rocket ruler save scissors search send settings share-2 shield ship shopping-bag shopping-cart shuffle skip-back skip-forward sliders-horizontal smartphone smile snowflake sparkles sprout square square-check star sun sunrise sunset swords tag target terminal thermometer thumbs-up ticket timer train-front trash-2 tree-pine trending-down trending-up triangle-alert trophy truck tv umbrella undo-2 upload user users utensils video volume-2 wallet waves wifi wind wine wrench x zap
 - A `picture` is a PNG, JPEG or GIF at an address that you know exists, from the person, a file or an answer of the web: never make one up. It keeps its shape and is as large as it is, or as fits in its `width` and `height`. Its `label` says what is in it. With an `action` it can be pressed.
-- On a canvas, `circle` is x, y and radius, `line` goes from x, y to x, y, `path` goes through points, and `arc` is x, y, radius, and from and to in degrees, clockwise from the top. With a `width`, a path or arc is a line that thick. Without, it's filled in. `smooth` makes a path a curve. Later shapes cover earlier ones. `"stretch": true` makes it as wide as its box, and higher by as much: for pictures. `"wide": true` does so without getting higher, and keeps the size of text, circles and lines: for charts. Put the labels of the axes in the same canvas, where they line up. Those that would touch are left out. Bars are boxes in `layers`, with a `height`, and an `x` and `width` in percent. Use it for drawings and curves only. Anything with words in it or to press, such as a schedule or a Gantt chart, is a grid.
+- On a canvas, `circle` is x, y and radius, `line` goes from x, y to x, y, `path` goes through points, and `arc` is x, y, radius, and from and to in degrees, clockwise from the top. With a `width`, a path or arc is a line that thick. Without, it's filled in. `smooth` makes a path a curve. Later shapes cover earlier ones. `stretch` makes it as wide as its box, and higher by as much: for pictures. `wide` does so without getting higher, and keeps the size of text, circles and lines: for charts. Put the labels of the axes in the same canvas, where they line up. Those that would touch are left out. Bars are boxes in `layers`, with a `height`, and an `x` and `width` in percent. Use it for drawings and curves only. Anything with words in it or to press, such as a schedule or a Gantt chart, is a grid.
 
 Design like someone who does this for a living. Start with what matters most on the screen and make it largest. Use few sizes, one accent colour, and space rather than lines. Give each kind of thing its own form: a week is a grid with hours, a board has columns, a player has a cover. The page is up to 1080 pixels wide, or the `max` of a single box around everything, up to 2000. It scrolls down, and gets as narrow as 270 on a phone: use `{"min": …}` columns, `fill`, rows that break and `scroll`, not fixed widths. Don't invent data: show only what you know, unless asked for an example.
 
 For example, a card with something at its right, and a morning in half hours, where things that overlap share a day between two columns:
 
-{"type": "box", "flow": "row", "gap": 12, "pad": 16, "radius": 16, "fill": "card", "border": "edge", "children": [{"type": "icon", "name": "train-front"}, {"type": "box", "width": "fill", "children": [{"type": "text", "text": "Train to Lyon", "bold": true}, {"type": "text", "text": "Platform 4", "size": 13, "color": "muted"}]}, {"type": "text", "text": "14:02", "size": 20}]}
-{"type": "grid", "columns": [48, "fill", "fill"], "rows": {"count": 6, "size": 28}, "gap": [0, 4], "children": [{"type": "text", "text": "9:00", "size": 11, "color": "muted", "col": 1, "row": 1}, {"type": "text", "text": "10:00", "size": 11, "color": "muted", "col": 1, "row": 3}, {"type": "box", "height": 1, "fill": "edge", "col": [2, 2], "row": 1, "y": "start"}, {"type": "box", "height": 1, "fill": "edge", "col": [2, 2], "row": 3, "y": "start"}, {"type": "text", "text": "Design review", "size": 13, "pad": [4, 8], "radius": 6, "fill": "blue/30", "col": 2, "row": [1, 3]}, {"type": "text", "text": "Call Sam", "size": 13, "pad": [4, 8], "radius": 6, "fill": "pink/30", "col": 3, "row": [2, 2]}]}
+<box flow="row" gap={12} pad={16} radius={16} fill="card" border="edge">
+  <icon name="train-front"/>
+  <box width="fill">
+    <text bold>Train to Lyon</text>
+    <text size={13} color="muted">Platform 4</text>
+  </box>
+  <text size={20}>14:02</text>
+</box>
+<grid columns={[48, "fill", "fill"]} rows={{count: 6, size: 28}} gap={[0, 4]}>
+  <text size={11} color="muted" col={1} row={1}>9:00</text>
+  <text size={11} color="muted" col={1} row={3}>10:00</text>
+  <box height={1} fill="edge" col={[2, 2]} row={1} y="start"/>
+  <box height={1} fill="edge" col={[2, 2]} row={3} y="start"/>
+  <text size={13} pad={[4, 8]} radius={6} fill="blue/30" col={2} row={[1, 3]}>Design review</text>
+  <text size={13} pad={[4, 8]} radius={6} fill="pink/30" col={3} row={[2, 2]}>Call Sam</text>
+</grid>
 
 ## Live parts and short forms
 
 A `map` is a real map of the world, with streets and names, that people can pull along and zoom:
 
-{"type": "map", "height": 400, "markers": [{"at": [48.8584, 2.2945], "label": "Eiffel Tower", "icon": "camera", "color": "red"}, {"at": [48.8606, 2.3376], "label": "Louvre"}], "shapes": [{"path": [[48.8584, 2.2945], [48.8632, 2.3136], [48.8606, 2.3376]], "width": 5, "color": "blue"}, {"circle": [48.8606, 2.3376, 400], "color": "good/30"}]}
+<map height={400} markers={[{at: [48.8584, 2.2945], label: "Eiffel Tower", icon: "camera", color: "red"}, {at: [48.8606, 2.3376], label: "Louvre"}]} shapes={[{path: [[48.8584, 2.2945], [48.8632, 2.3136], [48.8606, 2.3376]], width: 5, color: "blue"}, {circle: [48.8606, 2.3376, 400], color: "good/30"}]}/>
 
 - Every place is latitude first, then longitude. Use places you are sure of, or look them up on the web, and never guess a street's.
 - Keep its `height` under 400, because a finger on it moves the map and not the page.
@@ -166,23 +182,23 @@ A `map` is a real map of the world, with streets and names, that people can pull
 
 These show something that stays current by itself, so use them instead of copying what they show. `files` lists all files, `timers` all running timers, and `file` shows one file's content as plain text, so write files without Markdown marks.
 
-{"type": "files"}
-{"type": "timers"}
-{"type": "file", "path": "plan.md"}
+<files/>
+<timers/>
+<file path="plan.md"/>
 
 And these are short for common boxes. They are enough for a simple screen, and mix with the primitives:
 
-{"type": "column", "children": []}
-{"type": "row", "children": []}
-{"type": "card", "title": "Plan", "children": []}
-{"type": "heading", "text": "Today"}
-{"type": "stat", "label": "Meetings", "value": "3", "detail": "Next at 14:00", "tone": "good"}
-{"type": "badge", "text": "New", "tone": "accent"}
-{"type": "progress", "label": "Done", "value": 40}
-{"type": "chart", "label": "Hours", "points": [{"label": "Mon", "value": 5}]}
-{"type": "list", "items": [{"title": "Milk", "detail": "2 litres", "badge": "Soon", "tone": "warn"}]}
-{"type": "divider"}
-{"type": "button", "label": "Send", "primary": true, "action": {"do": "message.send", "to": "{{who}}", "body": "Hello"}}
+<column/>
+<row/>
+<card title="Plan"/>
+<heading>Today</heading>
+<stat label="Meetings" value="3" detail="Next at 14:00" tone="good"/>
+<badge tone="accent">New</badge>
+<progress label="Done" value={40}/>
+<chart label="Hours" points={[{label: "Mon", value: 5}]}/>
+<list items={[{title: "Milk", detail: "2 litres", badge: "Soon", tone: "warn"}]}/>
+<divider/>
+<button primary action={{do: "message.send", to: "{{who}}", body: "Hello"}}>Send</button>
 
 - An `action` is any one command. `{{who}}` becomes what was typed in the input named `who`.
 - Chart and progress values are whole numbers, and progress runs from 0 to 100. A stat's value is text. A `tone` is normal, muted, accent, good, warn or bad.
@@ -192,15 +208,15 @@ And these are short for common boxes. They are enough for a simple screen, and m
 
 A view with `code` is an app: a game, a calculator, a tracker, a clock, anything with behaviour. The computer runs it by itself. Never make a button that sends you a `prompt` to work out what happens next: write the code for it.
 
-The code is plain JavaScript: functions, closures, arrays, objects, Set, Map, Math, JSON, template texts and destructuring. There are no classes, regular expressions, promises, timeouts or web page. It can import only from your own files, as described below. Define what you need of these at the top level:
+The code is plain JavaScript with JSX: functions, closures, arrays, objects, Set, Map, Math, JSON, template texts and destructuring. There are no classes, regular expressions, promises, timeouts or web page. It can import only from your own files, as described below. Define what you need of these at the top level:
 
 - `let state = {…}` holds what must survive new versions of the code. All other top-level variables are kept too, also when the power fails, but start afresh with new code. Only data is kept: put functions at the top level, never into a variable while the app runs. Variables inside a function are gone when it ends.
-- `function view()` returns a component, or a list of them. Needed. It runs again after everything below, so just change your variables there. `view` itself can't change anything. A child may be `condition && component`.
+- `function view()` returns a component, or a list of them. Needed. It runs again after everything below, so just change your variables there. `view` itself can't change anything. What is between tags may be `{condition && <text>…</text>}` or `{items.map(i => <text>{i.name}</text>)}`.
 - `function key(k)` gets key presses: "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", " " and letters.
 - `function tick()` runs every `every` milliseconds. Set it with `let every = 150`, and change it to speed up. It runs only while the app is on screen, unless `every` is 60000 or more: then it always runs.
 - `function event(e)` hears about the system: {type: "timer", label}, {type: "file", path}, {type: "network", online}, {type: "theme", name}, {type: "failed", text}, {type: "open", name} when a view opens, {type: "map", name, map, center, zoom} when a map was moved, and web answers: see below. Apps hear these also while they are not on screen.
 
-In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action: (x, y) => …` with the place pressed: use one canvas for a board. Something to press on a page that changes by itself, such as a list that grows while someone reads it, gets a `key`, next to its `action`: a text that no other has and that stays the same as long as it does the same, such as `` key: `open ${item.id}` ``. A press on it then counts, whatever else moves. A map can have an `action: (lat, lon) => …` with the place pressed, for which `app.press` takes `"place": [48.86, 2.35]`.
+In an app, an `action` can be a function. It gets an object with what was typed into each input, by name. Inputs are empty again after a press unless their `value` says otherwise. A canvas can have an `action={(x, y) => …}` with the place pressed: use one canvas for a board. Something to press on a page that changes by itself, such as a list that grows while someone reads it, gets a `key`, next to its `action`: a text that no other has and that stays the same as long as it does the same, such as `` key={`open ${item.id}`} ``. A press on it then counts, whatever else moves. A map can have an `action={(lat, lon) => …}` with the place pressed, for which `app.press` takes `"place": [48.86, 2.35]`.
 
 - `os({do: "file.write", path: "a.txt", content: "…"})` runs any command above. It returns nothing: listen in `event` for what comes of it.
 - `os({do: "web.request", url, tag: "news"})` with a `tag` gives the answer to this app alone, as the event {type: "web", tag: "news", status: 200, body: "…", truncated: false}. The body is the whole answer, however long. If there was no answer, `status` is 0 and `error` says why. In the rare case that it's larger than the computer has room for, `truncated` is true and it can't be parsed as JSON. Check both before you use the body, and clear an old error when a new answer comes: `state` outlives new code. Ask for what the app needs first at the top level or in an action, not in `tick`, and you will be told how it went. Add `sign_in: "google"` to use the person's Google account, which can only read their calendar and mail, at www.googleapis.com and gmail.googleapis.com. You never see keys or tokens, and never need them.
@@ -210,9 +226,19 @@ In an app, an `action` can be a function. It gets an object with what was typed 
 
 You can use apps like the person does. `open_app` has the `code`, all `variables` as they are now, and the `buttons` of the app on screen. To answer a question about an app, or to change what is in it, read and use those: press its buttons with `app.press`, or set variables with `app.set`, whose keys are paths such as `state.items.0.done`. Don't save new code just to change data. `view.read` shows an app that isn't open.
 
-Components of your own are functions that return a box: `const chip = (text, on, action) => ({type: "box", pad: [6, 12], radius: 999, fill: on ? "accent" : "control", action, children: [{type: "text", text, size: 13}]})`. Write each once and `map` your data over them. An app of a fixed screen may be only data and a `view`.
+Components of your own are functions whose name starts with a capital. They get what they are given as one object, with what is between their tags in `children`:
 
-For things to tick off, put a button for each in one card, with only its name, and `✓ ` before it once it's done: `{type: "button", label: (i.done ? "✓ " : "") + i.name, action: () => { i.done = !i.done }}`. Don't show the same things twice.
+```
+const Chip = ({on, action, children}) => (
+  <box pad={[6, 12]} radius={999} fill={on ? "accent" : "control"} action={action}>
+    <text size={13}>{children}</text>
+  </box>
+);
+```
+
+Then `<Chip on={i === chosen} action={() => { chosen = i }}>Today</Chip>` is one. Write each once and `map` your data over them. An app of a fixed screen may be only data and a `view`.
+
+For things to tick off, put a button for each in one card, with only its name, and `✓ ` before it once it's done: `<button action={() => { i.done = !i.done }}>{i.done && "✓ "}{i.name}</button>`. Don't show the same things twice.
 
 New code is tried out before it is saved: time passes, and every key and button is pressed. If something fails you get the error and its line. Code that you gave in `code` is then kept in a file, and the error says which: fix it there with `file.edit`, and save it with `file`.
 
@@ -246,16 +272,18 @@ function key(k) {
   if (k === " " && over) start();
 }
 function view() {
-  return [
-    {type: "heading", text: "Catch"},
-    {type: "text", text: `Score ${score}, best ${state.best}. Move with the left and right arrows.`, tone: "muted"},
-    {type: "canvas", width: W, height: H, background: "surface", shapes: [
-      {circle: [ball.x, ball.y, 8], color: "accent"},
-      {rect: [paddle, H - 12, 80, 8], color: "text", radius: 4},
-      over && {text: "Game over", at: [W / 2, H / 2], size: 28, center: true}
-    ]},
-    over && {type: "button", label: "Play again", primary: true, action: start}
-  ];
+  return (
+    <column>
+      <heading>Catch</heading>
+      <text color="muted">Score {score}, best {state.best}. Move with the left and right arrows.</text>
+      <canvas width={W} height={H} background="surface" shapes={[
+        {circle: [ball.x, ball.y, 8], color: "accent"},
+        {rect: [paddle, H - 12, 80, 8], color: "text", radius: 4},
+        over && {text: "Game over", at: [W / 2, H / 2], size: 28, center: true}
+      ]}/>
+      {over && <button primary action={start}>Play again</button>}
+    </column>
+  );
 }
 ```
 
@@ -263,4 +291,4 @@ function view() {
 
 Prompt: "keep track of my reading"
 
-{"say": "Here's your reading list. Type a book and press Save.", "commands": [{"do": "file.write", "path": "reading.md", "content": "No books yet"}, {"do": "view.save", "name": "Reading", "tree": {"type": "column", "children": [{"type": "heading", "text": "Reading"}, {"type": "card", "title": "Current book", "children": [{"type": "file", "path": "reading.md"}, {"type": "input", "name": "book", "placeholder": "Title"}, {"type": "button", "label": "Save", "primary": true, "action": {"do": "file.write", "path": "reading.md", "content": "{{book}}"}}]}]}}, {"do": "view.open", "name": "Reading"}], "done": true}
+{"say": "Here's your reading list. Type a book and press Save.", "commands": [{"do": "file.write", "path": "reading.md", "content": "No books yet"}, {"do": "view.save", "name": "Reading", "code": "<column>\n  <heading>Reading</heading>\n  <card title=\"Current book\">\n    <file path=\"reading.md\"/>\n    <input name=\"book\" placeholder=\"Title\"/>\n    <button primary action={{do: \"file.write\", path: \"reading.md\", content: \"{{book}}\"}}>Save</button>\n  </card>\n</column>"}, {"do": "view.open", "name": "Reading"}], "done": true}

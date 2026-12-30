@@ -3,8 +3,9 @@
 use fos_json::{json, Value};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
-/// The cheapest one that passed everything in `./os eval`, five times over, in December 2026.
-pub const DEFAULT: &str = "meta/muse-ember-1.1@minimal";
+/// Of 12 cheap ones in December 2026, none was as good and faster. With less thought it's as good at
+/// everyday requests, but the screens that it designs look plainer.
+pub const DEFAULT: &str = "meta/muse-ember-1.1@low";
 /// Shorter than the machine waits in silence, so it hears why a call failed.
 const TIMEOUT: Duration = Duration::from_secs(55);
 

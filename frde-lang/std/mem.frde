@@ -76,11 +76,23 @@ pub(crate) unsafe fn fill_same<T>(p: *mut T, v: &T, n: usize) {
     let mut k = 1;
     while same && k < size { same = *b.add(k) == *b; k += 1; }
     if same { return i::fill_bytes(p, *b, n) }
-    if n < 8 { let mut k = 0; while k < n { i::copy_apart(v as *const T, p.add(k), 1); k += 1; } return }
-    // What is there already is copied to what comes after it, twice as much each time.
-    i::copy_apart(v as *const T, p, 1);
-    let most = (4096 / size).max(1);
     let mut done = 1;
+    if size <= 8 && 8 % size == 0 && n * size >= 64 {
+        // Such as a colour: sixteen bytes at a time to begin with, and the last ones over some that are there already.
+        let mut w = 0u64;
+        let mut k = 0;
+        while k < 8 { i::copy_apart(b, (&mut w as *mut u64 as *mut u8).add(k), size); k += size; }
+        let (to, all) = (p as *mut u8, (n * size).min(256));
+        let mut o = 0;
+        while o < all - 16 { i::write(to.add(o) as *mut [u64; 2], [w, w]); o += 16; }
+        i::write(to.add(all - 16) as *mut [u64; 2], [w, w]);
+        done = all / size;
+    } else {
+        if n < 8 { let mut k = 0; while k < n { i::copy_apart(v as *const T, p.add(k), 1); k += 1; } return }
+        i::copy_apart(v as *const T, p, 1);
+    }
+    // What is there already is copied to what comes after it, twice as much each time.
+    let most = (4096 / size).max(1);
     while done < n {
         let more = done.min(n - done).min(most);
         i::copy_apart(p as *const T, p.add(done), more);

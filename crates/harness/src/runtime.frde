@@ -5,7 +5,7 @@ use crate::{
     past::{self, Hit, Loaded, Past},
     system::{system_app, HOME, SYSTEM},
     state::{
-        about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, Changed, Effect, EffectState,
+        about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_KEPT,
     },
     quoted::Quoted,
@@ -135,7 +135,7 @@ const MAX_RUNS: u32 = 32;
 /// what it's from.
 struct Learned {
     /// The code and the start that it's for.
-    code: String,
+    code: Code,
     born: u64,
     /// It compiled, or `None` to save memory or if that failed.
     program: Option<Rc<Program>>,
@@ -502,7 +502,7 @@ impl<D: BlockDevice> Runtime<D> {
         for name in &views {
             match then.views.get(name) {
                 Some(v) => {
-                    let (tree, code, vars, source, was) = (v.tree.clone(), v.code.clone(), v.vars.clone(), v.source.clone(), v.was.clone());
+                    let (tree, code, vars, source, was) = (v.tree.clone(), v.code.to_string(), v.vars.clone(), v.source.clone(), v.was.clone());
                     self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source, was })
                 }
                 None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
@@ -1073,7 +1073,7 @@ impl<D: BlockDevice> Runtime<D> {
             if alone && gave > 0 && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| view_size(&v.code, fos_app::size(n))).saturating_sub(self.state.kept_view(name));
+            let grown = did.vars.as_ref().map_or(0, |n| view_size(v.code.size(), fos_app::size(n))).saturating_sub(self.state.kept_view(name));
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -1314,7 +1314,7 @@ impl<D: BlockDevice> Runtime<D> {
                     Some(tree) if code.is_none() && file.is_none() => tree,
                     None if code.is_some() || file.is_some() => {
                         let code = &self.code(&beside(name), code, file)?;
-                        self.room(old, view_size(code, 0))?;
+                        self.room(old, view_size(written(code), 0))?;
                         let command = |c: &Value| parse_command(c).map(|_| ());
                         return fos_app::try_out(code, &Value::Null, &self.host(), &command)
                             .map_err(|e| format!("the app was tried out and doesn't work yet: {e}"));
@@ -1322,7 +1322,7 @@ impl<D: BlockDevice> Runtime<D> {
                     _ => return Err("a view needs either a tree or code".into()),
                 };
                 let size = fos_json::to_string(tree).len();
-                self.room(old, view_size("", size))?;
+                self.room(old, view_size(0, size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -1560,7 +1560,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let there = name.and_then(|n| self.state.views.get(&n));
                 let saved = there.map_or(Value::Null, |v| v.vars["state"].clone());
                 let code = match there {
-                    Some(v) if code.is_none() && file.is_none() => Ok(v.code.clone()),
+                    Some(v) if code.is_none() && file.is_none() => Ok(v.code.to_string()),
                     _ => self.code(&folder, &code, &file),
                 };
                 let tried = code.and_then(|code| tools::try_app(&self.host(), &code, &saved, &inputs));
@@ -1624,7 +1624,7 @@ impl<D: BlockDevice> Runtime<D> {
                 match begun {
                     Ok((vars, did)) => {
                         let was = self.state.kept_view(&name);
-                        if let Err(why) = self.room(was, view_size(&code, fos_app::size(&vars))) {
+                        if let Err(why) = self.room(was, view_size(written(&code), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         let tree = fos_ui::Node::Column { children: Vec::new() };
@@ -1668,7 +1668,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = self.host();
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(self.state.kept_view(&name), view_size(&v.code, fos_app::size(&vars))) {
+                        if let Err(why) = self.room(self.state.kept_view(&name), view_size(v.code.size(), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });

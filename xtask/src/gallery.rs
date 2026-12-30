@@ -40,7 +40,9 @@ const SHORT: (&str, &str) = ("And these are short for common boxes.", "- An `act
 fn ready_made(answer: &str) -> Option<&'static str> {
     let tight: String = answer.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '"' | '\'')).collect();
     ["card", "heading", "stat", "badge", "progress", "chart", "list", "divider", "button"].into_iter().find(|t| {
+        // As a tag, or as the data that it stands for.
         tight.match_indices(&format!("type:{t}")).any(|(i, m)| tight[i + m.len()..].starts_with([',', '}']))
+            || answer.match_indices(&format!("<{t}")).any(|(i, m)| answer[i + m.len()..].starts_with([' ', '>', '/', '\\']))
     })
 }
 
@@ -72,7 +74,7 @@ fn make(model: &Model, id: &'static str, asked: &'static str) -> Result<Made, St
         for s in rt.pump(now).unwrap() {
             let result = match &s.kind {
                 EffectKind::Model { .. } => {
-                    let results = s.request["results"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    let results = s.request["results"].as_array().into_iter().flatten().filter_map(|r| r["result"].as_str());
                     let refused: Vec<String> = results.filter(|r| r.contains("rejected")).map(|r| r.chars().take(400).collect()).collect();
                     made.refused.extend(refused.into_iter().filter(|r| !made.refused.contains(r)).collect::<Vec<_>>());
                     made.steps += 1;
@@ -165,7 +167,7 @@ pub fn run(args: &[String]) {
         let (from, to) = (m.instructions.find(SHORT.0).unwrap(), m.instructions.find(SHORT.1).unwrap());
         m.instructions.replace_range(from..to, "");
         // Nor do the examples further on show them.
-        for (old, new) in [("{type: \"heading\",", "{type: \"text\", size: 20,"), ("{type: \"button\", label:", "{type: \"text\", pad: [8, 14], radius: 11, fill: \"control\", text:"), ("put a button for each in one card", "put a box to press for each in one box")] {
+        for (old, new) in [("<heading>", "<text size={20}>"), ("</heading>", "</text>"), ("<button", "<text pad={[8, 14]} radius={11} fill=\"control\""), ("</button>", "</text>"), ("put a button for each in one card", "put a box to press for each in one box")] {
             m.instructions = m.instructions.replace(old, new);
         }
         m
