@@ -32,6 +32,8 @@ pub enum Has {
 /// What is known of a closure from the outside.
 pub struct Closure {
     pub at: Span,
+    /// The body that it's in. With a macro, many can be at the same place.
+    pub of: Option<frde_lives::Whole>,
     pub sig: OnceLock<(Tys, Ty)>,
     pub kind: OnceLock<Fns>,
     /// The types of what it holds.

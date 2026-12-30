@@ -283,12 +283,12 @@ impl Prover<'_> {
             Op::Bin(Bin::RemU, x, y) => (0, (self.range(y, false, at, deep - 1).1 - 1).max(0).min(self.range(x, false, at, deep - 1).1)),
             Op::Bin(b @ (Bin::Add | Bin::Sub | Bin::Mul), x, y) => {
                 let (x, y) = (self.range(x, signed, at, deep - 1), self.range(y, signed, at, deep - 1));
-                let r = spread(b, x, y);
+                let r = outcomes(b, x, y);
                 if r.0 >= all.0 && r.1 <= all.1 { r } else { all }
             }
             Op::Over(b, s, x, y, _) if s == signed => {
                 let (x, y) = (self.range(x, signed, at, deep - 1), self.range(y, signed, at, deep - 1));
-                let r = spread(b, x, y);
+                let r = outcomes(b, x, y);
                 (r.0.max(all.0), r.1.min(all.1))
             }
             Op::Conv(Conv::Zero, x) if self.f.t(x) != t => self.range(x, false, at, deep - 1),
@@ -676,7 +676,7 @@ impl Prover<'_> {
         let (low, high) = limits(t, signed);
         self.left = 160;
         let (rx, ry) = (self.range(x, signed, at, 6), self.range(y, signed, at, 6));
-        let r = spread(b, rx, ry);
+        let r = outcomes(b, rx, ry);
         if r.0 >= low && r.1 <= high {
             return true;
         }
@@ -686,7 +686,7 @@ impl Prover<'_> {
         }
         // Two numbers times each other: from the most that each can be.
         let (rx, ry) = (self.most(x, rx, at), self.most(y, ry, at));
-        let r = spread(b, rx, ry);
+        let r = outcomes(b, rx, ry);
         r.0 >= low && r.1 <= high
     }
     /// A better limit for a number that isn't below zero, from the tests before.

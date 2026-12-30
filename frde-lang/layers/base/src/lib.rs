@@ -292,6 +292,12 @@ pub fn add_file(path: &str, text: String) -> &'static File {
     FILES.write().unwrap().push(f);
     f
 }
+/// All of them, by where they start.
+pub fn files() -> Vec<&'static File> {
+    let mut l = FILES.read().unwrap().clone();
+    l.sort_by_key(|f| f.start);
+    l
+}
 pub fn file_of(s: Span) -> Option<&'static File> {
     let files = FILES.read().unwrap();
     files.iter().find(|f| f.start <= s.0 && s.0 <= f.start + f.text.len() as u32 + 1).copied()
