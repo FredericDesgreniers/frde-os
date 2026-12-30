@@ -385,16 +385,10 @@ fn build(f: &mut Func, p: &Plan, from: B) {
 
     e.b = rest;
     let mut args = vec![];
-    let mut short = NONE;
     for (v, from) in params.iter().zip(first) {
         let Goes::By(by) = p.goes[v] else { unreachable!() };
-        let mut n = times;
-        if by != 0 && e.f.t(*v) == T::I32 {
-            if short == NONE {
-                short = e.op(Op::Conv(Conv::Cut, times), T::I32);
-            }
-            n = short;
-        }
+        let t = e.f.t(*v);
+        let n = if by == 0 || t == T::I64 { times } else { e.op(Op::Conv(Conv::Cut, times), t) };
         args.push(match by {
             0 => from,
             1 => e.bin(Bin::Add, from, n),

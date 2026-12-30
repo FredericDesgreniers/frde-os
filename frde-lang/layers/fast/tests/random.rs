@@ -1006,6 +1006,9 @@ fn rows(seed: u64) -> (bool, bool) {
         // Sometimes it isn't the next one.
         args.push(if d.chance(10) { from } else { next });
     }
+    // One of another size, which only matters afterwards.
+    let tiny = d.chance(15).then(|| f.int(T::I8, 120));
+    args.extend(tiny);
     let entry = To { b: head as B, args: args.clone() };
     f.blocks[start].end = End::Goto(entry.clone());
     if d.chance(20) {
@@ -1019,6 +1022,7 @@ fn rows(seed: u64) -> (bool, bool) {
     let i = param(&mut f, head, t);
     let (p, q) = (param(&mut f, head, T::I64), param(&mut f, head, T::I64));
     let next = ahead.then(|| param(&mut f, head, T::I64));
+    let tiny = tiny.map(|_| param(&mut f, head, T::I8));
     let by_number = t == T::I64 && up && d.chance(40);
     let place = |f: &mut Func, b: usize, base: V| if by_number {
         let two = f.int(T::I64, 2);
@@ -1095,6 +1099,10 @@ fn rows(seed: u64) -> (bool, bool) {
         Some(n) => { let m = on(&mut f, n); back.extend([n, m]) }
         None => back.push(on(&mut f, q)),
     }
+    if let Some(v) = tiny {
+        let some = f.int(T::I8, d.below(2) as i64);
+        back.push(put(&mut f, here, Op::Bin(Bin::Add, v, some), T::I8));
+    }
     // It ends when it has come as far as this, said in any way.
     let (sort, leaves) = match (d.below(4), up) {
         (0, _) => (Cc::Eq, true),
@@ -1109,6 +1117,13 @@ fn rows(seed: u64) -> (bool, bool) {
     let (again, out) = (To { b: head as B, args: back }, To { b: end as B, args: vec![p, last] });
     let (x, y) = (param(&mut f, end, T::I64), param(&mut f, end, T::I32));
     f.blocks[here].end = if leaves { End::If(c, out, again) } else { End::If(c, again, out) };
+    let x = match tiny {
+        Some(v) => {
+            let v = put(&mut f, end, Op::Conv(Conv::Zero, v), T::I64);
+            put(&mut f, end, Op::Bin(Bin::Xor, x, v), T::I64)
+        }
+        None => x,
+    };
     f.blocks[end].end = End::Return(vec![x, y]);
     sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
 
