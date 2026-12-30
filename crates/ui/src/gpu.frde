@@ -294,3 +294,26 @@ impl Drop for Texture {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn what_is_in_a_full_sheet_is_drawn_before_others_take_its_place() {
+        let (gpu, all) = (Gpu::new(), Rect::new(0, 0, SHEET_SIDE, SHEET_SIDE));
+        let coverage = vec![255; (SHEET_SIDE * SHEET_SIDE) as usize];
+        let (one, other) = (Cell::default(), Cell::default());
+        for spot in [&one, &one, &other, &one] {
+            gpu.stamp(0, all, all, &coverage, Some(spot), (0, 256, false));
+        }
+        let (mask, draw) = (7, 5);
+        gpu.work(|list| {
+            let orders: Vec<i32> = (0..3).flat_map(|n| [n * (mask + draw), n * (mask + draw) + mask]).map(|at| list.orders[at]).collect();
+            assert_eq!(orders, [order::MASK, order::DRAW].repeat(3));
+            let quads: Vec<i32> = (0..3).map(|n| list.orders[n * (mask + draw) + mask + 4]).collect();
+            assert_eq!(quads, [2, 1, 1]);
+        });
+    }
+}
