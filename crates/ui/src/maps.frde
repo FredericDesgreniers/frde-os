@@ -1,57 +1,49 @@
-//! Drawing maps. The ground of each is kept as a picture: while someone pulls it
-//! along, only the strip that comes into sight is drawn, and no more is kept of it than
-//! fits on the screen, however large a view makes its map. Names go on top of what is put
-//! on the map, and each looks for a place where it covers no other.
-use crate::{canvas::{Canvas, Mask}, draw::sin_cos_times_4096, gpu::{kind, Gpu, Texture}, ink::{Batches, Ink, FINE, MOST_WORK}, theme::{MapLook, NameOf}, Font, Fonts, Rect, Style};
+use crate::{canvas::{Canvas, Mask}, draw::sin_cos_times_4096, gpu::{how, kind, Gpu, Texture, LAYER_OF_A_SHAPE}, ink::{Batches, Ink, PARTS_OF_A_PIXEL, MOST_WORK}, theme::{MapLook, NameOf}, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
-/// Names that were drawn, so that they needn't be again. A full map has about a hundred.
-const SPRITES: usize = 700;
-/// How many bytes they take together. All on a large screen take less.
-const SPRITE_ROOM: usize = 16 << 20;
-/// No map needs more names, and no more are looked at to find them.
-const NAMES: usize = 160;
-const TRIED: usize = 3000;
-/// How much work all tiles of all maps on a page may take together each time it's drawn, as `Ink` counts it. A large screen full
-/// of the densest city takes less than half in pixels, and two thirds with a graphics processor, for which this is at most 85 MB.
-const PICTURE_WORK: u32 = 64_000_000;
-/// What looking at a part of a tile counts for.
-const EACH_PART: u32 = 4;
-/// Between two names.
-const APART: i32 = 5;
+const MOST_NAMES_DRAWN_ALREADY: usize = 700;
+const MOST_BYTES_OF_NAMES: usize = 16 << 20;
+const MOST_NAMES_ON_A_MAP: usize = 160;
+const MOST_NAMES_LOOKED_AT: usize = 3000;
+// WHY: a large screen full of the densest city takes less than half in pixels, and two thirds with a graphics processor, where this is at most 85 MB.
+const WORK_FOR_ALL_MAPS: u32 = 64_000_000;
+const WORK_TO_LOOK_AT_A_PART: u32 = 4;
+const BETWEEN_NAMES: i32 = 5;
+const BETWEEN_THE_SAME_NAME_OF_A_STREET: f64 = 420.0;
+const PICTURES_AS_LARGE_AS_THE_SCREEN: i64 = 2;
 
-/// Where someone moved a map to, and whether it stays there for now.
+mod step {
+    pub const AREAS: u16 = 0;
+    pub const WATER: u16 = 100;
+    pub const EDGES_OF_ROADS: u16 = 200;
+    pub const ROADS_AND_RAILS: u16 = 300;
+    pub const BORDERS: u16 = 400;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Moved {
     pub spot: Spot,
     pub still: bool,
 }
 
-/// What a map takes to draw: the tiles that came, and pictures made of them. All of
-/// it is a cache.
 #[derive(Default)]
 pub struct Maps {
     atlas: Atlas,
     sheets: BTreeMap<String, Sheet>,
-    sprites: BTreeMap<(Box<str>, Style, i32, i32), Sprite>,
-    sprite_room: usize,
-    /// Which maps of the page being drawn have a picture. The others are only land.
-    pictured: Vec<String>,
-    /// The maps of the page that was laid out last.
+    names_drawn_already: BTreeMap<(Box<str>, Style, i32, i32), NameDrawn>,
+    bytes_of_names: usize,
+    with_a_picture: Vec<String>,
     shown: Vec<View>,
-    /// Goes up when a map would look different.
     version: u64,
-    seen: u64,
+    version_seen: u64,
 }
 
 impl Maps {
-    /// The next tile to ask for. What comes of it goes to `put`.
     pub fn wanted(&mut self) -> Option<TileId> {
         self.atlas.next(self.shown.iter().flat_map(|v| v.tiles()).map(|t| t.0))
     }
 
-    /// What came for a tile, or `None` if nothing did.
     pub fn put(&mut self, id: TileId, data: Option<&[u8]>) {
         let before = self.is_cut_off();
         if self.atlas.put(id, data) || self.is_cut_off() != before {
@@ -59,129 +51,115 @@ impl Maps {
         }
     }
 
-    /// Let this many milliseconds pass.
     pub fn pass(&mut self, ms: u64) {
         self.atlas.pass(ms);
     }
 
-    /// Whether a map looks different since this was asked last.
     pub fn is_news(&mut self) -> bool {
-        core::mem::replace(&mut self.seen, self.version) != self.version
+        core::mem::replace(&mut self.version_seen, self.version) != self.version
     }
 
-    /// Whether no tiles come for what is shown.
     pub(crate) fn is_cut_off(&self) -> bool {
         self.atlas.is_cut_off(self.shown.iter().flat_map(|v| v.tiles()).map(|t| t.0))
     }
 
-    /// Where the maps are on the page that was laid out last.
     pub fn shown(&self) -> &[View] {
         &self.shown
     }
 
-    /// A page is laid out, which says again what maps it has.
-    pub(crate) fn begin(&mut self) {
+    pub(crate) fn begin_a_page(&mut self) {
         self.shown.clear();
     }
 
-    /// Returns the version of what there is to draw.
-    pub(crate) fn show(&mut self, view: View) -> u64 {
+    pub(crate) fn show_and_get_version(&mut self, view: View) -> u64 {
         self.shown.push(view);
         self.version
     }
 
-    /// A page is drawn, on a screen of this size, with these maps in sight. There is room for two screens,
-    /// which is enough for any page that scrolls up and down. Who comes first stays, or a page
-    /// with too many would draw them all again each time.
-    pub(crate) fn picture<'a>(&mut self, maps: impl Iterator<Item = (&'a str, Rect)>, screen: Rect) {
-        let mut maps = maps.peekable();
+    pub(crate) fn share_the_room<'a>(&mut self, maps_on_the_page: impl Iterator<Item = (&'a str, Rect)>, screen: Rect) {
+        let mut maps = maps_on_the_page.peekable();
         if maps.peek().is_none() {
-            // Something small beside the page, such as a button. The maps on the page stay.
             return;
         }
-        self.pictured.clear();
+        self.with_a_picture.clear();
         let mut sizes = vec![];
-        let mut room = 2 * screen.w as i64 * screen.h as i64;
+        let mut room = PICTURES_AS_LARGE_AS_THE_SCREEN * screen.w as i64 * screen.h as i64;
         for (name, r) in maps {
             let part = in_sight(r, screen);
             let takes = part.w as i64 * part.h as i64;
             if takes <= room {
                 room -= takes;
-                self.pictured.push(name.into());
+                self.with_a_picture.push(name.into());
                 sizes.push((part.w, part.h));
             }
         }
-        // One that has another size now is drawn again anyway. Its old picture goes before any new one is made.
-        self.sheets.retain(|n, s| self.pictured.iter().position(|p| p == n).is_none_or(|i| sizes[i] == (s.w, s.h)));
-        // What was in sight before stays while there is room, for when it comes back.
-        let before = self.sheets.iter().filter(|(n, _)| !self.pictured.contains(n)).map(|(_, s)| s.w as i64 * s.h as i64);
-        if before.sum::<i64>() > room || self.sheets.len() > 8 {
-            self.sheets.retain(|n, _| self.pictured.contains(n));
+        self.sheets.retain(|n, s| self.with_a_picture.iter().position(|p| p == n).is_none_or(|i| sizes[i] == (s.w, s.h)));
+        let out_of_sight = self.sheets.iter().filter(|(n, _)| !self.with_a_picture.contains(n)).map(|(_, s)| s.w as i64 * s.h as i64);
+        if out_of_sight.sum::<i64>() > room || self.sheets.len() > 8 {
+            self.sheets.retain(|n, _| self.with_a_picture.contains(n));
         }
     }
 
-    fn ground(&mut self, name: &str, view: &View, still: bool, c: &mut Canvas, r: Rect, look: &MapLook) {
+    fn draw_ground(&mut self, name: &str, view: &View, still: bool, c: &mut Canvas, r: Rect, look: &MapLook) {
         let scale = c.scale();
         let at = r.times(scale);
         let screen = c.size.times(scale);
         let part = in_sight(at, screen);
-        if !self.pictured.iter().any(|n| n == name) {
+        if !self.with_a_picture.iter().any(|n| n == name) {
             return c.fill(r, look.land);
         }
         let sheet = self.sheets.entry(name.into()).or_default();
-        let old = sheet.world > 0.0 && sheet.is_there(c.gpu.is_some()) && (sheet.w, sheet.h) == (part.w, part.h) && sheet.land == look.land;
-        // While it gets closer, the old picture grows with it. A sharp one follows.
-        if !still && old {
-            sheet.grown(view, c, r, look);
+        let has_an_old_one = sheet.world > 0.0 && sheet.is_there(c.gpu.is_some()) && (sheet.w, sheet.h) == (part.w, part.h) && sheet.land == look.land;
+        if !still && has_an_old_one {
+            sheet.draw_as_it_was_but_closer(view, c, r, look);
             return;
         }
-        sheet.follow(view, part, scale, &mut self.atlas, look, PICTURE_WORK / self.pictured.len() as u32, c.gpu.map(|g| g.0));
+        sheet.follow(view, part, scale, &mut self.atlas, look, WORK_FOR_ALL_MAPS / self.with_a_picture.len() as u32, c.gpu.map(|g| g.0));
         if let Some((gpu, on)) = c.gpu {
             let shape = Rect { x: at.x + part.x, y: at.y + part.y, ..part };
-            return gpu.quad(on, sheet.id(), shape.intersect(&c.clip), shape, [kind::PICTURE, 0, 256, 1, 0, 0, 0, 0]);
+            let (nothing_shows_through, radius) = (1, 0);
+            return gpu.quad(on, sheet.id(), shape.intersect(&c.clip_px), shape, [kind::PICTURE, 0, 256, nothing_shows_through, radius, 0, 0, 0]);
         }
         for y in 0..sheet.h {
             c.copy(at.x + part.x, at.y + part.y + y, &sheet.px[(y * sheet.w) as usize..][..sheet.w as usize]);
         }
     }
 
-    fn names(&mut self, name: &str, view: &View, fonts: &mut Fonts, c: &mut Canvas, r: Rect, look: &MapLook) {
-        if !self.pictured.iter().any(|n| n == name) {
+    fn draw_names(&mut self, name: &str, view: &View, fonts: &mut Fonts, c: &mut Canvas, r: Rect, look: &MapLook) {
+        if !self.with_a_picture.iter().any(|n| n == name) {
             return;
         }
         let key = Some((*view, self.version, c.scale()));
-        let known = self.sheets.get_mut(name).filter(|s| s.named == key).map(|s| core::mem::take(&mut s.names));
+        let known = self.sheets.get_mut(name).filter(|s| s.names_are_for == key).map(|s| core::mem::take(&mut s.names));
         let names = known.unwrap_or_else(|| self.find_names(view, fonts));
         for n in &names {
-            // Most of a very large map is out of sight.
             if !c.shows(&Rect { x: r.x + n.around.x, y: r.y + n.around.y, ..n.around }.inset(-8)) {
                 continue;
             }
             let n_scale = c.scale();
-            if self.sprites.len() > SPRITES || self.sprite_room > SPRITE_ROOM {
-                self.sprites.clear();
-                self.sprite_room = 0;
+            if self.names_drawn_already.len() > MOST_NAMES_DRAWN_ALREADY || self.bytes_of_names > MOST_BYTES_OF_NAMES {
+                self.names_drawn_already.clear();
+                self.bytes_of_names = 0;
             }
-            let sprite = self.sprites.entry((n.text.clone(), n.style, n_scale, n.slant)).or_insert_with(|| {
-                let new = Sprite::new(&n.text, n.style, n.slant, n_scale, fonts);
-                self.sprite_room += new.ink.coverage.len() + new.halo.coverage.len();
+            let drawn = self.names_drawn_already.entry((n.text.clone(), n.style, n_scale, n.slant)).or_insert_with(|| {
+                let new = NameDrawn::new(&n.text, n.style, n.slant, n_scale, fonts);
+                self.bytes_of_names += new.ink.coverage.len() + new.halo.coverage.len();
                 new
             });
             let at = r.times(n_scale);
-            let place = Rect::new(at.x + n.at.0 * n_scale - sprite.w / 2, at.y + n.at.1 * n_scale - sprite.h / 2, sprite.w, sprite.h);
+            let place = Rect::new(at.x + n.middle.0 * n_scale - drawn.w / 2, at.y + n.middle.1 * n_scale - drawn.h / 2, drawn.w, drawn.h);
             if n.dot {
-                let r = Rect::new(r.x + n.on.0 - 3, r.y + n.on.1 - 3, 6, 6);
+                let r = around_a_dot(r.x + n.on.0, r.y + n.on.1);
                 c.panel(r, 3, look.name_halo, look.names.of(NameOf::Place));
             }
-            c.print(&sprite.halo, place, look.name_halo);
-            c.print(&sprite.ink, place, look.names.of(n.color));
+            c.print(&drawn.halo, place, look.name_halo);
+            c.print(&drawn.ink, place, look.names.of(n.color));
         }
         if let Some(sheet) = self.sheets.get_mut(name) {
-            (sheet.names, sheet.named) = (names, key);
+            (sheet.names, sheet.names_are_for) = (names, key);
         }
     }
 
-    /// The names that there is room for, the most important first.
     fn find_names(&mut self, view: &View, fonts: &mut Fonts) -> Vec<Name> {
         let zoom = view.zoom;
         let mut sources: Vec<(TileId, i32)> = view.tiles().into_iter().filter_map(|(id, round)| Some((self.atlas.source(id)?, round))).collect();
@@ -200,64 +178,61 @@ impl Maps {
             };
             let on = |p: (f64, f64)| p.0 > -200.0 && p.1 > -40.0 && p.0 < view.w as f64 + 200.0 && p.1 < view.h as f64 + 40.0;
             for l in &tile.labels {
-                let Some((first, style, color)) = shown(l.mark, l.rank, zoom) else { continue };
+                let Some((first, style, color)) = turn_and_look(l.mark, l.rank, zoom) else { continue };
                 let at = place(l.at.map(|v| v as f64));
                 if on(at) && wanted.takes((first, l.rank)) {
                     let at = (at.0 as i32, at.1 as i32);
                     let dot = matches!(l.mark, Mark::City | Mark::Town) && zoom < 9.0 || matches!(l.mark, Mark::Place | Mark::Peak);
                     let below = if dot { style.line_height() / 2 + 3 } else { 0 };
-                    wanted.add((first, l.rank), Name { text: tile.text(l.name).into(), style, color, on: at, at: (at.0, at.1 + below), slant: 0, dot, room: i32::MAX, around: Rect::default() });
+                    wanted.add((first, l.rank), Name { text: tile.text(l.name).into(), style, color, on: at, middle: (at.0, at.1 + below), slant: 0, dot, longest: i32::MAX, around: Rect::default() });
                 }
             }
             for s in tile.streets.iter().filter(|s| zoom >= named_from(s.kind)) {
                 let (from, to) = (place(s.from.map(|v| v as f64)), place(s.to.map(|v| v as f64)));
                 let (dx, dy) = (to.0 - from.0, to.1 - from.1);
                 let long = fos_map::long(dx, dy);
-                // About what the shortest names need, before measuring any.
-                if long < 6.0 * tile.text(s.name).chars().count() as f64 {
+                let shortest_it_could_be = 6.0 * tile.text(s.name).chars().count() as f64;
+                if long < shortest_it_could_be {
                     continue;
                 }
                 let size = if s.kind >= Way::Secondary { 13 } else { 11 };
-                let style = Style { font: Font::Regular, size, even: false };
-                // A long one says its name again and again, always at the same places.
-                let times = (long / 420.0) as i32 / 2;
+                let style = Style { font: Font::Regular, size, even_digits: false };
+                let times_to_each_side = ((long / BETWEEN_THE_SAME_NAME_OF_A_STREET) as i32 / 2).min(60);
                 let slant = fos_map::slant(dx, dy) / 3 * 3;
-                for i in -times.min(60)..=times.min(60) {
-                    let part = 0.5 + i as f64 * 420.0 / long;
+                for i in -times_to_each_side..=times_to_each_side {
+                    let part = 0.5 + i as f64 * BETWEEN_THE_SAME_NAME_OF_A_STREET / long;
                     let at = (from.0 + dx * part, from.1 + dy * part);
                     let first = (40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8);
                     if on(at) && wanted.takes(first) {
                         let at = (at.0 as i32, at.1 as i32);
-                        wanted.add(first, Name { text: tile.text(s.name).into(), style, color: NameOf::Street, on: at, at, slant, dot: false, room: long as i32, around: Rect::default() });
+                        wanted.add(first, Name { text: tile.text(s.name).into(), style, color: NameOf::Street, on: at, middle: at, slant, dot: false, longest: long as i32, around: Rect::default() });
                     }
                 }
             }
         }
         let mut out: Vec<(Rect, Name)> = vec![];
-        for (_, mut n) in wanted.best() {
-            // A tile can have thousands of names, so only those that come this far are measured.
+        for (_, mut n) in wanted.first_ones() {
             let (w, h) = (fonts.width(n.style, &n.text), n.style.line_height() - 3);
-            if w > n.room || !fonts.can_write(n.style.font, &n.text) {
+            if w > n.longest || !fonts.can_write(n.style.font, &n.text) {
                 continue;
             }
             let (sin, cos) = sin_cos_times_4096(n.slant);
             let around = |a: i32, b: i32| ((a as i64 * cos.abs() + b as i64 * sin.abs()) / 4096) as i32;
             let (w, h) = (around(w, h), around(h, w));
-            let mut r = Rect::new(n.at.0 - w / 2, n.at.1 - h / 2, w, h);
+            let mut r = Rect::new(n.middle.0 - w / 2, n.middle.1 - h / 2, w, h);
             if n.dot {
-                r = r.around(&Rect::new(n.on.0 - 3, n.on.1 - 3, 6, 6));
+                r = r.around(&around_a_dot(n.on.0, n.on.1));
             }
-            if r.intersect(&all).is_empty() || out.iter().any(|(o, _)| !o.intersect(&r.inset(-APART)).is_empty()) {
+            if r.intersect(&all).is_empty() || out.iter().any(|(o, _)| !o.intersect(&r.inset(-BETWEEN_NAMES)).is_empty()) {
                 continue;
             }
-            // The same name close by would only say it twice.
-            let near = |o: &Name| o.text == n.text && (o.at.0 - n.at.0).abs().max((o.at.1 - n.at.1).abs()) < 260;
-            if out.iter().any(|(_, o)| near(o)) {
+            let the_same_close_by = |o: &Name| o.text == n.text && (o.middle.0 - n.middle.0).abs().max((o.middle.1 - n.middle.1).abs()) < 260;
+            if out.iter().any(|(_, o)| the_same_close_by(o)) {
                 continue;
             }
             n.around = r;
             out.push((r, n));
-            if out.len() >= NAMES {
+            if out.len() >= MOST_NAMES_ON_A_MAP {
                 break;
             }
         }
@@ -265,43 +240,44 @@ impl Maps {
     }
 }
 
-/// The names that come first, of as many as there are. A tile can have thousands, and each street says
-/// its name many times.
+fn around_a_dot(x: i32, y: i32) -> Rect {
+    Rect::new(x - 3, y - 3, 6, 6)
+}
+
 #[derive(Default)]
 struct Wanted {
     names: Vec<((u8, u8), Name)>,
-    /// From here on, there are enough that come before.
-    enough: Option<(u8, u8)>,
+    first_that_is_too_late: Option<(u8, u8)>,
 }
 
 impl Wanted {
     fn takes(&self, first: (u8, u8)) -> bool {
-        self.enough.is_none_or(|e| first < e)
+        self.first_that_is_too_late.is_none_or(|e| first < e)
     }
 
     fn add(&mut self, first: (u8, u8), name: Name) {
         self.names.push((first, name));
-        if self.names.len() >= 2 * TRIED {
-            self.cut();
+        if self.names.len() >= 2 * MOST_NAMES_LOOKED_AT {
+            self.keep_the_first();
         }
     }
 
-    fn cut(&mut self) {
+    fn keep_the_first(&mut self) {
         self.names.sort_by_key(|n| n.0);
-        self.names.truncate(TRIED);
-        self.enough = self.names.get(TRIED - 1).map(|n| n.0);
+        self.names.truncate(MOST_NAMES_LOOKED_AT);
+        self.first_that_is_too_late = self.names.get(MOST_NAMES_LOOKED_AT - 1).map(|n| n.0);
     }
 
-    fn best(mut self) -> Vec<((u8, u8), Name)> {
-        self.cut();
+    fn first_ones(mut self) -> Vec<((u8, u8), Name)> {
+        self.keep_the_first();
         self.names
     }
 }
 
-/// How early a name gets its place, and how it's written: in which style, and which of the look's colours.
-fn shown(mark: Mark, rank: u8, zoom: f64) -> Option<(u8, Style, NameOf)> {
-    let regular = |size| Style { font: Font::Regular, size, even: false };
-    let bold = |size| Style { font: Font::Semibold, size, even: false };
+fn turn_and_look(mark: Mark, rank: u8, zoom: f64) -> Option<(u8, Style, NameOf)> {
+    let few_enough_of_a_street = |rank: u8| rank as f64 <= (zoom - 14.8) * 14.0;
+    let regular = |size| Style { font: Font::Regular, size, even_digits: false };
+    let bold = |size| Style { font: Font::Semibold, size, even_digits: false };
     Some(match mark {
         Mark::Country if zoom < 8.0 => (0, bold(if rank <= 2 { 15 } else { 13 }), NameOf::Place),
         Mark::City if zoom < 15.0 => (if zoom < 4.0 { 6 } else { 2 }, bold(if rank <= 4 && zoom > 6.0 { 15 } else { 13 }), NameOf::Place),
@@ -310,20 +286,17 @@ fn shown(mark: Mark, rank: u8, zoom: f64) -> Option<(u8, Style, NameOf)> {
         Mark::Town if zoom >= 7.0 => (8, bold(13), NameOf::Place),
         Mark::Village if zoom >= 10.0 => (12, regular(13), NameOf::Place),
         Mark::Airport if zoom >= 10.0 => (10, regular(11), NameOf::Other),
-        // Without a rank, and there are ponds and fountains among them.
         Mark::Pond if zoom >= 16.0 => (90, regular(11), NameOf::Water),
         Mark::Lake if zoom >= 6.0 => (14, regular(11), NameOf::Water),
         Mark::Suburb if (11.0..17.0).contains(&zoom) => (16, bold(11), NameOf::Street),
         Mark::Peak if zoom >= 11.0 => (18, regular(11), NameOf::Other),
         Mark::Hamlet if zoom >= 13.0 => (20, regular(11), NameOf::Place),
-        // Not everything that has a name at once: a street has hundreds.
-        Mark::Place if zoom >= 15.0 && rank as f64 <= (zoom - 14.8) * 14.0 => (100, regular(11), NameOf::Other),
+        Mark::Place if zoom >= 15.0 && few_enough_of_a_street(rank) => (100, regular(11), NameOf::Other),
         Mark::House if zoom >= 18.0 => (120, regular(11), NameOf::Other),
         _ => return None,
     })
 }
 
-/// How close one has to be to read the name of a street.
 fn named_from(way: Way) -> f64 {
     match way {
         Way::Motorway | Way::Trunk => 11.5,
@@ -339,34 +312,30 @@ struct Name {
     text: Box<str>,
     style: Style,
     color: NameOf,
-    /// What it names, and the middle of its text.
     on: (i32, i32),
-    at: (i32, i32),
+    middle: (i32, i32),
     slant: i32,
     dot: bool,
-    /// How long it can be, and all of where it is on the map.
-    room: i32,
+    longest: i32,
     around: Rect,
 }
 
-/// A name as it's drawn, and what is around it, so that it can be read on anything.
-struct Sprite {
+struct NameDrawn {
     w: i32,
     h: i32,
     ink: Mask,
     halo: Mask,
 }
 
-impl Sprite {
-    fn new(text: &str, style: Style, slant: i32, scale: i32, fonts: &mut Fonts) -> Sprite {
+impl NameDrawn {
+    fn new(text: &str, style: Style, slant: i32, scale: i32, fonts: &mut Fonts) -> NameDrawn {
         let edge = 3;
         let (w, h) = (fonts.width(style, text) + 2 * edge, style.line_height() + 2 * edge);
         let mut px = vec![0; (w * h * scale * scale) as usize];
         Canvas::sharp(&mut px, w, h, (w * scale) as usize, scale).text(fonts, style, edge, edge, 0xffffff, text);
         let (w, h) = (w * scale, h * scale);
         let (w, h, ink) = if slant == 0 { (w, h, px.into_iter().map(|p| p as u8).collect()) } else { turned(&px, w, h, slant) };
-        // As if it was written with a thick pen first.
-        let far = scale + scale / 2;
+        let as_far_as_a_thick_pen = scale + scale / 2;
         let mut halo = vec![0u8; ink.len()];
         for y in 0..h {
             for x in 0..w {
@@ -374,10 +343,10 @@ impl Sprite {
                 if a < 40 {
                     continue;
                 }
-                for dy in -far..=far {
-                    for dx in -far..=far {
+                for dy in -as_far_as_a_thick_pen..=as_far_as_a_thick_pen {
+                    for dx in -as_far_as_a_thick_pen..=as_far_as_a_thick_pen {
                         let (x, y) = (x + dx, y + dy);
-                        if dx * dx + dy * dy <= far * far + 1 && (0..w).contains(&x) && (0..h).contains(&y) {
+                        if dx * dx + dy * dy <= as_far_as_a_thick_pen * as_far_as_a_thick_pen + 1 && (0..w).contains(&x) && (0..h).contains(&y) {
                             let p = &mut halo[(y * w + x) as usize];
                             *p = (*p).max(a.saturating_add(40));
                         }
@@ -385,11 +354,10 @@ impl Sprite {
                 }
             }
         }
-        Sprite { w, h, ink: Mask::new(ink), halo: Mask::new(halo) }
+        NameDrawn { w, h, ink: Mask::new(ink), halo: Mask::new(halo) }
     }
 }
 
-/// This picture turned by so many degrees.
 fn turned(px: &[u32], w: i32, h: i32, slant: i32) -> (i32, i32, Vec<u8>) {
     let (sin, cos) = sin_cos_times_4096(slant);
     let side = |a: i32, b: i32| ((a as i64 * cos.abs() + b as i64 * sin.abs()) / 4096) as i32 + 2;
@@ -398,9 +366,8 @@ fn turned(px: &[u32], w: i32, h: i32, slant: i32) -> (i32, i32, Vec<u8>) {
     let mut out = Vec::with_capacity((nw * nh) as usize);
     for y in 0..nh as i64 {
         for x in 0..nw as i64 {
-            // From the middles, in 1/256 pixel.
-            let (dx, dy) = (2 * x + 1 - nw as i64, 2 * y + 1 - nh as i64);
-            let (fx, fy) = ((dx * cos + dy * sin) / 32 + (w as i64 - 1) * 128, (dy * cos - dx * sin) / 32 + (h as i64 - 1) * 128);
+            let (twice_dx, twice_dy) = (2 * x + 1 - nw as i64, 2 * y + 1 - nh as i64);
+            let (fx, fy) = ((twice_dx * cos + twice_dy * sin) / 32 + (w as i64 - 1) * 128, (twice_dy * cos - twice_dx * sin) / 32 + (h as i64 - 1) * 128);
             let (ix, iy, px, py) = (fx >> 8, fy >> 8, fx & 255, fy & 255);
             let top = at(ix, iy) * (256 - px) + at(ix + 1, iy) * px;
             let foot = at(ix, iy + 1) * (256 - px) + at(ix + 1, iy + 1) * px;
@@ -410,8 +377,6 @@ fn turned(px: &[u32], w: i32, h: i32, slant: i32) -> (i32, i32, Vec<u8>) {
     (nw, nh, out)
 }
 
-/// The part of a map to keep a picture of, in its own pixels: all of it, or as much as the screen
-/// has room for around what is in sight. Its size stays the same while the page scrolls.
 fn in_sight(map: Rect, screen: Rect) -> Rect {
     let part = |from: i32, long: i32, room: i32| {
         let size = long.min(room);
@@ -421,39 +386,31 @@ fn in_sight(map: Rect, screen: Rect) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-/// The picture of a map's ground.
 #[derive(Default)]
 struct Sheet {
-    /// How large the whole world is in it, in pixels, and where its corner is in that.
     world: f64,
-    at: (i64, i64),
+    corner_in_the_world: (i64, i64),
     w: i32,
     h: i32,
     zoom: f64,
-    /// The colour of the land, by which the looks differ.
     land: u32,
-    /// Exactly as many as it has, because their number is what counts as its room.
     px: Box<[u32]>,
-    /// Which tiles it was made from, and what there was for each.
-    from: Vec<((TileId, i32), Option<TileId>)>,
+    made_from: Vec<((TileId, i32), Option<TileId>)>,
     names: Vec<Name>,
-    named: Option<(View, u64, i32)>,
-    /// Where a graphics processor draws it, that has it instead.
+    names_are_for: Option<(View, u64, i32)>,
     texture: Option<Texture>,
 }
 
 impl Sheet {
-    /// Show this now, with as little work as possible.
     fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook, mut work: u32, gpu: Option<&Gpu>) {
         let world = view.world() * scale as f64;
         let (w, h) = (part.w, part.h);
-        // Down to a whole pixel, so that what is there can stay.
-        let corner = |middle: f64, long: i32, from: i32| (middle * world) as i64 - (long * scale) as i64 / 2 + from as i64;
-        let at = (corner(view.x, view.w, part.x), corner(view.y, view.h, part.y));
-        let from: Vec<_> = view.tiles().into_iter().map(|t| (t, atlas.source(t.0))).collect();
+        let corner_on_a_whole_pixel = |middle: f64, long: i32, from: i32| (middle * world) as i64 - (long * scale) as i64 / 2 + from as i64;
+        let corner = (corner_on_a_whole_pixel(view.x, view.w, part.x), corner_on_a_whole_pixel(view.y, view.h, part.y));
+        let made_from: Vec<_> = view.tiles().into_iter().map(|t| (t, atlas.source(t.0))).collect();
         let all = Rect::new(0, 0, w, h);
         let mut stale = vec![];
-        if !self.is_there(gpu.is_some()) || (self.world, self.w, self.h, self.land) != (world, w, h, look.land) || self.at.0.abs_diff(at.0) >= w as u64 || self.at.1.abs_diff(at.1) >= h as u64 {
+        if !self.is_there(gpu.is_some()) || (self.world, self.w, self.h, self.land) != (world, w, h, look.land) || self.corner_in_the_world.0.abs_diff(corner.0) >= w as u64 || self.corner_in_the_world.1.abs_diff(corner.1) >= h as u64 {
             let long = if gpu.is_some() { 0 } else { (w * h) as usize };
             self.texture = gpu.map(|g| g.blank(w, h));
             if self.px.len() == long {
@@ -463,27 +420,26 @@ impl Sheet {
             }
             stale.push(all);
         } else {
-            let (dx, dy) = ((at.0 - self.at.0) as i32, (at.1 - self.at.1) as i32);
+            let (dx, dy) = ((corner.0 - self.corner_in_the_world.0) as i32, (corner.1 - self.corner_in_the_world.1) as i32);
             self.pull(dx, dy, gpu);
             let across = if dx > 0 { Rect::new(w - dx, 0, dx, h) } else { Rect::new(0, 0, -dx, h) };
             let down = if dy > 0 { Rect::new(0, h - dy, w, dy) } else { Rect::new(0, 0, w, -dy) };
             stale.extend([across, down]);
         }
-        let old = core::mem::take(&mut self.from);
-        (self.world, self.at, self.w, self.h, self.zoom, self.land) = (world, at, w, h, view.zoom, look.land);
-        for (t, source) in &from {
+        let old = core::mem::take(&mut self.made_from);
+        (self.world, self.corner_in_the_world, self.w, self.h, self.zoom, self.land) = (world, corner, w, h, view.zoom, look.land);
+        for (t, source) in &made_from {
             if old.iter().any(|(o, had)| o == t && had != source) {
                 let n = (1u32 << t.0.z) as f64;
                 stale.push(self.tile_at(t.0.x as i64 + t.1 as i64 * (1i64 << t.0.z), t.0.y as i64, world / n).intersect(&all));
             }
         }
-        self.from = from;
+        self.made_from = made_from;
         for r in stale.into_iter().filter(|r| !r.is_empty()) {
             self.render(r, view.depth(), scale, atlas, look, &mut work, gpu);
         }
     }
 
-    /// Move what is in the picture.
     fn pull(&mut self, dx: i32, dy: i32, gpu: Option<&Gpu>) {
         if (dx, dy) == (0, 0) {
             return;
@@ -491,7 +447,7 @@ impl Sheet {
         let (w, h) = (self.w, self.h);
         if let Some(gpu) = gpu {
             let (new, there) = (gpu.blank(w, h), Rect::new(-dx, -dy, w, h));
-            gpu.quad(new.id().unwrap_or(0), self.id(), there.intersect(&Rect::new(0, 0, w, h)), there, [kind::COPY, 0, 256, 0, 0, 0, there.x, there.y]);
+            gpu.quad(new.id().unwrap_or(0), self.id(), there.intersect(&Rect::new(0, 0, w, h)), there, [kind::COPY, 0, 256, how::EVEN, 0, 0, there.x, there.y]);
             self.texture = Some(new);
             return;
         }
@@ -504,11 +460,11 @@ impl Sheet {
         }
     }
 
-    /// Where a tile is, down to the pixel, so that neighbours touch and never overlap.
     fn tile_at(&self, x: i64, y: i64, side: f64) -> Rect {
-        let edge = |i: i64, from: i64| ((i as f64 * side + 0.5 * if i < 0 { -1.0 } else { 1.0 }) as i64 - from).clamp(-100_000, 100_000) as i32;
-        let (left, top) = (edge(x, self.at.0), edge(y, self.at.1));
-        Rect::new(left, top, edge(x + 1, self.at.0) - left, edge(y + 1, self.at.1) - top)
+        let edge_that_neighbours_share = |i: i64, from: i64| ((i as f64 * side + 0.5 * if i < 0 { -1.0 } else { 1.0 }) as i64 - from).clamp(-100_000, 100_000) as i32;
+        let (left, right) = (edge_that_neighbours_share(x, self.corner_in_the_world.0), edge_that_neighbours_share(x + 1, self.corner_in_the_world.0));
+        let (top, foot) = (edge_that_neighbours_share(y, self.corner_in_the_world.1), edge_that_neighbours_share(y + 1, self.corner_in_the_world.1));
+        Rect::new(left, top, right - left, foot - top)
     }
 
     fn render(&mut self, r: Rect, depth: u8, scale: i32, atlas: &mut Atlas, look: &MapLook, work: &mut u32, gpu: Option<&Gpu>) {
@@ -516,16 +472,15 @@ impl Sheet {
         let n = 1i64 << depth;
         let side = self.world / n as f64;
         let all = |from: i64, long: i32| (from as f64 / side) as i64 - 1..=((from + long as i64) as f64 / side) as i64 + 1;
-        for y in all(self.at.1 + r.y as i64, r.h) {
-            for x in all(self.at.0 + r.x as i64, r.w) {
+        for y in all(self.corner_in_the_world.1 + r.y as i64, r.h) {
+            for x in all(self.corner_in_the_world.0 + r.x as i64, r.w) {
                 let whole = self.tile_at(x, y, side);
                 let area = whole.intersect(&r);
                 if area.is_empty() {
                     continue;
                 }
-                // In pieces, so that adding up what is covered never takes much memory.
-                let long = if gpu.is_some() { usize::MAX } else { 512 };
-                for area in pieces(area, long) {
+                let longest_piece_to_add_up = if gpu.is_some() { usize::MAX } else { 512 };
+                for area in pieces(area, longest_piece_to_add_up) {
                 let ground = if (0..n).contains(&y) { look.land } else { look.areas[Area::Water as usize] };
                 if let Some(gpu) = gpu {
                     gpu.quad(self.id(), 0, area, area, [kind::ROUNDED, ground as i32, 256, 0, ground as i32, 256, 0, 0]);
@@ -539,36 +494,35 @@ impl Sheet {
                 }
                 let id = TileId { z: depth, x: x.rem_euclid(n) as u32, y: y as u32 };
                 let Some((source, tile)) = atlas.best(id) else { continue };
-                // Where the tile that this comes from begins, and how large it is.
                 let up = depth - source.z;
-                let long = side * (1u32 << up) as f64;
-                let (sx, sy) = ((x >> up) as f64 * long, (y >> up) as f64 * long);
-                let corner = |s: f64, at: i64, area: i32| (s * FINE as f64) as i64 - (at + area as i64) * FINE;
+                let source_side = side * (1u32 << up) as f64;
+                let source_corner = ((x >> up) as f64 * source_side, (y >> up) as f64 * source_side);
+                let corner = |s: f64, at: i64, area: i32| (s * PARTS_OF_A_PIXEL as f64) as i64 - (at + area as i64) * PARTS_OF_A_PIXEL;
                 let to = Drawn {
-                    from: (corner(sx, self.at.0, area.x), corner(sy, self.at.1, area.y)),
-                    size: (long / SIDE as f64 * (FINE << 20) as f64) as i64,
+                    corner: (corner(source_corner.0, self.corner_in_the_world.0, area.x), corner(source_corner.1, self.corner_in_the_world.1, area.y)),
+                    unit_in_millionths: (source_side / SIDE as f64 * (PARTS_OF_A_PIXEL << 20) as f64) as i64,
                     w: area.w,
                     h: area.h,
                     zoom: self.zoom,
                     scale: scale as f64,
                 };
-                // The shapes of the densest streets there are count for more than their pixels do.
+                // WHY: the shapes of the densest streets there are count for more than their pixels do.
                 let most = if gpu.is_some() { 2 * MOST_WORK } else { MOST_WORK }.min(*work);
                 if most == 0 {
                     continue;
                 }
                 let (w, h) = (area.w as usize, area.h as usize);
                 let left = if gpu.is_some() {
-                    let mut ink = Ink::shapes(w, h, (area.x - r.x, area.y - r.y), most);
+                    let mut ink = Ink::for_a_gpu(w, h, (area.x - r.x, area.y - r.y), most);
                     to.tile(tile, &mut ink, look, &mut |ink, step, color, strong| {
-                        let new = ink.taken();
+                        let new = ink.take_shapes();
                         if !new.is_empty() { layers.entry(step).or_insert_with(|| (color, strong, Vec::new())).2.extend(new) }
                     });
-                    ink.work
+                    ink.work_left
                 } else {
                     let (mut ink, start, stride) = (Ink::new(w, h, most), (area.y * self.w + area.x) as usize, self.w as usize);
-                    to.tile(tile, &mut ink, look, &mut |ink, _, color, strong| ink.dry(color, strong, &mut self.px[start..], stride));
-                    ink.work
+                    to.tile(tile, &mut ink, look, &mut |ink, _, color, strong| ink.colour_in_and_begin_again(color, strong, &mut self.px[start..], stride));
+                    ink.work_left
                 };
                 *work -= most - left;
                 }
@@ -576,50 +530,45 @@ impl Sheet {
         }
         let Some(gpu) = gpu else { return };
         let mut layers: Vec<_> = layers.into_values().collect();
-        gpu.expect(layers.iter().flat_map(|layer| &layer.2).map(Vec::len).sum());
-        // All tiles at once, because each time it begins to draw on something else takes long.
+        gpu.reserve_for_shapes(layers.iter().flat_map(|layer| &layer.2).map(Vec::len).sum());
+        // WHY: all tiles at once, because each time it begins to draw on something else takes long.
         for four in layers.chunks_mut(4) {
-            // Each goes once it's in the list, because there can be many.
             let shapes = four.iter_mut().enumerate().flat_map(|(i, layer)| core::mem::take(&mut layer.2).into_iter().flatten().map(move |mut s| {
-                s[12] = i as i32;
+                s[LAYER_OF_A_SHAPE] = i as i32;
                 s
             }));
             let covered = gpu.cover(r.w, r.h, shapes);
             let mut look = [kind::INK, 0, 0, 0, 0, 0, 0, 0];
             look[1..].iter_mut().zip(four).for_each(|(to, (color, strong, _))| *to = (*color & 0xff_ffff | (*strong).min(255) << 24) as i32);
             gpu.quad(self.id(), covered.id().unwrap_or(0), r, r, look);
-            covered.done();
+            covered.free_within_this_list();
         }
     }
 
-    /// Whether there is a picture, where it's drawn now.
     fn is_there(&self, gpu: bool) -> bool {
         if gpu { self.texture.as_ref().is_some_and(|t| t.id().is_some()) } else { !self.px.is_empty() }
     }
-    /// Its number on the graphics processor.
     fn id(&self) -> i32 {
         self.texture.as_ref().and_then(Texture::id).unwrap_or(0)
     }
 
-    /// The picture as it was, closer or farther away than when it was made.
-    fn grown(&mut self, view: &View, c: &mut Canvas, r: Rect, look: &MapLook) {
+    fn draw_as_it_was_but_closer(&mut self, view: &View, c: &mut Canvas, r: Rect, look: &MapLook) {
         let scale = c.scale();
         let r = r.times(scale);
         let world = view.world() * scale as f64;
         let part = self.world / world;
-        // Where the corner of what shows is in the picture, in 1/65536 pixel.
-        let fixed = |v: f64| (v * 65536.0) as i64;
-        let left = fixed(((view.x * world - r.w as f64 / 2.0) * part) - self.at.0 as f64);
-        let top = fixed(((view.y * world - r.h as f64 / 2.0) * part) - self.at.1 as f64);
-        let step = fixed(part);
+        let of_65536 = |v: f64| (v * 65536.0) as i64;
+        let left = of_65536(((view.x * world - r.w as f64 / 2.0) * part) - self.corner_in_the_world.0 as f64);
+        let top = of_65536(((view.y * world - r.h as f64 / 2.0) * part) - self.corner_in_the_world.1 as f64);
+        let step = of_65536(part);
         if let Some((gpu, on)) = c.gpu {
-            // Farther away than this, there is only land.
-            let [left, top, step] = [left, top, step].map(|v| v.clamp(-1 << 30, 1 << 30) as i32);
-            return gpu.quad(on, self.id(), r.intersect(&c.clip), r, [kind::GROWN, look.land as i32, 256, left, top, step, 0, 0]);
+            let only_land_farther_away = 1 << 30;
+            let [left, top, step] = [left, top, step].map(|v| v.clamp(-only_land_farther_away, only_land_farther_away) as i32);
+            return gpu.quad(on, self.id(), r.intersect(&c.clip_px), r, [kind::GROWN, look.land as i32, 256, left, top, step, 0, 0]);
         }
         let mut line = vec![look.land; r.w as usize];
         for y in 0..r.h {
-            if !c.clip.intersect(&Rect::new(r.x, r.y + y, r.w, 1)).is_empty() {
+            if !c.clip_px.intersect(&Rect::new(r.x, r.y + y, r.w, 1)).is_empty() {
                 let from = (top + y as i64 * step) >> 16;
                 line.fill(look.land);
                 if (0..self.h as i64).contains(&from) {
@@ -638,7 +587,6 @@ impl Sheet {
     }
 }
 
-/// What is drawn in each step of a map, by its number, with its colour and how strong that is.
 type Layers = BTreeMap<u16, (u32, u32, Batches)>;
 
 fn pieces(r: Rect, long: usize) -> impl Iterator<Item = Rect> {
@@ -647,23 +595,19 @@ fn pieces(r: Rect, long: usize) -> impl Iterator<Item = Rect> {
     (r.y..foot).step_by(long).flat_map(move |y| (r.x..right).step_by(long).map(move |x| Rect::new(x, y, (right - x).min(most), (foot - y).min(most))))
 }
 
-/// Where the points of a tile are in a picture of this size.
 struct Drawn {
-    /// As `Ink` has them.
-    from: (i64, i64),
-    /// For each unit of the tile, a million times as fine.
-    size: i64,
+    corner: (i64, i64),
+    unit_in_millionths: i64,
     w: i32,
     h: i32,
     zoom: f64,
     scale: f64,
 }
 
-/// How wide things are at these zooms, in units. Between them it grows evenly.
 const ZOOMS: [f64; 7] = [5.0, 8.0, 11.0, 13.0, 15.0, 17.0, 20.0];
 
-fn wide(way: Way, zoom: f64) -> f64 {
-    let at: [f64; 7] = match way {
+fn units_wide(way: Way, zoom: f64) -> f64 {
+    let at_each_of_zooms: [f64; 7] = match way {
         Way::Motorway => [0.6, 1.2, 2.2, 3.5, 7.0, 16.0, 90.0],
         Way::Trunk => [0.4, 1.0, 2.0, 3.0, 6.0, 14.0, 80.0],
         Way::Primary => [0.0, 0.7, 1.6, 2.6, 5.5, 13.0, 75.0],
@@ -683,84 +627,79 @@ fn wide(way: Way, zoom: f64) -> f64 {
     };
     let i = ZOOMS.iter().rposition(|z| *z <= zoom).unwrap_or(0).min(ZOOMS.len() - 2);
     let part = ((zoom - ZOOMS[i]) / (ZOOMS[i + 1] - ZOOMS[i])).clamp(0.0, 1.0);
-    let (a, b) = (at[i], at[i + 1]);
-    // Twice as close is twice as wide, so what is between two of them curves.
-    a + (b - a) * if b > 3.0 * a { part * part } else { part }
+    let (a, b) = (at_each_of_zooms[i], at_each_of_zooms[i + 1]);
+    let doubles_with_each_zoom = b > 3.0 * a;
+    a + (b - a) * if doubles_with_each_zoom { part * part } else { part }
 }
 
 impl Drawn {
-    /// Each step of it ends with `dry`, which gets its number, its colour and how strong that is. They are in the same order for all tiles.
-    fn tile(&self, tile: &Tile, ink: &mut Ink, look: &MapLook, dry: &mut dyn FnMut(&mut Ink, u16, u32, u32)) {
-        let long = |n: i32| (n as i64 * self.size) >> 20;
-        let fine = |n: f64| (n * FINE as f64) as i64;
-        let at = |p: &[i16; 2]| (long(p[0] as i32) + self.from.0, long(p[1] as i32) + self.from.1);
+    fn tile(&self, tile: &Tile, ink: &mut Ink, look: &MapLook, end_step: &mut dyn FnMut(&mut Ink, u16, u32, u32)) {
+        let long = |n: i32| (n as i64 * self.unit_in_millionths) >> 20;
+        let parts_of_a_pixel = |n: f64| (n * PARTS_OF_A_PIXEL as f64) as i64;
+        let at = |p: &[i16; 2]| (long(p[0] as i32) + self.corner.0, long(p[1] as i32) + self.corner.1);
         let near = |r: &[i16; 4], by: i64| {
             let ((x1, y1), (x2, y2)) = (at(&[r[0], r[1]]), at(&[r[2], r[3]]));
-            x2 >= -by && y2 >= -by && x1 <= self.w as i64 * FINE + by && y1 <= self.h as i64 * FINE + by
+            x2 >= -by && y2 >= -by && x1 <= self.w as i64 * PARTS_OF_A_PIXEL + by && y1 <= self.h as i64 * PARTS_OF_A_PIXEL + by
         };
         for kind in tile.areas.chunk_by(|a, b| a.kind == b.kind) {
             let color = look.areas[kind[0].kind as usize];
-            // Looking whether a part is here takes time too, also if it isn't.
-            ink.spend(EACH_PART * kind.len() as u32);
+            ink.spend(WORK_TO_LOOK_AT_A_PART * kind.len() as u32);
             for part in kind.iter().filter(|p| near(&p.reach, 0)) {
-                // Too small to be more than dust.
                 let side = |a: i16, b: i16| b as i32 - a as i32;
-                if long(side(part.reach[0], part.reach[2]).max(side(part.reach[1], part.reach[3]))) < FINE * 7 / 10 {
+                let only_dust = long(side(part.reach[0], part.reach[2]).max(side(part.reach[1], part.reach[3]))) < PARTS_OF_A_PIXEL * 7 / 10;
+                if only_dust {
                     continue;
                 }
                 tile.lines(part).for_each(|l| ink.outline(l.iter().map(at)));
             }
-            let step = 2 * kind[0].kind as u16;
-            dry(ink, step, color, 256);
+            let step = step::AREAS + 2 * kind[0].kind as u16;
+            end_step(ink, step, color, 256);
             if kind[0].kind == Area::Building && self.zoom > 16.0 {
-                ink.spend(EACH_PART * kind.len() as u32);
-                for part in kind.iter().filter(|p| near(&p.reach, 2 * FINE)) {
-                    tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), fine(self.scale.min(1.5)), None));
+                ink.spend(WORK_TO_LOOK_AT_A_PART * kind.len() as u32);
+                for part in kind.iter().filter(|p| near(&p.reach, 2 * PARTS_OF_A_PIXEL)) {
+                    tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), parts_of_a_pixel(self.scale.min(1.5)), None));
                 }
-                dry(ink, step + 1, look.building_edge, 200);
+                end_step(ink, step + 1, look.building_edge, 200);
             }
         }
         let mut line = |step: u16, kind: &[fos_map::Part<Way>], width: f64, dash: Option<(f64, f64)>, color: u32| {
-            // Thinner than a pixel is a paler one.
             let width = width * self.scale;
-            let strong = (width.min(1.0) * 256.0) as u32;
-            let dash = dash.map(|(on, off)| (fine(on * self.scale), fine(off * self.scale)));
-            let width = fine(width.max(1.0));
-            ink.spend(EACH_PART * kind.len() as u32);
+            let paler_if_thinner_than_a_pixel = (width.min(1.0) * 256.0) as u32;
+            let dash = dash.map(|(on, off)| (parts_of_a_pixel(on * self.scale), parts_of_a_pixel(off * self.scale)));
+            let width = parts_of_a_pixel(width.max(1.0));
+            ink.spend(WORK_TO_LOOK_AT_A_PART * kind.len() as u32);
             for part in kind.iter().filter(|p| near(&p.reach, width)) {
                 tile.lines(part).for_each(|l| ink.line(l.iter().map(at), width, dash));
             }
-            dry(ink, step, color, strong);
+            end_step(ink, step, color, paler_if_thinner_than_a_pixel);
         };
-        let kinds: Vec<_> = tile.ways.chunk_by(|a, b| a.kind == b.kind).filter(|k| wide(k[0].kind, self.zoom) > 0.05).collect();
+        let kinds: Vec<_> = tile.ways.chunk_by(|a, b| a.kind == b.kind).filter(|k| units_wide(k[0].kind, self.zoom) > 0.05).collect();
         for kind in kinds.iter().filter(|k| k[0].kind < Way::Path) {
-            let width = wide(kind[0].kind, self.zoom);
+            let width = units_wide(kind[0].kind, self.zoom);
             let (color, dash) = match kind[0].kind {
                 Way::Ferry => (look.names.of(NameOf::Water), Some((4.0, 4.0))),
                 Way::Taxiway | Way::Runway => (look.areas[Area::Paved as usize], None),
                 _ => (look.areas[Area::Water as usize], None),
             };
-            line(100 + kind[0].kind as u16, kind, width, dash, color);
+            line(step::WATER + kind[0].kind as u16, kind, width, dash, color);
         }
-        // The edges of all roads come first, so that crossings are open.
         for kind in kinds.iter().filter(|k| k[0].kind.is_road()) {
-            let width = wide(kind[0].kind, self.zoom);
+            let width = units_wide(kind[0].kind, self.zoom);
             if width > 1.8 {
-                line(200 + kind[0].kind as u16, kind, width + 1.6, None, look.edges.of(kind[0].kind));
+                line(step::EDGES_OF_ROADS + kind[0].kind as u16, kind, width + 1.6, None, look.edges.of(kind[0].kind));
             }
         }
         for kind in kinds.iter().filter(|k| (Way::Path..=Way::Motorway).contains(&k[0].kind)) {
             let way = kind[0].kind;
-            let width = wide(way, self.zoom);
-            let (above, below): (Vec<_>, Vec<_>) = kind.iter().filter(|p| near(&p.reach, fine((width + 3.0) * self.scale))).cloned().partition(|p| !p.below);
+            let width = units_wide(way, self.zoom);
+            let (above, below): (Vec<_>, Vec<_>) = kind.iter().filter(|p| near(&p.reach, parts_of_a_pixel((width + 3.0) * self.scale))).cloned().partition(|p| !p.below);
             let (color, dash) = match way {
                 Way::Path | Way::Track => (look.path, Some((3.0, 2.0))),
                 Way::Rail => (look.rail, None),
                 _ if width < 1.8 => (look.edges.of(way), None),
                 _ => (look.roads.of(way), None),
             };
-            let step = 300 + 3 * way as u16;
-            // A tunnel is only a hint of a road, and what is rail down there isn't on a map at all.
+            let step = step::ROADS_AND_RAILS + 3 * way as u16;
             if way.is_road() && !below.is_empty() {
                 line(step, &below, width, dash, crate::canvas::mix(look.land, color, 150));
             }
@@ -771,7 +710,7 @@ impl Drawn {
         }
         for kind in kinds.iter().filter(|k| k[0].kind >= Way::Region) {
             let dash = if kind[0].kind == Way::Region { Some((3.0, 3.0)) } else { None };
-            line(400 + kind[0].kind as u16, kind, wide(kind[0].kind, self.zoom), dash, look.border);
+            line(step::BORDERS + kind[0].kind as u16, kind, units_wide(kind[0].kind, self.zoom), dash, look.border);
         }
     }
 }
@@ -780,17 +719,15 @@ fn look(light: bool) -> MapLook {
     if light { MapLook::LIGHT } else { MapLook::DARK }
 }
 
-/// Draw one without its names. The store is with the fonts, which are what else drawing keeps.
 pub(crate) fn draw_ground(c: &mut Canvas, fonts: &mut Fonts, r: Rect, name: &str, view: &View, still: bool, light: bool) {
     if let Some(m) = fonts.maps.as_mut().filter(|_| c.shows(&r)) {
-        m.ground(name, view, still, c, r, &look(light));
+        m.draw_ground(name, view, still, c, r, &look(light));
     }
 }
 
-/// Draw only its names, which are above what is drawn on it.
 pub(crate) fn draw_names(c: &mut Canvas, fonts: &mut Fonts, r: Rect, name: &str, view: &View, light: bool) {
     if let Some(mut m) = fonts.maps.take_if(|_| c.shows(&r)) {
-        m.names(name, view, fonts, c, r, &look(light));
+        m.draw_names(name, view, fonts, c, r, &look(light));
         fonts.maps = Some(m);
     }
 }
@@ -803,22 +740,19 @@ mod tests {
 
     fn drawn(fonts: &mut Fonts, r: Rect, view: &View) -> Vec<u32> {
         let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
-        fonts.maps().picture([("map", r)].into_iter(), SCREEN);
+        fonts.maps().share_the_room([("map", r)].into_iter(), SCREEN);
         draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), fonts, r, "map", view, true, false);
         px
     }
 
-    /// A view can make its map as large as it likes. What is kept has the size of the screen, and
-    /// looks the same as if it was all there.
     #[test]
-    fn a_picture_is_never_larger_than_the_screen() {
+    fn a_picture_is_never_larger_than_the_screen_and_looks_as_if_all_was_there() {
         let mut fonts = Fonts::new();
         let spot = Spot { lat: 54.0, lon: 8.0, zoom: 6.0 };
         for (w, h) in [(280, 150_000), (150_000, 100), (4000, 4000), (280, 500)] {
             let view = View::new(spot, w, h);
-            fonts.maps().show(view);
+            fonts.maps().show_and_get_version(view);
             for part in [0, 1, 30, 31, 50, 99, 100] {
-                // From its start to its end.
                 let r = Rect::new(-(w - SCREEN.w).max(0) / 100 * part, -(h - SCREEN.h).max(0) / 100 * part, w, h);
                 let scrolled = drawn(&mut fonts, r, &view);
                 let sheet = &fonts.maps().sheets["map"];
@@ -827,25 +761,174 @@ mod tests {
                 assert!(drawn(&mut fonts, r, &view) == scrolled, "{w} by {h} at {r:?}");
             }
         }
-        // The place in the middle is there, wherever the picture begins.
         let small = drawn(&mut fonts, SCREEN, &View::new(spot, 300, 200));
         let large = drawn(&mut fonts, Rect::new(-1850, -1900, 4000, 4000), &View::new(spot, 4000, 4000));
-        assert!(small == large && small.iter().any(|p| *p != small[0]));
+        assert!(small == large && small.iter().any(|p| *p != small[0]), "the place in the middle is there, wherever the picture begins");
     }
 
     #[test]
     fn only_the_first_names_are_kept() {
-        let name = |i: usize| Name { text: alloc::format!("{i}").into(), style: Style::BODY, color: NameOf::Place, on: (0, 0), at: (0, 0), slant: 0, dot: false, room: 0, around: SCREEN };
+        let name = |i: usize| Name { text: alloc::format!("{i}").into(), style: Style::BODY, color: NameOf::Place, on: (0, 0), middle: (0, 0), slant: 0, dot: false, longest: 0, around: SCREEN };
         let first = |i: usize| ((i * 7919 % 251) as u8, (i * 31 % 17) as u8);
         let mut wanted = Wanted::default();
         for i in 0..50_000 {
             if wanted.takes(first(i)) {
                 wanted.add(first(i), name(i));
             }
-            assert!(wanted.names.len() < 2 * TRIED);
+            assert!(wanted.names.len() < 2 * MOST_NAMES_LOOKED_AT);
         }
         let mut all: Vec<_> = (0..50_000).map(|i| (first(i), alloc::format!("{i}"))).collect();
         all.sort_by_key(|a| a.0);
-        assert!(wanted.best().into_iter().map(|(f, n)| (f, String::from(n.text))).eq(all.into_iter().take(TRIED)), "the same as if all were kept");
+        assert!(wanted.first_ones().into_iter().map(|(f, n)| (f, String::from(n.text))).eq(all.into_iter().take(MOST_NAMES_LOOKED_AT)), "the same as if all were kept");
+    }
+
+    struct Thing<'a> {
+        layer: &'a str,
+        says: &'a [(&'a str, &'a str)],
+        points: &'a [[i32; 2]],
+    }
+
+    fn a_tile_with(things: &[Thing]) -> Vec<u8> {
+        fn number(mut n: usize) -> Vec<u8> {
+            let mut out = vec![];
+            while n > 127 {
+                out.push(n as u8 | 128);
+                n >>= 7;
+            }
+            out.push(n as u8);
+            out
+        }
+        let field = |n: u8, value: &[u8]| [vec![n << 3 | 2], number(value.len()), value.to_vec()].concat();
+        let step = |by: i32| number(((by << 1) ^ (by >> 31)) as usize);
+        things.iter().flat_map(|t| {
+            let (mut geometry, mut last) = (vec![], [0, 0]);
+            for (i, p) in t.points.iter().enumerate() {
+                match i {
+                    0 => geometry.push(1 << 3 | 1),
+                    1 => geometry.extend(number((t.points.len() - 1) << 3 | 2)),
+                    _ => {}
+                }
+                geometry.extend([step(p[0] - last[0]), step(p[1] - last[1])].concat());
+                last = *p;
+            }
+            let tags: Vec<u8> = (0..t.says.len() as u8).flat_map(|i| [i, i]).collect();
+            let point_or_line = if t.points.len() == 1 { 1 } else { 2 };
+            let thing = [field(2, &tags), vec![3 << 3, point_or_line], field(4, &geometry)].concat();
+            let says: Vec<u8> = t.says.iter().flat_map(|(key, value)| [field(3, key.as_bytes()), field(4, &field(1, value.as_bytes()))].concat()).collect();
+            field(3, &[field(1, t.layer.as_bytes()), field(2, &thing), says, vec![5 << 3], number(SIDE as usize)].concat())
+        }).collect()
+    }
+
+    fn names_on_a_map_of(things: &[Thing]) -> Vec<String> {
+        let mut fonts = Fonts::new();
+        let the_middle_of_tile_8192_8192 = fos_map::unproject((8192.5 / 16384.0, 8192.5 / 16384.0));
+        let view = View::new(Spot { lat: the_middle_of_tile_8192_8192.0, lon: the_middle_of_tile_8192_8192.1, zoom: 15.0 }, 1000, 500);
+        fonts.maps().show_and_get_version(view);
+        let tile = a_tile_with(things);
+        while let Some(id) = fonts.maps().wanted() {
+            fonts.maps().put(id, Some(if (id.z, id.x, id.y) == (14, 8192, 8192) { &tile[..] } else { &[] }));
+        }
+        let mut maps = fonts.maps.take().unwrap();
+        maps.find_names(&view, &mut fonts).into_iter().map(|n| String::from(n.text)).collect()
+    }
+
+    #[test]
+    fn a_name_is_not_said_twice_close_by_and_covers_no_other() {
+        let town = |name: &'static str, y: i32| (name, [[4096, y]]);
+        let shown = |all: &[(&'static str, [[i32; 2]; 1])]| {
+            let says: Vec<_> = all.iter().map(|(name, _)| [("class", "town"), ("name", *name)]).collect();
+            names_on_a_map_of(&all.iter().zip(&says).map(|((_, at), says)| Thing { layer: "place", says, points: at }).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(&[town("Ah", 2000), town("Be", 6000)]), ["Ah", "Be"]);
+        assert_eq!(shown(&[town("Ah", 2000), town("Ah", 5000)]), ["Ah"]);
+        assert_eq!(shown(&[town("Ah", 1000), town("Ah", 7500)]), ["Ah", "Ah"], "farther away it helps");
+        assert_eq!(shown(&[town("Ah", 4096), town("Be", 4400)]), ["Ah"]);
+    }
+
+    #[test]
+    fn the_name_of_a_street_is_only_there_if_it_fits_and_again_and_again_on_a_long_one() {
+        let times = |pixels: i32| {
+            let half = pixels * SIDE / 512 / 2;
+            names_on_a_map_of(&[Thing { layer: "transportation_name", says: &[("class", "primary"), ("name", "Main Street")], points: &[[4096 - half, 4096], [4096 + half, 4096]] }]).len()
+        };
+        let wide = Fonts::new().width(Style { font: Font::Regular, size: 13, even_digits: false }, "Main Street");
+        assert_eq!([times(wide - 2), times(wide + 2), times(1600)], [0, 1, 3]);
+    }
+
+    #[test]
+    fn houses_with_a_name_come_a_few_at_a_time() {
+        let shown = |rank: u8, zoom: f64| turn_and_look(Mark::Place, rank, zoom).is_some();
+        assert_eq!([15.0, 16.0, 17.0, 18.0].map(|zoom| (0..=255).filter(|rank| shown(*rank, zoom)).count()), [3, 17, 31, 45]);
+    }
+
+    #[test]
+    fn the_picture_of_a_map_out_of_sight_stays_while_there_is_room() {
+        let mut fonts = Fonts::new();
+        let small = Rect::new(0, 0, 300, 100);
+        let view = |r: Rect| View::new(Spot { lat: 54.0, lon: 8.0, zoom: 6.0 }, r.w, r.h);
+        let mut draw = |all: &[(&str, Rect)]| {
+            fonts.maps().share_the_room(all.iter().copied(), SCREEN);
+            let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+            for (name, r) in all {
+                draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), &mut fonts, *r, name, &view(*r), true, false);
+            }
+            fonts.maps().sheets.keys().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(draw(&[("a", small)]), ["a"]);
+        assert_eq!(draw(&[("b", small)]), ["a", "b"]);
+        assert_eq!(draw(&[("c", SCREEN), ("d", SCREEN)]), ["c", "d"]);
+    }
+
+    #[test]
+    fn a_map_that_gets_closer_shows_its_old_picture_larger_until_it_is_still() {
+        let mut fonts = Fonts::new();
+        let view = |zoom: f64| View::new(Spot { lat: 54.0, lon: 8.0, zoom }, SCREEN.w, SCREEN.h);
+        let mut made_for = |zoom: f64, still: bool| {
+            let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+            fonts.maps().share_the_room([("map", SCREEN)].into_iter(), SCREEN);
+            draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), &mut fonts, SCREEN, "map", &view(zoom), still, false);
+            fonts.maps().sheets["map"].zoom
+        };
+        assert_eq!([made_for(5.0, true), made_for(5.4, false), made_for(5.4, true)], [5.0, 5.0, 5.4]);
+    }
+
+    fn steps_of(tile: &Tile, zoom: f64) -> Vec<(u16, u32, u32)> {
+        let to = Drawn { corner: (0, 0), unit_in_millionths: (512.0 / SIDE as f64 * (PARTS_OF_A_PIXEL << 20) as f64) as i64, w: 512, h: 512, zoom, scale: 1.0 };
+        let mut out = vec![];
+        to.tile(tile, &mut Ink::for_a_gpu(512, 512, (0, 0), MOST_WORK), &MapLook::DARK, &mut |ink, step, color, strong| {
+            if !ink.take_shapes().is_empty() {
+                out.push((step, color, strong));
+            }
+        });
+        assert!(out.windows(2).all(|two| two[0].0 < two[1].0), "a graphics processor goes by the numbers, and has to end up with the same: {out:?}");
+        out
+    }
+
+    fn a_way<'a>(says: &'a [(&'a str, &'a str)]) -> Thing<'a> {
+        Thing { layer: "transportation", says, points: &[[0, 4000], [8000, 4000]] }
+    }
+
+    #[test]
+    fn the_edges_of_all_roads_come_before_any_road_so_that_crossings_are_open() {
+        let tile = Tile::read(&a_tile_with(&[a_way(&[("class", "motorway")]), a_way(&[("class", "minor")]), a_way(&[("class", "primary")])])).unwrap();
+        let look = MapLook::DARK;
+        let colors: Vec<u32> = steps_of(&tile, 16.0).iter().map(|s| s.1).collect();
+        assert_eq!(colors, [look.edges.of(Way::Minor), look.edges.of(Way::Primary), look.edges.of(Way::Motorway), look.roads.of(Way::Minor), look.roads.of(Way::Primary), look.roads.of(Way::Motorway)]);
+    }
+
+    #[test]
+    fn a_line_thinner_than_a_pixel_is_paler() {
+        let tile = Tile::read(&a_tile_with(&[a_way(&[("class", "path")])])).unwrap();
+        let strong = |zoom: f64| steps_of(&tile, zoom)[0].2;
+        assert_eq!([strong(13.0), strong(15.0), strong(17.0)], [102, 256, 256]);
+    }
+
+    #[test]
+    fn a_tunnel_is_paler_than_a_road_and_rails_below_the_ground_are_not_there() {
+        let shown = |class: &str, brunnel: &str| steps_of(&Tile::read(&a_tile_with(&[a_way(&[("class", class), ("brunnel", brunnel)])])).unwrap(), 14.0).last().map(|s| s.1);
+        let look = MapLook::DARK;
+        assert_eq!(shown("primary", "bridge"), Some(look.roads.of(Way::Primary)));
+        assert_eq!(shown("primary", "tunnel"), Some(crate::canvas::mix(look.land, look.roads.of(Way::Primary), 150)));
+        assert_eq!((shown("rail", "bridge"), shown("rail", "tunnel")), (Some(look.rail), None));
     }
 }

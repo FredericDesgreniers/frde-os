@@ -1,7 +1,7 @@
 use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
-    markdown::{blocks, mark, Block, Change, DONE, OPEN},
+    markdown::{blocks, make_stand_out, Block, Change, Mark, DONE_ALREADY, NOT_DONE_YET},
     prim::{Align, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
@@ -116,19 +116,19 @@ fn written_by_a_model<'a>(all: Vec<Block>) -> Item<'a> {
     let mut parts: Vec<Item> = vec![];
     let mut points: Vec<Item> = vec![];
     for b in all {
-        if !matches!(b, Block::Point(..)) && !points.is_empty() {
+        if !matches!(b, Block::Point { .. }) && !points.is_empty() {
             parts.push(stack(BETWEEN_POINTS, core::mem::take(&mut points)));
         }
         parts.push(match b {
-            Block::Point(far, mark, s) => {
+            Block::Point { deep, mark, words: said } => {
                 let mut mark = match mark.as_str() {
-                    DONE => sign("square-check", "good"),
-                    OPEN => sign("square", "muted"),
+                    DONE_ALREADY => sign("square-check", "good"),
+                    NOT_DONE_YET => sign("square", "muted"),
                     _ => words(mark, 0, Tone::Muted),
                 };
                 mark.place.min_width = Some(Size::Px(18));
-                let both = Frame { flow: Flow::Row, gap: Gap::same(6), align: Some(Align::Baseline), pad: Pad([0, 0, 0, far * 20]), ..Default::default() };
-                points.push(frame(both, vec![mark, wide(spans(s, Text::default()))]));
+                let both = Frame { flow: Flow::Row, gap: Gap::same(6), align: Some(Align::Baseline), pad: Pad([0, 0, 0, deep * 20]), ..Default::default() };
+                points.push(frame(both, vec![mark, wide(spans(said, Text::default()))]));
                 continue;
             }
             Block::Heading(deep, s) => {
@@ -141,17 +141,17 @@ fn written_by_a_model<'a>(all: Vec<Block>) -> Item<'a> {
                 let both = Frame { flow: Flow::Row, gap: Gap::same(12), color: "muted".into(), ..Default::default() };
                 frame(both, vec![frame(bar, vec![]), wide(written_by_a_model(all))])
             }
-            Block::Code(language, s) => {
+            Block::Code { language, code } => {
                 let look = Frame { fill: Fill(vec!["control/60".into()]), radius: 10, pad: Pad([10, 12, 10, 12]), gap: Gap::same(4), ..Default::default() };
                 let name = (!language.is_empty()).then(|| one_line(language, Tone::Muted));
-                frame(look, name.into_iter().chain([spans(s, Text { mono: true, ..Default::default() })]).collect())
+                frame(look, name.into_iter().chain([spans(code, Text { mono: true, ..Default::default() })]).collect())
             }
             Block::Diff(lines) => diff(lines),
-            Block::Table(rows) => {
-                let columns = column_sizes(&rows);
+            Block::Table { names_and_rows } => {
+                let columns = column_sizes(&names_and_rows);
                 let count = columns.len() as i32;
                 let mut cells = vec![];
-                for (i, row) in rows.into_iter().enumerate() {
+                for (i, row) in names_and_rows.into_iter().enumerate() {
                     cells.extend(row.into_iter().map(|s| spans(s, Text { bold: (i == 0).then_some(true), ..Default::default() })));
                     let mut below = line();
                     below.place.col = Some(Cell { number_from_1: 1, covers: count });
@@ -182,17 +182,17 @@ fn column_sizes(rows: &[Vec<Vec<Span>>]) -> Vec<Size> {
 }
 
 fn diff<'a>(mut lines: Vec<Change>) -> Item<'a> {
-    let nothing_above_is_left_out = lines.first().is_some_and(|l| l.mark == '@' && l.text.iter().all(|s| s.text.is_empty()));
+    let nothing_above_is_left_out = lines.first().is_some_and(|l| l.mark == Mark::LinesLeftOut && l.text.iter().all(|s| s.text.is_empty()));
     if nothing_above_is_left_out {
         lines.remove(0);
     }
-    let numbered = lines.iter().any(|l| l.line.is_some());
+    let numbered = lines.iter().any(|l| l.number_in_the_new_text_or_else_the_old.is_some());
     let code = |text: String, color: &str| Item::new(Kind::Text(Cow::Owned(Text { text, mono: true, color: color.into(), ..Default::default() })), Place::default());
     let kids = lines.into_iter().map(|l| {
         let fill = match l.mark {
-            '+' => "good",
-            '-' => "bad",
-            _ => "",
+            Mark::Added => "good",
+            Mark::Removed => "bad",
+            Mark::Stayed | Mark::LinesLeftOut => "",
         };
         // WHY: at the edge it is quicker to see than a colour behind the words.
         let mut colored_edge = Frame { place: Place { width: Some(Size::Px(3)), y: Some(Pos::Stretch), ..Default::default() }, ..Default::default() };
@@ -200,22 +200,27 @@ fn diff<'a>(mut lines: Vec<Change>) -> Item<'a> {
             colored_edge.fill = Fill(vec![fill.into()]);
         }
         let mut parts = vec![frame(colored_edge, vec![])];
-        if l.mark == '@' {
+        if l.mark == Mark::LinesLeftOut {
             let about: String = l.text.iter().map(|s| s.text.as_str()).collect();
             parts.push(wide(code(format!("… {about}"), "muted")));
         } else {
             if numbered {
-                let mut n = Item::new(Kind::Text(Cow::Owned(Text { text: l.line.map_or(String::new(), |n| n.to_string()), mono: true, lines: 1, color: "muted".into(), align: Some(Align::End), ..Default::default() })), Place::default());
+                let mut n = Item::new(Kind::Text(Cow::Owned(Text { text: l.number_in_the_new_text_or_else_the_old.map_or(String::new(), |n| n.to_string()), mono: true, lines: 1, color: "muted".into(), align: Some(Align::End), ..Default::default() })), Place::default());
                 n.place.width = Some(Size::Px(32));
                 parts.push(n);
             }
-            let mut mark = code(l.mark.to_string(), match l.mark { '+' => "good", '-' => "bad", _ => "" });
+            let (sign_in_front, color) = match l.mark {
+                Mark::Added => ("+", "good"),
+                Mark::Removed => ("-", "bad"),
+                Mark::Stayed | Mark::LinesLeftOut => (" ", ""),
+            };
+            let mut mark = code(sign_in_front.into(), color);
             mark.place.width = Some(Size::Px(8));
             parts.push(mark);
             parts.push(wide(spans(l.text, Text { mono: true, ..Default::default() })));
         }
         let fill = if fill.is_empty() { Fill::default() } else { Fill(vec![format!("{fill}/4")]) };
-        let above = if l.mark == '@' { 6 } else { 0 };
+        let above = if l.mark == Mark::LinesLeftOut { 6 } else { 0 };
         frame(Frame { flow: Flow::Row, gap: Gap::same(8), align: Some(Align::Start), pad: Pad([above, 12, above, 0]), fill, ..Default::default() }, parts)
     });
     frame(Frame { pad: Pad([6, 0, 6, 0]), ..Default::default() }, kids.collect())
@@ -283,7 +288,7 @@ impl<'a> Ctx<'a> {
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
             Node::Markdown { text, mark: words } => {
                 let mut all = blocks(text);
-                mark(&mut all, &words.to_lowercase());
+                make_stand_out(&mut all, &words.to_lowercase());
                 written_by_a_model(all)
             }
             Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),

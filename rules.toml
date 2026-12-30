@@ -1608,15 +1608,15 @@ test = "crates/sim/tests/effects.frde a_map_follows_nobody"
 [[rule]]
 rule = "How much work it is to draw a tile of a map is limited, whatever is in it"
 file = "crates/ui/src/ink.frde"
-code = "self.work == 0"
+code = "self.work_left == 0"
 without = "false"
 test = "crates/sim/tests/worst.frde a_tile_only_takes_so_much_work"
 
 [[rule]]
 rule = "What a tile of a map becomes for a graphics processor only takes so much memory"
 file = "crates/ui/src/ink.frde"
-code = "SHAPE + (((right - x) * (foot - y)) / AT_ONCE) as u32"
-without = "(((right - x) * (foot - y)) / AT_ONCE) as u32"
+code = "WORK_FOR_THE_MEMORY_OF_A_SHAPE + (((right - x) * (foot - y)) / PIXELS_A_GPU_DOES_IN_A_STEP) as u32"
+without = "(((right - x) * (foot - y)) / PIXELS_A_GPU_DOES_IN_A_STEP) as u32"
 test = "crates/sim/tests/worst.frde maps_on_a_graphics_processor_only_take_so_much_memory"
 
 [[rule]]
@@ -1664,14 +1664,14 @@ test = "crates/sim/tests/worst.frde shapes_only_take_so_much_work"
 [[rule]]
 rule = "Of thousands of names on a map, only the first are ever kept"
 file = "crates/ui/src/maps.frde"
-code = "self.names.len() >= 2 * TRIED"
+code = "self.names.len() >= 2 * MOST_NAMES_LOOKED_AT"
 without = "false"
 test = "crates/sim/tests/worst.frde only_the_first_names_are_kept"
 
 [[rule]]
 rule = "The pictures of names on maps only take so much memory together"
 file = "crates/ui/src/maps.frde"
-code = "self.sprite_room > SPRITE_ROOM"
+code = "self.bytes_of_names > MOST_BYTES_OF_NAMES"
 without = "false"
 test = "crates/sim/tests/worst.frde pictures_of_names_only_take_so_much"
 

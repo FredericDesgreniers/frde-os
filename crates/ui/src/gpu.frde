@@ -1,86 +1,47 @@
-//! What a canvas is asked for, as a list that a graphics processor works through. It says the same
-//! as the pixels would: `canvas`, `glass` and `draw` have both ways next to each other.
-//!
-//! A list has orders, which are numbers that start with one of `order`, and quads, of which each
-//! colours in a part of a picture by itself. Whoever carries it out does the orders one after the
-//! other: that is `crates/web/page/worker.js`, and in tests `crates/sim/src/graphics.frde`. What a quad looks like is in `quad`.
 use crate::Rect;
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::{Cell, RefCell};
 
-/// What comes after each of these. Picture 0 is the screen, and places and sizes are in pixels.
 pub mod order {
-    /// Picture to draw on, picture to look at, first quad, how many.
     pub const DRAW: i32 = 0;
-    /// Picture, width, height. It's black.
     pub const NEW: i32 = 1;
-    /// Picture.
     pub const FREE: i32 = 2;
-    /// New picture, from which one, and which part of that: x, y, width, height.
     pub const TAKE: i32 = 3;
-    /// Picture, which part of it, and where its pixels begin in `bytes`: red, green, blue, and how much can be seen through it.
     pub const LOAD: i32 = 4;
-    /// Which sheet of masks, which part of it, and where they begin in `bytes`: one byte for each pixel.
     pub const MASK: i32 = 5;
-    /// New picture, from which one, which part of that, and how many pixels are one of the new picture. It's smoothed.
     pub const BLUR: i32 = 6;
-    /// New picture, width, height, first shape, how many. Those are among the quads: each has the part of the picture that it's in,
-    /// its four corners in 1/256 pixel, and to which of four layers it adds how much of each pixel it covers.
-    /// A shape that turns to the left takes that away. Only a quad of the kind `INK` can look at such a picture.
     pub const COVER: i32 = 7;
 }
 
-/// The ways to colour in a quad. Its numbers are: the part of the picture, a rectangle that says where the
-/// whole shape is, one of these, a colour, how strong that is of 256, and what the shape needs besides.
-/// A colour is 0xRRGGBB, and `mix` in `canvas` says how it goes over what is there.
 pub mod kind {
-    /// Its radius, and the colour and strength that it goes to from top to bottom.
     pub const ROUNDED: i32 = 0;
-    /// Its radius, how thick the line is, how strong it is further down, of 256, and pixels to a unit.
     pub const LINED: i32 = 1;
-    /// Which sheet, whether it's drawn a little stronger, and where in the sheet the shape's corner is.
     pub const MASK: i32 = 2;
-    /// The rectangle is where it begins and ends, along its longer side and across. Then how thick it is
-    /// across, in 1/256, and whether the longer side goes down.
     pub const LINE: i32 = 3;
-    /// Its radius, how far it reaches, and how much further down it is.
     pub const HALO: i32 = 4;
     pub const GLOW: i32 = 5;
-    /// The other picture as it is. `how`, two numbers for that, and which place on this picture its corner has.
     pub const COPY: i32 = 6;
-    /// The other picture as large as the shape. Whether nothing can be seen through it, and its radius.
     pub const PICTURE: i32 = 7;
-    /// The other picture, larger or smaller, and the colour around it. Where the corner
-    /// of the shape is in it, across and down, and how far a pixel goes there, all in 1/65536 pixel.
     pub const GROWN: i32 = 8;
-    /// Its radius, where the blurred picture begins, how many pixels are one of that, and `farthest_glass_from_black_or_white`, with 256 added for a light theme.
     pub const GLASS: i32 = 9;
-    /// A blurred picture under a colour. An unused number, and then the same.
     pub const FAR: i32 = 10;
-    /// The wallpaper, which begins at the corner. The place of its shape has the strength and the colour of the dawn.
-    /// Then the three colours of the sky, and those of the farthest and the nearest hill, at their top and below.
     pub const WALL: i32 = 11;
-    /// Four colours, one after the other, each where that layer of a `COVER` is. A colour has how strong it is above it, of 255.
     pub const INK: i32 = 12;
 }
 
-/// How strong a copy is.
 pub mod how {
     pub const EVEN: i32 = 0;
-    /// Nothing of it at one height, and all of it at another.
     pub const DOWN: i32 = 1;
-    /// The same across.
     pub const ASIDE: i32 = 2;
-    /// Only outside of the round corners of the shape. Its radius.
     pub const CORNERS: i32 = 3;
 }
 
-/// The numbers of a quad.
 pub const QUAD: usize = 16;
-/// The longest side that a picture can have. Whoever carries out the list has to have room for that.
-pub const LONGEST: i32 = 8192;
-/// How wide and high a sheet of masks is.
-pub const SHEET: i32 = 2048;
+pub const LAYER_OF_A_SHAPE: usize = 12;
+pub const LONGEST_SIDE: i32 = 8192;
+pub const SHEET_SIDE: i32 = 2048;
+const QUADS_WORTH_KEEPING_ROOM_FOR: usize = 1 << 20;
+const BYTES_WORTH_KEEPING_ROOM_FOR: usize = 1 << 22;
 
 #[derive(Default)]
 pub struct List {
@@ -89,19 +50,16 @@ pub struct List {
     pub bytes: Vec<u8>,
 }
 
-/// Where masks are kept that are drawn again and again, such as letters, and where those that are drawn once.
-pub(crate) const KEPT: usize = 0;
-pub(crate) const ONCE: usize = 1;
+pub(crate) const SHEET_THAT_IS_KEPT: usize = 0;
+pub(crate) const SHEET_FOR_ONE_LIST: usize = 1;
 
-/// The place of a mask in the sheet, as long as it's `from` the same filling of that.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Spot {
-    from: u32,
+    filling: u32,
     x: i32,
     y: i32,
 }
 
-/// Masks beside each other in rows.
 #[derive(Default)]
 struct Sheet {
     filling: u32,
@@ -111,11 +69,11 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn place(&mut self, w: i32, h: i32) -> Option<(i32, i32)> {
-        if self.x + w > SHEET {
+    fn next_place(&mut self, w: i32, h: i32) -> Option<(i32, i32)> {
+        if self.x + w > SHEET_SIDE {
             (self.x, self.y, self.high) = (0, self.y + self.high, 0);
         }
-        if self.y + h > SHEET {
+        if self.y + h > SHEET_SIDE {
             return None;
         }
         let at = (self.x, self.y);
@@ -131,38 +89,32 @@ impl Sheet {
 struct Work {
     list: List,
     sheets: [Sheet; 2],
-    /// The last picture that was made.
-    last: i32,
-    /// Goes up when all that the processor had is gone.
-    life: u32,
-    /// Pictures that nobody needs after this list.
-    gone: Vec<i32>,
-    /// Which picture the quads from `first` on are drawn on, and which they look at, if any does.
-    on: i32,
-    look: i32,
-    first: usize,
+    last_picture: i32,
+    times_lost: u32,
+    to_free: Vec<i32>,
+    draws_on: i32,
+    looks_at: i32,
+    first_quad: usize,
 }
 
 impl Work {
-    /// What comes next has to happen after the quads so far.
-    fn close(&mut self) {
+    fn draw_quads_so_far(&mut self) {
         let end = self.list.quads.len() / QUAD;
-        if end > self.first {
-            self.list.orders.extend([order::DRAW, self.on, self.look, self.first as i32, (end - self.first) as i32]);
+        if end > self.first_quad {
+            self.list.orders.extend([order::DRAW, self.draws_on, self.looks_at, self.first_quad as i32, (end - self.first_quad) as i32]);
         }
-        (self.first, self.look) = (end, 0);
+        (self.first_quad, self.looks_at) = (end, 0);
     }
-    fn order(&mut self, numbers: &[i32]) {
-        self.close();
+    fn order_after_the_quads_so_far(&mut self, numbers: &[i32]) {
+        self.draw_quads_so_far();
         self.list.orders.extend_from_slice(numbers);
     }
-    fn picture(&mut self) -> i32 {
-        self.last += 1;
-        self.last
+    fn new_picture(&mut self) -> i32 {
+        self.last_picture += 1;
+        self.last_picture
     }
 }
 
-/// The way to a graphics processor. Copies of it lead to the same one.
 #[derive(Clone)]
 pub struct Gpu(Rc<RefCell<Work>>);
 
@@ -179,115 +131,106 @@ impl Gpu {
         new
     }
 
-    /// It lost all that it had, or is a new one. Every `Layer` that was there is empty now.
     pub fn forget(&self) {
         let mut w = self.0.borrow_mut();
         w.sheets.iter_mut().for_each(Sheet::clear);
-        w.life += 1;
-        (w.list, w.first, w.look) = (List::default(), 0, 0);
-        w.gone.clear();
+        w.times_lost += 1;
+        (w.list, w.first_quad, w.looks_at) = (List::default(), 0, 0);
+        w.to_free.clear();
     }
 
-    /// Let `f` have all that is to be done since the last time.
     pub fn work(&self, f: impl FnOnce(&List)) {
         let mut w = self.0.borrow_mut();
-        w.close();
-        let gone = core::mem::take(&mut w.gone);
-        gone.iter().for_each(|id| w.list.orders.extend([order::FREE, *id]));
+        w.draw_quads_so_far();
+        let to_free = core::mem::take(&mut w.to_free);
+        to_free.iter().for_each(|id| w.list.orders.extend([order::FREE, *id]));
         f(&w.list);
         w.list.orders.clear();
-        // A map or a wallpaper is large, and the next one is far away.
-        if w.list.quads.len() > 1 << 20 { w.list.quads = Vec::new() } else { w.list.quads.clear() }
-        if w.list.bytes.len() > 1 << 22 { w.list.bytes = Vec::new() } else { w.list.bytes.clear() }
-        w.first = 0;
-        w.sheets[ONCE].clear();
+        if w.list.quads.len() > QUADS_WORTH_KEEPING_ROOM_FOR { w.list.quads = Vec::new() } else { w.list.quads.clear() }
+        if w.list.bytes.len() > BYTES_WORTH_KEEPING_ROOM_FOR { w.list.bytes = Vec::new() } else { w.list.bytes.clear() }
+        w.first_quad = 0;
+        w.sheets[SHEET_FOR_ONE_LIST].clear();
     }
 
-    fn made(&self, id: i32, w: i32, h: i32, life: u32) -> Texture {
-        Texture { gpu: self.clone(), id, life, w, h }
+    fn texture(&self, id: i32, w: i32, h: i32, times_lost: u32) -> Texture {
+        Texture { gpu: self.clone(), id, times_lost, w, h }
     }
 
     pub(crate) fn blank(&self, w: i32, h: i32) -> Texture {
         let mut work = self.0.borrow_mut();
-        let id = work.picture();
-        work.order(&[order::NEW, id, w, h]);
-        self.made(id, w, h, work.life)
+        let id = work.new_picture();
+        work.order_after_the_quads_so_far(&[order::NEW, id, w, h]);
+        self.texture(id, w, h, work.times_lost)
     }
 
-    /// A copy of part of a picture.
-    pub(crate) fn part(&self, from: i32, r: Rect) -> Texture {
+    pub(crate) fn copy_of_part(&self, from: i32, r: Rect) -> Texture {
         let mut work = self.0.borrow_mut();
-        let id = work.picture();
-        work.order(&[order::TAKE, id, from, r.x, r.y, r.w, r.h]);
-        self.made(id, r.w, r.h, work.life)
+        let id = work.new_picture();
+        work.order_after_the_quads_so_far(&[order::TAKE, id, from, r.x, r.y, r.w, r.h]);
+        self.texture(id, r.w, r.h, work.times_lost)
     }
 
-    /// So many shapes come now. The list gets little more room than they need, because that can be a lot, and it doubles when it's full.
-    pub(crate) fn expect(&self, shapes: usize) {
-        const REST: usize = 4096;
-        self.0.borrow_mut().list.quads.reserve_exact((shapes + REST) * QUAD);
+    pub(crate) fn reserve_for_shapes(&self, shapes: usize) {
+        // WHY: exactly this much, because it can be a lot, and a list that is full doubles.
+        const FOR_WHAT_ELSE_IS_DRAWN: usize = 4096;
+        self.0.borrow_mut().list.quads.reserve_exact((shapes + FOR_WHAT_ELSE_IS_DRAWN) * QUAD);
     }
 
-    /// How much of each pixel these shapes cover. Each adds that to the layer that its last numbers begin with.
     pub(crate) fn cover(&self, w: i32, h: i32, shapes: impl Iterator<Item = [i32; QUAD]>) -> Texture {
         let mut work = self.0.borrow_mut();
-        let id = work.picture();
-        work.close();
-        let first = work.first;
+        let id = work.new_picture();
+        work.draw_quads_so_far();
+        let first = work.first_quad;
         shapes.for_each(|s| work.list.quads.extend(s));
-        work.first = work.list.quads.len() / QUAD;
-        let many = work.first - first;
+        work.first_quad = work.list.quads.len() / QUAD;
+        let many = work.first_quad - first;
         work.list.orders.extend([order::COVER, id, w, h, first as i32, many as i32]);
-        self.made(id, w, h, work.life)
+        self.texture(id, w, h, work.times_lost)
     }
 
     pub(crate) fn blur(&self, from: i32, r: Rect, cell: i32) -> Texture {
         let mut work = self.0.borrow_mut();
-        let id = work.picture();
-        work.order(&[order::BLUR, id, from, r.x, r.y, r.w, r.h, cell]);
-        self.made(id, (r.w + cell - 1) / cell, (r.h + cell - 1) / cell, work.life)
+        let id = work.new_picture();
+        work.order_after_the_quads_so_far(&[order::BLUR, id, from, r.x, r.y, r.w, r.h, cell]);
+        self.texture(id, (r.w + cell - 1) / cell, (r.h + cell - 1) / cell, work.times_lost)
     }
 
-    /// Where this mask is in the sheet, which it's put in if it isn't there.
-    fn mask(&self, sheet: usize, spot: &Cell<Spot>, (w, h): (i32, i32), row: impl Fn(i32) -> usize, coverage: &[u8]) -> (i32, i32) {
+    fn place_in_a_sheet(&self, sheet: usize, spot: &Cell<Spot>, (w, h): (i32, i32), row: impl Fn(i32) -> usize, coverage: &[u8]) -> (i32, i32) {
         let mut work = self.0.borrow_mut();
         let known = spot.get();
-        if known.from == work.sheets[sheet].filling {
+        if known.filling == work.sheets[sheet].filling {
             return (known.x, known.y);
         }
-        let (x, y) = work.sheets[sheet].place(w, h).unwrap_or_else(|| {
-            // What was in it is drawn before others take its place.
-            work.close();
+        let (x, y) = work.sheets[sheet].next_place(w, h).unwrap_or_else(|| {
+            work.draw_quads_so_far();
             work.sheets[sheet].clear();
-            work.sheets[sheet].place(w, h).expect("a mask fits in an empty sheet")
+            work.sheets[sheet].next_place(w, h).expect("a mask fits in an empty sheet")
         });
         let at = work.list.bytes.len() as i32;
         (0..h).for_each(|y| work.list.bytes.extend_from_slice(&coverage[row(y)..][..w as usize]));
-        // This can go before the quads so far, because none of them is about this place.
+        // WHY: this can go before the quads so far, because none of them is about this place.
         work.list.orders.extend([order::MASK, sheet as i32, x, y, w, h, at]);
-        spot.set(Spot { from: work.sheets[sheet].filling, x, y });
+        spot.set(Spot { filling: work.sheets[sheet].filling, x, y });
         (x, y)
     }
 
-    /// Colour in a part of picture `on`, looking at picture `look`, or at none if that is 0.
-    pub(crate) fn quad(&self, on: i32, look: i32, seen: Rect, shape: Rect, rest: [i32; 8]) {
+    pub(crate) fn quad(&self, draws_on: i32, looks_at: i32, seen: Rect, shape: Rect, rest: [i32; 8]) {
         if seen.is_empty() {
             return;
         }
         let mut work = self.0.borrow_mut();
-        if work.on != on || look != 0 && work.look != 0 && work.look != look {
-            work.close();
+        if work.draws_on != draws_on || looks_at != 0 && work.looks_at != 0 && work.looks_at != looks_at {
+            work.draw_quads_so_far();
         }
-        work.on = on;
-        if look != 0 {
-            work.look = look;
+        work.draws_on = draws_on;
+        if looks_at != 0 {
+            work.looks_at = looks_at;
         }
         work.list.quads.extend([seen.x, seen.y, seen.w, seen.h, shape.x, shape.y, shape.w, shape.h]);
         work.list.quads.extend(rest);
     }
 
-    /// Colour in what `coverage` says, a byte for each pixel of `r`. With a `spot`, it's kept there for the next time.
-    pub(crate) fn stamp(&self, on: i32, clip: Rect, r: Rect, coverage: &[u8], spot: Option<&Cell<Spot>>, (color, solid, stronger): (u32, u32, bool)) {
+    pub(crate) fn stamp(&self, on: i32, clip: Rect, r: Rect, coverage: &[u8], keep_at: Option<&Cell<Spot>>, (color, solid, stronger): (u32, u32, bool)) {
         let seen = r.intersect(&clip);
         if seen.is_empty() {
             return;
@@ -295,43 +238,38 @@ impl Gpu {
         let draw = |sheet: usize, r: Rect, (x, y): (i32, i32)| {
             self.quad(on, 0, r.intersect(&seen), r, [kind::MASK, (color & 0xff_ffff) as i32, solid as i32, sheet as i32, stronger as i32, x, y, 0]);
         };
-        if let Some(spot) = spot.filter(|_| r.w <= SHEET && r.h <= SHEET) {
-            return draw(KEPT, r, self.mask(KEPT, spot, (r.w, r.h), |y| (y * r.w) as usize, coverage));
+        if let Some(spot) = keep_at.filter(|_| r.w <= SHEET_SIDE && r.h <= SHEET_SIDE) {
+            return draw(SHEET_THAT_IS_KEPT, r, self.place_in_a_sheet(SHEET_THAT_IS_KEPT, spot, (r.w, r.h), |y| (y * r.w) as usize, coverage));
         }
-        // In pieces that fit, and only what shows.
-        for y in (seen.y..seen.y + seen.h).step_by(SHEET as usize) {
-            for x in (seen.x..seen.x + seen.w).step_by(SHEET as usize) {
-                let part = Rect::new(x, y, SHEET, SHEET).intersect(&seen);
+        for y in (seen.y..seen.y + seen.h).step_by(SHEET_SIDE as usize) {
+            for x in (seen.x..seen.x + seen.w).step_by(SHEET_SIDE as usize) {
+                let part = Rect::new(x, y, SHEET_SIDE, SHEET_SIDE).intersect(&seen);
                 let row = |i: i32| ((part.y - r.y + i) * r.w + part.x - r.x) as usize;
-                draw(ONCE, part, self.mask(ONCE, &Cell::default(), (part.w, part.h), row, coverage));
+                draw(SHEET_FOR_ONE_LIST, part, self.place_in_a_sheet(SHEET_FOR_ONE_LIST, &Cell::default(), (part.w, part.h), row, coverage));
             }
         }
     }
 }
 
-/// A picture that a graphics processor has for us, until this is dropped.
 pub(crate) struct Texture {
     gpu: Gpu,
     id: i32,
-    life: u32,
+    times_lost: u32,
     pub w: i32,
     pub h: i32,
 }
 
 impl Texture {
-    /// Nothing looks at it again, so its room is free for the next one in the same list. The others go at the end of that.
-    pub(crate) fn done(mut self) {
+    pub(crate) fn free_within_this_list(mut self) {
         let Some(id) = self.id() else { return };
-        self.gpu.0.borrow_mut().order(&[order::FREE, id]);
-        self.life = self.life.wrapping_sub(1);
+        self.gpu.0.borrow_mut().order_after_the_quads_so_far(&[order::FREE, id]);
+        self.times_lost = self.times_lost.wrapping_sub(1);
     }
 
-    /// Its number, unless it's gone.
     pub fn id(&self) -> Option<i32> {
-        (self.gpu.0.borrow().life == self.life).then_some(self.id)
+        (self.gpu.0.borrow().times_lost == self.times_lost).then_some(self.id)
     }
 
-    /// Give it these pixels in part `r` of it, from a picture as large as it is.
     pub fn load(&self, r: Rect, px: &[u32]) {
         let r = r.intersect(&Rect::new(0, 0, self.w, self.h));
         if r.is_empty() || self.id().is_none() {
@@ -344,15 +282,15 @@ impl Texture {
             let row = &px[(y * self.w + r.x) as usize..][..r.w as usize];
             work.list.bytes.extend(row.iter().flat_map(|p| (p & 0xff00_ff00 | (p & 0xff) << 16 | p >> 16 & 0xff).to_le_bytes()));
         }
-        work.order(&[order::LOAD, self.id, r.x, r.y, r.w, r.h, at]);
+        work.order_after_the_quads_so_far(&[order::LOAD, self.id, r.x, r.y, r.w, r.h, at]);
     }
 }
 
 impl Drop for Texture {
     fn drop(&mut self) {
         let mut work = self.gpu.0.borrow_mut();
-        if work.life == self.life {
-            work.gone.push(self.id);
+        if work.times_lost == self.times_lost {
+            work.to_free.push(self.id);
         }
     }
 }

@@ -1,5 +1,5 @@
 use crate::{
-    canvas::CLEAR,
+    canvas::NO_FILL,
     layout::{can_break_after, line_ranges_by, rebreak_finished_text, Called, Ctx, Scroll, Within, CONTROL},
     prim::{Align, AS_LARGE_AS_USUAL, AS_MANY_LINES_AS_IT_TAKES, AS_WIDE_AS_ITS_CONTENT, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, ICON_SIZES, MAX_TRACKS, SIZES},
     Font, Fonts, Map, Node, Op, Picture, Rect, Style, Target, Tone, What,
@@ -247,7 +247,7 @@ fn style_of(t: &Text) -> Style {
     };
     let size = SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15);
     let bold = t.bold.unwrap_or(size >= 20);
-    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size, even: false }.about(&t.plain())
+    Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size, even_digits: false }.about(&t.plain())
 }
 
 fn runs(t: &Text, style: Style) -> Runs {
@@ -982,13 +982,13 @@ impl<'a> Ctx<'a> {
                 let radius = f.radius.clamp(0, 2000);
                 match (&fills[..], edge) {
                     ([], None) => {}
-                    ([], Some(edge)) => self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR }),
+                    ([], Some(edge)) => self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: NO_FILL }),
                     ([fill], edge) if radius == 0 && edge.is_none() => self.scene.ops.push(Op::Fill { rect: r, color: *fill }),
                     ([fill], edge) => self.scene.ops.push(Op::Panel { rect: r, radius, border: edge.unwrap_or(*fill), fill: *fill }),
                     ([top, foot, ..], edge) => {
                         self.scene.ops.push(Op::Shade { rect: r, radius, top: *top, foot: *foot });
                         if let Some(edge) = edge {
-                            self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR });
+                            self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: NO_FILL });
                         }
                     }
                 }
@@ -1024,7 +1024,7 @@ impl<'a> Ctx<'a> {
                 if self.scene.ops[first..].iter().any(|o| o.shows_outside_a_round_corner(r, radius)) {
                     self.group_and_cut(first, r, radius);
                     if let Some(edge) = edge {
-                        self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: CLEAR });
+                        self.scene.ops.push(Op::Panel { rect: r, radius, border: edge, fill: NO_FILL });
                     }
                 }
                 if focused {

@@ -1,4 +1,4 @@
-use crate::{glass::{ridge, BAR, F, HILLS, HILLS_IN_THE_SUN, HORIZON, RADIUS, SUN, THICK}, theme::Theme};
+use crate::{glass::{ridge_in_256ths, BAR_FROM_TO, F_FROM_ITS_FOOT_TO_THE_RING, HALF_A_LINE_IN_16THS, HILLS, HILLS_IN_THE_SUN, HORIZON_OF_32, RING_RADIUS_IN_16THS, SUN_OF_32}, theme::Theme};
 use alloc::{format, string::String};
 
 const SVG_HEIGHT: i32 = 800;
@@ -9,7 +9,7 @@ pub fn wallpaper_svg() -> String {
     for (i, hill) in HILLS.iter().enumerate() {
         out += &format!("<path id=\"hill{i}\" d=\"M{} {SVG_HEIGHT}", -TO_EACH_SIDE);
         for x in (-TO_EACH_SIDE..=TO_EACH_SIDE).step_by(24) {
-            let tenths = ridge(x, SVG_HEIGHT, *hill) * 10 / 256;
+            let tenths = ridge_in_256ths(x, SVG_HEIGHT, hill) * 10 / 256;
             out += &format!("L{x} {}.{}", tenths / 10, tenths % 10);
         }
         out += &format!("V{SVG_HEIGHT}Z\"/>");
@@ -23,9 +23,9 @@ pub fn wallpaper_svg() -> String {
 
 fn hills(name: &str, t: &Theme) -> String {
     let [a, b, c] = t.sky_from_the_top_down;
-    let part = HORIZON as f32 / 32.0;
+    let part = HORIZON_OF_32 as f32 / 32.0;
     let mut out = format!("<g class=\"{name}\"><linearGradient id=\"sky-{name}\" x2=\"0\" y2=\"1\"><stop stop-color=\"#{a:06x}\"/><stop offset=\"{part}\" stop-color=\"#{b:06x}\"/><stop offset=\"{}\" stop-color=\"#{c:06x}\"/></linearGradient>", part * 2.0);
-    let [left, down, reach] = SUN.map(|v| SVG_HEIGHT * v / 32);
+    let [left, down, reach] = [SUN_OF_32.left_of_the_middle, SUN_OF_32.down, SUN_OF_32.reach].map(|v| SVG_HEIGHT * v / 32);
     out += &format!("<radialGradient id=\"sun-{name}\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"translate({} {down}) scale({reach} {})\">", -left, reach * 5 / 8);
     for i in 0..=10 {
         let from = i as f32 / 10.0;
@@ -63,10 +63,11 @@ fn between(a: u32, b: u32, part: i32, of: i32) -> u32 {
 }
 
 pub fn mark_svg() -> String {
-    let side = RADIUS + THICK;
-    let mut out = format!("<svg id=\"mark\" aria-hidden=\"true\" viewBox=\"{} {} {} {}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle r=\"{RADIUS}\"/><path d=\"M{} {}", -side, -side, 2 * side, 2 * side, 2 * THICK, F[0].0, F[0].1);
-    out += &curve_through(&F);
-    out + &format!("M{} 0H{}\"/></svg>", BAR.0, BAR.1)
+    let side = RING_RADIUS_IN_16THS + HALF_A_LINE_IN_16THS;
+    let (from, thick) = (F_FROM_ITS_FOOT_TO_THE_RING[0], 2 * HALF_A_LINE_IN_16THS);
+    let mut out = format!("<svg id=\"mark\" aria-hidden=\"true\" viewBox=\"{} {} {} {}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle r=\"{RING_RADIUS_IN_16THS}\"/><path d=\"M{} {}", -side, -side, 2 * side, 2 * side, thick, from.0, from.1);
+    out += &curve_through(&F_FROM_ITS_FOOT_TO_THE_RING);
+    out + &format!("M{} 0H{}\"/></svg>", BAR_FROM_TO.0, BAR_FROM_TO.1)
 }
 
 fn curve_through(points: &[(i32, i32)]) -> String {

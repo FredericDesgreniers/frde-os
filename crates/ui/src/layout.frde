@@ -1,6 +1,6 @@
 use crate::{
     arrange::Kind,
-    canvas::{see_through, CLEAR},
+    canvas::{see_through, NO_FILL},
     glass::Halo,
     draw::{arc_from_the_top, curve, stroke, SUBPIXELS},
     prim::SIZES,
@@ -248,7 +248,7 @@ impl Scene {
     }
 
     pub fn show_caret(&mut self, shown: bool, t: &Theme) -> Rect {
-        let new = if shown { t.fills.accent } else { CLEAR };
+        let new = if shown { t.fills.accent } else { NO_FILL };
         match self.caret.and_then(|i| self.ops.get_mut(i)) {
             Some(Op::Fill { rect, color }) if *color != new => {
                 *color = new;
@@ -313,7 +313,7 @@ impl Scene {
             crate::picture::want(&self.ops, canvas, within_a_screen, (area.x, area.y - scroll), fonts);
         }
         if let Some(m) = &mut fonts.maps {
-            m.picture(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), canvas.size.times(canvas.scale()));
+            m.share_the_room(maps.iter().map(|(n, r)| (*n, r.times(canvas.scale()))), canvas.size.times(canvas.scale()));
         }
         Parts(self)
     }
@@ -655,7 +655,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    fonts.maps().begin();
+    fonts.maps().begin_a_page();
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), live_bytes_left: crate::MAX_TEXT.into() };
     let mut item = cx.page(node);
     let has_a_side_on_a_wide_screen = node.beside(i32::MAX);
@@ -955,7 +955,7 @@ impl Ctx<'_> {
                 let wanted = if shape.size > 0 { if *stretch || *wide { shape.size.min(999) } else { sx(shape.size) } } else { 15 };
                 let nearest_size = SIZES.into_iter().min_by_key(|z| (*z as i32 - wanted).abs()).unwrap_or(15);
                 let font = if nearest_size >= 20 { Font::Semibold } else { Font::Regular };
-                let style = Style { font, size: nearest_size, even: false }.about(text);
+                let style = Style { font, size: nearest_size, even_digits: false }.about(text);
                 let (w, h) = (self.fonts.width(style, text), style.line_height());
                 let (mut x, mut y) = (sx(shape.at[0]), sy(shape.at[1]));
                 if shape.center {

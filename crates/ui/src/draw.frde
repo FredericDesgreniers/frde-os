@@ -177,7 +177,7 @@ impl Canvas<'_> {
             larger = outlines.iter().map(|o| o.iter().map(|p| (p.0 * n, p.1 * n)).collect()).collect();
             &larger
         };
-        let clip = Rect { x: self.clip.x - by.0, y: self.clip.y - by.1, ..self.clip };
+        let clip = Rect { x: self.clip_px.x - by.0, y: self.clip_px.y - by.1, ..self.clip_px };
         let area = reach.intersect(&clip);
         if !area.is_empty() {
             self.stamp(&cover(outlines, area), None, Rect { x: area.x + by.0, y: area.y + by.1, ..area }, color);
@@ -191,9 +191,9 @@ impl Canvas<'_> {
     pub(crate) fn stamp(&mut self, coverage: &[u8], spot: Option<&Cell<Spot>>, pixels: Rect, color: u32) {
         let solid = 256 - (color >> 24);
         if let Some((gpu, on)) = self.gpu {
-            return gpu.stamp(on, self.clip, pixels, coverage, spot, (color, solid, false));
+            return gpu.stamp(on, self.clip_px, pixels, coverage, spot, (color, solid, false));
         }
-        let seen = pixels.intersect(&self.clip);
+        let seen = pixels.intersect(&self.clip_px);
         if seen.is_empty() {
             return;
         }
@@ -208,20 +208,20 @@ impl Canvas<'_> {
     }
 
     pub(crate) fn shade(&mut self, r: Rect, radius: i32, top: u32, foot: u32) {
-        let (all, old) = (r.times(self.scale()), self.clip);
+        let (all, old) = (r.times(self.scale()), self.clip_px);
         if self.gpu.is_some() {
             let n = self.scale();
-            return self.round(all, (radius * n).min(all.w / 2).min(all.h / 2).max(0), top, foot);
+            return self.box_on_the_gpu(all, (radius * n).min(all.w / 2).min(all.h / 2).max(0), top, foot);
         }
         let row = Rect { h: 1, ..all };
         for y in all.y.max(old.y)..(all.y + all.h).min(old.y + old.h) {
             let part = ((y - all.y) as i64 * 256 / all.h.max(1) as i64) as u32;
             let clear = ((top >> 24) * (256 - part) + (foot >> 24) * part) >> 8;
             let color = mix(top, foot, part) & 0xffffff | clear << 24;
-            self.clip = old.intersect(&Rect { y, ..row });
+            self.clip_px = old.intersect(&Rect { y, ..row });
             self.rounded(r, radius, color);
         }
-        self.clip = old;
+        self.clip_px = old;
     }
 }
 
