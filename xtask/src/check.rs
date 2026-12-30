@@ -241,7 +241,7 @@ pub fn usual() -> bool {
 }
 
 /// Test programs running at once. Most use all cores for a while, and then wait for one
-/// slow test. More would need too much memory: `world_chaos` takes 4 GB, and others up to 2 GB.
+/// slow test. More would need too much memory: the 32 tests of `lang::SAME` that run at once take 5 GB, and others up to 2 GB.
 const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.

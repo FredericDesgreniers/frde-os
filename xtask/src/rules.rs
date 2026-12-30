@@ -257,7 +257,7 @@ fn unguarded(root: &Path, own: &Path, build: &Build, passed: &Passed, text: &str
     rules.retain(|(_, r)| left(r));
     // If we're stopped now, that they were fine says nothing any more.
     let would_skip: BTreeSet<usize> = rules.iter().filter(|(_, r)| { let all = known(r); its(r).forget(&all); !all.is_empty() }).map(|(n, _)| *n).collect();
-    let marks = Folder::new("rules");
+    let marks = Folder::new(&format!("rules-{}", hash_with(&[], &own.to_string_lossy())));
     let folder_of = |which: &str, off: Option<usize>| marks.0.join(hash_with(&[], &format!("{which} {off:?}")));
     rules.iter().filter_map(|(_, r)| Some((program(r), built.get(&program(r))?))).for_each(|(f, b)| passed.remove(&entry(&f), &b.does));
     // Each test also runs with all rules in place: if it fails then, it says nothing.
