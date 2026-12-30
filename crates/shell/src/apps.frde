@@ -7,13 +7,13 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{Press, Program};
-use fos_harness::{Command, Live, State, View};
+use fos_harness::{Code, Command, Live, State, View};
 use fos_ui::{At, Node, Tone};
 use fos_json::{json, Value};
 
 pub struct Shown {
     pub name: String,
-    code: String,
+    code: Code,
     born: u64,
     /// Which files there were. What it did as it started may be from any of them.
     files: Vec<(String, u64)>,

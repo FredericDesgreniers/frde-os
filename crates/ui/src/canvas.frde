@@ -1,6 +1,7 @@
 use crate::maps::Maps;
 use fos_picture::{Album, Picture};
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
+use core::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -408,7 +409,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// The pixels in this part of the picture, for `put` and `fade`.
+    /// The pixels in this part of the picture, for `put`, `fade` and `appear`.
     pub fn read(&self, r: Rect) -> Vec<u32> {
         let r = r.intersect(&self.size).times(self.scale);
         let mut out = Vec::with_capacity((r.w * r.h) as usize);
@@ -424,25 +425,37 @@ impl<'a> Canvas<'a> {
 
     /// Put back the part `r` of what `read(of)` gave, or of a whole picture where `of` is all of it.
     pub fn put(&mut self, r: Rect, of: Rect, from: &[u32]) {
-        self.fade(r, of, from, from, 0);
+        self.rows(r, of, |row, at| row.copy_from_slice(&from[at]));
     }
 
     /// The same, but `part` of the way from `a` to `b`, in 1/256.
     pub fn fade(&mut self, r: Rect, of: Rect, a: &[u32], b: &[u32], part: u32) {
+        match part {
+            0 => self.put(r, of, a),
+            256 => self.put(r, of, b),
+            _ => self.rows(r, of, |row, at| row.iter_mut().zip(a[at.clone()].iter().zip(&b[at])).for_each(|(p, (a, b))| *p = mix(*a, *b, part))),
+        }
+    }
+
+    /// Let what is in `r` come only `part` of the way, in 1/256, from what `read(of)` gave before it was drawn.
+    pub fn appear(&mut self, r: Rect, of: Rect, before: &[u32], part: u32) {
+        match part {
+            0 => self.put(r, of, before),
+            256 => {}
+            _ => self.rows(r, of, |row, at| row.iter_mut().zip(&before[at]).for_each(|(p, old)| *p = mix(*old, *p, part))),
+        }
+    }
+
+    /// Each row of the part `r` that can be drawn on, and where it is in what `read(of)` gives.
+    fn rows(&mut self, r: Rect, of: Rect, mut f: impl FnMut(&mut [u32], Range<usize>)) {
         let of = of.intersect(&self.size).times(self.scale);
         let r = r.times(self.scale).intersect(&of).intersect(&self.clip);
         if r.w == 0 {
             return;
         }
         for y in r.y..r.y + r.h {
-            let at = ((y - of.y) * of.w + r.x - of.x) as usize..;
-            let (a, b) = (&a[at.clone()][..r.w as usize], &b[at][..r.w as usize]);
-            let row = self.row(r.x, y, r.w);
-            match part {
-                0 => row.copy_from_slice(a),
-                256 => row.copy_from_slice(b),
-                _ => row.iter_mut().zip(a.iter().zip(b)).for_each(|(p, (a, b))| *p = mix(*a, *b, part)),
-            }
+            let at = ((y - of.y) * of.w + r.x - of.x) as usize;
+            f(self.row(r.x, y, r.w), at..at + r.w as usize);
         }
     }
 
@@ -457,8 +470,12 @@ impl<'a> Canvas<'a> {
             // Gently at both ends.
             let part = (part * part * (768 - 2 * part)) >> 16;
             let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
-            if part > 0 {
-                self.row(seen.x, y, seen.w).iter_mut().zip(from).for_each(|(p, u)| *p = mix(*p, *u, part));
+            let row = self.row(seen.x, y, seen.w);
+            match part {
+                0 => {}
+                // Most of it, behind the pill.
+                256 => row.copy_from_slice(from),
+                _ => row.iter_mut().zip(from).for_each(|(p, u)| *p = mix(*p, *u, part)),
             }
         }
     }
@@ -700,6 +717,28 @@ mod tests {
                     let all = |c: u32| c << 16 | (255 - c) << 8 | c;
                     let other = ((255 - under) * (256 - a) + (255 - over) * a) >> 8;
                     assert_eq!(mix(all(under), all(over), a), want << 16 | other << 8 | want);
+                }
+            }
+        }
+    }
+
+    /// What comes only part of the way does so in its place, and nothing around it changes.
+    #[test]
+    fn appearing_is_fading_to_what_is_there() {
+        let clip = Rect::new(2, 1, 9, 6);
+        for scale in 1..=2 {
+            let wide = 12 * scale;
+            let new: Vec<u32> = (0..wide * 8 * scale).map(|i| i as u32 * 0x31a7f & 0xffffff).collect();
+            for part in [0, 1, 100, 255, 256] {
+                for (r, of) in [(Rect::new(0, 0, 12, 8), Rect::new(0, 0, 12, 8)), (Rect::new(3, 2, 20, 3), Rect::new(1, 1, 7, 6)), (Rect::new(-4, 0, 5, 5), Rect::new(-2, -2, 9, 9))] {
+                    let (mut a, mut b) = (new.clone(), new.clone());
+                    let mut c = Canvas::sharp(&mut a, 12, 8, wide as usize, scale);
+                    let now = c.read(of);
+                    let before: Vec<u32> = now.iter().map(|p| !p & 0xffffff).collect();
+                    c.clipped(clip, |c| c.appear(r, of, &before, part));
+                    Canvas::sharp(&mut b, 12, 8, wide as usize, scale).clipped(clip, |c| c.fade(r, of, &before, &now, part));
+                    assert!(a == b, "{scale} {part} {r:?} {of:?}");
+                    assert_eq!(a == new, part == 256 || r.x < 0 && clip.x > 1, "{scale} {part} {r:?} {of:?}");
                 }
             }
         }
