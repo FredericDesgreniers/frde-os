@@ -1,7 +1,6 @@
-//! Which characters are letters and so on, for what isn't ASCII. Made from Unicode 18.0.0.
 use crate::char::Cased;
-/// Sorted ranges, with both ends in them.
-pub fn has(t: &[(u32, u32)], c: char) -> bool {
+pub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);
+pub fn is_in_sorted(t: &[(u32, u32)], c: char) -> bool {
     let c = c as u32;
     let i = t.partition_point(|r| r.1 < c);
     i < t.len() && t[i].0 <= c
@@ -387,8 +386,7 @@ pub static TO_UPPER_MANY: [(u32, [char; 3]); 103] = [
     (64279, ['\u{544}', '\u{53d}', '\u{0}']),
     (122773, ['\u{53}', '\u{53}', '\u{0}']),
 ];
-/// What is shown as a number, because there is nothing to see.
-pub static HIDDEN: [(u32, u32); 914] = [
+pub static SHOWN_AS_A_NUMBER: [(u32, u32); 914] = [
     (0, 31),
     (127, 160), (173, 173), (768, 879), (888, 889), (896, 899), (907, 907), (909, 909), (930, 930), (1155, 1161), (1328, 1328), (1367, 1367), (1424, 1469),
     (1471, 1471), (1473, 1474), (1476, 1477), (1479, 1487), (1515, 1518), (1525, 1541), (1552, 1562), (1564, 1564), (1611, 1631), (1648, 1648), (1750, 1757), (1759, 1764),

@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
+use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -42,7 +42,7 @@ struct Names {
     closures: Vec<u64>,
     types: Memo<u32, u64>,
     thing: Map<u64, Gid>,
-    said: Map<u64, Of>,
+    said: Map<u64, SaidOfNumber>,
     place: Map<u64, u32>,
 }
 /// If two have the same one, the second gets another one. In one body, what comes later has the higher number, so that
@@ -142,19 +142,19 @@ impl Names {
         (0..things.len() as Gid).for_each(|g| drop(linked(g, &mut things, &mut done)));
         differ(&mut things);
         n.things = things;
-        let mut saids = all(said::said(), |o| match said::stands_for(Of::new(o + 1)) {
+        let mut saids = all(said::said(), |o| match said::stands_for(SaidOfNumber::new(o + 1)) {
             Ok((lo, hi)) => name_of(&[10, lo as u64, hi as u64]),
             Err((t, v, i)) => name_of(&[11, n.ty(t), v as u64, i as u64]),
         });
         differ(&mut saids);
         n.saids = saids;
         n.thing = n.things.iter().zip(0..).map(|(n, g)| (*n, g)).collect();
-        n.said = n.saids.iter().zip(1..).map(|(n, o)| (*n, Of::new(o))).collect();
+        n.said = n.saids.iter().zip(1..).map(|(n, o)| (*n, SaidOfNumber::new(o))).collect();
         n.place = n.places.iter().map(|(at, n)| (*n, *at)).collect();
         n
     }
     fn at(&self, s: Span) -> u64 {
-        let (near, by) = ir::Names::place(self, s);
+        let (near, by) = ir::LastingNames::place_near(self, s);
         name_of(&[near, by as u64])
     }
     fn tys(&self, l: Tys) -> u64 {
@@ -209,23 +209,23 @@ impl Names {
         }
     }
 }
-impl ir::Names for Names {
+impl ir::LastingNames for Names {
     fn thing(&self, g: Gid) -> Option<u64> {
         self.things.get(g as usize).copied()
     }
-    fn said(&self, o: Of) -> Option<u64> {
+    fn said(&self, o: SaidOfNumber) -> Option<u64> {
         self.saids.get(o.n() as usize - 1).copied()
     }
-    fn place(&self, s: Span) -> (u64, u32) {
+    fn place_near(&self, s: Span) -> (u64, u32) {
         let (at, name) = self.places[self.places.partition_point(|p| p.0 <= s.0) - 1];
         (name, s.0 - at)
     }
 }
-impl ir::Named for Names {
+impl ir::NumbersOfNow for Names {
     fn thing(&self, n: u64) -> Option<Gid> {
         self.thing.get(&n).copied()
     }
-    fn said(&self, n: u64) -> Option<Of> {
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
         self.said.get(&n).copied()
     }
     fn place(&self, n: u64) -> Option<Span> {
@@ -462,8 +462,8 @@ impl Keeper {
     }
     fn find(&self, key: u128) -> Option<(Func, u128)> {
         self.old(key, |mut from| {
-            let out = Outside::read(&mut from, &self.names)?;
-            ir::read(from, &out)
+            let out = Outside::read_before_the_function(&mut from, &self.names)?;
+            ir::read_after_outside(from, &out)
         })
     }
     fn write_code(&self, c: &Code) -> Option<Vec<u8>> {
@@ -478,7 +478,7 @@ impl Keeper {
             match n {
                 Need::Near(g, off, after) => {
                     // Numbers and tables that only the instructions need are made with them, after all others got a name.
-                    match (ir::Names::thing(&self.names, *g), get(*g)) {
+                    match (ir::LastingNames::thing(&self.names, *g), get(*g)) {
                         (Some(n), _) => {
                             out.byte(0);
                             out.whole(n);
@@ -491,7 +491,7 @@ impl Keeper {
                             out.n(b.links.len() as u64);
                             for (at, g, by) in &b.links {
                                 out.n(*at as u64);
-                                out.whole(ir::Names::thing(&self.names, *g)?);
+                                out.whole(ir::LastingNames::thing(&self.names, *g)?);
                                 out.i(*by);
                             }
                         }
@@ -512,7 +512,7 @@ impl Keeper {
         out.n(sites.len() as u64);
         for (what, s) in sites {
             out.byte(*what);
-            let (near, by) = ir::Names::place(&self.names, *s);
+            let (near, by) = ir::LastingNames::place_near(&self.names, *s);
             out.whole(near);
             out.n(by as u64);
         }
@@ -521,24 +521,24 @@ impl Keeper {
     fn read_code(&self, mut from: In) -> Option<Code> {
         let u = |from: &mut In| u32::try_from(from.n()?).ok();
         let list = |from: &mut In| {
-            let n = from.many()?;
+            let n = from.how_many_follow()?;
             let (bytes, rest) = from.0.split_at(n);
             from.0 = rest;
             Some(bytes.to_vec())
         };
         let stack = u(&mut from)?;
         let bytes = list(&mut from)?;
-        let n = from.many()?;
+        let n = from.how_many_follow()?;
         let mut needs = Vec::with_capacity(n);
         for _ in 0..n {
             let at = u(&mut from)?;
             needs.push((at, match from.byte()? {
                 kind @ (0 | 5) => {
                     let g = if kind == 0 {
-                        ir::Named::thing(&self.names, from.whole()?)?
+                        ir::NumbersOfNow::thing(&self.names, from.whole()?)?
                     } else {
-                        let (align, bytes, n) = (u(&mut from)?, list(&mut from)?, from.many()?);
-                        let links = (0..n).map(|_| Some((u(&mut from)?, ir::Named::thing(&self.names, from.whole()?)?, from.i()?))).collect::<Option<_>>()?;
+                        let (align, bytes, n) = (u(&mut from)?, list(&mut from)?, from.how_many_follow()?);
+                        let links = (0..n).map(|_| Some((u(&mut from)?, ir::NumbersOfNow::thing(&self.names, from.whole()?)?, from.i()?))).collect::<Option<_>>()?;
                         data(Blob { bytes, links, align })
                     };
                     Need::Near(g, from.i()?.try_into().ok()?, from.byte()?)
@@ -550,11 +550,11 @@ impl Keeper {
                 _ => return None,
             }));
         }
-        let n = from.many()?;
+        let n = from.how_many_follow()?;
         let mut sites = Vec::with_capacity(n);
         for _ in 0..n {
             let what = from.byte()?;
-            sites.push((what, Span(ir::Named::place(&self.names, from.whole()?)?.0.checked_add(u(&mut from)?)?)));
+            sites.push((what, Span(ir::NumbersOfNow::place(&self.names, from.whole()?)?.0.checked_add(u(&mut from)?)?)));
         }
         from.0.is_empty().then(|| Code { bytes, needs, sites, stack })
     }
@@ -562,7 +562,7 @@ impl Keeper {
     pub fn first(&self, f: &Func, near: &Map<Gid, Near>) -> Option<u128> {
         let mut out = Out(ir::write(f, &self.names)?);
         // Whoever makes it asks by the name, so the order doesn't matter.
-        let mut all = near.iter().map(|(g, n)| Some((ir::Names::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
+        let mut all = near.iter().map(|(g, n)| Some((ir::LastingNames::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
         all.sort_unstable_by_key(|x| x.0);
         for (name, g, n) in all {
             let Near { once, means, does, done } = n;

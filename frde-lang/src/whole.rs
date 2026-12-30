@@ -128,14 +128,14 @@ enum Done {
     /// It can become a part of others, so it's looked at often.
     Open(Arc<Func>),
     /// Others only ask what calling it does.
-    Shut(Arc<lower::Packed>, Does),
+    Shut(Arc<lower::Packed>, EffectOnMemory),
 }
 impl Done {
     fn new(f: Func) -> Done {
         if opt::may_be_inlined(&f) {
             return Done::Open(Arc::new(f));
         }
-        let does = f.does;
+        let does = f.effect;
         Done::Shut(Arc::new(lower::Packed::new(lower::Lowered { f, heard: Default::default() })), does)
     }
     fn f(self) -> Arc<Func> {
@@ -144,9 +144,9 @@ impl Done {
             Done::Shut(p, _) => Arc::new(p.f()),
         }
     }
-    fn does(&self) -> Does {
+    fn does(&self) -> EffectOnMemory {
         match self {
-            Done::Open(f) => f.does,
+            Done::Open(f) => f.effect,
             Done::Shut(_, does) => *does,
         }
     }
@@ -345,7 +345,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         let w = World { near: around(&f, &once, &ready, &knew), facts: None };
         let (f, sum) = kept.one(f, |k, f| k.first(f, &w.near), |f| {
             let mut f = opt::optimise(f, &w);
-            f.trim();
+            f.give_back_spare_room();
             f
         });
         kept.is(g, sum);
@@ -476,8 +476,8 @@ fn weak(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
             // What was shown is only looked at again to test the one who shows it.
-            Op::Check(_, SURE | 12, _) => {}
-            Op::Check(_, what, at) => to(Ok((
+            Op::StopIf(_, CANNOT_FAIL | 12, _) => {}
+            Op::StopIf(_, what, at) => to(Ok((
                 at,
                 match what {
                     0 => "this is in bounds",
@@ -486,13 +486,13 @@ fn weak(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
                     _ => "this fits",
                 },
             ))),
-            Op::Bound(.., at) => to(Ok((at, "this is in bounds"))),
-            Op::Over(.., at) => to(Ok((at, "this fits"))),
+            Op::StopUnlessLess(.., at) => to(Ok((at, "this is in bounds"))),
+            Op::CheckedBin(.., at) => to(Ok((at, "this fits"))),
             Op::Call(n) => {
                 let c = &f.calls[n as usize];
                 match c.to {
                     // What stops the program is told where it's called.
-                    Callee::Global(h) if c.never && !matches!(get(h), Global::Code(i) if out_of_memory(i)) => to(Ok((c.at, "this never happens"))),
+                    Callee::Global(h) if c.never_returns && !matches!(get(h), Global::Code(i) if out_of_memory(i)) => to(Ok((c.at, "this never happens"))),
                     Callee::Global(h) => to(Err(h)),
                     Callee::Ptr(_) => to(Ok((c.at, "whatever is called here works"))),
                 }

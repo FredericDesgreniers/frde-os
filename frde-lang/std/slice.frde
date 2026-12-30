@@ -13,7 +13,6 @@ fn past_end(i: usize, n: usize) -> ! { panic!("range end index {i} out of range 
 #[cold]
 fn backwards(a: usize, b: usize) -> ! { panic!("slice index starts at {a} but ends at {b}") }
 
-/// What can pick something out of a slice: a number or a range.
 pub trait SliceIndex<S: ?Sized> { type Output: ?Sized; fn get(self, s: &S) -> Option<&Self::Output>; fn get_mut(self, s: &mut S) -> Option<&mut Self::Output>; fn index(self, s: &S) -> &Self::Output; fn index_mut(self, s: &mut S) -> &mut Self::Output; }
 impl<T> SliceIndex<[T]> for usize {
     type Output = T;
@@ -121,7 +120,7 @@ impl<T> [T] {
         let mut n = self.len();
         if n == 0 { return Err(0) }
         let mut at = 0usize;
-        // Which half it is can't be guessed, so nothing jumps here.
+        // WHY: which half it is can't be guessed, so nothing jumps here.
         while n > 1 {
             let half = n / 2;
             let m = at.wrapping_add(half);
@@ -135,7 +134,7 @@ impl<T> [T] {
     #[inline] pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, k: &B, mut f: F) -> Result<usize, usize> { self.binary_search_by(|x| f(x).cmp(k)) }
     #[inline] pub fn partition_point<F: FnMut(&T) -> bool>(&self, mut f: F) -> usize { self.binary_search_by(|x| if f(x) { Less } else { Greater }).unwrap_or_else(|i| i) }
     pub fn fill(&mut self, v: T) where T: Clone {
-        if unsafe { i::is_plain::<T>() } { unsafe { mem::fill_same(self.as_mut_ptr(), &v, self.len()); } } else { for x in self { *x = v.clone(); } }
+        if unsafe { i::is_cloned_by_copying::<T>() } { unsafe { mem::fill_with_copies(self.as_mut_ptr(), &v, self.len()); } } else { for x in self { *x = v.clone(); } }
     }
     pub fn fill_with(&mut self, mut f: impl FnMut() -> T) { for x in self { *x = f(); } }
     #[inline] pub fn copy_from_slice(&mut self, o: &[T]) where T: Copy { if self.len() != o.len() { panic!("copy_from_slice: source slice length ({}) does not match destination slice length ({})", o.len(), self.len()) } unsafe { i::copy_apart(o.as_ptr(), self.as_mut_ptr(), o.len()) } }
@@ -151,7 +150,6 @@ impl<T> [T] {
         let mut v = Vec::with_capacity(all);
         if all == 0 { return v }
         v.extend_from_slice(self);
-        // Twice as much each time.
         // SAFETY: there is room for all, and what is copied was written before.
         while v.len() < all { let had = v.len(); let more = had.min(all - had); unsafe { crate::ptr::copy_nonoverlapping(v.as_ptr(), v.as_mut_ptr().add(had), more); v.set_len(had + more); } }
         v
@@ -161,29 +159,29 @@ impl<T> [T] {
     pub fn is_sorted(&self) -> bool where T: PartialOrd { self.windows(2).all(|w| w[0] <= w[1]) }
     pub fn is_sorted_by(&self, mut f: impl FnMut(&T, &T) -> bool) -> bool { self.windows(2).all(|w| f(&w[0], &w[1])) }
     pub fn is_sorted_by_key<K: PartialOrd>(&self, mut f: impl FnMut(&T) -> K) -> bool { self.windows(2).all(|w| f(&w[0]) <= f(&w[1])) }
-    pub fn sort(&mut self) where T: Ord { sort(self, &mut |a, b| a < b) }
-    pub fn sort_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut f: F) { sort(self, &mut |a, b| f(a, b) == Less) }
-    pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) { sort(self, &mut |a, b| f(a) < f(b)) }
-    pub fn sort_by_cached_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) { sort(self, &mut |a, b| f(a) < f(b)) }
-    pub fn sort_unstable(&mut self) where T: Ord { sort(self, &mut |a, b| a < b) }
-    pub fn sort_unstable_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut f: F) { sort(self, &mut |a, b| f(a, b) == Less) }
-    pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) { sort(self, &mut |a, b| f(a) < f(b)) }
+    pub fn sort(&mut self) where T: Ord { stable_sort(self, &mut |a, b| a < b) }
+    pub fn sort_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut f: F) { stable_sort(self, &mut |a, b| f(a, b) == Less) }
+    pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) { stable_sort(self, &mut |a, b| f(a) < f(b)) }
+    pub fn sort_by_cached_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) { stable_sort(self, &mut |a, b| f(a) < f(b)) }
+    pub fn sort_unstable(&mut self) where T: Ord { stable_sort(self, &mut |a, b| a < b) }
+    pub fn sort_unstable_by<F: FnMut(&T, &T) -> Ordering>(&mut self, mut f: F) { stable_sort(self, &mut |a, b| f(a, b) == Less) }
+    pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) { stable_sort(self, &mut |a, b| f(a) < f(b)) }
     pub fn select_nth_unstable(&mut self, n: usize) -> (&mut [T], &mut T, &mut [T]) where T: Ord { self.sort(); let (a, b) = self.split_at_mut(n); let (m, b) = b.split_first_mut().unwrap(); (a, m, b) }
 }
 impl [u8] {
-    pub fn is_ascii(&self) -> bool { crate::str::plain(self) == self.len() }
+    pub fn is_ascii(&self) -> bool { crate::str::ascii_at_start(self) == self.len() }
     pub fn eq_ignore_ascii_case(&self, o: &[u8]) -> bool { self.len() == o.len() && self.iter().zip(o).all(|(a, b)| a.eq_ignore_ascii_case(b)) }
     pub fn to_ascii_lowercase(&self) -> Vec<u8> { let mut v = self.to_vec(); v.make_ascii_lowercase(); v }
     pub fn to_ascii_uppercase(&self) -> Vec<u8> { let mut v = self.to_vec(); v.make_ascii_uppercase(); v }
-    pub fn make_ascii_lowercase(&mut self) { crate::str::turn_case(self, b'A') }
-    pub fn make_ascii_uppercase(&mut self) { crate::str::turn_case(self, b'a') }
+    pub fn make_ascii_lowercase(&mut self) { crate::str::turn_case_of_ascii(self, b'A') }
+    pub fn make_ascii_uppercase(&mut self) { crate::str::turn_case_of_ascii(self, b'a') }
     pub fn trim_ascii_start(&self) -> &[u8] { let mut s = self; while let Some((b, r)) = s.split_first() { if !b.is_ascii_whitespace() { break } s = r; } s }
     pub fn trim_ascii_end(&self) -> &[u8] { let mut s = self; while let Some((b, r)) = s.split_last() { if !b.is_ascii_whitespace() { break } s = r; } s }
     pub fn trim_ascii(&self) -> &[u8] { self.trim_ascii_start().trim_ascii_end() }
 }
 
-/// Each one goes down to its place. What moves is held in a hole: if `less` panics, nothing runs after it.
-unsafe fn insert<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, from: usize, less: &mut F) {
+// SAFETY: what moves is held in a hole, and if `less` panics, nothing runs after it that could see that.
+unsafe fn insert_each<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, from: usize, less: &mut F) {
     let mut i = from;
     while i < n {
         if less(&*p.add(i), &*p.add(i - 1)) {
@@ -195,9 +193,8 @@ unsafe fn insert<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, from: usize, 
         i += 1;
     }
 }
-/// Four of them, sorted from one place to another without a jump.
 #[inline]
-unsafe fn four<T, F: FnMut(&T, &T) -> bool>(p: *const T, q: *mut T, less: &mut F) {
+unsafe fn sort_four_to<T, F: FnMut(&T, &T) -> bool>(p: *const T, q: *mut T, less: &mut F) {
     let x = less(&*p.add(1), &*p) as usize;
     let y = less(&*p.add(3), &*p.add(2)) as usize;
     let (a, b, c, d) = (p.add(x), p.add(x ^ 1), p.add(2 + y), p.add(2 + (y ^ 1)));
@@ -211,15 +208,14 @@ unsafe fn four<T, F: FnMut(&T, &T) -> bool>(p: *const T, q: *mut T, less: &mut F
     i::copy_apart(r, q.add(2), 1);
     i::copy_apart(most, q.add(3), 1);
 }
-/// Puts two sorted runs that follow each other together somewhere else.
 #[inline]
-unsafe fn merge<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n: usize, q: *mut T, less: &mut F) {
+unsafe fn merge_sorted_to<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n: usize, q: *mut T, less: &mut F) {
     let (mut l, mut r) = (p, p.add(w));
     let (m, e) = (r, p.add(n));
     if !less(&*r, &*r.sub(1)) { return i::copy_apart(p, q, n) }
     let mut k = q;
     if n == 2 * w {
-        // From both ends at once, each half of the way. So it's known how long it takes, and neither can run out.
+        // WHY: from both ends at once, each half of the way, so that it's known how long it takes, and neither can run out.
         let (mut a, mut b, mut z) = (m.sub(1), e.sub(1), q.add(n - 1));
         let mut i = 0;
         while i < w {
@@ -235,7 +231,7 @@ unsafe fn merge<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n: usize, q:
             z = z.wrapping_sub(1);
             i += 1;
         }
-        // They meet, unless `less` doesn't know what it wants. Then nothing may be there twice.
+        // WHY: they meet, unless `less` doesn't know what it wants. Then nothing may be there twice.
         if l != a.wrapping_add(1) || r != b.wrapping_add(1) { i::copy_apart(p, q, n) }
         return;
     }
@@ -250,34 +246,32 @@ unsafe fn merge<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n: usize, q:
     i::copy_apart(l, k, left);
     i::copy_apart(r, k.add(left), i::sub_wrap(e as usize, r as usize) / mem::size_of::<T>());
 }
-/// Puts what isn't sorted in order, and keeps things that are equal in the order that they had.
-fn sort<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) {
+fn stable_sort<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) {
     let n = s.len();
     if n < 2 || mem::size_of::<T>() == 0 { return }
     let p = s.as_mut_ptr();
-    if n <= 20 { return unsafe { insert(p, n, 1, less) } }
+    if n <= 20 { return unsafe { insert_each(p, n, 1, less) } }
     unsafe {
-        // What is there already.
-        let mut i = 1;
-        while i < n && !less(&*p.add(i), &*p.add(i - 1)) { i += 1; }
-        if i == n { return }
-        if i == 1 {
-            while i < n && less(&*p.add(i), &*p.add(i - 1)) { i += 1; }
-            if i == n { return s.reverse() }
+        let mut in_order = 1;
+        while in_order < n && !less(&*p.add(in_order), &*p.add(in_order - 1)) { in_order += 1; }
+        if in_order == n { return }
+        if in_order == 1 {
+            let mut turned_around = 1;
+            while turned_around < n && less(&*p.add(turned_around), &*p.add(turned_around - 1)) { turned_around += 1; }
+            if turned_around == n { return s.reverse() }
         }
         let mut buf: Vec<T> = Vec::with_capacity(n);
         quick(p, n, buf.as_mut_ptr(), less, 2 * n.ilog2());
     }
 }
-/// Those of which this is so first, both sides in the order that they had. Says how many they are.
 #[inline]
-unsafe fn part<T>(p: *mut T, n: usize, q: *mut T, mut first: impl FnMut(&T) -> bool) -> usize {
-    // The others are written from the end down, so that there is no jump to guess.
+unsafe fn part_stable<T>(p: *mut T, n: usize, q: *mut T, mut goes_first: impl FnMut(&T) -> bool) -> usize {
+    // WHY: the others are written from the end down, so that there is no jump to guess.
     let (mut i, mut l) = (0, 0);
     let mut far = q.add(n - 1);
     let mut one = |i: usize, far: *mut T| {
         let x = p.add(i) as *const T;
-        let yes = first(&*x);
+        let yes = goes_first(&*x);
         i::copy_apart(x, if yes { q } else { far }.add(l), 1);
         l = i::add_wrap(l, yes as usize);
     };
@@ -312,10 +306,10 @@ unsafe fn quick<T, F: FnMut(&T, &T) -> bool>(mut p: *mut T, mut n: usize, q: *mu
             mid(a, b, c)
         };
         let v = mem::ManuallyDrop::new(p.add(m).read());
-        let l = part(p, n, q, |x| less(x, &*v));
+        let l = part_stable(p, n, q, |x| less(x, &*v));
         if l == 0 {
-            // Nothing is less, so what is the same is where it belongs.
-            let l = part(p, n, q, |x| !less(&*v, x));
+            // WHY: nothing is less, so what is the same is where it belongs.
+            let l = part_stable(p, n, q, |x| !less(&*v, x));
             p = p.add(l);
             n -= l;
         } else {
@@ -323,21 +317,20 @@ unsafe fn quick<T, F: FnMut(&T, &T) -> bool>(mut p: *mut T, mut n: usize, q: *mu
             n = l;
         }
     }
-    if n <= 20 { if n > 1 { insert(p, n, 1, less); } } else { runs(p, n, q, less) }
+    if n <= 20 { if n > 1 { insert_each(p, n, 1, less); } } else { sort_in_growing_runs(p, n, q, less) }
 }
-/// Fours, and then ever longer runs, from one place to the other and back.
-unsafe fn runs<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, q: *mut T, less: &mut F) {
+unsafe fn sort_in_growing_runs<T, F: FnMut(&T, &T) -> bool>(p: *mut T, n: usize, q: *mut T, less: &mut F) {
     let mut k = 0;
-    while k + 4 <= n { four(p.add(k) as *const T, q.add(k), less); k += 4; }
+    while k + 4 <= n { sort_four_to(p.add(k) as *const T, q.add(k), less); k += 4; }
     i::copy_apart(p.add(k) as *const T, q.add(k), n - k);
-    if k < n { insert(q.add(k), n - k, 1, less); }
+    if k < n { insert_each(q.add(k), n - k, 1, less); }
     let (mut a, mut b) = (q, p);
     let mut w = 4;
     while w < n {
         let mut k = 0;
         while k < n {
             let here = (n - k).min(2 * w);
-            if here > w { merge(a.add(k) as *const T, w, here, b.add(k), less); } else { i::copy_apart(a.add(k) as *const T, b.add(k), here); }
+            if here > w { merge_sorted_to(a.add(k) as *const T, w, here, b.add(k), less); } else { i::copy_apart(a.add(k) as *const T, b.add(k), here); }
             k += here;
         }
         (a, b) = (b, a);
@@ -351,8 +344,8 @@ impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
     fn eq(&self, o: &[B]) -> bool {
         let n = self.len();
         if n != o.len() { return false }
-        // Numbers can only be compared with their own kind.
-        if unsafe { i::is_number::<A>() } { return unsafe { i::compare_bytes(self.as_ptr() as *const u8, o.as_ptr() as *const u8, n * mem::size_of::<A>()) } == 0 }
+        // WHY: numbers can only be compared with their own kind.
+        if unsafe { i::is_int_char_or_bool::<A>() } { return unsafe { i::compare_bytes(self.as_ptr() as *const u8, o.as_ptr() as *const u8, n * mem::size_of::<A>()) } == 0 }
         let mut i = 0;
         while i < n { if !(self[i] == o[i]) { return false } i += 1; }
         true
@@ -438,7 +431,6 @@ impl<T, F: FnMut(&T) -> bool> Iterator for SplitInclusive<T, F> {
 pub struct SplitN<T, F> { of: Split<T, F>, n: usize }
 impl<T, F: FnMut(&T) -> bool> Iterator for SplitN<T, F> { type Item = &[T]; fn next(&mut self) -> Option<&[T]> { if self.n == 0 { return None } self.n -= 1; if self.n == 0 { self.of.s.take() } else { self.of.next() } } }
 
-/// What `join` makes: a string from strings, a list from lists.
 pub trait Concat<Item: ?Sized> { type Output; fn concat(of: &Self) -> Self::Output; }
 impl<T: Clone, V: Borrow<[T]>> Concat<T> for [V] { type Output = Vec<T>; fn concat(of: &[V]) -> Vec<T> { let mut v = Vec::new(); for s in of { v.extend_from_slice(s.borrow()); } v } }
 impl<S: Borrow<str>> Concat<str> for [S] { type Output = String; fn concat(of: &[S]) -> String { let mut v = String::new(); for s in of { v.push_str(s.borrow()); } v } }

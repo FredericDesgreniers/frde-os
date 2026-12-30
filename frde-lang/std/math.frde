@@ -1,9 +1,7 @@
-//! Powers, logarithms and angles.
-//!
-//! What is between the lines below comes from musl and FreeBSD by way of rust-lang/libm (MIT license):
-//! Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun
-//! Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is
-//! freely granted, provided that this notice is preserved.
+// WHY: what comes after `fmaf` is from musl and FreeBSD by way of rust-lang/libm (MIT license), which asks for this:
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunPro, a Sun
+// Microsystems, Inc. business. Permission to use, copy, modify, and distribute this software is
+// freely granted, provided that this notice is preserved.
 use crate::intrinsics as i_;
 fn fabs(x: f64) -> f64 { x.abs() }
 fn sqrt(x: f64) -> f64 { x.sqrt() }
@@ -16,14 +14,13 @@ fn scalbn(mut x: f64, mut n: i32) -> f64 {
     let two = |e: i32| f64::from_bits(((e + 1023) as u64) << 52);
     let mut steps = 0;
     while n > 1023 && steps < 2 { x *= two(1023); n -= 1023; steps += 1; }
-    // Without letting it lose digits more than once.
+    // WHY: so that it loses digits only once.
     while n < -1022 && steps < 2 { x *= two(-969); n += 969; steps += 1; }
     x * two(n.clamp(-1022, 1023))
 }
 macro_rules! force_eval { ($e:expr) => { let _ = $e; } }
 macro_rules! i { ($a:expr, $i:expr) => { $a[$i] }; ($a:expr, $i:expr, = , $r:expr) => { $a[$i] = $r; }; ($a:expr, $i:expr, += , $r:expr) => { $a[$i] += $r; }; ($a:expr, $i:expr, -= , $r:expr) => { $a[$i] -= $r; }; ($a:expr, $i:expr, &= , $r:expr) => { $a[$i] &= $r; }; ($a:expr, $i:expr, == , $r:expr) => { $a[$i] == $r }; }
 
-/// `a * b + c`, rounded once: the parts that are lost on the way are kept and added back.
 pub fn fma(a: f64, b: f64, c: f64) -> f64 {
     if !(a * b + c).is_finite() || a * b == 0.0 { return a * b + c }
     let sum = |a: f64, b: f64| { let s = a + b; let t = s - a; (s, (a - (s - t)) + (b - t)) };
@@ -34,7 +31,7 @@ pub fn fma(a: f64, b: f64, c: f64) -> f64 {
     let (th, tl) = sum(c, e);
     let (vh, vl) = sum(p, th);
     let (z, lost) = sum(tl, vl);
-    // An odd last digit stands for everything below it.
+    // WHY: an odd last digit stands for everything below it, so that only the last sum rounds.
     let z = if lost != 0.0 && z.to_bits() & 1 == 0 { f64::from_bits(if (lost > 0.0) == (z > 0.0) { z.to_bits() + 1 } else { z.to_bits() - 1 }) } else { z };
     vh + z
 }
@@ -47,7 +44,6 @@ pub fn fmaf(a: f32, b: f32, c: f32) -> f32 {
     s as f32
 }
 
-// ----------------------------------------------------------------------------------------------
 mod m_pow {
     use super::*;
     const BP: [f64; 2] = [1.0, 1.5];

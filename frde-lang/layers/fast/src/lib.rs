@@ -17,7 +17,7 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {lanes::four, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span}, whole::{WholeSeenFrom, Start, Told, Whole}};
+pub use {lanes::four, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
 use whose::Whose;
 
 #[derive(Clone, Copy)]
@@ -39,8 +39,8 @@ pub trait World {
     fn helper(&self, h: MemoryHelper) -> Gid;
     fn called_only_once(&self, g: Gid) -> bool;
     fn body_to_inline(&self, g: Gid) -> Option<&Func>;
-    fn does(&self, g: Gid) -> Option<Does> {
-        self.body_to_inline(g).map(|f| f.does)
+    fn does(&self, g: Gid) -> Option<EffectOnMemory> {
+        self.body_to_inline(g).map(|f| f.effect)
     }
     fn whole_program_facts(&self) -> Option<&dyn Facts> {
         None
@@ -69,7 +69,7 @@ fn easy_upper_bound(f: &Func, below: &dyn Fn(V) -> Option<i64>, v: V, deep: u32)
         Op::Bin(Bin::Shl, x, y) => most(x)?.checked_mul(1 << f.as_int(y)?.clamp(0, 40)),
         Op::Bin(Bin::ShrU, x, _) => most(x),
         Op::Bin(Bin::RemU, _, y) => f.as_int(y).map(|n| n - 1),
-        Op::Conv(Conv::Zero, x) if f.t(x) != f.t(v) => most(x).or(Some((1i64 << (f.t(x).size() * 8)) - 1)),
+        Op::Conv(Conv::ZeroExtend, x) if f.t(x) != f.t(v) => most(x).or(Some((1i64 << (f.t(x).size() * 8)) - 1)),
         _ => None,
     };
     let r = match (r, below(v)) {
@@ -117,7 +117,7 @@ impl Mem {
             whose.never_lead_to_the_same(f, p, *q) || another_part_of_the_same()
         });
     }
-    fn forget_what_the_call_may_change(&mut self, f: &Func, whose: &Whose, i: V) {
+    fn forget_what_this_may_change(&mut self, f: &Func, whose: &Whose, i: V) {
         self.all.retain(|(q, ..)| !whose.may_be_changed_by(f, i, *q));
     }
 }
@@ -140,12 +140,12 @@ impl NumbersFromBlockOn {
         let one_before_of_same_value = std::mem::replace(&mut self.newest_of_value[v as usize], self.all.len() as u32);
         self.all.push(NumberFromBlockOn { from, n, one_before_of_same_value });
     }
-    fn newest_first<'a>(&'a self, over: &'a Over, v: V, b: B) -> impl Iterator<Item = i64> + 'a {
+    fn newest_first<'a>(&'a self, over: &'a Dominators, v: V, b: B) -> impl Iterator<Item = i64> + 'a {
         let mut at = self.newest_of_value.get(v as usize).copied().unwrap_or(NONE);
         std::iter::from_fn(move || {
             while let Some(NumberFromBlockOn { from, n, one_before_of_same_value }) = self.all.get(at as usize) {
                 at = *one_before_of_same_value;
-                if over.over(*from, b) {
+                if over.dominates(*from, b) {
                     return Some(*n);
                 }
             }
@@ -169,9 +169,9 @@ fn key_of_result(op: Op, t: T) -> (u64, u64) {
         Op::Conv(c, x) => (7, c as u8, 0, two(x, 0)),
         Op::Cmp(c, x, y) => (8, c as u8, 0, two(x, y)),
         Op::Select(c, x, y) => (9, 0, c, two(x, y)),
-        Op::Over(b, s, x, y, _place_in_source) => (10 + s as u8, b as u8, 0, two(x, y)),
-        Op::Spills(b, s, x, y) => (12 + s as u8, b as u8, 0, two(x, y)),
-        Op::Bound(x, y, _place_in_source) => (14, 0, 0, two(x, y)),
+        Op::CheckedBin(b, s, x, y, _place_in_source) => (10 + s as u8, b as u8, 0, two(x, y)),
+        Op::Overflows(b, s, x, y) => (12 + s as u8, b as u8, 0, two(x, y)),
+        Op::StopUnlessLess(x, y, _place_in_source) => (14, 0, 0, two(x, y)),
         _ => unreachable!(),
     };
     ((kind as u64) << 48 | (how as u64) << 40 | (t as u64) << 32 | c as u64, rest)
@@ -209,7 +209,7 @@ fn replace_values(f: &mut Func, b: B, to: &mut dyn FnMut(&mut V)) {
 fn choose_of_three_by_comparing(f: &mut Func) {
     for b in 0..f.blocks.len() {
         let End::Switch(c, l, d) = &f.blocks[b].end else { continue };
-        let Some((p, q, signed)) = f.three(*c) else { continue };
+        let Some((p, q, signed)) = f.as_minus_1_0_or_1_for_order_of(*c) else { continue };
         let to = |n: i64| l.iter().find(|x| x.0 == n).map_or(d, |x| &x.1).clone();
         let (less, same, greater) = (to(-1), to(0), to(1));
         let x = f.add(Op::Cmp(if signed { Cc::LtS } else { Cc::LtU }, p, q), T::I8);
@@ -224,8 +224,8 @@ fn choose_of_three_by_comparing(f: &mut Func) {
 fn load_and_store_what_fits_in_a_number(f: &mut Func) {
     for b in 0..f.blocks.len() {
         let whole = |f: &Func, i: V| match f.op(i) {
-            Op::Copy(p, q, n @ (1 | 2 | 4 | 8)) => Some((p, q, n)),
-            Op::Move(p, q, n) => f.as_int(n).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|n| (p, q, n as u32)),
+            Op::CopyApartOrSame(p, q, n @ (1 | 2 | 4 | 8)) => Some((p, q, n)),
+            Op::CopyOverlapping(p, q, n) => f.as_int(n).filter(|n| matches!(n, 1 | 2 | 4 | 8)).map(|n| (p, q, n as u32)),
             _ => None,
         };
         if f.blocks[b].all.iter().any(|i| whole(f, *i).is_some()) {
@@ -242,7 +242,7 @@ fn load_and_store_what_fits_in_a_number(f: &mut Func) {
         }
     }
 }
-fn steps_and_whether_known_memory_is_written(f: &Func, over: &Over) -> (usize, bool) {
+fn steps_and_whether_known_memory_is_written(f: &Func, over: &Dominators) -> (usize, bool) {
     let (mut steps, mut writes, mut known) = (0, false, vec![false; f.blocks.len()]);
     for b in &over.order {
         let mut some = matches!(over.before[*b as usize][..], [q] if known[q as usize]);
@@ -255,7 +255,7 @@ fn steps_and_whether_known_memory_is_written(f: &Func, over: &Over) -> (usize, b
                     writes |= some;
                     some = true;
                 }
-                Op::Copy(..) | Op::Fill(..) | Op::Move(..) | Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => writes |= some,
+                Op::CopyApartOrSame(..) | Op::Fill(..) | Op::CopyOverlapping(..) | Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) | Op::SlotDone(_) => writes |= some,
                 _ => {}
             }
         }
@@ -267,18 +267,18 @@ fn steps_and_whether_known_memory_is_written(f: &Func, over: &Over) -> (usize, b
 fn round(f: &mut Func, w: &dyn World) -> bool {
     choose_of_three_by_comparing(f);
     load_and_store_what_fits_in_a_number(f);
-    let over = Over::new(f);
+    let over = Dominators::new(f);
     let n = f.blocks.len();
     let (steps, asks) = steps_and_whether_known_memory_is_written(f, &over);
     let mut ways_changed = false;
     let whose = if asks { Whose::new(f, &over.order) } else { Whose::if_nobody_asks() };
     let mut is_at_most = NumbersFromBlockOn::default();
     let mut new: Vec<V> = vec![NONE; f.all.len()];
-    f.known.clear();
-    let mut floats = Seen::with_room_for(f.all.iter().filter(|i| i.op.floats()).count());
+    f.ints.clear();
+    let mut floats = Seen::with_room_for(f.all.iter().filter(|i| i.op.has_no_block()).count());
     for v in 0..f.all.len() {
         let Ins { op, t, .. } = f.all[v];
-        if op.floats() {
+        if op.has_no_block() {
             let k = key_of_result(op, t);
             let x = floats.place(k);
             if x.1 != NONE {
@@ -287,7 +287,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             }
             *x = (k, v as V, 0);
             if let Op::Int(n) = op {
-                f.known.insert((t, n), v as V);
+                f.ints.insert((t, n), v as V);
             }
         }
     }
@@ -300,7 +300,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
         let b = *b;
         let before = &over.before[b as usize];
         // WHY: A loop that nothing leads into any more would only be told about itself.
-        let from_outside = || before.iter().any(|q| !over.over(b, *q) && f.blocks[*q as usize].end.targets().any(|t| t.b == b));
+        let from_outside = || before.iter().any(|q| !over.dominates(b, *q) && f.blocks[*q as usize].end.targets().any(|t| t.b == b));
         if b != 0 && !f.blocks[b as usize].params.is_empty() && from_outside() {
             let params = f.blocks[b as usize].params.clone();
             for (k, p) in params.iter().enumerate() {
@@ -309,7 +309,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                 for q in before {
                     for t in f.blocks[*q as usize].end.targets().filter(|t| t.b == b) {
                         let v = look(&new, t.args[k]);
-                        let same_int = |a: V, b: V| f.all[a as usize].t == f.all[b as usize].t && f.op(a).floats() && f.op(a) == f.op(b);
+                        let same_int = |a: V, b: V| f.all[a as usize].t == f.all[b as usize].t && f.op(a).has_no_block() && f.op(a) == f.op(b);
                         if v == *p || v == same_on_every_way || same_on_every_way != NONE && same_int(v, same_on_every_way) {
                             continue;
                         }
@@ -355,19 +355,19 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             let t = f.t(i);
             let mut op = f.op(i);
             match &mut op {
-                Op::Check(c, ..) | Op::Select(c, ..) => {
+                Op::StopIf(c, ..) | Op::Select(c, ..) => {
                     if let Some(n) = fact(&facts, *c, b) {
                         *c = f.int(T::I8, n);
                     }
                 }
-                Op::Compare(_, _, n) | Op::Move(_, _, n) | Op::Fill(_, _, n) => {
+                Op::Compare(_, _, n) | Op::CopyOverlapping(_, _, n) | Op::Fill(_, _, n) => {
                     if let Some(k) = fact(&facts, *n, b) {
                         *n = f.int(T::I64, k);
                     }
                 }
                 _ => {}
             }
-            let same = f.simple(&mut op, t);
+            let same = f.known_or_made_simpler(&mut op, t);
             new.resize(f.all.len(), NONE);
             if let Some(v) = same {
                 new[i as usize] = v;
@@ -416,32 +416,32 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                         m.all.push((p, o, vt, v));
                     }
                 }
-                Op::Copy(p, _, n) => m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, 0, n as u64),
-                Op::Fill(p, _, n) | Op::Move(p, _, n) => {
+                Op::CopyApartOrSame(p, _, n) => m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, 0, n as u64),
+                Op::Fill(p, _, n) | Op::CopyOverlapping(p, _, n) => {
                     let n = f.as_int(n).map_or(1 << 40, |n| n as u64);
                     m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, 0, n)
                 }
-                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.forget_what_the_call_may_change(f, &whose, i),
-                Op::Bound(x, y, _) => {
+                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) | Op::SlotDone(_) => m.forget_what_this_may_change(f, &whose, i),
+                Op::StopUnlessLess(x, y, _) => {
                     if let Some(n @ 1..) = f.as_int(y) {
                         is_at_most.add(x, b, n - 1);
                     }
                     let same_test = seen.get(Op::Cmp(Cc::LtU, x, y), T::I8);
-                    if same_test.is_some_and(|(v, d)| over.over(d, b) && fact(&facts, v, b) == Some(1)) {
+                    if same_test.is_some_and(|(v, d)| over.dominates(d, b) && fact(&facts, v, b) == Some(1)) {
                         continue;
                     }
                     let k = key_of_result(op, T::No);
                     let x = seen.place(k);
-                    if x.1 != NONE && over.over(x.2, b) {
+                    if x.1 != NONE && over.dominates(x.2, b) {
                         continue;
                     }
                     *x = (k, i, b);
                 }
-                Op::Check(fails_if, ..) => facts.add(fails_if, b, 0),
-                Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Spills(..) | Op::Over(..) => {
+                Op::StopIf(fails_if, ..) => facts.add(fails_if, b, 0),
+                Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::CheckedBin(..) => {
                     if let Op::Cmp(c, x, y) = op {
                         if !f.t(x).is_float() {
-                            let opposite = seen.get(Op::Cmp(c.not(), x, y), T::I8).filter(|k| over.over(k.1, b)).and_then(|k| fact(&facts, k.0, b));
+                            let opposite = seen.get(Op::Cmp(c.not(), x, y), T::I8).filter(|k| over.dominates(k.1, b)).and_then(|k| fact(&facts, k.0, b));
                             if let Some(n) = opposite {
                                 let v = f.int(T::I8, (n == 0) as i64);
                                 new.resize(f.all.len(), NONE);
@@ -453,7 +453,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     }
                     let k = key_of_result(op, t);
                     let x = seen.place(k);
-                    if x.1 != NONE && over.over(x.2, b) {
+                    if x.1 != NONE && over.dominates(x.2, b) {
                         new[i as usize] = x.1;
                         more = true;
                         continue;
@@ -482,7 +482,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                         *c = opposite;
                         std::mem::swap(x, y);
                     }
-                    Op::Cmp(cc @ (Cc::Eq | Cc::Ne), v, z) if f.as_int(z) == Some(0) && f.is_truth(v) => {
+                    Op::Cmp(cc @ (Cc::Eq | Cc::Ne), v, z) if f.as_int(z) == Some(0) && f.is_0_or_1(v) => {
                         *c = v;
                         if cc == Cc::Eq {
                             std::mem::swap(x, y);
@@ -493,7 +493,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             }
         }
         if let End::Switch(c, l, _) = &mut end {
-            while let Some((y, g)) = f.under(*c) {
+            while let Some((y, g)) = f.made_reversibly_from(*c) {
                 *l = std::mem::take(l).into_iter().filter_map(|(n, t)| Some((g(n)?, t))).collect();
                 *c = y;
                 ways_changed = true;
@@ -544,7 +544,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     for (p, q) in x.args.iter().zip(&y.args) {
                         let t = f.t(*p);
                         let mut op = Op::Select(*c, *p, *q);
-                        args.push(match f.simple(&mut op, t) {
+                        args.push(match f.known_or_made_simpler(&mut op, t) {
                             Some(v) => v,
                             None => {
                                 let v = f.add(op, t);
@@ -564,26 +564,26 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
     }
     // WHY: Loops lead back to what was looked at before everything was known. If one has two starts, of which one just
     // went away, what comes around is now what was only made after it was asked for.
-    if over.around {
+    if over.has_loop {
         over.order.iter().for_each(|b| replace_values(f, *b, &mut |v| *v = look(&new, *v)));
     }
     // WHY: Without a way back, new values are known to all that need them in the same round. Then another one can only find
     // more if the ways changed.
-    shorten_ways(f) | ways_changed | more && over.around
+    shorten_ways(f) | ways_changed | more && over.has_loop
 }
 fn min_or_max_of_fractions(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op, T)> {
     let mut differ = (0..x.args.len()).filter(|k| x.args[*k] != y.args[*k]);
     let (Some(k), None) = (differ.next(), differ.next()) else { return None };
     let (Op::Cmp(cc @ (Cc::LtS | Cc::GtS), p, q), a, b) = (f.op(c), x.args[k], y.args[k]) else { return None };
     let less = (cc == Cc::LtS) == ((a, b) == (p, q));
-    (f.t(p).is_float() && ((a, b) == (p, q) || (a, b) == (q, p))).then(|| (k, Op::Bin(if less { Bin::Min } else { Bin::Max }, a, b), f.t(p)))
+    (f.t(p).is_float() && ((a, b) == (p, q) || (a, b) == (q, p))).then(|| (k, Op::Bin(if less { Bin::MinOrSecond } else { Bin::MaxOrSecond }, a, b), f.t(p)))
 }
 pub fn mask_fractions_in_place(f: &mut Func) -> bool {
     let mut more = false;
     fn make(f: &mut Func, x: V, t: T, deep: u32, new: &mut Vec<V>) -> Option<(V, bool)> {
         match f.op(x) {
             Op::Int(n) => Some((f.int(t, n), false)),
-            Op::Conv(Conv::Bits, y) if f.t(y) == t => Some((y, true)),
+            Op::Conv(Conv::SameBits, y) if f.t(y) == t => Some((y, true)),
             Op::Bin(b @ (Bin::And | Bin::Or | Bin::Xor), p, q) if deep > 0 => {
                 let (p, m) = make(f, p, t, deep - 1, new)?;
                 let (q, n) = make(f, q, t, deep - 1, new)?;
@@ -594,10 +594,10 @@ pub fn mask_fractions_in_place(f: &mut Func) -> bool {
             _ => None,
         }
     }
-    for b in f.order() {
+    for b in f.reachable_in_order() {
         let mut k = 0;
         while let Some(i) = f.blocks[b as usize].all.get(k).copied() {
-            if let (Op::Conv(Conv::Bits, x), true) = (f.op(i), f.t(i).is_float()) {
+            if let (Op::Conv(Conv::SameBits, x), true) = (f.op(i), f.t(i).is_float()) {
                 let mut new = vec![];
                 if let (Op::Bin(..), Some((v, true))) = (f.op(x), make(f, x, f.t(i), 3, &mut new)) {
                     more = true;
@@ -748,25 +748,25 @@ fn join_blocks_that_only_follow_each_other(f: &mut Func, order: Vec<B>) -> bool 
                 *v = *w;
             }
         };
-        f.order().into_iter().for_each(|b| replace_values(f, b, &mut |v| look(v)));
+        f.reachable_in_order().into_iter().for_each(|b| replace_values(f, b, &mut |v| look(v)));
     }
     more
 }
 fn shorten_ways(f: &mut Func) -> bool {
-    let order = f.order();
+    let order = f.reachable_in_order();
     let more = go_past_blocks_that_only_decide(f, &order);
-    let order = if more { f.order() } else { order };
+    let order = if more { f.reachable_in_order() } else { order };
     join_blocks_that_only_follow_each_other(f, order) | more
 }
 
 fn drop_unused(f: &mut Func) {
-    let order = f.order();
-    let before = Before::new(f, &order);
+    let order = f.reachable_in_order();
+    let before = LeadingTo::new(f, &order);
     let mut live = vec![false; f.all.len()];
     let mut home: Vec<(B, u32)> = vec![(NONE, 0); f.all.len()];
     let mut todo: Vec<V> = vec![];
     let slot_written_to = |i: V| match f.op(i) {
-        Op::Store(p, ..) | Op::Copy(p, ..) | Op::Fill(p, ..) => match f.op(p) {
+        Op::Store(p, ..) | Op::CopyApartOrSame(p, ..) | Op::Fill(p, ..) => match f.op(p) {
             Op::Slot(s, _) => Some(s as usize),
             _ => None,
         },
@@ -786,7 +786,7 @@ fn drop_unused(f: &mut Func) {
         for i in &x.all {
             if let Some(s) = slot_written_to(*i) {
                 writes_that_matter_once_it_is_looked_at[s].push(*i);
-            } else if !f.op(*i).pure() {
+            } else if !f.op(*i).can_go_if_unused() {
                 mark(*i, &mut todo);
             }
         }
@@ -838,13 +838,13 @@ fn drop_unused(f: &mut Func) {
     }
 }
 fn mark_cold(f: &mut Func, also_what_is_rare: bool) {
-    let order = f.order();
+    let order = f.reachable_in_order();
     for b in order.iter().rev() {
         let x = &f.blocks[*b as usize];
         let cold = match &x.end {
             End::Never => true,
             e => e.targets().count() > 0 && e.targets().all(|t| f.blocks[t.b as usize].cold),
-        } || also_what_is_rare && x.all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].does.rare));
+        } || also_what_is_rare && x.all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].effect.said_to_be_rare));
         f.blocks[*b as usize].cold = cold && *b != 0;
     }
 }
@@ -855,7 +855,7 @@ const SAVED_BY_A_KNOWN_ARG: usize = 6;
 const LARGEST_IF_WANTED: usize = 120;
 const LARGE_CALLER: usize = 12_000;
 const HARDLY_LONGER_THAN_THE_CALL: usize = 6;
-const LARGEST_IF_CALLED_ONCE: usize = 400;
+const TOO_LARGE_ALSO_IF_CALLED_ONCE: usize = 400;
 
 struct Position {
     in_block: u32,
@@ -872,7 +872,7 @@ struct ReadToCompare {
 fn compare_neighbours_as_one(f: &mut Func) -> bool {
     let mut uses = vec![0u32; f.all.len()];
     let mut home = vec![NONE; f.all.len()];
-    let order = f.order();
+    let order = f.reachable_in_order();
     for b in &order {
         let x = &f.blocks[*b as usize];
         x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
@@ -885,7 +885,7 @@ fn compare_neighbours_as_one(f: &mut Func) -> bool {
         let mut writes_before = 0;
         for (k, i) in f.blocks[*b as usize].all.iter().enumerate() {
             at[*i as usize] = Position { in_block: k as u32, writes_before };
-            writes_before += matches!(f.op(*i), Op::Store(..) | Op::Put(..) | Op::Copy(..) | Op::Move(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::Done(_) | Op::Look(_)) as u32;
+            writes_before += matches!(f.op(*i), Op::Store(..) | Op::VolatileStore(..) | Op::CopyApartOrSame(..) | Op::CopyOverlapping(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::SlotDone(_) | Op::VolatileLoad(_)) as u32;
         }
         let ands: Vec<V> = f.blocks[*b as usize].all.iter().rev().copied().filter(|i| matches!(f.op(*i), Op::Bin(Bin::And, x, _) if matches!(f.op(x), Op::Bin(Bin::And, ..) | Op::Cmp(..)))).collect();
         let mut seen: Set<V> = Set::default();
@@ -934,14 +934,14 @@ fn compare_neighbours_as_one(f: &mut Func) -> bool {
             let (x, y, c, d) = (low.with, high.with, low.comparison, high.comparison);
             let t = T::int(low.size * 2);
             let mut new = vec![];
-            let mut put = |f: &mut Func, mut op: Op, t: T| f.simple(&mut op, t).unwrap_or_else(|| {
+            let mut put = |f: &mut Func, mut op: Op, t: T| f.known_or_made_simpler(&mut op, t).unwrap_or_else(|| {
                 let v = f.add(op, t);
                 new.push(v);
                 v
             });
             let one = put(f, Op::Load(low.address, low.offset), t);
             let other = if let Some((q, r)) = read(f, x) { put(f, Op::Load(q, r), t) } else {
-                let (x, y) = (put(f, Op::Conv(Conv::Zero, x), t), put(f, Op::Conv(Conv::Zero, y), t));
+                let (x, y) = (put(f, Op::Conv(Conv::ZeroExtend, x), t), put(f, Op::Conv(Conv::ZeroExtend, y), t));
                 let by = f.int(t, low.size as i64 * 8);
                 let y = put(f, Op::Bin(Bin::Shl, y, by), t);
                 put(f, Op::Bin(Bin::Or, x, y), t)
@@ -979,7 +979,7 @@ fn test_last_if_only_the_end_asks(f: &mut Func, b: usize) {
 }
 fn compare_as_the_processor_does_best(f: &mut Func) -> bool {
     let mut more = false;
-    let order = f.order();
+    let order = f.reachable_in_order();
     let mut over = None;
     let mut counted_on: Map<(V, i64), (V, B)> = Map::default();
     for b in order.into_iter().map(|b| b as usize) {
@@ -995,17 +995,17 @@ fn compare_as_the_processor_does_best(f: &mut Func) -> bool {
                 Op::Cmp(c, x, y) => {
                     let t = f.t(x);
                     if let (Cc::Eq | Cc::Ne, Some(n)) = (c, f.as_int(y)) {
-                        if let (true, Some((counted_down, _))) = (n != 0, counted_on.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.get_or_insert_with(|| Over::new(f)).over(m.1, b as B))) {
+                        if let (true, Some((counted_down, _))) = (n != 0, counted_on.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.get_or_insert_with(|| Dominators::new(f)).dominates(m.1, b as B))) {
                             let zero = f.int(t, 0);
                             f.all[i as usize].op = Op::Cmp(c, *counted_down, zero);
                             more = true;
                             continue;
                         }
                     }
-                    let Op::Conv(Conv::Zero, not_widened) = f.op(x) else { continue };
+                    let Op::Conv(Conv::ZeroExtend, not_widened) = f.op(x) else { continue };
                     let u = f.t(not_widened);
                     let q = match (f.op(y), f.as_int(y)) {
-                        (Op::Conv(Conv::Zero, q), _) if f.t(q) == u => q,
+                        (Op::Conv(Conv::ZeroExtend, q), _) if f.t(q) == u => q,
                         (_, Some(n)) if cut(n, t) == cut(n, u) => f.int(u, sign(n, u)),
                         _ => continue,
                     };
@@ -1043,7 +1043,7 @@ fn trace(what: &str, f: &Func) {
 }
 fn has_loop(f: &Func) -> bool {
     let mut seen = vec![false; f.blocks.len()];
-    f.order().iter().any(|b| {
+    f.reachable_in_order().iter().any(|b| {
         seen[*b as usize] = true;
         f.blocks[*b as usize].end.targets().any(|t| seen[t.b as usize])
     })
@@ -1052,7 +1052,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     let mut f = raw;
     for c in &mut f.calls {
         if let Callee::Global(g) = c.to {
-            c.does = w.does(g).unwrap_or(Does::ALL);
+            c.effect = w.does(g).unwrap_or(EffectOnMemory::ALL);
         }
     }
     trace("raw", &f);
@@ -1060,7 +1060,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     work(f, w)
 }
 fn forget_which_facts_they_are_about(f: &mut Func) {
-    f.all.iter_mut().for_each(|i| i.of = Of::NO);
+    f.all.iter_mut().for_each(|i| i.of = SaidOfNumber::NOTHING);
 }
 pub fn optimise_again_with_facts(f: &Func, w: &dyn World) -> Func {
     let mut f = f.clone();
@@ -1078,19 +1078,20 @@ pub fn optimise_again_with_facts(f: &Func, w: &dyn World) -> Func {
     f
 }
 fn work(mut f: Func, w: &dyn World) -> Func {
-    f.never_ends();
+    f.end_after_never_returning();
     trace("inlined", &f);
     promote::take_the_stack_apart(&mut f);
     trace("promoted", &f);
     let mut round_may_find_more = true;
     for _ in 0..6 {
-        f.never_ends();
+        f.end_after_never_returning();
         let more = round(&mut f, w);
         trace("a round", &f);
         drop_unused(&mut f);
+        // WHY: most tables have a place for each value, also for those that are gone.
         let most_values_are_gone = f.all.len() > 2 * f.steps();
         if most_values_are_gone {
-            f.compact();
+            f.renumber_without_what_is_gone();
         }
         trace("swept", &f);
         let more = more | loops::thread_jumps(&mut f);
@@ -1196,27 +1197,27 @@ fn work(mut f: Func, w: &dyn World) -> Func {
     if cfg!(feature = "sound") {
         assert!(has_loops || !has_loop(&f), "a new loop");
     }
-    f.does = whose::effects(&f);
+    f.effect = whose::effects(&f);
     mark_cold(&mut f, false);
-    f.compact();
+    f.renumber_without_what_is_gone();
     f
 }
 fn gives_the_same_if_asked_twice(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
         matches!(
             f.op(*i),
-            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Load(..) | Op::Compare(..) | Op::Note(..) | Op::Gone
+            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::CheckedBin(..) | Op::Overflows(..) | Op::StopIf(..) | Op::StopUnlessLess(..) | Op::Load(..) | Op::Compare(..) | Op::Note(..) | Op::Gone
         )
     })
 }
 fn is_over_soon(f: &Func) -> bool {
-    let over = Over::new(f);
-    f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.over(t.b, *b)))
+    let over = Dominators::new(f);
+    f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.dominates(t.b, *b)))
 }
 pub fn may_be_inlined(f: &Func) -> bool {
     let size = f.steps();
     let most = SMALL + f.blocks[0].params.len() * (SAVED_BY_NO_ARG_TO_PASS + SAVED_BY_A_KNOWN_ARG);
-    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < LARGEST_IF_CALLED_ONCE || size <= LARGEST_IF_WANTED || size <= most)
+    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < TOO_LARGE_ALSO_IF_CALLED_ONCE || size <= LARGEST_IF_WANTED || size <= most)
 }
 fn inline(f: &mut Func, w: &dyn World) {
     let mut total = f.steps();
@@ -1238,7 +1239,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                         at = inline_call(f, at, i - 1, c, inner);
                         let one = f.int(T::I8, 1);
                         let no = f.add(Op::Bin(Bin::Xor, c, one), T::I8);
-                        let sure = f.add(Op::Check(no, SURE, Span(0)), T::No);
+                        let sure = f.add(Op::StopIf(no, CANNOT_FAIL, Span(0)), T::No);
                         f.blocks[at].all.splice(0..0, [no, sure]);
                         i = 2;
                     }
@@ -1270,7 +1271,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 Inline::Always => true,
                 Inline::Want => size <= LARGEST_IF_WANTED,
                 _ => size <= SMALL + args * SAVED_BY_NO_ARG_TO_PASS + known_args * SAVED_BY_A_KNOWN_ARG,
-            } || w.called_only_once(g) && size < LARGEST_IF_CALLED_ONCE;
+            } || w.called_only_once(g) && size < TOO_LARGE_ALSO_IF_CALLED_ONCE;
             if !ok || total + size > LARGE_CALLER && size > HARDLY_LONGER_THAN_THE_CALL + args && inner.inline != Inline::Always {
                 continue;
             }
@@ -1287,7 +1288,7 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
     let shift = f.all.len() as V;
     let slots = f.slots.len() as u32;
     let calls = f.calls.len() as u32;
-    let lists = f.lists.len() as u32;
+    let lists = f.args_of_special.len() as u32;
     let blocks = f.blocks.len() as B;
     f.slots.extend_from_slice(&inner.slots);
     for x in &inner.calls {
@@ -1298,11 +1299,11 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
         x.args.iter_mut().for_each(|v| *v += shift);
         f.calls.push(x);
     }
-    f.lists.extend(inner.lists.iter().map(|l| l.iter().map(|v| v + shift).collect::<Vec<_>>()));
+    f.args_of_special.extend(inner.args_of_special.iter().map(|l| l.iter().map(|v| v + shift).collect::<Vec<_>>()));
     for x in &inner.all {
         let mut x = *x;
         match &mut x.op {
-            Op::Slot(s, _) | Op::Done(s) => *s += slots,
+            Op::Slot(s, _) | Op::SlotDone(s) => *s += slots,
             Op::Call(c) => *c += calls,
             Op::Special(_, l) => *l += lists,
             op => each_use(op, &mut [], &mut [], &mut |v| *v += shift),
@@ -1315,11 +1316,11 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
     let end = std::mem::replace(&mut f.blocks[b].end, End::Goto(To { b: blocks, args: call.args }));
     let mut params = vec![];
     if call.rets.0 != T::No {
-        f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0, of: Of::NO };
+        f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0, of: SaidOfNumber::NOTHING };
         params.push(c);
     }
     if call.rets.1 != T::No {
-        let second_result = after.iter().position(|v| f.op(*v) == Op::Second(c));
+        let second_result = after.iter().position(|v| f.op(*v) == Op::SecondResult(c));
         let v = match second_result {
             Some(s) => after.remove(s),
             None => f.add(Op::Undef, call.rets.1),
@@ -1338,7 +1339,7 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
         f.blocks.push(x);
     }
     for k in 0..inner.slots.len() {
-        let slot_is_free = f.add(Op::Done(slots + k as u32), T::No);
+        let slot_is_free = f.add(Op::SlotDone(slots + k as u32), T::No);
         after.insert(0, slot_is_free);
     }
     f.blocks.push(Block { params, all: after, end, cold: f.blocks[b].cold });
@@ -1387,7 +1388,7 @@ fn drop_what_was_relied_on(f: &mut Func) {
         let n = all.len();
         all.retain(|i| match f.op(*i) {
             Op::Note(..) => false,
-            Op::Check(c, SURE, _) => cfg!(feature = "doubt") || f.as_int(c).is_some(),
+            Op::StopIf(c, CANNOT_FAIL, _) => cfg!(feature = "doubt") || f.as_int(c).is_some(),
             _ => true,
         });
         some |= all.len() < n;
@@ -1482,7 +1483,7 @@ pub fn settle(f: &mut Func, w: &dyn World) {
                     }
                     continue;
                 }
-                Op::Move(p, q, n) if f.as_int(n).is_some_and(|n| (1..=32).contains(&n)) => {
+                Op::CopyOverlapping(p, q, n) if f.as_int(n).is_some_and(|n| (1..=32).contains(&n)) => {
                     let n = f.as_int(n).unwrap();
                     let (mut at, mut writes_after_all_reads) = (0, vec![]);
                     while at < n {
@@ -1495,7 +1496,7 @@ pub fn settle(f: &mut Func, w: &dyn World) {
                     new.extend(writes_after_all_reads);
                     continue;
                 }
-                Op::Move(p, q, n) => (MemoryHelper::Move, vec![p, q, n], T::No),
+                Op::CopyOverlapping(p, q, n) => (MemoryHelper::Move, vec![p, q, n], T::No),
                 Op::Compare(p, q, n) => (MemoryHelper::Compare, vec![p, q, n], T::I32),
                 _ => {
                     new.push(i);
@@ -1503,7 +1504,7 @@ pub fn settle(f: &mut Func, w: &dyn World) {
                 }
             };
             let to = Callee::Global(w.helper(name));
-            f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Own, never: false, does: Does::ALL, at: Span(0) });
+            f.calls.push(Call { to, args, rets: (t, T::No), abi: Abi::Own, never_returns: false, effect: EffectOnMemory::ALL, at: Span(0) });
             f.all[i as usize].op = Op::Call(f.calls.len() as u32 - 1);
             new.push(i);
         }
@@ -1511,7 +1512,7 @@ pub fn settle(f: &mut Func, w: &dyn World) {
     }
     mark_cold(f, true);
     loops::keep_large_numbers_in_registers(f);
-    let depth = depths(f);
+    let depth = loops_around_each(f);
     loops::work_out_where_it_is_needed(f, &depth);
 }
 
@@ -1535,7 +1536,7 @@ fn divide_by_constant(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V
     };
     let small = bits < 64;
     let fits_at_most_once = !signed && d > 1 << 63;
-    let w = if small { step(f, Op::Conv(if signed { Conv::Sign } else { Conv::Zero }, x), T::I64) } else { x };
+    let w = if small { step(f, Op::Conv(if signed { Conv::SignExtend } else { Conv::ZeroExtend }, x), T::I64) } else { x };
     let shift = |f: &mut Func, step: &mut dyn FnMut(&mut Func, Op, T) -> V, how: Bin, v: V, n: u32| {
         if n == 0 {
             return v;
@@ -1579,7 +1580,7 @@ fn divide_by_constant(f: &mut Func, i: V, b: Bin, x: V, by: i64, new: &mut Vec<V
     } else if fits_at_most_once {
         let k = f.int(t, by);
         let q = step(f, Op::Cmp(Cc::GeU, x, k), T::I8);
-        step(f, Op::Conv(Conv::Zero, q), T::I64)
+        step(f, Op::Conv(Conv::ZeroExtend, q), T::I64)
     } else {
         let find = |bits: u32| (0..=bits).map(|s| (s, (1u128 << (bits + s)).div_ceil(d))).find(|(s, m)| m * d - (1 << (bits + s)) <= 1 << s).unwrap();
         let (s, m) = if small { find(bits) } else { (0..=63).map(|s| (s, (1u128 << (64 + s)).div_ceil(d))).find(|(s, m)| m * d - (1 << (64 + s)) <= 1 << s).unwrap() };

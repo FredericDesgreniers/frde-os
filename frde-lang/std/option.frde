@@ -36,7 +36,7 @@ impl<T> Option<T> {
     #[inline]
     pub fn unwrap_or_default(self) -> T where T: Default { match self { Some(v) => v, None => T::default() } }
     #[inline]
-    pub unsafe fn unwrap_unchecked(self) -> T { match self { Some(v) => v, None => crate::intrinsics::unreachable() } }
+    pub unsafe fn unwrap_unchecked(self) -> T { match self { Some(v) => v, None => crate::intrinsics::unreachable_unchecked() } }
     #[inline]
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Option<U> { match self { Some(v) => Some(f(v)), None => None } }
     #[inline]
@@ -115,7 +115,6 @@ impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = IntoIter<T>;
 impl<T> IntoIterator for &Option<T> { type Item = &T; type IntoIter = IntoIter<&T>; #[inline] fn into_iter(self) -> IntoIter<&T> { self.iter() } }
 impl<T> IntoIterator for &mut Option<T> { type Item = &mut T; type IntoIter = IntoIter<&mut T>; #[inline] fn into_iter(self) -> IntoIter<&mut T> { self.iter_mut() } }
 
-/// Goes on as long as there are values, and remembers what stopped it.
 struct Until<I, R> { of: I, stopped: R }
 impl<T, I: Iterator<Item = Option<T>>> Iterator for Until<I, &mut bool> {
     type Item = T;

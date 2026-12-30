@@ -100,7 +100,7 @@ impl LoopInOneWay<'_> {
                     _ => No,
                 }
             }
-            Op::Conv(Conv::Zero | Conv::Sign | Conv::Cut, x) if self.goes_on(x) == By(0) => By(0),
+            Op::Conv(Conv::ZeroExtend | Conv::SignExtend | Conv::Cut, x) if self.goes_on(x) == By(0) => By(0),
             Op::Cmp(_, x, y) if self.goes_on(x) == By(0) && self.goes_on(y) == By(0) && !f.t(x).is_float() => By(0),
             Op::Load(p, _) if t == T::I32 && matches!(self.goes_on(p), By(0 | 4)) => FourTogether,
             _ => No,
@@ -113,11 +113,11 @@ impl LoopInOneWay<'_> {
             let x = &self.f.blocks[*b as usize];
             for i in &x.all {
                 match self.f.op(*i) {
-                    Op::Note(..) | Op::Done(_) | Op::Check(_, SURE, _) => {}
-                    Op::Check(c, ..) => asked.push(EndsLoopIf { test: c, is: true }),
-                    Op::Bound(..) => asked.push(EndsLoopIf { test: *i, is: false }),
+                    Op::Note(..) | Op::SlotDone(_) | Op::StopIf(_, CANNOT_FAIL, _) => {}
+                    Op::StopIf(c, ..) => asked.push(EndsLoopIf { test: c, is: true }),
+                    Op::StopUnlessLess(..) => asked.push(EndsLoopIf { test: *i, is: false }),
                     Op::Store(p, o, v) if self.f.t(v) == T::I32 && self.goes_on(p) == Goes::By(4) && matches!(self.goes_on(v), Goes::FourTogether | Goes::By(0)) => writes.push((p, o)),
-                    op if op.pure() => {
+                    op if op.can_go_if_unused() => {
                         let how = self.step(*i);
                         self.goes.insert(*i, how);
                         if let (Op::Load(p, o), Goes::FourTogether) = (op, how) {
@@ -139,7 +139,7 @@ impl LoopInOneWay<'_> {
         for EndsLoopIf { test, is } in asked {
             let c = self.name(test);
             let (cc, x, y) = match self.f.op(c) {
-                Op::Bound(x, y, _) => (Cc::GeU, x, y),
+                Op::StopUnlessLess(x, y, _) => (Cc::GeU, x, y),
                 _ if self.goes_on(c) == Goes::By(0) => {
                     same_each_time.push(EndsLoopIf { test: c, is });
                     continue;
@@ -269,7 +269,7 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
             n = e.with(Bin::ShrU, n, by.unsigned_abs().trailing_zeros() as i64);
         }
         if t == T::I32 {
-            n = e.op(Op::Conv(Conv::Zero, n), T::I64);
+            n = e.op(Op::Conv(Conv::ZeroExtend, n), T::I64);
         }
         at_most(&mut e, n);
     }
@@ -309,33 +309,33 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
     let all: Vec<V> = p.blocks_in_order.iter().flat_map(|b| e.f.blocks[*b as usize].all.clone()).collect();
     for i in all {
         let name = |v: V| *p.name_outside.get(&v).unwrap_or(&v);
-        let mut four_times_the_same = |e: &mut AtEndOf, v: V| {
+        let mut four_of = |e: &mut AtEndOf, v: V| {
             let v = name(v);
             if let Some(n) = now.get(&v) {
                 return *n;
             }
             e.b = ready;
             let one = e.first_time(p, &mut had, v);
-            let n = e.op(Op::Conv(Conv::All, one), T::Four);
+            let n = e.op(Op::Conv(Conv::FourTimes, one), T::FourTimes32);
             now.insert(v, n);
             n
         };
         let op = match e.f.op(i) {
-            Op::Bin(b @ (Bin::Shl | Bin::ShrU | Bin::ShrS), x, n) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_times_the_same(&mut e, x), n),
-            Op::Bin(b, x, y) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_times_the_same(&mut e, x), four_times_the_same(&mut e, y)),
+            Op::Bin(b @ (Bin::Shl | Bin::ShrU | Bin::ShrS), x, n) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_of(&mut e, x), n),
+            Op::Bin(b, x, y) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_of(&mut e, x), four_of(&mut e, y)),
             Op::Load(q, o) if p.goes.get(&i) == Some(&Goes::FourTogether) => {
                 if p.goes.get(&name(q)).is_none_or(|g| *g == Goes::By(0)) {
                     let where_the_loop_reads_it_for_sure = ready;
                     e.b = where_the_loop_reads_it_for_sure;
                     let from = e.first_time(p, &mut had, q);
                     let one = e.op(Op::Load(from, o), T::I32);
-                    let n = e.op(Op::Conv(Conv::All, one), T::Four);
+                    let n = e.op(Op::Conv(Conv::FourTimes, one), T::FourTimes32);
                     now.insert(i, n);
                     continue;
                 }
                 Op::Load(q, o)
             }
-            Op::Store(q, o, v) => Op::Store(q, o, four_times_the_same(&mut e, v)),
+            Op::Store(q, o, v) => Op::Store(q, o, four_of(&mut e, v)),
             _ => continue,
         };
         let op = match op {
@@ -357,7 +357,7 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
             op => op,
         };
         e.b = four;
-        let v = e.op(op, if matches!(op, Op::Store(..)) { T::No } else { T::Four });
+        let v = e.op(op, if matches!(op, Op::Store(..)) { T::No } else { T::FourTimes32 });
         now.insert(i, v);
     }
     e.b = four;
@@ -386,10 +386,10 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
     e.f.blocks[rest as usize].end = End::Goto(To { b: head, args });
 }
 
-// WHY: It comes last, as nothing else here knows of four numbers at once.
+// WHY: it comes last, as nothing else here knows of four numbers at once.
 pub fn four(f: &mut Func) {
-    let over = Over::new(f);
-    let all = loops(f, &over);
+    let over = Dominators::new(f);
+    let all = loops_inner_first(f, &over);
     for l in &all {
         let within = |b: B| l.inside.get(b as usize) == Some(&true);
         let has_one_in_it = all.iter().any(|o| o.head != l.head && within(o.head));

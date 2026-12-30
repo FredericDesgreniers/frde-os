@@ -104,6 +104,9 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 - What makes functions fast counts with the same functions of `simple.rs` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
 - `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself. rustc only makes one if there is none
   yet on this computer, or if the approved one doesn't understand the new source. `make.sh` says so then.
+- A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
+  other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
+  compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
 - No hole in the check of lifetimes that we know of is open, but reviews found some in rare code. The compiler itself isn't proven.
 

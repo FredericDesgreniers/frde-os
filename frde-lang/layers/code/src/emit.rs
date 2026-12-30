@@ -52,7 +52,7 @@ fn straighten(f: &mut Func, p: &mut Plan) {
         }
         if let End::Goto(t) = &x.end {
             let still = f.blocks[t.b as usize].params.iter().zip(&t.args).all(|(q, a)| {
-                p.loc[*q as usize] == Loc::No || !f.op(*a).floats() && p.loc[*q as usize] == p.loc[*a as usize]
+                p.loc[*q as usize] == Loc::No || !f.op(*a).has_no_block() && p.loc[*q as usize] == p.loc[*a as usize]
             });
             if still && t.b != *b {
                 to[*b as usize] = Some(t.clone());
@@ -99,7 +99,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
         }
     }
     let spill_at = out;
-    let unit = if f.all.iter().any(|i| i.t == T::Four) { 16 } else { 8 };
+    let unit = if f.all.iter().any(|i| i.t == T::FourTimes32) { 16 } else { 8 };
     let slot_at = (spill_at + (p.spills + p.spare) as i32 * unit + 15) & !15;
     let mut frame = slot_at + p.room as i32;
     let floats_at = (frame + 15) & !15;
@@ -165,14 +165,14 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
             (e.loud, e.calm) = (false, false);
             e.step(*i, x.all.get(k + 1).copied());
             let calm = match f.op(*i) {
-                Op::Load(..) | Op::Look(_) | Op::Conv(..) | Op::Second(_) => true,
-                Op::Store(_, _, x) | Op::Put(_, x) => !p.fold[x as usize],
+                Op::Load(..) | Op::VolatileLoad(_) | Op::Conv(..) | Op::SecondResult(_) => true,
+                Op::Store(_, _, x) | Op::VolatileStore(_, x) => !p.fold[x as usize],
                 Op::Bin(..) => e.calm,
                 _ => false,
             };
             e.still(known && calm && !e.loud);
             if let Op::Call(c) = f.op(*i) {
-                done = f.calls[c as usize].never;
+                done = f.calls[c as usize].never_returns;
             }
         }
         e.at = start + x.all.len() as u32 * 2;
@@ -440,7 +440,7 @@ impl Emit<'_> {
     fn moves(&mut self, mut all: Vec<(Loc, From, T)>) {
         let same = |e: &Emit, to: Loc, from: From| match from {
             From::R(r) => to == Loc::R(r),
-            From::V(v) => !e.f.op(v).floats() && e.loc(v) == to,
+            From::V(v) => !e.f.op(v).has_no_block() && e.loc(v) == to,
             From::In(_) => false,
         };
         if cfg!(feature = "sound") {
@@ -496,7 +496,7 @@ impl Emit<'_> {
         };
         match from {
             From::V(v) => {
-                if self.loc(v) != Loc::R(r) || self.f.op(v).floats() {
+                if self.loc(v) != Loc::R(r) || self.f.op(v).has_no_block() {
                     self.into(r, v)
                 }
             }
@@ -694,7 +694,7 @@ impl Emit<'_> {
     /// The first value in the register for the result, with the second one still there.
     fn first(&mut self, v: V, x: V, y: V, turns: bool) -> (R, V, bool) {
         let d = self.to(v);
-        let there = |e: &Emit, y: V| !e.f.op(y).floats() && e.loc(y) == Loc::R(d);
+        let there = |e: &Emit, y: V| !e.f.op(y).has_no_block() && e.loc(y) == Loc::R(d);
         if there(self, y) && !there(self, x) {
             if turns {
                 return (d, x, false);
@@ -729,15 +729,15 @@ impl Emit<'_> {
         let t = self.t(v);
         let size = t.size();
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Note(..) | Op::Second(_) => {}
-            Op::Bin(b, x, y) if t == T::Four => self.four(v, b, x, y),
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::SlotDone(_) | Op::Note(..) | Op::SecondResult(_) => {}
+            Op::Bin(b, x, y) if t == T::FourTimes32 => self.four(v, b, x, y),
             Op::Bin(b, x, y) if t.is_float() => {
                 let op = match b {
                     Bin::Add => 0x58,
                     Bin::Sub => 0x5c,
                     Bin::Mul => 0x59,
-                    Bin::Min => 0x5d,
-                    Bin::Max => 0x5f,
+                    Bin::MinOrSecond => 0x5d,
+                    Bin::MaxOrSecond => 0x5f,
                     Bin::And | Bin::Or | Bin::Xor => return self.mask(v, b, x, y),
                     _ => 0x5e,
                 };
@@ -801,13 +801,13 @@ impl Emit<'_> {
                 }
                 let wide = if size == 8 { 8 } else { 4 };
                 let d = self.to(v);
-                if !self.f.op(x).floats() && self.loc(x) == Loc::R(d) && more.is_none() {
+                if !self.f.op(x).has_no_block() && self.loc(x) == Loc::R(d) && more.is_none() {
                     let q = self.reg(y, S2);
                     self.a.cmov(k ^ 1, wide, d, q);
                     self.done(v, d);
                     return self.still(known);
                 }
-                let direct = self.f.op(x).floats() || self.loc(x) != Loc::R(d);
+                let direct = self.f.op(x).has_no_block() || self.loc(x) != Loc::R(d);
                 let r = if direct { d } else { S1 };
                 self.into(r, y);
                 let q = self.reg(x, S2);
@@ -829,12 +829,12 @@ impl Emit<'_> {
                 self.done(v, r);
                 self.still(known);
             }
-            Op::Over(b, signed, x, y, at) if self.p.fold[y as usize] && carry(self.f, v).is_some() => {
+            Op::CheckedBin(b, signed, x, y, at) if self.p.fold[y as usize] && carry(self.f, v).is_some() => {
                 let d = self.carry(v, b, x, y);
                 self.guard(if signed { O } else { B }, if b == Bin::Add { 1 } else { 2 }, at, None);
                 self.done(v, d);
             }
-            Op::Over(b, signed, x, y, at) => {
+            Op::CheckedBin(b, signed, x, y, at) => {
                 let what = match b {
                     Bin::Add => 1,
                     Bin::Sub => 2,
@@ -852,7 +852,7 @@ impl Emit<'_> {
                 self.guard(if signed { O } else { B }, what, at, None);
                 self.done(v, d);
             }
-            Op::Spills(b, signed, x, y) => {
+            Op::Overflows(b, signed, x, y) => {
                 let k = if b == Bin::Mul {
                     self.mul_over(S1, signed, x, y).1
                 } else {
@@ -864,7 +864,7 @@ impl Emit<'_> {
                 self.a.setcc(k, S1);
                 self.done(v, S1);
             }
-            Op::Check(c, what, at) => {
+            Op::StopIf(c, what, at) => {
                 if let Some(n) = self.int(c) {
                     if n != 0 {
                         self.a.alu(Alu::Cmp, 4, RAX, RAX);
@@ -887,7 +887,7 @@ impl Emit<'_> {
                     None => self.guard(k, what, at, None),
                 }
             }
-            Op::Bound(x, y, at) => {
+            Op::StopUnlessLess(x, y, at) => {
                 if self.int(x).is_some() && self.int(y).is_none() {
                     let k = self.compare(Cc::LeU, y, x);
                     return self.guard(k, 0, at, Some((x, y)));
@@ -901,21 +901,21 @@ impl Emit<'_> {
                 if t.is_float() { self.a.sse_mem(0x10, size, d, m) } else { self.a.load(size, d, m) }
                 self.done(v, d);
             }
-            Op::Look(p) => {
+            Op::VolatileLoad(p) => {
                 let m = self.mem(p, 0, S2);
                 let d = self.to(v);
                 if t.is_float() { self.a.sse_mem(0x10, size, d, m) } else { self.a.load(size, d, m) }
                 self.done(v, d);
             }
             Op::Store(p, o, x) => self.put(p, o, x),
-            Op::Put(p, x) => self.put(p, 0, x),
-            Op::Copy(to, from, n) => self.copy(to, from, n),
-            Op::Move(..) | Op::Fill(..) | Op::Compare(..) => unreachable!("these became calls"),
+            Op::VolatileStore(p, x) => self.put(p, 0, x),
+            Op::CopyApartOrSame(to, from, n) => self.copy(to, from, n),
+            Op::CopyOverlapping(..) | Op::Fill(..) | Op::Compare(..) => unreachable!("these became calls"),
             Op::Atomic(a, p, x, y) => self.atomic(v, a, p, x, y),
             Op::Fence => self.a.code.extend([0x0f, 0xae, 0xf0]),
-            Op::Hide(x) => {
+            Op::HideWhatIsKnown(x) => {
                 let mut d = self.to(v);
-                if let (S1 | F1, Loc::R(r), false) = (d, self.loc(x), self.f.op(x).floats()) {
+                if let (S1 | F1, Loc::R(r), false) = (d, self.loc(x), self.f.op(x).has_no_block()) {
                     d = r;
                 }
                 self.into(d, x);
@@ -1054,7 +1054,7 @@ impl Emit<'_> {
                 }
                 self.done(v, d);
             }
-            Bin::Min | Bin::Max => unreachable!("only for fractions"),
+            Bin::MinOrSecond | Bin::MaxOrSecond => unreachable!("only for fractions"),
             Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol => {
                 let k = match b {
                     Bin::Rol => 0,
@@ -1074,7 +1074,7 @@ impl Emit<'_> {
                 }
                 // The count has to be in one register, where the other value may be.
                 let d = self.to(v);
-                if !self.f.op(x).floats() && self.loc(x) == Loc::R(RCX) || !self.f.op(y).floats() && self.loc(y) == Loc::R(d) {
+                if !self.f.op(x).has_no_block() && self.loc(x) == Loc::R(RCX) || !self.f.op(y).has_no_block() && self.loc(y) == Loc::R(d) {
                     if small { self.extended(S1, x, b == Bin::ShrS) } else { self.into(S1, x) }
                     self.into(RCX, y);
                     if size < 4 {
@@ -1269,7 +1269,7 @@ impl Emit<'_> {
     /// Whether there are only zeros in front of it in its register.
     fn clean(&self, x: V) -> bool {
         match self.f.op(x) {
-            Op::Load(..) | Op::Look(_) => true,
+            Op::Load(..) | Op::VolatileLoad(_) => true,
             Op::Bin(Bin::HighS, ..) => false,
             Op::Bin(..) | Op::Un(..) if self.t(x) == T::I32 => true,
             Op::Bin(Bin::ShrU, ..) => true,
@@ -1281,12 +1281,12 @@ impl Emit<'_> {
         let (from, to) = (self.t(x), self.t(v));
         let d = self.to(v);
         match c {
-            _ if self.loc(x) == Loc::No && !self.f.op(x).floats() => {
+            _ if self.loc(x) == Loc::No && !self.f.op(x).has_no_block() => {
                 let m = self.away(x, S2).unwrap();
-                if c == Conv::Cut { self.a.load(to.size(), d, m) } else { self.a.extend_mem(c == Conv::Sign, from.size(), to.size(), d, m) }
+                if c == Conv::Cut { self.a.load(to.size(), d, m) } else { self.a.extend_mem(c == Conv::SignExtend, from.size(), to.size(), d, m) }
             }
-            Conv::Zero | Conv::Sign => {
-                let signed = c == Conv::Sign;
+            Conv::ZeroExtend | Conv::SignExtend => {
+                let signed = c == Conv::SignExtend;
                 // Steps with 32 bits leave zeros in front.
                 if !signed && self.clean(x) {
                     if let Loc::R(q) = self.loc(x) {
@@ -1316,7 +1316,7 @@ impl Emit<'_> {
                 }
                 _ => self.into(d, x),
             },
-            Conv::ToF => {
+            Conv::SignedToFloat => {
                 let q = if from.size() < 8 {
                     self.extended(S2, x, true);
                     self.a.extend(true, 4, 8, S2, S2);
@@ -1326,21 +1326,21 @@ impl Emit<'_> {
                 };
                 self.a.to_float(to.size(), d, q);
             }
-            Conv::ToI => {
+            Conv::FloatToSigned => {
                 let q = self.reg(x, F2);
                 self.a.to_int(from.size(), d, q, to.size() == 8);
             }
-            Conv::FtoF => {
+            Conv::FloatToFloat => {
                 let q = self.reg(x, F2);
                 self.a.sse(0x5a, from.size(), d, q);
             }
-            Conv::All => {
+            Conv::FourTimes => {
                 let q = self.reg(x, S2);
                 self.a.bits(4, d, q);
                 self.a.rr(0x66, false, &[0x0f, 0x70], d - X, d - X, false);
                 self.a.b(0);
             }
-            Conv::Bits => {
+            Conv::SameBits => {
                 if from.is_float() == to.is_float() {
                     self.into(d, x);
                 } else {
@@ -1560,7 +1560,7 @@ impl Emit<'_> {
         if c.rets.0 != T::No {
             let r = rets(c.rets);
             let mut back: Vec<(Loc, From, T)> = self.goals(v, From::R(r[0]), c.rets.0).collect();
-            if let Some(n) = next.filter(|n| self.f.op(*n) == Op::Second(v)) {
+            if let Some(n) = next.filter(|n| self.f.op(*n) == Op::SecondResult(v)) {
                 back.extend(self.goals(n, From::R(r[1]), c.rets.1));
             }
             self.moves(back);
@@ -1575,7 +1575,7 @@ impl Emit<'_> {
         self.a.needs.push((self.a.code.len() as u32 - 4, Need::Line));
     }
     fn special(&mut self, v: V, x: X86, l: u32) {
-        let l = self.f.lists[l as usize].clone();
+        let l = self.f.args_of_special[l as usize].clone();
         let raw = |e: &mut Emit, b: &[u8]| e.a.code.extend_from_slice(b);
         let port = |e: &mut Emit| {
             // The port is a number of 16 bits, but more doesn't hurt.
@@ -1720,7 +1720,7 @@ impl Emit<'_> {
                 self.moves(all);
                 raw(self, if x == X86::RepMovs { &[0xf3, 0xa4] } else { &[0xf3, 0x48, 0xab] });
             }
-            X86::High => {
+            X86::AnyHighBitOf64 => {
                 let m = self.mem(l[0], 0, S2);
                 self.a.load16(F1, m);
                 for k in 1..4 {
@@ -1732,7 +1732,7 @@ impl Emit<'_> {
                 self.a.setcc(NE, S1);
                 self.done(v, S1);
             }
-            X86::Same => {
+            X86::WhichOf16AreSame => {
                 let m = self.mem(l[0], 0, S2);
                 self.a.load16(F1, m);
                 let m = self.mem(l[1], 0, S2);
@@ -1741,7 +1741,7 @@ impl Emit<'_> {
                 self.a.rr(0x66, false, &[0x0f, 0xd7], S1, F1 - X, false);
                 self.done(v, S1);
             }
-            X86::Same64 => {
+            X86::Are64Same => {
                 // Every bit that differs somewhere, all together.
                 let t = X + 13;
                 for k in 0..4 {
@@ -1759,7 +1759,7 @@ impl Emit<'_> {
                 self.a.setcc(E, S1);
                 self.done(v, S1);
             }
-            X86::Grow => panic!("only a web page can ask for memory like this"),
+            X86::GrowWebMemory => panic!("only a web page can ask for memory like this"),
             X86::Fs => {
                 raw(self, &[0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0]);
                 self.done(v, RAX);
@@ -1905,7 +1905,7 @@ impl Emit<'_> {
     /// The words right below what it's given are rax, rcx, rdx, rsi, rdi and r8 to r11, down from there, unless there's a number in between.
     /// Whoever changes them there changes what the interrupted code finds.
     fn interrupt(&mut self, me: Gid) -> Option<u32> {
-        let numbered = self.f.numbered;
+        let numbered = self.f.has_error_code;
         const ALL: [R; 9] = [RAX, RCX, RDX, RSI, RDI, 8, 9, 10, 11];
         for r in ALL {
             self.a.push(r);

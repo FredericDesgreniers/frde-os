@@ -74,14 +74,14 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
             }
             let saved = p.saves.get(&i).map_or(0, |l| l.iter().fold(0, |a, r| a | 1u32 << r));
             (0..32).filter(|r| (rule.takes & !saved) >> r & 1 == 1).for_each(|r| drop(s.remove(&r)));
-            if let Op::Second(c) = f.op(i) {
+            if let Op::SecondResult(c) = f.op(i) {
                 // The call writes both of its results at the same time.
                 let places = |v: V| [key(p.loc[v as usize]), p.made(v).map(|r| r as u32)];
                 if places(i).iter().any(|k| k.is_some() && places(c).contains(k)) {
                     return Err(format!("both results of v{c} in block {b} are written to one place"));
                 }
             }
-            if f.t(i) != crate::layout::T::No {
+            if f.t(i) != T::No {
                 put(&mut s, key(p.loc[i as usize]), i);
                 if let Some(r) = p.made(i) {
                     s.insert(r as u32, vec![i]);
@@ -102,7 +102,7 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
         for t in x.end.targets() {
             // All of them move at the same time.
             let params = &f.blocks[t.b as usize].params;
-            let from: Vec<Vec<V>> = t.args.iter().map(|a| key(p.at(*a, at)).and_then(|k| s.get(&k)).filter(|_| !f.op(*a).floats()).cloned().unwrap_or_default()).collect();
+            let from: Vec<Vec<V>> = t.args.iter().map(|a| key(p.at(*a, at)).and_then(|k| s.get(&k)).filter(|_| !f.op(*a).has_no_block()).cloned().unwrap_or_default()).collect();
             let mut n = s.clone();
             n.values_mut().for_each(|l| l.retain(|x| !params.contains(x)));
             for ((q, _), mut same) in params.iter().zip(&t.args).zip(from) {

@@ -1,10 +1,8 @@
-//! Names of files. Linux takes any bytes for these, so they aren't always text.
 use crate::{borrow::Borrow, cmp::Ordering, fmt, ops::Deref};
 #[repr(transparent)]
 pub struct Path([u8]);
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathBuf(Vec<u8>);
-/// What the system says, such as one part of a path.
 #[repr(transparent)]
 pub struct OsStr([u8]);
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -31,15 +29,12 @@ impl PartialEq<str> for OsStr { fn eq(&self, o: &str) -> bool { &self.0 == o.as_
 impl PartialEq<str> for OsString { fn eq(&self, o: &str) -> bool { self.0 == o.as_bytes() } }
 impl PartialEq<&str> for OsString { fn eq(&self, o: &&str) -> bool { self.0 == o.as_bytes() } }
 
-/// The parts between the slashes, and the slash that it can start with.
 fn parts(b: &[u8]) -> impl DoubleEndedIterator<Item = &[u8]> {
     let root = if b.first() == Some(&b'/') { Some(&b[..1]) } else { None };
-    // A dot only says something at the start.
-    let dot = root.is_none() && (b == b"." || b.starts_with(b"./"));
-    root.into_iter().chain(if dot { Some(&b[..1]) } else { None }).chain(b.split(|c| *c == b'/').filter(|p| !p.is_empty() && *p != b"."))
+    let dot_at_the_start = root.is_none() && (b == b"." || b.starts_with(b"./"));
+    root.into_iter().chain(if dot_at_the_start { Some(&b[..1]) } else { None }).chain(b.split(|c| *c == b'/').filter(|p| !p.is_empty() && *p != b"."))
 }
-/// A name before and after its last dot.
-fn split(name: &[u8]) -> (&[u8], Option<&[u8]>) {
+fn split_at_last_dot(name: &[u8]) -> (&[u8], Option<&[u8]>) {
     match name.iter().rposition(|c| *c == b'.') { Some(at) if at > 0 && name != b".." => (&name[..at], Some(&name[at + 1..])), _ => (name, None) }
 }
 impl Path {
@@ -51,16 +46,15 @@ impl Path {
     pub fn display(&self) -> Display { Display(self) }
     pub fn is_absolute(&self) -> bool { self.0.first() == Some(&b'/') }
     pub fn file_name(&self) -> Option<&OsStr> { parts(&self.0).next_back().filter(|p| *p != b"/" && *p != b".." && *p != b".").map(os) }
-    pub fn file_stem(&self) -> Option<&OsStr> { self.file_name().map(|n| os(split(&n.0).0)) }
-    pub fn extension(&self) -> Option<&OsStr> { split(&self.file_name()?.0).1.map(os) }
+    pub fn file_stem(&self) -> Option<&OsStr> { self.file_name().map(|n| os(split_at_last_dot(&n.0).0)) }
+    pub fn extension(&self) -> Option<&OsStr> { split_at_last_dot(&self.file_name()?.0).1.map(os) }
     pub fn parent(&self) -> Option<&Path> {
         let last = parts(&self.0).next_back().filter(|p| *p != b"/")?;
-        // Without what comes after the part before it.
-        let mut n = last.as_ptr() as usize - self.0.as_ptr() as usize;
-        loop {
-            if n > 1 && self.0[n - 1] == b'/' { n -= 1; } else if n > 2 && self.0[n - 1] == b'.' && self.0[n - 2] == b'/' { n -= 1; } else { break }
-        }
-        Some(path(&self.0[..n]))
+        let mut end = last.as_ptr() as usize - self.0.as_ptr() as usize;
+        let slash_at_the_end = |end: usize| end > 1 && self.0[end - 1] == b'/';
+        let dot_at_the_end = |end: usize| end > 2 && self.0[end - 1] == b'.' && self.0[end - 2] == b'/';
+        while slash_at_the_end(end) || dot_at_the_end(end) { end -= 1; }
+        Some(path(&self.0[..end]))
     }
     pub fn join<P: AsRef<Path>>(&self, p: P) -> PathBuf { let mut b = self.to_path_buf(); b.push(p); b }
     pub fn with_file_name<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { let mut b = self.parent().filter(|_| self.file_name().is_some()).unwrap_or(self).to_path_buf(); b.push(path(&s.as_ref().0)); b }
@@ -76,7 +70,6 @@ impl Path {
     pub fn is_file(&self) -> bool { crate::fs::metadata(self).is_ok_and(|m| m.is_file()) }
     pub fn is_dir(&self) -> bool { crate::fs::metadata(self).is_ok_and(|m| m.is_dir()) }
 }
-/// One part of a path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Component { RootDir, CurDir, ParentDir, Normal(&OsStr) }
 impl Component {

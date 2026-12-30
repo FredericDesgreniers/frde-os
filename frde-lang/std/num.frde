@@ -54,8 +54,8 @@ macro_rules! ints {
             #[inline] pub const fn leading_ones(self) -> u32 { (!self).leading_zeros() }
             #[inline] pub const fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
             #[inline] pub const fn swap_bytes(self) -> $t { unsafe { i::swap_bytes(self) } }
-            #[inline] pub const fn rotate_left(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate(self, n) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) << n | (self as $u) >> ($bits - n)) as $t } }
-            #[inline] pub const fn rotate_right(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate(self, i::sub_wrap(0, n)) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) >> n | (self as $u) << ($bits - n)) as $t } }
+            #[inline] pub const fn rotate_left(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate_left_32_or_64(self, n) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) << n | (self as $u) >> ($bits - n)) as $t } }
+            #[inline] pub const fn rotate_right(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate_left_32_or_64(self, i::sub_wrap(0, n)) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) >> n | (self as $u) << ($bits - n)) as $t } }
             pub const fn reverse_bits(self) -> $t { let (mut v, mut r, mut k) = (self as $u, 0 as $u, 0); while k < $bits { r = r << 1 | v & 1; v >>= 1; k += 1; } r as $t }
             #[inline] pub const fn to_le(self) -> $t { self }
             #[inline] pub const fn to_be(self) -> $t { self.swap_bytes() }
@@ -86,8 +86,8 @@ macro_rules! ints {
                 let digits = if (minus || b[0] == b'+') && b.len() > 1 { &b[1..] } else { b };
                 let mut v = 0 as $t;
                 let digit = |b: u8| if radix <= 10 { let d = (b as u32).wrapping_sub(48); if d < radix { Some(d) } else { None } } else { (b as char).to_digit(radix) };
-                // So few always fit.
-                if radix <= 16 && digits.len() <= $t::BITS as usize / 4 - $signed as usize {
+                let always_fits = radix <= 16 && digits.len() <= $t::BITS as usize / 4 - $signed as usize;
+                if always_fits {
                     for d in digits {
                         let Some(d) = digit(*d) else { return fail(IntErrorKind::InvalidDigit) };
                         v = v.wrapping_mul(radix as $t).wrapping_add(d as $t);
@@ -197,7 +197,6 @@ already!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
 macro_rules! always { ($($a:ident: $($b:ident)*;)*) => { $($(impl TryFrom<$a> for $b { type Error = crate::convert::Infallible; #[inline] fn try_from(v: $a) -> Result<$b, crate::convert::Infallible> { Ok(v as $b) } })*)* } }
 always! { u8: u16 u32 u64 u128 usize i16 i32 i64 i128 isize; u16: u32 u64 u128 usize i32 i64 i128; u32: u64 u128 i64 i128; u64: u128 i128; i8: i16 i32 i64 i128 isize; i16: i32 i64 i128 isize; i32: i64 i128; i64: i128; }
 
-/// A number that wraps around instead of stopping.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
 pub struct Wrapping<T>(pub T);
 macro_rules! wrapping { ($($t:ident)*) => { $(
@@ -209,7 +208,6 @@ macro_rules! wrapping { ($($t:ident)*) => { $(
 )* } }
 wrapping!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 
-/// A number that isn't zero, so that an `Option` of it takes no more room.
 #[lang = "non_zero"]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NonZero<T> { v: T }
@@ -229,7 +227,7 @@ impl<T: fmt::Debug> fmt::Debug for NonZero<T> { fn fmt(&self, f: &mut fmt::Forma
 impl<T: fmt::Display> fmt::Display for NonZero<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { self.v.fmt(f) } }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FpCategory { Nan, Infinite, Zero, Subnormal, Normal }
-/// The processor finds the root of a fraction, which can be off by one for what doesn't fit in one exactly.
+// WHY: the processor finds the root of a fraction, which can be off by one for what has more digits than fit in one.
 pub(crate) const fn root(n: u64) -> u64 {
     let r = unsafe { crate::intrinsics::sqrt64(n as f64) } as u64;
     let r = if r > 0xffff_ffff { 0xffff_ffff } else { r };

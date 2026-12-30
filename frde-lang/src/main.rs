@@ -338,7 +338,7 @@ fn main() {
     let _ = util::LIBRARY.set(std_root());
     let foreign = |g| matches!(globals::get(g), globals::Global::Foreign(_));
     let _ = frde_code::OUTER.set(frde_code::Outer { foreign, panics: marks::panics, data: globals::data });
-    let _ = ir::NAMES.set(globals::name);
+    let _ = ir::NAME_OF_GLOBAL.set(globals::name);
     let _ = ty::NAMES.set(defs::called);
     let _ = ty::ENDLESS.set(defs::endless);
     let usual = std::panic::take_hook();

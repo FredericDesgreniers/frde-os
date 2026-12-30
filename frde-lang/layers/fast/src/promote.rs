@@ -52,7 +52,7 @@ pub struct Ssa<'a> {
     pub f: &'a mut Func,
     pub now: Ends,
     pub types: Vec<T>,
-    pub before: &'a Before,
+    pub before: &'a LeadingTo,
     pub all_before_are_done: Vec<bool>,
     pub waiting: Vec<Vec<(u32, V)>>,
 }
@@ -229,7 +229,7 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
     if f.slots.is_empty() {
         return false;
     }
-    let order = f.order();
+    let order = f.reachable_in_order();
     let mut uses: Vec<Uses> = vec![Uses::default(); f.slots.len()];
     let mut copies: Vec<CopiedBetween> = vec![];
     let mut copied: Vec<Copied> = vec![];
@@ -261,7 +261,7 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
                         }
                     }
                 }
-                Op::Copy(p, q, n) => {
+                Op::CopyApartOrSame(p, q, n) => {
                     let mut ends = [None; 2];
                     for (k, v) in [p, q].into_iter().enumerate() {
                         if let Some((s, o)) = slot_of(f, v) {
@@ -286,7 +286,7 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
                         }
                     }
                 }
-                Op::Done(_) | Op::Note(..) => {}
+                Op::SlotDone(_) | Op::Note(..) => {}
                 _ => f.uses(*i, &mut escape),
             }
         }
@@ -307,7 +307,7 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
         if u.escapes {
             continue;
         }
-        let mask = if f.slots[*s].size <= 128 { f.slots[*s].used } else { !0 };
+        let mask = if f.slots[*s].size <= 128 { f.slots[*s].used_bytes } else { !0 };
         let needed = |i: u32, u: &Uses| (i >= 128 || mask >> i & 1 == 1) && !u.at.iter().any(|a| a.offset <= i && i < a.offset + a.size);
         let mut i = *o;
         while i < o + n {
@@ -379,7 +379,7 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
     }
     let mut reachable = vec![false; f.blocks.len()];
     order.iter().for_each(|b| reachable[*b as usize] = true);
-    let before = Before::new(f, &order);
+    let before = LeadingTo::new(f, &order);
     let blocks = f.blocks.len();
     let mut ways_in_left = before.counts();
     let mut s = Ssa { f, now: Ends::new(blocks, vars), types, before: &before, all_before_are_done: vec![false; blocks], waiting: vec![vec![]; blocks] };
@@ -407,18 +407,18 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
     true
 }
 fn put(s: &mut Ssa, new: &mut Vec<V>, mut op: Op, t: T) -> V {
-    if let Some(v) = s.f.simple(&mut op, t) {
+    if let Some(v) = s.f.known_or_made_simpler(&mut op, t) {
         return v;
     }
     let v = s.f.add(op, t);
-    if !op.floats() && op != Op::Gone {
+    if !op.has_no_block() && op != Op::Gone {
         new.push(v);
     }
     v
 }
 fn bits_as_int(s: &mut Ssa, new: &mut Vec<V>, v: V) -> V {
     let t = s.f.t(v);
-    if t.is_float() { put(s, new, Op::Conv(Conv::Bits, v), T::int(t.size())) } else { v }
+    if t.is_float() { put(s, new, Op::Conv(Conv::SameBits, v), T::int(t.size())) } else { v }
 }
 fn get_part(s: &mut Ssa, new: &mut Vec<V>, b: B, p: &Part, off: u32, t: T) -> V {
     let v = s.read(p.var, b);
@@ -434,7 +434,7 @@ fn get_part(s: &mut Ssa, new: &mut Vec<V>, b: B, p: &Part, off: u32, t: T) -> V 
     if small != s.f.t(v) {
         v = put(s, new, Op::Conv(Conv::Cut, v), small);
     }
-    if t.is_float() { put(s, new, Op::Conv(Conv::Bits, v), t) } else { v }
+    if t.is_float() { put(s, new, Op::Conv(Conv::SameBits, v), t) } else { v }
 }
 fn set_part(s: &mut Ssa, new: &mut Vec<V>, b: B, p: &Part, off: u32, v: V) {
     let t = s.f.t(v);
@@ -445,7 +445,7 @@ fn set_part(s: &mut Ssa, new: &mut Vec<V>, b: B, p: &Part, off: u32, v: V) {
         if t.size() < p.size as u64 {
             let old = s.read(p.var, b);
             let old = bits_as_int(s, new, old);
-            v = put(s, new, Op::Conv(Conv::Zero, v), whole);
+            v = put(s, new, Op::Conv(Conv::ZeroExtend, v), whole);
             let by = (off - p.off) * 8;
             if by > 0 {
                 let n = s.f.int(whole, by as i64);
@@ -459,7 +459,7 @@ fn set_part(s: &mut Ssa, new: &mut Vec<V>, b: B, p: &Part, off: u32, v: V) {
             }
         }
         if p.t.is_float() {
-            v = put(s, new, Op::Conv(Conv::Bits, v), p.t);
+            v = put(s, new, Op::Conv(Conv::SameBits, v), p.t);
         }
     }
     s.write(p.var, b, v);
@@ -476,7 +476,7 @@ fn step(s: &mut Ssa, uses: &[Uses], b: B, i: V, new: &mut Vec<V>) {
                 if let Some(p) = part_at(&uses[sl], o) {
                     let t = s.f.t(i);
                     let v = get_part(s, new, b, p, o, t);
-                    let value_for_whoever_used_it = Op::Conv(Conv::Bits, v);
+                    let value_for_whoever_used_it = Op::Conv(Conv::SameBits, v);
                     s.f.all[i as usize].op = value_for_whoever_used_it;
                     new.push(i);
                     return;
@@ -509,7 +509,7 @@ fn step(s: &mut Ssa, uses: &[Uses], b: B, i: V, new: &mut Vec<V>) {
                 return;
             }
         }
-        Op::Copy(p, q, n) => {
+        Op::CopyApartOrSame(p, q, n) => {
             let (to, from) = (free(s.f, p), free(s.f, q));
             if to.is_none() && from.is_none() {
                 new.push(i);
@@ -557,13 +557,13 @@ fn step(s: &mut Ssa, uses: &[Uses], b: B, i: V, new: &mut Vec<V>) {
                         let x = s.f.int(T::I64, a as i64);
                         let to = put(s, new, Op::Bin(Bin::Add, p, x), T::I64);
                         let from = put(s, new, Op::Bin(Bin::Add, q, x), T::I64);
-                        put(s, new, Op::Copy(to, from, z - a), T::No);
+                        put(s, new, Op::CopyApartOrSame(to, from, z - a), T::No);
                     }
                 }
             }
             return;
         }
-        Op::Done(sl) if !uses[sl as usize].escapes => {
+        Op::SlotDone(sl) if !uses[sl as usize].escapes => {
             for p in uses[sl as usize].parts.iter().filter(|p| !p.stays_in_memory) {
                 let u = s.f.add(Op::Undef, p.t);
                 s.write(p.var, b, u);
