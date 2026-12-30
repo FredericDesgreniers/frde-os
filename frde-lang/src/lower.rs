@@ -9,6 +9,7 @@ use crate::{
     layout::*,
     mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
     mono::*,
+    said,
     ty::*,
     util::*,
 };
@@ -120,6 +121,40 @@ impl Build {
         }
         let n = self.word(off as i64 as u64);
         self.bin(Bin::Add, at, n)
+    }
+    /// This number goes where that is said of it.
+    fn note(&mut self, o: Of, x: V) {
+        if o != Of::NO {
+            self.put(Op::Note(o, x), T::No);
+        }
+    }
+    /// What the type says of a value that was just read, or that came from elsewhere. `o` is the name of the field it was in.
+    fn say(&mut self, v: Vl, t: Ty, o: Of) {
+        let mut one = |x: V, at: u64| {
+            if matches!(self.f.op(x), Op::Load(..) | Op::Param(_) | Op::Call(_) | Op::Second(_)) {
+                self.f.all[x as usize].of = if o != Of::NO { o } else { said::part(t, at) };
+            }
+        };
+        match (v, layout(t).shape) {
+            (Vl::One(x), _) => one(x, 0),
+            (Vl::Two(x, y), Shape_::Two(_, _, at)) => {
+                one(x, 0);
+                one(y, at);
+            }
+            // With a pointer to it.
+            (Vl::Two(_, y), _) => one(y, 8),
+            _ => {}
+        }
+    }
+    /// The name of the number that is at this place, if it's in a field.
+    fn field_at(&self, vars: &Locals, p: Place) -> Of {
+        let [before @ .., (Pj::Field(i), t)] = p.path else { return Of::NO };
+        let (v, before) = match before {
+            [before @ .., (Pj::Variant(v), _)] => (*v, before),
+            _ => (0, before),
+        };
+        let parent = before.last().map_or(vars.at[p.local as usize].1, |l| self.ty(l.1));
+        said::field(parent, v, *i, self.ty(*t))
     }
     fn load(&mut self, at: V, off: i32, t: T) -> V {
         self.put(Op::Load(at, off), t)
@@ -267,7 +302,10 @@ impl Build {
                 let never = ret.is_never();
                 self.call_fn(f, a, &vals(None), args.iter().map(|a| a.0).collect(), ret, dest, never)
             }
-            Kind::Fn(abi, ..) => {
+            Kind::Fn(abi, all, _) => {
+                if abi.abi != Abi::Own {
+                    said::foreign(all, ret);
+                }
                 let p = match (k, me) {
                     (Fns::Once, Vl::One(p)) => p,
                     (_, Vl::One(at)) => self.load(at, 0, T::I64),
@@ -328,9 +366,8 @@ impl Build {
                 let all = Ty::tuple(&args.iter().map(|a| a.0).collect::<Vec<_>>());
                 let l = layout(all);
                 let r = self.room(l);
-                for (i, (t, v)) in args.iter().enumerate() {
-                    self.store_as(r, l.at[0][i] as i32, layout(*t), *v);
-                }
+                let fields: Vec<(u32, La, Vl)> = args.iter().enumerate().map(|(i, (t, v))| (i as u32, layout(*t), *v)).collect();
+                self.make(r, 0, all, 0, &fields);
                 let v = self.load_as(r, 0, l);
                 let tr = match k {
                     Fns::Ref => t_fn(),
@@ -358,6 +395,7 @@ impl Build {
             Reach::Inst(i) => self.call_inst(i, vals, ret, dest),
             Reach::Foreign(f) => {
                 let it = func(f);
+                said::foreign(&tys, ret);
                 let name = ast::attr(it.ast.attrs, kw::link_name).and_then(|a| a.toks.iter().find(|t| t.sym != kw::Empty && t.sym.str() != "=")).map_or(it.name.sym, |t| t.sym);
                 self.call(Callee::Global(crate::whole::named(name)), vals, ret, dest, it.abi, never)
             }
@@ -421,7 +459,11 @@ impl Build {
         if l.at.is_empty() {
             return;
         }
+        let tys = if fields.iter().any(|f| matches!(f.2, Vl::One(_))) { fields_of(t, v) } else { vec![] };
         for (i, fl, x) in fields {
+            if let Vl::One(x) = *x {
+                self.note(said::field(t, v, *i, tys[*i as usize]), x);
+            }
             self.store_as(at, off + l.at[v as usize][*i as usize] as i32, fl, *x);
         }
         match l.tag {
@@ -1114,6 +1156,9 @@ fn lower(i: Inst) -> Func {
     b.f.never = ret.is_never();
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
+        if b.f.abi != Abi::Own || crate::whole::exported(f).is_some() {
+            said::foreign(&params, ret);
+        }
     }
     b.f.rets = match l.shape {
         _ if b.f.never => (T::No, T::No),
@@ -1126,7 +1171,11 @@ fn lower(i: Inst) -> Func {
     if to.is_some() {
         (b.f.points, b.f.only) = (1, 1);
     }
-    let vals: Vec<Vl> = params.iter().map(|t| b.entry(*t)).collect();
+    let vals: Vec<Vl> = params.iter().map(|t| {
+        let v = b.entry(*t);
+        b.say(v, *t, Of::NO);
+        v
+    }).collect();
     match i {
         Inst::Fn(f, _) => {
             let it = func(f);
@@ -1479,6 +1528,7 @@ impl Build {
             if tail(ty) != Tail::None {
                 pl.at = self.load(at, 0, T::I64);
                 pl.meta = self.load(at, 8, T::I64);
+                self.f.all[pl.meta as usize].of = said::length(ty);
             }
         }
         let mut variant = 0;
@@ -1489,6 +1539,10 @@ impl Build {
                     let (at, off) = (pl.at, pl.off);
                     pl.at = self.load(at, off, T::I64);
                     pl.meta = if tail(ty) != Tail::None { self.load(at, off + 8, T::I64) } else { NONE };
+                    // A raw pointer can say that there is more than what is in memory, as long as nobody goes there.
+                    if pl.meta != NONE && !matches!(*pl.ty, Kind::Ptr(..)) {
+                        self.f.all[pl.meta as usize].of = said::length(ty);
+                    }
                     pl.off = 0;
                 }
                 Pj::Variant(v) => {
@@ -1496,6 +1550,7 @@ impl Build {
                     continue;
                 }
                 Pj::Field(i) => {
+                    said::overlaps(pl.ty);
                     let l = layout(pl.ty);
                     let o = l.at[variant as usize][i as usize];
                     let how = tail(ty);
@@ -1517,11 +1572,11 @@ impl Build {
                     pl.at = self.bin(Bin::Add, pl.at, o);
                     pl.meta = NONE;
                 }
-                Pj::Nth(n) => {
+                Pj::Nth(n, _) => {
                     pl.off += (n * layout(ty).size) as i32;
                     pl.meta = NONE;
                 }
-                Pj::Last(n) => {
+                Pj::Last(n, _) => {
                     let size = layout(ty).size;
                     if let Kind::Array(_, k) = *pl.ty {
                         let Kind::Const(k) = *k else { unreachable!() };
@@ -1561,6 +1616,8 @@ impl Build {
                 }
                 let l = layout(pl.ty);
                 let x = self.load_as(pl.at, pl.off, l);
+                let o = self.field_at(vars, *p);
+                self.say(x, pl.ty, o);
                 if own && matches!(v, Val::Copy(_)) { self.own_copy(x, l) } else { x }
             }
             Val::Con(c, t) => {
@@ -1599,8 +1656,8 @@ impl Build {
                 let Kind::Const(n) = *self.ty(p) else { unreachable!() };
                 self.con(&Con::Int(n), t, l)
             }
-            Con::Nothing => Vl::No,
-            Con::Named(k, args) => {
+            Con::Nothing | Con::Fn(_) => Vl::No,
+            Con::Named(k, args, _) => {
                 let i = match named(k, put_all(args, self.args)) {
                     Some(i) => i,
                     None => {
@@ -1629,7 +1686,12 @@ impl Build {
                 }
             }
             Con::Static(s) => {
-                let g = if konst(s).foreign { Global::Foreign(konst(s).name.sym) } else { Global::Static(s) };
+                let g = if konst(s).foreign {
+                    said::foreign(&[], self.ty(const_ty(s)));
+                    Global::Foreign(konst(s).name.sym)
+                } else {
+                    Global::Static(s)
+                };
                 Vl::One(self.global(global(g)))
             }
         }
@@ -1661,14 +1723,17 @@ impl Build {
                 let lay = layout(ret);
                 let dest = (direct || lay.shape != Shape_::Memory).then_some((pl.at, pl.off));
                 let v = match to {
-                    mir::Callee::Fn(f, a) => {
+                    mir::Callee::Fn(f, a, _) => {
                         let a = put_all(a, self.args);
                         let never = ret.is_never() || put(sig(real(*f)).ret, if real(*f) == *f { a } else { &[] }).is_never();
                         self.call_fn(*f, a, &vals, tys, ret, dest, never)
                     }
                     mir::Callee::Ptr(v, t) => {
                         let Vl::One(p) = self.val(vars, v, false) else { unreachable!() };
-                        let Kind::Fn(abi, _, r) = *self.ty(*t) else { unreachable!() };
+                        let Kind::Fn(abi, all, r) = *self.ty(*t) else { unreachable!() };
+                        if abi.abi != Abi::Own {
+                            said::foreign(all, ret);
+                        }
                         self.call(Callee::Ptr(p), &vals, ret, dest, abi.abi, r.is_never())
                     }
                     mir::Callee::By(k, t) => {
@@ -1677,6 +1742,10 @@ impl Build {
                         self.call_by(*k, t, vals[0], &args, ret, dest)
                     }
                 };
+                if let Vl::One(x) = v {
+                    let o = self.field_at(vars, *p);
+                    self.note(o, x);
+                }
                 if dest.is_none() {
                     self.store_as(pl.at, pl.off, lay, v);
                 }
@@ -1705,6 +1774,7 @@ impl Build {
                 let n = self.len(vars, *p);
                 self.put(Op::Bound(i, n, self.at), T::No);
             }
+            Step::Hold(..) => {}
         }
     }
     fn val_ty(&mut self, vars: &Locals, v: &Val) -> Ty {
@@ -1727,6 +1797,16 @@ impl Build {
         let v = match rv {
             Rv::Use(v) => self.val(vars, v, false),
             Rv::Ref(_, q) | Rv::Raw(_, q) => {
+                if !matches!(rv, Rv::Ref(false, _)) {
+                    said::open(self.field_at(vars, *q));
+                }
+                // From a raw address of one part, others can go on to the parts next to it.
+                if let Rv::Raw(..) = rv {
+                    let whole = q.path.iter().rposition(|l| l.0 == Pj::Deref);
+                    if q.path[whole.map_or(0, |n| n + 1)..].iter().any(|l| matches!(l.0, Pj::Field(_))) {
+                        said::leaves(whole.map_or(vars.at[q.local as usize].1, |n| self.ty(q.path[n].1)), self.at);
+                    }
+                }
                 let q = self.place(vars, *q);
                 let at = self.addr(q.at, q.off);
                 if q.meta != NONE { Vl::Two(at, q.meta) } else { Vl::One(at) }
@@ -1770,11 +1850,29 @@ impl Build {
             Rv::Cast(v, from, to) => {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
+                match (&*from, &*to) {
+                    _ if from == to || from.is_never() => {}
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => said::looks_like(*a, *b, self.at),
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => said::leaves(*a, self.at),
+                    (Kind::Fn(..) | Kind::FnDef(..) | Kind::Closure(..), _) => {
+                        said::leaves(from, self.at);
+                        if let Kind::Ptr(_, b) = *to {
+                            said::is_a(b, self.at);
+                        }
+                    }
+                    (Kind::Int(_), Kind::Ptr(_, b)) => match v {
+                        Vl::One(x) if let Some(n) = self.f.as_int(x) => said::is_at(*b, n, self.at),
+                        _ => said::is_a(*b, self.at),
+                    },
+                    (Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Adt(..), Kind::Int(_) | Kind::Float(_) | Kind::Char) => {}
+                    _ => unreachable!("{from} as {to}"),
+                }
                 self.cast(v, from, to)
             }
             Rv::Unsize(v, from, to) => {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
+                said::loses_size(from, to);
                 let (at, old) = match v {
                     Vl::One(x) => (x, None),
                     Vl::Two(x, m) => (x, Some(m)),
@@ -1794,6 +1892,10 @@ impl Build {
             }
             Rv::Agg(..) | Rv::Repeat(..) => return self.agg(vars, p, ty, l, rv),
         };
+        if let Vl::One(x) = v {
+            let o = self.field_at(vars, p);
+            self.note(o, x);
+        }
         let to = self.place(vars, p);
         self.store_as(to.at, to.off, l, v);
     }

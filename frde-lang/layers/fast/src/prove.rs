@@ -5,7 +5,7 @@
 //! place comes from the tests that every way to it went through, and from how each number was made.
 //! For what comes around in a loop, it's shown for the first time, and for each next time if it was
 //! so the time before. Whatever isn't found in a few steps counts as unknown, which is never wrong.
-use crate::*;
+use crate::{spans::*, *};
 
 /// A value, read as a number that may be below zero or as one that isn't.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -136,6 +136,8 @@ struct Prover<'a> {
     /// The least and the most that each value can be, for each way to read it, if that was asked before.
     spans: Vec<u32>,
     found: Vec<(i128, i128)>,
+    /// What is known of each value anyway, if somebody looked at the whole program.
+    known: Vec<Span>,
 }
 /// Where in the program something is asked: in which block, and after how many steps.
 #[derive(Clone, Copy, PartialEq)]
@@ -229,7 +231,10 @@ impl Prover<'_> {
     /// The least and the most that a value can be, from how it's made alone.
     fn range(&mut self, v: V, signed: bool, at: Here, deep: u32) -> (i128, i128) {
         let t = self.f.t(v);
-        let all = limits(t, signed);
+        let all = match self.known.get(v as usize) {
+            Some(s) if !s.is_none() && !t.is_float() && t != T::No => s.ends(signed),
+            _ => limits(t, signed),
+        };
         if deep == 0 || !self.whole(v) {
             return all;
         }
@@ -711,20 +716,9 @@ fn made(b: Bin, x: &Sum, y: &Sum) -> Option<Sum> {
         _ => None,
     }
 }
-fn spread(b: Bin, x: (i128, i128), y: (i128, i128)) -> (i128, i128) {
-    match b {
-        Bin::Add => (x.0 + y.0, x.1 + y.1),
-        Bin::Sub => (x.0 - y.1, x.1 - y.0),
-        _ => {
-            let all = [x.0.saturating_mul(y.0), x.0.saturating_mul(y.1), x.1.saturating_mul(y.0), x.1.saturating_mul(y.1)];
-            (*all.iter().min().unwrap(), *all.iter().max().unwrap())
-        }
-    }
-}
-
 /// Leaves out every check that can be shown never to fail, and every choice that is always the same.
-pub fn prove(f: &mut Func) -> bool {
-    if !f.careful && !f.blocks.iter().flat_map(|b| &b.all).any(|i| matches!(f.op(*i), Op::Check(..) | Op::Bound(..) | Op::Over(..))) {
+pub fn prove(f: &mut Func, outside: Option<&dyn Facts>) -> bool {
+    if !f.careful && outside.is_none() && !f.blocks.iter().flat_map(|b| &b.all).any(|i| matches!(f.op(*i), Op::Check(..) | Op::Bound(..) | Op::Over(..))) {
         return false;
     }
     let over = Over::new(f);
@@ -754,7 +748,15 @@ pub fn prove(f: &mut Func) -> bool {
     }
     let mut found: Vec<(V, Op)> = vec![];
     let mut ends: Vec<(B, V, bool)> = vec![];
-    let mut p = Prover { f, over: &over, home, facts: &facts, left: 0, taken: vec![], extra: vec![], cut: Map::default(), spans: vec![NONE; f.all.len() * 2], found: vec![] };
+    // What can be told from how far each number goes doesn't need a search.
+    let mut sure: Set<V> = Set::default();
+    let mut always: Map<B, bool> = Map::default();
+    let known = outside.map_or(vec![], |k| spans(f, &over, k, &mut |x| match x {
+        See::Sure(v) => drop(sure.insert(v)),
+        See::Always(b, _, r) => drop(always.insert(b, r)),
+        _ => {}
+    }));
+    let mut p = Prover { f, over: &over, home, facts: &facts, left: 0, taken: vec![], extra: vec![], cut: Map::default(), spans: vec![NONE; f.all.len() * 2], found: vec![], known };
     for b in &over.order {
         let (b, x) = (*b, &f.blocks[*b as usize]);
         if x.cold {
@@ -762,6 +764,10 @@ pub fn prove(f: &mut Func) -> bool {
         }
         for (k, i) in x.all.iter().enumerate() {
             let at = Here(b, k as u32);
+            if sure.contains(i) {
+                found.push((*i, if let Op::Over(b, _, x, y, _) = f.op(*i) { Op::Bin(b, x, y) } else { Op::Gone }));
+                continue;
+            }
             match f.op(*i) {
                 Op::Bound(x, y, _) => {
                     if p.test(Cc::LtU, x, y, at) == Some(true) {
@@ -784,6 +790,10 @@ pub fn prove(f: &mut Func) -> bool {
             }
         }
         if let End::If(c, ..) = &x.end {
+            if let Some(r) = always.get(&b) {
+                ends.push((b, *c, *r));
+                continue;
+            }
             if let Op::Cmp(cc, x, y) = f.op(*c) {
                 // That two numbers can't be the same is asked often, and nearly never found.
                 if !f.careful && matches!(cc, Cc::Eq | Cc::Ne) && f.as_int(y).is_none() {
@@ -835,6 +845,46 @@ pub fn prove(f: &mut Func) -> bool {
     more
 }
 
+/// The same for how far each number goes, with what is said of the rest of the program: it's looked at where it's made.
+pub fn doubt_spans(f: &mut Func, k: &dyn Facts) {
+    let known = spans(f, &Over::new(f), k, &mut |_| {});
+    // Numbers don't know where they are from, so it's said near what.
+    let mut at = Span(0);
+    for b in 0..f.blocks.len() {
+        let old = std::mem::take(&mut f.blocks[b].all);
+        let (mut new, mut todo) = (vec![], f.blocks[b].params.clone());
+        for i in old {
+            at = match f.op(i) {
+                Op::Check(_, _, at) | Op::Bound(_, _, at) | Op::Over(_, _, _, _, at) if at != Span(0) => at,
+                Op::Call(c) => f.calls[c as usize].at,
+                _ => at,
+            };
+            // Both results of a call come right after it.
+            if !matches!(f.op(i), Op::Second(_)) {
+                todo.drain(..).for_each(|v| doubt_span(f, v, known[v as usize], at, &mut new));
+            }
+            new.push(i);
+            todo.push(i);
+        }
+        todo.drain(..).for_each(|v| doubt_span(f, v, known[v as usize], at, &mut new));
+        f.blocks[b].all = new;
+    }
+}
+fn doubt_span(f: &mut Func, v: V, s: Span, at: frde_base::Span, new: &mut Vec<V>) {
+    let t = f.t(v);
+    if t.is_float() || t == T::No {
+        return;
+    }
+    let all = Span::all(t);
+    for (c, n, any) in [(Cc::LtU, s.u.0 as i64, all.u.0 as i64), (Cc::GtU, s.u.1 as i64, all.u.1 as i64), (Cc::LtS, s.s.0, all.s.0), (Cc::GtS, s.s.1, all.s.1)] {
+        if n != any {
+            let n = f.int(t, n);
+            let c = f.add(Op::Cmp(c, v, n), T::I8);
+            let k = f.add(Op::Check(c, 12, at), T::No);
+            new.extend([c, k]);
+        }
+    }
+}
 /// Instead of believing what was shown, the program looks for itself, and stops if it isn't so.
 fn doubt(f: &mut Func, found: &[(V, Op)], ends: &[(B, V, bool)]) {
     let found: Map<V, Op> = found.iter().copied().collect();

@@ -71,7 +71,7 @@ impl Whose {
             for i in &x.all {
                 match f.op(*i) {
                     // Only what is behind it is used, or what comes of it can still be told apart.
-                    Op::Load(..) | Op::Look(_) | Op::Copy(..) | Op::Cmp(..) | Op::Spills(..) | Op::Bound(..) | Op::Check(..) | Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Select(..) => {}
+                    Op::Load(..) | Op::Look(_) | Op::Copy(..) | Op::Cmp(..) | Op::Spills(..) | Op::Bound(..) | Op::Check(..) | Op::Note(..) | Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Select(..) => {}
                     Op::Store(_, _, v) | Op::Put(_, v) | Op::Fill(_, v, _) => w.keep(f, v),
                     Op::Move(_, _, n) | Op::Compare(_, _, n) => w.keep(f, n),
                     Op::Atomic(_, _, a, b) => [a, b].into_iter().filter(|v| *v != NONE).for_each(|v| w.keep(f, v)),

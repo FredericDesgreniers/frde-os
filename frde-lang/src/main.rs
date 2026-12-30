@@ -9,11 +9,9 @@
 #![allow(dead_code, unused_assignments)]
 mod asm;
 mod ast;
-mod borrow;
 mod build;
 mod check;
 mod contract;
-mod flow;
 mod globals;
 mod defs;
 mod emit;
@@ -28,7 +26,6 @@ mod lives;
 mod lower;
 mod mac;
 mod marks;
-mod mir;
 mod mono;
 mod own;
 mod own_fns;
@@ -37,12 +34,13 @@ mod parse;
 mod placed;
 mod regs;
 mod run;
+mod said;
+mod tables;
 mod tree;
-mod ty;
 pub mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
-use {frde_base as util, frde_fast as opt, frde_ir as ir};
+use {frde_base as util, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use util::*;
 
@@ -146,7 +144,9 @@ fn run() {
     each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
     each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
     each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
-    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| if !util::failed() { borrow::check_impl(*i) });
+    if !util::failed() {
+        each(&tables::declared(), tables::check);
+    }
     clock.lap("declarations");
     let (mut f, mut k, mut n) = (0, 0, 0);
     while f < defs::funcs() || k < defs::konsts() {
@@ -186,23 +186,28 @@ fn run() {
     }
     stop_if_failed();
     let left = whole::optimise(&all, &roots);
-    whole::check_proofs(&all);
+    if clock.1 {
+        clock.lap(&format!("optimise {}", whole::sorts(&left)));
+    }
+    let asked = whole::asked(&all, &proven);
+    let left = whole::narrow(&left, &roots, &asked);
+    whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
-        whole::check_listed(&all, &proven);
+        whole::check_listed(&asked, &proven);
     }
     if sure {
-        whole::tell_sure(&all);
+        whole::tell_sure(&left);
     }
     let all = left;
     if clock.1 {
-        clock.lap(&format!("optimise {}", whole::sorts(&all)));
+        clock.lap(&format!("narrow {}", whole::sorts(&all)));
     }
     if !show.is_empty() {
         for g in &all {
             if let globals::Global::Code(i) = globals::get(*g) {
                 if mono::inst_name(i).starts_with(&show) {
-                    eprintln!("{}\n{}", mono::inst_name(i), whole::optimised(*g).unwrap());
+                    eprintln!("{}\n{}", mono::inst_name(i), whole::made(*g).unwrap());
                 }
             }
         }
@@ -252,6 +257,8 @@ fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
     let _ = ir::NAMES.set(globals::name);
+    let _ = ty::NAMES.set(defs::called);
+    let _ = ty::ENDLESS.set(defs::endless);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);

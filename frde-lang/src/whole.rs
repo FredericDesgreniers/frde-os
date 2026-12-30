@@ -1,5 +1,5 @@
 //! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
-use crate::{ast, opt, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
+use crate::{ast, opt, said, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
 use std::sync::atomic::{AtomicBool, Ordering::*};
 
 /// What this is that something leads to.
@@ -78,7 +78,7 @@ pub fn exports() -> Vec<(u32, Sym)> {
     (0..funcs()).filter(own).filter_map(|f| Some((f, exported(f)?))).collect()
 }
 /// The name under which other languages find it.
-fn exported(f: u32) -> Option<Sym> {
+pub fn exported(f: u32) -> Option<Sym> {
     let it = func(f);
     if ast::has(it.ast.attrs, kw::no_mangle) {
         return Some(it.name.sym);
@@ -114,7 +114,7 @@ pub fn sorts(all: &[Gid]) -> String {
     for g in all {
         n[match get(*g) {
             Global::Code(i) => {
-                steps += optimised(*g).unwrap_or(lower::lowered(i)).blocks.iter().map(|b| b.all.len()).sum::<usize>();
+                steps += made(*g).unwrap_or(lower::lowered(i)).blocks.iter().map(|b| b.all.len()).sum::<usize>();
                 0
             }
             Global::Data(_) => 1,
@@ -129,43 +129,99 @@ static OPTIMISED: Memo<Gid, &'static Func> = Memo::new();
 pub fn optimised(g: Gid) -> Option<&'static Func> {
     OPTIMISED.get(&g)
 }
-/// All functions as good as they get, and what is still needed of everything.
-pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
-    use std::sync::atomic::AtomicU32;
-    let is_code = |g: Gid| matches!(get(g), Global::Code(_));
-    let raw = |g: Gid| {
-        let Global::Code(i) = get(g) else { unreachable!() };
-        lower::lowered(i)
-    };
-    let all_calls = |f: &Func, to: &mut dyn FnMut(Gid)| {
-        for c in &f.calls {
-            if let Callee::Global(g) = c.to {
-                if is_code(g) {
-                    to(g)
-                }
+static AGAIN: Memo<Gid, &'static Func> = Memo::new();
+/// How it's in the program.
+pub fn made(g: Gid) -> Option<&'static Func> {
+    AGAIN.get(&g).or_else(|| optimised(g))
+}
+/// Looks at the whole program at once, and then at each function again with what that says. `asked` are those that have to
+/// be right whoever calls them.
+pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid]) -> Vec<Gid> {
+    let code = |g: &Gid| matches!(get(*g), Global::Code(_));
+    let every: Vec<Gid> = in_program(&[all, asked].concat(), &|g| optimised(g).unwrap()).into_iter().collect();
+    let fns: Vec<(Gid, &'static Func)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
+    // What has an address can be called by anyone, and so can what the last steps put in.
+    let mut open: Set<Gid> = roots.iter().chain(asked).copied().filter(code).collect();
+    let w = World { once: &|_| false, done: &|_| None, facts: None };
+    for h in [opt::Help::Move, opt::Help::Fill, opt::Help::Compare] {
+        open.insert(opt::World::helper(&w, h));
+    }
+    for (g, f) in &fns {
+        open.extend(f.all.iter().filter_map(|i| if let Op::Global(g, _) = i.op { Some(g) } else { None }).filter(code));
+        if f.abi != Abi::Own {
+            open.insert(*g);
+        }
+    }
+    every.iter().filter(|g| !code(g)).for_each(|g| leads(*g, &mut |h| if code(&h) { drop(open.insert(h)) }));
+    let known = opt::Whole::new(&opt::Start { all: &fns, open: &open, always: &said::always, before: &said::before });
+    if std::env::var("FRDE_SAID").is_ok() {
+        let mut l: Vec<_> = known.said().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
+        l.sort();
+        l.iter().for_each(|l| eprintln!("{l}"));
+    }
+    let new = each(&fns, |(g, f)| {
+        let facts = opt::From { whole: &known, me: *g, always: &said::always };
+        &*keep(opt::again(f, &World { once: &|_| false, done: &optimised, facts: Some(&facts) }))
+    });
+    // Some were only different in which fields their numbers are from.
+    let new: Map<Gid, &'static Func> = fns.iter().map(|x| x.0).zip(new).collect();
+    let ids: Vec<Gid> = fns.iter().map(|x| x.0).collect();
+    let firsts = alike(&opt::bottom_up(&ids, |g, to| all_calls(new[&g], to)), &|g| new[&g]);
+    each(&ids, |g| {
+        let mut f = new[g].clone();
+        for c in &mut f.calls {
+            if let Callee::Global(h) = &mut c.to {
+                *h = firsts.get(*h as usize).copied().unwrap_or(*h);
             }
         }
-    };
-    let code: Vec<Gid> = all.iter().copied().filter(|g| is_code(*g)).collect();
-    let order = opt::bottom_up(&code, |g, f| all_calls(raw(g), f));
-    let most = order.iter().max().map_or(0, |g| *g as usize + 1);
-    // For each function, the first one that is the same. That one is called instead, and the work is only done once.
-    // What the compiler knows by its name stays what it is.
-    let mut firsts: Vec<Gid> = (0..most as Gid).collect();
+        AGAIN.put(*g, keep(f));
+    });
+    in_program(roots, &|g| made(g).unwrap())
+}
+fn is_code(g: Gid) -> bool {
+    matches!(get(g), Global::Code(_))
+}
+fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
+    for c in &f.calls {
+        if let Callee::Global(g) = c.to {
+            if is_code(g) {
+                to(g)
+            }
+        }
+    }
+}
+/// For each function, the first one that is the same. That one is called instead, and is there only once.
+/// `order` has what a function calls before it.
+fn alike(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> &'static Func + Sync)) -> Vec<Gid> {
+    let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
     let mut found: Map<u64, Vec<Gid>> = Map::default();
-    for (g, m) in order.iter().zip(each(&order, |g| opt::mark(raw(*g)))) {
+    for (g, m) in order.iter().zip(each(order, |g| opt::mark(how(*g)))) {
+        // What the compiler knows by its name stays what it is.
         if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
             continue;
         }
         let mut m = m;
-        all_calls(raw(*g), &mut |h| m = hash_of(&(m, firsts[h as usize])));
+        all_calls(how(*g), &mut |h| m = hash_of(&(m, firsts.get(h as usize).copied().unwrap_or(h))));
         let call = |a: Gid, b: Gid| a == b || firsts.get(a as usize).is_some_and(|a| firsts.get(b as usize) == Some(a));
         let like = found.entry(m).or_default();
-        match like.iter().find(|h| opt::same(raw(*g), raw(**h), &call)) {
+        match like.iter().find(|h| opt::same(how(*g), how(**h), &call)) {
             Some(h) => firsts[*g as usize] = *h,
             None => like.push(*g),
         }
     }
+    firsts
+}
+/// All functions as good as they get, and what is still needed of everything.
+pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
+    use std::sync::atomic::AtomicU32;
+    let raw = |g: Gid| {
+        let Global::Code(i) = get(g) else { unreachable!() };
+        lower::lowered(i)
+    };
+    let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
+    let order = opt::bottom_up(&code, |g, f| all_calls(raw(g), f));
+    let most = order.iter().max().map_or(0, |g| *g as usize + 1);
+    let firsts = alike(&order, &raw);
     let first = |g: Gid| firsts.get(g as usize).copied().unwrap_or(g);
     let calls = |f: &Func, to: &mut dyn FnMut(Gid)| all_calls(f, &mut |g| to(first(g)));
     let (order, others): (Vec<Gid>, Vec<Gid>) = order.into_iter().partition(|g| first(*g) == *g);
@@ -211,7 +267,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
                 *h = first(*h);
             }
         }
-        let f = opt::optimise(f, &World { once: &once, done: &ready });
+        let f = opt::optimise(f, &World { once: &once, done: &ready, facts: None });
         OPTIMISED.put(g, keep(f));
         for h in &callers[g as usize] {
             if waits[*h as usize].fetch_sub(1, AcqRel) == 1 {
@@ -221,9 +277,13 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
     });
     others.iter().for_each(|g| drop(OPTIMISED.put(*g, optimised(first(*g)).unwrap())));
     // From the roots again: much is part of others now. This is also the order in the program.
-    in_order(roots, |g, add| match get(g) {
+    in_program(roots, &|g| optimised(g).unwrap())
+}
+/// All that these lead to.
+fn in_program(from: &[Gid], how: &dyn std::ops::Fn(Gid) -> &'static Func) -> Vec<Gid> {
+    in_order(from, |g, add| match get(g) {
         Global::Code(_) => {
-            let f = optimised(g).unwrap();
+            let f = how(g);
             for i in &f.all {
                 if let Op::Global(g, _) = i.op {
                     add(g)
@@ -243,32 +303,36 @@ pub fn optimise(all: &[Gid], roots: &[Gid]) -> Vec<Gid> {
 pub fn to_prove() -> Vec<Gid> {
     (0..funcs()).filter(|f| func(*f).ast.prove && fn_generics(*f).names.is_empty()).map(|f| code(Inst::Fn(f, &[]))).collect()
 }
+/// Those of all that are needed that have to be proven: each `prove fn`, and those on the list.
+pub fn asked(all: &[Gid], names: &str) -> Vec<Gid> {
+    let names: Set<&str> = names.lines().map(str::trim).collect();
+    all.iter().copied().filter(|g| matches!(get(*g), Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.prove || !names.is_empty() && names.contains(&inst_name(i)[..]))).collect()
+}
 /// Complains about every `prove fn` in which something is left that could fail, given what it asks for.
 /// Running out of memory or stack, and never being done, are not looked at.
 pub fn check_proofs(all: &[Gid]) {
-    let mut seen = Map::default();
-    for g in all {
-        let Global::Code(Inst::Fn(f, _)) = get(*g) else { continue };
+    let asked: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).ast.prove)).collect();
+    let why = failing(&asked);
+    for g in asked {
+        let Global::Code(Inst::Fn(f, _)) = get(g) else { unreachable!() };
         let it = func(f);
-        if !it.ast.prove {
-            continue;
-        }
-        if let Some((at, what)) = fails(*g, &mut seen) {
+        if let Some((at, what)) = why.get(&g).copied() {
             let name = it.name.sym.str().trim_end_matches('\'');
             error(at, format!("it isn't clear that {what}, which `{name}` has to be proven for"));
         }
     }
 }
 /// The functions of the program itself: where they are, their names, and why they could fail, if they could.
-fn own(all: &[Gid]) -> Vec<(&'static str, u32, String, Option<(Span, &'static str)>)> {
-    let mut seen = Map::default();
+fn own(all: &[Gid]) -> Vec<(&'static str, u32, String, Option<Why>)> {
+    let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
+    let fails = failing(&code);
     let std = crate::std_root().parent().unwrap().to_str().unwrap().to_string();
     let mut list: Vec<_> = all
         .iter()
         .filter_map(|g| {
             let Global::Code(i @ Inst::Fn(f, _)) = get(*g) else { return None };
             let (file, line, _) = func(f).name.span.place();
-            (!file.starts_with(&std) && !file.contains("/.cargo/")).then(|| (file, line, crate::mono::inst_name(i), fails(*g, &mut seen)))
+            (!file.starts_with(&std) && !file.contains("/.cargo/")).then(|| (file, line, crate::mono::inst_name(i), fails.get(g).copied()))
         })
         .collect();
     list.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
@@ -283,6 +347,19 @@ pub fn tell_sure(all: &[Gid]) {
             Some((at, what)) => println!("{file}:{line} {name}: it isn't clear that {what}, {}:{}", at.place().0, at.place().1),
         }
     }
+    // The places themselves, each once, with in how many functions it is.
+    let mut places: Map<(Span, &str), u32> = Map::default();
+    for g in all.iter().filter(|g| matches!(get(**g), Global::Code(_))) {
+        let mut here = Set::default();
+        weak(*g, &mut |x| if let Ok(w) = x { here.insert(w); });
+        here.into_iter().for_each(|w| *places.entry(w).or_default() += 1);
+    }
+    let mut places: Vec<_> = places.into_iter().map(|((at, what), n)| (at.place(), what, n)).collect();
+    places.sort();
+    for ((file, line, column), what, n) in &places {
+        println!("place {file}:{line}:{column} {n} {what}");
+    }
+    println!("{} places can fail", places.len());
     println!("{} of {} functions never fail", list.iter().filter(|x| x.3.is_none()).count(), list.len());
 }
 /// The functions named in `names`, one on each line, have to be shown to never fail, as if each was a `prove fn`.
@@ -302,59 +379,75 @@ pub fn check_listed(all: &[Gid], names: &str) {
         }
     }
 }
-/// What could still go wrong in this, or in what it calls.
-fn fails(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Span, &'static str)> {
-    if let Some(r) = seen.get(&g) {
-        return *r;
+type Why = (Span, &'static str);
+/// Everything in this function that could still go wrong, and what it calls, without looking in there.
+fn weak(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
+    let Global::Code(i) = get(g) else { return to(Ok((Span(0), "what comes from elsewhere works"))) };
+    if out_of_memory(i) {
+        return;
     }
-    // One that calls itself is fine if nothing else is wrong with it.
-    seen.insert(g, None);
-    let r = find(g, seen);
-    seen.insert(g, r);
-    r
-}
-fn find(g: Gid, seen: &mut Map<Gid, Option<(Span, &'static str)>>) -> Option<(Span, &'static str)> {
-    let Global::Code(i) = get(g) else { return Some((Span(0), "what comes from elsewhere works")) };
-    if let Inst::Fn(f, _) = i {
-        if func(f).lang.is_some_and(|l| matches!(l.str(), "no_memory" | "no_room")) {
-            return None;
-        }
-    }
-    let Some(f) = optimised(g) else { return Some((Span(0), "this was compiled")) };
+    let Some(f) = made(g) else { return to(Ok((Span(0), "this was compiled"))) };
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
             // What was shown is only looked at again to test the one who shows it.
             Op::Check(_, SURE | 12, _) => {}
-            Op::Check(_, what, at) => {
-                return Some((
-                    at,
-                    match what {
-                        0 => "this is in bounds",
-                        4 | 5 => "this isn't divided by zero",
-                        7 => "this shift fits",
-                        _ => "this fits",
-                    },
-                ))
-            }
-            Op::Bound(.., at) => return Some((at, "this is in bounds")),
-            Op::Over(.., at) => return Some((at, "this fits")),
+            Op::Check(_, what, at) => to(Ok((
+                at,
+                match what {
+                    0 => "this is in bounds",
+                    4 | 5 => "this isn't divided by zero",
+                    7 => "this shift fits",
+                    _ => "this fits",
+                },
+            ))),
+            Op::Bound(.., at) => to(Ok((at, "this is in bounds"))),
+            Op::Over(.., at) => to(Ok((at, "this fits"))),
             Op::Call(n) => {
                 let c = &f.calls[n as usize];
-                let there = match c.to {
-                    Callee::Global(h) => fails(h, seen),
-                    Callee::Ptr(_) => Some((c.at, "whatever is called here works")),
-                };
-                if let Some(r) = there {
+                match c.to {
                     // What stops the program is told where it's called.
-                    return Some(if c.never { (c.at, "this never happens") } else { r });
-                }
-                let stops = matches!(c.to, Callee::Global(h) if matches!(get(h), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some_and(|l| matches!(l.str(), "no_memory" | "no_room"))));
-                if c.never && !stops {
-                    return Some((c.at, "this never happens"));
+                    Callee::Global(h) if c.never && !matches!(get(h), Global::Code(i) if out_of_memory(i)) => to(Ok((c.at, "this never happens"))),
+                    Callee::Global(h) => to(Err(h)),
+                    Callee::Ptr(_) => to(Ok((c.at, "whatever is called here works"))),
                 }
             }
             _ => {}
         }
     }
-    None
+}
+fn out_of_memory(i: Inst) -> bool {
+    matches!(i, Inst::Fn(f, _) if func(f).lang.is_some_and(|l| matches!(l.str(), "no_memory" | "no_room")))
+}
+/// Each function that could fail, and why. It starts from what can go wrong and goes on to who calls that, so in a ring of
+/// functions that call each other none counts as fine because the others weren't done yet.
+fn failing(all: &[Gid]) -> Map<Gid, Why> {
+    let mut why: Map<Gid, Why> = Map::default();
+    let mut callers: Map<Gid, Vec<Gid>> = Map::default();
+    let (mut seen, mut todo, mut next) = (Set::default(), all.to_vec(), vec![]);
+    while let Some(g) = todo.pop() {
+        if !seen.insert(g) {
+            continue;
+        }
+        weak(g, &mut |x| match x {
+            Ok(w) => {
+                if !why.contains_key(&g) {
+                    why.insert(g, w);
+                    next.push(g);
+                }
+            }
+            Err(h) => {
+                callers.entry(h).or_default().push(g);
+                todo.push(h);
+            }
+        });
+    }
+    while let Some(g) = next.pop() {
+        for c in callers.get(&g).into_iter().flatten() {
+            if !why.contains_key(c) {
+                why.insert(*c, why[&g]);
+                next.push(*c);
+            }
+        }
+    }
+    why
 }

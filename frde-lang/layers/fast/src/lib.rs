@@ -11,10 +11,12 @@ mod promote;
 mod prove;
 mod recall;
 mod same;
+mod spans;
+mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use same::{mark, same};
+pub use {prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Whole}};
 use whose::Whose;
 
 /// What a function is besides its code, for those who change others that call it.
@@ -45,6 +47,10 @@ pub trait World {
     fn once(&self, g: Gid) -> bool;
     /// How it became, if it was made before.
     fn done(&self, g: Gid) -> Option<&'static Func>;
+    /// What the numbers of this function can be, if someone looked at the whole program.
+    fn facts(&self) -> Option<&dyn Facts> {
+        None
+    }
 }
 
 fn look(new: &[V], mut v: V) -> V {
@@ -273,7 +279,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
     f.known.clear();
     let mut floats = Seen::new(f.all.iter().filter(|i| i.op.floats()).count());
     for v in 0..f.all.len() {
-        let Ins { op, t } = f.all[v];
+        let Ins { op, t, .. } = f.all[v];
         if op.floats() {
             let k = key(op, t);
             let x = floats.place(k);
@@ -424,7 +430,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                 }
                 Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.called(f, &whose, i),
                 Op::Bound(x, y, _) => {
-                    if let Some(n) = f.as_int(y) {
+                    if let Some(n @ 1..) = f.as_int(y) {
                         under.add(x, b, n - 1);
                     }
                     // The same as a test before it.
@@ -1094,6 +1100,26 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     }
     trace("raw", &f);
     inline(&mut f, w);
+    work(f, w)
+}
+/// Goes on with a function that was done, now that `facts` can tell more.
+pub fn again(f: &Func, w: &dyn World) -> Func {
+    let mut f = f.clone();
+    for b in 0..f.blocks.len() {
+        let mut all = std::mem::take(&mut f.blocks[b].all);
+        all.retain(|i| !matches!(f.op(*i), Op::Note(..)));
+        f.blocks[b].all = all;
+    }
+    if let (true, Some(k)) = (cfg!(feature = "doubt"), w.facts()) {
+        prove::doubt_spans(&mut f, k);
+    }
+    prove::prove(&mut f, w.facts());
+    f = work(f, w);
+    // Nobody asks again.
+    f.all.iter_mut().for_each(|i| i.of = Of::NO);
+    f
+}
+fn work(mut f: Func, w: &dyn World) -> Func {
     f.never_ends();
     trace("inlined", &f);
     promote::promote(&mut f);
@@ -1160,7 +1186,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
         trace("before loops", &f);
     }
     for _ in 0..2 {
-        if !prove::prove(&mut f) {
+        if !prove::prove(&mut f, w.facts()) {
             break;
         }
         trace("proven", &f);
@@ -1220,7 +1246,7 @@ fn steady(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
         matches!(
             f.op(*i),
-            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Load(..) | Op::Compare(..) | Op::Gone
+            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Load(..) | Op::Compare(..) | Op::Note(..) | Op::Gone
         )
     })
 }
@@ -1330,7 +1356,7 @@ fn splice(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
     let end = std::mem::replace(&mut f.blocks[b].end, End::Goto(To { b: blocks, args: call.args }));
     let mut params = vec![];
     if call.rets.0 != T::No {
-        f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0 };
+        f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0, of: Of::NO };
         params.push(c);
     }
     let mut after = after;
@@ -1403,18 +1429,20 @@ pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<G
 /// Work on memory that takes a loop becomes a call.
 pub fn settle(f: &mut Func, w: &dyn World) {
     // What was relied on has done its work.
-    if !cfg!(feature = "doubt") {
-        let mut some = false;
-        for b in 0..f.blocks.len() {
-            let mut all = std::mem::take(&mut f.blocks[b].all);
-            let n = all.len();
-            all.retain(|i| !matches!(f.op(*i), Op::Check(c, SURE, _) if f.as_int(c).is_none()));
-            some |= all.len() < n;
-            f.blocks[b].all = all;
-        }
-        if some {
-            sweep(f);
-        }
+    let mut some = false;
+    for b in 0..f.blocks.len() {
+        let mut all = std::mem::take(&mut f.blocks[b].all);
+        let n = all.len();
+        all.retain(|i| match f.op(*i) {
+            Op::Note(..) => false,
+            Op::Check(c, SURE, _) => cfg!(feature = "doubt") || f.as_int(c).is_some(),
+            _ => true,
+        });
+        some |= all.len() < n;
+        f.blocks[b].all = all;
+    }
+    if some {
+        sweep(f);
     }
     // Short pieces of which only matters whether they are the same are read as numbers.
     let mut asked: Map<V, Vec<V>> = Map::default();

@@ -246,7 +246,7 @@ impl Func {
                             let new = match b {
                                 Bin::Mul => Some((Bin::Shl, by)),
                                 Bin::DivU => Some((Bin::ShrU, by)),
-                                Bin::RemU => Some((Bin::And, u as i64 - 1)),
+                                Bin::RemU => Some((Bin::And, (u - 1) as i64)),
                                 _ => None,
                             };
                             if let Some((b, by)) = new {

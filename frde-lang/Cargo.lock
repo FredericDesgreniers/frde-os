@@ -15,6 +15,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "frde-form"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
+ "frde-ir",
+]
+
+[[package]]
 name = "frde-ir"
 version = "0.1.0"
 dependencies = [
@@ -27,5 +35,15 @@ version = "0.1.0"
 dependencies = [
  "frde-base",
  "frde-fast",
+ "frde-form",
  "frde-ir",
+ "frde-lives",
+]
+
+[[package]]
+name = "frde-lives"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
+ "frde-form",
 ]

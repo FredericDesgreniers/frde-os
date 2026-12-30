@@ -23,6 +23,8 @@ pub struct Answer {
     pub text: String,
     pub secs: f64,
     pub tokens_in: u64,
+    /// Of those, how many the service still had from an earlier call. They cost a tenth or less.
+    pub tokens_kept: u64,
     pub tokens_out: u64,
     /// In dollars, if we heard.
     pub cost: Option<f64>,
@@ -90,6 +92,7 @@ impl Model {
             text: answer.into(),
             secs: start.elapsed().as_secs_f64(),
             tokens_in: usage["prompt_tokens"].as_u64().unwrap_or(0),
+            tokens_kept: usage["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
             tokens_out: usage["completion_tokens"].as_u64().unwrap_or(0),
             cost: usage["cost"].as_f64(),
         })
@@ -101,9 +104,13 @@ fn question(name: &str, effort: &str, instructions: &str, request: &Value) -> Va
     let mut body = json!({
         "model": name,
         "messages": [
-            {"role": "system", "content": instructions},
+            // The same every time, so the service may keep them ready for the next call. Some only do
+            // when they're marked. What comes after them changes with every step, so it isn't.
+            {"role": "system", "content": [{"type": "text", "text": instructions, "cache_control": {"type": "ephemeral"}}]},
             {"role": "user", "content": request.to_string()},
         ],
+        // Every call goes to the service that has the instructions ready, as long as it answers.
+        "session_id": "instructions",
         "response_format": {"type": "json_object"},
         // Only services that take the options above, and that promise to keep nothing:
         // what we send can hold someone's mail.
@@ -128,4 +135,16 @@ fn what_it_cost_is_always_the_last_line() {
 fn nobody_keeps_what_the_model_is_asked() {
     let asked = question("a/b", "", "", &json!({}));
     assert_eq!((&asked["provider"]["zdr"], &asked["provider"]["data_collection"]), (&json!(true), &json!("deny")));
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_instructions_are_marked_to_be_kept_ready() {
+    let asked = |step: u64| question("a/b", "low", "Be kind.", &json!({"step": step}));
+    let (one, two) = (asked(1), asked(2));
+    let instructions = json!({"role": "system", "content": [{"type": "text", "text": "Be kind.", "cache_control": {"type": "ephemeral"}}]});
+    assert_eq!((&one["messages"][0], &two["messages"][0]), (&instructions, &instructions));
+    assert_eq!(one["messages"][1], json!({"role": "user", "content": "{\"step\":1}"}));
+    // Without this, each call may go to another service, which doesn't have them.
+    assert!(one["session_id"].is_string() && one["session_id"] == two["session_id"]);
 }

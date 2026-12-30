@@ -24,7 +24,7 @@ pub fn same(f: &Func, g: &Func, call: &dyn Fn(Gid, Gid) -> bool) -> bool {
         && (*points, *only, *fixed) == (g.points, g.only, g.fixed)
         && (keeps, changes, wild, rare) == (g.does.keeps, g.does.changes, g.does.wild, g.does.rare)
         && *lists == g.lists
-        && every(all, &g.all, |Ins { op, t }, y| *op == y.op && *t == y.t)
+        && every(all, &g.all, |Ins { op, t, of }, y| *op == y.op && *t == y.t && *of == y.of)
         && every(slots, &g.slots, |Slot { size, align, used }, y| (*size, *align, *used) == (y.size, y.align, y.used))
         && every(calls, &g.calls, |Call { to, args, rets, abi, never, does: _, at }, y| {
             let there = match (*to, y.to) {

@@ -52,7 +52,23 @@ What is different:
 - A few right programs are refused, because the compiler looks less far than Rust: a closure in a table of a `let`, whose two
   parameters share a lifetime (name its type in a struct), `&` to a constant that could have a `Cell` in it but doesn't, and
   `Send` for types that lead to each other through an `Arc` in a `Mutex`.
-- The check of lifetimes still has gaps in code that is generic over types of traits, so something wrong can get through there. It's going to be replaced.
+- For lifetimes, a few more that Rust takes are refused: a list of `fn` pointers for one lifetime that gets one for any, and an impl of
+  `Send`, `Copy` or `Drop` that asks for a trait that its type doesn't ask for.
+- Also refused, though Rust takes it: calling a closure that changes something right where it is in a list (`v[0]()`, but a `Box<dyn FnMut()>` is fine there, and so is
+  `for f in &mut v { f() }`), giving away the rest of an array (`let [a, rest @ ..] = array`, but not of `&array`), and a `Box<dyn B>` as a `Box<dyn A>`.
+- What a type of a trait asks for (`type I<'a> where Self: 'a`) is counted on in a `for<'a>`, so `for_each` of an iterator that lends works
+  without `Self: 'static`, which Rust wants. It's shown where a real lifetime is put in. The same goes for all that a type
+  needs to exist, as in `for<'a> &'a C: IntoIterator`. Refused is only an impl that spells such a type out in a `dyn FnMut(..)` or `fn(..)` for any
+  lifetimes: write `Self::I<'_>` there, as the trait does. And a struct that keeps one, `struct Q<'a, T: L>(T::I<'a>)`, has to say `T: 'a`, as in
+  Rust. And what follows from a trait `for<'a>` is known for the same
+  lifetimes as that, which Rust forgets.
+- `F: 'static` is about what `F` returns too, not only about what it holds. So `fn f<T>(g: impl Fn() -> T + 'static)` needs a `T: 'static` where something
+  asks that of `g`, which Rust forgets. It's not about what a trait gives for something else: `P: Parser<'i> + 'static` says nothing of `'i`. And if all that is `Fn(&'i str) -> O` is a `P<'i, O = O>`, then `|i: &'i str| i` can't be given back as an `impl P<'i, O = &'i str> + 'static`, only as an `impl Fn(&'i str) -> &'i str + 'static`. And a lifetime of a `for<'a>` in what is returned has to be in what is taken: `for<'a> Fn() -> &'a str` is refused, as in Rust, also for `fn`.
+- A type that gets bigger each time it's in itself (`struct S<T>(T, Option<Box<S<(T, T)>>>)`) is refused where it's used.
+- A lifetime that is written inside a body is a promise, as in Rust, so `let x: &'static str = &s` is refused. What isn't written, or is `'_`, is
+  worked out. In three places it isn't looked at. That is safe, as the lifetimes there are worked out too: a function that is kept in a variable
+  first (`let g = id::<&'static str>; g(s)`), a lifetime that a function is given by its name without a call (`map(id::<'static>)`), and one in the
+  path of a pattern (`let W::<'static>(x) = w`).
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
 - A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
 
@@ -66,17 +82,21 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 977 small programs, most of them wrong, and the answer is written down
-  for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
+- **As safe as Rust.** `w.sh` has 1442 small programs, most of them wrong, and the answer is written down
+  for each. Those were rustc's answers too, except for two holes of rustc that are closed here: lifetimes of a function pointer that can't
+  exist, and something borrowed that is taken to last forever because the closure that could return such a thing does. No hole that we know of is open here.
+  That isn't a proof: each review so far found some in rare code, so this says it if one is open.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.
-- **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, and
-  stops when one fails after all. `F=sound ./check.sh` looks over the program after each step, and
+- **What the compiler thinks is looked at.** `F=doubt ./check.sh` keeps every check that was proven, looks at every number of which something is
+  known, and stops when it isn't so after all. `F=sound ./check.sh` looks over the program after each step, and
   shows that every value is where the machine code expects it.
 - **Each layer gets tests of its own.** `ARCHITECTURE.md` says which layers there are and what is still to come. `b.sh` shows that
   broken functions are refused. `r.sh` makes random functions, and looks whether they still do the same after they are made
-  fast, and as WebAssembly in Node, by comparing with the interpreter of `layers/ir`. What makes them fast counts with the
-  same functions of `simple.rs` as that one, so a sum that is wrong in there shows in `d.sh` instead.
+  fast, whole small programs of them too, and as WebAssembly in Node, by comparing with the interpreter of `layers/ir`. What makes them fast counts with the
+  same functions of `simple.rs` as that one, so a sum that is wrong in there shows in `d.sh` instead. `r.sh lives` makes
+  random programs, and none that is accepted may look at something that is gone. `r.sh rules` takes out the rules for that,
+  one at a time, and a test has to notice.
 - `d.sh` runs programs and compares what they say with what is written next to them, `n.sh` runs them as WebAssembly too, and `p.sh` looks at contracts. `./os check` runs these
   and `w.sh`, and all tests of the system, which frde-lang compiles: `tests.sh` runs some of them by hand.
 - **It makes itself.** `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself, in
@@ -90,14 +110,27 @@ The compiler itself isn't proven. A proof is as good as the compiler that found 
 
 A `prove fn` never panics, overflows, goes out of bounds or breaks a contract, whatever it's given that it
 asked for. It can still run out of memory or stack, or go on forever. Whether the contract says what you
-meant is up to you. In `unsafe` code, it says nothing about whether a pointer leads somewhere.
+meant is up to you. In `unsafe` code, it says nothing about whether a pointer leads somewhere. As in Rust, nobody may go on from
+`ptr::null()` or `ptr::dangling()` to something that is there.
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
 kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
-shows the rest: 979 of the system's 3594 functions can never fail so far, and why the others aren't on that list.
+shows the rest: every place in the system that can still fail, 3299 so far, in the libraries too, which of its functions
+never can, and why the others aren't on that list.
 
-The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. It
-doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
+The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. At the end it
+looks at the whole program: what is ever put into a field, given to a function or returned by one is all that can come out
+of there again, so a field that only ever holds 0 to 3 needs no check where it's used. It takes two things for granted:
+
+- A number of 64 bits that starts at 2^62 or less and only grows by up to 8 at a time never passes 2^62 by half. That would take a processor years of doing
+  nothing else.
+- `unsafe` code only writes to the fields of a type by their name or as a whole, unless the program lets go of that
+  type somewhere: it says how it's laid out (`repr(C)`), it's turned from or into another type, a number or bytes, so is
+  a function or a `dyn` that takes or returns it, `&raw` gives the address of a part of it, or it's given to a function
+  that isn't compiled with it. Then those fields can be anything, and so can what is behind the
+  addresses in that type. What is in an `UnsafeCell`, such as in a `Cell` or a `Mutex`, always can.
+
+It doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
 something from outside. Contracts can't be written on the functions of a trait yet.
 
 ## How fast its programs are
@@ -115,9 +148,12 @@ Everything is read and compiled at once, on all processors, and nothing is kept 
 lex, parse     words to a tree, and contracts to code
 defs, check    names, types, traits
 build          steps with places (MIR)
-own, borrow    who owns and borrows what
+own            who owns what, and what is given away
+layers/lives   how long each thing lasts: first all rules, then whether they hold. tables.rs tells it what is declared, and why
+               a type has a trait
 lower          values (SSA), one version for each set of types. run.rs runs them while compiling
 opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
+whole, spans   between what each number in the whole program is. said.rs has the names of the fields
 whose, recall  who else can know of an address, and what doesn't have to be read again
 regs, asm      registers and x86-64 machine code
 link           an ELF or EFI file

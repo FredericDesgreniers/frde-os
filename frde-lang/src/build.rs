@@ -1,8 +1,8 @@
 //! Turns a checked body into steps between blocks: in which order things happen, what patterns
 //! test, what closures take along, and where values that nobody took are dropped.
+use frde_lives::Whole;
 use crate::{
     ast::BinOp,
-    borrow::Whole,
     defs::*,
     infer::{as_ctor, Fns, From, Has, Infer, CLOSURES},
     mir::*,
@@ -67,6 +67,8 @@ struct Build<'a> {
     /// The first of those stay forever, and so do these locals that they were put in.
     staying: usize,
     stay: Vec<Loc>,
+    said: Vec<(Loc, Ty)>,
+    fits: Vec<(Place, Ty)>,
     copies: Map<Ty, bool>,
     ret_ty: Ty,
 }
@@ -118,10 +120,19 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
                 by => t.refer(by == By::Mut),
             };
         }
+        let mut inside = vec![];
+        out.iter().for_each(|c| closures_in(c.ty, &mut inside));
+        // Like a struct that has itself in it, it would need room without an end.
+        if inside.contains(&c.closures[n].id) {
+            error(it.at, "this closure would have itself in what it holds");
+            out.clear();
+        }
         let _ = it.holds.set(out.iter().map(|c| c.ty).collect());
         if let Some(s) = cx.closures.iter().find(|x| x.0 == c.closures[n].id) {
             let _ = it.sig.set((cx.full_all(s.1), cx.full(s.2)));
         }
+        // What rests on this closure was only for as long as nobody knew what it holds and how it can be called.
+        cx.forget();
         captures[n] = out;
     }
     // Now that it's known what closures are, some things can still turn out wrong.
@@ -156,13 +167,16 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
             k => me.refer(k == Fns::Mut),
         };
         let tys: Vec<Ty> = std::iter::once(me).chain(cl.params.iter().map(|p| p.ty)).collect();
-        let b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret).body(&tys, &cl.params, 1, cl.body, cl.span);
+        let mut b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret);
+        // Its parameters are behind the closure itself.
+        b.said = cl.said.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
+        let b = b.body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
     }
     env.lasting = matches!(of, Whole::Const(_));
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
     let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
-    crate::borrow::check(of, &b, &inner, &mut cx);
+    crate::tables::check_body(of, &b, &inner, &mut cx);
     (b, inner)
 }
 /// A constant without a name, such as what `&[1, 2]` refers to.
@@ -194,7 +208,7 @@ fn copyable(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     if let Some(b) = memo.get(&t) {
         return *b;
     }
-    let b = matches!(cx.has(t_copy(), list(&[t])), Has::Yes(_));
+    let b = matches!(cx.settled(|cx| cx.proven(t_copy(), list(&[t]))), Has::Yes(_));
     memo.insert(t, b);
     b
 }
@@ -300,7 +314,7 @@ impl Taker<'_> {
             return self.takes(e, by);
         }
         match e.kind {
-            EK::Neg(a) | EK::Not(a) | EK::Loop(_, a) | EK::Label(_, a) | EK::Cast(a) | EK::Never(a) | EK::Unsize(a) | EK::FnPtr(a) | EK::Contract(_, a) | EK::Repeat(a, _) | EK::Field(a, _) => self.value(a),
+            EK::Neg(a) | EK::Not(a) | EK::Loop(_, a) | EK::Label(_, a) | EK::Cast(a) | EK::Said(a, _) | EK::Never(a) | EK::Unsize(a) | EK::FnPtr(a) | EK::Contract(_, a) | EK::Repeat(a, _) | EK::Field(a, _) => self.value(a),
             EK::Bin(op, a, b) => {
                 let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                 if compares {
@@ -347,7 +361,7 @@ impl Taker<'_> {
             EK::Block(all, last) => {
                 for s in all {
                     match s {
-                        St::Let(p, init, els, _) => {
+                        St::Let(p, init, els, ..) => {
                             if let Some(e) = init {
                                 self.matched(e, &[*p]);
                             }
@@ -546,8 +560,8 @@ pub fn is_place(e: E) -> bool {
 /// It only looks something up, so what was worked out before it stays as it is.
 fn simple(e: E) -> bool {
     match e.kind {
-        EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Local(_) | EK::Static(_) | EK::Const(..) | EK::Param(_) | EK::Fn => true,
-        EK::Neg(a) | EK::Not(a) | EK::Ref(_, a) | EK::RawRef(_, a) | EK::Deref(a) | EK::Field(a, _) | EK::Cast(a) | EK::Unsize(a) => simple(a),
+        EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Local(_) | EK::Static(_) | EK::Const(..) | EK::Param(_) | EK::Fn(_) => true,
+        EK::Neg(a) | EK::Not(a) | EK::Ref(_, a) | EK::RawRef(_, a) | EK::Deref(a) | EK::Field(a, _) | EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => simple(a),
         EK::Bin(_, a, b) | EK::Index(a, b) => simple(a) && simple(b),
         EK::Tuple(l) => l.iter().all(|a| simple(a)),
         _ => false,
@@ -556,10 +570,19 @@ fn simple(e: E) -> bool {
 pub fn is_plain(t: Ty) -> bool {
     matches!(*t, Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Ptr(..) | Kind::Fn(..))
 }
+/// All closures in a type, and in what those hold.
+fn closures_in(t: Ty, out: &mut Vec<u32>) {
+    t.walk(&mut |t| if let Kind::Closure(c, _) = *t {
+        if !out.contains(&c) {
+            out.push(c);
+            CLOSURES.get(c).holds.get().into_iter().flatten().for_each(|t| closures_in(*t, out));
+        }
+    });
+}
 /// Whether something has to happen when a value of this type goes away, as far as can be said here.
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
-        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::Life(_) | Kind::In(..) => false,
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => false,
         Kind::Dyn(_) => true,
         Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, memo, e),
         Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, memo, *t)),
@@ -604,9 +627,9 @@ struct Tree {
     hidden: bool,
     span: Span,
     seen: usize,
+    /// What was found out on the way here: about which place, whether that is how many there are in it, and which numbers it can
+    /// still be. Those are left out for what isn't a number.
     known: Vec<(Place, bool, Rest)>,
-    /// What is taken apart.
-    of: Place,
 }
 enum Test {
     Variant(u32),
@@ -623,7 +646,7 @@ impl<'a> Build<'a> {
         Build {
             env, cx, me, ret_ty,
             vars: vec![], blocks: vec![], at: 0, scopes: vec![], var_scope: 0, temp_scope: 0, exits: vec![],
-            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], copies: Map::default(), lent: vec![],
+            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], said: vec![], fits: vec![], copies: Map::default(), lent: vec![],
         }
     }
     fn body(mut self, params: &[Ty], pats: &[Pt], skip: usize, e: E, span: Span) -> Body {
@@ -661,7 +684,7 @@ impl<'a> Build<'a> {
         self.pop();
         self.pop();
         self.end(End::Return);
-        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, stay: self.stay, span };
+        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, stay: self.stay, said: self.said, fits: self.fits, span };
         prune(&mut b);
         crate::own::settle_drops(&mut b, self.cx);
         b
@@ -840,7 +863,7 @@ impl<'a> Build<'a> {
                 let r = self.borrow(m, a);
                 let l = self.local(ty.refer(m), e.span);
                 let tr = if m { t_deref_mut() } else { t_deref() };
-                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t])), keep_all(vec![r])), e.span);
+                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t]), None), keep_all(vec![r])), e.span);
                 Place::of(l).deref(ty)
             }
             EK::Index(a, i) => {
@@ -855,7 +878,7 @@ impl<'a> Build<'a> {
                 let i = self.value(i);
                 let l = self.local(ty.refer(m), e.span);
                 let tr = if m { t_index_mut() } else { t_index() };
-                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t, u])), keep_all(vec![r, i])), e.span);
+                self.step(Step::Call(Place::of(l), Callee::Fn(trait_(tr).fns[0].1, list(&[t, u]), None), keep_all(vec![r, i])), e.span);
                 Place::of(l).deref(ty)
             }
             _ => self.held(e),
@@ -893,9 +916,10 @@ impl<'a> Build<'a> {
             EK::Float(v) => Con::Float(v),
             EK::Str(s) => Con::Str(s),
             EK::Bytes(s) => Con::Bytes(s),
-            EK::Const(c, args) => Con::Named(c, list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>())),
+            EK::Const(c, args, said) => Con::Named(c, list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said),
             EK::Param(t) => Con::Param(t),
-            EK::Fn | EK::Tuple([]) => Con::Nothing,
+            EK::Fn(Some(said)) => Con::Fn(said),
+            EK::Fn(None) | EK::Tuple([]) => Con::Nothing,
             _ => return None,
         })
     }
@@ -991,7 +1015,7 @@ impl<'a> Build<'a> {
                     self.set(to, if neg { Rv::Neg(v, t) } else { Rv::Not(v, t) }, at);
                 } else {
                     let tr = if neg { t_neg() } else { t_not() };
-                    self.call(to, Callee::Fn(trait_(tr).fns[0].1, list(&[t])), vec![v], at);
+                    self.call(to, Callee::Fn(trait_(tr).fns[0].1, list(&[t]), None), vec![v], at);
                 }
             }
             EK::Bin(op, a, b) => {
@@ -1000,7 +1024,7 @@ impl<'a> Build<'a> {
                     let v = self.values(&[a, b]);
                     return self.set(to, Rv::Bin(op, v[0], v[1], t, u), at);
                 }
-                let f = Callee::Fn(op_fn(op), list(&[t, u]));
+                let f = Callee::Fn(op_fn(op), list(&[t, u]), None);
                 if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
                     let x = self.borrow(false, a);
                     let y = self.borrow(false, b);
@@ -1045,7 +1069,7 @@ impl<'a> Build<'a> {
                     let x = self.borrow(true, a);
                     let y = self.value(b);
                     let l = self.local(Ty::unit(), at);
-                    self.call(Place::of(l), Callee::Fn(trait_(op_trait(op, true)).fns[0].1, list(&[t, u])), vec![x, y], at);
+                    self.call(Place::of(l), Callee::Fn(trait_(op_trait(op, true)).fns[0].1, list(&[t, u]), None), vec![x, y], at);
                 }
                 self.unit(to, at);
             }
@@ -1065,13 +1089,14 @@ impl<'a> Build<'a> {
                 let t = self.ty(f.ty);
                 match *t {
                     Kind::FnDef(n, targs) => {
-                        if !matches!(f.kind, EK::Fn) {
+                        let said = if let EK::Fn(said) = f.kind { said } else {
                             self.run(f);
-                        }
+                            None
+                        };
                         let v = self.values(args);
                         match as_ctor(n) {
                             Some((a, i)) => self.set(to, Rv::Agg(Agg::Adt(a, i), ty, keep_all(v)), at),
-                            None => self.call(to, Callee::Fn(n, targs), v, at),
+                            None => self.call(to, Callee::Fn(n, targs, said), v, at),
                         }
                     }
                     _ => {
@@ -1096,8 +1121,22 @@ impl<'a> Build<'a> {
                     }
                     _ => match calls(self.cx, t) {
                         Fns::Once => {
-                            let v = self.value(f);
-                            (Callee::By(Fns::Once, t), if args.iter().all(|a| simple(a)) { v } else { self.kept(v, f) })
+                            let now = args.iter().all(|a| simple(a));
+                            let v = match (&*t, &f.kind) {
+                                // Nobody knows how large it is, so it can't be put aside. Its box can.
+                                (Kind::Dyn(_), EK::Deref(b)) if !now => {
+                                    let v = self.value(b);
+                                    match self.kept(v, b) {
+                                        Val::Copy(p) | Val::Move(p) => Val::Move(p.deref(t)),
+                                        v => v,
+                                    }
+                                }
+                                _ => {
+                                    let v = self.value(f);
+                                    if now { v } else { self.kept(v, f) }
+                                }
+                            };
+                            (Callee::By(Fns::Once, t), v)
                         }
                         k => (Callee::By(k, t), self.borrow(k == Fns::Mut, f)),
                     },
@@ -1248,10 +1287,19 @@ impl<'a> Build<'a> {
                 let id = self.env.checked.closures[n as usize].id;
                 self.set(to, Rv::Agg(Agg::Closure(id), ty, keep_all(v)), at);
             }
+            // It's of that type already.
+            EK::Cast(a) if self.ty(a.ty) == ty && !matches!(*ty, Kind::Ptr(..)) => self.make(to, a),
             EK::Cast(a) => {
                 let t = self.ty(a.ty);
                 let v = self.value(a);
                 self.set(to, Rv::Cast(v, t, ty), at);
+            }
+            EK::Said(a, said) => {
+                let l = self.local(ty, at);
+                self.said.push((l, said));
+                self.make(Place::of(l), a);
+                let v = self.take(Place::of(l), ty);
+                self.set(to, Rv::Use(v), at);
             }
             EK::Never(a) => {
                 self.run(a);
@@ -1301,7 +1349,8 @@ impl<'a> Build<'a> {
             EK::Tuple(l) | EK::Array(l) => l.iter().any(|a| self.changes(a)),
             EK::Adt(_, _, l, None) => l.iter().any(|a| self.changes(a.1)),
             EK::Call(f, l) if as_ctor_ty(self.cx.full(f.ty)) => l.iter().any(|a| self.changes(a)),
-            EK::Fn => false,
+            EK::Said(a, _) => self.changes(a),
+            EK::Fn(_) => false,
             _ => {
                 let t = self.ty(e.ty);
                 !is_frozen(self.cx, t, 0)
@@ -1311,13 +1360,15 @@ impl<'a> Build<'a> {
     fn keeps(&mut self, e: E) -> bool {
         match e.kind {
             EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Param(_) => true,
-            EK::Fn => as_ctor_ty(e.ty),
-            EK::Const(_, _) => {
+            EK::Fn(_) => as_ctor_ty(e.ty),
+            EK::Const(..) => {
                 let t = self.ty(e.ty);
                 !may_drop(self.cx, &mut self.copies, t) && is_frozen(self.cx, t, 0)
             }
             EK::Neg(a) => matches!(a.kind, EK::Int(_) | EK::Float(_)),
-            EK::Cast(a) | EK::Unsize(a) => self.keeps(a),
+            EK::FnPtr(a) => matches!(a.kind, EK::Fn(_)),
+            EK::Closure(n) => self.env.captures[n as usize].is_empty(),
+            EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.keeps(a),
             EK::Tuple(l) | EK::Array(l) => l.iter().all(|a| self.keeps(a)),
             EK::Repeat(a, _) => self.keeps(a),
             EK::Ref(false, a) => !is_place(a) && self.keeps(a) || matches!(a.kind, EK::Deref(b) if self.keeps(b)),
@@ -1348,7 +1399,7 @@ impl<'a> Build<'a> {
             self.temp_scope = self.scopes.len() - 1;
             match *s {
                 St::Expr(e) => self.run(e),
-                St::Let(p, init, els, span) => self.let_(p, init, els, span),
+                St::Let(p, init, els, said, span) => self.let_(p, init, els, said, span),
             }
             self.pop();
             self.temp_scope = temps;
@@ -1373,12 +1424,15 @@ impl<'a> Build<'a> {
         self.pop();
         (self.var_scope, self.temp_scope) = (vars, temps);
     }
-    fn let_(&mut self, p: Pt, init: Option<E>, els: Option<E>, span: Span) {
+    fn let_(&mut self, p: Pt, init: Option<E>, els: Option<E>, said: Option<Ty>, span: Span) {
         let Some(e) = init else {
             bound(p, &mut |n, _| {
                 let l = self.declare(n);
                 self.ends(self.var_scope, l);
             });
+            if let (PK::Bind(n, ..), Some(t)) = (p.kind, said) {
+                self.said.push((self.places[n as usize].unwrap(), t));
+            }
             return;
         };
         self.extend(e, binds_by_ref(p));
@@ -1386,16 +1440,18 @@ impl<'a> Build<'a> {
             // The value goes right where the variable is.
             let l = self.declare(n);
             self.places[n as usize] = None;
+            self.said.extend(said.map(|t| (l, t)));
             self.make(Place::of(l), e);
             self.places[n as usize] = Some(l);
             return self.ends(self.var_scope, l);
         }
-        if let PK::Wild = p.kind {
+        if let (PK::Wild, None) = (p.kind, said) {
             // Nothing is taken, so it's gone at the end of the statement.
             self.run(e);
             return;
         }
         let from = self.held(e);
+        self.fits.extend(said.map(|t| (from, t)));
         match els {
             None => self.bind(from, p, None),
             Some(x) => {
@@ -1433,7 +1489,7 @@ impl<'a> Build<'a> {
             }
             EK::Tuple(l) | EK::Array(l) => l.iter().for_each(|a| self.extend(a, false)),
             EK::Adt(_, _, l, _) => l.iter().for_each(|a| self.extend(a.1, false)),
-            EK::Cast(a) | EK::Unsize(a) => self.extend(a, false),
+            EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.extend(a, false),
             EK::Block(_, Some(a)) => self.extend(a, false),
             EK::If(_, a, Some(b)) => {
                 self.extend(a, false);
@@ -1498,7 +1554,7 @@ impl<'a> Build<'a> {
     /// Binds the names in a pattern. If it doesn't fit, goes there, or it has to fit.
     fn bind(&mut self, from: Place, p: Pt, none: Option<Blk>) {
         let on = self.block();
-        let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![], of: from };
+        let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![] };
         let mut names = vec![];
         bound(p, &mut |n, _| if !names.contains(&n) { names.push(n) });
         for n in &names {
@@ -1523,7 +1579,7 @@ impl<'a> Build<'a> {
         }
         let mut t = Tree {
             arms: vec![None; arms.len()], guards: arms.iter().map(|a| a.guard).collect(),
-            none: None, hidden: false, span: at, seen: 0, known: vec![], of: from,
+            none: None, hidden: false, span: at, seen: 0, known: vec![],
         };
         let cases = arms.iter().enumerate().map(|(i, a)| Case { tests: vec![(from, a.pat)], binds: vec![], arm: i }).collect();
         self.tree(&mut t, cases);
@@ -1588,7 +1644,12 @@ impl<'a> Build<'a> {
                 None => i += 1,
             }
         }
-        match self.test(pat) {
+        let test = self.test(pat);
+        let known = t.known.len();
+        if !matches!(test, Test::Range(..)) {
+            t.known.push((p, false, vec![]));
+        }
+        match test {
             Test::Variant(_) => {
                 let Kind::Adt(a, _) = *self.ty(pat.ty) else { return };
                 let mut named: Vec<u32> = vec![];
@@ -1610,9 +1671,7 @@ impl<'a> Build<'a> {
                     to.push((*v as i128, b));
                     self.at = b;
                     let left = cases.iter().filter_map(|c| self.with_variant(c, p, a, *v)).collect();
-                    let known = t.known.len();
                     self.tree(t, left);
-                    t.known.truncate(known);
                 }
                 let other = self.block();
                 self.at = other;
@@ -1676,12 +1735,13 @@ impl<'a> Build<'a> {
                 self.tree(t, cases);
             }
         }
+        t.known.truncate(known);
     }
     /// Numbers, or how many there are of something.
     #[allow(clippy::too_many_arguments)]
     fn numbers(&mut self, t: &mut Tree, cases: Vec<Case>, p: Place, pat: Pt, len: bool, lo: i128, hi: i128) {
         let ty = if len { Ty::usize() } else { self.ty(pat.ty) };
-        let known = t.known.iter().rposition(|k| k.0 == p && k.1 == len);
+        let known = t.known.iter().rposition(|k| k.0 == p && k.1 == len && !k.2.is_empty());
         let rest: Rest = known.map_or_else(|| whole(ty), |k| t.known[k].2.clone());
         let v = if len {
             let l = self.local(ty, pat.span);
@@ -1766,8 +1826,9 @@ impl<'a> Build<'a> {
         self.goto(yes);
     }
     /// It fits. Bind its names, and if it has a condition, go on with the others when that fails.
-    fn fits(&mut self, t: &mut Tree, c: Case, others: Vec<Case>) {
+    fn fits(&mut self, t: &mut Tree, mut c: Case, others: Vec<Case>) {
         let guard = t.guards[c.arm];
+        c.binds.iter_mut().for_each(|b| b.2 = with_least(t, b.2));
         let lent = self.lent.len();
         for (n, how, p, span) in &c.binds {
             let l = Place::of(self.places[*n as usize].unwrap());
@@ -1796,34 +1857,21 @@ impl<'a> Build<'a> {
             self.blocks.len() as Blk - 1
         });
         let Some(g) = guard else { return self.goto(to) };
-        // Where to go on was found out before the condition, so it can't change that.
-        let known = t.of.local & OUTER != 0 || !t.of.path.is_empty() || self.vars[t.of.local as usize].name.is_some();
-        // A closure may have taken only parts of it along.
-        let of: Vec<Place> = if !known || c.binds.iter().any(|b| b.1 == Some(true)) {
-            vec![]
-        } else if t.of.local & OUTER != 0 {
-            let all = self.env.captures[self.me as usize - 1].clone();
-            all.iter().filter(|c| c.local | OUTER == t.of.local).map(|c| self.found(Place { local: t.of.local, path: c.path })).collect()
-        } else {
-            vec![t.of]
-        };
-        let still: Vec<(Place, Ty)> = of
-            .into_iter()
-            .map(|of| {
-                let ty = self.place_ty(of).refer(false);
-                let l = Place::of(self.local(ty, g.span));
-                self.set(l, Rv::Ref(false, of), g.span);
-                (l, ty)
-            })
-            .collect();
+        // Where to go on was found out before the condition, and a copy was made before it too, so it can't change what those are from.
+        let held = Place::of(self.local(Ty::unit(), g.span));
+        self.unit(held, g.span);
+        let on: Vec<Place> = t.known.iter().map(|k| k.0).chain(c.binds.iter().filter(|b| b.1.is_none()).map(|b| b.2)).collect();
+        for p in &on {
+            self.step(Step::Hold(held.local, *p), g.span);
+        }
         let (yes, no) = (self.block(), self.block());
         self.cond(g, yes, no);
         self.lent.truncate(lent);
         for b in [no, yes] {
             self.at = b;
-            for &(l, ty) in &still {
-                let end = self.local(ty, g.span);
-                self.set(Place::of(end), Rv::Use(Val::Copy(l)), g.span);
+            // Here all of that is counted on, and so is the way there.
+            for p in &on {
+                self.step(Step::Hold(held.local, *p), g.span);
             }
         }
         for (n, how, p, span) in &c.binds {
@@ -1901,14 +1949,16 @@ impl<'a> Build<'a> {
         let (Kind::Slice(e) | Kind::Array(e, _)) = *self.ty(pat.ty) else { return vec![] };
         let mut out: Vec<(Place, Pt)> = vec![];
         for (i, q) in a.iter().enumerate() {
-            out.push((p.to(Pj::Nth(i as u64), e), q));
+            out.push((p.to(Pj::Nth(i as u64, 0), e), q));
         }
         if let Some(Some(q)) = rest {
             let t = self.ty(q.ty);
             out.push((p.to(Pj::Cut(a.len() as u64, b.len() as u64), t), q));
         }
+        let len = length(self.ty(pat.ty));
         for (i, q) in b.iter().enumerate() {
-            out.push((p.to(Pj::Last((b.len() - i) as u64), e), q));
+            let last = (b.len() - i) as u64;
+            out.push((p.to(len.map_or(Pj::Last(last, 0), |n| Pj::Nth(n.saturating_sub(last), 0)), e), q));
         }
         out
     }
@@ -1943,7 +1993,7 @@ impl<'a> Build<'a> {
             EK::Int(v) => Some(v),
             EK::Neg(a) => self.number(a).map(|v| -v),
             EK::Block([], Some(a)) => self.number(a),
-            EK::Const(c, args) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
+            EK::Const(c, args, _) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
                 // One that takes more work is compared while the program runs.
                 crate::konst::value_of(c, args)
             }
@@ -2015,8 +2065,23 @@ impl<'a> Build<'a> {
             (r(self, p, t), r(self, Place::of(hold), vt), t)
         };
         let f = trait_(t_eq()).fns[0].1;
-        self.step(Step::Call(Place::of(ok), Callee::Fn(f, list(&[t, t])), keep_all(vec![x, y])), at);
+        self.step(Step::Call(Place::of(ok), Callee::Fn(f, list(&[t, t]), None), keep_all(vec![x, y])), at);
     }
+}
+/// The place, where each part of a list says how many there are at least. Only from that it can be seen that the first and the
+/// last one aren't the same.
+fn with_least(t: &Tree, p: Place) -> Place {
+    let mut out = Place::of(p.local);
+    for (i, (pj, ty)) in p.path.iter().enumerate() {
+        let list = Place { local: p.local, path: &p.path[..i] };
+        let least = || t.known.iter().rev().find(|k| k.1 && k.0 == list).and_then(|k| k.2.first()).map_or(0, |r| r.0 as u64);
+        out = out.to(match *pj {
+            Pj::Nth(n, _) => Pj::Nth(n, least()),
+            Pj::Last(n, _) => Pj::Last(n, least()),
+            pj => pj,
+        }, *ty);
+    }
+    out
 }
 /// A case for each side of a `|`.
 fn spread(c: Case, at: usize) -> impl Iterator<Item = Case> {
@@ -2071,7 +2136,7 @@ fn cut(r: &Rest, lo: i128, hi: i128, inside: bool) -> Rest {
 fn same_con(a: E, b: E) -> bool {
     match (a.kind, b.kind) {
         (EK::Str(a), EK::Str(b)) | (EK::Bytes(a), EK::Bytes(b)) => a == b,
-        (EK::Const(a, x), EK::Const(b, y)) => a == b && x == y,
+        (EK::Const(a, x, _), EK::Const(b, y, _)) => a == b && x == y,
         (EK::Float(a), EK::Float(b)) => a == b,
         (EK::Neg(a), EK::Neg(b)) => same_con(a, b),
         _ => std::ptr::eq(a, b),

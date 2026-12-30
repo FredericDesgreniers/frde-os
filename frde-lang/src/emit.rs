@@ -435,6 +435,10 @@ impl Emit<'_> {
             From::V(v) => !e.f.op(v).floats() && e.loc(v) == to,
             From::In(_) => false,
         };
+        if cfg!(feature = "sound") {
+            let twice = all.iter().enumerate().any(|(i, m)| m.0 != Loc::No && all[..i].iter().any(|n| n.0 == m.0));
+            assert!(!twice, "two numbers are put in the same place\n{}", self.f);
+        }
         all.retain(|m| m.0 != Loc::No && !same(self, m.0, m.1) && !matches!(m.1, From::V(v) if self.f.op(v) == Op::Undef));
         while !all.is_empty() {
             let mut any = false;
@@ -717,7 +721,7 @@ impl Emit<'_> {
         let t = self.t(v);
         let size = t.size();
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Second(_) => {}
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Note(..) | Op::Second(_) => {}
             Op::Bin(b, x, y) if t.is_float() => {
                 let op = match b {
                     Bin::Add => 0x58,

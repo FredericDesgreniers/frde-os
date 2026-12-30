@@ -1,0 +1,83 @@
+# The rules that matter most, and how each is taken out: the file (of `lives`, if it says no folder), what is there, what goes there instead, who has to notice
+# that (`random` programs, or this one in `tests/wrong`), and the rule. `./r.sh rules` does that one at a time.
+declared.rs | look.show(&tr.asked(), &args); | let _ = &args; | impl_self_static | An impl shows what its trait asks for
+declared.rs | to.iter().zip(params).for_each(|(a, b)| look.relate(*a, b, 1)); | let _ = params; | impl_method_wf | A function of an impl takes all that its trait says
+declared.rs | look.relate(ret, to, 1); | (); | impl_method_wf | A function of an impl returns what its trait says
+declared.rs | look.exists(t.put(&all, it.contract.bounds.types)); | let _ = t; | struct_holds_static_only | The types in a struct can exist
+declared.rs | a.lasts.iter().for_each(|l| look.lasts(ty, l.put(&inside, n))); | (); | impl_type_lasts | The types of an impl last as long as its trait says
+declared.rs | look.exists(ty); | (); | impl_types_exist | The types of an impl can exist
+relate.rs | self.lasts_as(t.put(all, b.types), l.put(all, b.types), !self.only_called(b, *t)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
+relate.rs | self.exists(t.put(all, b.types)); | let _ = t; | random | Whoever uses something shows that its types can exist
+relate.rs | self.prove(p);\n        }\n        for (t, l) in &b.outlives {\n            self.lasts_as | let _ = p;\n        }\n        for (t, l) in &b.outlives {\n            self.lasts_as | random | Whoever uses something shows which traits its types have
+relate.rs | self.relate(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.relate(*x, *y, how); | cell | What can be changed behind a type can't become something that lasts shorter
+relate.rs | self.relate(x, y, behind(m, x, y, how)), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
+relate.rs | s.relate(ret, to[l.len()], CO); | let _ = ret; | random | What a function returns lasts as long as its pointer says
+relate.rs | self.value_lasts(a, l); | (); | random | What is in a `dyn` lasts as long as that says
+relate.rs | self.lasts(a.put(&all, c.types), b.put(&all, c.types)); | let _ = (a, b); | closure_needs | Whoever calls a closure sees to what it needs
+relate.rs | params.iter().for_each(|t| self.exists(*t)); | (); | named_closure | What something is called with can exist
+relate.rs | self.lasts(t, all); | let _ = all; | opaque1 | What an `impl Trait` hides is only what it says it can hold
+solve.rs | let free = self.is(b) == Is::Open && self.sees(self.world_of(b), self.world_of(a)); | let free = self.is(b) == Is::Open; | hr_generic_fact | What is right for any lifetime can't depend on one from outside
+solve.rs | if a == b || free | if a == b || free || self.is(a) == Is::Given && self.is(b) == Is::Given | random | Whoever uses it gives two lifetimes that have nothing to do with each other
+body.rs | self.look.relate(ret, to, 1); | let _ = (ret, to); | random | What a call returns is what the function says
+body.rs | self.look.lend(t, inner, *m);\n                self.borrow | self.borrow | const_local_ref3 | A reference is to something of the type that it says
+body.rs | self.look.lasts(l, life); | (); | random | What is borrowed through a reference can't last longer than that
+body.rs | self.look.lasts(holds, life); | (); | closure_gives_what_it_holds | What a closure holds is gone after its only call
+loans.rs | inside.extend(&args[..n]); | let _ = &mut inside; | dropck3 | What is dropped can still look at what is in it
+loans.rs | let any = || Dropping { runs: true, sees: vec![t], inside: vec![] }; | let any = || Dropping { runs: true, sees: vec![], inside: vec![] }; | drop_uses | Something that does more when it's dropped looks at all that it has
+loans.rs | if p.local != l.place.local || | if p.local != l.place.local || matches!(does, Does::End) || matches!(does, Does::Drop) || | random | What is still needed can't go away
+loans.rs | (!l.mutable || waits) && matches! | matches! | mut_arg_then_read | What is borrowed to be changed can't be looked at
+body.rs | Some(said) => look.as_written(said, t), | Some(_) => look.fill(t), | said_let | A local is of the type that someone wrote for it
+body.rs | self.look.relate(t, said, 1); | let _ = (t, said); | said_let_of_a_place | What a pattern takes apart fits the type that someone wrote for it
+body.rs | let said = said_of(b, l).map(|t| look.written(t, &mut new)); | let said = None::<Ty>; | said_closure_param | A closure is called with what someone wrote for its parameters
+body.rs | said.iter().for_each(|t| look.relate(mine, *t, SAME)); | (); | said_closure_param_with_a_hole | The same where only a part of that type is written
+body.rs | if matches!(*t, Kind::At(Life::Open(_))) { | if t.is_life() && !t.has(FOR) { | said_closure_result_inside | A closure returns what someone wrote for its result
+body.rs | Val::Con(Con::Fn(said), t) => {\n | Val::Con(Con::Fn(_), t) => {\n                let said = &frde_form::mir::Said { me: None, types: list(&[]), lives: list(&[]) };\n | said_turbofish_given_on | A function that is given on has the types that someone wrote behind its name
+body.rs | self.look.const_with(it, &types, *said) | self.look.const_with(it, &types, None) | said_const | A constant is the one of the type that someone wrote before its name
+relate.rs | self.relate(mine, t, SAME); | let _ = t; | said_let_with_a_hole | Where only a part of a type is written, that part is so
+relate.rs | self.relate(*mine, t, SAME); | let _ = (mine, t); | said_turbofish_life | Something generic is used with what someone wrote behind its name
+relate.rs | self.relate(me, t, SAME); | let _ = (me, t); | said_type_before_name_life | What belongs to a type is used with the one that someone wrote before its name
+loans.rs | if reach == Reach::Drop && i >= p.path.len() && dropping(self.c.look.names, ty(i)).runs { | if false { | random | Something with its own `Drop` can change what is behind a `&mut` in it
+loans.rs | Step::Free(p) => f(*p, Reach::Drop, Does::End), | Step::Free(p) => f(*p, Reach::Shallow, Does::End), | random | What is still in a box is gone with it
+relate.rs | self.unsize(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.unsize(*x, *y, how); | random | What can be changed in something can't become something that lasts shorter when it's made unsized
+relate.rs | (Kind::Array(x, _), Kind::Slice(y)) => self.relate(x, y, how), | (Kind::Array(..), Kind::Slice(_)) => {} | random | A list has the same in it when nobody knows how long it is
+relate.rs | (Kind::Fn(..), Kind::Fn(..)) => self.relate(a, b, CO), | (Kind::Fn(..), Kind::Fn(..)) => {} | random | A function that is made `unsafe` takes and returns the same
+relate.rs | Kind::Array(x, _) if self.erased(x) == self.erased(y) => self.lend(x, y, m), | Kind::Array(..) => {} | random | A pointer to a list as one to its first element is to the same
+relate.rs | (Kind::In(..), Kind::In(..)) if is_dyn(x) => self.relate(x, y, CO), | (Kind::In(..), Kind::In(..)) if is_dyn(x) => {} | cast_ptr_dyn | A pointer to a `dyn` says how long that lasts
+relate.rs | self.relate(a, b, behind(mutable, a, b, CO)); | self.relate(a, b, CO); | reborrow_mut | What is lent to be changed can't become something that lasts shorter
+body.rs | _ => !unknown(self.b.vars[p.local as usize].ty) && !mentions(s).into_iter().any(unknown), | _ => true, | random | All that has a closure in it waits until that was looked at
+src/own.rs | (_, false) => self.look(s, *p, false, at), | (_, false) => {} | random | What is given away can't be written through
+src/own.rs | self.look(s, around.place, false, at); | let _ = around; | mv_write_part_of_moved | A part of what is given away can't be given a new value
+src/own.rs | != Meets::Never && self.all(*k) | == Meets::Always && self.all(*k) | random | If an element of a list is given away, any that isn't known can be that one
+layers/form/src/mir.rs | never(a + b < n.max(m)), | never(true), | random | The first and the last element can be the same
+layers/form/src/mir.rs | never(n < from || len.is_some_and(|l| n + to >= l)), | never(true), | random | An element can be in the rest of the list, counted from the start
+layers/form/src/mir.rs | never(n <= to), | never(true), | random | The same, counted from the end
+layers/form/src/mir.rs | never(len.is_some_and(|l| a + y >= l || b + x >= l)) | never(true) | sl_cut_cut | Two parts of a list can have the same in them
+src/check.rs | ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)), | ex(EK::Cast(x), to, at)), | random | A pointer that can't change anything any more is still to the same
+relate.rs | && t.loose()).then(Ty::unit)); | && false).then(Ty::unit)); | asks_known_of_dyn | That something for any lifetimes lasts says nothing of what it's worked out from
+relate.rs | self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, f)); | (); | asks_real_in_bound | Whoever puts a lifetime in a type of a trait shows what that asks for
+relate.rs | pairs(&l[n..]).for_each(|(a, l)| self.lasts(a, l)); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
+relate.rs | pairs(&l[2..]).for_each(|(a, l)| self.lasts(a, l)); | (); | asks_worked_out_call | What is called with any lifetimes is only called with those that it was shown for
+relate.rs | if s.loose() { new.when.clone() } | if s.has(ERROR) { new.when.clone() } | asks_super | What a trait needs is known for the same lifetimes as the trait
+relate.rs | self.show_named(&l, exist); | let _ = exist; | named_fn_given | What is in a type for any lifetimes is only used with those with which that can exist
+relate.rs | self.needed(&p.parts(), exist_of(self.names, p)).into_iter().for_each(|(a, l)| self.lasts(a, l)); | (); | named_where | Whoever uses something shows that what its bounds name can exist
+relate.rs | if !p.loose() {\n                self.needed | if !p.has(FOR) {\n                self.needed | own_for | A `for<..>` in a type that someone gives doesn't change what is shown for it
+relate.rs | self.show(&tr.asked(), args); | (); | dyn_super_names | Whoever uses a `dyn` shows what its trait asks for, because nobody wrote an impl
+lib.rs | outlives: b.outlives.clone(), numbers: vec![] }, exist | outlives: vec![], numbers: vec![] }, exist | impl_self_static | How long a trait asks `Self` to last is shown too
+relate.rs | b.preds.iter().for_each(|p| f(Exists::Has(put_pred(*p, args, b.types)))); | b.preds.iter().filter(|p| !p.loose()).for_each(|p| f(Exists::Has(put_pred(*p, args, b.types)))); | struct_any_drop | Whoever names a struct shows what it asks for any lifetimes too, because its `Drop` counts on it
+declared.rs | if it.types.iter().any(|(n, t)| | if false && it.types.iter().any(|(n, t)| | impl_told | Which lifetimes an impl is for is told by what it's for
+body.rs | self.loans.push(Loan { place: *p, mutable: false, waits: None, until: Until::Used(*l), at: (i, k), span: *at }) | { let _ = (l, p); } | hold_guard_ref | What was found out about a place is counted on until its last use, so nothing changes it or the way there
+src/build.rs | t.known.iter().map(|k| k.0) | t.known.iter().take(0).map(|k| k.0) | hold_guard_mut | A guard can't change what decided that it's asked
+relate.rs | _ => f.fixed.push(i), | _ => {} | result_peek | A lifetime in what a closure returns is in its type, if what it takes doesn't tell it
+relate.rs | f.ret.untold(f.params, &mut |l| if let | Ty::unit().untold(f.params, &mut |l| if let | result_name | The same for a function by its name
+relate.rs | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, SAME)), | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, CO)), | result_of_what_it_takes | What a call returns is told by just the types that it's called with
+src/defs.rs | self.all_told(&p.parts(), from, at) | () | result_for_any | Nobody can say of a call that it returns any lifetime that one wants
+relate.rs | self.lasts_as(t.put(all, b.types), l.put(all, b.types), !self | self.lasts_as(t.put(all, b.types), l.put(all, b.types), false && !self | gives_item | That something lasts says the same of all that its traits give, also of what a closure returns
+relate.rs | given || b.preds.iter() | given && b.preds.iter() | gives_field | What is in a struct can be what the traits of its types give
+relate.rs | |t| self.names_in(*t, true)).collect()) | |t| self.names_in(*t, false)).collect()) | gives_opaque | What an `impl Trait` or a type of a trait is worked out from is also what its types give
+relate.rs | named.iter().flat_map(|(_, t)| self.names_in(*t, true)).chain([value]) | [value].into_iter() | gives_known_only_of_the_call | Of what is only known to be called, nobody has shown how long what it returns lasts
+relate.rs | (&w[1..], *t)).collect()) | (&w[..0], *t)).collect()) | told_add | What a trait gives that is also about something else says nothing of how long that lasts
+relate.rs | .filter(|o| o.0.put(args, b.types) == t) | .filter(|_| true) | plugin_of_other | What a trait asks to last says that only of the type that it asks it of
+src/infer.rs | self.unsure = true;\n            return *h; | return *h; | kept_send_between | A type that could be sent if one that has it in it can isn't remembered as one that can
+src/infer.rs | Has::Yes(_) if self.guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
+src/infer.rs | Has::Yes(_) if !s.guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in
+src/build.rs | cx.forget(); | (); | right-guess_copy_holds | What was a guess before it was known what a closure holds is looked at again then

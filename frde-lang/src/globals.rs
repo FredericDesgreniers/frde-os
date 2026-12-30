@@ -1,6 +1,7 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
 pub use crate::ir::Blob;
-use crate::{ast, borrow::Whole, defs::*, ir::Gid, mir, mono::*, opt::{Help, Means}, util::*};
+use frde_lives::Whole;
+use crate::{ast, defs::*, ir::Gid, mir, mono::*, opt::{Help, Means}, ty::{Kind, mk}, util::*};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -21,6 +22,11 @@ pub fn get(g: Gid) -> Global {
     *ALL.get(g)
 }
 pub fn code(i: Inst) -> Gid {
+    if let Inst::Fn(f, args) = i {
+        if args.iter().any(|t| t.is_huge()) {
+            endless(mk(Kind::FnDef(f, args)));
+        }
+    }
     global(Global::Code(i))
 }
 pub fn data(b: Blob) -> Gid {
@@ -118,6 +124,7 @@ pub fn lang_fn(n: &str) -> u32 {
 pub struct World<'a> {
     pub once: &'a dyn std::ops::Fn(Gid) -> bool,
     pub done: &'a dyn std::ops::Fn(Gid) -> Option<&'static crate::ir::Func>,
+    pub facts: Option<&'a dyn crate::opt::Facts>,
 }
 impl crate::opt::World for World<'_> {
     fn data(&self, g: Gid) -> Option<&'static Blob> {
@@ -141,5 +148,8 @@ impl crate::opt::World for World<'_> {
     }
     fn done(&self, g: Gid) -> Option<&'static crate::ir::Func> {
         (self.done)(g)
+    }
+    fn facts(&self) -> Option<&dyn crate::opt::Facts> {
+        self.facts
     }
 }

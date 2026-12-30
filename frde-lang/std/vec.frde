@@ -1,7 +1,8 @@
 use crate::{alloc::{self, Layout}, ptr::{self, NonNull}, mem, fmt, ops::*, slice::{self, SliceIndex}, cmp::Ordering, hash::{Hash, Hasher}, marker::PhantomData, borrow::Cow};
 /// A list that grows. Only the first `len` values are there.
 #[lang = "vec"]
-pub struct Vec<T> { p: NonNull<T>, cap: usize, len: usize, of: PhantomData<T> }
+/// `count` says that it counts what is in memory, so it can't be more than fits there.
+pub struct Vec<T> { p: NonNull<T>, #[count] cap: usize, #[count] len: usize, of: PhantomData<T> }
 unsafe impl<T: Send> Send for Vec<T> {}
 unsafe impl<T: Sync> Sync for Vec<T> {}
 
@@ -211,7 +212,7 @@ impl<'a, T: Copy + 'a> Extend<&'a T> for Vec<T> { fn extend<I: IntoIterator<Item
 impl<T> FromIterator<T> for Vec<T> { fn from_iter<I: IntoIterator<Item = T>>(i: I) -> Self { let mut v = Vec::new(); v.extend(i); v } }
 impl fmt::Write for Vec<u8> { fn write_str(&mut self, s: &str) -> fmt::Result { self.extend_from_slice(s.as_bytes()); Ok(()) } }
 
-pub struct IntoIter<T> { v: Vec<T>, at: usize }
+pub struct IntoIter<T> { v: Vec<T>, #[count] at: usize }
 impl<T> IntoIter<T> { pub fn as_slice(&self) -> &[T] { unsafe { slice::from_raw_parts(self.v.as_ptr().add(self.at), self.v.len - self.at) } } }
 impl<T> Iterator for IntoIter<T> {
     type Item = T;
@@ -231,7 +232,7 @@ impl<T> IntoIterator for &Vec<T> { type Item = &T; type IntoIter = slice::Iter<T
 impl<T> IntoIterator for &mut Vec<T> { type Item = &mut T; type IntoIter = slice::IterMut<T>; #[inline] fn into_iter(self) -> slice::IterMut<T> { self.iter_mut() } }
 impl<T> IntoIterator for Box<[T]> { type Item = T; type IntoIter = IntoIter<T>; #[inline] fn into_iter(self) -> IntoIter<T> { self.into_vec().into_iter() } }
 
-pub struct Drain<T> { v: &mut Vec<T>, at: usize, end: usize, stop: usize, from: usize, after: usize }
+pub struct Drain<T> { v: &mut Vec<T>, #[count] at: usize, #[count] end: usize, #[count] stop: usize, #[count] from: usize, #[count] after: usize }
 impl<T> Iterator for Drain<T> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { if self.at == self.end { return None } self.at += 1; Some(unsafe { self.v.p.as_ptr().add(self.at - 1).read() }) } fn size_hint(&self) -> (usize, Option<usize>) { (self.end - self.at, Some(self.end - self.at)) } }
 impl<T> DoubleEndedIterator for Drain<T> { #[inline] fn next_back(&mut self) -> Option<T> { if self.at == self.end { return None } self.end -= 1; Some(unsafe { self.v.p.as_ptr().add(self.end).read() }) } }
 impl<T> ExactSizeIterator for Drain<T> {}

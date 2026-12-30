@@ -170,41 +170,13 @@ impl Generics {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Pred {
-    /// A trait, and `Self` with its arguments.
-    Trait(u32, Tys),
-    /// A type of a trait is this.
-    Proj(u32, Sym, Tys, Ty),
-}
-impl Pred {
-    pub fn subst(self, args: &[Ty]) -> Pred {
-        match self {
-            Pred::Trait(t, l) => Pred::Trait(t, subst_all(l, args)),
-            Pred::Proj(t, n, l, ty) => Pred::Proj(t, n, subst_all(l, args), ty.subst(args)),
-        }
-    }
-    pub fn fold(self, f: &mut dyn FnMut(Ty) -> Option<Ty>) -> Pred {
-        match self {
-            Pred::Trait(t, l) => Pred::Trait(t, fold_all(l, f)),
-            Pred::Proj(t, n, l, ty) => {
-                let l = fold_all(l, f);
-                Pred::Proj(t, n, l, ty.fold(f))
-            }
-        }
-    }
-    pub fn each(self, f: &mut dyn FnMut(Ty)) {
-        self.fold(&mut |t| {
-            f(t);
-            None
-        });
-    }
-}
-
 pub struct Field {
     pub name: Sym,
     pub public: u32,
     pub ast: L<ast::Ty>,
+    /// It's how many of the type's first parameter there are somewhere in memory, or a place among them. The library says
+    /// so with `#[count]`, and it's up to its `unsafe` code that it stays so.
+    pub count: bool,
 }
 pub struct Variant {
     pub name: Name,
@@ -310,6 +282,25 @@ pub struct Alias {
     ty: OnceLock<Ty>,
 }
 
+/// The name of something, for messages.
+pub fn called(n: Named) -> String {
+    match n {
+        Named::Adt(a) => adt(a).name.sym.str().into(),
+        Named::Trait(t) => trait_(t).name.sym.str().into(),
+        Named::Fn(f) => fn_name(f),
+    }
+}
+/// A type got bigger than any that someone wants. What is the program's own is to blame, and not what it uses of `std`.
+pub fn endless(t: Ty) {
+    let (home, name, why) = match *t {
+        Kind::Adt(a, _) => (adt(a).module, adt(a).name, "in it is always another one, with a bigger type each time"),
+        Kind::FnDef(f, _) if as_ctor(f).is_none() => (func(f).module, func(f).name, "it leads to itself with a bigger type each time"),
+        _ => return,
+    };
+    if crate_named(kw::std) != Some(module(home).root) {
+        give_up(name.span, format!("`{}` never ends: {why}", name.sym));
+    }
+}
 pub fn fn_name(n: u32) -> String {
     let f = func(n);
     match f.owner {
@@ -622,7 +613,30 @@ pub fn read_all(sources: &[Source]) {
         let _ = PRELUDE.set(m);
     }
     stop_if_failed();
+    traits_end();
     index_impls();
+    stop_if_failed();
+}
+
+/// A trait can't need itself. All that goes through what a trait needs counts on that.
+fn traits_end() {
+    fn go(t: u32, on: &mut Vec<u32>, done: &mut Vec<bool>) {
+        if on.contains(&t) {
+            error(trait_(t).name.span, format!("`{}` needs itself", trait_(t).name.sym));
+        }
+        if std::mem::replace(&mut done[t as usize], true) {
+            return;
+        }
+        on.push(t);
+        for b in trait_(t).ast.supers.iter() {
+            if let Ok((Def::Trait(s), _)) = resolve(trait_(t).module, b.path, Space::Types) {
+                go(s, on, done);
+            }
+        }
+        on.pop();
+    }
+    let mut done = vec![false; TRAITS.len() as usize];
+    (0..TRAITS.len()).for_each(|t| go(t as u32, &mut vec![], &mut done));
     stop_if_failed();
 }
 
@@ -1012,7 +1026,13 @@ fn nearest(m: u32) -> u32 {
     }
 }
 fn fields(m: u32, f: ast::Fields) -> Vec<Field> {
-    f.all().iter().map(|f| Field { name: f.name.sym, public: seen(f.seen, m), ast: f.ty }).collect()
+    f.all().iter().map(|f| {
+        let count = f.attrs.iter().any(|a| a.name.str() == "count");
+        if count && !in_library(f.name.span) {
+            error(f.name.span, "only the standard library can say `count`");
+        }
+        Field { name: f.name.sym, public: seen(f.seen, m), ast: f.ty, count }
+    }).collect()
 }
 
 /// 0 if it isn't there, 3 if there is nothing more to find.
@@ -1306,6 +1326,8 @@ pub enum Unnamed {
     Is(Ty),
     /// Whatever it's used with.
     Any,
+    /// In a body, it's found out later.
+    Open,
     No,
 }
 /// The lifetimes that are known where a type is written.
@@ -1318,9 +1340,33 @@ pub struct Lives {
     /// What the first is, or anything borrowed in it, lasts at least as long as the second.
     pub outlives: RefCell<Vec<(Ty, Ty)>>,
 }
+static NEXT_ANY: AtomicU32 = AtomicU32::new(0);
+fn any_number() -> u32 {
+    NEXT_ANY.load(Relaxed)
+}
 pub fn any_life() -> Ty {
-    static NEXT: AtomicU32 = AtomicU32::new(crate::lives::ANY);
-    mk(Kind::Life(NEXT.fetch_add(1, Relaxed)))
+    mk(Kind::At(Life::Unplaced(NEXT_ANY.fetch_add(1, Relaxed))))
+}
+/// The parts of a `for<..>`, to which all lifetimes from this number on belong. They're counted in the order in which they
+/// come, so that two that say the same are the same.
+fn bound_here(all: Vec<Ty>, from: u32) -> Vec<Ty> {
+    let mut seen: Vec<Ty> = vec![];
+    all.into_iter().map(|t| t.at_depth(0, &mut |t, depth| {
+        let mine = match *t {
+            Kind::At(Life::Unplaced(n)) => n >= from,
+            // From a `for<..>` right inside of this one, of which nothing is left.
+            Kind::At(Life::Any(d, _)) => d == depth,
+            _ => return (!t.has(LIFE)).then_some(t),
+        };
+        mine.then(|| {
+            let t = if let Kind::At(Life::Any(_, n)) = *t { mk(Kind::At(Life::Any(0, n))) } else { t };
+            let n = seen.iter().position(|s| *s == t).unwrap_or_else(|| {
+                seen.push(t);
+                seen.len() - 1
+            });
+            mk(Kind::At(Life::Any(depth, n as u16)))
+        })
+    })).collect()
 }
 impl Lives {
     pub fn new(names: &[Sym], unnamed: Unnamed) -> Lives {
@@ -1334,7 +1380,7 @@ impl Lives {
     pub fn life(&self, name: Option<Sym>, at: Span) -> Ty {
         let t = self.find(name, at);
         // What can be any says nothing about for how long the rest lasts.
-        if !matches!(*t, Kind::Life(n) if n > 0) && !self.seen.borrow().contains(&t) {
+        if !matches!(*t, Kind::At(Life::Unplaced(_))) && !self.seen.borrow().contains(&t) {
             self.seen.borrow_mut().push(t);
         }
         t
@@ -1342,7 +1388,7 @@ impl Lives {
     fn find(&self, name: Option<Sym>, at: Span) -> Ty {
         if let Some(n) = name.filter(|n| n.str() != "'_") {
             if n == kw::static_life {
-                return mk(Kind::Life(0));
+                return crate::lives::fixed();
             }
             if let Some(b) = self.binders.borrow().iter().rev().find(|b| b.0 == n) {
                 return b.1;
@@ -1351,7 +1397,7 @@ impl Lives {
                 Some(i) => mk(Kind::Param(LIVES + i as u32, n)),
                 None => {
                     error(at, format!("there is no lifetime {n} here"));
-                    mk(Kind::Life(0))
+                    crate::lives::fixed()
                 }
             };
         }
@@ -1359,9 +1405,10 @@ impl Lives {
             Unnamed::New => self.add(),
             Unnamed::Is(t) => t,
             Unnamed::Any => any_life(),
+            Unnamed::Open => mk(Kind::At(Life::Open(0))),
             Unnamed::No => {
                 error(at, "how long this can be used has to be said here, with a lifetime");
-                mk(Kind::Life(0))
+                crate::lives::fixed()
             }
         }
     }
@@ -1415,7 +1462,7 @@ impl<'a> Scope<'a> {
                 Some(l) => {
                     let life = l.life(life, t.span);
                     let to = match to.kind {
-                        TyKind::Dyn(b, None) => mk(Kind::In(life, self.dynamic(b, to.span))),
+                        TyKind::Dyn(b, None) => lasting(self.dynamic(b, to.span), || life),
                         _ => self.ty(to),
                     };
                     mk(Kind::In(life, to.refer(m)))
@@ -1425,11 +1472,16 @@ impl<'a> Scope<'a> {
             TyKind::Slice(t) => self.ty(t).slice(),
             TyKind::Array(t, n) => mk(Kind::Array(self.ty(t), self.number(n))),
             TyKind::Tuple(l) => Ty::tuple(&l.iter().map(|t| self.ty(t)).collect::<Vec<_>>()),
-            TyKind::Fn(abi, l, r, lives, risky) => self.any(lives, true, || {
-                let l: Vec<Ty> = l.iter().map(|t| self.ty(t)).collect();
-                self.one_of(&l);
-                mk(Kind::Fn(How { abi: abi_of(abi), risky }, list(&l), r.map_or(Ty::unit(), |r| self.ty(r))))
-            }),
+            TyKind::Fn(abi, l, r, lives, risky) => {
+                let at = t.span;
+                let (t, from) = self.any(lives, true, || {
+                    let l: Vec<Ty> = l.iter().map(|t| self.ty(t)).collect();
+                    self.one_of(&l);
+                    mk(Kind::Fn(How { abi: abi_of(abi), risky }, list(&l), r.map_or(Ty::unit(), |r| self.ty(r))))
+                });
+                self.all_told(&t.parts(), from, at);
+                t.with_parts(&bound_here(t.parts(), from))
+            }
             TyKind::Never => Ty::never(),
             TyKind::Infer => self.hole(t.span),
             TyKind::SelfTy => self.me.unwrap_or_else(|| {
@@ -1438,7 +1490,11 @@ impl<'a> Scope<'a> {
             }),
             TyKind::Dyn(b, life) => {
                 let d = self.dynamic(b, t.span);
-                self.lives.map_or(d, |l| mk(Kind::In(l.life(Some(life.unwrap_or(kw::static_life)), t.span), d)))
+                self.lives.map_or(d, |l| {
+                    let open = matches!(l.unnamed.get(), Unnamed::Open);
+                    // Nobody wrote it if it lasts forever, so it isn't what a function returns either.
+                    mk(Kind::In(if life.is_none() && !open { crate::lives::fixed() } else { l.life(life, t.span) }, d))
+                })
             }
             TyKind::Impl(bounds, life) => match &self.impl_trait {
                 ImplTrait::No => {
@@ -1470,7 +1526,7 @@ impl<'a> Scope<'a> {
                     };
                     // It can hold what is borrowed for as long as the lifetimes that it names.
                     let life = life.map(|_| l.life(life, t.span));
-                    let mut held = life.filter(|l| **l != Kind::Life(0)).into_iter().collect::<Vec<_>>();
+                    let mut held = life.filter(|l| **l != *crate::lives::fixed()).into_iter().collect::<Vec<_>>();
                     for p in &out {
                         p.each(&mut |t| if matches!(*t, Kind::Param(i, _) if i >= LIVES && i != u32::MAX) && !held.contains(&t) { held.push(t) });
                     }
@@ -1487,22 +1543,25 @@ impl<'a> Scope<'a> {
             },
         }
     }
-    /// What `f` makes, where these lifetimes, and with `unnamed` those without a name, can be any.
-    fn any(&self, lives: &[Sym], unnamed: bool, f: impl FnOnce() -> Ty) -> Ty {
-        let Some(l) = self.lives else { return f() };
+    /// What `f` makes, where these lifetimes, and with `unnamed` those without a name, can be any. Those have numbers from the
+    /// one that is returned too.
+    fn any(&self, lives: &[Sym], unnamed: bool, f: impl FnOnce() -> Ty) -> (Ty, u32) {
+        let Some(l) = self.lives else { return (f(), 0) };
+        let from = any_number();
         let n = l.binders.borrow().len();
         l.binders.borrow_mut().extend(lives.iter().map(|s| (*s, any_life())));
         let was = if unnamed { l.unnamed.replace(Unnamed::Any) } else { l.unnamed.get() };
         let r = f();
         l.unnamed.set(was);
         l.binders.borrow_mut().truncate(n);
-        r
+        (r, from)
     }
     /// What a function returns without saying for how long borrows from the only thing that it can.
     fn one_of(&self, given: &[Ty]) {
         if let Some(l) = self.lives {
             let mut all = vec![];
-            given.iter().for_each(|t| t.walk(&mut |t| if t.is_life() && !all.contains(&t) { all.push(t) }));
+            // Those of something in it that can be called itself are nobody else's.
+            given.iter().for_each(|t| t.walk(&mut |t| if t.is_life() && !t.has(FOR) && !all.contains(&t) { all.push(t) }));
             l.unnamed.set(if let [one] = all[..] { Unnamed::Is(one) } else { Unnamed::No });
         }
     }
@@ -1717,7 +1776,12 @@ impl<'a> Scope<'a> {
                     let it = crate::lives::impl_in(i);
                     let lives = it.bounds.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n)));
                     let own = impl_(i).types.iter().find(|x| x.0 == name.sym).map_or(0, |x| x.1.generics.lives.len());
-                    let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(self.own_lives(own, seg)).collect();
+                    let own = self.own_lives(own, seg);
+                    // What it asks for wouldn't be seen any more in what it is.
+                    if let Some((t, args)) = it.of.filter(|of| !crate::lives::type_asks(of.0, name.sym).is_empty()) {
+                        return mk(Kind::Proj(t, name.sym, list(&[args, &own[..]].concat())));
+                    }
+                    let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(own).collect();
                     return ty.put(&all, it.bounds.types);
                 }
             }
@@ -1801,10 +1865,31 @@ impl<'a> Scope<'a> {
     /// What a bound means for a type.
     pub fn bound(&self, b: &ast::Bound, me: Ty, out: &mut Vec<Pred>) {
         if !b.maybe {
-            self.any(b.lives, false, || {
+            let n = out.len();
+            let (_, from) = self.any(b.lives, false, || {
                 self.bound_inner(b, me, out);
                 me
             });
+            self.all_bound(&mut out[n..], from, b.path.span);
+        }
+    }
+    /// What comes last here is what the rest leads to. So each lifetime in it that can be any has to be in the rest: else
+    /// everyone could choose another one for the same.
+    fn all_told(&self, all: &[Ty], from: u32, at: Span) {
+        let Some((last, rest)) = all.split_last() else { return };
+        last.untold(rest, &mut |l| if matches!(*l, Kind::At(Life::Unplaced(n)) if n >= from) {
+            error(at, "nothing that it takes says which lifetime this is in what it returns");
+        });
+    }
+    /// Each of these is a `for<..>` for the lifetimes from this number on. The same one has the same number in all of them.
+    fn all_bound(&self, all: &mut [Pred], from: u32, at: Span) {
+        if self.lives.is_some() {
+            all.iter().filter(|p| matches!(p, Pred::Proj(..))).for_each(|p| self.all_told(&p.parts(), from, at));
+            let mut new = &bound_here(all.iter().flat_map(|p| p.parts()).collect(), from)[..];
+            for p in all {
+                let (mine, rest) = new.split_at(p.parts().len());
+                (*p, new) = (p.with_parts(mine), rest);
+            }
         }
     }
     fn bound_inner(&self, b: &ast::Bound, me: Ty, out: &mut Vec<Pred>) {
@@ -1849,13 +1934,15 @@ impl<'a> Scope<'a> {
             }
         }
         for w in g.wheres {
-            self.any(w.lives, false, || {
+            let n = out.len();
+            let (_, from) = self.any(w.lives, false, || {
                 let was = self.lives.map(|l| l.unnamed.replace(Unnamed::Any));
                 let t = self.ty(w.ty);
                 self.lives.zip(was).map(|(l, was)| l.unnamed.set(was));
                 w.bounds.iter().for_each(|b| self.bound(b, t, out));
                 t
             });
+            self.all_bound(&mut out[n..], from, w.ty.span);
         }
         if let Some(l) = self.lives {
             for (what, life) in g.outlives {
@@ -1882,6 +1969,32 @@ pub fn type_in_supers(tr: u32, name: Sym) -> bool {
     let t = trait_(tr);
     t.types.iter().any(|a| a.name == name)
         || t.ast.supers.iter().any(|b| matches!(resolve(t.module, b.path, Space::Types), Ok((Def::Trait(s), _)) if type_in_supers(s, name)))
+}
+/// How long a trait says that all lasts that has it: as long as this one of its own lifetimes, or forever.
+fn lasts_as(tr: u32) -> Option<Option<usize>> {
+    let t = trait_(tr);
+    let own = |n: Sym| if n == kw::static_life { Some(None) } else { t.generics.lives.iter().position(|l| *l == n).map(Some) };
+    // It can be said as `trait A: 'static` or as `where Self: 'static`.
+    let is_me = |t: &ast::Ty| matches!(t.kind, TyKind::Path(p) if p.segs.len() == 1 && p.segs[0].name.sym == kw::Self_);
+    let me = t.ast.generics.outlives.iter().filter(|o| matches!(o.0, ast::Lived::Ty(t) if is_me(t))).map(|o| o.1);
+    let supers = t.ast.supers.iter().filter_map(|b| {
+        let Ok((Def::Trait(s), _)) = resolve(t.module, b.path, Space::Types) else { return None };
+        match lasts_as(s)? {
+            None => Some(None),
+            Some(i) => own(*b.path.segs.last()?.args?.lives.get(i)?),
+        }
+    });
+    let all: Vec<Option<usize>> = t.ast.lasts.iter().copied().chain(me).filter_map(own).chain(supers).collect();
+    all.iter().find(|l| l.is_none()).or(all.first()).copied()
+}
+/// A `dyn` behind a `&`, where nobody wrote how long it lasts. If its trait says something of that, then so long, because it has to anyway.
+pub fn lasting(d: Ty, usual: impl FnOnce() -> Ty) -> Ty {
+    let said = if let Kind::Dyn([b, ..]) = *d {
+        lasts_as(b.of).and_then(|l| l.map_or(Some(crate::lives::fixed()), |i| b.args.get(trait_(b.of).generics.names.len() - 1 + i).copied()))
+    } else {
+        None
+    };
+    mk(Kind::In(said.unwrap_or_else(usual), d))
 }
 /// Which trait really has a type of this name, and its arguments.
 pub fn owner_of_type(tr: u32, args: Tys, name: Sym) -> Option<(u32, Tys)> {

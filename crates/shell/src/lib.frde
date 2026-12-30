@@ -1799,6 +1799,8 @@ impl Shell {
         if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
             if self.wall.1 != (c.size, c.scale()) {
                 self.agent.forget();
+                // What it would fade from has the old size.
+                self.fades = None;
             }
             self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
             self.stale = c.size;
@@ -1882,7 +1884,8 @@ impl Shell {
         }
         let (ringed, pick) = match &self.keys {
             Keys::Own(Own::Agent(touch)) => (None, Some(touch.clone())),
-            Keys::Own(own) => (Some(own.clone()), None),
+            // It can go while it has the focus. Then there is nothing for a ring to be around.
+            Keys::Own(own) if self.has(own) => (Some(own.clone()), None),
             _ => (None, None),
         };
         if self.ringed != ringed {
@@ -2032,12 +2035,13 @@ impl Shell {
         Some((words.into(), tries.into_iter().chain([Offer::EndTour]).collect()))
     }
 
-    /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go.
+    /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go, and room for it with
+    /// its ring. Above its page, it would be in the line at the top or another pane, and stay there when the page goes.
     fn way_to_end(&self) -> Rect {
         let follows = matches!(&self.on.tree, Node::Frame(f) if !f.follow.is_empty());
         let far = self.most_scroll(self.on.under(self.covered.target() + self.kept_was)) - self.on.scroll.target() > END_FAR;
-        match self.on.seated.end(self.on.look[6]) {
-            Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.on.slot.x + self.on.slot.w + self.on.scene.side.map_or(self.on.slot.x, |to| self.on.content.x + to) - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
+        match self.on.seated.end(self.on.look[6]).map(|y| y - RING - END_W - 6) {
+            Some(y) if follows && far && !self.agent.is_open() && y - RING >= self.on.slot.y => Rect::new((self.on.slot.x + self.on.slot.w + self.on.scene.side.map_or(self.on.slot.x, |to| self.on.content.x + to) - END_W) / 2, y, END_W, END_W),
             _ => Rect::default(),
         }
     }

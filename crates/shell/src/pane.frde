@@ -299,7 +299,8 @@ impl Shell {
         }
         self.panes.edges = placed.map_or(Vec::new(), |p| p.edges);
         if moved {
-            self.stale = self.stale.around(&room);
+            // The ring around an edge that moves reaches into the line at the top.
+            self.stale = self.stale.around(&room.inset(-RING));
         }
     }
 
@@ -361,6 +362,9 @@ impl Shell {
         // The one that lost it has no caret any more, and what both can be asked for is new.
         (self.on.travel.moved, self.panes.others[i].travel.moved) = (true, true);
         self.stale = self.stale.around(&self.room());
+        // A light in the line at the top is outside of that, and only shows for the one with the focus.
+        let lit = self.on.lit.iter().chain(&self.panes.others[i].lit);
+        self.stale = lit.fold(self.stale, |all, l| all.around(&self.lights(*l)));
     }
 
     /// Someone goes to this one, which the system hears of through `left`.
