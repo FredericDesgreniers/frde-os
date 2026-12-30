@@ -67,6 +67,8 @@ fn runs(first: u64) {
     assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.frde");
 }
 
+/// Some of `chaos_a`, for the rule in `rules.toml`. One in four seeds notices when it's gone.
+#[test] fn chaos_few() { (0..30).for_each(|seed| World::new(seed).run(steps(seed))) }
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }
 #[test] fn chaos_c() { runs(2_000_000) }

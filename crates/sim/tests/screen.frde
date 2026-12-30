@@ -358,6 +358,8 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
 // 60 it's luck whether there are enough.
 #[test] fn random_input_a() { random_input(0..60, false) }
 #[test] fn random_input_d() { random_input(0..24, true) }
+/// A few, for the rule in `rules.toml`. Nearly every seed notices when it's gone.
+#[test] fn random_input_few() { random_inputs(0..4, false); }
 #[test] fn random_input_b() { random_input(60..120, false) }
 // These once left something behind: what turned as the conversation opened, and the button that leads to the end.
 #[test] fn random_input_e() { [3069, 4015, 3011, 3043, 4039, 4073].into_iter().for_each(|n| { random_inputs(n..n + 1, true); }) }
@@ -3193,6 +3195,11 @@ fn enter_never_presses_another_one() {
     assert!(!all_rounds() || kept > 100, "the focus stayed only {kept} times");
 }
 
+/// A few, for the rule in `rules.toml`. Most seeds notice when it's gone.
+#[test]
+fn enter_presses_no_other_with_the_same_name() {
+    (0..20).fold(None, |mut fonts, seed| { enter_after_changes(seed, &mut fonts); fonts });
+}
 /// Whether the focus stayed.
 fn enter_after_changes(seed: u64, fonts: &mut Option<Fonts>) -> u32 {
     let mut rng = Rng::new(seed);
