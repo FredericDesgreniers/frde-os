@@ -1121,8 +1121,22 @@ impl<'a> Build<'a> {
                     }
                     _ => match calls(self.cx, t) {
                         Fns::Once => {
-                            let v = self.value(f);
-                            (Callee::By(Fns::Once, t), if args.iter().all(|a| simple(a)) { v } else { self.kept(v, f) })
+                            let now = args.iter().all(|a| simple(a));
+                            let v = match (&*t, &f.kind) {
+                                // Nobody knows how large it is, so it can't be put aside. Its box can.
+                                (Kind::Dyn(_), EK::Deref(b)) if !now => {
+                                    let v = self.value(b);
+                                    match self.kept(v, b) {
+                                        Val::Copy(p) | Val::Move(p) => Val::Move(p.deref(t)),
+                                        v => v,
+                                    }
+                                }
+                                _ => {
+                                    let v = self.value(f);
+                                    if now { v } else { self.kept(v, f) }
+                                }
+                            };
+                            (Callee::By(Fns::Once, t), v)
                         }
                         k => (Callee::By(k, t), self.borrow(k == Fns::Mut, f)),
                     },

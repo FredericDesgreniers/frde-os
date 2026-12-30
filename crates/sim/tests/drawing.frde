@@ -424,6 +424,8 @@ const ONCE: &[(&str, (i32, i32, i32), &[&str])] = &[
     ("Small", PHONE, &["the focus goes on", "the focus goes on", "the focus goes on", "the focus goes on", "the focus goes on", "nothing is saved", "another size", "panes", "the next pane"]),
     // The bubble was still growing, and the ring in it already where its button would be.
     ("Long", PHONE, &["the agent changes cards", "a letter comes or goes", "the focus goes back", "the focus goes back", "something needs an answer"]),
+    // With little of the page left, the button to the end stood above it, in the line at the top, and stayed when the pane went.
+    ("Long", (1500, 460, 1), &["panes", "a keyboard comes or goes", "something needs an answer", "nothing is saved", "nothing is saved", "nothing is saved", "panes"]),
     // Where the lower of two panes fades out, though the other one has the focus.
     ("Stacked", STACKED, &["nothing is saved", "a keyboard comes or goes", "something needs an answer"]),
 ];

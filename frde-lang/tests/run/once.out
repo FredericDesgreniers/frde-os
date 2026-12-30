@@ -1,0 +1,23 @@
+argument a
+called first
+first is gone
+21
+argument b
+argument c
+called second
+second is gone
+22
+argument d
+called third
+third is gone
+25
+called fourth
+fourth is gone
+16
+3 true
+held is gone
+one is gone
+None
+two is gone
+Some(2)
+exit 0
