@@ -1,7 +1,7 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
 pub use crate::ir::Blob;
 use frde_lives::Whole;
-use crate::{ast, defs::*, ir::{Does, Func, Gid}, mir, mono::*, opt::{MemoryHelper, Means}, ty::{Kind, mk}, util::*};
+use crate::{ast, defs::*, ir::{EffectOnMemory, Func, Gid}, mir, mono::*, opt::{MemoryHelper, Means}, ty::{Kind, mk}, util::*};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -160,7 +160,7 @@ pub struct Near {
     pub once: bool,
     pub means: Meaning,
     /// If it was made before.
-    pub does: Option<Does>,
+    pub does: Option<EffectOnMemory>,
     /// The same, but only if what it's made of matters.
     pub done: Option<Arc<Func>>,
 }
@@ -214,7 +214,7 @@ impl crate::opt::World for World<'_> {
     fn body_to_inline(&self, g: Gid) -> Option<&Func> {
         self.near.get(&g).and_then(|n| n.done.as_deref())
     }
-    fn does(&self, g: Gid) -> Option<Does> {
+    fn does(&self, g: Gid) -> Option<EffectOnMemory> {
         self.near.get(&g).and_then(|n| n.does)
     }
     fn whole_program_facts(&self) -> Option<&dyn crate::opt::Facts> {

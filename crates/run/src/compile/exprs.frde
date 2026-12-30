@@ -89,7 +89,7 @@ impl<'a> Gen<'a> {
             return v;
         }
         let (_, v) = self.two(x);
-        self.op(Op::Conv(Conv::Bits, v), T::F64)
+        self.op(Op::Conv(Conv::SameBits, v), T::F64)
     }
 
     pub(super) fn expr(&mut self, e: &'a Expr) -> X {
@@ -431,7 +431,7 @@ impl<'a> Gen<'a> {
         let c = self.bin(Bin::And, a, b, T::I8);
         self.if_(c, fits, far);
         self.at(fits);
-        let n = self.op(Op::Conv(Conv::ToI, v), T::I64);
+        let n = self.op(Op::Conv(Conv::FloatToSigned, v), T::I64);
         let n = self.op(Op::Conv(Conv::Cut, n), T::I32);
         self.put_slot(out, n);
         self.go(on);
@@ -445,8 +445,8 @@ impl<'a> Gen<'a> {
         self.get_slot(out, T::I32)
     }
     fn from_int32(&mut self, v: V) -> V {
-        let v = self.op(Op::Conv(Conv::Sign, v), T::I64);
-        self.op(Op::Conv(Conv::ToF, v), T::F64)
+        let v = self.op(Op::Conv(Conv::SignExtend, v), T::I64);
+        self.op(Op::Conv(Conv::SignedToFloat, v), T::F64)
     }
 
     /// Works out what gives a number, whatever it gets.
@@ -479,8 +479,8 @@ impl<'a> Gen<'a> {
                     ">>>" => {
                         let y = by(self);
                         let v = self.bin(Bin::ShrU, x, y, T::I32);
-                        let v = self.op(Op::Conv(Conv::Zero, v), T::I64);
-                        return self.op(Op::Conv(Conv::ToF, v), T::F64);
+                        let v = self.op(Op::Conv(Conv::ZeroExtend, v), T::I64);
+                        return self.op(Op::Conv(Conv::SignedToFloat, v), T::F64);
                     }
                     _ => unreachable!("{op}"),
                 };
@@ -505,14 +505,14 @@ impl<'a> Gen<'a> {
         }
         self.if_(c, try_it, other);
         self.at(try_it);
-        let (i, j) = (self.op(Op::Conv(Conv::ToI, x), T::I64), self.op(Op::Conv(Conv::ToI, y), T::I64));
-        let (a, b) = (self.op(Op::Conv(Conv::ToF, i), T::F64), self.op(Op::Conv(Conv::ToF, j), T::F64));
+        let (i, j) = (self.op(Op::Conv(Conv::FloatToSigned, x), T::I64), self.op(Op::Conv(Conv::FloatToSigned, y), T::I64));
+        let (a, b) = (self.op(Op::Conv(Conv::SignedToFloat, i), T::F64), self.op(Op::Conv(Conv::SignedToFloat, j), T::F64));
         let (a, b) = (self.cmp(Cc::Eq, a, x), self.cmp(Cc::Eq, b, y));
         let c = self.bin(Bin::And, a, b, T::I8);
         self.if_(c, fits, other);
         self.at(fits);
         let v = self.bin(Bin::RemU, i, j, T::I64);
-        let v = self.op(Op::Conv(Conv::ToF, v), T::F64);
+        let v = self.op(Op::Conv(Conv::SignedToFloat, v), T::F64);
         self.put_slot(out, v);
         self.go(on);
         self.rare(other);
@@ -639,7 +639,7 @@ impl<'a> Gen<'a> {
         let c = self.cmp(Cc::Eq, s, number);
         self.if_(c, numbers, texts);
         self.at(numbers);
-        let (a, b) = (self.op(Op::Conv(Conv::Bits, v), T::F64), self.op(Op::Conv(Conv::Bits, w), T::F64));
+        let (a, b) = (self.op(Op::Conv(Conv::SameBits, v), T::F64), self.op(Op::Conv(Conv::SameBits, w), T::F64));
         let c = self.cmp(Cc::Eq, a, b);
         self.put_slot(out, c);
         self.go(on);
@@ -722,7 +722,7 @@ impl<'a> Gen<'a> {
             self.if_(c, quick, slow);
             self.at(quick);
             let (_, len) = self.list(of);
-            let len = self.op(Op::Conv(Conv::ToF, len), T::F64);
+            let len = self.op(Op::Conv(Conv::SignedToFloat, len), T::F64);
             self.put_halves(out, X::Num(len));
             self.go(on);
             self.rare(slow);
@@ -781,8 +781,8 @@ impl<'a> Gen<'a> {
         self.if_(c, next, slow);
         self.at(next);
         let n = self.sure(i);
-        let k = self.op(Op::Conv(Conv::ToI, n), T::I64);
-        let back = self.op(Op::Conv(Conv::ToF, k), T::F64);
+        let k = self.op(Op::Conv(Conv::FloatToSigned, n), T::I64);
+        let back = self.op(Op::Conv(Conv::SignedToFloat, k), T::F64);
         let (items, len) = self.list(of);
         let (a, b) = (self.cmp(Cc::Eq, n, back), self.cmp(Cc::LtU, k, len));
         let c = self.bin(Bin::And, a, b, T::I8);
@@ -1149,7 +1149,7 @@ impl<'a> Gen<'a> {
                 return Some(X::Num(self.calculate("**", x, y)));
             }
             // If one of them isn't a number, neither is this.
-            let v = self.bin(if name == "max" { Bin::Max } else { Bin::Min }, x, y, T::F64);
+            let v = self.bin(if name == "max" { Bin::MaxOrSecond } else { Bin::MinOrSecond }, x, y, T::F64);
             let c = self.cmp(Cc::Ne, x, x);
             return Some(X::Num(self.op(Op::Select(c, x, v), T::F64)));
         }
@@ -1170,9 +1170,9 @@ impl<'a> Gen<'a> {
                 un(self, Un::Round(1), v)
             }
             _ => {
-                let (bits, most) = (self.op(Op::Conv(Conv::Bits, v), T::I64), self.int(i64::MAX));
+                let (bits, most) = (self.op(Op::Conv(Conv::SameBits, v), T::I64), self.int(i64::MAX));
                 let bits = self.bin(Bin::And, bits, most, T::I64);
-                self.op(Op::Conv(Conv::Bits, bits), T::F64)
+                self.op(Op::Conv(Conv::SameBits, bits), T::F64)
             }
         }))
     }

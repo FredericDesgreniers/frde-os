@@ -27,9 +27,9 @@ impl Places<'_> {
         let mut wrote = |p: V, o: i32, size: u64| drop(&|(q, r, t)| !self.whose.write_leaves_alone(f, (p, o, size), (*q, *r, t.size())));
         match f.op(i) {
             Op::Store(p, o, v) => wrote(p, o, f.t(v).size()),
-            Op::Copy(p, _, n) => wrote(p, 0, n as u64),
-            Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote(p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64)),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => drop(&|(q, ..)| self.whose.may_be_changed_by(f, i, *q)),
+            Op::CopyApartOrSame(p, _, n) => wrote(p, 0, n as u64),
+            Op::Fill(p, _, n) | Op::CopyOverlapping(p, _, n) => wrote(p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64)),
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) | Op::SlotDone(_) => drop(&|(q, ..)| self.whose.may_be_changed_by(f, i, *q)),
             _ => {}
         }
         gone
@@ -44,7 +44,7 @@ pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
     if f.blocks.len() < 3 {
         return false;
     }
-    let over = Over::new(f);
+    let over = Dominators::new(f);
     if over.order.len() < 3 {
         return false;
     }
@@ -101,7 +101,7 @@ pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
                     reads_for_sure[*b as usize] |= all & !none & 1 << k;
                 }
             }
-            nothing_could_stop_before &= matches!(f.op(*i), Op::Check(_, SURE, _) | Op::Note(..) | Op::Store(..)) || f.op(*i).pure();
+            nothing_could_stop_before &= matches!(f.op(*i), Op::StopIf(_, CANNOT_FAIL, _) | Op::Note(..) | Op::Store(..)) || f.op(*i).can_go_if_unused();
             let gone = places.forgotten_after(f, *i, all | none);
             let new = new.map_or(0, |n| 1 << n.0);
             (all, none) = (all & !gone | new, none & !gone | new);
@@ -133,7 +133,7 @@ pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
         }
         for (k, key) in keys.iter().enumerate().filter(|(k, _)| wants >> k & 1 != 0) {
             let lack = |q: B| (known_after[q as usize] | makes_known[q as usize]) >> k & 1 == 0;
-            let there = |q: B| f.op(key.0).floats() || home[key.0 as usize] != NONE && over.over(home[key.0 as usize], q);
+            let there = |q: B| f.op(key.0).has_no_block() || home[key.0 as usize] != NONE && over.dominates(home[key.0 as usize], q);
             let missing: Vec<B> = before.iter().copied().filter(|q| lack(*q)).collect();
             let leads_nowhere_else = |q: B| matches!(f.blocks[q as usize].end, End::Goto(_));
             if missing.len() < before.len() && missing.iter().all(|q| there(*q) && leads_nowhere_else(*q)) {

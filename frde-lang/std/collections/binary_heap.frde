@@ -1,4 +1,3 @@
-//! Gives the largest first.
 pub struct BinaryHeap<T> { v: Vec<T> }
 impl<T> BinaryHeap<T> { pub const fn new() -> Self { BinaryHeap { v: Vec::new() } } pub fn len(&self) -> usize { self.v.len() } pub fn is_empty(&self) -> bool { self.v.is_empty() } pub fn peek(&self) -> Option<&T> { self.v.first() } pub fn into_vec(self) -> Vec<T> { self.v } pub fn iter(&self) -> crate::slice::Iter<T> { self.v.iter() } pub fn clear(&mut self) { self.v.clear() } }
 impl<T: Ord> BinaryHeap<T> {

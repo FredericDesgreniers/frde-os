@@ -11,7 +11,7 @@
 //! Every way in which memory gets another type comes here: `looks_like`, `leaves` and `is_a` for a cast, `loses_size`,
 //! `becomes` for `transmute`, `overlaps` for a union, `foreign`, and `any` for bytes that are written over it.
 //! What a function does of this is written down in its `Heard`, and only `Known` puts those of the whole program together.
-use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, lower::sig_of, own_fns::type_id, mono::{Inst, methods}, ty::*, util::*};
+use crate::{defs::*, ir::{SaidOfNumber, T}, opt::Span as Reach, layout::*, lower::sig_of, own_fns::type_id, mono::{Inst, methods}, ty::*, util::*};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Said {
     Between(i64, i64),
@@ -25,12 +25,12 @@ static IDS: Memo<Said, u32> = Memo::new();
 pub struct Heard {
     pub all: Set<Word>,
     /// What was put there by what ran while compiling.
-    pub ran: Map<Of, Reach>,
+    pub ran: Map<SaidOfNumber, Reach>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Word {
     /// The address of just this number is known to someone, who can write anything there.
-    Open(Of),
+    Open(SaidOfNumber),
     /// What is in this type, and behind the addresses in it, comes from somewhere else.
     Any(Ty),
     /// An address of the one becomes one of the other, which doesn't say how large its last field is.
@@ -44,15 +44,15 @@ struct Behind {
     open: bool,
 }
 
-fn of(s: Said) -> Of {
+fn of(s: Said) -> SaidOfNumber {
     // 0 says nothing.
-    Of::new(IDS.get_or_make(s, || ALL.add(s)) + 1)
+    SaidOfNumber::new(IDS.get_or_make(s, || ALL.add(s)) + 1)
 }
-pub fn between(lo: i64, hi: i64) -> Of {
+pub fn between(lo: i64, hi: i64) -> SaidOfNumber {
     of(Said::Between(lo, hi))
 }
 /// That field, which was found to have a name before.
-pub fn field_of(t: Ty, v: u32, i: u32) -> Of {
+pub fn field_of(t: Ty, v: u32, i: u32) -> SaidOfNumber {
     of(Said::Field(t, v, i))
 }
 fn number(t: Ty) -> bool {
@@ -65,32 +65,32 @@ fn fixed(a: u32) -> bool {
     it.lang.is_some_and(|l| l.str() == "unsafe_cell") || it.shape == Shape::Union || it.repr.c || it.repr.packed || it.repr.transparent
 }
 /// The name of a number in a field, if that's what it is.
-pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> Of {
+pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> SaidOfNumber {
     if !number(t) {
-        return Of::NO;
+        return SaidOfNumber::NOTHING;
     }
     match *parent {
-        Kind::Adt(a, _) if fixed(a) => Of::NO,
+        Kind::Adt(a, _) if fixed(a) => SaidOfNumber::NOTHING,
         // How many of something are in memory.
         Kind::Adt(a, l) if adt(a).variants[v as usize].fields[i as usize].count && layout(l[0]).size > 0 => most(layout(l[0]).size),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => of(Said::Field(parent, v, i)),
-        _ => Of::NO,
+        _ => SaidOfNumber::NOTHING,
     }
 }
 /// How long a list of these can be at most. All of it is in memory, and addresses have 47 bits.
-pub fn length(t: Ty) -> Of {
+pub fn length(t: Ty) -> SaidOfNumber {
     let size = match *t {
         Kind::Str => 1,
         Kind::Slice(e) => layout(e).size,
         _ => 0,
     };
-    if size == 0 { Of::NO } else { most(size) }
+    if size == 0 { SaidOfNumber::NOTHING } else { most(size) }
 }
-fn most(size: u64) -> Of {
+fn most(size: u64) -> SaidOfNumber {
     between(0, ((1u64 << 47) / size) as i64)
 }
 /// What is said of the part of a value that is at this place in it, by its type alone.
-pub fn part(t: Ty, at: u64) -> Of {
+pub fn part(t: Ty, at: u64) -> SaidOfNumber {
     match *t {
         Kind::Bool => between(0, 1),
         Kind::Char => between(0, 0x10ffff),
@@ -98,22 +98,22 @@ pub fn part(t: Ty, at: u64) -> Of {
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
             let l = layout(t);
             if let Tag::Number { at: o, .. } = l.tag {
-                let Kind::Adt(a, _) = *t else { return Of::NO };
+                let Kind::Adt(a, _) = *t else { return SaidOfNumber::NOTHING };
                 let n = numbers(a);
                 let (lo, hi) = (n.iter().min().copied().unwrap_or(0), n.iter().max().copied().unwrap_or(0));
-                return if o == at && lo >= 0 && hi < 128 { between(lo as i64, hi as i64) } else { Of::NO };
+                return if o == at && lo >= 0 && hi < 128 { between(lo as i64, hi as i64) } else { SaidOfNumber::NOTHING };
             }
             if l.at.len() != 1 || matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) {
-                return Of::NO;
+                return SaidOfNumber::NOTHING;
             }
             for (i, (f, o)) in fields_of(t, 0).into_iter().zip(&l.at[0]).enumerate() {
                 if at >= *o && at < o + layout(f).size {
                     return if number(f) { field(t, 0, i as u32, f) } else { part(f, at - o) };
                 }
             }
-            Of::NO
+            SaidOfNumber::NOTHING
         }
-        _ => Of::NO,
+        _ => SaidOfNumber::NOTHING,
     }
 }
 /// Every kind of type is named somewhere here, so that a new one can't be forgotten: these have no fields in them, or
@@ -141,7 +141,7 @@ fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
             for (i, (f, o)) in layout(t).at.first().into_iter().flat_map(|l| fields_of(t, 0).into_iter().zip(l)).enumerate() {
                 let n = field(t, 0, i as u32, f);
-                if n != Of::NO { drop(to.insert((at + o, Look::Number(n.n())))) } else { looks(f, at + o, to) }
+                if n != SaidOfNumber::NOTHING { drop(to.insert((at + o, Look::Number(n.n())))) } else { looks(f, at + o, to) }
             }
         }
         k => nothing_in(k),
@@ -157,8 +157,8 @@ fn bytes(t: Ty) -> bool {
 }
 impl Heard {
     /// The address of just this number is known to someone, who can write anything there.
-    pub fn open(&mut self, o: Of) {
-        if o != Of::NO {
+    pub fn open(&mut self, o: SaidOfNumber) {
+        if o != SaidOfNumber::NOTHING {
             self.all.insert(Word::Open(o));
         }
     }
@@ -238,10 +238,10 @@ impl Heard {
         type_id(t)
     }
     /// Something that ran while compiling put this there.
-    pub fn ran(&mut self, o: Of, n: i64, t: T) {
+    pub fn ran(&mut self, o: SaidOfNumber, n: i64, t: T) {
         self.put(o, Reach::one(n, t));
     }
-    fn put(&mut self, o: Of, s: Reach) {
+    fn put(&mut self, o: SaidOfNumber, s: Reach) {
         self.ran.entry(o).and_modify(|x| *x = x.join(s)).or_insert(s);
     }
     /// What another one did is a part of this.
@@ -308,7 +308,7 @@ impl Known {
                 for v in 0..adt(x).variants.len() as u32 {
                     for (i, (p, q)) in fields_of(a, v).into_iter().zip(fields_of(b, v)).enumerate() {
                         for o in [field(a, v, i as u32, p), field(b, v, i as u32, q)] {
-                            if o != Of::NO {
+                            if o != SaidOfNumber::NOTHING {
                                 self.word(Word::Open(o));
                             }
                         }
@@ -333,7 +333,7 @@ impl Known {
                 for v in 0..layout(t).at.len() as u32 {
                     for (i, f) in fields_of(t, v).into_iter().enumerate() {
                         let o = field(t, v, i as u32, f);
-                        if o != Of::NO { drop(to.insert(o.n())) } else { self.names(f, seen, to) }
+                        if o != SaidOfNumber::NOTHING { drop(to.insert(o.n())) } else { self.names(f, seen, to) }
                     }
                 }
                 if let Kind::Closure(c, args) = *t {
@@ -357,7 +357,7 @@ impl Known {
         all.into_iter().chain([ret]).for_each(|t| self.names(t, seen, to));
     }
     /// What was there before the program starts, or `None` if it can be anything.
-    pub fn before(&self, o: Of) -> Option<Reach> {
+    pub fn before(&self, o: SaidOfNumber) -> Option<Reach> {
         if self.open.contains(&o.n()) {
             return None;
         }
@@ -366,7 +366,7 @@ impl Known {
         Some(self.heard.ran.get(&o).map_or(zero, |s| s.join(zero)))
     }
 }
-pub fn always(o: Of) -> Option<Reach> {
+pub fn always(o: SaidOfNumber) -> Option<Reach> {
     match *ALL.get(o.n() - 1) {
         Said::Between(lo, hi) => Some(Reach { u: (lo as u64, hi as u64), s: (lo, hi), slow: false }),
         Said::Field(..) => None,
@@ -377,13 +377,13 @@ pub fn said() -> u32 {
     ALL.len()
 }
 /// What it stands for: between two numbers, or a field of a type.
-pub fn stands_for(o: Of) -> Result<(i64, i64), (Ty, u32, u32)> {
+pub fn stands_for(o: SaidOfNumber) -> Result<(i64, i64), (Ty, u32, u32)> {
     match *ALL.get(o.n() - 1) {
         Said::Between(lo, hi) => Ok((lo, hi)),
         Said::Field(t, v, i) => Err((t, v, i)),
     }
 }
-pub fn name(o: Of) -> String {
+pub fn name(o: SaidOfNumber) -> String {
     match *ALL.get(o.n() - 1) {
         Said::Between(lo, hi) => format!("{lo} to {hi}"),
         Said::Field(t, v, i) => match *t {

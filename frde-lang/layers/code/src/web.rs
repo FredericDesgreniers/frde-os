@@ -184,8 +184,8 @@ struct Homes {
 fn wide_uses(f: &Func, v: V, slim: bool, to: &mut dyn FnMut(V)) {
     let small = f.t(v) != T::I64;
     match f.op(v) {
-        Op::Load(..) | Op::Look(_) | Op::Copy(..) | Op::Special(..) | Op::Second(_) | Op::Conv(Conv::Cut, _) => {}
-        Op::Store(_, _, x) | Op::Put(_, x) => to(x),
+        Op::Load(..) | Op::VolatileLoad(_) | Op::CopyApartOrSame(..) | Op::Special(..) | Op::SecondResult(_) | Op::Conv(Conv::Cut, _) => {}
+        Op::Store(_, _, x) | Op::VolatileStore(_, x) => to(x),
         Op::Atomic(_, _, x, y) => [x, y].into_iter().filter(|v| *v != NONE).for_each(to),
         Op::Bin(..) if small => {}
         Op::Bin(b, _x, y) if slim && narrows(f, b, y) => {}
@@ -196,12 +196,12 @@ fn wide_uses(f: &Func, v: V, slim: bool, to: &mut dyn FnMut(V)) {
                 to(y);
             }
         }
-        Op::Hide(x) => {
+        Op::HideWhatIsKnown(x) => {
             if !small && !slim {
                 to(x);
             }
         }
-        Op::Cmp(_, x, y) | Op::Over(_, _, x, y, _) | Op::Spills(_, _, x, y) if f.t(together(f, x, y)) != T::I64 => {}
+        Op::Cmp(_, x, y) | Op::CheckedBin(_, _, x, y, _) | Op::Overflows(_, _, x, y) if f.t(together(f, x, y)) != T::I64 => {}
         _ => f.uses(v, to),
     }
 }
@@ -219,12 +219,12 @@ fn foreign(c: &Call) -> bool {
 /// Whether this step looks at what goes into it no more than once.
 fn once(f: &Func, v: V) -> bool {
     match f.op(v) {
-        Op::Bin(b, ..) => !matches!(b, Bin::Min | Bin::Max) && (b != Bin::Rol || f.t(v).size() >= 4),
+        Op::Bin(b, ..) => !matches!(b, Bin::MinOrSecond | Bin::MaxOrSecond) && (b != Bin::Rol || f.t(v).size() >= 4),
         Op::Un(u, x) => u != Un::Swap || f.t(x) == T::I64,
-        Op::Conv(c, _) => c != Conv::ToI,
-        Op::Cmp(..) | Op::Select(..) | Op::Check(..) | Op::Load(..) | Op::Look(_) | Op::Store(..) | Op::Put(..) | Op::Call(_) | Op::Hide(_) => true,
-        Op::Copy(_, _, n) => n > 128 || matches!(n, 1 | 2 | 4 | 8 | 16),
-        Op::Special(x, _) => matches!(x, X86::Same | X86::RepMovs | X86::RepStos | X86::Grow),
+        Op::Conv(c, _) => c != Conv::FloatToSigned,
+        Op::Cmp(..) | Op::Select(..) | Op::StopIf(..) | Op::Load(..) | Op::VolatileLoad(_) | Op::Store(..) | Op::VolatileStore(..) | Op::Call(_) | Op::HideWhatIsKnown(_) => true,
+        Op::CopyApartOrSame(_, _, n) => n > 128 || matches!(n, 1 | 2 | 4 | 8 | 16),
+        Op::Special(x, _) => matches!(x, X86::WhichOf16AreSame | X86::RepMovs | X86::RepStos | X86::GrowWebMemory),
         _ => false,
     }
 }
@@ -258,8 +258,8 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
                 });
             }
             match f.op(*i) {
-                Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::Hide(_) => made[*i as usize] = mine,
-                Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Second(_) => {}
+                Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::HideWhatIsKnown(_) => made[*i as usize] = mine,
+                Op::CheckedBin(..) | Op::Overflows(..) | Op::StopIf(..) | Op::StopUnlessLess(..) | Op::SecondResult(_) => {}
                 _ => still = at as u32 + 1,
             }
         }
@@ -280,7 +280,7 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
             }
         }
     }
-    let mut slim: Vec<bool> = (0..n as V).map(|v| f.t(v) == T::I64 && !matches!(f.op(v), Op::Int(_) | Op::Undef | Op::Over(..))).collect();
+    let mut slim: Vec<bool> = (0..n as V).map(|v| f.t(v) == T::I64 && !matches!(f.op(v), Op::Int(_) | Op::Undef | Op::CheckedBin(..))).collect();
     f.blocks[0].params.iter().for_each(|p| slim[*p as usize] = false);
     let mut wide: Vec<V> = vec![];
     for b in order {
@@ -307,13 +307,13 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
     for b in order {
         for i in &f.blocks[*b as usize].all {
             match f.op(*i) {
-                Op::Over(_, true, x, y, _) | Op::Spills(_, true, x, y) => [x, y].iter().for_each(|v| signs[*v as usize] += 1),
-                Op::Conv(Conv::Sign, x) if !slim[*i as usize] && f.t(*i) == T::I64 => signs[x as usize] += 1,
+                Op::CheckedBin(_, true, x, y, _) | Op::Overflows(_, true, x, y) => [x, y].iter().for_each(|v| signs[*v as usize] += 1),
+                Op::Conv(Conv::SignExtend, x) if !slim[*i as usize] && f.t(*i) == T::I64 => signs[x as usize] += 1,
                 _ => {}
             }
         }
     }
-    let mut long: Vec<bool> = (0..n).map(|v| f.t(v as V) == T::I32 && !fold[v] && !f.op(v as V).floats() && signs[v] > 0 && signs[v] * 2 >= uses[v]).collect();
+    let mut long: Vec<bool> = (0..n).map(|v| f.t(v as V) == T::I32 && !fold[v] && !f.op(v as V).has_no_block() && signs[v] > 0 && signs[v] * 2 >= uses[v]).collect();
     f.blocks[0].params.iter().for_each(|p| long[*p as usize] = false);
 
     // From where to where each value is needed, in one piece.
@@ -345,12 +345,12 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
                 home[*s as usize] = *b;
                 grow(&mut range[*s as usize], at + 1);
             }
-            if fold[*i as usize] || f.t(*i) == T::No || matches!(f.op(*i), Op::Second(_)) {
+            if fold[*i as usize] || f.t(*i) == T::No || matches!(f.op(*i), Op::SecondResult(_)) {
                 continue;
             }
             home[*i as usize] = *b;
             // Some look at what went in again after their result is there.
-            grow(&mut range[*i as usize], if matches!(f.op(*i), Op::Over(..)) { at } else { at + 1 });
+            grow(&mut range[*i as usize], if matches!(f.op(*i), Op::CheckedBin(..)) { at } else { at + 1 });
         }
         at += 2;
         spots[*b as usize].1 = at;
@@ -367,7 +367,7 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
         let mut at = spots[*b as usize].0 + 1;
         for i in &x.all {
             at += 2;
-            if fold[*i as usize] || matches!(f.op(*i), Op::Second(_)) {
+            if fold[*i as usize] || matches!(f.op(*i), Op::SecondResult(_)) {
                 continue;
             }
             f.uses(*i, &mut |v| read(f, &fold, v, &mut |v| {
@@ -388,12 +388,12 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
                 wants.push((names[v as usize], *b));
             }
         });
-        for i in x.all.iter().filter(|i| !fold[**i as usize] && !matches!(f.op(**i), Op::Second(_))) {
+        for i in x.all.iter().filter(|i| !fold[**i as usize] && !matches!(f.op(**i), Op::SecondResult(_))) {
             f.uses(*i, &mut need);
         }
         x.end.uses(&mut need);
     }
-    let before = Before::new(f, order);
+    let before = LeadingTo::new(f, order);
     needed(&before, wants, |k| home[all[k as usize] as usize], |k, b| {
         let range = &mut range[all[k as usize] as usize];
         grow(range, spots[b as usize].0);
@@ -482,7 +482,7 @@ struct Emit<'a> {
     imports: Vec<(Gid, Wants)>,
     ways: Vec<Way>,
     left: Vec<Left<'a>>,
-    over: &'a Over,
+    over: &'a Dominators,
     /// The place of each block in `over.order`, where many ways meet, and which blocks are the start of a loop.
     at: Vec<u32>,
     meets: Vec<bool>,
@@ -508,7 +508,7 @@ pub fn emit(mut f: Func) -> Code {
             f.blocks[b].end = end;
         }
     }
-    let over = Over::new(&f);
+    let over = Dominators::new(&f);
     let n = f.blocks.len();
     let mut at = vec![NONE; n];
     over.order.iter().enumerate().for_each(|(i, b)| at[*b as usize] = i as u32);
@@ -518,13 +518,13 @@ pub fn emit(mut f: Func) -> Code {
         let back = |p: &B| at[*p as usize] >= at[*b as usize];
         let before = &over.before[*b as usize];
         heads[*b as usize] = before.iter().any(back);
-        tangled |= before.iter().any(|p| back(p) && !over.over(*b, *p));
+        tangled |= before.iter().any(|p| back(p) && !over.dominates(*b, *p));
         meets[*b as usize] = before.iter().filter(|p| !back(p)).count() > 1;
         if *b != 0 {
-            kids[over.parent[*b as usize] as usize].push(*b);
+            kids[over.nearest[*b as usize] as usize].push(*b);
         }
         for i in &f.blocks[*b as usize].all {
-            if let Op::Second(c) = f.op(*i) {
+            if let Op::SecondResult(c) = f.op(*i) {
                 second.insert(c, *i);
             }
         }
@@ -653,7 +653,7 @@ impl<'a> Emit<'a> {
         for i in &x.all {
             self.step(*i);
             if let Op::Call(c) = f.op(*i) {
-                if f.calls[c as usize].never {
+                if f.calls[c as usize].never_returns {
                     return self.a.op(0);
                 }
             }
@@ -883,14 +883,14 @@ impl<'a> Emit<'a> {
     /// Whether there are only zeros above its own bits.
     fn clean(&self, v: V) -> bool {
         match self.f.op(v) {
-            Op::Load(..) | Op::Look(_) | Op::Cmp(..) | Op::Spills(..) | Op::Atomic(At::Load, ..) => true,
+            Op::Load(..) | Op::VolatileLoad(_) | Op::Cmp(..) | Op::Overflows(..) | Op::Atomic(At::Load, ..) => true,
             Op::Bin(Bin::ShrU, ..) => true,
             Op::Bin(Bin::And, a, b) => [a, b].iter().any(|n| self.f.as_int(*n).is_some_and(|n| n >= 0) || self.f.as_int(*n).is_none() && self.t(*n).size() < 4 && self.short(*n)),
             _ => self.t(v).size() >= 4,
         }
     }
     fn short(&self, v: V) -> bool {
-        matches!(self.f.op(v), Op::Load(..) | Op::Look(_) | Op::Cmp(..))
+        matches!(self.f.op(v), Op::Load(..) | Op::VolatileLoad(_) | Op::Cmp(..))
     }
     /// From its local, or from right here.
     fn held(&mut self, v: V) {
@@ -936,7 +936,7 @@ impl<'a> Emit<'a> {
                 self.narrow(y);
                 self.a.op(match b { Bin::Add => 0x6a, Bin::Sub => 0x6b, Bin::Mul => 0x6c, Bin::And => 0x71, Bin::Or => 0x72, Bin::Xor => 0x73, _ => 0x74 });
             }
-            Op::Conv(c @ (Conv::Zero | Conv::Sign), x) if self.t(x) != T::I64 => if c == Conv::Sign { self.signed_as(x, self.t(x)) } else { self.low(x) },
+            Op::Conv(c @ (Conv::ZeroExtend | Conv::SignExtend), x) if self.t(x) != T::I64 => if c == Conv::SignExtend { self.signed_as(x, self.t(x)) } else { self.low(x) },
             Op::Load(p, o) => {
                 let o = self.address(p, o);
                 self.load(T::I32, o);
@@ -947,7 +947,7 @@ impl<'a> Emit<'a> {
                 self.test(c);
                 self.a.op(0x1b);
             }
-            Op::Hide(x) => self.narrow(x),
+            Op::HideWhatIsKnown(x) => self.narrow(x),
             _ => {
                 self.make(v);
                 self.a.op(0xa7);
@@ -1157,7 +1157,7 @@ impl<'a> Emit<'a> {
                 let o = self.address(p, o);
                 self.load(t, o);
             }
-            Op::Hide(x) => self.get_as(x, t),
+            Op::HideWhatIsKnown(x) => self.get_as(x, t),
             _ => unreachable!(),
         }
     }
@@ -1165,8 +1165,8 @@ impl<'a> Emit<'a> {
         let t = self.t(v);
         let wide = t == T::I64;
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Note(..) | Op::Second(_) | Op::Fence => {}
-            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::Hide(_) => {
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::SlotDone(_) | Op::Note(..) | Op::SecondResult(_) | Op::Fence => {}
+            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Load(..) | Op::HideWhatIsKnown(_) => {
                 if self.slim[v as usize] && !self.fold[v as usize] {
                     self.make_narrow(v);
                     self.a.set(self.home(v));
@@ -1178,15 +1178,15 @@ impl<'a> Emit<'a> {
                     self.keep(v);
                 }
             }
-            Op::Over(b, signed, x, y, at) => {
+            Op::CheckedBin(b, signed, x, y, at) => {
                 self.over(b, signed, x, y, Some(v));
                 self.guard(match b { Bin::Add => 1, Bin::Sub => 2, _ => 3 }, at, None);
             }
-            Op::Spills(b, signed, x, y) => {
+            Op::Overflows(b, signed, x, y) => {
                 self.over(b, signed, x, y, None);
                 self.keep(v);
             }
-            Op::Check(c, what, at) => match self.f.as_int(c) {
+            Op::StopIf(c, what, at) => match self.f.as_int(c) {
                 Some(0) => {}
                 Some(_) => self.stop(what, at, None),
                 None => {
@@ -1194,11 +1194,11 @@ impl<'a> Emit<'a> {
                     self.guard(what, at, None);
                 }
             },
-            Op::Bound(x, y, at) => {
+            Op::StopUnlessLess(x, y, at) => {
                 self.compare(Cc::GeU, x, y);
                 self.guard(0, at, Some((x, y)));
             }
-            Op::Look(p) | Op::Atomic(At::Load, p, ..) => {
+            Op::VolatileLoad(p) | Op::Atomic(At::Load, p, ..) => {
                 let o = self.address(p, 0);
                 self.load(t, o);
                 self.keep(v);
@@ -1210,7 +1210,7 @@ impl<'a> Emit<'a> {
                     self.store(self.t(x), o);
                 }
             }
-            Op::Put(p, x) | Op::Atomic(At::Store, p, x, _) => {
+            Op::VolatileStore(p, x) | Op::Atomic(At::Store, p, x, _) => {
                 let o = self.address(p, 0);
                 self.get(x);
                 self.store(self.t(x), o);
@@ -1244,8 +1244,8 @@ impl<'a> Emit<'a> {
                 self.a.get(old);
                 self.keep(v);
             }
-            Op::Copy(to, from, n) => self.copy(to, from, n),
-            Op::Move(..) | Op::Fill(..) | Op::Compare(..) => unreachable!("these became calls"),
+            Op::CopyApartOrSame(to, from, n) => self.copy(to, from, n),
+            Op::CopyOverlapping(..) | Op::Fill(..) | Op::Compare(..) => unreachable!("these became calls"),
             Op::Call(c) => self.call(v, c),
             Op::Special(x, l) => self.special(v, x, l),
         }
@@ -1293,10 +1293,10 @@ impl<'a> Emit<'a> {
                 Bin::Sub => self.a.op(first + 1),
                 Bin::Mul => self.a.op(first + 2),
                 // The second one if either of them isn't a number.
-                Bin::Min | Bin::Max => {
+                Bin::MinOrSecond | Bin::MaxOrSecond => {
                     self.get(x);
                     self.get(y);
-                    self.a.op(if double { 0x63 } else { 0x5d } + (b == Bin::Max) as u8);
+                    self.a.op(if double { 0x63 } else { 0x5d } + (b == Bin::MaxOrSecond) as u8);
                     self.a.op(0x1b);
                 }
                 _ => self.a.op(first + 3),
@@ -1357,7 +1357,7 @@ impl<'a> Emit<'a> {
                 self.a.op(0x88);
                 self.a.op(0xa7);
             }
-            Bin::Min | Bin::Max => unreachable!("only for fractions"),
+            Bin::MinOrSecond | Bin::MaxOrSecond => unreachable!("only for fractions"),
         }
     }
     /// By how many bits, which is never more than there are.
@@ -1578,8 +1578,8 @@ impl<'a> Emit<'a> {
     fn conv(&mut self, c: Conv, x: V, t: T) {
         let from = self.t(x);
         match c {
-            Conv::Zero | Conv::Sign => {
-                let signed = c == Conv::Sign;
+            Conv::ZeroExtend | Conv::SignExtend => {
+                let signed = c == Conv::SignExtend;
                 if signed && from == T::I32 && t == T::I64 {
                     return self.get_long(x);
                 }
@@ -1589,12 +1589,12 @@ impl<'a> Emit<'a> {
                 }
             }
             Conv::Cut => self.narrow(x),
-            Conv::ToF => {
+            Conv::SignedToFloat => {
                 self.signed_as(x, from);
                 self.a.op(match (from == T::I64, t == T::F64) { (false, false) => 0xb2, (true, false) => 0xb4, (false, true) => 0xb7, (true, true) => 0xb9 });
             }
             // What doesn't fit becomes the smallest number, as on x86-64.
-            Conv::ToI => {
+            Conv::FloatToSigned => {
                 let (wide, double) = (t == T::I64, from == T::F64);
                 self.get(x);
                 self.a.b.extend([0xfc, match (double, wide) { (false, false) => 0, (true, false) => 2, (false, true) => 4, (true, true) => 6 }]);
@@ -1611,12 +1611,12 @@ impl<'a> Emit<'a> {
                 self.a.op(if double { 0x63 } else { 0x5d });
                 self.a.op(0x1b);
             }
-            Conv::FtoF => {
+            Conv::FloatToFloat => {
                 self.get(x);
                 self.a.op(if t == T::F64 { 0xbb } else { 0xb6 });
             }
-            Conv::All => unreachable!("only made for other machines"),
-            Conv::Bits => {
+            Conv::FourTimes => unreachable!("only made for other machines"),
+            Conv::SameBits => {
                 self.get(x);
                 match (from, t) {
                     (T::F32, T::I32) => self.a.op(0xbc),
@@ -1668,11 +1668,11 @@ impl<'a> Emit<'a> {
         }
     }
     fn special(&mut self, v: V, x: X86, l: u32) {
-        let l = &self.f.lists[l as usize];
+        let l = &self.f.args_of_special[l as usize];
         match x {
             X86::Trap => self.a.op(0),
             X86::Pause => {}
-            X86::Same => {
+            X86::WhichOf16AreSame => {
                 for p in l {
                     let o = self.address(*p, 0);
                     self.a.vload(o);
@@ -1681,7 +1681,7 @@ impl<'a> Emit<'a> {
                 self.a.simd(100);
                 self.keep(v);
             }
-            X86::Same64 => {
+            X86::Are64Same => {
                 for k in 0..4 {
                     for p in l {
                         let o = self.address(*p, k * 16);
@@ -1696,7 +1696,7 @@ impl<'a> Emit<'a> {
                 self.a.op(0x45);
                 self.keep(v);
             }
-            X86::High => {
+            X86::AnyHighBitOf64 => {
                 for k in 0..4 {
                     let o = self.address(l[0], k * 16);
                     self.a.vload(o);
@@ -1724,7 +1724,7 @@ impl<'a> Emit<'a> {
                 self.a.op(0x74);
                 self.a.b.extend([0xfc, 11, 0]);
             }
-            X86::Grow => {
+            X86::GrowWebMemory => {
                 self.count(l[0], false);
                 self.a.op(0x40);
                 self.a.op(0);

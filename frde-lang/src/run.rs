@@ -255,7 +255,7 @@ impl Machine {
         unsafe {
             Ok(match it.op {
                 Op::Int(n) => n,
-                Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Fence => 0,
+                Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::SlotDone(_) | Op::Fence => 0,
                 Op::Note(o, v) => {
                     self.heard.ran(o, r(v), f.t(v));
                     0
@@ -265,22 +265,22 @@ impl Machine {
                 Op::Conv(c, x) => crate::ir::conv(c, r(x), f.t(x), t),
                 Op::Cmp(c, x, y) => crate::ir::compare(c, r(x), r(y), f.t(x)) as i64,
                 Op::Select(c, x, y) => if r(c) as u8 != 0 { r(x) } else { r(y) },
-                Op::Over(b, s, x, y, at) => match crate::ir::exact(b, s, r(x), r(y), t) {
+                Op::CheckedBin(b, s, x, y, at) => match crate::ir::result_if_it_fits(b, s, r(x), r(y), t) {
                     Some(v) => v,
                     None => {
                         self.at = at;
                         return Err("this constant doesn't fit in its type".into());
                     }
                 },
-                Op::Spills(b, s, x, y) => crate::ir::exact(b, s, r(x), r(y), f.t(x)).is_none() as i64,
-                Op::Check(c, what, at) => {
+                Op::Overflows(b, s, x, y) => crate::ir::result_if_it_fits(b, s, r(x), r(y), f.t(x)).is_none() as i64,
+                Op::StopIf(c, what, at) => {
                     if r(c) as u8 != 0 {
                         self.at = at;
                         return Err(format!("this constant stops with an error ({})", ["", "it doesn't fit", "it doesn't fit", "it doesn't fit", "it divides by zero", "it divides by zero", "it doesn't fit", "it shifts too far", "it doesn't fit"].get(what as usize).unwrap_or(&"a promise is broken")));
                     }
                     0
                 }
-                Op::Bound(i, n, at) => {
+                Op::StopUnlessLess(i, n, at) => {
                     if r(i) as u64 >= r(n) as u64 {
                         self.at = at;
                         return Err(format!("there is no place {} in a list of {}", r(i), r(n)));
@@ -288,23 +288,23 @@ impl Machine {
                     0
                 }
                 Op::Load(p, o) => read(self.check(r(p) + o as i64, t.size() as usize)?, t),
-                Op::Look(p) => read(self.check(r(p), t.size() as usize)?, t),
+                Op::VolatileLoad(p) => read(self.check(r(p), t.size() as usize)?, t),
                 Op::Store(p, o, v) => {
                     let t = f.t(v);
                     write(self.check(r(p) + o as i64, t.size() as usize)?, t, r(v));
                     0
                 }
-                Op::Put(p, v) => {
+                Op::VolatileStore(p, v) => {
                     let t = f.t(v);
                     write(self.check(r(p), t.size() as usize)?, t, r(v));
                     0
                 }
-                Op::Copy(to, from, n) => {
+                Op::CopyApartOrSame(to, from, n) => {
                     let n = n as usize;
                     std::ptr::copy(self.check(r(from), n)? as *const u8, self.check(r(to), n)? as *mut u8, n);
                     0
                 }
-                Op::Move(to, from, n) => {
+                Op::CopyOverlapping(to, from, n) => {
                     let n = r(n) as usize;
                     std::ptr::copy(self.check(r(from), n)? as *const u8, self.check(r(to), n)? as *mut u8, n);
                     0
@@ -334,7 +334,7 @@ impl Machine {
                     }
                     old
                 }
-                Op::Hide(v) => r(v),
+                Op::HideWhatIsKnown(v) => r(v),
                 Op::Call(c) => {
                     let c = &f.calls[c as usize];
                     let args: Vec<i64> = c.args.iter().map(|v| r(*v)).collect();
@@ -358,7 +358,7 @@ impl Machine {
                     self.second = got[1];
                     got[0]
                 }
-                Op::Second(_) => self.second,
+                Op::SecondResult(_) => self.second,
                 Op::Special(..) => return Err("a constant can't do what only the processor can".into()),
             })
         }

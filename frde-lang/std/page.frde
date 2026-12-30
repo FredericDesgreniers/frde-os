@@ -1,34 +1,30 @@
-//! What Linux does elsewhere, on a web page or in `node`, which only have memory to give. There is one thread.
 extern "frde" { fn wasm_grow(pages: u64) -> i64; }
-/// Memory that nobody uses, in the order of its addresses. What it needs is in itself.
 #[repr(C)]
 struct Free { next: *mut Free, size: usize }
-static mut FREE: Free = Free { next: 0 as *mut Free, size: 0 };
+// WHY: without a lock, because there is one thread.
+static mut FREE_BY_ADDRESS: Free = Free { next: 0 as *mut Free, size: 0 };
 
 unsafe fn give(at: usize, size: usize) {
-    let mut before = &raw mut FREE;
+    let mut before = &raw mut FREE_BY_ADDRESS;
     while !(*before).next.is_null() && ((*before).next as usize) < at { before = (*before).next; }
     let new = at as *mut Free;
     new.write(Free { next: (*before).next, size });
     (*before).next = new;
-    join(new);
-    if before != &raw mut FREE { join(before); }
+    join_if_they_touch(new);
+    if before != &raw mut FREE_BY_ADDRESS { join_if_they_touch(before); }
 }
-/// Two that touch become one.
-unsafe fn join(a: *mut Free) {
+unsafe fn join_if_they_touch(a: *mut Free) {
     let b = (*a).next;
     if b.is_null() || a as usize + (*a).size != b as usize { return }
     (*a).size += (*b).size;
     (*a).next = (*b).next;
     b.write(Free { next: 0 as *mut Free, size: 0 });
 }
-/// Nobody ever wrote anything from here on.
-static mut FRESH: usize = 0;
-/// Whole pieces of 4 kB, empty if that is asked for.
-unsafe fn take(size: usize, clean: bool) -> i64 {
+static mut NEVER_WRITTEN_FROM: usize = 0;
+unsafe fn take_pages(size: usize, empty: bool) -> i64 {
     let size = size.next_multiple_of(4096);
     loop {
-        let mut before = &raw mut FREE;
+        let mut before = &raw mut FREE_BY_ADDRESS;
         while !(*before).next.is_null() {
             let it = (*before).next;
             let Free { next, size: has } = it.read();
@@ -39,13 +35,13 @@ unsafe fn take(size: usize, clean: bool) -> i64 {
                     rest.write(Free { next, size: has - size });
                     (*before).next = rest;
                 }
-                if clean { (at as *mut u8).write_bytes(0, FRESH.saturating_sub(at).clamp(size_of::<Free>(), size)); }
-                FRESH = FRESH.max(at + size);
+                if empty { (at as *mut u8).write_bytes(0, NEVER_WRITTEN_FROM.saturating_sub(at).clamp(size_of::<Free>(), size)); }
+                NEVER_WRITTEN_FROM = NEVER_WRITTEN_FROM.max(at + size);
                 return at as i64
             }
             before = it;
         }
-        // Some more than is needed, because asking takes a while.
+        // WHY: more than is needed, because asking takes a while.
         let pages = size.div_ceil(65536).max(16);
         let mut had = wasm_grow(pages as u64);
         let mut got = pages;
@@ -61,19 +57,16 @@ extern "C" {
     fn write(to: i32, text: *const u8, n: usize) -> i32;
     fn stop(code: i32);
     fn now() -> f64;
-    /// Which test to run.
     fn turn() -> i32;
     fn test(name: *const u8, n: usize, fails: i32);
 }
-/// Linux's flag for memory that doesn't have to be empty.
-const DIRTY: u64 = 0x4000000;
-/// The few calls of Linux that the library can't do without. All others don't work.
+const MAY_BE_DIRTY: u64 = 0x4000000;
 pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, _: u64, _: u64) -> i64 {
     match n {
-        9 => take(b as usize, d & DIRTY == 0),
+        9 => take_pages(b as usize, d & MAY_BE_DIRTY == 0),
         11 => { give(a as usize, (b as usize).next_multiple_of(4096)); 0 }
         25 => {
-            let new = take(c as usize, false);
+            let new = take_pages(c as usize, false);
             if new >= 0 {
                 crate::ptr::copy_nonoverlapping(a as usize as *const u8, new as usize as *mut u8, b.min(c) as usize);
                 give(a as usize, (b as usize).next_multiple_of(4096));
@@ -92,14 +85,13 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, _: u64, _: u64
 }
 pub unsafe fn x86_clone(_: u64, _: u64, _: u64, _: *mut u32, _: *mut u32, _: u64) -> i64 { -38 }
 #[inline]
-pub fn x86_fs() -> u64 { crate::thread::only() }
-/// Each test runs in a program of its own, so whoever starts them says which one this is.
+pub fn x86_first_word_of_this_thread() -> u64 { crate::thread::only() }
 #[cfg(target_os = "node")]
 pub(crate) unsafe fn run_test(all: &[crate::rt::Test]) {
     let Some(t) = all.get(turn() as usize) else { stop(-1); return };
     test(t.name.as_ptr(), t.name.len(), t.fails as i32);
     (t.f)();
 }
-/// There is no clock that everyone may read.
+// WHY: there is no clock that everyone may read.
 #[inline]
 pub fn cycles() -> u64 { 0 }

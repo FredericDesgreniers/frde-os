@@ -1,17 +1,13 @@
-//! Files on Linux.
 use crate::{arch::x86_syscall, io::{self, asked, Error, ErrorKind, Read, Result, Write}, path::{OsStr, OsString, Path, PathBuf}};
-/// An open file, that is closed when nobody has it anymore.
 pub struct File(i32);
 impl crate::fmt::Debug for File { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.debug_struct("File").field("fd", &self.0).finish() } }
-/// Calls the system with a path, which has to end with a zero and can't have one inside.
-fn with_path(call: u64, p: &Path, b: u64, c: u64) -> Result<usize> {
+fn call_with_path(call: u64, p: &Path, b: u64, c: u64) -> Result<usize> {
     let p = p.as_os_str();
     if p.as_bytes().contains(&0) { return Err(Error::new(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")) }
     let p = [p.as_bytes(), &[0]].concat();
     asked(unsafe { x86_syscall(call, p.as_ptr() as usize as u64, b, c, 0, 0, 0) })
 }
 const CLOSED_FOR_OTHERS: u64 = 0o2000000;
-/// How to open a file.
 #[derive(Clone, Debug, Default)]
 pub struct OpenOptions { read: bool, write: bool, append: bool, truncate: bool, create: bool, new: bool }
 impl OpenOptions {
@@ -27,25 +23,22 @@ impl OpenOptions {
         if !self.read && !writes || !self.write && (self.truncate || self.create && !self.append) || self.truncate && self.append && !self.new { return Err(Error::new(ErrorKind::InvalidInput, "these ways to open a file don't go together")) }
         let how = match (self.read, writes) { (true, true) => 2, (_, true) => 1, _ => 0 };
         let more = [(self.append, 0o2000), (self.truncate, 0o1000), (self.create, 0o100), (self.new, 0o300)];
-        Ok(File(with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | how | more.iter().filter(|m| m.0).map(|m| m.1).fold(0, |a, b| a | b), 0o666)? as i32))
+        Ok(File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | how | more.iter().filter(|m| m.0).map(|m| m.1).fold(0, |a, b| a | b), 0o666)? as i32))
     }
 }
 impl File {
     pub(crate) fn of(fd: i32) -> File { File(fd) }
     pub(crate) fn fd(&self) -> i32 { self.0 }
     pub fn options() -> OpenOptions { OpenOptions::new() }
-    pub fn open<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(with_path(2, p.as_ref(), CLOSED_FOR_OTHERS, 0)? as i32)) }
-    /// Empties the file, or makes it.
-    pub fn create<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | 0o1101, 0o666)? as i32)) }
+    pub fn open<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS, 0)? as i32)) }
+    pub fn create<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | 0o1101, 0o666)? as i32)) }
     pub fn set_len(&self, n: u64) -> Result<()> { asked(unsafe { x86_syscall(77, self.0 as u64, n, 0, 0, 0, 0) }).map(|_| ()) }
-    /// The same open file again.
     pub fn try_clone(&self) -> Result<File> { Ok(File(asked(unsafe { x86_syscall(72, self.0 as u64, 1030, 0, 0, 0, 0) })? as i32)) }
     pub fn metadata(&self) -> Result<Metadata> {
         let mut b = [0u64; 18];
         asked(unsafe { x86_syscall(5, self.0 as u64, b.as_mut_ptr() as usize as u64, 0, 0, 0, 0) })?;
         Ok(Metadata::of(&b))
     }
-    /// Waits until it's on the disk.
     pub fn sync_all(&self) -> Result<()> { asked(unsafe { x86_syscall(74, self.0 as u64, 0, 0, 0, 0, 0) }).map(|_| ()) }
 }
 impl Read for File { fn read(&mut self, to: &mut [u8]) -> Result<usize> { io::read_from(self.0, to) } }
@@ -54,8 +47,7 @@ impl Drop for File { fn drop(&mut self) { unsafe { x86_syscall(3, self.0 as u64,
 pub fn read<P: AsRef<Path>>(p: P) -> Result<Vec<u8>> { let mut b = vec![]; File::open(p)?.read_to_end(&mut b)?; Ok(b) }
 pub fn read_to_string<P: AsRef<Path>>(p: P) -> Result<String> { io::words(read(p)?) }
 pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, c: C) -> Result<()> { File::create(p)?.write_all(c.as_ref()) }
-pub fn remove_file<P: AsRef<Path>>(p: P) -> Result<()> { with_path(87, p.as_ref(), 0, 0).map(|_| ()) }
-/// What the system knows about a file.
+pub fn remove_file<P: AsRef<Path>>(p: P) -> Result<()> { call_with_path(87, p.as_ref(), 0, 0).map(|_| ()) }
 #[derive(Clone, Debug)]
 pub struct Metadata { mode: u32, len: u64, blocks: u64 }
 impl Metadata {
@@ -66,27 +58,24 @@ impl Metadata {
 }
 pub fn metadata<P: AsRef<Path>>(p: P) -> Result<Metadata> {
     let mut b = [0u64; 18];
-    with_path(4, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
+    call_with_path(4, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
     Ok(Metadata::of(&b))
 }
-/// Who may do what with a file, as the system counts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Permissions(u32);
-pub fn set_permissions<P: AsRef<Path>>(p: P, to: Permissions) -> Result<()> { with_path(90, p.as_ref(), to.0 as u64, 0).map(|_| ()) }
-pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { let to = [to.as_ref().as_os_str().as_bytes(), &[0]].concat(); with_path(82, from.as_ref(), to.as_ptr() as usize as u64, 0).map(|_| ()) }
-pub fn create_dir<P: AsRef<Path>>(p: P) -> Result<()> { with_path(83, p.as_ref(), 0o777, 0).map(|_| ()) }
-/// Also those that it's in.
+pub fn set_permissions<P: AsRef<Path>>(p: P, to: Permissions) -> Result<()> { call_with_path(90, p.as_ref(), to.0 as u64, 0).map(|_| ()) }
+pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { let to = [to.as_ref().as_os_str().as_bytes(), &[0]].concat(); call_with_path(82, from.as_ref(), to.as_ptr() as usize as u64, 0).map(|_| ()) }
+pub fn create_dir<P: AsRef<Path>>(p: P) -> Result<()> { call_with_path(83, p.as_ref(), 0o777, 0).map(|_| ()) }
 pub fn create_dir_all<P: AsRef<Path>>(p: P) -> Result<()> {
     let p = p.as_ref();
     if p.as_os_str().is_empty() || p.is_dir() { return Ok(()) }
     if let Some(up) = p.parent() { create_dir_all(up)?; }
-    // Someone else can be as quick.
+    // WHY: someone else can make it at the same time.
     create_dir(p).or_else(|e| if p.is_dir() { Ok(()) } else { Err(e) })
 }
-/// What is in a folder, in no order.
 pub fn read_dir<P: AsRef<Path>>(p: P) -> Result<ReadDir> {
     let folder = p.as_ref().to_path_buf();
-    Ok(ReadDir { file: File(with_path(2, &folder, CLOSED_FOR_OTHERS | 0o200000, 0)? as i32), folder, have: vec![0; 32768], at: 0, end: 0 })
+    Ok(ReadDir { file: File(call_with_path(2, &folder, CLOSED_FOR_OTHERS | 0o200000, 0)? as i32), folder, have: vec![0; 32768], at: 0, end: 0 })
 }
 pub struct ReadDir { file: File, folder: PathBuf, have: Vec<u8>, at: usize, end: usize }
 pub struct DirEntry { path: PathBuf }
@@ -103,16 +92,14 @@ impl Iterator for ReadDir {
                 self.at = 0;
                 self.end = match asked(unsafe { x86_syscall(217, self.file.0 as u64, self.have.as_mut_ptr() as usize as u64, self.have.len() as u64, 0, 0, 0) }) { Ok(0) => return None, Ok(n) => n, Err(e) => return Some(Err(e)) };
             }
-            // Its number, where the next one is, how long this is, of which kind it is, and its name up to a zero.
-            let it = &self.have[self.at..self.end];
-            self.at += u16::from_le_bytes([it[16], it[17]]) as usize;
-            let name = it[19..].split(|b| *b == 0).next().unwrap_or(&[]);
+            let dirent64 = &self.have[self.at..self.end];
+            self.at += u16::from_le_bytes([dirent64[16], dirent64[17]]) as usize;
+            let name = dirent64[19..].split(|b| *b == 0).next().unwrap_or(&[]);
             if name != b"." && name != b".." { return Some(Ok(DirEntry { path: self.folder.join(OsStr::from_bytes(name)) })) }
         }
     }
 }
 
-/// What only Linux and its family have, as `std::os::unix::fs`.
 pub mod unix {
     use super::*;
     pub trait PermissionsExt {
@@ -123,7 +110,6 @@ pub mod unix {
         fn mode(&self) -> u32 { self.0 }
         fn from_mode(mode: u32) -> Self { Permissions(mode) }
     }
-    /// Reads and writes at a place, wherever the file is now.
     pub trait FileExt {
         fn read_at(&self, to: &mut [u8], at: u64) -> Result<usize>;
         fn write_at(&self, from: &[u8], at: u64) -> Result<usize>;
@@ -151,7 +137,6 @@ pub mod unix {
         fn write_at(&self, from: &[u8], at: u64) -> Result<usize> { asked(unsafe { x86_syscall(18, self.0 as u64, from.as_ptr() as usize as u64, from.len() as u64, at, 0, 0) }) }
     }
     pub trait MetadataExt {
-        /// How much of the disk it takes, in pieces of 512 bytes.
         fn blocks(&self) -> u64;
     }
     impl MetadataExt for Metadata { fn blocks(&self) -> u64 { self.blocks } }
