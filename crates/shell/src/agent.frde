@@ -1466,9 +1466,8 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     if b.shown < 256 {
         c.appear(b.at, b.at, &empty, b.shown);
     }
-    if let Some(r) = b.pick {
-        draw_ring(r, c, t);
-    }
+    // While the bubble still grows, what has the focus can be outside of it.
+    c.clipped(b.at, |c| b.pick.iter().for_each(|r| draw_ring(*r, c, t)));
     if b.visible < 256 {
         c.appear(area, area, &before, b.visible);
     }

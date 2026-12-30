@@ -255,11 +255,14 @@ impl Shell {
         Rect::new(self.sky.x + self.sky.w - 38, 8, 32, 32)
     }
     pub(crate) fn settle_shape(&self) -> Rect {
+        if self.settle.w == 0 {
+            return Rect::default();
+        }
         Rect::new(self.settle.x - 12, 8, self.settle.w + 24, TOP - 16)
     }
 
     pub(crate) fn split_shape(&self) -> Rect {
-        // Without room for panes there is none, and so no ring around it.
+        // It can go while it has the focus. Then there is nothing for a ring to be around.
         if self.split.w == 0 {
             return Rect::default();
         }

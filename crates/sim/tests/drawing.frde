@@ -274,6 +274,16 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
         says(&mut e.rt, json!({"say": "ok", "commands": [{"do": "view.save", "name": "Long", "code": code}], "done": true})) }),
     ("an answer is on its way", &[], |e| e.status.1 = match e.status.1 { None => Some("It begins"), Some("It begins") => Some("It begins, and goes on for more than one line, as answers often do, until it's all there."), _ => None }),
     ("something needs an answer", &[], |e| e.status.2 = !e.status.2),
+    ("nobody knows how something went", &[], |e| match e.rt.state().effects.iter().find(|(_, f)| f.state == EffectState::Unknown).map(|(id, _)| *id) {
+        Some(id) => e.does(json!({"do": "effect.resolve", "id": id, "again": false})),
+        None => {
+            e.does(json!({"do": "message.send", "to": "Sam", "body": "hi"}));
+            for s in e.rt.pump(1000).unwrap() {
+                let model = matches!(s.kind, EffectKind::Model { .. });
+                e.rt.effect_done(1000, s.id, if model { EffectResult::Ok(json!({"say": "ok", "done": true}).to_string()) } else { EffectResult::Unknown }).unwrap();
+            }
+        }
+    }),
     ("nothing is saved", &[], |e| e.status.0 = !e.status.0),
     ("panes", &[], |e| { let l = if e.splits() { json!(e.page) } else { json!({"row": [e.page, if e.page == "Long" { "All" } else { "Long" }]}) }; e.does(json!({"do": "layout.set", "layout": l})) }),
     ("the next pane", &["All", "Long", "Small", "in conversation"], |e| e.key(Key::F(6))),
@@ -412,6 +422,8 @@ const ONCE: &[(&str, (i32, i32, i32), &[&str])] = &[
     ("Small", PHONE, &["the conversation opens or closes", "no motion, or motion", "something needs an answer", "another size", "the conversation opens or closes", "the conversation opens or closes", "another size"]),
     // The ring of the button for panes, without the button.
     ("Small", PHONE, &["the focus goes on", "the focus goes on", "the focus goes on", "the focus goes on", "the focus goes on", "nothing is saved", "another size", "panes", "the next pane"]),
+    // The bubble was still growing, and the ring in it already where its button would be.
+    ("Long", PHONE, &["the agent changes cards", "a letter comes or goes", "the focus goes back", "the focus goes back", "something needs an answer"]),
     // Where the lower of two panes fades out, though the other one has the focus.
     ("Stacked", STACKED, &["nothing is saved", "a keyboard comes or goes", "something needs an answer"]),
 ];
@@ -424,6 +436,24 @@ fn what_once_went_wrong() {
         for (step, name) in names.iter().enumerate() {
             assert!(all.iter().zip(&pictures(Some(step))).any(|(a, b)| differs(a, b)), "{page}: {name}, step {step} of {names:?}, does nothing");
         }
+    }
+}
+
+/// Drawing all of it does this too, so it has to be looked for: a button at the top that goes while it has the focus takes its ring along.
+#[test]
+fn no_ring_is_around_nothing() {
+    let does = |e: &mut Eyes, name: &str| { e.change(CHANGES.iter().position(|c| c.0 == name).unwrap()); e.draw(true); };
+    for goes in ["nobody knows how something went", "another size"] {
+        // Where nothing is but such a ring.
+        let edge = |stops: usize| {
+            let mut e = Eyes::new("Small", PHONE, Fonts::new());
+            does(&mut e, "nobody knows how something went");
+            for _ in 0..stops { does(&mut e, "the focus goes on"); }
+            does(&mut e, goes);
+            (0..48 * e.size.0).filter(|i| i % e.size.0 < 8).map(|i| e.px[i as usize]).collect::<Vec<_>>()
+        };
+        let none = edge(0);
+        for stops in 1..10 { assert!(edge(stops) == none, "{goes}, after {stops} times Tab"); }
     }
 }
 
