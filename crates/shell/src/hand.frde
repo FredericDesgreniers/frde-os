@@ -166,7 +166,7 @@ impl Shell {
                 let (rect, touch) = self.agent.bubble_here_and_what_a_press_does(x, y)?;
                 return Some((Aim::Agent(touch), lit(On::Agent, rect, 20)));
             };
-            let rect = touch.shape(rect);
+            let rect = touch.lit_part(rect);
             let on = if matches!(touch, Touch::Send | Touch::Stop(_) | Touch::OpenOrClose) { On::RoundButton } else { On::Agent };
             return Some((Aim::Agent(touch), lit(on, rect, rect.h / 2)));
         }

@@ -595,10 +595,11 @@ impl Agent {
         if self.open {
             let last = self.told.iter().rposition(|t| t.item.from != Chat::User);
             for (i, told) in self.told.iter().enumerate() {
+                let begins_with_the_name_of_its_app = told.item.app.is_some();
                 let who = match told.item.from {
                     Chat::User => "You: ",
                     Chat::Error => "Problem: ",
-                    Chat::System if !begins_with_the_name_of_its_app(&told.item) => "System: ",
+                    Chat::System if !begins_with_the_name_of_its_app => "System: ",
                     _ => "",
                 };
                 let role = match last {
@@ -668,13 +669,13 @@ impl Agent {
 
     pub fn page_without_the_glass(&self, c: &Canvas) -> Layer {
         if self.is_away {
-            return c.hush_unless_its_a_problem(c.size);
+            return c.read(c.size);
         }
         let before_the_first_picture = self.page_under_the_glass.is_empty();
         if before_the_first_picture {
             return Layer::default();
         }
-        let mut all = c.hush_unless_its_a_problem(c.size);
+        let mut all = c.read(c.size);
         c.onto(&mut all, |c| c.put(self.glass.covers, self.glass.covers, &self.page_under_the_glass));
         all
     }
@@ -787,7 +788,7 @@ impl Agent {
             }
             _ => (None, t.text),
         };
-        self.says_until_put_away = talk.notice.map(String::from).or(said.map(about)).unwrap_or_default();
+        self.says_until_put_away = talk.notice.map(String::from).or(said.map(when_and_what)).unwrap_or_default();
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
         let news = said.filter(|_| talk.notice.is_none()).filter(|item| leads_somewhere(state, item)).and_then(|item| item.app.clone());
         let shown = !self.open && (text.is_some() || hint.is_some());
@@ -945,7 +946,7 @@ impl Agent {
         let still = page_looks_different_in.intersect(&covers).is_empty();
         let keep_the_glass = same && !lifted && !old.px.is_empty() && still;
         if !keep_the_glass {
-            page_looks_different_in = page_looks_different_in.what_is_left_around(&covers).what_is_left_around(&old.covers).intersect(&full);
+            page_looks_different_in = page_looks_different_in.around(&covers).around(&old.covers).intersect(&full);
         }
         if !page.is_empty() {
             self.draw_the_page_behind(page, page_looks_different_in, c);
@@ -953,13 +954,13 @@ impl Agent {
             self.put_the_page_back(c);
         }
         if !keep_the_glass {
-            self.page_under_the_glass = if opened == 0 { c.hush_unless_its_a_problem(covers) } else { Layer::default() };
+            self.page_under_the_glass = if opened == 0 { c.read(covers) } else { Layer::default() };
             c.clipped(page_looks_different_in, |c| {
                 bubble.iter().for_each(|b| draw_bubble(b, c, fonts, t));
                 c.glass(panel, RADIUS, 256, t);
             });
             let will_be_used = same && still;
-            let px = if will_be_used { c.hush_unless_its_a_problem(covers) } else { Layer::default() };
+            let px = if will_be_used { c.read(covers) } else { Layer::default() };
             self.glass = GlassAsDrawn { covers, panel, opened, bubble, px };
         }
 
@@ -969,10 +970,11 @@ impl Agent {
             _ => Focus::Chip(r),
         });
         let above = Above { scroll: self.scroll.get() - self.pulled_past_an_end.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, focus, lit: lit(false) };
+        let panel_that_may_still_grow = panel;
         let pill = Rect { y: panel.y + panel.h - foot, h: foot, ..panel };
         let only_the_pill_is_new = keep_the_glass && chips_same && above == self.above_the_pill_as_drawn;
-        let changed = if only_the_pill_is_new { pill } else { panel }.intersect(&panel);
-        let on = changed.intersect(&full);
+        let changed = if only_the_pill_is_new { pill } else { panel };
+        let on = changed.intersect(&panel_that_may_still_grow).intersect(&full);
         self.above_the_pill_as_drawn = above;
         let mut links = Vec::new();
         c.clipped(on, |c| {
@@ -987,12 +989,12 @@ impl Agent {
             }
             let seen = ((opened - 96) * 256 / 160).min(room).clamp(0, 256) as u32;
             let words = if seen < 256 && talking { Rect { h: (panel.h - foot).max(0), ..panel }.intersect(&on) } else { Rect::default() };
-            let empty = c.hush_unless_its_a_problem(words);
+            let empty = c.read(words);
             c.clipped(panel.inset(1), |c| {
                 let strip = self.names_at;
                 let ends = [(strip.x, 1, self.names_scrolled.get() > 0), (strip.x + strip.w, -1, self.names_scrolled.get() < hidden)];
                 let ends = ends.map(|(x, way, more)| (x, way, if more { Rect::new(x.min(x + way * NAMES_FADE), strip.y, NAMES_FADE, strip.h).intersect(&panel).intersect(&full) } else { Rect::default() }));
-                let under = ends.map(|(_, _, r)| c.hush_unless_its_a_problem(r));
+                let under = ends.map(|(_, _, r)| c.read(r));
                 c.clipped(strip.intersect(&above_rule), |c| {
                     for (r, page, name) in &self.above_the_pill_as_drawn.chips {
                         let on = page == talk.page;
@@ -1009,7 +1011,7 @@ impl Agent {
                     let seen = Rect::new(left, top + head, open_w, chat_h).intersect(&above_rule);
                     let mut placed = Vec::new();
                     let edge = Rect { h: 18.min(seen.h), ..seen }.intersect(&panel).intersect(&full);
-                    let glass = if more { c.hush_unless_its_a_problem(edge) } else { Layer::default() };
+                    let glass = if more { c.read(edge) } else { Layer::default() };
                     c.clipped(seen, |c| {
                         self.draw_or_measure_upwards(Some(c), (left + 20, top + head + chat_h + self.above_the_pill_as_drawn.scroll), fonts, t, &mut links, &mut placed);
                         if let Some((r, _)) = links.iter().find(|l| matches!(&self.above_the_pill_as_drawn.focus, Some(Focus::Link(touch)) if *touch == l.1)) {
@@ -1039,7 +1041,7 @@ impl Agent {
         if self.open {
             self.links_in_sight = links;
         }
-        page_looks_different_in.what_is_left_around(&on)
+        page_looks_different_in.around(&on)
     }
 
     fn draw_the_page_behind(&self, page: &Layer, r: Rect, c: &mut Canvas) {
@@ -1345,10 +1347,10 @@ fn with_its_shadow_below(r: Rect) -> Rect {
 
 fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let area = with_its_shadow_below(b.at).intersect(&c.size);
-    let before = if b.visible < 256 { c.hush_unless_its_a_problem(area) } else { Layer::default() };
+    let before = if b.visible < 256 { c.read(area) } else { Layer::default() };
     let shadow_over_that_of_the_pill = if t.light { 136 } else { 256 };
     c.glass(b.at, 20, shadow_over_that_of_the_pill, t);
-    let empty = if b.words_shown_of_256 < 256 { c.hush_unless_its_a_problem(b.at) } else { Layer::default() };
+    let empty = if b.words_shown_of_256 < 256 { c.read(b.at) } else { Layer::default() };
     c.clipped(b.at, |c| {
         draw_words(b, c, fonts, t);
         b.lit.iter().for_each(|l| draw_light(l, c, t));

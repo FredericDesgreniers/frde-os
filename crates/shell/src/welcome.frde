@@ -284,10 +284,10 @@ impl Shell {
     }
 
     pub(crate) fn seat_pill(&mut self, state: &State) -> bool {
-        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_page == Page::Home;
+        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_is_of == Page::Home;
         let (was, wants) = (self.welcome.room, self.agent.wants());
         let high_with_pill = self.on.scene.height - gap(was) + gap(wants) + 2 * ABOVE_A_PAGE_WITHOUT_A_TITLE;
-        let fits = asks && !self.agent.is_open() && high_with_pill <= self.on.content.h - self.on.under(self.covered_by_a_keyboard.target());
+        let fits = asks && !self.agent.is_open() && high_with_pill <= self.on.content.h - self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target());
         let first = if state.turns.is_empty() { self.on.scene.hits.first().map(|h| h.rect.y) } else { Some(self.on.scene.height) };
         let first = first.filter(|_| fits);
         self.welcome.room = if first.is_some() { wants } else { 0 };
@@ -328,7 +328,7 @@ impl Shell {
     pub(crate) fn pulls_line(&mut self, x: i32) -> bool {
         let (Some(from), Some((_, line))) = (&mut self.pulls, &mut self.welcome.line) else { return false };
         line.pull(x.saturating_sub(core::mem::replace(from, x)));
-        self.hand.pushed = true;
+        self.hand.moved_and_not_drawn_there_yet = true;
         true
     }
 
@@ -346,7 +346,7 @@ impl Shell {
         line.see(Look::Now);
         if let Some(at) = chosen.filter(|at| state.views.get(name).is_some_and(|v| *at < v.event)) {
             let point = When { event: Some(at), ..Default::default() };
-            self.panes.then.push(crate::Intent::User(Command::Rewind { point, file: None, view: Some(name.clone()) }));
+            self.panes.said_once_it_heard_where.push(crate::Intent::User(Command::Rewind { point, file: None, view: Some(name.clone()) }));
         }
     }
 

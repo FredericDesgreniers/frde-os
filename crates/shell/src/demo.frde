@@ -102,7 +102,7 @@ impl Demo {
                 row(vec![link("Source code", SOURCE), button("Lock it", json!({"lock": true})), button("Start over", json!({"start_over": true}))]),
             ]),
             card("What it can reach", {
-                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its label_and_url. Messages aren't delivered."),
+                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),
                     say("Before the model answers, your browser also asks Cloudflare, which carries this website, to check that you're not a bot.")];
                 all.extend(credits.chunks(FIT_NEXT_TO_EACH_OTHER).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
                 all

@@ -380,7 +380,7 @@ impl Shell {
         let below = self.on.slot.w < 2 * MIN_W + GAP || self.on.slot.w < self.on.slot.h;
         [below, !below].into_iter().find(|down| {
             let fits = |l: Layout| l.place(area(self.room_for_all_panes())).is_some();
-            let any_that_isnt_there_yet = Some("\\0".into());
+            let any_that_isnt_there_yet = Some("\0".into());
             self.panes.layout.beside(self.on.leaf.as_deref(), any_that_isnt_there_yet, *down).is_ok_and(fits)
         })
     }

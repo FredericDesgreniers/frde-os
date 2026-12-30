@@ -164,7 +164,7 @@ impl Seat {
         self.side.is_some_and(|side| r.x < side.ends)
     }
 
-    fn nearest_place_in_the_text(&self, r: Rect) -> Rect {
+    fn place(&self, r: Rect) -> Rect {
         let drawn_from = match (self.side, self.foot) {
             (Some(side), _) if self.is_side(r) => side.drawn_from,
             (_, Some(foot)) if self.is_foot(r) => foot.drawn_from,
@@ -950,6 +950,7 @@ impl Shell {
         let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
         let rest = rest.trim();
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
+        let disk_is_in_the_page = self.demo.is_some();
         let command = match word {
             "home" | "files" | "history" | "events" | "help" => return self.named(word, state).and_then(|p| self.go(p)),
             "tour" => return self.tour(),
@@ -967,7 +968,7 @@ impl Shell {
                 return None;
             }
             "about" if self.demo.is_some() => return self.go(Page::About),
-            "lock" if self.demo.is_some() => {
+            "lock" if disk_is_in_the_page => {
                 self.asks_to_lock(state);
                 return None;
             }
@@ -1096,6 +1097,7 @@ impl Shell {
                     }
                     Page::Home if action["about"] == true => return self.go(Page::About),
                     Page::About if action["home"] == true => return self.go(Page::Home),
+                    // WHY: a file is only text there, so these buttons are our own, and no model wrote what they do.
                     Page::About | Page::Show(_) => {
                         self.outside = Outside::from(action);
                         return None;
@@ -1431,7 +1433,7 @@ impl Shell {
         let turns = core::mem::replace(&mut self.turned_to, turn) != turn;
         let mut page = self.glide_page(ms, covered || over, agent || pushed, turns);
         if self.welcome.counts(ms) {
-            (self.on.travel.moved, page) = (true, true);
+            (self.on.travel.moved_since_laid_out, page) = (true, true);
         }
         if self.welcome.arrived.step(ms, PAGE_COMES_IN_MS) {
             self.paint_again = self.paint_again.around(&self.head_at());
@@ -1822,19 +1824,19 @@ impl Shell {
             hint: question.or_else(|| self.hint(state)),
             line: self.welcome.line.as_ref().map(|(_, line)| line),
             raised: self.welcome.pill,
-            asks: self.asks,
+            work_waits_for_the_answer: self.asks,
             prompt: &self.prompt,
             marked: self.selected_in_the_prompt.between_characters_of(&self.prompt),
             notice: self.notice.as_deref(),
             active: self.keys == Keys::Prompt,
-            pick: pick.as_ref(),
+            has_the_focus: pick.as_ref(),
             lit: self.on.lit_as_drawn,
-            caret: self.caret_shown(),
+            caret_shows: self.caret_shown(),
             playing: self.keys == Keys::App,
-            fading: self.fades.as_ref().is_some_and(|f| f.conversation_came_or_went && f.new_of_256.get() < 256),
-            covered: (self.covered_by_a_keyboard.get(), self.covered_by_a_keyboard.target()),
+            conversation_still_fades: self.fades.as_ref().is_some_and(|f| f.conversation_came_or_went && f.new_of_256.get() < 256),
+            covered_by_a_keyboard: (self.covered_by_a_keyboard.get(), self.covered_by_a_keyboard.target()),
             page: &self.on.page,
-            foot,
+            foot_of_the_page: foot,
         };
         let drawn = if away {
             if apart {
@@ -2143,6 +2145,7 @@ impl Shell {
             }
         }
         c.melt(top, &above, (self.on.content.y + 24, self.on.content.y));
+        // WHY: last, because what the rest fades into doesn't touch it.
         if let Some(side) = its_side {
             part(c, side);
         }

@@ -165,7 +165,7 @@ impl Shell {
     pub(crate) fn takes_map(&mut self, x: i32, y: i32) -> bool {
         let Some(i) = self.map_with_nothing_on_it_at(x, y) else { return false };
         let Target::Map { name, .. } = &self.on.scene.hits[i].target else { return false };
-        self.held = None;
+        self.drags_a_box_from = None;
         self.on.travel.pulls = Some(Pulls { map: name.clone(), from: (x, y), last: (x, y), far: false });
         true
     }

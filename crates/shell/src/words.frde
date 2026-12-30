@@ -96,7 +96,7 @@ impl Shell {
                 out.push(own(Own::Back, text, self.back));
             }
             if self.sky.w > 0 {
-                let other = if self.night.target() > 0 { "light" } else { "dark" };
+                let other = if self.moon_of_256.target() > 0 { "light" } else { "dark" };
                 out.push(own(Own::Theme, format!("Use the {other} theme"), self.sky));
             }
             if self.settle.w > 0 {
@@ -224,7 +224,7 @@ impl Shell {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }
         for (rect, touch) in self.agent.buttons() {
-            let name = touch.name(self.agent.is_open());
+            let name = touch.name_to_hear(self.agent.is_open());
             out.push(own(Own::Agent(touch), name, rect));
         }
         if self.on.page.is(fos_harness::HISTORY) && !self.agent.is_open() {
