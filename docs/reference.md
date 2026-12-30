@@ -127,10 +127,16 @@ publishes `main`, and needs the right to push to the website.
   kernel the machine still waits for the whole answer.
 - When you start typing, at most once a minute, the page asks the website to
   connect to the model already.
+- The website only lets people use the model, because bots would use up its budget. It answers 401 to who it doesn't know,
+  and the page then runs Cloudflare's Turnstile, which rarely asks anything. The website trades its proof for a
+  cookie that holds for a day and one address, and the machine asks again, once (`sites.frde`). It usually happens when you start typing.
+  `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` at the website turn it on. Everything but the model works without it,
+  and the website tells who fails it. Turnstile's program runs in our page and can't be compared with a known one, so it could reach what the
+  page can. That trusts nobody new: Cloudflare already carries the whole website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.frde` keeps to the pace that they ask
-  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
+  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to

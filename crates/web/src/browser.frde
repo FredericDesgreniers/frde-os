@@ -45,6 +45,8 @@ extern "C" {
     fn connect();
     /// Erase the disk, if the person is sure.
     fn start_over();
+    /// Show the website that a person is here, with this key, and then send `Event::Proved`.
+    fn prove(key: *const u8, len: usize);
     fn power(reboot: i32);
     /// Tell the other tabs, in JSON.
     fn tell(json: *const u8, len: usize);
@@ -307,6 +309,10 @@ extern "C" fn step(now: f64, up: f64) {
     if let Some(text) = out.copied {
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { copied(text.as_ptr(), text.len()) }
+    }
+    if let Some(key) = out.prove {
+        // SAFETY: JavaScript only reads the text during the call.
+        unsafe { prove(key.as_ptr(), key.len()) }
     }
     match out.outside {
         // SAFETY: JavaScript only reads the text during the call.
