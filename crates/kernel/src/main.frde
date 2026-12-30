@@ -162,7 +162,10 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let (mut drawn_second, mut drawn_status) = (0, Status::default());
     let mut dirty = true;
     #[cfg(feature = "registers")]
-    registers::check();
+    {
+        registers::check();
+        space::hostile::check(&rooms);
+    }
     log!("READY");
 
     loop {

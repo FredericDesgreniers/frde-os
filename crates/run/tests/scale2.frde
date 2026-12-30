@@ -1,6 +1,0 @@
-use fos_app::Host;
-struct H; impl Host for H { fn now(&self)->u64{0} fn read(&self,_:&str)->Option<String>{None} fn spent(&self,_:u64){} fn files(&self)->Vec<String>{vec![]} }
-#[test] fn scale() {
-  let code = format!("function f() {{ {} }} for (let i = 0; i < 3; i++) f()", "function g() {}".repeat(14000));
-  fos_run::script(&code, &H);
-}

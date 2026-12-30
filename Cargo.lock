@@ -669,6 +669,7 @@ version = "0.1.0"
 dependencies = [
  "fos-effects",
  "fos-harness",
+ "fos-json",
  "fos-link",
  "fos-log",
  "fos-net",

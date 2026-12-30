@@ -40,6 +40,7 @@ pub const CASES: &[Case] = &[
     ("panic", kernel_panic_recovers),
     ("disk-error", failed_flush_recovers),
     ("registers", interrupts_leave_the_registers),
+    ("spaces", nothing_leaves_its_space),
 ];
 /// Machines running at once. Each needs a core and about 700 MB.
 const PARALLEL: usize = 4;
@@ -807,6 +808,15 @@ fn interrupts_leave_the_registers(m: &mut Machine) {
     m.install(&tested());
     m.start();
     m.expect("REGISTERS kept through");
+    m.expect("READY");
+}
+
+/// The kernel starts programs that do what they can't, before it's ready: `space/hostile.frde`.
+fn nothing_leaves_its_space(m: &mut Machine) {
+    m.install(&tested());
+    m.start();
+    m.expect("SPACES held");
+    m.expect("SPACES work");
     m.expect("READY");
 }
 

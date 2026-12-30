@@ -3,6 +3,8 @@
 //!
 //! A program goes on until it stops, by itself or because the processor stopped it, and then `resume` returns. So nothing here
 //! runs while a program does, and what an interrupt of a program does by itself is only `on_stop`.
+#[cfg(feature = "registers")]
+pub mod hostile;
 use crate::{
     asm::{outer, switch, write_cr3, wrmsr, Frame},
     cpu::{self, quiet, uptime, Racy, NO_EXEC, PRESENT, USER, WRITE},
@@ -109,6 +111,8 @@ struct Room {
     tables: Vec<*mut u8>,
     regions: BTreeMap<u64, Region>,
     inner: *mut u8,
+    /// Where the program begins.
+    entry: u64,
     /// Where it goes on.
     at: u64,
     /// What it stopped with last. That is on `inner`.
@@ -143,7 +147,7 @@ fn block(size: usize) -> Layout {
 impl Room {
     fn new() -> Result<Room, No> {
         let mut r = Room {
-            root: 0, tables: vec![], regions: BTreeMap::new(), inner: ptr::null_mut(), at: 0, stop: None, waits: false, own: 0, held: 0, found: vec![], used: 0,
+            root: 0, tables: vec![], regions: BTreeMap::new(), inner: ptr::null_mut(), entry: number(24, 8), at: 0, stop: None, waits: false, own: 0, held: 0, found: vec![], used: 0,
         };
         r.root = r.table()?;
         r.inner = r.take(INNER)?;
@@ -338,7 +342,7 @@ impl Room {
         quiet(|| unsafe {
             let now = NOW.get();
             (*now).until = until;
-            (*now).entry = entry();
+            (*now).entry = self.entry;
             (*now).stack = AREA.0 - 64;
             cpu::stack_for_stops(self.inner as u64 + INNER as u64);
             wrmsr(0xc000_0100, self.own);
@@ -386,9 +390,6 @@ impl Drop for Room {
 /// A number in the program's file.
 fn number(at: usize, size: usize) -> u64 {
     PROGRAM[at..at + size].iter().rev().fold(0, |n, b| n << 8 | *b as u64)
-}
-fn entry() -> u64 {
-    number(24, 8)
 }
 /// What the program is made of, and where that goes.
 fn parts() -> Vec<(u64, Region)> {
