@@ -510,7 +510,6 @@ pub fn spread<T: Send>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
                 let mut w = work.lock().unwrap();
                 if busy {
                     w.busy -= 1;
-                    busy = false;
                 }
                 while w.all.is_empty() {
                     if w.busy == 0 {

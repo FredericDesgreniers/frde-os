@@ -343,7 +343,7 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node,
     let shown = match m.global("view") {
         Some(f) => m.call(&f, &[], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))).and_then(|v| {
             // It's gone over a few times until it's known to be right.
-            m.work(fos_app::size(&v))?;
+            m.work(fos_app::size(&v) / 2 * 3)?;
             Ok(v)
         }),
         None => return Ok(without_a_screen(m)),

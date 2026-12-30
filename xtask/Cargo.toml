@@ -14,7 +14,6 @@ fos-sim.workspace = true
 fos-t3.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
-fos-run.workspace = true
 fos-json.workspace = true
 # The browser viewer: WebSocket handshakes and fast compression.
 lz4_flex = { version = "1", default-features = false, features = ["std"] }

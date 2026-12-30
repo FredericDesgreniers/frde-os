@@ -2021,7 +2021,6 @@ dependencies = [
  "fos-log",
  "fos-net",
  "fos-picture",
- "fos-run",
  "fos-sim",
  "fos-t3",
  "fos-ui",
