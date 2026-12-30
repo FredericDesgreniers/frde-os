@@ -131,6 +131,8 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         if let Some(s) = cx.closures.iter().find(|x| x.0 == c.closures[n].id) {
             let _ = it.sig.set((cx.full_all(s.1), cx.full(s.2)));
         }
+        // What rests on this closure was only for as long as nobody knew what it holds and how it can be called.
+        cx.forget();
         captures[n] = out;
     }
     // Now that it's known what closures are, some things can still turn out wrong.

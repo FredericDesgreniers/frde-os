@@ -159,18 +159,35 @@ impl Rules {
         all
     }
     fn known(&self, a: u32, b: u32) -> bool {
-        self.known_in(a, b, &mut vec![])
-    }
-    /// With those that this is a reason for: nothing is a reason for itself.
-    fn known_in(&self, a: u32, b: u32, on: &mut Vec<u32>) -> bool {
-        if on.contains(&a) {
-            return false;
+        // All that can be a reason, and what each lasts as long as. One can be a reason for many, or lead to itself.
+        let mut all = vec![a];
+        let mut least: Vec<Option<Vec<u32>>> = vec![];
+        while least.len() < all.len() {
+            let n = all[least.len()];
+            let l = self.least(n, self.world_of(n), self.world_of(b));
+            if l.contains(&b) || l.contains(&0) {
+                if n == a {
+                    return true;
+                }
+                least.push(None);
+                continue;
+            }
+            for m in l.iter().flat_map(|n| self.nodes[*n as usize].from.iter().flatten()) {
+                if !all.contains(m) {
+                    all.push(*m);
+                }
+            }
+            least.push(Some(l));
         }
-        let all = self.least(a, self.world_of(a), self.world_of(b));
-        on.push(a);
-        let known = all.contains(&b) || all.contains(&0) || all.iter().any(|n| self.nodes[*n as usize].from.iter().any(|l| l.iter().all(|n| self.known_in(*n, b, on))));
-        on.pop();
-        known
+        // Those that are known, until no more follow from them. Nothing is a reason for itself.
+        loop {
+            let is = |n: &u32| all.iter().position(|m| m == n).is_some_and(|i| least[i].is_none());
+            let Some(i) = (0..all.len()).find(|i| least[*i].as_ref().is_some_and(|l| l.iter().any(|n| self.nodes[*n as usize].from.iter().any(|f| f.iter().all(is))))) else { return false };
+            if i == 0 {
+                return true;
+            }
+            least[i] = None;
+        }
     }
     /// Whoever can't see `a`, which stands for any lifetime, lasts as long as all of them if it lasts as long as one of these.
     fn cover(&self, a: u32, world: u32) -> Vec<u32> {
