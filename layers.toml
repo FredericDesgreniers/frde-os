@@ -165,7 +165,7 @@ uses = [
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "ring", "rustls",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "miniz_oxide", "ring", "rustls",
     "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
 ]
 attacks = [

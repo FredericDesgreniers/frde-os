@@ -288,6 +288,9 @@ impl<'t> Parser<'t> {
         }
         // A file can leave itself out. Then its module is still there, with nothing in it.
         let items = self.items()?;
+        if !self.done() {
+            return self.fail("an item");
+        }
         Ok((keep_all(head), if there { items } else { vec![] }))
     }
     pub fn items(&mut self) -> R<Vec<Item>> {

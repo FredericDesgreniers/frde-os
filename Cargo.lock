@@ -2026,6 +2026,7 @@ dependencies = [
  "fos-ui",
  "fos-web",
  "lz4_flex",
+ "miniz_oxide",
  "ring",
  "rustls",
  "sha1 0.10.7",

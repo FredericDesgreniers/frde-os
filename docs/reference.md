@@ -23,6 +23,9 @@ don't wait for the network. What changes something does: it's done once the mach
 - The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a port of a virtual console
   into the machine (`kernel/src/wire.frde`). The machine's network doesn't lead there.
   When the relay is slow, the machine waits, so nothing is lost on the way.
+- The page and its program go out packed with zstd, or gzip for browsers that don't know it and in the first seconds, while
+  the other is still being made. Without the `zstd` program it's always gzip. Browsers only take zstd over HTTPS or from this computer.
+  The notes are packed too, if the browser can (`permessage-deflate`), and each only says what is new compared to those before.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
@@ -929,7 +932,7 @@ For other apps, the addresses are:
 | | |
 |---|---|
 | `GET t3://threads`, `t3://threads/ID` | The list, and a conversation. With `?after=<cursor>`, only what changed since then, and with `watch`, once something does. |
-| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer. |
+| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer: what is in `PATH` if it ends with a slash, and otherwise what begins like it. |
 | `GET t3://threads/ID/terminal/NAME` | What a terminal shows, with `?after=<cursor>` as above, or `?words=1` for plain text. |
 | `PUT t3://threads/ID/terminal/NAME/open`, `…/write`, `…/close` | `write` needs an `id`, and as `seen` the cursor of what you saw. |
 | `PUT t3://projects` | Add a `folder` as a project. |

@@ -32,7 +32,7 @@ impl Inst {
     pub fn whole(self) -> Option<frde_lives::Whole> {
         match self {
             Inst::Fn(f, _) => Some(frde_lives::Whole::Fn(f)),
-            Inst::Const(c, _) => Some(frde_lives::Whole::Const(c)),
+            Inst::Const(c, _) => Some(frde_lives::Whole::ConstOrStatic(c)),
             Inst::Closure(c, _) | Inst::Plain(c, _) => closure(c).of.map(|o| o.0),
             Inst::Drop(_) | Inst::Call(..) | Inst::Make(..) | Inst::Clone(_) | Inst::Kept(..) => None,
         }
