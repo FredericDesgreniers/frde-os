@@ -12,9 +12,6 @@ pub fn breaks(f: impl FnOnce()) -> bool {
         state != 0
     }
 }
-/// Where in the source.
-#[lang = "place"]
-pub struct Place { pub file: &static str, pub line: u32 }
 /// What went wrong, and where.
 pub struct PanicInfo { pub message: crate::fmt::Arguments, pub file: &static str, pub line: u32 }
 impl PanicInfo {

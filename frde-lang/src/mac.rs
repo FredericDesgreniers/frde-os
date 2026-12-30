@@ -464,12 +464,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
         let (file, line, _) = span.place();
         [text(short(file), span), int(line as u128, span)]
     };
-    // As one thing of its own, which `marks.rs` knows, so that a function is still the same when only its lines moved.
-    let whole_place = || {
-        let fields: Vec<_> = ["file", "line"].iter().zip(place()).map(|(n, v)| (Name { sym: sym(n), ctx: 0, span }, &*keep(v))).collect();
-        Expr { kind: ExprKind::Ref(false, expr(ExprKind::Struct(std_plain(&["panic", "Place"], span), keep_all(fields), None), span)), span }
-    };
-    let panic = |message: Expr| call(&["rt", "panic_at"], vec![message, whole_place()], span);
+    let panic = |message: Expr| call(&["rt", "panic_at"], [vec![message], place().to_vec()].concat(), span);
     let not = |c: Expr| expr(ExprKind::Not(expr(ExprKind::Paren(keep(c)), span)), span);
     let when = |c: L<Expr>, then: Expr| Expr { kind: ExprKind::If(c, keep(Block { stmts: keep_all(vec![Stmt::Expr(keep(then), true)]), last: None, items: &[], span, end: span }), None), span };
     // What is only used in there goes away before what is around it goes on.
@@ -550,7 +545,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                     Some(m) => Expr { kind: ExprKind::Call(std_path(&["option", "Option", "Some"], span), keep_all(vec![m])), span },
                     None => *std_path(&["option", "Option", "None"], span),
                 });
-                given.push(whole_place());
+                given.extend(place());
                 let refer = |e: Expr| Expr { kind: ExprKind::Ref(false, keep(e)), span };
                 let arm = Arm { pat: keep(Pat { kind: PatKind::Tuple(keep_all(vec![bind("left"), bind("right")])), span }), guard: None, body: keep(when(c, call(&["rt", "assert_failed"], given, span))) };
                 alone(Expr { kind: ExprKind::Match(expr(ExprKind::Tuple(keep_all(vec![refer(a), refer(b)])), span), keep_all(vec![arm])), span })

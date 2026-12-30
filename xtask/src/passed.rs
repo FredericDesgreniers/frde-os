@@ -1,6 +1,6 @@
 //! What has passed, so that the same thing isn't tried again, and whose turn it is
 //! when many agents want to use the whole computer.
-use crate::{land::git, vm::root};
+use crate::{land::git, marks::apart, vm::root};
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, TryLockError},
@@ -15,11 +15,6 @@ pub fn hash(files: &[&Path]) -> String {
     hash_with(files, "")
 }
 
-/// The same for one file that was read already.
-pub fn hash_of(file: &[u8]) -> String {
-    hex(&Sha1::digest(Sha1::digest(file)))
-}
-
 /// The same, with something that isn't in a file.
 pub fn hash_with(files: &[&Path], text: &str) -> String {
     let mut all = Sha1::new();
@@ -31,7 +26,7 @@ pub fn hash_with(files: &[&Path], text: &str) -> String {
     hex(&all.finalize())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -45,8 +40,8 @@ pub fn built(program: &Path) -> (String, String) {
     let whole = hash(&[&to]);
     // The build id is a hash of everything, also of what is left out here.
     let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).arg(&to).output();
-    // What isn't a program has only itself.
-    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { whole.clone() };
+    // What frde-lang made has nothing to strip but its list of functions. What isn't a program has only itself.
+    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { hex(&Sha1::digest(apart(&fs::read(&to).unwrap()).0)) };
     fs::remove_file(&to).unwrap();
     (whole, code)
 }
@@ -56,14 +51,11 @@ pub fn ours() -> String {
     built("/proc/self/exe".as_ref()).1
 }
 
-/// Whether everything is tried again, whatever has passed, to see that nothing was skipped that fails.
-pub fn all() -> bool {
-    ALL.load(Relaxed)
-}
+/// Whether everything is tried again, whatever has passed, to see that nothing is skipped that fails.
 pub static ALL: AtomicBool = AtomicBool::new(false);
 
 /// What passed, each with the hash of all that decides whether it does.
-pub struct Passed(PathBuf);
+pub struct Passed(pub PathBuf);
 impl Passed {
     #[cfg(test)]
     pub fn at(folder: PathBuf) -> Passed {
@@ -77,7 +69,7 @@ impl Passed {
         Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
     }
     pub fn has(&self, name: &str, hash: &str) -> bool {
-        !all() && self.file(name, hash).is_file()
+        !ALL.load(Relaxed) && self.file(name, hash).is_file()
     }
     pub fn add(&self, name: &str, hash: &str) {
         fs::create_dir_all(&self.0).unwrap();
@@ -86,9 +78,6 @@ impl Passed {
     /// It runs again. If it fails now, an earlier pass of the same thing says nothing either.
     pub fn remove(&self, name: &str, hash: &str) {
         let _ = fs::remove_file(self.file(name, hash));
-    }
-    pub fn folder(&self) -> &Path {
-        &self.0
     }
     fn file(&self, name: &str, hash: &str) -> PathBuf {
         self.0.join(format!("{name}-{hash}"))

@@ -103,7 +103,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
             .current_dir(copy.join("frde-lang"))
             .args(words.split_whitespace())
             .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
-            // Not what is a copy, and not what counts its own steps.
+            // Not in a copy without rules, and not where steps are counted.
             .args((only.is_none() && !measures_time(file)).then_some("--marks"))
             .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
         fs::rename(&made, &path).map_err(|e| e.to_string())?;

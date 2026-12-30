@@ -53,6 +53,8 @@ pub enum Need {
     Fail(bool),
     /// Four bytes, to the mark that says that this function was entered.
     Mark,
+    /// Four bytes: the line that a panic tells.
+    Line,
 }
 #[derive(Default)]
 pub struct Asm {

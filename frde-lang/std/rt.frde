@@ -1,35 +1,33 @@
 //! What the compiler calls, and what holds a program up on Linux if it doesn't bring its own.
-use crate::{fmt, panic::{PanicInfo, Place}, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::Gate};
+use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::Gate};
 extern "frde" { fn the_panic(i: &PanicInfo) -> !; }
 #[cold]
-pub fn panic_at(a: fmt::Arguments, at: &static Place) -> ! { stop(a, at.file, at.line) }
-#[cold]
-fn stop(a: fmt::Arguments, file: &static str, line: u32) -> ! { unsafe { the_panic(&PanicInfo { message: a, file, line }) } }
+pub fn panic_at(a: fmt::Arguments, file: &static str, line: u32) -> ! { unsafe { the_panic(&PanicInfo { message: a, file, line }) } }
 #[cold]
 #[inline(never)]
-pub fn assert_failed<A: fmt::Debug + ?Sized, B: fmt::Debug + ?Sized>(op: &str, l: &A, r: &B, why: Option<fmt::Arguments>, at: &static Place) -> ! { not_so(op, &l, &r, why, at) }
+pub fn assert_failed<A: fmt::Debug + ?Sized, B: fmt::Debug + ?Sized>(op: &str, l: &A, r: &B, why: Option<fmt::Arguments>, file: &static str, line: u32) -> ! { not_so(op, &l, &r, why, file, line) }
 #[cold]
-fn not_so(op: &str, l: &dyn fmt::Debug, r: &dyn fmt::Debug, why: Option<fmt::Arguments>, at: &static Place) -> ! {
-    match why { Some(w) => panic_at(format_args!("assertion `left {op} right` failed: {w}\n  left: {l:?}\n right: {r:?}"), at), None => panic_at(format_args!("assertion `left {op} right` failed\n  left: {l:?}\n right: {r:?}"), at) }
+fn not_so(op: &str, l: &dyn fmt::Debug, r: &dyn fmt::Debug, why: Option<fmt::Arguments>, file: &static str, line: u32) -> ! {
+    match why { Some(w) => panic_at(format_args!("assertion `left {op} right` failed: {w}\n  left: {l:?}\n right: {r:?}"), file, line), None => panic_at(format_args!("assertion `left {op} right` failed\n  left: {l:?}\n right: {r:?}"), file, line) }
 }
 /// Every check that the compiler adds ends here. `what` says which one.
 #[lang = "check_failed"]
 #[cold]
 fn check_failed(what: u32, a: u64, b: u64, file: &static str, line: u32) -> ! {
     match what {
-        0 => stop(format_args!("index out of bounds: the len is {b} but the index is {a}"), file, line),
-        1 => stop(format_args!("attempt to add with overflow"), file, line),
-        2 => stop(format_args!("attempt to subtract with overflow"), file, line),
-        3 => stop(format_args!("attempt to multiply with overflow"), file, line),
-        4 => stop(format_args!("attempt to divide by zero"), file, line),
-        5 => stop(format_args!("attempt to calculate the remainder with a divisor of zero"), file, line),
-        6 => stop(format_args!("attempt to divide with overflow"), file, line),
-        7 => stop(format_args!("attempt to shift with overflow"), file, line),
-        8 => stop(format_args!("attempt to negate with overflow"), file, line),
-        9 => stop(format_args!("a requirement of this function was not met"), file, line),
-        10 => stop(format_args!("this function broke its promise"), file, line),
-        12 => stop(format_args!("the compiler showed something that isn't so"), file, line),
-        _ => stop(format_args!("a loop broke its invariant"), file, line),
+        0 => panic_at(format_args!("index out of bounds: the len is {b} but the index is {a}"), file, line),
+        1 => panic_at(format_args!("attempt to add with overflow"), file, line),
+        2 => panic_at(format_args!("attempt to subtract with overflow"), file, line),
+        3 => panic_at(format_args!("attempt to multiply with overflow"), file, line),
+        4 => panic_at(format_args!("attempt to divide by zero"), file, line),
+        5 => panic_at(format_args!("attempt to calculate the remainder with a divisor of zero"), file, line),
+        6 => panic_at(format_args!("attempt to divide with overflow"), file, line),
+        7 => panic_at(format_args!("attempt to shift with overflow"), file, line),
+        8 => panic_at(format_args!("attempt to negate with overflow"), file, line),
+        9 => panic_at(format_args!("a requirement of this function was not met"), file, line),
+        10 => panic_at(format_args!("this function broke its promise"), file, line),
+        12 => panic_at(format_args!("the compiler showed something that isn't so"), file, line),
+        _ => panic_at(format_args!("a loop broke its invariant"), file, line),
     }
 }
 
@@ -420,26 +418,20 @@ unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall
 
 // ---- Tests ----
 
-// One byte for each function, which it sets when it's entered, if this was compiled with `--marks`.
-#[cfg(not(target_os = "node"))]
-extern "C" { static mut frde_marks: [u8; 0]; static frde_marks_end: [u8; 0]; }
-/// From here on, the marks of this process are in a file of this name, together with those it has already. That file is
-/// the memory itself, so they are all there however this ends, also those of other threads.
-#[cfg(not(target_os = "node"))]
-fn keep_marks(folder: &str, name: &str) {
-    let to = crate::format!("{folder}/{name}\0");
-    // SAFETY: the marks are whole pages that nothing else is in, and nobody holds on to them.
+/// From here on, the marks of this process are in this file, with those that it has already. The file is the memory itself,
+/// so they are all there however this ends, also those of other threads. `link.rs` says where that memory is.
+fn keep_marks(file: &str) {
+    const HERE: u64 = 0x1000_0000;
+    // SAFETY: only the marks are there, and nobody holds on to them.
     unsafe {
-        let at = &raw mut frde_marks as usize as u64;
-        let n = (&raw const frde_marks_end as usize as u64) - at;
-        let f = x86_syscall(2, to.as_ptr() as usize as u64, 0x242, 0o644, 0, 0, 0) as u64;
-        // Without them, nobody may think that nothing was entered.
-        if n == 0 || x86_syscall(1, f, at, n, 0, 0, 0) != n as i64 || x86_syscall(9, at, n, 3, 0x11, f, 0) != at as i64 { crate::println!("the marks of {name} can't be kept"); exit(1) }
+        let f = x86_syscall(2, file.as_ptr() as usize as u64, 0x242, 0o644, 0, 0, 0) as u64;
+        // Linux stops where the marks do.
+        let n = x86_syscall(1, f, HERE, 1 << 24, 0, 0, 0);
+        // Nobody may think that nothing was entered.
+        if n <= 0 || x86_syscall(9, HERE, n as u64, 3, 0x11, f, 0) != HERE as i64 { crate::println!("{file} can't keep the marks"); exit(1) }
         x86_syscall(3, f, 0, 0, 0, 0, 0);
     }
 }
-#[cfg(target_os = "node")]
-fn keep_marks(_: &str, _: &str) {}
 
 #[repr(C)]
 pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
@@ -456,9 +448,9 @@ fn run_tests() {
     let mut names = crate::vec::Vec::new();
     let mut n = 1;
     let mut together = 16;
-    let (mut list, mut exact) = (false, false);
+    let (mut list, mut exact, mut folder) = (false, false, None);
     while let Some(a) = arg(n) {
-        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--") => {} _ => names.push(a) }
+        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--marks=") => folder = Some(&a[8..]), a if a.starts_with("--") => {} _ => names.push(a) }
         n += 1;
     }
     let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();
@@ -468,20 +460,15 @@ fn run_tests() {
         for t in rest { crate::println!("{}: test", t.name); }
         return;
     }
-    #[cfg(not(target_os = "node"))]
-    let marks = crate::env::var("FRDE_MARKS").ok();
-    #[cfg(target_os = "node")]
-    let marks: Option<String> = None;
-    if let Some(m) = &marks { keep_marks(m, "the runner"); }
+    // `--marks=folder` keeps which functions were entered, by us and by each test. The compiler has to be asked for that too.
+    let marks = |name: &str| if let Some(m) = folder { keep_marks(&crate::format!("{m}/{name}\0")) };
+    marks("the runner");
     loop {
         if running.len() < together {
             if let Some(t) = rest.next() {
                 let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
                 // It ends with whoever started it, and after five minutes.
-                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); }
-                    if let Some(m) = &marks { keep_marks(m, t.name); }
-                    (t.f)(); exit(0)
-                }
+                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } marks(t.name); (t.f)(); exit(0) }
                 running.push((p, t));
                 continue;
             }
@@ -493,8 +480,8 @@ fn run_tests() {
         let t = running.swap_remove(i).1;
         if (state != 0) == t.fails {
             good += 1;
-            // Only what is over and was right has this name. A panic that is wanted can come from anywhere, so that says nothing.
-            if let (Some(m), false) = (&marks, t.fails) { let _ = crate::fs::rename(crate::format!("{m}/{}", t.name), crate::format!("{m}/{}.ok", t.name)); }
+            // Only what is over and was right has this name. A panic that is wanted could come from anywhere.
+            if let (Some(m), false) = (folder, t.fails) { let _ = crate::fs::rename(crate::format!("{m}/{}", t.name), crate::format!("{m}/{}.ok", t.name)); }
         } else {
             bad += 1;
             crate::println!("{} {}", t.name, if state & 127 != 0 { crate::format!("was ended by signal {}", state & 127) } else { "failed".into() });

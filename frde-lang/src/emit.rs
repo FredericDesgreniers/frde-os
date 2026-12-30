@@ -105,11 +105,8 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     e.a.labels = vec![0; f.blocks.len()];
     if crate::marks::ON.load(std::sync::atomic::Ordering::Relaxed) {
         // One byte is set to 1. That changes no register and no flag, so all that follows stays as it is.
-        e.a.b(0xc6);
-        e.a.b(5);
-        e.a.needs.push((e.a.code.len() as u32, Need::Mark));
-        e.a.d(0);
-        e.a.b(1);
+        e.a.code.extend([0xc6, 5, 0, 0, 0, 0, 1]);
+        e.a.needs.push((2, Need::Mark));
     }
     let thunk = if f.abi == Abi::Interrupt { e.interrupt(me) } else { None };
     for r in e.saved.clone() {
@@ -1473,8 +1470,9 @@ impl Emit<'_> {
             let m = self.spill(self.p.spills + k as u32);
             if *r >= X { self.a.sse_mem(0x11, 8, *r, m) } else { self.a.store(8, m, *r) }
         }
+        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if crate::marks::panics(g)));
         // First what goes on the stack, while everything is still where it was.
-        for (a, l) in c.args.iter().zip(&places) {
+        for (k, (a, l)) in c.args.iter().zip(&places).enumerate() {
             if let Loc::S(s) = l {
                 let m = M::frame(*s as i32 * 8);
                 if self.t(*a).is_float() {
@@ -1482,6 +1480,9 @@ impl Emit<'_> {
                     self.a.sse_mem(0x11, 8, r, m);
                 } else if let Some(n) = self.small(*a) {
                     self.a.store_int(8, m, n);
+                    if line.is_some() && k + 1 == places.len() {
+                        self.line();
+                    }
                 } else {
                     let r = self.reg(*a, S1);
                     self.a.store(8, m, r);
@@ -1493,7 +1494,12 @@ impl Emit<'_> {
         let small: Vec<(R, u64)> = c.args.iter().zip(&places).filter(|x| c.abi != Abi::Own && self.wide(*x.0) < 4).filter_map(|(a, l)| if let Loc::R(r) = l { Some((*r, self.wide(*a))) } else { None }).collect();
         match c.to {
             Callee::Global(g) => {
+                let last = moves.pop_if(|_| line.is_some() && matches!(places.last(), Some(Loc::R(_))));
                 self.moves(moves);
+                if let (Some((Loc::R(r), ..)), Some(n)) = (last, line) {
+                    self.a.set(r, n as i64);
+                    self.line();
+                }
                 for (r, n) in small {
                     self.a.extend(false, n, 4, r, r);
                 }
@@ -1520,6 +1526,10 @@ impl Emit<'_> {
             let m = self.spill(self.p.spills + k as u32);
             if *r >= X { self.a.sse_mem(0x10, 8, *r, m) } else { self.a.load(8, *r, m) }
         }
+    }
+    /// What was written last is the line that a panic tells.
+    fn line(&mut self) {
+        self.a.needs.push((self.a.code.len() as u32 - 4, Need::Line));
     }
     fn special(&mut self, v: V, x: X86, l: u32) {
         let l = self.f.lists[l as usize].clone();

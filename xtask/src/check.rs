@@ -1,9 +1,7 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, lang,
-    marks::{Marked, Test},
-    names,
-    passed::{all, built, each, hash, hash_of, turn, Passed, Turn},
+    e2e, lang, marks, names,
+    passed::{built, each, hash, turn, Passed, Turn, ALL},
     rules,
     vm::root,
 };
@@ -13,6 +11,7 @@ use std::{
     fs,
     path::Path,
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
     time::Instant,
 };
@@ -256,23 +255,32 @@ fn fast_cores() -> Option<String> {
 const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
 
 /// Run the test programs whose code hasn't passed exactly as it is now, in any checkout, and
-/// those that can end differently. `turn` waits until we may use the whole computer.
-fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
+/// those that can end differently. With `every`, all of their tests run, and otherwise only those that
+/// enter something that changed. `turn` waits until we may use the whole computer.
+pub fn test(programs: &[Program], passed: &Passed, every: bool, turn: &dyn Fn() -> Option<Turn>) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
     built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.frde")).unwrap_or(SLOWEST.len()));
     let turn = turn();
     let start = Instant::now();
     let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
-    // How many tests ran, and whether they passed.
+    let ran = AtomicUsize::new(0);
     let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file, p.path.as_ref());
+        // Of which some tests were skipped. That isn't enough if every one has to run.
+        let part = format!("{name}-in-part");
         // Only now, because it can fail for someone else while we wait for our turn.
-        if remember && passed.has(&name, code) {
-            return (0, true);
+        if remember && (passed.has(&name, code) || !every && passed.has(&part, code)) {
+            return None;
         }
         // Also when someone stops us, an earlier pass says nothing any more.
-        passed.remove(&name, code);
+        [&name, &part].iter().for_each(|n| passed.remove(n, code));
+        let tests = not_ignored(&p.path);
+        let all = tests.len();
+        // What is there now can be another one than `before`, and then nothing is remembered below.
+        let marked = fs::read(&p.path).ok().filter(|_| remember).and_then(|b| marks::Run::new(passed, &p.file, &b, tests, every));
+        let some = marked.as_ref().map_or(all, marks::Run::count);
+        ran.fetch_add(some, Relaxed);
         let mut run = match fast_cores().filter(|_| measures_time(&p.file)) {
             Some(cores) => {
                 let mut run = nice("taskset");
@@ -281,57 +289,33 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             }
             None => nice(&p.path),
         };
-        let mut tests: Vec<String> = not_ignored(&p.path).into_iter().collect();
-        // Only what is surely the program that has this hash.
-        let marked = fs::read(&p.path).ok().filter(|b| remember && hash_of(b) == *before).and_then(|b| Marked::read(&b));
-        let marks = root().join("target/marks").join(format!("{}-{name}", std::process::id()));
-        let test = |t: &str| Test::at(passed.folder(), &p.file, t);
-        let mut known = BTreeSet::new();
-        if let Some(now) = &marked {
-            known = tests.iter().filter(|t| test(t).passed(now)).cloned().collect();
-            if !all() {
-                tests.retain(|t| !known.contains(t));
-            }
-            tests.iter().for_each(|t| test(t).forget(now));
-            fs::create_dir_all(&marks).unwrap();
-            run.arg("--exact").args(&tests).env("FRDE_MARKS", &marks);
+        run.env("FAR", lang::far()).args(marked.iter().flat_map(marks::Run::words));
+        // Without any names, all would run.
+        if marked.is_some() && some == 0 {
+            run = Command::new("true");
         }
-        run.env("FAR", lang::far()).arg("--quiet").current_dir(root().join(&p.folder));
-        // Without any names, all of them would run.
-        let out = (marked.is_none() || !tests.is_empty()).then(|| run.output().expect("run a test program"));
-        // Someone may have built another one while we waited or ran, and then it's not known which one passed.
+        let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         let same = hash(&[p.path.as_ref()]) == *before;
-        if let Some(now) = marked.as_ref().filter(|_| same) {
-            let of = |t: &str| fs::read(marks.join(t)).unwrap_or_default();
-            let runner = of("the runner");
-            for t in &tests {
-                let its = of(&format!("{t}.ok"));
-                if !its.is_empty() {
-                    test(t).add(now, [&its, &runner]);
-                } else if known.contains(t) {
-                    println!("{t} in {} would have been skipped, because all that it enters is as it was when it passed. If it's among those that failed, the marks don't see everything.", p.file);
-                }
-            }
-        }
-        let _ = fs::remove_dir_all(&marks);
-        if let Some(out) = out.filter(|o| !o.status.success()) {
+        marked.filter(|_| same).into_iter().flat_map(marks::Run::over).for_each(|wrong| println!("{wrong}"));
+        if !out.status.success() {
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-            return (tests.len(), false);
+            return Some(false);
         }
         if !same {
+            // Someone built another one while we waited or ran, so it's not known which one passed.
             println!("FAILED {}: it was built again during the checks. Try again.", p.file);
-            return (tests.len(), false);
+            return Some(false);
         }
         if remember {
-            passed.add(&name, code);
+            passed.add(if some == all { &name } else { &part }, code);
         }
-        (tests.len(), true)
+        Some(true)
     };
-    let done = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
-    let ok = done.iter().all(|d| d.1);
+    let all = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
+    let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
-        let (ran, tests) = (done.iter().map(|d| d.0).sum::<usize>(), programs.iter().map(|p| not_ignored(&p.path).len()).sum::<usize>());
-        println!("ok     tests ({ran} ran, {} would do the same as when they passed, {} s)", tests - ran, start.elapsed().as_secs());
+        let (ran, tests) = (ran.into_inner(), programs.iter().map(|p| not_ignored(&p.path).len()).sum::<usize>());
+        println!("ok     tests ({ran} ran, {} were skipped because they would do the same as when they passed, {} s)", tests - ran, start.elapsed().as_secs());
     }
     ok
 }
@@ -483,7 +467,8 @@ pub fn run(landing: bool) {
         });
         let programs = programs();
         let tests = match &programs {
-            Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
+            // Whether a landing may skip tests too is for the owner to decide. Until then, each one shows whether that would have been right.
+            Ok(all) => test(all, &Passed::shared(), landing || ALL.load(Relaxed), &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -609,7 +594,7 @@ mod tests {
             let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
                 let before = runs();
-                let ok = test(&all, &passed, &|| {
+                let ok = test(&all, &passed, false, &|| {
                     meanwhile();
                     None
                 });

@@ -350,7 +350,7 @@ langs! {
     t_into_iterator Trait "into_iterator"; t_sized Trait "sized"; t_eq Trait "eq"; t_ord Trait "partial_ord"; t_from Trait "from";
     t_neg Trait "neg"; t_not Trait "not"; t_send Trait "send"; t_sync Trait "sync"; t_unpin Trait "unpin";
     a_box Adt "box"; a_option Adt "option"; a_result Adt "result"; a_range Adt "range"; a_range_from Adt "range_from"; a_range_to Adt "range_to";
-    a_range_full Adt "range_full"; a_range_incl Adt "range_inclusive"; a_range_to_incl Adt "range_to_inclusive"; a_arguments Adt "arguments"; a_arg Adt "argument"; a_place Adt "place"; a_piece Adt "piece";
+    a_range_full Adt "range_full"; a_range_incl Adt "range_inclusive"; a_range_to_incl Adt "range_to_inclusive"; a_arguments Adt "arguments"; a_arg Adt "argument"; a_piece Adt "piece";
     f_box_free Fn "box_free";
 }
 pub fn op_trait(op: ast::BinOp, assign: bool) -> u32 {
