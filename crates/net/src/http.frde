@@ -1,4 +1,3 @@
-//! URLs, HTTP messages, and turning web pages into text an agent can read.
 use crate::unpack::Content;
 use alloc::{
     format,
