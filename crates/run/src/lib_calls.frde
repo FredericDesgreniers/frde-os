@@ -1190,6 +1190,8 @@ impl Read<'_, '_> {
             Opened::List(mut from) => {
                 let mut out = Vec::new();
                 while let Some(v) = from.next()? {
+                    let counted = self.to.hold(size_of::<Value>());
+                    self.within(counted)?;
                     out.push(self.value(v)?);
                 }
                 self.to.array(out)

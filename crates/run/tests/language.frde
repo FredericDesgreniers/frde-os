@@ -954,9 +954,12 @@ fn nothing_fills_the_memory() {
         fn spent(&self, _: u64) {}
         fn more(&self, _: u64) -> bool { true }
     }
-    let host = Patient(Outside(format!("[{}0]", "{\"a\":0},".repeat((8 << 20) / 8 - 1))));
-    let most = used(|| assert!(App::start("function make() { JSON.parse(read('x')); return 1 } let a = make(); function view() { return [] }", &Value::Null, &host).is_err_and(|e| e.contains("more memory than is free"))));
-    assert!(most < 230, "{most} MB");
+    let names: String = (0..1_000_000).map(|n| format!("\"n{n}\":0,")).collect();
+    for json in [format!("[{}0]", "{\"a\":0},".repeat((8 << 20) / 8 - 1)), format!("[{}0]", "0,".repeat(12 << 20)), format!("{{{names}\"z\":0}}")] {
+        let host = Patient(Outside(json));
+        let most = used(|| assert!(App::start("function make() { JSON.parse(read('x')); return 1 } let a = make(); function view() { return [] }", &Value::Null, &host).is_err_and(|e| e.contains("more memory than is free"))));
+        assert!(most < 230, "{most} MB for {}", &host.0.0[..20]);
+    }
     let nested = format!("let a = {}1{}; function view() {{ return [] }}", "`${".repeat(100), "}`".repeat(100));
     for code in [of(";"), of("a,"), of("a=1;"), of("`${1}`;"), of("a.b;")] {
         let used = used(|| assert!(App::start(&code, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much code"))));

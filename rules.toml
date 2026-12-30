@@ -1862,6 +1862,13 @@ without = "self.to.charge(0)"
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
+rule = "Each value in a list of JSON is counted before the next is read"
+file = "crates/run/src/lib_calls.frde"
+code = "self.to.hold(size_of::<Value>())"
+without = "self.to.hold(0)"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
+
+[[rule]]
 rule = "Code of an app can't take more memory than there is"
 file = "crates/run/src/parse.frde"
 code = "take(MEMORY_PER_TOKEN, line)"
