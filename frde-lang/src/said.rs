@@ -306,6 +306,17 @@ pub fn before(o: Of) -> Option<Reach> {
     let zero = Reach { u: (0, 0), s: (0, 0), slow: false };
     Some(RAN.lock().unwrap().as_ref().and_then(|l| l.get(&o.n()).copied()).map_or(zero, |s| s.join(zero)))
 }
+/// How many names there are.
+pub fn said() -> u32 {
+    ALL.len()
+}
+/// What it stands for: between two numbers, or a field of a type.
+pub fn stands_for(o: Of) -> Result<(i64, i64), (Ty, u32, u32)> {
+    match *ALL.get(o.n() - 1) {
+        Said::Between(lo, hi) => Ok((lo, hi)),
+        Said::Field(t, v, i) => Err((t, v, i)),
+    }
+}
 pub fn name(o: Of) -> String {
     match *ALL.get(o.n() - 1) {
         Said::Between(lo, hi) => format!("{lo} to {hi}"),

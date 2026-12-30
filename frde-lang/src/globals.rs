@@ -1,7 +1,7 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
 pub use crate::ir::Blob;
 use frde_lives::Whole;
-use crate::{ast, defs::*, ir::Gid, mir, mono::*, opt::{Help, Means}, ty::{Kind, mk}, util::*};
+use crate::{ast, defs::*, ir::{Does, Func, Gid}, mir, mono::*, opt::{Help, Means}, ty::{Kind, mk}, util::*};
 use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -20,6 +20,10 @@ pub fn global(g: Global) -> Gid {
 }
 pub fn get(g: Gid) -> Global {
     *ALL.get(g)
+}
+/// How many there are.
+pub fn globals() -> u32 {
+    ALL.len()
 }
 pub fn code(i: Inst) -> Gid {
     if let Inst::Fn(f, args) = i {
@@ -120,10 +124,31 @@ pub fn lang_fn(n: &str) -> u32 {
     }
 }
 
-/// What `fast` has to know of the program around a function.
+/// What a function that is made hears of another one.
+#[derive(Clone, Copy)]
+pub struct Near {
+    pub once: bool,
+    pub means: Means,
+    /// If it was made before.
+    pub does: Option<Does>,
+    /// The same, but only if what it's made of matters.
+    pub done: Option<&'static Func>,
+}
+/// What this is besides its code.
+pub fn means(g: Gid) -> Means {
+    static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
+    let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(lang_fn));
+    match get(g) {
+        Global::Code(Inst::Fn(f, _)) if f == assume => Means::Assume,
+        Global::Code(Inst::Fn(f, _)) if f == old => Means::Old,
+        Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.role == ast::Role::Door => Means::Door(crate::lower::lowered(i)),
+        _ => Means::Other,
+    }
+}
+/// What `fast` has to know of the program around a function: all of it is here, so that `keep` can look whether anything changed.
+#[derive(Default)]
 pub struct World<'a> {
-    pub once: &'a dyn std::ops::Fn(Gid) -> bool,
-    pub done: &'a dyn std::ops::Fn(Gid) -> Option<&'static crate::ir::Func>,
+    pub near: Map<Gid, Near>,
     pub facts: Option<&'a dyn crate::opt::Facts>,
 }
 impl crate::opt::World for World<'_> {
@@ -131,23 +156,19 @@ impl crate::opt::World for World<'_> {
         if let Global::Data(b) = get(g) { Some(b) } else { None }
     }
     fn means(&self, g: Gid) -> Means {
-        static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
-        let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(lang_fn));
-        match get(g) {
-            Global::Code(Inst::Fn(f, _)) if f == assume => Means::Assume,
-            Global::Code(Inst::Fn(f, _)) if f == old => Means::Old,
-            Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.role == ast::Role::Door => Means::Door(crate::lower::lowered(i)),
-            _ => Means::Other,
-        }
+        self.near.get(&g).map_or(Means::Other, |n| n.means)
     }
     fn helper(&self, h: Help) -> Gid {
         code(Inst::Fn(lang_fn(match h { Help::Move => "mem_move", Help::Fill => "mem_fill", Help::Compare => "mem_compare" }), &[]))
     }
     fn once(&self, g: Gid) -> bool {
-        (self.once)(g)
+        self.near.get(&g).is_some_and(|n| n.once)
     }
-    fn done(&self, g: Gid) -> Option<&'static crate::ir::Func> {
-        (self.done)(g)
+    fn done(&self, g: Gid) -> Option<&'static Func> {
+        self.near.get(&g).and_then(|n| n.done)
+    }
+    fn does(&self, g: Gid) -> Option<Does> {
+        self.near.get(&g).and_then(|n| n.does)
     }
     fn facts(&self) -> Option<&dyn crate::opt::Facts> {
         self.facts

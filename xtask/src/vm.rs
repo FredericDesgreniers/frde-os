@@ -55,14 +55,14 @@ pub fn machine() -> String {
     hash_with(&[FIRMWARE.as_ref(), FIRMWARE_VARS.as_ref()], &String::from_utf8_lossy(&version.stdout))
 }
 
-/// The kernel, with the extensions in this list, or else those that everyone gets.
-pub fn build(edition: Option<&str>) -> PathBuf {
+/// The kernel, with the extensions in this list, or else those that everyone gets. `quick` is for trying something.
+pub fn build(edition: Option<&str>, quick: bool) -> PathBuf {
     let file = edition.map_or(root().join("extensions/computer.frde"), PathBuf::from);
     let file = file.canonicalize().unwrap_or_else(|e| {
         eprintln!("{}: {e}", file.display());
         std::process::exit(2);
     });
-    lang::kernel(&file, false).unwrap_or_else(|e| panic!("{e}"))
+    lang::kernel(&file, false, quick).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// The world outside the machine. It outlives power cuts, as the real one would.

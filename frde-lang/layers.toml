@@ -25,7 +25,8 @@ uses = ["frde-base", "frde-ir"]
 uses = ["frde-base", "frde-form"]
 attacks = ["frde-lang/r.sh"]
 
-# All that isn't a layer of its own yet. Its attacks are programs that are wrong.
+# All that isn't a layer of its own yet. Its attacks are programs that are wrong, and
+# functions kept from the last time that are damaged.
 [frde-lang]
 uses = ["frde-base", "frde-ir", "frde-fast", "frde-form", "frde-lives", "frde-fast/doubt", "frde-fast/sound"]
-attacks = ["frde-lang/w.sh", "frde-lang/p.sh"]
+attacks = ["frde-lang/w.sh", "frde-lang/p.sh", "frde-lang/i.sh"]
