@@ -14,8 +14,8 @@ fn me(owner: Owner) -> Option<Ty> {
     if let Owner::Impl(i) = owner { Some(lives::impl_in(i).ty) } else { None }
 }
 fn contract(g: &Generics, b: &Bounds, exist: Vec<Ty>) -> Contract {
-    let bounds = Bounds { types: b.types, lives: b.lives.clone(), preds: b.preds.clone(), outlives: b.outlives.clone(), numbers: numbers(g) };
-    Contract { names: g.identity(), bounds, exist }
+    let bounds = Bounds { type_count: b.type_count, lives: b.lives.clone(), preds: b.preds.clone(), outlives: b.outlives.clone(), const_params: numbers(g) };
+    Contract { type_params: g.identity(), bounds, must_exist: exist }
 }
 /// Which of the types are really numbers.
 fn numbers(g: &Generics) -> Vec<u32> {
@@ -24,45 +24,45 @@ fn numbers(g: &Generics) -> Vec<u32> {
 fn func_of(f: u32) -> Func {
     if let Some((a, v)) = as_ctor(f) {
         let it = adt(a);
-        return Func { contract: contract(&it.generics, lives::adt_bounds(a), vec![]), span: it.name.span, params: list(&lives::field_types(a)[v as usize]), ret: lives::adt_me(a), me: None, hides: vec![] };
+        return Func { contract: contract(&it.generics, lives::adt_bounds(a), vec![]), span: it.name.span, params: list(&lives::field_types(a)[v as usize]), ret: lives::adt_me(a), self_ty: None, impl_traits: vec![] };
     }
     let (it, s) = (func(f), lives::sig(f));
     let exist = s.params.iter().chain([&s.ret]).copied().chain(head(it.owner)).collect();
     let mut c = contract(&sig(f).generics, &s.bounds, exist);
     // What is said of an `impl Trait` is kept with that.
     c.bounds.outlives.retain(|o| !matches!(*o.0, Kind::Opaque(..)));
-    let hides = s.opaque.iter().zip(&s.held).enumerate().map(|(n, (preds, held))| {
+    let impl_traits = s.opaque.iter().zip(&s.held).enumerate().map(|(n, (preds, held))| {
         // What it can hold is what it's generic over, seen from outside.
         let own = |t: Ty| t.fold(&mut |t| match *t {
             Kind::Param(i, name) if i >= FIRST_LIFE_PARAM && i != u32::MAX => held.iter().position(|h| *h == t).map(|k| mk(Kind::Param(FIRST_LIFE_PARAM + k as u32, name))),
             _ => (!t.has(PARAM)).then_some(t),
         });
-        Hides {
+        ReturnedImplTrait {
             preds: preds.iter().map(|p| p.with_parts(&p.parts().into_iter().map(own).collect::<Vec<_>>())).collect(),
-            holds: held.clone(),
-            lasts: s.bounds.outlives.iter().filter(|o| matches!(*o.0, Kind::Opaque(g, k, _) if g == f && k as usize == n)).map(|o| own(o.1)).collect(),
+            may_hold: held.clone(),
+            outlives: s.bounds.outlives.iter().filter(|o| matches!(*o.0, Kind::Opaque(g, k, _) if g == f && k as usize == n)).map(|o| own(o.1)).collect(),
         }
     }).collect();
-    Func { contract: c, span: it.name.span, params: s.params, ret: s.ret, me: me(it.owner), hides }
+    Func { contract: c, span: it.name.span, params: s.params, ret: s.ret, self_ty: me(it.owner), impl_traits }
 }
 fn const_of(c: u32) -> frde_lives::Const {
     let it = konst(c);
-    frde_lives::Const { contract: contract(&it.generics, lives::const_bounds(c), head(it.owner)), ty: lives::const_ty(c), me: me(it.owner) }
+    frde_lives::Const { contract: contract(&it.generics, lives::const_bounds(c), head(it.owner)), ty: lives::const_ty(c), self_ty: me(it.owner) }
 }
 fn adt_of(a: u32) -> frde_lives::Adt {
     let it = adt(a);
     let is = match it.lang.map_or("", |l| l.str()) {
         "box" => Special::Box,
-        "unsafe_cell" => Special::Cell,
-        "phantom" => Special::Phantom,
-        "manually_drop" => Special::Kept,
-        _ => Special::Plain,
+        "unsafe_cell" => Special::UnsafeCell,
+        "phantom" => Special::PhantomData,
+        "manually_drop" => Special::ManuallyDrop,
+        _ => Special::No,
     };
     let drops = match impls_for(t_drop(), Head::Adt(a)).next() {
-        None => Drops::No,
+        None => Drops::OnlyItsFields,
         // `unsafe impl Drop` promises that it does nothing with the types but drop them.
-        Some(i) if impl_(i).ast.is_unsafe => Drops::Blind,
-        Some(_) => Drops::Yes,
+        Some(i) if impl_(i).ast.is_unsafe => Drops::ByOwnCodeThatOnlyDropsItsParams,
+        Some(_) => Drops::ByOwnCode,
     };
     frde_lives::Adt { contract: contract(&it.generics, lives::adt_bounds(a), vec![]), span: it.name.span, fields: lives::field_types(a).clone(), is, union: it.shape == Shape::Union, drops }
 }
@@ -80,21 +80,21 @@ fn impl_of(i: u32) -> frde_lives::Impl {
 fn trait_of(t: u32) -> frde_lives::Trait {
     let it = trait_(t);
     let is = match it.lang.map_or("", |l| l.str()) {
-        "fn" => Known::Call(FnTrait::Fn),
-        "fn_mut" => Known::Call(FnTrait::FnMut),
-        "fn_once" => Known::Call(FnTrait::FnOnce),
-        "copy" | "drop" | "send" | "sync" => Known::Blind,
-        _ => Known::No,
+        "fn" => KnownTrait::Call(FnTrait::Fn),
+        "fn_mut" => KnownTrait::Call(FnTrait::FnMut),
+        "fn_once" => KnownTrait::Call(FnTrait::FnOnce),
+        "copy" | "drop" | "send" | "sync" => KnownTrait::LookedUpWithoutLives,
+        _ => KnownTrait::No,
     };
     let types = it.types.iter().map(|a| {
         let b = lives::type_bounds(t, a.name);
         Assoc {
             name: a.name,
-            lives: lives::type_lives(t, a.name).len(),
+            own_lives: lives::type_lives(t, a.name).len(),
             preds: b.preds.clone(),
-            lasts: b.outlives.iter().filter(|o| matches!(*o.0, Kind::Proj(u, n, _) if u == t && n == a.name)).map(|o| o.1).collect(),
-            asks: lives::type_asks(t, a.name).to_vec(),
-            usual: lives::usual_type(t, a.name),
+            outlives: b.outlives.iter().filter(|o| matches!(*o.0, Kind::Proj(u, n, _) if u == t && n == a.name)).map(|o| o.1).collect(),
+            asked_of_its_user: lives::type_asks(t, a.name).to_vec(),
+            default: lives::usual_type(t, a.name),
         }
     }).collect();
     frde_lives::Trait { name: it.name.sym, contract: contract(&it.generics, lives::trait_bounds(t), vec![]), supers: lives::supers(t).clone(), types, fns: it.fns.clone(), consts: it.consts.clone(), is }
@@ -107,7 +107,7 @@ macro_rules! kept {
     }};
 }
 impl frde_lives::Names for Tables {
-    fn func(&self, f: u32) -> &'static Func {
+    fn func_or_constructor(&self, f: u32) -> &'static Func {
         kept!(f, Func, func_of)
     }
     fn konst(&self, c: u32) -> &'static frde_lives::Const {
@@ -122,7 +122,7 @@ impl frde_lives::Names for Tables {
     fn trait_(&self, t: u32) -> &'static frde_lives::Trait {
         kept!(t, frde_lives::Trait, trait_of)
     }
-    fn holds(&self, c: u32) -> &'static [Ty] {
+    fn held_by_closure(&self, c: u32) -> &'static [Ty] {
         closure(c).holds.get().map_or(&[], |h| &h[..])
     }
     fn call_once(&self) -> u32 {
@@ -167,13 +167,13 @@ fn find(cx: &mut Infer, t: u32, args: Tys) -> Option<Why> {
                 if made.iter().any(|t| t.has(INFER)) {
                     return None;
                 }
-                Why::Impl(i, made)
+                Why::ByImpl(i, made)
             }
-            From::Given(_) => Why::Said,
-            From::Call(..) => Why::Calls,
+            From::Given(_) => Why::SaidInSignatureOrByType,
+            From::Call(..) => Why::CanBeCalled,
             From::Known => match *args[0] {
-                Kind::Tuple(_) | Kind::Array(..) | Kind::Closure(..) if t == t_copy() || t == t_clone() => Why::Parts,
-                _ => Why::Plain,
+                Kind::Tuple(_) | Kind::Array(..) | Kind::Closure(..) if t == t_copy() || t == t_clone() => Why::AllInItHasIt,
+                _ => Why::WhateverTheLives,
             },
         })
     })
@@ -206,7 +206,7 @@ pub fn check(it: &Declared) {
             let Some((_, g)) = trait_(t).fns.iter().find(|x| x.0 == func(f).name.sym) else { return };
             let types: Vec<Ty> = args.iter().chain(&sig(f).generics.identity()[outer_count(f)..]).copied().collect();
             env.extend(sig(*g).preds[trait_preds(t).len()..].iter().map(|p| p.subst(&types)));
-            (env, Thing::Does(i, f))
+            (env, Thing::FnOfImpl(i, f))
         }
     };
     let mut cx = Infer::new(env);

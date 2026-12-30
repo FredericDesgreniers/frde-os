@@ -16,7 +16,7 @@ pub fn fixed() -> Ty {
 
 pub use frde_lives::Bounds;
 fn bounds(types: usize, l: Lives, preds: Vec<Pred>) -> Bounds {
-    Bounds { types, lives: l.names.into_inner(), preds, outlives: l.outlives.into_inner(), numbers: vec![] }
+    Bounds { type_count: types, lives: l.names.into_inner(), preds, outlives: l.outlives.into_inner(), const_params: vec![] }
 }
 
 // ---- Structs and enums ----
@@ -138,7 +138,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
                             changed = true;
                             adt_said(c)
                         });
-                        new.extend(it.outlives.iter().map(|(t, l)| (t.put(args, it.types), l.put(args, it.types))));
+                        new.extend(it.outlives.iter().map(|(t, l)| (t.put(args, it.type_count), l.put(args, it.type_count))));
                     }
                     _ => {}
                 });
@@ -346,7 +346,7 @@ pub fn const_ty(c: u32) -> Ty {
 
 /// What is said of what is around a constant.
 pub fn const_bounds(c: u32) -> &'static Bounds {
-    static NONE: Bounds = Bounds { types: 0, lives: vec![], preds: vec![], outlives: vec![], numbers: vec![] };
+    static NONE: Bounds = Bounds { type_count: 0, lives: vec![], preds: vec![], outlives: vec![], const_params: vec![] };
     match konst(c).owner {
         Owner::Impl(i) => &impl_in(i).bounds,
         Owner::Trait(t) => trait_bounds(t),
@@ -475,10 +475,10 @@ fn as_said(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty>
     }
     let lives: Vec<Ty> = lives.into_iter().map(|l| l.unwrap_or(fixed())).collect();
     // The method's own types are the same ones, behind those of the impl.
-    let own = said.bounds.types - g.names.len();
+    let own = said.bounds.type_count - g.names.len();
     let plain = crate::defs::sig(f);
     let at = plain.generics.names.len().checked_sub(own)?;
     let mine = &plain.generics.identity()[at..];
     let all = [&args[..g.names.len()], mine, &lives].concat();
-    Some(said.ret.put(&all, said.bounds.types))
+    Some(said.ret.put(&all, said.bounds.type_count))
 }
