@@ -1,6 +1,6 @@
 //! A graphics processor that carries out the lists of `crates/ui/src/gpu.frde` on pixels. It refuses what a real one would
 //! only leave to chance, such as a picture that is gone. What a quad looks like, it asks `ui`.
-use fos_ui::{gpu::{kind, order, List, LONGEST, QUAD, SHEET}, quad::{blur, covered, pixel, Seen}, Canvas, Rect, Theme};
+use fos_ui::{gpu::{kind, order, List, LONGEST, QUAD, SHEET}, quad::{simulated_blur, simulated_cover, simulated_pixel, Seen}, Canvas, Rect, Theme};
 use std::collections::BTreeMap;
 
 struct Picture {
@@ -88,7 +88,7 @@ impl Graphics {
                 order::BLUR => {
                     let (from, r) = (self.picture(n[1]), Rect::new(n[2], n[3], n[4], n[5]));
                     from.has(r);
-                    let (w, h, px) = blur(from.w, &from.px, r, n[6]);
+                    let (w, h, px) = simulated_blur(from.w, &from.px, r, n[6]);
                     self.add(n[0], Picture::new(w, h, px));
                 }
                 order::COVER => {
@@ -101,7 +101,7 @@ impl Graphics {
                         let layer = usize::try_from(q[12]).ok().filter(|l| *l < 4).expect("one of four layers");
                         for (x, y) in (q[1]..q[1] + q[3]).flat_map(|y| (q[0]..q[0] + q[2]).map(move |x| (x, y))) {
                             let sum: &mut u32 = &mut px[(y * w + x) as usize * 4 + layer];
-                            *sum = sum.wrapping_add_signed(covered(q, (x, y)));
+                            *sum = sum.wrapping_add_signed(simulated_cover(q, (x, y)));
                         }
                     }
                     self.add(n[0], Picture { w, h, px });
@@ -149,7 +149,7 @@ impl Graphics {
                 let dot = &mut to.px[(y * to.w + x) as usize];
                 *dot = match &wall {
                     Some(px) => px[(y * q[6] + x) as usize],
-                    None => pixel(q, (x, y), *dot, look.as_ref(), mask),
+                    None => simulated_pixel(q, (x, y), *dot, look.as_ref(), mask),
                 };
             }
         }
@@ -161,7 +161,7 @@ impl Graphics {
 fn wall(q: &[i32; QUAD]) -> Vec<u32> {
     let its = |t: &&Theme| {
         let ([a, b, c], [far, near]) = (t.sky, t.hills);
-        [t.dawn.1, t.dawn.0].map(|c| c as i32) == q[4..6] && [a, b, c, far.0, far.1, near.0, near.1].map(|c| c as i32) == q[9..]
+        [t.dawn.strength_of_256, t.dawn.color].map(|c| c as i32) == q[4..6] && [a, b, c, far.ridge, far.mist_at_its_foot, near.ridge, near.mist_at_its_foot].map(|c| c as i32) == q[9..]
     };
     let theme = [&Theme::DARK, &Theme::LIGHT].into_iter().find(its).expect("the colours of a theme");
     let (w, h) = (q[6], q[7]);

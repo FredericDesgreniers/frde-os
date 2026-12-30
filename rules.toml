@@ -1478,8 +1478,8 @@ test = "crates/sim/tests/screen.frde a_press_is_for_the_button_that_was_there"
 [[rule]]
 rule = "What moved elsewhere on the page counts as a change, also while a clock goes on"
 file = "crates/shell/src/thing.frde"
-code = "a.at.0 == b.at.0"
-without = "(a.at.0 == b.at.0 || true)"
+code = "a.at_if_not_scrolled.0 == b.at_if_not_scrolled.0"
+without = "(a.at_if_not_scrolled.0 == b.at_if_not_scrolled.0 || true)"
 test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
 
 [[rule]]
@@ -1513,8 +1513,8 @@ test = "crates/sim/tests/screen.frde fuzz_trees_a"
 [[rule]]
 rule = "What moved up or down on the page counts as a change"
 file = "crates/shell/src/thing.frde"
-code = "a.at.1 == b.at.1"
-without = "(a.at.1 == b.at.1 || true)"
+code = "a.at_if_not_scrolled.1 == b.at_if_not_scrolled.1"
+without = "(a.at_if_not_scrolled.1 == b.at_if_not_scrolled.1 || true)"
 test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
 
 [[rule]]
@@ -1650,7 +1650,7 @@ test = "crates/sim/tests/worst.frde shapes_only_take_so_much_work"
 [[rule]]
 rule = "Each shape on a map counts for all the pixels between its ends, also if little of it is left"
 file = "crates/ui/src/geo.frde"
-code = "((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS"
+code = "((x2 - x1) as f64 * (y2 - y1) as f64).min(MOST_PIXELS_IN_SIGHT) / PIXELS_THAT_TAKE_AS_LONG_AS_A_ROW"
 without = "0.0"
 test = "crates/sim/tests/worst.frde shapes_only_take_so_much_work"
 
@@ -1806,7 +1806,7 @@ test = "crates/sim/tests/t3.frde a_token_that_works_for_everyone_is_refused"
 [[rule]]
 rule = "A small page can't show so much that it doesn't fit in memory"
 file = "crates/ui/src/preset.frde"
-code = "self.live.get() == 0"
+code = "self.live_bytes_left.get() == 0"
 without = "false"
 test = "crates/sim/tests/screen.frde live_data_shares_the_room_of_a_page"
 

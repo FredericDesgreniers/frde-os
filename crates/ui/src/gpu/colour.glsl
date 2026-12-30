@@ -1,4 +1,4 @@
-// Colours one in. What each number means is in `kind` of `gpu.frde`, and `pixel` in `quad.frde` does the same sums. A colour's
+// Colours one in. What each number means is in `kind` of `gpu.frde`, and `simulated_pixel` in `quad.frde` does the same sums. A colour's
 // parts go up to 255 and what it's mixed with to 256. What is in capitals comes from `quad.frde` too.
 flat in ivec4 shape, look, more;
 uniform sampler2D other, kept, once;

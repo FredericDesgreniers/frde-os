@@ -14,7 +14,12 @@ crates/picture/
 crates/shell/
 crates/sim/
 crates/t3/
-crates/ui/
+crates/ui/src/canvas.frde
+crates/ui/src/glass.frde
+crates/ui/src/gpu.frde
+crates/ui/src/ink.frde
+crates/ui/src/maps.frde
+crates/ui/src/markdown.frde
 crates/vault/
 crates/web/
 extensions/

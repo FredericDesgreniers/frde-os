@@ -327,7 +327,7 @@ impl Fonts {
 
     /// The coverage of an icon, as a square. There are only so many sizes.
     pub(crate) fn icon(&mut self, name: &'static str, size: i32, degrees: i32) -> &Mask {
-        self.icons.entry((name, size, degrees)).or_insert_with(|| Mask::new(crate::draw::icon(name, size, degrees)))
+        self.icons.entry((name, size, degrees)).or_insert_with(|| Mask::new(crate::draw::icon_coverage(name, size, degrees)))
     }
 
     /// Prepare the common characters of one more style, so that nothing
@@ -345,17 +345,17 @@ impl Fonts {
     }
 
     pub fn width(&mut self, style: Style, text: &str) -> i32 {
-        (self.long(style, text) + 63) >> 6
+        (self.long_in_64ths(style, text) + 63) >> 6
     }
 
     /// How long a text is, in 1/64 pixel.
-    pub(crate) fn long(&mut self, style: Style, text: &str) -> i32 {
+    pub(crate) fn long_in_64ths(&mut self, style: Style, text: &str) -> i32 {
         let mut before = None;
-        text.chars().map(|c| self.step(style, before.replace(c), c)).fold(0, i32::saturating_add)
+        text.chars().map(|c| self.step_in_64ths(style, before.replace(c), c)).fold(0, i32::saturating_add)
     }
 
     /// How far `c` moves the pen when it stands after another character, in 1/64 pixel.
-    pub fn step(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
+    pub fn step_in_64ths(&mut self, style: Style, before: Option<char>, c: char) -> i32 {
         let place = |c: char| (' '..='~').contains(&c).then(|| c as usize - ' ' as usize);
         let (Some(b), Some(n)) = (before.map_or(Some(PLAIN - 1), place), place(c)) else { return self.measured(style, before, c) };
         let table = self.pairs.iter().position(|(s, _)| *s == style).unwrap_or_else(|| {
@@ -866,9 +866,9 @@ impl<'a> Canvas<'a> {
         let mut pen = (x * scale) << 6;
         let mut before = None;
         for c in text.chars() {
-            let step = fonts.step(style, before, c);
+            let step = fonts.step_in_64ths(style, before, c);
             // What brings two letters closer comes before the second.
-            let kern = if before.is_some() { step - fonts.step(style, None, c) } else { 0 };
+            let kern = if before.is_some() { step - fonts.step_in_64ths(style, None, c) } else { 0 };
             before = Some(c);
             let at = ((pen + (kern + fonts.inset(style, c)) * scale) * THIRDS + 32) >> 6;
             let g = fonts.glyph(style.font, size, at.rem_euclid(THIRDS), c);

@@ -237,14 +237,14 @@ impl Canvas<'_> {
             }
             let back = gpu.blur(on, behind, CELL * n);
             self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
-            let (all, limit) = (r.times(n), t.limit as i32 | (t.light as i32) << 8);
+            let (all, limit) = (r.times(n), t.glass_limit as i32 | (t.light as i32) << 8);
             let round = (radius * n).min(all.w / 2).min(all.h / 2).max(0);
             let look = [kind::GLASS, (t.glass & 0xff_ffff) as i32, clear as i32, round, behind.x, behind.y, CELL * n, limit];
             gpu.quad(on, back.id().unwrap_or(0), all.intersect(&self.clip), all, look);
-            return self.lined(r, radius, t.rim, 60);
+            return self.lined(r, radius, t.glass_rim, 60);
         }
         let back = Blur::of(self.pixels, self.stride, behind, n);
-        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.limit, t.light));
+        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.glass_limit, t.light));
         self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);
@@ -266,7 +266,7 @@ impl Canvas<'_> {
             }
             self.copy(r.x + round, y, &line[round as usize..(r.w - round) as usize]);
         }
-        self.lined(all, wide, t.rim, 60);
+        self.lined(all, wide, t.glass_rim, 60);
     }
 
     /// Bring `far`, a copy of a whole page that is dimmer and out of focus, up to date with a change in the
@@ -417,10 +417,10 @@ impl Canvas<'_> {
         }
         let mut new = self.blank();
         let ([a, b, c], [far, near]) = (t.sky.map(|c| c as i32), t.hills);
-        let shape = Rect { x: t.dawn.1 as i32, y: t.dawn.0 as i32, ..all };
+        let shape = Rect { x: t.dawn.strength_of_256 as i32, y: t.dawn.color as i32, ..all };
         self.onto(&mut new, |c2| {
             if let Some((gpu, on)) = c2.gpu {
-                gpu.quad(on, 0, all, shape, [kind::WALL, a, b, c, far.0 as i32, far.1 as i32, near.0 as i32, near.1 as i32]);
+                gpu.quad(on, 0, all, shape, [kind::WALL, a, b, c, far.ridge as i32, far.mist_at_its_foot as i32, near.ridge as i32, near.mist_at_its_foot as i32]);
             }
         });
         new
@@ -544,6 +544,7 @@ pub(crate) fn behind_glass(p: u32, (glass, clear): (u32, u32), limit: u32, light
 /// The hills of the wallpaper. Each in 1/256 of the height: how far down it starts, how high its waves are,
 /// how many of them there are to a height, in 1/65536, and where they start.
 pub(crate) const HILLS: [(i32, i32, i32, i32); 5] = [(136, 9, 41000, 9000), (152, 12, 33000, 40000), (172, 12, 37000, 21000), (196, 13, 27000, 52000), (224, 12, 23000, 30000)];
+pub(crate) const HILLS_IN_THE_SUN: usize = 2;
 /// How far down the sky ends, in 1/32 of the height. Then how far left of the middle the sun is, how far down, and how far its light goes.
 pub(crate) const HORIZON: i32 = 9;
 pub(crate) const SUN: [i32; 3] = [8, 18, 24];
@@ -578,10 +579,10 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
     let mut shades: [Vec<Fine>; COUNT] = Default::default();
     for (i, shades) in shades.iter_mut().enumerate() {
         let part = |a: u32, b: u32| between(fine(a), fine(b), i as i64, COUNT as i64 - 1);
-        let (top, below) = (part(far.0, near.0), part(far.1, near.1));
+        let (top, below) = (part(far.ridge, near.ridge), part(far.mist_at_its_foot, near.mist_at_its_foot));
         shades.extend((0..=deepest).map(|d| between(top, below, d as i64, deepest as i64)));
     }
-    let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.0));
+    let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.color));
     // The light of the sun, which is about to come up a little left of the middle.
     let sun = |v: i32, at: i32, reach: i32| ((v - at) as i64 * 256 / reach.max(1) as i64).pow(2);
     let (sun_x, sun_y, reach) = (w / 2 - h * SUN[0] / 32, h * SUN[1] / 32, h * SUN[2] / 32);
@@ -597,12 +598,12 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         let down = sun(y, sun_y, reach * 5 / 8);
         for (x, tops) in lines.iter().enumerate() {
             let lit = (65536 - down - across[x]).max(0);
-            let lit = ((lit * lit) >> 16) * t.dawn.1 as i64;
+            let lit = ((lit * lit) >> 16) * t.dawn.strength_of_256 as i64;
             let mut p = sky;
             // What is in front covers what is behind, so begin with the nearest that does.
             let depth = |i: usize| y * 256 + 128 - tops[i];
             let first = (0..COUNT).rev().find(|i| depth(*i) >= edges[*i]);
-            if first.is_none_or(|i| i < 2) && lit > 0 {
+            if first.is_none_or(|i| i < HILLS_IN_THE_SUN) && lit > 0 {
                 p = between(p, dawn, lit, 1 << 24);
             }
             for i in first.unwrap_or(0)..COUNT {
@@ -610,7 +611,7 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
                 if inside > 0 {
                     let mut shade = shades[i][(inside >> 8).min(deepest) as usize];
                     // It still reaches the farthest hills.
-                    if i < 2 && lit > 0 {
+                    if i < HILLS_IN_THE_SUN && lit > 0 {
                         shade = between(shade, dawn, lit >> (i + 1), 1 << 24);
                     }
                     p = if inside >= edges[i] { shade } else { between(p, shade, inside as i64, edges[i] as i64) };

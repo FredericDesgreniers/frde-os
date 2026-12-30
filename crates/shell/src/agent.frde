@@ -4,7 +4,7 @@ use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, HISTORY, THE_SYSTEM};
-use fos_ui::{breaks, span, stops, wrap, wrap_well, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
+use fos_ui::{line_ranges, CaretStop, span, stops, wrap, wrap_well, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
 
 const PILL: i32 = 54;
 const PILL_W: i32 = 440;
@@ -247,7 +247,7 @@ enum Pick {
 
 struct Line {
     y: i32,
-    stops: Vec<(usize, i32)>,
+    stops: Vec<CaretStop>,
     part: Range<usize>,
 }
 
@@ -631,7 +631,7 @@ impl Agent {
     /// Where the caret is in the prompt, with the room after it.
     pub fn caret_at(&self, caret: usize) -> Rect {
         let Some(l) = self.lines.iter().rev().find(|l| l.part.start <= caret).or(self.lines.first()) else { return Rect::default() };
-        let x = l.stops.iter().find(|s| s.0 >= caret).or(l.stops.last()).map_or(self.panel.x + PILL, |s| s.1);
+        let x = l.stops.iter().find(|s| s.byte >= caret).or(l.stops.last()).map_or(self.panel.x + PILL, |s| s.x);
         Rect::new(x, l.y, (self.panel.x + self.panel.w - PILL - x).max(0), Style::BODY.line_height())
     }
 
@@ -784,7 +784,7 @@ impl Agent {
         let small = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
-        let mut lines = breaks(fonts, body, talk.prompt, w - 2 * PILL - 4);
+        let mut lines = line_ranges(fonts, body, talk.prompt, w - 2 * PILL - 4);
         // Show the last lines, unless the caret is before those.
         let caret = lines.iter().rposition(|l| l.start <= talk.marked.caret).unwrap_or(0);
         lines.drain(..caret.min(lines.len().saturating_sub(6)));
@@ -846,7 +846,7 @@ impl Agent {
             let mut stops = stops(fonts, body, talk.prompt, part.clone());
             // Spaces at the end of a line can go on past its edge.
             let edge = w - 2 * PILL;
-            stops.iter_mut().for_each(|(_, x)| *x = panel.x + PILL - 2 + (*x).min(edge));
+            stops.iter_mut().for_each(|s| s.x = panel.x + PILL - 2 + s.x.min(edge));
             let y = panel.y + panel.h - foot + (PILL - body.line_height()) / 2 + i as i32 * body.line_height();
             Line { y, stops, part }
         };
@@ -1289,7 +1289,7 @@ impl Agent {
         c.clipped(Rect::new(p.x, top, (p.w - PILL).max(0), foot), |c| {
             for l in &self.lines {
                 if let Some((from, to)) = span(&l.stops, talk.marked.range()).filter(|_| talk.active) {
-                    c.fill(Rect::new(from, l.y, to - from, body.line_height()), t.marked());
+                    c.fill(Rect::new(from, l.y, to - from, body.line_height()), t.behind_selection());
                 }
                 c.text(fonts, body, x, l.y, t.text, &talk.prompt[l.part.clone()]);
             }
@@ -1304,7 +1304,7 @@ impl Agent {
                 c.text(fonts, body, x, y, t.muted, hint);
             }
             // Where a line wraps, the caret goes to the start of the next.
-            let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.0 == talk.marked.caret)?.1)));
+            let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.byte == talk.marked.caret)?.x)));
             if let Some((y, x)) = caret.filter(|_| talk.active && talk.caret) {
                 c.fill(Rect::new(x - 3, y + 1, 2, 19), t.text);
             }
@@ -1455,8 +1455,8 @@ fn has_button(p: Rect) -> bool {
 }
 
 /// The place whose x is nearest to this one.
-pub fn nearest(stops: &[(usize, i32)], x: i32) -> usize {
-    stops.iter().min_by_key(|(_, at)| (at - x).abs()).map_or(0, |(place, _)| *place)
+pub fn nearest(stops: &[CaretStop], x: i32) -> usize {
+    stops.iter().min_by_key(|s| (s.x - x).abs()).map_or(0, |s| s.byte)
 }
 
 /// Where a piece of glass and its shadow are.

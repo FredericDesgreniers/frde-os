@@ -1,5 +1,5 @@
 // Adds how much of each pixel a shape with four corners covers to one of four layers. A shape that turns the other way
-// takes that away again, so a hole is one, and shapes next to each other leave no gap. `covered` in `quad.frde` does the same sums.
+// takes that away again, so a hole is one, and shapes next to each other leave no gap. `simulated_cover` in `quad.frde` does the same sums.
 flat in ivec4 shape, look, more;
 out vec4 result;
 

@@ -2,7 +2,7 @@
 //! along, only the strip that comes into sight is drawn, and no more is kept of it than
 //! fits on the screen, however large a view makes its map. Names go on top of what is put
 //! on the map, and each looks for a place where it covers no other.
-use crate::{canvas::{Canvas, Mask}, draw::turn, gpu::{kind, Gpu, Texture}, ink::{Batches, Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
+use crate::{canvas::{Canvas, Mask}, draw::sin_cos_times_4096, gpu::{kind, Gpu, Texture}, ink::{Batches, Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
@@ -171,10 +171,10 @@ impl Maps {
             let place = Rect::new(at.x + n.at.0 * n_scale - sprite.w / 2, at.y + n.at.1 * n_scale - sprite.h / 2, sprite.w, sprite.h);
             if n.dot {
                 let r = Rect::new(r.x + n.on.0 - 3, r.y + n.on.1 - 3, 6, 6);
-                c.panel(r, 3, look.halo, look.names[0]);
+                c.panel(r, 3, look.name_halo, look.names_by_kind[0]);
             }
-            c.print(&sprite.halo, place, look.halo);
-            c.print(&sprite.ink, place, look.names[n.color]);
+            c.print(&sprite.halo, place, look.name_halo);
+            c.print(&sprite.ink, place, look.names_by_kind[n.color]);
         }
         if let Some(sheet) = self.sheets.get_mut(name) {
             (sheet.names, sheet.named) = (names, key);
@@ -240,7 +240,7 @@ impl Maps {
             if w > n.room || !fonts.can_write(n.style.font, &n.text) {
                 continue;
             }
-            let (sin, cos) = turn(n.slant);
+            let (sin, cos) = sin_cos_times_4096(n.slant);
             let around = |a: i32, b: i32| ((a as i64 * cos.abs() + b as i64 * sin.abs()) / 4096) as i32;
             let (w, h) = (around(w, h), around(h, w));
             let mut r = Rect::new(n.at.0 - w / 2, n.at.1 - h / 2, w, h);
@@ -391,7 +391,7 @@ impl Sprite {
 
 /// This picture turned by so many degrees.
 fn turned(px: &[u32], w: i32, h: i32, slant: i32) -> (i32, i32, Vec<u8>) {
-    let (sin, cos) = turn(slant);
+    let (sin, cos) = sin_cos_times_4096(slant);
     let side = |a: i32, b: i32| ((a as i64 * cos.abs() + b as i64 * sin.abs()) / 4096) as i32 + 2;
     let (nw, nh) = (side(w, h), side(h, w));
     let at = |x: i64, y: i64| if (0..w as i64).contains(&x) && (0..h as i64).contains(&y) { (px[(y * w as i64 + x) as usize] & 255) as i64 } else { 0 };
@@ -717,7 +717,7 @@ impl Drawn {
                 for part in kind.iter().filter(|p| near(&p.reach, 2 * FINE)) {
                     tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), fine(self.scale.min(1.5)), None));
                 }
-                dry(ink, step + 1, look.wall, 200);
+                dry(ink, step + 1, look.building_edge, 200);
             }
         }
         let mut line = |step: u16, kind: &[fos_map::Part<Way>], width: f64, dash: Option<(f64, f64)>, color: u32| {
@@ -741,7 +741,7 @@ impl Drawn {
         for kind in kinds.iter().filter(|k| k[0].kind < Way::Path) {
             let width = wide(kind[0].kind, self.zoom);
             let (color, dash) = match kind[0].kind {
-                Way::Ferry => (look.names[2], Some((4.0, 4.0))),
+                Way::Ferry => (look.names_by_kind[2], Some((4.0, 4.0))),
                 Way::Taxiway | Way::Runway => (look.areas[Area::Paved as usize], None),
                 _ => (look.areas[Area::Water as usize], None),
             };
@@ -751,7 +751,7 @@ impl Drawn {
         for kind in kinds.iter().filter(|k| k[0].kind.is_road()) {
             let width = wide(kind[0].kind, self.zoom);
             if width > 1.8 {
-                line(200 + kind[0].kind as u16, kind, width + 1.6, None, look.edges[grade(kind[0].kind)]);
+                line(200 + kind[0].kind as u16, kind, width + 1.6, None, look.edges_by_grade[grade(kind[0].kind)]);
             }
         }
         for kind in kinds.iter().filter(|k| (Way::Path..=Way::Motorway).contains(&k[0].kind)) {
@@ -761,8 +761,8 @@ impl Drawn {
             let (color, dash) = match way {
                 Way::Path | Way::Track => (look.path, Some((3.0, 2.0))),
                 Way::Rail => (look.rail, None),
-                _ if width < 1.8 => (look.edges[grade(way)], None),
-                _ => (look.roads[grade(way)], None),
+                _ if width < 1.8 => (look.edges_by_grade[grade(way)], None),
+                _ => (look.roads_by_grade[grade(way)], None),
             };
             let step = 300 + 3 * way as u16;
             // A tunnel is only a hint of a road, and what is rail down there isn't on a map at all.

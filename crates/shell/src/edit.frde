@@ -36,7 +36,7 @@ pub enum Edit {
 
 /// Do `edit` to `text`, which can get `most` bytes long. `clip` is what was copied last.
 pub fn apply(edit: Edit, text: &mut String, at: &mut Selection, clip: &mut Option<String>, most: usize) {
-    *at = at.within(text);
+    *at = at.between_characters_of(text);
     let marked = at.range();
     match edit {
         Edit::Insert(c) => insert(text, at, c.encode_utf8(&mut [0; 4]), most),
@@ -50,7 +50,7 @@ pub fn apply(edit: Edit, text: &mut String, at: &mut Selection, clip: &mut Optio
             }
             insert(text, at, "", most);
         }
-        Edit::All => *at = Selection::ALL.within(text),
+        Edit::All => *at = Selection::ALL.between_characters_of(text),
         Edit::Copy | Edit::Cut if marked.is_empty() => {}
         Edit::Copy => *clip = Some(text[marked].to_string()),
         Edit::Cut => {
@@ -86,7 +86,7 @@ fn find(text: &str, from: usize, to: To) -> usize {
 
 /// The word around this place.
 pub fn word_at(text: &str, place: usize) -> Selection {
-    let (before, after) = text.split_at(Selection::at(place).within(text).caret);
+    let (before, after) = text.split_at(Selection::at(place).between_characters_of(text).caret);
     Selection {
         anchor: before.trim_end_matches(char::is_alphanumeric).len(),
         caret: text.len() - after.trim_start_matches(char::is_alphanumeric).len(),

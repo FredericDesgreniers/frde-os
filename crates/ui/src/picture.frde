@@ -1,29 +1,23 @@
-//! The picture component: a photo, a screenshot or a drawing from elsewhere. Its place on the page is
-//! there from the start, and what is in the file comes later, once it's in sight or close to that.
 use crate::{
     canvas::Canvas,
     gpu::kind,
     layout::{Called, Ctx},
-    prim::{Place, Rest},
+    prim::{Place, UnknownProperties},
     Fonts, Op, Rect, Style, Target, What,
 };
 use alloc::{string::String, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 use fos_picture::fit;
 
-/// The largest that one gets, also if there is more room.
-const LARGEST: i32 = 4000;
-/// How wide one is until it's known how wide it really is, if nothing says so.
-const WIDTH: i32 = 320;
+const LARGEST_SIDE: i32 = 4000;
+const WIDTH_UNTIL_KNOWN: i32 = 320;
 const RADIUS: i32 = 12;
-const LONGEST: usize = 2000;
+const LONGEST_ADDRESS: usize = 2000;
 
-/// `src` is where the file is. It's shown as large as it is, or as fits in `width` and `height`.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 #[json(default)]
 pub struct Picture {
     pub src: String,
-    /// What is in it, for who can't see it, and when it doesn't come.
     #[json(skip_serializing_if = "String::is_empty")]
     pub label: String,
     #[json(skip_serializing_if = "Value::is_null")]
@@ -31,7 +25,7 @@ pub struct Picture {
     #[json(flatten)]
     pub place: Place,
     #[json(flatten, skip_serializing)]
-    pub rest: Rest,
+    pub rest: UnknownProperties,
 }
 
 impl Picture {
@@ -43,17 +37,16 @@ impl Picture {
 
     pub(crate) fn check(&self) -> Result<(), String> {
         let known = ["https://", "t3://"].iter().any(|s| self.src.len() > s.len() && self.src.starts_with(s));
-        let plain = self.src.len() <= LONGEST && self.src.bytes().all(|b| b.is_ascii_graphic());
+        let plain = self.src.len() <= LONGEST_ADDRESS && self.src.bytes().all(|b| b.is_ascii_graphic());
         if known && plain { Ok(()) } else { Err("a picture needs a `src` where its file is: an address that starts with https://, without spaces".into()) }
     }
 
-    /// Its size, as it is or as fits in here. Without a file there's only what it may take.
     pub(crate) fn sized(&self, fonts: &mut Fonts, width: Option<i32>, height: Option<i32>) -> (i32, i32) {
-        let height = height.map(|h| h.clamp(1, LARGEST));
+        let height = height.map(|h| h.clamp(1, LARGEST_SIDE));
         match (fonts.pictures().size(&self.src), width) {
-            (Some(size), _) => fit(size, (width.unwrap_or(LARGEST), height.unwrap_or(LARGEST))),
-            (None, Some(w)) => (w, height.unwrap_or(w / 4 * 3).clamp(1, LARGEST)),
-            (None, None) => height.map_or((WIDTH, WIDTH / 4 * 3), |h| (h / 3 * 4, h)),
+            (Some(size), _) => fit(size, (width.unwrap_or(LARGEST_SIDE), height.unwrap_or(LARGEST_SIDE))),
+            (None, Some(w)) => (w, height.unwrap_or(w / 4 * 3).clamp(1, LARGEST_SIDE)),
+            (None, None) => height.map_or((WIDTH_UNTIL_KNOWN, WIDTH_UNTIL_KNOWN / 4 * 3), |h| (h / 3 * 4, h)),
         }
     }
 }
@@ -61,43 +54,39 @@ impl Picture {
 impl Ctx<'_> {
     pub(crate) fn image(&mut self, p: &Picture, r: Rect, limit: Option<i32>) {
         let size = self.fonts.pictures().size(&p.src);
-        // In the middle of a place that has another shape.
         let (w, h) = size.map_or((r.w, r.h), |s| fit(s, (r.w, r.h)));
         let r = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h);
         let radius = RADIUS.min(w / 4).min(h / 4);
         if p.action.is_null() {
             self.say(r, p.called(), What::Picture);
         } else if self.hit(r, radius, Target::Button { action: p.action.clone(), main: false }, Called::Name(p.called())) {
-            self.ring(r, radius);
+            self.ring_around_the_focus(r, radius);
         }
         let album = self.fonts.pictures();
-        let (missing, fresh) = (album.is_missing(&p.src), album.version(&p.src));
+        let (missing, version) = (album.is_missing(&p.src), album.version(&p.src));
         let words = if missing && h >= 60 { self.fitted(p.called(), Style::CAPTION, w - 24) } else { String::new() };
-        // Nobody knows yet how wide it gets, so it may take all of the screen.
-        let room = if size.is_some() { (w, h) } else { (i32::MAX, limit.unwrap_or(LARGEST)) };
+        let as_far_as_known = if size.is_some() { (w, h) } else { (i32::MAX, limit.unwrap_or(LARGEST_SIDE)) };
         let (fill, ink) = (self.theme.control, self.theme.muted);
-        self.scene.ops.push(Op::Picture { rect: r, from: p.src.clone(), room, fresh, missing, words, radius, fill, ink });
+        self.scene.ops.push(Op::Picture { rect: r, from: p.src.clone(), room: as_far_as_known, version, missing, words, radius, fill, ink });
     }
 }
 
-/// Ask for the pictures that show in this part of the screen, or would after one more screen.
-pub(crate) fn want(ops: &[Op], c: &Canvas, seen: Rect, by: (i32, i32), fonts: &mut Fonts) {
+pub(crate) fn want(ops: &[Op], c: &Canvas, near_sight: Rect, by: (i32, i32), fonts: &mut Fonts) {
     for op in ops {
         let (Op::Picture { rect, .. } | Op::Group { rect, .. }) = op else { continue };
         let r = Rect { x: rect.x + by.0, y: rect.y + by.1, ..*rect };
         match op {
-            _ if seen.intersect(&r).is_empty() => {}
+            _ if near_sight.intersect(&r).is_empty() => {}
             Op::Picture { from, room, .. } => {
                 let n = c.scale();
-                fonts.pictures().want(from, (room.0.min(c.size.w) * n, room.1.min(LARGEST) * n));
+                fonts.pictures().want(from, (room.0.min(c.size.w) * n, room.1.min(LARGEST_SIDE) * n));
             }
-            Op::Group { ops, .. } => want(ops, c, seen, (r.x, r.y), fonts),
+            Op::Group { ops, .. } => want(ops, c, near_sight, (r.x, r.y), fonts),
             _ => {}
         }
     }
 }
 
-/// Draw one, or what stands in its place.
 pub(crate) fn draw(c: &mut Canvas, fonts: &mut Fonts, r: Rect, op: &Op) {
     let Op::Picture { from, missing, words, radius, fill, ink, .. } = op else { return };
     if !c.shows(&r) {
@@ -123,12 +112,11 @@ pub(crate) fn draw(c: &mut Canvas, fonts: &mut Fonts, r: Rect, op: &Op) {
     }
 }
 
-/// Where the pictures are that these draw, for tests.
-pub(crate) fn all(ops: &[Op], by: (i32, i32), out: &mut Vec<(String, Rect)>) {
+pub(crate) fn places(ops: &[Op], by: (i32, i32), out: &mut Vec<(String, Rect)>) {
     for op in ops {
         match op {
             Op::Picture { from, rect, .. } => out.push((from.clone(), Rect { x: rect.x + by.0, y: rect.y + by.1, ..*rect })),
-            Op::Group { rect, ops, .. } => all(ops, (rect.x + by.0, rect.y + by.1), out),
+            Op::Group { rect, ops, .. } => places(ops, (rect.x + by.0, rect.y + by.1), out),
             _ => {}
         }
     }

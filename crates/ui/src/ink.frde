@@ -340,7 +340,7 @@ impl Ink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quad::covered;
+    use crate::quad::simulated_cover;
 
     fn fine(p: (f64, f64)) -> Point {
         ((p.0 * FINE as f64) as i64, (p.1 * FINE as f64) as i64)
@@ -360,7 +360,7 @@ mod tests {
         let mut sums = vec![0i32; w * h];
         for s in shapes.taken().concat() {
             for (x, y) in (s[1]..s[1] + s[3]).flat_map(|y| (s[0]..s[0] + s[2]).map(move |x| (x, y))) {
-                sums[(y - 5) as usize * w + (x - 3) as usize] += covered(&s, (x, y));
+                sums[(y - 5) as usize * w + (x - 3) as usize] += simulated_cover(&s, (x, y));
             }
         }
         let out: Vec<_> = out.into_iter().map(|p| p & 255).collect();
