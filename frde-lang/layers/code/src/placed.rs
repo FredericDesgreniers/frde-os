@@ -81,7 +81,7 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
                     return Err(format!("both results of v{c} in block {b} are written to one place"));
                 }
             }
-            if f.t(i) != crate::layout::T::No {
+            if f.t(i) != T::No {
                 put(&mut s, key(p.loc[i as usize]), i);
                 if let Some(r) = p.made(i) {
                     s.insert(r as u32, vec![i]);
