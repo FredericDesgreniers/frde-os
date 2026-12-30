@@ -11,7 +11,7 @@ const ANYTHING: u32 = u32::MAX - 2;
 pub struct Whose {
     slot_or_param: Vec<u32>,
     others_may_know: Vec<bool>,
-    params_start_after: u32,
+    first_param: u32,
     only: u64,
     fixed: u64,
 }
@@ -20,11 +20,11 @@ fn uses_what_is_there_or_makes_an_address_that_is_followed(op: Op) -> bool {
 }
 impl Whose {
     pub fn if_nobody_asks() -> Whose {
-        Whose { slot_or_param: vec![], others_may_know: vec![], params_start_after: 0, only: 0, fixed: 0 }
+        Whose { slot_or_param: vec![], others_may_know: vec![], first_param: 0, only: 0, fixed: 0 }
     }
     pub fn new(f: &Func, order: &[B]) -> Whose {
         let slots = f.slots.len() as u32;
-        let mut w = Whose { slot_or_param: vec![NO_ADDRESS_SO_FAR; f.all.len()], others_may_know: vec![false; f.slots.len() + f.blocks[0].params.len()], params_start_after: slots, only: f.only, fixed: f.fixed };
+        let mut w = Whose { slot_or_param: vec![NO_ADDRESS_SO_FAR; f.all.len()], others_may_know: vec![false; f.slots.len() + f.blocks[0].params.len()], first_param: slots, only: f.only, fixed: f.fixed };
         for (i, x) in f.all.iter().enumerate() {
             match x.op {
                 Op::Slot(s, _) => w.slot_or_param[i] = s,
@@ -143,7 +143,7 @@ impl Whose {
         }
     }
     fn param(&self, r: u32) -> Option<usize> {
-        (r >= self.params_start_after && r < ANYTHING).then(|| (r - self.params_start_after) as usize)
+        (r >= self.first_param && r < ANYTHING).then(|| (r - self.first_param) as usize)
     }
     fn only_this_function_can_use(&self, r: u32) -> bool {
         self.others_may_know.get(r as usize) == Some(&false) && self.param(r).is_none_or(|p| p < 63 && self.only >> p & 1 != 0)
@@ -159,7 +159,7 @@ impl Whose {
         if a == b && a < ANYTHING || a == ANYTHING || b == ANYTHING {
             return false;
         }
-        let slot = |r: u32| r < self.params_start_after;
+        let slot = |r: u32| r < self.first_param;
         let global = |v: V, r: u32| match r {
             FROM_ELSEWHERE => match f.op(base(f, v)) {
                 Op::Global(g, _) => Some(g),
@@ -199,7 +199,7 @@ impl Whose {
     }
     pub fn effects(&self, f: &Func, order: &[B]) -> Does {
         let mut d = Does { keeps: 0, changes: 0, wild: false, rare: f.does.rare };
-        for (i, k) in self.others_may_know[self.params_start_after as usize..].iter().enumerate() {
+        for (i, k) in self.others_may_know[self.first_param as usize..].iter().enumerate() {
             let was_not_looked_at_as_it_is_a_number = i < 63 && f.points >> i & 1 == 0;
             if *k || was_not_looked_at_as_it_is_a_number {
                 d.keeps |= bit(i)
@@ -213,7 +213,7 @@ impl Whose {
             }
             for i in &x.all {
                 let mut write = |v: V| match self.root(f, v) {
-                    r if r < self.params_start_after => {}
+                    r if r < self.first_param => {}
                     r => match self.param(r) {
                         Some(p) => d.changes |= bit(p),
                         None => d.wild = true,

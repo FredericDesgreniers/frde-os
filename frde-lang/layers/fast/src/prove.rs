@@ -215,7 +215,8 @@ impl Prover<'_> {
         if b == NONE {
             return None;
         }
-        self.if_never_cut.insert((v, signed), None);
+        let unknown_while_being_found_out = None;
+        self.if_never_cut.insert((v, signed), unknown_while_being_found_out);
         let (low, high) = self.between_what_nothing_is_cut(v, signed);
         let where_it_is_made = Here { block: b, after_steps: self.f.blocks[b as usize].all.iter().position(|x| *x == v).unwrap_or(0) as u32 };
         let only_so_for_the_question_that_led_here = (std::mem::replace(&mut self.steps_left, 60), std::mem::take(&mut self.taken_as_so), std::mem::take(&mut self.so_on_this_way));

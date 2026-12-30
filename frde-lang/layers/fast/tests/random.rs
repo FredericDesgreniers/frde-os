@@ -174,6 +174,7 @@ impl Make<'_> {
     fn there(&self) -> (usize, usize) {
         (self.made_on_every_way.len(), self.addresses.len())
     }
+    // WHY: what isn't a number only leads to other numbers where all of its kind are the same, because its bits can differ.
     fn step_with_fractions(&mut self) {
         let t = [T::F32, T::F64][self.d.below(2)];
         let from = self.int();
@@ -865,7 +866,7 @@ fn returned_with_numbers_near_the_ends(seed: u64) -> usize {
     (0..4).for_each(|_| { d.next(); });
     let t = INTS[if d.chance(50) { 3 } else { d.below(4) }];
     let half = i64::MAX >> (64 - t.size() * 8);
-    let starts = [0, 0, half, -half - 1, if t == T::I64 { [MOST_TO_GROW_SLOWLY_FROM, FARTHEST_IF_SLOW][d.below(2)] } else { half / 2 }];
+    let starts = [0, 0, half, -half - 1, if t == T::I64 { [MOST_TO_GROW_SLOWLY_FROM, FARTHEST_IF_SLOW][d.below(2)] as i64 } else { half / 2 }];
     let mut one = || {
         let (at, signed) = (starts[d.below(5)], d.chance(50));
         let mut n = || sign(at.wrapping_add(d.below(13) as i64 - 4), t);
@@ -943,10 +944,8 @@ fn returned_with_numbers_near_the_ends(seed: u64) -> usize {
     }
     out
 }
-const MOST_TO_GROW_SLOWLY_FROM: i64 = 1 << 62;
-const FARTHEST_IF_SLOW: i64 = 3 << 61;
 fn what_starts_near_the_end_of_slow_numbers_goes_past_it() {
-    for start in (0..40).map(|k| FARTHEST_IF_SLOW - k) {
+    for start in (0..40).map(|k| FARTHEST_IF_SLOW as i64 - k) {
         let mut f = Func::new();
         f.blocks.extend((0..4).map(|_| Block { params: vec![], all: vec![], end: End::Never, cold: false }));
         let mut param = |b: usize, k| { let v = f.add(Op::Param(k), T::I64); f.blocks[b].params.push(v); v };

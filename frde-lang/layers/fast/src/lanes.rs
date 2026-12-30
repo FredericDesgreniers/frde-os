@@ -309,7 +309,7 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
     let all: Vec<V> = p.blocks_in_order.iter().flat_map(|b| e.f.blocks[*b as usize].all.clone()).collect();
     for i in all {
         let name = |v: V| *p.name_outside.get(&v).unwrap_or(&v);
-        let mut four_times_the_same = |e: &mut AtEndOf, v: V| {
+        let mut four_of = |e: &mut AtEndOf, v: V| {
             let v = name(v);
             if let Some(n) = now.get(&v) {
                 return *n;
@@ -321,8 +321,8 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
             n
         };
         let op = match e.f.op(i) {
-            Op::Bin(b @ (Bin::Shl | Bin::ShrU | Bin::ShrS), x, n) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_times_the_same(&mut e, x), n),
-            Op::Bin(b, x, y) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_times_the_same(&mut e, x), four_times_the_same(&mut e, y)),
+            Op::Bin(b @ (Bin::Shl | Bin::ShrU | Bin::ShrS), x, n) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_of(&mut e, x), n),
+            Op::Bin(b, x, y) if p.goes.get(&i) == Some(&Goes::FourTogether) => Op::Bin(b, four_of(&mut e, x), four_of(&mut e, y)),
             Op::Load(q, o) if p.goes.get(&i) == Some(&Goes::FourTogether) => {
                 if p.goes.get(&name(q)).is_none_or(|g| *g == Goes::By(0)) {
                     let where_the_loop_reads_it_for_sure = ready;
@@ -335,7 +335,7 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
                 }
                 Op::Load(q, o)
             }
-            Op::Store(q, o, v) => Op::Store(q, o, four_times_the_same(&mut e, v)),
+            Op::Store(q, o, v) => Op::Store(q, o, four_of(&mut e, v)),
             _ => continue,
         };
         let op = match op {
@@ -386,7 +386,7 @@ fn put_four_at_a_time_before_it(f: &mut Func, p: &Plan, from: B) {
     e.f.blocks[rest as usize].end = End::Goto(To { b: head, args });
 }
 
-// WHY: It comes last, as nothing else here knows of four numbers at once.
+// WHY: it comes last, as nothing else here knows of four numbers at once.
 pub fn four(f: &mut Func) {
     let over = Over::new(f);
     let all = loops(f, &over);

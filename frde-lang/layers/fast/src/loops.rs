@@ -609,8 +609,9 @@ pub fn choose_without_jumping(f: &mut Func, kind: Choice) -> bool {
             _ => continue,
         };
         let differ: Vec<V> = u.args.iter().zip(&w.args).filter(|(a, b)| a != b).map(|(a, _)| *a).collect();
-        // WHY: Otherwise a loop that is left or goes on wouldn't be one any more.
-        if u.b == b || all.len() > most_steps {
+        // WHY: the loop has to stay one, whether it's left or goes on.
+        let one_way_goes_around_a_loop = u.b == b;
+        if one_way_goes_around_a_loop || all.len() > most_steps {
             continue;
         }
         let fits = match kind {
@@ -713,8 +714,8 @@ pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
     let mut more = false;
     for b in order.into_iter().rev() {
         let b = b as usize;
-        // WHY: what was made for a later block is used once, there.
-        used.resize(f.all.len(), 1);
+        const ONCE_IN_A_LATER_BLOCK: u32 = 1;
+        used.resize(f.all.len(), ONCE_IN_A_LATER_BLOCK);
         let mut k = 0;
         while let Some(i) = f.blocks[b].all.get(k).copied() {
             if let Op::Bin(Bin::And, p, q) = f.op(i) {

@@ -8,8 +8,8 @@ pub struct Span {
 }
 // WHY: This is taken for granted, and nothing else is. Each time that something grows by a little takes the processor a step,
 // and even if it did nothing else, it would take years to come this far.
-const FARTHEST_IF_SLOW: u64 = MOST_TO_GROW_SLOWLY_FROM + MOST_TO_GROW_SLOWLY_FROM / 2;
-const MOST_TO_GROW_SLOWLY_FROM: u64 = 1 << 62;
+pub const FARTHEST_IF_SLOW: u64 = MOST_TO_GROW_SLOWLY_FROM + MOST_TO_GROW_SLOWLY_FROM / 2;
+pub const MOST_TO_GROW_SLOWLY_FROM: u64 = 1 << 62;
 const MOST_AT_A_TIME_IF_SLOW: u64 = 8;
 
 fn most(t: T) -> (u64, i64) {

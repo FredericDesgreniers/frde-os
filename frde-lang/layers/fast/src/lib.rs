@@ -17,7 +17,7 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {lanes::four, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span}, whole::{WholeSeenFrom, Start, Told, Whole}};
+pub use {lanes::four, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
 use whose::Whose;
 
 #[derive(Clone, Copy)]
@@ -117,7 +117,7 @@ impl Mem {
             whose.never_lead_to_the_same(f, p, *q) || another_part_of_the_same()
         });
     }
-    fn forget_what_the_call_may_change(&mut self, f: &Func, whose: &Whose, i: V) {
+    fn forget_what_this_may_change(&mut self, f: &Func, whose: &Whose, i: V) {
         self.all.retain(|(q, ..)| !whose.may_be_changed_by(f, i, *q));
     }
 }
@@ -421,7 +421,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     let n = f.as_int(n).map_or(1 << 40, |n| n as u64);
                     m.forget_overwritten(f, &whose, &|v| is_at_most.newest_first(&over, v, b).min(), p, 0, n)
                 }
-                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.forget_what_the_call_may_change(f, &whose, i),
+                Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.forget_what_this_may_change(f, &whose, i),
                 Op::Bound(x, y, _) => {
                     if let Some(n @ 1..) = f.as_int(y) {
                         is_at_most.add(x, b, n - 1);
@@ -855,7 +855,7 @@ const SAVED_BY_A_KNOWN_ARG: usize = 6;
 const LARGEST_IF_WANTED: usize = 120;
 const LARGE_CALLER: usize = 12_000;
 const HARDLY_LONGER_THAN_THE_CALL: usize = 6;
-const LARGEST_IF_CALLED_ONCE: usize = 400;
+const TOO_LARGE_ALSO_IF_CALLED_ONCE: usize = 400;
 
 struct Position {
     in_block: u32,
@@ -1088,6 +1088,7 @@ fn work(mut f: Func, w: &dyn World) -> Func {
         let more = round(&mut f, w);
         trace("a round", &f);
         drop_unused(&mut f);
+        // WHY: most tables have a place for each value, also for those that are gone.
         let most_values_are_gone = f.all.len() > 2 * f.steps();
         if most_values_are_gone {
             f.compact();
@@ -1216,7 +1217,7 @@ fn is_over_soon(f: &Func) -> bool {
 pub fn may_be_inlined(f: &Func) -> bool {
     let size = f.steps();
     let most = SMALL + f.blocks[0].params.len() * (SAVED_BY_NO_ARG_TO_PASS + SAVED_BY_A_KNOWN_ARG);
-    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < LARGEST_IF_CALLED_ONCE || size <= LARGEST_IF_WANTED || size <= most)
+    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < TOO_LARGE_ALSO_IF_CALLED_ONCE || size <= LARGEST_IF_WANTED || size <= most)
 }
 fn inline(f: &mut Func, w: &dyn World) {
     let mut total = f.steps();
@@ -1270,7 +1271,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 Inline::Always => true,
                 Inline::Want => size <= LARGEST_IF_WANTED,
                 _ => size <= SMALL + args * SAVED_BY_NO_ARG_TO_PASS + known_args * SAVED_BY_A_KNOWN_ARG,
-            } || w.called_only_once(g) && size < LARGEST_IF_CALLED_ONCE;
+            } || w.called_only_once(g) && size < TOO_LARGE_ALSO_IF_CALLED_ONCE;
             if !ok || total + size > LARGE_CALLER && size > HARDLY_LONGER_THAN_THE_CALL + args && inner.inline != Inline::Always {
                 continue;
             }

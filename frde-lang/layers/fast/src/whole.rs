@@ -135,8 +135,8 @@ impl Whole {
         }
         for (_, f) in s.all {
             for x in f.all.iter().filter(|x| x.of != Of::NO) {
-                let read_but_never_written = w.all.entry(PutIn::Of(x.of));
-                read_but_never_written.or_insert_with(|| ((s.before_it_runs)(x.of).unwrap_or(Span::all(x.t)), x.t));
+                let also_if_nobody_writes_it = w.all.entry(PutIn::Of(x.of));
+                also_if_nobody_writes_it.or_insert_with(|| ((s.before_it_runs)(x.of).unwrap_or(Span::all(x.t)), x.t));
             }
         }
         let overs = each(s.all, |x| Over::new(x.1));
