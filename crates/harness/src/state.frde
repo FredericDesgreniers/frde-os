@@ -2023,7 +2023,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::EffectShared { id, .. } => format!("effect {id} was asked for again"),
         Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
-        Body::FileGiven { path } => format!("{path} came with the system"),
+        Body::FileGiven { path } => format!("the system won't bring {path} again"),
         Body::Erased { path } => format!("erased {path} from history"),
         Body::EffectResolved { id, again } => {
             format!("effect {id} {}", if *again { "repeated" } else { "dropped" })

@@ -1412,6 +1412,43 @@ fn chaos() {
     assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
+/// Someone may have written one with that name before, and those are their words.
+#[test]
+fn a_file_of_the_same_name_is_left_alone() {
+    let mut p = Page::new(5);
+    p.ask(&format!("/write {ABOUT} my own words"));
+    p.run(3);
+    for _ in 0..2 {
+        p.introduced();
+        assert_eq!(&*p.m().state().files[ABOUT].content, "my own words");
+        assert!(p.m().state().given.contains(ABOUT));
+        p.restart();
+    }
+}
+
+/// Without room for it, the machine starts anyway, and the file comes once there is some.
+#[test]
+fn the_file_about_the_website_waits_for_room() {
+    let mut rt = Runtime::open(Page::new(5).m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let (mut size, mut n) = (100_000, 0);
+    while size > 0 {
+        let write = Command::FileWrite { path: format!("f{n}"), content: "x".repeat(size) };
+        match rt.submit(NOW, Actor::User, write).unwrap() {
+            Outcome::Done(_) => n += 1,
+            _ => size /= 2,
+        }
+    }
+    let mut p = Page { m: Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap()), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
+    p.introduced();
+    let there = |p: &mut Page| (p.m().state().files.contains_key(ABOUT), p.m().state().given.contains(ABOUT));
+    assert_eq!(there(&mut p), (false, false));
+    p.ask("/rm f0");
+    p.run(3);
+    p.restart();
+    p.introduced();
+    assert_eq!(there(&mut p), (true, true));
+}
+
 /// The plug is pulled at each write while the website's file is given. It and the note that it was
 /// given come together or not at all, or it would never come, or come back to who deleted it.
 #[test]

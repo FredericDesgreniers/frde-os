@@ -2011,3 +2011,10 @@ file = "crates/harness/src/runtime.frde"
 code = "self.write_file(&Actor::System, path.into(), content);"
 without = "self.write_file(&Actor::System, path.into(), content); self.commit()?;"
 test = "crates/sim/tests/browser.frde chaos_while_the_file_is_given"
+
+[[rule]]
+rule = "A file that comes with the build never takes the place of someone's own"
+file = "crates/harness/src/runtime.frde"
+code = "!self.state.files.contains_key(path)"
+without = "true"
+test = "crates/sim/tests/browser.frde a_file_of_the_same_name_is_left_alone"
