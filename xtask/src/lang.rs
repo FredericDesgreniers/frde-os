@@ -81,9 +81,35 @@ fn files(root: &Path) -> Vec<String> {
     all.iter().map(|f| f.strip_prefix(root).unwrap().to_str().expect("a name that is text").to_string()).collect()
 }
 
+/// What the tests of this file are in, where it's in one program with others.
+pub fn module(file: &str) -> &str {
+    file.rsplit('/').next().unwrap().trim_end_matches(".frde")
+}
+
 /// The program with the other end of the simulated network, which the tests start. Its profile is the one of these tools.
 pub fn far() -> PathBuf {
     root().join("target/debug/fos-far")
+}
+
+/// The tests of the simulator share almost everything, so compiling each file by itself takes many times longer. These are one
+/// program, in which each file is a module: those that do the same every time, the slowest first, and those that encrypt. The
+/// others need a program of their own, because of their heap or because they count steps, and so does one that nobody put here.
+const TOGETHER: [(&str, &[&str]); 2] = [
+    (SAME, &["history", "world_chaos", "screen", "t3", "browser", "log_chaos", "tabs", "link", "extensions", "panes"]),
+    (NEW_KEYS, &["effects", "net"]),
+];
+pub const SAME: &str = "crates/sim/tests/together";
+pub const NEW_KEYS: &str = "crates/sim/tests/encrypting";
+
+/// The programs to make of these files: the name of each, and the files that are in it as modules, if it isn't just that file.
+fn grouped(mut files: Vec<String>) -> Vec<(String, Vec<String>)> {
+    let mut all = vec![];
+    for (name, its) in TOGETHER {
+        let its = its.iter().map(|f| format!("crates/sim/tests/{f}.frde")).filter(|f| files.contains(f) && !measures(f)).collect::<Vec<_>>();
+        files.retain(|f| !its.contains(f));
+        all.extend((!its.is_empty()).then(|| (name.to_string(), its)));
+    }
+    all.into_iter().chain(files.into_iter().map(|f| (f, vec![]))).collect()
 }
 
 /// Build the test programs of the layers in `root`, which can be a copy: all, or those of these files.
@@ -92,12 +118,21 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
     done(script(&root(), "vault.sh").arg("--if-older"))?;
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let files: Vec<String> = files(copy).into_iter().filter(|f| only.is_none_or(|o| o.contains(&f[..]))).collect();
+    let sources = copy.join("target/together");
+    fs::create_dir_all(&sources).map_err(|e| e.to_string())?;
     // The compiler uses several cores itself.
-    let all = each(&files, 4, None, |file| {
+    let all = each(&grouped(files), 4, None, |(file, its)| {
         let (folder, name) = file.split_once("/src/").or(file.split_once("/tests/")).unwrap();
         let test = if file.contains("/src/") { "1" } else { name.trim_end_matches(".frde") };
         let layer = folder.trim_start_matches("crates/");
-        let words = said(script(copy, "l.sh").arg(layer).env("TEST", test).env("V", "1"))?;
+        let source = sources.join(format!("{test}.frde"));
+        let modules: String = its.iter().map(|f| format!("#[path = \"../../{f}\"]\nmod {};\n", module(f))).collect();
+        if !its.is_empty() {
+            fs::write(&source, modules).map_err(|e| e.to_string())?;
+        }
+        let whole = if its.is_empty() { test.as_ref() } else { source.as_os_str() };
+        // Without the folder of this checkout, which would be in the program: it has to be the same in all of them.
+        let words = said(script(copy, "l.sh").arg(layer).env("TEST", whole).env("V", "1"))?.replace(&format!("={}/", copy.display()), "=../");
         let path = to.join(format!("{layer}-{test}"));
         let made = path.with_extension("new");
         done(compiler()?
@@ -108,7 +143,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
             .args((only.is_none() && !measures(file)).then_some("--marks"))
             .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
         fs::rename(&made, &path).map_err(|e| e.to_string())?;
-        Ok(Program { file: file.clone(), folder: format!("{folder}/"), path: path.to_str().unwrap().into() })
+        Ok(Program { file: file.clone(), its: its.clone(), folder: format!("{folder}/"), path: path.to_str().unwrap().into() })
     });
     all.into_iter().collect()
 }
@@ -186,6 +221,24 @@ mod tests {
     #[test]
     fn our_scripts_have_our_turn() {
         assert!(script(&root(), "r.sh").get_envs().any(|(name, value)| name == "TURN" && value.is_some_and(|v| !v.is_empty())));
+    }
+
+    /// Whatever can be remembered is with nothing that can't be, and no file is lost.
+    #[test]
+    fn each_file_is_in_one_program() {
+        let all = files(&root());
+        let made = grouped(all.clone());
+        let mut again: Vec<String> = made.iter().flat_map(|(name, its)| if its.is_empty() { vec![name.clone()] } else { its.clone() }).collect();
+        again.sort();
+        assert_eq!(again, all);
+        let its = |name: &str| made.iter().find(|m| m.0 == name).unwrap().1.len();
+        assert_eq!([its(SAME), its(NEW_KEYS)], TOGETHER.map(|(_, files)| files.len()), "one of these is gone, or measures something now");
+        for alone in ["tools", "heap", "worst"] {
+            assert!(made.iter().any(|m| m.0 == format!("crates/sim/tests/{alone}.frde") && m.1.is_empty()), "{alone}");
+        }
+        // Only what is wanted, as for the rules.
+        let one = "crates/sim/tests/net.frde".to_string();
+        assert_eq!(grouped(vec![one.clone()]), [(NEW_KEYS.to_string(), vec![one])]);
     }
 
     #[test]

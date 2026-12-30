@@ -483,7 +483,7 @@ mod tests {
         let build = |n| it.build(&lib(n), &tests, "", &[]);
         let (one, two) = (build(1), build(2));
         let name = "crates/sim/tests/history.frde";
-        let of = |path: &Path| Program { file: name.into(), folder: String::new(), path: path.to_str().unwrap().into() };
+        let of = |path: &Path| Program { file: name.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() };
         let checks = |path: &Path, every: bool| check::test(&[of(path)], &it.passed, every, &|| None);
         fs::write(&file, "").unwrap();
         assert!(checks(&one, false) && checks(&two, false));

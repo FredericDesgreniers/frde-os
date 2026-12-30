@@ -191,6 +191,12 @@ when all of these had the same numbers. Code that only moved is the same. What c
 passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
 them, and all tests of a program that always runs or that measures something.
 
+Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
+the same every time, and one for those that encrypt. `TOGETHER` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
+its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
+file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
+and a check try all of their rules. `frde-lang/tests.sh` still compiles each file by itself.
+
 `./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
 a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
@@ -203,7 +209,7 @@ changed since a whole `./os check` was fine doesn't wait for that one: it only c
 the system and the test programs again, to see that they're the same. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules. Three test programs run at a time, and
+for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 
 What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
