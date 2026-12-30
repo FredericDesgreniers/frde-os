@@ -1,27 +1,16 @@
-//! Between which two numbers each value always is, from how it's made, from the tests on the way there, and from what is
-//! known of the rest of the program: `whole.rs` works that out with the same functions.
-//!
-//! It starts from nothing and goes around loops until nothing new comes in. What keeps growing goes up in a few large
-//! steps. After that it goes around again to take back what was too much, which is right however often it's done.
-//!
-//! One thing is taken for granted, and nowhere else: a number of 64 bits that starts small and only ever grows by a few at
-//! a time doesn't come far past 2^62. Each time takes the processor a step, and even if it did nothing else, that would take it
-//! years.
 use crate::*;
 
-/// The least and the most, read without a sign and read with one. Both are so.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Span {
     pub u: (u64, u64),
     pub s: (i64, i64),
-    /// It grew here from at most `START`, and only a little at a time. `s` ends with `SLOW` then.
     pub slow: bool,
 }
-/// Nothing that grows a little at a time comes from `START` to here.
-const SLOW: u64 = START + START / 2;
-const START: u64 = 1 << 62;
-/// How much counts as a little.
-const LITTLE: u64 = 8;
+// WHY: This is taken for granted, and nothing else is. Each time that something grows by a little takes the processor a step,
+// and even if it did nothing else, it would take years to come this far.
+const FARTHEST_IF_SLOW: u64 = MOST_TO_GROW_SLOWLY_FROM + MOST_TO_GROW_SLOWLY_FROM / 2;
+const MOST_TO_GROW_SLOWLY_FROM: u64 = 1 << 62;
+const MOST_AT_A_TIME_IF_SLOW: u64 = 8;
 
 fn most(t: T) -> (u64, i64) {
     match t.size() {
@@ -31,13 +20,11 @@ fn most(t: T) -> (u64, i64) {
         _ => (u64::MAX, i64::MAX),
     }
 }
-/// The steps that something goes up by if it doesn't stop growing.
-const STEPS: [u64; 7] = [255, 0xffff, 1 << 24, i32::MAX as u64, u32::MAX as u64, 1 << 47, SLOW];
+const STEPS_IF_IT_KEEPS_GROWING: [u64; 7] = [255, 0xffff, 1 << 24, i32::MAX as u64, u32::MAX as u64, 1 << 47, FARTHEST_IF_SLOW];
 
 impl Span {
-    /// No number at all: nothing gets here, as far as is known.
     pub const NONE: Span = Span { u: (1, 0), s: (1, 0), slow: false };
-    const SLOWLY: Span = Span { u: (0, SLOW), s: (0, SLOW as i64), slow: true };
+    const SLOWLY: Span = Span { u: (0, FARTHEST_IF_SLOW), s: (0, FARTHEST_IF_SLOW as i64), slow: true };
     pub fn all(t: T) -> Span {
         let (u, s) = most(t);
         Span { u: (0, u), s: (-s - 1, s), slow: false }
@@ -48,7 +35,6 @@ impl Span {
     pub fn one(n: i64, t: T) -> Span {
         Span { u: (cut(n, t), cut(n, t)), s: (sign(n, t), sign(n, t)), slow: false }
     }
-    /// All between these two, in one of the readings.
     pub fn from(lo: i128, hi: i128, signed: bool, t: T) -> Span {
         let mut r = Span::all(t);
         if signed {
@@ -56,16 +42,14 @@ impl Span {
         } else {
             r.u = (lo.max(0) as u64, hi.min(r.u.1 as i128) as u64);
         }
-        if lo > hi { Span::NONE } else { r.both(t) }
+        if lo > hi { Span::NONE } else { r.tell_each_other(t) }
     }
-    /// What the one reading says about the other.
-    fn both(mut self, t: T) -> Span {
+    fn tell_each_other(mut self, t: T) -> Span {
         if self.is_none() {
             return Span::NONE;
         }
         let (all, half) = most(t);
-        // Cut to its size, this is what a number below zero looks like.
-        let wrap = |n: i64| n as u64 & all;
+        let read_without_a_sign = |n: i64| n as u64 & all;
         if self.u.1 <= half as u64 {
             self.s = (self.s.0.max(self.u.0 as i64), self.s.1.min(self.u.1 as i64));
         } else if self.u.0 > half as u64 {
@@ -77,9 +61,9 @@ impl Span {
         if self.s.0 >= 0 {
             self.u = (self.u.0.max(self.s.0 as u64), self.u.1.min(self.s.1 as u64));
         } else if self.s.1 < 0 {
-            self.u = (self.u.0.max(wrap(self.s.0)), self.u.1.min(wrap(self.s.1)));
+            self.u = (self.u.0.max(read_without_a_sign(self.s.0)), self.u.1.min(read_without_a_sign(self.s.1)));
         }
-        self.slow &= self.s.1 == SLOW as i64;
+        self.slow &= self.s.1 == FARTHEST_IF_SLOW as i64;
         if self.is_none() { Span::NONE } else { self }
     }
     pub fn join(self, o: Span) -> Span {
@@ -90,19 +74,18 @@ impl Span {
             return self;
         }
         let s = (self.s.0.min(o.s.0), self.s.1.max(o.s.1));
-        let slow = s.1 == SLOW as i64 && [self, o].iter().all(|x| x.slow || x.s.1 <= START as i64);
+        let slow = s.1 == FARTHEST_IF_SLOW as i64 && [self, o].iter().all(|x| x.slow || x.s.1 <= MOST_TO_GROW_SLOWLY_FROM as i64);
         Span { u: (self.u.0.min(o.u.0), self.u.1.max(o.u.1)), s, slow }
     }
     pub fn meet(self, o: Span, t: T) -> Span {
-        Span { u: (self.u.0.max(o.u.0), self.u.1.min(o.u.1)), s: (self.s.0.max(o.s.0), self.s.1.min(o.s.1)), slow: self.slow || o.slow }.both(t)
+        Span { u: (self.u.0.max(o.u.0), self.u.1.min(o.u.1)), s: (self.s.0.max(o.s.0), self.s.1.min(o.s.1)), slow: self.slow || o.slow }.tell_each_other(t)
     }
-    /// `self` came out of `was` and more. Whatever moved goes on to the next step.
-    pub fn grow(self, was: Span, t: T) -> Span {
+    pub fn move_on_what_grew_since(self, was: Span, t: T) -> Span {
         if was.is_none() || self == was {
             return self;
         }
         let (all, half) = most(t);
-        let up = |n: u64, end: u64| STEPS.into_iter().find(|s| *s >= n && *s <= end).unwrap_or(end);
+        let up = |n: u64, end: u64| STEPS_IF_IT_KEEPS_GROWING.into_iter().find(|s| *s >= n && *s <= end).unwrap_or(end);
         let mut r = self;
         if r.u.1 > was.u.1 {
             r.u.1 = up(r.u.1, all);
@@ -112,72 +95,65 @@ impl Span {
         }
         if r.s.1 > was.s.1 {
             let n = up(r.s.1.max(0) as u64, half as u64);
-            r.slow = n == SLOW && (r.slow || r.s.1 <= START as i64);
+            r.slow = n == FARTHEST_IF_SLOW && (r.slow || r.s.1 <= MOST_TO_GROW_SLOWLY_FROM as i64);
             r.s.1 = n as i64;
         }
         if r.s.0 < was.s.0 {
-            r.s.0 = if r.s.0 >= 0 { 0 } else { STEPS.into_iter().map(|s| -(s as i64)).find(|s| *s <= r.s.0 && *s > -half).unwrap_or(-half - 1) };
+            r.s.0 = if r.s.0 >= 0 { 0 } else { STEPS_IF_IT_KEEPS_GROWING.into_iter().map(|s| -(s as i64)).find(|s| *s <= r.s.0 && *s > -half).unwrap_or(-half - 1) };
         }
         r
     }
-    /// The two ends in one of the readings, to count with.
     pub fn ends(&self, signed: bool) -> (i128, i128) {
         if signed { (self.s.0 as i128, self.s.1 as i128) } else { (self.u.0 as i128, self.u.1 as i128) }
     }
-    /// The only number that it can be.
     pub fn just(&self) -> Option<i64> {
         (self.s.0 == self.s.1).then_some(self.s.0)
     }
 }
 
-/// What is known of a function from outside of it.
 pub trait Facts {
     fn of(&self, o: Of, t: T) -> Span;
     fn param(&self, i: usize, t: T) -> Span;
     fn ret(&self, c: &Call, second: bool, t: T) -> Span;
 }
-/// What someone who goes through a function gets to see, each once and at the end.
 pub enum See<'a> {
     Note(Of, Span, T),
     Call(&'a Call, Vec<Span>),
     Return(Vec<Span>),
-    /// This check can't fail.
     Sure(V),
-    /// The choice at the end of this block always comes out like this.
     Always(B, bool),
 }
 
+#[derive(Clone, Copy)]
+struct Way {
+    is_ever_taken: bool,
+    from: u32,
+}
 struct Go<'a> {
     f: &'a Func,
     over: &'a Over,
     k: &'a dyn Facts,
-    /// What each value is where we are now, and what it was before a test said more, to go back to.
     now: Vec<Span>,
-    was: Vec<(V, Span)>,
-    /// Every way out of every block: whether it's ever taken, and where what comes along on it starts in `along`.
-    ways: Vec<(bool, u32)>,
+    before_tests: Vec<(V, Span)>,
+    ways: Vec<Way>,
     along: Vec<Span>,
-    /// Where the ways of each block start.
-    first: Vec<u32>,
-    /// Whether what comes into each block changed since somebody looked.
-    fresh: Vec<bool>,
+    first_way_out: Vec<u32>,
+    changed_since_looked_at: Vec<bool>,
 }
-/// A block on the way to the one where we are.
-struct Step {
+struct BlockAbove {
     b: B,
-    /// Whether anything in it is different from the round before.
-    news: bool,
-    /// How much was in `was` before its tests, or `NONE` if they weren't looked at in this round.
-    back: u32,
+    differs_from_last_round: bool,
+    without_its_tests: Option<u32>,
 }
-/// Between which numbers each value is, where it's made.
+const ROUNDS_DOWN: u32 = 2;
+const ALL_BELOW_IS_DONE: B = NONE;
 pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> Vec<Span> {
     let n = f.blocks.len();
-    let (mut ways, mut first, mut many) = (vec![], Vec::with_capacity(n), 0);
+    let (mut ways, mut first_way_out, mut many) = (vec![], Vec::with_capacity(n), 0);
     for b in &f.blocks {
-        first.push(ways.len() as u32);
+        first_way_out.push(ways.len() as u32);
         for t in b.end.targets() {
-            ways.push((false, many));
+            ways.push(Way { is_ever_taken: false, from: many });
             many += t.args.len() as u32;
         }
     }
@@ -186,61 +162,58 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
         _ if i.op.floats() => Span::all(i.t),
         _ => Span::NONE,
     });
-    let mut g = Go { f, over, k, now: now.collect(), was: vec![], ways, along: vec![Span::NONE; many as usize], first, fresh: vec![true; n] };
-    // Those right below each: the last one, and for each the one before it.
-    let (mut below, mut beside) = (vec![NONE; n], vec![NONE; n]);
+    let mut g = Go { f, over, k, now: now.collect(), before_tests: vec![], ways, along: vec![Span::NONE; many as usize], first_way_out, changed_since_looked_at: vec![true; n] };
+    let (mut last_below, mut one_before) = (vec![NONE; n], vec![NONE; n]);
     for b in over.order.iter().skip(1) {
-        beside[*b as usize] = std::mem::replace(&mut below[over.parent[*b as usize] as usize], *b);
+        one_before[*b as usize] = std::mem::replace(&mut last_below[over.parent[*b as usize] as usize], *b);
     }
     for (i, p) in f.blocks[0].params.iter().enumerate() {
         g.now[*p as usize] = k.param(i, f.t(*p)).meet(k.of(f.all[*p as usize].of, f.t(*p)), f.t(*p));
     }
-    // Whether each was gone through the last time that we came by. If nothing came in that's new and all above it is
-    // what it was, then so is all in it, and only its tests are looked at, once something below it needs them.
-    let mut done = vec![false; n];
-    let (mut todo, mut path, mut new): (Vec<B>, Vec<Step>, Vec<Span>) = Default::default();
-    // Up until nothing changes, then twice down again, and the last one is for whoever wants to see it.
-    let (mut round, mut down) = (0, 0);
+    // WHY: If nothing came into a block that's new and all above it is what it was, then so is all in it. So only its tests
+    // are looked at then, once something below it needs them.
+    let mut gone_through_last_time = vec![false; n];
+    let (mut todo, mut path, mut new): (Vec<B>, Vec<BlockAbove>, Vec<Span>) = Default::default();
+    // WHY: What keeps growing goes up in large steps, until nothing changes. What was too much is then taken back, which
+    // is right however often it's done.
+    let (mut round, mut rounds_down) = (0, 0);
     loop {
-        let last = !over.around || down == 2;
+        let last = !over.around || rounds_down == ROUNDS_DOWN;
         let mut more = false;
-        // A block, or `NONE` to go back when all below it is done.
         todo.push(0);
         while let Some(b) = todo.pop() {
-            if b == NONE {
-                let s = path.pop().unwrap();
-                if s.back != NONE {
-                    g.back(s.back as usize);
+            if b == ALL_BELOW_IS_DONE {
+                if let Some(to) = path.pop().unwrap().without_its_tests {
+                    g.forget_tests_after(to as usize);
                 }
                 continue;
             }
             let x = &f.blocks[b as usize];
-            let mut news = !done[b as usize] || path.last().is_some_and(|s: &Step| s.news);
-            if b != 0 && !std::mem::replace(&mut g.fresh[b as usize], false) {
-                if !done[b as usize] {
+            let mut news = !gone_through_last_time[b as usize] || path.last().is_some_and(|s: &BlockAbove| s.differs_from_last_round);
+            if b != 0 && !std::mem::replace(&mut g.changed_since_looked_at[b as usize], false) {
+                if !gone_through_last_time[b as usize] {
                     continue;
                 }
             } else if b != 0 {
-                // What comes in on all ways.
                 new.clear();
                 new.resize(x.params.len(), Span::NONE);
                 let (mut here, mut before) = (false, NONE);
                 for q in over.before[b as usize].iter().filter(|q| std::mem::replace(&mut before, **q) != **q) {
-                    let from = g.first[*q as usize] as usize;
+                    let from = g.first_way_out[*q as usize] as usize;
                     for (t, w) in f.blocks[*q as usize].end.targets().zip(&g.ways[from..]) {
-                        if t.b == b && w.0 {
+                        if t.b == b && w.is_ever_taken {
                             here = true;
-                            new.iter_mut().zip(&g.along[w.1 as usize..]).for_each(|(n, w)| *n = n.join(*w));
+                            new.iter_mut().zip(&g.along[w.from as usize..]).for_each(|(n, w)| *n = n.join(*w));
                         }
                     }
                 }
                 for (n, p) in new.iter_mut().zip(&x.params) {
                     let old = g.now[*p as usize];
                     let t = f.t(*p);
-                    if down == 0 {
+                    if rounds_down == 0 {
                         *n = n.join(old);
                         if round > 2 {
-                            *n = if round > 40 && *n != old { Span::all(t) } else { n.grow(old, t) };
+                            *n = if round > 40 && *n != old { Span::all(t) } else { n.move_on_what_grew_since(old, t) };
                         }
                     }
                     if *n != old {
@@ -248,20 +221,20 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
                         (more, news) = (true, true);
                     }
                 }
-                done[b as usize] = here;
+                gone_through_last_time[b as usize] = here;
                 if !here {
                     continue;
                 }
             }
-            done[b as usize] = true;
-            path.push(Step { b, news, back: NONE });
-            todo.push(NONE);
+            gone_through_last_time[b as usize] = true;
+            path.push(BlockAbove { b, differs_from_last_round: news, without_its_tests: None });
+            todo.push(ALL_BELOW_IS_DONE);
             if news || last {
-                let from = path.iter().rposition(|s| s.back != NONE).map_or(0, |i| i + 1);
+                let from = path.iter().rposition(|s| s.without_its_tests.is_some()).map_or(0, |i| i + 1);
                 for s in &mut path[from..] {
-                    s.back = g.was.len() as u32;
+                    s.without_its_tests = Some(g.before_tests.len() as u32);
                     if let [q] = over.before[s.b as usize][..] {
-                        g.came(q, s.b);
+                        g.learn_from_only_way_in(q, s.b);
                     }
                     if s.b != b {
                         for i in &f.blocks[s.b as usize].all {
@@ -277,28 +250,28 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
                     }
                 }
                 if last {
-                    g.tell(b, see);
+                    g.show_end(b, see);
                 }
                 if news {
-                    more |= g.leave(b);
+                    more |= g.pass_on(b);
                 }
             }
-            let mut c = below[b as usize];
+            let mut c = last_below[b as usize];
             while c != NONE {
                 todo.push(c);
-                c = beside[c as usize];
+                c = one_before[c as usize];
             }
         }
         if last {
             return g.now;
         }
         round += 1;
-        if down > 0 || !more {
-            down += 1;
+        if rounds_down > 0 || !more {
+            rounds_down += 1;
         }
-        if down == 1 {
-            // From now on only what comes in counts, and not what was there before.
-            g.fresh.fill(true);
+        let takes_back_from_now_on = rounds_down == 1;
+        if takes_back_from_now_on {
+            g.changed_since_looked_at.fill(true);
         }
     }
 }
@@ -307,14 +280,12 @@ impl Go<'_> {
     fn at(&self, v: V) -> Span {
         self.now[v as usize]
     }
-    /// Forgets what was learned after this.
-    fn back(&mut self, to: usize) {
-        while self.was.len() > to {
-            let (v, s) = self.was.pop().unwrap();
+    fn forget_tests_after(&mut self, to: usize) {
+        while self.before_tests.len() > to {
+            let (v, s) = self.before_tests.pop().unwrap();
             self.now[v as usize] = s;
         }
     }
-    /// From here on it's also between these.
     fn learn(&mut self, v: V, s: Span, deep: u32) {
         let t = self.f.t(v);
         if t.is_float() || t == T::No {
@@ -325,47 +296,49 @@ impl Go<'_> {
         if new == old || self.f.op(v).floats() {
             return;
         }
-        self.was.push((v, old));
+        self.before_tests.push((v, old));
         self.now[v as usize] = new;
         if deep == 0 || new.is_none() {
             return;
         }
-        // The same for what it was made of.
+        self.learn_of_what_it_is_made_of(v, new, deep - 1);
+    }
+    fn learn_of_what_it_is_made_of(&mut self, v: V, new: Span, deep: u32) {
+        let t = self.f.t(v);
         match self.f.op(v) {
-            Op::Conv(Conv::Zero, x) if !self.f.t(x).is_float() => self.learn(x, Span::from(new.u.0 as i128, new.u.1 as i128, false, self.f.t(x)), deep - 1),
-            Op::Conv(Conv::Sign, x) => self.learn(x, Span::from(new.s.0 as i128, new.s.1 as i128, true, self.f.t(x)), deep - 1),
+            Op::Conv(Conv::Zero, x) if !self.f.t(x).is_float() => self.learn(x, Span::from(new.u.0 as i128, new.u.1 as i128, false, self.f.t(x)), deep),
+            Op::Conv(Conv::Sign, x) => self.learn(x, Span::from(new.s.0 as i128, new.s.1 as i128, true, self.f.t(x)), deep),
             Op::Over(b @ (Bin::Add | Bin::Sub), signed, x, y, _) => {
                 if let Some(n) = self.at(y).just() {
                     let n = if signed { n as i128 } else { cut(n, t) as i128 };
                     let n = if b == Bin::Add { n } else { -n };
                     let (lo, hi) = new.ends(signed);
-                    // What gets larger here and is slow then was slow before.
-                    let r = if new.slow && new.s.0 >= 0 && n >= 0 { Span { slow: true, ..Span::from(lo - n, hi, signed, t) } } else { Span::from(lo - n, hi - n, signed, t) };
-                    self.learn(x, r, deep - 1);
+                    let was_slow_before_it_got_larger = new.slow && new.s.0 >= 0 && n >= 0;
+                    let r = if was_slow_before_it_got_larger { Span { slow: true, ..Span::from(lo - n, hi, signed, t) } } else { Span::from(lo - n, hi - n, signed, t) };
+                    self.learn(x, r, deep);
                 }
             }
             _ => {}
         }
     }
-    /// This test came out like this.
-    fn tested(&mut self, c: V, yes: bool, deep: u32) {
+    fn learn_that_test_came_out(&mut self, c: V, yes: bool, deep: u32) {
         self.learn(c, Span::one(yes as i64, self.f.t(c)), 0);
         let truth = |g: &Self, v: V| g.f.is_truth(v);
         match self.f.op(c) {
-            Op::Cmp(cc, x, y) if !self.f.t(x).is_float() => self.compared(if yes { cc } else { cc.not() }, x, y),
+            Op::Cmp(cc, x, y) if !self.f.t(x).is_float() => self.learn_that_it_compares(if yes { cc } else { cc.not() }, x, y),
             Op::Bin(Bin::And, x, y) if yes && deep > 0 && truth(self, x) && truth(self, y) => {
-                self.tested(x, true, deep - 1);
-                self.tested(y, true, deep - 1);
+                self.learn_that_test_came_out(x, true, deep - 1);
+                self.learn_that_test_came_out(y, true, deep - 1);
             }
             Op::Bin(Bin::Or, x, y) if !yes && deep > 0 && truth(self, x) && truth(self, y) => {
-                self.tested(x, false, deep - 1);
-                self.tested(y, false, deep - 1);
+                self.learn_that_test_came_out(x, false, deep - 1);
+                self.learn_that_test_came_out(y, false, deep - 1);
             }
-            Op::Bin(Bin::Xor, x, y) if deep > 0 && self.f.as_int(y) == Some(1) && truth(self, x) => self.tested(x, !yes, deep - 1),
+            Op::Bin(Bin::Xor, x, y) if deep > 0 && self.f.as_int(y) == Some(1) && truth(self, x) => self.learn_that_test_came_out(x, !yes, deep - 1),
             _ => {}
         }
     }
-    fn compared(&mut self, c: Cc, x: V, y: V) {
+    fn learn_that_it_compares(&mut self, c: Cc, x: V, y: V) {
         let t = self.f.t(x);
         let (a, b) = (self.at(x), self.at(y));
         if a.is_none() || b.is_none() {
@@ -373,17 +346,16 @@ impl Go<'_> {
         }
         let signed = matches!(c, Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS);
         let (low, high) = Span::all(t).ends(signed);
-        // What is less than something slow is slow too.
         let less = |s: Span, by: i128| {
             let h = s.ends(signed).1;
-            if s.slow && h == SLOW as i128 { Span { slow: true, ..Span::from(low, h, signed, t) } } else { Span::from(low, h - by, signed, t) }
+            let less_than_slow_is_slow = s.slow && h == FARTHEST_IF_SLOW as i128;
+            if less_than_slow_is_slow { Span { slow: true, ..Span::from(low, h, signed, t) } } else { Span::from(low, h - by, signed, t) }
         };
         let more = |s: Span, by: i128| Span::from(s.ends(signed).0 + by, high, signed, t);
         let (p, q) = match c {
             Cc::Eq => (b, a),
             Cc::Ne => {
-                // Only an end can go away.
-                let mut off = |v: V, s: Span, n: Option<i64>| {
+                let mut take_off_an_end = |v: V, s: Span, n: Option<i64>| {
                     let Some(n) = n else { return };
                     let (u, mut r) = (cut(n, t), s);
                     if r.u.0 == u { r.u.0 = u.saturating_add(1) }
@@ -393,8 +365,8 @@ impl Go<'_> {
                     let r = if s.just() == Some(n) { Span::NONE } else { r };
                     self.learn(v, r, 2);
                 };
-                off(x, a, b.just());
-                off(y, b, a.just());
+                take_off_an_end(x, a, b.just());
+                take_off_an_end(y, b, a.just());
                 return;
             }
             Cc::LtS | Cc::LtU => (less(b, 1), more(a, 1)),
@@ -405,24 +377,22 @@ impl Go<'_> {
         self.learn(x, p, 2);
         self.learn(y, q, 2);
     }
-    /// What the only way into a block says.
-    fn came(&mut self, q: B, b: B) {
+    fn learn_from_only_way_in(&mut self, q: B, b: B) {
         let f = self.f;
         match &f.blocks[q as usize].end {
-            End::If(c, x, y) if x.b != y.b => self.tested(*c, x.b == b, 4),
+            End::If(c, x, y) if x.b != y.b => self.learn_that_test_came_out(*c, x.b == b, 4),
             End::Switch(c, l, d) => {
                 let t = f.t(*c);
                 if d.b != b {
                     let s = l.iter().filter(|x| x.1.b == b).fold(Span::NONE, |s, x| s.join(Span::one(x.0, t)));
                     self.learn(*c, s, 2);
                 } else if !l.iter().any(|x| x.1.b == b) {
-                    // None of these, so the ends that are among them go away.
                     let mut s = self.at(*c);
-                    let has = |n: i64| l.iter().any(|x| sign(x.0, t) == sign(n, t));
-                    while !s.is_none() && has(s.u.0 as i64) {
+                    let goes_elsewhere = |n: i64| l.iter().any(|x| sign(x.0, t) == sign(n, t));
+                    while !s.is_none() && goes_elsewhere(s.u.0 as i64) {
                         s = if s.u.0 == s.u.1 { Span::NONE } else { Span { u: (s.u.0 + 1, s.u.1), ..s } };
                     }
-                    while !s.is_none() && has(s.u.1 as i64) {
+                    while !s.is_none() && goes_elsewhere(s.u.1 as i64) {
                         s = if s.u.0 == s.u.1 { Span::NONE } else { Span { u: (s.u.0, s.u.1 - 1), ..s } };
                     }
                     self.learn(*c, s, 2);
@@ -431,8 +401,7 @@ impl Go<'_> {
             _ => {}
         }
     }
-    /// What there is to see at the end of a block.
-    fn tell(&self, b: B, see: &mut dyn FnMut(See)) {
+    fn show_end(&self, b: B, see: &mut dyn FnMut(See)) {
         match &self.f.blocks[b as usize].end {
             End::If(c, ..) => {
                 if let (Some(n), None) = (self.at(*c).just(), self.f.as_int(*c)) {
@@ -443,11 +412,9 @@ impl Go<'_> {
             _ => {}
         }
     }
-    /// Says on every way out what comes along. Whether that's news.
-    fn leave(&mut self, b: B) -> bool {
+    fn pass_on(&mut self, b: B) -> bool {
         let f = self.f;
         let end = &f.blocks[b as usize].end;
-        // Nothing changes that until all ways are done.
         let s = match end {
             End::If(c, ..) | End::Switch(c, ..) => self.at(*c),
             _ => Span::NONE,
@@ -462,18 +429,17 @@ impl Go<'_> {
                 },
                 _ => true,
             };
-            let way = &mut self.ways[self.first[b as usize] as usize + k];
-            let from = way.1 as usize;
-            let mut news = std::mem::replace(&mut way.0, open) != open;
+            let way = &mut self.ways[self.first_way_out[b as usize] as usize + k];
+            let from = way.from as usize;
+            let mut news = std::mem::replace(&mut way.is_ever_taken, open) != open;
             if !open || t.args.is_empty() {
-                self.fresh[t.b as usize] |= news;
+                self.changed_since_looked_at[t.b as usize] |= news;
                 more |= news;
                 continue;
             }
-            // What a choice says is known on the way too.
-            let back = self.was.len();
+            let without_the_choice = self.before_tests.len();
             match end {
-                End::If(c, x, y) if x.b != y.b => self.tested(*c, k == 0, 4),
+                End::If(c, x, y) if x.b != y.b => self.learn_that_test_came_out(*c, k == 0, 4),
                 End::Switch(c, l, _) if k < l.len() => self.learn(*c, Span::one(l[k].0, f.t(*c)), 2),
                 _ => {}
             }
@@ -481,12 +447,12 @@ impl Go<'_> {
                 let s = self.at(*v);
                 news |= std::mem::replace(&mut self.along[from + i], s) != s;
             }
-            self.fresh[t.b as usize] |= news;
+            self.changed_since_looked_at[t.b as usize] |= news;
             more |= news;
-            self.back(back);
+            self.forget_tests_after(without_the_choice);
         }
-        // Only what goes back to a block that was done matters for another round.
-        more && self.over.around
+        let may_go_back_to_a_block_that_was_done = self.over.around;
+        more && may_go_back_to_a_block_that_was_done
     }
     fn step(&mut self, i: V, see: Seen) -> Span {
         let f = self.f;
@@ -515,14 +481,14 @@ impl Go<'_> {
                 if !a.is_none() && !b.is_none() && a.ends(false).1 < b.ends(false).0 {
                     tell(See::Sure(i));
                 }
-                self.compared(Cc::LtU, x, y);
+                self.learn_that_it_compares(Cc::LtU, x, y);
                 Span::NONE
             }
             Op::Check(c, what, _) => {
                 if what != SURE && self.at(c).just() == Some(0) && f.as_int(c).is_none() {
                     tell(See::Sure(i));
                 }
-                self.tested(c, false, 4);
+                self.learn_that_test_came_out(c, false, 4);
                 Span::NONE
             }
             Op::Over(b, signed, x, y, _) => {
@@ -530,28 +496,30 @@ impl Go<'_> {
                 if p.is_none() || q.is_none() {
                     return Span::NONE;
                 }
-                let r = outcomes(b, p.ends(signed), q.ends(signed));
+                let r = ends_of_result(b, p.ends(signed), q.ends(signed));
                 let l = Span::all(t).ends(signed);
                 if r.0 >= l.0 && r.1 <= l.1 {
                     tell(See::Sure(i));
                 }
-                self.slowly(b, p, q, t, Span::from(r.0.max(l.0), r.1.min(l.1), signed, t))
+                self.slow_if_it_stays_so(b, p, q, t, Span::from(r.0.max(l.0), r.1.min(l.1), signed, t))
             }
             _ if t == T::No => Span::NONE,
             _ if t.is_float() => Span::all(t),
             op => self.made(i, op, t),
         }
     }
-    /// A number that grows a little stays one that grows slowly, and one that gets smaller does too.
-    fn slowly(&self, b: Bin, p: Span, q: Span, t: T, r: Span) -> Span {
+    fn slow_if_it_stays_so(&self, b: Bin, p: Span, q: Span, t: T, r: Span) -> Span {
         if t != T::I64 || r.is_none() {
             return r;
         }
-        let little = |s: Span| s.s.0 >= 0 && s.u.1 <= LITTLE;
+        let little = |s: Span| s.s.0 >= 0 && s.u.1 <= MOST_AT_A_TIME_IF_SLOW;
         let slow = |s: Span| s.slow && s.s.0 >= 0;
         let slow = match b {
             Bin::Add => slow(p) && little(q) || slow(q) && little(p),
-            Bin::Sub => slow(p) && q.s.0 >= 0 && r.s.0 >= 0,
+            Bin::Sub => {
+                let gets_smaller = q.s.0 >= 0 && r.s.0 >= 0;
+                slow(p) && gets_smaller
+            }
             _ => false,
         };
         if slow { r.meet(Span::SLOWLY, t) } else { r }
@@ -559,26 +527,25 @@ impl Go<'_> {
     fn made(&self, i: V, op: Op, t: T) -> Span {
         let f = self.f;
         let whole = |v: V| !f.t(v).is_float();
-        // Something that was never made leads to nothing.
-        let never = |v: V| self.at(v).is_none() && whole(v) && f.t(v) != T::No;
-        let none = match op {
+        let is_never_made = |v: V| self.at(v).is_none() && whole(v) && f.t(v) != T::No;
+        let comes_from_nothing = match op {
             Op::Atomic(..) | Op::Special(..) => false,
-            Op::Bin(_, x, y) | Op::Cmp(_, x, y) => never(x) || never(y),
-            Op::Conv(_, x) | Op::Un(_, x) => never(x),
+            Op::Bin(_, x, y) | Op::Cmp(_, x, y) => is_never_made(x) || is_never_made(y),
+            Op::Conv(_, x) | Op::Un(_, x) => is_never_made(x),
             _ => {
                 let mut none = false;
-                f.uses(i, &mut |v| none |= never(v));
+                f.uses(i, &mut |v| none |= is_never_made(v));
                 none
             }
         };
-        if none {
+        if comes_from_nothing {
             return Span::NONE;
         }
         let u = |v: V| self.at(v).ends(false);
         let no = |lo: i128, hi: i128| Span::from(lo, hi, false, t);
         let bits = t.size() as i128 * 8;
         match op {
-            Op::Cmp(c, x, y) if whole(x) => match self.compare(c, x, y) {
+            Op::Cmp(c, x, y) if whole(x) => match self.always_compares_as(c, x, y) {
                 Some(b) => Span::one(b as i64, t),
                 None => no(0, 1),
             },
@@ -587,18 +554,17 @@ impl Go<'_> {
                 let (p, q) = (self.at(x), self.at(y));
                 let one = |signed: bool| {
                     let l = Span::all(t).ends(signed);
-                    // Taking away is written as adding a number that is below zero.
                     let q = match f.as_int(y) {
-                        Some(n) if b == Bin::Add => (n as i128, n as i128),
+                        Some(maybe_below_zero_to_take_away) if b == Bin::Add => (maybe_below_zero_to_take_away as i128, maybe_below_zero_to_take_away as i128),
                         _ => q.ends(signed),
                     };
-                    let r = outcomes(b, p.ends(signed), q);
+                    let r = ends_of_result(b, p.ends(signed), q);
                     if r.0 >= l.0 && r.1 <= l.1 { Span::from(r.0, r.1, signed, t) } else { Span::all(t) }
                 };
                 let r = one(true).meet(one(false), t);
                 let r = if r.is_none() { Span::all(t) } else { r };
                 let less = b == Bin::Add && p.slow && p.s.0 >= 0 && f.as_int(y).is_some_and(|n| n < 0) && r.s.0 >= 0;
-                if less { r.meet(Span::SLOWLY, t) } else { self.slowly(b, p, q, t, r) }
+                if less { r.meet(Span::SLOWLY, t) } else { self.slow_if_it_stays_so(b, p, q, t, r) }
             }
             Op::Bin(Bin::And, x, y) => no(0, u(x).1.min(u(y).1)),
             Op::Bin(Bin::Or | Bin::Xor, x, y) => {
@@ -634,7 +600,6 @@ impl Go<'_> {
                     if r.is_none() { Span::all(t) } else { r }
                 }
                 None => {
-                    // As far as it's known how far.
                     let (s, n) = (u(x), u(y));
                     if n.1 < bits && s.1 << n.1 <= most(t).0 as i128 { no(s.0 << n.0, s.1 << n.1) } else { Span::all(t) }
                 }
@@ -683,16 +648,14 @@ impl Go<'_> {
                 }
                 if let Op::Cmp(cc, a, b) = f.op(c) {
                     if whole(a) && ((a, b) == (x, y) || (a, b) == (y, x)) {
-                        // The larger or the smaller one of both.
                         let cc = if (a, b) == (x, y) { cc } else { cc.swap() };
                         let signed = matches!(cc, Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS);
                         let (a, b) = (p.ends(signed), q.ends(signed));
                         let r = match cc {
                             Cc::LtS | Cc::LeS | Cc::LtU | Cc::LeU => {
                                 let end = a.1.min(b.1);
-                                // The smaller one isn't larger than one that is slow.
-                                let slow = end == SLOW as i128 && (p.slow && a.1 == end || q.slow && b.1 == end);
-                                Some(Span { slow, ..Span::from(a.0.min(b.0), end, signed, t) })
+                                let is_at_most_one_that_is_slow = end == FARTHEST_IF_SLOW as i128 && (p.slow && a.1 == end || q.slow && b.1 == end);
+                                Some(Span { slow: is_at_most_one_that_is_slow, ..Span::from(a.0.min(b.0), end, signed, t) })
                             }
                             Cc::GtS | Cc::GeS | Cc::GtU | Cc::GeU => Some(Span::from(a.0.max(b.0), a.1.max(b.1), signed, t)),
                             _ => None,
@@ -708,8 +671,7 @@ impl Go<'_> {
             _ => Span::all(t),
         }
     }
-    /// Whether a comparison always comes out the same.
-    fn compare(&self, c: Cc, x: V, y: V) -> Option<bool> {
+    fn always_compares_as(&self, c: Cc, x: V, y: V) -> Option<bool> {
         let signed = matches!(c, Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS);
         let (a, b) = (self.at(x), self.at(y));
         if a.meet(b, self.f.t(x)).is_none() {
@@ -730,8 +692,7 @@ impl Go<'_> {
         }
     }
 }
-/// Between what the result is of two that are between these.
-pub fn outcomes(b: Bin, x: (i128, i128), y: (i128, i128)) -> (i128, i128) {
+pub fn ends_of_result(b: Bin, x: (i128, i128), y: (i128, i128)) -> (i128, i128) {
     match b {
         Bin::Add => (x.0 + y.0, x.1 + y.1),
         Bin::Sub => (x.0 - y.1, x.1 - y.0),

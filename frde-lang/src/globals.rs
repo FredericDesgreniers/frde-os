@@ -1,7 +1,7 @@
 //! Everything in the program that has an address: functions, data and tables. Each has a number.
 pub use crate::ir::Blob;
 use frde_lives::Whole;
-use crate::{ast, defs::*, ir::{Does, Func, Gid}, mir, mono::*, opt::{Help, Means}, ty::{Kind, mk}, util::*};
+use crate::{ast, defs::*, ir::{Does, Func, Gid}, mir, mono::*, opt::{MemoryHelper, Means}, ty::{Kind, mk}, util::*};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -194,30 +194,30 @@ pub struct World<'a> {
     pub facts: Option<&'a dyn crate::opt::Facts>,
 }
 impl crate::opt::World for World<'_> {
-    fn data(&self, g: Gid) -> Option<&'static Blob> {
+    fn constant_data(&self, g: Gid) -> Option<&'static Blob> {
         if let Global::Data(b) = get(g) { Some(b) } else { None }
     }
     fn means(&self, g: Gid) -> Means<'_> {
         match self.near.get(&g).map(|n| &n.means) {
-            Some(Meaning::Assume) => Means::Assume,
-            Some(Meaning::Old) => Means::Old,
-            Some(Meaning::Door(f)) => Means::Door(f),
+            Some(Meaning::Assume) => Means::AlwaysTrue,
+            Some(Meaning::Old) => Means::ValueBefore,
+            Some(Meaning::Door(f)) => Means::OutsideOfContract(f),
             Some(Meaning::Other) | None => Means::Other,
         }
     }
-    fn helper(&self, h: Help) -> Gid {
-        code(Inst::Fn(lang_fn(match h { Help::Move => "mem_move", Help::Fill => "mem_fill", Help::Compare => "mem_compare" }), &[]))
+    fn helper(&self, h: MemoryHelper) -> Gid {
+        code(Inst::Fn(lang_fn(match h { MemoryHelper::Move => "mem_move", MemoryHelper::Fill => "mem_fill", MemoryHelper::Compare => "mem_compare" }), &[]))
     }
-    fn once(&self, g: Gid) -> bool {
+    fn called_only_once(&self, g: Gid) -> bool {
         self.near.get(&g).is_some_and(|n| n.once)
     }
-    fn done(&self, g: Gid) -> Option<&Func> {
+    fn body_to_inline(&self, g: Gid) -> Option<&Func> {
         self.near.get(&g).and_then(|n| n.done.as_deref())
     }
     fn does(&self, g: Gid) -> Option<Does> {
         self.near.get(&g).and_then(|n| n.does)
     }
-    fn facts(&self) -> Option<&dyn crate::opt::Facts> {
+    fn whole_program_facts(&self) -> Option<&dyn crate::opt::Facts> {
         self.facts
     }
 }

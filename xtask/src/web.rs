@@ -1,15 +1,32 @@
 //! Just enough HTTP to serve the virtual machine and the viewer.
+use miniz_oxide::{
+    deflate::core::{compress_to_output, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush},
+    inflate::decompress_to_vec_with_limit,
+};
 use sha1::{Digest, Sha1};
 use std::io::{BufRead, BufReader, Read, Write};
 
 /// The largest request that is read.
 const MOST: u64 = 1 << 22;
+const QUICK: i32 = 3;
 
 pub struct Request {
     pub path: String,
     pub body: Vec<u8>,
     /// The key of a request to become a WebSocket.
     pub websocket: Option<String>,
+    pub takes_packed_messages: bool,
+    accepts: String,
+}
+
+impl Request {
+    pub fn accepts(&self, how: &str) -> bool {
+        self.accepts.split(',').any(|a| a.trim().eq_ignore_ascii_case(how))
+    }
+}
+
+fn remembers_all_messages(offers: &str) -> bool {
+    offers.split(',').any(|o| o.split(';').next().is_some_and(|n| n.trim() == "permessage-deflate") && !o.contains("server_"))
 }
 
 pub fn read(from: impl Read) -> Option<Request> {
@@ -19,20 +36,22 @@ pub fn read(from: impl Read) -> Option<Request> {
     r.read_line(&mut line).ok()?;
     let mut words = line.split(' ');
     let path = words.nth(1)?.to_string();
-    let (mut length, mut websocket) = (0, None);
+    let (mut length, mut websocket, mut packed, mut accepts) = (0, None, false, String::new());
     loop {
         let mut h = String::new();
         r.read_line(&mut h).ok().filter(|n| *n > 0)?;
         match h.trim().split_once(':') {
             Some((n, v)) if n.eq_ignore_ascii_case("content-length") => length = v.trim().parse().ok()?,
             Some((n, v)) if n.eq_ignore_ascii_case("sec-websocket-key") => websocket = Some(v.trim().to_string()),
+            Some((n, v)) if n.eq_ignore_ascii_case("sec-websocket-extensions") => packed |= remembers_all_messages(v),
+            Some((n, v)) if n.eq_ignore_ascii_case("accept-encoding") => accepts = v.trim().to_string(),
             Some(_) => {}
             None => break,
         }
     }
     let mut body = vec![0; (length as u64 <= MOST).then_some(length)?];
     r.read_exact(&mut body).ok()?;
-    Some(Request { path, body, websocket })
+    Some(Request { path, body, websocket, takes_packed_messages: packed, accepts })
 }
 
 pub fn answer(to: impl Write, status: &str, kind: &str, body: &[u8]) {
@@ -49,11 +68,19 @@ pub fn answer_with(mut to: impl Write, status: &str, kind: &str, more: &str, bod
 }
 
 /// Turn a connection into a WebSocket, given the key from the browser's request.
-pub fn accept_socket(mut to: impl Write, key: &str) -> std::io::Result<()> {
+pub fn accept_socket(to: impl Write, key: &str) -> std::io::Result<()> {
+    accept_with(to, key, "")
+}
+
+pub fn accept_for_a_packer(to: impl Write, key: &str) -> std::io::Result<()> {
+    accept_with(to, key, "Sec-WebSocket-Extensions: permessage-deflate; client_no_context_takeover\r\n")
+}
+
+fn accept_with(mut to: impl Write, key: &str, more: &str) -> std::io::Result<()> {
     let hash = Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
     write!(
         to,
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{more}\r\n",
         base64(&hash)
     )
 }
@@ -78,6 +105,32 @@ pub fn message(body: &[u8]) -> Vec<u8> {
 /// The same for a text, so that the page can tell them apart.
 pub fn text(body: &str) -> Vec<u8> {
     wrap(0x81, body.as_bytes())
+}
+
+const END_OF_A_FLUSH: [u8; 4] = [0, 0, 0xff, 0xff];
+
+pub struct Packer(Box<CompressorOxide>);
+
+impl Packer {
+    pub fn new() -> Packer {
+        Packer(Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(QUICK, -15, 0))))
+    }
+
+    pub fn text(&mut self, body: &str) -> Vec<u8> {
+        let mut packed = vec![];
+        compress_to_output(&mut self.0, body.as_bytes(), TDEFLFlush::Sync, |b| {
+            packed.extend(b);
+            true
+        });
+        wrap(0xc1, packed.strip_suffix(&END_OF_A_FLUSH).expect("it was flushed"))
+    }
+}
+
+fn unpack(mut packed: Vec<u8>, most: usize) -> Option<Vec<u8>> {
+    packed.extend(END_OF_A_FLUSH);
+    const EMPTY_LAST_BLOCK: [u8; 5] = [1, 0, 0, 0xff, 0xff];
+    packed.extend(EMPTY_LAST_BLOCK);
+    decompress_to_vec_with_limit(&packed, most).ok()
 }
 
 fn wrap(kind: u8, body: &[u8]) -> Vec<u8> {
@@ -112,7 +165,7 @@ pub enum Said {
 /// The same, told apart.
 pub fn read_any(from: &mut impl Read, most: usize) -> Option<Said> {
     // Browsers send a long one in parts, and only the first says what it is.
-    let (mut all, mut text) = (vec![], false);
+    let (mut all, mut text, mut packed) = (vec![], false, false);
     loop {
         let mut head = [0; 2];
         from.read_exact(&mut head).ok()?;
@@ -139,10 +192,15 @@ pub fn read_any(from: &mut impl Read, most: usize) -> Option<Said> {
         body.iter_mut().enumerate().for_each(|(i, b)| *b ^= mask[i % 4]);
         if matches!(head[0] & 15, 1 | 2) {
             text = head[0] & 15 == 1;
+            packed = head[0] & 0x40 != 0;
+            head[0] &= !0x40;
         }
         match head[0] {
             0x80..=0x82 => {
                 all.extend(body);
+                if packed {
+                    all = unpack(all, most)?;
+                }
                 return Some(if text { Said::Text(all) } else { Said::Bytes(all) });
             }
             0..=2 => all.extend(body),
@@ -183,6 +241,40 @@ fn junk_from_visitors_is_harmless() {
         }
         let mut m = &b[rng.below(b.len() as u64 + 1) as usize..];
         while read_message(&mut m, 1 << 16).is_some() {}
+        let mut packed = from_browser(&Packer::new().text("a packed note, a packed note"));
+        let i = 6 + rng.below(packed.len() as u64 - 6) as usize;
+        packed[i] ^= 1 << rng.below(8);
+        assert!(read_message(&mut &packed[..], 1 << 16).is_none_or(|m| m.len() <= 1 << 16));
+    }
+    let bomb = from_browser(&Packer::new().text(&"a".repeat(1 << 20)));
+    assert!(bomb.len() < 1 << 14);
+    assert_eq!(read_message(&mut &bomb[..], 1 << 20).unwrap().len(), 1 << 20);
+    assert!(read_message(&mut &bomb[..], (1 << 20) - 1).is_none(), "a small message fills the memory");
+}
+
+#[cfg(test)]
+fn from_browser(message: &[u8]) -> Vec<u8> {
+    let mut m = message.to_vec();
+    let mask = [2, 4, 10][match m[1] { 126 => 1, 127 => 2, _ => 0 }];
+    m[1] |= 128;
+    m.splice(mask..mask, [0; 4]);
+    m
+}
+
+#[cfg(test)]
+#[test]
+fn only_what_a_browser_can_unpack_is_packed() {
+    for (offers, wanted) in [
+        ("permessage-deflate; client_max_window_bits", true),
+        ("x-other, permessage-deflate", true),
+        ("permessage-deflate; server_no_context_takeover", false),
+        ("permessage-deflate; server_max_window_bits=9, permessage-deflate", true),
+        ("x-permessage-deflate", false),
+        ("", false),
+    ] {
+        let asked = format!("GET / HTTP/1.1\r\nSec-WebSocket-Extensions: {offers}\r\nAccept-Encoding: gzip, br\r\n\r\n");
+        let r = read(asked.as_bytes()).unwrap();
+        assert_eq!((r.takes_packed_messages, r.accepts("gzip"), r.accepts("zstd")), (wanted, true, false), "{offers}");
     }
 }
 

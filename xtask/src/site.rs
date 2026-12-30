@@ -1,9 +1,17 @@
 //! Builds the machine for a web page, into a checkout of the website that shows it,
 //! and puts what is on main on that website.
-use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root};
+use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root, web};
 use fos_ui::Theme;
 use sha1::{Digest, Sha1};
-use std::{fs, path::Path, process::Command, thread, time::Duration};
+use std::{
+    fs,
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    sync::{Arc, OnceLock},
+    thread,
+    time::Duration,
+};
 
 /// A push to its main puts it online.
 const WEBSITE: &str = "https://github.com/FredericDesgreniers/frde-me.git";
@@ -15,13 +23,48 @@ fn run(dir: &Path, c: &mut Command) -> Res<()> {
 }
 
 /// What a browser gets to show a machine on this computer.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Page {
-    pub html: String,
-    pub worker: String,
-    /// Compressed, because phones get it too.
-    pub program: Vec<u8>,
+    pub html: Packed,
+    pub worker: Packed,
+    pub program: Packed,
     pub version: String,
+}
+
+#[derive(Clone, Default)]
+pub struct Packed {
+    plain: Vec<u8>,
+    gzip: Vec<u8>,
+    zstd_once_made: Arc<OnceLock<Vec<u8>>>,
+}
+
+impl Packed {
+    pub fn new(plain: Vec<u8>) -> Res<Packed> {
+        let gzip = piped_through(Command::new("gzip").arg("-9nc"), &plain)?;
+        let zstd_once_made = Arc::<OnceLock<_>>::default();
+        let (to, from) = (zstd_once_made.clone(), plain.clone());
+        thread::spawn(move || piped_through(Command::new("zstd").args(["-19", "-qc"]), &from).map(|small| to.set(small)));
+        Ok(Packed { plain, gzip, zstd_once_made })
+    }
+
+    pub fn answer(&self, to: impl Write, asked: &web::Request, kind: &str, keep: &str) {
+        let (how, body) = match self.zstd_once_made.get() {
+            Some(zstd) if asked.accepts("zstd") => ("Content-Encoding: zstd\r\n", zstd),
+            _ if asked.accepts("gzip") => ("Content-Encoding: gzip\r\n", &self.gzip),
+            _ => ("", &self.plain),
+        };
+        web::answer_with(to, "200 OK", kind, &format!("{how}Cache-Control: {keep}"), body);
+    }
+}
+
+fn piped_through(c: &mut Command, from: &[u8]) -> Res<Vec<u8>> {
+    let mut program = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| format!("{c:?}: {e}"))?;
+    let mut to = program.stdin.take().expect("it was asked for");
+    let done = thread::scope(|t| {
+        t.spawn(move || to.write_all(from));
+        program.wait_with_output()
+    });
+    done.ok().filter(|o| o.status.success()).map(|o| o.stdout).ok_or(format!("{c:?} failed"))
 }
 
 /// The line in the page that says where it comes from, and what it is here.
@@ -43,10 +86,11 @@ fn colours() -> String {
 
 /// The same machine as this one has to be behind it, or they don't understand each other.
 pub fn linked() -> Res<Page> {
-    let program = Command::new("gzip").arg("-9nc").arg(lang::page()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
+    let program = fs::read(lang::page()?).map_err(|e| e.to_string())?;
     let (html, worker) = (with_sheets(&page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", "")), page("worker.js"));
     let version = version(&[&program, html.as_bytes(), worker.as_bytes()]);
-    Ok(Page { html: html.replace("VERSION", &version), worker: worker.replace("VERSION", &version), program, version })
+    let text = |t: String| Packed::new(t.replace("VERSION", &version).into_bytes());
+    Ok(Page { html: text(html)?, worker: text(worker)?, program: Packed::new(program)?, version })
 }
 
 /// Browsers keep files for good, so every change needs new addresses.
@@ -154,6 +198,29 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
     git(copy, &["commit", "--quiet", "-m", &format!("Update frde_os to {what}")])?;
     // Refused if the website changed meanwhile, because then this wasn't tested with it.
     git(copy, &["push", "--quiet", "origin", "main"]).map(drop)
+}
+
+#[cfg(test)]
+#[test]
+fn a_browser_gets_the_smallest_that_it_takes() {
+    let plain = b"the page, the page, the page".repeat(99);
+    let late = Packed { zstd_once_made: Arc::default(), ..Packed::new(plain.clone()).unwrap() };
+    let zstd = piped_through(Command::new("zstd").arg("-qc"), &plain).unwrap();
+    let file = Packed { zstd_once_made: Arc::new(zstd.into()), ..late.clone() };
+    let asks = |file: &Packed, how: &str| {
+        let asked = web::read(format!("GET / HTTP/1.1\r\nAccept-Encoding: {how}\r\n\r\n").as_bytes()).unwrap();
+        let mut out = vec![];
+        file.answer(&mut out, &asked, "text/html", "no-store");
+        let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let head = String::from_utf8(out[..end].to_vec()).unwrap();
+        (head.split("Content-Encoding: ").nth(1).map(|h| h.lines().next().unwrap().to_string()), out[end..].to_vec())
+    };
+    assert_eq!(asks(&late, "gzip, br, zstd").0.unwrap(), "gzip");
+    assert_eq!(asks(&file, "br"), (None, plain.clone()));
+    let packed = asks(&file, "gzip, deflate");
+    assert_eq!((packed.0.as_deref(), piped_through(Command::new("gzip").arg("-dc"), &packed.1).unwrap()), (Some("gzip"), plain.clone()));
+    let packed = asks(&file, "gzip, deflate, br, zstd");
+    assert_eq!((packed.0.as_deref(), piped_through(Command::new("zstd").arg("-dqc"), &packed.1).unwrap()), (Some("zstd"), plain));
 }
 
 /// The version can start with a digit, so it only fits at the end of a text, and never in the name of something.
