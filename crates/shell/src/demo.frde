@@ -121,7 +121,7 @@ impl Demo {
             card("Where it runs", vec![
                 say("In your browser. frde_os normally boots on its own kernel. Here a web page takes the kernel's place, and the rest is the same code."),
                 say("Its disk is a file in your browser, and stays on this device. Close the page at any moment, and it continues where it was."),
-                say("With /lock, only your passkey opens it: Face ID, Touch ID or a security key. Everything on the disk is encrypted then."),
+                say("With /lock, only your passkey opens it: Face ID, Touch ID or a security key. Until you lock it, the key to its disk lies beside it."),
                 row(vec![link("Source code", SOURCE), button("Lock it", json!({"lock": true})), button("Start over", json!({"start_over": true}))]),
             ]),
             card("What it can reach", {

@@ -6,7 +6,7 @@
 #[path = "../../src/disk.rs"]
 mod disk;
 use core::{cell::UnsafeCell, panic::PanicInfo};
-use disk::RECORD;
+use disk::{KEY_RECORD, RECORD};
 
 /// Records at once: what the log reads.
 const MANY: usize = 64;
@@ -33,17 +33,20 @@ pub extern "C" fn seal(place: u32, many: usize) {
         true
     });
 }
-/// The same for the first record, which begins with a key.
+/// The same for a key, where the first record begins.
 #[no_mangle]
 pub extern "C" fn seal_key() {
     each(0, 1, |key, _, r| {
-        disk::seal_key(key, r);
+        disk::seal_key(key, start(r));
         true
     });
 }
 #[no_mangle]
 pub extern "C" fn open_key() -> bool {
-    each(0, 1, |key, _, r| disk::open_key(key, r)) == 1
+    each(0, 1, |key, _, r| disk::open_key(key, start(r))) == 1
+}
+fn start(r: &mut [u8; RECORD]) -> &mut [u8; KEY_RECORD] {
+    r.first_chunk_mut().expect("a record is longer")
 }
 /// Opens them, and says how many were what was sealed there.
 #[no_mangle]

@@ -89,8 +89,6 @@ impl BlockDevice for File {
 
 enum Disk {
     File(Box<Sparse<File>>),
-    /// From before there was a map of what was written.
-    Old(File),
     Memory(Vec<u8>),
 }
 
@@ -102,7 +100,6 @@ impl BlockDevice for Disk {
     fn blocks(&self) -> u64 {
         match self {
             Disk::File(f) => f.blocks(),
-            Disk::Old(f) => f.blocks(),
             Disk::Memory(m) => (m.len() / BLOCK) as u64,
         }
     }
@@ -110,7 +107,6 @@ impl BlockDevice for Disk {
         let at = block as usize * BLOCK;
         match self {
             Disk::File(f) => f.read(block, buf),
-            Disk::Old(f) => f.read(block, buf),
             Disk::Memory(m) => {
                 buf.copy_from_slice(m.get(at..at + buf.len()).ok_or(IoError)?);
                 Ok(())
@@ -121,7 +117,6 @@ impl BlockDevice for Disk {
         let at = block as usize * BLOCK;
         match self {
             Disk::File(f) => f.write(block, buf),
-            Disk::Old(f) => f.write(block, buf),
             Disk::Memory(m) => {
                 m.get_mut(at..at + buf.len()).ok_or(IoError)?.copy_from_slice(buf);
                 Ok(())
@@ -131,7 +126,6 @@ impl BlockDevice for Disk {
     fn flush(&mut self) -> Result<(), IoError> {
         match self {
             Disk::File(f) => f.flush(),
-            Disk::Old(f) => f.flush(),
             Disk::Memory(_) => Ok(()),
         }
     }
@@ -199,20 +193,15 @@ extern "C" fn start(name: usize, screen: f64, linked: i32) {
 }
 
 /// The machine is for this tab now, so start it. Without a disk (`bytes` is 0),
-/// it runs from memory. `new` is 1 if the disk was never used, and `old` if
-/// it's from before `Sparse`.
+/// it runs from memory. `new` is 1 if the disk was never used.
 #[no_mangle]
-extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
+extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32) {
     let blocks = bytes as u64 / BLOCK as u64;
     let mut notice = "This browser doesn't let the page keep a disk, or an older version of it is open in another tab. Nothing will be saved.";
     let mut opened = None;
     if blocks > 0 {
         let file = File(blocks);
-        let disk = if old == 1 {
-            Ok(Disk::Old(file))
-        } else {
-            Sparse::open(file, new == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(e))
-        };
+        let disk = Sparse::open(file, new == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(e));
         match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, true)) {
             Ok(m) => opened = Some(m),
             // It may work the next time, so let the worker start us again.

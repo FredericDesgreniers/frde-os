@@ -56,7 +56,7 @@ async function draws() {
     w.start(put("tab"), -1, 0);
     if (fast) m.begin();
     m.does({ size: [W, H] });
-    w.take(now, 7, 0, 1, 0);
+    w.take(now, 7, 0, 1);
     return m;
   }
 

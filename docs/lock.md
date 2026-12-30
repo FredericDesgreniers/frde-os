@@ -88,8 +88,8 @@ It's the same before the disk is open and after. Nobody gets in with any of it. 
   and a salt of ours, is the same every time, and needs the person. It wraps the key of the disk.
 - **Any page on the same name can ask for that secret too**, on any port, and it gets no address of who asked. So this needs a name that only the machine
   has. On one that it shares with other services, they have to be trusted as much as the machine.
-- **In a web page, each block is encrypted by itself**, below `log`: a file in a browser has room for a nonce and a tag next to each block. A disk that
-  only has whole blocks doesn't, so there it's different:
+- **In a web page, each block is encrypted by itself**, below `log`: a file in a browser has room for a nonce and a tag next to each block. It is from the
+  first start, and a lock then only needs a new key. A disk that only has whole blocks has no such room, so there it's different:
 - **It's encrypted inside `log`, a record at a time**, and not a block at a time. A record is written once and never changed, so
   there is room for a tag, which takes the place of today's checksum. Each record has a random nonce of 24 bytes, and
   its place and generation are part of what the tag covers. So a record that was changed or moved is noticed.

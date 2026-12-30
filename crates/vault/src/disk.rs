@@ -11,14 +11,16 @@ const TAG: usize = 16;
 /// What a block takes on the disk: its nonce, what is in it, a tag that only the key makes, and nothing up to the end of the sector. So
 /// a write that breaks off can't damage the block after it, which may have been saved long ago.
 pub const RECORD: usize = (NONCE + BLOCK + TAG).next_multiple_of(512);
-/// Where a key goes that is itself behind a key. No disk is this large, so neither can be taken for the other.
+/// A key that is itself behind a key: its nonce, the key and a tag.
+pub const KEY_RECORD: usize = NONCE + 32 + TAG;
+/// Where that goes. No disk is this large, so neither can be taken for the other.
 const KEYS: u32 = u32::MAX;
 /// What someone reads where a record was changed, or only half of it was written. It looks like a damaged block, and never like an empty one.
 const DAMAGED: u8 = 0xa5;
 
-fn parts(record: &mut [u8; RECORD]) -> (XNonce, &mut [u8], &mut [u8]) {
+fn parts(record: &mut [u8], inside: usize) -> (XNonce, &mut [u8], &mut [u8]) {
     let (nonce, rest) = record.split_at_mut(NONCE);
-    let (block, rest) = rest.split_at_mut(BLOCK);
+    let (block, rest) = rest.split_at_mut(inside);
     let tag = &mut rest[..TAG];
     (XNonce::try_from(&*nonce).expect("as long as a nonce"), block, tag)
 }
@@ -26,7 +28,10 @@ fn parts(record: &mut [u8; RECORD]) -> (XNonce, &mut [u8], &mut [u8]) {
 /// Makes what is in the middle unreadable. The nonce is there already, and has to be random. `place` is where the record
 /// goes, so that it's only good there.
 pub fn seal(key: &[u8; 32], place: u32, record: &mut [u8; RECORD]) {
-    let (nonce, block, tag) = parts(record);
+    enclose(key, place, parts(record, BLOCK));
+}
+
+fn enclose(key: &[u8; 32], place: u32, (nonce, block, tag): (XNonce, &mut [u8], &mut [u8])) {
     let made = XChaCha20Poly1305::new(key.into()).encrypt_inout_detached(&nonce, &place.to_le_bytes(), block.into());
     tag.copy_from_slice(&made.expect("a block is short enough"));
 }
@@ -34,20 +39,19 @@ pub fn seal(key: &[u8; 32], place: u32, record: &mut [u8; RECORD]) {
 /// Makes it readable again, and says whether it's what was sealed for this place. What was never written is only zeros, and
 /// stays that. So whoever can write to the disk can also empty a part of it.
 pub fn open(key: &[u8; 32], place: u32, record: &mut [u8; RECORD]) -> bool {
-    record.iter().all(|b| *b == 0) || unseal(key, place, record)
+    record.iter().all(|b| *b == 0) || unseal(key, place, parts(record, BLOCK))
 }
 
-/// The same for a record that begins with a key. This one was always written, so an empty one is refused: a disk
+/// The same for a key. This one was always written, so an empty one is refused: a disk
 /// that opens with a key that everyone knows would keep nothing from anyone.
-pub fn seal_key(key: &[u8; 32], record: &mut [u8; RECORD]) {
-    seal(key, KEYS, record);
+pub fn seal_key(key: &[u8; 32], record: &mut [u8; KEY_RECORD]) {
+    enclose(key, KEYS, parts(record, 32));
 }
-pub fn open_key(key: &[u8; 32], record: &mut [u8; RECORD]) -> bool {
-    unseal(key, KEYS, record)
+pub fn open_key(key: &[u8; 32], record: &mut [u8; KEY_RECORD]) -> bool {
+    unseal(key, KEYS, parts(record, 32))
 }
 
-fn unseal(key: &[u8; 32], place: u32, record: &mut [u8; RECORD]) -> bool {
-    let (nonce, block, tag) = parts(record);
+fn unseal(key: &[u8; 32], place: u32, (nonce, block, tag): (XNonce, &mut [u8], &mut [u8])) -> bool {
     let tag = Tag::try_from(&*tag).expect("as long as a tag");
     let good = XChaCha20Poly1305::new(key.into()).decrypt_inout_detached(&nonce, &place.to_le_bytes(), (&mut *block).into(), &tag).is_ok();
     if !good {
@@ -99,14 +103,20 @@ mod tests {
 
     #[test]
     fn an_empty_record_is_no_key() {
-        let mut r = sealed(3);
+        let mut r = [9; KEY_RECORD];
         seal_key(&KEY, &mut r);
-        let kept = r;
-        assert!(open_key(&KEY, &mut r));
-        for mut bad in [[0; RECORD], sealed(3), kept.map(|b| b ^ 1)] {
-            assert!(!open_key(&KEY, &mut bad) && bad[NONCE..NONCE + BLOCK].iter().all(|b| *b == DAMAGED));
+        assert!(r[NONCE..NONCE + 32] != [9; 32], "it's still readable");
+        for at in 0..KEY_RECORD {
+            let mut bad = r;
+            bad[at] ^= 1;
+            assert!(!open_key(&KEY, &mut bad) && bad[NONCE..NONCE + 32] == [DAMAGED; 32], "a changed one opens");
         }
-        assert!(!open(&KEY, 3, &mut kept.clone()), "a key passes for a block");
+        // One that is sealed as a block, with the same nonce and text.
+        let mut block = [9; KEY_RECORD];
+        enclose(&KEY, 3, parts(&mut block, 32));
+        assert!(!open_key(&KEY, &mut block), "a block passes for a key");
+        assert!(!open_key(&KEY, &mut [0; KEY_RECORD]) && !open_key(&[8; 32], &mut r.clone()));
+        assert!(open_key(&KEY, &mut r) && r[NONCE..NONCE + 32] == [9; 32]);
     }
 
     #[test]
