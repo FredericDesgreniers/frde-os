@@ -86,7 +86,7 @@ fn panic(info: &PanicInfo) -> ! {
     cpu::power(None, false)
 }
 
-fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, bool, Option<alloc::string::String>) {
+fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<alloc::string::String>) {
     let mut notice = None;
     if let Some(mut dev) = disk::find() {
         // A disk can fail for a moment, so try again before giving up on it.
@@ -97,7 +97,7 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, bool, Option<alloc::string
                         "OPEN events={} boots={} replayed={} repaired={} torn={}",
                         rt.state().events, rt.state().boots, r.replayed, r.log.repaired, r.log.torn_tail
                     );
-                    return (rt, true, None);
+                    return (rt, fos_harness::Disk::OPEN, None);
                 }
                 Err((Fatal::Open(OpenError::Blank), Some(d))) => {
                     log!("disk: blank, setting it up");
@@ -132,7 +132,7 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, bool, Option<alloc::string
     log!("running from memory");
     let disk = Runtime::format(Disk::Memory(vec![0; MEMORY_DISK]), 1).expect("memory disk");
     match Runtime::open(disk, now, EXTENSIONS, spaces.clone()) {
-        Ok((rt, _)) => (rt, false, notice),
+        Ok((rt, _)) => (rt, fos_harness::Disk::NONE, notice),
         Err((e, _)) => panic!("memory disk: {e:?}"),
     }
 }
@@ -142,11 +142,12 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     log!("memory: {} MiB free", boot.heap.len >> 20);
     // The rest is for the system, whatever apps do.
     let rooms = Rc::new(Rooms::new(boot.heap.len as usize / 2));
-    let (mut rt, durable, notice) = open(clock(), &Spaces::new(rooms.clone()));
+    let (mut rt, disk, notice) = open(clock(), &Spaces::new(rooms.clone()));
     rt.check_with(fos_harness::Checks { hash: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
+    must(rt.disk(clock(), disk));
     let mut network = Network::start();
     // Whoever runs this computer can show it elsewhere. The first screen is our own.
-    let mut wire = Wire::find().map(|w| (w, Door::new(0, durable)));
+    let mut wire = Wire::find().map(|w| (w, Door::new(0)));
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();
     while fonts.warm(boot.screen.map_or(1, |s| s.scale())) {}
@@ -267,7 +268,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             logged = events;
         }
         // `net` only hands over whole answers.
-        let status = Status { durable, saying: None, asks: false };
+        let status = Status { saying: None, asks: false };
         let up = cpu::uptime();
         let maps = fonts.maps();
         while let Some(TileId { z, x, y }) = maps.wanted() {

@@ -325,14 +325,14 @@ extern "C" fn start(name: usize, screen: f64, linked: i32) {
 /// The machine is for this tab now, so start it. Without a disk (`bytes` is 0),
 /// it runs from memory. `new` is 1 if the disk was never used.
 #[no_mangle]
-extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32) {
+extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, locked: i32) {
     let blocks = bytes as u64 / BLOCK as u64;
     let mut notice = "This browser doesn't let the page keep a disk, or an older version of it is open in another tab. Nothing will be saved.";
     let mut opened = None;
     if blocks > 0 {
         let file = File(blocks);
         let disk = Sparse::open(file, new == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(e));
-        match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, true, SPACES.with_borrow(Clone::clone))) {
+        match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, if locked == 1 { fos_harness::Disk::LOCKED } else { fos_harness::Disk::OPEN }, SPACES.with_borrow(Clone::clone))) {
             Ok(m) => opened = Some(m),
             // It may work the next time, so let the worker start us again.
             Err(e @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => panic!("{e:?}"),
@@ -348,7 +348,7 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32) {
     let saved = opened.is_some();
     let mut m = opened.unwrap_or_else(|| {
         let disk = Disk::Memory(vec![0; MEMORY_DISK]);
-        Machine::open(disk, now as u64, salt as u64, false, SPACES.with_borrow(Clone::clone)).expect("memory disk")
+        Machine::open(disk, now as u64, salt as u64, fos_harness::Disk::NONE, SPACES.with_borrow(Clone::clone)).expect("memory disk")
     });
     m.introduce(now as u64).expect("the disk was just opened");
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));

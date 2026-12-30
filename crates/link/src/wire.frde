@@ -87,12 +87,11 @@ pub struct Door {
     out: VecDeque<u8>,
     held_until_less_goes_out: VecDeque<Line>,
     own_screen: u64,
-    durable: bool,
 }
 
 impl Door {
-    pub fn new(own_screen: u64, durable: bool) -> Self {
-        Door { host: Host::default(), lines: Lines::new(LONGEST_NOTE), names: BTreeMap::new(), out: START.iter().copied().collect(), held_until_less_goes_out: VecDeque::new(), own_screen, durable }
+    pub fn new(own_screen: u64) -> Self {
+        Door { host: Host::default(), lines: Lines::new(LONGEST_NOTE), names: BTreeMap::new(), out: START.iter().copied().collect(), held_until_less_goes_out: VecDeque::new(), own_screen }
     }
 
     pub fn listens(&self) -> bool {
@@ -107,7 +106,7 @@ impl Door {
                 Line::Said(who, text) => {
                     let Ok(note) = fos_json::from_slice::<Note>(&text) else { continue };
                     if self.may_say(who, &note) {
-                        self.host.hear(rt, now, self.own_screen, self.durable, note)?;
+                        self.host.hear(rt, now, self.own_screen, note)?;
                         self.pass_on();
                     }
                 }
@@ -168,7 +167,7 @@ impl Door {
             }
         }
         if self.out.len() > MOST_WAITING {
-            *self = Door::new(self.own_screen, self.durable);
+            *self = Door::new(self.own_screen);
         }
     }
 

@@ -436,7 +436,7 @@ impl Erasing {
     pub fn of(state: &State) -> Erasing {
         Erasing(state.erasing.iter().map(|(p, n)| (p.clone(), *n)).collect())
     }
-    fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
     fn has(&self, path: &str, n: u64) -> bool {
@@ -448,7 +448,7 @@ impl Erasing {
     }
 
     /// Take what the files held out of event number `n`. True if there was something.
-    fn redact(&self, n: u64, ev: &mut Event) -> bool {
+    pub fn redact(&self, n: u64, ev: &mut Event) -> bool {
         if self.is_empty() {
             return false;
         }

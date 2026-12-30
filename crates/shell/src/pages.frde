@@ -326,7 +326,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
     let s = live.0;
     let mut children = Vec::new();
     match page {
-        Page::About => children.extend(demo.into_iter().flat_map(Demo::page)),
+        Page::About => children.extend(demo.into_iter().flat_map(|d| d.page(s))),
         Page::View(name) if name == FILES => {
             children.push(heading("Files"));
             if s.files.len() > FILES_LISTED {

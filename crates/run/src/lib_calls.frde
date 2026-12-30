@@ -9,7 +9,7 @@ use fos_json::{List as _, Object as _, Opened, Value as Json};
 /// Full names. The part before the dot is the group.
 pub static NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
-    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone",
+    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "events", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone", "system",
     "Array.from", "Array.isArray", "Array.of", "Date.UTC", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
     "Math.asin", "Math.atan", "Math.atan2", "Math.cbrt", "Math.ceil", "Math.cos", "Math.exp", "Math.floor", "Math.hypot",
     "Math.log", "Math.log10", "Math.log2", "Math.max", "Math.min", "Math.pow", "Math.random", "Math.round", "Math.sign",
@@ -156,6 +156,29 @@ impl Machine<'_> {
         self.work(1 + args.len() + texts.sum::<usize>())
     }
 
+    fn question(&mut self, what: &str, about: &Value, path: &str) -> Res<Value> {
+        self.work(fos_app::MAX_NAME / 8)?;
+        let about = self.json_of(about, 0, None)?;
+        let asked = fos_json::json!([what, about, path]);
+        // WHY: writing out something large would take long.
+        if fos_app::length(&asked, fos_app::MAX_NAME - 1).is_none() {
+            return self.throw(&format!("{what}() was asked too much at once"));
+        }
+        let asked = format!("{}{asked}", fos_app::QUESTION);
+        let Some(said) = self.host.read(&asked) else {
+            let what = if what == "read" { "read() with a time".into() } else { format!("{what}()") };
+            return self.throw(&format!("{what} only works in a script that `run` runs, and not in an app"));
+        };
+        self.charge(said.len())?;
+        match said.strip_prefix('=') {
+            Some(found) => {
+                let found = self.string(found)?;
+                self.native("JSON.parse", &[found])
+            }
+            None => self.throw(said.strip_prefix('!').unwrap_or("nobody knows")),
+        }
+    }
+
     pub fn native(&mut self, name: &str, args: &[Value]) -> Res<Value> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undefined);
         let n = |m: &mut Self, i: usize| args.get(i).map_or(Ok(f64::NAN), |v| m.num(v));
@@ -202,8 +225,12 @@ impl Machine<'_> {
                 self.commands.push(command);
                 Value::Undefined
             }
+            "system" | "events" => return self.question(name, &arg(0), ""),
             "read" => {
                 let path = self.text(&arg(0))?;
+                if !matches!(arg(1), Value::Undefined | Value::Null) {
+                    return self.question(name, &arg(1), &path);
+                }
                 // Whoever keeps the files hears of no name that none can have.
                 match Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME).and_then(|p| self.host.read(p)) {
                     Some(s) => self.string(&s)?,

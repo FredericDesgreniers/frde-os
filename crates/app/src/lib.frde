@@ -46,6 +46,9 @@ pub use space::{bundle, names, script, try_out, App, Program, Ran, Space, Spaces
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
 
+// WHY: no file's name can have this, so a script that reads one that starts with it asks the system: `[what, about, path]`, answered by `=` and JSON, or `!` and why not.
+pub const QUESTION: &str = "\u{0}";
+
 /// What the machine offers to a running app.
 pub trait Host {
     /// Where to run it.

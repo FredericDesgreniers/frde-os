@@ -843,6 +843,7 @@ const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
+  if (said.done) send({ locked: null });
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
 });
@@ -853,7 +854,7 @@ async function take(opening) {
   file = found?.file;
   if (!timer) return close();
   postMessage({ disk: !!file });
-  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0));
+  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, known?.locked ? 1 : 0));
 }
 
 /** Holds the machine's lock until `release`. */

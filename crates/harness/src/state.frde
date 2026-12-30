@@ -657,6 +657,8 @@ pub struct State {
     pub tour: Option<Tour>,
     /// Our address, while there is a network.
     pub network: Option<String>,
+    #[json(default)]
+    pub disk: Option<Disk>,
     /// What is known about versions of the system, if the computer that runs this one can update it.
     pub versions: Option<Versions>,
     /// Someone asked for the newest one, and it isn't clear yet what comes of that.
@@ -729,6 +731,7 @@ impl Default for State {
             budget: BUDGET,
             tour: None,
             network: None,
+            disk: None,
             versions: None,
             updating: false,
             permits: Permits::default(),
@@ -754,6 +757,51 @@ impl Default for State {
 }
 
 impl State {
+    // WHY: this names every field, so a new one doesn't compile until someone decides whether scripts hear of it.
+    pub(crate) fn told(&self, at: u64) -> Value {
+        let State {
+            boots, events, files, timers, views, screens, last_screen, theme, budget, tour, network, disk, versions, updating, permits, turns, effects, chat, erasing, acts,
+            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, diary: _, ticks: _, signals: _, finished: _, given: _, typing: _,
+            bytes: _, timer_bytes: _, fetched_bytes: _, spaces: _,
+        } = self;
+        let view = |(name, v): (&String, &Rc<View>)| {
+            let mut one = json!({"app": v.is_app(), "error": v.error, "source": v.source, "newer_version": v.newer});
+            if v.is_app() {
+                one["variables"] = v.vars.clone();
+            }
+            (name.clone(), one)
+        };
+        let effect = |(id, e): (&u64, &Effect)| json!({"id": id, "what": e.what(), "state": e.state, "asked_at": e.requested_at});
+        json!({
+            "now": at,
+            "event": events,
+            "starts": boots,
+            "disk": disk,
+            "online": network.is_some(),
+            "version": versions,
+            "updating": updating,
+            "theme": theme,
+            "budget": dollars(*budget),
+            "tour": tour.is_some(),
+            "files": files.iter().map(|(path, f)| (path.clone(), json!({"bytes": f.content.len(), "changed": f.changed}))).collect::<fos_json::Map>(),
+            "timers": timers.iter().map(|(id, t)| json!({"id": id, "label": t.label, "due": t.due})).collect::<Vec<_>>(),
+            "views": views.iter().map(view).collect::<fos_json::Map>(),
+            "open_view": self.open_on(self.place(*last_screen)),
+            "screens": screens.iter().map(|(n, s)| json!({"screen": n, "shows": s.views()})).collect::<Vec<_>>(),
+            "requests": turns.iter().map(|(id, t)| json!({"id": id, "prompt": t.prompt, "plan": t.plan, "steps": t.steps, "spent": dollars(t.spent)})).collect::<Vec<_>>(),
+            "effects": effects.iter().map(effect).collect::<Vec<_>>(),
+            "chat": chat.iter().map(|c| json!({"at": c.at, "from": c.from, "text": c.text, "app": c.app})).collect::<Vec<_>>(),
+            "by_hand": acts.iter().map(|a| json!({"at": a.at, "did": a.what, "changed": a.changed})).collect::<Vec<_>>(),
+            "passkeys": permits.passkeys.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
+            "permissions": permits.open(at).map(|p| json!({"id": p.id, "text": p.text, "asked_by": p.asker, "until": p.until})).collect::<Vec<_>>(),
+            "erasing": erasing.keys().collect::<Vec<_>>(),
+        })
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.disk.is_none_or(|d| d.saved)
+    }
+
     pub fn next_id(&self) -> u64 {
         self.next_id
     }
@@ -1437,6 +1485,7 @@ impl State {
                 self.network = address.clone();
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
+            Body::DiskChanged { disk } => self.disk = Some(*disk),
             Body::VersionsChanged { versions, heard } => self.hear_of_versions(versions.clone(), *heard),
             Body::PermissionAsked { permission } => self.permits.asked(permission, ev.at),
             Body::PermissionGiven { id, .. } | Body::PermissionEnded { id } => self.permits.ended(id),
@@ -2089,6 +2138,9 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
+        Body::DiskChanged { disk: Disk { saved, locked } } => {
+            format!("the disk is {} and {}", if *saved { "there" } else { "missing, so nothing is saved," }, if *locked { "locked with a passkey" } else { "not locked" })
+        }
         Body::VersionsChanged { versions: Some(v), heard } => match (heard, &v.ready) {
             (Some(Heard::Failed), _) => format!("the update failed: {}", clip(v.trouble())),
             (Some(Heard::Newest), _) => format!("version {} is the newest", v.now.name),

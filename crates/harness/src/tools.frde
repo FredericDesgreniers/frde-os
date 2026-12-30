@@ -525,7 +525,7 @@ impl Host for Reading<'_> {
 
 /// Run a script: what to say about it, and the commands it gave. The error is
 /// why it failed, with what it printed.
-pub fn script(host: &Noting, code: &str) -> Result<(String, Vec<Value>), String> {
+pub fn script(host: &dyn Host, code: &str) -> Result<(String, Vec<Value>), String> {
     let ran = fos_app::script(code, host);
     let printed = if ran.printed.is_empty() { "It printed nothing.".into() } else { format!("It printed:\n{}", ran.printed) };
     match ran.error {

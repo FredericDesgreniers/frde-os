@@ -54,7 +54,7 @@ async function draws() {
     if (fast) m.begin();
     m.does({ size: [W, H] });
     wasm = w;
-    w.take(now, 7, 0, 1);
+    w.take(now, 7, 0, 1, 0);
     return m;
   }
 

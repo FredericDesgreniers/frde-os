@@ -15,6 +15,8 @@ Look for:
   before it's checked, or a new way in that no test under `attacks` covers.
 - A secret of the system that ends up in the log, a prompt or an error message.
 - State that matters after a restart but doesn't come from events.
+- Something about the machine that only the page, the kernel or a picture knows. Then nobody can ask for it, and the
+  agent says something wrong. Whoever knows it tells the harness, which makes an event of it.
 - A contract that was made weaker so that the change fits.
 - A test, an e2e case or the code that runs them, removed or made weaker without a
   good reason. Quote "New behaviour needs a test" from AGENTS.md for this one.
