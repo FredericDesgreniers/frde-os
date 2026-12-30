@@ -1,8 +1,7 @@
-use crate::{to_string, write::{in_pieces, spread}, Map, Number};
+use crate::{to_string, write::{in_pieces, with_line_breaks}, Map, Number};
 use alloc::{string::String, vec::Vec};
 use core::{fmt, ops};
 
-/// Any JSON.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub enum Value {
     #[default]
@@ -63,18 +62,15 @@ impl Value {
     pub fn get_mut(&mut self, at: impl At) -> Option<&mut Value> {
         at.of_mut(self)
     }
-    /// What it is, leaving nothing.
     pub fn take(&mut self) -> Value {
         core::mem::take(self)
     }
 }
 
-/// A key of an object, or a place in a list.
 pub trait At {
     fn of(self, v: &Value) -> Option<&Value>;
     fn of_mut(self, v: &mut Value) -> Option<&mut Value>;
-    /// The same, but a key is added if it isn't there.
-    fn of_new(self, v: &mut Value) -> &mut Value;
+    fn of_or_added(self, v: &mut Value) -> &mut Value;
 }
 impl At for &str {
     fn of(self, v: &Value) -> Option<&Value> {
@@ -83,7 +79,7 @@ impl At for &str {
     fn of_mut(self, v: &mut Value) -> Option<&mut Value> {
         v.as_object_mut()?.get_mut(self)
     }
-    fn of_new(self, v: &mut Value) -> &mut Value {
+    fn of_or_added(self, v: &mut Value) -> &mut Value {
         if v.is_null() {
             *v = Value::Object(Map::new());
         }
@@ -100,8 +96,8 @@ impl At for &String {
     fn of_mut(self, v: &mut Value) -> Option<&mut Value> {
         self.as_str().of_mut(v)
     }
-    fn of_new(self, v: &mut Value) -> &mut Value {
-        self.as_str().of_new(v)
+    fn of_or_added(self, v: &mut Value) -> &mut Value {
+        self.as_str().of_or_added(v)
     }
 }
 impl At for usize {
@@ -111,7 +107,7 @@ impl At for usize {
     fn of_mut(self, v: &mut Value) -> Option<&mut Value> {
         v.as_array_mut()?.get_mut(self)
     }
-    fn of_new(self, v: &mut Value) -> &mut Value {
+    fn of_or_added(self, v: &mut Value) -> &mut Value {
         match v {
             Value::Array(a) => &mut a[self],
             v => panic!("{v} isn't a list, so it has no {self}"),
@@ -119,7 +115,6 @@ impl At for usize {
     }
 }
 
-/// What isn't there is null.
 impl<A: At> ops::Index<A> for Value {
     type Output = Value;
     fn index(&self, at: A) -> &Value {
@@ -128,15 +123,14 @@ impl<A: At> ops::Index<A> for Value {
 }
 impl<A: At> ops::IndexMut<A> for Value {
     fn index_mut(&mut self, at: A) -> &mut Value {
-        at.of_new(self)
+        at.of_or_added(self)
     }
 }
 
-/// As JSON, and with `{:#}` as JSON with line breaks.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         if f.alternate() {
-            return f.write_str(&spread(&to_string(self)));
+            return f.write_str(&with_line_breaks(&to_string(self)));
         }
         let mut piece = String::new();
         in_pieces(self, &mut piece, f)?;
@@ -169,7 +163,6 @@ impl From<Number> for Value {
         Value::Number(n)
     }
 }
-/// Null, if JSON has no such number.
 impl From<f64> for Value {
     fn from(n: f64) -> Value {
         Number::from_f64(n).map_or(Value::Null, Value::Number)

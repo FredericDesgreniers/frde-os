@@ -50,7 +50,7 @@ impl Wire for World {
         let mut out = vec![];
         for (id, ask, ticket) in core::mem::take(&mut self.waits) {
             let answer = match ticket {
-                None => Err(Failure { reason: "the connection broke".into(), maybe: true }),
+                None => Err(Failure { reason: "the connection broke".into(), may_have_had_an_effect: true }),
                 // Whoever watches waits until someone pairs.
                 Some(_) if ask.wants_files() => Ok((409, "nobody has this screen open in a browser".into())),
                 Some(_) if ask.wants_pairing() => Ok(match &mut self.asked {

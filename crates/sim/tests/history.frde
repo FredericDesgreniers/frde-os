@@ -393,7 +393,7 @@ fn search_goes_through_all_of_history() {
     wrote.retain(|n| *n > first);
     wrote.reverse();
     assert_eq!(found, wrote);
-    let (base, used) = (rt.log().base(), rt.log().history().used());
+    let (base, used) = (rt.log().seq_after_snapshot(), rt.log().history().used());
     let old = wrote.iter().filter(|n| **n < base).count();
     println!("{calls} calls, {old} of {} from history, which is {used:?}", wrote.len());
     assert!(calls > 5 && old > 100 && used[1] > 0);

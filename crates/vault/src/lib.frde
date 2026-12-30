@@ -6,14 +6,11 @@ extern crate alloc;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-/// Some bytes that belong to the other side.
 #[repr(C)]
 struct Bytes { at: *const u8, n: usize }
-/// What came of a step. It's valid until the next call for the same connection.
 #[repr(C)]
-struct Step { wire: Bytes, plain: Bytes, problem: Bytes, ended: bool, sent: bool }
+struct Step { wire: Bytes, plain: Bytes, problem: Bytes, said_goodbye: bool, all_encrypted: bool }
 
-/// What the vault needs from here, since it has nothing of its own.
 #[repr(C)]
 struct Host { alloc: extern "C" fn(usize, usize) -> *mut u8, dealloc: extern "C" fn(*mut u8, usize, usize), panic: extern "C" fn(*const u8, usize) -> ! }
 static HOST: Host = Host { alloc: take, dealloc: give, panic: broken };
@@ -40,13 +37,11 @@ extern "C" {
     fn vault_signed(key: Bytes, what: Bytes, signature: Bytes) -> bool;
 }
 
-/// Random numbers from the processor. False if there are none.
 pub fn random(to: &mut [u8]) -> bool {
     // SAFETY: it writes only what it's given, all of it.
     unsafe { vault_random(to.as_mut_ptr(), to.len()) }
 }
 
-/// SHA-256.
 pub fn hash(of: &[u8]) -> [u8; 32] {
     let mut to = [0; 32];
     // SAFETY: these only read what they're given, and this one fills all of `to`. They may need memory.
@@ -56,42 +51,39 @@ pub fn hash(of: &[u8]) -> [u8; 32] {
     }
     to
 }
-/// Whether this key, as browsers give it, belongs to a passkey that `signed` knows.
-pub fn is_key(key: &[u8]) -> bool {
+pub fn is_key(from_browser: &[u8]) -> bool {
     // SAFETY: as for `hash`.
     unsafe {
         vault_start(&HOST);
-        vault_is_key(Bytes::of(key))
+        vault_is_key(Bytes::of(from_browser))
     }
 }
-/// Whether the owner of `key` signed `what`.
-pub fn signed(key: &[u8], what: &[u8], signature: &[u8]) -> bool {
+pub fn signed(by_owner_of: &[u8], what: &[u8], signature: &[u8]) -> bool {
     // SAFETY: as for `hash`.
     unsafe {
         vault_start(&HOST);
-        vault_signed(Bytes::of(key), Bytes::of(what), Bytes::of(signature))
+        vault_signed(Bytes::of(by_owner_of), Bytes::of(what), Bytes::of(signature))
     }
 }
 
-/// The wall clock, for checking certificate dates.
 #[derive(Clone, Debug, Default)]
-pub struct Clock(Arc<AtomicU64>);
+pub struct Clock { unix_seconds: Arc<AtomicU64> }
 impl Clock {
-    pub fn set(&self, ms: u64) {
-        self.0.store(ms / 1000, Relaxed);
+    pub fn set(&self, unix_ms: u64) {
+        self.unix_seconds.store(unix_ms / 1000, Relaxed);
     }
 }
 
-/// Trust the usual public authorities, plus any extra ones given.
-pub fn config(clock: &Clock, extra: &[Vec<u8>]) -> Arc<ClientConfig> {
-    Arc::new(ClientConfig::new(clock.0.clone(), extra))
+pub fn config(clock: &Clock, extra_authorities: &[Vec<u8>]) -> Arc<ClientConfig> {
+    Arc::new(ClientConfig::new(clock.unix_seconds.clone(), extra_authorities))
 }
 impl Bytes {
     fn of(b: &[u8]) -> Bytes { Bytes { at: b.as_ptr(), n: b.len() } }
     const NONE: Bytes = Bytes { at: core::ptr::null(), n: 0 };
-    /// What the vault answers is text or bytes that stay until the next call.
     fn copy(&self, to: &mut Vec<u8>) {
         if self.n > 0 {
+            // SAFETY: what the vault answers stays until the next call for the same connection, and this
+            // copies it before that.
             to.extend_from_slice(unsafe { core::slice::from_raw_parts(self.at, self.n) });
         }
     }
@@ -102,29 +94,25 @@ impl Bytes {
     }
 }
 impl Step {
-    const NONE: Step = Step { wire: Bytes::NONE, plain: Bytes::NONE, problem: Bytes::NONE, ended: false, sent: true };
+    const NONE: Step = Step { wire: Bytes::NONE, plain: Bytes::NONE, problem: Bytes::NONE, said_goodbye: false, all_encrypted: true };
 }
 
-/// How to make connections. It's made once and never given back.
-pub struct ClientConfig(usize);
+pub struct ClientConfig { never_given_back: usize }
 impl ClientConfig {
-    /// Trusts the usual public authorities and these. The clock counts seconds.
-    fn new(clock: Arc<AtomicU64>, extra: &[Vec<u8>]) -> ClientConfig {
-        let extra: Vec<Bytes> = extra.iter().map(|e| Bytes::of(e)).collect();
+    fn new(unix_seconds: Arc<AtomicU64>, extra_authorities: &[Vec<u8>]) -> ClientConfig {
+        let extra: Vec<Bytes> = extra_authorities.iter().map(|e| Bytes::of(e)).collect();
         // SAFETY: the vault reads the clock from now on, so that is never given back.
         unsafe {
             vault_start(&HOST);
-            ClientConfig(vault_config(Arc::into_raw(clock), extra.as_ptr(), extra.len()))
+            ClientConfig { never_given_back: vault_config(Arc::into_raw(unix_seconds), extra.as_ptr(), extra.len()) }
         }
     }
 }
 
-/// A connection. See `tls.rs`.
 pub struct Tls {
     conn: usize,
-    sent: bool,
-    /// The server said goodbye, so nothing was cut off.
-    pub ended: bool,
+    all_encrypted: bool,
+    pub said_goodbye: bool,
 }
 impl Drop for Tls {
     fn drop(&mut self) {
@@ -134,26 +122,23 @@ impl Drop for Tls {
 impl Tls {
     pub fn new(config: &ClientConfig, host: &str) -> Result<Self, String> {
         let mut step = Step::NONE;
-        let conn = unsafe { vault_open(config.0, Bytes::of(host.as_bytes()), &mut step) };
-        let made = Tls { conn, sent: true, ended: false };
+        let conn = unsafe { vault_open(config.never_given_back, Bytes::of(host.as_bytes()), &mut step) };
+        let made = Tls { conn, all_encrypted: true, said_goodbye: false };
         if step.problem.n > 0 { Err(step.problem.text()) } else { Ok(made) }
     }
-    /// Queue data to be encrypted once the handshake is done.
-    pub fn send(&mut self, bytes: &[u8]) {
-        self.sent &= bytes.is_empty();
+    pub fn send_after_handshake(&mut self, bytes: &[u8]) {
+        self.all_encrypted &= bytes.is_empty();
         unsafe { vault_send(self.conn, Bytes::of(bytes)) }
     }
-    /// Everything given to `send` has been encrypted.
-    pub fn sent(&self) -> bool {
-        self.sent
+    pub fn all_encrypted(&self) -> bool {
+        self.all_encrypted
     }
-    /// Feed bytes from the network. Adds what to send to `wire` and decrypted data to `plain`.
-    pub fn advance(&mut self, from: &[u8], wire: &mut Vec<u8>, plain: &mut Vec<u8>) -> Result<(), String> {
+    pub fn advance(&mut self, from_network: &[u8], to_network: &mut Vec<u8>, decrypted: &mut Vec<u8>) -> Result<(), String> {
         let mut step = Step::NONE;
-        unsafe { vault_step(self.conn, Bytes::of(from), &mut step) };
-        step.wire.copy(wire);
-        step.plain.copy(plain);
-        (self.ended, self.sent) = (step.ended, step.sent);
+        unsafe { vault_step(self.conn, Bytes::of(from_network), &mut step) };
+        step.wire.copy(to_network);
+        step.plain.copy(decrypted);
+        (self.said_goodbye, self.all_encrypted) = (step.said_goodbye, step.all_encrypted);
         if step.problem.n > 0 { Err(step.problem.text()) } else { Ok(()) }
     }
 }

@@ -1,6 +1,3 @@
-//! What both ends of the simulated cable know.
-
-/// SplitMix64: tiny, seedable and good enough for tests.
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
 impl Rng {
@@ -23,10 +20,9 @@ impl Rng {
     }
 }
 
-/// Text whose every position is recognisable, so misplaced data shows.
 pub fn pattern(n: usize) -> String {
-    (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>()[..n].to_string()
+    let each_place_is_recognised = (0..n / 8 + 1).map(|i| format!("{i:07} ")).collect::<String>();
+    each_place_is_recognised[..n].to_string()
 }
 
-/// What proves who asks, for the one account there is.
 pub const TOKEN: &str = "ya29.Very-Secret";

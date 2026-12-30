@@ -1,4 +1,3 @@
-//! What a layout may say, where that puts everything, and layouts that mean harm.
 use fos_json::{from_value, json, to_value, Value};
 use fos_layout::*;
 
@@ -18,15 +17,22 @@ fn reads_and_writes_the_same() {
     for v in [json!("Maps"), json!(null), json!({"row": ["a", null]}), json!({"column": [{"row": ["a", "b"]}, "c"], "sizes": [700, 300]}), json!({"row": ["a", "b", "c"]})] {
         assert_eq!(to_value(of(v.clone())), v);
     }
-    // The empty pane is called Home. In one that was kept, that is a view from before it had that name.
+    assert_eq!(of(json!({"row": ["a"]})), of(json!("a")), "one thing is no row");
+}
+
+#[test]
+fn the_empty_pane_is_called_home_but_not_in_a_layout_that_was_kept() {
     assert_eq!(ask(json!({"row": ["a", "Home"]})).unwrap(), of(json!({"row": ["a", null]})));
     assert_eq!(of(json!({"row": ["a", null]})).said(), json!({"row": ["a", "Home"]}));
-    assert_eq!(of(json!({"row": ["Home", null]})).leaves(), [Some("Home"), None]);
-    // Shares, however someone likes to write them.
+    let from_before_it_had_that_name = of(json!({"row": ["Home", null]}));
+    assert_eq!(from_before_it_had_that_name.leaves(), [Some("Home"), None]);
+}
+
+#[test]
+fn shares_can_be_written_in_any_numbers() {
     let two_to_one = of(json!({"row": ["a", "b"], "sizes": [2, 1]}));
     assert_eq!(two_to_one, of(json!({"row": ["a", "b"], "sizes": [0.5, 0.25]})));
     assert_eq!(two_to_one, of(to_value(&two_to_one)));
-    assert_eq!(of(json!({"row": ["a"]})), of(json!("a")), "one thing is no row");
 }
 
 #[test]
@@ -57,13 +63,25 @@ fn divides_all_of_the_room() {
     assert_eq!(panes[1].1.w, w / 4);
     assert_eq!(panes[2].1.y + panes[2].1.h, SCREEN.y + SCREEN.h);
     assert_eq!(edges.iter().map(|e| e.down).collect::<Vec<_>>(), [false, true]);
-    // On a phone there is no room for it, but always for one.
+}
+
+#[test]
+fn a_phone_has_no_room_for_two_but_always_for_one() {
     let phone = Area { x: 0, y: 48, w: 375, h: 600 };
-    assert_eq!(l.place(phone), None);
+    assert_eq!(of(json!({"row": ["a", "b"]})).place(phone), None);
     assert_eq!(of(json!("a")).place(Area { w: 10, ..phone }).unwrap().panes.len(), 1);
-    // One that would be too small gets what it needs from the other.
+}
+
+#[test]
+fn a_pane_that_would_be_too_small_gets_what_it_needs() {
     let small = of(json!({"row": ["a", "b"], "sizes": [99, 1]})).place(SCREEN).unwrap();
     assert_eq!(small.panes[1].1.w, MIN_W);
+}
+
+#[test]
+fn a_pane_that_goes_leaves_its_room_by_size() {
+    let l = of(json!({"row": ["a", "b", "c"], "sizes": [2, 1, 1]}));
+    assert_eq!(l.without(Some("c")).unwrap(), of(json!({"row": ["a", "b"], "sizes": [2, 1]})));
 }
 
 #[test]
@@ -74,12 +92,11 @@ fn an_edge_follows_the_hand() {
         let after = l.drag(n, 60, SCREEN).place(SCREEN).unwrap();
         for (i, (was, is)) in before.edges.iter().zip(&after.edges).enumerate() {
             let went = if edge.down { is.area.y - was.area.y } else { is.area.x - was.area.x };
-            // Shares are in thousandths, so it's off by a pixel or two.
-            assert!(if i == n { (58..=62).contains(&went) } else { went.abs() <= 2 || edge.down != was.down }, "{n} {i}: {went}");
+            let off_by_rounding_shares = 2;
+            assert!(if i == n { (60 - went).abs() <= off_by_rounding_shares } else { went.abs() <= off_by_rounding_shares || edge.down != was.down }, "{n} {i}: {went}");
         }
-        // As far as it goes, and not further.
-        for by in [i32::MIN, i32::MAX] {
-            let far = l.drag(n, by, SCREEN).place(SCREEN).unwrap();
+        for as_far_as_it_goes in [i32::MIN, i32::MAX] {
+            let far = l.drag(n, as_far_as_it_goes, SCREEN).place(SCREEN).unwrap();
             assert!(far.panes.iter().all(|(_, a)| a.w >= MIN_W && a.h >= MIN_H));
         }
     }
@@ -100,7 +117,11 @@ fn changes_keep_it_valid() {
 
 #[test]
 fn hostile_layouts() {
-    // Deep, wide and strange ones are refused with few words, and quickly.
+    are_refused_quickly_with_few_words();
+    cover_their_screen_without_overlaps_and_stay_the_same_when_written();
+}
+
+fn are_refused_quickly_with_few_words() {
     let mut deep = json!("a");
     for n in 0..100 {
         deep = json!({"row": [deep, n.to_string()]});
@@ -110,7 +131,9 @@ fn hostile_layouts() {
     for v in [deep, json!({"row": wide}), json!({"row": [long, long]}), json!({"row": ["a", "b"], "sizes": "1".repeat(1 << 20)}), json!([long]), json!({long: 1})] {
         assert!(read(v).unwrap_err().len() < 400);
     }
-    // And whatever is taken covers its screen without overlaps, and stays the same when it's written.
+}
+
+fn cover_their_screen_without_overlaps_and_stay_the_same_when_written() {
     let mut seed = 1u64;
     let mut dice = |n: u64| {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

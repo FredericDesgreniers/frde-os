@@ -1,6 +1,4 @@
-//! T3 Code's protocol: frames of JSON over a WebSocket. Requests have a number.
-//! An answer is an `Exit`, and what goes on arrives in `Chunk`s before that.
-use crate::{ask::sort_out, clip, id_text, rows::{self, Item}, text, word, Bridge, Fetch, Machine, Open, Point, Reading, Ticket, CALL_MS};
+use crate::{ask::as_an_app_can_use_it, clip, id_text, rows::{self, Item}, text, word_or_null, Bridge, Fetch, Machine, Open, PointToGoBackTo, Reading, Ticket, LONGEST_CALL_MS};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -8,6 +6,8 @@ use alloc::{
     vec::Vec,
 };
 use fos_json::{json, Map, Value};
+
+type WhyToHangUp = String;
 
 impl Machine {
     pub(crate) fn request(&mut self, tag: &str, payload: &Value) -> String {
@@ -26,55 +26,51 @@ impl Machine {
 }
 
 impl Bridge {
-    /// There is a connection to this computer now.
     pub fn up(&mut self, machine: usize) {
         let m = &mut self.machines[machine];
         (m.connected, m.synced, m.next) = (true, false, 0);
         m.out.clear();
-        m.list = m.request("orchestration.subscribeShell", &json!({
+        m.list_request = m.request("orchestration.subscribeShell", &json!({
             "requestCompletionMarker": true, "acceptShellDeltas": true, "omitIdleSubagents": true, "omitOlderSettled": true,
         }));
-        m.about = m.request("server.getConfig", &json!({}));
+        m.config_request = m.request("server.getConfig", &json!({}));
         for (id, open) in self.open.iter_mut().filter(|(_, o)| o.machine == machine) {
-            open.refused = None;
-            open.request = self.machines[machine].subscribe(id);
+            open.refused_because = None;
+            open.arrives_on = Some(self.machines[machine].subscribe(id));
         }
         self.shells_up(machine);
-        self.stale = true;
+        self.list_is_stale = true;
         self.send_calls();
     }
 
-    /// The connection is gone, or couldn't be made. What we know stays, and questions wait for the next one.
     pub fn down(&mut self, machine: usize, why: &str) {
         let m = &mut self.machines[machine];
-        (m.connected, m.synced, m.why) = (false, false, clip(why, 300));
+        (m.connected, m.synced, m.why_not_connected) = (false, false, clip(why, 300));
         m.out.clear();
         for open in self.open.values_mut().filter(|o| o.machine == machine) {
-            (open.synced, open.request) = (false, String::new());
+            (open.synced, open.arrives_on) = (false, None);
         }
         for t in self.tickets.values_mut() {
             if let Ticket::Call { call, .. } = t {
                 if call.machine == machine {
-                    call.request.clear();
+                    call.sent_as = None;
                 }
             }
         }
         self.shells_down(machine);
-        self.stale = true;
+        self.list_is_stale = true;
     }
 
-    /// What to send to this computer.
     pub fn say(&mut self, machine: usize) -> Vec<String> {
         core::mem::take(&mut self.machines[machine].out)
     }
 
-    /// Pages to fetch from this computer, each once.
     pub fn fetches(&mut self, machine: usize) -> Vec<Fetch> {
         let mut out = Vec::new();
         for (ticket, t) in &mut self.tickets {
             let Ticket::Call { call, .. } = t else { continue };
-            if let (Reading::History { .. } | Reading::Seek { .. }, true, None) = (&call.kind, call.machine == machine && call.request.is_empty(), &call.result) {
-                call.request = "fetch".into();
+            if call.kind.is_of_a_page_to_fetch() && call.machine == machine && call.sent_as.is_none() && call.result.is_none() {
+                call.sent_as = Some("fetch".into());
                 out.push(Fetch { ticket: *ticket, path: text(&call.payload).into() });
             }
         }
@@ -92,10 +88,9 @@ impl Bridge {
                 self.add_older(&thread, &page);
                 match self.seek(&thread, &words, pages + 1) {
                     Ok(found) => found,
-                    // Not there either, so look further back.
-                    Err((path, kind)) => {
+                    Err((path_further_back, kind)) => {
                         if let Some(Ticket::Call { call, .. }) = self.tickets.get_mut(&ticket) {
-                            (call.request, call.payload, call.kind) = (String::new(), json!(path), kind);
+                            (call.sent_as, call.payload, call.kind) = (None, json!(path_further_back), kind);
                         }
                         return;
                     }
@@ -108,19 +103,17 @@ impl Bridge {
         }
     }
 
-    /// Send the questions that no server has seen yet, or not since we connected again.
     pub(crate) fn send_calls(&mut self) {
         for t in self.tickets.values_mut() {
             let Ticket::Call { call, .. } = t else { continue };
             let m = &mut self.machines[call.machine];
-            if m.connected && call.request.is_empty() && call.result.is_none() && !matches!(call.kind, Reading::History { .. } | Reading::Seek { .. }) {
-                call.request = m.request(call.tag, &call.payload);
+            if m.connected && call.sent_as.is_none() && call.result.is_none() && !call.kind.is_of_a_page_to_fetch() {
+                call.sent_as = Some(m.request(call.tag, &call.payload));
             }
         }
     }
 
-    /// A frame arrived. What isn't in the protocol is an error, and then the connection should be dropped.
-    pub fn heard(&mut self, machine: usize, frame: &str) -> Result<(), String> {
+    pub fn heard(&mut self, machine: usize, frame: &str) -> Result<(), WhyToHangUp> {
         let v: Value = fos_json::from_str(frame).map_err(|_| "it didn't answer in T3 Code's protocol")?;
         match v {
             Value::Array(all) => all.iter().try_for_each(|v| self.message(machine, v)),
@@ -128,20 +121,20 @@ impl Bridge {
         }
     }
 
-    fn message(&mut self, machine: usize, v: &Value) -> Result<(), String> {
+    fn message(&mut self, machine: usize, v: &Value) -> Result<(), WhyToHangUp> {
         let request = text(&v["requestId"]);
         match text(&v["_tag"]) {
             "Ping" => self.machines[machine].out.push(json!({"_tag": "Pong"}).to_string()),
             "Chunk" => {
                 self.machines[machine].out.push(json!({"_tag": "Ack", "requestId": request}).to_string());
                 let values = v["values"].as_array().map_or(&[][..], Vec::as_slice);
-                if request == self.machines[machine].list {
+                if request == self.machines[machine].list_request {
                     values.iter().for_each(|v| self.on_list(machine, v));
-                } else if let Some(id) = self.open.iter().find(|(_, o)| o.machine == machine && o.request == request).map(|(id, _)| id.clone()) {
+                } else if let Some(id) = self.open.iter().find(|(_, o)| o.machine == machine && o.arrives_on.as_deref() == Some(request)).map(|(id, _)| id.clone()) {
                     values.iter().for_each(|v| self.on_thread(&id, v));
-                } else if request == self.machines[machine].shells {
+                } else if request == self.machines[machine].terminals_request {
                     values.iter().for_each(|v| self.on_shells(machine, v));
-                } else if let Some(key) = self.shells.iter().find(|(_, s)| s.machine == machine && s.request == request).map(|(k, _)| k.clone()) {
+                } else if let Some(key) = self.shells.iter().find(|(_, s)| s.machine == machine && s.arrives_on.as_deref() == Some(request)).map(|(k, _)| k.clone()) {
                     values.iter().for_each(|v| self.on_shell(&key, v));
                 }
             }
@@ -152,16 +145,15 @@ impl Bridge {
         Ok(())
     }
 
-    fn ended(&mut self, machine: usize, request: &str, exit: &Value) -> Result<(), String> {
+    fn ended(&mut self, machine: usize, request: &str, exit: &Value) -> Result<(), WhyToHangUp> {
         let ok = exit["_tag"] == "Success";
-        if request == self.machines[machine].list {
+        if request == self.machines[machine].list_request {
             return Err(format!("it stopped showing its threads: {}", why(exit)));
         }
-        if request == self.machines[machine].about {
+        if request == self.machines[machine].config_request {
             if ok {
-                self.machines[machine].config = models(&exit["value"]);
-                // Models have names from now on.
-                self.stale = true;
+                self.machines[machine].config = models_that_can_be_chosen(&exit["value"]);
+                self.list_is_stale = true;
                 self.version += 1;
                 for o in self.open.values_mut().filter(|o| o.machine == machine && o.synced) {
                     o.make_head(&self.machines[machine].config, self.version);
@@ -169,18 +161,18 @@ impl Bridge {
             }
             return Ok(());
         }
-        if let Some(open) = self.open.values_mut().find(|o| o.machine == machine && o.request == request) {
-            open.request.clear();
+        if let Some(open) = self.open.values_mut().find(|o| o.machine == machine && o.arrives_on.as_deref() == Some(request)) {
+            open.arrives_on = None;
             if !ok {
-                open.refused = Some(why(exit));
+                open.refused_because = Some(why(exit));
             }
             return Ok(());
         }
-        if request == self.machines[machine].shells {
-            // An older one can't tell which there are. The one that is open works without.
+        if request == self.machines[machine].terminals_request {
+            // WHY: an older T3 Code can't tell which terminals there are. The one that is open works without that.
             return Ok(());
         }
-        if let Some(key) = self.shells.iter().find(|(_, s)| s.machine == machine && s.request == request).map(|(k, _)| k.clone()) {
+        if let Some(key) = self.shells.iter().find(|(_, s)| s.machine == machine && s.arrives_on.as_deref() == Some(request)).map(|(k, _)| k.clone()) {
             self.shell_ended(&key, exit);
             return Ok(());
         }
@@ -188,7 +180,7 @@ impl Bridge {
             t.result = Some(if ok { (200, "{}".into()) } else { (422, why(exit)) });
             return Ok(());
         }
-        let asked = |t: &Ticket| matches!(t, Ticket::Call { call, .. } if call.machine == machine && call.request == request);
+        let asked = |t: &Ticket| matches!(t, Ticket::Call { call, .. } if call.machine == machine && call.sent_as.as_deref() == Some(request));
         let Some((ticket, _)) = self.tickets.iter().find(|(_, t)| asked(t)) else { return Ok(()) };
         let ticket = *ticket;
         let Some(Ticket::Call { call, .. }) = self.tickets.get(&ticket) else { return Ok(()) };
@@ -209,28 +201,27 @@ impl Bridge {
         if let Reading::Found = kind {
             for m in value["matches"].as_array().into_iter().flatten() {
                 if let Some(id) = id_text(&m["threadId"]) {
-                    self.found.insert(id, machine);
+                    self.machine_of_found_thread.insert(id, machine);
                 }
             }
-            while self.found.len() > 1000 {
-                self.found.pop_first();
+            while self.machine_of_found_thread.len() > 1000 {
+                self.machine_of_found_thread.pop_first();
             }
         }
         let title = |id: &str| self.machines[machine].threads.get(id).and_then(|t| t["title"].as_str()).map(String::from);
-        sort_out(kind, value, title)
+        as_an_app_can_use_it(kind, value, title)
     }
 
-    /// News for the list of threads.
     fn on_list(&mut self, machine: usize, v: &Value) {
         let m = &mut self.machines[machine];
         let put = |threads: &mut BTreeMap<String, Map>, t: &Value| {
             if let Some(id) = id_text(&t["id"]) {
-                rows::merge(threads.entry(id).or_default(), t);
+                rows::merge_fields_that_we_read(threads.entry(id).or_default(), t);
             }
         };
+        let is_only_about_repositories = !v["resolvedRepositoryIdentityRoots"].is_null();
         match text(&v["kind"]) {
-            // One that follows, about the repositories, has no threads in it.
-            "snapshot" if !v["resolvedRepositoryIdentityRoots"].is_null() => return,
+            "snapshot" if is_only_about_repositories => return,
             "snapshot" => {
                 let s = &v["snapshot"];
                 m.threads.clear();
@@ -242,7 +233,7 @@ impl Bridge {
                     }
                 }
                 m.synced = true;
-                self.shells_synced();
+                self.folders_are_known();
             }
             "synchronized" => m.synced = true,
             "project.updated" => {
@@ -254,15 +245,14 @@ impl Bridge {
             "thread.updated" => put(&mut m.threads, &v["thread"]),
             "thread.patched" => {
                 let Some(t) = m.threads.get_mut(text(&v["threadId"])) else { return };
-                rows::merge(t, &v["patch"]);
+                rows::merge_fields_that_we_read(t, &v["patch"]);
             }
             "thread.removed" => drop(m.threads.remove(text(&v["threadId"]))),
             _ => return,
         }
-        self.stale = true;
+        self.list_is_stale = true;
     }
 
-    /// News for a conversation.
     fn on_thread(&mut self, id: &str, v: &Value) {
         let version = self.version + 1;
         let Some(open) = self.open.get_mut(id) else { return };
@@ -272,20 +262,19 @@ impl Bridge {
                 let p = &v["projection"];
                 open.thread = p["thread"].clone();
                 open.runs.clear();
-                open.early.clear();
+                open.waiting_messages.clear();
                 p["runs"].as_array().into_iter().flatten().for_each(|r| open.run(r));
                 p["messages"].as_array().into_iter().flatten().for_each(|m| open.message(m));
-                (open.decided, open.advised, open.points, open.beside) = Default::default();
+                (open.decision_by_request, open.requests_that_take_advice, open.state_after_turn, open.scopes_of_other_folders) = Default::default();
                 p["checkpointScopes"].as_array().into_iter().flatten().for_each(|s| open.scope(s));
-                p["checkpoints"].as_array().into_iter().flatten().for_each(|c| open.point(c));
+                p["checkpoints"].as_array().into_iter().flatten().for_each(|c| open.note_state_after_turn(c));
                 p["runtimeRequests"].as_array().into_iter().flatten().for_each(|r| open.decide(r));
-                open.history = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
+                open.history_cursor = id_text(&v["historyCursor"]).filter(|_| v["hasMoreHistory"] == true);
                 let raw = p["visibleTurnItems"].as_array().into_iter().flatten();
                 let mut items: Vec<Item> = raw.filter_map(|i| Item::placed(i, version)).collect();
                 let was = |items: &[Item]| items.iter().map(|i| i.id.clone()).collect::<Vec<_>>();
                 let old = core::mem::take(&mut open.items);
                 let before = was(&old);
-                // Keep what didn't change as it was, so that nobody is told about it again.
                 let mut kept: BTreeMap<String, Item> = old.into_iter().map(|i| (i.id.clone(), i)).collect();
                 items = items.into_iter().map(|i| match kept.remove(&i.id) {
                     Some(mut old) => {
@@ -295,15 +284,15 @@ impl Bridge {
                     None => i,
                 }).collect();
                 for gone in kept.into_keys() {
-                    open.gone.push((gone, version));
+                    open.gone_since.push((gone, version));
                 }
                 let ids = was(&items);
-                // In another order, the news alone wouldn't make sense.
                 let both = |of: &[String], other: &[String]| of.iter().filter(|id| other.contains(id)).cloned().collect::<Vec<_>>();
-                if both(&before, &ids) != both(&ids, &before) {
-                    open.since = version;
+                let news_alone_would_leave_them_in_another_order = both(&before, &ids) != both(&ids, &before);
+                if news_alone_would_leave_them_in_another_order {
+                    open.knows_what_went_since = version;
                 }
-                open.gone.retain(|(id, _)| !ids.contains(id));
+                open.gone_since.retain(|(id, _)| !ids.contains(id));
                 open.items = items;
                 open.synced = true;
                 new = true;
@@ -311,32 +300,31 @@ impl Bridge {
             "event" => {
                 let (kind, payload) = (text(&v["event"]["type"]), &v["event"]["payload"]);
                 match kind {
-                    "turn-item.updated" => new = open.item(payload, version),
+                    "turn-item.updated" => new = open.update_item(payload, version),
                     "message.updated" => {
                         open.message(payload);
-                        new = open.early.contains_key(text(&payload["id"]));
+                        new = open.waiting_messages.contains_key(text(&payload["id"]));
                     }
                     "run.created" | "run.updated" => {
                         open.run(payload);
                         new = true;
-                        // Someone went back to before it.
                         if payload["status"] == "rolled_back" {
                             let run = text(&payload["id"]);
                             let over: Vec<String> = open.items.iter().filter(|i| i.run.as_deref() == Some(run)).map(|i| i.id.clone()).collect();
                             open.items.retain(|i| !over.contains(&i.id));
-                            open.gone.extend(over.into_iter().map(|id| (id, version)));
+                            open.gone_since.extend(over.into_iter().map(|id| (id, version)));
                         }
                     }
                     "checkpoint-scope.created" => open.scope(payload),
                     "checkpoint.captured" => {
-                        open.point(payload);
+                        open.note_state_after_turn(payload);
                         new = true;
                     }
                     "runtime-request.updated" => {
                         open.decide(payload);
                         new = true;
                     }
-                    "thread.deleted" => open.refused = Some("that thread was deleted".into()),
+                    "thread.deleted" => open.refused_because = Some("that thread was deleted".into()),
                     k if k.starts_with("thread.") && payload["id"] == *id => {
                         open.thread = payload.clone();
                         new = true;
@@ -347,28 +335,27 @@ impl Bridge {
             "text-delta" => {
                 let item = v["mirrorItemId"].as_str().unwrap_or(text(&v["id"]));
                 let offset = v["offset"].as_u64().unwrap_or(u64::MAX) as usize;
-                if let Some(i) = open.items.iter_mut().find(|i| i.real == item) {
-                    if i.grow(offset, text(&v["chunk"]), v["done"] == true, version) {
+                if let Some(i) = open.items.iter_mut().find(|i| i.t3_id == item) {
+                    if i.grow_unless_something_is_missing(offset, text(&v["chunk"]), v["done"] == true, version) {
                         new = true;
                     } else {
-                        // Something was lost on the way, so begin again with all of it.
                         let m = &mut self.machines[open.machine];
-                        m.out.push(json!({"_tag": "Interrupt", "requestId": open.request}).to_string());
-                        open.request = m.subscribe(id);
+                        m.out.push(json!({"_tag": "Interrupt", "requestId": open.arrives_on}).to_string());
+                        open.arrives_on = Some(m.subscribe(id));
                     }
                 }
             }
             _ => {}
         }
         if new {
-            open.sort_waiting(version);
+            open.show_and_mark_waiting_messages(version);
             open.make_head(&self.machines[open.machine].config, version);
             self.version = version;
         }
     }
 
     pub(crate) fn wait(&mut self, now: u64, machine: usize, tag: &'static str, payload: Value, kind: Reading) -> Ticket {
-        Ticket::Call { call: crate::Call { machine, request: String::new(), tag, payload, kind, result: None }, until: now + CALL_MS }
+        Ticket::Call { call: crate::Call { machine, sent_as: None, tag, payload, kind, result: None }, until: now + LONGEST_CALL_MS }
     }
 }
 
@@ -379,92 +366,88 @@ impl Open {
         self.runs.insert(id, kept);
     }
 
-    /// The run that this message waits for, if it does.
-    fn queued(&self, message: &str) -> Option<(&String, &Value)> {
+    fn queued_run_with(&self, message: &str) -> Option<(&String, &Value)> {
         self.runs.iter().find(|(_, r)| r["status"] == "queued" && r["message"] == *message)
     }
 
     fn message(&mut self, m: &Value) {
         let Some(id) = id_text(&m["id"]).filter(|_| m["role"] == "user") else { return };
-        if self.queued(&id).is_none() {
-            return drop(self.early.remove(&id));
+        if self.queued_run_with(&id).is_none() {
+            return drop(self.waiting_messages.remove(&id));
         }
-        self.early.insert(id, json!({"text": m["text"], "createdBy": m["createdBy"], "attachments": m["attachments"]}));
+        self.waiting_messages.insert(id, json!({"text": m["text"], "createdBy": m["createdBy"], "attachments": m["attachments"]}));
     }
 
     fn decide(&mut self, r: &Value) {
-        if let Some(id) = id_text(&r["id"]).filter(|_| r["decision"].is_string() && self.decided.len() < 1000) {
-            self.decided.insert(id, word(&r["decision"]));
+        if let Some(id) = id_text(&r["id"]).filter(|_| r["decision"].is_string() && self.decision_by_request.len() < 1000) {
+            self.decision_by_request.insert(id, word_or_null(&r["decision"]));
         }
-        if let Some(id) = id_text(&r["id"]).filter(|_| r["responseCapability"]["supportsFeedback"] == true && self.advised.len() < 1000) {
-            self.advised.insert(id);
+        if let Some(id) = id_text(&r["id"]).filter(|_| r["responseCapability"]["supportsFeedback"] == true && self.requests_that_take_advice.len() < 1000) {
+            self.requests_that_take_advice.insert(id);
         }
     }
 
     fn scope(&mut self, s: &Value) {
-        if let Some(id) = id_text(&s["id"]).filter(|_| !s["repositoryPath"].is_null() && self.beside.len() < 1000) {
-            self.beside.insert(id);
+        if let Some(id) = id_text(&s["id"]).filter(|_| !s["repositoryPath"].is_null() && self.scopes_of_other_folders.len() < 1000) {
+            self.scopes_of_other_folders.insert(id);
         }
     }
 
-    /// How a turn left things.
-    fn point(&mut self, c: &Value) {
+    fn note_state_after_turn(&mut self, c: &Value) {
         let (Some(id), Some(scope)) = (id_text(&c["id"]), id_text(&c["scopeId"])) else { return };
         let within = c["ordinalWithinScope"].as_u64().filter(|n| *n == 0 || c["conversationOnly"] == true);
         let Some(turn) = c["appRunOrdinal"].as_u64().or(within.filter(|_| c["appRunOrdinal"].is_null())) else { return };
-        if self.beside.contains(&scope) {
+        if self.scopes_of_other_folders.contains(&scope) {
             return;
         }
         if c["status"] == "stale" {
-            if self.points.get(&turn).is_some_and(|p| p.id == id) {
-                self.points.remove(&turn);
+            if self.state_after_turn.get(&turn).is_some_and(|p| p.id == id) {
+                self.state_after_turn.remove(&turn);
             }
-        } else if self.points.len() < 1000 {
-            self.points.insert(turn, Point { id, scope, files: c["status"] == "ready" && c["conversationOnly"] != true });
+        } else if self.state_after_turn.len() < 1000 {
+            self.state_after_turn.insert(turn, PointToGoBackTo { id, scope, files_too: c["status"] == "ready" && c["conversationOnly"] != true });
         }
     }
 
-    /// What to go back to so that this message was never sent, if there is something. A message that
-    /// came in during a turn is a part of that turn.
-    pub(crate) fn before(&self, item: &Item) -> Option<&Point> {
+    pub(crate) fn state_before_it_was_sent(&self, item: &Item) -> Option<&PointToGoBackTo> {
         let turn = self.runs.get(item.run.as_ref()?)?["ordinal"].as_u64()?;
         let first = self.items.iter().find(|i| i.run == item.run && i.kind() == "user")?;
-        self.points.get(&turn.checked_sub(1)?).filter(|_| first.id == item.id && !item.early)
+        let began_that_turn = first.id == item.id && !item.waits_for_its_turn;
+        self.state_after_turn.get(&turn.checked_sub(1)?).filter(|_| began_that_turn)
     }
 
-    /// The turn that someone stopped, if it's the last one, and whether messages wait until it goes on.
-    pub(crate) fn stopped(&self) -> (Option<&String>, bool) {
+    pub(crate) fn last_turn_if_someone_stopped_it(&self) -> Option<&String> {
         let last = self.runs.iter().filter(|(_, r)| !matches!(text(&r["status"]), "queued" | "cancelled" | "rolled_back")).max_by_key(|(_, r)| r["ordinal"].as_u64());
-        let held = self.runs.values().any(|r| r["status"] == "queued" && r["held"] == true);
-        (last.filter(|(_, r)| r["status"] == "interrupted").map(|(id, _)| id), held)
+        last.filter(|(_, r)| r["status"] == "interrupted").map(|(id, _)| id)
     }
 
-    /// An item came or changed. True if that is something to show.
-    fn item(&mut self, raw: &Value, version: u64) -> bool {
-        let at = self.items.iter().position(|i| raw["id"] == *i.real);
+    fn messages_wait_until_it_goes_on(&self) -> bool {
+        self.runs.values().any(|r| r["status"] == "queued" && r["held"] == true)
+    }
+
+    fn update_item(&mut self, raw: &Value, version: u64) -> bool {
+        let at = self.items.iter().position(|i| raw["id"] == *i.t3_id);
         match (at, Item::new(raw, version)) {
             (Some(at), Some(i)) => {
                 let new = self.items[at].take(i, version);
-                // What waits gets another number when something else comes first. To whoever has it
-                // in its old place, it's gone from there and comes anew.
                 let mut i = self.items.remove(at);
                 let to = self.items.iter().rposition(|o| o.ordinal <= i.ordinal).map_or(0, |n| n + 1);
-                let moves = to != at;
-                if moves {
-                    i.born = version;
-                    self.gone.retain(|(id, _)| *id != i.id);
-                    self.gone.push((i.id.clone(), version));
+                let goes_and_comes_anew = to != at;
+                if goes_and_comes_anew {
+                    i.came_in = version;
+                    self.gone_since.retain(|(id, _)| *id != i.id);
+                    self.gone_since.push((i.id.clone(), version));
                 }
                 self.items.insert(to, i);
-                new | moves
+                new | goes_and_comes_anew
             }
             (Some(at), None) => {
                 let old = self.items.remove(at);
-                self.gone.push((old.id, version));
+                self.gone_since.push((old.id, version));
                 true
             }
             (None, Some(i)) => {
-                self.gone.retain(|(id, _)| *id != i.id);
+                self.gone_since.retain(|(id, _)| *id != i.id);
                 let at = self.items.iter().rposition(|o| o.ordinal <= i.ordinal).map_or(0, |n| n + 1);
                 self.items.insert(at, i);
                 true
@@ -473,53 +456,50 @@ impl Open {
         }
     }
 
-    /// Show the messages whose turn hasn't come yet, and mark them.
-    pub(crate) fn sort_waiting(&mut self, version: u64) {
-        let waiting: Vec<String> = self.early.keys().filter(|id| self.queued(id).is_some()).cloned().collect();
-        self.early.retain(|id, _| waiting.contains(id));
+    pub(crate) fn show_and_mark_waiting_messages(&mut self, version: u64) {
+        let waiting: Vec<String> = self.waiting_messages.keys().filter(|id| self.queued_run_with(id).is_some()).cloned().collect();
+        self.waiting_messages.retain(|id, _| waiting.contains(id));
         let mut raw = Vec::new();
-        for (id, m) in &self.early {
-            let Some((run, r)) = self.queued(id) else { continue };
-            // It's the same item that T3 Code makes of it later. Until then nobody knows what comes before it.
+        for (id, m) in &self.waiting_messages {
+            let Some((run, r)) = self.queued_run_with(id) else { continue };
             raw.push(json!({
-                "id": alloc::format!("turn-item:message:{id}"), "type": "user_message", "messageId": id, "runId": run, "text": m["text"], "createdBy": m["createdBy"],
-                "attachments": m["attachments"], "ordinal": r["ordinal"].as_u64().unwrap_or(0).saturating_add(LATER).saturating_mul(rows::TURN), "status": "completed",
+                "id": id_of_the_item_that_t3_code_makes_later(id), "type": "user_message", "messageId": id, "runId": run, "text": m["text"], "createdBy": m["createdBy"],
+                "attachments": m["attachments"], "ordinal": r["ordinal"].as_u64().unwrap_or(0).saturating_add(MORE_TURNS_THAN_ANY_THREAD_HAS).saturating_mul(rows::ORDINALS_IN_A_TURN), "status": "completed",
             }));
         }
         for r in &raw {
-            if self.items.iter().any(|i| !i.early && r["id"] == *i.real) {
+            if self.items.iter().any(|i| !i.waits_for_its_turn && r["id"] == *i.t3_id) {
                 continue;
             }
-            self.item(r, version);
-            self.items.iter_mut().filter(|i| r["id"] == *i.real).for_each(|i| i.early = true);
+            self.update_item(r, version);
+            self.items.iter_mut().filter(|i| r["id"] == *i.t3_id).for_each(|i| i.waits_for_its_turn = true);
         }
-        // Someone took it back, so it never becomes one.
-        let over = |i: &Item| i.early && i.run.as_ref().and_then(|r| self.runs.get(r)).is_none_or(|r| !rows::busy(text(&r["status"])));
-        let over: Vec<String> = self.items.iter().filter(|i| over(i)).map(|i| i.id.clone()).collect();
+        let was_taken_back = |i: &Item| i.waits_for_its_turn && i.run.as_ref().and_then(|r| self.runs.get(r)).is_none_or(|r| !rows::busy(text(&r["status"])));
+        let over: Vec<String> = self.items.iter().filter(|i| was_taken_back(i)).map(|i| i.id.clone()).collect();
         self.items.retain(|i| !over.contains(&i.id));
-        self.gone.extend(over.into_iter().map(|id| (id, version)));
+        self.gone_since.extend(over.into_iter().map(|id| (id, version)));
         for i in self.items.iter_mut().filter(|i| i.kind() == "user") {
             let queued = i.run.as_ref().and_then(|r| self.runs.get(r)).is_some_and(|r| r["status"] == "queued");
             i.mark("waits", queued.then(|| json!(true)), version);
         }
         for i in &mut self.items {
-            if let Some(d) = i.request.as_ref().and_then(|r| self.decided.get(r)).cloned() {
+            if let Some(d) = i.request.as_ref().and_then(|r| self.decision_by_request.get(r)).cloned() {
                 i.mark("decided", Some(d), version);
             }
-            if i.request.as_ref().is_some_and(|r| self.advised.contains(r)) {
+            if i.request.as_ref().is_some_and(|r| self.requests_that_take_advice.contains(r)) {
                 i.mark("advice", Some(json!(true)), version);
             }
         }
+        let works_alone_in_its_folder = self.thread["worktreePath"].is_string();
         let back: Vec<Option<Value>> = self.items.iter().map(|i| {
-            let point = if i.kind() == "user" { self.before(i) } else { None };
-            // T3 Code only takes files back where nobody else works on them.
-            point.map(|p| json!(if p.files && self.thread["worktreePath"].is_string() { "files" } else { "talk" }))
+            let point = if i.kind() == "user" { self.state_before_it_was_sent(i) } else { None };
+            point.map(|p| json!(if p.files_too && works_alone_in_its_folder { "files" } else { "talk" }))
         }).collect();
         for (i, back) in self.items.iter_mut().zip(back) {
             i.mark("back", back, version);
         }
-        while self.gone.len() > 500 {
-            self.since = self.gone.remove(0).1;
+        while self.gone_since.len() > 500 {
+            self.knows_what_went_since = self.gone_since.remove(0).1;
         }
     }
 
@@ -532,37 +512,37 @@ impl Open {
         let t = &self.thread;
         let last = self.runs.values().filter(|r| r["status"] != "queued").max_by_key(|r| r["ordinal"].as_u64());
         let turns = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(|r| r["ordinal"].as_u64()).max();
-        let run = self.active().map(|(id, r)| json!({"id": id, "since": rows::time(&r["startedAt"]).or(rows::time(&r["requestedAt"]))}));
-        // How long each turn took, and how it ended.
-        let past = |r: &Value| {
-            let took = rows::time(&r["completedAt"])?.saturating_sub(rows::time(&r["startedAt"]).or(rows::time(&r["requestedAt"]))?);
-            Some((r["ordinal"].as_u64()?, json!([took, word(&r["status"]), rows::time(&r["completedAt"])])))
+        let run = self.active().map(|(id, r)| json!({"id": id, "since": rows::ms_since_1970(&r["startedAt"]).or(rows::ms_since_1970(&r["requestedAt"]))}));
+        let took_and_how_it_ended = |r: &Value| {
+            let took = rows::ms_since_1970(&r["completedAt"])?.saturating_sub(rows::ms_since_1970(&r["startedAt"]).or(rows::ms_since_1970(&r["requestedAt"]))?);
+            Some((r["ordinal"].as_u64()?, json!([took, word_or_null(&r["status"]), rows::ms_since_1970(&r["completedAt"])])))
         };
-        let mut ended: Vec<(u64, Value)> = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(past).collect();
+        let mut ended: Vec<(u64, Value)> = self.runs.values().filter(|r| !rows::busy(text(&r["status"]))).filter_map(took_and_how_it_ended).collect();
         ended.sort_by_key(|(turn, _)| core::cmp::Reverse(*turn));
-        ended.truncate(MAX_TURNS);
+        ended.truncate(MOST_TURNS_WITH_TIMES);
         let past: Map = ended.into_iter().map(|(turn, v)| (turn.to_string(), v)).collect();
         let head = json!({
-            "past": past, "with": rows::called(config, &rows::model(&t["modelSelection"])),
-            "title": clip(text(&t["title"]), 200), "side": rows::beside(&t["lineage"]), "project": word(&t["projectId"]), "model": rows::model(&t["modelSelection"]),
-            "access": word(&t["runtimeMode"]), "plan": t["interactionMode"] == "plan", "branch": t["branch"].as_str().map(|s| clip(s, 400)), "folder": t["worktreePath"].as_str().map(|s| clip(s, 400)),
+            "past": past, "with": rows::names_of_model_and_effort(config, &rows::model(&t["modelSelection"])),
+            "title": clip(text(&t["title"]), 200), "side": rows::side_chat_of(&t["lineage"]), "project": word_or_null(&t["projectId"]), "model": rows::model(&t["modelSelection"]),
+            "access": word_or_null(&t["runtimeMode"]), "plan": t["interactionMode"] == "plan", "branch": t["branch"].as_str().map(|s| clip(s, 400)), "folder": t["worktreePath"].as_str().map(|s| clip(s, 400)),
             "settled": t["settledOverride"] == "settled", "pinned": !t["pinnedAt"].is_null(),
-            "run": run, "stopped": self.stopped().0.is_some(), "held": self.stopped().1, "last": last.map(|r| word(&r["status"])), "turns": turns,
+            "run": run, "stopped": self.last_turn_if_someone_stopped_it().is_some(), "held": self.messages_wait_until_it_goes_on(), "last": last.map(|r| word_or_null(&r["status"])), "turns": turns,
         });
         self.head.set(head, version);
     }
+}
+
+fn id_of_the_item_that_t3_code_makes_later(message: &str) -> String {
+    format!("turn-item:message:{message}")
 }
 
 fn project(p: &Value) -> Value {
     json!({"id": p["id"], "title": p["title"], "workspaceRoot": p["workspaceRoot"], "archivedAt": p["archivedAt"]})
 }
 
-/// More turns than any thread has.
-const LATER: u64 = 1_000_000_000;
-/// Turns whose time is told.
-const MAX_TURNS: usize = 40;
+const MORE_TURNS_THAN_ANY_THREAD_HAS: u64 = 1_000_000_000;
+const MOST_TURNS_WITH_TIMES: usize = 40;
 
-/// Why something failed, in the server's words.
 pub(crate) fn why(exit: &Value) -> String {
     let e = &exit["cause"][0];
     let error = if e["error"].is_null() { &e["defect"] } else { &e["error"] };
@@ -570,36 +550,33 @@ pub(crate) fn why(exit: &Value) -> String {
     clip(detail.filter(|s| !s.trim().is_empty()).unwrap_or("T3 Code said no, without a reason"), 500)
 }
 
-/// All models together, in bytes.
-const MAX_MODELS: usize = 24 << 10;
+const MOST_BYTES_OF_AGENTS_AND_MODELS: usize = 24 << 10;
 
-/// The models that can be chosen, from everything that a server says about itself.
-fn models(config: &Value) -> Value {
+fn models_that_can_be_chosen(config: &Value) -> Value {
     let option = |o: &Value| {
-        let choices: Vec<Value> = o["options"].as_array()?.iter().take(12).map(|c| json!({"id": word(&c["id"]), "label": clip(text(&c["label"]), 60)})).collect();
-        let usual = o["options"].as_array()?.iter().find(|c| c["isDefault"] == true).map(|c| word(&c["id"]));
-        (o["type"] == "select").then(|| json!({"id": word(&o["id"]), "label": clip(text(&o["label"]), 60), "choices": choices, "usual": usual}))
+        let choices: Vec<Value> = o["options"].as_array()?.iter().take(12).map(|c| json!({"id": word_or_null(&c["id"]), "label": clip(text(&c["label"]), 60)})).collect();
+        let usual = o["options"].as_array()?.iter().find(|c| c["isDefault"] == true).map(|c| word_or_null(&c["id"]));
+        (o["type"] == "select").then(|| json!({"id": word_or_null(&o["id"]), "label": clip(text(&o["label"]), 60), "choices": choices, "usual": usual}))
     };
     let ready = |p: &&Value| p["enabled"] == true && matches!(text(&p["status"]), "ready" | "warning");
     let instances: Vec<Value> = config["providers"].as_array().into_iter().flatten().filter(ready).take(12).map(|p| {
         let models: Vec<Value> = p["models"].as_array().into_iter().flatten().take(40).map(|m| {
             let options: Vec<Value> = m["capabilities"]["optionDescriptors"].as_array().into_iter().flatten().filter_map(option).take(4).collect();
-            let mut v = json!({"model": word(&m["slug"]), "name": clip(text(&m["name"]), 80), "options": options});
+            let mut v = json!({"model": word_or_null(&m["slug"]), "name": clip(text(&m["name"]), 80), "options": options});
             if m["isDefault"] == true {
                 v["usual"] = json!(true);
             }
             v
         }).collect();
-        json!({"instance": word(&p["instanceId"]), "name": clip(p["displayName"].as_str().unwrap_or(text(&p["instanceId"])), 60), "models": models})
+        json!({"instance": word_or_null(&p["instanceId"]), "name": clip(p["displayName"].as_str().unwrap_or(text(&p["instanceId"])), 60), "models": models})
     }).collect();
-    // Some have hundreds of models. The list of who there is matters more than all of those.
     let mut instances: Vec<Value> = instances;
-    for most in [20, 10, 4, 0] {
-        if instances.iter().map(|i| i.to_string().len()).sum::<usize>() <= MAX_MODELS {
+    for most_models_of_each in [20, 10, 4, 0] {
+        if instances.iter().map(|i| i.to_string().len()).sum::<usize>() <= MOST_BYTES_OF_AGENTS_AND_MODELS {
             break;
         }
-        instances.iter_mut().filter_map(|i| i["models"].as_array_mut()).for_each(|m| m.truncate(most));
+        instances.iter_mut().filter_map(|i| i["models"].as_array_mut()).for_each(|m| m.truncate(most_models_of_each));
     }
     let usual = &config["settings"]["defaultModelSelection"];
-    json!({"access": word(&config["settings"]["defaultRuntimeMode"]), "model": if usual.is_null() { Value::Null } else { rows::model(usual) }, "agents": instances})
+    json!({"access": word_or_null(&config["settings"]["defaultRuntimeMode"]), "model": if usual.is_null() { Value::Null } else { rows::model(usual) }, "agents": instances})
 }

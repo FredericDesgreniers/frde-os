@@ -1238,7 +1238,7 @@ impl Read<'_, '_> {
                 while let Some(name) = from.key()? {
                     let counted = self.to.charge(100 + name.len());
                     self.within(counted)?;
-                    let v = self.value(from.value())?;
+                    let v = self.value(from.value_of_last_key())?;
                     let name: S = name.as_ref().into();
                     match places.get(&name) {
                         Some(at) => {
