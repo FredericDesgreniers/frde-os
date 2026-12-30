@@ -3,7 +3,7 @@ use crate::*;
 #[derive(Clone)]
 pub struct LeadingTo {
     start_for_each: Vec<u32>,
-    once_for_each_way: Vec<B>,
+    sorted_with_one_for_each_way: Vec<B>,
 }
 impl LeadingTo {
     pub fn new(f: &Func, reachable: &[B]) -> LeadingTo {
@@ -27,7 +27,7 @@ impl LeadingTo {
                 all[*at as usize] = b as B;
             }
         }
-        LeadingTo { start_for_each: from, once_for_each_way: all }
+        LeadingTo { start_for_each: from, sorted_with_one_for_each_way: all }
     }
     pub fn len(&self) -> usize {
         self.start_for_each.len() - 1
@@ -39,7 +39,7 @@ impl LeadingTo {
 impl std::ops::Index<usize> for LeadingTo {
     type Output = [B];
     fn index(&self, b: usize) -> &[B] {
-        &self.once_for_each_way[self.start_for_each[b] as usize..self.start_for_each[b + 1] as usize]
+        &self.sorted_with_one_for_each_way[self.start_for_each[b] as usize..self.start_for_each[b + 1] as usize]
     }
 }
 
