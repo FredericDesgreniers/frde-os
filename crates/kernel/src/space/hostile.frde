@@ -40,12 +40,21 @@ const RIGHT: &[u8] = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b];
 /// Goes on forever, without a look at the time.
 const ENDLESS: &[u8] = &[0xeb, 0xfe];
 
+/// Asks for a file that takes a moment, again and again.
+const ASKS: &[u8] = b"\x48\x8d\x3d\x0e\0\0\0\xbe\x04\0\0\0\xb8\xea\x03\0\0\x0f\x05\xeb\xebslow";
+
 struct Nobody;
 impl Host for Nobody {
     fn now(&self) -> u64 {
         7
     }
     fn read(&self, path: &str) -> Option<String> {
+        if path == "slow" {
+            let from = uptime();
+            while uptime() < from + 20 {
+                core::hint::spin_loop();
+            }
+        }
         (path == "a.md").then(|| "what is in it".into())
     }
     fn files(&self) -> Vec<String> {
@@ -86,6 +95,8 @@ pub fn check(rooms: &Rc<Rooms>) {
         }
         let mut endless = program(ENDLESS);
         assert!((0..5).all(|_| matches!(go(rooms, &mut endless, 8), Step::Later)), "a program without an end had one");
+        let (mut asks, begun) = (program(ASKS), uptime());
+        assert!((0..5).all(|_| matches!(go(rooms, &mut asks, 8), Step::Later)) && uptime() - begun < 1000, "a program that asks again and again took {} ms", uptime() - begun);
     }
     assert!(there() == was, "a program changed what isn't its own");
     assert!(held() == before, "{} bytes of programs that are gone stay", held() - before);

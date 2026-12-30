@@ -448,7 +448,7 @@ pub struct Effect {
     pub state: EffectState,
     #[json(default)]
     pub requested_at: u64,
-    /// How often the system went down, without being told to, while an app worked on this.
+    /// How often the system went down while an app worked on this, though nobody told it to, and not for an update.
     #[json(default)]
     pub went_down: u32,
     pub attempts: u32,
@@ -1153,6 +1153,9 @@ impl State {
             (Some(_), Some(Heard::Newest)) => Some("This is the newest version.".into()),
             _ => None,
         };
+        if matches!(heard, Some(Heard::Updated | Heard::Failed)) {
+            self.effects.values_mut().for_each(|e| e.went_down = 0);
+        }
         // Whoever asked for one has their answer. If a power cut kept us from hearing that it was asked for, it's not asked again.
         let asked = self.updating;
         if says.is_some() || versions.is_none() {
@@ -1774,7 +1777,7 @@ impl State {
         let mut lost = Vec::new();
         let mut restarted = Vec::new();
         let now = self.now;
-        let told_to = self.effects.values().any(|e| matches!((&e.kind, e.state), (EffectKind::Power { .. } | EffectKind::Update { .. }, EffectState::Running { .. })));
+        let told_to = self.effects.values().any(|e| matches!((&e.kind, e.state), (EffectKind::Power { .. }, EffectState::Running { .. })));
         self.effects.retain(|id, e| {
             // Nobody could work on it while the machine was off.
             if matches!(e.kind, EffectKind::App { .. }) {

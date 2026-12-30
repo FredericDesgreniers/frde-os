@@ -514,6 +514,10 @@ impl Rooms {
                 log!("SPACE stopped: exception {}, error {:#x}, at {rip:#x}, address {:#x}, {} KiB", s.vector, s.error, s.address, r.held >> 10);
                 return Step::Over;
             }
+            // The clock only stops it in its own instructions, and it may have next to none between its calls.
+            if uptime() >= end {
+                return Step::Later;
+            }
         }
     }
     fn tell(&self, r: &mut Room, what: &str) -> Option<()> {

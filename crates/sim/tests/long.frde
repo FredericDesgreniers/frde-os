@@ -135,7 +135,7 @@ fn a_restart_loses_nothing() {
     assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("fb"), json!(20000000)));
 }
 
-/// Whatever an app found to take the system down with, it only gets to do that so often. It has nothing to do with how often the person restarts it.
+/// Whatever an app found to take the system down with, it only gets to do that so often. Restarts that someone wants, and updates, don't count.
 #[test]
 fn what_takes_the_system_down_doesnt_begin_again_forever() {
     let mut t = Test::new(&[("Slow", SLOW), ("Clock", CLOCK)]);
@@ -150,6 +150,16 @@ fn what_takes_the_system_down_doesnt_begin_again_forever() {
         t.live(100);
         assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
     }
+    let version = |name: &str| Versions { now: Release { name: name.into(), ..Default::default() }, ..Default::default() };
+    for name in ["one", "two", "three", "four", "five"] {
+        let now = t.now;
+        t.rt().versions(now, Some(version(name))).unwrap();
+        t.restart();
+        t.live(100);
+        assert_eq!(t.held.begun.borrow().len(), 1, "it began again");
+    }
+    let now = t.now;
+    t.rt().versions(now, Some(version("six"))).unwrap();
     for times in 1..=3 {
         t.restart();
         t.live(100);
