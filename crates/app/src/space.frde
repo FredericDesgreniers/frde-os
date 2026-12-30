@@ -236,17 +236,24 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trial {
+    Worked,
+    DidntFit,
+}
+
 /// Try an app out before anyone sees it: start it, let time pass, press every
 /// key and button once. Its commands are checked but not carried out.
-pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
+pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<Trial, String> {
     let said = host.spaces().once(&format!("[\"try\",{},{saved}]", text(code)), host);
     if matches!(said, Err(Fault::Full(_))) {
-        return Ok(());
+        return Ok(Trial::DidntFit);
     }
     let said = said?;
     said.all("commands", valid).map_err(|e| format!("os() was given a command that isn't right: {e}"))?;
     said.all("actions", valid).map_err(|e| format!("a button has a command that isn't right: {e}"))?;
-    said.error().map_or(Ok(()), Err)
+    let went = if said.has("didnt_fit") { Trial::DidntFit } else { Trial::Worked };
+    said.error().map_or(Ok(went), Err)
 }
 
 /// An app with its variables, for trying one out away from the system.

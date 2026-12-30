@@ -343,8 +343,12 @@ fn code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone() {
     t.held.full_for.set(Some(ANYTHING));
     assert!(matches!(save(&mut t), Outcome::Rejected(why) if why.contains("more memory")));
     t.held.full_for.set(Some("[\"try\""));
-    assert!(matches!(save(&mut t), Outcome::Done(_)));
+    let untried = |o: &Outcome| matches!(o, Outcome::Done(what) if what.contains("Not all of it could be tried out"));
+    assert!(untried(&save(&mut t)));
     assert!(t.var("Clock", "ticks").as_u64().unwrap() >= ticks, "its data is gone");
+    t.held.full_for.set(None);
+    let saved = save(&mut t);
+    assert!(matches!(saved, Outcome::Done(_)) && !untried(&saved), "{saved:?}");
 }
 
 #[test]

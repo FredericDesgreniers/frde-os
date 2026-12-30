@@ -47,14 +47,14 @@ impl Room {
                 self.program = Some(p);
                 return Ok(about);
             }
-            "bundle" => return bundle(&text(&first), &text(&second), host).map(Json::from).map_err(Fault::Broke),
+            "bundle" => return bundle(&text(&first), &text(&second), host).map(Json::from),
             "script" => {
                 let ran = script(&text(&first), host);
                 return Ok(json!({"error": ran.error, "did": {"commands": ran.commands, "printed": ran.printed}}));
             }
             "try" => {
                 let tried = try_out(&text(&first), &second, host);
-                return Ok(json!({"commands": tried.commands, "actions": tried.actions, "error": tried.error}));
+                return Ok(json!({"commands": tried.commands, "actions": tried.actions, "didnt_fit": tried.didnt_fit, "error": tried.error}));
             }
             _ => {}
         }

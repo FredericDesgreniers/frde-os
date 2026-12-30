@@ -187,7 +187,14 @@ function space(runs, host, most) {
       return place;
     },
   };
-  own = new WebAssembly.Instance(runs.code, { space: border }).exports;
+  const begin = () => {
+    try {
+      return new WebAssembly.Instance(runs.code, { space: border });
+    } catch (e) {
+      throw new NoMemory("the browser has none left", { cause: e });
+    }
+  };
+  own = begin().exports;
   /** What it says to this. After so many milliseconds it's told to stop. */
   const ask = (what, patience) => {
     until = performance.now() + patience;

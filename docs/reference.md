@@ -704,10 +704,10 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   `read(path)` and `files()` read files. A `canvas` component draws shapes and
   takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
-  the line, and the old version stays.
+  the line, and the old version stays. If there isn't enough free memory for all of that, it's saved and the agent is told.
 - What an app does for longer than about 40 ms goes on in the background. The app says that it's still working on it, with a button that
   stops it, and everything else goes on. There is no limit on how long that takes. What waits for the app comes after it, in
-  order. Any number of apps can do that at once, as long as their memory fits. When it runs out, the one that began last makes way: it says which apps it waits for, and begins again when they are done. After a restart it begins again, because nothing of it was saved,
+  order. Any number of apps can do that at once, as long as their memory fits. When it runs out, the one that began last makes way: it says which apps it waits for, and begins again when they are done. In a web page none makes way, because the browser gives each its memory, and one that gets no more shows an error. After a restart it begins again, because nothing of it was saved,
   but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
   An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
   later has to be done in about 400 ms: `view()`, a script, and the trial of new code.

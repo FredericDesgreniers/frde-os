@@ -1,5 +1,5 @@
 //! The app language, checked through what apps show and keep.
-use fos_app::{apply, diff, fits, Input, Press};
+use fos_app::{apply, diff, fits, Fault, Input, Press};
 use fos_run::Host;
 use fos_run::App;
 use fos_ui::Node;
@@ -24,6 +24,10 @@ impl Host for Nothing {
     fn more(&self, steps: u64) -> bool {
         steps < 5_000_000
     }
+}
+
+fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+    Ok(fos_run::bundle(path, code, host)?)
 }
 
 /// What is wrong with an app, if something is.
@@ -235,6 +239,34 @@ fn code_that_doesnt_fit_now_isnt_wrong() {
 }
 
 #[test]
+fn files_that_dont_fit_together_arent_wrong() {
+    struct LessEachTime(Cell<usize>, Cell<bool>);
+    impl Host for LessEachTime {
+        fn now(&self) -> u64 { 0 }
+        fn read(&self, _: &str) -> Option<String> { Some("a;".repeat(60_000)) }
+        fn files(&self) -> Vec<String> { vec!["b.js".into()] }
+        fn spent(&self, _: u64) {}
+        fn more(&self, _: u64) -> bool { true }
+        fn left(&self, _: usize) -> usize { self.0.replace(self.0.get().saturating_sub(100_000)) }
+        fn has_too_little(&self) { self.1.set(true) }
+    }
+    let code = format!("import './b.js';{}", "a;".repeat(60_000));
+    let (mut fitted, mut only_not_together) = (false, false);
+    for tenths in 550..700 {
+        let host = LessEachTime(Cell::new(tenths * 100_000), Cell::new(false));
+        match fos_run::bundle("a.js", &code, &host) {
+            Ok(_) => fitted = true,
+            Err(Fault::Full(why)) => {
+                assert!(host.1.get() && why.contains("too much code"), "{why}");
+                only_not_together |= why.contains("of all files together");
+            }
+            Err(e) => panic!("with {tenths}: {e:?}"),
+        }
+    }
+    assert!(fitted && only_not_together);
+}
+
+#[test]
 fn long_lists_take_no_more_than_is_free() {
     let calls = ["sort()", "sort((a, b) => a - b)", "toSorted()", "map(x => String(x))", "map(x => ({x}))", "filter(x => true)", "slice(1)", "concat(k)", "join('')", "toReversed()", "flat()",
         "flatMap(x => [x, x])", "keys()", "values()", "entries()", "toString()", "reduce((a, x) => a + 1, 0)", "splice(0, 9)", "unshift(1)", "reverse()", "fill(7)"];
@@ -328,7 +360,7 @@ fn nothing_runs_away() {
         let quick = |code: &str, files: Vec<(&str, &str)>| {
             let start = worked();
             let host = self::files(files);
-            let made = fos_run::bundle("m.js", code, &host);
+            let made = bundle("m.js", code, &host);
             let took = worked() - start;
             assert!(took < cost::SECOND, "{took}");
             // Whoever gave it is charged for it.
@@ -536,7 +568,7 @@ fn only_so_much_comes_out() {
     for code in [format!("let {name} {name}"), format!("import {{{name}}} from './b'"), twice, format!("import '{name}'")] {
         let other = if code.contains("= 1") { format!("const {name} = 2") } else { String::new() };
         let host = files(vec![("b.js", &other)]);
-        let e = fos_run::bundle("a.js", &code, &host).unwrap_err();
+        let e = bundle("a.js", &code, &host).unwrap_err();
         assert!(e.len() < 1200, "{} bytes: {e:.300}", e.len());
     }
     // Nor does what is on a button.
@@ -597,11 +629,11 @@ fn long_files_are_not_all_read() {
     let file = |n: usize| (format!("f{n}.js"), format!("import './f{}.js'; export let {}y", n + 1, names.replace('z', &format!("z{n}_")).chars().take(250_000).collect::<String>()));
     let all: Vec<_> = (1..60).map(file).collect();
     let host = files(all.iter().map(|(path, code)| (&**path, &**code)).collect());
-    let most = used(|| assert!(fos_run::bundle("f0.js", &file(0).1, &host).unwrap_err().contains("too much code")));
+    let most = used(|| assert!(bundle("f0.js", &file(0).1, &host).unwrap_err().contains("too much code")));
     assert!(most < 160, "{most} MB");
     // In code that was put together, each import looks for its file among the names in it.
     let named = format!("//# file {}a\n", "x/".repeat(100));
-    let made = fos_run::bundle("", &format!("{named}import './a'"), &files(vec![]));
+    let made = bundle("", &format!("{named}import './a'"), &files(vec![]));
     assert!(made.unwrap_err().contains("only for code that was put together"));
 }
 
@@ -613,7 +645,7 @@ fn only_so_much_is_read() {
         let code = format!("{start}function f() {{ return\n{} }} function view() {{ return ['x'] }}", ";".repeat(1_000_000));
         let most = used(|| {
             assert!(fos_run::script(&code, &host).error.unwrap().contains("too much code"));
-            assert!(fos_run::bundle("", &code, &host).unwrap_err().contains("too much code"));
+            assert!(bundle("", &code, &host).unwrap_err().contains("too much code"));
             assert!(String::from(fos_run::Program::new(&code, 0, &host).err().unwrap()).contains("too much code"));
         });
         assert!(most < 160, "{most} MB");
@@ -1362,12 +1394,12 @@ fn fuzz() {
         let (main, b, c, d) = (file(), file(), file(), file());
         let host = files(vec![("b.js", &b), ("c.js", &c), ("d/b.js", &d)]);
         for path in ["", "x/", "x/m.js", "b.js"] {
-            match fos_run::bundle(path, &main, &host) {
+            match bundle(path, &main, &host) {
                 Ok(whole) => {
                     made += (whole != main) as u32;
                     // Putting it together again changes nothing.
                     if whole != main {
-                        assert_eq!(fos_run::bundle(path, &whole, &host).as_ref(), Ok(&whole), "{main}");
+                        assert_eq!(bundle(path, &whole, &host).as_ref(), Ok(&whole), "{main}");
                     }
                     let _ = fos_run::script(&whole, &host);
                 }
@@ -1407,30 +1439,30 @@ fn code_in_several_files() {
         ("apps/a/lib/area.js", "import {W, H} from '../size.js'\n\nexport function area() { return W * H }\nexport function boom() { return nothing }"),
     ]);
     let main = "import {area, boom} from \"./lib/area\";\nimport {W,} from \"/apps/a/size.js\";\nprint(area(), W, {a: [1]});";
-    let whole = fos_run::bundle("apps/a/main.js", main, &ok).unwrap();
+    let whole = bundle("apps/a/main.js", main, &ok).unwrap();
     let ran = fos_run::script(&whole, &ok);
     assert_eq!((ran.printed.as_str(), ran.error), ("12 3 {\"a\":[1]}\n", None));
     // Errors say which file they're in, by its own lines.
-    let whole = fos_run::bundle("apps/a/main.js", &format!("{main}\nboom()"), &ok).unwrap();
+    let whole = bundle("apps/a/main.js", &format!("{main}\nboom()"), &ok).unwrap();
     assert_eq!(fos_run::script(&whole, &ok).error.unwrap(), "apps/a/lib/area.js line 4: nothing isn't defined");
     // What was put together once stays as it is.
-    assert_eq!(fos_run::bundle("", &whole, &files(vec![])).unwrap(), whole);
+    assert_eq!(bundle("", &whole, &files(vec![])).unwrap(), whole);
     // It can't quietly get another file with the same name, wherever the first ones were.
     for folder in ["", "apps/", "apps/b/"] {
-        let whole = fos_run::bundle(folder, "import {W} from '/apps/a/size.js';\nimport {H} from '/apps/a/size.js'; print(W, H)", &ok).unwrap();
-        assert_eq!(fos_run::bundle("else.js", &whole, &files(vec![])).as_ref(), Ok(&whole));
+        let whole = bundle(folder, "import {W} from '/apps/a/size.js';\nimport {H} from '/apps/a/size.js'; print(W, H)", &ok).unwrap();
+        assert_eq!(bundle("else.js", &whole, &files(vec![])).as_ref(), Ok(&whole));
         for other in ["./size.js", "/apps/b/size.js", "a/size.js", "../../../size"] {
-            let e = fos_run::bundle("", &whole.replacen("/apps/a/size.js", other, 1), &ok).unwrap_err();
+            let e = bundle("", &whole.replacen("/apps/a/size.js", other, 1), &ok).unwrap_err();
             assert!(e.contains("line 1: this code was put together"), "{e}");
         }
     }
-    let near = fos_run::bundle("apps/a/", "import {W} from './size.js'; print(W)", &ok).unwrap();
-    assert_eq!(fos_run::bundle("", &near, &files(vec![])).as_ref(), Ok(&near));
+    let near = bundle("apps/a/", "import {W} from './size.js'; print(W)", &ok).unwrap();
+    assert_eq!(bundle("", &near, &files(vec![])).as_ref(), Ok(&near));
     // Alone it isn't touched at all.
-    assert_eq!(fos_run::bundle("x.js", "print(1)", &ok).unwrap(), "print(1)");
+    assert_eq!(bundle("x.js", "print(1)", &ok).unwrap(), "print(1)");
 
     let wrong = |main: &str, files: Files, with: &str| {
-        let e = fos_run::bundle("m.js", main, &files).unwrap_err();
+        let e = bundle("m.js", main, &files).unwrap_err();
         assert!(e.contains(with), "{e}");
     };
     wrong("import {hidden} from './s.js'", files(vec![("s.js", "const hidden = 1")]), "m.js line 1: s.js doesn't export hidden");
@@ -1445,7 +1477,7 @@ fn code_in_several_files() {
     wrong("import {q} from './s.js'; let p", files(vec![("s.js", "export const {p, r: [q]} = {}")]), "p is declared in both");
     // They may import each other.
     let round = files(vec![("b.js", "import {a} from './a.js'; export function b() { return 1 }"), ("a.js", "import {b} from './b.js'; export function a() { return b() }")]);
-    let whole = fos_run::bundle("m.js", "import {a} from './a.js'; print(a())", &round).unwrap();
+    let whole = bundle("m.js", "import {a} from './a.js'; print(a())", &round).unwrap();
     assert_eq!(fos_run::script(&whole, &round).printed, "1\n");
 }
 

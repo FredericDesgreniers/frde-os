@@ -23,9 +23,19 @@ const MAX_NESTING: u32 = 120;
 const MAX_DEPTH: u32 = 300;
 
 pub const MEMORY_PER_TOKEN: usize = 250;
-const TOO_LARGE: &str = "this is too much code for the memory that is free: keep data in files, and the rest in more apps";
 
 pub type Result<T> = core::result::Result<T, (u32, String)>;
+
+#[derive(Debug)]
+pub enum Unread {
+    TooLarge(u32),
+    Wrong(u32, String),
+}
+impl From<(u32, String)> for Unread {
+    fn from((line, why): (u32, String)) -> Unread {
+        Unread::Wrong(line, why)
+    }
+}
 
 #[derive(Debug)]
 pub struct Expr {
@@ -198,15 +208,12 @@ pub enum StmtKind {
 pub struct Names {
     /// How many words and signs the code has.
     pub size: usize,
-    pub too_large: bool,
     pub list: Vec<Rc<str>>,
     index: BTreeMap<Rc<str>, Sym>,
     /// What the code takes from other files, in the order it says so.
     pub imports: Vec<Import>,
     /// What it declares at the top, and whether it exports it.
     pub declares: Vec<(Rc<str>, bool)>,
-    /// Where each file starts, if the code is made of several.
-    pub files: Vec<(u32, Rc<str>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -400,10 +407,10 @@ fn words(chars: &[char], i: &mut usize, line: &mut u32) -> String {
     out
 }
 
-fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
+fn tokens(src: &str, mut line: u32, room: &mut usize) -> core::result::Result<Vec<Token>, Unread> {
     let mut take = |bytes: usize, line: u32| {
-        *room = room.checked_sub(bytes).ok_or((line, TOO_LARGE.to_string()))?;
-        Ok::<(), (u32, String)>(())
+        *room = room.checked_sub(bytes).ok_or(Unread::TooLarge(line))?;
+        Ok::<(), Unread>(())
     };
     // As characters, and once more in the tokens.
     take(src.len() * 5, line)?;
@@ -425,14 +432,14 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
                 i += 2;
                 let shut = tag(&chars, &mut i);
                 if shut != *name {
-                    return Err((line, format!("</{shut}> comes before the </{name}> of line {opened}")));
+                    return Err((line, format!("</{shut}> comes before the </{name}> of line {opened}")).into());
                 }
                 while chars.get(i).is_some_and(|c| c.is_whitespace()) {
                     line += (chars[i] == '\n') as u32;
                     i += 1;
                 }
                 if chars.get(i) != Some(&'>') {
-                    return Err((line, format!("</{shut} is missing its >")));
+                    return Err((line, format!("</{shut} is missing its >")).into());
                 }
                 i += 1;
                 inside.pop();
@@ -520,7 +527,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
                         s.push('\n');
                         i += 1;
                     }
-                    None | Some('\n') => return Err((at, "a text is missing its closing quote".into())),
+                    None | Some('\n') => return Err((at, "a text is missing its closing quote".into()).into()),
                     Some('\\') => {
                         i += 1;
                         escape(&chars, &mut i, line, &mut s)?;
@@ -571,7 +578,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
                     inside.pop();
                     Tok::Shut
                 }
-                _ => return Err((line, format!("unexpected {c} in <{name}>: write what it's given as name=\"text\" or name={{value}}"))),
+                _ => return Err((line, format!("unexpected {c} in <{name}>: write what it's given as name=\"text\" or name={{value}}")).into()),
             }
         } else {
             let rest: String = chars[i..].iter().take(4).collect();
@@ -584,10 +591,10 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
                 v => ends_a_value(v),
             };
             if p == "/" && !value {
-                return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
+                return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()).into());
             }
             if let (true, Some(In::Braces(_, line))) = (rest.starts_with("</"), inside.last()) {
-                return Err((*line, "a { is missing its } before the next tag".into()));
+                return Err((*line, "a { is missing its } before the next tag".into()).into());
             }
             i += p.len();
             if p == "<" && !value {
@@ -605,10 +612,10 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
         fresh = false;
     }
     match inside.last() {
-        Some(In::Template(_, line)) => return Err((*line, "a ${ is missing its }".into())),
-        Some(In::Braces(_, line)) => return Err((*line, "a { is missing its }".into())),
-        Some(In::Tag(name, line)) => return Err((*line, format!("<{name} is missing its >"))),
-        Some(In::Element(name, line)) => return Err((*line, format!("<{name}> is missing its </{name}>"))),
+        Some(In::Template(_, line)) => return Err((*line, "a ${ is missing its }".into()).into()),
+        Some(In::Braces(_, line)) => return Err((*line, "a { is missing its }".into()).into()),
+        Some(In::Tag(name, line)) => return Err((*line, format!("<{name} is missing its >")).into()),
+        Some(In::Element(name, line)) => return Err((*line, format!("<{name}> is missing its </{name}>")).into()),
         None => {}
     }
     out.push(Token { tok: Tok::End, line, fresh: true });
@@ -643,10 +650,8 @@ fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool
     }
 }
 
-pub fn parse(src: &str, names: &mut Names, mut room: usize) -> Result<Vec<Stmt>> {
-    let toks = tokens(src, 1, &mut room);
-    names.too_large = matches!(&toks, Err((_, why)) if why == TOO_LARGE);
-    let toks = toks?;
+pub fn parse(src: &str, names: &mut Names, mut room: usize) -> core::result::Result<Vec<Stmt>, Unread> {
+    let toks = tokens(src, 1, &mut room)?;
     names.size = toks.len();
     let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
@@ -655,7 +660,7 @@ pub fn parse(src: &str, names: &mut Names, mut room: usize) -> Result<Vec<Stmt>>
         let line = p.line();
         let shown = p.expression()?;
         if !p.is_end() {
-            return p.fail(&format!("unexpected {} after the screen: put the screen in function view() {{ return … }}", p.found()));
+            return Ok(p.fail(&format!("unexpected {} after the screen: put the screen in function view() {{ return … }}", p.found()))?);
         }
         let name = p.names.get("view");
         let body = many(vec![Stmt { line, kind: StmtKind::Return(Some(shown)) }]);
@@ -671,7 +676,7 @@ pub fn parse(src: &str, names: &mut Names, mut room: usize) -> Result<Vec<Stmt>>
         }
         let exported = p.eat("export");
         if exported && !["function", "let", "const", "var"].iter().any(|w| p.is(w)) {
-            return p.fail("only `export function`, `export let` and `export const` work");
+            return Ok(p.fail("only `export function`, `export let` and `export const` work")?);
         }
         let s = p.statement()?;
         p.declared(&s, exported);

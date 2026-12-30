@@ -306,18 +306,11 @@ impl Program {
 const TREE: usize = 200;
 /// Reads code, which may be made of several files, and makes it ready to run. Also says about how much memory that takes.
 fn read(code: &str, host: &dyn Host) -> Result<(Code, usize), Fault> {
-    files::fits(code.len(), 0, host).map_err(Fault::Full)?;
+    files::fits(code.len(), 0, host)?;
     let mut names = parse::Names::default();
-    names.files = files::marks(code);
-    let tree = parse::parse(code, &mut names, host.left(0)).map_err(|(line, why)| {
-        let why = at(&names.files, line, &why);
-        if names.too_large {
-            host.has_too_little();
-            return Fault::Full(why);
-        }
-        Fault::Broke(why)
-    })?;
-    let (files, room) = (core::mem::take(&mut names.files), names.size * TREE);
+    let files = files::marks(code);
+    let tree = files::tree(code, &mut names, host, |line| files::place(&files, line))?;
+    let room = names.size * TREE;
     Ok((Code::new(compile::Source::new(tree, names), files), room))
 }
 
@@ -677,6 +670,7 @@ impl Host for Counting<'_> {
 enum End {
     /// It took as much as it may, and nothing was wrong until then.
     Enough,
+    DidntFit,
     Wrong(String),
 }
 impl From<String> for End {
@@ -688,7 +682,8 @@ impl From<Fault> for End {
     fn from(e: Fault) -> Self {
         match e {
             // What takes long isn't wrong. It goes on by itself once the app is used.
-            Fault::Long(_) | Fault::Full(_) => End::Enough,
+            Fault::Long(_) => End::Enough,
+            Fault::Full(_) => End::DidntFit,
             e => End::Wrong(e.into()),
         }
     }
@@ -701,6 +696,7 @@ pub struct Tried {
     pub commands: Vec<Json>,
     /// And of those that its buttons have.
     pub actions: Vec<Json>,
+    pub didnt_fit: bool,
     pub error: Option<String>,
 }
 
@@ -710,8 +706,10 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host) -> Tried {
     let out = RefCell::new(Tried::default());
     let end = try_all(code, saved, host, &out);
     let mut out = out.into_inner();
-    if let Err(End::Wrong(e)) = end {
-        out.error = Some(e);
+    match end {
+        Ok(()) | Err(End::Enough) => {}
+        Err(End::DidntFit) => out.didnt_fit = true,
+        Err(End::Wrong(e)) => out.error = Some(e),
     }
     out
 }

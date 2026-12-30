@@ -77,6 +77,11 @@ async function walls() {
   }
   runs = program({ serve: call(NOTHING) });
   if (ask(2) !== GOT_NO_MORE_MEMORY || spaces.has(2)) throw new Error("a program that got no more memory seems to have done something wrong");
+  const { Instance } = WebAssembly;
+  WebAssembly.Instance = class { constructor() { throw new RangeError("Out of memory"); } };
+  const answer = ask(2);
+  WebAssembly.Instance = Instance;
+  if (answer !== GOT_NO_MORE_MEMORY || spaces.has(2)) throw new Error("a program that the browser has no memory for seems to have done something wrong");
   // What takes too much together with the others goes, and those that were used last stay.
   spaces.set(3, { held: () => HELD });
   if (ask(1) !== 2 || spaces.has(3) || !spaces.has(1)) throw new Error("apps can hold more together than they may");

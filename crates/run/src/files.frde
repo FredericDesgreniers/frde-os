@@ -1,7 +1,7 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names, MEMORY_PER_TOKEN}, Host, MAX_WHY};
-use fos_app::start;
+use crate::{parse::{parse, Import, Names, Stmt, Unread, MEMORY_PER_TOKEN}, Host, MAX_WHY};
+use fos_app::{start, Fault};
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 /// Comes before each file in the whole, so that errors can say where they are.
@@ -18,12 +18,12 @@ pub const PARSING: u64 = 4;
 /// The code with everything it imports. Without imports it's returned as it is.
 /// `path` is the file it's from, which decides what `./` means. For code that
 /// isn't in a file it's empty, or a folder with a `/` at the end.
-pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
     // What is wrong may quote any name in it.
-    join(path, code, host).map_err(|e| start(&e, MAX_WHY))
+    join(path, code, host).map_err(|e| e.say(|e| start(&e, MAX_WHY)))
 }
 
-fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
     fits(code.len(), 0, host)?;
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
@@ -35,35 +35,49 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
         return Ok(code.into());
     }
     if marks(&b.out).len() != b.done.len() {
-        return Err(format!("a line starts with {MARK:?}, which is only for code that was put together from files"));
+        return Err(Fault::Broke(format!("a line starts with {MARK:?}, which is only for code that was put together from files")));
     }
     let mut names = Names::default();
     host.spent(PARSING * b.out.len() as u64);
-    let whole = parse(&b.out, &mut names, host.left(0));
+    let whole = tree(&b.out, &mut names, host, |line| format!("line {line} of all files together"));
+    if let Err(Fault::Full(why)) = whole {
+        return Err(Fault::Full(why));
+    }
     // Each file was fine by itself, so only this can go wrong between them.
     if whole.is_err() || names.declares.len() != b.done.values().map(|(count, _)| count).sum::<usize>() {
-        return Err("a /* comment is missing its */ in one of the files".into());
+        return Err(Fault::Broke("a /* comment is missing its */ in one of the files".into()));
     }
     Ok(b.out)
 }
 
+pub fn tree(code: &str, names: &mut Names, host: &dyn Host, place: impl Fn(u32) -> String) -> Result<Vec<Stmt>, Fault> {
+    parse(code, names, host.left(0)).map_err(|e| match e {
+        Unread::Wrong(line, why) => Fault::Broke(format!("{}: {}", place(line), start(&why, MAX_WHY))),
+        Unread::TooLarge(line) => {
+            host.has_too_little();
+            let too_large = format!("{}: this is too much code for the memory that is free: keep data in files, and the rest in more apps", place(line));
+            Fault::Full(too_large)
+        }
+    })
+}
+
 /// Reading code takes hundreds of times the memory of its text, so nothing may be read before this.
 /// `size` is how many words and signs there are, as far as that's known.
-pub fn fits(len: usize, size: usize, host: &dyn Host) -> Result<(), String> {
+pub fn fits(len: usize, size: usize, host: &dyn Host) -> Result<(), Fault> {
     if len * 5 + size * MEMORY_PER_TOKEN > host.left(0) {
         host.has_too_little();
-        return Err("this is too much code for the memory that is free, with everything it imports: keep data in files, and the rest in more apps".into());
+        return Err(Fault::Full("this is too much code for the memory that is free, with everything it imports: keep data in files, and the rest in more apps".into()));
     }
     Ok(())
 }
 
 /// All that such code imports is in it already, and what else it needs can't be
 /// added: a file's name there no longer says where it is.
-fn again(code: &str, host: &dyn Host) -> Result<String, String> {
+fn again(code: &str, host: &dyn Host) -> Result<String, Fault> {
     host.spent(PARSING * code.len() as u64);
     let marks = marks(code);
     if marks.iter().any(|(_, file)| file.len() > MAX_NAME) {
-        return Err(format!("lines that start with {MARK:?} are only for code that was put together from files"));
+        return Err(Fault::Broke(format!("lines that start with {MARK:?} are only for code that was put together from files")));
     }
     let there: BTreeSet<&str> = marks.iter().map(|(_, file)| &**file).collect();
     let known = |i: &Import| {
@@ -72,9 +86,9 @@ fn again(code: &str, host: &dyn Host) -> Result<String, String> {
         resolve(importer, &i.from).is_ok_and(|p| there.contains(&*p) || there.contains(&*format!("{p}.js")))
     };
     let mut names = Names::default();
-    parse(code, &mut names, host.left(0)).map_err(|(line, why)| format!("{}: {why}", place(&marks, line)))?;
+    tree(code, &mut names, host, |line| place(&marks, line))?;
     match names.imports.iter().find(|i| !known(i)) {
-        Some(i) => Err(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line))),
+        Some(i) => Err(Fault::Broke(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line)))),
         None => Ok(code.into()),
     }
 }
@@ -91,9 +105,9 @@ struct Bundle<'a> {
 }
 
 impl Bundle<'_> {
-    fn add(&mut self, path: &str, code: &str, depth: usize) -> Result<(), String> {
+    fn add(&mut self, path: &str, code: &str, depth: usize) -> Result<(), Fault> {
         if depth > MAX_DEPTH {
-            return Err(format!("files import each other over {MAX_DEPTH} deep: import some of them from an earlier one"));
+            return Err(Fault::Broke(format!("files import each other over {MAX_DEPTH} deep: import some of them from an earlier one")));
         }
         let loose = path.is_empty() || path.ends_with('/');
         let called: &Rc<str> = &match path {
@@ -106,16 +120,16 @@ impl Bundle<'_> {
         fits(self.size.0, self.size.1, self.host)?;
         let mut names = Names::default();
         self.host.spent(PARSING * code.len() as u64);
-        parse(code, &mut names, self.host.left(0)).map_err(|(line, why)| match loose {
-            true => format!("line {line}: {why}"),
-            false => format!("{path} line {line}: {why}"),
+        tree(code, &mut names, self.host, |line| match loose {
+            true => format!("line {line}"),
+            false => format!("{path} line {line}"),
         })?;
         // Every name in it is held until all are read.
         self.size.1 += names.size;
         fits(self.size.0, self.size.1, self.host)?;
         for (name, _) in &names.declares {
             if let Some(other) = self.taken.insert(name.clone(), called.clone()).filter(|o| o != called) {
-                return Err(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one"));
+                return Err(Fault::Broke(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one")));
             }
         }
         // Known before its imports are read, so files may import each other.
@@ -125,13 +139,13 @@ impl Bundle<'_> {
         drop(names);
         for i in &imports {
             let place = format!("{called} line {}", i.line);
-            let (from, code) = self.find(path, &i.from).map_err(|why| format!("{place}: {why}"))?;
+            let (from, code) = self.find(path, &i.from).map_err(|why| Fault::Broke(format!("{place}: {why}")))?;
             if let Some(code) = code {
                 self.add(&from, &code, depth + 1)?;
             }
             for name in &i.names {
                 if !self.done[&from].1.contains(name) {
-                    return Err(format!("{place}: {from} doesn't export {name}"));
+                    return Err(Fault::Broke(format!("{place}: {from} doesn't export {name}")));
                 }
             }
         }

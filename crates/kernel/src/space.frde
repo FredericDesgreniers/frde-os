@@ -230,7 +230,7 @@ impl Room {
     }
     fn add(&mut self, at: u64, region: Region) -> Result<(), No> {
         if self.regions.len() >= MOST_REGIONS {
-            return Err(No::Wrong);
+            return Err(No::Full);
         }
         self.count(region.note())?;
         self.regions.insert(at, region);

@@ -1035,9 +1035,9 @@ test = "crates/sim/tests/long.frde code_that_is_saved_while_there_is_no_memory_l
 
 [[rule]]
 rule = "Code that doesn't fit now may fit later, so it isn't a mistake"
-file = "crates/run/src/lib.frde"
-code = "names.too_large"
-without = "false"
+file = "crates/run/src/files.frde"
+code = "Fault::Full(too_large)"
+without = "Fault::Broke(too_large)"
 test = "crates/run/tests/language.frde code_that_doesnt_fit_now_isnt_wrong"
 
 [[rule]]
