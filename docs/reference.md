@@ -90,8 +90,6 @@ publishes `main`, and needs the right to push to the website.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
   Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
   `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
-- Until the first picture, the page shows a boot screen with the real steps and how long each took. It never
-  makes the start wait.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
