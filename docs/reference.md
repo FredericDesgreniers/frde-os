@@ -151,6 +151,7 @@ publishes `main`, and needs the right to push to the website.
 
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
+./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 67 everyday requests, three times each (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
@@ -172,6 +173,13 @@ everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tri
 that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
 `./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
+
+The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
+content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
+probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `frde-lang/tests.sh`. What passed with
+a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
+asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
+asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by

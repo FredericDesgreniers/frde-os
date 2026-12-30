@@ -1,16 +1,18 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
     e2e, lang, names,
-    passed::{built, each, hash, here, is_fine, to_build, turn, Passed, Turn},
+    passed::{built, each, hash, here, is_fine, to_build, turn, Passed, Turn, ALL},
     rules,
     vm::root,
 };
 use fos_json::{json, FromJson, Value};
+use fos_sim::rounds::TENTH;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
     time::Instant,
 };
@@ -254,23 +256,36 @@ fn fast_cores() -> Option<String> {
 /// much memory, only two start together. If this is out of date, it only takes longer.
 const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
 
+/// Which tenth of its rounds this program does, if it has long random tests. The same program always does the same one,
+/// and each change to it leads to any of them, so that together they try more than one tenth.
+fn tenth(program: &[u8], code: &str) -> Option<u8> {
+    names(program, TENTH).then(|| u8::from_str_radix(&code[..2], 16).expect("a hash") % 10)
+}
+
 /// Run the test programs whose code hasn't passed exactly as it is now, in any checkout, and
-/// those that can end differently. `turn` waits until we may use the whole computer.
-fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
+/// those that can end differently. A landing does all rounds of the long random tests, and others only
+/// a tenth. `turn` waits until we may use the whole computer.
+fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn() -> Option<Turn>) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
     built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.frde")).unwrap_or(SLOWEST.len()));
     let turn = turn();
     let start = Instant::now();
+    let every = landing || ALL.load(Relaxed) || !usual();
+    let short = AtomicUsize::new(0);
     let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
     let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file, p.path.as_ref());
+        // Where not all rounds were done. That isn't enough if every one has to be.
+        let part = format!("{name}-in-part");
         // Only now, because it can fail for someone else while we wait for our turn.
-        if remember && passed.has(&name, code) {
+        if remember && (passed.has(&name, code) || !every && passed.has(&part, code)) {
             return None;
         }
         // Also when someone stops us, an earlier pass says nothing any more.
-        passed.remove(&name, code);
+        [&name, &part].iter().for_each(|n| passed.remove(n, code));
+        let tenth = fs::read(&p.path).ok().filter(|_| !every).and_then(|b| tenth(&b, code));
+        short.fetch_add(tenth.is_some() as usize, Relaxed);
         let mut run = match fast_cores().filter(|_| measures_time(&p.file)) {
             Some(cores) => {
                 let mut run = nice("taskset");
@@ -279,10 +294,14 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             }
             None => nice(&p.path),
         };
-        run.env("FAR", lang::far());
+        run.env("FAR", lang::far()).env_remove(TENTH).envs(tenth.map(|n| (TENTH, n.to_string())));
         let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         if !out.status.success() {
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
+            if let Some(n) = tenth {
+                let words = p.file.trim_start_matches("crates/").trim_end_matches(".frde").replace("/tests/", " ");
+                println!("The long random tests did a tenth of their rounds, which is another one after each change. To repeat these: {TENTH}={n} frde-lang/tests.sh {words}");
+            }
             return Some(false);
         }
         if hash(&[p.path.as_ref()]) != *before {
@@ -291,7 +310,7 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             return Some(false);
         }
         if remember {
-            passed.add(&name, code);
+            passed.add(if tenth.is_none() { &name } else { &part }, code);
         }
         Some(true)
     };
@@ -300,6 +319,9 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
     let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
         println!("ok     tests ({ran} programs ran, {} are the same as when they passed, {} s)", programs.len() - ran, start.elapsed().as_secs());
+        if short.into_inner() > 0 {
+            println!("       The long random tests did a tenth of their rounds. `./os land` does all of them, and so does `./os check --all`.");
+        }
     }
     ok
 }
@@ -466,7 +488,7 @@ pub fn run(landing: bool) {
         let programs = programs();
         drop(turn_to_build);
         let tests = match &programs {
-            Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
+            Ok(all) => test(all, &Passed::shared(), landing, &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -508,6 +530,7 @@ fn step(name: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fos_sim::rounds::part;
 
     #[test]
     fn the_layers_are_in_order() {
@@ -593,7 +616,7 @@ mod tests {
             let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
                 let before = runs();
-                let ok = test(&all, &passed, &|| {
+                let ok = test(&all, &passed, false, &|| {
                     meanwhile();
                     None
                 });
@@ -611,6 +634,52 @@ mod tests {
             build("exit 1");
             assert_eq!(look(&|| {}), (false, 1), "{file}");
             assert_eq!(look(&|| {}), (false, 1), "{file}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The long random tests do a tenth of their rounds in a check. A landing only believes what did all of them.
+    #[test]
+    fn a_landing_does_all_rounds() {
+        let all: Vec<u64> = (0..10).flat_map(|n| part(560..620, n)).collect();
+        assert_eq!(all, (560..620).collect::<Vec<_>>(), "in order, and each once");
+        for many in 1..25 {
+            let parts: Vec<_> = (0..10).map(|n| part(7..7 + many, n)).collect();
+            assert!(parts.iter().all(|p| !p.is_empty()) && parts.iter().cloned().flatten().collect::<BTreeSet<_>>() == (7..7 + many).collect(), "{many}: {parts:?}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("fos-tenth-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, said) = (dir.join("program"), dir.join("said"));
+        let build = |text: &str| {
+            let text = format!("printf '#!/bin/sh\\necho \"$(env | grep ENTH=)\" >> {}\\n# {text}\\n' > {1} && chmod +x {1}", said.display(), path.display());
+            assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
+        };
+        let passed = Passed::at(dir.join("passed"));
+        let programs = [Program { file: "crates/sim/tests/history.frde".into(), folder: String::new(), path: path.to_str().unwrap().into() }];
+        // Which rounds it did, if it ran.
+        let look = |landing: bool| {
+            let _ = fs::remove_file(&said);
+            assert!(test(&programs, &passed, landing, &|| None));
+            fs::read_to_string(&said).ok().map(|s| s.trim().to_string())
+        };
+        // A program that says so with the whole name would have it in it.
+        let all = || Some(String::new());
+        if usual() {
+            build("TENTH");
+            let first = look(false);
+            assert!(first.as_ref().and_then(|n| n.strip_prefix("TENTH=")).is_some_and(|n| n.parse::<u8>().is_ok_and(|n| n < 10)), "{first:?}");
+            assert_eq!([look(false), look(true), look(true), look(false)], [None, all(), None, None], "what did a tenth isn't whole, and what did all is enough for both");
+            // The same program does the same again, and others together do all of them.
+            fs::remove_dir_all(dir.join("passed")).unwrap();
+            assert_eq!(look(false), first);
+            let again: BTreeSet<_> = (0..50).map(|_| tenth(&fs::read(&path).unwrap(), &built(&path).1).map(|n| format!("TENTH={n}"))).collect();
+            assert_eq!(again, [first].into());
+            let some: BTreeSet<_> = (0..200).map(|n| { build(&format!("TENTH {n}")); tenth(&fs::read(&path).unwrap(), &built(&path).1) }).collect();
+            assert_eq!(some, (0..10).map(Some).collect());
+            // One without such tests always does everything, so that counts for a landing too.
+            build("nothing");
+            assert_eq!([look(false), look(true)], [all(), None]);
         }
         fs::remove_dir_all(&dir).unwrap();
     }

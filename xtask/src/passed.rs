@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         Arc,
     },
     thread,
@@ -55,6 +55,9 @@ pub fn ours() -> String {
     built("/proc/self/exe".as_ref()).1
 }
 
+/// Whether everything is tried again, whatever has passed, to see that nothing is skipped that fails.
+pub static ALL: AtomicBool = AtomicBool::new(false);
+
 /// What passed, each with the hash of all that decides whether it does.
 pub struct Passed(PathBuf);
 impl Passed {
@@ -70,7 +73,7 @@ impl Passed {
         Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
     }
     pub fn has(&self, name: &str, hash: &str) -> bool {
-        self.file(name, hash).is_file()
+        !ALL.load(Relaxed) && self.file(name, hash).is_file()
     }
     pub fn add(&self, name: &str, hash: &str) {
         fs::create_dir_all(&self.0).unwrap();

@@ -3,7 +3,7 @@
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
 use fos_link::{clean, close, say, Door, Line, Lines, Note, Wanted, MOST, START};
 use fos_shell::Read;
-use fos_sim::{disk::SimDisk, Rng, EXTENSIONS};
+use fos_sim::{disk::SimDisk, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
 use fos_web::{Event, Tab};
 use std::collections::{BTreeMap, VecDeque};
@@ -369,7 +369,7 @@ fn a_full_house_with_much_data_gets_in() {
 /// confirmed stays, and in the end everyone agrees.
 fn chaos(seeds: std::ops::Range<u64>) {
     let (mut cuts, mut halves, mut again) = (0, 0, 0);
-    for seed in seeds {
+    for seed in rounds(seeds) {
         let mut w = World::new(seed);
         w.open("s0", None);
         w.run(5);
@@ -443,8 +443,8 @@ fn chaos(seeds: std::ops::Range<u64>) {
         assert_eq!(labels, sure, "seed {seed}");
         assert!(w.screens.values().all(|s| s.trouble.is_none()), "seed {seed}");
     }
-    assert!(again > 10, "only {again} connections died in silence");
-    assert!(cuts > 30 && halves > 5, "only {cuts} power cuts, {halves} of them halfway through something");
+    assert!(!all_rounds() || again > 10, "only {again} connections died in silence");
+    assert!(!all_rounds() || cuts > 30 && halves > 5, "only {cuts} power cuts, {halves} of them halfway through something");
 }
 #[test]
 fn chaos_a() {
