@@ -598,6 +598,7 @@ fn number(e: &Event) -> usize {
         Event::Coming => 29,
         Event::Graphics => 30,
         Event::Proved(_) => 31,
+        Event::Approvals(_) => 32,
     }
 }
 
@@ -605,7 +606,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 32], 0);
+    let (mut sent, mut moved) = ([0; 33], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
@@ -657,8 +658,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 32], u32) {
-    let (mut sent, mut moved) = ([0; 32], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 33], u32) {
+    let (mut sent, mut moved) = ([0; 33], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -705,7 +706,12 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 32], u32) {
                 17 => Event::Hover(any(&mut rng), any(&mut rng)),
                 18 => Event::Calm(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
-                10 => Event::CanConnect,
+                10 if n % 2 == 0 => Event::CanConnect,
+                // The website has no sheet, so nothing comes of it, whatever it says.
+                10 => Event::Approvals(fos_json::from_value(rng.pick(&[
+                    fos_json::json!({"do": "passkey.add", "passkey": {"id": "x", "key": "", "site": "\0", "name": "x"}}),
+                    fos_json::json!({"do": "file.write", "path": "stolen", "content": "x"}),
+                ]).clone()).unwrap()),
                 11 => Event::Connected(rng.below(2) == 0),
                 9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
                 0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
@@ -786,7 +792,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 32], u32) {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_) | Event::Proved(_));
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_) | Event::Proved(_) | Event::Approvals(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();

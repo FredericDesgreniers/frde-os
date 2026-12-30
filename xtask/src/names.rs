@@ -57,7 +57,9 @@ pub fn check() -> Vec<String> {
     let page = root().join("crates/web/page");
     let mut names: Vec<_> = fs::read_dir(&page).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
     names.retain(|n| n.ends_with(".html") || n.ends_with(".js"));
-    names.iter().flat_map(|n| problems(&root().join("target/names"), n, &fs::read_to_string(page.join(n)).unwrap())).collect()
+    let ours = ["pairing.html", "approvals.html"].map(|n| (root().join("xtask/src").join(n), n.to_string()));
+    let all = names.into_iter().map(|n| (page.join(&n), n)).chain(ours);
+    all.flat_map(|(file, n)| problems(&root().join("target/names"), &n, &fs::read_to_string(file).unwrap())).collect()
 }
 
 #[cfg(test)]

@@ -147,6 +147,7 @@ const page = {
   reconnect: () => link?.again(),
   open: (at, n) => postMessage({ open: text(at, n) }),
   connect: () => postMessage({ connect: true }),
+  approvals: (at, n) => postMessage({ approvals: text(at, n) }),
   prove: (at, n) => postMessage({ prove: text(at, n) }),
   start_over: () => postMessage({ startOver: true }),
 };
