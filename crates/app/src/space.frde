@@ -241,6 +241,11 @@ pub enum Trial {
     Worked,
     DidntFit,
 }
+impl Trial {
+    pub fn and(self, other: Trial) -> Trial {
+        if self == Trial::Worked { other } else { self }
+    }
+}
 
 /// Try an app out before anyone sees it: start it, let time pass, press every
 /// key and button once. Its commands are checked but not carried out.

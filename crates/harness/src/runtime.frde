@@ -103,7 +103,6 @@ pub struct Runtime<D> {
     named: Quoted,
     /// Work done during this step, counted as steps of code.
     steps: Cell<u64>,
-    last_trial: Cell<Trial>,
     /// The batch holds something that may not wait.
     urgent: bool,
     /// When the oldest tick in the batch happened.
@@ -257,7 +256,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), last_trial: Cell::new(Trial::Worked), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None, jobs: BTreeMap::new(), shown: 0,
         };
         rt.tick(now);
@@ -806,7 +805,8 @@ impl<D: BlockDevice> Runtime<D> {
             _ => COMMAND,
         };
         self.steps.set(self.steps.get() + work);
-        if let Err(mut reason) = self.check(&command) {
+        let checked = self.check(&command);
+        if let Err(mut reason) = checked {
             let coded = matches!(command, Command::Run { .. } | Command::AppTry { .. } | Command::ViewSave { tree: None, .. });
             let what = command.describe();
             if let (Actor::Agent { turn }, Command::ViewSave { name, code: Some(content), .. }) = (actor, command) {
@@ -819,12 +819,13 @@ impl<D: BlockDevice> Runtime<D> {
                 let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
                 if let Some((path, draft)) = draft.filter(|(_, d)| self.check(d).is_ok()) {
                     self.named.file(&self.state, &path);
-                    self.perform(actor, draft);
+                    self.perform(actor, draft, Trial::Worked);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
                 }
             }
             return if coded { self.failed(actor, &what, reason) } else { self.reject(actor, &what, reason) };
         }
+        let trial = checked.unwrap_or(Trial::Worked);
         command.files().into_iter().for_each(|p| self.named.file(&self.state, p));
         // Whatever this makes apps ask for is for the same turn.
         let before = self.asker;
@@ -832,7 +833,7 @@ impl<D: BlockDevice> Runtime<D> {
             self.asker = Some(*turn);
         }
         // The first event of a command leads to all others.
-        let out = self.led_by(self.state.events + 1, |rt| rt.perform(actor, command));
+        let out = self.led_by(self.state.events + 1, |rt| rt.perform(actor, command, trial));
         self.asker = before;
         out
     }
@@ -863,11 +864,26 @@ impl<D: BlockDevice> Runtime<D> {
         tools::edit(self.state.files.get(path).map(|f| &*f.content), old, new, all, self.budget)
     }
 
-    fn about_the_last_trial(&self) -> &'static str {
-        match self.last_trial.get() {
-            Trial::Worked => "",
-            Trial::DidntFit => ". Not all of it could be tried out first, because that needs more memory than is free now",
+    fn save_app(&mut self, by: &Actor, done: &str, name: String, code: Option<String>, file: Option<String>, was: String, mut trial: Trial) -> Result<Trial, Outcome> {
+        let code = self.code(&beside(&name), &code, &file).map_err(|e| self.failed(by, done, e))?;
+        // An app's `state` outlives changes to its code, unless they don't work together.
+        let old = self.state.views.get(&name).map(|v| v.vars["state"].clone()).filter(|d| !d.is_null());
+        let host = self.host();
+        let mut kept = Value::Null;
+        if let Some(old) = old {
+            if let Ok(with_its_data) = fos_app::try_out(&code, &old, &host, &|_| Ok(())) {
+                kept = old;
+                trial = trial.and(with_its_data);
+            }
         }
+        let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&kept, &host));
+        let (vars, did) = begun.map_err(|e| Outcome::Rejected(e.into()))?;
+        let before = self.state.kept_view(&name);
+        self.room(before, view_size(written(&code), fos_app::size(&vars))).map_err(|why| self.reject(by, done, why))?;
+        let tree = fos_ui::Node::Column { children: Vec::new() };
+        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file, was });
+        self.obey(&name, did);
+        Ok(trial)
     }
 
     /// Say why code failed to whoever ran it. The log gets the first line.
@@ -1374,7 +1390,13 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Is this command valid right now, whoever is asking?
-    fn check(&self, c: &Command) -> Result<(), String> {
+    fn check(&self, c: &Command) -> Result<Trial, String> {
+        let mut trial = Trial::Worked;
+        self.check_and_try(c, &mut trial)?;
+        Ok(trial)
+    }
+
+    fn check_and_try(&self, c: &Command, trial: &mut Trial) -> Result<(), String> {
         let s = &self.state;
         let need = |ok: bool, why: &str| if ok { Ok(()) } else { Err(why.to_string()) };
         match c {
@@ -1391,7 +1413,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::FileEdit { path, old, new, all } => {
                 let (content, _) = self.edited(path, old, new, *all).map_err(|e| format!("{}: {e}", clip(path)))?;
-                self.check(&Command::FileWrite { path: path.clone(), content })
+                self.check_and_try(&Command::FileWrite { path: path.clone(), content }, trial)
             }
             Command::FileList { .. } => Ok(()),
             Command::ResultRead { text, .. } => need(text.as_ref().is_none_or(|t| !t.is_empty() && t.len() <= 200), "say what to look for"),
@@ -1446,9 +1468,8 @@ impl<D: BlockDevice> Runtime<D> {
                         let code = &self.code(&beside(name), code, file)?;
                         self.room(old, view_size(written(code), 0))?;
                         let command = |c: &Value| parse_command(c).map(|_| ());
-                        let trial = fos_app::try_out(code, &Value::Null, &self.host(), &command)
+                        *trial = fos_app::try_out(code, &Value::Null, &self.host(), &command)
                             .map_err(|e| format!("the app was tried out and doesn't work yet: {e}"))?;
-                        self.last_trial.set(trial);
                         return Ok(());
                     }
                     _ => return Err("a view needs either a tree or code".into()),
@@ -1474,7 +1495,7 @@ impl<D: BlockDevice> Runtime<D> {
                     let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
                     format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
                 })?;
-                self.check(&Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None })
+                self.check_and_try(&Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None }, trial)
             }
             Command::MapMove { name, center: (lat, lon), zoom, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
@@ -1504,7 +1525,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewRead { name, save, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
-                let write = |path: &String| self.check(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
+                let write = |path: &String| self.check_and_try(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) }, trial);
                 save.as_ref().map_or(Ok(()), write)
             }
             Command::BudgetSet { dollars } => need(millionths(*dollars) >= STEP_GUESS, "a budget is at least a cent"),
@@ -1645,7 +1666,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Carry out a command that has been checked.
-    fn perform(&mut self, by: &Actor, command: Command) -> Outcome {
+    fn perform(&mut self, by: &Actor, command: Command, trial: Trial) -> Outcome {
         let id = self.state.next_id();
         let mut done = command.describe();
         match command {
@@ -1755,31 +1776,9 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(by, Body::ViewSaved { name, tree, code: String::new(), vars: Value::Null, data: Value::Null, source: None, was: before });
                     return Outcome::Done(done);
                 }
-                let code = match self.code(&beside(&name), &code, &file) {
-                    Ok(code) => code,
-                    Err(e) => return self.failed(by, &done, e),
-                };
-                // An app's `state` outlives changes to its code, unless they don't work together.
-                let old = self.state.views.get(&name).map(|v| v.vars["state"].clone()).filter(|d| !d.is_null());
-                let host = self.host();
-                let with_its_data = old.as_ref().map(|d| fos_app::try_out(&code, d, &host, &|_| Ok(())));
-                if let Some(Ok(Trial::DidntFit)) = with_its_data {
-                    self.last_trial.set(Trial::DidntFit);
-                }
-                let old = old.filter(|_| matches!(with_its_data, Some(Ok(_)))).unwrap_or(Value::Null);
-                let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&old, &host)).map_err(String::from);
-                match begun {
-                    Ok((vars, did)) => {
-                        let was = self.state.kept_view(&name);
-                        if let Err(why) = self.room(was, view_size(written(&code), fos_app::size(&vars))) {
-                            return self.reject(by, &done, why);
-                        }
-                        let tree = fos_ui::Node::Column { children: Vec::new() };
-                        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file, was: before });
-                        self.obey(&name, did);
-                        done += self.about_the_last_trial();
-                    }
-                    Err(e) => return Outcome::Rejected(e),
+                match self.save_app(by, &done, name, code, file, before, trial) {
+                    Ok(trial) => done += what_a_trial_says(trial),
+                    Err(out) => return out,
                 }
             }
             Command::ViewRead { name, save: Some(path), .. } => {
@@ -1797,11 +1796,14 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppRun { name, action, with } => return self.drive(by, &name, Input::Run { action, with }, None),
             Command::AppInstall { name } => {
                 let Some(app) = self.offered(&name) else { return self.reject(by, &done, "that can't be installed".into()) };
-                if let Outcome::Rejected(why) = self.perform(by, Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None }) {
-                    return Outcome::Rejected(why);
-                }
+                let before = self.state.views.get(app.name).map_or(String::new(), |v| v.was.clone());
+                let saved = self.save_app(by, &done, app.name.into(), Some(app.code.into()), None, before, trial);
+                let trial = match saved {
+                    Ok(trial) => trial,
+                    Err(out) => return out,
+                };
                 self.emit(by, Body::AppOffered { name: app.name.into(), version: app.version(), newer: false });
-                done += self.about_the_last_trial();
+                done += what_a_trial_says(trial);
             }
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {
@@ -2084,8 +2086,8 @@ impl<D: BlockDevice> Runtime<D> {
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
                     let write = Command::FileWrite { path, content: body };
                     let result = match self.check(&write) {
-                        Ok(()) => {
-                            self.answer(&effect, |rt| rt.perform(&effect.by, write));
+                        Ok(_) => {
+                            self.answer(&effect, |rt| rt.perform(&effect.by, write, Trial::Worked));
                             EffectResult::Ok(note)
                         }
                         Err(why) => EffectResult::Failed(format!("it answered, but the file couldn't be saved: {why}")),
@@ -2535,6 +2537,13 @@ fn clean(s: &str) -> bool {
 /// How a layout has this one. In older versions, "" was the empty pane.
 fn leaf(name: &str) -> Option<&str> {
     Some(name).filter(|n| !n.is_empty() && *n != HOME)
+}
+
+fn what_a_trial_says(trial: Trial) -> &'static str {
+    match trial {
+        Trial::Worked => "",
+        Trial::DidntFit => ". Not all of it could be tried out first, because that needs more memory than is free now",
+    }
 }
 
 fn check_name(name: &str) -> Result<(), String> {

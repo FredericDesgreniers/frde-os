@@ -354,6 +354,20 @@ fn code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone() {
 }
 
 #[test]
+fn an_app_that_saves_another_one_only_hears_of_itself() {
+    let small = "function view() { return ['x'] }";
+    let large = "let state = {n: 0}; function tick() { const l = Array(6000000).fill(0); state.n = l.length } function view() { return ['x'] }";
+    let mut t = Test::new(&[]);
+    for (name, itself, other, untried) in [("A", large, small, true), ("B", small, large, false)] {
+        let code = format!("os({}); {itself}", json!({"do": "view.save", "name": format!("{name} too"), "code": other}));
+        let now = t.now;
+        let said = t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": name, "code": code})).unwrap()).unwrap();
+        assert!(matches!(&said, Outcome::Done(what) if what.contains("Not all of it could be tried out") == untried), "{name}: {said:?}");
+        assert!(t.rt().state().views.contains_key(&*format!("{name} too")), "it saved none");
+    }
+}
+
+#[test]
 fn whoever_saves_an_app_hears_that_it_doesnt_fit_with_its_data() {
     let code = |big: bool, words: &str| format!("let state = {{big: {big}, n: 0}}
 function tick() {{ if (state.big) {{ const l = Array(6000000).fill(0); state.n = l.length }} }}
