@@ -410,7 +410,7 @@ fn row_without(out: Option<usize>, page: &str, size: (i32, i32, i32), changes: &
     let mut before = "";
     for (step, i) in changes.iter().enumerate() {
         // WHY: An answer that two of them left on its way would lie over what the next ones press.
-        if step % 4 == 0 { e.status.1 = None; }
+        if step % 4 == 0 { e.status.0 = None; }
         let what = if out == Some(step) { "nothing" } else { e.change(*i) };
         // The first of four has come when the others follow, and two of them before anything else has moved.
         e.shell.glide([250, 0, 16, 0][step % 4]);
@@ -485,8 +485,8 @@ fn the_tour_leaves_nothing_behind() {
         ("the conversation opens", |e| e.key(Key::Agent)),
         ("it closes", |e| e.key(Key::Esc)),
         ("the agent works", |e| e.does(json!({"do": "prompt", "text": "A list"}))),
-        ("it says something", |e| e.status.1 = Some("Here it comes")),
-        ("it's made", |e| { e.status.1 = None; says(&mut e.rt, json!({"say": "Here it is.", "commands": [{"do": "view.save", "name": "List", "code": LIST}, {"do": "view.open", "name": "List"}], "done": true})) }),
+        ("it says something", |e| e.status.0 = Some("Here it comes")),
+        ("it's made", |e| { e.status.0 = None; says(&mut e.rt, json!({"say": "Here it is.", "commands": [{"do": "view.save", "name": "List", "code": LIST}, {"do": "view.open", "name": "List"}], "done": true})) }),
         ("it's used", |e| { let (x, y) = e.at(&["Press"]); let i = e.shell.click(x, y, e.rt.state()); e.asks(i) }),
         ("the agent changes it", |e| { e.does(json!({"do": "prompt", "text": "More"})); says(&mut e.rt, json!({"say": "", "commands": [{"do": "app.set", "name": "List", "values": {"state.n": 7}}], "done": true})) }),
         ("a hand pulls the line", |e| { let r = e.line(); let i = e.shell.down(r.x + r.w - 56, r.y + r.h / 2, e.rt.state()); e.asks(i); e.shell.drag(r.x + r.w / 2, r.y + r.h / 2) }),
