@@ -62,6 +62,15 @@ pub fn scripted(req: &Value) -> String {
             ],
             "done": true
         })
+    } else if has(&["think"]) {
+        json!({
+            "say": "Press space, and it counts for a while.",
+            "commands": [
+                {"do": "view.save", "name": "Counter", "code": COUNTER},
+                {"do": "view.open", "name": "Counter"}
+            ],
+            "done": true
+        })
     } else if has(&["game"]) {
         json!({
             "say": "Here's a small game. Press space each time the ball is in the ring.",
@@ -156,6 +165,16 @@ function view() {
 }
 "#;
 
+/// Works for seconds on one key.
+const COUNTER: &str = r#"
+let state = {sum: 0};
+function key(k) {
+  if (k !== " ") return;
+  for (let i = 0; i < 150000000; i++) state.sum = (state.sum + i) % 1000;
+  os({do: "file.write", path: "counted", content: "" + state.sum});
+}
+function view() { return <text>{state.sum}</text> }
+"#;
 /// Runs by itself, takes keys, keeps its data and gives a command.
 const GAME: &str = r#"
 const W = 480, H = 160;

@@ -23,6 +23,7 @@ static PAGE: OnceLock<Page> = OnceLock::new();
 pub const CASES: &[Case] = &[
     ("agent", agent_builds_a_view),
     ("app", app_runs_without_the_model),
+    ("thinks", an_app_thinks_while_the_rest_goes_on),
     ("freedom", agent_acts_without_asking),
     ("web", fetches_pages),
     ("internet", real_https),
@@ -183,6 +184,28 @@ fn app_runs_without_the_model(m: &mut Machine) {
     m.keys(&["spc"]);
     m.expect("view:Ring wrote presses (4 B)");
     assert_eq!(m.outside.model_calls.load(SeqCst), calls, "playing must not call the model");
+}
+
+/// What takes an app long goes on in the background, and begins again after a power cut.
+fn an_app_thinks_while_the_rest_goes_on(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("think hard");
+    m.expect("view Counter opened");
+    m.expect("turn 1 ended");
+    thread::sleep(Duration::from_millis(2500));
+    m.keys(&["spc"]);
+    m.expect("requested: go on in Counter");
+    // Longer than it takes to show that it's still working.
+    thread::sleep(Duration::from_millis(1200));
+    m.screenshot("9-app-thinks");
+    // Away from it first, because it takes the keys while it's on the screen.
+    m.keys(&["f1"]);
+    m.type_line("/write other things");
+    m.expect("wrote other (6 B)");
+    assert!(!m.seen.iter().any(|l| l.contains("wrote counted")), "it was too quick to show anything");
+    m.kill();
+    boot(m);
+    m.expect("view:Counter wrote counted");
 }
 
 /// The one case that needs this computer to be online.
