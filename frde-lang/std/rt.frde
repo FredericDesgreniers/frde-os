@@ -423,24 +423,39 @@ unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall
 
 // ---- Tests ----
 
+/// From here on, the marks of this process are in this file, with those that it has already. The file is the memory itself,
+/// so they are all there however this ends, also those of other threads. `link.rs` says where that memory is.
+fn keep_marks(file: &str) {
+    const HERE: u64 = 0x1000_0000;
+    // SAFETY: only the marks are there, and nobody holds on to them.
+    unsafe {
+        let f = x86_syscall(2, file.as_ptr() as usize as u64, 0x242, 0o644, 0, 0, 0) as u64;
+        // Linux stops where the marks do.
+        let n = x86_syscall(1, f, HERE, 1 << 24, 0, 0, 0);
+        // Nobody may think that nothing was entered.
+        if n <= 0 || x86_syscall(9, HERE, n as u64, 3, 0x11, f, 0) != HERE as i64 { crate::println!("{file} can't keep the marks"); exit(1) }
+        x86_syscall(3, f, 0, 0, 0, 0, 0);
+    }
+}
+
 #[repr(C)]
 pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
-extern "frde" { fn the_tests() -> &static [Test]; }
+extern "frde" { fn the_tests() -> &static &static [Test]; }
 /// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
 /// With words after the name of the program, only those that have one of them in their name, or with `--exact` that name.
 /// `--list` only says which there are, and `--one` runs them one after the other. Those that are skipped aren't in it at all.
 /// It takes the other words that rustc's have, and says how it ended as they do.
 #[lang = "run_tests"]
 fn run_tests() {
-    let all = unsafe { the_tests() };
+    let all = unsafe { *the_tests() };
     #[cfg(target_os = "node")]
     return unsafe { crate::page::run_test(all) };
     let mut names = crate::vec::Vec::new();
     let mut n = 1;
     let mut together = 16;
-    let (mut list, mut exact) = (false, false);
+    let (mut list, mut exact, mut folder) = (false, false, None);
     while let Some(a) = arg(n) {
-        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--") => {} _ => names.push(a) }
+        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--marks=") => folder = Some(&a[8..]), a if a.starts_with("--") => {} _ => names.push(a) }
         n += 1;
     }
     let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();
@@ -450,12 +465,15 @@ fn run_tests() {
         for t in rest { crate::println!("{}: test", t.name); }
         return;
     }
+    // `--marks=folder` keeps which functions were entered, by us and by each test. The compiler has to be asked for that too.
+    let marks = |name: &str| if let Some(m) = folder { keep_marks(&crate::format!("{m}/{name}\0")) };
+    marks("the runner");
     loop {
         if running.len() < together {
             if let Some(t) = rest.next() {
                 let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
                 // It ends with whoever started it, and after five minutes.
-                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } (t.f)(); exit(0) }
+                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } marks(t.name); (t.f)(); exit(0) }
                 running.push((p, t));
                 continue;
             }
@@ -465,7 +483,11 @@ fn run_tests() {
         let p = unsafe { x86_syscall(61, !0, &raw mut state as usize as u64, 0, 0, 0, 0) };
         let Some(i) = running.iter().position(|r| r.0 == p) else { continue };
         let t = running.swap_remove(i).1;
-        if (state != 0) == t.fails { good += 1; } else {
+        if (state != 0) == t.fails {
+            good += 1;
+            // Only what is over and was right has this name. A panic that is wanted could come from anywhere.
+            if let (Some(m), false) = (folder, t.fails) { let _ = crate::fs::rename(crate::format!("{m}/{}", t.name), crate::format!("{m}/{}.ok", t.name)); }
+        } else {
             bad += 1;
             crate::println!("{} {}", t.name, if state & 127 != 0 { crate::format!("was ended by signal {}", state & 127) } else { "failed".into() });
         }

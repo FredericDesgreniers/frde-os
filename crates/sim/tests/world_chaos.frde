@@ -1,6 +1,6 @@
 //! Whole-system runs in the simulated world. See `World` for the rules checked.
 //! Replay one failure with: SEED=123 cargo test -p fos-sim --test world_chaos replay
-use fos_sim::world::{Stats, World, COMMANDS};
+use fos_sim::{rounds::{all_rounds, rounds}, world::{Stats, World, COMMANDS}};
 
 const LONG: u64 = 9_000_000;
 fn steps(seed: u64) -> u64 {
@@ -14,7 +14,7 @@ fn runs(first: u64) {
     let count: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
     let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
-    for seed in first..first + count {
+    for seed in rounds(first..first + count) {
         // A test ends itself after five minutes, because then it's stuck. Whoever got to the next life isn't, so it
         // begins again: on a busy computer, four long lives take more than that.
         // SAFETY: this is `alarm` on 64-bit Linux, which touches no memory.
@@ -57,6 +57,9 @@ fn runs(first: u64) {
         t.commands.extend(&s.commands);
     }
     println!("{t:?}");
+    if !all_rounds() {
+        return;
+    }
     // If any of these is zero, the run proved nothing about it.
     assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.told, t.looks_back, t.rewinds, t.updated, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.printed, t.peeked, t.undone, t.spared, t.filed, t.evicted, t.approved, t.replayed].iter().all(|&n| n > 0));
     assert!(t.rotted > 2 * t.spared_rot, "{} blocks rotted, {} didn't", t.rotted, t.spared_rot);

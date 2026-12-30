@@ -6,9 +6,10 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+use core::fmt;
 use fos_app::Input;
 use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
-use fos_json::{json, FromJson, ToJson, Value};
+use fos_json::{json, FromJson, Sink, Source, ToJson, Value};
 use fos_layout::Layout;
 
 const CHAT_KEPT: usize = 100;
@@ -51,13 +52,62 @@ pub struct Timer {
     pub label: String,
 }
 
+/// An app's code, with the bytes that it takes to keep. It's long, and most of what an app does leaves
+/// it as it is, so that is counted once. The text never changes in here, so it always fits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Code {
+    text: Rc<str>,
+    size: usize,
+}
+impl Code {
+    pub(crate) fn size(&self) -> usize {
+        self.size
+    }
+}
+impl Default for Code {
+    fn default() -> Code {
+        Code::from("")
+    }
+}
+impl From<&str> for Code {
+    fn from(text: &str) -> Code {
+        Code { size: written(text), text: text.into() }
+    }
+}
+impl core::ops::Deref for Code {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+impl fmt::Display for Code {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.text.fmt(f)
+    }
+}
+impl<T: AsRef<str>> PartialEq<T> for Code {
+    fn eq(&self, other: &T) -> bool {
+        *self.text == *other.as_ref()
+    }
+}
+impl ToJson for Code {
+    fn write<S: Sink>(&self, to: S) -> S::Done {
+        self.text.write(to)
+    }
+}
+impl FromJson for Code {
+    fn read<S: Source>(from: S) -> fos_json::Result<Code> {
+        String::read(from).map(|text| Code::from(&*text))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct View {
     pub tree: Node,
     pub by: Actor,
     /// An app's code. Empty for a fixed screen.
     #[json(default)]
-    pub code: String,
+    pub code: Code,
     /// The file the code is from. It may have changed since.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -124,7 +174,7 @@ impl View {
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
-        self.size = view_size(&self.code, shown + fos_app::size(&self.vars)) + self.maps_size();
+        self.size = view_size(self.code.size(), shown + fos_app::size(&self.vars)) + self.maps_size();
     }
     fn maps_size(&self) -> usize {
         self.maps.keys().map(|name| map_size(name)).sum()
@@ -164,9 +214,9 @@ pub(crate) fn file_size(name: usize, content: usize, of: &[String]) -> usize {
 fn list_size(of: &[String]) -> usize {
     of.iter().map(|p| written(p) + 3).sum()
 }
-/// The same for a view, with so much code and so much of anything else.
-pub(crate) fn view_size(code: &str, data: usize) -> usize {
-    AROUND_VIEW + written(code) + data
+/// The same for a view, with so much code and so much of anything else, both as they are written down.
+pub(crate) fn view_size(code: usize, data: usize) -> usize {
+    AROUND_VIEW + code + data
 }
 /// The same for where a map on a view was moved to.
 pub(crate) fn map_size(name: &str) -> usize {
@@ -198,7 +248,7 @@ fn counted(what: &impl ToJson, size: usize) {
 }
 
 /// Bytes of a text as it's written down, where some characters take six.
-fn written(text: &str) -> usize {
+pub(crate) fn written(text: &str) -> usize {
     text.bytes().map(|b| match b { b'"' | b'\\' | b'\n' | b'\t' | b'\r' => 2, _ if b < 32 => 6, _ => 1 }).sum()
 }
 
@@ -1208,7 +1258,7 @@ impl State {
                 let mut view = View {
                     tree: tree.clone(),
                     by: ev.by.clone(),
-                    code: code.clone(),
+                    code: Code::from(&**code),
                     source: source.clone(),
                     vars: if vars.is_null() { old_data(data) } else { vars.clone() },
                     born: ev.at,
@@ -2159,5 +2209,24 @@ impl Data for Live<'_> {
             Some((at, _)) => format!("{}…\n\nThis is only the start: {} KB of {} KB.", &all[..at], at / 1024, all.len() / 1024),
             None => all.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What an app's code takes is counted once, so it has to be right however the code came here.
+    #[test]
+    fn code_knows_its_size() {
+        for text in ["", "let a = 1;", "say(\"hi\")\n\t// \\ \u{1} é 日本 \u{7f}\r"] {
+            let code = Code::from(text);
+            let kept = fos_json::to_string(&code);
+            assert_eq!(kept, fos_json::to_string(text), "it looks the same on the disk as before");
+            let back: Code = fos_json::from_str(&kept).unwrap();
+            assert!(back == code && back == text && back.size() == code.size());
+            assert_eq!(code.size(), kept.len() - 2);
+        }
+        assert_eq!(Code::default().size(), 0);
     }
 }

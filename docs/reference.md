@@ -151,6 +151,7 @@ publishes `main`, and needs the right to push to the website.
 
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
+./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 67 everyday requests, three times each (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
@@ -158,6 +159,9 @@ CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
 (cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
 ```
+
+`tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
+which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
 
 A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
 repeats it exactly. Screenshots from `e2e` go to `run/shots`.
@@ -170,8 +174,27 @@ contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
 that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
-`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
+`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
+
+The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
+content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
+probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `frde-lang/tests.sh`. What passed with
+a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
+asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
+asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+
+Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
+The compiler gives each function a number for its finished code and all data that it leads to, and each test
+keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
+when all of these had the same numbers. Code that only moved is the same. What can't be known runs: a test that never
+passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
+them, and all tests of a program that always runs or that measures something.
+
+`./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
+a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
+how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
+other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
@@ -532,12 +555,21 @@ function tick() { state.count++ }
 function key(k) { if (k === " ") state.count = 0 }
 function event(e) { if (e.type === "timer") os({do: "theme.set", name: "light"}) }
 function view() {
-  return [
-    {type: "text", text: `${state.count} seconds`},
-    {type: "button", label: "Reset", action: () => { state.count = 0 }}
-  ];
+  return (
+    <column>
+      <text>{state.count} seconds</text>
+      <button action={() => { state.count = 0 }}>Reset</button>
+    </column>
+  );
 }
 ```
+
+Tags are JSX, read by the interpreter itself, and stand for plain data: `<text bold>Hi</text>` is
+`{type: "text", bold: true, text: "Hi"}`, which works too. A `text`, `heading` or `button` can also hold others, such as
+an icon, in `children`. A button shows those instead of its `label`, which is then only its name. In an app from before
+there were tags, these did nothing there, so it can look different now. A name with a capital is a function of the app,
+which gets what it's given, and what is between its tags as `children`. There are no hooks: what changes is in the app's
+variables. Code that is only tags is a screen without behaviour.
 
 An app is a reduction of the log and holds nothing itself. For each key, press,
 tick or system event, the harness loads the app's variables, runs the code once,

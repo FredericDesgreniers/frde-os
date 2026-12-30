@@ -1,7 +1,7 @@
 //! Builds what runs on a computer and in a web page, and the tests of the layers, with our own
 //! language, which is in `frde-lang/`. Its scripts know which files a program is made of.
 use crate::{
-    check::{nice, Program},
+    check::{measures, nice, Program},
     land::Res,
     passed::{each, hash, hash_with, Passed, Turn},
     vm::root,
@@ -50,7 +50,8 @@ pub fn compiler() -> Res<Command> {
 
 fn script(root: &Path, name: &str) -> Command {
     let mut c = nice("sh");
-    c.current_dir(root.join("frde-lang")).arg(name);
+    // The turn for it is ours to take, so it may not wait for one itself.
+    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken");
     c
 }
 
@@ -103,6 +104,8 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>) -> Res<Vec<P
             .current_dir(copy.join("frde-lang"))
             .args(words.split_whitespace())
             .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
+            // Not in a copy without rules, and not where steps are counted.
+            .args((only.is_none() && !measures(file)).then_some("--marks"))
             .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
         fs::rename(&made, &path).map_err(|e| e.to_string())?;
         Ok(Program { file: file.clone(), folder: format!("{folder}/"), path: path.to_str().unwrap().into() })
@@ -178,6 +181,12 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Otherwise `r.sh` would wait for the turn that we have while we wait for it.
+    #[test]
+    fn our_scripts_have_our_turn() {
+        assert!(script(&root(), "r.sh").get_envs().any(|(name, value)| name == "TURN" && value.is_some_and(|v| !v.is_empty())));
+    }
 
     #[test]
     fn another_compiler_of_the_same_source_is_looked_at_again() {

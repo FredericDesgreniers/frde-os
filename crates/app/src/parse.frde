@@ -77,6 +77,18 @@ pub enum Kind {
     /// Where a chain with `?.` ends when it's cut short.
     Chain(Box<Expr>),
     Sequence(Many<Expr>),
+    /// `<row gap={8}>…</row>`
+    Element(Box<Element>),
+}
+
+#[derive(Debug)]
+pub struct Element {
+    /// Empty for `<>`, which is only a list.
+    pub name: Rc<str>,
+    /// The function that makes it, if its name starts with a capital.
+    pub own: Option<Sym>,
+    pub props: Many<Prop>,
+    pub inside: Many<Expr>,
 }
 
 #[derive(Debug)]
@@ -244,6 +256,12 @@ enum Tok {
     Template(Rc<str>, bool),
     /// The text after a `}`, and whether there is another `${` after it.
     After(Rc<str>, bool),
+    /// `<name`, where a value can start. What it's given comes next, and then `>` or a `Shut`.
+    Open(Rc<str>),
+    /// The words between two tags.
+    Words(Rc<str>),
+    /// `</name>`, which has the right name, or `/>`.
+    Shut,
     Word(Rc<str>),
     Punct(&'static str),
     End,
@@ -299,6 +317,18 @@ const RESERVED: [&str; 31] = [
     "true", "try", "typeof", "var", "void", "while",
 ];
 
+fn ends_a_value(all: &[Token]) -> bool {
+    let [before @ .., last] = all else { return false };
+    match &last.tok {
+        Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Shut | Tok::Punct(")" | "]" | "}") => true,
+        // Any word can be the name of a property.
+        Tok::Word(w) => {
+            !RESERVED.contains(&&**w) || matches!(&**w, "null" | "true" | "false") || matches!(before, [.., Token { tok: Tok::Punct("." | "?."), .. }])
+        }
+        _ => false,
+    }
+}
+
 fn escape(chars: &[char], i: &mut usize, line: u32, out: &mut String) -> Result<()> {
     let c = *chars.get(*i).ok_or((line, "the text never ends".to_string()))?;
     *i += 1;
@@ -340,6 +370,56 @@ fn escape(chars: &[char], i: &mut usize, line: u32, out: &mut String) -> Result<
     Ok(())
 }
 
+/// What the code that is being read is inside of, with the line where that started.
+enum In {
+    /// A `${`, and how many braces are open in it.
+    Template(u32, u32),
+    /// A `{` in or between tags, the same way.
+    Braces(u32, u32),
+    /// `<name`, before its `>`.
+    Tag(Rc<str>, u32),
+    /// Between `<name>` and `</name>`.
+    Element(Rc<str>, u32),
+}
+
+/// The name of a tag, which is empty for `<>`.
+fn tag(chars: &[char], i: &mut usize) -> Rc<str> {
+    let start = *i;
+    while chars.get(*i).is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '-')) {
+        *i += 1;
+    }
+    chars[start..*i].iter().collect::<String>().into()
+}
+
+/// The words up to the next tag or `{`, without the room that is only there to line up the code.
+fn words(chars: &[char], i: &mut usize, line: &mut u32) -> String {
+    let mut s = String::new();
+    while let Some(c) = chars.get(*i) {
+        let tag = || chars.get(*i + 1).is_some_and(|n| n.is_alphabetic() || matches!(n, '/' | '>'));
+        if *c == '{' || *c == '<' && tag() {
+            break;
+        }
+        *line += (*c == '\n') as u32;
+        s.push(*c);
+        *i += 1;
+    }
+    let mut out = String::new();
+    let last = s.split('\n').count() - 1;
+    for (n, l) in s.split('\n').enumerate() {
+        let l = if n > 0 { l.trim_start() } else { l };
+        let l = if n < last { l.trim_end() } else { l };
+        if !l.is_empty() {
+            out.push_str(if n > 0 && !out.is_empty() { " " } else { "" });
+            out.push_str(l);
+        }
+    }
+    // Last, so that `&amp;lt;` stays `&lt;`.
+    for (from, to) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"), ("&nbsp;", "\u{a0}"), ("&middot;", "·"), ("&bull;", "•"), ("&mdash;", "—"), ("&ndash;", "–"), ("&hellip;", "…"), ("&times;", "×"), ("&larr;", "←"), ("&rarr;", "→"), ("&amp;", "&")] {
+        out = out.replace(from, to);
+    }
+    out
+}
+
 fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     let mut take = |bytes: usize, line: u32| {
         *room = room.checked_sub(bytes).ok_or((line, "this is too much code for one app: keep data in files, and the rest in more apps".to_string()))?;
@@ -347,12 +427,49 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     };
     // As characters, and once more in the tokens.
     take(src.len() * 5, line)?;
+    // Each token, also in what is between tags.
+    let mut another = |line: u32| take(PER_TOKEN, line);
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
-    // For each `${` that we're in: how many braces are open in it, and its line.
-    let mut inside: Vec<(u32, u32)> = vec![];
+    let mut inside: Vec<In> = vec![];
     while i < chars.len() {
         let c = chars[i];
+        if let Some(In::Element(name, opened)) = inside.last() {
+            another(line)?;
+            let at = line;
+            let tok = if c == '{' {
+                i += 1;
+                inside.push(In::Braces(0, at));
+                Tok::Punct("{")
+            } else if c == '<' && chars.get(i + 1) == Some(&'/') {
+                i += 2;
+                let shut = tag(&chars, &mut i);
+                if shut != *name {
+                    return Err((line, format!("</{shut}> comes before the </{name}> of line {opened}")));
+                }
+                while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+                    line += (chars[i] == '\n') as u32;
+                    i += 1;
+                }
+                if chars.get(i) != Some(&'>') {
+                    return Err((line, format!("</{shut} is missing its >")));
+                }
+                i += 1;
+                inside.pop();
+                Tok::Shut
+            } else if c == '<' && chars.get(i + 1).is_some_and(|c| c.is_alphabetic() || *c == '>') {
+                i += 1;
+                let name = tag(&chars, &mut i);
+                inside.push(In::Tag(name.clone(), at));
+                Tok::Open(name)
+            } else {
+                Tok::Words(words(&chars, &mut i, &mut line).into())
+            };
+            out.push(Token { tok, line: at, fresh: false });
+            fresh = false;
+            continue;
+        }
+        let in_tag = matches!(inside.last(), Some(In::Tag(..)));
         if c == '\n' {
             line += 1;
             fresh = true;
@@ -378,7 +495,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             i += 2;
             continue;
         }
-        take(PER_TOKEN, line)?;
+        another(line)?;
         let at = line;
         let tok = if c.is_ascii_digit() || c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
             let radix = match chars.get(i + 1) {
@@ -409,7 +526,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             }
         } else if c.is_alphabetic() || c == '_' || c == '$' {
             let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$' || in_tag && chars[i] == '-') {
                 i += 1;
             }
             Tok::Word(chars[start..i].iter().collect::<String>().into())
@@ -418,6 +535,11 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             i += 1;
             loop {
                 match chars.get(i) {
+                    Some('\n') if in_tag => {
+                        line += 1;
+                        s.push('\n');
+                        i += 1;
+                    }
                     None | Some('\n') => return Err((at, "a text is missing its closing quote".into())),
                     Some('\\') => {
                         i += 1;
@@ -436,39 +558,78 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             i += 1;
             let (text, more) = piece(&chars, &mut i, &mut line)?;
             if more {
-                inside.push((0, at));
+                inside.push(In::Template(0, at));
             }
             Tok::Template(text, more)
-        } else if let ('}', Some((0, _))) = (c, inside.last()) {
+        } else if let ('}', Some(In::Template(0, _))) = (c, inside.last()) {
             i += 1;
             let (text, more) = piece(&chars, &mut i, &mut line)?;
             if !more {
                 inside.pop();
             }
             Tok::After(text, more)
+        } else if let ('}', Some(In::Braces(0, _))) = (c, inside.last()) {
+            i += 1;
+            inside.pop();
+            Tok::Punct("}")
+        } else if let Some(In::Tag(name, _)) = inside.last() {
+            let (name, next) = (name.clone(), chars.get(i + 1));
+            i += 1;
+            match c {
+                '=' => Tok::Punct("="),
+                '{' => {
+                    inside.push(In::Braces(0, at));
+                    Tok::Punct("{")
+                }
+                '>' => {
+                    inside.pop();
+                    inside.push(In::Element(name, at));
+                    Tok::Punct(">")
+                }
+                '/' if next == Some(&'>') => {
+                    i += 1;
+                    inside.pop();
+                    Tok::Shut
+                }
+                _ => return Err((line, format!("unexpected {c} in <{name}>: write what it's given as name=\"text\" or name={{value}}"))),
+            }
         } else {
             let rest: String = chars[i..].iter().take(4).collect();
             let p = PUNCT.iter().find(|p| rest.starts_with(**p)).ok_or((line, format!("unexpected {c}")))?;
             // `a?.5:b` is a condition, not a chain.
             let p = if *p == "?." && chars.get(i + 2).is_some_and(char::is_ascii_digit) { "?" } else { p };
-            if p == "/" {
-                let value = matches!(out.last().map(|t| &t.tok), Some(Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Punct(")" | "]" | "}")));
-                let word = matches!(out.last().map(|t| &t.tok), Some(Tok::Word(w)) if !RESERVED.contains(&&**w));
-                if !value && !word {
-                    return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
-                }
+            // Whether a value ends right before this, as in `i < 5` and `i++ < 5`.
+            let value = match &out[..] {
+                [v @ .., Token { tok: Tok::Punct("++" | "--"), fresh: false, .. }] => ends_a_value(v),
+                v => ends_a_value(v),
+            };
+            if p == "/" && !value {
+                return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
+            }
+            if let (true, Some(In::Braces(_, line))) = (rest.starts_with("</"), inside.last()) {
+                return Err((*line, "a { is missing its } before the next tag".into()));
             }
             i += p.len();
-            if let Some((open, _)) = inside.last_mut() {
-                *open = *open + (p == "{") as u32 - (p == "}") as u32;
+            if p == "<" && !value {
+                let name = tag(&chars, &mut i);
+                inside.push(In::Tag(name.clone(), at));
+                Tok::Open(name)
+            } else {
+                if let Some(In::Template(open, _) | In::Braces(open, _)) = inside.last_mut() {
+                    *open = *open + (p == "{") as u32 - (p == "}") as u32;
+                }
+                Tok::Punct(p)
             }
-            Tok::Punct(p)
         };
         out.push(Token { tok, line: at, fresh });
         fresh = false;
     }
-    if let Some((_, line)) = inside.last() {
-        return Err((*line, "a ${ is missing its }".into()));
+    match inside.last() {
+        Some(In::Template(_, line)) => return Err((*line, "a ${ is missing its }".into())),
+        Some(In::Braces(_, line)) => return Err((*line, "a { is missing its }".into())),
+        Some(In::Tag(name, line)) => return Err((*line, format!("<{name} is missing its >"))),
+        Some(In::Element(name, line)) => return Err((*line, format!("<{name}> is missing its </{name}>"))),
+        None => {}
     }
     out.push(Token { tok: Tok::End, line, fresh: true });
     Ok(out)
@@ -507,6 +668,20 @@ pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
     names.size = toks.len();
     let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];
+    // Code that is only a screen is what `view` returns.
+    if matches!(p.tok(), Tok::Open(_)) {
+        let line = p.line();
+        let shown = p.expression()?;
+        if !p.is_end() {
+            return p.fail(&format!("unexpected {} after the screen: put the screen in function view() {{ return … }}", p.found()));
+        }
+        let name = p.names.get("view");
+        let body = many(vec![Stmt { line, kind: StmtKind::Return(Some(shown)) }]);
+        let f = p.finish_function(0, Function { name: Some(name), params: many(vec![]), rest: None, body, arrow: false, depth: 0 })?;
+        let s = Stmt { line, kind: StmtKind::Function(name, f) };
+        p.declared(&s, false);
+        out.push(s);
+    }
     while !p.is_end() {
         if p.is("import") {
             p.import()?;
@@ -591,6 +766,9 @@ impl Parser<'_> {
             Tok::Str(s) => format!("\"{}\"", s.chars().take(20).collect::<String>()),
             Tok::Template(..) => "a `text`".into(),
             Tok::After(..) => "}".into(),
+            Tok::Open(name) => format!("<{name}>"),
+            Tok::Words(s) => s.chars().take(20).collect(),
+            Tok::Shut => "the end of a tag".into(),
             Tok::Word(w) => w.to_string(),
             Tok::Punct(p) => p.to_string(),
             Tok::End => "the end of the code".into(),
@@ -612,16 +790,18 @@ impl Parser<'_> {
 
     fn make(&mut self, line: u32, kind: Kind) -> Result<Expr> {
         let of = |a: &Many<Arg>| a.0.iter().map(|a| a.value.depth).max().unwrap_or(0);
+        let props = |all: &Many<Prop>| {
+            let deep = |p: &Prop| match p {
+                Prop::Value(k, e) => k.depth().max(e.depth),
+                Prop::Spread(e) => e.depth,
+            };
+            all.0.iter().map(deep).max().unwrap_or(0)
+        };
         let depth = 1 + match &kind {
             Kind::Template(_, e) | Kind::Sequence(e) => e.0.iter().map(|e| e.depth).max().unwrap_or(0),
             Kind::Array(a) | Kind::New(_, a) => of(a),
-            Kind::Object(p) => {
-                let deep = |p: &Prop| match p {
-                    Prop::Value(k, e) => k.depth().max(e.depth),
-                    Prop::Spread(e) => e.depth,
-                };
-                p.0.iter().map(deep).max().unwrap_or(0)
-            }
+            Kind::Object(p) => props(p),
+            Kind::Element(e) => props(&e.props).max(e.inside.0.iter().map(|e| e.depth).max().unwrap_or(0)),
             Kind::Function(f) => f.depth,
             Kind::Unary(_, a) | Kind::Member(a, ..) | Kind::Chain(a) => a.depth,
             Kind::Assign(to, _, a) => a.depth.max(to.depth()),
@@ -1219,7 +1399,7 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Result<Expr> {
         let line = self.line();
-        if matches!(self.tok(), Tok::End | Tok::After(..)) || matches!(self.tok(), Tok::Punct(p) if !["(", "[", "{"].contains(p)) {
+        if matches!(self.tok(), Tok::End | Tok::After(..) | Tok::Words(_) | Tok::Shut) || matches!(self.tok(), Tok::Punct(p) if !["(", "[", "{"].contains(p)) {
             return self.fail(&format!("unexpected {}", self.found()));
         }
         let kind = match self.next() {
@@ -1244,7 +1424,14 @@ impl Parser<'_> {
                 return Ok(e);
             }
             Tok::Punct("[") => Kind::Array(self.args("]")?),
-            Tok::Punct(_) | Tok::End | Tok::After(..) => self.object()?,
+            Tok::Open(name) => {
+                let made = self.element(name)?;
+                if matches!(self.tok(), Tok::Punct("<")) {
+                    return self.fail("several components side by side need one around them, such as <column> or <>");
+                }
+                made
+            }
+            Tok::Punct(_) | Tok::End | Tok::After(..) | Tok::Words(_) | Tok::Shut => self.object()?,
             Tok::Word(w) => match &*w {
                 "true" => Kind::Bool(true),
                 "false" => Kind::Bool(false),
@@ -1265,6 +1452,60 @@ impl Parser<'_> {
             },
         };
         self.make(line, kind)
+    }
+
+    /// `name="text"`, `name={value}`, `name` or `{...more}` after `<name`, and then what is in it.
+    fn element(&mut self, name: Rc<str>) -> Result<Kind> {
+        let own = if name.starts_with(char::is_uppercase) { Some(self.names.get(&name)) } else { None };
+        let (mut props, mut inside) = (vec![], vec![]);
+        loop {
+            let line = self.line();
+            match self.next() {
+                Tok::Shut => return Ok(Kind::Element(Box::new(Element { name, own, props: many(props), inside: many(inside) }))),
+                Tok::Punct(">") => break,
+                Tok::Punct("{") => {
+                    self.expect("...")?;
+                    props.push(Prop::Spread(self.assignment()?));
+                    self.expect("}")?;
+                }
+                Tok::Word(key) => {
+                    let value = if !self.eat("=") {
+                        self.make(line, Kind::Bool(true))?
+                    } else if self.eat("{") {
+                        let e = self.expression()?;
+                        self.expect("}")?;
+                        e
+                    } else if let Tok::Str(s) = self.tok().clone() {
+                        self.next();
+                        self.make(line, Kind::Str(s))?
+                    } else {
+                        return self.fail(&format!("write {key}=\"text\" or {key}={{value}}"));
+                    };
+                    props.push(Prop::Value(Key::Name(key), value));
+                }
+                _ => return Err((line, format!("write what <{name}> is given as name=\"text\" or name={{value}}"))),
+            }
+        }
+        loop {
+            let line = self.line();
+            if let Tok::Open(_) = self.tok() {
+                inside.push(self.deeper(Self::primary)?);
+                continue;
+            }
+            match self.next() {
+                Tok::Shut => return Ok(Kind::Element(Box::new(Element { name, own, props: many(props), inside: many(inside) }))),
+                Tok::Words(s) if s.is_empty() => {}
+                Tok::Words(s) => inside.push(self.make(line, Kind::Str(s))?),
+                // Only a comment, or nothing.
+                _ if self.eat("}") => {}
+                _ => {
+                    // A list goes in as it is.
+                    self.eat("...");
+                    inside.push(self.expression()?);
+                    self.expect("}")?;
+                }
+            }
+        }
     }
 
     fn object(&mut self) -> Result<Kind> {

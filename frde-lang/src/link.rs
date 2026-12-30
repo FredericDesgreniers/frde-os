@@ -1,5 +1,5 @@
 //! Puts all functions and data together into a program: one for Linux, or one that UEFI starts.
-use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, mono::*, util::*, whole};
+use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, marks, mono::*, util::*, whole};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
@@ -32,6 +32,8 @@ pub struct Piece {
     names: Map<String, u64>,
     /// Where it holds addresses within itself, and which.
     links: Vec<(u64, u64)>,
+    /// The file that it was read from.
+    pub file: Vec<u8>,
 }
 impl Piece {
     /// Reads a program in the ELF format that can be anywhere in memory.
@@ -44,7 +46,7 @@ impl Piece {
         if f.get(..4)? != b"\x7fELF" {
             return None;
         }
-        let mut me = Piece { parts: vec![], bytes: vec![], names: Map::default(), links: vec![] };
+        let mut me = Piece { parts: vec![], bytes: vec![], names: Map::default(), links: vec![], file: f.to_vec() };
         for i in 0..n(56, 2)? {
             let h = n(32, 8)? + i * 56;
             if n(h, 4)? != 1 {
@@ -229,6 +231,13 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
         at[*g as usize] = with_at[*p] + v;
     }
     let relocs_at = next;
+    let marked = marks::ON.load(std::sync::atomic::Ordering::Relaxed);
+    if marked {
+        // Where `rt.frde` knows them.
+        let (first, room) = (marks::HERE - base, parts[0].len() as u64);
+        assert!(next <= first, "there is no place for the marks");
+        places.push(Place { first, full: first, end: first + room.next_multiple_of(PAGE), how: 6 });
+    }
 
     // Fill in.
     let mut image = vec![0u8; ends as usize];
@@ -255,7 +264,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
         }
     }
     let mut site = 0u32;
-    for p in &parts[0] {
+    for (i, p) in parts[0].iter().enumerate() {
         let c = &codes[&p.g];
         let s = at[p.g as usize];
         image[s as usize..s as usize + c.bytes.len()].copy_from_slice(&c.bytes);
@@ -265,6 +274,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
                 Need::Near(g, off, after) => near(&mut image, o, (at[*g as usize] as i64 + *off as i64) as u64, *after as u64),
                 Need::Site(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
                 Need::Fail(two) => near(&mut image, o, PAGE + if *two { own.fail_index } else { own.fail } as u64, 0),
+                Need::Mark => near(&mut image, o, marks::HERE - base + i as u64, 1),
+                Need::Line => {}
             }
         }
         site += c.sites.len() as u32;
@@ -300,7 +311,13 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
     }
     match target {
         Target::Web => unreachable!(),
-        Target::Linux => elf(image, base, &places, PAGE + own.start as u64),
+        Target::Linux => {
+            let mut out = elf(image, base, &places, PAGE + own.start as u64);
+            if marked {
+                out.extend(marks::list(&order, &codes, with, &a));
+            }
+            out
+        }
         Target::Efi => {
             let f = roots.iter().find(|g| matches!(get(**g), Global::Code(Inst::Fn(f, _)) if func(f).name.sym.str() == "efi_main")).copied();
             let Some(f) = f else {

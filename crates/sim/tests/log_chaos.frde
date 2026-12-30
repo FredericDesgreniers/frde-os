@@ -1,6 +1,6 @@
 //! The log against a hostile disk: crash at every operation, bit rot, I/O errors.
 use fos_log::{history::*, *};
-use fos_sim::{disk::SimDisk, Rng};
+use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, Rng};
 
 const BLOCKS: u64 = 128; // 15-block areas, so checkpoints happen constantly
 
@@ -272,7 +272,7 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
     let (mut crashes, mut whole) = (0, 0);
     // Crashes while more was saved than an area holds: it's gone, it's there, and it was there before with its gap in sight.
     let mut large = [0; 3];
-    for seed in seeds {
+    for seed in rounds(seeds) {
         let total = workload(SimDisk::new(BLOCKS, seed), seed, 60).disk.ops;
         for at in 0..total {
             let mut disk = SimDisk::new(BLOCKS, seed ^ (at << 20));
@@ -322,8 +322,8 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
         }
     }
     println!("{crashes} crashes, {whole} of them without gaps, {large:?} around a large batch");
-    assert!(large.iter().all(|n| *n > 0), "{large:?}");
-    assert!(crashes > 500 && whole > crashes / 2);
+    assert!(!all_rounds() || large.iter().all(|n| *n > 0), "{large:?}");
+    assert!(crashes > least(500) as u64 && (!all_rounds() || whole > crashes / 2));
 }
 #[test] fn crash_at_every_op_a() { crash_at_every_op(0..25) }
 #[test] fn crash_at_every_op_b() { crash_at_every_op(25..50) }
@@ -975,7 +975,7 @@ fn reopen(mut disk: SimDisk, new: bool) -> Sparse<SimDisk> {
 #[test]
 fn a_map_never_hides_what_was_saved() {
     let (mut cuts, mut rotten, mut kept) = (0, 0, 0);
-    for seed in 0..400 {
+    for seed in rounds(0..400) {
         let mut rng = Rng::new(seed);
         // Not a whole number of parts.
         let mut inner = SimDisk::new(2 + 64 * 5 + 7, seed);
@@ -1044,5 +1044,5 @@ fn a_map_never_hides_what_was_saved() {
             }
         }
     }
-    assert!(cuts > 1000 && rotten > 300 && kept > 10_000, "{cuts} {rotten} {kept}");
+    assert!(cuts > least(1000) && rotten > least(300) && kept > least(10_000), "{cuts} {rotten} {kept}");
 }

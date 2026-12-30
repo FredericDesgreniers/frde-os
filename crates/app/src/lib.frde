@@ -16,6 +16,9 @@
 //! [`Input`], and returns the new variables and the commands it gave, so an
 //! app's state is a reduction of its inputs. Whoever calls it keeps both.
 //!
+//! Components can be written as tags, as in JSX. A tag is the same plain data as `{type: …}`, or a call
+//! of the function with that name if it starts with a capital. Code that is only tags is what `view()` returns.
+//!
 //! The same language also runs scripts, which run once and keep nothing.
 //!
 //! Owns: the language, its limits, and what one run of an app changes.

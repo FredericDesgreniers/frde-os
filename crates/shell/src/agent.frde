@@ -116,6 +116,9 @@ pub struct Agent {
     /// The page dimmed and out of focus, for behind an open conversation.
     far: Vec<u32>,
     glass: Glass,
+    /// The page where the glass covers it, for when that goes. Empty if that isn't what is under it on the
+    /// screen: while the conversation shows, and before the first picture.
+    under: Vec<u32>,
     /// The conversation, broken into lines this wide.
     told: Vec<Told>,
     /// Where each of it is on the screen, as far as it can be seen.
@@ -382,6 +385,7 @@ impl Agent {
             stands_on: 0,
             far: Vec::new(),
             glass: Glass::default(),
+            under: Vec::new(),
             told: Vec::new(),
             placed: Vec::new(),
             told_w: 0,
@@ -719,7 +723,38 @@ impl Agent {
         line.map_or(usize::MAX, |l| nearest(&l.stops, x))
     }
 
-    /// Draw what changed: the part `fresh` of `page`, and this layer over it.
+    /// The canvas is a new one, with nothing on it.
+    pub fn forget(&mut self) {
+        self.under.clear();
+        self.glass.px.clear();
+    }
+
+    /// Whether all of the page looks different behind this layer, so that it has to be kept by itself.
+    pub fn is_over_all(&self) -> bool {
+        self.open || self.opened.get() > 0
+    }
+
+    /// Take the glass away if it's in `r`, so that the page can be painted there.
+    pub fn lift(&mut self, r: Rect, c: &mut Canvas) {
+        let covers = self.glass.covers;
+        if !self.under.is_empty() && !r.intersect(&covers).is_empty() {
+            c.put(covers, covers, &self.under);
+            self.under.clear();
+        }
+    }
+
+    /// All of the page without the glass, or nothing before the first picture.
+    pub fn page(&self, c: &Canvas) -> Vec<u32> {
+        if self.under.is_empty() {
+            return Vec::new();
+        }
+        let (mut all, n) = (c.read(c.size), c.scale());
+        Canvas::sharp(&mut all, c.size.w, c.size.h, (c.size.w * n) as usize, n).put(self.glass.covers, self.glass.covers, &self.under);
+        all
+    }
+
+    /// Draw what changed: the part `fresh` of the page, and this layer over it. The page is either painted
+    /// on the canvas already, or kept in `page` because of `is_over_all`.
     /// Returns what part of the screen that touched.
     pub fn draw(&mut self, state: &State, talk: &Talk, (page, fresh): (&[u32], Rect), c: &mut Canvas, fonts: &mut Fonts, t: &Theme) -> Rect {
         let full = c.size;
@@ -745,7 +780,7 @@ impl Agent {
         lines.drain(..caret.min(lines.len().saturating_sub(6)));
         lines.truncate(6);
         let foot = PILL + (lines.len() as i32 - 1) * body.line_height();
-        let talking = self.opened.get() > 0 || self.open;
+        let talking = self.is_over_all();
         let mut chips = if talking { self.chips_for(state, talk.page, fonts) } else { Vec::new() };
         let head = chips.last().map_or(0, |(r, _, _)| r.y + CHIP + 24);
         // Bring what gets the focus into sight, and let nothing go past its end.
@@ -945,9 +980,10 @@ impl Agent {
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
         self.over = (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256;
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
+        let closed = !self.open;
         let lit = |in_bubble: bool| -> Vec<Glow> {
             let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::Round) && l.much > 0);
-            let ours = ours.filter(|l| in_bubble == (!self.open && l.on == On::Agent && b.contains(l.rect.x, l.rect.y)));
+            let ours = ours.filter(|l| in_bubble == (closed && l.on == On::Agent && b.contains(l.rect.x, l.rect.y)));
             // Its light goes along with the button.
             ours.map(|l| if l.on == On::Round { Glow { rect: round, ..*l } } else { *l }).collect()
         };
@@ -991,12 +1027,18 @@ impl Agent {
         let covers = bubble.iter().fold(reach(panel), |all, b| all.around(&reach(b.at))).intersect(&full);
         let old = &self.glass;
         let same = (old.covers, old.panel, &old.bubble) == (covers, panel, &bubble);
-        let keep = same && !old.px.is_empty() && dirty.intersect(&covers).is_empty();
+        let lifted = opened == 0 && self.under.is_empty();
+        let keep = same && !lifted && !old.px.is_empty() && dirty.intersect(&covers).is_empty();
         if !keep {
             dirty = dirty.around(&covers).around(&old.covers).intersect(&full);
         }
-        self.behind(page, dirty, c);
+        if !page.is_empty() {
+            self.behind(page, dirty, c);
+        } else if !keep {
+            self.lift(full, c);
+        }
         if !keep {
+            self.under = if opened == 0 { c.read(covers) } else { Vec::new() };
             c.clipped(dirty, |c| {
                 bubble.iter().for_each(|b| draw_bubble(b, c, fonts, t));
                 c.glass(panel, RADIUS, 256, t);
@@ -1071,8 +1113,7 @@ impl Agent {
                 }
             });
             if !words.is_empty() {
-                let all = c.read(words);
-                c.fade(words, words, &empty, &all, seen);
+                c.appear(words, words, &empty, seen);
             }
             self.draw_foot(panel, foot, talk, waiting, c, fonts, t);
             self.above.lit.iter().for_each(|l| draw_light(l, c, t));
@@ -1423,15 +1464,13 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         b.lit.iter().for_each(|l| draw_light(l, c, t));
     });
     if b.shown < 256 {
-        let full = c.read(b.at);
-        c.fade(b.at, b.at, &empty, &full, b.shown);
+        c.appear(b.at, b.at, &empty, b.shown);
     }
     if let Some(r) = b.pick {
         draw_ring(r, c, t);
     }
     if b.visible < 256 {
-        let after = c.read(area);
-        c.fade(area, area, &before, &after, b.visible);
+        c.appear(area, area, &before, b.visible);
     }
 }
 

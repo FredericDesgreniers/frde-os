@@ -9,6 +9,7 @@ use crate::{
     passed::{built, each, hash, hash_with, to_build, turn, Passed, Turn},
 };
 use fos_json::FromJson;
+use fos_sim::rounds::TENTH;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -169,9 +170,10 @@ enum Ran {
     Missing,
 }
 
+/// With all of its rounds: whether a tenth notices that a rule is gone could be luck.
 fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64) -> Ran {
     let mut c = Command::new(program);
-    c.current_dir(folder).args(["--exact", name]).env("FAR", lang::far()).env_remove("RULE_OFF").stdout(Stdio::piped()).stderr(Stdio::null());
+    c.current_dir(folder).args(["--exact", name]).env("FAR", lang::far()).env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(n) = off {
         c.env("RULE_OFF", n.to_string());
     }

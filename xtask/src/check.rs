@@ -1,16 +1,18 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, lang, names,
-    passed::{built, each, hash, here, is_fine, to_build, turn, Passed, Turn},
+    e2e, lang, marks, names,
+    passed::{built, each, hash, here, is_fine, to_build, turn, Passed, Turn, ALL},
     rules,
     vm::root,
 };
 use fos_json::{json, FromJson, Value};
+use fos_sim::rounds::TENTH;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     thread,
     time::Instant,
 };
@@ -183,7 +185,7 @@ fn encrypts(program: &[u8]) -> bool {
 const ENCRYPTION: [&str; 2] = ["/rustls-0", "/rustls-rustcrypto-0"];
 const PLAIN: &str = "crates/log/src/lib.frde";
 
-fn names(program: &[u8], name: &str) -> bool {
+pub fn names(program: &[u8], name: &str) -> bool {
     program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())
 }
 
@@ -236,12 +238,19 @@ const PROGRAMS: usize = 3;
 /// others on the same cores make everything slower, and then it fails for nothing.
 /// Those that count what was done, as in `crates/app/tests/cost`, don't care about others.
 fn measures_time(file: &str) -> bool {
+    has(file, &["Instant::now", "elapsed()", "clock_gettime", "schedstat"])
+}
+/// Whether it measures time or counts steps. Then it gets no marks, which are steps too.
+pub fn measures(file: &str) -> bool {
+    measures_time(file) || has(file, &["mod cost"])
+}
+fn has(file: &str, words: &[&str]) -> bool {
     // The tests in `src` are one program, and each file in `tests` is one.
     let own = match file.rsplit_once("/src/") {
         Some((its, _)) => code(&root().join(its).join("src")),
         None => fs::read_to_string(root().join(file)).unwrap_or_default(),
     };
-    ["Instant::now", "elapsed()", "clock_gettime", "schedstat"].iter().any(|word| own.contains(word))
+    words.iter().any(|word| own.contains(word))
 }
 
 /// The cores for those, where a processor has fast and slow ones: the same work takes a slow
@@ -254,23 +263,45 @@ fn fast_cores() -> Option<String> {
 /// much memory, only two start together. If this is out of date, it only takes longer.
 const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
 
+/// Which tenth of its rounds this program does, if it has long random tests. The same program always does the same one,
+/// and each change to it leads to any of them, so that together they try more than one tenth.
+fn tenth(program: &[u8], code: &str) -> Option<u8> {
+    names(program, TENTH).then(|| u8::from_str_radix(&code[..2], 16).expect("a hash") % 10)
+}
+
 /// Run the test programs whose code hasn't passed exactly as it is now, in any checkout, and
-/// those that can end differently. `turn` waits until we may use the whole computer.
-fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) -> bool {
+/// those that can end differently. A landing does all rounds of the long random tests, and others only a tenth, and
+/// only the tests that enter something that changed. `turn` waits until we may use the whole computer.
+pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn() -> Option<Turn>) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
     built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.frde")).unwrap_or(SLOWEST.len()));
     let turn = turn();
     let start = Instant::now();
+    let whole = landing || ALL.load(Relaxed) || !usual();
+    // Whether a landing may skip tests too is for the owner to decide. Until then, each one shows whether that would have been right.
+    let every = whole;
+    let short = AtomicUsize::new(0);
     let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
+    let ran = AtomicUsize::new(0);
     let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file, p.path.as_ref());
+        // Where some tests were skipped, or not all rounds were done. That isn't enough if every one has to be.
+        let part = format!("{name}-in-part");
         // Only now, because it can fail for someone else while we wait for our turn.
-        if remember && passed.has(&name, code) {
+        if remember && (passed.has(&name, code) || !whole && passed.has(&part, code)) {
             return None;
         }
         // Also when someone stops us, an earlier pass says nothing any more.
-        passed.remove(&name, code);
+        [&name, &part].iter().for_each(|n| passed.remove(n, code));
+        let (tests, content) = (not_ignored(&p.path), fs::read(&p.path).unwrap_or_default());
+        let all = tests.len();
+        let tenth = tenth(&content, code).filter(|_| !whole);
+        short.fetch_add(tenth.is_some() as usize, Relaxed);
+        // What is there now can be another one than `before`, and then nothing is remembered below.
+        let marked = remember.then(|| marks::Run::new(passed, &p.file, &content, tests, tenth, every)).flatten();
+        let some = marked.as_ref().map_or(all, marks::Run::count);
+        ran.fetch_add(some, Relaxed);
         let mut run = match fast_cores().filter(|_| measures_time(&p.file)) {
             Some(cores) => {
                 let mut run = nice("taskset");
@@ -279,27 +310,40 @@ fn test(programs: &[Program], passed: &Passed, turn: &dyn Fn() -> Option<Turn>) 
             }
             None => nice(&p.path),
         };
-        run.env("FAR", lang::far());
+        run.env("FAR", lang::far()).env_remove(TENTH).envs(tenth.map(|n| (TENTH, n.to_string()))).args(marked.iter().flat_map(marks::Run::words));
+        // Without any names, all would run.
+        if marked.is_some() && some == 0 {
+            run = Command::new("true");
+        }
         let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
+        let same = hash(&[p.path.as_ref()]) == *before;
+        marked.filter(|_| same).into_iter().flat_map(marks::Run::over).for_each(|wrong| println!("{wrong}"));
         if !out.status.success() {
             println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
+            if let Some(n) = tenth {
+                let words = p.file.trim_start_matches("crates/").trim_end_matches(".frde").replace("/tests/", " ");
+                println!("The long random tests did a tenth of their rounds, which is another one after each change. To repeat these: {TENTH}={n} frde-lang/tests.sh {words}");
+            }
             return Some(false);
         }
-        if hash(&[p.path.as_ref()]) != *before {
+        if !same {
             // Someone built another one while we waited or ran, so it's not known which one passed.
             println!("FAILED {}: it was built again during the checks. Try again.", p.file);
             return Some(false);
         }
         if remember {
-            passed.add(&name, code);
+            passed.add(if some == all && tenth.is_none() { &name } else { &part }, code);
         }
         Some(true)
     };
     let all = [each(&others, PROGRAMS, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
-    let ran = all.iter().flatten().count();
     let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
-        println!("ok     tests ({ran} programs ran, {} are the same as when they passed, {} s)", programs.len() - ran, start.elapsed().as_secs());
+        let (ran, tests) = (ran.into_inner(), programs.iter().map(|p| not_ignored(&p.path).len()).sum::<usize>());
+        println!("ok     tests ({ran} ran, {} were skipped because they would do the same as when they passed, {} s)", tests - ran, start.elapsed().as_secs());
+        if short.into_inner() > 0 {
+            println!("       The long random tests did a tenth of their rounds. `./os land` does all of them, and so does `./os check --all`.");
+        }
     }
     ok
 }
@@ -466,7 +510,7 @@ pub fn run(landing: bool) {
         let programs = programs();
         drop(turn_to_build);
         let tests = match &programs {
-            Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
+            Ok(all) => test(all, &Passed::shared(), landing, &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -508,6 +552,7 @@ fn step(name: &str, args: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fos_sim::rounds::part;
 
     #[test]
     fn the_layers_are_in_order() {
@@ -582,7 +627,7 @@ mod tests {
         let (path, ran) = (dir.join("program"), dir.join("ran"));
         // Another process writes it, because a file that we have open can't be started.
         let build = |end: &str, names: &str| {
-            let text = format!("printf '#!/bin/sh\\necho >> {}\\n{end}\\n# {names}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
+            let text = format!("printf '#!/bin/sh\\n[ \"$1\" = --list ] && {{ [ \"$3\" ] || echo one: test; exit; }}\\necho >> {}\\n{end}\\n# {names}\\n' > {1} && chmod +x {1}", ran.display(), path.display());
             assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
         };
         let runs = || fs::read_to_string(&ran).unwrap_or_default().lines().count();
@@ -593,7 +638,7 @@ mod tests {
             let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
                 let before = runs();
-                let ok = test(&all, &passed, &|| {
+                let ok = test(&all, &passed, false, &|| {
                     meanwhile();
                     None
                 });
@@ -615,6 +660,52 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The long random tests do a tenth of their rounds in a check. A landing only believes what did all of them.
+    #[test]
+    fn a_landing_does_all_rounds() {
+        let all: Vec<u64> = (0..10).flat_map(|n| part(560..620, n)).collect();
+        assert_eq!(all, (560..620).collect::<Vec<_>>(), "in order, and each once");
+        for many in 1..25 {
+            let parts: Vec<_> = (0..10).map(|n| part(7..7 + many, n)).collect();
+            assert!(parts.iter().all(|p| !p.is_empty()) && parts.iter().cloned().flatten().collect::<BTreeSet<_>>() == (7..7 + many).collect(), "{many}: {parts:?}");
+        }
+
+        let dir = std::env::temp_dir().join(format!("fos-tenth-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, said) = (dir.join("program"), dir.join("said"));
+        let build = |text: &str| {
+            let text = format!("printf '#!/bin/sh\\n[ \"$1\" = --list ] && exit\\necho \"$(env | grep ENTH=)\" >> {}\\n# {text}\\n' > {1} && chmod +x {1}", said.display(), path.display());
+            assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
+        };
+        let passed = Passed::at(dir.join("passed"));
+        let programs = [Program { file: "crates/sim/tests/history.frde".into(), folder: String::new(), path: path.to_str().unwrap().into() }];
+        // Which rounds it did, if it ran.
+        let look = |landing: bool| {
+            let _ = fs::remove_file(&said);
+            assert!(test(&programs, &passed, landing, &|| None));
+            fs::read_to_string(&said).ok().map(|s| s.trim().to_string())
+        };
+        // A program that says so with the whole name would have it in it.
+        let all = || Some(String::new());
+        if usual() {
+            build("TENTH");
+            let first = look(false);
+            assert!(first.as_ref().and_then(|n| n.strip_prefix("TENTH=")).is_some_and(|n| n.parse::<u8>().is_ok_and(|n| n < 10)), "{first:?}");
+            assert_eq!([look(false), look(true), look(true), look(false)], [None, all(), None, None], "what did a tenth isn't whole, and what did all is enough for both");
+            // The same program does the same again, and others together do all of them.
+            fs::remove_dir_all(dir.join("passed")).unwrap();
+            assert_eq!(look(false), first);
+            let again: BTreeSet<_> = (0..50).map(|_| tenth(&fs::read(&path).unwrap(), &built(&path).1).map(|n| format!("TENTH={n}"))).collect();
+            assert_eq!(again, [first].into());
+            let some: BTreeSet<_> = (0..200).map(|n| { build(&format!("TENTH {n}")); tenth(&fs::read(&path).unwrap(), &built(&path).1) }).collect();
+            assert_eq!(some, (0..10).map(Some).collect());
+            // One without such tests always does everything, so that counts for a landing too.
+            build("nothing");
+            assert_eq!([look(false), look(true)], [all(), None]);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn what_measures_time_runs_alone() {
         for (file, alone) in [("xtask/src/main", true), ("crates/sim/examples/scale", true), ("crates/sim/tests/tools", false), ("crates/app/tests/language", false), ("crates/json/tests/hostile", false),
@@ -622,6 +713,8 @@ mod tests {
             let ending = if file.starts_with("xtask") { "rs" } else { "frde" };
             assert_eq!(measures_time(&format!("{file}.{ending}")), alone, "{file}");
         }
+        let counts = ["sim/tests/tools", "app/tests/language", "json/tests/hostile", "sim/tests/history", "sim/tests/screen"].map(|f| measures(&format!("crates/{f}.frde")));
+        assert_eq!(counts, [true, true, true, false, false]);
     }
 
     #[test]
