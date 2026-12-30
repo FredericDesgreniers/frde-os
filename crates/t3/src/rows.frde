@@ -210,8 +210,8 @@ impl Item {
         let mut item = Item::new(&row["item"], version)?;
         if row["visibility"] == "inherited" {
             item.forked_from = id_text(&row["item"]["threadId"]);
-            let turn_with_a_number_of_its_own_thread = item.run.as_deref().map(short_and_always_the_same);
-            item.fields.value["t"] = json!(turn_with_a_number_of_its_own_thread);
+            let run_because_both_threads_count_their_turns = item.run.as_deref().map(short_and_always_the_same);
+            item.fields.value["t"] = json!(run_because_both_threads_count_their_turns);
         }
         Some(item)
     }

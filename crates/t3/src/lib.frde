@@ -756,6 +756,18 @@ mod tests {
     }
 
     #[test]
+    fn only_the_end_is_read_of_a_lot_that_a_program_prints_at_once() {
+        for (printed, cut) in [(200 << 10, false), (300 << 10, true)] {
+            let mut l = Laptop::has_an_open_terminal("$ ");
+            l.says("terminal.attach", json!({"type": "output", "data": "x".repeat(printed)}));
+            let ticket = l.ask("GET", &format!("{TERMINAL}?words=1"), json!({}));
+            assert_eq!(l.bridge.answer(0, ticket), None);
+            let (_, told) = l.bridge.answer(1000, ticket).unwrap();
+            assert_eq!(fos_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{printed}");
+        }
+    }
+
+    #[test]
     fn a_terminal_that_was_closed_can_be_opened_again() {
         let mut l = Laptop::has_an_open_terminal("$ ");
         l.says("terminal.attach", json!({"type": "closed"}));

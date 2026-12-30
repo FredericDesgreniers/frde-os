@@ -10,6 +10,7 @@ const MOST_SHELLS_FOLLOWED: usize = 4;
 // WHY: only what was on its way in a power cut is ever asked again, so not all has to be remembered.
 const MOST_TYPED_REMEMBERED: usize = 500;
 const BYTES_FROM_BEFORE_WE_CAME: u64 = 96 << 10;
+// WHY: reading takes time for each letter, and any program can print a lot.
 const MOST_BYTES_READ_AT_ONCE: usize = 256 << 10;
 const QUIET_MS: u64 = 800;
 const SIZE_BEFORE_ANYONE_SAW_IT: (u64, u64) = (120, 30);
