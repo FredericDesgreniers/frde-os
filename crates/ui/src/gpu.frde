@@ -196,8 +196,8 @@ impl Gpu {
         gone.iter().for_each(|id| w.list.orders.extend([order::FREE, *id]));
         f(&w.list);
         w.list.orders.clear();
-        w.list.quads.clear();
-        // A wallpaper is large, and the next one is far away.
+        // A map or a wallpaper is large, and the next one is far away.
+        if w.list.quads.len() > 1 << 20 { w.list.quads = Vec::new() } else { w.list.quads.clear() }
         if w.list.bytes.len() > 1 << 22 { w.list.bytes = Vec::new() } else { w.list.bytes.clear() }
         w.first = 0;
         w.sheets[ONCE].clear();
@@ -220,6 +220,12 @@ impl Gpu {
         let id = work.picture();
         work.order(&[order::TAKE, id, from, r.x, r.y, r.w, r.h]);
         self.made(id, r.w, r.h, work.life)
+    }
+
+    /// So many shapes come now. The list gets little more room than they need, because that can be a lot, and it doubles when it's full.
+    pub(crate) fn expect(&self, shapes: usize) {
+        const REST: usize = 4096;
+        self.0.borrow_mut().list.quads.reserve_exact((shapes + REST) * QUAD);
     }
 
     /// How much of each pixel these shapes cover. Each adds that to the layer that its last numbers begin with.

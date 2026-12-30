@@ -2,7 +2,7 @@
 //! along, only the strip that comes into sight is drawn, and no more is kept of it than
 //! fits on the screen, however large a view makes its map. Names go on top of what is put
 //! on the map, and each looks for a place where it covers no other.
-use crate::{canvas::{Canvas, Mask}, draw::turn, gpu::{kind, Gpu, Texture, QUAD}, ink::{Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
+use crate::{canvas::{Canvas, Mask}, draw::turn, gpu::{kind, Gpu, Texture}, ink::{Batches, Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
@@ -14,7 +14,7 @@ const SPRITE_ROOM: usize = 16 << 20;
 const NAMES: usize = 160;
 const TRIED: usize = 3000;
 /// How much work all tiles of all maps on a page may take together each time it's drawn, as `Ink` counts it. A large screen full
-/// of the densest city takes less than half.
+/// of the densest city takes less than half in pixels, and two thirds with a graphics processor, for which this is at most 85 MB.
 const PICTURE_WORK: u32 = 64_000_000;
 /// What looking at a part of a tile counts for.
 const EACH_PART: u32 = 4;
@@ -552,7 +552,8 @@ impl Sheet {
                     zoom: self.zoom,
                     scale: scale as f64,
                 };
-                let most = MOST_WORK.min(*work);
+                // The shapes of the densest streets there are count for more than their pixels do.
+                let most = if gpu.is_some() { 2 * MOST_WORK } else { MOST_WORK }.min(*work);
                 if most == 0 {
                     continue;
                 }
@@ -574,11 +575,12 @@ impl Sheet {
             }
         }
         let Some(gpu) = gpu else { return };
-        let layers: Vec<_> = layers.into_values().collect();
+        let mut layers: Vec<_> = layers.into_values().collect();
+        gpu.expect(layers.iter().flat_map(|layer| &layer.2).map(Vec::len).sum());
         // All tiles at once, because each time it begins to draw on something else takes long.
-        for four in layers.chunks(4) {
-            let shapes = four.iter().enumerate().flat_map(|(i, layer)| layer.2.iter().map(move |s| {
-                let mut s = *s;
+        for four in layers.chunks_mut(4) {
+            // Each goes once it's in the list, because there can be many.
+            let shapes = four.iter_mut().enumerate().flat_map(|(i, layer)| core::mem::take(&mut layer.2).into_iter().flatten().map(move |mut s| {
                 s[12] = i as i32;
                 s
             }));
@@ -636,7 +638,7 @@ impl Sheet {
 }
 
 /// What is drawn in each step of a map, by its number, with its colour and how strong that is.
-type Layers = BTreeMap<u16, (u32, u32, Vec<[i32; QUAD]>)>;
+type Layers = BTreeMap<u16, (u32, u32, Batches)>;
 
 fn pieces(r: Rect, long: usize) -> impl Iterator<Item = Rect> {
     let (right, foot) = (r.x + r.w, r.y + r.h);

@@ -20,7 +20,7 @@ pub(crate) struct Ink {
     /// From where to where that isn't zero, in each row.
     used: Vec<(usize, usize)>,
     /// For a graphics processor, which adds up what these cover by itself, and how far all of them are moved. Then there are no cells.
-    shapes: Option<(Vec<[i32; QUAD]>, (i32, i32))>,
+    shapes: Option<(Batches, (i32, i32))>,
     /// How much more work this may take. Afterwards no edge is added.
     pub work: u32,
 }
@@ -35,10 +35,15 @@ const LOOK: u32 = 1;
 
 /// How many pixels of a shape a graphics processor does while we do one step.
 const AT_ONCE: i64 = 16;
+/// What a shape for it counts for besides. That is for its memory: a hostile tile could be millions of them.
+const SHAPE: u32 = 48;
 /// Its numbers are too small for places farther away than this.
 const FAR: i64 = 1 << 22;
 
 type Point = (i64, i64);
+/// Shapes for a graphics processor. In one piece they would need far more room while there come more.
+pub(crate) type Batches = Vec<Vec<[i32; QUAD]>>;
+const BATCH: usize = 4096;
 
 impl Ink {
     pub fn new(w: usize, h: usize, work: u32) -> Ink {
@@ -49,7 +54,7 @@ impl Ink {
         Ink { w, h, change: Vec::new(), used: Vec::new(), shapes: Some((Vec::new(), at)), work }
     }
     /// The shapes since the last time, for `order::COVER`.
-    pub fn taken(&mut self) -> Vec<[i32; QUAD]> {
+    pub fn taken(&mut self) -> Batches {
         self.shapes.as_mut().map(|s| core::mem::take(&mut s.0)).unwrap_or_default()
     }
 
@@ -101,9 +106,12 @@ impl Ink {
         for (to, p) in s[4..12].chunks_mut(2).zip(corners) {
             to.copy_from_slice(&[p.0 as i32 + at.0 * FINE as i32, p.1 as i32 + at.1 * FINE as i32]);
         }
-        shapes.push(s);
+        match shapes.last_mut().filter(|b| b.len() < BATCH) {
+            Some(batch) => batch.push(s),
+            None => shapes.push(vec![s]),
+        }
         // It looks at each pixel there, but at many of them at once.
-        self.spend((((right - x) * (foot - y)) / AT_ONCE) as u32);
+        self.spend(SHAPE + (((right - x) * (foot - y)) / AT_ONCE) as u32);
     }
 
     /// A closed outline. What goes around a hole has to turn the other way.
@@ -350,7 +358,7 @@ mod tests {
         let mut shapes = Ink::shapes(w, h, (3, 5), MOST_WORK);
         f(&mut shapes);
         let mut sums = vec![0i32; w * h];
-        for s in shapes.taken() {
+        for s in shapes.taken().concat() {
             for (x, y) in (s[1]..s[1] + s[3]).flat_map(|y| (s[0]..s[0] + s[2]).map(move |x| (x, y))) {
                 sums[(y - 5) as usize * w + (x - 3) as usize] += covered(&s, (x, y));
             }
@@ -411,7 +419,7 @@ mod tests {
         let mut ink = Ink::shapes(500, 500, (0, 0), MOST_WORK);
         (0..MOST_WORK / 15_000).for_each(|_| ink.outline([(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0)].map(fine).into_iter()));
         assert_eq!(ink.work, 0);
-        let most = ink.taken().len();
+        let most = ink.taken().concat().len();
         assert!(most > 100, "{most}");
         ink.outline([(10.0, 10.0), (90.0, 10.0), (90.0, 90.0)].map(fine).into_iter());
         ink.line([(10.0, 200.0), (400.0, 200.0)].map(fine).into_iter(), 4 * FINE, Some((0, 1)));
