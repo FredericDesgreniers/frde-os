@@ -1,0 +1,7 @@
+each: new memory
+spread: the same memory
+each: the same memory
+spread: the same memory
+each: the same memory
+spread: the same memory
+exit 0

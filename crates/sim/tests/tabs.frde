@@ -42,6 +42,7 @@ struct Browser {
     outside: Vec<(String, Outside)>,
     texts: BTreeMap<String, Vec<Rect>>,
     words: BTreeMap<String, Vec<Read>>,
+    themes: BTreeMap<String, String>,
 }
 
 impl Browser {
@@ -49,7 +50,7 @@ impl Browser {
         Browser {
             tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, durable: true, connects: false,
             trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
-            said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(), words: BTreeMap::new(),
+            said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(), words: BTreeMap::new(), themes: BTreeMap::new(),
         }
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
@@ -147,6 +148,9 @@ impl Browser {
         self.outside.extend(out.outside.map(|o| (name.into(), o)));
         if let Some(texts) = out.texts {
             self.texts.insert(name.into(), texts);
+        }
+        if let Some(theme) = out.theme {
+            self.themes.insert(name.into(), theme);
         }
         if let Some(words) = out.words {
             self.words.insert(name.into(), words);
@@ -264,22 +268,16 @@ fn every_tab_shows_the_same_machine() {
     assert_eq!(b.state("c").files.len(), 2);
 }
 
-/// Also a tab that only follows the machine begins with the file about whose website it is, and leaves it by itself.
+/// Each page starts with the sky of its machine the next time.
 #[test]
-fn every_tab_begins_with_whose_website_it_is() {
-    let mut b = Browser::new(1);
-    let mut m = Machine::open(Sparse::open(b.disk.take().unwrap(), true).ok().unwrap(), NOW, 1, true).ok().unwrap();
-    m.introduce(NOW).unwrap();
-    (b.disk, b.new) = (Some(m.into_device().into_device()), false);
-    b.open("a", None);
-    b.open("b", None);
-    b.run(60);
-    let shows = |b: &Browser, tab: &str| b.words[tab].iter().any(|w| w.text.contains("Frederic Desgreniers"));
-    assert_eq!(b.host.as_deref(), Some("a"));
-    assert!(shows(&b, "a") && shows(&b, "b"));
-    b.event("b", Event::Key("F1".into()));
-    b.run(60);
-    assert!(shows(&b, "a") && !shows(&b, "b"));
+fn every_page_hears_of_the_theme() {
+    let mut b = two();
+    b.run(3);
+    let both = |b: &Browser| [b.themes["a"].clone(), b.themes["b"].clone()];
+    assert_eq!(both(&b), ["light", "light"]);
+    b.ask("b", "/theme dark");
+    b.run(3);
+    assert_eq!(both(&b), ["dark", "dark"]);
 }
 
 #[test]

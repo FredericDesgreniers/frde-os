@@ -1613,9 +1613,16 @@ without = "false"
 test = "crates/sim/tests/worst.frde a_tile_only_takes_so_much_work"
 
 [[rule]]
+rule = "What a tile of a map becomes for a graphics processor only takes so much memory"
+file = "crates/ui/src/ink.frde"
+code = "SHAPE + (((right - x) * (foot - y)) / AT_ONCE) as u32"
+without = "(((right - x) * (foot - y)) / AT_ONCE) as u32"
+test = "crates/sim/tests/worst.frde maps_on_a_graphics_processor_only_take_so_much_memory"
+
+[[rule]]
 rule = "All tiles of all maps on a page only take so much work together"
 file = "crates/ui/src/maps.frde"
-code = "*work -= most - ink.work"
+code = "*work -= most - left"
 without = "()"
 test = "crates/sim/tests/worst.frde a_picture_only_takes_so_much_work"
 
