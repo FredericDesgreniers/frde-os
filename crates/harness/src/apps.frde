@@ -36,7 +36,7 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Valu
     if let Some(path) = v.source.as_ref().filter(|p| state.files.contains_key(*p)) {
         out["source"] = path.as_str().into();
     }
-    match Program::new(&v.code, v.born, host).map_err(String::from).and_then(|p| p.view(&v.vars, host)) {
+    match Program::new(&v.code, v.born, host).and_then(|p| p.view(&v.vars, host)).map_err(String::from) {
         Ok(tree) => {
             out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect();
             maps(v, &tree, most, &mut out);

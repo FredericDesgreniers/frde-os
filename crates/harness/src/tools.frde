@@ -446,6 +446,9 @@ impl Host for Noting<'_> {
         self.quoted.file(self.live.0, path);
         Some(text)
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.live.length_of(path)
+    }
     fn files(&self) -> Vec<String> {
         Host::files(&self.live)
     }
@@ -478,6 +481,9 @@ impl Host for Frozen {
     }
     fn peek(&self, path: &str) -> Option<String> {
         Host::read(&self.noting().live, path)
+    }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.noting().length_of(path)
     }
     fn files(&self) -> Vec<String> {
         self.noting().files()
@@ -513,6 +519,9 @@ impl Host for Reading<'_> {
             }
         }
         self.host.read(path)
+    }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.host.length_of(path)
     }
     fn files(&self) -> Vec<String> {
         *self.read.borrow_mut() = None;

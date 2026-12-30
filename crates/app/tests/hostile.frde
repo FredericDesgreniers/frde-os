@@ -89,7 +89,7 @@ fn a_space_that_lies() {
     let ticks = Program::new("", 0, &here).unwrap();
     for (every, is) in [("0", Some(16)), ("18446744073709551615", Some(86_400_000)), ("-1", None), ("[]", None)] {
         say(&format!(r#"{{"ok":{every}}}"#));
-        assert_eq!(ticks.every(&none, &here), is, "{every}");
+        assert_eq!(ticks.every(&none, &here), Ok(is), "{every}");
     }
 
     // More than there is memory for once it's read, though it's text of a size that is fine. And text of a size that isn't.

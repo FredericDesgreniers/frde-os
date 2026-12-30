@@ -1020,6 +1020,20 @@ without = "false"
 test = "crates/app/tests/hostile.frde a_program_that_got_no_more_memory_did_nothing_wrong"
 
 [[rule]]
+rule = "What is known of an app that didn't fit only counts for a moment"
+file = "crates/harness/src/runtime.frde"
+code = "self.didnt_fit_at.is_none_or(|at| now < at + MAY_FIT_AFTER_MS)"
+without = "true"
+test = "crates/sim/tests/long.frde an_app_that_didnt_fit_for_a_moment_misses_nothing"
+
+[[rule]]
+rule = "An app that is saved again while there is no memory keeps its data"
+file = "crates/app/src/space.frde"
+code = "matches!(said, Err(Fault::Full(_)))"
+without = "false"
+test = "crates/sim/tests/long.frde code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone"
+
+[[rule]]
 rule = "Code that doesn't fit now may fit later, so it isn't a mistake"
 file = "crates/run/src/lib.frde"
 code = "names.too_large"
@@ -1230,8 +1244,8 @@ test = "crates/sim/tests/tools.frde apps_that_come_back_hold_nobody_up"
 [[rule]]
 rule = "What an app read from a file at its start is read again when that changed"
 file = "crates/harness/src/runtime.frde"
-code = "!l.old && l.born == v.born && l.code == v.code"
-without = "l.born == v.born && l.code == v.code"
+code = "!self.old"
+without = "true"
 test = "crates/sim/tests/tools.frde constants_follow_a_file"
 
 [[rule]]
@@ -1279,7 +1293,7 @@ test = "crates/sim/tests/tools.frde large_apps_leave_room"
 [[rule]]
 rule = "Large apps that don't do anything take no time"
 file = "crates/harness/src/runtime.frde"
-code = "self.learned.get(name).is_none_or(|l| l.old)"
+code = "self.learned.get(name).is_none_or(|l| !l.still_counts(self.now))"
 without = "true"
 test = "crates/sim/tests/tools.frde large_apps_rest"
 
@@ -1935,8 +1949,8 @@ test = "crates/sim/tests/screen.frde live_data_shares_the_room_of_a_page"
 [[rule]]
 rule = "JSON from outside is counted while it's read, not after"
 file = "crates/run/src/lib_calls.frde"
-code = "self.to.charge(100 + name.len())"
-without = "self.to.charge(0)"
+code = "self.to.charge(100).and_then(|()| self.to.make(name.as_ref()))"
+without = "Ok(S::counted_by_the_machine(name.as_ref()))"
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]

@@ -1245,9 +1245,7 @@ impl Read<'_, '_> {
                 // Of a name that is there twice, the last one counts.
                 let mut places = BTreeMap::new();
                 while let Some(name) = from.key()? {
-                    let counted = self.to.charge(100);
-                    self.within(counted)?;
-                    let made = self.to.make(name.as_ref());
+                    let made = self.to.charge(100).and_then(|()| self.to.make(name.as_ref()));
                     let name = self.within(made)?;
                     let v = self.value(from.value_of_last_key())?;
                     match places.get(&name) {

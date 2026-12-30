@@ -200,7 +200,7 @@ impl Program {
     /// The variables a new app starts with, and the commands it gives at once.
     /// Values in `state` replace those the code starts with, if they are of the
     /// same kind.
-    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
+    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), Fault> {
         let birth = AtBirth(host, self.born);
         let (mut m, initial) = self.top(&birth)?;
         let (commands, given, printed) = (core::mem::take(&mut m.commands), m.given, core::mem::take(&mut m.printed));
@@ -218,12 +218,13 @@ impl Program {
     }
 
     /// Milliseconds between ticks, if the app has any.
-    pub fn every(&self, vars: &Json, host: &dyn Host) -> Option<u64> {
+    pub fn every(&self, vars: &Json, host: &dyn Host) -> Result<Option<u64>, Fault> {
         if !self.ticks {
-            return None;
+            return Ok(None);
         }
         let birth = AtBirth(host, self.born);
-        self.wake(vars, host, &birth).ok().and_then(|(mut m, _)| self.every_in(&mut m))
+        let (mut m, _) = self.wake(vars, host, &birth)?;
+        Ok(self.every_in(&mut m))
     }
 
     /// Reduce: one input on top of `vars`.
@@ -294,7 +295,7 @@ impl Program {
     }
 
     /// The components to show for `vars`. Changes nothing.
-    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
+    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, Fault> {
         let birth = AtBirth(host, self.born);
         let (mut m, _) = self.wake(vars, host, &birth)?;
         Ok(show(&mut m, &mut vec![], self.strict)?)
@@ -473,6 +474,9 @@ pub struct App {
 impl App {
     /// `saved` is an earlier `state` to continue from.
     pub fn start(code: &str, saved: &Json, host: &dyn Host) -> Result<(App, Did), String> {
+        Ok(App::open(code, saved, host)?)
+    }
+    fn open(code: &str, saved: &Json, host: &dyn Host) -> Result<(App, Did), Fault> {
         let program = Program::new(code, host.now(), host)?;
         let (vars, did) = program.begin(saved, host)?;
         Ok((App { program, vars }, did))
@@ -498,7 +502,7 @@ impl App {
         self.input(host, Input::Event(event.clone()))
     }
     pub fn view(&self, host: &dyn Host) -> Result<Node, String> {
-        self.program.view(&self.vars, host)
+        Ok(self.program.view(&self.vars, host)?)
     }
 }
 
@@ -736,10 +740,10 @@ fn try_all(code: &str, saved: &Json, host: &dyn Host, out: &RefCell<Tried>) -> R
         node.validate(&mut keep).map_err(|e| e.0)?;
         if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }
     };
-    let (mut app, did) = App::start(code, saved, host)?;
+    let (mut app, did) = App::open(code, saved, host)?;
     app.program.strict = true;
     check(did, &app)?;
-    let first = app.view(host)?;
+    let first = app.program.view(&app.vars, host)?;
     first.slip().map_err(|e| e.0)?;
     let begun = app.vars.clone();
     for round in 0..3 {

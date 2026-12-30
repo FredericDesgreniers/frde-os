@@ -2273,6 +2273,9 @@ impl fos_app::Host for Live<'_> {
     fn read(&self, path: &str) -> Option<String> {
         self.0.files.get(path).map(|f| f.content.to_string())
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.0.files.get(path).map(|f| f.content.len())
+    }
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
     }

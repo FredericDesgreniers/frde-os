@@ -606,7 +606,7 @@ impl<'a> Player<'a> {
         self.did(r);
     }
     fn every(&self) -> Option<u64> {
-        self.app.program.every(&self.app.vars, &self.world)
+        self.app.program.every(&self.app.vars, &self.world).ok().flatten()
     }
     /// Let the app's clock tick this often.
     fn wait(&mut self, ticks: u32) {

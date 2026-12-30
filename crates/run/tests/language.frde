@@ -256,6 +256,17 @@ fn long_lists_take_no_more_than_is_free() {
 }
 
 #[test]
+fn a_space_without_its_program_says_only_once_that_it_didnt_fit() {
+    let code = "let n = 1; function view() { return [] }".to_string() + &";".repeat(300_000);
+    let (open, view) = (json!(["open", code, 5]).to_string(), r#"["view",{"n":1}]"#);
+    let (little, enough) = (WithMemory(40, Cell::new(false)), WithMemory(400, Cell::new(false)));
+    let mut space = fos_run::Room::default();
+    assert!(space.serve(&open, &little).contains("full") && space.serve(view, &little).contains("full"));
+    assert!(space.serve(view, &enough).contains("closed"), "nobody would open it again");
+    assert!(space.serve(&open, &enough).contains("ok") && space.serve(view, &enough).contains("ok"));
+}
+
+#[test]
 fn an_app_takes_what_is_free_and_no_more() {
     let texts = |free: usize, mb: usize| {
         let host = WithMemory(free, Cell::new(false));

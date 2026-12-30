@@ -60,7 +60,7 @@ impl Shown {
         let tree = match (&view.error, &self.program) {
             (Some(e), _) => Err(e.clone()),
             (None, Err(e)) => Err(e.clone().into()),
-            (None, Ok(p)) => p.view(&view.vars, live),
+            (None, Ok(p)) => p.view(&view.vars, live).map_err(String::from),
         };
         let tree = tree.unwrap_or_else(|why| self.problem(&why));
         let long = |since: u64| live.1 >= since + WORKING_MS;

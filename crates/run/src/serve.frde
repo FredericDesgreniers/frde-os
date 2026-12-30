@@ -58,19 +58,19 @@ impl Room {
             }
             _ => {}
         }
-        let Some(p) = &self.program else { return self.why_not.clone().map_or(Ok("closed".into()), Err) };
+        let Some(p) = &self.program else { return self.why_not.take().map_or(Ok("closed".into()), Err) };
         Ok(match kind.as_str().unwrap_or("") {
             "begin" => {
-                let (vars, mut did) = p.begin(&first, host).map_err(Fault::Broke)?;
+                let (vars, mut did) = p.begin(&first, host)?;
                 did.vars = Some(vars);
                 did.say()
             }
-            "every" => json!(p.every(&first, host)),
+            "every" => json!(p.every(&first, host)?),
             "run" => {
                 let input = fos_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
                 p.run(&first, &input, host)?.say()
             }
-            "view" => fos_json::to_value(p.view(&first, host).map_err(Fault::Broke)?),
+            "view" => fos_json::to_value(p.view(&first, host)?),
             _ => return Err(Fault::Broke("nobody here knows what that means".into())),
         })
     }

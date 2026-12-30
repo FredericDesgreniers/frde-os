@@ -9,12 +9,13 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 struct Held {
     all: fos_sim::Local,
     hold: Cell<bool>,
+    full_for: Cell<Option<&'static str>>,
     begun: RefCell<Vec<u64>>,
     waiting: RefCell<Vec<u64>>,
 }
 impl Space for Held {
     fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Result<String, Gone> {
-        self.all.ask(who, what, patience, host)
+        if self.full_for.get().is_some_and(|kind| what.contains(kind)) { Err(Gone::Full) } else { self.all.ask(who, what, patience, host) }
     }
     fn close(&self, who: u64) {
         self.all.close(who);
@@ -297,6 +298,53 @@ fn time_while_the_machine_was_off_doesnt_count_for_an_agent_that_waits() {
     assert_eq!(t.seen.len(), 1);
     t.live(3000);
     assert!(t.seen[1].contains("for 60 seconds"), "{}", t.seen[1]);
+}
+
+const ANYTHING: &str = "";
+const TICKS_AND_HEARS: &str = "let state = {ticks: 0, heard: 0, asked: 0}
+let every = 100
+function tick() { state.ticks++ }
+function event(e) { if (e.type == 'file') state.heard++ }
+let actions = {ask: {about: 'counts', run: () => { state.asked++ }}}
+function view() { return [{type: 'text', text: '' + state.ticks}] }";
+
+#[test]
+fn an_app_that_didnt_fit_for_a_moment_misses_nothing() {
+    let mut t = Test::new(&[("Clock", TICKS_AND_HEARS)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    t.restart();
+    t.held.full_for.set(Some(ANYTHING));
+    t.live(1500);
+    let ticks = t.var("Clock", "ticks").as_u64().unwrap();
+    t.user(json!({"do": "file.write", "path": "a.md", "content": "x"}));
+    t.live(500);
+    assert!(t.rt().state().views["Clock"].error.is_none());
+    t.held.full_for.set(None);
+    t.steps = vec![json!({"say": "", "commands": []})];
+    t.live(3000);
+    assert!(t.var("Clock", "ticks").as_u64().unwrap() > ticks + 10, "it never ticks again");
+    assert_eq!(t.var("Clock", "heard"), 1);
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(500);
+    assert!(t.seen[0].contains("\"ask\":\"counts\""), "{}", t.seen[0]);
+}
+
+#[test]
+fn code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone() {
+    let mut t = Test::new(&[("Clock", TICKS_AND_HEARS)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    t.live(2000);
+    let ticks = t.var("Clock", "ticks").as_u64().unwrap();
+    assert!(ticks > 5);
+    let save = |t: &mut Test| {
+        let (now, code) = (t.now, TICKS_AND_HEARS.replace("counts", "counts more"));
+        t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "Clock", "code": code})).unwrap()).unwrap()
+    };
+    t.held.full_for.set(Some(ANYTHING));
+    assert!(matches!(save(&mut t), Outcome::Rejected(why) if why.contains("more memory")));
+    t.held.full_for.set(Some("[\"try\""));
+    assert!(matches!(save(&mut t), Outcome::Done(_)));
+    assert!(t.var("Clock", "ticks").as_u64().unwrap() >= ticks, "its data is gone");
 }
 
 #[test]

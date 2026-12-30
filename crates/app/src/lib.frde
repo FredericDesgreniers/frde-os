@@ -56,6 +56,9 @@ pub trait Host {
     fn peek(&self, path: &str) -> Option<String> {
         self.read(path)
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.peek(path).map(|text| text.len())
+    }
     fn files(&self) -> Vec<String>;
     /// Hears how many steps code took, also when it failed. Who doesn't count them says why.
     fn spent(&self, steps: u64);

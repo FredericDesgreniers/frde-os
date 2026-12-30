@@ -636,6 +636,8 @@ impl Rooms {
             1002 => {
                 let path = self.text(r, a, b, MAX_NAME)?;
                 r.find(vec![]);
+                let len = host.length_of(&path).unwrap_or(0);
+                self.with_room(r.job, || if len > left_for(r.job) { Err(No::Full) } else { Ok(()) })?;
                 found = Some(host.read(&path));
                 0
             }

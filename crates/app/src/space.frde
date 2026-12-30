@@ -183,18 +183,18 @@ impl Program {
     /// The variables a new app starts with, and the commands it gives at once.
     /// Values in `state` replace those the code starts with, if they are of the
     /// same kind.
-    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
+    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), Fault> {
         let mut did = self.ask(&format!("[\"begin\",{state}]"), ONCE, host)?.did()?;
-        let vars = did.vars.take().ok_or("it has no variables")?;
+        let vars = did.vars.take().ok_or(Fault::Broke("it has no variables".into()))?;
         Ok((vars, did))
     }
 
     /// Milliseconds between ticks, if the app has any.
-    pub fn every(&self, vars: &Json, host: &dyn Host) -> Option<u64> {
+    pub fn every(&self, vars: &Json, host: &dyn Host) -> Result<Option<u64>, Fault> {
         if !self.ticks {
-            return None;
+            return Ok(None);
         }
-        self.ask(&format!("[\"every\",{vars}]"), ONCE, host).ok()?.every()
+        Ok(self.ask(&format!("[\"every\",{vars}]"), ONCE, host)?.every())
     }
 
     /// Reduce: one input on top of `vars`.
@@ -203,8 +203,8 @@ impl Program {
     }
 
     /// The components to show for `vars`. Changes nothing.
-    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
-        self.ask(&format!("[\"view\",{vars}]"), ONCE, host)?.shown()
+    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, Fault> {
+        self.ask(&format!("[\"view\",{vars}]"), ONCE, host)?.shown().map_err(Fault::Broke)
     }
 }
 
@@ -239,7 +239,11 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
 /// Try an app out before anyone sees it: start it, let time pass, press every
 /// key and button once. Its commands are checked but not carried out.
 pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
-    let said = host.spaces().once(&format!("[\"try\",{},{saved}]", text(code)), host)?;
+    let said = host.spaces().once(&format!("[\"try\",{},{saved}]", text(code)), host);
+    if matches!(said, Err(Fault::Full(_))) {
+        return Ok(());
+    }
+    let said = said?;
     said.all("commands", valid).map_err(|e| format!("os() was given a command that isn't right: {e}"))?;
     said.all("actions", valid).map_err(|e| format!("a button has a command that isn't right: {e}"))?;
     said.error().map_or(Ok(()), Err)
@@ -265,6 +269,6 @@ impl App {
         Ok(did)
     }
     pub fn view(&self, host: &dyn Host) -> Result<Node, String> {
-        self.program.view(&self.vars, host)
+        Ok(self.program.view(&self.vars, host)?)
     }
 }

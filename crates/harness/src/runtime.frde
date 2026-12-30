@@ -146,6 +146,7 @@ const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
 /// How long a turn waits for an app that takes long, also if that has yet to begin.
 const LEFT_MS: u64 = 60_000;
+const MAY_FIT_AFTER_MS: u64 = 1000;
 /// What is known of an app from its code. It's one entry, so that nothing of it outlives
 /// what it's from.
 struct Learned {
@@ -166,11 +167,16 @@ struct Learned {
     of: Quoted,
     /// One of them changed since. What it says of itself still counts for whoever can't wait.
     old: bool,
+    didnt_fit_at: Option<u64>,
     /// When this was found out, and last of use, counted in `uses`.
     at: u64,
     used: u64,
 }
 impl Learned {
+    fn still_counts(&self, now: u64) -> bool {
+        let its_files_are_the_same = !self.old;
+        its_files_are_the_same && self.didnt_fit_at.is_none_or(|at| now < at + MAY_FIT_AFTER_MS)
+    }
     fn has_read(&self, path: &str) -> bool {
         self.read.as_ref().is_none_or(|r| r.contains(path))
     }
@@ -906,7 +912,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn program(&mut self, name: &str) -> Result<Rc<Program>, Fault> {
         let v = self.state.views.get(name).ok_or_else(|| Fault::Broke("that app is gone".into()))?;
         self.uses += 1;
-        if let Some(known) = self.learned.get_mut(name).filter(|l| !l.old && l.born == v.born && l.code == v.code) {
+        if let Some(known) = self.learned.get_mut(name).filter(|l| l.still_counts(self.now) && l.born == v.born && l.code == v.code) {
             known.used = self.uses;
             if let Some(p) = &known.program {
                 return Ok(p.clone());
@@ -922,7 +928,8 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let (hears, actions) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
         let program = made.as_ref().ok().cloned();
-        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, of, old: false, at: self.uses, used: self.uses };
+        let didnt_fit_at = matches!(made, Err(Fault::Full(_))).then_some(self.now);
+        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, of, old: false, didnt_fit_at, at: self.uses, used: self.uses };
         self.learned.insert(name.into(), learned);
         let p = made?;
         // Better to read some again than to have no memory left. It's rare: this is
@@ -971,7 +978,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// What an app is for, or `None` if finding out is too much for now, because it
     /// takes running its code.
     fn learned(&mut self, name: &str) -> Option<&Learned> {
-        if self.learned.get(name).is_none_or(|l| l.old) {
+        if self.learned.get(name).is_none_or(|l| !l.still_counts(self.now)) {
             if self.busy() {
                 return None;
             }
@@ -1024,7 +1031,9 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 return None;
             };
-            if !known.actions.is_empty() {
+            if known.didnt_fit_at.is_some() {
+                out.insert(name, UNKNOWN.into());
+            } else if !known.actions.is_empty() {
                 self.quoted.add(&known.of);
                 let known = known.actions.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
@@ -1035,13 +1044,16 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
     fn every(&mut self, name: &str) -> u64 {
-        if let Some(every) = self.learned.get(name).filter(|l| !l.old).and_then(|l| l.every) {
+        if let Some(every) = self.learned.get(name).filter(|l| l.still_counts(self.now)).and_then(|l| l.every) {
             return every;
         }
-        let program = self.program(name).ok();
-        let every = program.and_then(|p| p.every(&self.state.views[name].vars, &self.host())).unwrap_or(u64::MAX);
+        let found = self.program(name).and_then(|p| p.every(&self.state.views[name].vars, &self.host()));
+        let every = found.as_ref().ok().copied().flatten().unwrap_or(u64::MAX);
         if let Some(l) = self.learned.get_mut(name) {
             l.every = Some(every);
+            if matches!(found, Err(Fault::Full(_))) {
+                l.didnt_fit_at = Some(self.now);
+            }
         }
         every
     }
@@ -1250,7 +1262,7 @@ impl<D: BlockDevice> Runtime<D> {
             fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false, more: false }]);
         }
         self.room(fos_app::size(old), fos_app::size(&new))?;
-        program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {e}"))?;
+        program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {}", String::from(e)))?;
         Ok(fos_app::diff(old, &new))
     }
 
@@ -1732,7 +1744,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let old = self.state.views.get(&name).map(|v| v.vars["state"].clone()).filter(|d| !d.is_null());
                 let host = self.host();
                 let old = old.filter(|d| fos_app::try_out(&code, d, &host, &|_| Ok(())).is_ok()).unwrap_or(Value::Null);
-                let begun = Program::new(&code, self.now, &host).map_err(String::from).and_then(|p| p.begin(&old, &host));
+                let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&old, &host)).map_err(String::from);
                 match begun {
                     Ok((vars, did)) => {
                         let was = self.state.kept_view(&name);
@@ -1782,7 +1794,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let v = &self.state.views[&name];
                 let old = if fresh { Value::Null } else { v.vars["state"].clone() };
                 let host = self.host();
-                match Program::new(&v.code, self.now, &host).map_err(String::from).and_then(|p| p.begin(&old, &host)) {
+                match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)).map_err(String::from) {
                     Ok((vars, did)) => {
                         if let Err(why) = self.room(self.state.kept_view(&name), view_size(v.code.size(), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
