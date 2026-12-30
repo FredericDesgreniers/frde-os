@@ -402,7 +402,7 @@ fn words(chars: &[char], i: &mut usize, line: &mut u32) -> String {
         }
     }
     // Last, so that `&amp;lt;` stays `&lt;`.
-    for (from, to) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"), ("&nbsp;", "\u{a0}"), ("&amp;", "&")] {
+    for (from, to) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"), ("&nbsp;", "\u{a0}"), ("&middot;", "·"), ("&bull;", "•"), ("&mdash;", "—"), ("&ndash;", "–"), ("&hellip;", "…"), ("&times;", "×"), ("&larr;", "←"), ("&rarr;", "→"), ("&amp;", "&")] {
         out = out.replace(from, to);
     }
     out
@@ -588,6 +588,9 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             let value = value || matches!(out.last().map(|t| &t.tok), Some(Tok::Word(w)) if !RESERVED.contains(&&**w));
             if p == "/" && !value {
                 return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
+            }
+            if let (true, Some(In::Braces(_, line))) = (rest.starts_with("</"), inside.last()) {
+                return Err((*line, "a { is missing its } before the next tag".into()));
             }
             i += p.len();
             if p == "<" && !value {

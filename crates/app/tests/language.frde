@@ -1293,7 +1293,7 @@ fn tags() {
     is("<row gap={8} fill='card' scroll><text bold>Hi</text><icon name=\"sun\"/></row>",
         json!({"type": "row", "gap": 8, "fill": "card", "scroll": true, "children": [{"type": "text", "bold": true, "text": "Hi"}, {"type": "icon", "name": "sun"}]}));
     // Words and values are one text, and only what lines up the code is left out.
-    is("const n = 3; out = <text>\n  You have {n} {n > 1 ? 'mails' : 'mail'},\n  {false && 'never'}and {[1, 2]} more &amp; &lt;b&gt;\n</text>", json!({"type": "text", "text": "You have 3 mails,and 12 more & <b>"}));
+    is("const n = 3; out = <text>\n  You have {n} {n > 1 ? 'mails' : 'mail'},\n  {false && 'never'}and {[1, 2]} more &amp; &lt;b&gt; &middot;\n</text>", json!({"type": "text", "text": "You have 3 mails,and 12 more & <b> ·"}));
     is("<text>Read <text bold color=\"accent\">this</text> first</text>", json!({"type": "text", "spans": ["Read ", {"bold": true, "color": "accent", "text": "this"}, " first"]}));
     is("[<heading>A</heading>, <button primary>Go {1}</button>, <heading text=\"B\"/>]", json!([{"type": "heading", "text": "A"}, {"type": "button", "primary": true, "label": "Go 1"}, {"type": "heading", "text": "B"}]));
     is("<box>{[1, 2].map(i => <badge>{i}</badge>)}{/* nothing */}{} {null}</box>", json!({"type": "box", "children": [[{"type": "badge", "text": "1"}, {"type": "badge", "text": "2"}]]}));
@@ -1308,17 +1308,31 @@ fn tags() {
     for (code, why) in [
         ("out = <row>\n<text>a</row>", "</row> comes before the </text> of line 5"),
         ("out = <row>", "<row> is missing its </row>"),
-        ("out = <row", "<row is missing its >"),
+        ("out = <row", "unexpected ( in <row>"),
+        ("out = <row gap={1", "a { is missing its }"),
         ("out = <row gap=8/>", "write gap=\"text\" or gap={value}"),
         ("out = <row>{1</row>", "a { is missing its }"),
         ("out = <divider/>\n<divider/>", "several components side by side"),
-        ("out = <button><icon name=\"x\"/></button>", "<button> can only have text"),
         ("out = <Nope/>", "Nope"),
         ("const a = []; a.push(a); out = <text>{a}</text>", "too deeply"),
     ] {
         fails(code, why);
     }
     fails(&format!("out = {}{}", "<box>".repeat(3000), "</box>".repeat(3000)), "nested too deeply");
+}
+
+/// What people put in a text or a button in JSX: more than words.
+#[test]
+fn more_than_words_in_a_text() {
+    is("<text>a<br/>b</text>", json!({"type": "text", "spans": ["a", "\n", "b"]}));
+    let same = |code: &str, tree: Value| {
+        let (app, _) = App::start(code, &Value::Null, &Nothing).expect(code);
+        assert_eq!(app.view(&Nothing).expect(code), fos_json::from_value::<Node>(tree).unwrap(), "{code}");
+    };
+    same("<button primary action={{do: 'view.close'}}> <icon name=\"x\"/> Close </button>", json!({"type": "row", "gap": 8, "pad": [8, 16], "radius": 12, "justify": "center", "width": "fit",
+        "fill": "accent", "action": {"do": "view.close"}, "children": [{"type": "icon", "name": "x"}, {"type": "text", "text": "Close", "bold": true}]}));
+    same("<text size={13} color=\"muted\" pad={4}><icon name=\"sun\"/>Warm <text color=\"good\">now</text></text>", json!({"type": "row", "gap": 8, "pad": 4, "children": [
+        {"type": "icon", "name": "sun", "color": "muted"}, {"type": "text", "text": "Warm", "size": 13, "color": "muted"}, {"type": "text", "text": "now", "size": 13, "color": "good"}]}));
 }
 
 /// Code that is only tags is a screen.

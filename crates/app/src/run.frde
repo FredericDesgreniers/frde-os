@@ -1268,8 +1268,27 @@ impl<'h> Machine<'h> {
         } else if let [Value::Str(_)] = out[..] {
             self.set_prop(o, words.into(), out.remove(0))?;
         } else if !out.is_empty() {
-            if &*e.name != "text" {
-                return self.throw(&format!("<{}> can only have text in it: use a <box> with an action or a fill for more", e.name));
+            // Only what is a text itself is a part of a longer one. Anything else goes beside it.
+            let mut spans = &*e.name == "text";
+            for v in &mut out {
+                let Value::Object(i) = v else { continue };
+                let i = *i;
+                if matches!(self.prop(i, "type")?, Some(Value::Str(t)) if &*t == "br") {
+                    *v = Value::Str("\n".into());
+                } else {
+                    spans &= matches!(self.prop(i, "type")?, Some(Value::Str(t)) if &*t == "text") && matches!(self.prop(i, "text")?, Some(Value::Str(_)));
+                }
+            }
+            if !spans {
+                for v in &mut out {
+                    if let Value::Str(s) = v {
+                        *v = Value::Str(s.trim().into());
+                    }
+                }
+                out.retain(|v| !matches!(v, Value::Str(s) if s.is_empty()));
+                let inside = self.array(out)?;
+                self.set_prop(o, "children".into(), inside)?;
+                return Ok(made);
             }
             for v in &mut out {
                 if let Value::Object(i) = v {

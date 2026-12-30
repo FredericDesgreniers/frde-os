@@ -198,8 +198,8 @@ fn none(lines: &i32) -> bool {
     *lines == 0
 }
 
-/// Two shorter ways to write a box: by the name of its flow, and as the look of a
-/// single text or icon, which then has a box around it.
+/// Three shorter ways to write a box: by the name of its flow, as the look of a
+/// single text or icon, which then has a box around it, and as a text or button with more than words in it.
 fn in_full(mut v: Value) -> Value {
     let Some(o) = v.as_object_mut() else { return v };
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
@@ -208,6 +208,7 @@ fn in_full(mut v: Value) -> Value {
     match kind.as_str() {
         "grid" | "wrap" | "layers" => {}
         "row" | "column" if !plain => {}
+        "text" | "heading" | "button" if o.contains_key("children") => return beside(&kind, core::mem::take(o)),
         "text" | "icon" if LOOK.iter().any(|k| o.contains_key(k)) => {
             let mut around = fos_json::Map::new();
             around.insert("type".into(), "box".into());
@@ -231,6 +232,42 @@ fn in_full(mut v: Value) -> Value {
     o.insert("type".into(), "box".into());
     o.insert("flow".into(), kind.into());
     v
+}
+/// A row of what is in a text or button, such as an icon and words. How words look goes to each text in it.
+fn beside(kind: &str, mut o: fos_json::Map) -> Value {
+    let mut look: Vec<(&str, Value)> = ["size", "bold", "mono", "strike", "color", "lines"].iter().filter_map(|k| Some((*k, o.remove(*k)?))).collect();
+    let mut set = |k: &str, v: Value| {
+        if !o.contains_key(k) {
+            o.insert(k.into(), v);
+        }
+    };
+    set("gap", 8.into());
+    match kind {
+        "heading" => look.push(("size", 20.into())),
+        "button" => {
+            look.push(("bold", true.into()));
+            set("pad", alloc::vec![Value::from(8), 16.into()].into());
+            set("radius", crate::layout::CONTROL_RADIUS.into());
+            set("justify", "center".into());
+            set("width", "fit".into());
+            let primary = o.remove("primary") == Some(true.into());
+            if !o.contains_key("fill") {
+                o.insert("fill".into(), if primary { "accent" } else { "control" }.into());
+            }
+        }
+        _ => {}
+    }
+    for c in o.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        let is = c.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+        for (k, v) in &look {
+            if !c.contains_key(*k) && (is == "text" || is == "icon" && *k == "color") {
+                c.insert((*k).into(), v.clone());
+            }
+        }
+    }
+    o.insert("type".into(), "box".into());
+    o.insert("flow".into(), "row".into());
+    Value::Object(o)
 }
 /// What only a box has, but a text or an icon is often given.
 const LOOK: [&str; 7] = ["pad", "fill", "border", "radius", "action", "label", "ratio"];
