@@ -35,12 +35,23 @@ pub struct Build {
     pub cur: B,
     args: Tys,
     pub at: Span,
+    pub heard: said::Heard,
 }
 impl Build {
     fn new(args: Tys, at: Span) -> Build {
-        let mut b = Build { f: Func::new(), cur: 0, args, at };
+        let mut b = Build { f: Func::new(), cur: 0, args, at, heard: said::Heard::default() };
         b.block();
         b
+    }
+
+    fn done(self) -> Lowered {
+        Lowered { f: self.f, heard: self.heard }
+    }
+    /// What a constant is. What was done to know that counts as if it was done here.
+    fn value(&mut self, i: Inst) -> Option<&'static Blob> {
+        let v = crate::run::value(i, self.at)?;
+        self.heard.with(&v.heard);
+        Some(&v.blob)
     }
 
     // ---- Small steps ----
@@ -304,7 +315,7 @@ impl Build {
             }
             Kind::Fn(abi, all, _) => {
                 if abi.abi != Abi::Own {
-                    said::foreign(all, ret);
+                    self.heard.foreign(all, ret);
                 }
                 let p = match (k, me) {
                     (Fns::Once, Vl::One(p)) => p,
@@ -395,7 +406,7 @@ impl Build {
             Reach::Inst(i) => self.call_inst(i, vals, ret, dest),
             Reach::Foreign(f) => {
                 let it = func(f);
-                said::foreign(&tys, ret);
+                self.heard.foreign(&tys, ret);
                 let name = ast::attr(it.ast.attrs, kw::link_name).and_then(|a| a.toks.iter().find(|t| t.sym != kw::Empty && t.sym.str() != "=")).map_or(it.name.sym, |t| t.sym);
                 self.call(Callee::Global(crate::whole::named(name)), vals, ret, dest, it.abi, never)
             }
@@ -1136,8 +1147,16 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
     }
 }
 
-static LOWERED: Memo<Inst, &'static Func> = Memo::new();
+/// The steps of a function, and what others have to know of what it does.
+pub struct Lowered {
+    pub f: Func,
+    pub heard: said::Heard,
+}
+static LOWERED: Memo<Inst, &'static Lowered> = Memo::new();
 pub fn lowered(i: Inst) -> &'static Func {
+    &lowered_with(i).f
+}
+pub fn lowered_with(i: Inst) -> &'static Lowered {
     LOWERED.get(&i).unwrap_or_else(|| {
         let was = NOW.replace(Some(i));
         let f = LOWERED.put(i, keep(lower(i)));
@@ -1145,7 +1164,7 @@ pub fn lowered(i: Inst) -> &'static Func {
         f
     })
 }
-fn lower(i: Inst) -> Func {
+fn lower(i: Inst) -> Lowered {
     let (params, ret) = sig_of(i);
     let args = match i {
         Inst::Fn(_, a) | Inst::Closure(_, a) | Inst::Plain(_, a) | Inst::Make(_, _, a) | Inst::Const(_, a) | Inst::Kept(_, a) => a,
@@ -1157,7 +1176,7 @@ fn lower(i: Inst) -> Func {
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
         if b.f.abi != Abi::Own || crate::whole::exported(f).is_some() {
-            said::foreign(&params, ret);
+            b.heard.foreign(&params, ret);
         }
     }
     b.f.rets = match l.shape {
@@ -1193,7 +1212,7 @@ fn lower(i: Inst) -> Func {
             }
             let Some(body) = fn_body(f) else {
                 error(it.name.span, format!("`{}` has no body", inst_name(i)));
-                return b.f;
+                return b.done();
             };
             b.body(body, vals, to, l);
         }
@@ -1264,7 +1283,7 @@ fn lower(i: Inst) -> Func {
             b.give(v);
         }
     }
-    b.f
+    b.done()
 }
 impl Build {
     fn give(&mut self, v: Vl) {
@@ -1550,7 +1569,7 @@ impl Build {
                     continue;
                 }
                 Pj::Field(i) => {
-                    said::overlaps(pl.ty);
+                    self.heard.overlaps(pl.ty);
                     let l = layout(pl.ty);
                     let o = l.at[variant as usize][i as usize];
                     let how = tail(ty);
@@ -1665,14 +1684,14 @@ impl Build {
                         return Vl::No;
                     }
                 };
-                match crate::run::value(i, self.at) {
+                match self.value(i) {
                     Some(b) => self.from_blob(b, l),
                     None => self.nothing(l),
                 }
             }
             Con::Kept(b) => {
                 let i = Inst::Kept(BodyRef(b), self.args);
-                match crate::run::value(i, self.at) {
+                match self.value(i) {
                     Some(b) => {
                         let g = data(b.clone());
                         let v = self.global(g);
@@ -1687,7 +1706,8 @@ impl Build {
             }
             Con::Static(s) => {
                 let g = if konst(s).foreign {
-                    said::foreign(&[], self.ty(const_ty(s)));
+                    let t = self.ty(const_ty(s));
+                    self.heard.foreign(&[], t);
                     Global::Foreign(konst(s).name.sym)
                 } else {
                     Global::Static(s)
@@ -1732,7 +1752,7 @@ impl Build {
                         let Vl::One(p) = self.val(vars, v, false) else { unreachable!() };
                         let Kind::Fn(abi, all, r) = *self.ty(*t) else { unreachable!() };
                         if abi.abi != Abi::Own {
-                            said::foreign(all, ret);
+                            self.heard.foreign(all, ret);
                         }
                         self.call(Callee::Ptr(p), &vals, ret, dest, abi.abi, r.is_never())
                     }
@@ -1798,13 +1818,15 @@ impl Build {
             Rv::Use(v) => self.val(vars, v, false),
             Rv::Ref(_, q) | Rv::Raw(_, q) => {
                 if !matches!(rv, Rv::Ref(false, _)) {
-                    said::open(self.field_at(vars, *q));
+                    let o = self.field_at(vars, *q);
+                    self.heard.open(o);
                 }
                 // From a raw address of one part, others can go on to the parts next to it.
                 if let Rv::Raw(..) = rv {
                     let whole = q.path.iter().rposition(|l| l.0 == Pj::Deref);
                     if q.path[whole.map_or(0, |n| n + 1)..].iter().any(|l| matches!(l.0, Pj::Field(_))) {
-                        said::leaves(whole.map_or(vars.at[q.local as usize].1, |n| self.ty(q.path[n].1)), self.at);
+                        let t = whole.map_or(vars.at[q.local as usize].1, |n| self.ty(q.path[n].1));
+                        self.heard.leaves(t, self.at);
                     }
                 }
                 let q = self.place(vars, *q);
@@ -1852,17 +1874,17 @@ impl Build {
                 let (from, to) = (self.ty(*from), self.ty(*to));
                 match (&*from, &*to) {
                     _ if from == to || from.is_never() => {}
-                    (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => said::looks_like(*a, *b, self.at),
-                    (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => said::leaves(*a, self.at),
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => self.heard.looks_like(*a, *b, self.at),
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => self.heard.leaves(*a, self.at),
                     (Kind::Fn(..) | Kind::FnDef(..) | Kind::Closure(..), _) => {
-                        said::leaves(from, self.at);
+                        self.heard.leaves(from, self.at);
                         if let Kind::Ptr(_, b) = *to {
-                            said::is_a(b, self.at);
+                            self.heard.is_a(b, self.at);
                         }
                     }
                     (Kind::Int(_), Kind::Ptr(_, b)) => match v {
-                        Vl::One(x) if let Some(n) = self.f.as_int(x) => said::is_at(*b, n, self.at),
-                        _ => said::is_a(*b, self.at),
+                        Vl::One(x) if let Some(n) = self.f.as_int(x) => self.heard.is_at(*b, n, self.at),
+                        _ => self.heard.is_a(*b, self.at),
                     },
                     (Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Adt(..), Kind::Int(_) | Kind::Float(_) | Kind::Char) => {}
                     _ => unreachable!("{from} as {to}"),
@@ -1872,7 +1894,7 @@ impl Build {
             Rv::Unsize(v, from, to) => {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
-                said::loses_size(from, to);
+                self.heard.loses_size(from, to);
                 let (at, old) = match v {
                     Vl::One(x) => (x, None),
                     Vl::Two(x, m) => (x, Some(m)),

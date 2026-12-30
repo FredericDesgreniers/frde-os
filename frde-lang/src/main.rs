@@ -188,6 +188,10 @@ fn run() {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     stop_if_failed();
+    let said = whole::known(&all);
+    if clock.1 {
+        clock.lap("said");
+    }
     // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
     let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     let kept = keep::Kept::new(std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from), &what);
@@ -199,7 +203,7 @@ fn run() {
         clock.lap(&format!("optimise {}", whole::sorts(&left)));
     }
     let asked = whole::asked(&all, &proven);
-    let left = whole::narrow(&left, &roots, &asked, &kept);
+    let left = whole::narrow(&left, &roots, &asked, &said, &kept);
     whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {

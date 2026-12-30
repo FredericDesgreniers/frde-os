@@ -1,6 +1,6 @@
 //! Runs code while compiling, to know what constants are. It works on real memory of its own,
 //! and refuses to touch any other. What comes out is written down as bytes and links.
-use crate::{globals::*, infer::CLOSURES, ir::*, layout::*, lower, mono::*, ty::*, util::*};
+use crate::{globals::*, infer::CLOSURES, ir::*, layout::*, lower, mono::*, said, ty::*, util::*};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -85,9 +85,14 @@ thread_local! {
     static BUSY: RefCell<Vec<Inst>> = const { RefCell::new(vec![]) };
     static STACK_AT: Cell<usize> = const { Cell::new(0) };
 }
-static VALUES: Memo<Inst, Option<&'static Blob>> = Memo::new();
+/// What a constant is, and what others have to know of what ran for it.
+pub struct Value {
+    pub blob: Blob,
+    pub heard: said::Heard,
+}
+static VALUES: Memo<Inst, Option<&'static Value>> = Memo::new();
 /// What a constant is.
-pub fn value(i: Inst, at: Span) -> Option<&'static Blob> {
+pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     if let Some(v) = VALUES.get(&i) {
         return v;
     }
@@ -96,21 +101,21 @@ pub fn value(i: Inst, at: Span) -> Option<&'static Blob> {
         return None;
     }
     BUSY.with(|b| b.borrow_mut().push(i));
-    let f = lower::lowered(i);
+    let f = lower::lowered_with(i);
     let v = if failed() { None } else {
         let (_, t) = lower::sig_of(i);
-        run(f, t, at).map(|b| &*keep(b))
+        run(f, t, at).map(|v| &*keep(v))
     };
     BUSY.with(|b| b.borrow_mut().pop());
     VALUES.put(i, v)
 }
-fn run(f: &'static Func, t: Ty, at: Span) -> Option<Blob> {
+fn run(f: &'static lower::Lowered, t: Ty, at: Span) -> Option<Value> {
     let l = layout(t);
-    let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0 };
+    let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0, heard: f.heard.clone(), called: Set::default() };
     let to = take(l.size as usize, l.align as usize);
     m.objects.insert(to, (l.size as usize, l.align as u32));
     let args: Vec<i64> = if l.shape == Shape_::Memory { vec![to as i64] } else { vec![] };
-    let r = match m.call(f, &args, true) {
+    let r = match m.call(&f.f, &args, true) {
         Ok(r) => r,
         Err(why) => {
             error(m.at, why);
@@ -134,7 +139,7 @@ fn run(f: &'static Func, t: Ty, at: Span) -> Option<Blob> {
         error(at, why);
         return None;
     }
-    Some(b)
+    Some(Value { blob: b, heard: m.heard })
 }
 
 unsafe fn write(at: usize, t: T, v: i64) {
@@ -154,6 +159,8 @@ struct Machine {
     stack: usize,
     second: i64,
     end: usize,
+    heard: said::Heard,
+    called: Set<Inst>,
 }
 type Out<X> = Result<X, String>;
 impl Machine {
@@ -246,7 +253,7 @@ impl Machine {
                 Op::Int(n) => n,
                 Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Fence => 0,
                 Op::Note(o, v) => {
-                    crate::said::ran(o, r(v), f.t(v));
+                    self.heard.ran(o, r(v), f.t(v));
                     0
                 }
                 Op::Bin(b, x, y) => crate::ir::bin(b, r(x), r(y), t).ok_or("this divides by zero")?,
@@ -332,11 +339,14 @@ impl Machine {
                         Callee::Ptr(p) => named(r(p) as usize).ok_or("this calls something that isn't there")?.0,
                     };
                     let Global::Code(i) = get(g) else { return Err("a constant can't use what is written elsewhere".into()) };
-                    let to = lower::lowered(i);
+                    let to = lower::lowered_with(i);
+                    if self.called.insert(i) {
+                        self.heard.with(&to.heard);
+                    }
                     if failed() {
                         return Err(format!("`{}` has a mistake", inst_name(i)));
                     }
-                    let got = self.call(to, &args, false)?;
+                    let got = self.call(&to.f, &args, false)?;
                     self.second = got[1];
                     got[0]
                 }
