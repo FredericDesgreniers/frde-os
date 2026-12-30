@@ -532,11 +532,11 @@ fn goes_back_in_time(m: &mut Machine) {
     m.kill();
     boot(m);
     m.type_line("/write secret hunter2");
-    m.expect("wrote secret");
-    thread::sleep(Duration::from_secs(4));
+    let line = m.expect("wrote secret");
+    let secret = line.split_whitespace().skip_while(|w| *w != "EV").nth(1).expect("each event has its number");
     m.type_line("/write todo second try");
     m.expect("wrote todo (10 B)");
-    m.type_line("go back in time");
+    m.type_line(&format!("go back to event {secret}"));
     m.expect("everything went back to event");
     m.kill();
     boot(m);
