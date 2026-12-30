@@ -1,21 +1,25 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::Page, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Page}, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past, Runtime};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
     collections::VecDeque,
     fs,
+    io::Write,
     os::unix::{fs::FileExt, net::UnixDatagram},
     panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::Command,
-    sync::atomic::Ordering::SeqCst,
+    process::{Command, Stdio},
+    sync::{atomic::Ordering::SeqCst, OnceLock},
     thread,
     time::{Duration, Instant},
 };
 
 pub type Case = (&'static str, fn(&mut Machine));
+/// The only one that also depends on the web page.
+const APPROVALS: &str = "approvals";
+static PAGE: OnceLock<Page> = OnceLock::new();
 pub const CASES: &[Case] = &[
     ("agent", agent_builds_a_view),
     ("app", app_runs_without_the_model),
@@ -35,6 +39,7 @@ pub const CASES: &[Case] = &[
     ("sharp", a_sharp_screen_is_drawn_sharp),
     ("texts", knows_where_its_texts_are),
     ("elsewhere", a_browser_shows_the_machine),
+    (APPROVALS, someone_approves_in_a_browser),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
     ("busy", input_waits_for_the_processor),
@@ -56,14 +61,17 @@ pub fn run(only: &[String], landing: bool) {
     fs::copy(vm::build(None, false), &efi).unwrap();
     no_large_registers(&efi);
     fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true, false).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
+    let page = PAGE.get_or_init(|| site::linked().unwrap_or_else(|e| panic!("{e}")));
     drop(build);
     // First, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared();
-    let hash = hash_with(&[&efi, &tested()], &(ours() + &vm::machine()));
+    let system = hash_with(&[&efi, &tested()], &(ours() + &vm::machine()));
+    let with_page = system.clone() + &page.version;
+    let hash = |name: &str| if name == APPROVALS { &with_page } else { &system };
     let wanted = |name: &str| match only {
-        [] => !passed.has(&format!("e2e-{name}"), &hash),
+        [] => !passed.has(&format!("e2e-{name}"), hash(name)),
         some => some.iter().any(|o| name.starts_with(o.as_str())),
     };
     let cases: Vec<Case> = CASES.iter().filter(|c| wanted(c.0)).copied().collect();
@@ -73,14 +81,14 @@ pub fn run(only: &[String], landing: bool) {
     let all = each(&cases, PARALLEL, Some(&turn), |(name, case)| {
         let dir = vm::root().join("run/e2e").join(name);
         let _ = fs::remove_dir_all(&dir);
-        passed.remove(&format!("e2e-{name}"), &hash);
+        passed.remove(&format!("e2e-{name}"), hash(name));
         let mut m = Machine::create(dir, &efi, DISK_BYTES);
         let t = Instant::now();
         let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();
         println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
         // `internet` also depends on the sites of others.
         if ok && *name != "internet" {
-            passed.add(&format!("e2e-{name}"), &hash);
+            passed.add(&format!("e2e-{name}"), hash(name));
         }
         ok
     });
@@ -727,6 +735,21 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
     m.expect_after(from, "READY");
     let mut e = Elsewhere::new(port, &path);
     assert!(e.until("everything again", |s| ["here", "there"].iter().all(|f| s.files.contains_key(*f))));
+}
+
+/// The page, the sheet, the keys and the signatures are all real. Only the finger isn't.
+fn someone_approves_in_a_browser(m: &mut Machine) {
+    m.share_memory = true;
+    boot_online(m);
+    let address = viewer::start(m, PAGE.get().unwrap().clone(), Some(0)).unwrap();
+    let out = Command::new("node").args(["--input-type=module", "-", &address]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut out = out.expect("node");
+    out.stdin.take().unwrap().write_all(include_bytes!("approvals.mjs")).unwrap();
+    let out = out.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    m.expect("passkey Phone added");
+    m.expect("the person approved a request");
+    m.expect("passkey Laptop added");
 }
 
 /// The keys for editing and a drag, as a real keyboard and mouse send them.

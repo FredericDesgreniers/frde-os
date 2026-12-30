@@ -162,11 +162,12 @@ publishes `main`, and needs the right to push to the website.
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - `./os check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
-  drawing in `worker.js` has an automatic test. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+  drawing in `worker.js` and the sheet for approvals have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
 - The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`). The programs that run on a
   real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./os check`, which compares them with the pixels
   (`crates/web/tests/draws.mjs`). It takes about 10 seconds, only when one of them changed, and needs `google-chrome`, or another one that `CHROME` names.
   Chrome does there what a graphics processor would, so what only goes wrong on a certain one isn't found.
+- The e2e case `approvals` opens the page in that Chrome too. It adds passkeys and approves with one, on a device that Chrome plays.
 
 ## Test it
 

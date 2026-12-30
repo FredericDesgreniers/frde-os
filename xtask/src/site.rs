@@ -15,6 +15,7 @@ fn run(dir: &Path, c: &mut Command) -> Res<()> {
 }
 
 /// What a browser gets to show a machine on this computer.
+#[derive(Clone)]
 pub struct Page {
     pub html: String,
     pub worker: String,
