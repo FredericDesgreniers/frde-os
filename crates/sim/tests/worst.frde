@@ -397,6 +397,15 @@ fn shapes_only_take_so_much_work() {
 /// Files that say they are as large as may be, on a page that is full of them, on the sharpest screen.
 #[test]
 fn pictures_only_take_so_much_memory() {
+    pictures_take(None);
+}
+/// The one that would take the most, for the rule in `rules.toml`.
+#[test]
+fn an_enormous_picture_only_takes_so_much_memory() {
+    pictures_take(Some((0, 1)));
+}
+/// With `only`, that view with that file.
+fn pictures_take(only: Option<(usize, usize)>) {
     let _alone = alone();
     let before = MACHINE.live.load(Relaxed);
     MACHINE.peak.store(0, Relaxed);
@@ -433,7 +442,7 @@ fn pictures_only_take_so_much_memory() {
         let files = if i == 1 { &files[4..] } else { &files[..] };
         let node: Node = fos_json::from_value(view.clone()).unwrap();
         node.validate(&mut |_| Ok(())).unwrap();
-        for (j, file) in files.iter().enumerate() {
+        for (j, file) in files.iter().enumerate().filter(|(j, _)| only.is_none_or(|o| o == (i, *j))) {
             let mut fonts = Fonts::new();
             let mut px = vec![0u32; 2 * 1900 * 2 * 1000];
             let mut asked = 0;

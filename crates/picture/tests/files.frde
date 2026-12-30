@@ -105,6 +105,8 @@ fn enormous_ones_are_refused() {
         assert!(Kind::of(&file).is_some());
         Picture::read(&file, (10, 10))
     };
+    // Too long, but not so large that finding out what happens without that takes long.
+    assert!(change("plain.gif", 6, &[0xff, 0xff, 0, 1]).is_err());
     assert!(change("rgb8.png", 16, &[0, 0, 0x7f, 0xff, 0, 0, 0x7f, 0xff]).is_err());
     assert!(change("rgb8.png", 16, &[0xff; 8]).is_err());
     assert!(change("rgb8-woven.png", 16, &[0, 0, 0x20, 0, 0, 0, 0x20, 0]).is_err());

@@ -2,6 +2,9 @@
 # that guards it. `./os check` puts `without` in the place of `code`, one rule
 # at a time, and fails unless the test notices. `./os rules` does only that.
 #
+# The test runs once more for each rule that it guards. So choose a quick one, and
+# if it tries much else too, make a small one of the part that notices.
+#
 # When a review finds a rule that no test guards, add it here with its test. When
 # the code changes, change it here too. Removing a rule is the owner's decision.
 #
@@ -133,7 +136,7 @@ rule = "Nothing counts as erased while one mirror may still have an old state"
 file = "crates/harness/src/archive.frde"
 code = "log.one_sided()"
 without = "false"
-test = "crates/sim/tests/history.frde erased_for_good_live_a"
+test = "crates/sim/tests/history.frde erased_for_good_live_few"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
@@ -147,7 +150,7 @@ rule = "A block of the live area is mended, or it still counts as wrong"
 file = "crates/log/src/lib.frde"
 code = "!repair(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default())"
 without = "false"
-test = "crates/sim/tests/history.frde erased_for_good_live_a"
+test = "crates/sim/tests/history.frde erased_for_good_live_few"
 
 [[rule]]
 rule = "A new record that reaches only one mirror is noted, because the other can have an older one"
@@ -161,7 +164,7 @@ rule = "A block of the live area that can't be repaired isn't forgotten when the
 file = "crates/log/src/lib.frde"
 code = "a == area && !same"
 without = "{ let _ = (a, area, same); false }"
-test = "crates/sim/tests/history.frde erased_for_good_live_a"
+test = "crates/sim/tests/history.frde erased_for_good_live_few"
 
 [[rule]]
 rule = "Both mirrors have the start of a gap in history when something is erased"
@@ -363,14 +366,14 @@ rule = "A turn remembers what was erased while the model was asked"
 file = "crates/harness/src/state.frde"
 code = 'remember(&mut self.forgot, path);'
 without = ''
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "What comes after an erase doesn't quote the file, also for a turn that was stopped"
 file = "crates/harness/src/runtime.frde"
 code = 'self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.stale(&of))'
 without = 'false'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "Code that names an erased file may quote it, also if it never gets to it"
@@ -384,7 +387,7 @@ rule = "A name that was erased since the model was asked is still a name"
 file = "crates/harness/src/tools.frde"
 code = 'self.forgot.contains(n)'
 without = 'false'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "A name with a quote in it is found in code too"
@@ -552,7 +555,7 @@ rule = "What an agent's code says may be from any file that it has seen"
 file = "crates/harness/src/runtime.frde"
 code = 'self.state.turns.get(&turn).filter(|_| !plain)'
 without = 'None::<&crate::Turn>'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "A turn remembers which files were deleted while it runs"
@@ -622,7 +625,7 @@ rule = "Looking for words may say what an erased file held"
 file = "crates/harness/src/tools.frde"
 code = 'looks && !within'
 without = '{ let _ = (looks, within); false }'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "What an agent hears of a request that was dropped may repeat what that was made from"
@@ -640,14 +643,14 @@ code = '''
 self.quoted.clear();
         self.quoted.list(&effect.of);'''
 without = 'self.quoted.clear();'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "An answer that may repeat a file isn't in what an app was given"
 file = "crates/harness/src/runtime.frde"
 code = '(!effect.of.is_empty()).then(|| Input::Event(event.clone()))'
 without = 'None'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "What the model's service says is cleaned if a file was erased meanwhile"
@@ -668,7 +671,7 @@ rule = "A turn that stopped itself gives no more commands"
 file = "crates/harness/src/runtime.frde"
 code = '!self.state.turns.contains_key(&turn)'
 without = 'false'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "Code that looks for a file that is gone may quote it"
@@ -682,14 +685,14 @@ rule = "An answer that comes after an erase isn't told"
 file = "crates/harness/src/runtime.frde"
 code = 'forget_answer(&mut result);'
 without = '_ = &mut result;'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "An erased file leaves the answers in the log that may repeat it"
 file = "crates/harness/src/archive.frde"
 code = 'forget_answer(result)'
 without = '{ let _ = result; false }'
-test = "crates/sim/tests/tools.frde what_arrives_after_an_erase_brings_nothing_back"
+test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "A refused command of a script may quote any file"
@@ -748,7 +751,7 @@ rule = "An answer that never came is no reason to send again"
 file = "crates/harness/src/runtime.frde"
 code = "k.repeatable()"
 without = "{ let _ = k; true }"
-test = "crates/sim/tests/world_chaos.frde chaos_a"
+test = "crates/sim/tests/world_chaos.frde chaos_few"
 
 [[rule]]
 rule = "A sign-in only goes to the sites of its account"
@@ -885,14 +888,14 @@ rule = "Everything built in pays for the long texts it's given"
 file = "crates/app/src/lib_calls.frde"
 code = "if let Value::Str(s) = v { s.len() / 16 } else { 0 }"
 without = "{ let _ = v; 0 }"
-test = "crates/app/tests/language.frde nothing_runs_away"
+test = "crates/app/tests/language.frde built_ins_are_paid_for_long_texts"
 
 [[rule]]
 rule = "A text never grows larger than one may be"
 file = "crates/app/src/run.frde"
 code = "self.0.len() + s.len() > MAX_STR"
 without = "false"
-test = "crates/app/tests/language.frde nothing_runs_away"
+test = "crates/app/tests/language.frde a_text_has_a_largest_size"
 
 [[rule]]
 rule = "Reading a number from a text pays for how long the text is"
@@ -1449,7 +1452,7 @@ rule = "Of several with the same name, none is taken for the one that had the fo
 file = "crates/shell/src/thing.frde"
 code = "then_named.len() == 1 && now_named.len() == 1"
 without = "!now_named.is_empty()"
-test = "crates/sim/tests/screen.frde enter_never_presses_another_one"
+test = "crates/sim/tests/screen.frde enter_presses_no_other_with_the_same_name"
 
 [[rule]]
 rule = "An icon that changed beside a button counts as a change of the page"
@@ -1979,7 +1982,7 @@ rule = "No more is kept of a picture than a screen can show"
 file = "crates/picture/src/lib.frde"
 code = "w as i64 * h as i64 > MOST_KEPT"
 without = "false"
-test = "crates/sim/tests/worst.frde pictures_only_take_so_much_memory"
+test = "crates/sim/tests/worst.frde an_enormous_picture_only_takes_so_much_memory"
 
 [[rule]]
 rule = "The website doesn't get the pictures that a visitor names"

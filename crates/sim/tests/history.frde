@@ -665,8 +665,8 @@ enum Wrong {
 }
 
 /// Everything that can go wrong with a disk, together and at any moment while a file is
-/// erased. Once the system says that it's gone, no block on the disk has any of it.
-fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
+/// erased. Once the system says that it's gone, no block on the disk has any of it. It tries one of `every` so many places.
+fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
     let mut rng = Rng::new(1);
     // A state of three parts, and the file is in the last two.
     let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
@@ -717,7 +717,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     if goes_wrong == Wrong::Cut {
         // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
         // are dangerous, so it's all of them.
-        for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(4) {
+        for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(every) {
             let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
             rt.device().crash_in = Some(cut);
             assert!(!erase(&mut rt));
@@ -727,7 +727,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
             check(disk, &format!("cut {cut}, damage at {at}"));
         }
         // The beginning of any record, in both mirrors.
-        for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(4) {
+        for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(every) {
             let mut disk = disk.clone();
             (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
             check(disk, &format!("no beginning at {pos}"));
@@ -737,7 +737,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
         // Blocks that fail for as long as that takes, and then work again. Either the system
         // doesn't say that the file is gone, or it is. It never stops because of that.
         let starts = places.iter().flat_map(|at| [*at as u64, *at as u64 + 1]);
-        for (n, at) in starts.enumerate().skip(part as usize).step_by(4) {
+        for (n, at) in starts.enumerate().skip(part as usize).step_by(every) {
             for cut in [None, Some(ops * 2 / 5)] {
                 let mut disk = disk.clone();
                 disk.broken = vec![at, places[(n + 3) % places.len()] as u64];
@@ -757,7 +757,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     if goes_wrong == Wrong::Live {
         // A few writes fail, or one block still can't be written when the machine starts again.
         let ring = history::blocks(8192).unwrap().start as usize;
-        for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(4) {
+        for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(every) {
             // Only one write fails, or all of them.
             for once in [true, false] {
                 let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
@@ -860,22 +860,24 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
     println!("{cuts} cuts, {damaged} damaged");
     assert!(!all_rounds() || cuts > 5 && damaged > 10);
 }
-#[test] fn erased_for_good_cut_a() { erasing_is_for_good(Wrong::Cut, 0) }
-#[test] fn erased_for_good_cut_b() { erasing_is_for_good(Wrong::Cut, 1) }
-#[test] fn erased_for_good_cut_c() { erasing_is_for_good(Wrong::Cut, 2) }
-#[test] fn erased_for_good_cut_d() { erasing_is_for_good(Wrong::Cut, 3) }
-#[test] fn erased_for_good_broken_a() { erasing_is_for_good(Wrong::Broken, 0) }
-#[test] fn erased_for_good_broken_b() { erasing_is_for_good(Wrong::Broken, 1) }
-#[test] fn erased_for_good_broken_c() { erasing_is_for_good(Wrong::Broken, 2) }
-#[test] fn erased_for_good_broken_d() { erasing_is_for_good(Wrong::Broken, 3) }
-#[test] fn erased_for_good_live_a() { erasing_is_for_good(Wrong::Live, 0) }
-#[test] fn erased_for_good_live_b() { erasing_is_for_good(Wrong::Live, 1) }
-#[test] fn erased_for_good_live_c() { erasing_is_for_good(Wrong::Live, 2) }
-#[test] fn erased_for_good_live_d() { erasing_is_for_good(Wrong::Live, 3) }
-#[test] fn erased_for_good_anything_a() { erasing_is_for_good(Wrong::Anything, 0) }
-#[test] fn erased_for_good_anything_b() { erasing_is_for_good(Wrong::Anything, 1) }
-#[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2) }
-#[test] fn erased_for_good_anything_d() { erasing_is_for_good(Wrong::Anything, 3) }
+#[test] fn erased_for_good_cut_a() { erasing_is_for_good(Wrong::Cut, 0, 4) }
+#[test] fn erased_for_good_cut_b() { erasing_is_for_good(Wrong::Cut, 1, 4) }
+#[test] fn erased_for_good_cut_c() { erasing_is_for_good(Wrong::Cut, 2, 4) }
+#[test] fn erased_for_good_cut_d() { erasing_is_for_good(Wrong::Cut, 3, 4) }
+#[test] fn erased_for_good_broken_a() { erasing_is_for_good(Wrong::Broken, 0, 4) }
+#[test] fn erased_for_good_broken_b() { erasing_is_for_good(Wrong::Broken, 1, 4) }
+#[test] fn erased_for_good_broken_c() { erasing_is_for_good(Wrong::Broken, 2, 4) }
+#[test] fn erased_for_good_broken_d() { erasing_is_for_good(Wrong::Broken, 3, 4) }
+#[test] fn erased_for_good_live_a() { erasing_is_for_good(Wrong::Live, 0, 4) }
+/// A few of them, for the rules in `rules.toml`: each is tried by itself.
+#[test] fn erased_for_good_live_few() { erasing_is_for_good(Wrong::Live, 0, 24) }
+#[test] fn erased_for_good_live_b() { erasing_is_for_good(Wrong::Live, 1, 4) }
+#[test] fn erased_for_good_live_c() { erasing_is_for_good(Wrong::Live, 2, 4) }
+#[test] fn erased_for_good_live_d() { erasing_is_for_good(Wrong::Live, 3, 4) }
+#[test] fn erased_for_good_anything_a() { erasing_is_for_good(Wrong::Anything, 0, 4) }
+#[test] fn erased_for_good_anything_b() { erasing_is_for_good(Wrong::Anything, 1, 4) }
+#[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2, 4) }
+#[test] fn erased_for_good_anything_d() { erasing_is_for_good(Wrong::Anything, 3, 4) }
 
 /// While a file is erased, new records go to history, over something older that nobody
 /// needed any more. If that fails in one mirror, the older one is still there.
