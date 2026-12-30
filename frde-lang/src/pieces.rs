@@ -21,13 +21,23 @@ pub struct Pieces {
     pub all: Vec<Piece>,
     /// Which files these are of, and where the pieces of each begin.
     pub files: Vec<(&'static File, usize)>,
-    /// Those files by where they start.
+    /// Where files start, and which of those has the same in it: one can be there more than once.
     order: Vec<(u32, usize)>,
 }
 impl Pieces {
-    /// Those of `own`, and then these files.
-    pub fn with(own: &Pieces, more: Vec<&'static File>) -> Pieces {
-        Pieces::of(own.files.iter().map(|f| f.0).chain(more).collect())
+    /// Those of `own`, and then each of these files once.
+    pub fn with(own: &Pieces, more: &[&'static File]) -> Pieces {
+        let mut all: Vec<&'static File> = own.files.iter().map(|f| f.0).collect();
+        let mut there: Map<(&str, &str), usize> = Map::default();
+        let mut same = vec![];
+        for f in more {
+            let i = *there.entry((&f.path, f.text)).or_insert(all.len());
+            if i == all.len() { all.push(f) } else { same.push((f.start, i)) }
+        }
+        let mut p = Pieces::of(all);
+        p.order.extend(same);
+        p.order.sort_unstable();
+        p
     }
     fn of(files: Vec<&'static File>) -> Pieces {
         let mut bodies = BODIES.lock().unwrap().clone();
@@ -61,14 +71,15 @@ impl Pieces {
     }
     /// The piece that this is in, and how far into it.
     pub fn place(&self, s: Span) -> Option<(usize, u32)> {
-        let file = self.order[..self.order.partition_point(|f| f.0 <= s.0)].last()?.1;
+        let (start, file) = *self.order[..self.order.partition_point(|f| f.0 <= s.0)].last()?;
         let (f, from) = self.files[file];
-        if s.0 > f.start + f.text.len() as u32 + 1 {
+        let at = f.start + (s.0 - start);
+        if at > f.start + f.text.len() as u32 + 1 {
             return None;
         }
         let to = self.files.get(file + 1).map_or(self.all.len(), |f| f.1);
-        let i = from + self.all[from..to].partition_point(|p| p.at <= s.0) - 1;
-        Some((i, s.0 - self.all[i].at))
+        let i = from + self.all[from..to].partition_point(|p| p.at <= at) - 1;
+        Some((i, at - self.all[i].at))
     }
     /// A sum of each.
     pub fn sums(&self) -> Vec<u128> {

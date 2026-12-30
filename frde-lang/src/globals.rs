@@ -103,7 +103,15 @@ pub fn finish(it: Whole, c: crate::tree::Checked) {
     }
 }
 pub fn closure_body(c: u32) -> &'static mir::Body {
-    CLOSED.get(&c).expect("a closure is built with what is around it")
+    CLOSED.get(&c).unwrap_or_else(|| {
+        // It's built with what is around it, which nobody may have needed until now.
+        match crate::infer::closure(c).of {
+            Some((Whole::Fn(f), _)) => drop(fn_body(f)),
+            Some((Whole::Const(k), _)) => drop(const_body(k)),
+            None => {}
+        }
+        CLOSED.get(&c).expect("a closure is in the body that it says")
+    })
 }
 
 // ---- What a program brings along ----

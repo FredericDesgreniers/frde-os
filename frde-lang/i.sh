@@ -1,41 +1,81 @@
 #!/bin/sh
-# The compiler that made itself has to make the same one again, to the last byte.
 cd "$(dirname "$0")"; mkdir -p target/run; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
-rm -f target/run/by-itself
+rm -rf target/run/by-itself target/run/keep
 frde=$(realpath "$(which "${FRDE:-./target/frde}")"); unset FRDE_KEEP
-$frde $(./own.sh) -o target/run/by-itself && cmp target/run/by-itself target/frde || exit 1
 
-# And with what it kept from the last time, it has to make the same as without. In `tests/keep.rs`, a line that starts with
-# `//3 ` is only there from the third step on, and one that ends with `//-3` only until then. In each step some functions
-# are made again, but not all.
-o=target/run/keep; rm -rf $o; mkdir -p $o
-step() { awk -v n=$1 '{ if (match($0, /^\/\/[0-9]+ /)) { if (substr($0, 3, RLENGTH - 3) + 0 > n) next; sub(/^\/\/[0-9]+ /, "") } else if (match($0, /\/\/-[0-9]+$/) && substr($0, RSTART + 3) + 0 <= n) next; print }' tests/keep.rs; }
-last=$(grep -o '^//[0-9]* ' tests/keep.rs | tr -dc '0-9\n' | sort -n | tail -1)
-same() {
-  mkdir -p $o/$2; step $1 > $o/$2/keep.rs
-  (cd $o/$2 && $frde keep.rs -o full > full.txt 2>&1) &
-  (cd $o/$2 && FRDE_TIMES=1 FRDE_KEEP=../kept $frde keep.rs -o again > again.txt 2>&1); wait $!
-  cmp $o/$2/full $o/$2/again || { echo "keep: step $2 is another program with what was kept"; tail -3 $o/$2/again.txt; exit 1; }
-  set -- $2 $3 $(sed -n 's/.* keep: \([0-9]*\) kept, \([0-9]*\) new$/\1 \2/p' $o/$2/again.txt)
-  case $2 in all) ok=$(($3 == 0 && $4 > 0));; none) ok=$(($3 > 0 && $4 == 0));; some) ok=$(($3 > $4 && $4 > 0));; esac
-  [ "$ok" = 1 ] || { echo "keep: in step $1 $2 should be new, but $3 were kept and $4 are new"; exit 1; }
+# The compiler that made itself has to make the same one again, to the last byte.
+itself() { $frde $(./own.sh) -o target/run/by-itself && cmp target/run/by-itself target/frde; }
+
+# And with what it kept from the last time, it has to make the same as without. In these programs, a line that starts with
+# `//3 ` is only there from the third step on, and one that ends with `//-3` only until then.
+step() {
+  awk -v n=$1 '{
+    if (match($0, /^\/\/[0-9]+ /)) { if (substr($0, 3, RLENGTH - 3) + 0 > n) next; sub(/^\/\/[0-9]+ /, "") }
+    if (match($0, /\/\/-[0-9]+$/) && substr($0, RSTART + 3) + 0 <= n) next
+    print
+  }' tests/$2.rs
 }
-same 0 0 all; same 0 same none
-# One more line moves everything after it, and that alone changes no function.
-same 1 1 none
-for i in $(seq 2 $last); do same $i $i some; done
-# What was there before the last step is still kept.
-same $((last - 1)) back none
-# Something that was damaged doesn't count: in the list, in a function, or because the end is missing.
-kept=$(echo $o/kept/*); cp $kept $o/right; size=$(stat -c %s $kept)
-# It gets another last bit, so it's never what it was.
+# both keep dir [NAME=value]: makes the program in this folder in full and with what was kept.
+both() {
+  (cd $2 && env $3 $frde $1.rs -o full > full.txt 2>&1) &
+  (cd $2 && env $3 FRDE_TIMES=1 FRDE_KEEP=../kept $frde $1.rs -o again > again.txt 2>&1); wait
+}
+same() { cmp $1/full $1/again || { echo "keep: $1 is another program with what was kept"; tail -3 $1/again.txt; exit 1; }; }
+# The byte that is so far in what was kept gets another last bit, so it's never what it was.
 damage() {
   cp $o/right $kept; b=$(od -An -tu1 -j$1 -N1 $o/right)
   printf "\\$(printf %03o $((b ^ 1)))" | dd of=$kept bs=1 seek=$1 conv=notrunc 2> /dev/null
 }
-damage 100; same $last list all
-# Now there is only what is needed.
-cp $kept $o/right; size=$(stat -c %s $kept)
-for i in $(seq 0 9); do damage $((size - 1 - (size / 3) * i / 10)); same $last damaged some; done
-head -c $((size / 3 * 2)) $o/right > $kept; same $last short some
-echo "the same with what was kept"
+
+# What was made fast. In each step some functions are made again, but not all.
+fast() {
+  d=$o/$2; mkdir -p $d; step $1 keep > $d/keep.rs; both keep $d; same $d
+  set -- $2 $3 $(sed -n 's/.* keep: \([0-9]*\) kept, \([0-9]*\) new$/\1 \2/p' $d/again.txt)
+  case $2 in all) ok=$(($3 == 0 && $4 > 0));; none) ok=$(($3 > 0 && $4 == 0));; some) ok=$(($3 > $4 && $4 > 0));; esac
+  [ "$ok" = 1 ] || { echo "keep: in step $1 $2 should be new, but $3 were kept and $4 are new"; exit 1; }
+}
+all_fast() {
+  o=target/run/keep/fast; last=$(grep -o '^//[0-9]* ' tests/keep.rs | tr -dc '0-9\n' | sort -n | tail -1)
+  fast 0 0 all; fast 0 same none
+  # One more line moves everything after it, and that alone changes no function.
+  fast 1 1 none
+  for i in $(seq 2 $last); do fast $i $i some; done
+  # What was there before the last step is still kept.
+  fast $((last - 1)) back none
+  # Something that was damaged doesn't count: in the list, in a function, or because the end is missing.
+  kept=$(ls $o/kept/* | grep -v front); cp $kept $o/right
+  damage 100; fast $last list all
+  # Now there is only what is needed.
+  cp $kept $o/right; size=$(stat -c %s $kept)
+  for i in $(seq 0 9); do damage $((size - 1 - (size / 3) * i / 10)); fast $last damaged some; done
+  head -c $((size / 3 * 2)) $o/right > $kept; fast $last short some
+}
+
+# The first half. The program says what has to be kept of it in each step.
+half() {
+  d=$o/$2; mkdir -p $d; step $1 again > $d/again.rs
+  { echo "some words"; [ $1 -lt 10 ] || echo "and more"; } > $d/words.txt
+  was=$(cat $o/kept/*.front 2> /dev/null | cksum); both again $d FRDE_WORDS=$(($1 < 11 ? 1 : 11))
+  if [ $3 = wrong ]; then
+    grep -v ' ms  ' $d/again.txt | cmp - $d/full.txt && [ -s $d/full.txt ] && [ ! -e $d/full ] || { echo "keep: $d says that something else is wrong"; exit 1; }
+    return
+  fi
+  same $d; got=half; grep -q ' ms  declarations' $d/again.txt && got=anew
+  [ $got = half ] && [ "$was" != "$(cat $o/kept/*.front | cksum)" ] && got=much
+  [ $got = $3 ] || { echo "keep: $d should be $3, but it's $got"; exit 1; }
+}
+all_half() {
+  o=target/run/keep/half; mkdir -p $o; half 0 0 anew; half 0 same half
+  sed -n 's,^//= \([0-9]* [a-z]*\) .*,\1,p' tests/again.rs > $o/steps
+  while read -r last how; do half $last $last $how; done < $o/steps
+  # Damaged in who wrote it, in the list, in a function, or without its end.
+  last=$(tail -1 $o/steps | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
+  damage 5; half $last who anew; damage 60; half $last list anew
+  for i in 1 2 3; do damage $((size - size * i / 9)); half $last damaged$i half; done
+  head -c $((size * 9 / 10)) $o/right > $kept; half $last short half
+}
+
+# None of these needs another one.
+itself & a=$!; (all_fast) & b=$!; (all_half) & c=$!
+bad=0; for p in $a $b $c; do wait $p || bad=1; done
+[ $bad = 0 ] && echo "the same with what was kept"
