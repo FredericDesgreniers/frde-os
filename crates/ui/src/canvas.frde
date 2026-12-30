@@ -155,6 +155,7 @@ pub struct Fonts {
     faces: [fontdue::Font; 3],
     cache: BTreeMap<GlyphKey, Glyph>,
     advances_in_64ths: BTreeMap<(Style, char), i32>,
+    // WHY: a page asks for tens of thousands, so these are measured once and then only looked up.
     steps_between_ascii_in_64ths: Vec<(Style, Vec<i16>)>,
     icons: BTreeMap<(&'static str, i32, i32), Mask>,
     thirds_warmed: usize,

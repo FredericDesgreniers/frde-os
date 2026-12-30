@@ -93,6 +93,7 @@ impl Maps {
                 sizes.push((part.w, part.h));
             }
         }
+        // WHY: a map of another size is drawn again anyway, and its old picture has to go before any new one takes memory.
         self.sheets.retain(|n, s| self.with_a_picture.iter().position(|p| p == n).is_none_or(|i| sizes[i] == (s.w, s.h)));
         let out_of_sight = self.sheets.iter().filter(|(n, _)| !self.with_a_picture.contains(n)).map(|(_, s)| s.w as i64 * s.h as i64);
         if out_of_sight.sum::<i64>() > room || self.sheets.len() > 8 {
