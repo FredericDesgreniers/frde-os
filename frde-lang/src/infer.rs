@@ -67,8 +67,12 @@ pub struct Infer {
     /// The questions that are being answered, of those with something unknown in them.
     asking: Vec<(u32, Tys)>,
     /// The impls that were found. Each thing around an iterator asks more than once about all that is in it, so without this
-    /// a longer chain takes twice as long for each. Whether all fits that the impl asks for is looked at anyway where it's used.
+    /// a longer chain takes twice as long for each. Nobody may look at it again, so only what is sure is remembered.
     found: Map<(u32, Tys), u32>,
+    /// Whether what was found since this was last set to false rests on a question that is still open, or on a hidden type that
+    /// isn't known yet. An unknown type is part of the question, which is another one once it's known. And all is forgotten
+    /// when it's known what closures are.
+    unsure: bool,
     /// What was needed and is so, and the types of traits that were worked out. All that those need was written down too, so
     /// this is undone with it.
     done: Map<(u32, Option<Sym>, Tys), (Ty, u32)>,
@@ -138,8 +142,7 @@ impl Infer {
             return;
         }
         self.env.push(p);
-        self.found.clear();
-        self.done.clear();
+        self.forget();
         if let Pred::Trait(t, args) = p {
             for s in supers(t) {
                 self.assume(s.subst(args));
@@ -414,9 +417,19 @@ impl Infer {
         }
     }
 
+    /// Forget what was found out: something is known now that wasn't, such as what a closure holds.
+    pub fn forget(&mut self) {
+        self.found.clear();
+        self.done.clear();
+    }
+    /// This can still turn out either way.
+    fn not_yet(&mut self) -> Has {
+        self.unsure = true;
+        Has::Maybe
+    }
     pub fn has(&mut self, t: u32, args: Tys) -> Has {
         if self.depth > DEEPEST {
-            return Has::Maybe;
+            return self.not_yet();
         }
         self.depth += 1;
         // The same question can come back while it's answered, and then it would have no end.
@@ -426,18 +439,20 @@ impl Infer {
         // A type that has itself in it can be sent if all else in it can, and `auto` sees to that.
         if (open || !is_marker(t)) && self.asking.contains(&q) {
             self.depth -= 1;
-            return Has::Maybe;
+            return self.not_yet();
         }
         if let Some(i) = self.found.get(&q) {
             self.depth -= 1;
             return Has::Yes(From::Impl(*i, &[]));
         }
         self.asking.push(q);
+        let was = std::mem::take(&mut self.unsure);
         let h = self.has_inner(t, args);
         self.asking.pop();
-        if let Has::Yes(From::Impl(i, _)) = h {
+        if let (Has::Yes(From::Impl(i, _)), false) = (h, self.unsure) {
             self.found.insert(q, i);
         }
+        self.unsure |= was;
         self.depth -= 1;
         h
     }
@@ -648,6 +663,7 @@ impl Infer {
     fn auto(&mut self, t: u32, me: Ty, sync: bool) -> Has {
         let me = self.full(me);
         if let Some(h) = self.autos.get(&(t, me)) {
+            self.unsure = true;
             return *h;
         }
         let first = self.autos.is_empty();
@@ -698,7 +714,7 @@ impl Infer {
             // What it really is counts, once that is known.
             Kind::Opaque(f, n, args) => match crate::mono::behind(f, n) {
                 Some(u) => self.has(t, list(&[u.subst(args)])),
-                None => Has::Maybe,
+                None => self.not_yet(),
             },
             Kind::Infer(_) => Has::Maybe,
             _ => Has::Yes(From::Known),
@@ -754,6 +770,7 @@ impl Infer {
     /// The type of this name that a trait has here. `None` if that isn't known yet.
     pub fn project(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {
         if self.depth > DEEPEST {
+            self.unsure = true;
             return None;
         }
         let q = (t, Some(name), self.full_all(args));
@@ -763,12 +780,14 @@ impl Infer {
         }
         self.depth += 1;
         let (n, was) = self.begin();
+        let unsure = std::mem::take(&mut self.unsure);
         let r = self.project_inner(t, name, args, at);
         self.on = was;
         self.depth -= 1;
-        if let Some(ty) = r {
+        if let (Some(ty), false) = (r, self.unsure) {
             self.keep(q, ty, n);
         }
+        self.unsure |= unsure;
         r
     }
     fn project_inner(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {

@@ -579,3 +579,7 @@ ab ">ab cd"
 some
 //# parts-right-many_callables
 ok
+//# parts-right-kept_copy_is
+1
+//# parts-right-kept_tree
+ok

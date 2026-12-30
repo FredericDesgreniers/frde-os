@@ -971,3 +971,48 @@ trait Sys<'a>: 'a {} trait To<'a> { type S: Sys<'a>; } fn add<'a, S: To<'a>>(s: 
 fn st<T: 'static>(_: T) {}
 fn f<A0: Fn() -> (A1, B1) + 'static, B0: Fn() -> (A1, B1) + 'static, A1: Fn() -> (A2, B2) + 'static, B1: Fn() -> (A2, B2) + 'static, A2: Fn() -> (A3, B3) + 'static, B2: Fn() -> (A3, B3) + 'static, A3: Fn() -> (A4, B4) + 'static, B3: Fn() -> (A4, B4) + 'static, A4: Fn() -> (A5, B5) + 'static, B4: Fn() -> (A5, B5) + 'static, A5: Fn() -> (A6, B6) + 'static, B5: Fn() -> (A6, B6) + 'static, A6: Fn() -> (A7, B7) + 'static, B6: Fn() -> (A7, B7) + 'static, A7: Fn() -> (A8, B8) + 'static, B7: Fn() -> (A8, B8) + 'static, A8: Fn() -> (A9, B9) + 'static, B8: Fn() -> (A9, B9) + 'static, A9: Fn() -> (A10, B10) + 'static, B9: Fn() -> (A10, B10) + 'static, A10: Fn() -> (A11, B11) + 'static, B10: Fn() -> (A11, B11) + 'static, A11: Fn() -> (A12, B12) + 'static, B11: Fn() -> (A12, B12) + 'static, A12: Fn() -> (A13, B13) + 'static, B12: Fn() -> (A13, B13) + 'static, A13: Fn() -> (A14, B14) + 'static, B13: Fn() -> (A14, B14) + 'static, A14: Fn() -> (A15, B15) + 'static, B14: Fn() -> (A15, B15) + 'static, A15: Fn() -> (A16, B16) + 'static, B15: Fn() -> (A16, B16) + 'static, A16: Fn() -> (A17, B17) + 'static, B16: Fn() -> (A17, B17) + 'static, A17: Fn() -> (A18, B18) + 'static, B17: Fn() -> (A18, B18) + 'static, A18: Fn() -> (A19, B19) + 'static, B18: Fn() -> (A19, B19) + 'static, A19: Fn() -> (A20, B20) + 'static, B19: Fn() -> (A20, B20) + 'static, A20: Fn() -> (A21, B21) + 'static, B20: Fn() -> (A21, B21) + 'static, A21: Fn() -> u8 + 'static, B21: Fn() -> u8 + 'static>(a: A0, b: B0) { let (x, y) = a(); st(x); st(y); st(b); }
 fn main() { println!("ok"); }
+// The same is asked twice, the first time when it could still turn out either way.
+//# kept_send
+use std::rc::Rc; use std::thread; struct Node { kids: Vec<Node>, text: Rc<String> }
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Send> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+fn main() { let text = Rc::new(String::from("some text here")); W(Node { kids: vec![], text: text.clone() }).how(); let l = vec![Node { kids: vec![], text: text.clone() }]; let t = thread::spawn(move || for _ in 0..1000 { drop(l[0].text.clone()); }); t.join().unwrap(); println!("{}", Rc::strong_count(&text)); }
+//# kept_sync
+use std::cell::Cell; use std::thread; struct Node { kids: Vec<Node>, n: Cell<u32> }
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Sync> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+fn main() { W(Node { kids: vec![], n: Cell::new(0) }).how(); let l = vec![Node { kids: vec![], n: Cell::new(0) }]; thread::scope(|s| { s.spawn(|| for _ in 0..1000000 { l[0].n.set(l[0].n.get() + 1) }); for _ in 0..1000000 { l[0].n.set(l[0].n.get() + 1) } }); println!("{}", l[0].n.get()); }
+//# kept_send_inside
+use std::rc::Rc; struct Node { kids: Vec<Node>, text: Rc<u8> } trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Send> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+struct J<T>(Vec<T>); fn go<T: Send>(_: T) {} fn main() { W(Node { kids: vec![], text: Rc::new(1) }).how(); go(J(vec![Node { kids: vec![], text: Rc::new(1) }])); }
+//# kept_sync_inside
+use std::cell::Cell; struct Node { kids: Vec<Node>, n: Cell<u8> } trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Sync> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+struct J<T>(Vec<T>); fn go<T: Sync>(_: T) {} fn main() { W(Node { kids: vec![], n: Cell::new(1) }).how(); go(J(vec![Node { kids: vec![], n: Cell::new(1) }])); }
+//# kept_send_between
+use std::rc::Rc; struct Node { kids: Vec<Mid>, text: Rc<u8> } struct Mid { up: Node } trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Send> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+struct J<T>(Vec<T>); fn go<T: Send>(_: T) {} fn main() { W(Node { kids: vec![], text: Rc::new(1) }).how(); go(J(vec![Mid { up: Node { kids: vec![], text: Rc::new(1) } }])); }
+//# kept_sync_between
+use std::cell::Cell; struct Node { kids: Vec<Mid>, n: Cell<u8> } struct Mid { up: (Node, u8) } trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Sync> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+struct J<T>(Vec<T>); fn go<T: Sync>(_: T) {} fn main() { W(Node { kids: vec![], n: Cell::new(1) }).how(); go(J::<Mid>(vec![])); }
+//# kept_send_closure
+use std::rc::Rc; struct J<F>(Vec<F>); fn go<T: Send>(_: T) {} fn main() { let r = Rc::new(1); go(J(vec![move || { let _ = r.clone(); }])); }
+//# kept_copy
+use std::rc::Rc;
+struct S<F>(F); impl<F: Copy> Copy for S<F> {} impl<F: Copy> Clone for S<F> { fn clone(&self) -> S<F> { *self } }
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Copy> How<u8> for W<&T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<&T> { fn how(&self) -> u16 { 2 } }
+fn main() { let r = Rc::new(5); let q = r.clone(); let s = S(move || { let _ = &q; }); let k = W(&s).how(); let _: u16 = k; drop(s); drop(s); println!("{}", Rc::strong_count(&r)); }
+//# kept_copy_in_tuple
+use std::rc::Rc;
+struct S<F>(F); impl<F: Copy> Copy for S<F> {} impl<F: Copy> Clone for S<F> { fn clone(&self) -> S<F> { *self } }
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Copy> How<u8> for W<&T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<&T> { fn how(&self) -> u16 { 2 } }
+fn main() { let r = Rc::new(5); let q = r.clone(); let s = (S(move || { let _ = &q; }), 1); let k = W(&s).how(); let _: u16 = k; drop(s); drop(s); println!("{}", Rc::strong_count(&r)); }
+//# kept_clone_circle
+trait B {} struct T; struct V<X>(X); impl<X: Clone> Clone for V<X> { fn clone(&self) -> V<X> { V(self.0.clone()) } } impl Clone for T where V<T>: Clone, T: B { fn clone(&self) -> T { T } }
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Clone> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } }
+fn go<X: Clone>(x: X) { let _ = x.clone(); } fn main() { let _ = W(T).how(); go((V(T), 1)); }
+//# right-kept_copy_is
+use std::rc::Rc;
+struct S<F>(F); impl<F: Copy> Copy for S<F> {} impl<F: Copy> Clone for S<F> { fn clone(&self) -> S<F> { *self } }
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Copy> How<u8> for W<&T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<&T> { fn how(&self) -> u16 { 2 } }
+fn main() { let r = Rc::new(5); let q = r.clone(); let s = S(move || { let _ = &q; }); let k = W(&s).how(); let _: u16 = k; drop(s); println!("{}", Rc::strong_count(&r)); }
+//# right-kept_tree
+struct Node { kids: Vec<Mid>, text: u8 } struct Mid { up: Node } trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Send> How<u8> for W<T> { fn how(&self) -> u8 { 1 } }
+struct J<T>(Vec<T>); fn go<T: Send>(_: T) {} fn main() { W(Node { kids: vec![], text: 1 }).how(); go(J(vec![Mid { up: Node { kids: vec![], text: 1 } }])); go(vec![Node { kids: vec![], text: 1 }]); println!("ok"); }
