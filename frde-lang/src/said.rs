@@ -46,7 +46,7 @@ struct Behind {
 
 fn of(s: Said) -> Of {
     // 0 says nothing.
-    Of::new(IDS.or(s, || ALL.add(s)) + 1)
+    Of::new(IDS.get_or_make(s, || ALL.add(s)) + 1)
 }
 pub fn between(lo: i64, hi: i64) -> Of {
     of(Said::Between(lo, hi))

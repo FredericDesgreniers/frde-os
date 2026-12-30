@@ -1,5 +1,5 @@
 //! Types that aren't known yet, and which traits a type has.
-pub use crate::{mir::Fns, ty::{as_ctor, ctor}};
+pub use crate::{mir::FnTrait, ty::{as_ctor, ctor}};
 use crate::{defs::*, ty::*, util::*};
 use std::sync::OnceLock;
 
@@ -35,7 +35,7 @@ pub struct Closure {
     /// The body that it's in, and the how manieth it is there. With a macro, many can be at the same place.
     pub of: Option<(frde_lives::Whole, u32)>,
     pub sig: OnceLock<(Tys, Ty)>,
-    pub kind: OnceLock<Fns>,
+    pub kind: OnceLock<FnTrait>,
     /// The types of what it holds.
     pub holds: OnceLock<Vec<Ty>>,
 }
@@ -76,7 +76,7 @@ pub struct Infer {
     /// The signatures of the closures in this function, while they aren't known yet.
     pub closures: Vec<(u32, Tys, Ty)>,
     /// What a closure has to be able to do.
-    pub needs: Vec<(u32, Fns, Span)>,
+    pub needs: Vec<(u32, FnTrait, Span)>,
     pub depth: u32,
     /// What `auto` found for the question that is being answered.
     autos: Map<(u32, Ty), Has>,
@@ -572,9 +572,9 @@ impl Infer {
             "fn" | "fn_mut" | "fn_once" => {
                 if let Kind::Closure(c, _) = *me {
                     let want = match lang {
-                        "fn" => Fns::Ref,
-                        "fn_mut" => Fns::Mut,
-                        _ => Fns::Once,
+                        "fn" => FnTrait::Fn,
+                        "fn_mut" => FnTrait::FnMut,
+                        _ => FnTrait::FnOnce,
                     };
                     match closure(c).kind.get() {
                         Some(k) if *k > want => return Has::No,

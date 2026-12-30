@@ -59,7 +59,7 @@ pub struct Rules {
 
 impl Rules {
     pub fn new() -> Rules {
-        let forever = Node { is: Is::Forever, world: 0, ty: mk(Kind::At(Life::Forever)), from: vec![] };
+        let forever = Node { is: Is::Forever, world: 0, ty: mk(Kind::At(Life::Static)), from: vec![] };
         Rules { nodes: vec![forever], worlds: vec![0], types: Map::default(), rules: vec![vec![]], unsure: vec![], facts: vec![], never: vec![] }
     }
 
@@ -69,8 +69,8 @@ impl Rules {
         let n = self.nodes.len() as u32;
         let ty = mk(Kind::At(match is {
             Is::Given => Life::Given(n),
-            Is::All => Life::All(n),
-            _ => Life::Open(n),
+            Is::All => Life::Arbitrary(n),
+            _ => Life::ToFind(n),
         }));
         self.nodes.push(Node { is, world, ty, from: vec![] });
         self.rules.push(vec![]);
@@ -98,8 +98,8 @@ impl Rules {
     }
     pub fn life(&self, t: Ty) -> u32 {
         match *t {
-            Kind::At(Life::Given(n) | Life::All(n) | Life::Open(n)) => n,
-            Kind::At(Life::Forever) => 0,
+            Kind::At(Life::Given(n) | Life::Arbitrary(n) | Life::ToFind(n)) => n,
+            Kind::At(Life::Static) => 0,
             _ => unreachable!("{t} isn't a lifetime here"),
         }
     }
@@ -285,7 +285,7 @@ impl Rules {
             } else if let Some(from) = &u.from {
                 from.iter().for_each(|n| self.lasts(*n, u.than, u.at));
             } else {
-                self.never.push((u.at, format!("nothing says how long a `{}` lasts", u.ty.erase())));
+                self.never.push((u.at, format!("nothing says how long a `{}` lasts", u.ty.without_lives())));
             }
         }
     }

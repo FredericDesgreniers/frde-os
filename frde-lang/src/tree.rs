@@ -1,6 +1,6 @@
 //! Code with its types: what `check` makes of a body, and `build` turns into steps. All of it is gone after that, with the
 //! `Nodes` that it's in.
-use crate::{ast::BinOp, infer::Infer, mir::Said, ty::*, util::*};
+use crate::{ast::BinOp, infer::Infer, mir::WrittenArgs, ty::*, util::*};
 
 pub type E<'t> = &'t Ex<'t>;
 #[derive(Clone, Copy, Debug)]
@@ -19,11 +19,11 @@ pub enum EK<'t> {
     Bytes(Sym),
     Local(u32),
     Static(u32),
-    Const(u32, Tys, Option<&'static Said>),
+    Const(u32, Tys, Option<&'static WrittenArgs>),
     /// What a parameter that is a constant stands for.
     Param(Ty),
     /// A function by its name, which is all in its type but the lifetimes that someone wrote.
-    Fn(Option<&'static Said>),
+    Fn(Option<&'static WrittenArgs>),
     Neg(E<'t>),
     Not(E<'t>),
     Bin(BinOp, E<'t>, E<'t>),

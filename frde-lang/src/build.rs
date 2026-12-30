@@ -4,7 +4,7 @@ use frde_lives::Whole;
 use crate::{
     ast::BinOp,
     defs::*,
-    infer::{as_ctor, Fns, From, Has, Infer, closure},
+    infer::{as_ctor, FnTrait, From, Has, Infer, closure},
     mir::*,
     tree::*,
     ty::*,
@@ -66,9 +66,9 @@ struct Build<'a> {
     extended: Vec<E<'a>>,
     /// The first of those stay forever, and so do these locals that they were put in.
     staying: usize,
-    stay: Vec<Loc>,
-    said: Vec<(Loc, Ty)>,
-    fits: Vec<(Place, Ty)>,
+    outlive_the_const: Vec<Loc>,
+    written_types_with_lives: Vec<(Loc, Ty)>,
+    written_types_of_patterns: Vec<(Place, Ty)>,
     copies: Map<Ty, bool>,
     ret_ty: Ty,
 }
@@ -101,10 +101,10 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         }
         settle_captures(&mut out, moves);
         let kind = out.iter().map(|c| match c.used {
-            By::Ref => Fns::Ref,
-            By::Mut => Fns::Mut,
-            By::Value => Fns::Once,
-        }).max().unwrap_or(Fns::Ref);
+            By::Ref => FnTrait::Fn,
+            By::Mut => FnTrait::FnMut,
+            By::Value => FnTrait::FnOnce,
+        }).max().unwrap_or(FnTrait::Fn);
         let it = closure(c.closures[n].id);
         let _ = it.kind.set(kind);
         let full = |t: Ty| cx.full(t);
@@ -137,10 +137,10 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     }
     // Now that it's known what closures are, some things can still turn out wrong.
     for (id, want, at) in std::mem::take(&mut cx.needs) {
-        let kind = closure(id).kind.get().copied().unwrap_or(Fns::Ref);
+        let kind = closure(id).kind.get().copied().unwrap_or(FnTrait::Fn);
         if kind > want {
             let how = match kind {
-                Fns::Mut => "changes something, so it can't be called from several places at once",
+                FnTrait::FnMut => "changes something, so it can't be called from several places at once",
                 _ => "gives away something that it holds, so it can only be called once",
             };
             error(if at.0 == 0 { closure(id).at } else { at }, format!("this closure {how}"));
@@ -163,13 +163,13 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         let me = mk(Kind::Closure(id, c.generics));
         let by = *closure(id).kind.get().unwrap();
         let me = match by {
-            Fns::Once => me,
-            k => me.refer(k == Fns::Mut),
+            FnTrait::FnOnce => me,
+            k => me.refer(k == FnTrait::FnMut),
         };
         let tys: Vec<Ty> = std::iter::once(me).chain(cl.params.iter().map(|p| p.ty)).collect();
         let mut b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret);
         // Its parameters are behind the closure itself.
-        b.said = cl.said.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
+        b.written_types_with_lives = cl.said.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
         let b = b.body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
     }
@@ -341,9 +341,9 @@ impl<'a> Taker<'a> {
             EK::CallBy(f, args) => {
                 let t = self.cx.full(f.ty);
                 let by = match calls(self.cx, t) {
-                    Fns::Ref => By::Ref,
-                    Fns::Mut => By::Mut,
-                    Fns::Once => By::Value,
+                    FnTrait::Fn => By::Ref,
+                    FnTrait::FnMut => By::Mut,
+                    FnTrait::FnOnce => By::Value,
                 };
                 self.takes(f, by);
                 args.iter().for_each(|a| self.value(a));
@@ -470,32 +470,32 @@ impl<'a> Taker<'a> {
     }
 }
 /// How something that isn't a plain function is called: in the way that asks the least of it.
-fn calls(cx: &mut Infer, t: Ty) -> Fns {
+fn calls(cx: &mut Infer, t: Ty) -> FnTrait {
     match *t {
-        Kind::Closure(c, _) => return closure(c).kind.get().copied().unwrap_or(Fns::Ref),
-        Kind::Ref(false, _) => return Fns::Ref,
-        Kind::Ref(true, u) => return calls(cx, cx.full(u)).min(Fns::Mut),
+        Kind::Closure(c, _) => return closure(c).kind.get().copied().unwrap_or(FnTrait::Fn),
+        Kind::Ref(false, _) => return FnTrait::Fn,
+        Kind::Ref(true, u) => return calls(cx, cx.full(u)).min(FnTrait::FnMut),
         _ => {}
     }
     let env = cx.env.clone();
     let named = |tr: u32| env.iter().any(|p| matches!(p, Pred::Trait(u, a) if *u == tr && a[0] == t));
     if named(t_fn()) {
-        return Fns::Ref;
+        return FnTrait::Fn;
     }
     if named(t_fn_mut()) {
-        return Fns::Mut;
+        return FnTrait::FnMut;
     }
     if let Kind::Dyn(b) = *t {
         let has = |tr| b.iter().any(|b| b.of == tr);
-        return if has(t_fn()) { Fns::Ref } else if has(t_fn_mut()) { Fns::Mut } else { Fns::Once };
+        return if has(t_fn()) { FnTrait::Fn } else if has(t_fn_mut()) { FnTrait::FnMut } else { FnTrait::FnOnce };
     }
-    for (tr, k) in [(t_fn(), Fns::Ref), (t_fn_mut(), Fns::Mut)] {
+    for (tr, k) in [(t_fn(), FnTrait::Fn), (t_fn_mut(), FnTrait::FnMut)] {
         let args = cx.fresh();
         if matches!(cx.has(tr, list(&[t, args])), Has::Yes(From::Given(_) | From::Impl(..) | From::Call(..))) {
             return k;
         }
     }
-    Fns::Once
+    FnTrait::FnOnce
 }
 fn settle_captures(all: &mut Vec<Capture>, moves: bool) {
     for c in all.iter_mut() {
@@ -646,7 +646,7 @@ impl<'a> Build<'a> {
         Build {
             env, cx, me, ret_ty,
             vars: vec![], blocks: vec![], at: 0, scopes: vec![], var_scope: 0, temp_scope: 0, exits: vec![],
-            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], said: vec![], fits: vec![], copies: Map::default(), lent: vec![],
+            places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, outlive_the_const: vec![], written_types_with_lives: vec![], written_types_of_patterns: vec![], copies: Map::default(), lent: vec![],
         }
     }
     fn body(mut self, params: &[Ty], pats: &[Pt<'a>], skip: usize, e: E<'a>, span: Span) -> Body {
@@ -680,11 +680,11 @@ impl<'a> Build<'a> {
             self.extend(e, false);
             self.staying = self.extended.len();
         }
-        self.make(Place::of(0), e);
+        self.make(Place::of(Body::RETURNED), e);
         self.pop();
         self.pop();
         self.end(End::Return);
-        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, stay: self.stay, said: self.said, fits: self.fits, span };
+        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, outlive_the_const: self.outlive_the_const, written_types_with_lives: self.written_types_with_lives, written_types_of_patterns: self.written_types_of_patterns, span };
         prune(&mut b);
         crate::own::settle_drops(&mut b, self.cx);
         b
@@ -721,7 +721,7 @@ impl<'a> Build<'a> {
             if self.changes(e) {
                 error(e.span, "a constant can't refer to something that can change");
             }
-            self.stay.push(l);
+            self.outlive_the_const.push(l);
             return l;
         }
         let s = if long.is_some() { self.var_scope } else { self.temp_scope };
@@ -851,7 +851,7 @@ impl<'a> Build<'a> {
             EK::Static(c) => {
                 let p = ty.ptr(konst(c).ast.mutable);
                 let l = self.local(p, e.span);
-                self.set(Place::of(l), Rv::Use(Val::Con(Con::Static(c), p)), e.span);
+                self.set(Place::of(l), Rv::Use(Val::Con(Con::AddressOfStatic(c), p)), e.span);
                 Place::of(l).deref(ty)
             }
             EK::Field(a, i) => self.raw_place(a).field(i, ty),
@@ -869,8 +869,8 @@ impl<'a> Build<'a> {
             EK::Index(a, i) => {
                 let of = self.place(a);
                 let i = self.known_index(i);
-                self.step(Step::Bound(i, of), e.span);
-                of.to(Pj::Index(i), ty)
+                self.step(Step::CheckIndex { index: i, list: of }, e.span);
+                of.to(Pj::CheckedIndex(i), ty)
             }
             EK::IndexBy(m, a, i) => {
                 let (t, u) = (self.ty(a.ty), self.ty(i.ty));
@@ -916,10 +916,10 @@ impl<'a> Build<'a> {
             EK::Float(v) => Con::Float(v),
             EK::Str(s) => Con::Str(s),
             EK::Bytes(s) => Con::Bytes(s),
-            EK::Const(c, args, said) => Con::Named(c, keep((list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said))),
-            EK::Param(t) => Con::Param(t),
-            EK::Fn(Some(said)) => Con::Fn(said),
-            EK::Fn(None) | EK::Tuple([]) => Con::Nothing,
+            EK::Const(c, args, said) => Con::NamedConst(c, keep((list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said))),
+            EK::Param(t) => Con::ConstParam(t),
+            EK::Fn(Some(said)) => Con::FnWithWritten(said),
+            EK::Fn(None) | EK::Tuple([]) => Con::AllInItsType,
             _ => return None,
         })
     }
@@ -1076,7 +1076,7 @@ impl<'a> Build<'a> {
             EK::Ref(m, a) => {
                 if (!m || matches!(a.kind, EK::Array([]))) && !is_place(a) && self.keeps(a) {
                     let body = build_kept(self.env, self.cx, self.me, a);
-                    return self.set(to, Rv::Use(Val::Con(Con::Kept(keep(body)), ty)), at);
+                    return self.set(to, Rv::Use(Val::Con(Con::AddressOfUnnamedConst(keep(body)), ty)), at);
                 }
                 let p = self.held(a);
                 self.set(to, Rv::Ref(m, p), at);
@@ -1113,14 +1113,14 @@ impl<'a> Build<'a> {
                 let (by, x) = match *t {
                     Kind::Ref(m, u) => {
                         let u = self.ty(u);
-                        let k = calls(self.cx, u).min(if m { Fns::Mut } else { Fns::Ref });
+                        let k = calls(self.cx, u).min(if m { FnTrait::FnMut } else { FnTrait::Fn });
                         let p = self.held(f).deref(u);
-                        let l = self.local(u.refer(k == Fns::Mut), at);
-                        self.set(Place::of(l), Rv::Ref(k == Fns::Mut, p), at);
-                        (Callee::By(k, u), Val::Move(Place::of(l)))
+                        let l = self.local(u.refer(k == FnTrait::FnMut), at);
+                        self.set(Place::of(l), Rv::Ref(k == FnTrait::FnMut, p), at);
+                        (Callee::ByTraitOfFirstArg(k, u), Val::Move(Place::of(l)))
                     }
                     _ => match calls(self.cx, t) {
-                        Fns::Once => {
+                        FnTrait::FnOnce => {
                             let now = args.iter().all(|a| simple(a));
                             let v = match (&*t, &f.kind) {
                                 // Nobody knows how large it is, so it can't be put aside. Its box can.
@@ -1136,9 +1136,9 @@ impl<'a> Build<'a> {
                                     if now { v } else { self.kept(v, f) }
                                 }
                             };
-                            (Callee::By(Fns::Once, t), v)
+                            (Callee::ByTraitOfFirstArg(FnTrait::FnOnce, t), v)
                         }
-                        k => (Callee::By(k, t), self.borrow(k == Fns::Mut, f)),
+                        k => (Callee::ByTraitOfFirstArg(k, t), self.borrow(k == FnTrait::FnMut, f)),
                     },
                 };
                 let mut v = vec![x];
@@ -1256,8 +1256,8 @@ impl<'a> Build<'a> {
             }
             EK::Return(v) => {
                 match v {
-                    Some(v) => self.make(Place::of(0), v),
-                    None => self.unit(Place::of(0), at),
+                    Some(v) => self.make(Place::of(Body::RETURNED), v),
+                    None => self.unit(Place::of(Body::RETURNED), at),
                 }
                 self.leave(0, at);
                 self.end(End::Return);
@@ -1296,7 +1296,7 @@ impl<'a> Build<'a> {
             }
             EK::Said(a, said) => {
                 let l = self.local(ty, at);
-                self.said.push((l, said));
+                self.written_types_with_lives.push((l, said));
                 self.make(Place::of(l), a);
                 let v = self.take(Place::of(l), ty);
                 self.set(to, Rv::Use(v), at);
@@ -1326,7 +1326,7 @@ impl<'a> Build<'a> {
     }
     fn unit(&mut self, to: Place, at: Span) {
         if self.place_ty(to).is_unit() {
-            self.set(to, Rv::Use(Val::Con(Con::Nothing, Ty::unit())), at);
+            self.set(to, Rv::Use(Val::Con(Con::AllInItsType, Ty::unit())), at);
         }
     }
     fn kept_apart(&mut self, v: Val, t: Ty, at: Span) -> Val {
@@ -1431,7 +1431,7 @@ impl<'a> Build<'a> {
                 self.ends(self.var_scope, l);
             });
             if let (PK::Bind(n, ..), Some(t)) = (p.kind, said) {
-                self.said.push((self.places[n as usize].unwrap(), t));
+                self.written_types_with_lives.push((self.places[n as usize].unwrap(), t));
             }
             return;
         };
@@ -1440,7 +1440,7 @@ impl<'a> Build<'a> {
             // The value goes right where the variable is.
             let l = self.declare(n);
             self.places[n as usize] = None;
-            self.said.extend(said.map(|t| (l, t)));
+            self.written_types_with_lives.extend(said.map(|t| (l, t)));
             self.make(Place::of(l), e);
             self.places[n as usize] = Some(l);
             return self.ends(self.var_scope, l);
@@ -1451,7 +1451,7 @@ impl<'a> Build<'a> {
             return;
         }
         let from = self.held(e);
-        self.fits.extend(said.map(|t| (from, t)));
+        self.written_types_of_patterns.extend(said.map(|t| (from, t)));
         match els {
             None => self.bind(from, p, None),
             Some(x) => {
@@ -1663,7 +1663,7 @@ impl<'a> Build<'a> {
                     }
                 }
                 let d = self.local(Ty::int(Int::Isize), pat.span);
-                self.set(Place::of(d), Rv::Discr(p), pat.span);
+                self.set(Place::of(d), Rv::VariantIndex(p), pat.span);
                 let from = self.at;
                 let mut to = vec![];
                 for v in &named {
@@ -1862,7 +1862,7 @@ impl<'a> Build<'a> {
         self.unit(held, g.span);
         let on: Vec<Place> = t.known.iter().map(|k| k.0).chain(c.binds.iter().filter(|b| b.1.is_none()).map(|b| b.2)).collect();
         for p in &on {
-            self.step(Step::Hold(held.local, *p), g.span);
+            self.step(Step::KeepFixed { place: *p, while_used: held.local }, g.span);
         }
         let (yes, no) = (self.block(), self.block());
         self.cond(g, yes, no);
@@ -1871,7 +1871,7 @@ impl<'a> Build<'a> {
             self.at = b;
             // Here all of that is counted on, and so is the way there.
             for p in &on {
-                self.step(Step::Hold(held.local, *p), g.span);
+                self.step(Step::KeepFixed { place: *p, while_used: held.local }, g.span);
             }
         }
         for (n, how, p, span) in &c.binds {
@@ -1919,7 +1919,7 @@ impl<'a> Build<'a> {
                                 continue;
                             }
                             let ty = self.ty(pat.ty);
-                            p.to(Pj::Variant(v), ty)
+                            p.to(Pj::AsVariant(v), ty)
                         }
                         _ => p,
                     };
@@ -1949,16 +1949,16 @@ impl<'a> Build<'a> {
         let (Kind::Slice(e) | Kind::Array(e, _)) = *self.ty(pat.ty) else { return vec![] };
         let mut out: Vec<(Place, Pt<'a>)> = vec![];
         for (i, q) in a.iter().enumerate() {
-            out.push((p.to(Pj::Nth(i as u64, 0), e), q));
+            out.push((p.to(Pj::Nth { at: i as u64, len_at_least: 0 }, e), q));
         }
         if let Some(Some(q)) = rest {
             let t = self.ty(q.ty);
-            out.push((p.to(Pj::Cut(a.len() as u64, b.len() as u64), t), q));
+            out.push((p.to(Pj::Rest { without_first: a.len() as u64, without_last: b.len() as u64 }, t), q));
         }
-        let len = length(self.ty(pat.ty));
+        let len = array_len(self.ty(pat.ty));
         for (i, q) in b.iter().enumerate() {
             let last = (b.len() - i) as u64;
-            out.push((p.to(len.map_or(Pj::Last(last, 0), |n| Pj::Nth(n.saturating_sub(last), 0)), e), q));
+            out.push((p.to(len.map_or(Pj::NthLastOfSlice { at_from_1: last, len_at_least: 0 }, |n| Pj::Nth { at: n.saturating_sub(last), len_at_least: 0 }), e), q));
         }
         out
     }
@@ -2009,7 +2009,7 @@ impl<'a> Build<'a> {
             }
             let ty = self.ty(c.tests[i].1.ty);
             let _ = a;
-            let base = p.to(Pj::Variant(v), ty);
+            let base = p.to(Pj::AsVariant(v), ty);
             let more: Vec<(Place, Pt<'a>)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
             c.tests.splice(i..=i, more);
         }
@@ -2076,8 +2076,8 @@ fn with_least(t: &Tree, p: Place) -> Place {
         let list = Place { local: p.local, path: &p.path[..i] };
         let least = || t.known.iter().rev().find(|k| k.1 && k.0 == list).and_then(|k| k.2.first()).map_or(0, |r| r.0 as u64);
         out = out.to(match *pj {
-            Pj::Nth(n, _) => Pj::Nth(n, least()),
-            Pj::Last(n, _) => Pj::Last(n, least()),
+            Pj::Nth { at, .. } => Pj::Nth { at, len_at_least: least() },
+            Pj::NthLastOfSlice { at_from_1, .. } => Pj::NthLastOfSlice { at_from_1, len_at_least: least() },
             pj => pj,
         }, *ty);
     }

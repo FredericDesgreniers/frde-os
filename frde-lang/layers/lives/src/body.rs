@@ -123,7 +123,7 @@ fn look(b: &Body, of: Of, around: Around) {
                 want.iter().zip(&params).for_each(|(w, t)| pair(*w, *t, 0, &mut |w, t| if ours.contains(&t) { is.push((w, t)) }));
                 let one = |l: Ty| {
                     let w = is.iter().find(|x| x.1 == l)?.0;
-                    if *w == Kind::At(Life::Forever) { Some(w) } else { is.iter().find(|x| x.0 == w).map(|x| x.1) }
+                    if *w == Kind::At(Life::Static) { Some(w) } else { is.iter().find(|x| x.0 == w).map(|x| x.1) }
                 };
                 params.iter_mut().for_each(|t| *t = t.fold(&mut |t| one(t)));
             }
@@ -164,11 +164,11 @@ fn look(b: &Body, of: Of, around: Around) {
         let mut told: Vec<(Ty, Ty)> = vec![];
         if let Of::Closure(.., Some(want)) = &of {
             // One that is also in what it takes is that one.
-            pair(want[want.len() - 1], c.tys[0], 0, &mut |w, t| told.extend(if *w == Kind::At(Life::Forever) { Some((t, w)) } else { is.iter().find(|x| x.0 == w).map(|x| (t, x.1)) }));
+            pair(want[want.len() - 1], c.tys[0], 0, &mut |w, t| told.extend(if *w == Kind::At(Life::Static) { Some((t, w)) } else { is.iter().find(|x| x.0 == w).map(|x| (t, x.1)) }));
         }
         let t = c.tys[0].fold(&mut |t| if let Some(l) = told.iter().find(|x| x.0 == t) {
             Some(l.1)
-        } else if matches!(*t, Kind::At(Life::Open(_))) {
+        } else if matches!(*t, Kind::At(Life::ToFind(_))) {
             out.ours.push(c.look.given());
             Some(out.ours[out.ours.len() - 1])
         } else {
@@ -192,7 +192,7 @@ fn look(b: &Body, of: Of, around: Around) {
 }
 /// What someone wrote as the type of a local, if there's a lifetime in it.
 fn said_of(b: &Body, l: usize) -> Option<Ty> {
-    b.said.iter().find(|s| s.0 as usize == l).map(|s| s.1)
+    b.written_types_with_lives.iter().find(|s| s.0 as usize == l).map(|s| s.1)
 }
 /// The type of a local. Those that can be called are looked at in `callable`, if nobody wrote all of what they are.
 fn local(look: &mut Look, b: &Body, l: usize) -> Ty {
@@ -215,7 +215,7 @@ fn mentions(s: &Step) -> Vec<Ty> {
     match s {
         Step::Set(_, Rv::Cast(_, a, b) | Rv::Unsize(_, a, b) | Rv::FnPtr(a, b)) => vec![*a, *b],
         Step::Call(_, Callee::Fn(_, l, _), _) => l.to_vec(),
-        Step::Call(_, Callee::Ptr(_, t) | Callee::By(_, t), _) => vec![*t],
+        Step::Call(_, Callee::Ptr(_, t) | Callee::ByTraitOfFirstArg(_, t), _) => vec![*t],
         _ => vec![],
     }
 }
@@ -249,8 +249,8 @@ fn closure(around: Around, c: u32, held: &[Ty], want: Option<Vec<Ty>>) {
 /// what lasts forever.
 fn pair(w: Ty, t: Ty, depth: u16, f: &mut dyn FnMut(Ty, Ty)) {
     match *w {
-        Kind::At(Life::Any(d, n)) if d == depth && t.is_life() => f(mk(Kind::At(Life::Any(0, n))), t),
-        Kind::At(Life::Forever) if t.is_life() => f(w, t),
+        Kind::At(Life::OfFor { fors_between: d, nth: n }) if d == depth && t.is_life() => f(mk(Kind::At(Life::OfFor { fors_between: 0, nth: n })), t),
+        Kind::At(Life::Static) if t.is_life() => f(w, t),
         _ => {
             let (x, y) = (w.parts(), t.parts());
             if x.len() == y.len() && w.with_parts(&y) == t {
@@ -262,7 +262,7 @@ fn pair(w: Ty, t: Ty, depth: u16, f: &mut dyn FnMut(Ty, Ty)) {
 }
 /// A type of a closure as others see it.
 fn named(t: Ty, ours: &[Ty]) -> Ty {
-    t.fold(&mut |t| ours.iter().position(|o| *o == t).map(|i| mk(Kind::Param(LIVES + i as u32, kw::Under))))
+    t.fold(&mut |t| ours.iter().position(|o| *o == t).map(|i| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, kw::Under))))
 }
 
 impl Check<'_, '_> {
@@ -287,7 +287,7 @@ impl Check<'_, '_> {
             // Whoever calls it knows the lifetimes of the function around it, and all of its own.
             let known = |t: Ty| {
                 let mut known = true;
-                t.walk(&mut |t| known &= !t.is_life() || t.has(FOR) || out.ours.contains(&t) || *t == Kind::At(Life::Forever) || matches!(*t, Kind::At(Life::Given(n)) if n <= self.look.lives));
+                t.walk(&mut |t| known &= !t.is_life() || t.has(FOR) || out.ours.contains(&t) || *t == Kind::At(Life::Static) || matches!(*t, Kind::At(Life::Given(n)) if n <= self.look.lives));
                 known
             };
             if known(a) && known(b) {
@@ -305,11 +305,11 @@ impl Check<'_, '_> {
     fn why(&self, w: &Wrong) -> String {
         let name = |n: u32| match self.look.rules.is(n) {
             Is::Forever => "`'static`".to_string(),
-            Is::Type => format!("`{}`", self.look.rules.ty(n).erase()),
+            Is::Type => format!("`{}`", self.look.rules.ty(n).without_lives()),
             _ => "a lifetime".to_string(),
         };
         match (self.look.rules.is(w.a), self.look.rules.is(w.b)) {
-            (Is::Type, _) => format!("what is in `{}` may not last as long as it has to here", self.look.rules.ty(w.a).erase()),
+            (Is::Type, _) => format!("what is in `{}` may not last as long as it has to here", self.look.rules.ty(w.a).without_lives()),
             (_, Is::Forever) => "this has to last forever, but it's only borrowed".into(),
             _ => format!("this may not last as long as it has to here: nothing says that {} lasts longer than {}", name(w.a), name(w.b)),
         }
@@ -319,7 +319,7 @@ impl Check<'_, '_> {
         for b in &self.b.blocks {
             for (s, _) in &b.steps {
                 let call = matches!(s, Step::Call(..));
-                uses(s, &mut |v| match v {
+                each_value_used(s, &mut |v| match v {
                     Val::Move(p) if call && p.path.is_empty() => add(&mut self.once, p.local, 1),
                     Val::Copy(p) | Val::Move(p) => add(&mut self.once, p.local, 2),
                     _ => {}
@@ -329,12 +329,12 @@ impl Check<'_, '_> {
                         if !p.path.is_empty() {
                             add(&mut self.once, p.local, 2);
                         }
-                        if let Rv::Ref(_, q) | Rv::Raw(_, q) | Rv::Len(q) | Rv::Discr(q) = r {
+                        if let Rv::Ref(_, q) | Rv::Raw(_, q) | Rv::Len(q) | Rv::VariantIndex(q) = r {
                             add(&mut self.once, q.local, 2);
                         }
                     }
                     Step::Call(p, ..) if !p.path.is_empty() => add(&mut self.once, p.local, 2),
-                    Step::Bound(_, p) | Step::Hold(_, p) => add(&mut self.once, p.local, 2),
+                    Step::CheckIndex { list: p, .. } | Step::KeepFixed { place: p, .. } => add(&mut self.once, p.local, 2),
                     _ => {}
                 }
             }
@@ -352,7 +352,7 @@ impl Check<'_, '_> {
         let mut variant = 0;
         for (pj, plain) in p.path {
             let u = match (*pj, *t) {
-                (Pj::Variant(v), _) => {
+                (Pj::AsVariant(v), _) => {
                     variant = v;
                     continue;
                 }
@@ -372,8 +372,8 @@ impl Check<'_, '_> {
                     let c = closed(c);
                     Some(c.held[i as usize].put(args, c.types))
                 }
-                (Pj::Index(_) | Pj::Nth(..) | Pj::Last(..), Kind::Slice(x) | Kind::Array(x, _)) => Some(x),
-                (Pj::Cut(..), Kind::Slice(x) | Kind::Array(x, _)) => Some(match **plain {
+                (Pj::CheckedIndex(_) | Pj::Nth { .. } | Pj::NthLastOfSlice { .. }, Kind::Slice(x) | Kind::Array(x, _)) => Some(x),
+                (Pj::Rest { .. }, Kind::Slice(x) | Kind::Array(x, _)) => Some(match **plain {
                     Kind::Array(_, n) => mk(Kind::Array(x, n)),
                     _ => x.slice(),
                 }),
@@ -383,7 +383,7 @@ impl Check<'_, '_> {
             t = match u {
                 Some(u) if self.look.erased(u) == *plain => u,
                 _ => {
-                    self.look.never(format!("what is in a `{}` isn't a `{plain}`", t.erase()));
+                    self.look.never(format!("what is in a `{}` isn't a `{plain}`", t.without_lives()));
                     return self.look.fill(p.path[p.path.len() - 1].1);
                 }
             };
@@ -394,7 +394,7 @@ impl Check<'_, '_> {
     fn val(&mut self, v: &Val) -> Option<Ty> {
         match v {
             Val::Copy(p) | Val::Move(p) => Some(self.place(*p)),
-            Val::Con(Con::Named(c, (args, said)), _) => {
+            Val::Con(Con::NamedConst(c, (args, said)), _) => {
                 let it = self.around.names.konst(*c);
                 let types: Vec<Ty> = args.iter().map(|t| self.look.fill(*t)).collect();
                 let all = self.look.const_with(it, &types, *said);
@@ -402,7 +402,7 @@ impl Check<'_, '_> {
                 self.look.exists(t);
                 Some(t)
             }
-            Val::Con(Con::Fn(said), t) => {
+            Val::Con(Con::FnWithWritten(said), t) => {
                 let Kind::FnDef(f, args) = **t else { return None };
                 let mut all = self.look.types_for(f, args, &[], Some(said));
                 all.extend(fixed(self.around.names.func(f)).map(|_| self.look.fresh()));
@@ -410,15 +410,15 @@ impl Check<'_, '_> {
                 self.look.call_fn(f, all, Some(said));
                 Some(mk(Kind::FnDef(f, all)))
             }
-            Val::Con(Con::Static(c), t) => {
+            Val::Con(Con::AddressOfStatic(c), t) => {
                 let of = self.around.names.konst(*c).ty;
                 Some(match **t {
                     Kind::Ptr(m, _) => of.ptr(m),
-                    Kind::Ref(m, _) => mk(Kind::In(mk(Kind::At(Life::Forever)), of.refer(m))),
+                    Kind::Ref(m, _) => mk(Kind::In(mk(Kind::At(Life::Static)), of.refer(m))),
                     _ => return None,
                 })
             }
-            Val::Con(Con::Kept(b), t) => {
+            Val::Con(Con::AddressOfUnnamedConst(b), t) => {
                 let t = self.look.guessed(*t);
                 let Kind::In(_, r) = *t else { return None };
                 let Kind::Ref(_, inside) = *r else { return None };
@@ -605,11 +605,11 @@ impl Check<'_, '_> {
                 let takes = takes.into_iter().map(|t| {
                     let mut all = true;
                     let new = t.fold(&mut |t| match *t {
-                        Kind::Param(i, _) if i < LIVES => {
+                        Kind::Param(i, _) if i < FIRST_LIFE_PARAM => {
                             all &= known[i as usize].is_some();
                             known[i as usize]
                         }
-                        Kind::Param(i, _) if i != u32::MAX => own.get((i - LIVES) as usize).copied(),
+                        Kind::Param(i, _) if i != u32::MAX => own.get((i - FIRST_LIFE_PARAM) as usize).copied(),
                         _ => None,
                     });
                     if all { self.look.norm(new) } else { t }
@@ -622,7 +622,7 @@ impl Check<'_, '_> {
     /// Does something about a step that makes this. What someone wrote can say more of what can be called in it than a guess.
     fn towards<R>(&mut self, to: Loc, f: impl FnOnce(&mut Self) -> R) -> R {
         let was = self.look.made;
-        if !self.b.said.is_empty() {
+        if !self.b.written_types_with_lives.is_empty() {
             self.look.made = self.goes(to, 0).or(was);
         }
         let r = f(self);
@@ -633,7 +633,7 @@ impl Check<'_, '_> {
     fn made(&mut self, s: &Step, plain: Ty) -> Option<Ty> {
         if let Step::Set(to, Rv::Unsize(..) | Rv::FnPtr(..)) = s {
             // Someone wrote what it becomes in the end.
-            if let Some(t) = self.goes(to.local, 0).filter(|t| self.look.erased(*t) == plain && !t.loose()) {
+            if let Some(t) = self.goes(to.local, 0).filter(|t| self.look.erased(*t) == plain && !t.has_life_of_outer_for()) {
                 return Some(t);
             }
         }
@@ -654,7 +654,7 @@ impl Check<'_, '_> {
                     if let (true, Some(t)) = (self.look.ties(*from), self.goes(to.local, 0)) {
                         if self.look.erased(t) == plain {
                             return Some(t.fold(&mut |t| match *t {
-                                Kind::Param(i, _) if i >= LIVES => Some(self.look.fresh()),
+                                Kind::Param(i, _) if i >= FIRST_LIFE_PARAM => Some(self.look.fresh()),
                                 _ => (!t.has(LIFE)).then_some(t),
                             }));
                         }
@@ -714,7 +714,7 @@ impl Check<'_, '_> {
                 let t = self.val(v)?;
                 self.look.call(t, false)?.1
             }
-            Step::Call(_, Callee::By(..), vals) => {
+            Step::Call(_, Callee::ByTraitOfFirstArg(..), vals) => {
                 let t = self.val(&vals[0])?;
                 self.look.call(t, false)?.1
             }
@@ -724,7 +724,7 @@ impl Check<'_, '_> {
     }
     fn types(&mut self) {
         let b = self.b;
-        for (p, said) in &b.fits {
+        for (p, said) in &b.written_types_of_patterns {
             self.look.at = b.vars[p.local as usize].span;
             let t = self.place(*p);
             let said = self.look.written(*said, &mut |s| s.fresh());
@@ -753,7 +753,7 @@ impl Check<'_, '_> {
                                 };
                                 (self.look.call(t, false), 0)
                             }
-                            Callee::By(..) => (self.val(&args[0]).and_then(|t| self.look.call(t, false)), 1),
+                            Callee::ByTraitOfFirstArg(..) => (self.val(&args[0]).and_then(|t| self.look.call(t, false)), 1),
                         };
                         let Some((params, ret)) = made else {
                             self.look.never("nothing says how this can be called".into());
@@ -765,16 +765,16 @@ impl Check<'_, '_> {
                         self.look.relate(ret, to, 1);
                     }
                     // Dropping something calls code that counts on it that the type exists, and values only have types that do.
-                    Step::Drop(_) | Step::Free(_) | Step::Dead(_) => {}
+                    Step::Drop(_) | Step::FreeEmptiedBox(_) | Step::Dead(_) => {}
                     // An array has always as many.
-                    Step::Bound(_, p) if length(b.place_ty(*p)).is_some() => {}
-                    Step::Bound(l, p) | Step::Hold(l, p) => self.loans.push(Loan { place: *p, mutable: false, waits: None, until: Until::Used(*l), at: (i, k), span: *at }),
+                    Step::CheckIndex { list: p, .. } if array_len(b.place_ty(*p)).is_some() => {}
+                    Step::CheckIndex { index: l, list: p } | Step::KeepFixed { place: p, while_used: l } => self.loans.push(Loan { place: *p, mutable: false, waits: None, until: Until::Used(*l), at: (i, k), span: *at }),
                 }
             }
         }
     }
     fn set(&mut self, p: Place, to: Ty, r: &Rv, at: (usize, usize), span: Span) {
-        let not = |s: &mut Self| s.look.never(format!("this doesn't make a `{}`", to.erase()));
+        let not = |s: &mut Self| s.look.never(format!("this doesn't make a `{}`", to.without_lives()));
         // Each way in which a value of one type becomes one of another is one of these. What they ask for is next to each other in
         // `relate`: `relate`, `lend`, `unsize`, `cast` and `point`.
         match r {
@@ -827,7 +827,7 @@ impl Check<'_, '_> {
                 _ => not(self),
             },
             // These make numbers.
-            Rv::Bin(..) | Rv::Neg(..) | Rv::Not(..) | Rv::Len(_) | Rv::Discr(_) => {}
+            Rv::Bin(..) | Rv::Neg(..) | Rv::Not(..) | Rv::Len(_) | Rv::VariantIndex(_) => {}
         }
     }
     /// What is borrowed through a reference can't last longer than that.
