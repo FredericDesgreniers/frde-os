@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
+use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, noted, opt::{self, Means}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -84,16 +84,26 @@ impl Names {
         };
         let mut fns = all(funcs(), |f| item(4, owner(func(f).owner), func(f).name));
         let mut consts = all(konsts(), |c| item(5, owner(konst(c).owner), konst(c).name));
+        // Which number something in a body got is luck. Whose it is isn't, and that is there already, as it was declared before.
+        let [early_fns, early_consts, early_adts, early_traits] = early().map(|n| n as usize);
+        for l in noted::lates() {
+            let Some((by, nth)) = l.by else { continue };
+            let by = match by { Whole::Fn(f) => fns[f as usize], Whole::Const(c) => consts[c as usize] };
+            for (k, all) in [&mut fns, &mut consts, &mut n.adts, &mut n.traits].into_iter().enumerate() {
+                (l.from[k]..l.to[k]).for_each(|i| all[i as usize] = name_of(&[61, k as u64, by, nth as u64, (i - l.from[k]) as u64]));
+            }
+        }
         differ(&mut fns);
         differ(&mut consts);
         (n.fns, n.consts) = (fns, consts);
         let mut places = files;
         places.push((0, 0));
-        places.extend((0..adts()).map(|a| (adt(a).name.span.0, n.adts[a as usize])));
-        places.extend((0..traits()).map(|t| (trait_(t).name.span.0, n.traits[t as usize])));
+        places.extend((0..early_adts as u32).map(|a| (adt(a).name.span.0, n.adts[a as usize])));
+        places.extend((0..early_traits as u32).map(|t| (trait_(t).name.span.0, n.traits[t as usize])));
         places.extend((0..impls()).map(|i| (impl_(i).span.0, heads[i as usize])));
-        places.extend((0..funcs()).map(|f| (func(f).name.span.0, n.fns[f as usize])));
-        places.extend((0..konsts()).map(|c| (konst(c).name.span.0, n.consts[c as usize])));
+        places.extend((0..early_fns as u32).map(|f| (func(f).name.span.0, n.fns[f as usize])));
+        places.extend((0..early_consts as u32).map(|c| (konst(c).name.span.0, n.consts[c as usize])));
+        // What macros declare in bodies can be at the same place each time.
         places.sort_unstable();
         places.dedup_by_key(|p| p.0);
         let mut names: Vec<u64> = places.iter().map(|p| p.1).collect();
