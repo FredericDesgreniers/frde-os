@@ -571,13 +571,13 @@ async function asks_first() {
       return ${tells} ? said : { prf: { enabled: true } };
     };
   })()`);
-  const locks = async (made, used) => {
+  const locks = async (made, used, leaves_at_once) => {
     await t.until(`shown().includes("Only your passkey opens it now.")`);
     const touches = await t.run(`JSON.stringify([made, used, sheet()])`);
     if (touches !== JSON.stringify([made, used, ""])) await fail(`it made, used and showed ${touches}`);
-    await shows(NEXT, LOCK);
-    await has(t, locked(2));
+    if (!leaves_at_once) await shows(NEXT, LOCK);
     await starts();
+    await has(t, locked(2));
     await t.press("Unlock");
     await shows(NEXT, LOCK);
   };
@@ -586,7 +586,7 @@ async function asks_first() {
   await t.go("/os");
   await watches(true);
   await t.answers("Set up passkey");
-  await locks(1, 0);
+  await locks(1, 0, false);
   part = "a browser that only gives it once the passkey is used";
   await without_a_disk(t);
   await watches(false);
@@ -594,7 +594,7 @@ async function asks_first() {
   await t.until(`shown().includes("That didn't work.")`);
   await t.run(`(window.refuses = false, 0)`);
   await t.answers("Set up passkey");
-  await locks(1, 2);
+  await locks(1, 2, true);
   part = "not now";
   await without_a_disk(t);
   await t.answers("Not now");

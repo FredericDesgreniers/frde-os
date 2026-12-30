@@ -455,7 +455,7 @@ fn watching_costs_no_drawing() {
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
     read(&mut p);
     let news = made(&mut p);
-    assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn at once");
+    assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn soon");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }

@@ -839,12 +839,12 @@ async function lockUp({ id, salt, secret }) {
 }
 /** Only the tab with the disk can lock it. The person can be in any other, and even in two at once, so one goes after the other. */
 let locking = Promise.resolve();
+const MOVES_ON_MS = 2400;
 const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
-  // WHY: Someone reads first that it worked. If this tab closes before that, the next start does the same.
-  if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), 2400);
+  if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
 });

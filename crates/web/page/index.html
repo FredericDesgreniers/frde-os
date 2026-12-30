@@ -508,7 +508,6 @@ function lockWith(made, secret) {
   late = setTimeout(lockedUp, 30_000, { n: attempt, slow: true });
 }
 let inPlace = false, ours;
-// WHY: A passkey that was made stays for another try, so that nobody gets two. It isn't tried before it locks, as "/lock" does, because this question is only there while nothing is on the machine.
 async function lockInPlace(has) {
   const shows = (locking) => send({ locking });
   if (has) return shows("done");

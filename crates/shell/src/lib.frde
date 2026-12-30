@@ -733,7 +733,7 @@ impl Shell {
     fn play(&mut self, key: Key) -> Option<Intent> {
         // Once you're typing to the agent, the arrows are for that.
         let playing = self.keys == Keys::App;
-        let free = !self.agent.is_open() && (playing || self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone(_)));
+        let free = !self.agent.is_open() && !self.shows_past() && (playing || self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone(_)));
         let app = self.on.app.as_ref().filter(|a| a.wants_keys() && free)?;
         let mut letter = [0; 4];
         let key = match key {
@@ -1096,7 +1096,7 @@ impl Shell {
             "about" if self.demo.is_some() => return self.go(Page::About),
             // The disk of any other machine isn't in the page.
             "lock" if self.demo.is_some() => {
-                self.outside = Some(Outside::Lock { in_place: state.tour == Some(Tour::Lock) && self.welcomes(state) });
+                self.asks_to_lock(state);
                 return None;
             }
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
@@ -1223,7 +1223,7 @@ impl Shell {
                         return None;
                     }
                     Page::Home if action["lock"] == true => {
-                        self.outside = Some(Outside::Lock { in_place: true });
+                        self.asks_to_lock(state);
                         return None;
                     }
                     Page::Home if action["about"] == true => return self.go(Page::About),

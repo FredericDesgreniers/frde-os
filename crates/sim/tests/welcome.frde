@@ -275,6 +275,27 @@ fn a_low_screen_keeps_the_pill_at_the_bottom() {
 }
 
 #[test]
+fn the_pill_stands_still_at_any_height() {
+    for w in [1280, 390] {
+        let mut p = Page::new(w, 800);
+        let mut docked = Vec::new();
+        for h in (420..800).step_by(10) {
+            p.event(Event::Size(w, h));
+            p.wait(60);
+            let at = |p: &Page| p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+            let settled = at(&p);
+            for _ in 0..6 {
+                p.wait(7);
+                assert_eq!(at(&p), settled, "{w} x {h}");
+            }
+            docked.push(settled.y > h - 90);
+        }
+        assert!(docked[0] && !docked[docked.len() - 1]);
+        assert_eq!(docked.windows(2).filter(|d| d[0] != d[1]).count(), 1, "{w}: {docked:?}");
+    }
+}
+
+#[test]
 fn a_first_try_that_fails_can_be_asked_again() {
     let mut p = Page::new(1280, 800);
     p.ask(LIST);

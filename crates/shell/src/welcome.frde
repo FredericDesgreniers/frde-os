@@ -1,4 +1,4 @@
-use crate::{agent::{Offer, Touch}, demo::Demo, ease::Ease, history::{History, Look}, pages::{boxed, button, ideas, ideas_upright, wide}, Keys, Own, Page, Shell, BARE, TOP};
+use crate::{agent::{Offer, Touch}, demo::{Demo, Outside}, ease::Ease, history::{History, Look}, pages::{boxed, button, ideas, ideas_upright, wide}, Keys, Own, Page, Shell, BARE, TOP};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_harness::{way_back, Command, EffectState, Live, State, Tour, When, SYSTEM};
 use fos_json::{json, FromJson, ToJson};
@@ -10,6 +10,7 @@ const LINE: i32 = 144;
 const MARK: i32 = 80;
 pub(crate) const MOVES_ON_MS: u64 = 2400;
 const WIDE: i32 = 720;
+const TWO_EVEN_LINES: i32 = 480;
 const LOW: i32 = 440;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
@@ -137,8 +138,7 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, wel
     let more = if room.open { "Finish this, and send it." } else if room.filled { "Send me this, or change it first." } else { says.more };
     let mut all = vec![above, words(says.title, size, Tone::Normal), space(8), words(more, 15, Tone::Muted), space(room.pill), if roomy { ideas_upright() } else { ideas(1) }];
     if let Some(demo) = demo {
-        // WHY: Two even lines are easier to read than a long one and a word.
-        let side = ((width - 480) / 2).max(0);
+        let side = ((width - TWO_EVEN_LINES) / 2).max(0);
         let hello = boxed(Frame { pad: Pad([0, side, 0, side]), place: wide(), children: vec![words(&demo.hello(), 13, Tone::Muted)], ..Default::default() });
         all.extend([space(AIR), hello]);
     }
@@ -286,9 +286,8 @@ impl Shell {
     pub(crate) fn seat_pill(&mut self, state: &State) -> bool {
         let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_page == Page::Home;
         let (was, wants) = (self.welcome.room, self.agent.wants());
-        // WHY: As high as the page is with it, also while it isn't there, or it would jump back and forth.
-        let high = self.on.scene.height - gap(was) + gap(wants) + 2 * BARE;
-        let fits = asks && !self.agent.is_open() && high <= self.on.content.h - self.on.under(self.covered.target());
+        let high_with_pill = self.on.scene.height - gap(was) + gap(wants) + 2 * BARE;
+        let fits = asks && !self.agent.is_open() && high_with_pill <= self.on.content.h - self.on.under(self.covered.target());
         let first = if state.turns.is_empty() { self.on.scene.hits.first().map(|h| h.rect.y) } else { Some(self.on.scene.height) };
         let first = first.filter(|_| fits);
         self.welcome.room = if first.is_some() { wants } else { 0 };
@@ -302,6 +301,14 @@ impl Shell {
     pub(crate) fn before_that(&self, name: &str) -> Option<Node> {
         let (of, line) = self.welcome.line.as_ref()?;
         line.as_it_was().filter(|_| of == name).cloned()
+    }
+
+    pub(crate) fn shows_past(&self) -> bool {
+        matches!(&self.on.page, Page::View(name) if self.before_that(name).is_some())
+    }
+
+    pub(crate) fn asks_to_lock(&mut self, state: &State) {
+        self.outside = Some(Outside::Lock { in_place: state.tour == Some(Tour::Lock) && self.welcomes(state) });
     }
 
     pub(crate) fn drop_line(&mut self) {
@@ -367,7 +374,7 @@ mod tests {
 
     #[test]
     fn the_page_moves_on_when_the_line_is_full() {
-        assert!(include_str!("../../web/page/worker.js").contains(&format!("send({{ lock_question: {{ open: false }} }}), {MOVES_ON_MS})")));
+        assert!(include_str!("../../web/page/worker.js").contains(&format!("const MOVES_ON_MS = {MOVES_ON_MS};")));
     }
 
     #[test]
