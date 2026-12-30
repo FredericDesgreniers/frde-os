@@ -41,7 +41,7 @@ fn line() -> Node {
 }
 
 /// A small picture for a screen, a file or an idea.
-fn face(name: &str, color: usize, size: i32) -> Node {
+pub fn face(name: &str, color: usize, size: i32) -> Node {
     let (from, to) = FACES[color % FACES.len()];
     let place = Place { width: Some(Size::Px(size)), height: Some(Size::Px(size)), ..Default::default() };
     let mut sign = Icon { name: name.into(), size: size * 9 / 16, color: "white".into(), ..Default::default() };
@@ -110,7 +110,7 @@ fn app(face: Node, name: &str, action: Value) -> Node {
 }
 
 /// Something with a face to press, that opens what it's called.
-fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
+pub fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
     boxed(Frame { action, align: Some(Align::Center), ..panel(Flow::Row, 16, vec![face, named(title, about)]) })
 }
 
@@ -377,9 +377,13 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, width: i32) 
                 let one = |(name, view): (&String, &alloc::rc::Rc<View>)| app(face(sign(name, view.is_app()), color_of(name), 56), name, json!({"do": "view.open", "name": name}));
                 children.push(grid(2 * tiles, s.views.iter().map(one).collect()));
             }
+            let mut first: Vec<Node> = demo.and_then(|d| d.tile(s)).into_iter().collect();
             if new || s.tour == Some(Tour::Ask) {
                 let idea = |(title, what, ask, icon, color): (&str, &str, &str, &str, usize)| tile(face(icon, color, 48), title, what, json!({"suggest": ask}));
-                children.push(grid(tiles, IDEAS.map(idea).into()));
+                first.extend(IDEAS.map(idea));
+            }
+            if !first.is_empty() {
+                children.push(grid(tiles, first));
             }
             if !s.timers.is_empty() {
                 children.extend([heading("Timers"), timers(live, tiles)]);
@@ -407,7 +411,7 @@ mod tests {
 
     #[test]
     fn every_sign_is_an_icon() {
-        for icon in SIGNS.iter().map(|s| s.1).chain(IDEAS.iter().map(|i| i.3)).chain(ASKS.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer"]) {
+        for icon in SIGNS.iter().map(|s| s.1).chain(IDEAS.iter().map(|i| i.3)).chain(ASKS.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user"]) {
             assert!(fos_ui::icon_names().any(|n| n == icon), "{icon}");
         }
     }
