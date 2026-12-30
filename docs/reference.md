@@ -87,6 +87,9 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
+- Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
+  Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
+  `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
 - Where nothing else is open, the page begins with `fred.md`, a file about whose website it is,
   from `crates/web/page/fred.md`. The disk gets it once, so who deletes it doesn't
   get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the

@@ -1,6 +1,7 @@
 //! Builds the machine for a web page, into a checkout of the website that shows it,
 //! and puts what is on main on that website.
 use crate::{lang, land::{git, Res}, passed::turn, vm::root};
+use fos_ui::Theme;
 use sha1::{Digest, Sha1};
 use std::{fs, path::Path, process::Command, thread, time::Duration};
 
@@ -26,7 +27,17 @@ pub struct Page {
 const HOME: [&str; 2] = ["const HOME = \"/os/\", LINKED = false;", "const HOME = \"./\", LINKED = true;"];
 
 fn page(name: &str) -> String {
-    fs::read_to_string(root().join("crates/web/page").join(name)).unwrap()
+    let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
+    text.replace("/* COLOURS */", &colours()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
+}
+
+/// What the page shows until the machine is there looks like the machine.
+fn colours() -> String {
+    let one = |name: &str| {
+        let t = Theme::named(name);
+        format!(":root[data-theme={name}] {{ color-scheme: {name}; --text: #{:06x}; --behind: #{:06x}; }}\n  #sky .{name} {{ display: none; }} [data-theme={name}] #sky .{name} {{ display: inline; }}", t.text, t.sky[1])
+    };
+    Theme::NAMES.map(one).join("\n  ")
 }
 
 /// The same machine as this one has to be behind it, or they don't understand each other.
@@ -144,6 +155,15 @@ fn any_version_fits_the_page() {
         let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
         let after: Vec<&str> = text.split("VERSION").skip(1).collect();
         assert!(!after.is_empty() && after.iter().all(|t| t.starts_with('"')), "{name}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_page_starts_with_the_sky_of_the_machine() {
+    let page = page("index.html");
+    for part in [colours(), fos_ui::wallpaper_svg(), fos_ui::mark_svg()] {
+        assert_eq!(page.matches(&part).count(), 1);
     }
 }
 
