@@ -3,7 +3,7 @@
 use crate::{
     check::{nice, Program},
     land::Res,
-    passed::{each, hash, hash_with, Passed},
+    passed::{each, hash, hash_with, Passed, Turn},
     vm::root,
 };
 use std::{
@@ -134,8 +134,9 @@ fn decides(source: &[PathBuf], made: &Path) -> String {
     hash_with(&source.iter().map(|f| f.as_path()).chain([made]).collect::<Vec<_>>(), "")
 }
 
-/// What these scripts say is wrong. Each compares with what is written down.
-pub fn problems(passed: &Passed) -> Vec<String> {
+/// What these scripts say is wrong. Each compares with what is written down. `turn` waits until we may use the whole
+/// computer: once for each, because they take minutes, and others can go in between.
+pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
@@ -152,6 +153,7 @@ pub fn problems(passed: &Passed) -> Vec<String> {
         if passed.has(name, &all) {
             continue;
         }
+        let _turn = turn();
         new = true;
         passed.remove(name, &all);
         // It says nothing if it's also happy with a compiler that refuses everything, or one that takes everything and makes nothing.
