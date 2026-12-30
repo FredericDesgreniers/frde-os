@@ -285,9 +285,9 @@ and neither can use what is in the other. `./os check` enforces the first. For t
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
-at the top of an extension, examples that are tested, and what starts with `// WHY: ` or `// SAFETY: `. The programs in
-`frde-lang/tests` are left alone, because comments are part of what they test. `NOT_YET_CLEANED` in `xtask/src/comments.rs` lists what still has older ones:
-those may stay or move, no new ones may come, and an entry has to go once its part is done.
+at the top of an extension, examples that are tested, and what starts with `// WHY: `, or with `// SAFETY: ` directly above unsafe code. The programs in
+`frde-lang/tests` are left alone, because comments are part of what they test. `xtask/not_yet_cleaned.txt` lists what still has older ones:
+those may stay or move, others are refused, an entry has to go once its part is done, and none can be added.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
@@ -299,7 +299,7 @@ counts until another one passes that work or what was built on it. Three things 
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`lang` and the scripts in `frde-lang/` with its `proven.txt`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+`comments`, `lang` and the scripts in `frde-lang/` with its `proven.txt`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
