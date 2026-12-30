@@ -1,16 +1,14 @@
-//! One outgoing TCP connection: reliable, ordered delivery over a network that
-//! loses, repeats, reorders and damages packets.
 use crate::wire::{Segment, ACK, FIN, PSH, RST, SYN};
 use alloc::{
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
 
-/// Slightly under the usual 1460, so packets also fit through tunnels.
-const MSS: u16 = 1360;
+const MSS_THAT_FITS_THROUGH_TUNNELS: u16 = 1360;
 const RECEIVE: usize = 65_535;
 const CONNECT_TRIES: u32 = 4;
 const TRIES: u32 = 9;
+const DUPLICATES_THAT_MEAN_ONE_LOST: u32 = 3;
 const MIN_RTO: u64 = 200;
 const MAX_RTO: u64 = 15_000;
 
@@ -21,7 +19,6 @@ pub enum Error {
     TimedOut,
 }
 
-/// A segment to send. The stack adds ports and addresses.
 pub struct Out {
     pub seq: u32,
     pub ack: u32,
@@ -35,13 +32,10 @@ pub struct Tcp {
     connected: bool,
     pub error: Option<Error>,
 
-    /// Bytes not yet acknowledged, starting at `una`.
     unacked: VecDeque<u8>,
-    una: u32,
-    /// Next to send. Goes back to `una` when a timeout means "start over".
-    nxt: u32,
-    /// Highest ever sent.
-    max: u32,
+    first_unacked: u32,
+    next: u32,
+    sent_up_to: u32,
     fin: bool,
     fin_acked: bool,
     window: u32,
@@ -49,29 +43,25 @@ pub struct Tcp {
     congestion: u32,
     threshold: u32,
     duplicates: u32,
-    /// Resending lost data until this is acknowledged.
-    recover: Option<u32>,
+    resending_until_acked: Option<u32>,
     resend_first: bool,
 
     timer: Option<u64>,
     rto: u64,
     smooth: Option<(u64, u64)>,
-    /// A sent sequence number being timed. Never one that was sent twice.
-    timing: Option<(u32, u64)>,
+    timing_what_was_sent_once: Option<(u32, u64)>,
     tries: u32,
 
-    rcv: u32,
+    expected: u32,
     received: VecDeque<u8>,
-    /// Arrived ahead of a gap, by sequence number.
-    early: BTreeMap<u32, Vec<u8>>,
+    arrived_after_a_gap: BTreeMap<u32, Vec<u8>>,
     peer_fin: Option<u32>,
     peer_done: bool,
     ack_now: bool,
     advertised: usize,
 }
 
-/// `a - b`, for sequence numbers that wrap.
-fn diff(a: u32, b: u32) -> i32 {
+fn wrapping_diff(a: u32, b: u32) -> i32 {
     a.wrapping_sub(b) as i32
 }
 
@@ -81,9 +71,9 @@ impl Tcp {
             connected: false,
             error: None,
             unacked: VecDeque::new(),
-            una: start,
-            nxt: start,
-            max: start,
+            first_unacked: start,
+            next: start,
+            sent_up_to: start,
             fin: false,
             fin_acked: false,
             window: 0,
@@ -91,16 +81,16 @@ impl Tcp {
             congestion: 0,
             threshold: u32::MAX,
             duplicates: 0,
-            recover: None,
+            resending_until_acked: None,
             resend_first: false,
             timer: Some(now),
             rto: 1000,
             smooth: None,
-            timing: None,
+            timing_what_was_sent_once: None,
             tries: 0,
-            rcv: 0,
+            expected: 0,
             received: VecDeque::new(),
-            early: BTreeMap::new(),
+            arrived_after_a_gap: BTreeMap::new(),
             peer_fin: None,
             peer_done: false,
             ack_now: false,
@@ -118,29 +108,26 @@ impl Tcp {
     }
     pub fn receive(&mut self) -> Vec<u8> {
         let got = self.received.drain(..).collect();
-        // Tell the sender when a nearly closed window opens up again.
-        if self.advertised < RECEIVE / 2 {
+        let window_was_nearly_closed = self.advertised < RECEIVE / 2;
+        if window_was_nearly_closed {
             self.ack_now = true;
         }
         got
     }
-    /// Everything given to `send` has arrived.
-    pub fn delivered(&self) -> bool {
+    pub fn all_delivered(&self) -> bool {
         self.unacked.is_empty()
     }
-    /// The other side has sent everything it will.
-    pub fn ended(&self) -> bool {
+    pub fn other_side_finished(&self) -> bool {
         self.peer_done && self.received.is_empty()
     }
-    /// Nothing more to send. What is queued still goes out.
-    pub fn close(&mut self) {
+    pub fn close_after_sending(&mut self) {
         self.fin = true;
     }
     pub fn finished(&self) -> bool {
         self.error.is_some() || (self.fin_acked && self.peer_done)
     }
     pub fn reset_segment(&self) -> Out {
-        Out { flags: RST | ACK, ..self.segment(self.nxt, Vec::new()) }
+        Out { flags: RST | ACK, ..self.segment(self.next, Vec::new()) }
     }
 
     fn fail(&mut self, e: Error) {
@@ -150,7 +137,7 @@ impl Tcp {
         RECEIVE.saturating_sub(self.received.len())
     }
     fn flight(&self) -> u32 {
-        self.nxt.wrapping_sub(self.una)
+        self.next.wrapping_sub(self.first_unacked)
     }
 
     pub fn on_segment(&mut self, now: u64, s: &Segment) {
@@ -158,8 +145,8 @@ impl Tcp {
             return;
         }
         if !self.connected {
-            // `una` is our SYN, which takes up one number.
-            if s.flags & ACK == 0 || s.ack != self.una.wrapping_add(1) {
+            let after_our_syn = self.first_unacked.wrapping_add(1);
+            if s.flags & ACK == 0 || s.ack != after_our_syn {
                 return;
             }
             if s.flags & RST != 0 {
@@ -167,14 +154,14 @@ impl Tcp {
             }
             if s.flags & SYN != 0 {
                 self.connected = true;
-                self.una = s.ack;
-                self.nxt = s.ack;
-                self.max = s.ack;
-                self.rcv = s.seq.wrapping_add(1);
+                self.first_unacked = s.ack;
+                self.next = s.ack;
+                self.sent_up_to = s.ack;
+                self.expected = s.seq.wrapping_add(1);
                 self.window = s.window as u32;
-                self.mss = s.mss.unwrap_or(536).clamp(64, MSS) as u32;
+                self.mss = s.mss.unwrap_or(536).clamp(64, MSS_THAT_FITS_THROUGH_TUNNELS) as u32;
                 self.congestion = self.mss * 10;
-                if let (1, Some((_, at))) = (self.tries, self.timing.take()) {
+                if let (1, Some((_, at))) = (self.tries, self.timing_what_was_sent_once.take()) {
                     self.measured(now - at);
                 }
                 self.tries = 0;
@@ -184,10 +171,10 @@ impl Tcp {
             return;
         }
 
-        let offset = diff(s.seq, self.rcv);
+        let offset = wrapping_diff(s.seq, self.expected);
         if s.flags & RST != 0 {
-            // Only believe a reset that knows exactly where we are.
-            if offset == 0 {
+            let knows_exactly_where_we_are = offset == 0;
+            if knows_exactly_where_we_are {
                 self.fail(Error::Reset);
             } else if (0..RECEIVE as i32).contains(&offset) {
                 self.ack_now = true;
@@ -202,57 +189,57 @@ impl Tcp {
             return;
         }
         self.on_ack(now, s);
-        if s.len() > 0 {
+        if s.sequence_len() > 0 {
             self.ack_now = true;
             self.on_data(s, offset);
         }
     }
 
     fn on_ack(&mut self, now: u64, s: &Segment) {
-        let acked = diff(s.ack, self.una);
-        if acked < 0 || acked > diff(self.max, self.una) {
-            // Old, or for something we never sent.
-            self.ack_now |= acked > 0;
+        let acked = wrapping_diff(s.ack, self.first_unacked);
+        let acked_before = acked < 0;
+        let never_sent = acked > wrapping_diff(self.sent_up_to, self.first_unacked);
+        if acked_before || never_sent {
+            self.ack_now |= never_sent;
             return;
         }
         let window = s.window as u32;
         let probing = self.window == 0;
         if acked == 0 {
-            if s.len() == 0 && window == self.window && self.flight() > 0 {
+            if s.sequence_len() == 0 && window == self.window && self.flight() > 0 {
                 self.duplicates += 1;
-                if self.duplicates == 3 && self.recover.is_none() {
-                    // Three repeats mean one packet was lost, not all of them.
+                if self.duplicates == DUPLICATES_THAT_MEAN_ONE_LOST && self.resending_until_acked.is_none() {
                     self.threshold = (self.flight() / 2).max(2 * self.mss);
                     self.congestion = self.threshold;
-                    self.recover = Some(self.max);
+                    self.resending_until_acked = Some(self.sent_up_to);
                     self.resend_first = true;
-                    self.timing = None;
+                    self.timing_what_was_sent_once = None;
                 }
             }
-            if probing {
-                // It answered, so it is alive, however long it stays full.
+            let is_alive_but_full = probing;
+            if is_alive_but_full {
                 self.tries = 0;
             }
         } else {
             let data = (acked as usize).min(self.unacked.len());
             self.unacked.drain(..data);
             self.fin_acked |= acked as usize > data;
-            self.una = s.ack;
-            if diff(self.nxt, self.una) < 0 {
-                self.nxt = self.una;
+            self.first_unacked = s.ack;
+            if wrapping_diff(self.next, self.first_unacked) < 0 {
+                self.next = self.first_unacked;
             }
             self.duplicates = 0;
             self.tries = 0;
-            if let Some((seq, at)) = self.timing {
-                if diff(self.una, seq) >= 0 {
-                    self.timing = None;
+            if let Some((seq, at)) = self.timing_what_was_sent_once {
+                if wrapping_diff(self.first_unacked, seq) >= 0 {
+                    self.timing_what_was_sent_once = None;
                     self.measured(now - at);
                 }
             }
-            match self.recover {
-                Some(r) if diff(self.una, r) < 0 => self.resend_first = true,
+            match self.resending_until_acked {
+                Some(r) if wrapping_diff(self.first_unacked, r) < 0 => self.resend_first = true,
                 _ => {
-                    self.recover = None;
+                    self.resending_until_acked = None;
                     let step = if self.congestion < self.threshold {
                         (acked as u32).min(self.mss)
                     } else {
@@ -264,9 +251,9 @@ impl Tcp {
             self.timer = (self.flight() > 0 && !self.fin_acked).then_some(now + self.rto);
         }
         self.window = window;
-        if probing && window > 0 {
-            // Whatever probed a full window was thrown away.
-            self.nxt = self.una;
+        let what_probed_was_thrown_away = probing && window > 0;
+        if what_probed_was_thrown_away {
+            self.next = self.first_unacked;
             self.timer = None;
         }
     }
@@ -282,38 +269,41 @@ impl Tcp {
             if start <= 0 {
                 self.take(body);
             } else {
-                let stored: usize = self.early.values().map(Vec::len).sum();
-                let old = self.early.get(&s.seq).map_or(0, Vec::len);
-                if body.len() > old && stored - old + body.len() <= RECEIVE && self.early.len() < 256 {
-                    self.early.insert(s.seq, body.to_vec());
+                let stored: usize = self.arrived_after_a_gap.values().map(Vec::len).sum();
+                let old = self.arrived_after_a_gap.get(&s.seq).map_or(0, Vec::len);
+                if body.len() > old && stored - old + body.len() <= RECEIVE && self.arrived_after_a_gap.len() < 256 {
+                    self.arrived_after_a_gap.insert(s.seq, body.to_vec());
                 }
             }
         }
-        // Fill in whatever the gap was hiding.
-        let rcv = self.rcv;
+        self.fill_the_gap();
+        if self.peer_fin == Some(self.expected) && !self.peer_done {
+            self.expected = self.expected.wrapping_add(1);
+            self.peer_done = true;
+        }
+    }
+
+    fn fill_the_gap(&mut self) {
+        let before = self.expected;
         while let Some((seq, bytes)) = self
-            .early
+            .arrived_after_a_gap
             .iter()
-            .find(|(seq, _)| diff(**seq, self.rcv) <= 0)
+            .find(|(seq, _)| wrapping_diff(**seq, self.expected) <= 0)
             .map(|(seq, bytes)| (*seq, bytes.clone()))
         {
-            self.early.remove(&seq);
-            let seen = -diff(seq, self.rcv) as usize;
+            self.arrived_after_a_gap.remove(&seq);
+            let seen = -wrapping_diff(seq, self.expected) as usize;
             if let Some(new) = bytes.get(seen..) {
                 self.take(&new[..new.len().min(self.space())]);
             }
         }
-        debug_assert!(diff(self.rcv, rcv) >= 0);
-        if self.peer_fin == Some(self.rcv) && !self.peer_done {
-            self.rcv = self.rcv.wrapping_add(1);
-            self.peer_done = true;
-        }
+        debug_assert!(wrapping_diff(self.expected, before) >= 0);
     }
 
     fn take(&mut self, bytes: &[u8]) {
         if !self.peer_done {
             self.received.extend(bytes);
-            self.rcv = self.rcv.wrapping_add(bytes.len() as u32);
+            self.expected = self.expected.wrapping_add(bytes.len() as u32);
         }
     }
 
@@ -327,11 +317,10 @@ impl Tcp {
     }
 
     fn segment(&self, seq: u32, body: Vec<u8>) -> Out {
-        Out { seq, ack: self.rcv, flags: ACK, window: self.space() as u16, mss: None, body }
+        Out { seq, ack: self.expected, flags: ACK, window: self.space() as u16, mss: None, body }
     }
 
-    /// The next segment to put on the wire, if any. Call until it returns `None`.
-    pub fn output(&mut self, now: u64) -> Option<Out> {
+    pub fn next_segment(&mut self, now: u64) -> Option<Out> {
         if self.error.is_some() {
             return None;
         }
@@ -344,10 +333,10 @@ impl Tcp {
                 self.fail(Error::TimedOut);
                 return None;
             }
-            self.timing = Some((self.una, now));
+            self.timing_what_was_sent_once = Some((self.first_unacked, now));
             self.timer = Some(now + (self.rto << self.tries));
             self.tries += 1;
-            return Some(Out { ack: 0, flags: SYN, mss: Some(MSS), ..self.segment(self.una, Vec::new()) });
+            return Some(Out { ack: 0, flags: SYN, mss: Some(MSS_THAT_FITS_THROUGH_TUNNELS), ..self.segment(self.first_unacked, Vec::new()) });
         }
 
         let mut probe = false;
@@ -365,27 +354,27 @@ impl Tcp {
                 self.threshold = (self.flight() / 2).max(2 * self.mss);
                 self.congestion = self.mss;
             }
-            self.nxt = self.una;
-            self.recover = None;
+            self.next = self.first_unacked;
+            self.resending_until_acked = None;
             self.duplicates = 0;
-            self.timing = None;
+            self.timing_what_was_sent_once = None;
         }
 
         if core::mem::take(&mut self.resend_first) && self.flight() > 0 {
             let len = self.unacked.len().min(self.mss as usize).min(self.flight() as usize);
-            return Some(self.data(self.una, len, now, false));
+            return Some(self.data(self.first_unacked, len, now, false));
         }
 
-        // Everything after the data is our FIN, which counts as one more.
         let sent = self.flight() as usize;
-        let total = self.unacked.len() + (self.fin && !self.fin_acked) as usize;
+        let our_fin_counts_as_one = (self.fin && !self.fin_acked) as usize;
+        let total = self.unacked.len() + our_fin_counts_as_one;
         if sent < total {
             let allowed = if probe { 1 } else { self.window.min(self.congestion) as usize };
             let room = allowed.saturating_sub(sent);
             let len = (self.unacked.len() - sent.min(self.unacked.len())).min(self.mss as usize).min(room);
             let only_fin = sent == self.unacked.len();
             if len > 0 || only_fin {
-                return Some(self.data(self.nxt, len, now, true));
+                return Some(self.data(self.next, len, now, true));
             }
             if self.timer.is_none() {
                 self.timer = Some(now + self.rto);
@@ -393,13 +382,13 @@ impl Tcp {
         }
         if core::mem::take(&mut self.ack_now) {
             self.advertised = self.space();
-            return Some(self.segment(self.nxt, Vec::new()));
+            return Some(self.segment(self.next, Vec::new()));
         }
         None
     }
 
     fn data(&mut self, seq: u32, len: usize, now: u64, advance: bool) -> Out {
-        let from = seq.wrapping_sub(self.una) as usize;
+        let from = seq.wrapping_sub(self.first_unacked) as usize;
         let body: Vec<u8> = self.unacked.iter().skip(from).take(len).copied().collect();
         let fin = self.fin && from + len == self.unacked.len();
         let mut out = self.segment(seq, body);
@@ -407,18 +396,71 @@ impl Tcp {
         self.ack_now = false;
         self.advertised = self.space();
         if advance {
-            self.nxt = seq.wrapping_add(len as u32 + fin as u32);
-            let fresh = seq == self.max;
-            if diff(self.nxt, self.max) > 0 {
-                self.max = self.nxt;
+            self.next = seq.wrapping_add(len as u32 + fin as u32);
+            let fresh = seq == self.sent_up_to;
+            if wrapping_diff(self.next, self.sent_up_to) > 0 {
+                self.sent_up_to = self.next;
             }
-            if fresh && self.timing.is_none() {
-                self.timing = Some((self.nxt, now));
+            if fresh && self.timing_what_was_sent_once.is_none() {
+                self.timing_what_was_sent_once = Some((self.next, now));
             }
         }
         if self.timer.is_none() || !advance {
             self.timer = Some(now + self.rto);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const THEIR_START: u32 = 5000;
+
+    fn from_them(seq: u32, ack: u32, flags: u8, window: u16) -> Segment<'static> {
+        Segment { src: 80, dst: 50_000, seq, ack, flags, window, mss: None, body: &[] }
+    }
+
+    fn connected(window: u16) -> Tcp {
+        let mut t = Tcp::connect(0, 100);
+        assert_eq!(t.next_segment(0).unwrap().flags, SYN);
+        t.on_segment(1, &from_them(THEIR_START, 101, SYN | ACK, window));
+        assert!(t.connected());
+        t
+    }
+
+    #[test]
+    fn a_reset_counts_only_if_it_knows_exactly_where_we_are() {
+        let exactly = THEIR_START + 1;
+        for guess in [exactly - 1, exactly + 1, exactly + 30_000, exactly + 100_000, 0] {
+            let mut t = connected(1000);
+            t.on_segment(2, &from_them(guess, 101, RST, 0));
+            assert_eq!(t.error, None, "{guess}");
+        }
+        let mut t = connected(1000);
+        t.on_segment(2, &from_them(exactly, 101, RST, 0));
+        assert_eq!(t.error, Some(Error::Reset));
+    }
+
+    fn survives_being_full(answers: bool) -> bool {
+        let mut t = connected(0);
+        t.send(b"more");
+        for now in (0..600_000).step_by(100) {
+            let mut probed = false;
+            while t.next_segment(now).is_some() {
+                probed = true;
+            }
+            if probed && answers {
+                t.on_segment(now, &from_them(THEIR_START + 1, 101, ACK, 0));
+            }
+        }
+        t.error.is_none()
+    }
+
+    #[test]
+    fn who_is_full_is_waited_for_as_long_as_it_answers() {
+        assert!(survives_being_full(true));
+        assert!(!survives_being_full(false));
     }
 }

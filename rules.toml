@@ -770,8 +770,8 @@ test = "crates/sim/tests/effects.frde signing_in"
 [[rule]]
 rule = "A sign-in never comes back in an answer"
 file = "crates/effects/src/lib.frde"
-code = "secret.map_or(body.to_string(), |s| without(&body, &s))"
-without = "secret.map_or(body.to_string(), |_| body.to_string())"
+code = "signed_in_with.map_or(body.to_string(), |s| without_in_any_case(&body, &s))"
+without = "signed_in_with.map_or(body.to_string(), |_| body.to_string())"
 test = "crates/sim/tests/effects.frde signing_in"
 
 [[rule]]
@@ -854,7 +854,7 @@ test = "crates/sim/tests/net.frde what_may_change_something_has_its_own_connecti
 [[rule]]
 rule = "Altered data from the network isn't used"
 file = "crates/net/src/wire.frde"
-code = "checksum_with(ip.src, ip.dst, TCP, b) != 0"
+code = "checksum_with_addresses(ip.src, ip.dst, TCP, b) != 0"
 without = "false"
 test = "crates/sim/tests/net.frde chaos_a"
 

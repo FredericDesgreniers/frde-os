@@ -400,6 +400,93 @@ fn names_have_nobody_to_ask_any_more() {
 }
 
 #[test]
+fn an_answer_that_someone_may_have_cut_says_so() {
+    let mut i = internet(4, CLEAN);
+    let whole = fetch(&mut i, "https://good.test/open/5000").unwrap();
+    assert!(whole.body == pattern(5000).as_bytes() && !whole.truncated);
+    let without_goodbye = fetch(&mut i, "https://good.test/open/rude/5000").unwrap();
+    assert!(without_goodbye.body == pattern(5000).as_bytes() && without_goodbye.truncated);
+}
+
+#[test]
+fn a_new_request_takes_the_place_of_the_one_with_its_id() {
+    let mut i = internet(4, CLEAN);
+    i.start(1, Request::get("http://a.test/bytes/9"));
+    i.start(1, Request::get("http://a.test/bytes/5"));
+    assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), pattern(5));
+    (0..500).for_each(|_| i.step(4));
+    assert!(i.net.finished().is_empty());
+}
+
+#[test]
+fn a_request_leaves_at_once() {
+    let mut i = internet(4, CLEAN);
+    while i.net.transmit().is_some() {}
+    i.start(1, Request::get("http://a.test/bytes/9"));
+    i.net.poll(i.now(), i.now());
+    assert!(i.net.transmit().is_some());
+}
+
+#[test]
+fn when_one_connection_is_dead_the_others_to_its_site_are_given_up() {
+    let took: Vec<u64> = (0..20).map(|seed| {
+        let mut i = internet(seed, CLEAN);
+        for id in 0..3 {
+            i.start(id, Request::get("http://a.test/page"));
+        }
+        i.finish(3, 60_000);
+        i.forgotten = i.made.clone();
+        let asked = i.now();
+        assert_eq!(body(fetch(&mut i, "http://a.test/bytes/9")), pattern(9));
+        i.now() - asked
+    }).collect();
+    assert!(took.iter().all(|ms| *ms < 3000) && took.iter().any(|ms| *ms >= 2000), "{took:?}");
+}
+
+const ETHERNET: usize = 14;
+const US_ON_THE_LAN: [u8; 4] = [10, 0, 0, 77];
+
+#[test]
+fn a_neighbour_that_nobody_asked_about_is_not_believed() {
+    let mut i = internet(4, CLEAN);
+    let neighbour = [10, 0, 0, 50];
+    let liar = [2, 6, 6, 6, 6, 6];
+    let says = |i: &mut Internet| i.inject(&[&MAC[..], &liar, &[8, 6], &[0, 1, 8, 0, 6, 4, 0, 2], &liar, &neighbour, &MAC, &US_ON_THE_LAN].concat());
+    says(&mut i);
+    while i.net.transmit().is_some() {}
+    i.start(1, Request::get("http://10.0.0.50/"));
+    i.net.poll(i.now(), i.now());
+    let first = i.net.transmit().unwrap();
+    assert!(first[..6] == [0xff; 6] && first[12..14] == [8, 6], "it didn't ask who that is");
+    says(&mut i);
+    i.net.poll(i.now(), i.now());
+    assert!(i.net.transmit().unwrap()[..6] == liar, "nor believes who was asked");
+}
+
+#[test]
+fn a_reset_is_never_answered_with_a_reset() {
+    const RST: u8 = 4;
+    const ACK: u8 = 16;
+    let mut i = internet(4, CLEAN);
+    i.record = Some(vec![]);
+    fetch(&mut i, "http://a.test/page").unwrap();
+    let is_tcp = |f: &&Vec<u8>| f[12..14] == [8, 0] && f[23] == 6;
+    let mut to_nobody = i.record.as_ref().unwrap().iter().find(is_tcp).unwrap().clone();
+    to_nobody[ETHERNET + 22..ETHERNET + 24].copy_from_slice(&1u16.to_be_bytes());
+    let mut answers = |flags: u8| {
+        let mut f = to_nobody.clone();
+        f[ETHERNET + 33] = flags;
+        fix_checksums(&mut f);
+        while i.net.transmit().is_some() {}
+        i.inject(&f);
+        i.net.transmit().map(|f| f[ETHERNET + 33])
+    };
+    assert_eq!(answers(ACK), Some(RST));
+    assert_eq!(answers(RST), None);
+    assert_eq!(answers(RST | ACK), None);
+}
+
+#[test]
 fn a_pulled_cable_ends_requests_quickly() {
     let mut i = internet(6, CLEAN);
     i.start(1, Request::get("http://a.test/hang"));
@@ -421,9 +508,9 @@ fn addresses() {
     }
     let from = u("http://a/x/y?z");
     for (to, want) in [("/q", "/q"), ("q", "/x/q"), ("?q", "/x/y?q"), ("//b/q", "/q"), ("https://c/q", "/q")] {
-        assert_eq!(from.join(to).unwrap().path, want, "{to}");
+        assert_eq!(from.after_redirect(to).unwrap().path, want, "{to}");
     }
-    assert_eq!(from.join("//b/q").unwrap().host, "b");
+    assert_eq!(from.after_redirect("//b/q").unwrap().host, "b");
 }
 
 #[test]

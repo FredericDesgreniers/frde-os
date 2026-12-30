@@ -310,7 +310,7 @@ impl Visitor {
                     Some(t) => {
                         t.set_buffer_limit(None);
                         t.writer().write_all(&a).unwrap();
-                        if self.answered {
+                        if self.answered && !self.request.starts_with(b"GET /open/rude/") {
                             t.send_close_notify();
                         }
                     }
@@ -411,7 +411,7 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         }
     } else if let Some(n) = number("/bytes/") {
         plain("200 OK", &pattern(n))
-    } else if let Some(n) = number("/open/") {
+    } else if let Some(n) = number("/open/rude/").or_else(|| number("/open/")) {
         format!("HTTP/1.1 200 OK\r\n\r\n{}", pattern(n))
     } else if let Some(n) = number("/chunked/") {
         let text = pattern(n);
