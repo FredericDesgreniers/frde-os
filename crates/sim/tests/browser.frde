@@ -203,6 +203,10 @@ fn a_visitor_first_sees_whose_website_it_is() {
         p.event(Event::Size(size.0, size.1), b"").unwrap();
         p.introduced();
         assert!(p.m().words().iter().any(|w| w.text.contains("Frederic Desgreniers")), "{size:?}: {:?}", p.m().words());
+        // It would hide the page on a low screen, so there it comes with the first letter.
+        assert_eq!(p.shows("openrouter.ai"), size.1 > 400, "{size:?}");
+        p.event(Event::Key("a".into()), b"").unwrap();
+        p.run(80);
         assert!(p.shows("openrouter.ai"), "{size:?}");
         assert!(p.m().state().files.contains_key(ABOUT));
     }

@@ -60,6 +60,8 @@ const LARGEST = [5120, 2880], LOWEST = 320;
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
 const HOME = "/os/", LINKED = false;
 const code = WebAssembly.compileStreaming(fetch(HOME + "os.bin?v=VERSION"));
+// On the homepage, this is who made it.
+const SITE = document.title;
 let worker, canvas, crashes = [], isOff = false;
 
 // One machine, in every tab that is open. This is for the buttons above it and for the pages
@@ -387,7 +389,7 @@ function describe(all) {
   titled = title;
   const fresh = all.filter(([role]) => role === "news").map(([, text]) => text);
   all = all.filter(([role]) => role !== "news");
-  document.title = `${title} – frde_os`;
+  document.title = `${title} – ${SITE}`;
   const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
   // The machine knows what is still the same: that has the same key, or still has the focus there.
   // Anything else is another one, or someone would press what they never heard.

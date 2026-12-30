@@ -87,6 +87,9 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
+- https://frde.me shows the same machine as `/os`. Where nothing else is open, it begins with `About me.md`,
+  a file about whose website it is, from `crates/web/page/about-me.md`. The disk gets it once, so who deletes it doesn't
+  get it again. A link in it is a button only as long as its line is as it came, because the model can write there too.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and

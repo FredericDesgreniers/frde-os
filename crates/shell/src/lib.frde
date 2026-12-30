@@ -2040,8 +2040,8 @@ impl Shell {
             _ => None,
         };
         let hello = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed);
-        // On a low screen, such as a phone's on its side, a page would be hidden behind it. Where their words go, people have to know anyway.
-        if hello.is_none() && self.on.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
+        // On a low screen, such as a phone's on its side, a page would be hidden behind it. Where words go has to be known before any are sent.
+        if (hello.is_none() || self.prompt.is_empty()) && self.on.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
             return None;
         }
         if let Some(demo) = hello {
