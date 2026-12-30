@@ -1,13 +1,17 @@
 //! What has passed, so that the same thing isn't tried again, and whose turn it is
 //! when many agents want to use the whole computer.
-use crate::{land::git, vm::root};
+use crate::{land::git, marks::apart, vm::root};
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        Arc,
+    },
     thread,
+    time::Instant,
 };
 
 /// The exact content of these files, as one name.
@@ -26,7 +30,7 @@ pub fn hash_with(files: &[&Path], text: &str) -> String {
     hex(&all.finalize())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -40,8 +44,8 @@ pub fn built(program: &Path) -> (String, String) {
     let whole = hash(&[&to]);
     // The build id is a hash of everything, also of what is left out here.
     let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).arg(&to).output();
-    // What isn't a program has only itself.
-    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { whole.clone() };
+    // What frde-lang made has nothing to strip but its list of functions. What isn't a program has only itself.
+    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { hex(&Sha1::digest(apart(&fs::read(&to).unwrap()).0)) };
     fs::remove_file(&to).unwrap();
     (whole, code)
 }
@@ -51,8 +55,11 @@ pub fn ours() -> String {
     built("/proc/self/exe".as_ref()).1
 }
 
+/// Whether everything is tried again, whatever has passed, to see that nothing is skipped that fails.
+pub static ALL: AtomicBool = AtomicBool::new(false);
+
 /// What passed, each with the hash of all that decides whether it does.
-pub struct Passed(PathBuf);
+pub struct Passed(pub PathBuf);
 impl Passed {
     #[cfg(test)]
     pub fn at(folder: PathBuf) -> Passed {
@@ -61,12 +68,12 @@ impl Passed {
     /// For all checkouts on this computer whose checks are exactly the same. A branch that
     /// changes how things are checked can't say for the others that something passed.
     pub fn shared() -> Passed {
-        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
+        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("marks.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
         let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
         Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
     }
     pub fn has(&self, name: &str, hash: &str) -> bool {
-        self.file(name, hash).is_file()
+        !ALL.load(Relaxed) && self.file(name, hash).is_file()
     }
     pub fn add(&self, name: &str, hash: &str) {
         fs::create_dir_all(&self.0).unwrap();
@@ -103,6 +110,39 @@ pub fn turn(what: &str, landing: bool) -> Turn {
     turn_at(&shared().join(format!("frde-os-{what}.lock")), what, landing)
 }
 
+/// All files of this checkout, as one name. Not what is made from them.
+pub fn here() -> String {
+    let list = git(&root(), &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).expect("a git repo");
+    let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
+    hash_with(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &list)
+}
+
+/// Remember that with these files, everything was built and fine. It's next to what was built, so that both go away together.
+pub fn is_fine(here: &str) {
+    fs::write(fine(), here).unwrap();
+}
+fn fine() -> PathBuf {
+    root().join("target/fine")
+}
+
+/// The right to use the whole computer for building. What builds side by side in one checkout has it together, until the
+/// last of it is done. There is none, and nothing to wait for, if nothing changed since all was fine.
+///
+/// Nobody may ask for this who has a turn that others wait for while they have this one, such as the one for tests.
+#[must_use]
+pub fn to_build(landing: bool) -> Option<Arc<Turn>> {
+    to_build_at(&fine(), &here(), &shared().join("frde-os-build.lock"), landing)
+}
+
+fn to_build_at(fine: &Path, here: &str, lock: &Path, landing: bool) -> Option<Arc<Turn>> {
+    if fs::read_to_string(fine).is_ok_and(|f| f == here) {
+        return None;
+    }
+    // What is there won't be from those files any more.
+    let _ = fs::remove_file(fine);
+    Some(Arc::new(turn_at(lock, "build", landing)))
+}
+
 fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
     let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let turn = Turn { file: open(path), first: open(&path.with_extension("first.lock")), what: what.into(), landing };
@@ -116,6 +156,12 @@ impl Turn {
             return;
         }
         println!("waiting for another checkout to finish: {}", self.what);
+        let since = Instant::now();
+        self.wait();
+        println!("our turn after {} s: {}", since.elapsed().as_secs(), self.what);
+    }
+
+    fn wait(&self) {
         if self.landing {
             self.first.lock().unwrap();
             self.file.lock().unwrap();
@@ -265,6 +311,90 @@ mod tests {
         fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 
+    /// The scripts that people and agents start by hand wait for the same turns, and also let a landing go first.
+    #[test]
+    fn scripts_take_turns_too() {
+        let dir = std::env::temp_dir().join(format!("fos-script-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "--quiet"]).unwrap();
+        let path = dir.join(".git/frde-os-test.lock");
+        let script = |then: &str| {
+            let mut c = Command::new("sh");
+            c.current_dir(&dir).env_remove("TURN").stderr(std::process::Stdio::null());
+            c.arg("-c").arg(format!(". {}; turn test; {then}", root().join("frde-lang/turn.sh").display()));
+            c
+        };
+        let there = |name: &str| dir.join(name).exists();
+        let until = |done: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !done() {
+                assert!(start.elapsed() < crate::vm::STUCK, "stuck");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let mine = turn_at(&path, "test", false);
+        assert!(script("true").env("TURN", "taken").status().unwrap().success(), "whoever started it has the turn");
+        let mut waits = script("touch ran").stderr(std::process::Stdio::piped()).spawn().unwrap();
+        // It's in line before the landing.
+        let mut says = [0; 7];
+        std::io::Read::read_exact(waits.stderr.as_mut().unwrap(), &mut says).unwrap();
+        assert_eq!(&says, b"waiting");
+        thread::sleep(Duration::from_millis(100));
+        assert!(!there("ran"), "both had the turn");
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _turn = turn_at(&path, "test", true);
+                thread::sleep(Duration::from_millis(100));
+                assert!(!there("ran"), "a landing goes first");
+            });
+            until(&|| mine.wanted());
+            drop(mine);
+        });
+        assert!(waits.wait().unwrap().success() && there("ran"));
+        // The other way round, until it says that it's over, also if something that it started goes on.
+        let mut has = script("(until [ -e end ]; do sleep 0.01; done) & touch has; until [ -e go ]; do sleep 0.01; done; turn_over; wait").spawn().unwrap();
+        until(&|| there("has"));
+        assert!(!free(File::open(&path).unwrap().try_lock()), "it has the turn");
+        fs::write(dir.join("go"), "").unwrap();
+        until(&|| free(File::open(&path).unwrap().try_lock()));
+        assert!(has.try_wait().unwrap().is_none());
+        fs::write(dir.join("end"), "").unwrap();
+        assert!(has.wait().unwrap().success());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The parts of one check build side by side. They have one turn together, so none of them waits for another.
+    #[test]
+    fn building_is_one_turn_for_all_parts() {
+        let dir = std::env::temp_dir().join(format!("fos-build-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (fine, lock) = (dir.join("fine"), dir.join("lock"));
+        let mine = to_build_at(&fine, "new", &lock, false);
+        let parts = [mine.clone(), mine.clone()];
+        drop(mine);
+        let (send, came) = std::sync::mpsc::channel();
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _turn = to_build_at(&dir.join("other"), "new", &lock, false).unwrap();
+                send.send(()).unwrap();
+            });
+            for part in parts {
+                assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
+                drop(part);
+            }
+            came.recv().unwrap();
+        });
+        // Where nothing changed since all was fine, nobody waits, also not for one who has the turn.
+        let other = turn_at(&lock, "build", true);
+        fs::write(&fine, "same").unwrap();
+        assert!(to_build_at(&fine, "same", &lock, false).is_none());
+        // After anything else was built there, it isn't the same any more.
+        drop(other);
+        assert!(to_build_at(&fine, "changed", &lock, false).is_some());
+        assert!(to_build_at(&fine, "same", &lock, false).is_some());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// It goes before those who waited longer, and between two things of whoever has the turn.
     #[test]
     fn a_landing_goes_first() {
@@ -274,7 +404,7 @@ mod tests {
         let until = |done: &dyn Fn() -> bool| {
             let start = std::time::Instant::now();
             while !done() {
-                assert!(start.elapsed() < Duration::from_secs(20), "stuck after {:?}", said.lock().unwrap());
+                assert!(start.elapsed() < crate::vm::STUCK, "stuck after {:?}", said.lock().unwrap());
                 thread::sleep(Duration::from_millis(5));
             }
         };

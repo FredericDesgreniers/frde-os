@@ -347,8 +347,13 @@ fn read_record<D: BlockDevice>(
 /// a write, the record can be whole while older data is still behind it. False if
 /// there was any, so that the copy on disk must be written again.
 fn clear_rest(raw: &mut [u8], end: usize) -> bool {
+    // Eight bytes at a time as far as they are zeros, because it's most of a block after a short record.
+    let (from, mut end) = (end, end);
+    while raw[end..].first_chunk().is_some_and(|x: &[u8; 8]| u64::from_ne_bytes(*x) == 0) {
+        end += 8;
+    }
     let clean = raw[end..].iter().all(|x| *x == 0);
-    raw[end..].fill(0);
+    raw[from..].fill(0);
     clean
 }
 
@@ -1016,6 +1021,23 @@ mod tests {
         let data: Vec<u8> = (0..100u8).collect();
         for cut in 0..100 {
             assert_eq!(crc32c(crc32c(0, &data[..cut]), &data[cut..]), crc32c(0, &data));
+        }
+    }
+
+    /// Wherever something old is behind a record, it's found and goes, and what is before it stays.
+    #[test]
+    fn the_rest_of_a_block_is_cleared() {
+        for len in 0..40 {
+            for end in 0..=len {
+                for dirt in (0..len).map(Some).chain([None]) {
+                    let mut raw = vec![0; len];
+                    raw[..end].fill(7);
+                    dirt.into_iter().for_each(|i| raw[i] = 0x80);
+                    let before = raw[..end].to_vec();
+                    assert_eq!(clear_rest(&mut raw, end), dirt.is_none_or(|i| i < end), "{len} {end} {dirt:?}");
+                    assert!(raw[..end] == before && raw[end..] == vec![0; len - end]);
+                }
+            }
         }
     }
 }

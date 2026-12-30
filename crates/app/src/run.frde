@@ -1226,20 +1226,16 @@ impl<'h> Machine<'h> {
     /// A tag is another way to write a component, or a call of the function with that name.
     fn element(&mut self, e: &Element, scope: u32) -> Res<Value> {
         let line = self.line;
-        // Their words are one of their properties.
-        let words = match &*e.name {
-            "text" | "heading" | "markdown" | "badge" => "text",
-            "button" => "label",
-            _ => "",
-        };
+        // What `ui` says holds its words, if it's a component with words.
+        let words = if e.own.is_none() { fos_ui::Node::words(&e.name) } else { None };
         let made = self.make_object(&e.props, scope)?;
         let Value::Object(o) = made else { unreachable!() };
         let (mut out, mut text) = (vec![], Text::default());
         for v in e.inside.paid(self)? {
             let v = self.eval(v, scope)?;
-            self.put_inside(v, !words.is_empty(), &mut out, &mut text)?;
+            self.put_inside(v, words.is_some(), &mut out, &mut text)?;
         }
-        said(&mut out, &mut text, !words.is_empty());
+        said(&mut out, &mut text, words.is_some());
         self.line = line;
         if e.name.is_empty() {
             return self.array(out);
@@ -1259,46 +1255,11 @@ impl<'h> Machine<'h> {
             (Some(_), None) => self.delete_prop(o, "key")?,
             _ => {}
         }
-        if words.is_empty() {
-            let needed = matches!(&*e.name, "row" | "column" | "card") && self.prop(o, "children")?.is_none();
-            if needed || !out.is_empty() {
-                let inside = self.array(out)?;
-                self.set_prop(o, "children".into(), inside)?;
-            }
-        } else if let [Value::Str(_)] = out[..] {
+        if let (Some(words), [Value::Str(_)]) = (words, &out[..]) {
             self.set_prop(o, words.into(), out.remove(0))?;
         } else if !out.is_empty() {
-            // Only what is a text itself is a part of a longer one. Anything else goes beside it.
-            let mut spans = &*e.name == "text";
-            for v in &mut out {
-                let Value::Object(i) = v else { continue };
-                let i = *i;
-                if matches!(self.prop(i, "type")?, Some(Value::Str(t)) if &*t == "br") {
-                    *v = Value::Str("\n".into());
-                } else {
-                    spans &= matches!(self.prop(i, "type")?, Some(Value::Str(t)) if &*t == "text") && matches!(self.prop(i, "text")?, Some(Value::Str(_)));
-                }
-            }
-            if !spans {
-                for v in &mut out {
-                    if let Value::Str(s) = v {
-                        *v = Value::Str(s.trim().into());
-                    }
-                }
-                out.retain(|v| !matches!(v, Value::Str(s) if s.is_empty()));
-                let inside = self.array(out)?;
-                self.set_prop(o, "children".into(), inside)?;
-                return Ok(made);
-            }
-            for v in &mut out {
-                if let Value::Object(i) = v {
-                    let mut look = self.copy_props(*i)?;
-                    look.retain(|(k, _)| &**k != "type");
-                    *v = self.object(look)?;
-                }
-            }
-            let spans = self.array(out)?;
-            self.set_prop(o, "spans".into(), spans)?;
+            let inside = self.array(out)?;
+            self.set_prop(o, "children".into(), inside)?;
         }
         Ok(made)
     }

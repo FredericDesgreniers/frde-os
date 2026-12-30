@@ -2,7 +2,7 @@
 //! connections that break, power cuts, and servers that send nonsense.
 use fos_effects::{Carrier, To, Wire};
 use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
-use fos_sim::{disk::SimDisk, t3::T3, Rng, EXTENSIONS};
+use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, t3::T3, Rng, EXTENSIONS};
 use fos_t3::{trust, Ask, Bridge};
 use fos_net::{Failure, Request, Response};
 use fos_ui::Node;
@@ -317,10 +317,10 @@ fn chaos(seed: u64, count: &mut [u32; 6]) {
 fn runs(first: u64) {
     let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(300);
     let mut count = [0; 6];
-    let seeds = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).map_or(first..first + n, |s: u64| s..s + 1);
+    let seeds = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).map_or_else(|| rounds(first..first + n), |s: u64| s..s + 1);
     seeds.for_each(|seed| chaos(seed, &mut count));
     println!("{count:?}");
-    assert!(n < 100 || count.iter().all(|c| *c > 0), "{count:?}");
+    assert!(n < 100 || !all_rounds() || count.iter().all(|c| *c > 0), "{count:?}");
 }
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }
@@ -1243,11 +1243,11 @@ fn rough_day(seed: u64, count: &mut [u32; 5]) {
 
 #[test]
 fn rough_days() {
-    let seeds: Vec<u64> = std::env::var("SEED").map_or((1..=40).collect(), |s| vec![s.parse().unwrap()]);
+    let seeds: Vec<u64> = std::env::var("SEED").map_or_else(|_| rounds(1..41).collect(), |s| vec![s.parse().unwrap()]);
     let mut count = [0; 5];
     seeds.iter().for_each(|s| rough_day(*s, &mut count));
     println!("power cuts, cables, hosts, tried again, arrived: {count:?}");
-    assert!(seeds.len() == 1 || count.iter().all(|n| *n > 0), "{count:?}");
+    assert!(seeds.len() == 1 || !all_rounds() || count.iter().all(|n| *n > 0), "{count:?}");
 }
 
 /// Watching takes as long as it takes: it never times out, has no end of the day,
@@ -2069,7 +2069,7 @@ fn a_terminal_on_the_screen() {
 #[test]
 fn rough_days_in_a_terminal() {
     let (mut cuts, mut ran, mut back) = (0, 0, 0);
-    for seed in 1..=30 {
+    for seed in rounds(1..31) {
         let mut rng = Rng::new(seed);
         let mut d = Desk::with(seed, false);
         d.press("Fix the login page", json!({}));
@@ -2101,7 +2101,7 @@ fn rough_days_in_a_terminal() {
         assert!(d.shows().contains("█"), "seed {seed}: {}", d.shows());
     }
     println!("{cuts} {ran} {back}");
-    assert!(cuts > 50 && ran > 150 && back > 5, "{cuts} {ran} {back}");
+    assert!(cuts > least(50) && (!all_rounds() || ran > 150 && back > 5), "{cuts} {ran} {back}");
 }
 
 /// The system's own agent runs something in a terminal, also in one that isn't open yet.

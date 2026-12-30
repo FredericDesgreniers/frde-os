@@ -2,7 +2,7 @@
 //! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
 use fos_log::{history::{self, Kind, Rewrite}, old, BlockDevice, IoError, Log, Packed, BLOCK};
-use fos_sim::{disk::SimDisk, world::only_ticks_since, Rng};
+use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, world::only_ticks_since, Rng};
 use std::collections::BTreeMap;
 
 /// A disk that never fails, for long runs.
@@ -145,7 +145,7 @@ fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
 /// is still shown is a true moment, and the system goes on.
 fn damaged_history(seeds: std::ops::Range<u64>) {
     let (mut lost, mut kept) = (0, 0);
-    for seed in seeds {
+    for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
         let mut now = 1_800_000_000_000;
         let blocks = 1200;
@@ -198,7 +198,7 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
         }
     }
     println!("{lost} lost, {kept} right");
-    assert!(lost > 5 && kept > 100, "{lost} lost, {kept} right");
+    assert!(lost > least(5) && kept > least(100), "{lost} lost, {kept} right");
 }
 #[test] fn damaged_history_a() { damaged_history(100..102) }
 
@@ -833,7 +833,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
         return;
     }
     let (mut cuts, mut damaged) = (0, 0);
-    for seed in part * 12..part * 12 + 12 {
+    for seed in rounds(part * 12..part * 12 + 12) {
         let mut rng = Rng::new(seed);
         let mut disk = disk.clone();
         disk.rng = Rng::new(seed);
@@ -858,7 +858,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64) {
         check(disk, &format!("seed {seed}"));
     }
     println!("{cuts} cuts, {damaged} damaged");
-    assert!(cuts > 5 && damaged > 10);
+    assert!(!all_rounds() || cuts > 5 && damaged > 10);
 }
 #[test] fn erased_for_good_cut_a() { erasing_is_for_good(Wrong::Cut, 0) }
 #[test] fn erased_for_good_cut_b() { erasing_is_for_good(Wrong::Cut, 1) }

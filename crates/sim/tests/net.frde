@@ -1,6 +1,6 @@
 //! Our network stack against a different one, over a cable that misbehaves.
 use fos_net::*;
-use fos_sim::{net::*, Rng};
+use fos_sim::{net::*, rounds::{all_rounds, rounds}, Rng};
 
 const CLEAN: Trouble = Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 };
 
@@ -165,11 +165,11 @@ fn chaos(seeds: std::ops::Range<u64>) {
         assert_eq!(damaged, None, "seed {seed}: a post was corrupted");
     }
     println!("good {good}, failed {failed}, unsure {unsure}: {reasons:#?}");
-    assert!(good > 6 * failed && unsure > 0, "good {good}, failed {failed}, unsure {unsure}");
+    assert!(!all_rounds() || good > 6 * failed && unsure > 0, "good {good}, failed {failed}, unsure {unsure}");
 }
 fn runs(first: u64) {
     let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
-    chaos(first..first + n);
+    chaos(rounds(first..first + n));
 }
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }

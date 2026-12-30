@@ -317,6 +317,18 @@ const RESERVED: [&str; 31] = [
     "true", "try", "typeof", "var", "void", "while",
 ];
 
+fn ends_a_value(all: &[Token]) -> bool {
+    let [before @ .., last] = all else { return false };
+    match &last.tok {
+        Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Shut | Tok::Punct(")" | "]" | "}") => true,
+        // Any word can be the name of a property.
+        Tok::Word(w) => {
+            !RESERVED.contains(&&**w) || matches!(&**w, "null" | "true" | "false") || matches!(before, [.., Token { tok: Tok::Punct("." | "?."), .. }])
+        }
+        _ => false,
+    }
+}
+
 fn escape(chars: &[char], i: &mut usize, line: u32, out: &mut String) -> Result<()> {
     let c = *chars.get(*i).ok_or((line, "the text never ends".to_string()))?;
     *i += 1;
@@ -415,13 +427,15 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     };
     // As characters, and once more in the tokens.
     take(src.len() * 5, line)?;
+    // Each token, also in what is between tags.
+    let mut another = |line: u32| take(PER_TOKEN, line);
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
     let mut inside: Vec<In> = vec![];
     while i < chars.len() {
         let c = chars[i];
         if let Some(In::Element(name, opened)) = inside.last() {
-            take(PER_TOKEN, line)?;
+            another(line)?;
             let at = line;
             let tok = if c == '{' {
                 i += 1;
@@ -481,7 +495,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             i += 2;
             continue;
         }
-        take(PER_TOKEN, line)?;
+        another(line)?;
         let at = line;
         let tok = if c.is_ascii_digit() || c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
             let radix = match chars.get(i + 1) {
@@ -584,8 +598,11 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             let p = PUNCT.iter().find(|p| rest.starts_with(**p)).ok_or((line, format!("unexpected {c}")))?;
             // `a?.5:b` is a condition, not a chain.
             let p = if *p == "?." && chars.get(i + 2).is_some_and(char::is_ascii_digit) { "?" } else { p };
-            let value = matches!(out.last().map(|t| &t.tok), Some(Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Shut | Tok::Punct(")" | "]" | "}")));
-            let value = value || matches!(out.last().map(|t| &t.tok), Some(Tok::Word(w)) if !RESERVED.contains(&&**w));
+            // Whether a value ends right before this, as in `i < 5` and `i++ < 5`.
+            let value = match &out[..] {
+                [v @ .., Token { tok: Tok::Punct("++" | "--"), fresh: false, .. }] => ends_a_value(v),
+                v => ends_a_value(v),
+            };
             if p == "/" && !value {
                 return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
             }
