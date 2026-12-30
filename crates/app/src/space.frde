@@ -25,18 +25,20 @@ pub const STEPS_PER_MS: u64 = 75_000;
 /// Bytes of memory that a space takes before anything is in it.
 const EMPTY: usize = 2 << 20;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Gone {
+    Wrong,
+    Full,
+}
+
 /// What runs programs away from the system.
 pub trait Space {
-    /// Gives this to space `who`, which is there from the first time on, and waits for what it says. That is `None` if it did
-    /// something that it can't or said more than `MAX_SAID`, and then the space is gone. It may ask `host` for things until then, and it's told to stop after
-    /// so many milliseconds.
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Option<String>;
+    fn ask(&self, who: u64, what: &str, patience_in_ms: u64, host: &dyn Host) -> Result<String, Gone>;
     /// Nobody needs that space any more.
     fn close(&self, who: u64);
     /// Does the same as `ask` in a new space, while everyone else goes on. `job` is a number that nobody else uses.
     fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>);
-    /// What came of those that are done, and `None` for one that did what it can't.
-    fn done(&self) -> Vec<(u64, Option<String>)>;
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)>;
     /// Ends all others.
     fn keep(&self, wanted: &dyn Fn(u64) -> bool);
     fn waiting(&self) -> Vec<u64> {
@@ -55,7 +57,7 @@ impl Spaces {
         self.0.as_ref().map_or(0, |(_, next)| next.replace(next.get() + 1))
     }
     fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<Option<Said>, Fault> {
-        Said::read(self.0.as_ref().and_then(|(space, _)| space.ask(who, what, patience, host)))
+        Said::read(self.0.as_ref().map_or(Err(Gone::Wrong), |(space, _)| space.ask(who, what, patience, host)))
     }
     /// Asks a space that is only there for this.
     fn once(&self, what: &str, host: &dyn Host) -> Result<Said, Fault> {

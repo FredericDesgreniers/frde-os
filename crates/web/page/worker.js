@@ -156,8 +156,11 @@ const page = {
 // <spaces>
 /** Spaces that are kept at once. Another one that is needed again starts again. */
 const SPACES = 24;
+const DID_WHAT_IT_CANT = -1, GOT_NO_MORE_MEMORY = -2;
 /** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
 const HELD = 1 << 30;
+class NoMemory extends Error {}
+const why = (e) => (e instanceof NoMemory ? GOT_NO_MORE_MEMORY : DID_WHAT_IT_CANT);
 const MOST_IN_THE_PAGE = 2 ** 28, MOST_ON_THE_SIDE = 2 ** 31;
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
@@ -176,6 +179,7 @@ function space(runs, host, most) {
     now: () => host.now,
     more: () => (performance.now() < until ? 1 : 0),
     left: () => Math.max(0, most - own.memory.buffer.byteLength),
+    nothing() { throw new NoMemory("nothing is left"); },
     make(at, n) {
       const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
       const place = own.table.grow(1);
@@ -229,7 +233,7 @@ const running = {
     } catch (e) {
       console.warn("An app was stopped", e);
       spaces.delete(who);
-      return -1;
+      return why(e);
     } finally {
       took = performance.now() - begun;
     }
@@ -245,16 +249,16 @@ const running = {
       own.terminate();
       if (!jobs.delete(job) || !timer) return;
       run(() => {
-        if (what) {
+        if (typeof what !== "number") {
           const { read, said } = what, box = wasm.host_box(read.length + said.length);
           bytes(box, read.length).set(read);
           bytes(box + read.length, said.length).set(said);
         }
-        wasm.host_done(job, what ? what.read.length : -1);
+        wasm.host_done(job, typeof what === "number" ? what : what.read.length);
       });
     };
     own.onmessage = ({ data }) => over(data.over);
-    own.onerror = () => over();
+    own.onerror = () => over(DID_WHAT_IT_CANT);
     own.postMessage({ job: JSON.parse(text(at, n)), runs });
   },
   end(job) {
@@ -945,6 +949,7 @@ onmessage = async ({ data }) => {
       runs = data.runs;
       over = work(data.job);
     } catch (e) {
+      over = why(e);
       console.warn("An app was stopped", e);
     }
     return postMessage({ over });

@@ -341,7 +341,7 @@ impl Machine<'_> {
                 };
                 let mut out = Text::default();
                 self.stringify(&arg(0), &mut out, indent, 0)?;
-                out.done()
+                out.done(self)?
             }
             "print" | "console.log" | "console.warn" | "console.error" => {
                 let mut line = Text::default();
@@ -444,8 +444,8 @@ impl Machine<'_> {
                 Ok(Value::Table(t))
             }
             "Error" => {
-                let m = if matches!(first, Value::Undefined) { Value::Str("".into()) } else { Value::Str(self.text(&first)?) };
-                self.object(vec![("name".into(), Value::Str("Error".into())), ("message".into(), m)])
+                let m = if matches!(first, Value::Undefined) { Value::Str(S::word("")) } else { Value::Str(self.text(&first)?) };
+                self.object(vec![(S::word("name"), Value::Str(S::word("Error"))), (S::word("message"), m)])
             }
             "Date" => {
                 let given = args.iter().map(|v| self.num(v)).collect::<Res<Vec<f64>>>()?;
@@ -526,9 +526,9 @@ impl Machine<'_> {
             Value::Num(n) => self.number_method(*n, name, args)?,
             Value::Table(t) => self.table_method(*t, of, name, args)?,
             Value::Date(t) => self.work(4).map(|_| date_method(*t, name))?.map(|r| match r {
-                Ok(n) => Value::Num(n),
-                Err(s) => Value::Str(s.into()),
-            }),
+                Ok(n) => Ok(Value::Num(n)),
+                Err(s) => self.string(&s),
+            }).transpose()?,
             Value::Object(i) => match name {
                 "hasOwnProperty" => {
                     let k = self.text(args.first().unwrap_or(&Value::Undefined))?;
@@ -645,7 +645,7 @@ impl Machine<'_> {
                 self.array(all)?
             }
             "join" => {
-                let sep = if args.is_empty() { ",".into() } else { self.text(&arg(0))? };
+                let sep = if args.is_empty() { S::word(",") } else { self.text(&arg(0))? };
                 let mut out = Text::default();
                 for (n, v) in items.iter().enumerate() {
                     self.work(1)?;
@@ -656,7 +656,7 @@ impl Machine<'_> {
                         out.write(self, v)?;
                     }
                 }
-                out.done()
+                out.done(self)?
             }
             "map" => self.map(&items, &f)?,
             "forEach" => {
@@ -744,26 +744,35 @@ impl Machine<'_> {
         }))
     }
 
-    /// Merge sort, since the app's comparison can fail or contradict itself.
     fn sort(&mut self, items: Vec<Value>, f: &Value) -> Res<Vec<Value>> {
+        if !matches!(f, Value::Undefined) {
+            return self.merge_sort(items, &mut |m, x, y| {
+                let order = m.call(f, &[*x, *y], None)?;
+                Ok(m.num(&order)? > 0.0)
+            });
+        }
+        self.hold(items.len() * size_of::<(S, Value)>())?;
+        let with_texts = items.into_iter().map(|v| Ok((self.text(&v)?, v))).collect::<Res<Vec<_>>>()?;
+        let sorted = self.merge_sort(with_texts, &mut |m, (x, _), (y, _)| {
+            m.work(x.len().min(y.len()) / 64)?;
+            Ok(x > y)
+        })?;
+        Ok(sorted.into_iter().map(|(_, v)| v).collect())
+    }
+    /// Merge sort, since the app's comparison can fail or contradict itself.
+    fn merge_sort<T>(&mut self, items: Vec<T>, comes_later: &mut dyn FnMut(&mut Self, &T, &T) -> Res<bool>) -> Res<Vec<T>> {
         if items.len() < 2 {
             return Ok(items);
         }
+        self.find_room_for(items.len() * 2 * size_of::<T>())?;
         let mut left = items;
         let right = left.split_off(left.len() / 2);
-        let (left, right) = (self.sort(left, f)?, self.sort(right, f)?);
+        let (left, right) = (self.merge_sort(left, comes_later)?, self.merge_sort(right, comes_later)?);
         let mut out = Vec::with_capacity(left.len() + right.len());
         let (mut a, mut b) = (left.into_iter().peekable(), right.into_iter().peekable());
         while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
             self.work(1)?;
-            let later = if matches!(f, Value::Undefined) {
-                let (x, y) = (self.text(x)?, self.text(y)?);
-                self.work(x.len().min(y.len()) / 64)?;
-                x > y
-            } else {
-                let order = self.call(f, &[*x, *y], None)?;
-                self.num(&order)? > 0.0
-            };
+            let later = comes_later(self, x, y)?;
             out.extend(if later { b.next() } else { a.next() });
         }
         out.extend(a);
@@ -781,7 +790,7 @@ impl Machine<'_> {
             &s[byte(a.min(b))..byte(b)]
         };
         let position = |b: Option<usize>| found(b.map(|b| chars(&s[..b])));
-        let first = if args.is_empty() { "".into() } else { self.text(&arg(0))? };
+        let first = if args.is_empty() { S::word("") } else { self.text(&arg(0))? };
         let len = chars(s);
         // Each letter is looked up in tables for this.
         if name == "localeCompare" || name.ends_with("Case") {
@@ -842,7 +851,7 @@ impl Machine<'_> {
                 for a in args {
                     out.write(self, a)?;
                 }
-                return Ok(Some(out.done()));
+                return Ok(Some(out.done(self)?));
             }
             "repeat" => {
                 let n = self.num(&arg(0))?.max(0.0) as usize;
@@ -854,7 +863,7 @@ impl Machine<'_> {
             "padStart" | "padEnd" => {
                 let want = self.num(&arg(0))?.clamp(0.0, 10_000.0) as usize;
                 self.work(want / 16)?;
-                let with = if args.len() > 1 { self.text(&arg(1))? } else { " ".into() };
+                let with = if args.len() > 1 { self.text(&arg(1))? } else { S::word(" ") };
                 let pad: String = if with.is_empty() { String::new() } else { with.chars().cycle().take(want.saturating_sub(len)).collect() };
                 self.make_text(pad.len() + s.len(), || if name == "padStart" { pad + s } else { s.to_string() + &pad })?
             }
@@ -878,7 +887,7 @@ impl Machine<'_> {
                     }
                 }
                 out.add(self, rest)?;
-                return Ok(Some(out.done()));
+                return Ok(Some(out.done(self)?));
             }
             "split" => {
                 let most = args.get(1).map_or(Ok(usize::MAX), |v| self.num(v).map(|n| n as usize))?;
@@ -1018,7 +1027,7 @@ impl Machine<'_> {
                 let mut props = Vec::with_capacity(o.len());
                 for (k, v) in o {
                     self.charge(k.len())?;
-                    props.push((k.as_str().into(), self.value_of(v)?));
+                    props.push((self.make(k)?, self.value_of(v)?));
                 }
                 self.object(props)?
             }
@@ -1236,10 +1245,11 @@ impl Read<'_, '_> {
                 // Of a name that is there twice, the last one counts.
                 let mut places = BTreeMap::new();
                 while let Some(name) = from.key()? {
-                    let counted = self.to.charge(100 + name.len());
+                    let counted = self.to.charge(100);
                     self.within(counted)?;
+                    let made = self.to.make(name.as_ref());
+                    let name = self.within(made)?;
                     let v = self.value(from.value_of_last_key())?;
-                    let name: S = name.as_ref().into();
                     match places.get(&name) {
                         Some(at) => {
                             let at: usize = *at;

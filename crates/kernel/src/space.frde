@@ -12,7 +12,7 @@ use crate::{
 };
 use alloc::{alloc::{alloc_zeroed, dealloc}, collections::{BTreeMap, VecDeque}, rc::Rc, string::String, vec, vec::Vec};
 use core::{alloc::Layout, cell::RefCell, ptr};
-use fos_harness::{names, Host, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names, Gone, Host, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 
 /// The program that every space runs.
 static PROGRAM: &[u8] = include_bytes!("../../../frde-lang/target/run/space.elf");
@@ -133,20 +133,29 @@ struct Room {
     found: Vec<u8>,
     used: u64,
 }
+#[derive(Clone, Copy)]
 enum No {
     /// It did something that it can't.
     Wrong,
     /// Others would have to make way.
     Full,
 }
+impl From<No> for Gone {
+    fn from(no: No) -> Gone {
+        match no {
+            No::Wrong => Gone::Wrong,
+            No::Full => Gone::Full,
+        }
+    }
+}
 enum Step {
     Said(String),
     Later,
     MakesWay,
-    Over,
+    Over(No),
 }
 enum Went {
-    Over(Option<String>),
+    Over(Result<String, Gone>),
     OnLater,
     NowhereForNow,
 }
@@ -504,7 +513,7 @@ impl Job {
 pub struct Rooms {
     all: RefCell<BTreeMap<u64, Room>>,
     jobs: RefCell<VecDeque<Job>>,
-    done: RefCell<Vec<(u64, Option<String>)>>,
+    done: RefCell<Vec<(u64, Result<String, Gone>)>>,
 }
 impl Rooms {
     pub fn new(for_the_system: usize) -> Rooms {
@@ -573,7 +582,7 @@ impl Rooms {
                     }
                 }
                 log!("SPACE stopped: exception {}, error {:#x}, at {rip:#x}, address {:#x}, {} KiB", s.vector, s.error, s.address, r.held >> 10);
-                return Step::Over;
+                return Step::Over(no);
             }
             // The clock only stops it in its own instructions, and it may have next to none between its calls.
             if uptime() >= end {
@@ -639,6 +648,7 @@ impl Rooms {
             1006 => self.could_be_left_for(r.job) as i64,
             1007 if r.job.is_some_and(|job| self.waits_for_earlier_jobs(job)) => return Err(No::Full),
             1007 => 0,
+            1008 => return Err(No::Full),
             _ => return Err(No::Wrong),
         };
         let answer = match found {
@@ -685,7 +695,7 @@ impl Rooms {
         let number = job.number;
         let stopped = |no| match no {
             No::Full if self.waits_for_earlier_jobs(number) => Went::NowhereForNow,
-            _ => Went::Over(None),
+            no => Went::Over(Err(no.into())),
         };
         if job.room.is_none() {
             job.makes_way = false;
@@ -694,10 +704,10 @@ impl Rooms {
                 Err(no) => return stopped(no),
             }
         }
-        let Some(r) = &mut job.room else { return Went::Over(None) };
+        let Some(r) = &mut job.room else { return Went::Over(Err(Gone::Wrong)) };
         loop {
             if r.waits {
-                let Some(what) = job.all.get(job.next) else { return Went::Over(Some(core::mem::take(&mut job.last))) };
+                let Some(what) = job.all.get(job.next) else { return Went::Over(Ok(core::mem::take(&mut job.last))) };
                 if let Err(no) = self.tell(r, what) {
                     return stopped(no);
                 }
@@ -708,38 +718,39 @@ impl Rooms {
                 Step::Said(_) => {}
                 Step::Later => return Went::OnLater,
                 Step::MakesWay => return Went::NowhereForNow,
-                Step::Over => return Went::Over(None),
+                Step::Over(no) => return Went::Over(Err(no.into())),
             }
         }
     }
 }
 impl Space for Rooms {
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Option<String> {
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<String, Gone> {
         let begun = uptime();
         let until = begun + patience;
         // Something that it runs could ask for something else.
         let had = self.all.borrow_mut().remove(&who);
         let mut r = match had {
             Some(r) => r,
-            None => self.with_room(None, || Room::new(None)).ok()?,
+            None => self.with_room(None, || Room::new(None))?,
         };
         let mut told = false;
         let said = loop {
             if r.waits && !told {
-                if self.tell(&mut r, what).is_err() {
-                    break None;
+                if let Err(no) = self.tell(&mut r, what) {
+                    break Err(no.into());
                 }
                 told = true;
             }
             match self.go(&mut r, host, until, until + HANGS) {
-                Step::Said(s) if told => break Some(s),
+                Step::Said(s) if told => break Ok(s),
                 Step::Said(_) => {}
-                _ => break None,
+                Step::Over(no) => break Err(no.into()),
+                Step::Later | Step::MakesWay => break Err(Gone::Wrong),
             }
         };
         host.spent((uptime() - begun) * STEPS_PER_MS);
         cpu::alive();
-        if said.is_some() {
+        if said.is_ok() {
             r.used = uptime();
             self.all.borrow_mut().insert(who, r);
         }
@@ -751,7 +762,7 @@ impl Space for Rooms {
     fn begin(&self, number: u64, all: Vec<String>, host: Rc<dyn Host>) {
         self.jobs.borrow_mut().push_back(Job { number, all, next: 0, last: String::new(), host, room: None, makes_way: false });
     }
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         self.done.take()
     }
     fn waiting(&self) -> Vec<u64> {

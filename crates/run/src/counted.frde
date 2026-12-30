@@ -12,15 +12,21 @@ fn count(more: usize, less: usize) {
         MOST.store(now, Relaxed);
     }
 }
+fn given(p: *mut u8) -> *mut u8 {
+    if p.is_null() {
+        crate::nothing_is_left();
+    }
+    p
+}
 // SAFETY: everything is passed on to the library's own as it is.
 unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         count(l.size(), 0);
-        unsafe { System.alloc(l) }
+        given(unsafe { System.alloc(l) })
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         count(l.size(), 0);
-        unsafe { System.alloc_zeroed(l) }
+        given(unsafe { System.alloc_zeroed(l) })
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         count(0, l.size());
@@ -28,14 +34,14 @@ unsafe impl GlobalAlloc for Counted {
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
         count(new, l.size());
-        unsafe { System.realloc(p, l, new) }
+        given(unsafe { System.realloc(p, l, new) })
     }
 }
 #[global_allocator]
 static MEMORY: Counted = Counted;
 
-// WHY: what was given back is only good for things of about the same size, so half of it counts.
 pub fn left(never_used: usize) -> usize {
     let given_back = MOST.load(Relaxed) - NOW.load(Relaxed);
-    never_used.max((never_used + given_back) / 2)
+    let usual_part_that_fits_other_sizes = given_back / 2;
+    never_used.max(never_used / 2 + usual_part_that_fits_other_sizes)
 }

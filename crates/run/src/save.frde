@@ -117,7 +117,7 @@ impl Machine<'_> {
         for (name, v, _) in &vars {
             if let Value::Function(i) = v {
                 if seen.cells[*i as usize] == 0 {
-                    seen.cells[*i as usize] = seen.add(0, Step::Key((&**name).into()));
+                    seen.cells[*i as usize] = seen.add(0, Step::Key(self.make(name)?));
                 }
             }
         }
@@ -129,7 +129,7 @@ impl Machine<'_> {
                 continue;
             }
             let links = seen.links;
-            let at = seen.add(0, Step::Key((&**name).into()));
+            let at = seen.add(0, Step::Key(self.make(name)?));
             let Some(j) = self.save_value(v, first, &mut seen, at, 0)? else { continue };
             // One with links must stay, or it would lead to the wrong things.
             let fixed = *constant && seen.links == links;
@@ -357,7 +357,7 @@ impl Machine<'_> {
             }
             (Some(("$object", Json::Array(pair))), _) if pair.len() == 2 => {
                 let o = self.alloc(Cell::Object(vec![]))?;
-                let k: S = pair[0].as_str().unwrap_or("").into();
+                let k = self.make(pair[0].as_str().unwrap_or(""))?;
                 let v = self.load_value(&pair[1], None, links, &|| Link::Prop(o, k.clone()))?;
                 self.set_prop(o, k, v)?;
                 Value::Object(o)
@@ -386,7 +386,7 @@ impl Machine<'_> {
                     _ => vec![],
                 };
                 for (k, j) in o {
-                    let k: S = k.as_str().into();
+                    let k = self.make(k)?;
                     let first = match first {
                         Some(Value::Object(f)) => self.prop(*f, &k)?,
                         _ => None,
@@ -411,7 +411,7 @@ impl Machine<'_> {
         let mut links = vec![];
         for (k, j) in saved {
             let old = self.prop(state, k)?;
-            let k: S = k.as_str().into();
+            let k = self.make(k)?;
             if matches!(special(j), Some(("$same", _))) {
                 continue;
             }

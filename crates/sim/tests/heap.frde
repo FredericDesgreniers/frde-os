@@ -25,7 +25,7 @@ const MEMORY: usize = 16 << 20;
 
 /// A heap, and the memory that it gives out.
 fn machine() -> (heap::Heap, Vec<u8>) {
-    let (heap, mut memory) = (heap::Heap::new(), vec![0u8; MEMORY + (1 << 16)]);
+    let (heap, mut memory) = (heap::Heap::new(), vec![0u8; MEMORY + (2 << 16)]);
     // SAFETY: the memory is returned too, and nobody else uses it.
     unsafe { heap.init(memory.as_mut_ptr() as usize, memory.len()) };
     (heap, memory)
@@ -48,14 +48,33 @@ fn it_says_how_much_is_left() {
 }
 
 #[test]
+fn small_blocks_that_are_free_again_count_as_left() {
+    let (heap, _memory) = machine();
+    let all_of_it = heap.left();
+    let one_piece_for_each_size = 12 << 16;
+    for size in [16, 64, 100, 4096, 32 << 10] {
+        let l = Layout::from_size_align(size, 16).unwrap();
+        // SAFETY: the size isn't zero, and each is given back once.
+        unsafe {
+            let mut all: Vec<*mut u8> = core::iter::repeat_with(|| heap.alloc(l)).take_while(|p| !p.is_null()).collect();
+            assert!(heap.left() == 0 && all.len() * size.next_power_of_two() >= MEMORY - one_piece_for_each_size, "{size}");
+            all.sort_by_key(|p| *p as usize / 16 % 7);
+            all.into_iter().for_each(|p| heap.dealloc(p, l));
+        }
+        assert!(heap.left() >= all_of_it - one_piece_for_each_size, "{size}: {} of {all_of_it}", heap.left());
+    }
+}
+
+#[test]
 fn many_pieces_are_given_back_quickly() {
     const MANY: usize = 16_384;
     let heap = heap::Heap::new();
-    let mut memory: Vec<u8> = Vec::with_capacity((MANY + 1) << 16);
+    let mut memory: Vec<u8> = Vec::with_capacity((MANY + 16) << 16);
     let l = Layout::from_size_align(1 << 16, 1 << 16).unwrap();
     // SAFETY: nobody else uses that memory, and each piece is given back once.
     unsafe {
         heap.init(memory.as_mut_ptr() as usize, memory.capacity());
+        let had = heap.left();
         let all: Vec<*mut u8> = (0..MANY).map(|_| heap.alloc(l)).collect();
         assert!(all.windows(2).all(|two| (two[0] as usize) < two[1] as usize));
         let before = cost::worked();
@@ -63,8 +82,8 @@ fn many_pieces_are_given_back_quickly() {
         all.iter().skip(1).step_by(2).for_each(|p| heap.dealloc(*p, l));
         let took = cost::worked() - before;
         assert!(took < 200 * MANY as u64, "{took}");
+        assert_eq!(heap.left(), had);
     }
-    assert_eq!(heap.left(), memory.capacity() >> 16 << 16);
 }
 
 /// Blocks of all sizes come and go, and nobody ever writes into what someone else has.

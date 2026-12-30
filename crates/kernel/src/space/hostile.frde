@@ -35,6 +35,7 @@ const WRONG: &[(&str, &[u8])] = &[
     ("says more than anyone reads", &[0x31, 0xff, 0xbe, 0, 0, 0, 8, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0xc7, 0xbe, 1, 0, 0, 4, 0xb8, 0xe8, 3, 0, 0, 0x0f, 5, 0x0f, 0x0b]),
     ("asks for a long name", &[0x31, 0xff, 0xbe, 0, 0, 0, 8, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0xc7, 0xbe, 1, 0x10, 0, 0, 0xb8, 0xea, 3, 0, 0, 0x0f, 5, 0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b]),
 ];
+const TAKES_MEMORY_IN_SMALL_PARTS: &[u8] = &[0x31, 0xff, 0xbe, 0, 0x80, 0, 0, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0, 0xeb, 0xd8];
 /// Says that it's done, and waits. If it ever goes on, that is wrong too.
 const RIGHT: &[u8] = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b];
 /// Goes on forever, without a look at the time.
@@ -89,13 +90,17 @@ pub fn check(rooms: &Rc<Rooms>) {
     for _ in 0..2 {
         assert!(matches!(go(rooms, &mut program(RIGHT), 1000), Step::Said(s) if s.is_empty()), "a program that does nothing wrong was stopped");
         for (what, code) in WRONG {
-            assert!(matches!(go(rooms, &mut program(code), 5000), Step::Over), "a program {what}, and goes on");
+            assert!(matches!(go(rooms, &mut program(code), 5000), Step::Over(_)), "a program {what}, and goes on");
         }
         let mut endless = program(ENDLESS);
         assert!((0..5).all(|_| matches!(go(rooms, &mut endless, 8), Step::Later)), "a program without an end had one");
         let (mut asks, begun) = (program(ASKS), uptime());
         assert!((0..5).all(|_| matches!(go(rooms, &mut asks, 8), Step::Later)) && uptime() - begun < 1000, "a program that asks again and again took {} ms", uptime() - begun);
     }
+    let (left, small) = (HEAP.left(), program(TAKES_MEMORY_IN_SMALL_PARTS));
+    let ended = go(rooms, &mut { small }, 5000);
+    assert!(matches!(ended, Step::Over(No::Full)), "a program that gets no more memory seems to have done something wrong");
+    assert!(HEAP.left() + (1 << 20) > left, "a program that is gone leaves {} KiB instead of {}", HEAP.left() >> 10, left >> 10);
     assert!(there() == was, "a program changed what isn't its own");
     assert!(held() == before, "{} bytes of programs that are gone stay", held() - before);
     log!("SPACES held {} programs that did what they can't", WRONG.len());
@@ -136,7 +141,7 @@ pub fn check(rooms: &Rc<Rooms>) {
         assert!(uptime() - begun < 60_000, "what goes on in the background never ends");
     }
     done.sort();
-    assert!(done.iter().map(|d| d.0).eq([1, 2]) && done.iter().all(|d| d.1 == done[0].1 && d.1.as_ref().is_some_and(|s| s.contains("179999"))), "{done:?}");
+    assert!(done.iter().map(|d| d.0).eq([1, 2]) && done.iter().all(|d| d.1 == done[0].1 && d.1.as_ref().is_ok_and(|s| s.contains("179999"))), "{done:?}");
     assert!(slices > 10, "{slices} slices");
     rooms.keep(&|_| false);
     rooms.close(1);

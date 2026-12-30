@@ -31,6 +31,10 @@ mod serve;
 mod system;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(feature = "alone")]
+use own::nothing_is_left;
+#[cfg(target_arch = "wasm32")]
+use web::nothing_is_left;
 
 use core::cell::{Cell, RefCell};
 pub use files::bundle;

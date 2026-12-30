@@ -1006,6 +1006,20 @@ without = "let _ = longest;"
 test = "crates/run/tests/language.frde no_built_in_takes_more_than_is_free"
 
 [[rule]]
+rule = "The list of all values finds room before it grows"
+file = "crates/run/src/run.frde"
+code = "self.cells.len() == self.cells.capacity()"
+without = "false"
+test = "crates/run/tests/language.frde long_lists_take_no_more_than_is_free"
+
+[[rule]]
+rule = "A program that got no more memory did nothing wrong, whatever it was doing"
+file = "crates/app/src/said.frde"
+code = "said == Err(Gone::Full)"
+without = "false"
+test = "crates/app/tests/hostile.frde a_program_that_got_no_more_memory_did_nothing_wrong"
+
+[[rule]]
 rule = "Code that doesn't fit now may fit later, so it isn't a mistake"
 file = "crates/run/src/lib.frde"
 code = "names.too_large"

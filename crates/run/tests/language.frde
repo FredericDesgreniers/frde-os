@@ -235,6 +235,27 @@ fn code_that_doesnt_fit_now_isnt_wrong() {
 }
 
 #[test]
+fn long_lists_take_no_more_than_is_free() {
+    let calls = ["sort()", "sort((a, b) => a - b)", "toSorted()", "map(x => String(x))", "map(x => ({x}))", "filter(x => true)", "slice(1)", "concat(k)", "join('')", "toReversed()", "flat()",
+        "flatMap(x => [x, x])", "keys()", "values()", "entries()", "toString()", "reduce((a, x) => a + 1, 0)", "splice(0, 9)", "unshift(1)", "reverse()", "fill(7)"];
+    let calls = calls.map(|c| format!("k.{c}")).into_iter();
+    let calls = calls.chain(["[...k]", "Object.keys(k)", "Object.entries(k)", "Object.values(k)", "new Set(k)", "Array.from(k)", "JSON.stringify(k)", "JSON.parse(JSON.stringify(k))", "print(...k)", "Math.max(...k)"].map(String::from));
+    let mut wrong = vec![];
+    for call in calls {
+        for (many, value) in [(9_000, "i"), (400_000, "12345"), (700_000, "1.5")] {
+            let code = format!("const k = Array({many}).fill(0); for (let i = 0; i < {many}; i++) k[i] = {value}; {call}");
+            let host = WithMemory(110, Cell::new(false));
+            let mut ran = Default::default();
+            let most = used(|| ran = fos_run::script(&code, &host));
+            if most > 110 {
+                wrong.push(format!("{call} of {many} takes {most} MB: {:?}", ran.error));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
 fn an_app_takes_what_is_free_and_no_more() {
     let texts = |free: usize, mb: usize| {
         let host = WithMemory(free, Cell::new(false));

@@ -339,8 +339,8 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - **Memory.** Of the system, only the kernel and what connects the web page to the browser have unsafe code. Only code can execute, and code
   can't be written.
 - **Apps.** What runs an app, with its compiler, has unsafe code too, but it's not trusted: it runs in the outer ring of the processor, with page
-  tables of its own, where only its own memory can be reached. It has eight calls: what to do next, read a file, list them, take what was found, the time, whether to
-  go on, how much memory is left, and that it has too little, and those that its library needs: for memory, for where its thread is, and for a line in the kernel's log before it gives up. Anything else ends it, and the app shows an error. It can take
+  tables of its own, where only its own memory can be reached. It has nine calls: what to do next, read a file, list them, take what was found, the time, whether to
+  go on, how much memory is left, that it has too little, and that it got nothing more, and those that its library needs: for memory, for where its thread is, and for a line in the kernel's log before it gives up. Anything else ends it, and the app shows an error. One that ends because it got no more memory did nothing wrong: it goes on in the background when there is some, or says that it needs more than is free. It can take
   whatever memory is free, and what the kernel remembers for it counts too. The system keeps 192 MB for itself, or half on a small computer. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
   never gives it more than 2 GB. The
   e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one

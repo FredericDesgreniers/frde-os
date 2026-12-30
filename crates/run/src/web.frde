@@ -15,8 +15,14 @@ extern "C" {
     /// 1 if whoever waits for this has the time for more.
     fn more() -> i32;
     fn left() -> usize;
+    fn nothing();
     /// Makes this function part of the program, and says which one it is now.
     fn make(code: *const u8, len: usize) -> i32;
+}
+
+pub fn nothing_is_left() {
+    // SAFETY: it takes and gives nothing.
+    unsafe { nothing() }
 }
 
 struct Border;

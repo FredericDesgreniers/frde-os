@@ -15,6 +15,7 @@ const NOW: usize = 1004;
 const MORE: usize = 1005;
 const LEFT: usize = 1006;
 const TOO_LITTLE: usize = 1007;
+const NOTHING_IS_LEFT: usize = 1008;
 
 fn call(what: usize, about: &[u8]) -> isize {
     // SAFETY: the system only reads the bytes during the call.
@@ -25,6 +26,10 @@ fn found(len: isize) -> Option<String> {
     // SAFETY: the system writes exactly as much as it said, during the call.
     unsafe { ask(TAKE, [bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0, 0]) };
     String::from_utf8(bytes).ok()
+}
+
+pub fn nothing_is_left() {
+    call(NOTHING_IS_LEFT, &[]);
 }
 
 struct Border;

@@ -123,8 +123,9 @@ impl Text {
     pub fn len(&self) -> usize {
         self.0.len()
     }
-    pub fn done(self) -> Value {
-        Value::Str(self.0.into())
+    pub fn done(self, m: &mut Machine) -> Res<Value> {
+        m.hold(S::AROUND)?;
+        Ok(Value::Str(S::counted_by_the_machine(&self.0)))
     }
 }
 impl core::ops::Deref for Text {
@@ -378,10 +379,9 @@ impl<'h> Machine<'h> {
 
     pub fn throw<T>(&mut self, why: &str) -> Res<T> {
         // It may have a long name in it, and finding the words takes a while.
-        self.charge(why.len())?;
+        let message = self.string(why)?;
         self.work(10)?;
-        let message = Value::Str(why.into());
-        let e = self.alloc(Cell::Object(vec![("name".into(), Value::Str("Error".into())), ("message".into(), message)]))?;
+        let e = self.alloc(Cell::Object(vec![(S::word("name"), Value::Str(S::word("Error"))), (S::word("message"), message)]))?;
         Err(Error::Thrown(Value::Object(e), self.c.line))
     }
 
@@ -477,6 +477,9 @@ impl<'h> Machine<'h> {
                 return Ok(i);
             }
         }
+        if self.cells.len() == self.cells.capacity() {
+            self.find_room_for(3 * self.cells.len() * size_of::<Cell>())?;
+        }
         self.cells.push(c);
         self.c.cells = self.cells.as_ptr() as usize;
         Ok(self.cells.len() as u32 - 1)
@@ -506,9 +509,12 @@ impl<'h> Machine<'h> {
     // Values.
 
     pub fn string(&mut self, s: &str) -> Res<Value> {
+        Ok(Value::Str(self.make(s)?))
+    }
+    pub fn make(&mut self, s: &str) -> Res<S> {
         self.charge(s.len())?;
         self.hold(S::AROUND)?;
-        Ok(Value::Str(s.into()))
+        Ok(S::counted_by_the_machine(s))
     }
     pub fn array(&mut self, a: Vec<Value>) -> Res<Value> {
         Ok(Value::Array(self.alloc(Cell::Array(a))?))
@@ -654,7 +660,8 @@ impl<'h> Machine<'h> {
         self.write(v, &mut out, 0)?;
         // Whoever asked goes over it, as with one that was a text before.
         self.work(out.0.len() / 16)?;
-        Ok(out.0.into())
+        self.hold(S::AROUND)?;
+        Ok(S::counted_by_the_machine(&out.0))
     }
 
     fn write(&mut self, v: &Value, out: &mut Text, depth: u32) -> Res<()> {
@@ -791,7 +798,7 @@ impl<'h> Machine<'h> {
         self.work(len)?;
         Ok(match v {
             Value::Object(i) => self.props(*i).iter().map(|(k, _)| Value::Str(k.clone())).collect(),
-            _ => (0..len).map(|n| Value::Str(format!("{n}").into())).collect(),
+            _ => (0..len).map(|n| self.string(&format!("{n}"))).collect::<Res<_>>()?,
         })
     }
 
@@ -882,7 +889,7 @@ impl<'h> Machine<'h> {
                 }
             }
             v => {
-                said(out, text, flat);
+                said(self, out, text, flat)?;
                 out.push(v);
             }
         }
@@ -914,7 +921,7 @@ impl<'h> Machine<'h> {
                 let mut out = Text::default();
                 out.write(self, a)?;
                 out.write(self, b)?;
-                out.done()
+                out.done(self)?
             }
             "<" | ">" | "<=" | ">=" => {
                 self.comparing(a, 1)?;
@@ -1060,12 +1067,13 @@ fn weight(c: &Cell) -> usize {
     }
 }
 /// Between components, room is only there to line up the code. In a text it's part of it.
-pub fn said(out: &mut Vec<Value>, text: &mut Text, all: bool) {
+pub fn said(m: &mut Machine, out: &mut Vec<Value>, text: &mut Text, all: bool) -> Res<()> {
     let s = core::mem::take(text);
     let s = if all { &*s } else { s.trim() };
     if !s.is_empty() {
-        out.push(Value::Str(s.into()));
+        out.push(m.string(s)?);
     }
+    Ok(())
 }
 
 fn letter(c: char) -> Value {

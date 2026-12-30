@@ -13,7 +13,7 @@ struct Held {
     waiting: RefCell<Vec<u64>>,
 }
 impl Space for Held {
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Option<String> {
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Result<String, Gone> {
         self.all.ask(who, what, patience, host)
     }
     fn close(&self, who: u64) {
@@ -23,7 +23,7 @@ impl Space for Held {
         self.begun.borrow_mut().push(job);
         self.all.begin(job, all, host);
     }
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         if self.hold.get() { vec![] } else { self.all.done() }
     }
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
@@ -284,6 +284,19 @@ fn any_number_work_at_once_and_an_agent_hears_who_has_the_memory() {
     assert_eq!(has_it(&mut t, "F"), "");
     t.release();
     assert!(t.rt().state().working("F").is_none() && t.rt().state().working("A").is_some());
+}
+
+#[test]
+fn time_while_the_machine_was_off_doesnt_count_for_an_agent_that_waits() {
+    let mut t = Test::new(&[("A", SLOW)]);
+    t.steps = vec![json!({"say": "", "commands": [{"do": "app.run", "name": "A", "action": "forever"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(32_000);
+    t.restart();
+    t.live(59_000);
+    assert_eq!(t.seen.len(), 1);
+    t.live(3000);
+    assert!(t.seen[1].contains("for 60 seconds"), "{}", t.seen[1]);
 }
 
 #[test]

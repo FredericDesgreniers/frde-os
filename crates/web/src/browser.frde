@@ -3,7 +3,7 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 use crate::{Event, Machine, Tab};
-use fos_harness::{names, Fatal, Host, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names, Fatal, Gone, Host, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_ui::quad::Programs;
@@ -84,7 +84,7 @@ const RUNS: &[u8] = include_bytes!("../../../frde-lang/target/run/space.wasm");
 /// Runs each app in a program of its own, which the page makes.
 struct Page;
 impl Space for Page {
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Option<String> {
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<String, Gone> {
         let host: *const (dyn Host + '_) = host;
         // SAFETY: it's only used during this call, as below.
         let outer = HOST.replace(Some(unsafe { core::mem::transmute::<*const (dyn Host + '_), *const (dyn Host + 'static)>(host) }));
@@ -93,10 +93,10 @@ impl Space for Page {
         HOST.set(outer);
         // SAFETY: it takes nothing and gives a number. The host is still there.
         unsafe { (*host).spent((took() * STEPS_PER_MS as f64) as u64) };
-        let mut said = vec![0; usize::try_from(len).ok()?];
+        let mut said = vec![0; usize::try_from(len).map_err(|_| gone(len))?];
         // SAFETY: JavaScript writes exactly as much as it said, during the call.
         unsafe { answer(said.as_mut_ptr()) };
-        String::from_utf8(said).ok()
+        String::from_utf8(said).map_err(|_| Gone::Wrong)
     }
     fn close(&self, who: u64) {
         // SAFETY: it only takes a number.
@@ -110,10 +110,10 @@ impl Space for Page {
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { begin(job as f64, json.as_ptr(), json.len()) }
     }
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         let done: Vec<_> = JOBS.with_borrow_mut(|jobs| jobs.extract_if(.., |j| j.2.is_some()).collect());
         done.into_iter().map(|(job, host, over)| {
-            let (said, read) = over.unwrap_or_default();
+            let (said, read) = over.unwrap_or((Err(Gone::Wrong), vec![]));
             // Whoever asked for it knows then what it may quote.
             let read: fos_json::Value = fos_json::from_slice(&read).unwrap_or_default();
             read["files"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).for_each(|p| drop(host.read(p)));
@@ -134,7 +134,11 @@ impl Space for Page {
     }
 }
 
-type Over = (Option<String>, Vec<u8>);
+type Over = (Result<String, Gone>, Vec<u8>);
+const GOT_NO_MORE_MEMORY: i32 = -2;
+fn gone(answer: i32) -> Gone {
+    if answer == GOT_NO_MORE_MEMORY { Gone::Full } else { Gone::Wrong }
+}
 thread_local! {
     /// Whoever waits for a space, which may ask it for things meanwhile.
     static HOST: Cell<Option<*const dyn Host>> = const { Cell::new(None) };
@@ -183,7 +187,8 @@ extern "C" fn host_files() -> i32 {
 #[no_mangle]
 extern "C" fn host_done(job: f64, about: i32) {
     let mut read = BOX.take();
-    let said = usize::try_from(about).ok().filter(|n| *n <= read.len()).and_then(|n| String::from_utf8(read.split_off(n)).ok());
+    let whole = usize::try_from(about).ok().filter(|n| *n <= read.len()).and_then(|n| String::from_utf8(read.split_off(n)).ok());
+    let said = whole.ok_or(gone(about));
     JOBS.with_borrow_mut(|jobs| {
         if let Some(j) = jobs.iter_mut().find(|j| j.0 == job as u64) {
             j.2 = Some((said, read));
