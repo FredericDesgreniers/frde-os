@@ -296,6 +296,8 @@ pub struct Shell {
     was_open: bool,
     /// What the page before this one looked like, while this one comes in, and from where it comes.
     before: Vec<u32>,
+    /// It was just swapped, so keep what is there before that is painted over.
+    swapped: bool,
     /// The way back, in the status line.
     back: Rect,
     /// The sun or moon beside it, how far it is from the first to the second, up to 256, and how it was drawn.
@@ -330,8 +332,10 @@ pub struct Shell {
     agent: Agent,
     /// How strongly the agent's light shines, up to 256.
     glow: Ease,
-    /// The wallpaper with its theme, size and scale, and the page drawn on it.
+    /// The wallpaper with its theme, size and scale.
     wall: (String, (Rect, i32), Vec<u32>),
+    /// The page drawn on it, only while the screen shows it changed. Otherwise that is empty, and the page is
+    /// painted straight on the canvas, because copying all of it took much of the time while it moves.
     drawn: Vec<u32>,
     /// How far what turns is, for how long it does, and where that has to be drawn again.
     turn: i32,
@@ -339,7 +343,7 @@ pub struct Shell {
     spots: Vec<Rect>,
     /// What in the line at the top has the focus.
     ringed: Option<Own>,
-    /// The part of `drawn` that has to be painted again.
+    /// The part of the page that has to be painted again.
     stale: Rect,
     line: Vec<Word>,
     history: History,
@@ -385,6 +389,7 @@ impl Shell {
             fades: None,
             was_open: false,
             before: Vec::new(),
+            swapped: false,
             back: Rect::default(),
             sky: Rect::default(),
             night: Ease::default(),
@@ -1792,8 +1797,11 @@ impl Shell {
         // Nobody saw another theme before, so the sun or moon is just there.
         let first = self.wall.0.is_empty();
         if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
+            if self.wall.1 != (c.size, c.scale()) {
+                self.agent.forget();
+            }
             self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
-            self.forget();
+            self.stale = c.size;
         }
         self.agent.hear(status.saying);
         if core::mem::replace(&mut self.asks, status.asks) != status.asks && status.asks {
@@ -1834,6 +1842,7 @@ impl Shell {
     /// The canvas is a new one, so the next time draw all of it.
     pub fn forget(&mut self) {
         self.stale = self.wall.1 .0;
+        self.agent.forget();
     }
 
     /// Draw again what `glide` moved, when nothing else is new.
@@ -1894,14 +1903,29 @@ impl Shell {
             self.stale = self.stale.around(&core::mem::take(&mut beside));
         }
         let stale = core::mem::take(&mut self.stale).intersect(&c.size);
+        let apart = !self.drawn.is_empty() || self.agent.is_over_all() || self.fades.is_some();
         let mut drawn = core::mem::take(&mut self.drawn);
-        drawn.resize(self.wall.2.len(), 0);
-        let n = c.scale();
-        for r in spots.iter().map(|r| r.intersect(&c.size)).chain([stale, beside]).filter(|r| !r.is_empty()) {
-            Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(r, |c| self.paint(r, c, fonts, &t));
+        if apart && drawn.is_empty() {
+            drawn = self.agent.page(c);
+        }
+        if core::mem::take(&mut self.swapped) {
+            self.before = if apart { drawn.clone() } else { self.agent.page(c) };
+        }
+        let parts: Vec<Rect> = spots.iter().map(|r| r.intersect(&c.size)).chain([stale, beside]).filter(|r| !r.is_empty()).collect();
+        if apart {
+            drawn.resize(self.wall.2.len(), 0);
+            let n = c.scale();
+            for r in parts {
+                Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(r, |c| self.paint(r, c, fonts, &t));
+            }
+            spots.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &drawn));
+        } else {
+            for r in parts {
+                self.agent.lift(r, c);
+                c.clipped(r, |c| self.paint(r, c, fonts, &t));
+            }
         }
         self.drawn = drawn;
-        spots.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &self.drawn));
         self.waved = self.waved.filter(|_| self.waved == state.tour);
         self.hinted = state.tour.filter(|_| !self.asks && self.waved.is_none());
         // What the agent says stands above what is at the bottom, whichever pane that is in.
@@ -1924,12 +1948,11 @@ impl Shell {
             foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
-        let now = if self.fades.is_some() { c.read(c.size) } else { Vec::new() };
-        match self.fades.take_if(|(old, there)| there.get() == 256 || old.len() != now.len()) {
-            Some(_) => {}
-            None => if let Some((old, there)) = &self.fades {
-                c.fade(c.size, c.size, old, &now, there.get() as u32);
-            }
+        self.fades = self.fades.take().filter(|(old, there)| there.get() < 256 && old.len() == self.wall.2.len());
+        if let Some((old, there)) = &self.fades {
+            c.appear(c.size, c.size, old, there.get() as u32);
+        } else if !self.agent.is_over_all() {
+            self.drawn = Vec::new();
         }
         [spots.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size))), beside]
     }
@@ -2107,7 +2130,7 @@ impl Shell {
         });
         if self.on.scene_page != self.on.page {
             // Swapped at once, nobody would see what happened.
-            self.before.clone_from(&self.drawn);
+            self.swapped = true;
             self.on.arrived = Ease::rest(0);
             self.on.arrived.aim(256);
             self.on.touched.clear();
@@ -2225,8 +2248,7 @@ impl Shell {
         }
         // The old page is gone halfway, or two could be read at once.
         if arrived < 256 && self.before.len() == self.wall.2.len() {
-            let page = c.read(c.size);
-            c.clipped(slot, |c| c.fade(r, c.size, &self.before, &page, (2 * arrived).min(256) as u32));
+            c.clipped(slot, |c| c.appear(r, c.size, &self.before, (2 * arrived).min(256) as u32));
         }
     }
 
