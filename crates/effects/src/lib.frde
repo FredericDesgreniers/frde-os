@@ -52,12 +52,14 @@ pub enum To {
 
 const LARGEST_EXACT_IN_JAVASCRIPT: u64 = 1 << 53;
 pub const FIRST_THAT_IS_NO_EFFECT: u64 = LARGEST_EXACT_IN_JAVASCRIPT / 2;
+// WHY: this is OpenFreeMap, because everyone may use it, without a key.
 const PLANET: &str = "https://tiles.openfreemap.org/planet";
 // WHY: there is a new edition of the map every week or so, and older ones go away.
 const LOOK_FOR_A_NEW_EDITION_MS: u64 = 24 * 60 * 60 * 1000;
 const ASK_AGAIN_MS: u64 = 1000;
 const ASK_AGAIN_AFTER_TROUBLE_MS: u64 = 30_000;
 const MAX_BYTES_ABOUT_VERSIONS: usize = 64 << 10;
+// WHY: proof is short, and a lot of JSON could take more memory than there is.
 const MAX_BYTES_OF_PROOF: usize = 64 << 10;
 pub type Part = (u8, u32, u32);
 pub type Untrusted = Vec<u8>;

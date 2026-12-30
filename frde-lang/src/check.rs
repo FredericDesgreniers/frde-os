@@ -172,7 +172,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     Some(c.done(params, ret, body))
 }
 pub fn check_const(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::during(Some(Whole::Const(n)), || check_const_(n, nodes))
+    noted::during(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
 }
 fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = konst(n);

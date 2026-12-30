@@ -78,7 +78,7 @@ fn included() -> Vec<&'static util::File> {
 /// The function or constant in which this one was declared, if that was in a body.
 fn outermost(mut w: Whole, lates: &[noted::Late]) -> Option<Whole> {
     loop {
-        let (k, n) = match w { Whole::Fn(f) => (N::Fn, f), Whole::Const(c) => (N::Const, c) };
+        let (k, n) = match w { Whole::Fn(f) => (N::Fn, f), Whole::ConstOrStatic(c) => (N::Const, c) };
         if n < early()[k as usize] {
             return Some(w);
         }
@@ -100,7 +100,7 @@ fn only_named() -> bool {
 fn whole(out: &mut Out, w: Whole) {
     match w {
         Whole::Fn(f) => out.n((f as u64) << 1),
-        Whole::Const(c) => out.n((c as u64) << 1 | 1),
+        Whole::ConstOrStatic(c) => out.n((c as u64) << 1 | 1),
     }
 }
 fn u(from: &mut In) -> Option<u32> {
@@ -109,7 +109,7 @@ fn u(from: &mut In) -> Option<u32> {
 fn read_whole(from: &mut In) -> Option<Whole> {
     let n = from.n()?;
     let (k, i) = (if n & 1 == 0 { N::Fn } else { N::Const }, u32::try_from(n >> 1).ok()?);
-    (i < early()[k as usize]).then_some(if n & 1 == 0 { Whole::Fn(i) } else { Whole::Const(i) })
+    (i < early()[k as usize]).then_some(if n & 1 == 0 { Whole::Fn(i) } else { Whole::ConstOrStatic(i) })
 }
 fn long(from: &mut In) -> Option<u128> {
     Some(from.whole()? as u128 | (from.whole()? as u128) << 64)
@@ -141,7 +141,7 @@ impl Front {
     }
     /// Whether this one has to be checked.
     pub fn needs(&self, w: Whole) -> bool {
-        let late = match w { Whole::Fn(f) => f >= early()[N::Fn as usize], Whole::Const(c) => c >= early()[N::Const as usize] };
+        let late = match w { Whole::Fn(f) => f >= early()[N::Fn as usize], Whole::ConstOrStatic(c) => c >= early()[N::Const as usize] };
         self.old.as_ref().is_none_or(|o| late || o.always.contains(&w) || o.changed.contains(&w))
     }
     /// Once all that has to be is checked: everything that is known of the others. If it can't be read, nothing was kept.
@@ -224,7 +224,7 @@ impl Old {
         }
         // More rests on these than what was kept says.
         let (ran, hides) = (many(from, read_whole)?, many(from, read_whole)?);
-        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
+        if changed.iter().any(|w| matches!(w, Whole::ConstOrStatic(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
             return None;
         }
         let always = many(from, read_whole)?.into_iter().chain(hides).collect();
@@ -291,7 +291,7 @@ impl Numbers {
         Some(self.0.get(n as usize >> 1)?.map(|l| l[k as usize] + by))
     }
     fn whole(&self, from: &mut In) -> Option<Option<Whole>> {
-        Some(if from.byte()? == 0 { self.read(from, N::Fn)?.map(Whole::Fn) } else { self.read(from, N::Const)?.map(Whole::Const) })
+        Some(if from.byte()? == 0 { self.read(from, N::Fn)?.map(Whole::Fn) } else { self.read(from, N::Const)?.map(Whole::ConstOrStatic) })
     }
 }
 const HOWS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
@@ -539,7 +539,7 @@ impl Saver {
                 out.byte(0);
                 self.number(out, N::Fn, f)
             }
-            Whole::Const(c) => {
+            Whole::ConstOrStatic(c) => {
                 out.byte(1);
                 self.number(out, N::Const, c)
             }
@@ -919,5 +919,5 @@ fn in_order(mut l: Vec<Whole>) -> Vec<Whole> {
     l
 }
 fn key(w: Whole) -> (bool, u32) {
-    match w { Whole::Fn(f) => (false, f), Whole::Const(c) => (true, c) }
+    match w { Whole::Fn(f) => (false, f), Whole::ConstOrStatic(c) => (true, c) }
 }
