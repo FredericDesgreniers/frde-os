@@ -1050,7 +1050,7 @@ impl<'a> Check<'a> {
                 continue;
             };
             let Ok(made) = mac::expand(m, toks, e.span) else { continue };
-            let mut q = Parser::new(made, m.rust);
+            let mut q = Parser::new(&made, m.rust);
             let Ok(b) = q.stmts(e.span) else { continue };
             if !q.done() {
                 error(e.span, "this macro makes something that can't be here");
@@ -1468,7 +1468,7 @@ impl<'a> Check<'a> {
         let name = p.segs.last().unwrap().name.sym;
         if let Some(m) = find_macro(self.module, p) {
             let toks = mac::expand(m, toks, at).ok()?;
-            let mut q = Parser::new(toks, m.rust);
+            let mut q = Parser::new(&toks, m.rust);
             let b = q.stmts(at).ok()?;
             if !q.done() {
                 error(at, "this macro makes something that can't be here");

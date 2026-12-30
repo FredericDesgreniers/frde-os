@@ -912,11 +912,11 @@ impl<'a> Build<'a> {
 
     fn con(&mut self, e: E) -> Option<Con> {
         Some(match e.kind {
-            EK::Int(v) => Con::Int(v),
+            EK::Int(v) => Con::int(v),
             EK::Float(v) => Con::Float(v),
             EK::Str(s) => Con::Str(s),
             EK::Bytes(s) => Con::Bytes(s),
-            EK::Const(c, args, said) => Con::Named(c, list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said),
+            EK::Const(c, args, said) => Con::Named(c, keep((list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said))),
             EK::Param(t) => Con::Param(t),
             EK::Fn(Some(said)) => Con::Fn(said),
             EK::Fn(None) | EK::Tuple([]) => Con::Nothing,
@@ -1022,7 +1022,7 @@ impl<'a> Build<'a> {
                 let (t, u) = (self.ty(a.ty), self.ty(b.ty));
                 if is_plain(t) && is_plain(u) || t.is_unit() || t.is_never() {
                     let v = self.values(&[a, b]);
-                    return self.set(to, Rv::Bin(op, v[0], v[1], t, u), at);
+                    return self.set(to, Rv::Bin(op, keep([v[0], v[1]]), t, u), at);
                 }
                 let f = Callee::Fn(op_fn(op), list(&[t, u]), None);
                 if matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
@@ -1038,7 +1038,7 @@ impl<'a> Build<'a> {
                 self.cond(e, yes, no);
                 for (b, v) in [(yes, 1), (no, 0)] {
                     self.at = b;
-                    self.set(to, Rv::Use(Val::Con(Con::Int(v), Ty::bool())), at);
+                    self.set(to, Rv::Use(Val::Con(Con::int(v), Ty::bool())), at);
                     self.goto(on);
                 }
                 self.at = on;
@@ -1064,7 +1064,7 @@ impl<'a> Build<'a> {
                     let v = self.value(b);
                     let v = if simple(a) && simple(b) { v } else { self.kept(v, b) };
                     let p = self.place(a);
-                    self.set(p, Rv::Bin(op, Val::Copy(p), v, t, u), at);
+                    self.set(p, Rv::Bin(op, keep([Val::Copy(p), v]), t, u), at);
                 } else {
                     let x = self.borrow(true, a);
                     let y = self.value(b);
@@ -1211,7 +1211,7 @@ impl<'a> Build<'a> {
                 self.cond(e, yes, no);
                 for (b, v) in [(yes, 1), (no, 0)] {
                     self.at = b;
-                    self.set(to, Rv::Use(Val::Con(Con::Int(v), Ty::bool())), at);
+                    self.set(to, Rv::Use(Val::Con(Con::int(v), Ty::bool())), at);
                     self.goto(on);
                 }
                 self.at = on;
@@ -1536,7 +1536,7 @@ impl<'a> Build<'a> {
                 self.nowhere();
             }
             _ => {
-                let mut v = Val::Con(Con::Int(0), Ty::bool());
+                let mut v = Val::Con(Con::int(0), Ty::bool());
                 self.apart(|s| {
                     v = s.value(e);
                     // What it's read from can be gone when the temporaries are.
@@ -1720,7 +1720,7 @@ impl<'a> Build<'a> {
                 }
                 for (op, v) in checks {
                     let ok = self.local(Ty::bool(), pat.span);
-                    self.set(Place::of(ok), Rv::Bin(op, Val::Copy(p), f(v), ty, ty), pat.span);
+                    self.set(Place::of(ok), Rv::Bin(op, keep([Val::Copy(p), f(v)]), ty, ty), pat.span);
                     self.temp_value(Val::Copy(Place::of(ok)), on, no);
                     self.at = on;
                     on = self.block();
@@ -1817,7 +1817,7 @@ impl<'a> Build<'a> {
         for (op, end, needed) in [(BinOp::Ge, lo, min < lo), (BinOp::Le, hi, max > hi)] {
             if needed {
                 let ok = self.local(Ty::bool(), pat.span);
-                self.set(Place::of(ok), Rv::Bin(op, v, Val::Con(Con::Int(in_order(ty, end)), ty), ty, ty), pat.span);
+                self.set(Place::of(ok), Rv::Bin(op, keep([v, Val::Con(Con::int(in_order(ty, end)), ty)]), ty, ty), pat.span);
                 let on = self.block();
                 self.temp_value(Val::Copy(Place::of(ok)), on, other);
                 self.at = on;
@@ -2052,7 +2052,7 @@ impl<'a> Build<'a> {
         };
         if is_plain(t) {
             let v = self.value(e);
-            return self.set(Place::of(ok), Rv::Bin(BinOp::Eq, Val::Copy(p), v, t, t), at);
+            return self.set(Place::of(ok), Rv::Bin(BinOp::Eq, keep([Val::Copy(p), v]), t, t), at);
         }
         let v = self.value(e);
         let vt = self.ty(e.ty);

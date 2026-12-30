@@ -55,8 +55,9 @@ pub fn with_features(all: &'static [Sym]) {
     FEATURES.set(all);
 }
 
-pub struct Parser {
-    toks: Ls<Token>,
+pub struct Parser<'t> {
+    /// Those of a file are gone once it's read, so what has to stay of them is copied with `keep_toks`.
+    toks: &'t [Token],
     at: usize,
     /// The blocks that declare items in the body that is being parsed.
     blocks: Vec<(L<Block>, Option<usize>)>,
@@ -74,12 +75,17 @@ pub struct Parser {
 
 const END: Token = Token { t: T::Eof, sym: Sym(0), ctx: 0, span: Span(0) };
 
-impl Parser {
-    pub fn new(toks: Ls<Token>, rust: bool) -> Parser {
+/// Tokens that something needs after they were read.
+pub fn keep_toks(toks: &[Token]) -> Ls<Token> {
+    keep_all(toks.to_vec())
+}
+
+impl<'t> Parser<'t> {
+    pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { toks, at: 0, blocks: vec![], inside: vec![], rust, no_struct: false, member: false, plain: false }
     }
     /// For what stands in an `impl`.
-    pub fn member(toks: Ls<Token>, rust: bool) -> Parser {
+    pub fn member(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { member: true, ..Parser::new(toks, rust) }
     }
     pub fn tok(&self) -> Token {
@@ -180,7 +186,7 @@ impl Parser {
     }
 
     /// What is between the brackets that begin here, without them.
-    pub fn group(&mut self) -> R<Ls<Token>> {
+    pub fn group(&mut self) -> R<&'t [Token]> {
         let from = self.at + 1;
         self.skip_tree()?;
         Ok(&self.toks[from..self.at - 1])
@@ -201,7 +207,7 @@ impl Parser {
         }
     }
     /// The tokens since a place.
-    pub fn since(&self, from: usize) -> Ls<Token> {
+    pub fn since(&self, from: usize) -> &'t [Token] {
         &self.toks[from..self.at]
     }
 
@@ -221,7 +227,7 @@ impl Parser {
         }
         Ok((keep_all(out), there))
     }
-    fn attr(&self, toks: Ls<Token>, out: &mut Vec<Attr>, there: &mut bool) -> R<()> {
+    fn attr(&self, toks: &[Token], out: &mut Vec<Attr>, there: &mut bool) -> R<()> {
         let mut p = Parser::new(toks, self.rust);
         let mut name = p.bump().sym;
         while p.eat(P::PathSep) {
@@ -241,7 +247,7 @@ impl Parser {
                 self.attr(&rest[p.at..], out, there)?;
             }
         } else {
-            out.push(Attr { name, toks: rest });
+            out.push(Attr { name, toks: keep_toks(rest) });
         }
         Ok(())
     }
@@ -320,7 +326,7 @@ impl Parser {
         let mut i = self.item(attrs)?;
         if let Some(i) = i.as_mut().filter(|_| attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| matches!(t.sym.str(), "FromJson" | "ToJson")))) {
             let mut all = attrs.to_vec();
-            all.push(Attr { name: kw::Item, toks: self.since(from) });
+            all.push(Attr { name: kw::Item, toks: keep_toks(self.since(from)) });
             i.attrs = keep_all(all);
         }
         Ok(i)
@@ -496,7 +502,7 @@ impl Parser {
                 if !braces {
                     self.expect(P::Semi)?;
                 }
-                item(name, ItemKind::MacroRules(rules))
+                item(name, ItemKind::MacroRules(keep_toks(rules)))
             }
             _ => {
                 // A macro that makes items.
@@ -508,7 +514,7 @@ impl Parser {
                         if !braces {
                             self.expect(P::Semi)?;
                         }
-                        return item(nothing, ItemKind::MacroCall(path, toks));
+                        return item(nothing, ItemKind::MacroCall(path, keep_toks(toks)));
                     }
                 }
                 self.at = from;
@@ -656,7 +662,7 @@ impl Parser {
                     }
                 }
                 c.read = c.old.len();
-                let mut p = Parser::new(inner, self.rust);
+                let mut p = Parser::new(&inner, self.rust);
                 let all = p.conditions()?;
                 // The parts of the result get their names once, for all of it.
                 let all = if name.is_none() {
@@ -1895,7 +1901,7 @@ impl Parser {
         if self.is(P::Not) && matches!(self.ahead(1).t, T::P(P::LParen | P::LBrack | P::LBrace)) {
             self.at += 1;
             let toks = self.group()?;
-            return Ok(Expr { kind: ExprKind::Macro(path, toks), span });
+            return Ok(Expr { kind: ExprKind::Macro(path, keep_toks(toks)), span });
         }
         if self.is(P::LBrace) && !self.no_struct && self.is_struct() {
             self.at += 1;
@@ -1954,14 +1960,14 @@ impl Parser {
             }
         }
     }
-    pub fn rest(&self) -> Ls<Token> {
+    pub fn rest(&self) -> &'t [Token] {
         &self.toks[self.at.min(self.toks.len())..]
     }
     pub fn back(&mut self, to: usize) {
         self.at = to;
     }
     /// Go on where another parser of the same tokens is.
-    pub fn take_rest(&mut self, other: Parser) {
+    pub fn take_rest(&mut self, other: Parser<'t>) {
         self.toks = other.rest();
         self.at = 0;
         self.blocks.extend(other.blocks);

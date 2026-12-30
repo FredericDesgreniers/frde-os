@@ -394,7 +394,7 @@ impl Check<'_, '_> {
     fn val(&mut self, v: &Val) -> Option<Ty> {
         match v {
             Val::Copy(p) | Val::Move(p) => Some(self.place(*p)),
-            Val::Con(Con::Named(c, args, said), _) => {
+            Val::Con(Con::Named(c, (args, said)), _) => {
                 let it = self.around.names.konst(*c);
                 let types: Vec<Ty> = args.iter().map(|t| self.look.fill(*t)).collect();
                 let all = self.look.const_with(it, &types, *said);

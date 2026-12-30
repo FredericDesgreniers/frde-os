@@ -32,7 +32,7 @@ struct Heap {
     end: Cell<usize>,
     /// Those that were given back, by size, each with the address of the next one in it.
     free: [Cell<usize>; SORTS],
-    /// How many bytes are in that list, at most.
+    /// About how many bytes are in that list.
     much: [Cell<usize>; SORTS],
     /// The other list of this sort.
     full: [Cell<usize>; SORTS],
