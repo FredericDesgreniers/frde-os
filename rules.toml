@@ -923,6 +923,13 @@ without = ""
 test = "crates/app/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
+rule = "Only a short look is copied to each word in a text or button"
+file = "crates/ui/src/node.frde"
+code = "s.len() <= MAX_LOOK"
+without = "s.len() < usize::MAX"
+test = "crates/app/tests/language.frde only_so_much_comes_out"
+
+[[rule]]
 rule = "A command with what was typed in it leaves an app like any other"
 file = "crates/app/src/lib.frde"
 code = "m.value_of(&filled).and_then(|v| m.leaving(&v, GIVEN, None))"

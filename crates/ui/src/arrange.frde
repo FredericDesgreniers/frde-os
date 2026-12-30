@@ -1528,6 +1528,12 @@ mod tests {
         let made = node(json!({"type": "text", "children": ["a ", {"type": "text", "text": "b", "bold": true}, {"type": "br"}, "c"]}));
         assert_eq!(made, node(json!({"type": "text", "spans": ["a ", {"text": "b", "bold": true}, "\n", "c"]})));
         // From before there could be more in one.
+        let save = json!({"type": "button", "label": "Save", "action": {"do": "x"}});
+        for nothing in [json!([]), json!(null), json!("?"), json!([" "])] {
+            let mut old = save.clone();
+            old["children"] = nothing;
+            assert_eq!(node(old), node(save.clone()));
+        }
         assert_eq!(node(json!({"type": "heading", "text": "A", "children": [sun]})), node(json!({"type": "heading", "text": "A"})));
         assert!(wrong(json!({"type": "text", "text": "A", "children": [sun]})).contains("children"));
         // What is saved can be read again.

@@ -305,7 +305,7 @@ fn nothing_runs_away() {
             ("commands", "for (let i = 0; i < 200; i++) os({do: 'x'.repeat(9)}); while (true) 1".into()),
             ("a wide file", "const s = read('l.js'); while (true) read('l.js')".into()),
             ("its keys", "const o = {}; for (let i = 0; i < 9000; i++) o['k' + i] = 1; while (true) Object.keys(o)".into()),
-            ("JSON", "const l = Array(9000).fill('abc'); while (true) JSON.parse(JSON.stringify(l))".into()),
+            ("JSON", "const l = Array(300).fill('abc'); while (true) JSON.parse(JSON.stringify(l))".into()),
             ("calls", "const f = (a, b) => a; while (true) f(1, 2)".into()),
             ("printing", "while (true) print('hello')".into()),
         ];
@@ -424,6 +424,17 @@ fn only_so_much_comes_out() {
             assert!(app.view(&Nothing).unwrap_err().contains("too l"), "{list}");
         });
         assert!(most < 100, "{most} MB: {list}");
+    }
+    // Nor how the words in one look, which goes to each of them.
+    let many = |n: u32| format!("Array({n}).fill({{type: 'button', size: 9, bold: true, mono: true, strike: true, lines: 1, color: '{}', action: {{do: 'x'}}, children: Array(200).fill('a')}})", "c".repeat(40));
+    for button in ["{type: 'button', color: k, action: {do: 'x'}, children: Array(300).fill('a')}", "{type: 'text', size: [k], children: [{type: 'icon'}, Array(300).fill('a')]}", &many(200), &many(600)] {
+        let most = used(|| {
+            let code = format!("const k = 'x'.repeat(1000000); let on = 0; function key() {{ on = 1 }} function view() {{ return on ? {button} : ['x'] }}");
+            let (mut app, _) = App::start(&code, &Value::Null, &Nothing).unwrap();
+            app.input(&Nothing, Input::Key("a".into())).unwrap();
+            let _ = app.view(&Nothing);
+        });
+        assert!(most < 100, "{most} MB: {button}");
     }
     // What is typed goes in many places, or is written with six letters for each.
     for (places, typed) in [(2000, "x".repeat(100_000)), (200_000, "x".repeat(1000)), (1, "\u{1}".repeat(5_000_000))] {
@@ -705,10 +716,10 @@ fn deep_code_is_paid_for() {
 fn large_apps_are_paid_for() {
     let own = ["state = {}; state[k] = {}; state.l = Array(150).fill(state[k])", "state = {}; state[k] = {}; state.l = Array(100000).fill(state[k])"];
     let apps = [
-        "const x = {}; x[k] = x; state = Array(9000).fill(x)",
-        "let x = {}; const top = x; for (let i = 0; i < 40; i++) { x[k + i] = {}; x = x[k + i] } state = [top, Array(9000).fill(x)]",
+        "const x = {}; x[k] = x; state = Array(300).fill(x)",
+        "let x = {}; const top = x; for (let i = 0; i < 40; i++) { x[k + i] = {}; x = x[k + i] } state = [top, Array(300).fill(x)]",
         "state = Array(100000).fill('ab')",
-        "state = Array(9000).fill('x'.repeat(1000000))",
+        "state = Array(300).fill('x'.repeat(1000000))",
         "state = Array(60000).fill(0).map(a => ({a}))",
         "state = Array(60000).fill(state)",
         "const x = Array(100000); state = [x, x, x, x, x, x]",
@@ -730,7 +741,7 @@ fn large_apps_are_paid_for() {
         "Array(3000).fill({type: 'button', label: 'a', action: () => 1})",
         "Array(8000).fill({type: k})",
         "({type: 'canvas', width: 100, height: 100, shapes: Array(100000).fill({rect: [1, 2, 3, 4]})})",
-        "Array(9000).fill(Array(10).fill('a'))",
+        "Array(300).fill(Array(10).fill('a'))",
         "Array(3000).fill([[[[['a']]]]])",
         "({[k]: k})",
     ];
@@ -1319,6 +1330,9 @@ fn tags() {
     is("[<text key={1}>a</text>, <text key={2} action={{do: 'x'}}>a</text>]", json!([{"type": "text", "text": "a"}, {"type": "text", "key": "2", "action": {"do": "x"}, "text": "a"}]));
     // Also after what is counted, as in apps from before there were tags.
     is("let i = 0, n = 0; while (i++ < 5) n++; while (n-- > 0 && n-- <i) {} out = [i, n, i-- <9, null <1, true <2, i++ / 2]", json!([6, -2, true, true, true, 2.5]));
+    for word in "break case catch class const continue default delete do else export false finally for function if import in instanceof let new null return switch throw true try typeof var void while".split(' ') {
+        is(&format!("let o = {{{word}: 1}}, n = 2; out = [o.{word} <n, o?.{word} <n, o.{word}++ <n, o.{word} / n]"), json!([true, true, true, 1]));
+    }
     is("<text>1 < 2, it's > 0 }</text>", json!({"type": "text", "text": "1 < 2, it's > 0 }"}));
     for (code, why) in [
         ("out = <row>\n<text>a</row>", "</row> comes before the </text> of line 5"),

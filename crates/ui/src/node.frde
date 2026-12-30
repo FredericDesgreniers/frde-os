@@ -1,5 +1,5 @@
 use crate::{draw::CURVE, icon_names, Map, Picture, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
-use alloc::{boxed::Box, format, string::{String, ToString}, vec::Vec};
+use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
 /// What a page shows at once, so that it's laid out in well under a tenth of a second.
@@ -12,6 +12,8 @@ const MAX_NAME: usize = 200;
 pub const MAX_SHAPES: usize = 4000;
 /// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
+/// Bytes in the name of a colour or a size.
+const MAX_LOOK: usize = 40;
 /// Each is a large picture of its own.
 const MAX_MAPS: usize = 4;
 /// Largest canvas side and coordinate, in pixels.
@@ -271,13 +273,25 @@ fn parts(kind: &str, o: &mut fos_json::Map) -> bool {
         }
     }
     all.retain(|c| !(c["type"] == "text" && c["text"] == ""));
+    // An older button may say that there is nothing in it. If there is something, its label is only what it's called.
+    if all.is_empty() {
+        return true;
+    }
     o.insert("children".into(), Value::Array(all));
     false
 }
 
 /// A row of what is in a text or button, such as an icon and words. How words look goes to each text in it.
 fn beside(kind: &str, mut o: fos_json::Map) -> Value {
-    let mut look: Vec<(&str, Value)> = ["size", "bold", "mono", "strike", "color", "lines"].iter().filter_map(|k| Some((*k, o.remove(*k)?))).collect();
+    // Nothing has been checked yet, and each of these is copied for every text. What can't be right stays, and is refused with the row.
+    let few = o.get("children").and_then(Value::as_array).is_some_and(|c| c.len() <= MAX_NODES);
+    let short = |v: &Value| few && v.as_str().map_or(v.as_f64().or(v.as_bool().map(|_| 0.0)).is_some(), |s| s.len() <= MAX_LOOK);
+    let mut look: Vec<(&str, Value)> = vec![];
+    for k in ["size", "bold", "mono", "strike", "color", "lines"] {
+        if o.get(k).is_some_and(short) {
+            look.extend(o.remove(k).map(|v| (k, v)));
+        }
+    }
     let mut set = |k: &str, v: Value| {
         if !o.contains_key(k) {
             o.insert(k.into(), v);

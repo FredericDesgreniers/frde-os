@@ -317,13 +317,15 @@ const RESERVED: [&str; 31] = [
     "true", "try", "typeof", "var", "void", "while",
 ];
 
-impl Token {
-    fn ends_a_value(&self) -> bool {
-        match &self.tok {
-            Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Shut | Tok::Punct(")" | "]" | "}") => true,
-            Tok::Word(w) => !RESERVED.contains(&&**w) || matches!(&**w, "null" | "true" | "false"),
-            _ => false,
+fn ends_a_value(all: &[Token]) -> bool {
+    let [before @ .., last] = all else { return false };
+    match &last.tok {
+        Tok::Num(_) | Tok::Str(_) | Tok::Template(_, false) | Tok::After(_, false) | Tok::Shut | Tok::Punct(")" | "]" | "}") => true,
+        // Any word can be the name of a property.
+        Tok::Word(w) => {
+            !RESERVED.contains(&&**w) || matches!(&**w, "null" | "true" | "false") || matches!(before, [.., Token { tok: Tok::Punct("." | "?."), .. }])
         }
+        _ => false,
     }
 }
 
@@ -596,9 +598,8 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             let p = if *p == "?." && chars.get(i + 2).is_some_and(char::is_ascii_digit) { "?" } else { p };
             // Whether a value ends right before this, as in `i < 5` and `i++ < 5`.
             let value = match &out[..] {
-                [.., v, Token { tok: Tok::Punct("++" | "--"), fresh: false, .. }] => v.ends_a_value(),
-                [.., v] => v.ends_a_value(),
-                [] => false,
+                [v @ .., Token { tok: Tok::Punct("++" | "--"), fresh: false, .. }] => ends_a_value(v),
+                v => ends_a_value(v),
             };
             if p == "/" && !value {
                 return Err((line, "regular expressions aren't supported: use includes, split or indexOf".into()));
