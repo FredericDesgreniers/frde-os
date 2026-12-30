@@ -13,7 +13,7 @@ impl Machine {
         Machine::open(disk, NOW)
     }
     fn open(disk: SimDisk, now: u64) -> Machine {
-        let mut rt = Runtime::open(disk, now, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, now, &[]).ok().unwrap().0;
         rt.check_with(CHECKS);
         Machine(rt, now)
     }
@@ -263,10 +263,10 @@ fn the_agent_knows_who_approves_and_what_waits() {
 #[test]
 fn a_system_that_can_not_check_approves_nothing() {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
-    let mut m = Machine(Runtime::open(disk, NOW, &[]).ok().unwrap().0, NOW);
+    let mut m = Machine(fos_sim::open(disk, NOW, &[]).ok().unwrap().0, NOW);
     assert!(m.add("phone").unwrap_err().contains("can't check"));
     let (known, p) = Machine::asking();
-    let mut m = Machine(Runtime::open(known.0.into_device(), NOW, &[]).ok().unwrap().0, NOW);
+    let mut m = Machine(fos_sim::open(known.0.into_device(), NOW, &[]).ok().unwrap().0, NOW);
     assert!(m.give(&p, yes(&p, "phone")).unwrap_err().contains("can't check"));
     assert_eq!(m.names(), ["phone"]);
 }

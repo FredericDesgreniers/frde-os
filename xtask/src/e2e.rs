@@ -103,10 +103,12 @@ pub fn run(only: &[String], landing: bool) {
 }
 
 /// Interrupts save the vector registers, but only their first 128 bits: `interrupt` in `frde-lang/src/emit.rs`, and the case
-/// `registers`. Whatever uses more could spoil its own results, or keys, whenever an interrupt comes.
+/// `registers`. Whatever uses more could spoil its own results, or keys, whenever an interrupt comes. Our own compiler has no words for
+/// them, so this only looks at what is there of the piece that rustc makes, which is last. Before that, a table between two functions can look like anything.
 fn no_large_registers(efi: &Path) {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
+    let code = code.rsplit_once("Disassembly of section .text:").map_or("", |(_, last)| last);
     assert!(out.status.success() && code.contains("rdrand"), "objdump can't read the kernel");
     if let Some(l) = code.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
         eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}");
