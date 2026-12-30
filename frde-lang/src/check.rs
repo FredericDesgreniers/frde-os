@@ -399,6 +399,12 @@ impl<'a> Check<'a> {
                 let mut k = None;
                 field_types(d)[0].last()?.walk(&mut |t| if let Kind::Param(n, _) = *t { k = Some(n as usize) });
                 let k = k?;
+                // Another field that knows the type would be of another type then.
+                let mut other = false;
+                field_types(d)[0].split_last()?.1.iter().for_each(|t| t.walk(&mut |t| other |= matches!(*t, Kind::Param(n, _) if n as usize == k)));
+                if other {
+                    return None;
+                }
                 let to = self.cx.look(y[k]);
                 if !matches!(*to, Kind::Slice(_) | Kind::Dyn(_)) || *self.cx.look(x[k]) == *to {
                     return None;

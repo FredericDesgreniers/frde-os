@@ -114,7 +114,7 @@ meant is up to you. In `unsafe` code, it says nothing about whether a pointer le
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
 kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
-shows the rest: every place in the system that can still fail, 3297 so far, in the libraries too, which of its functions
+shows the rest: every place in the system that can still fail, 3298 so far, in the libraries too, which of its functions
 never can, and why the others aren't on that list.
 
 The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. At the end it
@@ -123,9 +123,10 @@ of there again, so a field that only ever holds 0 to 3 needs no check where it's
 
 - A number of 64 bits that starts at 2^62 or less and only grows by up to 8 at a time never passes 2^62 by half. That would take a processor years of doing
   nothing else.
-- `unsafe` code only writes to the fields of a type by their name or as a whole, unless the type says how it's laid out
-  (`repr(C)`), or it takes an address, a number or bytes for one of that type. Then those fields can be anything, and so can what is
-  behind the addresses in that type. `transmute` and a `union` always count as that.
+- `unsafe` code only writes to the fields of a type by their name or as a whole, unless the program lets go of that
+  type somewhere: it says how it's laid out (`repr(C)`), it's turned from or into another type, a number or bytes, or
+  it's given to a function that isn't compiled with it. Then those fields can be anything, and so can what is behind the
+  addresses in that type. What is in an `UnsafeCell`, such as in a `Cell` or a `Mutex`, always can.
 
 It doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
 something from outside. Contracts can't be written on the functions of a trait yet.

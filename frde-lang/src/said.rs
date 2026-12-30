@@ -4,13 +4,12 @@
 //! write it. Then what is put there anywhere in the program is all that can ever be read from it.
 //!
 //! What else could write it is looked for: whoever has the address of just this number, whoever makes something of one
-//! type look like another, and types with a form that others know too, such as devices. Such a field can be anything.
+//! type look like another, whoever isn't compiled with it, and types with a form that others know too, such as devices.
+//! Such a field can be anything.
 //! Memory can be zero at first, so everything can be that.
-//! Bytes that are written over something by their number aren't seen. That's a mistake in `unsafe` code anyway, as nobody
-//! can know where in such a type its fields are.
 //!
-//! Every way in which memory gets another type comes here: `looks_like` and `is_a` for a cast, `loses_size`, `becomes`
-//! for `transmute`, `overlaps` for a union, and `any` for bytes that are written over it.
+//! Every way in which memory gets another type comes here: `looks_like`, `leaves` and `is_a` for a cast, `loses_size`,
+//! `becomes` for `transmute`, `overlaps` for a union, `foreign`, and `any` for bytes that are written over it.
 use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, ty::*, util::*};
 use std::sync::Mutex;
 
@@ -40,7 +39,8 @@ fn number(t: Ty) -> bool {
 /// Whether someone outside of the program can know how it's laid out, or its parts lie on top of each other.
 fn fixed(a: u32) -> bool {
     let it = adt(a);
-    it.shape == Shape::Union || it.repr.c || it.repr.packed || it.repr.transparent
+    // What is in a cell can be written by whoever sees it, without a word.
+    it.lang.is_some_and(|l| l.str() == "unsafe_cell") || it.shape == Shape::Union || it.repr.c || it.repr.packed || it.repr.transparent
 }
 /// The name of a number in a field, if that's what it is.
 pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> Of {
@@ -115,7 +115,18 @@ fn names(t: Ty, seen: &mut Set<Ty>, to: &mut Set<u32>) {
                 }
             }
         }
-        _ => {}
+        // What it's given and what it returns.
+        Kind::Fn(_, all, ret) => all.iter().chain([&ret]).for_each(|t| names(*t, seen, to)),
+        k => nothing_in(k),
+    }
+}
+/// Every kind of type is named somewhere here, so that a new one can't be forgotten: these have no fields in them, or
+/// nobody knows them. What is behind a `dyn` was given to it as a type that is known.
+fn nothing_in(k: Kind) {
+    match k {
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::FnDef(..) | Kind::Dyn(_) | Kind::Const(_) | Kind::Error => {}
+        Kind::Ref(..) | Kind::Ptr(..) | Kind::Slice(_) | Kind::Array(..) | Kind::Tuple(_) | Kind::Adt(..) | Kind::Fn(..) | Kind::Closure(..) => unreachable!("this has something in it"),
+        Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => unreachable!("by now it's known what this is"),
     }
 }
 /// What matters of how a type looks: where in it is a number with a name, an address, or something that can look in
@@ -129,7 +140,7 @@ enum Look {
 fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
     match *t {
         Kind::Ref(_, u) | Kind::Ptr(_, u) => drop(to.insert((at, Look::To(u)))),
-        Kind::Array(..) | Kind::Slice(_) => drop(to.insert((at, Look::Whole(t)))),
+        Kind::Array(..) | Kind::Slice(_) | Kind::Fn(..) => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(a, _) if adt(a).variants.len() > 1 => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
             for (i, (f, o)) in layout(t).at.first().into_iter().flat_map(|l| fields_of(t, 0).into_iter().zip(l)).enumerate() {
@@ -137,7 +148,7 @@ fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
                 if n != Of::NO { drop(to.insert((at + o, Look::Number(n.n())))) } else { looks(f, at + o, to) }
             }
         }
-        _ => {}
+        k => nothing_in(k),
     }
 }
 /// Whether nobody says what memory of this type is: a single byte, or nothing.
@@ -162,11 +173,7 @@ pub fn looks_like(a: Ty, b: Ty, at: Span) {
         return;
     }
     if bytes(b) {
-        // Nobody can know where in a type its fields are, unless there is only one place.
-        if layout(p).size <= 1 {
-            any(p);
-        }
-        return;
+        return leaves(p, at);
     }
     if bytes(a) {
         return is_a(b, at);
@@ -187,6 +194,9 @@ pub fn loses_size(a: Ty, b: Ty) {
     }
     match (*a, *b) {
         (Kind::Ref(_, a) | Kind::Ptr(_, a), Kind::Ref(_, b) | Kind::Ptr(_, b)) => loses_size(a, b),
+        // This is all that changes: the last field, which has the same in it.
+        (_, Kind::Dyn(_)) => {}
+        (Kind::Array(e, _), Kind::Slice(f)) if e == f => {}
         (Kind::Adt(x, _), Kind::Adt(y, _)) if x == y => {
             for v in 0..adt(x).variants.len() as u32 {
                 for (i, (p, q)) in fields_of(a, v).into_iter().zip(fields_of(b, v)).enumerate() {
@@ -197,7 +207,7 @@ pub fn loses_size(a: Ty, b: Ty) {
                 }
             }
         }
-        _ => {}
+        _ => becomes(a, b),
     }
 }
 /// A value of one type is taken for one of the other, with everything behind it.
@@ -212,6 +222,14 @@ pub fn overlaps(t: Ty) {
     if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) && fields_of(t, 0).into_iter().filter(|f| layout(*f).size > 0).count() > 1 {
         any(t);
     }
+}
+/// An address of this type is taken for a number or for one of bytes. From there it can become one of anything.
+pub fn leaves(t: Ty, at: Span) {
+    is_a(t, at)
+}
+/// Someone else gets or gives these, who can read and write what they like, also behind the addresses in them.
+pub fn foreign(all: &[Ty], ret: Ty) {
+    all.iter().chain([&ret]).for_each(|t| any(*t));
 }
 /// Bytes, or an address that was a number, are taken for this type. Whoever does that knows what is there, and we don't.
 /// Only the standard library is believed that it's a place for a new one, except for `cast`, which others call.

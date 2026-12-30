@@ -302,7 +302,10 @@ impl Build {
                 let never = ret.is_never();
                 self.call_fn(f, a, &vals(None), args.iter().map(|a| a.0).collect(), ret, dest, never)
             }
-            Kind::Fn(abi, ..) => {
+            Kind::Fn(abi, all, _) => {
+                if abi.abi != Abi::Own {
+                    said::foreign(all, ret);
+                }
                 let p = match (k, me) {
                     (Fns::Once, Vl::One(p)) => p,
                     (_, Vl::One(at)) => self.load(at, 0, T::I64),
@@ -392,6 +395,7 @@ impl Build {
             Reach::Inst(i) => self.call_inst(i, vals, ret, dest),
             Reach::Foreign(f) => {
                 let it = func(f);
+                said::foreign(&tys, ret);
                 let name = ast::attr(it.ast.attrs, kw::link_name).and_then(|a| a.toks.iter().find(|t| t.sym != kw::Empty && t.sym.str() != "=")).map_or(it.name.sym, |t| t.sym);
                 self.call(Callee::Global(crate::whole::named(name)), vals, ret, dest, it.abi, never)
             }
@@ -1152,6 +1156,9 @@ fn lower(i: Inst) -> Func {
     b.f.never = ret.is_never();
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
+        if b.f.abi != Abi::Own {
+            said::foreign(&params, ret);
+        }
     }
     b.f.rets = match l.shape {
         _ if b.f.never => (T::No, T::No),
@@ -1717,7 +1724,10 @@ impl Build {
                     }
                     mir::Callee::Ptr(v, t) => {
                         let Vl::One(p) = self.val(vars, v, false) else { unreachable!() };
-                        let Kind::Fn(abi, _, r) = *self.ty(*t) else { unreachable!() };
+                        let Kind::Fn(abi, all, r) = *self.ty(*t) else { unreachable!() };
+                        if abi.abi != Abi::Own {
+                            said::foreign(all, ret);
+                        }
                         self.call(Callee::Ptr(p), &vals, ret, dest, abi.abi, r.is_never())
                     }
                     mir::Callee::By(k, t) => {
@@ -1829,7 +1839,9 @@ impl Build {
                 let (from, to) = (self.ty(*from), self.ty(*to));
                 match (&*from, &*to) {
                     (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => said::looks_like(*a, *b, self.at),
-                    (_, Kind::Ptr(_, b)) if !matches!(v, Vl::One(x) if self.f.as_int(x).is_some()) => said::is_a(*b, self.at),
+                    // Unless nothing can be there: it's null, or only as far from it as it has to be.
+                    (_, Kind::Ptr(_, b)) if !matches!(v, Vl::One(x) if self.f.as_int(x).is_some_and(|n| n == 0 || n == layout(*b).align as i64)) => said::is_a(*b, self.at),
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => said::leaves(*a, self.at),
                     _ => {}
                 }
                 self.cast(v, from, to)
