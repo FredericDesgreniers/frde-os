@@ -440,6 +440,17 @@ impl Func {
     pub fn change(&mut self, v: V, f: &mut dyn FnMut(&mut V)) {
         each_use(&mut self.all[v as usize].op, &mut self.calls, &mut self.lists, f)
     }
+    /// Its lists have no more room than they need, for one that others wait for.
+    pub fn trim(&mut self) {
+        self.all.shrink_to_fit();
+        self.calls.shrink_to_fit();
+        self.slots.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        for b in &mut self.blocks {
+            b.params.shrink_to_fit();
+            b.all.shrink_to_fit();
+        }
+    }
     /// Leaves out what nothing leads to any more, and gives new numbers to the rest.
     pub fn compact(&mut self) {
         let order = self.order();

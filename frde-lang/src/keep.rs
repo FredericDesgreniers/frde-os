@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, noted, opt::{self, Means}, said, ty::*, util::*};
+use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -358,17 +358,21 @@ impl Kept {
         }))
     }
     /// What has this key, or else what `make` makes, and the sum of it.
-    pub fn or(&self, key: impl FnOnce(&Keeper) -> Option<u128>, make: impl FnOnce() -> Func) -> (&'static Func, Option<u128>) {
-        let Some(k) = &self.0 else { return (keep(make()), None) };
-        let Some(key) = key(k) else { return (keep(make()), None) };
+    pub fn or<F: std::ops::Fn(&Keeper) -> Option<u128>>(&self, key: F, make: impl FnOnce() -> Func) -> (Func, Option<u128>) {
+        self.one((), |k, _| key(k), |_| make())
+    }
+    /// The same if both are about `it`, which `make` changes.
+    pub fn one<X>(&self, it: X, key: impl FnOnce(&Keeper, &X) -> Option<u128>, make: impl FnOnce(X) -> Func) -> (Func, Option<u128>) {
+        let Some(k) = &self.0 else { return (make(it), None) };
+        let Some(key) = key(k, &it) else { return (make(it), None) };
         if let Some((f, sum)) = k.find(key) {
-            return (keep(f), Some(sum));
+            return (f, Some(sum));
         }
-        let f = make();
-        let Some(b) = ir::write(&f, &k.names) else { return (keep(f), None) };
+        let f = make(it);
+        let Some(b) = ir::write(&f, &k.names) else { return (f, None) };
         let n = sum(&b);
         k.new.lock().unwrap().push((key, n, b));
-        (keep(f), Some(n))
+        (f, Some(n))
     }
     /// The instructions for this one, or else those that `make` makes. All that goes into them is what it's made of, except in
     /// one for interrupts, which leads to itself.
@@ -564,10 +568,10 @@ impl Keeper {
             let Near { once, means, does, done } = n;
             out.whole(name);
             let (kind, door) = match means {
-                Means::Other => (0, None),
-                Means::Assume => (1, None),
-                Means::Old => (2, None),
-                Means::Door(f) => (3, Some(f)),
+                Meaning::Other => (0, None),
+                Meaning::Assume => (1, None),
+                Meaning::Old => (2, None),
+                Meaning::Door(f) => (3, Some(f)),
             };
             out.byte(kind | (*once as u8) << 2 | (does.is_some() as u8) << 3 | (done.is_some() as u8) << 4);
             does.iter().for_each(|d| out.does(d));

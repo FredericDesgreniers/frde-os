@@ -50,4 +50,29 @@ fn main() {
         });
         step("spread", had.into_inner().unwrap());
     }
+    // What was given back in large pieces is there for small ones too, wherever it was, and none of them is in two places.
+    let from: Vec<Vec<Vec<u8>>> = base::each(&ids, |_| {
+        let large = (0..40).map(|_| vec![1; 200_000]).collect();
+        all.wait();
+        large
+    });
+    let mut large: Vec<(usize, usize)> = from.iter().flatten().map(|p| (p.as_ptr() as usize, p.len())).collect();
+    large.sort();
+    drop(from);
+    let small = base::each(&ids, |me| {
+        let small: Vec<Vec<u8>> = (0..20_000).map(|i| vec![*me as u8; 100 + i % 50 * 4]).collect();
+        all.wait();
+        assert!(small.iter().flatten().all(|b| *b == *me as u8), "two small pieces are in the same place");
+        small
+    });
+    let inside = small.iter().flatten().filter(|p| large[..large.partition_point(|l| l.0 <= p.as_ptr() as usize)].last().is_some_and(|l| (p.as_ptr() as usize) < l.0 + l.1)).count();
+    eprintln!("{inside} of {}", n * 20_000);
+    // And what shrinks gives back the rest.
+    let mut one = Vec::with_capacity(200_000);
+    one.push(1u8);
+    let was = one.as_ptr() as usize;
+    one.shrink_to_fit();
+    let next = Vec::<u8>::with_capacity(200_000);
+    println!("what shrank: {}", if next.as_ptr() as usize == was && one == [1] { "its place is free" } else { "its place is lost" });
+    println!("small ones: {}", if inside * 2 > n * 20_000 { "in what was large" } else { "in new memory" });
 }

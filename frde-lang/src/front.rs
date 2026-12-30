@@ -13,7 +13,7 @@
 //! macros declare in bodies, and closures, are told by whose they are. Places are told by their piece of the source.
 //!
 //! It distrusts the file, like `keep`: another compiler could have written it, or something could have damaged it.
-use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Func, Gid, In, Of, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
+use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, Of, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
 use crate::mir::Fns;
 use std::{path::Path, sync::OnceLock};
 
@@ -155,14 +155,17 @@ impl Front {
             }
         }
     }
-    /// Writes down all of these for the next time, unless little changed since it was written.
-    pub fn save(&self, all: &[Gid]) {
+    /// What to write down of all of these for the next time, unless little changed since it was written. It's from before anything is made fast, as what was lowered is gone then.
+    pub fn pack(&self, all: &[Gid]) -> Option<Vec<u8>> {
         if LOADED.get().is_some_and(|l| l.anew.load(std::sync::atomic::Ordering::Relaxed) < MANY) {
-            return;
+            return None;
         }
         // What only needed an impl to be right leaves no trace of that in its steps, so nobody could tell later that it's gone. No
         // test shows this without luck: whoever looks for one and isn't checked again is checked at the same time as who declares it.
-        let Some(bytes) = Some(self.old.as_ref()).filter(|_| only_named()).and_then(Saver::new).and_then(|s| s.save(self.who, all)) else { return };
+        Some(self.old.as_ref()).filter(|_| only_named()).and_then(Saver::new).and_then(|s| s.save(self.who, all))
+    }
+    /// Writes down what `pack` made.
+    pub fn save(&self, bytes: Vec<u8>) {
         self.file.write(bytes);
     }
 }
@@ -805,11 +808,9 @@ impl Saver {
             }
         }
         // What was heard of types has to have numbers before all threads want them.
-        let with: Vec<Option<(Option<&Func>, &Heard, Option<&Blob>)>> = order.iter().map(|g| match get(*g) {
-            Global::Code(i) => {
-                let l = lower::lowered_with(i);
-                Some((Some(&l.f), &l.heard, None))
-            }
+        let here: Vec<Option<std::sync::Arc<lower::Packed>>> = order.iter().map(|g| if let Global::Code(i) = get(*g) { Some(lower::lowered(i)) } else { None }).collect();
+        let with: Vec<Option<(Option<&lower::Packed>, &Heard, Option<&Blob>)>> = order.iter().zip(&here).map(|(g, l)| match get(*g) {
+            Global::Code(_) => l.as_ref().map(|l| (Some(&**l), &l.heard, None)),
             Global::Static(s) => run::value(Inst::Const(s, &[]), Span(0)).map(|v| (None, &v.heard, Some(&v.blob))),
             _ => None,
         }).collect();
@@ -837,7 +838,7 @@ impl Saver {
             if let Some((f, heard, blob)) = w {
                 self.heard(&mut out, heard)?;
                 match (f, blob) {
-                    (Some(f), _) => out.0.extend(ir::write(f, &self)?),
+                    (Some(f), _) => out.0.extend(ir::write(&f.f(), &self)?),
                     (_, Some(b)) => self.blob(&mut out, b)?,
                     _ => {}
                 }
