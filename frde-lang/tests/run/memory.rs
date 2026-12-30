@@ -50,4 +50,46 @@ fn main() {
         });
         step("spread", had.into_inner().unwrap());
     }
+    // What was given back in large pieces is there for small ones too, wherever it was, and none of them is in two places.
+    let from: Vec<Vec<Vec<u8>>> = base::each(&ids, |_| {
+        let large = (0..40).map(|_| vec![1; 200_000]).collect();
+        all.wait();
+        large
+    });
+    let mut large: Vec<(usize, usize)> = from.iter().flatten().map(|p| (p.as_ptr() as usize, p.len())).collect();
+    large.sort();
+    drop(from);
+    let small = base::each(&ids, |me| {
+        let small: Vec<Vec<u8>> = (0..20_000).map(|i| vec![*me as u8; 100 + i % 50 * 4]).collect();
+        all.wait();
+        assert!(small.iter().flatten().all(|b| *b == *me as u8), "two small pieces are in the same place");
+        small
+    });
+    let inside = small.iter().flatten().filter(|p| large[..large.partition_point(|l| l.0 <= p.as_ptr() as usize)].last().is_some_and(|l| (p.as_ptr() as usize) < l.0 + l.1)).count();
+    eprintln!("{inside} of {}", n * 20_000);
+    // What is put in one room by all of them stays what it is until the room is gone, and then its memory is free.
+    let places = || {
+        let room = base::Nodes::new();
+        let had = base::each(&ids, |me| {
+            let one: Vec<(&u8, &[u64])> = (0..5_000).map(|i| (room.keep(*me as u8), room.all(&vec![(me * 5_000 + i) as u64; i % 9]))).collect();
+            all.wait();
+            assert!(one.iter().enumerate().all(|(i, (a, l))| **a == *me as u8 && l.len() == i % 9 && l.iter().all(|x| *x == (me * 5_000 + i) as u64)), "two things in a room are in the same place");
+            assert_eq!(room.all(&vec![7u8; 1_000_000]).iter().map(|b| *b as usize).sum::<usize>(), 7_000_000);
+            one.iter().map(|x| x.0 as *const u8 as usize >> 12).collect::<BTreeSet<_>>()
+        });
+        had.into_iter().flatten().collect::<BTreeSet<usize>>()
+    };
+    // With ten rooms, one after the other, there are not ten times as many places.
+    let all_of: Vec<BTreeSet<usize>> = (0..10).map(|_| places()).collect();
+    let (sum, places) = (all_of.iter().map(|p| p.len()).sum::<usize>(), all_of.into_iter().flatten().collect::<BTreeSet<usize>>().len());
+    eprintln!("{places} of {sum}");
+    println!("rooms: {}", if places * 2 < sum { "the same memory" } else { "new memory" });
+    // And what shrinks gives back the rest.
+    let mut one = Vec::with_capacity(200_000);
+    one.push(1u8);
+    let was = one.as_ptr() as usize;
+    one.shrink_to_fit();
+    let next = Vec::<u8>::with_capacity(200_000);
+    println!("what shrank: {}", if next.as_ptr() as usize == was && one == [1] { "its place is free" } else { "its place is lost" });
+    println!("small ones: {}", if inside * 2 > n * 20_000 { "in what was large" } else { "in new memory" });
 }

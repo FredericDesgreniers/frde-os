@@ -1,6 +1,7 @@
 //! Runs code while compiling, to know what constants are. It works on real memory of its own,
 //! and refuses to touch any other. What comes out is written down as bytes and links.
 use crate::{globals::*, infer::closure, ir::*, layout::*, lower, mono::*, said, ty::*, util::*};
+use std::sync::Arc;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -104,21 +105,21 @@ pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
         return VALUES.put(i, Some(keep(v)));
     }
     BUSY.with(|b| b.borrow_mut().push(i));
-    let f = lower::lowered_with(i);
+    let f = lower::lowered(i);
     let v = if failed() { None } else {
         let (_, t) = lower::sig_of(i);
-        run(f, t, at).map(|v| &*keep(v))
+        run(&f, t, at).map(|v| &*keep(v))
     };
     BUSY.with(|b| b.borrow_mut().pop());
     VALUES.put(i, v)
 }
-fn run(f: &'static lower::Lowered, t: Ty, at: Span) -> Option<Value> {
+fn run(f: &lower::Packed, t: Ty, at: Span) -> Option<Value> {
     let l = layout(t);
-    let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0, heard: f.heard.clone(), called: Set::default() };
+    let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0, heard: f.heard.clone(), called: Map::default() };
     let to = take(l.size as usize, l.align as usize);
     m.objects.insert(to, (l.size as usize, l.align as u32));
     let args: Vec<i64> = if l.shape == Shape_::Memory { vec![to as i64] } else { vec![] };
-    let r = match m.call(&f.f, &args, true) {
+    let r = match m.call(&f.f(), &args, true) {
         Ok(r) => r,
         Err(why) => {
             error(m.at, why);
@@ -163,7 +164,7 @@ struct Machine {
     second: i64,
     end: usize,
     heard: said::Heard,
-    called: Set<Inst>,
+    called: Map<Inst, Arc<Func>>,
 }
 type Out<X> = Result<X, String>;
 impl Machine {
@@ -174,7 +175,7 @@ impl Machine {
         }
         Err(if STATICS_AT.contains(&p) { "a constant can't look at a static, because that can change".into() } else { "this looks at memory that isn't there".into() })
     }
-    fn call(&mut self, f: &'static Func, args: &[i64], keep: bool) -> Out<[i64; 2]> {
+    fn call(&mut self, f: &Func, args: &[i64], keep: bool) -> Out<[i64; 2]> {
         if self.stack == 0 {
             self.stack = STACK_AT.with(|s| {
                 if s.get() == 0 {
@@ -247,7 +248,7 @@ impl Machine {
         self.stack = before;
         Ok(r)
     }
-    fn step(&mut self, f: &'static Func, regs: &mut [i64], it: Ins) -> Out<i64> {
+    fn step(&mut self, f: &Func, regs: &mut [i64], it: Ins) -> Out<i64> {
         let r = |v: V| regs[v as usize];
         let t = it.t;
         // SAFETY: every address is looked at before it's used.
@@ -342,15 +343,18 @@ impl Machine {
                         Callee::Ptr(p) => named(r(p) as usize).ok_or("this calls something that isn't there")?.0,
                     };
                     let Global::Code(i) = get(g) else { return Err("a constant can't use what is written elsewhere".into()) };
-                    let to = lower::lowered_with(i);
-                    if self.called.insert(i) {
+                    let to = self.called.get(&i).cloned().unwrap_or_else(|| {
+                        let to = lower::lowered(i);
                         crate::noted::ran(i);
                         self.heard.with(&to.heard);
-                    }
+                        let f = Arc::new(to.f());
+                        self.called.insert(i, f.clone());
+                        f
+                    });
                     if failed() {
                         return Err(format!("`{}` has a mistake", inst_name(i)));
                     }
-                    let got = self.call(&to.f, &args, false)?;
+                    let got = self.call(&to, &args, false)?;
                     self.second = got[1];
                     got[0]
                 }

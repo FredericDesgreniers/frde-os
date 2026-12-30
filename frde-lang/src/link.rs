@@ -107,7 +107,7 @@ pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(&
     spread(start, |g, more| {
         let mut next = vec![];
         if let Global::Code(_) = get(g) {
-            let c = emit(whole::made(g).unwrap_or_else(|| panic!("`{}` was never made", name(g))), g);
+            let c = emit(&whole::made(g).unwrap_or_else(|| panic!("`{}` was never made", name(g))), g);
             next.extend(leads(&c));
             codes.lock().unwrap().insert(g, c);
         } else {

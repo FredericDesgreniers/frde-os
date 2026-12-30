@@ -13,6 +13,7 @@ use crate::{
     ty::*,
     util::*,
 };
+use std::sync::Arc;
 
 /// A value in at most two registers, or where it is.
 #[derive(Clone, Copy, Debug)]
@@ -1152,17 +1153,66 @@ pub struct Lowered {
     pub f: Func,
     pub heard: said::Heard,
 }
-static LOWERED: Memo<Inst, &'static Lowered> = Memo::new();
-pub fn lowered(i: Inst) -> &'static Func {
-    &lowered_with(i).f
+/// The same while it waits for its turn, in a tenth of the room. There are many times more of these than the program has in the end.
+pub struct Packed {
+    bytes: Box<[u8]>,
+    pub heard: said::Heard,
+    /// What has its address in it, and what it calls, as often as it does.
+    pub names: Box<[Gid]>,
+    pub calls: Box<[Gid]>,
+    pub steps: usize,
 }
-pub fn lowered_with(i: Inst) -> &'static Lowered {
+/// In one run of the compiler, the number of something is a name for it.
+struct Itself;
+impl ir::Names for Itself {
+    fn thing(&self, g: Gid) -> Option<u64> {
+        Some(g as u64)
+    }
+    fn said(&self, o: Of) -> Option<u64> {
+        Some(o.n() as u64)
+    }
+    fn place(&self, s: Span) -> (u64, u32) {
+        (s.0 as u64 >> 12, s.0 & 4095)
+    }
+}
+impl ir::Named for Itself {
+    fn thing(&self, n: u64) -> Option<Gid> {
+        Some(n as Gid)
+    }
+    fn said(&self, n: u64) -> Option<Of> {
+        Some(Of::new(n as u32))
+    }
+    fn place(&self, n: u64) -> Option<Span> {
+        Some(Span((n as u32) << 12))
+    }
+}
+impl Packed {
+    fn new(Lowered { f, heard }: Lowered) -> Packed {
+        Packed {
+            bytes: ir::write(&f, &Itself).expect("everything has a number").into(),
+            heard,
+            names: f.all.iter().filter_map(|i| if let Op::Global(g, _) = i.op { Some(g) } else { None }).collect(),
+            calls: f.calls.iter().filter_map(|c| if let Callee::Global(g) = c.to { Some(g) } else { None }).collect(),
+            steps: f.steps(),
+        }
+    }
+    pub fn f(&self) -> Func {
+        let mut from = In(&self.bytes);
+        Outside::read(&mut from, &Itself).and_then(|out| ir::read(from, &out)).expect("it's as it was written")
+    }
+}
+static LOWERED: Memo<Inst, Arc<Packed>> = Memo::new();
+pub fn lowered(i: Inst) -> Arc<Packed> {
     LOWERED.get(&i).unwrap_or_else(|| {
         let was = NOW.replace(Some(i));
-        let f = LOWERED.put(i, keep(crate::front::lowered(i).unwrap_or_else(|| lower(i))));
+        let f = LOWERED.put(i, Arc::new(Packed::new(crate::front::lowered(i).unwrap_or_else(|| lower(i)))));
         NOW.set(was);
         f
     })
+}
+/// Nobody needs this one any more.
+pub fn forget(i: Inst) {
+    LOWERED.take(&i);
 }
 fn lower(i: Inst) -> Lowered {
     let (params, ret) = sig_of(i);
@@ -1214,14 +1264,14 @@ fn lower(i: Inst) -> Lowered {
                 error(it.name.span, format!("`{}` has no body", inst_name(i)));
                 return b.done();
             };
-            b.body(body, vals, to, l);
+            b.body(&body, vals, to, l);
         }
         Inst::Closure(c, _) => {
             b.f.inline = Inline::Want;
-            b.body(closure_body(c), vals, to, l)
+            b.body(&closure_body(c), vals, to, l)
         }
         Inst::Const(c, _) => match const_body(c) {
-            Some(body) => b.body(body, vals, to, l),
+            Some(body) => b.body(&body, vals, to, l),
             None => error(konst(c).name.span, "this constant has no value"),
         },
         Inst::Kept(body, _) => b.body(body.0, vals, to, l),
@@ -1435,7 +1485,7 @@ struct Locals {
     fresh: Vec<bool>,
 }
 impl Build {
-    fn body(&mut self, body: &'static mir::Body, vals: Vec<Vl>, to: Option<V>, ret: La) {
+    fn body(&mut self, body: &mir::Body, vals: Vec<Vl>, to: Option<V>, ret: La) {
         let mut taken = vec![false; body.vars.len()];
         for b in &body.blocks {
             for (s, _) in &b.steps {
@@ -1649,11 +1699,11 @@ impl Build {
     }
     fn con(&mut self, c: &Con, t: Ty, l: La) -> Vl {
         match *c {
-            Con::Int(n) => match l.shape {
-                Shape_::One(T::F64) => Vl::One(self.int(T::F64, (n as f64).to_bits() as i64)),
-                Shape_::One(T::F32) => Vl::One(self.int(T::F32, (n as f32).to_bits() as i64)),
-                Shape_::One(t) => Vl::One(self.int(t, n as i64)),
-                Shape_::Two(..) => Vl::Two(self.word(n as u64), self.word((n >> 64) as u64)),
+            Con::Int(n) => match (n.get(), l.shape) {
+                (n, Shape_::One(T::F64)) => Vl::One(self.int(T::F64, (n as f64).to_bits() as i64)),
+                (n, Shape_::One(T::F32)) => Vl::One(self.int(T::F32, (n as f32).to_bits() as i64)),
+                (n, Shape_::One(t)) => Vl::One(self.int(t, n as i64)),
+                (n, Shape_::Two(..)) => Vl::Two(self.word(n as u64), self.word((n >> 64) as u64)),
                 _ => Vl::No,
             },
             Con::Float(x) => Vl::One(match l.shape {
@@ -1673,10 +1723,10 @@ impl Build {
             }
             Con::Param(p) => {
                 let Kind::Const(n) = *self.ty(p) else { unreachable!() };
-                self.con(&Con::Int(n), t, l)
+                self.con(&Con::int(n), t, l)
             }
             Con::Nothing | Con::Fn(_) => Vl::No,
-            Con::Named(k, args, _) => {
+            Con::Named(k, (args, _)) => {
                 let i = match named(k, put_all(args, self.args)) {
                     Some(i) => i,
                     None => {
@@ -1833,7 +1883,7 @@ impl Build {
                 let at = self.addr(q.at, q.off);
                 if q.meta != NONE { Vl::Two(at, q.meta) } else { Vl::One(at) }
             }
-            Rv::Bin(op, a, b, x, y) => {
+            Rv::Bin(op, [a, b], x, y) => {
                 let (a, b) = (self.val(vars, a, false), self.val(vars, b, false));
                 let (x, y) = (self.ty(*x), self.ty(*y));
                 self.arith(*op, a, b, x, y)

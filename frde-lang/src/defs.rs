@@ -393,7 +393,7 @@ fn declare_late(m: u32, b: L<ast::Block>) -> u32 {
             c.items(m, &mac::derive(what, i.name, i.attrs, &i.kind, module(m).rust).unwrap_or_default(), std::path::Path::new(""));
         }
         for call in std::mem::take(&mut c.calls) {
-            let made = find_macro(call.module, call.path).ok_or(()).and_then(|m| mac::expand(m, call.toks, call.path.span).map_err(|_| ()).and_then(|t| Parser::new(t, m.rust).items().map_err(|_| ())));
+            let made = find_macro(call.module, call.path).ok_or(()).and_then(|m| mac::expand(m, call.toks, call.path.span).map_err(|_| ()).and_then(|t| Parser::new(&t, m.rust).items().map_err(|_| ())));
             match made {
                 Ok(items) => c.items(call.module, &items, &call.dir),
                 Err(()) => error(call.path.span, "there is no such macro here"),
@@ -531,7 +531,7 @@ pub fn read_all(sources: &[Source]) {
                 }
             };
             let f = add_file(&path.display().to_string(), text);
-            let toks = keep_all(crate::lex::lex(f));
+            let toks = crate::lex::lex(f);
             // A crate can promise that nothing in its files is unsafe. What a macro of another crate writes doesn't count.
             let root = module(*m).root;
             if *m == root && toks.windows(5).any(|t| t[0].t == T::P(P::Not) && t[1].t == T::P(P::LBrack) && t[2].sym == sym("forbid") && t[3].t == T::P(P::LParen) && t[4].sym == sym("unsafe_code")) {
@@ -547,7 +547,7 @@ pub fn read_all(sources: &[Source]) {
                 }
             }
             use_features(*m);
-            let mut p = Parser::new(toks, *rust);
+            let mut p = Parser::new(&toks, *rust);
             let items = p.file().map(|f| f.1).unwrap_or_default();
             (*m, items, dir.clone())
         });
@@ -599,7 +599,7 @@ pub fn read_all(sources: &[Source]) {
                     Some(m) => {
                         use_features(call.module);
                         if let Ok(toks) = mac::expand(m, call.toks, call.path.span) {
-                            if let Ok(items) = Parser::new(toks, m.rust).items() {
+                            if let Ok(items) = Parser::new(&toks, m.rust).items() {
                                 c.items(call.module, &items, &call.dir);
                             }
                         }
@@ -913,7 +913,7 @@ impl Collect {
                                 error(path.span, "this macro has to be declared before it's used here");
                                 continue;
                             };
-                            let Ok(items) = mac::expand(mac, toks, path.span).and_then(|t| Parser::member(t, mac.rust).items()) else { continue };
+                            let Ok(items) = mac::expand(mac, toks, path.span).and_then(|t| Parser::member(&t, mac.rust).items()) else { continue };
                             for i in items {
                                 if let ItemKind::Fn(f) = i.kind {
                                     member(self, &mut fns, &i, f);

@@ -270,7 +270,7 @@ fn fragment(p: &mut Parser, kind: Sym) -> R<Vec<Token>> {
         }
         _ => return fail(),
     };
-    Ok(vec![node.token_of(span, p.since(from))])
+    Ok(vec![node.token_of(span, crate::parse::keep_toks(p.since(from)))])
 }
 
 /// One expansion: what the words of the macro become that were in this or that expansion before.
@@ -329,7 +329,7 @@ fn write_out(of: &[Tree], binds: &[&Binds], ctx: &mut Ctx, span: Span, out: &mut
 }
 
 /// What a call of a declared macro becomes.
-pub fn expand(m: &Macro, toks: Ls<Token>, span: Span) -> R<Ls<Token>> {
+pub fn expand(m: &Macro, toks: &[Token], span: Span) -> R<Vec<Token>> {
     let binds = quietly(|| {
         m.rules.iter().find_map(|(pattern, body)| {
             let mut p = Parser::new(toks, m.rust);
@@ -346,7 +346,7 @@ pub fn expand(m: &Macro, toks: Ls<Token>, span: Span) -> R<Ls<Token>> {
         error(span, e);
         return Err(crate::parse::Fail);
     }
-    Ok(keep_all(out))
+    Ok(out)
 }
 
 /// `static A: T = v;` becomes one value for each thread, that is made when it's first asked for.
@@ -882,7 +882,7 @@ impl Written {
     pub fn items(self, span: Span, rust: bool) -> R<Vec<Item>> {
         self.parser(span, rust).items()
     }
-    pub fn parser(self, span: Span, rust: bool) -> Parser {
+    pub fn parser(self, span: Span, rust: bool) -> Parser<'static> {
         let f = File0::lex(self.text);
         let mut toks = vec![];
         let mut it = f.into_iter();

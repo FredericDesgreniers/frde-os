@@ -657,10 +657,10 @@ fn alter(d: &mut Dice, f: &Func) -> Func {
 pub struct Others<'a>(pub &'a [&'static Func], pub u64);
 impl World for Others<'_> {
     fn data(&self, _: Gid) -> Option<&'static Blob> { None }
-    fn means(&self, _: Gid) -> Means { Means::Other }
+    fn means(&self, _: Gid) -> Means<'_> { Means::Other }
     fn helper(&self, _: Help) -> Gid { unreachable!() }
     fn once(&self, g: Gid) -> bool { self.1 >> g & 1 != 0 }
-    fn done(&self, g: Gid) -> Option<&'static Func> { self.0.get(g as usize).copied() }
+    fn done(&self, g: Gid) -> Option<&Func> { self.0.get(g as usize).copied() }
 }
 /// What is behind the addresses at first.
 pub fn before(x: i64) -> Vec<Vec<u8>> {
@@ -778,20 +778,20 @@ impl World for Table {
     fn data(&self, g: Gid) -> Option<&'static Blob> {
         (g == 3).then(|| &*Box::leak(Box::new(Blob { bytes: vec![1; 400], links: vec![], align: 8 })))
     }
-    fn means(&self, _: Gid) -> Means { Means::Other }
+    fn means(&self, _: Gid) -> Means<'_> { Means::Other }
     fn helper(&self, _: Help) -> Gid { unreachable!() }
     fn once(&self, _: Gid) -> bool { false }
-    fn done(&self, _: Gid) -> Option<&'static Func> { None }
+    fn done(&self, _: Gid) -> Option<&Func> { None }
 }
 
 /// With what the whole program says about its fields, its parameters and its results.
 struct Knows<'a>(Others<'a>, From<'a>);
 impl World for Knows<'_> {
     fn data(&self, g: Gid) -> Option<&'static Blob> { self.0.data(g) }
-    fn means(&self, g: Gid) -> Means { self.0.means(g) }
+    fn means(&self, g: Gid) -> Means<'_> { self.0.means(g) }
     fn helper(&self, h: Help) -> Gid { self.0.helper(h) }
     fn once(&self, _: Gid) -> bool { false }
-    fn done(&self, g: Gid) -> Option<&'static Func> { self.0.done(g) }
+    fn done(&self, g: Gid) -> Option<&Func> { self.0.done(g) }
     fn facts(&self) -> Option<&dyn Facts> { Some(&self.1) }
 }
 /// Whole programs: nobody calls the others but the last one. How many checks were left out because of the others.
@@ -878,10 +878,10 @@ impl Facts for Two {
 struct Given<'a>(Others<'a>, Two);
 impl World for Given<'_> {
     fn data(&self, _: Gid) -> Option<&'static Blob> { None }
-    fn means(&self, _: Gid) -> Means { Means::Other }
+    fn means(&self, _: Gid) -> Means<'_> { Means::Other }
     fn helper(&self, _: Help) -> Gid { unreachable!() }
     fn once(&self, _: Gid) -> bool { false }
-    fn done(&self, g: Gid) -> Option<&'static Func> { self.0.done(g) }
+    fn done(&self, g: Gid) -> Option<&Func> { self.0.done(g) }
     fn facts(&self) -> Option<&dyn Facts> { Some(&self.1) }
 }
 /// One step, or one choice, with two numbers near the ends of what they can be: all that is said of it has to be so.
