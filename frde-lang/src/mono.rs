@@ -3,7 +3,7 @@
 use crate::{
     check::HIDDEN,
     defs::*,
-    infer::{Fns, From, Has, Infer, closure},
+    infer::{FnTrait, From, Has, Infer, closure},
     ty::*,
     util::*,
 };
@@ -16,7 +16,7 @@ pub enum Inst {
     /// Drops a value where it is.
     Drop(Ty),
     /// Calls something of this type that is behind a pointer.
-    Call(Fns, Ty, Ty),
+    Call(FnTrait, Ty, Ty),
     /// A closure that holds nothing, as a plain function.
     Plain(u32, Tys),
     /// Makes a struct or a variant from its fields.
@@ -176,7 +176,7 @@ pub enum Reach {
     /// Through the table of a `dyn`, at this place in it.
     Table(u32),
     /// A call of the first argument, which has this type.
-    Call(Fns, Ty),
+    Call(FnTrait, Ty),
     /// The compiler writes it.
     Own(u32, Tys),
     /// It's in another object, by this name.
@@ -199,7 +199,7 @@ pub fn reach(f: u32, args: Tys) -> Reach {
             return Reach::Table(i);
         }
     }
-    let kinds = [(t_fn_once(), Fns::Once), (t_fn_mut(), Fns::Mut), (t_fn(), Fns::Ref)];
+    let kinds = [(t_fn_once(), FnTrait::FnOnce), (t_fn_mut(), FnTrait::FnMut), (t_fn(), FnTrait::Fn)];
     match how(tr, of) {
         Some(From::Impl(i, made)) => match impl_(i).fns.iter().find(|x| x.0 == it.name.sym) {
             Some((_, g)) => Reach::Inst(Inst::Fn(*g, list(&[made, &args[n..]].concat()))),

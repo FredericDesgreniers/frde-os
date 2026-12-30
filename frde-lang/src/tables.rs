@@ -34,7 +34,7 @@ fn func_of(f: u32) -> Func {
     let hides = s.opaque.iter().zip(&s.held).enumerate().map(|(n, (preds, held))| {
         // What it can hold is what it's generic over, seen from outside.
         let own = |t: Ty| t.fold(&mut |t| match *t {
-            Kind::Param(i, name) if i >= LIVES && i != u32::MAX => held.iter().position(|h| *h == t).map(|k| mk(Kind::Param(LIVES + k as u32, name))),
+            Kind::Param(i, name) if i >= FIRST_LIFE_PARAM && i != u32::MAX => held.iter().position(|h| *h == t).map(|k| mk(Kind::Param(FIRST_LIFE_PARAM + k as u32, name))),
             _ => (!t.has(PARAM)).then_some(t),
         });
         Hides {
@@ -80,9 +80,9 @@ fn impl_of(i: u32) -> frde_lives::Impl {
 fn trait_of(t: u32) -> frde_lives::Trait {
     let it = trait_(t);
     let is = match it.lang.map_or("", |l| l.str()) {
-        "fn" => Known::Call(Fns::Ref),
-        "fn_mut" => Known::Call(Fns::Mut),
-        "fn_once" => Known::Call(Fns::Once),
+        "fn" => Known::Call(FnTrait::Fn),
+        "fn_mut" => Known::Call(FnTrait::FnMut),
+        "fn_once" => Known::Call(FnTrait::FnOnce),
         "copy" | "drop" | "send" | "sync" => Known::Blind,
         _ => Known::No,
     };

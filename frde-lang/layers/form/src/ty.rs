@@ -1,4 +1,3 @@
-//! Types. Each exists once, so two are the same if they are in the same place.
 use frde_base::*;
 pub use frde_ir::Abi;
 use std::{
@@ -14,8 +13,7 @@ pub enum Int {
     I8, I16, I32, I64, I128, Isize, U8, U16, U32, U64, U128, Usize,
 }
 impl Int {
-    /// The lowest and the highest, as far as that fits in here.
-    pub fn range(self) -> (i128, i128) {
+    pub fn range_within_i128(self) -> (i128, i128) {
         let bits = self.size() * 8 - self.signed() as u32;
         let high = if bits >= 127 { i128::MAX } else { (1 << bits) - 1 };
         (if self.signed() { -high - 1 } else { 0 }, high)
@@ -40,7 +38,6 @@ impl Int {
     pub fn of(s: Sym) -> Option<Int> {
         Int::ALL.into_iter().find(|i| i.name() == s.str())
     }
-    /// Cut a number to what fits, as arithmetic that wraps does.
     pub fn wrap(self, v: i128) -> i128 {
         let bits = self.size() * 8;
         if bits == 128 {
@@ -52,15 +49,23 @@ impl Int {
 }
 
 pub type Tys = &'static [Ty];
+type AdtId = u32;
+type TraitId = u32;
+type FnId = u32;
+type ClosureId = u32;
+type SelfAndArgs = Tys;
+type ArgsWithoutSelf = Tys;
+type ArgsOfOuterFn = Tys;
+type LifeTy = Ty;
+type BitCount = u8;
+type NumberInThisRun = u32;
 
-/// Something that is declared, by its number.
 #[derive(Clone, Copy)]
 pub enum Named {
-    Adt(u32),
-    Trait(u32),
-    Fn(u32),
+    Adt(AdtId),
+    Trait(TraitId),
+    Fn(FnId),
 }
-/// What people call it. Whoever hands out the numbers knows.
 pub static NAMES: std::sync::OnceLock<fn(Named) -> String> = std::sync::OnceLock::new();
 fn name(n: Named) -> String {
     NAMES.get().map_or("?".into(), |f| f(n))
@@ -69,8 +74,7 @@ fn name(n: Named) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Int(Int),
-    /// 32 or 64 bits.
-    Float(u8),
+    Float(BitCount),
     Bool,
     Char,
     Str,
@@ -80,56 +84,38 @@ pub enum Kind {
     Slice(Ty),
     Array(Ty, Ty),
     Tuple(Tys),
-    Adt(u32, Tys),
+    Adt(AdtId, Tys),
     Fn(How, Tys, Ty),
-    /// A function by its name. It has a type of its own.
-    FnDef(u32, Tys),
-    /// Which one, and what the function around it is generic over.
-    Closure(u32, Tys),
+    FnDef(FnId, Tys),
+    Closure(ClosureId, ArgsOfOuterFn),
     Dyn(&'static [DynBound]),
     Param(u32, Sym),
-    /// A type of a trait: the trait, its name, and `Self` with the arguments of the trait.
-    Proj(u32, Sym, Tys),
-    /// What a function returns if it only says which traits that has.
-    Opaque(u32, u32, Tys),
+    Proj(TraitId, Sym, SelfAndArgs),
+    Opaque(FnId, u32, Tys),
     Infer(u32),
-    /// How long something may be used. Only types that are read for the check of lifetimes have these.
     At(Life),
-    /// A reference or a `dyn` with its lifetime.
-    In(Ty, Ty),
-    /// The value of a constant, where that is an argument.
+    In(LifeTy, Ty),
     Const(i128),
     Error,
 }
-/// How long something may be used. Lifetimes in a declaration are parameters from `LIVES` on until it's used.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Life {
-    /// `'static`
-    Forever,
-    /// Any at all, for each use: it belongs to the `for<..>` that is so many further out than the nearest, and is this one of
-    /// those that that has. What can be called, a `dyn` and a `Pred` are such a `for<..>`, also if it has none.
-    Any(u16, u16),
-    /// The same, while the type it's in is still being read, and nobody knows yet which `for<..>` it belongs to.
-    Unplaced(u32),
-    /// Whoever uses what is looked at gives it. Nothing is known of it but what is said.
+    Static,
+    OfFor { fors_between: u16, nth: u16 },
+    OfForNotKnownYet(u32),
     Given(u32),
-    /// It stands for all that there are, to see whether something holds for any.
-    All(u32),
-    /// Still to be found out.
-    Open(u32),
+    Arbitrary(u32),
+    ToFind(u32),
 }
-/// How the function that a pointer leads to is called.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct How {
     pub abi: Abi,
-    /// Only in `unsafe`.
     pub risky: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DynBound {
-    pub of: u32,
-    /// Without `Self`.
-    pub args: Tys,
+    pub of: TraitId,
+    pub args: ArgsWithoutSelf,
     pub binds: &'static [(Sym, Ty)],
 }
 
@@ -137,9 +123,8 @@ pub struct TyS {
     pub kind: Kind,
     pub flags: u8,
     pub id: u32,
-    /// How many types it's made of, and how many are in each other.
-    size: u32,
-    deep: u32,
+    types_in_it: u32,
+    depth: u32,
 }
 #[derive(Clone, Copy)]
 pub struct Ty(&'static TyS);
@@ -150,10 +135,8 @@ pub const PROJ: u8 = 4;
 pub const OPAQUE: u8 = 8;
 pub const ERROR: u8 = 16;
 pub const LIFE: u8 = 32;
-/// It has a `Life::Any` in it.
 pub const FOR: u8 = 64;
-/// A parameter that is a lifetime has its number after this.
-pub const LIVES: u32 = 1 << 16;
+pub const FIRST_LIFE_PARAM: u32 = 1 << 16;
 
 impl PartialEq for Ty {
     #[inline]
@@ -177,7 +160,6 @@ impl Deref for Ty {
 }
 
 const SHARDS: usize = 64;
-/// A type that is found by its kind, which is only in the type itself.
 struct ByKind(Ty);
 impl std::borrow::Borrow<Kind> for ByKind {
     fn borrow(&self) -> &Kind {
@@ -198,25 +180,24 @@ impl Hash for ByKind {
 static ALL: [RwLock<Set<ByKind>>; SHARDS] = [const { RwLock::new(Set::with_hasher(std::hash::BuildHasherDefault::new())) }; SHARDS];
 static LISTS: [RwLock<Set<Tys>>; SHARDS] = [const { RwLock::new(Set::with_hasher(std::hash::BuildHasherDefault::new())) }; SHARDS];
 static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
-/// So many types each thread finds without asking the others: the last one for each place, which its hash says.
-const NEAR: usize = 1 << 12;
+const LATEST_OF_EACH_THREAD: usize = 1 << 12;
 thread_local! {
-    static NEAR_TYPES: RefCell<Vec<Option<Ty>>> = RefCell::new(vec![None; NEAR]);
-    static NEAR_LISTS: RefCell<Vec<Tys>> = RefCell::new(vec![&[]; NEAR]);
+    static NEAR_TYPES: RefCell<Vec<Option<Ty>>> = RefCell::new(vec![None; LATEST_OF_EACH_THREAD]);
+    static NEAR_LISTS: RefCell<Vec<Tys>> = RefCell::new(vec![&[]; LATEST_OF_EACH_THREAD]);
 }
-/// Which of the shards something is in, and its place in what a thread has.
-fn places(hash: u64) -> (usize, usize) {
-    ((hash >> 17) as usize % SHARDS, (hash >> 23) as usize % NEAR)
+fn shard_and_place_among_latest(hash: u64) -> (usize, usize) {
+    ((hash >> 17) as usize % SHARDS, (hash >> 23) as usize % LATEST_OF_EACH_THREAD)
 }
 
-/// No type that someone wants is as big as this. Something generic can lead to itself with a bigger one each time, and that has no end.
-const MOST: (u32, u32) = (1 << 20, 100);
-/// Told of a type that is too big, if it has a name. Whoever hands out the names says what is wrong then.
-pub static ENDLESS: std::sync::OnceLock<fn(Ty)> = std::sync::OnceLock::new();
+// WHY: something generic can lead to itself with a bigger type each time. Nobody wants a type as big as these on purpose.
+const HUGE_FROM_TYPES_IN_IT: u32 = 1 << 20;
+const HUGE_FROM_DEPTH: u32 = 100;
+type ReportHugeType = fn(Ty);
+pub static ENDLESS: std::sync::OnceLock<ReportHugeType> = std::sync::OnceLock::new();
 
 pub fn mk(kind: Kind) -> Ty {
     NEAR_TYPES.with(|near| {
-        let (shard, at) = places(hash_of(&kind));
+        let (shard, at) = shard_and_place_among_latest(hash_of(&kind));
         if let Some(t) = near.borrow()[at].filter(|t| **t == kind) {
             return t;
         }
@@ -227,9 +208,9 @@ pub fn mk(kind: Kind) -> Ty {
                 return t.0;
             }
             let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let (mut size, mut deep) = (1u32, 1);
-            parts(&kind, &mut |t| (size, deep) = (size.saturating_add(t.0.size), deep.max(t.0.deep + 1)));
-            let t = Ty(keep(TyS { flags: flags(&kind), kind, id, size, deep }));
+            let (mut types_in_it, mut depth) = (1u32, 1);
+            each_part(&kind, &mut |t| (types_in_it, depth) = (types_in_it.saturating_add(t.0.types_in_it), depth.max(t.0.depth + 1)));
+            let t = Ty(keep(TyS { flags: flags(&kind), kind, id, types_in_it, depth }));
             w.insert(ByKind(t));
             t
         });
@@ -245,7 +226,7 @@ pub fn list(v: &[Ty]) -> Tys {
         return &[];
     }
     NEAR_LISTS.with(|near| {
-        let (shard, at) = places(hash_of(v));
+        let (shard, at) = shard_and_place_among_latest(hash_of(v));
         let l = near.borrow()[at];
         if l == v {
             return l;
@@ -272,8 +253,8 @@ fn flags(k: &Kind) -> u8 {
         Kind::Tuple(l) | Kind::Adt(_, l) | Kind::FnDef(_, l) | Kind::Closure(_, l) => all(l),
         Kind::Fn(_, l, r) => all(l) | r.flags(),
         Kind::Dyn(b) => b.iter().fold(0, |f, b| f | all(b.args) | b.binds.iter().fold(0, |f, b| f | b.1.flags())),
-        Kind::Param(i, _) => if *i >= LIVES && *i != u32::MAX { PARAM | LIFE } else { PARAM },
-        Kind::At(Life::Any(..)) => LIFE | FOR,
+        Kind::Param(i, _) => if *i >= FIRST_LIFE_PARAM && *i != u32::MAX { PARAM | LIFE } else { PARAM },
+        Kind::At(Life::OfFor { .. }) => LIFE | FOR,
         Kind::At(_) => LIFE,
         Kind::In(l, t) => LIFE | l.flags() | t.flags(),
         Kind::Proj(_, _, l) => PROJ | all(l),
@@ -284,7 +265,7 @@ fn flags(k: &Kind) -> u8 {
     }
 }
 
-fn parts(k: &Kind, f: &mut dyn FnMut(Ty)) {
+fn each_part(k: &Kind, f: &mut dyn FnMut(Ty)) {
     match *k {
         Kind::Ref(_, a) | Kind::Ptr(_, a) | Kind::Slice(a) => f(a),
         Kind::Array(a, b) | Kind::In(a, b) => {
@@ -313,12 +294,11 @@ impl Ty {
     pub fn has(self, f: u8) -> bool {
         self.0.flags & f != 0
     }
-    /// Its number, which nothing else has while this runs.
-    pub fn id(self) -> u32 {
+    pub fn id(self) -> NumberInThisRun {
         self.0.id
     }
     pub fn is_huge(self) -> bool {
-        self.0.size > MOST.0 || self.0.deep > MOST.1
+        self.0.types_in_it > HUGE_FROM_TYPES_IN_IT || self.0.depth > HUGE_FROM_DEPTH
     }
     pub fn unit() -> Ty {
         mk(Kind::Tuple(&[]))
@@ -365,7 +345,6 @@ impl Ty {
     pub fn is_never(self) -> bool {
         matches!(*self, Kind::Never)
     }
-    /// The type with every part changed by `f`, from the outside in, where `f` returns something.
     pub fn fold(self, f: &mut dyn FnMut(Ty) -> Option<Ty>) -> Ty {
         if let Some(t) = f(self) {
             return t;
@@ -405,64 +384,59 @@ impl Ty {
             _ => (!t.has(PARAM)).then_some(t),
         })
     }
-    /// As `subst`, for arguments with lifetimes behind the first `n`, which are types.
-    pub fn put(self, args: &[Ty], n: usize) -> Ty {
+    pub fn put(self, types_then_lives: &[Ty], types: usize) -> Ty {
         if !self.has(PARAM) {
             return self;
         }
         self.fold(&mut |t| match *t {
             Kind::Param(u32::MAX, _) => None,
-            Kind::Param(i, _) if i >= LIVES => Some(args.get(n + (i - LIVES) as usize).copied().unwrap_or(t)),
-            Kind::Param(i, _) => Some(args.get(i as usize).copied().unwrap_or(t)),
+            Kind::Param(i, _) if i >= FIRST_LIFE_PARAM => Some(types_then_lives.get(types + (i - FIRST_LIFE_PARAM) as usize).copied().unwrap_or(t)),
+            Kind::Param(i, _) => Some(types_then_lives.get(i as usize).copied().unwrap_or(t)),
             _ => (!t.has(PARAM)).then_some(t),
         })
     }
-    /// Without lifetimes.
-    pub fn erase(self) -> Ty {
+    pub fn without_lives(self) -> Ty {
         if !self.has(LIFE) {
             return self;
         }
         match *self {
-            Kind::In(_, t) => t.erase(),
-            Kind::Dyn(b) => mk(Kind::Dyn(keep_all(b.iter().map(|b| DynBound { of: b.of, args: erase_all(b.args), binds: keep_all(b.binds.iter().map(|(n, t)| (*n, t.erase())).collect()) }).collect()))),
-            Kind::Tuple(l) => mk(Kind::Tuple(erase_all(l))),
-            Kind::Adt(d, l) => mk(Kind::Adt(d, erase_all(l))),
-            Kind::FnDef(d, l) => mk(Kind::FnDef(d, erase_all(l))),
-            Kind::Closure(d, l) => mk(Kind::Closure(d, erase_all(l))),
-            Kind::Proj(d, n, l) => mk(Kind::Proj(d, n, erase_all(l))),
-            Kind::Opaque(d, n, l) => mk(Kind::Opaque(d, n, erase_all(l))),
-            Kind::Ref(m, t) => mk(Kind::Ref(m, t.erase())),
-            Kind::Ptr(m, t) => mk(Kind::Ptr(m, t.erase())),
-            Kind::Slice(t) => mk(Kind::Slice(t.erase())),
-            Kind::Array(t, n) => mk(Kind::Array(t.erase(), n)),
-            Kind::Fn(a, l, r) => mk(Kind::Fn(a, erase_all(l), r.erase())),
+            Kind::In(_, t) => t.without_lives(),
+            Kind::Dyn(b) => mk(Kind::Dyn(keep_all(b.iter().map(|b| DynBound { of: b.of, args: all_without_lives(b.args), binds: keep_all(b.binds.iter().map(|(n, t)| (*n, t.without_lives())).collect()) }).collect()))),
+            Kind::Tuple(l) => mk(Kind::Tuple(all_without_lives(l))),
+            Kind::Adt(d, l) => mk(Kind::Adt(d, all_without_lives(l))),
+            Kind::FnDef(d, l) => mk(Kind::FnDef(d, all_without_lives(l))),
+            Kind::Closure(d, l) => mk(Kind::Closure(d, all_without_lives(l))),
+            Kind::Proj(d, n, l) => mk(Kind::Proj(d, n, all_without_lives(l))),
+            Kind::Opaque(d, n, l) => mk(Kind::Opaque(d, n, all_without_lives(l))),
+            Kind::Ref(m, t) => mk(Kind::Ref(m, t.without_lives())),
+            Kind::Ptr(m, t) => mk(Kind::Ptr(m, t.without_lives())),
+            Kind::Slice(t) => mk(Kind::Slice(t.without_lives())),
+            Kind::Array(t, n) => mk(Kind::Array(t.without_lives(), n)),
+            Kind::Fn(a, l, r) => mk(Kind::Fn(a, all_without_lives(l), r.without_lives())),
             _ => self,
         }
     }
     pub fn is_life(self) -> bool {
-        matches!(*self, Kind::At(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
+        matches!(*self, Kind::At(_)) || matches!(*self, Kind::Param(i, _) if i >= FIRST_LIFE_PARAM && i != u32::MAX)
     }
-    /// Everything directly in a type.
     pub fn parts(self) -> Vec<Ty> {
         let mut out = vec![];
-        parts(&self, &mut |t| out.push(t));
+        each_part(&self, &mut |t| out.push(t));
         out
     }
-    /// Whether a lifetime is known once this type is. That in a type of a trait can be another one for the same.
-    pub fn tells(self, is: &dyn Fn(Ty) -> bool) -> bool {
-        is(self) || !matches!(*self, Kind::Proj(..)) && self.parts().iter().any(|t| t.tells(is))
+    pub fn determines(self, is: &dyn Fn(Ty) -> bool) -> bool {
+        let same_for_other_parts = matches!(*self, Kind::Proj(..));
+        is(self) || !same_for_other_parts && self.parts().iter().any(|t| t.determines(is))
     }
-    /// The lifetimes in this type that aren't known once those types are. What is in there as a whole is known.
-    pub fn untold(self, by: &[Ty], f: &mut dyn FnMut(Ty)) {
-        if by.iter().any(|t| t.tells(&|t| t == self)) {
+    pub fn each_life_not_determined_by(self, by: &[Ty], f: &mut dyn FnMut(Ty)) {
+        if by.iter().any(|t| t.determines(&|t| t == self)) {
             return;
         }
         if self.is_life() {
             return f(self);
         }
-        self.parts().iter().for_each(|t| t.untold(by, f));
+        self.parts().iter().for_each(|t| t.each_life_not_determined_by(by, f));
     }
-    /// The same with other parts, in the order of `parts`.
     pub fn with_parts(self, new: &[Ty]) -> Ty {
         let mut new = new.iter().copied();
         let mut depth = 0;
@@ -471,29 +445,26 @@ impl Ty {
             if depth == 1 { None } else { Some(new.next().unwrap_or(t)) }
         })
     }
-    /// Something in a `for<..>`, with the lifetimes that this has filled in.
-    pub fn open(self, with: &mut dyn FnMut(u16) -> Ty) -> Ty {
-        self.at_depth(0, &mut |t, depth| match *t {
-            Kind::At(Life::Any(d, n)) if d == depth => Some(with(n)),
+    pub fn with_lives_of_its_for(self, with: &mut dyn FnMut(u16) -> Ty) -> Ty {
+        self.fold_with_fors_around(0, &mut |t, depth| match *t {
+            Kind::At(Life::OfFor { fors_between, nth }) if fors_between == depth => Some(with(nth)),
             _ => (!t.has(FOR)).then_some(t),
         })
     }
-    /// Whether it has a lifetime of a `for<..>` around it, without which it says nothing.
-    pub fn loose(self) -> bool {
-        let mut loose = false;
-        self.at_depth(0, &mut |t, depth| {
-            loose |= matches!(*t, Kind::At(Life::Any(d, _)) if d >= depth);
+    pub fn has_life_of_outer_for(self) -> bool {
+        let mut found = false;
+        self.fold_with_fors_around(0, &mut |t, depth| {
+            found |= matches!(*t, Kind::At(Life::OfFor { fors_between: d, nth: _ }) if d >= depth);
             (!t.has(FOR)).then_some(t)
         });
-        loose
+        found
     }
-    /// The type with every part changed by `f`, which is also told how many `for<..>` there are around it in here.
-    pub fn at_depth(self, depth: u16, f: &mut dyn FnMut(Ty, u16) -> Option<Ty>) -> Ty {
-        if let Some(t) = f(self, depth) {
+    pub fn fold_with_fors_around(self, fors_around: u16, f: &mut dyn FnMut(Ty, u16) -> Option<Ty>) -> Ty {
+        if let Some(t) = f(self, fors_around) {
             return t;
         }
-        let further = depth + matches!(*self, Kind::Fn(..) | Kind::Dyn(_)) as u16;
-        let new: Vec<Ty> = self.parts().into_iter().map(|t| t.at_depth(further, f)).collect();
+        let can_have_own_lives = matches!(*self, Kind::Fn(..) | Kind::Dyn(_));
+        let new: Vec<Ty> = self.parts().into_iter().map(|t| t.fold_with_fors_around(fors_around + can_have_own_lives as u16, f)).collect();
         self.with_parts(&new)
     }
     pub fn walk(self, f: &mut dyn FnMut(Ty)) {
@@ -510,11 +481,11 @@ pub fn fold_all(l: Tys, f: &mut dyn FnMut(Ty) -> Option<Ty>) -> Tys {
 pub fn put_in(l: Tys, args: &[Ty], n: usize) -> Tys {
     list(&l.iter().map(|t| t.put(args, n)).collect::<Vec<_>>())
 }
-pub fn erase_all(l: Tys) -> Tys {
+pub fn all_without_lives(l: Tys) -> Tys {
     if l.iter().all(|t| !t.has(LIFE)) {
         return l;
     }
-    list(&l.iter().filter(|t| !t.is_life()).map(|t| t.erase()).collect::<Vec<_>>())
+    list(&l.iter().filter(|t| !t.is_life()).map(|t| t.without_lives()).collect::<Vec<_>>())
 }
 pub fn subst_all(l: Tys, args: &[Ty]) -> Tys {
     if l.iter().all(|t| !t.has(PARAM)) {
@@ -595,12 +566,12 @@ impl fmt::Display for Ty {
                 args(f, l)
             }
             Kind::Infer(_) => f.write_str("_"),
-            Kind::At(Life::Forever) => f.write_str("'static"),
-            Kind::At(Life::Any(d, n)) => write!(f, "'any{d}.{n}"),
-            Kind::At(Life::Unplaced(_)) => f.write_str("'_"),
+            Kind::At(Life::Static) => f.write_str("'static"),
+            Kind::At(Life::OfFor { fors_between: d, nth: n }) => write!(f, "'any{d}.{n}"),
+            Kind::At(Life::OfForNotKnownYet(_)) => f.write_str("'_"),
             Kind::At(Life::Given(n)) => write!(f, "'given{n}"),
-            Kind::At(Life::All(n)) => write!(f, "'all{n}"),
-            Kind::At(Life::Open(n)) => write!(f, "'{n}"),
+            Kind::At(Life::Arbitrary(n)) => write!(f, "'all{n}"),
+            Kind::At(Life::ToFind(n)) => write!(f, "'{n}"),
             Kind::In(l, t) => write!(f, "{l} {t}"),
             Kind::Const(v) => write!(f, "{v}"),
             Kind::Error => f.write_str("?"),
@@ -618,13 +589,10 @@ impl fmt::Debug for Kind {
     }
 }
 
-/// What is said of a type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Pred {
-    /// A trait, and `Self` with its arguments.
-    Trait(u32, Tys),
-    /// A type of a trait is this.
-    Proj(u32, Sym, Tys, Ty),
+    Trait(TraitId, SelfAndArgs),
+    Proj(TraitId, Sym, SelfAndArgs, Ty),
 }
 impl Pred {
     pub fn subst(self, args: &[Ty]) -> Pred {
@@ -648,7 +616,6 @@ impl Pred {
             None
         });
     }
-    /// Everything directly in it, and the same with others.
     pub fn parts(self) -> Vec<Ty> {
         match self {
             Pred::Trait(_, l) => l.to_vec(),
@@ -664,17 +631,15 @@ impl Pred {
     pub fn has(self, f: u8) -> bool {
         self.parts().iter().any(|t| t.has(f))
     }
-    /// Whether it's said for any lifetimes. A `for<..>` inside of a type in it, such as `fn(&u8)`, doesn't make it that.
-    pub fn loose(self) -> bool {
-        self.parts().iter().any(|t| t.loose())
+    pub fn is_for_any_lives(self) -> bool {
+        self.parts().iter().any(|t| t.has_life_of_outer_for())
     }
 }
 
 const CTOR: u32 = 1 << 31;
-/// A struct or variant with fields, as a function that makes one.
-pub fn ctor(adt: u32, variant: u32) -> u32 {
+pub fn ctor(adt: AdtId, variant: u32) -> FnId {
     CTOR | adt << 11 | variant
 }
-pub fn as_ctor(f: u32) -> Option<(u32, u32)> {
+pub fn as_ctor(f: FnId) -> Option<(AdtId, u32)> {
     (f & CTOR != 0).then_some(((f & !CTOR) >> 11, f & 2047))
 }

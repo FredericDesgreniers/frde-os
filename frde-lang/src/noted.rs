@@ -37,7 +37,7 @@ fn next(which: impl FnOnce(&mut Now) -> &mut u32) -> Option<(Whole, u32)> {
 static IDS: Memo<(Whole, u32), u32> = Memo::new();
 /// The number of a closure of this body.
 pub fn closure_of(whole: Whole, nth: u32, at: Span) -> u32 {
-    IDS.or((whole, nth), || CLOSURES.add(Closure::new(at, Some((whole, nth)))))
+    IDS.get_or_make((whole, nth), || CLOSURES.add(Closure::new(at, Some((whole, nth)))))
 }
 fn open(id: u32) {
     let it = CLOSURES.get(id);

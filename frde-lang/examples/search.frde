@@ -1,13 +1,10 @@
-//! A binary search that can't fail, whatever list it gets: frde run examples/search.frde
-
-/// Where `x` is in a sorted list, or would be.
-prove fn search(a: &[u32], x: u32) -> usize
-    ensures |at| at <= a.len()
+prove fn search(sorted: &[u32], x: u32) -> usize
+    ensures |at| at <= sorted.len()
 {
-    let (mut lo, mut hi) = (0, a.len());
-    while lo < hi invariant lo <= hi, hi <= a.len() {
+    let (mut lo, mut hi) = (0, sorted.len());
+    while lo < hi invariant lo <= hi, hi <= sorted.len() {
         let mid = lo + (hi - lo) / 2;
-        if a[mid] < x { lo = mid + 1 } else { hi = mid }
+        if sorted[mid] < x { lo = mid + 1 } else { hi = mid }
     }
     lo
 }
