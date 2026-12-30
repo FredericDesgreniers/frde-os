@@ -45,20 +45,22 @@ agents in T3 Code, which stays open on purpose.
 - The question has 32 random bytes, counts once, for one connection and for a minute. The passkey signs its hash.
   It is another kind of question than a permission, so neither can be passed off as the other.
 - A browser that was let in gets a random secret and shows that the next time. The page keeps it in its own storage
-  and not in a cookie, which every port on the same name would get. The log keeps only its hash, the name of the
+  and not in a cookie, which every port on the same name would get. `/screen`, `/live`, `/pairing` and `/picture` need it too, and it's never part
+  of an address, because those end up in logs. The log keeps only its hash, the name of the
   device, which passkey let it in and when it came last, so an agent that reads all of the state still can't get in as someone.
 - `browser.end` locks one out at once, and anyone may do it, since it only takes something away.
 - **Every way in has to be behind it**, or it's worth nothing: also `/screen` with `/live`, which bring pictures of the machine's own screen
   and pass keys on, `/pairing`, and `/picture`, which reads files.
-- **The machine's own screen, on a monitor, is behind it too.** It has no browser and so no passkey, so it shows the address of the machine, and the person, once
-  let in elsewhere, opens it from there. An agent, a script or an app can't. It closes again with a command, and when the machine starts. Until then the keyboard there does nothing else.
+- **The machine's own screen, on a monitor, is behind it too.** It has no browser and so no passkey, so it shows the address of the machine, and it's opened from a page that
+  was let in, with a permission like the ones below. It closes again with a command, and when the machine starts. Until then the keyboard there does nothing else.
 - **A passkey belongs to the name of a computer, not to one port.** So another service on the same name could ask for a signature that
   opens the door. The answer says which address asked, with the port, and the door only takes its own. The machine can't
   see its own address when something in front of it takes the connections, so the setup saves the one that the first passkey was made at, and
-  another one is added with a permission. If the address changes before that, the owner has to bring the old one back, so a protected machine never moves to another
+  another one is added with a permission. That can be another port, but not another name, because the passkeys don't work there.
+  How a machine gets a second name is still open. If the address changes before that, the owner has to bring the old one back, so a protected machine never moves to another
   port by itself, as one does today when its own is taken.
 - **Making the lock weaker needs a permission, signed with a passkey**, as removing a passkey does: turning it off, going from "Wait for me" to "Start by itself",
-  another address, and a longer time that a browser stays known. An agent may propose these and never do them. Making it stronger only takes the person. Today only requests to guarded places
+  opening the monitor, another address, and a longer time that a browser stays known. An agent may propose these and never do them. Making it stronger needs no passkey, and an agent may do it too. Today only requests to guarded places
   and changes to the passkeys wait for approval (`AGENTS.md`, `permissions.md`), so **this adds a third kind, which the owner has to agree to**. `rewind` and `undo` leave
   all of this as it is, as they leave passkeys. Turning it on
   where there are passkeys already needs one of them, or someone who found the address could lock the owner out.
@@ -103,7 +105,7 @@ the old one can't be erased for certain, so only a machine that was encrypted fr
 
 **Losing all passkeys.** Then nobody can add a new one, and the machine has to be erased. With "Wait for me" the data is gone for everyone once it has stopped.
 With "Start by itself" the chip still opens the disk, so someone who controls the computer can get at the data. A browser that is still known goes on
-seeing everything until its time is over, in both cases. Passkeys of
+seeing everything until its time is over, or with "Wait for me" until the machine stops. Passkeys of
 Apple and Google are on all devices of the same account, so losing a phone isn't losing the passkey.
 Deleting it by hand is, everywhere. A second passkey, such as a security key in a drawer, is the way to be safe from that.
 
@@ -146,7 +148,8 @@ Each step lands by itself. **"Protect this machine" is only offered when the doo
 Rules that need a test and an entry in `rules.toml`:
 
 - Before the door opens, a page gets nothing but what "Before it's open" lists, and a monitor shows nothing but the address and the name.
-- Nothing makes the lock weaker without a permission: not an agent, a script or an app.
+- Nothing makes the lock weaker without a permission, or opens the monitor: not an agent, a script or an app.
+- `rewind` and `undo` leave the lock alone, and bring back no browser.
 - An answer to the door never counts as a permission, and the other way around.
 - No secret of a browser, and no key is ever in the log, in a prompt, or in an error.
 - A changed or moved record is never read as a good one.
@@ -157,6 +160,6 @@ Rules that need a test and an entry in `rules.toml`:
 1. **After a power cut:** start by itself, or wait? The proposal is to start by itself where the computer has a chip, and to let people choose. Only waiting protects a stolen computer.
 2. **How long a browser stays known.** The proposal is 30 days.
 3. **The contract of `link`:** it would hold back who hasn't answered, though it "never decides who may connect" today. `harness` would decide.
-4. **Whether making the lock weaker waits for a passkey.** `AGENTS.md` says that nothing but guarded places and the passkeys themselves does. The proposal is yes, or an agent that was fooled could turn it off.
+4. **Whether making the lock weaker waits for a passkey**, and opening the monitor. `AGENTS.md` says that nothing but guarded places and the passkeys themselves does. The proposal is yes, or an agent that was fooled could turn it off.
 
 Decided already: protecting is a choice that people can skip, and whoever makes it has everything behind the passkey, with erasing as the only other way on.
