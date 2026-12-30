@@ -582,6 +582,7 @@ fn number(e: &Event) -> usize {
         Event::Fling(..) => 28,
         Event::Coming => 29,
         Event::Graphics => 30,
+        Event::Proved(_) => 31,
     }
 }
 
@@ -589,7 +590,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 31], 0);
+    let (mut sent, mut moved) = ([0; 32], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
@@ -640,8 +641,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 31], u32) {
-    let (mut sent, mut moved) = ([0; 31], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 32], u32) {
+    let (mut sent, mut moved) = ([0; 32], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -656,7 +657,17 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 31], u32) {
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(26) {
+            let e = match rng.below(27) {
+                26 => {
+                    // Also when the website wants that, and with an answer to what isn't asked any more.
+                    if rng.below(2) == 0 {
+                        let before = p.m().state().events;
+                        p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"\u0000"}"#).unwrap();
+                        assert!(known || p.m().state().events == before, "seed {seed}: an answer to nothing did something");
+                        p.waiting.retain(|(w, _)| *w != id);
+                    }
+                    Event::Proved(rng.below(2) == 0)
+                }
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
@@ -759,7 +770,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 31], u32) {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_));
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_) | Event::Proved(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
@@ -1652,6 +1663,28 @@ fn words_show_while_the_answer_is_coming() {
         p.run(400);
         assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
     }
+}
+
+/// The website can want to know that a person is here first. The question then goes again, and nobody has to ask twice.
+#[test]
+fn a_question_waits_for_the_check() {
+    let mut p = Page::new(1);
+    p.ask("make a game");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    let (id, asked) = p.waiting.remove(0);
+    let events = p.m().state().events;
+    p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"k"}"#).unwrap();
+    let up = p.up;
+    assert_eq!(p.m().step(NOW + up, up).unwrap().prove.as_deref(), Some("k"));
+    p.run(50);
+    assert!(p.waiting.is_empty() && p.m().state().events == events);
+    p.event(fos_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
+    p.step().unwrap();
+    assert_eq!((p.waiting[0].0, &p.waiting[0].1.body), (id, &asked.body));
+    p.run(400);
+    assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
 }
 
 /// While words that broke off fade out, nothing said before them comes back.
