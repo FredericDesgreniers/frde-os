@@ -198,14 +198,13 @@ fn nothing_runs_away() {
         fails(&format!("out = {}{{}}{}", "{a: ".repeat(3000), "}".repeat(3000)), "nested too deeply");
         fails(&format!("out = {}1{}", "`${".repeat(2000), "}`".repeat(2000)), "nested too deeply");
         fails(&"{".repeat(9000), "nested too deeply");
-        // Files that make putting them together slow. Even without optimization it's
-        // less than a second, unless something looks at everything for everything.
+        // Files that make putting them together slow. It's far less than a second, unless something looks at everything for everything.
         let quick = |code: &str, files: Vec<(&str, &str)>| {
             let start = worked();
             let host = self::files(files);
             let made = fos_app::bundle("m.js", code, &host);
-            let took = (worked() - start) / 1_000_000;
-            assert!(took < 5000, "{took} ms");
+            let took = worked() - start;
+            assert!(took < cost::SECOND, "{took}");
             // Whoever gave it is charged for it.
             assert!(host.1.get() >= code.len() as u64);
             made
@@ -250,9 +249,9 @@ fn nothing_runs_away() {
                 app.tick(&host).unwrap();
                 ticks += 1;
             }
-            let nanos = (worked() - start) / host.1.get();
-            println!("{what}: {nanos} ns for a step, {ticks} ticks");
-            assert!(nanos < 300, "{what}: {nanos} ns for a step, {ticks} ticks");
+            let each = (worked() - start) / host.1.get();
+            println!("{what}: {each} for a step, {ticks} ticks");
+            assert!(each < cost::USUAL, "{what}: {each} for a step, {ticks} ticks");
         }
         let long = "let a = 'x'.repeat(900000), b = 'x'.repeat(899999) + 'x', l = Array(1000).fill(a), m = new Map([[a, 1]]), n = '1'.repeat(900000);";
         let variables = format!("let {}z = 1;", (0..30_000).map(|n| format!("v{n},")).collect::<String>());
@@ -314,9 +313,9 @@ fn nothing_runs_away() {
             let start = worked();
             let ran = fos_app::script(&code, &host);
             assert!(ran.error.is_some());
-            let nanos = (worked() - start) / host.1.get();
-            println!("{what}: {nanos} ns for a step ({})", ran.error.unwrap());
-            assert!(nanos < 300, "{what}: {nanos} ns for a step");
+            let each = (worked() - start) / host.1.get();
+            println!("{what}: {each} for a step ({})", ran.error.unwrap());
+            assert!(each < cost::USUAL, "{what}: {each} for a step");
         }
     };
     std::thread::Builder::new().stack_size(2 << 20).spawn(run).unwrap().join().unwrap();
@@ -682,9 +681,9 @@ fn deep_code_is_paid_for() {
         let mut error = None;
         // It's only read, since the whole is in a function.
         let most = used(|| error = fos_app::script(code, &host).error);
-        let nanos = worked() - start;
+        let took = worked() - start;
         assert!(error.as_ref().is_none_or(|e| e.contains("nested too deeply") || e.contains("split it up")), "{error:?}: {code}");
-        nanos < 3_000_000 + cost::STEP * host.1.get() && most < 100
+        took < cost::STEP * host.1.get() && most < 100
     };
     let mut slow = vec![];
     for (n, a) in parts.iter().enumerate() {
@@ -693,14 +692,14 @@ fn deep_code_is_paid_for() {
             if a.0 == b.0 {
                 let long = ";;".repeat(60_000);
                 let codes = [50, 20, 8].map(|n| format!("function all() {{ {}{long}{} }}", a.0.repeat(n), a.1.repeat(n)));
-                if let Some(code) = codes.iter().find(|code| !(0..4).any(|_| read(code))) {
+                if let Some(code) = codes.iter().find(|code| !read(code)) {
                     slow.push(format!("long code in {} times {} …", code.matches(a.0).count(), a.0));
                 }
             }
             // First a little, or what is slow would take forever.
             for levels in [6, 8, 12, 50] {
                 let code = format!("function all() {{ {}{} }}", [a.0, b.0].concat().repeat(levels), [b.1, a.1].concat().repeat(levels));
-                if !(0..4).any(|_| read(&code)) {
+                if !read(&code) {
                     slow.push(format!("{levels} times {} … and {} …", a.0, b.0));
                     break;
                 }
@@ -745,18 +744,13 @@ fn large_apps_are_paid_for() {
         "Array(3000).fill([[[[['a']]]]])",
         "({[k]: k})",
     ];
-    let mut last = String::new();
-    // A few times, for the same reason as in `within_limits`.
-    let mut fine = |what: &str, host: &Files, run: &mut dyn FnMut()| {
-        let fine = (0..4).any(|_| {
-            host.1.set(0);
-            let start = worked();
-            let most = used(&mut *run);
-            let nanos = worked() - start;
-            last = format!("{what}: {} ms and {most} MB for {} steps", nanos / 1_000_000, host.1.get());
-            nanos < 1_000_000 + 300 * host.1.get() && most < 200
-        });
-        assert!(fine, "{last}");
+    let fine = |what: &str, host: &Files, run: &mut dyn FnMut()| {
+        host.1.set(0);
+        let start = worked();
+        let most = used(run);
+        let (took, steps) = (worked() - start, host.1.get());
+        // The first part is for what is done only once, also by the switches that `./os rules` puts in.
+        assert!(took < 500_000 + cost::USUAL * steps && most < 200, "{what}: {took} and {most} MB for {steps} steps");
     };
     for what in views {
         for size in [10, 1_000_000] {
@@ -790,26 +784,29 @@ fn large_apps_are_paid_for() {
 }
 
 fn within_limits(code: &str, made: u64) {
+    // What makes texts of anything, moves a whole list, or goes through many names.
+    let more = ["print(", "console.", "JSON.stringify(", "os(v", "unshift(", "splice(", "'xaxa'.concat(...", "`${l}`", "({...v})", "a: z} = o"].iter().any(|w| code.contains(w));
+    let step = if more { cost::STEP } else { cost::USUAL };
     // Some things cost more just once, such as a list that has to move. So what
-    // looks slow gets more and more time: work that isn't counted stays slow.
+    // looks slow gets more and more to do: work that isn't counted stays slow.
     let mut last = String::new();
-    for time in [2_000_000, 8_000_000, 30_000_000] {
-        let (nanos, steps, most) = timed(code, time);
+    for much in [15_000_000, 60_000_000, 225_000_000] {
+        let (took, steps, most) = timed(code, much);
         assert!(steps >= made, "this isn't code: {}", &code[code.len().saturating_sub(200)..]);
         let steps = steps - made;
-        if nanos < time / 2 + cost::STEP * steps && most < 200 {
+        if took < 2_000_000 + step * steps && most < 200 {
             return;
         }
-        last = format!("{} ms and {most} MB for {steps} steps", nanos / 1_000_000);
+        last = format!("{took} and {most} MB for {steps} steps");
     }
     panic!("{last}: {} … {}", code.chars().take(400).collect::<String>(), code.chars().rev().take(80).collect::<Vec<_>>().iter().rev().collect::<String>());
 }
 
-/// Nanoseconds since the first `now()` in the code, all steps, and the most memory in MB.
-fn timed(code: &str, time: u64) -> (u64, u64, isize) {
+/// What was worked since the first `now()` in the code, all steps, and the most memory in MB.
+fn timed(code: &str, much: u64) -> (u64, u64, isize) {
     struct Clock(Cell<u32>, Cell<Option<u64>>, Cell<u64>, u64);
     impl Host for Clock {
-        /// 10 when it has been long enough. The first to ask is the machine, before it starts.
+        /// 10 when it has done enough. The first to ask is the machine, before it starts.
         fn now(&self) -> u64 {
             self.0.set(self.0.get() + 1);
             if self.0.get() == 2 {
@@ -827,13 +824,35 @@ fn timed(code: &str, time: u64) -> (u64, u64, isize) {
             self.2.set(self.2.get() + steps);
         }
     }
-    let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0), time);
+    let host = Clock(Cell::new(0), Cell::new(None), Cell::new(0), much);
     let mut ran = Default::default();
     let most = used(|| ran = fos_app::script(code, &host));
     // Without a word from the code there was none.
     assert!(host.0.get() > 1 || ran.error.is_some_and(|e| e.contains("too")), "this isn't code: {}", code.chars().take(300).collect::<String>());
     let took = host.1.get().map_or(0, |start| worked() - start);
     (took, host.2.get(), most)
+}
+
+/// The processor counts copying a megabyte as one instruction. If `worked` did too, none of the tests here would notice it.
+#[test]
+fn what_is_copied_counts() {
+    let counts = |what: &str, bytes: u64, run: &mut dyn FnMut()| {
+        let start = worked();
+        run();
+        let took = worked() - start;
+        assert!(took >= bytes, "{what}: {took} for {bytes} bytes");
+    };
+    const N: usize = 1 << 20;
+    let (from, mut to) = (vec![1u8; N], vec![0u8; N]);
+    // Of any size, because how it's done depends on that.
+    for part in [512, 1000, 1024, 5000, N] {
+        counts(&format!("copying {part}"), N as u64 / 8, &mut || from.chunks(part).zip(to.chunks_mut(part)).for_each(|(a, b)| b.copy_from_slice(a)));
+        counts(&format!("filling {part}"), N as u64 / 16, &mut || to.chunks_mut(part).for_each(|b| b.fill(7)));
+    }
+    counts("copying a megabyte", 3 * N as u64, &mut || to.copy_from_slice(&from));
+    counts("filling a megabyte", 3 * N as u64, &mut || to.fill(7));
+    counts("a copy of a text", 3 * N as u64, &mut || drop(std::hint::black_box("x".repeat(N).clone())));
+    assert_eq!(to[N - 1], 7);
 }
 
 /// What is small from outside can't take more memory than a machine with 512 MB can spare.
