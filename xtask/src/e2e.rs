@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Page}, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
 use fos_harness::{Moment, Past};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
@@ -710,7 +710,7 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
         m.type_line(&format!("/get http://10.0.2.100/large more{n}"));
         m.expect(&format!("wrote more{n} (60000 B)"));
     }
-    let page = Page { html: "the page".into(), worker: String::new(), program: vec![], version: "1".into() };
+    let page = Page { html: Packed::new("the page".into()).unwrap(), version: "1".into(), ..Page::default() };
     let address = viewer::start(m, page, Some(0)).unwrap();
     let (port, key) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
     let (port, path) = (port.parse().unwrap(), format!("/{key}link?v=1"));

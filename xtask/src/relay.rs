@@ -102,13 +102,13 @@ impl Relay {
     }
 
     /// One browser, until it's gone. Without a machine that listens, it has to try again.
-    pub fn serve(&self, s: &TcpStream) {
+    pub fn serve(&self, s: &TcpStream, packs: bool) {
         let Some((who, notes, waiting)) = self.join(s) else { return };
         thread::scope(|t| {
             t.spawn(|| {
-                let mut to = s;
+                let (mut to, mut packer) = (s, packs.then(web::Packer::new));
                 for note in notes {
-                    let sent = parts(&note).try_for_each(|p| to.write_all(&web::text(&p)));
+                    let sent = parts(&note).try_for_each(|p| to.write_all(&packer.as_mut().map_or_else(|| web::text(&p), |k| k.text(&p))));
                     waiting.fetch_sub(note.len(), SeqCst);
                     if sent.is_err() {
                         break;
@@ -154,6 +154,25 @@ fn a_long_note_comes_in_parts() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn packed_notes_only_say_what_is_new() {
+    use miniz_oxide::inflate::stream::{inflate, InflateState};
+    use miniz_oxide::{DataFormat, MZFlush};
+    let (mut packer, mut browser) = (web::Packer::new(), InflateState::new_boxed(DataFormat::Raw));
+    let long: String = (0..9000).map(|n| format!("{n} \u{20ac}")).collect();
+    let notes = ["{\"at\": 1, \"event\": \"app_ran\"}\n", "{\"at\": 2, \"event\": \"app_ran\"}\n", "", &long, "\n"];
+    let sizes = notes.map(|note| {
+        let m = packer.text(note);
+        let body = &m[match m[1] { 126 => 4, 127 => 10, _ => 2 }..];
+        let (mut out, from) = (vec![0; note.len() + 1], [body, &[0, 0, 0xff, 0xff]].concat());
+        let n = inflate(&mut browser, &from, &mut out, MZFlush::Sync).bytes_written;
+        assert_eq!(std::str::from_utf8(&out[..n]), Ok(note));
+        body.len()
+    });
+    assert!(sizes[1] * 2 < sizes[0] && sizes[3] < long.len() / 2, "{sizes:?}");
+}
+
 /// With a made-up machine at the other end of the wire.
 #[cfg(test)]
 #[test]
@@ -173,7 +192,7 @@ fn browsers_only_get_and_say_their_own() {
         let s = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         s.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
         let (theirs, r) = (listener.accept().unwrap().0, relay.clone());
-        thread::spawn(move || r.serve(&theirs));
+        thread::spawn(move || r.serve(&theirs, false));
         s
     };
     // As a browser sends it, with a mask that changes nothing.
