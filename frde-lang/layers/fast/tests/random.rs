@@ -750,6 +750,38 @@ fn rare() {
     });
     assert_eq!(check(&f, 5), Ok([5, 0]));
     assert_eq!(optimise(f, &Others(&[], 0)).steps(), 1);
+    // A table that never changes is read where it is. Not so if something else is written to the copy, or could be.
+    for (k, copies) in [0, 1, 1, 1].into_iter().enumerate() {
+        let f = by_hand(|f, put, x, y| {
+            let s = f.slot(400, 8);
+            let (p, table, most, size) = (f.add(Op::Slot(s, 0), T::I64), f.add(Op::Global(3, 0), T::I64), f.int(T::I64, 31), f.int(T::I64, 8));
+            put(f, Op::Copy(p, table, 400), T::No);
+            let i = put(f, Op::Bin(Bin::And, x, most), T::I64);
+            let o = put(f, Op::Bin(Bin::Mul, i, size), T::I64);
+            let q = put(f, Op::Bin(Bin::Add, p, o), T::I64);
+            match k {
+                1 => drop(put(f, Op::Store(q, 0, y), T::No)),
+                2 => drop(put(f, Op::Store(x, 0, q), T::No)),
+                3 => return put(f, Op::Bin(Bin::Xor, q, x), T::I64),
+                _ => {}
+            }
+            put(f, Op::Load(q, 8), T::I64)
+        });
+        let g = optimise(f, &Table);
+        let left = g.blocks.iter().flat_map(|b| &b.all).filter(|i| matches!(g.op(**i), Op::Copy(..))).count();
+        assert_eq!(left, copies, "{k}: {g}");
+    }
+}
+/// The third thing outside is a table.
+struct Table;
+impl World for Table {
+    fn data(&self, g: Gid) -> Option<&'static Blob> {
+        (g == 3).then(|| &*Box::leak(Box::new(Blob { bytes: vec![1; 400], links: vec![], align: 8 })))
+    }
+    fn means(&self, _: Gid) -> Means { Means::Other }
+    fn helper(&self, _: Help) -> Gid { unreachable!() }
+    fn once(&self, _: Gid) -> bool { false }
+    fn done(&self, _: Gid) -> Option<&'static Func> { None }
 }
 
 /// With what the whole program says about its fields, its parameters and its results.

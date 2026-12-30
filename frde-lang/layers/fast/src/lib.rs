@@ -1120,7 +1120,7 @@ fn work(mut f: Func, w: &dyn World) -> Func {
         // An address that went through something else on the stack is known to be one now.
         let more = more | loops::thread(&mut f);
         trace("threaded", &f);
-        let more = more | copies::forward(&mut f);
+        let more = more | copies::forward(&mut f) | copies::tables(&mut f, w);
         trace("copied less", &f);
         if !(promote::promote(&mut f) | more) {
             stale = false;
