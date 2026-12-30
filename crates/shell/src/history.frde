@@ -246,11 +246,11 @@ impl History {
         // What its two ends are.
         let mut start = small(if self.since == 0 { "The start".into() } else { date(self.since) }, Tone::Muted);
         if let Node::Text(t) = &mut start {
-            t.place.width = Some(Size::Fill(1));
+            t.place.width = Some(Size::Share(1));
         }
         let mut end = small("Now", Tone::Muted);
         if let Node::Text(t) = &mut end {
-            t.place.width = Some(Size::Fill(1));
+            t.place.width = Some(Size::Share(1));
             t.align = Some(fos_ui::Align::End);
         }
         let earlier = button("Earlier", json!({"see": "earlier"}));
@@ -262,7 +262,7 @@ impl History {
             let steps = vec![earlier, button("Later", json!({"see": "later"})), button("Back to now", json!({"see": "now"}))];
             vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([6, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
         };
-        children.push(boxed(Frame { gap: Gap(6, 0), pad: Pad([8, pad, pad, pad]), children: time, ..look }));
+        children.push(boxed(Frame { gap: Gap { between_rows: 6, between_columns: 0 }, pad: Pad([8, pad, pad, pad]), children: time, ..look }));
         // Below the line, because it can take more lines or fewer, and what a hand holds has to stay there.
         children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
 
@@ -270,7 +270,7 @@ impl History {
             children.extend(self.offers(&p.state, now));
         }
         let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), send: false, focus: false, lines: 1, place: Default::default(), rest: Default::default() };
-        children.push(boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
+        children.push(boxed(Frame { flow: Flow::Row, gap: Gap::same(12), align: Some(fos_ui::Align::End), children: vec![input, button("Search", json!({"see": "find"}))], ..Default::default() }));
         let mut search = vec![];
         for h in self.found.iter().flatten() {
             search.push(found(&format!("{}: {}", h.told.who.map_or("", Who::name), h.told.what), &date(h.at), json!({"see": h.event})));
@@ -319,9 +319,9 @@ fn how_it_was(then: &State) -> String {
 /// Something that was found, to go to.
 fn found(what: &str, when: &str, action: Value) -> Node {
     let mut words = fos_ui::Text { text: what.into(), lines: 1, ..Default::default() };
-    words.place.width = Some(Size::Fill(1));
+    words.place.width = Some(Size::Share(1));
     let children = vec![Node::Text(alloc::boxed::Box::new(words)), small(when, Tone::Muted)];
-    boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), pad: Pad([11, 0, 11, 0]), align: Some(fos_ui::Align::Baseline), action, children, ..Default::default() })
+    boxed(Frame { flow: Flow::Row, gap: Gap::same(12), pad: Pad([11, 0, 11, 0]), align: Some(fos_ui::Align::Baseline), action, children, ..Default::default() })
 }
 
 /// What happened last, newest first, with who did it.
@@ -337,8 +337,8 @@ fn happened(s: &State) -> Vec<Node> {
     if out.is_empty() {
         return vec![text("Nothing yet.", Tone::Muted)];
     }
-    let columns = Some(Tracks::Each(vec![Size::Px(76), Size::Fill(1)]));
-    vec![boxed(Frame { flow: Flow::Grid, columns, gap: Gap(8, 12), children: out, ..Default::default() })]
+    let columns = Some(Tracks::Each(vec![Size::Px(76), Size::Share(1)]));
+    vec![boxed(Frame { flow: Flow::Grid, columns, gap: Gap { between_rows: 8, between_columns: 12 }, children: out, ..Default::default() })]
 }
 
 /// The view that was open, drawn from the state then.
