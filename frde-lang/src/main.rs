@@ -99,11 +99,12 @@ fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
 fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
     // Checking can declare more, in blocks that macros make.
     let (mut f, mut k) = (0, 0);
+    let nodes = util::Nodes::new();
     let mut bodies = vec![];
     while f < defs::funcs() || k < defs::konsts() {
         let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::Const)).filter(|w| needs(*w)).collect();
         (f, k) = (defs::funcs(), defs::konsts());
-        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w).map(|c| std::sync::Mutex::new(Some(c))))).filter_map(|(w, c)| Some((w, c?))));
+        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(c))))).filter_map(|(w, c)| Some((w, c?))));
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());

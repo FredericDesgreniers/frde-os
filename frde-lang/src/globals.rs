@@ -86,23 +86,25 @@ fn built(c: crate::tree::Checked, of: Whole) -> Arc<mir::Body> {
 }
 pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
     FNS.get(&f).unwrap_or_else(|| {
-        let b = crate::check::check_fn(f).map(|b| built(b, Whole::Fn(f)));
+        let nodes = Nodes::new();
+        let b = crate::check::check_fn(f, &nodes).map(|b| built(b, Whole::Fn(f)));
         FNS.put(f, b)
     })
 }
 pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
-        let b = crate::check::check_const(c).map(|b| built(b, Whole::Const(c)));
+        let nodes = Nodes::new();
+        let b = crate::check::check_const(c, &nodes).map(|b| built(b, Whole::Const(c)));
         CONSTS.put(c, b)
     })
 }
 /// The next step for something that nobody needed until now. What was built before stays.
-pub fn check(it: Whole) -> Option<crate::tree::Checked> {
+pub fn check(it: Whole, nodes: &Nodes) -> Option<crate::tree::Checked<'_>> {
     let there = match it { Whole::Fn(f) => FNS.get(&f).is_some(), Whole::Const(c) => CONSTS.get(&c).is_some() };
     if there {
         return None;
     }
-    match it { Whole::Fn(f) => crate::check::check_fn(f), Whole::Const(c) => crate::check::check_const(c) }
+    match it { Whole::Fn(f) => crate::check::check_fn(f, nodes), Whole::Const(c) => crate::check::check_const(c, nodes) }
 }
 /// Builds what `check` said of it.
 pub fn finish(it: Whole, c: crate::tree::Checked) {

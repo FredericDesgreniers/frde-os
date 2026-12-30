@@ -47,6 +47,8 @@ struct Label {
 }
 
 pub struct Check<'a> {
+    /// Where everything goes that is made of the body.
+    nodes: &'a Nodes,
     pub cx: Infer,
     module: u32,
     generics: &'a Generics,
@@ -58,7 +60,7 @@ pub struct Check<'a> {
     names: Vec<(Sym, u32, u32)>,
     labels: Vec<Label>,
     next_label: u32,
-    closures: Vec<ClosureBody>,
+    closures: Vec<ClosureBody<'a>>,
     in_closure: u32,
     ret: Ty,
     /// What comes here is never reached.
@@ -97,22 +99,22 @@ fn said_in(t: Ty) -> Option<&'static Said> {
     said_as(None, types, lives)
 }
 /// The same expression, with what someone wrote of its lifetimes.
-fn as_said(e: E, said: Option<&'static Said>) -> E {
+fn as_said<'a>(nodes: &'a Nodes, e: E<'a>, said: Option<&'static Said>) -> E<'a> {
     let Some(s) = said else { return e };
     match (e.kind, *e.ty) {
-        (EK::Fn(_), _) => ex(EK::Fn(said), e.ty, e.span),
-        (EK::Const(c, args, _), _) => ex(EK::Const(c, args, said), e.ty, e.span),
+        (EK::Fn(_), _) => ex(nodes, EK::Fn(said), e.ty, e.span),
+        (EK::Const(c, args, _), _) => ex(nodes, EK::Const(c, args, said), e.ty, e.span),
         (EK::Adt(..) | EK::Call(..), Kind::Adt(a, _)) => {
             let (n, k) = (adt(a).generics.names.len(), lives::adt_lives(a));
             let types = (0..n).map(|i| s.types.get(i).copied().unwrap_or(Ty::error()));
             let all: Vec<Ty> = types.chain((0..k).map(|i| s.lives.get(i).copied().unwrap_or(open()))).collect();
-            ex(EK::Said(e, mk(Kind::Adt(a, list(&all)))), e.ty, e.span)
+            ex(nodes, EK::Said(e, mk(Kind::Adt(a, list(&all)))), e.ty, e.span)
         }
         _ => e,
     }
 }
-fn ex(kind: EK, ty: Ty, span: Span) -> E {
-    keep(Ex { kind, ty, span })
+fn ex<'a>(nodes: &'a Nodes, kind: EK<'a>, ty: Ty, span: Span) -> E<'a> {
+    nodes.keep(Ex { kind, ty, span })
 }
 
 /// What a function hides behind `impl Trait`.
@@ -122,14 +124,14 @@ pub struct Hidden {
     pub types: Vec<Ty>,
 }
 
-pub fn check_fn(f: u32) -> Option<Checked> {
-    noted::during(Some(Whole::Fn(f)), || check_fn_(f))
+pub fn check_fn(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
+    noted::during(Some(Whole::Fn(f)), || check_fn_(f, nodes))
 }
-fn check_fn_(f: u32) -> Option<Checked> {
+fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = func(f);
     let s = sig(f);
     let body = it.ast.body?;
-    let mut c = Check::new(it.module, &s.generics, it.owner, s.preds.clone());
+    let mut c = Check::new(nodes, it.module, &s.generics, it.owner, s.preds.clone());
     c.lives = Some(&lives::sig(f).bounds.lives);
     let at = it.name.span;
     let mut hidden = vec![];
@@ -169,17 +171,17 @@ fn check_fn_(f: u32) -> Option<Checked> {
     }
     Some(c.done(params, ret, body))
 }
-pub fn check_const(n: u32) -> Option<Checked> {
-    noted::during(Some(Whole::Const(n)), || check_const_(n))
+pub fn check_const(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
+    noted::during(Some(Whole::Const(n)), || check_const_(n, nodes))
 }
-fn check_const_(n: u32) -> Option<Checked> {
+fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = konst(n);
     let env = match it.owner {
         Owner::Impl(i) => impl_preds(i).clone(),
         Owner::Trait(t) => trait_preds(t).clone(),
         Owner::None => vec![],
     };
-    let mut c = Check::new(it.module, &it.generics, it.owner, env);
+    let mut c = Check::new(nodes, it.module, &it.generics, it.owner, env);
     c.lives = Some(lives::owner_lives(it.owner));
     let ty = c.cx.normal(const_ty(n), it.name.span);
     c.ret = ty;
@@ -188,11 +190,11 @@ fn check_const_(n: u32) -> Option<Checked> {
     Some(c.done(vec![], ty, body))
 }
 /// An expression on its own, such as the length of an array.
-pub fn check_expr(s: &Scope, e: L<Expr>, ty: Ty) -> Checked {
-    noted::during(None, || check_expr_(s, e, ty))
+pub fn check_expr<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
+    noted::during(None, || check_expr_(s, e, ty, nodes))
 }
-fn check_expr_(s: &Scope, e: L<Expr>, ty: Ty) -> Checked {
-    let mut c = Check::new(s.module, s.generics, Owner::None, vec![]);
+fn check_expr_<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
+    let mut c = Check::new(nodes, s.module, s.generics, Owner::None, vec![]);
     c.me = s.me;
     c.ret = ty;
     let body = c.coerce_to(e, ty);
@@ -201,19 +203,19 @@ fn check_expr_(s: &Scope, e: L<Expr>, ty: Ty) -> Checked {
 }
 
 impl<'a> Check<'a> {
-    fn new(module: u32, generics: &'a Generics, owner: Owner, env: Vec<Pred>) -> Check<'a> {
+    fn new(nodes: &'a Nodes, module: u32, generics: &'a Generics, owner: Owner, env: Vec<Pred>) -> Check<'a> {
         let mut cx = Infer::new(env);
         cx.free = generics.unsized_.clone();
         cx.take_apart();
         let me = Scope::of(module, generics, owner).me;
         Check {
-            cx, module, generics, owner, me, lives: None,
+            nodes, cx, module, generics, owner, me, lives: None,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
             ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0), sizes: vec![], ints: vec![],
         }
     }
-    fn done(self, params: Vec<Pt>, ret: Ty, body: E) -> Checked {
-        Checked { locals: self.locals, params, ret, body, closures: self.closures, cx: self.cx, generics: self.args, module: self.module }
+    fn done(self, params: Vec<Pt<'a>>, ret: Ty, body: E<'a>) -> Checked<'a> {
+        Checked { nodes: self.nodes, locals: self.locals, params, ret, body, closures: self.closures, cx: self.cx, generics: self.args, module: self.module }
     }
     fn settle(&mut self) {
         for (p, at) in self.cx.settle() {
@@ -383,18 +385,18 @@ impl<'a> Check<'a> {
 
     // ---- Making something into another type ----
 
-    fn coerce_to(&mut self, e: L<Expr>, ty: Ty) -> E {
+    fn coerce_to(&mut self, e: L<Expr>, ty: Ty) -> E<'a> {
         let x = self.expr(e, Is(ty));
         self.coerce(x, ty)
     }
-    fn coerce(&mut self, x: E, to: Ty) -> E {
+    fn coerce(&mut self, x: E<'a>, to: Ty) -> E<'a> {
         match self.try_coerce(x, to) {
             Some(x) => x,
             None => {
                 self.settle();
                 self.try_coerce(x, to).unwrap_or_else(|| {
                     self.mismatch(x.span, x.ty, to);
-                    ex(EK::Error, to, x.span)
+                    ex(self.nodes, EK::Error, to, x.span)
                 })
             }
         }
@@ -441,18 +443,18 @@ impl<'a> Check<'a> {
             _ => None,
         }
     }
-    fn try_coerce(&mut self, x: E, to: Ty) -> Option<E> {
+    fn try_coerce(&mut self, x: E<'a>, to: Ty) -> Option<E<'a>> {
         let (from, to) = (self.known(x.ty), self.known(to));
         let at = x.span;
         if from == to {
             // A reference that can change something is lent, and not given away.
             if let Kind::Ref(true, t) = *from {
-                return Some(ex(EK::Ref(true, ex(EK::Deref(x), t, at)), from, at));
+                return Some(ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Deref(x), t, at)), from, at));
             }
             return Some(x);
         }
         if from.is_never() {
-            return Some(ex(EK::Never(x), to, at));
+            return Some(ex(self.nodes, EK::Never(x), to, at));
         }
         if self.cx.unknown(from) || self.cx.unknown(to) {
             return self.cx.unify(from, to).then_some(x);
@@ -464,25 +466,25 @@ impl<'a> Check<'a> {
                 }
                 let a = self.known(a);
                 if let Some(ok) = self.unsizes(a, b, at) {
-                    let x = if m { ex(EK::Ref(n, ex(EK::Deref(x), a, at)), a.refer(n), at) } else { x };
-                    return ok.then(|| ex(EK::Unsize(x), to, at));
+                    let x = if m { ex(self.nodes, EK::Ref(n, ex(self.nodes, EK::Deref(x), a, at)), a.refer(n), at) } else { x };
+                    return ok.then(|| ex(self.nodes, EK::Unsize(x), to, at));
                 }
                 let direct = self.cx.commit(|c| c.unify(a, b).then_some(())).is_some();
                 if direct {
-                    return Some(if m { ex(EK::Ref(n, ex(EK::Deref(x), a, at)), to, at) } else { x });
+                    return Some(if m { ex(self.nodes, EK::Ref(n, ex(self.nodes, EK::Deref(x), a, at)), to, at) } else { x });
                 }
                 // Go through what it leads to.
-                let mut place = ex(EK::Deref(x), a, at);
+                let mut place = ex(self.nodes, EK::Deref(x), a, at);
                 for _ in 0..10 {
                     place = self.step(place)?;
                     if self.cx.commit(|c| c.unify(place.ty, b).then_some(())).is_some() {
                         let place = if n { self.changing(place) } else { place };
-                        return Some(ex(EK::Ref(n, place), to, at));
+                        return Some(ex(self.nodes, EK::Ref(n, place), to, at));
                     }
                     if let (Kind::Array(..), Kind::Slice(_)) = (*self.cx.look(place.ty), *self.cx.look(b)) {
                         if self.unsizes(place.ty, b, at) == Some(true) {
                             let place = if n { self.changing(place) } else { place };
-                            return Some(ex(EK::Unsize(ex(EK::Ref(n, place), place.ty.refer(n), at)), to, at));
+                            return Some(ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(n, place), place.ty.refer(n), at)), to, at));
                         }
                     }
                 }
@@ -493,19 +495,19 @@ impl<'a> Check<'a> {
                     return None;
                 }
                 if let Some(ok) = self.unsizes(a, b, at) {
-                    let r = ex(EK::Unsize(x), b.refer(m), at);
-                    return ok.then(|| ex(EK::RawRef(n, ex(EK::Deref(r), b, at)), to, at));
+                    let r = ex(self.nodes, EK::Unsize(x), b.refer(m), at);
+                    return ok.then(|| ex(self.nodes, EK::RawRef(n, ex(self.nodes, EK::Deref(r), b, at)), to, at));
                 }
-                self.cx.unify(a, b).then(|| ex(EK::RawRef(n, ex(EK::Deref(x), a, at)), to, at))
+                self.cx.unify(a, b).then(|| ex(self.nodes, EK::RawRef(n, ex(self.nodes, EK::Deref(x), a, at)), to, at))
             }
-            (Kind::Ptr(m, a), Kind::Ptr(n, b)) if m && !n => self.cx.unify(a, b).then(|| ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)),
+            (Kind::Ptr(m, a), Kind::Ptr(n, b)) if m && !n => self.cx.unify(a, b).then(|| ex(self.nodes, EK::RawRef(false, ex(self.nodes, EK::Deref(x), a, at)), to, at)),
             (Kind::Adt(d, a), Kind::Adt(e, b)) if d == e && !a.is_empty() && adt(d).lang.is_some_and(|l| matches!(l.str(), "box" | "rc" | "arc")) => {
                 if let Some(ok) = self.unsizes(a[0], b[0], at) {
-                    return ok.then(|| ex(EK::Unsize(x), to, at));
+                    return ok.then(|| ex(self.nodes, EK::Unsize(x), to, at));
                 }
                 self.cx.unify(from, to).then_some(x)
             }
-            (Kind::Fn(h, l, r), Kind::Fn(k, m, s)) if h.abi == k.abi && !h.risky && k.risky => (self.cx.unify_all(l, m) && self.cx.unify(r, s)).then(|| ex(EK::Cast(x), to, at)),
+            (Kind::Fn(h, l, r), Kind::Fn(k, m, s)) if h.abi == k.abi && !h.risky && k.risky => (self.cx.unify_all(l, m) && self.cx.unify(r, s)).then(|| ex(self.nodes, EK::Cast(x), to, at)),
             (Kind::FnDef(..) | Kind::Closure(..), Kind::Fn(how, params, ret)) => {
                 let abi = if let Kind::FnDef(f, _) = *from {
                     if risky_fn(f) && !how.risky {
@@ -519,13 +521,13 @@ impl<'a> Check<'a> {
                     return None;
                 }
                 let (p, r) = self.cx.call_sig(from)?;
-                (self.cx.unify_all(p, params) && self.cx.unify(r, ret)).then(|| ex(EK::FnPtr(x), to, at))
+                (self.cx.unify_all(p, params) && self.cx.unify(r, ret)).then(|| ex(self.nodes, EK::FnPtr(x), to, at))
             }
             _ => self.cx.unify(from, to).then_some(x),
         }
     }
     /// One type for what several branches give.
-    fn merge(&mut self, into: &mut Option<Ty>, all: &mut [E], x: E) -> E {
+    fn merge(&mut self, into: &mut Option<Ty>, all: &mut [E<'a>], x: E<'a>) -> E<'a> {
         let Some(ty) = *into else {
             if self.cx.look(x.ty).is_never() {
                 return x;
@@ -553,7 +555,7 @@ impl<'a> Check<'a> {
             }
         }
         // What came before can also be made into the new one.
-        let made: Option<Vec<E>> = all.iter().map(|e| self.try_coerce(e, b)).collect();
+        let made: Option<Vec<E<'a>>> = all.iter().map(|e| self.try_coerce(e, b)).collect();
         if let (Some(made), false) = (made, all.is_empty()) {
             all.copy_from_slice(&made);
             *into = Some(b);
@@ -562,18 +564,18 @@ impl<'a> Check<'a> {
         self.mismatch(x.span, x.ty, ty);
         x
     }
-    fn cx_try(&mut self, x: E, ty: Ty) -> Option<E> {
+    fn cx_try(&mut self, x: E<'a>, ty: Ty) -> Option<E<'a>> {
         self.try_coerce(x, ty).or_else(|| {
             self.settle();
             self.try_coerce(x, ty)
         })
     }
     /// After all branches: those that never end get the type of the others.
-    fn merged(&mut self, ty: Option<Ty>, all: &mut [E]) -> Ty {
+    fn merged(&mut self, ty: Option<Ty>, all: &mut [E<'a>]) -> Ty {
         let ty = ty.unwrap_or(Ty::never());
         for e in all {
             if self.cx.look(e.ty).is_never() && !ty.is_never() {
-                *e = ex(EK::Never(e), ty, e.span);
+                *e = ex(self.nodes, EK::Never(e), ty, e.span);
             }
         }
         ty
@@ -582,24 +584,24 @@ impl<'a> Check<'a> {
     // ---- Places ----
 
     /// What something leads to: a reference, a box, or anything with `Deref`.
-    fn step(&mut self, x: E) -> Option<E> {
+    fn step(&mut self, x: E<'a>) -> Option<E<'a>> {
         let t = self.known(x.ty);
         match *t {
-            Kind::Ref(_, u) => Some(ex(EK::Deref(x), u, x.span)),
-            Kind::Adt(d, args) if d == a_box() => Some(ex(EK::Deref(x), args[0], x.span)),
+            Kind::Ref(_, u) => Some(ex(self.nodes, EK::Deref(x), u, x.span)),
+            Kind::Adt(d, args) if d == a_box() => Some(ex(self.nodes, EK::Deref(x), args[0], x.span)),
             Kind::Adt(..) | Kind::Param(..) | Kind::Opaque(..) | Kind::Proj(..) => {
                 let of = list(&[t]);
                 if !matches!(self.cx.has(t_deref(), of), Has::Yes(_)) {
                     return None;
                 }
                 let to = self.cx.project(t_deref(), kw::Target, of, x.span)?;
-                Some(ex(EK::DerefBy(false, x), to, x.span))
+                Some(ex(self.nodes, EK::DerefBy(false, x), to, x.span))
             }
             _ => None,
         }
     }
     /// The same place, reached in a way that allows to change it.
-    fn changing(&mut self, x: E) -> E {
+    fn changing(&mut self, x: E<'a>) -> E<'a> {
         let kind = match x.kind {
             EK::DerefBy(false, y) => {
                 self.cx.need(Pred::Trait(t_deref_mut(), list(&[y.ty])), x.span);
@@ -610,9 +612,9 @@ impl<'a> Check<'a> {
                 // An array that `index` made a slice of.
                 if let EK::Deref(Ex { kind: EK::Unsize(Ex { kind: EK::Ref(false, a), .. }), span, .. }) = y.kind {
                     if *span == x.span {
-                        let r = ex(EK::Ref(true, self.changing(a)), a.ty.refer(true), x.span);
-                        let r = ex(EK::Unsize(r), y.ty.refer(true), x.span);
-                        return ex(EK::IndexBy(true, ex(EK::Deref(r), y.ty, x.span), i), x.ty, x.span);
+                        let r = ex(self.nodes, EK::Ref(true, self.changing(a)), a.ty.refer(true), x.span);
+                        let r = ex(self.nodes, EK::Unsize(r), y.ty.refer(true), x.span);
+                        return ex(self.nodes, EK::IndexBy(true, ex(self.nodes, EK::Deref(r), y.ty, x.span), i), x.ty, x.span);
                     }
                 }
                 EK::IndexBy(true, self.changing(y), i)
@@ -622,7 +624,7 @@ impl<'a> Check<'a> {
             EK::Index(y, i) => EK::Index(self.changing(y), i),
             _ => return x,
         };
-        ex(kind, x.ty, x.span)
+        ex(self.nodes, kind, x.ty, x.span)
     }
 
     // ---- Names ----
@@ -650,7 +652,7 @@ impl<'a> Check<'a> {
             _ => None,
         }
     }
-    fn fn_item(&mut self, f: u32, args: Tys, at: Span) -> E {
+    fn fn_item(&mut self, f: u32, args: Tys, at: Span) -> E<'a> {
         match as_ctor(f) {
             None => {
                 if func(f).owner == Owner::Trait(t_drop()) {
@@ -663,7 +665,7 @@ impl<'a> Check<'a> {
             }
             Some((a, _)) => self.makes(a, args, at),
         }
-        ex(EK::Fn(None), mk(Kind::FnDef(f, args)), at)
+        ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(f, args)), at)
     }
     /// What a type says of its parameters has to be so where one is made.
     fn makes(&mut self, a: u32, args: Tys, at: Span) {
@@ -672,22 +674,22 @@ impl<'a> Check<'a> {
         }
         self.sizes.push((&adt(a).generics, args, at));
     }
-    fn const_item(&mut self, c: u32, args: Tys, at: Span) -> E {
+    fn const_item(&mut self, c: u32, args: Tys, at: Span) -> E<'a> {
         let ty = self.cx.normal(const_ty(c).subst(args), at);
         if konst(c).is_static {
             if konst(c).ast.mutable || konst(c).foreign {
                 self.risky(at, "a static that can change");
             }
-            return ex(EK::Static(c), ty, at);
+            return ex(self.nodes, EK::Static(c), ty, at);
         }
-        ex(EK::Const(c, args, None), ty, at)
+        ex(self.nodes, EK::Const(c, args, None), ty, at)
     }
     fn risky(&self, at: Span, what: &str) {
         if !self.in_unsafe {
             error(at, format!("{what} can only be used in `unsafe`"));
         }
     }
-    fn path(&mut self, p: &ast::Path, want: Want) -> E {
+    fn path(&mut self, p: &ast::Path, want: Want) -> E<'a> {
         let at = p.span;
         let segs = p.segs;
         if let Some((t, n)) = p.of {
@@ -698,7 +700,7 @@ impl<'a> Check<'a> {
             let of = ast::Path { segs: &segs[..n], of: None, global: p.global, span: at };
             let Ok((Def::Trait(tr), _)) = resolve(self.module, &of, Space::Types) else {
                 error(at, "there is no such trait here");
-                return ex(EK::Error, Ty::error(), at);
+                return ex(self.nodes, EK::Error, Ty::error(), at);
             };
             let args = self.written_args(&trait_(tr).generics, Some(me), segs[n - 1].args, at);
             if segs.len() > n + 1 {
@@ -714,18 +716,18 @@ impl<'a> Check<'a> {
         let first = segs[0].name;
         if segs.len() == 1 && !p.global {
             if let Some(n) = self.local(first) {
-                return ex(EK::Local(n), self.locals[n as usize].ty, at);
+                return ex(self.nodes, EK::Local(n), self.locals[n as usize].ty, at);
             }
             if first.sym == kw::Self_ {
                 if let Some(Kind::Adt(a, args)) = self.me.map(|t| *t) {
                     let x = self.ctor(a, 0, args, at);
-                    return as_said(x, said_in(self.said_me()));
+                    return as_said(self.nodes, x, said_in(self.said_me()));
                 }
             }
             if let Some(t) = self.scope().param(first.sym) {
                 let i = self.generics.names.iter().rposition(|n| n.0 == first.sym).unwrap();
                 if self.generics.names[i].1 {
-                    return ex(EK::Param(t), self.const_param_ty(first.sym), at);
+                    return ex(self.nodes, EK::Param(t), self.const_param_ty(first.sym), at);
                 }
             }
         }
@@ -734,7 +736,7 @@ impl<'a> Check<'a> {
             let me = if first.sym == kw::Self_ { self.me } else { self.scope().param(first.sym) };
             let Some(me) = me else {
                 error(at, "there is no `Self` here");
-                return ex(EK::Error, Ty::error(), at);
+                return ex(self.nodes, EK::Error, Ty::error(), at);
             };
             let said = if first.sym == kw::Self_ { self.said_me() } else { me };
             return self.from_type(me, said, &segs[1..], at);
@@ -745,18 +747,18 @@ impl<'a> Check<'a> {
                 Def::Fn(f) => {
                     let args = self.written_args(fn_generics(f), None, segs[n - 1].args, at);
                     let said = self.said_args(fn_generics(f), None, vec![], vec![], segs[n - 1].args, at);
-                    as_said(self.fn_item(f, args, at), said)
+                    as_said(self.nodes, self.fn_item(f, args, at), said)
                 }
                 Def::Const(c) => self.const_item(c, &[], at),
                 Def::Ctor(a, v) => {
                     let given = segs[n - 1].args.or(if n > 1 { segs[n - 2].args } else { None });
                     let args = self.written_args(&adt(a).generics, None, given, at);
                     let said = self.said_args(&adt(a).generics, None, vec![], vec![], given, at);
-                    as_said(self.ctor(a, v, args, at), said)
+                    as_said(self.nodes, self.ctor(a, v, args, at), said)
                 }
                 _ => {
                     error(at, format!("`{}` isn't a value", segs[n - 1].name.sym));
-                    ex(EK::Error, Ty::error(), at)
+                    ex(self.nodes, EK::Error, Ty::error(), at)
                 }
             },
             Ok((Def::Trait(tr), n)) => {
@@ -771,7 +773,7 @@ impl<'a> Check<'a> {
             }
             Err(why) => {
                 error(at, why);
-                ex(EK::Error, Ty::error(), at)
+                ex(self.nodes, EK::Error, Ty::error(), at)
             }
         }
     }
@@ -796,15 +798,15 @@ impl<'a> Check<'a> {
         }
         Ty::usize()
     }
-    fn ctor(&mut self, a: u32, v: u32, args: Tys, at: Span) -> E {
+    fn ctor(&mut self, a: u32, v: u32, args: Tys, at: Span) -> E<'a> {
         self.makes(a, args, at);
         match adt(a).variants[v as usize].ast {
-            ast::Fields::Unit => ex(EK::Adt(a, v, &[], None), mk(Kind::Adt(a, args)), at),
-            _ => ex(EK::Fn(None), mk(Kind::FnDef(ctor(a, v), args)), at),
+            ast::Fields::Unit => ex(self.nodes, EK::Adt(a, v, &[], None), mk(Kind::Adt(a, args)), at),
+            _ => ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(ctor(a, v), args)), at),
         }
     }
     /// `T::name`, where `said` is the type as it's written, with lifetimes.
-    fn from_type(&mut self, t: Ty, said: Ty, segs: &'static [ast::Seg], at: Span) -> E {
+    fn from_type(&mut self, t: Ty, said: Ty, segs: &'static [ast::Seg], at: Span) -> E<'a> {
         let t = self.cx.normal(t, at);
         let t = self.known(t);
         if segs.len() > 1 {
@@ -825,7 +827,7 @@ impl<'a> Check<'a> {
         if let Kind::Adt(a, args) = *t {
             if adt(a).shape == Shape::Enum {
                 if let Some(v) = adt(a).variants.iter().position(|v| v.name.sym == name) {
-                    return as_said(self.ctor(a, v as u32, args, at), said_in(said));
+                    return as_said(self.nodes, self.ctor(a, v as u32, args, at), said_in(said));
                 }
             }
         }
@@ -842,7 +844,7 @@ impl<'a> Check<'a> {
                 self.visible(func(*f).public, name, at);
                 let args = self.own_args(*f, &made, seg);
                 let said = self.said_own(*f, Some(said), made.len(), seg);
-                return as_said(self.fn_item(*f, args, at), said);
+                return as_said(self.nodes, self.fn_item(*f, args, at), said);
             }
         }
         for (i, c) in inherent_consts(head, name) {
@@ -852,7 +854,7 @@ impl<'a> Check<'a> {
                 for p in impl_preds(*i) {
                     self.cx.need(p.subst(&made), at);
                 }
-                return as_said(self.const_item(*c, list(&made), at), said_as(Some(said), &[], &[]));
+                return as_said(self.nodes, self.const_item(*c, list(&made), at), said_as(Some(said), &[], &[]));
             }
         }
         // Then the traits that it has.
@@ -887,7 +889,7 @@ impl<'a> Check<'a> {
                 if !t.has(ERROR) {
                     error(at, format!("`{t}` has no `{name}`"));
                 }
-                ex(EK::Error, Ty::error(), at)
+                ex(self.nodes, EK::Error, Ty::error(), at)
             }
             [(tr, _), ..] => {
                 let mut args = vec![t];
@@ -920,19 +922,19 @@ impl<'a> Check<'a> {
         let around = lives::owner_lives(func(f).owner).len();
         self.said_args(fn_generics(f), me, vec![Ty::error(); outer], vec![open(); around], seg.args, seg.name.span)
     }
-    fn from_trait(&mut self, tr: u32, args: Tys, (mut types, mut lives): (Vec<Ty>, Vec<Ty>), seg: &ast::Seg, at: Span) -> E {
+    fn from_trait(&mut self, tr: u32, args: Tys, (mut types, mut lives): (Vec<Ty>, Vec<Ty>), seg: &ast::Seg, at: Span) -> E<'a> {
         let name = seg.name.sym;
         if let Some((_, f)) = trait_(tr).fns.iter().find(|f| f.0 == name) {
             types.resize(args.len(), Ty::error());
             lives.resize(trait_(tr).generics.lives.len(), open());
             let args = self.own_args(*f, args, seg);
             let said = self.said_args(fn_generics(*f), None, types, lives, seg.args, at);
-            return as_said(self.fn_item(*f, args, at), said);
+            return as_said(self.nodes, self.fn_item(*f, args, at), said);
         }
         if let Some((_, c)) = trait_(tr).consts.iter().find(|c| c.0 == name) {
             self.cx.need(Pred::Trait(tr, args), at);
             let ty = self.cx.normal(const_ty(*c).subst(args), at);
-            return as_said(ex(EK::Const(*c, args, None), ty, at), said_as(None, &types, &lives));
+            return as_said(self.nodes, ex(self.nodes, EK::Const(*c, args, None), ty, at), said_as(None, &types, &lives));
         }
         for p in supers(tr) {
             if let Pred::Trait(s, a) = p.subst(args) {
@@ -943,7 +945,7 @@ impl<'a> Check<'a> {
             }
         }
         error(at, format!("the trait `{}` has no `{name}`", trait_(tr).name.sym));
-        ex(EK::Error, Ty::error(), at)
+        ex(self.nodes, EK::Error, Ty::error(), at)
     }
     fn visible(&self, by: u32, name: Sym, at: Span) {
         if !can_see(by, self.module) {
@@ -953,7 +955,7 @@ impl<'a> Check<'a> {
 
     // ---- Expressions ----
 
-    fn block(&mut self, b: L<ast::Block>, want: Want) -> E {
+    fn block(&mut self, b: L<ast::Block>, want: Want) -> E<'a> {
         let (names, module) = (self.names.len(), self.module);
         if !b.items.is_empty() {
             self.module = block_module(b).unwrap_or_else(|| late_block(self.module, b));
@@ -1024,7 +1026,7 @@ impl<'a> Check<'a> {
         self.dead |= was_dead;
         self.names.truncate(names);
         self.module = module;
-        ex(EK::Block(keep_all(out), last), ty, b.span)
+        ex(self.nodes, EK::Block(self.nodes.all(&out), last), ty, b.span)
     }
     /// What a block does, with what its macros make in their places, so that a `let` in one counts here.
     fn flat(&mut self, b: L<ast::Block>) -> (std::borrow::Cow<'static, [Stmt]>, Option<L<Expr>>) {
@@ -1074,17 +1076,17 @@ impl<'a> Check<'a> {
         }
         (out.into(), last)
     }
-    fn unit(&self, at: Span) -> E {
-        ex(EK::Tuple(&[]), Ty::unit(), at)
+    fn unit(&self, at: Span) -> E<'a> {
+        ex(self.nodes, EK::Tuple(&[]), Ty::unit(), at)
     }
-    pub fn expr(&mut self, e: L<Expr>, want: Want) -> E {
+    pub fn expr(&mut self, e: L<Expr>, want: Want) -> E<'a> {
         let x = self.expr_inner(e, want);
         if self.cx.look(x.ty).is_never() {
             self.dead = true;
         }
         x
     }
-    fn expr_inner(&mut self, e: L<Expr>, want: Want) -> E {
+    fn expr_inner(&mut self, e: L<Expr>, want: Want) -> E<'a> {
         let at = e.span;
         match e.kind {
             ExprKind::Paren(e) => self.expr(e, want),
@@ -1096,7 +1098,7 @@ impl<'a> Check<'a> {
                     if let Some(l) = self.ints.last_mut() {
                         l.0 = -v;
                     }
-                    return ex(EK::Int(-v), x.ty, at);
+                    return ex(self.nodes, EK::Int(-v), x.ty, at);
                 }
                 // Only what can be below zero has a negative.
                 self.ints.push((-1, x.ty, at));
@@ -1111,14 +1113,14 @@ impl<'a> Check<'a> {
                 let t = self.known(x.ty);
                 if let Kind::Ptr(_, u) = *t {
                     self.risky(at, "a raw pointer");
-                    return ex(EK::Deref(x), u, at);
+                    return ex(self.nodes, EK::Deref(x), u, at);
                 }
-                self.step(x).map(|y| ex(y.kind, y.ty, at)).unwrap_or_else(|| {
+                self.step(x).map(|y| ex(self.nodes, y.kind, y.ty, at)).unwrap_or_else(|| {
                     let t = self.cx.full(t);
                     if !t.has(ERROR) {
                         error(at, format!("`{t}` doesn't lead to anything"));
                     }
-                    ex(EK::Error, Ty::error(), at)
+                    ex(self.nodes, EK::Error, Ty::error(), at)
                 })
             }
             ExprKind::Ref(m, a) => {
@@ -1132,12 +1134,12 @@ impl<'a> Check<'a> {
                 };
                 let x = self.expr(a, inner);
                 let x = if m { self.changing(x) } else { x };
-                ex(EK::Ref(m, x), x.ty.refer(m), at)
+                ex(self.nodes, EK::Ref(m, x), x.ty.refer(m), at)
             }
             ExprKind::RawRef(m, a) => {
                 let x = self.expr(a, Nothing);
                 let x = if m { self.changing(x) } else { x };
-                ex(EK::RawRef(m, x), x.ty.ptr(m), at)
+                ex(self.nodes, EK::RawRef(m, x), x.ty.ptr(m), at)
             }
             ExprKind::Bin(op, a, b) => self.binary(op, a, b, want, at),
             ExprKind::And(a, b) | ExprKind::Or(a, b) => {
@@ -1149,13 +1151,13 @@ impl<'a> Check<'a> {
                 if !matches!(e.kind, ExprKind::And(..)) {
                     self.names.truncate(names);
                 }
-                ex(if matches!(e.kind, ExprKind::And(..)) { EK::And(x, y) } else { EK::Or(x, y) }, Ty::bool(), at)
+                ex(self.nodes, if matches!(e.kind, ExprKind::And(..)) { EK::And(x, y) } else { EK::Or(x, y) }, Ty::bool(), at)
             }
             ExprKind::Let(p, a) => {
                 let x = self.expr(a, Nothing);
                 let p = self.pattern(p, x.ty);
                 let x = if changes(p) { self.changing(x) } else { x };
-                ex(EK::Let(p, x), Ty::bool(), at)
+                ex(self.nodes, EK::Let(p, x), Ty::bool(), at)
             }
             ExprKind::Assign(a, b) => self.assign(a, b, at),
             ExprKind::AssignOp(op, a, b) => {
@@ -1172,16 +1174,16 @@ impl<'a> Check<'a> {
                         if !shift {
                             self.same(y.span, u, t);
                         }
-                        return ex(EK::AssignOp(op, x, y), Ty::unit(), at);
+                        return ex(self.nodes, EK::AssignOp(op, x, y), Ty::unit(), at);
                     }
                     self.cx.need(Pred::Trait(op_trait(op, true), list(&[t, u])), at);
-                    return ex(EK::AssignOp(op, x, y), Ty::unit(), at);
+                    return ex(self.nodes, EK::AssignOp(op, x, y), Ty::unit(), at);
                 }
                 let r = self.cx.fresh();
                 self.cx.need(Pred::Trait(op_trait(op, true), list(&[t, r])), at);
                 self.settle();
                 let y = self.coerce_to(b, r);
-                ex(EK::AssignOp(op, x, y), Ty::unit(), at)
+                ex(self.nodes, EK::AssignOp(op, x, y), Ty::unit(), at)
             }
             ExprKind::Call(f, args) => self.call(f, args, want, at),
             ExprKind::Method(a, seg, args) => {
@@ -1204,10 +1206,10 @@ impl<'a> Check<'a> {
                         x = Some(self.coerce(p, q.ty));
                     }
                 }
-                let (d, fields): (u32, Vec<E>) = match (x, y, closed) {
+                let (d, fields): (u32, Vec<E<'a>>) = match (x, y, closed) {
                     (Some(x), Some(y), false) => (a_range(), vec![x, y]),
                     (Some(x), Some(y), true) => {
-                        let no = ex(EK::Int(0), Ty::bool(), at);
+                        let no = ex(self.nodes, EK::Int(0), Ty::bool(), at);
                         (a_range_incl(), vec![x, y, no])
                     }
                     (Some(x), None, _) => (a_range_from(), vec![x]),
@@ -1216,15 +1218,15 @@ impl<'a> Check<'a> {
                     (None, None, _) => (a_range_full(), vec![]),
                 };
                 let args: Vec<Ty> = fields.first().map(|x| x.ty).into_iter().collect();
-                let fields = fields.into_iter().enumerate().map(|(i, x)| (i as u32, x)).collect();
-                ex(EK::Adt(d, 0, keep_all(fields), None), mk(Kind::Adt(d, list(&args))), at)
+                let fields = fields.into_iter().enumerate().map(|(i, x)| (i as u32, x)).collect::<Vec<_>>();
+                ex(self.nodes, EK::Adt(d, 0, self.nodes.all(&fields), None), mk(Kind::Adt(d, list(&args))), at)
             }
             ExprKind::Tuple(all) => {
                 let wants = match want.ty().map(|t| *self.cx.look(t)) {
                     Some(Kind::Tuple(l)) if l.len() == all.len() => Some(l),
                     _ => None,
                 };
-                let xs: Vec<E> = all
+                let xs: Vec<E<'a>> = all
                     .iter()
                     .enumerate()
                     .map(|(i, e)| match (wants, want) {
@@ -1238,7 +1240,7 @@ impl<'a> Check<'a> {
                     })
                     .collect();
                 let tys: Vec<Ty> = xs.iter().map(|x| x.ty).collect();
-                ex(EK::Tuple(keep_all(xs)), Ty::tuple(&tys), at)
+                ex(self.nodes, EK::Tuple(self.nodes.all(&xs)), Ty::tuple(&tys), at)
             }
             ExprKind::Array(all) => {
                 let of = match want.ty().map(|t| *self.cx.look(t)) {
@@ -1246,7 +1248,7 @@ impl<'a> Check<'a> {
                     _ => None,
                 };
                 let mut ty = of;
-                let mut xs: Vec<E> = vec![];
+                let mut xs: Vec<E<'a>> = vec![];
                 for e in all {
                     let x = self.expr(e, ty.map_or(Nothing, Is));
                     let x = self.merge(&mut ty, &mut xs, x);
@@ -1254,7 +1256,7 @@ impl<'a> Check<'a> {
                 }
                 let ty = ty.unwrap_or_else(|| self.cx.fresh());
                 let n = xs.len() as u64;
-                ex(EK::Array(keep_all(xs)), ty.array(n), at)
+                ex(self.nodes, EK::Array(self.nodes.all(&xs)), ty.array(n), at)
             }
             ExprKind::Repeat(a, n) => {
                 let of = match want.ty().map(|t| *self.cx.look(t)) {
@@ -1267,7 +1269,7 @@ impl<'a> Check<'a> {
                 if !matches!(a.kind, ExprKind::Const(_) | ExprKind::Path(_)) && *n != Kind::Const(1) && *n != Kind::Const(0) {
                     self.cx.need(Pred::Trait(t_copy(), list(&[x.ty])), at);
                 }
-                ex(EK::Repeat(x, n), mk(Kind::Array(x.ty, n)), at)
+                ex(self.nodes, EK::Repeat(x, n), mk(Kind::Array(x.ty, n)), at)
             }
             ExprKind::Struct(p, fields, base) => self.structure(p, fields, base, want, at),
             ExprKind::Block(b, None) => self.block(b, want),
@@ -1279,8 +1281,8 @@ impl<'a> Check<'a> {
                 let x = if l.broken { self.merge(&mut ty, &mut [], x) } else { x };
                 let ty = if l.broken { ty.unwrap_or(Ty::unit()) } else { x.ty };
                 self.dead &= !l.broken;
-                let x = if self.cx.look(x.ty).is_never() && !ty.is_never() { ex(EK::Never(x), ty, at) } else { x };
-                ex(EK::Label(id, x), ty, at)
+                let x = if self.cx.look(x.ty).is_never() && !ty.is_never() { ex(self.nodes, EK::Never(x), ty, at) } else { x };
+                ex(self.nodes, EK::Label(id, x), ty, at)
             }
             ExprKind::Unsafe(b) => {
                 let was = std::mem::replace(&mut self.in_unsafe, true);
@@ -1297,13 +1299,13 @@ impl<'a> Check<'a> {
                     Is(t) if els.is_some() => Some(t),
                     _ => None,
                 };
-                let mut all: Vec<E> = vec![];
+                let mut all: Vec<E<'a>> = vec![];
                 let x = self.block(then, if els.is_some() { want } else { Is(Ty::unit()) });
                 self.names.truncate(names);
                 let dead_then = std::mem::replace(&mut self.dead, dead);
                 let Some(els) = els else {
                     let x = self.coerce(x, Ty::unit());
-                    return ex(EK::If(c, x, None), Ty::unit(), at);
+                    return ex(self.nodes, EK::If(c, x, None), Ty::unit(), at);
                 };
                 let x = self.merge(&mut ty, &mut all, x);
                 all.push(x);
@@ -1314,13 +1316,13 @@ impl<'a> Check<'a> {
                 all.push(y);
                 let ty = if self.cx.look(all[0].ty).is_never() && self.cx.look(all[1].ty).is_never() { Ty::never() } else { ty.unwrap_or(Ty::never()) };
                 let ty = self.merged(Some(ty), &mut all);
-                ex(EK::If(c, all[0], Some(all[1])), ty, at)
+                ex(self.nodes, EK::If(c, all[0], Some(all[1])), ty, at)
             }
             ExprKind::Match(a, arms) => {
                 let mut x = self.expr(a, Nothing);
                 let dead = self.dead;
                 let mut ty = if let Is(t) = want { Some(t) } else { None };
-                let (mut pats, mut bodies, mut guards): (Vec<Pt>, Vec<E>, Vec<Option<E>>) = (vec![], vec![], vec![]);
+                let (mut pats, mut bodies, mut guards): (Vec<Pt<'a>>, Vec<E<'a>>, Vec<Option<E<'a>>>) = (vec![], vec![], vec![]);
                 let mut all_dead = true;
                 let mut writes = false;
                 // The patterns can say more about the type than what comes before.
@@ -1350,8 +1352,8 @@ impl<'a> Check<'a> {
                 self.dead = dead || all_dead;
                 let never = bodies.iter().all(|b| self.cx.look(b.ty).is_never());
                 let ty = if never { Ty::never() } else { self.merged(ty, &mut bodies) };
-                let arms = (0..arms.len()).map(|i| Arm { pat: pats[i], guard: guards[i], body: bodies[i] }).collect();
-                ex(EK::Match(x, keep_all(arms)), ty, at)
+                let arms = (0..arms.len()).map(|i| Arm { pat: pats[i], guard: guards[i], body: bodies[i] }).collect::<Vec<_>>();
+                ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), ty, at)
             }
             ExprKind::Loop(b, label) => {
                 let id = self.label(label, want, true);
@@ -1361,7 +1363,7 @@ impl<'a> Check<'a> {
                 let l = self.labels.pop().unwrap();
                 self.dead = dead || !l.broken;
                 let ty = if l.broken { l.ty.unwrap_or(Ty::unit()) } else { Ty::never() };
-                ex(EK::Loop(id, x), ty, at)
+                ex(self.nodes, EK::Loop(id, x), ty, at)
             }
             ExprKind::While(c, b, label) => {
                 let id = self.label(label, Nothing, true);
@@ -1374,18 +1376,18 @@ impl<'a> Check<'a> {
                 self.names.truncate(names);
                 self.labels.pop();
                 self.dead = dead;
-                let out = ex(EK::Break(id, None), Ty::never(), at);
-                let body = ex(EK::If(c, x, Some(ex(EK::Never(out), Ty::unit(), at))), Ty::unit(), at);
-                ex(EK::Loop(id, body), Ty::unit(), at)
+                let out = ex(self.nodes, EK::Break(id, None), Ty::never(), at);
+                let body = ex(self.nodes, EK::If(c, x, Some(ex(self.nodes, EK::Never(out), Ty::unit(), at))), Ty::unit(), at);
+                ex(self.nodes, EK::Loop(id, body), Ty::unit(), at)
             }
             ExprKind::For(p, of, b, label) => {
                 let of = self.expr(of, Nothing);
                 let all = self.for_loop(p, of, b, label, at);
                 // What it goes through is gone when it ends, also where it's the last thing in a block.
-                ex(EK::Block(keep_all(vec![St::Expr(all)]), None), all.ty, at)
+                ex(self.nodes, EK::Block(self.nodes.all(&vec![St::Expr(all)]), None), all.ty, at)
             }
             ExprKind::Break(label, value) => {
-                let Some(i) = self.find_label(label, value.is_some(), at) else { return ex(EK::Error, Ty::never(), at) };
+                let Some(i) = self.find_label(label, value.is_some(), at) else { return ex(self.nodes, EK::Error, Ty::never(), at) };
                 self.labels[i].broken = true;
                 let want = self.labels[i].want;
                 let id = self.labels[i].id;
@@ -1394,11 +1396,11 @@ impl<'a> Check<'a> {
                 let mut ty = self.labels[i].ty;
                 let y = self.merge(&mut ty, &mut [], given);
                 self.labels[i].ty = ty;
-                ex(EK::Break(id, x.map(|_| y)), Ty::never(), at)
+                ex(self.nodes, EK::Break(id, x.map(|_| y)), Ty::never(), at)
             }
             ExprKind::Continue(label) => {
-                let Some(i) = self.find_label(label, false, at) else { return ex(EK::Error, Ty::never(), at) };
-                ex(EK::Continue(self.labels[i].id), Ty::never(), at)
+                let Some(i) = self.find_label(label, false, at) else { return ex(self.nodes, EK::Error, Ty::never(), at) };
+                ex(self.nodes, EK::Continue(self.labels[i].id), Ty::never(), at)
             }
             ExprKind::Return(value) => {
                 let ret = self.ret;
@@ -1406,12 +1408,12 @@ impl<'a> Check<'a> {
                 if x.is_none() {
                     self.same(at, Ty::unit(), ret);
                 }
-                ex(EK::Return(x), Ty::never(), at)
+                ex(self.nodes, EK::Return(x), Ty::never(), at)
             }
             ExprKind::Closure(c) => self.closure(c, want, at),
             ExprKind::Cast(a, t) => {
                 let (to, said) = (self.written(t), self.promise(t));
-                let as_said = |x: E| said.map_or(x, |t| ex(EK::Said(x, t), to, at));
+                let as_said = |x: E<'a>| said.map_or(x, |t| ex(self.nodes, EK::Said(x, t), to, at));
                 let hint = match *self.cx.look(to) {
                     Kind::Int(_) | Kind::Float(_) => if is_literal(a) { Like(to) } else { Nothing },
                     Kind::Char => Like(Ty::int(Int::U8)),
@@ -1426,7 +1428,7 @@ impl<'a> Check<'a> {
                 if plain && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
                     let y = self.cx.commit(|_| Some(())).and_then(|_| self.quiet_coerce(x, to));
                     if let Some(y) = y {
-                        return as_said(ex(y.kind, to, at));
+                        return as_said(ex(self.nodes, y.kind, to, at));
                     }
                 }
                 if let (Kind::Ptr(_, a), Kind::Ptr(_, b)) = (*from, *self.cx.look(to)) {
@@ -1435,25 +1437,25 @@ impl<'a> Check<'a> {
                     }
                 }
                 self.casts.push((from, to, at));
-                as_said(ex(EK::Cast(x), to, at))
+                as_said(ex(self.nodes, EK::Cast(x), to, at))
             }
             ExprKind::Try(a) => self.question(a, at),
             ExprKind::Macro(p, toks) => {
                 let rust = module(self.module).rust;
                 if let Some(e) = self.expand(p, toks, rust, at) {
                     let x = self.expr(e, want);
-                    return ex(x.kind, x.ty, x.span);
+                    return ex(self.nodes, x.kind, x.ty, x.span);
                 }
-                ex(EK::Error, Ty::error(), at)
+                ex(self.nodes, EK::Error, Ty::error(), at)
             }
             ExprKind::Format(pieces, args) => self.format(pieces, args, at),
             ExprKind::Under => {
                 error(at, "`_` has no value");
-                ex(EK::Error, Ty::error(), at)
+                ex(self.nodes, EK::Error, Ty::error(), at)
             }
         }
     }
-    fn quiet_coerce(&mut self, x: E, to: Ty) -> Option<E> {
+    fn quiet_coerce(&mut self, x: E<'a>, to: Ty) -> Option<E<'a>> {
         self.cx.commit(|_| Some(()))?;
         // Unsizing asks for traits, which is only right if that is what happens.
         let was = self.cx.pending.len();
@@ -1494,7 +1496,7 @@ impl<'a> Check<'a> {
     fn is_plain(&self, t: Ty) -> bool {
         self.is_number(t) || matches!(*self.cx.look(t), Kind::Bool | Kind::Char)
     }
-    fn literal(&mut self, l: Lit, want: Want, at: Span) -> E {
+    fn literal(&mut self, l: Lit, want: Want, at: Span) -> E<'a> {
         let hint = want.ty().map(|t| self.cx.look(t));
         match l {
             Lit::Int(v, k) => {
@@ -1504,7 +1506,7 @@ impl<'a> Check<'a> {
                     (k, _) => Ty::int(Int::of(k).unwrap()),
                 };
                 self.ints.push((v as i128, ty, at));
-                ex(EK::Int(v as i128), ty, at)
+                ex(self.nodes, EK::Int(v as i128), ty, at)
             }
             Lit::Float(s, k) => {
                 let ty = match (k.str(), hint) {
@@ -1513,30 +1515,30 @@ impl<'a> Check<'a> {
                     (_, Some(t)) if matches!(*t, Kind::Float(_)) => t,
                     _ => self.cx.var(Var::Float),
                 };
-                ex(EK::Float(s.str().parse().unwrap_or(0.0)), ty, at)
+                ex(self.nodes, EK::Float(s.str().parse().unwrap_or(0.0)), ty, at)
             }
-            Lit::Str(s) => ex(EK::Str(s), Ty::str().refer(false), at),
-            Lit::ByteStr(s) => ex(EK::Bytes(s), Ty::int(Int::U8).array(s.str().chars().count() as u64).refer(false), at),
-            Lit::CStr(s) => ex(EK::Bytes(sym(&format!("{s}\0"))), Ty::int(Int::U8).array(s.str().len() as u64 + 1).refer(false), at),
-            Lit::Char(c) => ex(EK::Int(c as i128), mk(Kind::Char), at),
-            Lit::Byte(b) => ex(EK::Int(b as i128), Ty::int(Int::U8), at),
-            Lit::Bool(b) => ex(EK::Int(b as i128), Ty::bool(), at),
+            Lit::Str(s) => ex(self.nodes, EK::Str(s), Ty::str().refer(false), at),
+            Lit::ByteStr(s) => ex(self.nodes, EK::Bytes(s), Ty::int(Int::U8).array(s.str().chars().count() as u64).refer(false), at),
+            Lit::CStr(s) => ex(self.nodes, EK::Bytes(sym(&format!("{s}\0"))), Ty::int(Int::U8).array(s.str().len() as u64 + 1).refer(false), at),
+            Lit::Char(c) => ex(self.nodes, EK::Int(c as i128), mk(Kind::Char), at),
+            Lit::Byte(b) => ex(self.nodes, EK::Int(b as i128), Ty::int(Int::U8), at),
+            Lit::Bool(b) => ex(self.nodes, EK::Int(b as i128), Ty::bool(), at),
         }
     }
-    fn condition(&mut self, e: L<Expr>) -> E {
+    fn condition(&mut self, e: L<Expr>) -> E<'a> {
         self.coerce_to(e, Ty::bool())
     }
-    fn unary(&mut self, tr: u32, kind: EK, x: E, at: Span) -> E {
+    fn unary(&mut self, tr: u32, kind: EK<'a>, x: E<'a>, at: Span) -> E<'a> {
         let t = self.known(x.ty);
         if self.is_number(t) || t == Ty::bool() || t.is_never() {
-            return ex(kind, t, at);
+            return ex(self.nodes, kind, t, at);
         }
         let args = list(&[t]);
         self.cx.need(Pred::Trait(tr, args), at);
         let out = self.cx.normal(mk(Kind::Proj(tr, kw::Output, args)), at);
-        ex(kind, out, at)
+        ex(self.nodes, kind, out, at)
     }
-    fn binary(&mut self, op: BinOp, a: L<Expr>, b: L<Expr>, want: Want, at: Span) -> E {
+    fn binary(&mut self, op: BinOp, a: L<Expr>, b: L<Expr>, want: Want, at: Span) -> E<'a> {
         let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
         let shift = matches!(op, BinOp::Shl | BinOp::Shr);
         let hint = match want.ty() {
@@ -1554,11 +1556,11 @@ impl<'a> Check<'a> {
                 self.settle();
                 if !self.cx.unknown(r) {
                     let y = self.coerce_to(b, r);
-                    return ex(EK::Bin(op, x, y), Ty::bool(), at);
+                    return ex(self.nodes, EK::Bin(op, x, y), Ty::bool(), at);
                 }
                 let y = self.expr(b, wanted);
                 self.same(y.span, y.ty, r);
-                return ex(EK::Bin(op, x, y), Ty::bool(), at);
+                return ex(self.nodes, EK::Bin(op, x, y), Ty::bool(), at);
             }
             if self.cx.unknown(t) {
                 wanted = Nothing;
@@ -1574,7 +1576,7 @@ impl<'a> Check<'a> {
                 }
                 self.cx.need(Pred::Trait(tr, list(&[t, u])), at);
             }
-            return ex(EK::Bin(op, x, y), Ty::bool(), at);
+            return ex(self.nodes, EK::Bin(op, x, y), Ty::bool(), at);
         }
         let (x, t) = self.number_behind(x, t);
         if self.is_number(t) || t == Ty::bool() {
@@ -1582,18 +1584,18 @@ impl<'a> Check<'a> {
             let u = self.known(y.ty);
             let (y, u) = self.number_behind(y, u);
             if shift && self.is_number(u) {
-                return ex(EK::Bin(op, x, y), t, at);
+                return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
             if self.is_number(u) || u == Ty::bool() || self.cx.unknown(u) {
                 self.same(y.span, u, t);
-                return ex(EK::Bin(op, x, y), t, at);
+                return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
             // The other side can still say what this one is.
             if let (Kind::Ref(_, v), Some(Var::Int | Var::Float)) = (*u, self.cx.var_of(t)) {
                 self.cx.unify(t, v);
             }
             let out = self.op_result(op, t, u, at);
-            return ex(EK::Bin(op, x, y), out, at);
+            return ex(self.nodes, EK::Bin(op, x, y), out, at);
         }
         let r = self.cx.fresh();
         let tr = op_trait(op, false);
@@ -1606,18 +1608,18 @@ impl<'a> Check<'a> {
             let u = self.known(y.ty);
             if self.cx.unknown(t) && self.is_number(u) {
                 self.cx.unify(t, u);
-                return ex(EK::Bin(op, x, y), t, at);
+                return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
         }
         let out = self.cx.normal(mk(Kind::Proj(tr, kw::Output, list(&[t, r]))), at);
-        ex(EK::Bin(op, x, y), out, at)
+        ex(self.nodes, EK::Bin(op, x, y), out, at)
     }
     /// Numbers behind references are calculated with directly.
-    fn number_behind(&mut self, x: E, t: Ty) -> (E, Ty) {
+    fn number_behind(&mut self, x: E<'a>, t: Ty) -> (E<'a>, Ty) {
         if let Kind::Ref(_, u) = *t {
             let u = self.known(u);
             if self.is_number(u) || u == Ty::bool() {
-                return (ex(EK::Deref(x), u, x.span), u);
+                return (ex(self.nodes, EK::Deref(x), u, x.span), u);
             }
         }
         (x, t)
@@ -1628,18 +1630,18 @@ impl<'a> Check<'a> {
         self.cx.need(Pred::Trait(tr, args), at);
         self.cx.normal(mk(Kind::Proj(tr, kw::Output, args)), at)
     }
-    fn place(&self, x: E) {
+    fn place(&self, x: E<'a>) {
         if !crate::build::is_place(x) && !x.ty.has(ERROR) {
             error(x.span, "this isn't a place that something can be put in");
         }
     }
-    fn assign(&mut self, a: L<Expr>, b: L<Expr>, at: Span) -> E {
+    fn assign(&mut self, a: L<Expr>, b: L<Expr>, at: Span) -> E<'a> {
         // `(a, b) = c` takes `c` apart first.
         if let ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Under | ExprKind::Struct(..) = a.kind {
             let x = self.expr(b, Nothing);
             if let ExprKind::Under = a.kind {
-                let p = keep(Pat { kind: PK::Wild, ty: x.ty, span: at });
-                return ex(EK::Block(keep_all(vec![St::Let(p, Some(x), None, None, at)]), None), Ty::unit(), at);
+                let p = self.nodes.keep(Pat { kind: PK::Wild, ty: x.ty, span: at });
+                return ex(self.nodes, EK::Block(self.nodes.all(&vec![St::Let(p, Some(x), None, None, at)]), None), Ty::unit(), at);
             }
             let mut later = vec![];
             let names = self.names.len();
@@ -1647,15 +1649,15 @@ impl<'a> Check<'a> {
             self.names.truncate(names);
             let mut stmts = vec![St::Let(p, Some(x), None, None, at)];
             stmts.extend(later.into_iter().map(St::Expr));
-            return ex(EK::Block(keep_all(stmts), None), Ty::unit(), at);
+            return ex(self.nodes, EK::Block(self.nodes.all(&stmts), None), Ty::unit(), at);
         }
         let x = self.expr(a, Nothing);
         let x = self.changing(x);
         self.place(x);
         let y = self.coerce_to(b, x.ty);
-        ex(EK::Assign(x, y), Ty::unit(), at)
+        ex(self.nodes, EK::Assign(x, y), Ty::unit(), at)
     }
-    fn taken_apart(&mut self, a: L<Expr>, ty: Ty, later: &mut Vec<E>) -> Pt {
+    fn taken_apart(&mut self, a: L<Expr>, ty: Ty, later: &mut Vec<E<'a>>) -> Pt<'a> {
         let at = a.span;
         let mut ty = self.known(ty);
         if let (ExprKind::Tuple(all), true) = (a.kind, self.cx.unknown(ty)) {
@@ -1665,24 +1667,24 @@ impl<'a> Check<'a> {
         }
         match (a.kind, *ty) {
             (ExprKind::Paren(a), _) => self.taken_apart(a, ty, later),
-            (ExprKind::Under, _) => keep(Pat { kind: PK::Wild, ty, span: at }),
+            (ExprKind::Under, _) => self.nodes.keep(Pat { kind: PK::Wild, ty, span: at }),
             (ExprKind::Tuple(all), Kind::Tuple(l)) if all.len() == l.len() => {
-                let f = all.iter().zip(l).enumerate().map(|(i, (a, t))| (i as u32, self.taken_apart(a, *t, later))).collect();
-                keep(Pat { kind: PK::Fields(0, keep_all(f)), ty, span: at })
+                let f = all.iter().zip(l).enumerate().map(|(i, (a, t))| (i as u32, self.taken_apart(a, *t, later))).collect::<Vec<_>>();
+                self.nodes.keep(Pat { kind: PK::Fields(0, self.nodes.all(&f)), ty, span: at })
             }
             (ExprKind::Array(all), Kind::Array(t, _)) => {
-                let f = all.iter().map(|a| *self.taken_apart(a, t, later)).collect();
-                keep(Pat { kind: PK::Slice(keep_all(f), None, &[]), ty, span: at })
+                let f = all.iter().map(|a| *self.taken_apart(a, t, later)).collect::<Vec<_>>();
+                self.nodes.keep(Pat { kind: PK::Slice(self.nodes.all(&f), None, &[]), ty, span: at })
             }
             _ => {
                 let x = self.expr(a, Nothing);
                 let x = self.changing(x);
                 self.place(x);
                 let n = self.declare(Name { sym: sym("part"), ctx: u32::MAX, span: at }, ty, false);
-                let y = ex(EK::Local(n), ty, at);
+                let y = ex(self.nodes, EK::Local(n), ty, at);
                 let y = self.coerce(y, x.ty);
-                later.push(ex(EK::Assign(x, y), Ty::unit(), at));
-                keep(Pat { kind: PK::Bind(n, None, None), ty, span: at })
+                later.push(ex(self.nodes, EK::Assign(x, y), Ty::unit(), at));
+                self.nodes.keep(Pat { kind: PK::Bind(n, None, None), ty, span: at })
             }
         }
     }
@@ -1704,7 +1706,7 @@ impl<'a> Check<'a> {
         }
         found
     }
-    fn for_loop(&mut self, p: L<ast::Pat>, of: E, b: L<ast::Block>, label: Option<Name>, at: Span) -> E {
+    fn for_loop(&mut self, p: L<ast::Pat>, of: E<'a>, b: L<ast::Block>, label: Option<Name>, at: Span) -> E<'a> {
         let (into, iter) = (t_into_iterator(), t_iterator());
         let t = self.known(of.ty);
         let args = list(&[t]);
@@ -1716,10 +1718,10 @@ impl<'a> Check<'a> {
         let n = self.declare(Name { sym: sym("iter"), ctx: u32::MAX, span: at }, it, true);
         let start = trait_(into).fns.iter().find(|f| f.0 == kw::into_iter).unwrap().1;
         let next = trait_(iter).fns.iter().find(|f| f.0 == kw::next).unwrap().1;
-        let made = ex(EK::Call(ex(EK::Fn(None), mk(Kind::FnDef(start, args)), at), keep_all(vec![of])), it, at);
-        let me = ex(EK::Ref(true, ex(EK::Local(n), it, at)), it.refer(true), at);
+        let made = ex(self.nodes, EK::Call(ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(start, args)), at), self.nodes.all(&vec![of])), it, at);
+        let me = ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Local(n), it, at)), it.refer(true), at);
         let some = mk(Kind::Adt(a_option(), list(&[item])));
-        let call = ex(EK::Call(ex(EK::Fn(None), mk(Kind::FnDef(next, list(&[it]))), at), keep_all(vec![me])), some, at);
+        let call = ex(self.nodes, EK::Call(ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(next, list(&[it]))), at), self.nodes.all(&vec![me])), some, at);
         let id = self.label(label, Nothing, true);
         self.labels.last_mut().unwrap().ty = Some(Ty::unit());
         let dead = self.dead;
@@ -1730,36 +1732,36 @@ impl<'a> Check<'a> {
         self.dead = dead;
         self.names.truncate(names);
         let (no, yes) = self.option_variants();
-        let end = ex(EK::Never(ex(EK::Break(id, None), Ty::never(), at)), Ty::unit(), at);
+        let end = ex(self.nodes, EK::Never(ex(self.nodes, EK::Break(id, None), Ty::never(), at)), Ty::unit(), at);
         let arms = vec![
-            Arm { pat: keep(Pat { kind: PK::Fields(no, &[]), ty: some, span: at }), guard: None, body: end },
-            Arm { pat: keep(Pat { kind: PK::Fields(yes, keep_all(vec![(0, pat)])), ty: some, span: at }), guard: None, body: x },
+            Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: some, span: at }), guard: None, body: end },
+            Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(yes, self.nodes.all(&vec![(0, pat)])), ty: some, span: at }), guard: None, body: x },
         ];
-        let body = ex(EK::Match(call, keep_all(arms)), Ty::unit(), at);
-        let bind = keep(Pat { kind: PK::Bind(n, None, None), ty: it, span: at });
+        let body = ex(self.nodes, EK::Match(call, self.nodes.all(&arms)), Ty::unit(), at);
+        let bind = self.nodes.keep(Pat { kind: PK::Bind(n, None, None), ty: it, span: at });
         // What it goes over can come from something without a name, which has to last until the end.
-        ex(EK::Match(made, keep_all(vec![Arm { pat: bind, guard: None, body: ex(EK::Loop(id, body), Ty::unit(), at) }])), Ty::unit(), at)
+        ex(self.nodes, EK::Match(made, self.nodes.all(&vec![Arm { pat: bind, guard: None, body: ex(self.nodes, EK::Loop(id, body), Ty::unit(), at) }])), Ty::unit(), at)
     }
     fn option_variants(&self) -> (u32, u32) {
         let find = |n| adt(a_option()).variants.iter().position(|v| v.name.sym == n).unwrap() as u32;
         (find(kw::None_), find(kw::Some_))
     }
     /// `?`: go on with what is good, and return anything else.
-    fn question(&mut self, a: L<Expr>, at: Span) -> E {
+    fn question(&mut self, a: L<Expr>, at: Span) -> E<'a> {
         let x = self.expr(a, Nothing);
         let t = self.known(x.ty);
         let ret = self.known(self.ret);
         let bind = |c: &mut Self, ty: Ty| {
             let n = c.declare(Name { sym: sym("value"), ctx: u32::MAX, span: at }, ty, false);
             c.names.pop();
-            (keep(Pat { kind: PK::Bind(n, None, None), ty, span: at }), ex(EK::Local(n), ty, at))
+            (self.nodes.keep(Pat { kind: PK::Bind(n, None, None), ty, span: at }), ex(self.nodes, EK::Local(n), ty, at))
         };
         let Kind::Adt(d, args) = *t else {
             if !t.has(ERROR) {
                 let t = self.cx.full(t);
                 error(at, format!("`?` needs an `Option` or a `Result`, but this is `{t}`"));
             }
-            return ex(EK::Error, Ty::error(), at);
+            return ex(self.nodes, EK::Error, Ty::error(), at);
         };
         if d == a_option() {
             let u = self.cx.fresh();
@@ -1767,12 +1769,12 @@ impl<'a> Check<'a> {
             self.same(at, of, ret);
             let (no, yes) = self.option_variants();
             let (p, v) = bind(self, args[0]);
-            let out = ex(EK::Return(Some(ex(EK::Adt(d, no, &[], None), ret, at))), Ty::never(), at);
+            let out = ex(self.nodes, EK::Return(Some(ex(self.nodes, EK::Adt(d, no, &[], None), ret, at))), Ty::never(), at);
             let arms = vec![
-                Arm { pat: keep(Pat { kind: PK::Fields(yes, keep_all(vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
-                Arm { pat: keep(Pat { kind: PK::Fields(no, &[]), ty: t, span: at }), guard: None, body: ex(EK::Never(out), args[0], at) },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(yes, self.nodes.all(&vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::Never(out), args[0], at) },
             ];
-            return ex(EK::Match(x, keep_all(arms)), args[0], at);
+            return ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), args[0], at);
         }
         if d == a_result() {
             let (u, e) = (self.cx.fresh(), self.cx.fresh());
@@ -1785,22 +1787,22 @@ impl<'a> Check<'a> {
             let (ok, err) = (find(kw::Ok_), find(kw::Err_));
             let (p, v) = bind(self, args[0]);
             let (q, w) = bind(self, args[1]);
-            let made = ex(EK::Call(ex(EK::Fn(None), mk(Kind::FnDef(from, given)), at), keep_all(vec![w])), e, at);
-            let out = ex(EK::Return(Some(ex(EK::Adt(d, err, keep_all(vec![(0, made)]), None), ret, at))), Ty::never(), at);
+            let made = ex(self.nodes, EK::Call(ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(from, given)), at), self.nodes.all(&vec![w])), e, at);
+            let out = ex(self.nodes, EK::Return(Some(ex(self.nodes, EK::Adt(d, err, self.nodes.all(&vec![(0, made)]), None), ret, at))), Ty::never(), at);
             let arms = vec![
-                Arm { pat: keep(Pat { kind: PK::Fields(ok, keep_all(vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
-                Arm { pat: keep(Pat { kind: PK::Fields(err, keep_all(vec![(0, &*q)])), ty: t, span: at }), guard: None, body: ex(EK::Never(out), args[0], at) },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(ok, self.nodes.all(&vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(err, self.nodes.all(&vec![(0, &*q)])), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::Never(out), args[0], at) },
             ];
-            return ex(EK::Match(x, keep_all(arms)), args[0], at);
+            return ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), args[0], at);
         }
         let t = self.cx.full(t);
         error(at, format!("`?` needs an `Option` or a `Result`, but this is `{t}`"));
-        ex(EK::Error, Ty::error(), at)
+        ex(self.nodes, EK::Error, Ty::error(), at)
     }
 
     // ---- Calls ----
 
-    fn call(&mut self, f: L<Expr>, args: ast::Ls<Expr>, want: Want, at: Span) -> E {
+    fn call(&mut self, f: L<Expr>, args: ast::Ls<Expr>, want: Want, at: Span) -> E<'a> {
         let mut x = self.expr(f, Nothing);
         for _ in 0..10 {
             let t = self.known(x.ty);
@@ -1811,20 +1813,20 @@ impl<'a> Check<'a> {
                         self.risky(at, "an unsafe function");
                     }
                     let xs = self.arguments(params, ret, args, want, at);
-                    let made = ex(EK::Call(x, keep_all(xs)), ret, at);
+                    let made = ex(self.nodes, EK::Call(x, self.nodes.all(&xs)), ret, at);
                     return match (x.kind, *t) {
-                        (EK::Fn(said), Kind::FnDef(f, _)) if as_ctor(f).is_some() => as_said(ex(made.kind, self.known(ret), at), said),
+                        (EK::Fn(said), Kind::FnDef(f, _)) if as_ctor(f).is_some() => as_said(self.nodes, ex(self.nodes, made.kind, self.known(ret), at), said),
                         _ => made,
                     };
                 }
                 Kind::Closure(..) => {
                     let (params, ret) = self.cx.call_sig(t).unwrap();
                     let xs = self.arguments(params, ret, args, want, at);
-                    return ex(EK::CallBy(x, keep_all(xs)), ret, at);
+                    return ex(self.nodes, EK::CallBy(x, self.nodes.all(&xs)), ret, at);
                 }
                 Kind::Error => {
                     args.iter().for_each(|a| { self.expr(a, Nothing); });
-                    return ex(EK::Error, Ty::error(), at);
+                    return ex(self.nodes, EK::Error, Ty::error(), at);
                 }
                 Kind::Param(..) | Kind::Opaque(..) | Kind::Proj(..) | Kind::Dyn(_) | Kind::Infer(_) => {
                     let given = self.cx.fresh();
@@ -1840,7 +1842,7 @@ impl<'a> Check<'a> {
                         if has(t_fn_mut()) && !has(t_fn()) {
                             x = self.changing(x);
                         }
-                        return ex(EK::CallBy(x, keep_all(xs)), ret, at);
+                        return ex(self.nodes, EK::CallBy(x, self.nodes.all(&xs)), ret, at);
                     }
                 }
                 _ => {}
@@ -1852,9 +1854,9 @@ impl<'a> Check<'a> {
         }
         let t = self.cx.full(x.ty);
         error(at, format!("`{t}` can't be called"));
-        ex(EK::Error, Ty::error(), at)
+        ex(self.nodes, EK::Error, Ty::error(), at)
     }
-    fn arguments(&mut self, params: Tys, ret: Ty, args: ast::Ls<Expr>, want: Want, at: Span) -> Vec<E> {
+    fn arguments(&mut self, params: Tys, ret: Ty, args: ast::Ls<Expr>, want: Want, at: Span) -> Vec<E<'a>> {
         if params.len() != args.len() {
             error(at, format!("this takes {} arguments, and not {}", params.len(), args.len()));
             args.iter().for_each(|a| { self.expr(a, Nothing); });
@@ -1902,7 +1904,7 @@ impl<'a> Check<'a> {
                 }
             }
         }
-        let mut out: Vec<Option<E>> = vec![None; args.len()];
+        let mut out: Vec<Option<E<'a>>> = vec![None; args.len()];
         // Closures come last, because the others can say what they are given.
         for closures in [false, true] {
             if closures {
@@ -1929,7 +1931,7 @@ impl<'a> Check<'a> {
         }
         out.into_iter().map(|x| x.unwrap()).collect()
     }
-    fn method(&mut self, x: E, seg: &'static ast::Seg, args: ast::Ls<Expr>, want: Want, at: Span) -> E {
+    fn method(&mut self, x: E<'a>, seg: &'static ast::Seg, args: ast::Ls<Expr>, want: Want, at: Span) -> E<'a> {
         let name = seg.name.sym;
         let mut steps = vec![x];
         while steps.len() < 12 {
@@ -1943,16 +1945,16 @@ impl<'a> Check<'a> {
         if self.cx.unknown(end) {
             error(at, format!("the type before `.{name}` has to be known here"));
             args.iter().for_each(|a| { self.expr(a, Nothing); });
-            return ex(EK::Error, Ty::error(), at);
+            return ex(self.nodes, EK::Error, Ty::error(), at);
         }
-        let mut tries: Vec<(E, Ty, bool)> = steps.iter().map(|s| (*s, self.cx.look(s.ty), false)).collect();
+        let mut tries: Vec<(E<'a>, Ty, bool)> = steps.iter().map(|s| (*s, self.cx.look(s.ty), false)).collect();
         if let Kind::Array(t, _) = *end {
             tries.push((last, t.slice(), true));
         }
         for (place, t, unsize) in tries {
             if t.has(ERROR) {
                 args.iter().for_each(|a| { self.expr(a, Nothing); });
-                return ex(EK::Error, Ty::error(), at);
+                return ex(self.nodes, EK::Error, Ty::error(), at);
             }
             for how in [None, Some(false), Some(true)] {
                 let target = match how {
@@ -1966,19 +1968,19 @@ impl<'a> Check<'a> {
                         // It's lent, and not given away.
                         Kind::Ref(true, u) => {
                             let p = self.changing(place);
-                            ex(EK::Ref(true, ex(EK::Deref(p), u, at)), t, at)
+                            ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Deref(p), u, at)), t, at)
                         }
                         _ => place,
                     },
                     Some(m) => {
                         let p = if m { self.changing(place) } else { place };
-                        let r = ex(EK::Ref(m, p), p.ty.refer(m), at);
-                        if unsize { ex(EK::Unsize(r), t.refer(m), at) } else { r }
+                        let r = ex(self.nodes, EK::Ref(m, p), p.ty.refer(m), at);
+                        if unsize { ex(self.nodes, EK::Unsize(r), t.refer(m), at) } else { r }
                     }
                 };
                 self.visible(func(f).public, name, at);
                 let of = self.own_args(f, &outer, seg);
-                let item = as_said(self.fn_item(f, of, at), self.said_own(f, None, outer.len(), seg));
+                let item = as_said(self.nodes, self.fn_item(f, of, at), self.said_own(f, None, outer.len(), seg));
                 if func(f).ast.is_unsafe {
                     self.risky(at, "an unsafe function");
                 }
@@ -1987,14 +1989,14 @@ impl<'a> Check<'a> {
                 let xs = self.arguments(&params[1..], ret, args, want, at);
                 let mut all = vec![me];
                 all.extend(xs);
-                return ex(EK::Call(item, keep_all(all)), ret, at);
+                return ex(self.nodes, EK::Call(item, self.nodes.all(&all)), ret, at);
             }
         }
         // A field can hold something to call, which needs brackets around it.
         let t = self.cx.full(x.ty);
         error(at, format!("`{t}` has no method `{name}`"));
         args.iter().for_each(|a| { self.expr(a, Nothing); });
-        ex(EK::Error, Ty::error(), at)
+        ex(self.nodes, EK::Error, Ty::error(), at)
     }
     /// A method that takes exactly this as `self`: its function, and what the things around it are generic over.
     fn find_method(&mut self, target: Ty, bare: Ty, name: Sym, at: Span) -> Option<(u32, Vec<Ty>)> {
@@ -2099,14 +2101,14 @@ impl<'a> Check<'a> {
         self.cx.unify(me, target);
         Some((f, args))
     }
-    fn field(&mut self, x: E, name: Name, at: Span) -> E {
+    fn field(&mut self, x: E<'a>, name: Name, at: Span) -> E<'a> {
         let mut place = x;
         for _ in 0..12 {
             let t = self.known(place.ty);
             match *t {
                 Kind::Tuple(l) => {
                     if let Some(i) = name.sym.str().parse::<usize>().ok().filter(|i| *i < l.len()) {
-                        return ex(EK::Field(place, i as u32), l[i], at);
+                        return ex(self.nodes, EK::Field(place, i as u32), l[i], at);
                     }
                 }
                 Kind::Adt(a, args) if adt(a).shape != Shape::Enum => {
@@ -2117,7 +2119,7 @@ impl<'a> Check<'a> {
                                 self.risky(at, "a field of a union");
                             }
                             let ty = self.cx.normal(field_types(a)[0][i].subst(args), at);
-                            return ex(EK::Field(place, i as u32), ty, at);
+                            return ex(self.nodes, EK::Field(place, i as u32), ty, at);
                         }
                     }
                 }
@@ -2132,9 +2134,9 @@ impl<'a> Check<'a> {
         if !t.has(ERROR) {
             error(at, format!("`{t}` has no field `{}` that can be used here", name.sym));
         }
-        ex(EK::Error, Ty::error(), at)
+        ex(self.nodes, EK::Error, Ty::error(), at)
     }
-    fn index(&mut self, a: L<Expr>, i: L<Expr>, at: Span) -> E {
+    fn index(&mut self, a: L<Expr>, i: L<Expr>, at: Span) -> E<'a> {
         let x = self.expr(a, Nothing);
         let y = self.expr(i, Nothing);
         let it = self.known(y.ty);
@@ -2145,18 +2147,18 @@ impl<'a> Check<'a> {
             match *t {
                 Kind::Array(e, _) | Kind::Slice(e) if whole => {
                     self.cx.unify(it, Ty::usize());
-                    return ex(EK::Index(place, y), e, at);
+                    return ex(self.nodes, EK::Index(place, y), e, at);
                 }
                 Kind::Array(e, _) => {
                     // Everything else works on slices.
-                    let r = ex(EK::Unsize(ex(EK::Ref(false, place), t.refer(false), at)), e.slice().refer(false), at);
-                    let s = ex(EK::Deref(r), e.slice(), at);
+                    let r = ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(false, place), t.refer(false), at)), e.slice().refer(false), at);
+                    let s = ex(self.nodes, EK::Deref(r), e.slice(), at);
                     let args = list(&[e.slice(), it]);
                     self.cx.need(Pred::Trait(t_index(), args), at);
                     let out = self.cx.normal(mk(Kind::Proj(t_index(), kw::Output, args)), at);
-                    return ex(EK::IndexBy(false, s, y), out, at);
+                    return ex(self.nodes, EK::IndexBy(false, s, y), out, at);
                 }
-                Kind::Error => return ex(EK::Error, t, at),
+                Kind::Error => return ex(self.nodes, EK::Error, t, at),
                 _ => {
                     let args = list(&[t, it]);
                     let has = self.cx.attempt(|c| c.has(t_index(), args));
@@ -2164,7 +2166,7 @@ impl<'a> Check<'a> {
                         self.cx.need(Pred::Trait(t_index(), args), at);
                         let out = self.cx.normal(mk(Kind::Proj(t_index(), kw::Output, args)), at);
                         self.settle();
-                        return ex(EK::IndexBy(false, place, y), out, at);
+                        return ex(self.nodes, EK::IndexBy(false, place, y), out, at);
                     }
                 }
             }
@@ -2177,7 +2179,7 @@ impl<'a> Check<'a> {
         if !t.has(ERROR) {
             error(at, format!("`{t}` has nothing at a `{it}`"));
         }
-        ex(EK::Error, Ty::error(), at)
+        ex(self.nodes, EK::Error, Ty::error(), at)
     }
     /// The type and variant that a path before `{` or `(` names.
     fn made_of(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static Said>)> {
@@ -2225,13 +2227,13 @@ impl<'a> Check<'a> {
             }
         }
     }
-    fn structure(&mut self, p: L<ast::Path>, fields: ast::Ls<(Name, L<Expr>)>, base: Option<L<Expr>>, want: Want, at: Span) -> E {
+    fn structure(&mut self, p: L<ast::Path>, fields: ast::Ls<(Name, L<Expr>)>, base: Option<L<Expr>>, want: Want, at: Span) -> E<'a> {
         let Some((a, v, args, said)) = self.made_of(p, Space::Types) else {
             if !failed() {
                 error(at, "this isn't something with fields");
             }
             fields.iter().for_each(|f| { self.expr(f.1, Nothing); });
-            return ex(EK::Error, Ty::error(), at);
+            return ex(self.nodes, EK::Error, Ty::error(), at);
         };
         let ty = mk(Kind::Adt(a, args));
         if let Some(w) = want.ty() {
@@ -2243,7 +2245,7 @@ impl<'a> Check<'a> {
             }
         }
         let it = &adt(a).variants[v as usize];
-        let mut out: Vec<(u32, E)> = vec![];
+        let mut out: Vec<(u32, E<'a>)> = vec![];
         for (name, e) in fields {
             let Some(i) = it.fields.iter().position(|f| f.name == name.sym) else {
                 error(name.span, format!("`{}` has no field `{}`", it.name.sym, name.sym));
@@ -2273,9 +2275,9 @@ impl<'a> Check<'a> {
             }
         }
         self.makes(a, args, at);
-        as_said(ex(EK::Adt(a, v, keep_all(out), base), ty, at), said)
+        as_said(self.nodes, ex(self.nodes, EK::Adt(a, v, self.nodes.all(&out), base), ty, at), said)
     }
-    fn closure(&mut self, c: L<ast::Closure>, want: Want, at: Span) -> E {
+    fn closure(&mut self, c: L<ast::Closure>, want: Want, at: Span) -> E<'a> {
         let (mut params, mut ret): (Option<Vec<Ty>>, Option<Ty>) = (None, None);
         if let Some(w) = want.ty() {
             let w = self.cx.look(w);
@@ -2359,7 +2361,7 @@ impl<'a> Check<'a> {
         let of = list(&tys);
         self.cx.closures.push((id, of, ret));
         let body = self.expr(c.body, Is(ret));
-        let body = if self.cx.look(body.ty).is_never() && self.cx.unknown(ret) { ex(EK::Never(body), ret, at) } else { self.coerce(body, ret) };
+        let body = if self.cx.look(body.ty).is_never() && self.cx.unknown(ret) { ex(self.nodes, EK::Never(body), ret, at) } else { self.coerce(body, ret) };
         self.ret = was;
         self.names.truncate(names);
         self.labels = labels;
@@ -2367,17 +2369,17 @@ impl<'a> Check<'a> {
         self.in_closure = around;
         let it = &mut self.closures[n - 1];
         (it.params, it.ret, it.body) = (pats, ret, body);
-        ex(EK::Closure(n as u32 - 1), mk(Kind::Closure(id, self.args)), at)
+        ex(self.nodes, EK::Closure(n as u32 - 1), mk(Kind::Closure(id, self.args)), at)
     }
-    fn format(&mut self, pieces: ast::Ls<ast::Piece>, args: ast::Ls<Expr>, at: Span) -> E {
+    fn format(&mut self, pieces: ast::Ls<ast::Piece>, args: ast::Ls<Expr>, at: Span) -> E<'a> {
         let std = crate_named(kw::std).unwrap();
         let Some((Def::Mod(fmt), _)) = find_in(std, sym("fmt"), Space::Types) else { panic!("no fmt") };
         let Some((Def::Fn(make), _)) = find_in(fmt, sym("argument"), Space::Values) else { panic!("no fmt::argument") };
-        let mut xs: Vec<E> = vec![];
+        let mut xs: Vec<E<'a>> = vec![];
         for a in args {
             let mut x = self.expr(a, Nothing);
             if matches!(*self.known(x.ty), Kind::Str | Kind::Slice(_) | Kind::Dyn(_)) {
-                x = ex(EK::Ref(false, x), x.ty.refer(false), at);
+                x = ex(self.nodes, EK::Ref(false, x), x.ty.refer(false), at);
             }
             xs.push(x);
         }
@@ -2425,7 +2427,7 @@ impl<'a> Check<'a> {
         for (arg, how) in entries {
             let x = xs[arg];
             // An argument is written through a reference to it, and never moved.
-            let r = ex(EK::Ref(false, x), x.ty.refer(false), x.span);
+            let r = ex(self.nodes, EK::Ref(false, x), x.ty.refer(false), x.span);
             let write = if how.str() == "count" {
                 self.same(x.span, x.ty, Ty::usize());
                 let Some((Def::Fn(f), _)) = find_in(fmt, sym("no_format"), Space::Values) else { panic!("no fmt::no_format") };
@@ -2440,22 +2442,22 @@ impl<'a> Check<'a> {
             let item = self.fn_item(make, list(&[x.ty]), at);
             let (params, ret) = self.cx.call_sig(item.ty).unwrap();
             let write = self.coerce(write, params[1]);
-            made.push(ex(EK::Call(item, keep_all(vec![r, write])), ret, at));
+            made.push(ex(self.nodes, EK::Call(item, self.nodes.all(&vec![r, write])), ret, at));
         }
         let one = mk(Kind::Adt(a_arg(), &[]));
         let n = made.len() as u64;
-        let all = ex(EK::Array(keep_all(made)), one.array(n), at);
-        let all = ex(EK::Unsize(ex(EK::Ref(false, all), all.ty.refer(false), at)), one.slice().refer(false), at);
+        let all = ex(self.nodes, EK::Array(self.nodes.all(&made)), one.array(n), at);
+        let all = ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(false, all), all.ty.refer(false), at)), one.slice().refer(false), at);
         let u8s = Ty::int(Int::U8);
         let n = template.len() as u64;
         let t = sym(&template.iter().map(|b| *b as char).collect::<String>());
-        let t = ex(EK::Unsize(ex(EK::Bytes(t), u8s.array(n).refer(false), at)), u8s.slice().refer(false), at);
-        ex(EK::Adt(a_arguments(), 0, keep_all(vec![(0, t), (1, all)]), None), mk(Kind::Adt(a_arguments(), &[])), at)
+        let t = ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Bytes(t), u8s.array(n).refer(false), at)), u8s.slice().refer(false), at);
+        ex(self.nodes, EK::Adt(a_arguments(), 0, self.nodes.all(&vec![(0, t), (1, all)]), None), mk(Kind::Adt(a_arguments(), &[])), at)
     }
 
     // ---- Patterns ----
 
-    fn pattern(&mut self, p: L<ast::Pat>, ty: Ty) -> Pt {
+    fn pattern(&mut self, p: L<ast::Pat>, ty: Ty) -> Pt<'a> {
         let from = self.names.len();
         let p = self.pat(p, ty, None);
         self.once(from);
@@ -2470,9 +2472,9 @@ impl<'a> Check<'a> {
         }
     }
     /// `mode` is how names in it bind: by value, or by reference because the value is behind one.
-    fn pat(&mut self, p: L<ast::Pat>, ty: Ty, mode: Option<bool>) -> Pt {
+    fn pat(&mut self, p: L<ast::Pat>, ty: Ty, mode: Option<bool>) -> Pt<'a> {
         let at = p.span;
-        let make = |kind, ty| -> Pt { keep(Pat { kind, ty, span: at }) };
+        let make = |kind, ty| -> Pt<'a> { self.nodes.keep(Pat { kind, ty, span: at }) };
         // Patterns for what is behind a reference go through it by themselves.
         let looks_through = match p.kind {
             PatKind::Tuple(_) | PatKind::TupleStruct(..) | PatKind::Struct(..) | PatKind::Slice(_) => true,
@@ -2523,10 +2525,10 @@ impl<'a> Check<'a> {
                 // A literal `b"..."` is also a slice.
                 if let (EK::Bytes(s), Kind::Slice(_) | Kind::Array(..)) = (x.kind, self.behind(t)) {
                     let u8s = Ty::int(Int::U8);
-                    let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(EK::Int(c as i128), u8s, at)), ty: u8s, span: at }).collect();
+                    let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(self.nodes, EK::Int(c as i128), u8s, at)), ty: u8s, span: at }).collect::<Vec<_>>();
                     let Kind::Ref(_, inner) = *t else { return make(PK::Wild, ty) };
                     self.same(at, if matches!(*self.cx.look(inner), Kind::Slice(_)) { u8s.slice() } else { u8s.array(s.str().chars().count() as u64) }, inner);
-                    return make(PK::Deref(make(PK::Slice(keep_all(each), None, &[]), inner)), t);
+                    return make(PK::Deref(make(PK::Slice(self.nodes.all(&each), None, &[]), inner)), t);
                 }
                 if let (EK::Str(_), Kind::Str) = (x.kind, *t) {
                     // The text itself is behind the reference that was looked through.
@@ -2544,7 +2546,7 @@ impl<'a> Check<'a> {
                     })
                 };
                 let (x, y) = (end(self, a), end(self, b));
-                let float = |x: E| match x.kind {
+                let float = |x: E<'a>| match x.kind {
                     EK::Float(v) => Some(v),
                     EK::Neg(Ex { kind: EK::Float(v), .. }) => Some(-v),
                     _ => None,
@@ -2661,7 +2663,7 @@ impl<'a> Check<'a> {
                 if !rest && out.len() < it.fields.len() {
                     error(at, "this leaves out fields, which needs `..`");
                 }
-                make(PK::Fields(v, keep_all(out)), ty)
+                make(PK::Fields(v, self.nodes.all(&out)), ty)
             }
             PatKind::Slice(all) => {
                 let t = self.known(ty);
@@ -2688,7 +2690,7 @@ impl<'a> Check<'a> {
                     Some(i) => (&all[..i], &all[i + 1..]),
                     None => (all, &[][..]),
                 };
-                let each = |c: &mut Self, l: &'static [ast::Pat]| keep_all(l.iter().map(|p| *c.pat(p, of, mode)).collect());
+                let each = |c: &mut Self, l: &'static [ast::Pat]| self.nodes.all(&l.iter().map(|p| *c.pat(p, of, mode)).collect::<Vec<_>>());
                 let first = each(self, before);
                 let rest = middle.map(|i| match all[i].kind {
                     PatKind::Bind { by_ref, mutable, name, .. } => {
@@ -2701,7 +2703,7 @@ impl<'a> Check<'a> {
                         };
                         let how = by_ref.or(mode);
                         let n = self.declare(name, how.map_or(whole, |m| whole.refer(m)), mutable);
-                        Some(&*keep(Pat { kind: PK::Bind(n, how, None), ty: whole, span: at }))
+                        Some(&*self.nodes.keep(Pat { kind: PK::Bind(n, how, None), ty: whole, span: at }))
                     }
                     _ => None,
                 });
@@ -2710,7 +2712,7 @@ impl<'a> Check<'a> {
             }
             PatKind::Or(all) => {
                 let from = self.names.len();
-                let mut out: Vec<Pat> = vec![*self.pat(&all[0], ty, mode)];
+                let mut out: Vec<Pat<'a>> = vec![*self.pat(&all[0], ty, mode)];
                 let outer = self.or_names.len();
                 let own = self.names[from..].to_vec();
                 self.or_names.extend(own);
@@ -2730,7 +2732,7 @@ impl<'a> Check<'a> {
                     out.push(*q);
                 }
                 self.or_names.truncate(outer);
-                make(PK::Or(keep_all(out)), ty)
+                make(PK::Or(self.nodes.all(&out)), ty)
             }
         }
     }
@@ -2740,7 +2742,7 @@ impl<'a> Check<'a> {
             k => k,
         }
     }
-    fn pat_def(&mut self, d: Def, ty: Ty, at: Span) -> Pt {
+    fn pat_def(&mut self, d: Def, ty: Ty, at: Span) -> Pt<'a> {
         let kind = match d {
             Def::Ctor(a, v) => {
                 let args = list(&self.cx.fresh_args(adt(a).generics.names.len()));
@@ -2754,9 +2756,9 @@ impl<'a> Check<'a> {
             }
             _ => PK::Wild,
         };
-        keep(Pat { kind, ty, span: at })
+        self.nodes.keep(Pat { kind, ty, span: at })
     }
-    fn pat_list(&mut self, all: ast::Ls<ast::Pat>, rest: Option<usize>, l: Tys, mode: Option<bool>) -> &'static [(u32, Pt)] {
+    fn pat_list(&mut self, all: ast::Ls<ast::Pat>, rest: Option<usize>, l: Tys, mode: Option<bool>) -> &'a [(u32, Pt<'a>)] {
         let mut out = vec![];
         for (i, p) in all.iter().enumerate() {
             let at = match rest {
@@ -2766,7 +2768,7 @@ impl<'a> Check<'a> {
             };
             out.push((at as u32, self.pat(p, l[at], mode)));
         }
-        keep_all(out)
+        self.nodes.all(&out)
     }
 }
 
@@ -2790,8 +2792,8 @@ fn changes(p: Pt) -> bool {
         PK::Bind(_, how, sub) => how == Some(true) || sub.is_some_and(changes),
         PK::Deref(p) => changes(p),
         PK::Fields(_, f) => f.iter().any(|f| changes(f.1)),
-        PK::Slice(a, r, b) => a.iter().chain(b).any(|p| changes(keep(*p))) || r.flatten().is_some_and(changes),
-        PK::Or(all) => all.iter().any(|p| changes(keep(*p))),
+        PK::Slice(a, r, b) => a.iter().chain(b).any(|p| changes(p)) || r.flatten().is_some_and(changes),
+        PK::Or(all) => all.iter().any(|p| changes(p)),
         _ => false,
     }
 }

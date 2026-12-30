@@ -296,6 +296,55 @@ pub fn keep_all<T>(v: Vec<T>) -> &'static [T] {
     if v.is_empty() { &[] } else { Box::leak(v.into_boxed_slice()) }
 }
 
+/// Room for many small things that are all gone at the same time, when this is. Several threads can put something here.
+pub struct Nodes([Mutex<Room>; 32]);
+struct Room {
+    at: usize,
+    end: usize,
+    all: Vec<Box<[u128]>>,
+}
+impl Nodes {
+    pub fn new() -> Nodes {
+        Nodes([const { Mutex::new(Room { at: 0, end: 0, all: vec![] }) }; 32])
+    }
+    /// So many bytes that nobody else has.
+    fn room(&self, n: usize) -> *mut u8 {
+        thread_local! {
+            static MINE: usize = {
+                static NEXT: AtomicUsize = AtomicUsize::new(0);
+                NEXT.fetch_add(1, Relaxed) % 32
+            };
+        }
+        let mut r = self.0[MINE.with(|m| *m)].lock().unwrap();
+        let n = n.div_ceil(16) * 16;
+        if n > r.end - r.at {
+            // Each is twice as large as the one before, up to some size: many of these have only a few things.
+            let size = n.max(1024 << r.all.len().min(7));
+            let mut new: Box<[u128]> = vec![0; size / 16].into_boxed_slice();
+            r.at = new.as_mut_ptr() as usize;
+            r.end = r.at + new.len() * 16;
+            r.all.push(new);
+        }
+        r.at += n;
+        (r.at - n) as *mut u8
+    }
+    pub fn keep<T: Copy>(&self, v: T) -> &T {
+        &self.all(&[v])[0]
+    }
+    pub fn all<T: Copy>(&self, l: &[T]) -> &[T] {
+        const { assert!(align_of::<T>() <= 16) }
+        if l.is_empty() {
+            return &[];
+        }
+        let to = self.room(size_of_val(l)) as *mut T;
+        // SAFETY: this room is only for these, and stays as long as `self`. Nothing that is `Copy` has to be dropped.
+        unsafe {
+            std::ptr::copy_nonoverlapping(l.as_ptr(), to, l.len());
+            std::slice::from_raw_parts(to, l.len())
+        }
+    }
+}
+
 // ---- Names ----
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

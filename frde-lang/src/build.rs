@@ -41,7 +41,7 @@ struct Exit {
     again: Option<Blk>,
 }
 struct Env<'a> {
-    checked: &'a Checked,
+    checked: &'a Checked<'a>,
     captures: Vec<Vec<Capture>>,
     /// Constants keep what they refer to.
     lasting: bool,
@@ -63,7 +63,7 @@ struct Build<'a> {
     /// While the condition of an arm is worked out, what the arm takes is only lent to it.
     lent: Vec<(u32, Place)>,
     /// Values that live as long as the variable that is made from them.
-    extended: Vec<E>,
+    extended: Vec<E<'a>>,
     /// The first of those stay forever, and so do these locals that they were put in.
     staying: usize,
     stay: Vec<Loc>,
@@ -180,7 +180,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     (b, inner)
 }
 /// A constant without a name, such as what `&[1, 2]` refers to.
-fn build_kept(env: &Env, cx: &mut Infer, me: u32, e: E) -> Body {
+fn build_kept<'a>(env: &Env<'a>, cx: &mut Infer, me: u32, e: E<'a>) -> Body {
     let env = Env { checked: env.checked, captures: env.captures.clone(), lasting: true };
     Build::new(&env, cx, me, e.ty).body(&[], &[], 0, e, e.span)
 }
@@ -191,7 +191,7 @@ fn build_kept(env: &Env, cx: &mut Infer, me: u32, e: E) -> Body {
 const OUTER: u32 = 1 << 31;
 
 struct Taker<'a> {
-    c: &'a Checked,
+    c: &'a Checked<'a>,
     cx: &'a mut Infer,
     me: u32,
     inner: &'a [Vec<Capture>],
@@ -212,7 +212,7 @@ fn copyable(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     memo.insert(t, b);
     b
 }
-impl Taker<'_> {
+impl<'a> Taker<'a> {
     fn ours(&self, local: u32) -> bool {
         let mut at = self.c.locals[local as usize].owner;
         // Its own, or of a closure in it.
@@ -230,7 +230,7 @@ impl Taker<'_> {
     }
     /// The place that this is, if it starts at something from outside. What is worked out on the
     /// way to it is looked at too. What is one of several is taken with all of them.
-    fn place(&mut self, e: E) -> Option<(u32, Vec<(Pj, Ty)>, bool)> {
+    fn place(&mut self, e: E<'a>) -> Option<(u32, Vec<(Pj, Ty)>, bool)> {
         match e.kind {
             EK::Local(n) => (!self.ours(n)).then(|| (n, vec![], false)),
             EK::Field(a, i) => {
@@ -256,7 +256,7 @@ impl Taker<'_> {
             _ => None,
         }
     }
-    fn takes(&mut self, e: E, by: By) {
+    fn takes(&mut self, e: E<'a>, by: By) {
         if !is_place(e) {
             return self.value(e);
         }
@@ -294,7 +294,7 @@ impl Taker<'_> {
         };
         self.add(local, path, by, e.span);
     }
-    fn root(&self, mut e: E) -> E {
+    fn root(&self, mut e: E<'a>) -> E<'a> {
         loop {
             match e.kind {
                 EK::Field(a, _) | EK::Index(a, _) | EK::Deref(a) => e = a,
@@ -308,7 +308,7 @@ impl Taker<'_> {
         // What is changed or given away behind a shared reference isn't a use of the closure's own.
         self.out.push(Capture { local, path: keep_all(path), by, ty, used: by, span });
     }
-    fn value(&mut self, e: E) {
+    fn value(&mut self, e: E<'a>) {
         if is_place(e) {
             let by = if self.copy(e.ty) { By::Ref } else { By::Value };
             return self.takes(e, by);
@@ -398,7 +398,7 @@ impl Taker<'_> {
         }
     }
     /// A pattern takes only what it binds, and looks at what it tests.
-    fn matched(&mut self, e: E, pats: &[Pt]) {
+    fn matched(&mut self, e: E<'a>, pats: &[Pt<'a>]) {
         if !is_place(e) {
             return self.value(e);
         }
@@ -410,8 +410,8 @@ impl Taker<'_> {
             self.takes(e, By::Ref);
         }
     }
-    fn pattern(&mut self, e: E, p: Pt) -> bool {
-        let to = |kind, ty| -> E { keep(Ex { kind, ty, span: e.span }) };
+    fn pattern(&mut self, e: E<'a>, p: Pt<'a>) -> bool {
+        let to = |kind, ty| -> E<'a> { self.c.nodes.keep(Ex { kind, ty, span: e.span }) };
         match p.kind {
             PK::Wild => false,
             PK::Bind(_, how, sub) => {
@@ -448,7 +448,7 @@ impl Taker<'_> {
         }
     }
     /// The same, where only the whole can be taken.
-    fn inside(&mut self, e: E, p: Pt) -> bool {
+    fn inside(&mut self, e: E<'a>, p: Pt<'a>) -> bool {
         match p.kind {
             PK::Wild => false,
             PK::Bind(_, how, sub) => {
@@ -611,17 +611,17 @@ pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
 
 /// One way in which an arm can fit, and what still has to be tested for it.
 #[derive(Clone)]
-struct Case {
-    tests: Vec<(Place, Pt)>,
+struct Case<'a> {
+    tests: Vec<(Place, Pt<'a>)>,
     binds: Vec<(u32, Option<bool>, Place, Span)>,
     arm: usize,
 }
 /// What a number can still be.
 type Rest = Vec<(i128, i128)>;
-struct Tree {
+struct Tree<'a> {
     /// Where each arm goes on, if something can get there.
     arms: Vec<Option<Blk>>,
-    guards: Vec<Option<E>>,
+    guards: Vec<Option<E<'a>>>,
     /// Where to go if nothing fits, or else that is a mistake.
     none: Option<Blk>,
     hidden: bool,
@@ -631,12 +631,12 @@ struct Tree {
     /// still be. Those are left out for what isn't a number.
     known: Vec<(Place, bool, Rest)>,
 }
-enum Test {
+enum Test<'a> {
     Variant(u32),
     /// Numbers from and to, of the value itself or of how many there are in it.
     Range(bool, i128, i128),
     /// Equal to a constant that isn't a number.
-    Same(E),
+    Same(E<'a>),
     Float(Option<f64>, Option<f64>, bool),
 }
 
@@ -649,7 +649,7 @@ impl<'a> Build<'a> {
             places: vec![None; env.checked.locals.len()], extended: vec![], staying: 0, stay: vec![], said: vec![], fits: vec![], copies: Map::default(), lent: vec![],
         }
     }
-    fn body(mut self, params: &[Ty], pats: &[Pt], skip: usize, e: E, span: Span) -> Body {
+    fn body(mut self, params: &[Ty], pats: &[Pt<'a>], skip: usize, e: E<'a>, span: Span) -> Body {
         let ret = self.ret_ty;
         self.local(ret, span);
         self.block();
@@ -713,7 +713,7 @@ impl<'a> Build<'a> {
     }
     /// Works something out and keeps it until the end of the statement, or longer if that was found before.
     /// It goes away before what it was made with, which was there first.
-    fn temp(&mut self, e: E, ty: Ty) -> Loc {
+    fn temp(&mut self, e: E<'a>, ty: Ty) -> Loc {
         let l = self.local(ty, e.span);
         self.make(Place::of(l), e);
         let long = self.extended.iter().position(|x| std::ptr::eq(*x, e));
@@ -795,7 +795,7 @@ impl<'a> Build<'a> {
 
     // ---- Places ----
 
-    fn place(&mut self, e: E) -> Place {
+    fn place(&mut self, e: E<'a>) -> Place {
         let p = self.raw_place(e);
         self.found(p)
     }
@@ -832,7 +832,7 @@ impl<'a> Build<'a> {
         }
         out
     }
-    fn raw_place(&mut self, e: E) -> Place {
+    fn raw_place(&mut self, e: E<'a>) -> Place {
         let ty = self.ty(e.ty);
         match e.kind {
             EK::Local(n) => {
@@ -885,14 +885,14 @@ impl<'a> Build<'a> {
         }
     }
     /// An index in a local that nothing changes.
-    fn known_index(&mut self, i: E) -> Loc {
+    fn known_index(&mut self, i: E<'a>) -> Loc {
         let v = self.value(i);
         let l = self.local(Ty::usize(), i.span);
         self.set(Place::of(l), Rv::Use(v), i.span);
         l
     }
     /// A value in a place of its own, for as long as the statement.
-    fn held(&mut self, e: E) -> Place {
+    fn held(&mut self, e: E<'a>) -> Place {
         if is_place(e) {
             return self.place(e);
         }
@@ -900,7 +900,7 @@ impl<'a> Build<'a> {
         Place::of(self.temp(e, ty))
     }
     /// A reference to this, as an argument.
-    fn borrow(&mut self, m: bool, e: E) -> Val {
+    fn borrow(&mut self, m: bool, e: E<'a>) -> Val {
         let ty = self.ty(e.ty);
         let p = self.held(e);
         let l = self.local(ty.refer(m), e.span);
@@ -910,7 +910,7 @@ impl<'a> Build<'a> {
 
     // ---- Values ----
 
-    fn con(&mut self, e: E) -> Option<Con> {
+    fn con(&mut self, e: E<'a>) -> Option<Con> {
         Some(match e.kind {
             EK::Int(v) => Con::int(v),
             EK::Float(v) => Con::Float(v),
@@ -923,7 +923,7 @@ impl<'a> Build<'a> {
             _ => return None,
         })
     }
-    fn value(&mut self, e: E) -> Val {
+    fn value(&mut self, e: E<'a>) -> Val {
         let ty = self.ty(e.ty);
         if let Some(c) = self.con(e) {
             return Val::Con(c, ty);
@@ -938,7 +938,7 @@ impl<'a> Build<'a> {
     }
     /// Several values, in order. What comes later can change what the earlier ones were made
     /// from, or leave before all of them are used.
-    fn values(&mut self, all: &[E]) -> Vec<Val> {
+    fn values(&mut self, all: &[E<'a>]) -> Vec<Val> {
         let mut out = vec![];
         let calm = all.iter().rposition(|e| !simple(e)).unwrap_or(0);
         for (i, e) in all.iter().enumerate() {
@@ -950,7 +950,7 @@ impl<'a> Build<'a> {
         }
         out
     }
-    fn kept(&mut self, v: Val, e: E) -> Val {
+    fn kept(&mut self, v: Val, e: E<'a>) -> Val {
         let (Val::Copy(p) | Val::Move(p)) = v else { return v };
         let ty = self.ty(e.ty);
         let own = p.path.is_empty() && self.vars[p.local as usize].name.is_none() && p.local as usize > 0 && !is_place(e);
@@ -979,7 +979,7 @@ impl<'a> Build<'a> {
         p.path.last().map_or(self.vars[p.local as usize].ty, |l| l.1)
     }
     /// For its effects only.
-    fn run(&mut self, e: E) {
+    fn run(&mut self, e: E<'a>) {
         match e.kind {
             // A place that is only named isn't looked at.
             _ if is_place(e) => {
@@ -995,7 +995,7 @@ impl<'a> Build<'a> {
         }
     }
     /// Works out something and puts it in a place where nothing is yet.
-    fn make(&mut self, to: Place, e: E) {
+    fn make(&mut self, to: Place, e: E<'a>) {
         let at = e.span;
         let ty = self.ty(e.ty);
         if let Some(c) = self.con(e) {
@@ -1155,7 +1155,7 @@ impl<'a> Build<'a> {
                 self.set(to, Rv::Repeat(v, ty), at);
             }
             EK::Adt(a, i, fields, base) => {
-                let es: Vec<E> = fields.iter().map(|f| f.1).collect();
+                let es: Vec<E<'a>> = fields.iter().map(|f| f.1).collect();
                 let v = self.values(&es);
                 let Kind::Adt(_, args) = *ty else { return };
                 if adt(a).shape == Shape::Union {
@@ -1344,7 +1344,7 @@ impl<'a> Build<'a> {
     }
     /// Whether this can be worked out while compiling and stay in the program for good.
     /// Whether there is something in this that can change while others look at it, such as a `Cell`.
-    fn changes(&mut self, e: E) -> bool {
+    fn changes(&mut self, e: E<'a>) -> bool {
         match e.kind {
             EK::Tuple(l) | EK::Array(l) => l.iter().any(|a| self.changes(a)),
             EK::Adt(_, _, l, None) => l.iter().any(|a| self.changes(a.1)),
@@ -1357,7 +1357,7 @@ impl<'a> Build<'a> {
             }
         }
     }
-    fn keeps(&mut self, e: E) -> bool {
+    fn keeps(&mut self, e: E<'a>) -> bool {
         match e.kind {
             EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Param(_) => true,
             EK::Fn(_) => as_ctor_ty(e.ty),
@@ -1389,7 +1389,7 @@ impl<'a> Build<'a> {
         self.places[n as usize] = Some(l);
         l
     }
-    fn scoped(&mut self, all: &[St], last: Option<E>, to: Place, at: Span) {
+    fn scoped(&mut self, all: &[St<'a>], last: Option<E<'a>>, to: Place, at: Span) {
         let (vars, temps) = (self.var_scope, self.temp_scope);
         self.scopes.push(Scope { ends: vec![] });
         self.var_scope = self.scopes.len() - 1;
@@ -1424,7 +1424,7 @@ impl<'a> Build<'a> {
         self.pop();
         (self.var_scope, self.temp_scope) = (vars, temps);
     }
-    fn let_(&mut self, p: Pt, init: Option<E>, els: Option<E>, said: Option<Ty>, span: Span) {
+    fn let_(&mut self, p: Pt<'a>, init: Option<E<'a>>, els: Option<E<'a>>, said: Option<Ty>, span: Span) {
         let Some(e) = init else {
             bound(p, &mut |n, _| {
                 let l = self.declare(n);
@@ -1478,7 +1478,7 @@ impl<'a> Build<'a> {
         }
     }
     /// What `let x = &f();` refers to lasts as long as `x`.
-    fn extend(&mut self, e: E, whole: bool) {
+    fn extend(&mut self, e: E<'a>, whole: bool) {
         if whole {
             self.extend_place(e);
         }
@@ -1502,7 +1502,7 @@ impl<'a> Build<'a> {
             _ => {}
         }
     }
-    fn extend_place(&mut self, mut e: E) {
+    fn extend_place(&mut self, mut e: E<'a>) {
         loop {
             self.extended.push(e);
             match e.kind {
@@ -1514,7 +1514,7 @@ impl<'a> Build<'a> {
 
     // ---- Conditions and patterns ----
 
-    fn cond(&mut self, e: E, yes: Blk, no: Blk) {
+    fn cond(&mut self, e: E<'a>, yes: Blk, no: Blk) {
         match e.kind {
             EK::And(a, b) => {
                 let on = self.block();
@@ -1552,7 +1552,7 @@ impl<'a> Build<'a> {
         }
     }
     /// Binds the names in a pattern. If it doesn't fit, goes there, or it has to fit.
-    fn bind(&mut self, from: Place, p: Pt, none: Option<Blk>) {
+    fn bind(&mut self, from: Place, p: Pt<'a>, none: Option<Blk>) {
         let on = self.block();
         let mut t = Tree { arms: vec![Some(on)], guards: vec![None], none, hidden: false, span: p.span, seen: 0, known: vec![] };
         let mut names = vec![];
@@ -1567,7 +1567,7 @@ impl<'a> Build<'a> {
             self.ends(self.var_scope, l);
         }
     }
-    fn matching(&mut self, to: Place, x: E, arms: &[Arm], at: Span) {
+    fn matching(&mut self, to: Place, x: E<'a>, arms: &[Arm<'a>], at: Span) {
         let from = self.held(x);
         if arms.is_empty() {
             self.end(End::Never);
@@ -1603,7 +1603,7 @@ impl<'a> Build<'a> {
         self.at = on;
     }
     /// Test what is left of the first case, and go on with those that can still fit.
-    fn tree(&mut self, t: &mut Tree, mut cases: Vec<Case>) {
+    fn tree(&mut self, t: &mut Tree<'a>, mut cases: Vec<Case<'a>>) {
         t.seen += 1;
         if t.seen > 60_000 {
             error(t.span, "these patterns are too much to work out");
@@ -1638,7 +1638,7 @@ impl<'a> Build<'a> {
             match cases[i].tests.iter().position(|x| p.starts_with(x.0) && matches!(x.1.kind, PK::Or(_))) {
                 Some(k) => {
                     let c = cases.remove(i);
-                    let more: Vec<Case> = spread(c, k).collect();
+                    let more: Vec<Case<'a>> = spread(c, k).collect();
                     cases.splice(i..i, more);
                 }
                 None => i += 1,
@@ -1690,7 +1690,7 @@ impl<'a> Build<'a> {
                 self.equal(ok, p, e);
                 let (yes, no) = (self.block(), self.block());
                 self.temp_value(Val::Copy(Place::of(ok)), yes, no);
-                let same = |x: &Pt| matches!(x.kind, PK::Is(f) if same_con(e, f));
+                let same = |x: &Pt<'a>| matches!(x.kind, PK::Is(f) if same_con(e, f));
                 self.at = yes;
                 let left = cases.iter().filter_map(|c| {
                     let mut c = c.clone();
@@ -1739,7 +1739,7 @@ impl<'a> Build<'a> {
     }
     /// Numbers, or how many there are of something.
     #[allow(clippy::too_many_arguments)]
-    fn numbers(&mut self, t: &mut Tree, cases: Vec<Case>, p: Place, pat: Pt, len: bool, lo: i128, hi: i128) {
+    fn numbers(&mut self, t: &mut Tree<'a>, cases: Vec<Case<'a>>, p: Place, pat: Pt<'a>, len: bool, lo: i128, hi: i128) {
         let ty = if len { Ty::usize() } else { self.ty(pat.ty) };
         let known = t.known.iter().rposition(|k| k.0 == p && k.1 == len && !k.2.is_empty());
         let rest: Rest = known.map_or_else(|| whole(ty), |k| t.known[k].2.clone());
@@ -1775,7 +1775,7 @@ impl<'a> Build<'a> {
             to.push((in_order(ty, *lo), b));
             yes = b;
             self.at = b;
-            let left: Vec<Case> = cases.iter().filter_map(|c| self.with_range(c, p, *lo, *hi)).collect();
+            let left: Vec<Case<'a>> = cases.iter().filter_map(|c| self.with_range(c, p, *lo, *hi)).collect();
             let inside = cut(&rest, *lo, *hi, true);
             if inside.is_empty() {
                 self.end(End::Never);
@@ -1794,7 +1794,7 @@ impl<'a> Build<'a> {
         if out.is_empty() {
             self.end(End::Never);
         } else {
-            let left: Vec<Case> = cases
+            let left: Vec<Case<'a>> = cases
                 .iter()
                 .filter(|c| {
                     !c.tests.iter().any(|(q, x)| {
@@ -1826,7 +1826,7 @@ impl<'a> Build<'a> {
         self.goto(yes);
     }
     /// It fits. Bind its names, and if it has a condition, go on with the others when that fails.
-    fn fits(&mut self, t: &mut Tree, mut c: Case, others: Vec<Case>) {
+    fn fits(&mut self, t: &mut Tree<'a>, mut c: Case<'a>, others: Vec<Case<'a>>) {
         let guard = t.guards[c.arm];
         c.binds.iter_mut().for_each(|b| b.2 = with_least(t, b.2));
         let lent = self.lent.len();
@@ -1890,7 +1890,7 @@ impl<'a> Build<'a> {
         self.tree(t, others);
     }
     /// Takes apart what always fits, so that only tests are left.
-    fn open(&mut self, c: &mut Case) {
+    fn open(&mut self, c: &mut Case<'a>) {
         let mut i = 0;
         while i < c.tests.len() {
             let (p, pat) = c.tests[i];
@@ -1923,7 +1923,7 @@ impl<'a> Build<'a> {
                         }
                         _ => p,
                     };
-                    let more: Vec<(Place, Pt)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
+                    let more: Vec<(Place, Pt<'a>)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
                     c.tests.splice(i..=i, more);
                 }
                 PK::Slice(a, rest, b) => {
@@ -1944,10 +1944,10 @@ impl<'a> Build<'a> {
             }
         }
     }
-    fn elements(&mut self, p: Place, pat: Pt) -> Vec<(Place, Pt)> {
+    fn elements(&mut self, p: Place, pat: Pt<'a>) -> Vec<(Place, Pt<'a>)> {
         let PK::Slice(a, rest, b) = pat.kind else { return vec![] };
         let (Kind::Slice(e) | Kind::Array(e, _)) = *self.ty(pat.ty) else { return vec![] };
-        let mut out: Vec<(Place, Pt)> = vec![];
+        let mut out: Vec<(Place, Pt<'a>)> = vec![];
         for (i, q) in a.iter().enumerate() {
             out.push((p.to(Pj::Nth(i as u64, 0), e), q));
         }
@@ -1962,7 +1962,7 @@ impl<'a> Build<'a> {
         }
         out
     }
-    fn test(&mut self, p: Pt) -> Test {
+    fn test(&mut self, p: Pt<'a>) -> Test<'a> {
         match p.kind {
             PK::Fields(v, _) => Test::Variant(v),
             PK::Is(e) => match self.number(e) {
@@ -1988,7 +1988,7 @@ impl<'a> Build<'a> {
         }
     }
     /// The number that a constant in a pattern is, if it is one.
-    fn number(&mut self, e: E) -> Option<i128> {
+    fn number(&mut self, e: E<'a>) -> Option<i128> {
         match e.kind {
             EK::Int(v) => Some(v),
             EK::Neg(a) => self.number(a).map(|v| -v),
@@ -2000,7 +2000,7 @@ impl<'a> Build<'a> {
             _ => None,
         }
     }
-    fn with_variant(&mut self, c: &Case, p: Place, a: u32, v: u32) -> Option<Case> {
+    fn with_variant(&mut self, c: &Case<'a>, p: Place, a: u32, v: u32) -> Option<Case<'a>> {
         let mut c = c.clone();
         while let Some(i) = c.tests.iter().position(|x| x.0 == p) {
             let PK::Fields(w, l) = c.tests[i].1.kind else { return None };
@@ -2010,13 +2010,13 @@ impl<'a> Build<'a> {
             let ty = self.ty(c.tests[i].1.ty);
             let _ = a;
             let base = p.to(Pj::Variant(v), ty);
-            let more: Vec<(Place, Pt)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
+            let more: Vec<(Place, Pt<'a>)> = l.iter().map(|(n, q)| ({ let t = self.ty(q.ty); self.found(base.field(*n, t)) }, *q)).collect();
             c.tests.splice(i..=i, more);
         }
         Some(c)
     }
     /// The case when the number is in this range. A test that is sure then is gone.
-    fn with_range(&mut self, c: &Case, p: Place, lo: i128, hi: i128) -> Option<Case> {
+    fn with_range(&mut self, c: &Case<'a>, p: Place, lo: i128, hi: i128) -> Option<Case<'a>> {
         let mut c = c.clone();
         let mut i = 0;
         while i < c.tests.len() {
@@ -2042,7 +2042,7 @@ impl<'a> Build<'a> {
         Some(c)
     }
     /// Whether what is there is the same as a constant.
-    fn equal(&mut self, ok: Loc, p: Place, e: E) {
+    fn equal(&mut self, ok: Loc, p: Place, e: E<'a>) {
         let at = e.span;
         let t = self.place_ty(p);
         let r = |s: &mut Self, p: Place, t: Ty| {
@@ -2084,7 +2084,7 @@ fn with_least(t: &Tree, p: Place) -> Place {
     out
 }
 /// A case for each side of a `|`.
-fn spread(c: Case, at: usize) -> impl Iterator<Item = Case> {
+fn spread<'a>(c: Case<'a>, at: usize) -> impl Iterator<Item = Case<'a>> {
     let (p, pat) = c.tests[at];
     let PK::Or(all) = pat.kind else { unreachable!() };
     all.iter().map(move |q| {
