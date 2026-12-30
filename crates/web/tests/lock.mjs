@@ -7,15 +7,73 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const site = process.argv[2], WORD = "xyzzy-plum-9341";
+// Chrome only asks for a passkey in one tab at a time, so each of these gets a Chrome of its own. Without a name, all of them run.
+const PARTS = ["uses", "twice", "stop", "fail", "lie"], [, me, site, only] = process.argv;
+if (!only) {
+  const run = (part) => new Promise((r) => {
+    const child = spawn(process.execPath, [me, site, part], { stdio: ["ignore", "inherit", "inherit"] });
+    child.on("exit", (code) => r(code === 0));
+  });
+  process.exit((await Promise.all(PARTS.map(run))).every(Boolean) ? 0 : 1);
+}
+const WORD = "xyzzy-plum-9341";
+/** Comes before `worker.js`. Told to, it breaks one of the things that locking does to files: the one after `left` others. */
+const TROUBLE = `{
+  // "stop": the power goes, so nothing works from there on. "fail": only this one doesn't. "lie": it writes something else, and says that it worked.
+  let left = Infinity, how, dead = false;
+  const its = new WeakSet(), said = new BroadcastChannel("trouble"), tell = postMessage;
+  said.onmessage = ({ data }) => {
+    if (data.how) ({ left, how } = data);
+    // As when the machine asks for something.
+    if (data.carry) carry({ id: 1, method: "GET", headers: [], body: "", ...data.carry });
+  };
+  function next(name, f, args) {
+    if (dead) throw new Error("The power is off");
+    if (left-- > 0) return f(...args);
+    left = Infinity;
+    said.postMessage({ hit: name });
+    dead = how === "stop";
+    if (how !== "lie") throw new Error("This " + name + " was made to fail");
+    if (name !== "write") return f(...args);
+    const other = args[0].slice();
+    other[other.length >> 1] ^= 1;
+    return f(other, ...args.slice(1));
+  }
+  const wrap = (type, name, counts) => {
+    const real = type.prototype[name];
+    type.prototype[name] = function (...args) {
+      const f = (...args) => real.apply(this, args);
+      if (counts(this)) return next(name, f, args);
+      if (dead) throw new Error("The power is off");
+      return f(...args);
+    };
+  };
+  const open = FileSystemFileHandle.prototype.createSyncAccessHandle;
+  FileSystemFileHandle.prototype.createSyncAccessHandle = async function () {
+    const armed = left < Infinity, one = await (armed ? next("open", () => open.call(this), []) : open.call(this));
+    if (armed) its.add(one);
+    return one;
+  };
+  for (const name of ["write", "truncate", "flush", "close"]) wrap(FileSystemSyncAccessHandle, name, (one) => its.has(one));
+  wrap(FileSystemDirectoryHandle, "removeEntry", () => left < Infinity);
+  // It's over once the person hears how it went.
+  self.postMessage = (what, ...more) => {
+    if (what?.lockUp) left = Infinity;
+    tell.call(self, what, ...more);
+  };
+}
+`;
 const TYPES = { html: "text/html", js: "text/javascript", bin: "application/wasm" };
-const server = http.createServer((q, a) => {
+const serve = (q, a) => {
   const { pathname } = new URL(q.url, "http://localhost"), file = path.join(site, path.basename(pathname === "/os" ? "index.html" : pathname));
+  // What a browser may keep. A long answer, so that it gets a file of its own.
+  if (pathname.startsWith("/keep/")) return a.setHeader("Cache-Control", "private, max-age=9999"), a.end(`${pathname.slice(6)} `.repeat(3000));
   if (pathname === "/blank") return a.setHeader("Content-Type", "text/html"), a.end("<p>blank</p>");
   if (q.method !== "GET" || !fs.existsSync(file) || pathname === "/") return (a.statusCode = 404), a.end();
   a.setHeader("Content-Type", TYPES[path.extname(file).slice(1)]);
-  a.end(fs.readFileSync(file));
-});
+  a.end(pathname === "/os/worker.js" ? TROUBLE + fs.readFileSync(file, "utf8") : fs.readFileSync(file));
+};
+const server = http.createServer(serve);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const HERE = `http://localhost:${server.address().port}`;
 
@@ -152,6 +210,7 @@ const asks = `off() === "This machine is locked."`;
 
 setTimeout(() => over(`Chrome wasn't done after 4 minutes. It waited for ${awaited}`), 240_000).unref();
 
+if (only === "uses") {
 part = "locking";
 const a = await Tab.open("/os");
 await a.ready();
@@ -169,16 +228,32 @@ await a.lock();
 await has(a, LOCKED);
 await a.writes("later.txt", `${WORD}-later`);
 await has(a, LOCKED);
+// The browser writes down what a tab was called.
+await a.until(`!document.title.includes("later.txt")`);
 await a.run(`type("/lock")`);
 await a.until(`sheet().startsWith("This machine is locked")`);
 await a.press("Close");
+
+part = "what the browser keeps besides the disk";
+const kept = (word) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).some((f) => {
+  try {
+    return fs.readFileSync(path.join(f.parentPath, f.name)).includes(`${word} ${word}`);
+  } catch { return false; } // It's gone already.
+});
+await a.run(`(window.trouble = new BroadcastChannel("trouble"), trouble.postMessage({ carry: { url: "/keep/locked-9341" } }), 0)`);
+await pause(300);
+// The browser's own request shows that this finds what is kept, and that it had the time.
+await a.run(`await fetch("/keep/plain-9341").then((r) => r.text()), 0`);
+for (let i = 0; !kept("plain-9341"); i++, await pause(100)) if (i > 100) await fail("the browser kept nothing at all");
+if (kept("locked-9341")) await fail("the browser kept what a locked machine asked for");
 
 part = "another tab, which gets the key from the first one";
 const b = await Tab.open("/os");
 await b.ready();
 await b.shows("note.txt", WORD);
 await a.go("/blank");
-await b.writes("third.txt", `${WORD}-third`);
+// Until it notices that the machine is gone, what is typed can get lost. It says so, and then someone types it again.
+await b.until(`(type("/write third.txt ${WORD}-third"), await new Promise((r) => setTimeout(r, 500)), type("/show third.txt"), await new Promise((r) => setTimeout(r, 500)), shown().includes("${WORD}-third"))`);
 await b.go("/blank");
 await has(b, LOCKED);
 
@@ -203,7 +278,7 @@ part = "a damaged disk";
 await a.go("/blank");
 await has(a, LOCKED);
 // All that was written to the first of the two mirrors, but for its layout. The log has the other one.
-await spoil(a, "frde_os.sealed", `(b) => { for (let i = 66 * 4136 + 99; i < b.length / 2; i += 4136) if (b[i]) b[i] ^= 1; return b; }`);
+await spoil(a, "frde_os.sealed", `(b) => { for (let i = 66 * 4608 + 99; i < b.length / 2; i += 4608) if (b[i]) b[i] ^= 1; return b; }`);
 await a.go("/os");
 await a.until(asks);
 await a.press("Unlock");
@@ -221,6 +296,14 @@ await a.press("Unlock");
 await a.ready();
 await has(a, LOCKED);
 await a.shows("note.txt", WORD);
+
+part = "a key that someone emptied";
+await a.go("/blank");
+await spoil(a, "frde_os.lock", `(b) => { const all = JSON.parse(new TextDecoder().decode(b)); all.key.fill(0); return JSON.stringify(all); }`);
+await a.go("/os");
+await a.until(asks);
+await a.press("Unlock");
+await a.until(`off() === "This passkey doesn't open the lock."`);
 
 part = "a lock that is damaged";
 await a.go("/blank");
@@ -244,6 +327,32 @@ await a.ready();
 await a.shows("note.txt", WORD);
 await has(a, OPEN);
 
+part = "a passkey that isn't the same each time";
+// As some browsers do: it says nothing while it's made, and then something else each time.
+await a.run(`(() => {
+  const real = PublicKeyCredential.prototype.getClientExtensionResults;
+  window.odd = 1;
+  PublicKeyCredential.prototype.getClientExtensionResults = function () {
+    const said = real.call(this);
+    if (this.response.attestationObject) return { prf: { enabled: true } };
+    const first = new Uint8Array(said.prf.results.first).slice();
+    first[0] ^= window.odd++;
+    return { prf: { results: { first: first.buffer } } };
+  };
+})()`);
+await a.run(`type("/lock")`);
+await a.press("Make a passkey");
+await a.press("Use it and lock");
+await a.until(`sheet().startsWith("And once more")`);
+await a.press("Use it and lock");
+await a.until(`sheet().includes("isn't the same each time")`);
+await a.press("Cancel");
+await has(a, OPEN);
+await a.go("/blank");
+await a.go("/os");
+await a.ready();
+await a.shows("note.txt", WORD);
+
 part = "locking from a tab without the machine";
 const c = await Tab.open("/os");
 await c.ready();
@@ -259,4 +368,88 @@ await c.until(asks);
 await c.press("Unlock");
 await c.ready();
 await c.shows("last.txt", `${WORD}-last`);
+}
+
+/** A new machine at this address, with a file in it. */
+async function fresh(t) {
+  await t.go("/blank");
+  await t.until(`await (async () => {
+    const folder = await navigator.storage.getDirectory();
+    try {
+      for await (const name of folder.keys()) await folder.removeEntry(name);
+      return true;
+    } catch { return false; }
+  })()`);
+  await t.go("/os");
+  await t.ready();
+  await t.writes("note.txt", WORD);
+  await t.run(`(window.hit = "", window.trouble = new BroadcastChannel("trouble"), trouble.onmessage = ({ data }) => window.hit ||= data.hit, 0)`);
+}
+/** Whatever happened, the machine is whole after a start. Returns whether it's locked. */
+async function whole(t, names, what) {
+  await t.go("/blank");
+  await t.go("/os");
+  await t.until(`${asks} || !off() && shown().length > 20`);
+  const locked = await t.run(asks);
+  if (locked) await t.press("Unlock");
+  await t.ready();
+  for (const name of names) await t.shows(name, WORD);
+  await has(t, locked ? LOCKED : OPEN);
+  if (!locked) await t.until(`document.title.includes(${JSON.stringify(names.at(-1))})`);
+  return locked;
+}
+/** Locks a machine while one step after another goes wrong in this way, until locking has no more steps. */
+async function each(how) {
+  const t = await Tab.open("/blank");
+  await t.device();
+  let steps = 0, locked = 0;
+  for (let n = 0; ; n++) {
+    const what = `${how} at step ${n}`;
+    await fresh(t);
+    await t.run(`type("/lock")`);
+    await t.press("Make a passkey");
+    await t.until(`sheet().startsWith("Now use it once")`);
+    await t.run(`(trouble.postMessage({ left: ${n}, how: "${how}" }), 0)`);
+    await t.press("Use it and lock");
+    const ends = `/^(This machine is locked|It isn't locked)/.test(sheet())`;
+    await t.until(how === "stop" ? `hit || ${ends}` : ends);
+    const hit = await t.run(`hit`), says = await t.run(`sheet().startsWith("This machine is locked")`), names = ["note.txt"];
+    if (how !== "stop") {
+      await t.press("Close");
+      await t.writes("more.txt", WORD);
+      names.push("more.txt");
+      if (hit === "write" && says) await fail(`${what}: it says that it's locked`);
+    }
+    const is = await whole(t, names, what);
+    if (how !== "stop" && is !== says) await fail(`${what}: it says that it's ${says ? "" : "not "}locked, and it's the other way around`);
+    locked += is;
+    if (!hit) break;
+    steps++;
+  }
+  // It has to have come at least before the lock counted, and after.
+  if (steps < 9 || how !== "lie" && (locked < 3 || steps - locked < 6)) await fail(`only ${steps} steps went wrong, and ${locked} machines were locked`);
+  console.log(`${how}: ${steps} steps, and ${locked} times the machine was locked anyway`);
+}
+/** Two tabs that lock at the same time, as the worker hears it. One of them does it, and the other one hears that. */
+async function twice() {
+  const t = await Tab.open("/blank");
+  for (const gap of [0, 1, 3, 5, 8, 20]) {
+    await fresh(t);
+    const said = await t.run(`await new Promise((r) => {
+      const channel = new BroadcastChannel("frde_os " + document.scripts[document.scripts.length - 1].textContent.match(/BUILD = "([^"]+)"/)[1]), all = [], tab = new BroadcastChannel("other");
+      channel.onmessage = ({ data }) => data.lockUp && all.push(data.lockUp) === 2 && r(JSON.stringify(all.map(({ n, done, already }) => [n, !!done, !!already])));
+      const lock = (n) => channel.postMessage({ lock: { n, id: [n], salt: new Uint8Array(32).fill(n), secret: new Uint8Array(32).fill(n) } });
+      lock(1);
+      if (${gap}) setTimeout(lock, ${gap}, 2); else lock(2);
+    })`);
+    if (said !== "[[1,true,false],[2,false,true]]") await fail(`two at once, ${gap} ms apart: ${said}`);
+    await has(t, LOCKED);
+    const { id, key } = JSON.parse(await t.run(`await (async () => (await (await (await navigator.storage.getDirectory()).getFileHandle("frde_os.lock")).getFile()).text())()`));
+    if (id[0] !== 1 || key.length !== 4608) await fail(`two at once, ${gap} ms apart: the lock isn't that of the first`);
+  }
+}
+if (only !== "uses") {
+  part = only;
+  await (only === "twice" ? twice() : each(only));
+}
 over();

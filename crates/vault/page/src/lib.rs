@@ -33,6 +33,18 @@ pub extern "C" fn seal(place: u32, many: usize) {
         true
     });
 }
+/// The same for the first record, which begins with a key.
+#[no_mangle]
+pub extern "C" fn seal_key() {
+    each(0, 1, |key, _, r| {
+        disk::seal_key(key, r);
+        true
+    });
+}
+#[no_mangle]
+pub extern "C" fn open_key() -> bool {
+    each(0, 1, |key, _, r| disk::open_key(key, r)) == 1
+}
 /// Opens them, and says how many were what was sealed there.
 #[no_mangle]
 pub extern "C" fn open(place: u32, many: usize) -> usize {

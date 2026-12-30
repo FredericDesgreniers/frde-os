@@ -404,7 +404,9 @@ async function carry({ id, method, url, headers, body, onlyHere }) {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
     const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";
     const signal = AbortSignal.timeout(100_000);
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal });
+    // What the browser keeps is readable for who has its files, so it keeps nothing that is private, or that a locked machine asked for.
+    const cache = key || redirect === "error" ? "no-store" : "default";
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal, cache });
     const type = r.headers.get("content-type") ?? "";
     const parts = [], reader = r.body?.getReader();
     for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {
@@ -421,17 +423,36 @@ async function carry({ id, method, url, headers, body, onlyHere }) {
 // The lock. A machine that has one is only readable with its key, which is on the disk too, but only behind a secret that
 // the person's passkey makes. The tabs give each other the key, so it's asked for once, until the last one closes.
 // What opens and seals is `crates/vault/src/disk.rs`.
-const BLOCK = 4096, NONCE = 24, RECORD = NONCE + BLOCK + 16, MANY = 64;
-/** Where the key itself is sealed for: no disk is this large, so it can't be taken for a block of one. */
-const KEYS = 0xffff0000;
+const BLOCK = 4096, NONCE = 24, RECORD = 4608, MANY = 64;
 let vault, key, learn;
-const learned = new Promise((r) => (learn = (k) => r(key ??= k)));
+const learned = new Promise((r) => (learn = (k) => {
+  // The page then leaves nothing about the machine with the browser either.
+  if (!key) postMessage({ secured: true });
+  r(key ??= k);
+  // Now, because the connection can be gone by the time that the disk comes here.
+  load().catch(() => {});
+}));
 
 /** Its functions, and the memory that they work in. */
 const load = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v=VERSION")).then(({ instance: { exports } }) => {
-  const { memory, seal, open } = exports;
+  const { memory, seal, open, seal_key, open_key } = exports;
   const secret = new Uint8Array(memory.buffer, exports.key(), 32), records = new Uint8Array(memory.buffer, exports.records(), MANY * RECORD);
   return {
+    /** A record with `inside` in it, a key of 32 bytes, that only `key` opens. */
+    sealKey(key, inside) {
+      const r = records.subarray(0, RECORD).fill(0);
+      secret.set(key);
+      crypto.getRandomValues(r.subarray(0, NONCE));
+      r.set(inside, NONCE);
+      seal_key();
+      return r.slice();
+    },
+    /** The key in there, or nothing. */
+    openKey(key, record) {
+      records.set(record);
+      secret.set(key);
+      return open_key() ? records.slice(NONCE, NONCE + 32) : undefined;
+    },
     /** Seals what is in `from`, so many bytes that it's whole blocks. It's valid until the next call. */
     seal(key, place, from) {
       const n = from.length / BLOCK;
@@ -541,13 +562,13 @@ async function unlocked() {
   others.postMessage({ wants: "key" });
   // Another tab usually has it, and then nobody has to be asked.
   const asks = setTimeout(() => postMessage({ locked: lock ? { id: lock.id, salt: lock.salt } : {} }), 200);
-  if (lock) load().catch(() => {});
   tries = async (secret) => {
-    const found = new Uint8Array(BLOCK), say = (wrong) => postMessage({ locked: { id: lock.id, salt: lock.salt, wrong } });
+    const say = (wrong) => postMessage({ locked: { id: lock.id, salt: lock.salt, wrong } });
     const safe = await load().catch(() => {});
     if (!safe) return say("What opens the lock couldn't be loaded. Check your connection and try again.");
-    if (!safe.open(secret, KEYS, found, (r) => r.set(lock.key))) return say("This passkey doesn't open the lock.");
-    learn(found.slice(0, 32));
+    const found = safe.openKey(secret, lock.key);
+    if (!found) return say("This passkey doesn't open the lock.");
+    learn(found);
     others.postMessage({ key });
   };
   await learned;
@@ -562,7 +583,7 @@ let tries = async (_) => {};
  * makes that one count, and only then the readable one goes. Whenever this is stopped, the machine is whole in one of the two.
  */
 async function lockUp({ id, salt, secret }) {
-  if (key) throw new Error("It has a lock already");
+  if (key) return { already: true };
   const plain = file, folder = await navigator.storage.getDirectory(), safe = await load();
   if (!plain) throw new Error("There is no disk to lock");
   const opened = [];
@@ -592,46 +613,48 @@ async function lockUp({ id, salt, secret }) {
       to.read(back.subarray(0, n), { at });
       if (!same(from, back, n)) throw new Error("The copy isn't the same");
     });
-    const inside = new Uint8Array(BLOCK);
-    inside.set(fresh);
-    const old = size === BYTES, text = JSON.stringify({ id, salt: [...salt], key: [...safe.seal(secret, KEYS, inside)], old });
+    const old = size === BYTES, text = JSON.stringify({ id, salt: [...salt], key: [...safe.sealKey(secret, fresh)], old });
     const words = new TextEncoder().encode(text);
     if (note.write(words, { at: 0 }) !== words.length) throw new Error("The lock can't be written");
     note.flush();
+    const there = new Uint8Array(words.length);
+    note.read(there, { at: 0 });
+    if (!safe.openKey(secret, JSON.parse(new TextDecoder().decode(there)).key)?.every((b, i) => b === fresh[i])) throw new Error("The lock doesn't open");
     // It counts from here.
     file = to;
     learn(fresh);
-    note.close();
   } catch (e) {
+    // If a lock stayed, the next start would believe it, and this machine goes on without it. The empty files go at the next start.
+    // Never by their names: they can be those of someone else by then.
     try {
-      // If a lock stayed, the next start would believe it, and this machine goes on without it.
-      opened[1]?.truncate(0);
-      opened[1]?.flush();
-      opened.forEach((h) => h.close());
-      for (const name of [LOCK, SEALED]) await gone(folder, name);
+      const [handle, note] = opened;
+      note?.truncate(0);
+      note?.flush();
+      handle?.truncate(0);
     } catch (e) {
       console.error(e);
       off({ crashed: true });
     }
+    opened.forEach((h) => works(() => h.close()));
     throw e;
   }
   others.postMessage({ key });
   // If this fails, it's done at the next start.
   try {
-    plain.truncate(0);
-    plain.flush();
+    opened[1].close();
     plain.close();
     for (const name of [FILE, OLD]) await gone(folder, name);
   } catch (e) {
     console.error(e);
   }
+  return { done: true };
 }
-/** Only the tab with the disk can lock it. The person can be in any other. */
-async function locks(lock) {
-  const said = await lockUp(lock).then(() => ({ done: true }), (e) => (console.error(e), { done: false, why: e.message }));
-  postMessage({ lockUp: said });
-  others.postMessage({ lockUp: said });
-}
+/** Only the tab with the disk can lock it. The person can be in any other, and even in two at once, so one goes after the other. */
+let locking = Promise.resolve();
+const locks = (lock) => locking = locking.then(async () => {
+  const said = await lockUp(lock).catch((e) => (console.error(e), {}));
+  for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
+});
 
 /** The disk, or nothing if the browser has none for us. After a power cut it can take a moment to be free again. */
 async function disk() {

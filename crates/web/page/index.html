@@ -225,6 +225,7 @@ function wear(theme) {
 let plain = false;
 
 async function start(why = "") {
+  secured = false;
   isOff = false;
   say(why || "Starting…", !why);
   opens.hidden = on.hidden = over.hidden = true;
@@ -240,6 +241,9 @@ async function start(why = "") {
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {
+      send({ size: size() });
+      send({ online: navigator.onLine });
+      send({ seen: !document.hidden });
       send({ sharp: sharp() });
       send({ covered });
       calm();
@@ -247,7 +251,10 @@ async function start(why = "") {
       signIn();
     } else if (data.shown) off.hidden = true;
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
-    else if (data.locked) locked(data.locked);
+    else if (data.secured) {
+      secured = true;
+      document.title = SITE;
+    } else if (data.locked) locked(data.locked);
     else if (data.unlocked) {
       forget();
       opens.hidden = over.hidden = true;
@@ -390,6 +397,8 @@ const some = (n) => crypto.getRandomValues(new Uint8Array(n));
 /** What is being asked for a passkey. It ends when it's no longer what the person sees. */
 let asking = new AbortController();
 const forget = () => asking.abort();
+/** Whether the machine has a lock. */
+let secured = false;
 /** Asks for a passkey, and returns nothing if the person did something else in the meantime. */
 async function ask(how) {
   forget();
@@ -435,6 +444,7 @@ function step(head, text, label, act) {
   go.onclick = act;
 }
 function askLock(has) {
+  attempt = undefined;
   if (has) step("This machine is locked", "Its disk can only be read with your passkey. The next time you open this page, it asks for that.");
   else if (!isSecureContext || !window.PublicKeyCredential) step("Lock this machine", "This browser has no passkeys, so it can't lock the machine.");
   else step("Lock this machine", "Everything on it gets encrypted in this browser. After that it only opens with your passkey: Face ID, Touch ID or a security key. Without the passkey nobody can open it, and we can't either. All you can do then is start over.", "Make a passkey", make);
@@ -456,24 +466,29 @@ async function make() {
   const made = { id: new Uint8Array(got.found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
   step("Now use it once", "Your passkey is made. Before anything is locked, use it to show that it opens the lock.", "Use it and lock", () => use(made));
 }
-/** Some browsers had passkeys that made another secret the next time. So one only counts once it was used, and before anything is encrypted. */
+/** Some browsers had passkeys that made another secret the next time. So it has to make the same one twice, and before anything is encrypted. */
 async function use(made) {
   go.disabled = true;
   const got = await ask((signal) => secretOf(made, signal));
   if (!got) return;
   if (got.failed) return go.disabled = false, wrong.textContent = "That didn't work, and nothing was locked. Try again.";
-  if (made.first && !same(made.first, got.found)) return wrong.textContent = "This passkey isn't the same each time, so it could lock you out. Nothing was locked. Try another one.";
+  // Many only make one once they are used.
+  if (!made.first) return step("And once more", "Your passkey has to do the same each time, or it would lock you out.", "Use it and lock", () => use({ ...made, first: got.found }));
+  if (!same(made.first, got.found)) return wrong.textContent = "This passkey isn't the same each time, so it could lock you out. Nothing was locked. Try another one.";
   about.textContent = "Locking…";
   close.disabled = true;
-  worker?.postMessage({ lock: { id: [...made.id], salt: made.salt, secret: got.found } });
+  attempt = crypto.randomUUID();
+  worker?.postMessage({ lock: { n: attempt, id: [...made.id], salt: made.salt, secret: got.found } });
   // The tab with the machine can be gone.
-  late = setTimeout(lockedUp, 30_000, { slow: true });
+  late = setTimeout(lockedUp, 30_000, { n: attempt, slow: true });
 }
-let late;
-function lockedUp({ done = false, slow = false }) {
+let late, attempt;
+function lockedUp({ n, done = false, already = false, slow = false }) {
+  if (n !== attempt) return;
   clearTimeout(late);
-  if (!lock.open || !close.disabled) return;
+  if (!lock.open) return;
   if (done) step("This machine is locked", "The next time you open this page, it asks for your passkey. Don't delete that, because nothing else opens the machine.");
+  else if (already) step("It was locked already", "Another tab did that with another passkey, and only that one opens the machine. The one that you made here opens nothing, so you can remove it.");
   else if (slow) step("Is it locked?", "The tab with the machine doesn't answer. Load this page again to see whether it's locked.");
   else step("It isn't locked", "The disk couldn't be locked. Everything is as it was. The browser may have too little room, or no disk for this page at all, as in a private window.");
 }
@@ -632,7 +647,8 @@ function describe(all) {
   titled = title;
   const fresh = all.filter(([role]) => role === "news").map(([, text]) => text);
   all = all.filter(([role]) => role !== "news");
-  document.title = `${title} – ${SITE}`;
+  // The browser writes it down in its history.
+  document.title = secured ? SITE : `${title} – ${SITE}`;
   const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
   // The machine knows what is still the same: that has the same key, or still has the focus there.
   // Anything else is another one, or someone would press what they never heard.
