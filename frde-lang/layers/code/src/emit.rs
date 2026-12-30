@@ -1,5 +1,7 @@
 //! Writes the instructions for a function, once it's known where every value is.
-use crate::{asm::*, globals::*, ir::*, layout::T, regs::*, ty::Abi, util::*};
+use crate::{asm::*, outer, regs::*};
+use frde_base::*;
+use frde_ir::*;
 
 /// A function as bytes, with what has to be filled in when everything has its place.
 pub struct Code {
@@ -74,11 +76,11 @@ fn straighten(f: &mut Func, p: &mut Plan) {
 }
 
 pub fn emit(mut f: Func, me: Gid) -> Code {
-    crate::opt::four(&mut f);
+    frde_fast::four(&mut f);
     let mut p = plan(&mut f);
     #[cfg(feature = "sound")]
     if let Err(e) = crate::placed::check(&f, &p) {
-        panic!("{}: {e}\n{f}", name(me));
+        panic!("{}: {e}\n{f}", called(me));
     }
     straighten(&mut f, &mut p);
     let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (FREE >> r & 1 == 0 || f.abi == Abi::Efi && FREE_EFI >> r & 1 == 0)).collect();
@@ -107,7 +109,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     frame = ((frame + pushed + 15) & !15) - pushed;
     let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, unit, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false };
     e.a.labels = vec![0; f.blocks.len()];
-    if crate::marks::ON.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::MARKS.load(std::sync::atomic::Ordering::Relaxed) {
         // One byte is set to 1. That changes no register and no flag, so all that follows stays as it is.
         e.a.code.extend([0xc6, 5, 0, 0, 0, 0, 1]);
         e.a.needs.push((2, Need::Mark));
@@ -349,7 +351,7 @@ impl Emit<'_> {
     }
     /// A number that is kept with the program.
     fn pool(&mut self, n: i64, size: u64) -> M {
-        let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
+        let g = (outer().expect("someone keeps the constants").data)(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
         M { base: Base::G(g), index: None, off: 0 }
     }
     /// An address, where `s` can be used to work it out.
@@ -1193,7 +1195,7 @@ impl Emit<'_> {
     }
     /// The same number over and over, in 16 bytes.
     fn sixteen(&mut self, n: i64, size: u64) -> M {
-        let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
+        let g = (outer().expect("someone keeps the constants").data)(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
         M { base: Base::G(g), index: None, off: 0 }
     }
     fn un(&mut self, v: V, u: Un, x: V) {
@@ -1509,7 +1511,7 @@ impl Emit<'_> {
             let m = self.spill(self.p.spills + k as u32);
             if *r >= X { self.a.sse_mem(0x11, 8, *r, m) } else { self.a.store(8, m, *r) }
         }
-        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if crate::marks::panics(g)));
+        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if outer().is_some_and(|o| (o.panics)(g))));
         // First what goes on the stack, while everything is still where it was.
         for (k, (a, l)) in c.args.iter().zip(&places).enumerate() {
             if let Loc::S(s) = l {

@@ -1,5 +1,7 @@
 //! Decides where every value is while the program runs: in which register, or on the stack.
-use crate::{asm::*, ir::*, util::*};
+use crate::asm::*;
+use frde_base::*;
+use frde_ir::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Loc {

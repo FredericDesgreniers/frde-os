@@ -4,10 +4,9 @@
 //! What a function leads to is in its number: all data, however far away, and other functions by a name that only one
 //! thing in a program has. So where all functions that a test enters have the same numbers, it does the same.
 use crate::{asm::*, defs::*, emit::Code, globals::{get, Global}, ir::Gid, layout::layout, link::Piece, mono::Inst, util::*, whole};
-use std::sync::{atomic::AtomicBool, OnceLock};
+use std::sync::OnceLock;
 
-/// Whether every function says that it's entered.
-pub static ON: AtomicBool = AtomicBool::new(false);
+pub use frde_code::MARKS as ON;
 /// Where the marks are: one byte for each function, in pages that nothing else is in.
 pub const HERE: u64 = 0x1000_0000;
 /// The list of all tests, which is another one with every new test. Each has only to do with itself.

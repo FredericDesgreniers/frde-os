@@ -7,14 +7,12 @@
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `keep` looks over.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
-mod asm;
 mod ast;
 mod build;
 mod check;
 mod contract;
 mod globals;
 mod defs;
-mod emit;
 mod fits;
 mod infer;
 mod json_derive;
@@ -31,9 +29,6 @@ mod mono;
 mod own;
 mod own_fns;
 mod parse;
-#[cfg(feature = "sound")]
-mod placed;
-mod regs;
 mod run;
 mod said;
 mod tables;
@@ -41,7 +36,7 @@ mod tree;
 pub mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
-use {frde_base as util, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
+use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use util::*;
 
@@ -272,6 +267,8 @@ fn wrong(why: &str) {
 fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
+    let foreign = |g| matches!(globals::get(g), globals::Global::Foreign(_));
+    let _ = frde_code::OUTER.set(frde_code::Outer { foreign, panics: marks::panics, data: globals::data });
     let _ = ir::NAMES.set(globals::name);
     let _ = ty::NAMES.set(defs::called);
     let _ = ty::ENDLESS.set(defs::endless);
