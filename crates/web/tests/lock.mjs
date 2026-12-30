@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 
 // Chrome only asks for a passkey in one tab at a time, so each of these gets a Chrome of its own. Without a name, all of them run.
-const PARTS = ["uses", "twice", "moves", "stop", "fail", "lie"], [, me, site, only] = process.argv;
+const PARTS = ["uses", "asks_first", "twice", "moves", "stop", "fail", "lie"], [, me, site, only] = process.argv;
 if (!only) {
   const run = (part) => new Promise((r) => {
     const child = spawn(process.execPath, [me, site, part], { stdio: ["ignore", "inherit", "inherit"] });
@@ -185,6 +185,14 @@ class Tab {
     await this.press("Use it and lock");
     await this.until(`sheet().includes("The next time you open this page")`);
     await this.press("Close");
+  }
+  async answers(label) {
+    await this.until(`shown().includes("Want to lock this machine?")`);
+    await this.run(`(() => {
+      const one = [...document.querySelectorAll("#words button")].find((b) => text(b) === ${JSON.stringify(label)});
+      one.click();
+      return !!one;
+    })()`);
   }
   async close() {
     this.socket.close();
@@ -422,6 +430,12 @@ await c.shows("last.txt", `${WORD}-last`);
 
 /** A new machine at this address, with a file in it. */
 async function fresh(t) {
+  await without_a_disk(t);
+  await t.ready();
+  await t.writes("note.txt", WORD);
+  await t.run(`(window.hit = "", window.trouble = new BroadcastChannel("trouble"), trouble.onmessage = ({ data }) => (window.hit ||= data.hit, window.took ||= data.took), 0)`);
+}
+async function without_a_disk(t) {
   await t.go("/blank");
   await t.until(`await (async () => {
     const folder = await navigator.storage.getDirectory();
@@ -431,9 +445,6 @@ async function fresh(t) {
     } catch { return false; }
   })()`);
   await t.go("/os");
-  await t.ready();
-  await t.writes("note.txt", WORD);
-  await t.run(`(window.hit = "", window.trouble = new BroadcastChannel("trouble"), trouble.onmessage = ({ data }) => (window.hit ||= data.hit, window.took ||= data.took), 0)`);
 }
 /** Whatever happened, the machine is whole after a start. Returns whether it's locked. */
 async function whole(t, names, what) {
@@ -536,8 +547,41 @@ async function moves() {
     if (also && await whose(a, 2) !== "1,0,2") await fail("the machine moved: the lock isn't that of the second");
   }
 }
+async function asks_first() {
+  const LOCK = "Want to lock this machine?", NEXT = "What should we make first?";
+  const t = await Tab.open("/blank");
+  const starts = async () => {
+    await t.go("/blank");
+    await t.go("/os");
+  };
+  const shows = async (title, not) => {
+    await t.until(`shown().includes(${JSON.stringify(title)})`);
+    if (await t.run(`shown().includes(${JSON.stringify(not)})`)) await fail(`it shows ${title} and ${not}`);
+  };
+  await t.device();
+  await t.go("/os");
+  await t.answers("Lock it");
+  await t.press("Cancel");
+  await starts();
+  await t.answers("Lock it");
+  await t.press("Make a passkey");
+  await t.press("Use it and lock");
+  await t.until(`sheet().startsWith("This machine is locked")`);
+  await t.press("Close");
+  await shows(NEXT, LOCK);
+  await has(t, locked(2));
+  await starts();
+  await t.press("Unlock");
+  await shows(NEXT, LOCK);
+  await without_a_disk(t);
+  await t.answers("Not now");
+  await shows(NEXT, LOCK);
+  await starts();
+  await shows(NEXT, LOCK);
+  await has(t, open(1));
+}
 if (only !== "uses") {
   part = only;
-  await ({ twice, moves }[only] ?? each)(only);
+  await ({ twice, moves, asks_first }[only] ?? each)(only);
 }
 over();

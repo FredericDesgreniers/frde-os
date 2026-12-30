@@ -50,7 +50,6 @@ use welcome::Welcome;
 pub use words::{Read, Role};
 use fos_json::Value;
 
-/// The way out of the tour, and at its end.
 const SKIP: &str = "Skip";
 const DONE: &str = "Done";
 /// Height of the status line.
@@ -260,7 +259,6 @@ enum Own {
     Split,
     /// The next pane, where only one has room.
     Next,
-    /// The end of the tour, whenever someone wants that.
     Skip,
     /// Another pane.
     Pane(Option<String>),
@@ -373,7 +371,6 @@ pub struct Shell {
     history: History,
     demo: Option<Demo>,
     welcome: Welcome,
-    /// Where the hand is that has the line of the tour.
     pulls: Option<i32>,
     /// The step of the tour that shows, and the one that someone swiped away. The next one shows again.
     hinted: Option<Tour>,
@@ -692,8 +689,6 @@ impl Shell {
         self.go(page)
     }
 
-    /// Tell the system when the view it thinks is open has left the screen, when a hand let go of
-    /// the line that goes back, or when a question was swiped away.
     pub fn left(&mut self, state: &State) -> Option<Intent> {
         self.sync(state);
         if self.welcome.dropped {
@@ -1140,7 +1135,6 @@ impl Shell {
 
     /// `at` is where on the control the pointer was.
     fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
-        // What the line shows is over, and can only be looked at.
         if matches!(&self.on.page, Page::View(name) if self.before_that(name).is_some()) {
             return None;
         }
@@ -2017,7 +2011,7 @@ impl Shell {
             foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
-        // What it says there came or went, so the page has to make room in the next picture.
+        // WHY: What it says there came or went, so the page has to make room in the next picture.
         self.hand.pushed |= self.welcome.pill.is_some() && self.agent.wants() != self.welcome.room;
         self.fades = self.fades.take().filter(|f| f.there.get() < 256 && f.old.size() == self.wall.2.size());
         if let Some(Fade { old, there, .. }) = &self.fades {

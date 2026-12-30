@@ -16,7 +16,6 @@ pub(crate) struct Pane {
     /// Where it is on the screen, how far above the bottom that ends, and whether there is room for it.
     pub slot: Rect,
     pub lift: i32,
-    /// The pill stands in the page, so it needs no room below that.
     pub bare: bool,
     pub seen: bool,
     pub page: Page,
@@ -288,7 +287,6 @@ impl Shell {
 
     /// Give every pane its place. If there isn't room for all, only the one with the focus is there.
     pub(crate) fn arrange(&mut self, full: Rect) {
-        // Below the headline of the tour, if there is one.
         let top = TOP + self.welcome.high;
         let room = Rect::new(0, top, full.w, full.h - top);
         let placed = self.panes.layout.place(area(room));

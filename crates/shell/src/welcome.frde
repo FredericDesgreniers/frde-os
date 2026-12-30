@@ -1,50 +1,34 @@
-//! The first minutes with the system. The tour has the middle of the screen: first a question with the pill
-//! right below it, then what is being made, and then a headline above whatever is on the screen.
-//! The steps and their words are in `harness/src/tour.frde`.
 use crate::{agent::{Offer, Touch}, demo::Demo, history::{History, Look}, pages::{boxed, button, face, ideas, ideas_upright, wide}, Keys, Own, Page, Shell, BARE, TOP};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_harness::{way_back, Command, EffectState, Live, State, Tour, When, SYSTEM};
 use fos_json::json;
 use fos_ui::{layout, Align, Flow, Fonts, Frame, Gap, Node, Pad, Place, Rect, Scene, Size, Text, Theme, Tone};
 
-/// The air above and below the pill, where it stands in the page.
 const AIR: i32 = 28;
-/// How wide the words of the tour get.
 const WIDE: i32 = 720;
-/// Below this height, a page needs all of the screen.
 const LOW: i32 = 440;
 
-/// What the tour does with the screen, and what is only true until the next picture.
 #[derive(Default)]
 pub(crate) struct Welcome {
-    /// The headline above the page, how high that is, and what it says.
     pub head: Scene,
     pub high: i32,
     pub says: (String, String, i32, u32),
-    /// How much room the pill has in the page, and where that ends on the screen while the pill is there.
     pub room: i32,
     pub pill: Option<i32>,
-    /// The line to go back along, for this view.
     pub line: Option<(String, History)>,
-    /// A hand has let go of it.
     pub dropped: bool,
-    /// The way out is at the top.
     pub on: bool,
 }
 
-/// How much of the page is for the pill, with the air around it.
 fn gap(room: i32) -> i32 {
     if room > 0 { room + 2 * AIR } else { AIR }
 }
 
-/// What the page needs to know of that.
 #[derive(Clone, Copy)]
 pub(crate) struct Room {
     pub pill: i32,
     pub high: i32,
-    /// Something is in the prompt already.
     pub filled: bool,
-    /// And that stops where someone has to go on.
     pub open: bool,
 }
 
@@ -56,13 +40,11 @@ fn space(high: i32) -> Node {
     boxed(Frame { place: Place { height: Some(Size::Px(high)), ..Default::default() }, ..Default::default() })
 }
 
-/// The first page. The pill stands in it, in the room that this leaves for it.
 pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room) -> Node {
     let s = live.0;
     let roomy = width >= 560;
     let size = if roomy { 44 } else { 32 };
     let above = space(((room.high - 560) / 3).clamp(4, 140));
-    // The pill stays, and shows that it works as it always does.
     if let Some(turn) = s.turns.values().next_back() {
         let now = match () {
             _ if s.network.is_none() => "Waiting for the network.",
@@ -79,7 +61,7 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room) -> 
     let mut all = vec![above, words(says.title, size, Tone::Normal), space(8), words(more, 15, Tone::Muted), space(room.pill), if roomy { ideas_upright() } else { ideas(1) }];
     if let Some(demo) = demo {
         let about = boxed(Frame { flow: Flow::Row, justify: Some(Align::Center), place: wide(), children: vec![button("About this demo", json!({"about": true}))], ..Default::default() });
-        // Two even lines are easier to read than a long one and a word.
+        // WHY: Two even lines are easier to read than a long one and a word.
         let side = ((width - 480) / 2).max(0);
         let hello = boxed(Frame { pad: Pad([0, side, 0, side]), place: wide(), children: vec![words(&demo.hello(), 13, Tone::Muted)], ..Default::default() });
         all.extend([space(AIR), hello, space(12), about]);
@@ -110,15 +92,11 @@ fn column(children: Vec<Node>) -> Node {
 }
 
 impl Shell {
-    /// Whether the first page is there instead of Home.
     pub(crate) fn welcomes(&self, state: &State) -> bool {
-        // What needs an answer is on Home.
         let settled = !state.effects.values().any(|e| e.state == EffectState::Unknown);
         matches!(state.tour, Some(Tour::Lock | Tour::Ask)) && self.on.page == Page::Home && !self.panes.layout.is_split() && settled
     }
 
-    /// The step that the headline above the page is about, and the view that is there. It's only above what
-    /// someone made and above Home, because everything else is there to be read.
     fn heads(&self, state: &State) -> Option<(Tour, Option<String>)> {
         let tour = state.tour.filter(|t| !matches!(t, Tour::Lock | Tour::Ask) && self.waved != Some(*t) && !self.asks)?;
         let view = match &self.on.page {
@@ -130,7 +108,6 @@ impl Shell {
         (room && !self.panes.layout.is_split()).then_some((tour, view))
     }
 
-    /// What to say above the pill, and what can be pressed there.
     pub(crate) fn hint(&self, state: &State) -> Option<(String, Vec<Offer>)> {
         let (tour, view) = self.heads(state)?;
         let (words, offer) = match tour.says(state, view.as_deref()).ask {
@@ -143,7 +120,6 @@ impl Shell {
         Some((words.into(), offer.into_iter().collect()))
     }
 
-    /// Work out what the tour shows, before the page gets the rest of the room.
     pub(crate) fn guide(&mut self, state: &State, now: u64, fonts: &mut Fonts, t: &Theme) {
         let heads = self.heads(state);
         self.welcome.on = heads.is_some() || self.welcomes(state);
@@ -156,7 +132,6 @@ impl Shell {
             },
             None => self.drop_line(),
         }
-        // Who goes on to something else sees how things are.
         let on_it = self.pulls.is_some() || self.welcome.dropped || self.keys == Keys::Own(Own::Agent(Touch::Offer(Offer::Line)));
         if let Some((_, line)) = self.welcome.line.as_mut().filter(|(_, line)| !on_it && line.chosen().is_some()) {
             line.see(Look::Now);
@@ -180,26 +155,21 @@ impl Shell {
         }
     }
 
-    /// Where the headline is.
     pub(crate) fn head_at(&self) -> Rect {
         let (full, w) = (self.wall.1 .0, (self.wall.1 .0.w - 32).min(WIDE));
         Rect::new((full.w - w) / 2, TOP, w, self.welcome.high)
     }
 
-    /// What the page has to know, if it's the first one.
     pub(crate) fn room_for_pill(&self, state: &State) -> Option<Room> {
         self.welcomes(state).then(|| Room { pill: gap(self.welcome.room), high: self.on.slot.h, filled: !self.prompt.trim().is_empty(), open: self.prompt.ends_with(" in ") })
     }
 
-    /// Find the pill's place in the first page, now that this is laid out. If there isn't room for it there, it stays where it
-    /// always is. True if the page has to make another room for it.
     pub(crate) fn seat_pill(&mut self, state: &State) -> bool {
         let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.asks && self.on.scene_page == Page::Home;
         let (was, wants) = (self.welcome.room, self.agent.wants());
-        // As high as the page is with it, also while it isn't there, or it would jump back and forth.
+        // WHY: As high as the page is with it, also while it isn't there, or it would jump back and forth.
         let high = self.on.scene.height - gap(was) + gap(wants) + 2 * BARE;
         let fits = asks && !self.agent.is_open() && high <= self.on.content.h - self.on.under(self.covered.target());
-        // The ideas are right below it, and while it works, nothing is.
         let first = if state.turns.is_empty() { self.on.scene.hits.first().map(|h| h.rect.y) } else { Some(self.on.scene.height) };
         let first = first.filter(|_| fits);
         self.welcome.room = if first.is_some() { wants } else { 0 };
@@ -210,20 +180,17 @@ impl Shell {
         asks && self.welcome.room != was
     }
 
-    /// The view as it was where the hand has the line.
     pub(crate) fn before_that(&self, name: &str) -> Option<Node> {
         let (of, line) = self.welcome.line.as_ref()?;
         line.as_it_was().filter(|_| of == name).cloned()
     }
 
-    /// The line goes, and a hand on it has nothing any more.
     pub(crate) fn drop_line(&mut self) {
         if self.welcome.line.take().is_some() {
             self.pulls = None;
         }
     }
 
-    /// A hand comes down on the line, if it's here.
     pub(crate) fn takes_line(&mut self, x: i32, y: i32) -> bool {
         let Some(at) = self.agent.line_at(x, y) else { return false };
         let Some((_, line)) = &mut self.welcome.line else { return false };
@@ -232,7 +199,6 @@ impl Shell {
         true
     }
 
-    /// It is here now. True if it has the line.
     pub(crate) fn pulls_line(&mut self, x: i32) -> bool {
         let (Some(from), Some((_, line))) = (&mut self.pulls, &mut self.welcome.line) else { return false };
         line.pull(x.saturating_sub(core::mem::replace(from, x)));
@@ -240,14 +206,12 @@ impl Shell {
         true
     }
 
-    /// It lets go. What that means is seen to in `left`.
     pub(crate) fn drops_line(&mut self) -> bool {
         let had = self.pulls.take().is_some();
         self.welcome.dropped |= had;
         had
     }
 
-    /// Bring back what the line shows. Where nothing is different, it goes back to now.
     pub(crate) fn goes_back(&mut self, state: &State) {
         self.welcome.dropped = false;
         let Some((name, line)) = &mut self.welcome.line else { return };
@@ -260,14 +224,12 @@ impl Shell {
         }
     }
 
-    /// The keyboard is on the line: an arrow goes a step along it.
     pub(crate) fn steps_line(&mut self, back: bool) {
         if let Some((_, line)) = &mut self.welcome.line {
             line.see(if back { Look::Earlier } else { Look::Later });
         }
     }
 
-    /// It was pressed without a hand: bring back what it shows, or else what was there before the last request.
     pub(crate) fn presses_line(&mut self, state: &State) {
         let Some((name, line)) = &mut self.welcome.line else { return };
         if line.chosen().is_none() {

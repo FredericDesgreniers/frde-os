@@ -125,7 +125,6 @@ impl Eyes {
         let state = self.rt.state();
         assert!(state.screens[&0].layout().has(state.open_on(0)));
     }
-    /// The agent made what is open, and the tour goes on from there.
     fn guided(&mut self) {
         self.does(json!({"do": "tour", "on": true}));
         if let Some(name) = self.rt.state().open_on(0).map(String::from) {
@@ -152,7 +151,6 @@ impl Eyes {
         let first = all.iter().find(|w| words.iter().any(|its| w.text.starts_with(its)) && !w.rect.is_empty());
         first.map_or_else(|| self.misses(&format!("{words:?}")), |w| w.rect)
     }
-    /// The one that goes back in time.
     fn line(&self) -> Rect {
         self.shell.read().into_iter().find(|w| w.role == Role::Button && w.text == "Take it back").map_or_else(|| self.misses("line"), |w| w.rect)
     }
@@ -317,7 +315,6 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
         for i in [e.shell.down(x, y, e.rt.state()), { e.shell.drag(x + by, y + by); None }, e.shell.up(x + by, y + by, e.rt.state())] { e.asks(i) }
     }),
     ("no motion, or motion", &["Small alone", "Long alone"], |e| { let calm = e.turn(); e.shell.calm(calm) }),
-    // It leaves panes and a low screen their room.
     ("the tour says something or ends", &["Panes", "Stacked", "over a keyboard"], |e| if e.turn() { e.guided() } else { e.does(json!({"do": "tour", "on": false})) }),
     ("another size", &[], |e| { let (w, h, n) = e.size; let w = if w % 10 == 0 { w - 61 } else { w + 61 }; e.size.0 = w; e.px = vec![0; (w * h * n * n) as usize] }),
 ];
@@ -409,7 +406,7 @@ fn row_without(out: Option<usize>, page: &str, size: (i32, i32, i32), changes: &
     let mut e = Eyes::new(page, size, Fonts::new());
     let mut before = "";
     for (step, i) in changes.iter().enumerate() {
-        // An answer that two of them left on its way would lie over what the next ones press.
+        // WHY: An answer that two of them left on its way would lie over what the next ones press.
         if step % 4 == 0 { e.status.1 = None; }
         let what = if out == Some(step) { "nothing" } else { e.change(*i) };
         // The first of four has come when the others follow, and two of them before anything else has moved.
@@ -469,7 +466,6 @@ fn what_once_went_wrong() {
     }
 }
 
-/// The pill stands in the first page of the tour, goes down when there is something to see, and has a line above it at the end.
 #[test]
 fn the_tour_leaves_nothing_behind() {
     const LIST: &str = "let state = {n: 0}; function view() { return [{type: 'heading', text: 'List ' + state.n}, {type: 'button', label: 'Press', action: () => state.n++}] }";
@@ -502,7 +498,7 @@ fn the_tour_leaves_nothing_behind() {
             let was = e.px.clone();
             step(&mut e);
             e.shell.recall(&mut e.rt);
-            // The page makes room for what stands on the pill one picture after that has come. What is left behind is still there then.
+            // WHY: The page makes room for what stands on the pill one picture after that has come. What is left behind is still there then.
             e.draw(true);
             e.look(false, name)?;
             for ms in [10, 40, 90, 600, 5000] {
@@ -512,7 +508,6 @@ fn the_tour_leaves_nothing_behind() {
                     e.look(false, &format!("{name}, {ms} ms on"))?;
                 }
             }
-            // A letter that is gone again leaves the page as it was, but not as it was just before.
             assert!(differs(&was, &e.px), "{size:?}: {name} does nothing");
         }
         assert!(e.rt.state().tour.is_none());

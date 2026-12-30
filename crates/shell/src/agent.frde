@@ -44,7 +44,6 @@ pub struct Agent {
     pub opened: Ease,
     w: Ease,
     h: Ease,
-    /// How far the pill is above its place at the bottom, and how high that is with what is said there.
     lift: Ease,
     wants: i32,
     pub scroll: Ease,
@@ -153,7 +152,6 @@ struct Bubble {
     /// Where its words begin, how well they can be seen, and which button has the focus.
     from: (i32, i32),
     shown: u32,
-    /// Where on the line of its offers the knob is.
     knob: i32,
     pick: Option<Rect>,
     lit: Vec<Glow>,
@@ -183,7 +181,6 @@ impl Words {
 pub enum Offer {
     /// Put this in the prompt.
     Try(String),
-    /// The line to go back along, which a hand pulls.
     Line,
     Home,
     /// Let it read a Google account, or go on without.
@@ -334,9 +331,7 @@ pub struct Talk<'a> {
     pub hint: Option<(String, Vec<Offer>)>,
     /// That is a question, and work waits for the answer.
     pub asks: bool,
-    /// What the line in it shows.
     pub line: Option<&'a History>,
-    /// Where the pill ends while it stands in the page, and not at the bottom.
     pub raised: Option<i32>,
 }
 
@@ -400,12 +395,10 @@ impl Agent {
         }
     }
 
-    /// How much room the pill needs in a page, with what is said above it.
     pub fn wants(&self) -> i32 {
         self.wants
     }
 
-    /// The line that is here, from where it begins to where it ends.
     pub fn line_at(&self, x: i32, y: i32) -> Option<Rect> {
         let on = |r: &Rect| crate::large(*r).contains(x, y);
         let shown = self.offers.iter().filter(|_| self.bubble.target() > 0 && !self.open);
@@ -794,7 +787,6 @@ impl Agent {
         let lift = talk.raised.filter(|_| !self.open).map_or(0, |y| (bottom - BOTTOM - y).max(0));
         self.lift.aim(lift);
         if self.panel.w == 0 {
-            // It was never anywhere else.
             self.lift = Ease::rest(lift);
         }
         let bottom = bottom - self.lift.get();
@@ -1019,7 +1011,6 @@ impl Agent {
         let picked = talk.pick.and_then(|t| self.button(t));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
-        // In the page, there is room for it.
         self.over = if lift > 0 { 0 } else { (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256 };
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let closed = !self.open;
@@ -1517,11 +1508,9 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     }
 }
 
-/// What the ends of the line are called, and how much room each of them has.
 const ENDS: [&str; 2] = ["Before", "Now"];
 const END: i32 = 52;
 
-/// Where on it a hand can go.
 fn track(r: Rect) -> Rect {
     Rect { x: r.x + END, w: r.w - 2 * END, ..r }
 }

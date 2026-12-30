@@ -71,7 +71,6 @@ fn address(line: &str) -> Option<(&str, &str)> {
 }
 
 impl Demo {
-    /// What someone new should know before they ask.
     pub(crate) fn hello(&self) -> String {
         let Demo { model, maker, .. } = self;
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")

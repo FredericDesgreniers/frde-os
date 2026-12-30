@@ -42,7 +42,6 @@ fn tasks() -> Vec<Task> {
         task("is there anything new in the update?", vec![json!({"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps show ferries"]}})], |a| {
             !a.state.updating && a.said.to_lowercase().contains("ferries")
         }),
-        // They are only on the screen, and nobody wrote them.
         task("do the second one", vec![], |a| {
             let words = format!("{:?} {:?}", a.state.views.keys(), shown(a)).to_lowercase();
             (words.contains("pet") || words.contains("feed")) && a.state.open_on(0).is_some()

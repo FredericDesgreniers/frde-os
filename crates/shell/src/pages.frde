@@ -165,20 +165,17 @@ fn heading(text: &str) -> Node {
     Node::Heading { text: text.into() }
 }
 
-/// The icons of what a new machine suggests to make, and their colors.
 const DRAWN: [(&str, usize); 3] = [("gamepad-2", 2), ("cat", 5), ("map", 0)];
 
 pub fn ideas(columns: i32) -> Node {
     grid(columns, IDEAS.into_iter().zip(DRAWN).map(|(idea, (icon, color))| tile(face(icon, color, 48), idea.title, idea.about, json!({"suggest": idea.asks}))).collect())
 }
 
-/// The same all beside each other where a tile has no room for both its face and its words.
 pub fn ideas_upright() -> Node {
     let one = |(idea, (icon, color)): (Idea, (&str, usize))| boxed(Frame { action: json!({"suggest": idea.asks}), ..panel(Flow::Column, 16, vec![face(icon, color, 40), named(idea.title, idea.about)]) });
     grid(IDEAS.len() as i32, IDEAS.into_iter().zip(DRAWN).map(one).collect())
 }
 
-/// How many tiles fit beside each other.
 pub fn tiles(width: i32) -> i32 {
     ((width + 16) / (2 * APP + 32)).max(1)
 }

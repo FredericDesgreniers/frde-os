@@ -796,11 +796,9 @@ impl Desk {
             self.key(Key::Agent);
         }
     }
-    /// As one who knows their way, so that Home is there at once.
     fn skip_tour(&mut self) {
         self.rt.submit(self.now, Actor::User, Command::Tour { on: false }).unwrap();
     }
-    /// The agent made this page, so the tour has something to say about it.
     fn guided(&mut self) {
         self.rt.submit(self.now, Actor::User, Command::Tour { on: true }).unwrap();
         let name = self.rt.state().open_on(0).unwrap().to_string();
@@ -2920,7 +2918,6 @@ fn a_click_on_what_the_tour_suggests() {
     shell.click(580, 685, rt.state());
     let asked = shell.key(Key::Enter, rt.state());
     assert_eq!(asked, Some(Intent::User(Command::Prompt { text: "Add what's missing for pancakes".into() })));
-    // And at the top is the way out.
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
     let skip = shell.read().into_iter().find(|r| r.text == "Skip the tour").expect("the way out").rect;
     assert_eq!(shell.click(skip.x + skip.w / 2, skip.y + skip.h / 2, rt.state()), Some(Intent::User(Command::Tour { on: false })));
@@ -3776,7 +3773,6 @@ fn nothing_stays_hidden_on_a_phone() {
     let mut rt = runtime();
     // Words are the brightest there.
     rt.submit(1000, Actor::User, Command::ThemeSet { name: "dark".into() }).unwrap();
-    // The tour says something at Home once there is a screen that was used.
     let saved = r#"{"say": "Here is your list. Press what you have, and it counts for you. I can add more to it whenever you like, and show it in another way too.", "commands": [{"do": "view.save", "name": "Groceries", "code": "let state = {n: 0}; function view() { return {type: \"button\", label: \"Milk\", action: () => state.n++} }"}, {"do": "view.open", "name": "Groceries"}], "done": true}"#;
     rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
     let id = rt.pump(1000).unwrap()[0].id;

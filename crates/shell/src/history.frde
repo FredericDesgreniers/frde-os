@@ -37,9 +37,7 @@ pub struct History {
     /// The moment on the page. `None` is now.
     past: Option<Then>,
     oldest: u64,
-    /// The line begins no earlier than this.
     from: u64,
-    /// It's about this view, whichever was open.
     of: Option<String>,
     /// When that was.
     since: u64,
@@ -63,17 +61,14 @@ struct Then {
 }
 
 impl History {
-    /// The part of it since this event, and only of this view.
     pub fn since(from: u64, now: u64, of: &str) -> History {
         History { from, oldest: from, now, of: Some(of.into()), ..Default::default() }
     }
 
-    /// The view as it was. Its buttons are only to be looked at, and stay as large as they are now, so that nothing jumps.
     pub fn as_it_was(&self) -> Option<&Node> {
         self.past.as_ref()?.screen.as_ref()
     }
 
-    /// The moment that was chosen, unless that is now.
     pub fn chosen(&self) -> Option<u64> {
         Some(self.at(self.now)).filter(|at| *at < self.now)
     }
@@ -183,7 +178,6 @@ impl History {
         self.held = None;
     }
 
-    /// Where the middle of the knob is now, on a line this wide.
     pub fn stands(&self, width: i32) -> i32 {
         self.held.map_or_else(|| self.knob(self.at(self.now), width), |(x, _)| x.clamp(KNOB, (width - KNOB).max(KNOB)))
     }

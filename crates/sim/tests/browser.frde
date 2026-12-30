@@ -40,7 +40,6 @@ impl Page {
     fn ask(&mut self, text: &str) {
         self.try_ask(text).unwrap();
     }
-    /// As one who knows their way, with the pill at the bottom.
     fn skip_tour(&mut self) {
         let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
@@ -449,7 +448,7 @@ fn watching_costs_no_drawing() {
     while p.up % 1000 > 16 {
         p.step().unwrap();
     }
-    // The page's words are only read now and then, so what is drawn is in them a little later.
+    // WHY: The page's words are only read now and then, so what is drawn is in them a little later.
     let read = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
     let before = made(&mut p);
     let (id, r) = p.waiting.pop().unwrap();
@@ -1648,7 +1647,6 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
     assert_eq!(items(&mut p)[0]["done"], true);
     at(&mut p, Tour::Look);
-    // Who asks for something else goes on alone.
     ask(&mut p, "who are you?");
     assert_eq!(p.m().state().tour, None);
     p.restart();
@@ -1668,7 +1666,6 @@ fn above_the_pill(p: &mut Page) -> Vec<u32> {
 fn words_show_while_the_answer_is_coming() {
     for open in [false, true] {
         let mut p = Page::new(1);
-        // Its pill is elsewhere.
         p.skip_tour();
         p.ask("make a game");
         if open {

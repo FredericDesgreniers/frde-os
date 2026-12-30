@@ -1,9 +1,8 @@
-//! The first minutes: someone new is shown around in the middle of the screen, and learns by doing.
 use fos_harness::{model_request, Tour};
 use fos_json::{json, Value};
 use fos_log::Sparse;
 use fos_net::Request;
-use fos_shell::{Read, Role};
+use fos_shell::{Outside, Read, Role};
 use fos_sim::{disk::SimDisk, model::scripted};
 use fos_web::{Event, Machine, SERVICES};
 
@@ -15,12 +14,13 @@ struct Page {
     size: (i32, i32),
     up: u64,
     waiting: Vec<(u64, Request)>,
+    outside: Vec<Outside>,
 }
 
 impl Page {
     fn new(w: i32, h: i32) -> Page {
         let disk = Sparse::open(SimDisk::new(2050, 7), true).ok().unwrap();
-        let mut p = Page { m: Machine::open(disk, NOW, 7, true).ok().unwrap(), size: (w, h), up: 0, waiting: vec![] };
+        let mut p = Page { m: Machine::open(disk, NOW, 7, true, fos_sim::spaces()).ok().unwrap(), size: (w, h), up: 0, waiting: vec![], outside: vec![] };
         p.event(Event::Size(w, h));
         p.run(4);
         p
@@ -28,12 +28,12 @@ impl Page {
     fn event(&mut self, e: Event) {
         self.m.event(NOW + self.up, e, b"").unwrap();
     }
-    /// Time passes, and nothing answers.
     fn wait(&mut self, steps: u32) {
         for _ in 0..steps {
             self.up += 16;
             let out = self.m.step(NOW + self.up, self.up).unwrap();
             self.waiting.extend(out.requests);
+            self.outside.extend(out.outside);
         }
     }
     fn answer(&mut self, status: u16) {
@@ -64,7 +64,6 @@ impl Page {
     fn at(&mut self, begins: &str) -> Read {
         self.find(begins).unwrap_or_else(|| panic!("no {begins} in {:?}", self.m.words().iter().map(|w| &w.text).collect::<Vec<_>>()))
     }
-    /// The line that a hand can pull.
     fn line(&mut self) -> Read {
         self.m.words().iter().find(|w| w.role == Role::Button && w.text == "Take it back").cloned().expect("there's no line")
     }
@@ -79,10 +78,8 @@ impl Page {
     fn items(&self) -> Value {
         self.m.state().views["Groceries"].vars["state"]["items"].clone()
     }
-    /// Pull the knob of the line to this part of it, of 100, by hand and without letting go. Returns where that is.
     fn pull(&mut self, to: i32, finger: bool) -> (i32, i32) {
         let r = self.line().rect;
-        // Its ends have their names beside them.
         let (from, y) = (r.x + r.w - 56, r.y + r.h / 2);
         let x = r.x + 52 + (r.w - 104) * to / 100;
         self.event(if finger { Event::Touch(from, y) } else { Event::Down(from, y) });
@@ -94,7 +91,6 @@ impl Page {
         self.wait(10);
         (x, y)
     }
-    /// By keyboard.
     fn go_to_line(&mut self) {
         for _ in 0..30 {
             self.key("Tab");
@@ -105,7 +101,6 @@ impl Page {
         }
         panic!("the keyboard doesn't get there");
     }
-    /// With the list there, something ticked off, and what the agent added to it.
     fn at_the_line(w: i32, h: i32) -> Page {
         let mut p = Page::new(w, h);
         p.ask(LIST);
@@ -119,15 +114,78 @@ impl Page {
     }
 }
 
+const LOCK: &str = "Want to lock this machine?";
+
+fn page_that_can_lock(w: i32, h: i32) -> Page {
+    let mut p = Page::new(w, h);
+    p.event(Event::LockQuestion { open: true });
+    p.wait(120);
+    assert_eq!(p.tour(), Some(Tour::Lock));
+    p
+}
+
+#[test]
+fn the_lock_is_the_first_question() {
+    for (w, h) in [(1280, 800), (390, 760)] {
+        let mut p = page_that_can_lock(w, h);
+        let (title, lock, later) = (p.at(LOCK), p.at("Lock it").rect, p.at("Not now").rect);
+        assert!(title.role == Role::Heading && title.rect.y + title.rect.h < lock.y && lock.y + lock.h < h && later.y == lock.y);
+        assert!(p.find("What should we make first?").is_none() && p.find("Connect Four").is_none());
+        p.press("Lock it");
+        assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock], Some(Tour::Lock)));
+        p.event(Event::LockQuestion { open: false });
+        p.wait(120);
+        assert_eq!(p.tour(), Some(Tour::Ask));
+        assert!(p.find("What should we make first?").is_some() && p.find(LOCK).is_none());
+    }
+}
+
+#[test]
+fn a_lock_can_wait_or_be_passed_over() {
+    let mut p = page_that_can_lock(1280, 800);
+    p.press("Not now");
+    p.wait(120);
+    assert_eq!((p.tour(), p.outside.len()), (Some(Tour::Ask), 0));
+    assert!(p.find("Connect Four").is_some());
+
+    let mut p = page_that_can_lock(1280, 800);
+    p.ask(LIST);
+    p.wait(90);
+    assert!(p.find("One moment.").is_some());
+    p.run(20);
+    assert_eq!(p.tour(), Some(Tour::Use));
+
+    let mut p = page_that_can_lock(1280, 800);
+    p.press("Skip the tour");
+    p.run(1);
+    assert_eq!(p.tour(), None);
+    p.event(Event::LockQuestion { open: true });
+    p.event(Event::LockQuestion { open: false });
+    assert_eq!(p.tour(), None);
+}
+
+#[test]
+fn a_lock_made_later_leaves_the_tour_where_it_is() {
+    let mut p = Page::at_the_line(1280, 800);
+    p.event(Event::LockQuestion { open: false });
+    p.event(Event::LockQuestion { open: true });
+    assert_eq!(p.tour(), Some(Tour::Undo));
+}
+
+#[test]
+fn the_agent_knows_about_the_lock_question() {
+    let p = page_that_can_lock(1280, 800);
+    let told = model_request(p.m.state(), &[], 0, None, Value::Null);
+    assert!(told["tour"]["says"].as_str().unwrap().starts_with(LOCK) && told.get("ideas").is_none(), "{}", told["tour"]);
+}
+
 fn whole_way(w: i32, h: i32, finger: bool) {
     let mut p = Page::new(w, h);
-    // The question is in the middle, with the pill between it and the ideas.
     let (title, pill, idea) = (p.at("What should we make first?"), p.at("Ask for anything").rect, p.at("Connect Four").rect);
     let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
     assert_eq!(title.role, Role::Heading);
     assert!(title.rect.y + title.rect.h < prompt.y && prompt.y + prompt.h < idea.y, "{:?} {prompt:?} {idea:?} {pill:?}", title.rect);
     assert!(p.find("This is a demo").is_some() && p.find("Files").is_none());
-    // This one is for them to finish, and an idea goes in the place of another.
     p.press("A map of your town");
     p.wait(60);
     assert!(p.find("Finish this, and send it.").is_some());
@@ -152,7 +210,6 @@ fn whole_way(w: i32, h: i32, finger: bool) {
     p.run(20);
     assert_eq!(p.items().as_array().unwrap().len(), 6);
     let (x, y) = p.pull(35, finger);
-    // It's only a look, until the hand lets go.
     assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
     assert!(p.find("Eggs").is_some() && p.find("Flour").is_none());
     p.event(if finger { Event::Touch(-1, -1) } else { Event::Up(x, y) });
@@ -177,7 +234,6 @@ fn someone_new_is_shown_around_with_a_finger() {
     whole_way(390, 760, true);
 }
 
-/// Where the first page has no room for the pill, it stays at the bottom, and nothing is behind it for good.
 #[test]
 fn a_low_screen_keeps_the_pill_at_the_bottom() {
     for (w, h) in [(390, 560), (800, 400), (320, 568)] {
@@ -191,7 +247,6 @@ fn a_low_screen_keeps_the_pill_at_the_bottom() {
     }
 }
 
-/// The first try can go wrong. Then the question is there again, with what happened.
 #[test]
 fn a_first_try_that_fails_can_be_asked_again() {
     let mut p = Page::new(1280, 800);
@@ -214,7 +269,6 @@ fn a_first_try_that_fails_can_be_asked_again() {
     assert_eq!(p.tour(), Some(Tour::Use));
 }
 
-/// A hand that comes back to now, or goes no further than what looks the same, changes nothing.
 #[test]
 fn the_line_only_takes_back_what_was_changed() {
     let mut p = Page::at_the_line(1280, 800);
@@ -226,7 +280,6 @@ fn the_line_only_takes_back_what_was_changed() {
     p.run(2);
     assert_eq!((p.tour(), p.items().as_array().unwrap().len()), (Some(Tour::Undo), 6));
     assert!(p.find("Flour").is_some());
-    // As far as it goes, there is still the list as it was made.
     let (x, y) = p.pull(-50, false);
     p.event(Event::Up(x, y));
     p.run(2);
@@ -234,7 +287,6 @@ fn the_line_only_takes_back_what_was_changed() {
     assert_eq!(p.items()[0]["done"], json!(false));
 }
 
-/// Without a hand, the line is a button: it takes back the last change, and not what the person did.
 #[test]
 fn the_line_works_from_the_keyboard() {
     let mut p = Page::at_the_line(1280, 800);
@@ -245,7 +297,6 @@ fn the_line_works_from_the_keyboard() {
     assert_eq!(p.items()[0]["done"], json!(true));
 }
 
-/// An arrow goes a step along it. What that shows is over, so it can't be used, and it's gone when someone goes on.
 #[test]
 fn what_the_line_shows_is_only_to_look_at() {
     let mut p = Page::at_the_line(1280, 800);
@@ -265,7 +316,6 @@ fn what_the_line_shows_is_only_to_look_at() {
     assert_ne!(p.items(), before);
 }
 
-/// It's over when someone says so, at every step, and when they go on by themselves at the end.
 #[test]
 fn the_tour_ends_when_someone_goes_on() {
     let mut p = Page::new(1280, 800);
@@ -289,7 +339,6 @@ fn the_tour_ends_when_someone_goes_on() {
     assert_eq!(p.tour(), None);
 }
 
-/// The agent is told all that the tour has on the screen, or it couldn't do "the second one".
 #[test]
 fn the_agent_knows_what_the_tour_shows() {
     let sees = |p: &Page| model_request(p.m.state(), &[], 0, None, Value::Null);
@@ -301,7 +350,6 @@ fn the_agent_knows_what_the_tour_shows() {
     for idea in &ideas {
         p.at(idea["title"].as_str().unwrap());
     }
-    // A press puts in the prompt what the agent was told, and the second one is the second.
     p.press(ideas[1]["title"].as_str().unwrap());
     p.wait(40);
     let asks = ideas[1]["asks"].as_str().unwrap();

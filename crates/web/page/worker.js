@@ -842,8 +842,8 @@ let locking = Promise.resolve();
 const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
-  if (known?.locked) send({ lock_question: { open: false } });
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
+  if (known?.locked) send({ lock_question: { open: false } });
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
 });
