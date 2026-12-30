@@ -1,7 +1,7 @@
 //! Passes notes on between the machine's wire and the browsers that follow it, as
 //! `link` describes. Each browser has a WebSocket of its own here, and a number on the wire.
-use crate::web::{self, Packer};
-use fos_link::{clean, close, say, Line, Lines, LONGEST_NOTE};
+use crate::web;
+use fos_link::{close, is_one_line, say, Line, Lines, LONGEST_NOTE};
 use std::{
     collections::BTreeMap,
     io::{BufReader, Read, Write},
@@ -106,7 +106,7 @@ impl Relay {
         let Some((who, notes, waiting)) = self.join(s) else { return };
         thread::scope(|t| {
             t.spawn(|| {
-                let (mut to, mut packer) = (s, packs.then(Packer::new));
+                let (mut to, mut packer) = (s, packs.then(web::Packer::new));
                 for note in notes {
                     let sent = parts(&note).try_for_each(|p| to.write_all(&packer.as_mut().map_or_else(|| web::text(&p), |k| k.text(&p))));
                     waiting.fetch_sub(note.len(), SeqCst);
@@ -119,7 +119,7 @@ impl Relay {
             let mut from = BufReader::new(s);
             while let Some(note) = web::read_message(&mut from, LONGEST_NOTE) {
                 // More than one line would be someone who speaks for others.
-                if !clean(&note) || self.tell(&say(who, &note)).is_err() {
+                if !is_one_line(&note) || self.tell(&say(who, &note)).is_err() {
                     break;
                 }
             }
@@ -159,7 +159,7 @@ fn a_long_note_comes_in_parts() {
 fn packed_notes_only_say_what_is_new() {
     use miniz_oxide::inflate::stream::{inflate, InflateState};
     use miniz_oxide::{DataFormat, MZFlush};
-    let (mut packer, mut browser) = (Packer::new(), InflateState::new_boxed(DataFormat::Raw));
+    let (mut packer, mut browser) = (web::Packer::new(), InflateState::new_boxed(DataFormat::Raw));
     let long: String = (0..9000).map(|n| format!("{n} \u{20ac}")).collect();
     let notes = ["{\"at\": 1, \"event\": \"app_ran\"}\n", "{\"at\": 2, \"event\": \"app_ran\"}\n", "", &long, "\n"];
     let sizes = notes.map(|note| {

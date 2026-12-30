@@ -110,7 +110,7 @@ struct Checkpoint {
     crc: u32,
     carried_over: Vec<Vec<u8>>,
     history: Heads,
-only_in_snapshot: Vec<Vec<u8>>,
+    only_in_snapshot: Vec<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -569,7 +569,6 @@ impl<D: BlockDevice> Log<D> {
         if self.failed { Err(AppendError::Failed) } else { Ok(()) }
     }
 
-
     pub fn checkpoint(&mut self, snapshot: &[u8], unsaved: &[Vec<u8>]) -> Result<(), AppendError> {
         self.abandon_checkpoint();
         let size = encode_before_state(&self.history, unsaved).len() + snapshot.len();
@@ -683,7 +682,6 @@ impl<D: BlockDevice> Log<D> {
     pub fn checkpointing(&self) -> bool {
         self.writing.is_some()
     }
-
 
     pub fn live(&self) -> Cursor {
         Cursor::at_start(self.area, self.gen, self.next_seq)
