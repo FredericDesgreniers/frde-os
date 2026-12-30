@@ -1884,7 +1884,8 @@ impl Shell {
         }
         let (ringed, pick) = match &self.keys {
             Keys::Own(Own::Agent(touch)) => (None, Some(touch.clone())),
-            Keys::Own(own) => (Some(own.clone()), None),
+            // It can go while it has the focus. Then there is nothing for a ring to be around.
+            Keys::Own(own) if self.has(own) => (Some(own.clone()), None),
             _ => (None, None),
         };
         if self.ringed != ringed {

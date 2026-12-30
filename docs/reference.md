@@ -193,9 +193,10 @@ Whether the screen is drawn right after more than two changes, or on a page with
 `xtask/search.sh on`, once in the main folder, makes a systemd timer of the user that searches for that every night
 from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
 is in `main` by then. It takes no turn that a check or a landing waits for. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
-still go wrong, and `systemctl --user status frde-os-search` says that it failed. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
+still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
 number follows the name of its page, something random was on it, and what it takes of that goes into the page itself.
 `systemctl --user disable --now frde-os-search.timer` ends it. A landing neither turns it on nor waits for it.
+It has rows of three until each had its turn. Without `~/.cache/frde-search/next`, it begins with the first ones again, as after a part that crashed or took more than half an hour.
 
 Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test

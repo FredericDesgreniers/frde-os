@@ -439,27 +439,40 @@ fn what_once_went_wrong() {
     }
 }
 
-/// Drawing all of it does this too, so it has to be looked for: a button at the top that goes while it has the focus takes its ring along.
+/// Drawing all of it would do this too, so it has to be looked for: if what has the focus goes, all is as if it never had it.
 #[test]
 fn no_ring_is_around_nothing() {
     let does = |e: &mut Eyes, name: &str| { e.change(CHANGES.iter().position(|c| c.0 == name).unwrap()); e.draw(true); };
-    for goes in ["nobody knows how something went", "another size"] {
-        // Where nothing is but such a ring.
-        let edge = |stops: usize| {
-            let mut e = Eyes::new("Small", PHONE, Fonts::new());
+    // A thing is settled, the window has no room for a button, or none for a second pane.
+    for (page, size, goes) in [("Small", PHONE, "nobody knows how something went"), ("Small", PHONE, "another size"), ("Panes", PANES, "")] {
+        let after = |way: &str, stops: usize| {
+            let mut e = Eyes::new(page, size, Fonts::new());
             does(&mut e, "nobody knows how something went");
-            for _ in 0..stops { does(&mut e, "the focus goes on"); }
-            does(&mut e, goes);
-            (0..48 * e.size.0).filter(|i| i % e.size.0 < 8).map(|i| e.px[i as usize]).collect::<Vec<_>>()
+            for _ in 0..stops { does(&mut e, way); }
+            if goes.is_empty() {
+                e.size = PHONE;
+                e.px = vec![0; (PHONE.0 * PHONE.1) as usize];
+                e.draw(true);
+            } else {
+                does(&mut e, goes);
+            }
+            e
         };
-        let none = edge(0);
-        for stops in 1..10 { assert!(edge(stops) == none, "{goes}, after {stops} times Tab"); }
+        let (never, mut gone) = (after("", 0), 0);
+        for (way, stops) in ["the focus goes on", "the focus goes back"].into_iter().flat_map(|way| (1..8).map(move |n| (way, n))) {
+            let e = after(way, stops);
+            if !e.shell.read().iter().any(|w| w.here) {
+                gone += 1;
+                assert!(!differs(&e.px, &never.px), "{page}, {goes}: a ring is around nothing, after {stops} times {way}");
+            }
+        }
+        assert!(gone > 0, "{page}, {goes}: nothing went that had the focus");
     }
 }
 
 /// Not a test of what is known, but a search for what isn't: `xtask/search.sh` asks for one part after the other. Half
 /// of them are all rows of three, until each had its turn, and the others longer ones on a page with something random in it. What
-/// it finds is said as short as it can be, for `ONCE`.
+/// it finds is said as short as it can be, for `ONCE`, and then it goes on. Only what panics ends a part before its end.
 #[test]
 fn search() {
     const PART: usize = 300;
@@ -470,39 +483,48 @@ fn search() {
         let its = used(CHANGES, &[page]);
         let (n, all) = (its.len(), its.len().pow(3));
         if from < all {
-            return shortest(page, size, (from..all.min(from + PART)).flat_map(|k| [its[k / n / n], its[k / n % n], its[k % n]]).collect());
+            let found = finds(page, size, (from..all.min(from + PART)).flat_map(|k| [its[k / n / n], its[k / n % n], its[k % n]]).collect());
+            assert!(found == 0, "found {found}");
+            return;
         }
         from -= all.next_multiple_of(PART);
     }
-    let mut rng = Rng::new(part as u64);
+    let (mut rng, mut found) = (Rng::new(part as u64), 0);
     for _ in 0..20 {
         let page = *rng.pick(&["Small", "Long", "All", "Panes", "Stacked"]);
         let size = (340 + rng.below(900) as i32, 480 + rng.below(400) as i32, 1 + (rng.below(8) == 0) as i32);
         let its = used(CHANGES, &[page]);
-        shortest(&format!("{page} {}", rng.below(1 << 30)), size, (0..30).map(|_| *rng.pick(&its)).collect());
+        found += finds(&format!("{page} {}", rng.below(1 << 30)), size, (0..30).map(|_| *rng.pick(&its)).collect());
     }
+    assert!(found == 0, "found {found}");
 }
 
-/// Fails with the fewest of these that still go wrong.
-fn shortest(page: &str, size: (i32, i32, i32), mut changes: Vec<usize>) {
-    // If something panics instead, this is where.
-    let say = |changes: &[usize]| println!("on ({page:?}, {size:?}): {:?}", changes.iter().map(|i| CHANGES[*i].0).collect::<Vec<_>>());
-    say(&changes);
-    if row(page, size, &changes, false).is_ok() {
-        return;
-    }
-    // Fours keep how long each waits, see `row_without`.
-    let mut many = changes.len().next_power_of_two() / 2;
-    while many > 0 {
-        let mut at = 0;
-        while at < changes.len() {
-            let less = [&changes[..at], &changes[(at + many).min(changes.len())..]].concat();
-            if row(page, size, &less, false).is_err() { changes = less; } else { at += many; }
+/// How often one of these goes wrong. Each time, it says the fewest that still do, and goes on after that row of three.
+fn finds(page: &str, size: (i32, i32, i32), mut left: Vec<usize>) -> usize {
+    let say = |what: &str, changes: &[usize]| println!("{what} ({page:?}, {size:?}): {:?}", changes.iter().map(|i| CHANGES[*i].0).collect::<Vec<_>>());
+    let mut found = 0;
+    while !left.is_empty() {
+        // If something panics instead, this is where.
+        say("on", &left);
+        let mut step = 0;
+        if row_without(None, page, size, &left, false, &mut |_| step += 1).is_ok() { break; }
+        let mut changes = left[..left.len().min(step + 1)].to_vec();
+        left.drain(..left.len().min(step / 3 * 3 + 3));
+        // Fours keep how long each waits, see `row_without`.
+        let mut many = changes.len().next_power_of_two() / 2;
+        while many > 0 {
+            let mut at = 0;
+            while at < changes.len() {
+                let less = [&changes[..at], &changes[(at + many).min(changes.len())..]].concat();
+                if row(page, size, &less, false).is_err() { changes = less; } else { at += many; }
+            }
+            many /= 2;
         }
-        many /= 2;
+        say("FOUND", &changes);
+        println!("FOUND {:?}", row(page, size, &changes, false));
+        found += 1;
     }
-    say(&changes);
-    row(page, size, &changes, false).unwrap();
+    found
 }
 
 /// The sharp one is small, as it has four times as many pixels.
