@@ -100,7 +100,6 @@ fn texts_and_order_are_as_they_always_were() {
     assert_eq!(to_string_pretty(&json!([[], {}, [""], "}"])), "[\n  [],\n  {},\n  [\n    \"\"\n  ],\n  \"}\"\n]");
     assert_eq!(from_str::<String>(r#""\u00e9\ud83d\ude00\/""#).unwrap(), "é😀/");
 }
-}
 
 #[test]
 fn a_special_character_is_escaped_wherever_it_is_among_eight_bytes() {
