@@ -78,7 +78,7 @@ pub fn exports() -> Vec<(u32, Sym)> {
     (0..funcs()).filter(own).filter_map(|f| Some((f, exported(f)?))).collect()
 }
 /// The name under which other languages find it.
-fn exported(f: u32) -> Option<Sym> {
+pub fn exported(f: u32) -> Option<Sym> {
     let it = func(f);
     if ast::has(it.ast.attrs, kw::no_mangle) {
         return Some(it.name.sym);

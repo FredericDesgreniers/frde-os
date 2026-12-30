@@ -124,8 +124,8 @@ of there again, so a field that only ever holds 0 to 3 needs no check where it's
 - A number of 64 bits that starts at 2^62 or less and only grows by up to 8 at a time never passes 2^62 by half. That would take a processor years of doing
   nothing else.
 - `unsafe` code only writes to the fields of a type by their name or as a whole, unless the program lets go of that
-  type somewhere: it says how it's laid out (`repr(C)`), it's turned from or into another type, a number or bytes, or
-  it's given to a function that isn't compiled with it. Then those fields can be anything, and so can what is behind the
+  type somewhere: it says how it's laid out (`repr(C)`), it's turned from or into another type, a number or bytes, so is
+  a function or a `dyn` that takes or returns it, or it's given to a function that isn't compiled with it. Then those fields can be anything, and so can what is behind the
   addresses in that type. What is in an `UnsafeCell`, such as in a `Cell` or a `Mutex`, always can.
 
 It doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or

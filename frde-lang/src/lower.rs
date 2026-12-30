@@ -1156,7 +1156,7 @@ fn lower(i: Inst) -> Func {
     b.f.never = ret.is_never();
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
-        if b.f.abi != Abi::Own {
+        if b.f.abi != Abi::Own || crate::whole::exported(f).is_some() {
             said::foreign(&params, ret);
         }
     }
@@ -1539,7 +1539,8 @@ impl Build {
                     let (at, off) = (pl.at, pl.off);
                     pl.at = self.load(at, off, T::I64);
                     pl.meta = if tail(ty) != Tail::None { self.load(at, off + 8, T::I64) } else { NONE };
-                    if pl.meta != NONE {
+                    // A raw pointer can say that there is more than what is in memory, as long as nobody goes there.
+                    if pl.meta != NONE && !matches!(*pl.ty, Kind::Ptr(..)) {
                         self.f.all[pl.meta as usize].of = said::length(ty);
                     }
                     pl.off = 0;
@@ -1685,7 +1686,12 @@ impl Build {
                 }
             }
             Con::Static(s) => {
-                let g = if konst(s).foreign { Global::Foreign(konst(s).name.sym) } else { Global::Static(s) };
+                let g = if konst(s).foreign {
+                    said::foreign(&[], self.ty(const_ty(s)));
+                    Global::Foreign(konst(s).name.sym)
+                } else {
+                    Global::Static(s)
+                };
                 Vl::One(self.global(global(g)))
             }
         }
@@ -1838,13 +1844,21 @@ impl Build {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
                 match (&*from, &*to) {
+                    _ if from == to || from.is_never() => {}
                     (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => said::looks_like(*a, *b, self.at),
-                    (_, Kind::Ptr(_, b)) => match v {
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => said::leaves(*a, self.at),
+                    (Kind::Fn(..) | Kind::FnDef(..) | Kind::Closure(..), _) => {
+                        said::leaves(from, self.at);
+                        if let Kind::Ptr(_, b) = *to {
+                            said::is_a(b, self.at);
+                        }
+                    }
+                    (Kind::Int(_), Kind::Ptr(_, b)) => match v {
                         Vl::One(x) if let Some(n) = self.f.as_int(x) => said::is_at(*b, n, self.at),
                         _ => said::is_a(*b, self.at),
                     },
-                    (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => said::leaves(*a, self.at),
-                    _ => {}
+                    (Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Adt(..), Kind::Int(_) | Kind::Float(_) | Kind::Char) => {}
+                    _ => unreachable!("{from} as {to}"),
                 }
                 self.cast(v, from, to)
             }

@@ -10,7 +10,7 @@
 //!
 //! Every way in which memory gets another type comes here: `looks_like`, `leaves` and `is_a` for a cast, `loses_size`,
 //! `becomes` for `transmute`, `overlaps` for a union, `foreign`, and `any` for bytes that are written over it.
-use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, ty::*, util::*};
+use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, lower::sig_of, mono::{Inst, methods}, ty::*, util::*};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -121,6 +121,9 @@ fn names(t: Ty, seen: &mut Set<Ty>, to: &mut Set<u32>) {
                     if o != Of::NO { drop(to.insert(o.n())) } else { names(f, seen, to) }
                 }
             }
+            if let Kind::Closure(c, args) = *t {
+                called(sig_of(Inst::Plain(c, args)), seen, to);
+            }
         }
         Kind::Dyn(_) => {
             let all = {
@@ -130,18 +133,24 @@ fn names(t: Ty, seen: &mut Set<Ty>, to: &mut Set<u32>) {
                 it.all.clone()
             };
             all.into_iter().for_each(|t| names(t, seen, to));
+            // Its functions can now be taken for those of another one.
+            methods(t).iter().for_each(|(f, args)| called(sig_of(Inst::Fn(*f, args)), seen, to));
         }
-        // What it's given and what it returns.
-        Kind::Fn(_, all, ret) => all.iter().chain([&ret]).for_each(|t| names(*t, seen, to)),
+        Kind::Fn(_, all, ret) => called((all.to_vec(), ret), seen, to),
+        Kind::FnDef(f, args) => called(sig_of(Inst::Fn(f, args)), seen, to),
         k => nothing_in(k),
     }
+}
+/// What a function is given and what it returns: who has its address can take it for one with other types.
+fn called((all, ret): (Vec<Ty>, Ty), seen: &mut Set<Ty>, to: &mut Set<u32>) {
+    all.into_iter().chain([ret]).for_each(|t| names(t, seen, to));
 }
 /// Every kind of type is named somewhere here, so that a new one can't be forgotten: these have no fields in them, or
 /// nobody knows them.
 fn nothing_in(k: Kind) {
     match k {
-        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::FnDef(..) | Kind::Const(_) | Kind::Error => {}
-        Kind::Ref(..) | Kind::Ptr(..) | Kind::Slice(_) | Kind::Array(..) | Kind::Tuple(_) | Kind::Adt(..) | Kind::Fn(..) | Kind::Dyn(_) | Kind::Closure(..) => unreachable!("this has something in it"),
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Const(_) | Kind::Error => {}
+        Kind::Ref(..) | Kind::Ptr(..) | Kind::Slice(_) | Kind::Array(..) | Kind::Tuple(_) | Kind::Adt(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Dyn(_) | Kind::Closure(..) => unreachable!("this has something in it"),
         Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => unreachable!("by now it's known what this is"),
     }
 }
@@ -156,7 +165,7 @@ enum Look {
 fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
     match *t {
         Kind::Ref(_, u) | Kind::Ptr(_, u) => drop(to.insert((at, Look::To(u)))),
-        Kind::Array(..) | Kind::Slice(_) | Kind::Fn(..) | Kind::Dyn(_) => drop(to.insert((at, Look::Whole(t)))),
+        Kind::Array(..) | Kind::Slice(_) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Dyn(_) => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(a, _) if adt(a).variants.len() > 1 => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
             for (i, (f, o)) in layout(t).at.first().into_iter().flat_map(|l| fields_of(t, 0).into_iter().zip(l)).enumerate() {
@@ -245,7 +254,7 @@ pub fn overlaps(t: Ty) {
         any(t);
     }
 }
-/// An address of this type is taken for a number or for one of bytes. From there it can become one of anything.
+/// An address of this type, or of this function, is taken for a number or for one of bytes. From there it can become one of anything.
 pub fn leaves(t: Ty, at: Span) {
     is_a(t, at)
 }

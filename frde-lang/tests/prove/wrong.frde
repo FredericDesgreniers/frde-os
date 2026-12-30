@@ -374,3 +374,45 @@ fn main() {
     println!("{r}"); put(std::env::args().count() * 200);
     println!("{}", get(&[1, 2, 3, 4], unsafe { &*(0x10000 as *const W) }));
 }
+//# function_through_nothing stops index out of bounds
+struct W { a: usize } struct P { a: usize }
+#[inline(never)] fn fill(p: &mut P, v: &mut [u8; 4]) { v[p.a] = 9 }
+fn main() {
+    let mut v = [1u8; 4]; fill(&mut P { a: 1 }, &mut v);
+    let mut w = W { a: std::env::args().count() << 40 };
+    let n = fill as fn(&mut P, &mut [u8; 4]) as *const ();
+    let g: fn(&mut W, &mut [u8; 4]) = unsafe { std::mem::transmute(n) };
+    g(&mut w, &mut v); println!("{v:?}");
+}
+//# function_through_a_number stops index out of bounds
+struct W { a: usize } struct P { a: usize }
+#[inline(never)] fn get(p: P) -> u8 { [1u8, 2, 3, 4][p.a] }
+fn main() {
+    println!("{}", get(P { a: 1 }));
+    let n = get as usize; let g: fn(W) -> u8 = unsafe { std::mem::transmute(n) };
+    println!("{}", g(W { a: std::env::args().count() * 200 }));
+}
+//# function_of_a_dyn stops index out of bounds
+struct W { a: usize } struct P { a: usize }
+trait A { fn m(&self, p: &P) -> u8; } trait B { fn m(&self, w: &W) -> u8; }
+struct Z; impl A for Z { fn m(&self, p: &P) -> u8 { [1u8, 2, 3, 4][p.a] } } impl B for u8 { fn m(&self, w: &W) -> u8 { w.a as u8 } }
+fn main() {
+    let a: &dyn A = &Z; let c: &dyn B = &1u8; println!("{} {}", a.m(&P { a: 1 }), c.m(&W { a: 1 }));
+    let b: &dyn B = unsafe { std::mem::transmute(a) };
+    println!("{}", b.m(&W { a: std::env::args().count() * 200 }));
+}
+//# function_in_a_dyn stops index out of bounds
+struct W { a: usize } struct P { a: usize }
+fn main() {
+    let f: Box<dyn Fn(&P) -> u8> = Box::new(|p| [1u8, 2, 3, 4][p.a]); println!("{}", f(&P { a: 1 }));
+    let g: Box<dyn Fn(&W) -> u8> = unsafe { std::mem::transmute(f) };
+    println!("{}", g(&W { a: std::env::args().count() * 200 }));
+}
+//# length_of_a_raw_list stops index out of bounds
+struct H { p: *const [u16] }
+#[inline(never)] fn get(v: &[u8; 4], h: &H) -> u8 {
+    let q = unsafe { &raw const *h.p };
+    let z: &[()] = unsafe { &*(q as *const [()]) };
+    v[z.len() >> 47]
+}
+fn main() { let b = 1u16; let h = H { p: std::ptr::slice_from_raw_parts(&b, std::env::args().count() << 60) }; println!("{}", get(&[1, 2, 3, 4], &h)); }
