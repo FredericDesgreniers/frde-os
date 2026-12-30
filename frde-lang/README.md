@@ -135,7 +135,7 @@ every last cycle counts. `./bench.py` measures all of this on your own computer.
 frde-lang is young, and made for frde_os first. There are no packages, no procedural macros and no debugger or editor support yet, and
 it only makes programs for x86-64 Linux, UEFI and WebAssembly. A proof says that a function can't fail, not that it does what you meant.
 
-The [reference](REFERENCE.md) has the rest: every difference from Rust, exactly what a proof covers, how it's tested
+The [reference](REFERENCE.md) has the rest: the differences from Rust, exactly what a proof covers, how it's tested
 against rustc, and how the compiler works.
 
 ## License

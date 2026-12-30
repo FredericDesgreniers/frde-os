@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs `frde` and its standard library for you alone: install.sh [folder], or in ~/.local.
 set -e
-mkdir -p "${1:-$HOME/.local}"; to=$(realpath "${1:-$HOME/.local}"); cd "$(dirname "$0")"; ./make.sh
+# What rustc would advise about the compiler is of no use to whoever installs it.
+mkdir -p "${1:-$HOME/.local}"; to=$(realpath "${1:-$HOME/.local}"); cd "$(dirname "$0")"; RUSTFLAGS="-A warnings" ./make.sh
 mkdir -p "$to/bin" "$to/lib/frde"
 rm -rf "$to/lib/frde/std"; cp -r std "$to/lib/frde/std"
 # It remembers the folder that it's made for, which is where it looks for `std`.
