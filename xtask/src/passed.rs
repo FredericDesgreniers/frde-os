@@ -349,12 +349,12 @@ mod tests {
             drop(mine);
         });
         assert!(waits.wait().unwrap().success() && there("ran"));
-        // The other way round, until it says that it's over, also if it goes on.
-        let mut has = script("touch has; until [ -e go ]; do sleep 0.01; done; turn_over; until [ -e end ]; do sleep 0.01; done").spawn().unwrap();
+        // The other way round, until it says that it's over, also if something that it started goes on.
+        let mut has = script("(until [ -e end ]; do sleep 0.01; done) & touch has; until [ -e go ]; do sleep 0.01; done; turn_over; wait").spawn().unwrap();
         until(&|| there("has"));
         assert!(!free(File::open(&path).unwrap().try_lock()), "it has the turn");
         fs::write(dir.join("go"), "").unwrap();
-        drop(turn_at(&path, "test", false));
+        until(&|| free(File::open(&path).unwrap().try_lock()));
         assert!(has.try_wait().unwrap().is_none());
         fs::write(dir.join("end"), "").unwrap();
         assert!(has.wait().unwrap().success());

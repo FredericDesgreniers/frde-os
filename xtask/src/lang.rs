@@ -180,6 +180,12 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Otherwise `r.sh` would wait for the turn that we have while we wait for it.
+    #[test]
+    fn our_scripts_have_our_turn() {
+        assert!(script(&root(), "r.sh").get_envs().any(|(name, value)| name == "TURN" && value.is_some_and(|v| !v.is_empty())));
+    }
+
     #[test]
     fn another_compiler_of_the_same_source_is_looked_at_again() {
         let folder = std::env::temp_dir().join(format!("fos-compiler-{}", std::process::id()));

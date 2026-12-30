@@ -11,4 +11,5 @@ turn() {
   until flock -ns 6; do flock -u 7; flock -s 6; flock -u 6; flock 7; done
   flock -u 6
 }
-turn_over() { exec 6>&- 7>&-; }
+# Closing isn't enough, because whatever still runs has the lock too.
+turn_over() { flock -u 7 2>/dev/null; exec 6>&- 7>&-; }
