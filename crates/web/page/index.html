@@ -184,9 +184,13 @@ function proof(sitekey) {
   });
 }
 
+/** Whether the machine is in this tab, on a disk that another tab could go on with. */
+let disk = false;
+
 function stop(why, canStart) {
   worker?.terminate();
   worker = undefined;
+  disk = false;
   off.hidden = false;
   say(why);
   on.hidden = over.hidden = !canStart;
@@ -237,6 +241,7 @@ async function start(why = "") {
       placeField();
       reach();
     }
+    else if (data.disk !== undefined) disk = data.disk;
     else if (data.theme) wear(data.theme);
     else if (data.maps) maps = data.maps;
     else if (data.words) describe(data.words);
@@ -348,6 +353,8 @@ tabs.onmessage = ({ data }) => {
 };
 // Google may have been connected in a tab from before this one.
 tabs.postMessage({ who: true });
+// One from before an update can't share its machine with us, so it should load the new version before we need it.
+tabs.postMessage({ version: BUILD });
 
 const CLIENT = "GOOGLE_CLIENT";
 const SCOPES = ["calendar", "gmail"].map((s) => `https://www.googleapis.com/auth/${s}.readonly`);
@@ -810,6 +817,9 @@ if (PHONE) {
   measure();
 }
 document.addEventListener("visibilitychange", () => send({ seen: !document.hidden }));
+// The browser is about to stop this tab, and would keep the disk from the others. They can go on with it, and
+// this one starts again once its clock runs again.
+document.addEventListener("freeze", () => disk && again());
 for (const type of ["online", "offline"]) addEventListener(type, () => send({ online: navigator.onLine }));
 start();
 </script>

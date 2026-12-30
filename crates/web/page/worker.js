@@ -29,6 +29,7 @@ function off(what) {
 function close() {
   file?.close();
   file = undefined;
+  postMessage({ disk: false });
 }
 
 /**
@@ -453,6 +454,7 @@ async function take(opening) {
   const found = await opening;
   file = found?.handle;
   if (!timer) return close();
+  postMessage({ disk: !!file });
   run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0));
 }
 
