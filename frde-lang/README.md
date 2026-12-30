@@ -114,7 +114,8 @@ meant is up to you. In `unsafe` code, it says nothing about whether a pointer le
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
 kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
-shows the rest: 979 of the system's 3594 functions can never fail so far, and why the others aren't on that list.
+shows the rest: 1050 of the system's 3839 functions can never fail so far, why the others aren't on that list, and every place that
+can still fail: 4294 of them, in the libraries too.
 
 The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. It
 doesn't know about all elements of a list at once ("it's sorted"), and refuses what calls through a pointer or
