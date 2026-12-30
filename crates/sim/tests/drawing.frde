@@ -125,6 +125,12 @@ impl Eyes {
         let state = self.rt.state();
         assert!(state.screens[&0].layout().has(state.open_on(0)));
     }
+    fn guided(&mut self) {
+        self.does(json!({"do": "tour", "on": true}));
+        if let Some(name) = self.rt.state().open_on(0).map(String::from) {
+            self.rt.submit(1000, Actor::Agent { turn: 99 }, Command::ViewOpen { name, screen: None }).unwrap();
+        }
+    }
     fn key(&mut self, k: Key) {
         let i = self.shell.key(k, self.rt.state());
         self.asks(i);
@@ -144,6 +150,9 @@ impl Eyes {
         let all = self.shell.read();
         let first = all.iter().find(|w| words.iter().any(|its| w.text.starts_with(its)) && !w.rect.is_empty());
         first.map_or_else(|| self.misses(&format!("{words:?}")), |w| w.rect)
+    }
+    fn line(&self) -> Rect {
+        self.shell.read().into_iter().find(|w| w.role == Role::Button && w.text == "Take it back").map_or_else(|| self.misses("line"), |w| w.rect)
     }
     fn misses(&self, what: &str) -> Rect {
         if !self.known { return Rect::new(0, 0, self.size.0, self.size.1); }
@@ -306,6 +315,7 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
         for i in [e.shell.down(x, y, e.rt.state()), { e.shell.drag(x + by, y + by); None }, e.shell.up(x + by, y + by, e.rt.state())] { e.asks(i) }
     }),
     ("no motion, or motion", &["Small alone", "Long alone"], |e| { let calm = e.turn(); e.shell.calm(calm) }),
+    ("the tour says something or ends", &["Panes", "Stacked", "over a keyboard"], |e| if e.turn() { e.guided() } else { e.does(json!({"do": "tour", "on": false})) }),
     ("another size", &[], |e| { let (w, h, n) = e.size; let w = if w % 10 == 0 { w - 61 } else { w + 61 }; e.size.0 = w; e.px = vec![0; (w * h * n * n) as usize] }),
 ];
 /// What has to be there before some of them can be seen, and on which pages it can't be.
@@ -396,6 +406,8 @@ fn row_without(out: Option<usize>, page: &str, size: (i32, i32, i32), changes: &
     let mut e = Eyes::new(page, size, Fonts::new());
     let mut before = "";
     for (step, i) in changes.iter().enumerate() {
+        // WHY: An answer that two of them left on its way would lie over what the next ones press.
+        if step % 4 == 0 { e.status.1 = None; }
         let what = if out == Some(step) { "nothing" } else { e.change(*i) };
         // The first of four has come when the others follow, and two of them before anything else has moved.
         e.shell.glide([250, 0, 16, 0][step % 4]);
@@ -452,6 +464,55 @@ fn what_once_went_wrong() {
             assert!(all.iter().zip(&pictures(Some(step))).any(|(a, b)| differs(a, b)), "{page}: {name}, step {step} of {names:?}, does nothing");
         }
     }
+}
+
+#[test]
+fn the_tour_leaves_nothing_behind() {
+    const LIST: &str = "let state = {n: 0}; function view() { return [{type: 'heading', text: 'List ' + state.n}, {type: 'button', label: 'Press', action: () => state.n++}] }";
+    const STEPS: &[(&str, fn(&mut Eyes))] = &[
+        ("it begins", |e| { e.does(json!({"do": "view.close"})); e.guided() }),
+        ("a letter", |e| e.key(Key::Char('W'))),
+        ("no letter", |e| e.key(Key::Backspace)),
+        ("a pointer on an idea", |e| { let at = e.at(&["Connect Four"]); e.shell.hover(Some(at)) }),
+        ("a notice", |e| e.shell.notify("Something happened that takes a few more words to say than fit in one line of it.".into())),
+        ("it goes", |e| e.shell.quiet()),
+        ("a keyboard comes", |e| e.shell.cover(240)),
+        ("it scrolls", |e| e.shell.pan(e.size.0 / 2, 100, 0, 60)),
+        ("a keyboard goes", |e| e.shell.cover(0)),
+        ("the conversation opens", |e| e.key(Key::Agent)),
+        ("it closes", |e| e.key(Key::Esc)),
+        ("the agent works", |e| e.does(json!({"do": "prompt", "text": "A list"}))),
+        ("it says something", |e| e.status.1 = Some("Here it comes")),
+        ("it's made", |e| { e.status.1 = None; says(&mut e.rt, json!({"say": "Here it is.", "commands": [{"do": "view.save", "name": "List", "code": LIST}, {"do": "view.open", "name": "List"}], "done": true})) }),
+        ("it's used", |e| { let (x, y) = e.at(&["Press"]); let i = e.shell.click(x, y, e.rt.state()); e.asks(i) }),
+        ("the agent changes it", |e| { e.does(json!({"do": "prompt", "text": "More"})); says(&mut e.rt, json!({"say": "", "commands": [{"do": "app.set", "name": "List", "values": {"state.n": 7}}], "done": true})) }),
+        ("a hand pulls the line", |e| { let r = e.line(); let i = e.shell.down(r.x + r.w - 56, r.y + r.h / 2, e.rt.state()); e.asks(i); e.shell.drag(r.x + r.w / 2, r.y + r.h / 2) }),
+        ("to its start", |e| { let r = e.line(); e.shell.drag(r.x + 52, r.y + r.h / 2) }),
+        ("it lets go", |e| { let r = e.line(); let i = e.shell.up(r.x + 52, r.y + r.h / 2, e.rt.state()); e.asks(i) }),
+        ("home", |e| e.does(json!({"do": "view.close"}))),
+        ("it ends", |e| e.does(json!({"do": "tour", "on": false}))),
+    ];
+    at_once(&[PHONE, (1280, 800, 1), (390, 700, 2)], |size| {
+        let mut e = Eyes::new("Small", *size, Fonts::new());
+        for (name, step) in STEPS {
+            let was = e.px.clone();
+            step(&mut e);
+            e.shell.recall(&mut e.rt);
+            // WHY: The page makes room for what stands on the pill one picture after that has come. What is left behind is still there then.
+            e.draw(true);
+            e.look(false, name)?;
+            for ms in [10, 40, 90, 600, 5000] {
+                e.shell.recall(&mut e.rt);
+                if e.shell.glide(ms) {
+                    e.draw(false);
+                    e.look(false, &format!("{name}, {ms} ms on"))?;
+                }
+            }
+            assert!(differs(&was, &e.px), "{size:?}: {name} does nothing");
+        }
+        assert!(e.rt.state().tour.is_none());
+        Ok(())
+    });
 }
 
 /// A graphics processor shows the same as the pixels that we draw, also after it lost all that it had. Every change comes

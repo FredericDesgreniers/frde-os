@@ -18,7 +18,7 @@ const BAR: i32 = 44;
 /// Later than anything that happens, and a number that a browser can hold.
 const END: u64 = 1 << 53;
 /// How large the knob on the timeline is.
-const KNOB: i32 = 9;
+pub const KNOB: i32 = 9;
 
 /// What someone wants to see.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +37,8 @@ pub struct History {
     /// The moment on the page. `None` is now.
     past: Option<Then>,
     oldest: u64,
+    from: u64,
+    of: Option<String>,
     /// When that was.
     since: u64,
     /// How much has happened by now, as it was last drawn.
@@ -59,6 +61,18 @@ struct Then {
 }
 
 impl History {
+    pub fn since(from: u64, now: u64, of: &str) -> History {
+        History { from, oldest: from, now, of: Some(of.into()), ..Default::default() }
+    }
+
+    pub fn as_it_was(&self) -> Option<&Node> {
+        self.past.as_ref()?.screen.as_ref()
+    }
+
+    pub fn chosen(&self) -> Option<u64> {
+        Some(self.at(self.now)).filter(|at| *at < self.now)
+    }
+
     pub fn see(&mut self, look: Look) {
         self.want = Some(look);
     }
@@ -77,6 +91,7 @@ impl History {
     pub fn recall(&mut self, all: &mut dyn Past, on: u64) -> bool {
         let Some(look) = self.want.clone() else { return false };
         let (oldest, since) = all.oldest().unwrap_or((0, 0));
+        let oldest = oldest.max(self.from);
         let here = self.state().map_or(all.present().events, |s| s.events);
         let when = match look {
             Look::Now => {
@@ -95,7 +110,7 @@ impl History {
             }
             Look::At(when) => Some(when),
             Look::Later => all.after(here).map(Moment::Event),
-            Look::Earlier => all.before(here).map(Moment::Event),
+            Look::Earlier => all.before(here).map(|n| Moment::Event(n.max(oldest))),
         };
         let state = when.and_then(|w| all.past(w)).filter(|s| s.events < all.present().events);
         if all.waiting() {
@@ -103,8 +118,12 @@ impl History {
         }
         (self.want, self.oldest, self.since) = (None, oldest, since);
         self.past = state.map(|state| {
-            let view = state.open_on(state.place(on)).map(String::from);
-            Then { screen: view.as_ref().and_then(|v| screen(&state, v)), view, state }
+            let view = self.of.clone().or_else(|| state.open_on(state.place(on)).map(String::from));
+            let mut screen = view.as_ref().and_then(|v| screen(&state, v));
+            if self.of.is_none() {
+                screen.iter_mut().for_each(Node::still);
+            }
+            Then { screen, view, state }
         });
         true
     }
@@ -159,6 +178,10 @@ impl History {
         self.held = None;
     }
 
+    pub fn stands(&self, width: i32) -> i32 {
+        self.held.map_or_else(|| self.knob(self.at(self.now), width), |(x, _)| x.clamp(KNOB, (width - KNOB).max(KNOB)))
+    }
+
     /// Where the middle of the knob is for this event.
     fn knob(&self, at: u64, width: i32) -> i32 {
         let run = (width - 2 * KNOB).max(1) as u128;
@@ -209,7 +232,7 @@ impl History {
         let look = fos_ui::card(fos_ui::roomy(width));
         let pad = look.pad.0[1];
         let width = width - 2 * pad;
-        let x = self.held.map_or_else(|| self.knob(self.at(self.now), width), |(x, _)| x.clamp(KNOB, (width - KNOB).max(KNOB)));
+        let x = self.stands(width);
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
         let knob = |r: i32, color: &str| Shape { circle: Some([x, BAR / 2, r]), color: color.into(), ..Default::default() };
         let line = Node::Canvas {
@@ -322,12 +345,10 @@ fn happened(s: &State) -> Vec<Node> {
 fn screen(s: &State, view: &str) -> Option<Node> {
     let v = s.views.get(view)?;
     let live = Live(s, s.now);
-    let mut tree = if v.is_app() {
+    Some(if v.is_app() {
         let why = |e: String| text(e, Tone::Bad);
         Program::new(&v.code, v.born, &live).and_then(|p| p.view(&v.vars, &live)).unwrap_or_else(why)
     } else {
         v.tree.clone()
-    };
-    tree.still();
-    Some(tree)
+    })
 }

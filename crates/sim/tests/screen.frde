@@ -796,6 +796,15 @@ impl Desk {
             self.key(Key::Agent);
         }
     }
+    fn skip_tour(&mut self) {
+        self.rt.submit(self.now, Actor::User, Command::Tour { on: false }).unwrap();
+    }
+    fn guided(&mut self) {
+        self.rt.submit(self.now, Actor::User, Command::Tour { on: true }).unwrap();
+        let name = self.rt.state().open_on(0).unwrap().to_string();
+        self.rt.submit(self.now, Actor::Agent { turn: 99 }, Command::ViewOpen { name, screen: None }).unwrap();
+        assert_eq!(self.rt.state().tour, Some(Tour::Use));
+    }
     fn typed(&mut self, line: &str) {
         self.focus_prompt();
         line.chars().for_each(|c| self.key(Key::Char(c)));
@@ -2573,6 +2582,7 @@ fn the_status_line_keeps_what_matters() {
 fn undo_fits_on_a_phone() {
     const PHONE: i32 = 412;
     let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
     let mut shell = Shell::new(rt.state());
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = start(&mut rt, 1000);
@@ -2881,11 +2891,14 @@ fn an_idea_goes_to_the_prompt_first() {
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
     let mut shell = Shell::new(rt.state());
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    while shell.glide(100) {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    }
     assert_eq!(shell.key(Key::Tab, rt.state()), None);
     assert_eq!(shell.key(Key::Enter, rt.state()), None);
     assert_eq!(shell.key(Key::Char('!'), rt.state()), None);
     let Some(Intent::User(Command::Prompt { text })) = shell.key(Key::Enter, rt.state()) else { panic!("nothing was asked") };
-    assert!(text.starts_with("Make a grocery list") && text.ends_with('!'), "{text}");
+    assert!(text == format!("{}!", IDEAS[0].asks), "{text}");
 }
 
 /// What the tour suggests is where it's drawn, and goes to the prompt too.
@@ -2908,9 +2921,9 @@ fn a_click_on_what_the_tour_suggests() {
     shell.click(580, 685, rt.state());
     let asked = shell.key(Key::Enter, rt.state());
     assert_eq!(asked, Some(Intent::User(Command::Prompt { text: "Add what's missing for pancakes".into() })));
-    // And beside it is the way out.
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-    assert_eq!(shell.click(770, 685, rt.state()), Some(Intent::User(Command::Tour { on: false })));
+    let skip = shell.read().into_iter().find(|r| r.text == "Skip the tour").expect("the way out").rect;
+    assert_eq!(shell.click(skip.x + skip.w / 2, skip.y + skip.h / 2, rt.state()), Some(Intent::User(Command::Tour { on: false })));
 }
 
 /// There is always a way back in sight, and going back leaves things as they were.
@@ -3105,6 +3118,7 @@ fn what_needs_an_answer_is_one_press_away() {
 #[test]
 fn a_newer_app_is_one_press_away() {
     let mut d = Desk::new("Threads", "// Threads: from long ago\nlet state = {}; function view() { return [] }").restart();
+    d.skip_tour();
     d.key(Key::F(1));
     d.pass(20);
     place(&mut d, "There's a new version of Threads").expect("it says so");
@@ -3377,6 +3391,7 @@ fn a_draft_is_only_sent_from_the_prompt() {
     for (from, to) in [(Key::F(1), "Files"), (Key::F(1), "History"), (Key::F(1), "A"), (Key::F(2), "a.md"), (Key::F(3), "Back to Home")] {
         let mut d = Desk::new("A", code);
         d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "file.write", "path": "a.md", "content": "x"})).unwrap()).unwrap();
+        d.skip_tour();
         d.key(from);
         d.pass(50);
         "not yet".chars().for_each(|c| d.key(Key::Char(c)));
@@ -3436,7 +3451,7 @@ fn a_draft_is_only_sent_from_the_prompt() {
 fn an_old_key_leaves_nothing_with_the_focus() {
     let code = "let state = {rows: ['a', 'b', 'c'], gone: []}; const actions = {add: {about: 'add one', run() { state.rows = ['new', ...state.rows] }}};
         function view() { return state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r}, {type: 'button', label: 'Remove', action: () => { state.gone.push(r) }}]})) }";
-    for to in ["Remove", "Ask for anything: not yet"] {
+    for to in ["Remove", "Type what you need: not yet"] {
         for choose in [false, true] {
             let mut d = Desk::new("Rows", code);
             "not yet".chars().for_each(|c| d.key(Key::Char(c)));
@@ -3721,6 +3736,7 @@ fn the_end_of_a_page_gives_way() {
 fn the_screen_can_be_heard() {
     let code = "let state = {n: 0}; function view() { return [{type: 'heading', text: 'Counter'}, {type: 'text', text: 'Pressed ' + state.n}, {type: 'button', label: 'Again', action: () => state.n++}, {type: 'input', name: 'note'}] }";
     let mut d = Desk::new("Count", code);
+    d.skip_tour();
     let heard = |d: &mut Desk| {
         d.draw();
         d.shell.read()
@@ -3760,6 +3776,13 @@ fn nothing_stays_hidden_on_a_phone() {
     let mut rt = runtime();
     // Words are the brightest there.
     rt.submit(1000, Actor::User, Command::ThemeSet { name: "dark".into() }).unwrap();
+    let saved = r#"{"say": "Here is your list. Press what you have, and it counts for you. I can add more to it whenever you like, and show it in another way too.", "commands": [{"do": "view.save", "name": "Groceries", "code": "let state = {n: 0}; function view() { return {type: \"button\", label: \"Milk\", action: () => state.n++} }"}, {"do": "view.open", "name": "Groceries"}], "done": true}"#;
+    rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+    let id = rt.pump(1000).unwrap()[0].id;
+    rt.effect_done(1000, id, EffectResult::Ok(saved.into())).unwrap();
+    let press = Press { button: Some("Milk".into()), n: Some(0), ..Default::default() };
+    rt.submit(1000, Actor::User, Command::AppPress { name: "Groceries".into(), press }).unwrap();
+    rt.submit(1000, Actor::User, Command::ViewClose { screen: None }).unwrap();
     let (w, h) = (390, 640);
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (w * h) as usize]);
     let mut shell = Shell::new(rt.state());
@@ -4038,7 +4061,7 @@ fn no_letter_is_lost() {
     d.key(Key::Char(' '));
     d.key(Key::Char('o'));
     d.draw();
-    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Type what you need: h o"), "{:?}", d.shell.read());
     assert_eq!(d.data("Count")["n"], 1);
 }
 
@@ -4087,6 +4110,7 @@ fn what_is_said_can_be_swiped_away() {
         pull(d, at, way);
         d.shell.finger(None);
     };
+    d.guided();
     d.shell.wheel(-1, -1, 0, 400);
     // The tour says something about what is in the prompt.
     d.key(Key::Char('h'));
@@ -4110,7 +4134,7 @@ fn what_is_said_can_be_swiped_away() {
     // Who starts the tour again wants to see it.
     d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
     assert_eq!(look(&mut d, None, false), None);
-    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    d.guided();
     assert_eq!(look(&mut d, None, false).unwrap().0, hint);
     d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
     d.key(Key::Backspace);
@@ -4515,7 +4539,7 @@ fn a_conversation_is_heard_where_it_is() {
     }
     let all = d.shell.read();
     let of = |text: &str| all.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text} in {all:?}")).rect;
-    let places = [of("one"), of("two"), of("three"), of("Ask for anything")];
+    let places = [of("one"), of("two"), of("three"), of("Type what you need")];
     assert!(places.windows(2).all(|w| w[0].h > 0 && w[0].y + w[0].h <= w[1].y), "{places:?}");
 }
 
@@ -5554,7 +5578,7 @@ fn the_foot_of_a_page_stays() {
     }
     assert_eq!(find(&mut d, 0x00ff00).1.unwrap(), end);
     // The end of the page can come out from under words that stay.
-    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    d.guided();
     d.focus_prompt();
     d.key(Key::Char('x'));
     assert_eq!(find(&mut d, 0x0000ff), foot);

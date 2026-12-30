@@ -2242,3 +2242,17 @@ file = "crates/app/src/said.frde"
 code = "n.clamp(PACE.0, PACE.1)"
 without = "n"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "Once anything is on a machine, a passkey has to show twice that it makes the same secret"
+file = "crates/harness/src/tour.frde"
+code = "ev.by != Actor::System && !only_looks(body)"
+without = "matches!(body, Body::TurnStarted { .. })"
+test = "crates/sim/tests/welcome.frde only_an_empty_machine_trusts_a_passkey_at_once"
+
+[[rule]]
+rule = "What the tour's line shows of the past can't be used, not even a map"
+file = "crates/ui/src/layout.frde"
+code = "self.hits.clear();"
+without = ""
+test = "crates/sim/tests/welcome.frde what_the_line_shows_is_only_to_look_at"
