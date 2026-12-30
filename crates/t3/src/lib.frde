@@ -500,3 +500,275 @@ fn clip(s: &str, max: usize) -> String {
 fn id_text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty() && s.len() <= 600).map(ToString::to_string)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const THREAD: &str = "t3://threads/one";
+    const TERMINAL: &str = "t3://threads/one/terminal/term-1";
+    const RUN: &str = "run-1";
+
+    struct Laptop {
+        bridge: Bridge,
+        asked: Vec<Value>,
+        now: u64,
+    }
+
+    impl Laptop {
+        fn with(names: &[&str], thread: Value) -> Laptop {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            let mut l = Laptop { bridge: Bridge::new("word", &names), asked: Vec::new(), now: 0 };
+            l.bridge.up(0);
+            l.lists(&[thread]);
+            l
+        }
+        fn new() -> Laptop {
+            Laptop::with(&["laptop"], thread("one"))
+        }
+        fn hears_what_we_ask(&mut self) -> Vec<Value> {
+            let new: Vec<Value> = self.bridge.say(0).iter().map(|f| fos_json::from_str(f).unwrap()).collect();
+            self.asked.extend(new.iter().cloned());
+            new
+        }
+        fn last_request(&mut self, tag: &str) -> Value {
+            self.hears_what_we_ask();
+            self.asked.iter().rfind(|f| f["tag"] == tag).unwrap()["id"].clone()
+        }
+        fn says(&mut self, on: &str, value: Value) {
+            let request = self.last_request(on);
+            self.bridge.heard(0, &json!({"_tag": "Chunk", "requestId": request, "values": [value]}).to_string()).unwrap();
+        }
+        fn answers(&mut self, tag: &str, value: Value) {
+            let request = self.last_request(tag);
+            self.bridge.heard(0, &json!({"_tag": "Exit", "requestId": request, "exit": {"_tag": "Success", "value": value}}).to_string()).unwrap();
+        }
+        fn lists(&mut self, threads: &[Value]) {
+            let projects = [json!({"id": "shop", "title": "Shop", "workspaceRoot": "/shop"})];
+            self.says("orchestration.subscribeShell", json!({"kind": "snapshot", "snapshot": {"threads": threads, "projects": projects}}));
+        }
+        fn shows(&mut self, items: &[Value]) {
+            let items: Vec<Value> = items.iter().map(|i| json!({"visibility": "local", "item": i})).collect();
+            let checkpoints = [json!({"id": "before-it", "scopeId": "root", "appRunOrdinal": 0, "status": "ready"})];
+            let projection = json!({"thread": self.bridge.machines[0].threads["one"], "runs": [{"id": RUN, "ordinal": 1, "status": "running"}], "checkpoints": checkpoints, "visibleTurnItems": items});
+            self.says("orchestration.subscribeThread", json!({"kind": "snapshot", "projection": projection}));
+        }
+        fn opens(items: &[Value]) -> Laptop {
+            let mut l = Laptop::new();
+            l.begins(items);
+            l
+        }
+        fn begins(&mut self, items: &[Value]) {
+            assert_eq!(self.look(THREAD), None);
+            self.shows(items);
+        }
+        fn event(&mut self, kind: &str, payload: Value) {
+            self.says("orchestration.subscribeThread", json!({"kind": "event", "event": {"type": kind, "payload": payload}}));
+        }
+        fn ask(&mut self, method: &str, url: &str, body: Value) -> u64 {
+            self.bridge.ask(self.now, &Ask { method: method.into(), url: url.into(), body: body.to_string(), watch: false })
+        }
+        fn look(&mut self, url: &str) -> Option<Value> {
+            let ticket = self.ask("GET", url, json!({}));
+            let (status, text) = self.bridge.answer(self.now, ticket)?;
+            assert_eq!(status, 200, "{text}");
+            Some(fos_json::from_str(&text).unwrap())
+        }
+        fn news(&mut self, url: &str, seen: &Value) -> Value {
+            self.look(&format!("{url}?after={}", text(&seen["cursor"]))).unwrap()
+        }
+        fn has_an_open_terminal(history: &str) -> Laptop {
+            let mut l = Laptop::new();
+            l.opens_the_terminal();
+            l.says("terminal.attach", json!({"type": "snapshot", "snapshot": {"status": "running", "history": history}}));
+            l
+        }
+        fn opens_the_terminal(&mut self) {
+            self.ask("PUT", &format!("{TERMINAL}/open"), json!({"id": "open-123"}));
+        }
+        fn types(&mut self, name: &str, seen: &Value) -> u64 {
+            self.ask("PUT", &format!("{TERMINAL}/write"), json!({"id": name, "seen": seen["cursor"], "text": "ls"}))
+        }
+        fn runs_what_was_typed(&mut self) -> bool {
+            self.hears_what_we_ask().iter().any(|f| f["tag"] == "terminal.write")
+        }
+    }
+
+    fn thread(id: &str) -> Value {
+        json!({"id": id, "projectId": "shop", "title": id, "status": "idle", "createdAt": "2026-12-27T09:00:00.000Z"})
+    }
+    fn thread_that(says: Value) -> Value {
+        let mut t = thread("one");
+        says.as_object().unwrap().iter().for_each(|(k, v)| t[k.as_str()] = v.clone());
+        t
+    }
+    fn item(id: &str, kind: &str, ordinal: u64) -> Value {
+        json!({"id": id, "type": kind, "text": id, "createdBy": "user", "ordinal": ordinal, "runId": RUN, "status": "completed"})
+    }
+    fn answer(id: &str, ordinal: u64) -> Value {
+        item(id, "assistant_message", ordinal)
+    }
+    fn texts(v: &Value) -> Vec<&str> {
+        v["items"].as_array().unwrap().iter().map(|i| text(&i["text"])).collect()
+    }
+
+    #[test]
+    fn a_conversation_in_another_order_comes_whole() {
+        let (a, b) = (answer("a", 1_000_001), answer("b", 1_000_002));
+        let mut l = Laptop::opens(&[a.clone(), b.clone()]);
+        let seen = l.look(THREAD).unwrap();
+        l.shows(&[b, a]);
+        let news = l.news(THREAD, &seen);
+        assert_eq!((&news["all"], texts(&news)), (&json!(true), ["b", "a"].into()));
+    }
+
+    #[test]
+    fn what_moves_is_gone_from_there_and_comes_anew() {
+        let mut l = Laptop::opens(&[answer("a", 1_000_001), answer("b", 1_000_002)]);
+        let seen = l.look(THREAD).unwrap();
+        l.event("turn-item.updated", answer("a", 1_000_003));
+        let news = l.news(THREAD, &seen);
+        let (a, b) = (&seen["items"][0]["id"], &seen["items"][1]["id"]);
+        assert_eq!((&news["all"], &news["gone"]), (&json!(false), &json!([a])));
+        assert_eq!((texts(&news), &news["items"][0]["after"]), (["a"].into(), b));
+    }
+
+    #[test]
+    fn only_what_began_a_turn_can_be_taken_back_and_with_files_only_in_a_folder_of_its_own() {
+        let messages = [item("first", "user_message", 1_000_001), item("during it", "user_message", 1_000_002)];
+        for (folder, back) in [(Value::Null, "talk"), (json!("/copy"), "files")] {
+            let mut l = Laptop::with(&["laptop"], thread_that(json!({"worktreePath": folder})));
+            l.begins(&messages);
+            let items = l.look(THREAD).unwrap()["items"].clone();
+            assert_eq!((&items[0]["back"], &items[1]["back"]), (&json!(back), &Value::Null));
+        }
+    }
+
+    #[test]
+    fn a_first_list_waits_for_every_computer_that_may_still_come() {
+        let mut l = Laptop::with(&["laptop", "desk"], thread("one"));
+        let ticket = l.ask("GET", "t3://threads", json!({}));
+        assert_eq!(l.bridge.answer(0, ticket), None);
+        l.bridge.down(1, "it's off");
+        assert_eq!(l.bridge.answer(0, ticket).unwrap().0, 200);
+        let mut l = Laptop::with(&["laptop", "desk"], thread("one"));
+        let ticket = l.ask("GET", "t3://threads", json!({}));
+        assert_eq!(l.bridge.answer(LONGEST_WATCH_MS, ticket).unwrap().0, 200, "it can't wait forever");
+    }
+
+    #[test]
+    fn models_get_their_names_once_the_server_told_them() {
+        let mut l = Laptop::with(&["laptop"], thread_that(json!({"modelSelection": {"instanceId": "claude", "model": "large-5"}})));
+        let seen = l.look("t3://threads").unwrap();
+        assert_eq!(seen["threads"][0]["with"], "large-5");
+        l.answers("server.getConfig", json!({"providers": [{"instanceId": "claude", "enabled": true, "status": "ready", "models": [{"slug": "large-5", "name": "Large"}]}]}));
+        assert_eq!(l.news("t3://threads", &seen)["threads"][0]["with"], "Large");
+    }
+
+    #[test]
+    fn every_agent_that_works_is_told_even_if_there_is_no_room_for_its_models() {
+        let mut l = Laptop::new();
+        let models: Vec<Value> = (0..300).map(|n| json!({"slug": format!("model-{n}"), "name": "long name ".repeat(8)})).collect();
+        let agent = |name: usize, status: &str| json!({"instanceId": format!("agent-{name}"), "enabled": true, "status": status, "models": models});
+        let all: Vec<Value> = (0..10).map(|n| agent(n, if n % 2 == 0 { "ready" } else { "warning" })).chain([agent(10, "error")]).collect();
+        l.answers("server.getConfig", json!({"providers": all}));
+        let told = l.look("t3://agents").unwrap();
+        let agents = told["agents"].as_array().unwrap();
+        assert!(agents.len() == 10 && agents.iter().all(|a| a["models"].as_array().unwrap().len() == 10), "{told}");
+        assert!(told.to_string().len() < 26 << 10);
+    }
+
+    #[test]
+    fn the_list_has_no_subagent_unless_it_asks_and_only_an_end_that_nobody_saw_is_news() {
+        let listed = |says: Value| Laptop::with(&["laptop"], thread_that(says)).look("t3://threads").unwrap()["threads"][0].clone();
+        let asks = json!({"id": "request", "kind": "command"});
+        let subagent = json!({"relationshipToParent": "subagent"});
+        assert_eq!(listed(json!({"lineage": subagent})), Value::Null);
+        assert_eq!(listed(json!({"lineage": subagent, "pendingRuntimeRequest": asks}))["state"], "asks");
+        let (before, after) = ("2026-12-27T10:00:00.000Z", "2026-12-27T11:00:00.000Z");
+        let ended = |seen: &str| listed(json!({"status": "completed", "latestRunCompletedAt": "2026-12-27T10:30:00.000Z", "lastVisitedAt": seen}))["unread"].clone();
+        assert_eq!((ended(before), ended(after)), (json!(true), Value::Null));
+    }
+
+    #[test]
+    fn a_command_that_nobody_let_run_was_refused_and_did_not_fail() {
+        let command = |id: &str, code: Value| json!({"id": id, "type": "command_execution", "input": "ls", "ordinal": 1_000_001, "status": "failed", "exitCode": code});
+        let mut l = Laptop::opens(&[command("a", Value::Null), command("b", json!(1)), command("c", json!(-1))]);
+        let items = l.look(THREAD).unwrap()["items"].clone();
+        assert_eq!([0, 1, 2].map(|n| text(&items[n]["state"]).to_string()), ["refused", "failed", "stopped"]);
+    }
+
+    #[test]
+    fn whoever_missed_more_than_is_remembered_gets_all_of_it() {
+        let mut l = Laptop::new();
+        let first = l.look("t3://threads").unwrap();
+        for round in 0..4 {
+            let other: Vec<Value> = (0..MOST_THREADS_LISTED).map(|n| thread(&format!("{round}-{n}"))).collect();
+            l.lists(&other);
+            l.look("t3://threads").unwrap();
+        }
+        let news = l.news("t3://threads", &first);
+        assert_eq!((&news["all"], news["threads"].as_array().unwrap().len()), (&json!(true), MOST_THREADS_LISTED));
+
+        let items: Vec<Value> = (0..501).map(|n| answer(&n.to_string(), 1_000_000 + n)).collect();
+        let mut l = Laptop::opens(&items);
+        let seen = l.look(THREAD).unwrap();
+        l.event("run.updated", json!({"id": RUN, "ordinal": 1, "status": "rolled_back"}));
+        let news = l.news(THREAD, &seen);
+        assert_eq!((&news["all"], &news["items"]), (&json!(true), &json!([])));
+    }
+
+    #[test]
+    fn what_was_typed_and_has_no_answer_yet_is_never_forgotten() {
+        let mut l = Laptop::has_an_open_terminal("$ ");
+        let seen = l.look(TERMINAL).unwrap();
+        l.types("type-first", &seen);
+        assert!(l.runs_what_was_typed());
+        for n in 0..600 {
+            l.types(&format!("type-{n:04}"), &seen);
+            l.answers("terminal.write", Value::Null);
+        }
+        l.types("type-first", &seen);
+        assert!(!l.runs_what_was_typed(), "the same would run twice");
+        l.types("type-0000", &seen);
+        assert!(l.runs_what_was_typed(), "not all has to be remembered");
+    }
+
+    #[test]
+    fn what_a_program_asked_before_we_came_is_not_answered_again() {
+        let asks_what_it_runs_in = "\u{1b}[c";
+        let mut l = Laptop::has_an_open_terminal(asks_what_it_runs_in);
+        l.says("terminal.attach", json!({"type": "output", "data": "x"}));
+        assert!(!l.runs_what_was_typed());
+        l.says("terminal.attach", json!({"type": "output", "data": asks_what_it_runs_in}));
+        assert!(l.runs_what_was_typed());
+    }
+
+    #[test]
+    fn a_terminal_says_that_there_may_have_been_more() {
+        for (history, cut) in [("$ ".to_string(), false), ("x".repeat(50 << 10), true), ("x".repeat(300 << 10), true)] {
+            let mut l = Laptop::has_an_open_terminal(&history);
+            let ticket = l.ask("GET", &format!("{TERMINAL}?words=1"), json!({}));
+            assert_eq!(l.bridge.answer(0, ticket), None);
+            let (_, told) = l.bridge.answer(1000, ticket).unwrap();
+            assert_eq!(fos_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{}", history.len());
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_was_closed_can_be_opened_again() {
+        let mut l = Laptop::has_an_open_terminal("$ ");
+        l.says("terminal.attach", json!({"type": "closed"}));
+        l.hears_what_we_ask();
+        l.opens_the_terminal();
+        assert!(l.hears_what_we_ask().iter().any(|f| f["tag"] == "terminal.attach"));
+    }
+
+    #[test]
+    fn who_knows_threads_does_not_wait_for_someone_to_pair() {
+        let ask = |url: &str| Ask { method: "GET".into(), url: url.into(), watch: true, ..Default::default() };
+        assert!(ask("t3://threads").can_wait() && ask("t3://threads").unpaired().0 == 204);
+        let has_to_hear_that_they_are_gone = ask("t3://threads?after=word.1");
+        assert!(!has_to_hear_that_they_are_gone.can_wait() && has_to_hear_that_they_are_gone.unpaired().0 == 424);
+    }
+}

@@ -630,4 +630,71 @@ mod tests {
         }
         assert_eq!(sane_times(Some(100), Some(200), Some(300)), (100_000, 200_000, 300_000));
     }
+
+    const US: Ip = [10, 0, 0, 77];
+    const FIRST_SERVER: Ip = [10, 0, 0, 1];
+    const SECOND_SERVER: Ip = [10, 0, 0, 2];
+
+    fn with_two_servers() -> Stack {
+        let mut s = Stack::new([2; 6], Box::new(|| 7));
+        s.link(0, true);
+        s.dhcp = Dhcp::Off;
+        s.lease = Some(Lease { address: US, mask: [255, 255, 255, 0], gateway: None, dns: vec![FIRST_SERVER, SECOND_SERVER], server: FIRST_SERVER, renew: u64::MAX, rebind: u64::MAX, end: u64::MAX });
+        for server in [FIRST_SERVER, SECOND_SERVER] {
+            s.neighbours.insert(server, Neighbour::Known { mac: [4; 6], until: u64::MAX });
+        }
+        s
+    }
+
+    fn who_is_asked(s: &mut Stack, now: u64, name: &str) -> Ip {
+        assert_eq!(s.resolve(now, name), Resolved::Waiting);
+        s.do_what_is_due(now);
+        let frame = s.transmit().unwrap();
+        assert!(s.transmit().is_none());
+        ip_at(&frame, 14 + 16).unwrap()
+    }
+
+    fn answer(s: &mut Stack, now: u64, from: Ip, name: &str, code: u8, records: &[(&str, u16, &[u8])]) {
+        let mut m = ipv4_question(7, name).unwrap();
+        (m[2], m[3], m[7]) = (0x80, code, records.len() as u8);
+        for (of, kind, data) in records {
+            let question = ipv4_question(0, of).unwrap();
+            m.extend(&question[12..question.len() - 4]);
+            m.extend([0, *kind as u8, 0, 1, 0, 0, 0, 60, 0, data.len() as u8]);
+            m.extend(*data);
+        }
+        s.on_dns(now, from, &Udp { src: 53, dst: 49152, body: &m });
+    }
+
+    #[test]
+    fn a_server_that_has_trouble_is_followed_by_the_next_and_who_answers_is_asked_first() {
+        let mut s = with_two_servers();
+        assert_eq!(who_is_asked(&mut s, 0, "a.test"), FIRST_SERVER);
+        let having_trouble = 2;
+        answer(&mut s, 1, FIRST_SERVER, "a.test", having_trouble, &[]);
+        assert_eq!(who_is_asked(&mut s, DNS_RETRY, "a.test"), SECOND_SERVER);
+        const ALIAS: u16 = 5;
+        answer(&mut s, DNS_RETRY, SECOND_SERVER, "a.test", 0, &[("a.test", ALIAS, &[1, b'b', 0]), ("b", IPV4_ADDRESS, &[9, 9, 9, 9])]);
+        assert_eq!(s.resolve(DNS_RETRY, "a.test"), Resolved::Found(vec![[9; 4]]));
+        assert_eq!(who_is_asked(&mut s, DNS_RETRY, "c.test"), SECOND_SERVER);
+    }
+
+    #[test]
+    fn a_connection_that_is_over_still_answers_stragglers_for_a_while() {
+        let mut s = with_two_servers();
+        let port = s.connect(0, (FIRST_SERVER, 80));
+        s.finish_in_background(0, port);
+        assert!(s.tcp(port).is_none(), "nobody uses it");
+        s.do_what_is_due(ANSWER_STRAGGLERS_MS - 1);
+        assert!(s.connections.contains_key(&port));
+        s.do_what_is_due(ANSWER_STRAGGLERS_MS);
+        assert!(!s.connections.contains_key(&port));
+    }
+
+    #[test]
+    fn when_too_much_waits_for_the_card_the_oldest_goes() {
+        let mut s = with_two_servers();
+        (0..=MAX_QUEUE).for_each(|n| s.frame([4; 6], IPV4, &(n as u32).to_be_bytes()));
+        assert_eq!((s.out.len(), &s.out[0][14..18]), (MAX_QUEUE, &1u32.to_be_bytes()[..]));
+    }
 }

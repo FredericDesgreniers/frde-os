@@ -477,4 +477,41 @@ mod tests {
         assert!(survives_being_full(true));
         assert!(!survives_being_full(false));
     }
+
+    #[test]
+    fn three_repeats_mean_that_one_packet_was_lost_and_it_goes_again_at_once() {
+        let mut t = connected(60_000);
+        t.send(&[7; 3000]);
+        while t.next_segment(1).is_some() {}
+        let repeat = from_them(THEIR_START + 1, 101, ACK, 60_000);
+        (0..DUPLICATES_THAT_MEAN_ONE_LOST - 1).for_each(|_| t.on_segment(2, &repeat));
+        assert!(t.next_segment(2).is_none());
+        t.on_segment(2, &repeat);
+        let again = t.next_segment(2).unwrap();
+        assert_eq!((again.seq, again.body.len()), (101, 536));
+        assert!(t.next_segment(2).is_none(), "only the one that was lost");
+    }
+
+    #[test]
+    fn what_probed_a_full_window_goes_again_as_soon_as_there_is_room() {
+        let mut t = connected(0);
+        t.send(b"more");
+        t.next_segment(1);
+        let probe = (100..5000).step_by(100).find_map(|now| t.next_segment(now)).unwrap();
+        assert_eq!((probe.seq, &probe.body[..]), (101, &b"m"[..]));
+        t.on_segment(5000, &from_them(THEIR_START + 1, 101, ACK, 1000));
+        let all = t.next_segment(5000).unwrap();
+        assert_eq!((all.seq, &all.body[..]), (101, &b"more"[..]));
+    }
+
+    #[test]
+    fn who_says_that_more_arrived_than_was_sent_hears_where_we_are() {
+        let mut t = connected(1000);
+        t.next_segment(1);
+        t.send(b"more");
+        t.next_segment(1);
+        t.on_segment(2, &from_them(THEIR_START + 1, 200, ACK, 1000));
+        assert!(!t.all_delivered());
+        assert_eq!(t.next_segment(2).map(|s| (s.seq, s.body.len())), Some((105, 0)));
+    }
 }

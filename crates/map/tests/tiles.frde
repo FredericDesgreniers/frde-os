@@ -66,3 +66,22 @@ fn what_is_on_the_screen_does_not_push_itself_out() {
     assert_eq!(a.next([elsewhere].into_iter()), Some(elsewhere));
     assert!(a.put(elsewhere, Some(&large)));
 }
+
+fn named(layer: &[u8], class: &str, kind: u8, geometry: &[u8], names: &[(&str, &str)]) -> Tile {
+    let says = |text: &str| field(4, &field(1, text.as_bytes()));
+    let tags: Vec<u8> = (0..=names.len() as u8).flat_map(|n| [n, n]).collect();
+    let feature = field(2, &[field(2, &tags), vec![3 << 3, kind], field(4, geometry)].concat());
+    let keys = names.iter().flat_map(|(key, _)| field(3, key.as_bytes()));
+    let values = names.iter().flat_map(|(_, name)| says(name));
+    let all = [field(1, layer), feature, field(3, b"class"), keys.collect(), says(class), values.collect()].concat();
+    Tile::read(&field(3, &all)).unwrap()
+}
+
+#[test]
+fn places_have_the_name_that_we_use_and_streets_the_one_on_their_sign() {
+    let names = [("name_en", "Brussels Street"), ("name:latin", "Rue de Bruxelles"), ("name", "any")];
+    let place = named(b"place", "city", 1, &[9, 2, 2], &names);
+    assert_eq!(place.text(place.labels[0].name), "Brussels Street");
+    let street = named(b"transportation_name", "minor", 2, &[9, 2, 2, 10, 100, 100], &names);
+    assert_eq!(street.text(street.streets[0].name), "Rue de Bruxelles");
+}

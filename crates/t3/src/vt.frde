@@ -686,6 +686,16 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_screen_first_gives_up_what_is_empty_below_the_pen() {
+        let mut t = after("a\r\nb");
+        t.resize(10, 2, 3);
+        assert_eq!((t.words().0.as_str(), t.number_of_first_line, t.lines.len(), t.pen.row), ("a\nb", 0, 2, 1));
+        let mut t = after("a\r\nb\r\nc\r\nd");
+        t.resize(10, 2, 3);
+        assert_eq!((t.lines.len(), t.pen.row), (4, 1), "what isn't empty goes out at the top");
+    }
+
+    #[test]
     fn keys_pastes_and_answers_are_as_programs_expect_them() {
         let mut t = after("ab\x1b[6n\x1b[c\x1b[5n");
         assert_eq!(t.reply(), "\x1b[1;3R\x1b[?1;2c\x1b[0n");

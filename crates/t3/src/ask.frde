@@ -552,3 +552,18 @@ fn ids_are_well_formed_and_differ() {
     assert!(a.len() == 36 && a != b && a == uuid_always_the_same_for("frde-abcdef"), "{a} {b}");
     assert_eq!((&a[14..15], a.split('-').map(str::len).collect::<Vec<_>>()), ("4", alloc::vec![8, 4, 4, 4, 12]));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_of_a_file_is_only_shown_to_whoever_asked_for_nothing_else() {
+        let diff = format!("diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -0,0 +1 @@\n+{}\n", "x".repeat(200));
+        let changes = |only: Option<&str>, mut room: usize| changes_by_file("", &diff, &only.map(String::from), &mut room)["files"][0].clone();
+        let (among_others, alone) = (changes(None, 100), changes(Some("a.txt"), 100));
+        assert_eq!((&among_others["path"], &among_others["plus"], &among_others["diff"]), (&json!("a.txt"), &json!(1), &Value::Null));
+        assert!(alone["diff"].as_str().unwrap().len() == 100 && alone["cut"] == true);
+        assert_eq!(changes(None, 1000)["cut"], Value::Null);
+    }
+}
