@@ -304,15 +304,14 @@ fn read(code: &str, host: &dyn Host) -> Result<(Code, usize), Fault> {
     files::fits(code.len(), 0, host).map_err(Fault::Full)?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
-    let tree = parse::parse(code, &mut names, host.left(0)).map_err(|(line, why)| (at(&names.files, line, &why), names.too_large));
-    let tree = match tree {
-        Ok(tree) => tree,
-        Err((why, true)) => {
+    let tree = parse::parse(code, &mut names, host.left(0)).map_err(|(line, why)| {
+        let why = at(&names.files, line, &why);
+        if names.too_large {
             host.has_too_little();
-            return Err(Fault::Full(why));
+            return Fault::Full(why);
         }
-        Err((why, false)) => return Err(Fault::Broke(why)),
-    };
+        Fault::Broke(why)
+    })?;
     let (files, room) = (core::mem::take(&mut names.files), names.size * TREE);
     Ok((Code::new(compile::Source::new(tree, names), files), room))
 }

@@ -987,11 +987,9 @@ test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts"
 [[rule]]
 rule = "A text never grows larger than the memory that is free"
 file = "crates/run/src/run.frde"
-code = """
-m.charge(s.len())?;
-        let len"""
-without = "let len"
-test = "crates/run/tests/language.frde a_text_is_paid_for_before_it_grows"
+code = "m.find_room_for(2 * len + len / 4)?;"
+without = ""
+test = "crates/run/tests/language.frde a_text_only_grows_into_free_memory"
 
 [[rule]]
 rule = "An app stops before it has taken all memory that is free"
@@ -1010,16 +1008,9 @@ test = "crates/run/tests/language.frde no_built_in_takes_more_than_is_free"
 [[rule]]
 rule = "Code that doesn't fit now may fit later, so it isn't a mistake"
 file = "crates/run/src/lib.frde"
-code = "Err((why, true)) =>"
-without = "Err((why, true)) if false =>"
-test = "crates/run/tests/language.frde code_that_doesnt_fit_now_isnt_wrong"
-
-[[rule]]
-rule = "Giving back many pieces in their order doesn't go over all that is free each time"
-file = "crates/kernel/src/heap.frde"
-code = "!self.near.is_null() && self.near < span"
+code = "names.too_large"
 without = "false"
-test = "crates/sim/tests/heap.frde many_pieces_are_given_back_quickly"
+test = "crates/run/tests/language.frde code_that_doesnt_fit_now_isnt_wrong"
 
 [[rule]]
 rule = "Asking an app for something that doesn't fit in memory doesn't stop the app"

@@ -186,8 +186,12 @@ fn mistakes_are_explained_with_their_line() {
 }
 
 #[test]
-fn a_text_is_paid_for_before_it_grows() {
+fn a_text_only_grows_into_free_memory() {
     fails("const s = 'x'.repeat(1000000), l = Array(300).fill(s); out = `${l}`.length", "more memory than is free");
+    let mut ran = Default::default();
+    let joined = "const s = 'x'.repeat(1000000), l = Array(130).fill(s); print(`${l}`.length)";
+    let most = used(|| ran = fos_run::script(joined, &WithMemory(200, Cell::new(false))));
+    assert!(most <= 200, "it takes {most} MB: {:?}", ran.error);
 }
 
 struct WithMemory(usize, Cell<bool>);
@@ -234,7 +238,8 @@ fn code_that_doesnt_fit_now_isnt_wrong() {
 fn an_app_takes_what_is_free_and_no_more() {
     let texts = |free: usize, mb: usize| {
         let host = WithMemory(free, Cell::new(false));
-        let ran = fos_run::script(&format!("const l = []; for (let i = 0; i < {mb}; i++) l.push('x'.repeat(1048575) + i % 10); print(l.length)"), &host);
+        let pieces = 4 * mb;
+        let ran = fos_run::script(&format!("const l = []; for (let i = 0; i < {pieces}; i++) l.push('x'.repeat(262143) + i % 10); print(l.length)"), &host);
         assert_eq!(ran.error.as_ref().is_some_and(|e| e.contains("more memory than is free")), host.1.get());
         ran.error.is_none()
     };
