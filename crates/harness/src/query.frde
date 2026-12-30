@@ -62,6 +62,10 @@ impl<'a, D: BlockDevice> Asking<'a, D> {
             _ => return Err(format!("{}() takes an object, such as {{ago: 3600}}", topic.name())),
         };
         let mut rt = self.rt.borrow_mut();
+        if topic != Topic::Read {
+            // WHY: events have what files said, and so do the variables of an app that read one.
+            rt.host().quoted.any();
+        }
         if topic == Topic::Events {
             return self.events(&mut rt, &about);
         }
@@ -79,8 +83,6 @@ impl<'a, D: BlockDevice> Asking<'a, D> {
             }
         };
         if topic == Topic::System {
-            // WHY: it has words of any file, such as in an app that read it.
-            rt.host().quoted.any();
             let told = then.as_ref().map_or_else(|| rt.state().told(self.now), |s| s.told(s.now));
             self.count(&rt, told.to_string().len() as u64 / 8);
             return Ok(told);
@@ -126,8 +128,6 @@ impl<'a, D: BlockDevice> Asking<'a, D> {
         let before = number(about, "before")?.unwrap_or(u64::MAX);
         let (mut found, more) = rt.events(&text, before, since.unwrap_or(0), &mut reads, &wanted, &enough);
         self.count(rt, STEPS_PER_QUESTION + reads.steps + STEPS_PER_EVENT * found.len() as u64 + size.get() as u64 / 8);
-        // WHY: an event can have what a file said.
-        rt.host().quoted.any();
         let more = if found.len() > most { found.truncate(most); found.last().and_then(|e| e["event"].as_u64()) } else { more };
         // WHY: whoever said how many they want knows that there may be others.
         if let Some(n) = more.filter(|_| found.len() < most || most == EVENTS_AT_ONCE) {
