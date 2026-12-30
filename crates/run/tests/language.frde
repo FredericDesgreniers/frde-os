@@ -1430,3 +1430,75 @@ fn a_screen_of_only_tags() {
     assert_eq!(app.view(&Nothing).unwrap(), fos_json::from_value::<Node>(same).unwrap());
     assert!(App::start(&format!("{code}\nlet a = 1"), &Value::Null, &Nothing).err().unwrap().contains("after the screen"));
 }
+
+/// A name means the one in its own block, also before that is made. Then nobody can use it, whoever asks.
+#[test]
+fn nothing_is_used_before_it_is_made() {
+    for code in [
+        "{ let x = x }",
+        "{ x = 5; let x = 1 }",
+        "{ const [a, b = b] = [1] }",
+        "{ const {a = rest, ...rest} = {} }",
+        "const g = 1; { out = g; const g = 2 }",
+        "for (let i = 0; i < 2; i++) { if (i) out = k; let k = i }",
+        "switch (2) { case 1: let z = 1; case 2: out = z }",
+        "{ const f = () => { y = 1 }; f(); let y }",
+        "const f = (a = b, b = 1) => a; f()",
+    ] {
+        fails(code, "isn't defined");
+    }
+    is("out = []; { f(3); function f(n) { out.push(n) } const {a, ...rest} = {a: 1, c: 2}; out.push(a, rest.c) }", json!([3, 1, 2]));
+}
+
+/// What a game does to find its best move, six ahead, as an agent wrote it. `node` gives the same board.
+#[test]
+fn a_game_thinks_ahead() {
+    let code = r#"
+let state = {board: Array(42).fill(0), turn: 1, moves: 0};
+const W = 7, H = 6;
+function drop(b, c, who) { for (let r = H - 1; r >= 0; r--) if (!b[r * W + c]) { const n = [...b]; n[r * W + c] = who; return n } return null }
+function wins(b, w) {
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+    let k = 0; while (k < 4) { const y = r + dr * k, x = c + dc * k; if (y >= H || x < 0 || x >= W || b[y * W + x] !== w) break; k++ }
+    if (k === 4) return true;
+  }
+  return false;
+}
+function score(b) { let s = 0; for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) if (b[r * W + c]) s += (b[r * W + c] === 2 ? 1 : -1) * (3 - Math.abs(3 - c)); return s }
+function search(b, d, who, a, z) {
+  if (wins(b, 1)) return -1000 - d; if (wins(b, 2)) return 1000 + d; if (!d) return score(b);
+  let best = who === 2 ? -1e9 : 1e9;
+  for (const c of [3, 2, 4, 1, 5, 0, 6]) {
+    const n = drop(b, c, who); if (!n) continue;
+    const v = search(n, d - 1, 3 - who, a, z);
+    if (who === 2) { best = Math.max(best, v); a = Math.max(a, v) } else { best = Math.min(best, v); z = Math.min(z, v) }
+    if (a >= z) break;
+  }
+  return best;
+}
+function tick() {
+  let best = null, top = -1e9;
+  for (const c of [3, 2, 4, 1, 5, 0, 6]) { const n = drop(state.board, c, 2); if (!n) continue; const v = search(n, 5, 1, -1e9, 1e9); if (v > top) { top = v; best = n } }
+  if (best) state.board = best; state.moves++;
+}
+for (const c of [3, 3, 2, 4]) { const b = drop(state.board, c, 1); if (b) state.board = b; tick() } print(state.board.join(""))
+"#;
+    // Nobody waits for it.
+    struct Alone;
+    impl Host for Alone {
+        fn now(&self) -> u64 {
+            0
+        }
+        fn read(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn files(&self) -> Vec<String> {
+            vec![]
+        }
+        fn more(&self, _: u64) -> bool {
+            true
+        }
+    }
+    let ran = fos_run::script(code, &Alone);
+    assert_eq!((ran.printed.trim(), ran.error), ("000000000020000002000000100000021000011200", None));
+}

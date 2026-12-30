@@ -20,6 +20,8 @@ pub struct Bind {
     /// It's this number, and nothing else ever.
     pub fixed: Option<f64>,
     pub number: bool,
+    /// What gives it its first value has been passed already.
+    made: bool,
 }
 
 /// The parts of the code are known by where they are: nothing moves them while it's compiled.
@@ -32,6 +34,8 @@ pub struct Found {
     pub binds: Vec<Bind>,
     /// Which one a name means, by the part of the code that says it. One that isn't here is built in, or a mistake.
     pub means: Map<usize, u32>,
+    /// The parts that need a variable of their own function before it's made. Functions inside of it look for that when they run.
+    pub early: Set<usize>,
     /// The variables of each block, by its number.
     pub blocks: Vec<Vec<u32>>,
     /// The number of the block that each part of the code starts. Some start two, or are in the same place as
@@ -159,7 +163,7 @@ impl<'a> Look<'a> {
         let b = self.found.binds.len() as u32;
         names.insert(name, b);
         self.found.blocks[*block as usize].push(b);
-        self.found.binds.push(Bind { name, func: *func, block: *block, constant, shared: false, changes: false, code: None, fixed: None, number: false });
+        self.found.binds.push(Bind { name, func: *func, block: *block, constant, shared: false, changes: false, code: None, fixed: None, number: false, made: true });
         b
     }
     fn mean(&mut self, part: usize, name: Sym) -> Option<u32> {
@@ -167,6 +171,9 @@ impl<'a> Look<'a> {
         self.found.means.insert(part, b);
         let it = &mut self.found.binds[b as usize];
         it.shared |= it.func != self.func && it.block != 0;
+        if !it.made && it.func == self.func && it.block != 0 {
+            self.found.early.insert(part);
+        }
         Some(b)
     }
 
@@ -192,6 +199,7 @@ impl<'a> Look<'a> {
         match to {
             Pattern::Name(n) => {
                 let b = self.new(*n, constant);
+                self.found.binds[b as usize].made = false;
                 self.found.means.insert(at(to), b);
             }
             Pattern::Place(_) => {}
@@ -203,6 +211,7 @@ impl<'a> Look<'a> {
                 slots.all().iter().for_each(|(_, s)| slot(s));
                 if let Some(r) = rest {
                     let b = self.new(*r, constant);
+                    self.found.binds[b as usize].made = false;
                     self.found.means.insert(at(to), b);
                 }
             }
@@ -219,6 +228,7 @@ impl<'a> Look<'a> {
             let b = if declared { self.found.means.get(&at(to)).copied() } else { self.mean(at(to), n) };
             if let Some(b) = b {
                 let it = &mut self.found.binds[b as usize];
+                it.made |= declared && !matches!(to, Pattern::Object(..));
                 if !declared {
                     (it.changes, it.code) = (true, None);
                 }
@@ -243,6 +253,10 @@ impl<'a> Look<'a> {
                 for (k, s) in slots.all() {
                     self.key(k);
                     self.slot(s, declared);
+                }
+                // What is left over is known last.
+                if let (true, Some(b)) = (declared, self.found.means.get(&at(to))) {
+                    self.found.binds[*b as usize].made = true;
                 }
             }
         }
@@ -335,6 +349,10 @@ impl<'a> Look<'a> {
                 cases.all().iter().filter_map(|c| c.0.as_ref()).for_each(|e| self.expr(e));
                 self.open(at(s));
                 cases.all().iter().for_each(|c| self.declare(c.1.all()));
+                // One of a case that wasn't chosen is never made, and that's only known when it runs.
+                for b in self.found.blocks.last().into_iter().flatten() {
+                    self.found.binds[*b as usize].shared = true;
+                }
                 cases.all().iter().flat_map(|c| c.1.all()).for_each(|s| self.statement(s));
                 self.close();
             }

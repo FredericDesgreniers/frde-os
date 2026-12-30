@@ -676,6 +676,9 @@ impl<'a> Gen<'a> {
             let n = self.int(n);
             return self.made(enter::built_in as *const () as usize, &[n]);
         };
+        if self.too_early(part, name) {
+            return X::Undefined;
+        }
         let it = &self.s.found.binds[b as usize];
         if let Some(n) = it.fixed {
             return X::Num(self.float(n));
@@ -700,6 +703,14 @@ impl<'a> Gen<'a> {
             }
         }
     }
+    fn too_early(&mut self, part: usize, name: Sym) -> bool {
+        let early = self.s.found.early.contains(&part);
+        if early {
+            let why = format!("{} isn't defined", self.s.names.list[name as usize]);
+            self.throw(&why);
+        }
+        early
+    }
     /// A function can run before a variable around it exists.
     fn there(&mut self, x: X, name: Sym, line: u32, sure: bool) -> X {
         if !sure {
@@ -722,6 +733,9 @@ impl<'a> Gen<'a> {
             let why = format!("{} isn't defined", self.s.names.list[name as usize]);
             return self.throw(&why);
         };
+        if self.too_early(part, name) {
+            return;
+        }
         if self.s.found.binds[b as usize].constant && !first {
             let why = format!("{} is const, so it can't change", self.s.names.list[name as usize]);
             return self.throw(&why);
@@ -749,6 +763,7 @@ impl<'a> Gen<'a> {
                 self.go(on);
                 self.at(on);
                 let p = self.shared(block, n);
+                self.there_already(p, 0, name);
                 self.put(p, 0, x);
             }
             Home::Global(n) => {
@@ -768,9 +783,16 @@ impl<'a> Gen<'a> {
                     self.store(self.machine, enter::CHANGED, one);
                 }
                 let all = self.load(self.machine, enter::GLOBALS, T::I64);
+                if !first {
+                    self.there_already(all, n as i32 * VALUE, name);
+                }
                 self.put(all, n as i32 * VALUE, x);
             }
         }
+    }
+    fn there_already(&mut self, p: V, off: i32, name: Sym) {
+        let (now, line) = (self.get(p, off), self.line);
+        self.there(now, name, line, false);
     }
 
     // ---- Functions ----
