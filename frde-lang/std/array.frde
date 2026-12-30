@@ -21,7 +21,6 @@ impl<T, const N: usize> [T; N] {
     pub fn each_ref(&self) -> [&T; N] { let p = self as *const [T; N] as *const T; from_fn(|i| unsafe { &*p.add(i) }) }
     pub fn each_mut(&mut self) -> [&mut T; N] { let p = self as *mut [T; N] as *mut T; from_fn(|i| unsafe { &mut *p.add(i) }) }
 }
-/// The values of an array that was given away.
 pub struct IntoIter<T, const N: usize> { all: MaybeUninit<[T; N]>, at: usize, end: usize }
 impl<T, const N: usize> IntoIter<T, N> { fn ptr(&self) -> *mut T { self.all.as_ptr() as *mut T } pub fn as_slice(&self) -> &[T] { unsafe { slice::from_raw_parts(self.ptr().add(self.at), self.end - self.at) } } }
 impl<T, const N: usize> Iterator for IntoIter<T, N> {

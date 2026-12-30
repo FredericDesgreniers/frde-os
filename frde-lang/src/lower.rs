@@ -68,11 +68,11 @@ impl Build {
         v
     }
     pub fn put(&mut self, mut op: Op, t: T) -> V {
-        if let Some(v) = self.f.simple(&mut op, t) {
+        if let Some(v) = self.f.known_or_made_simpler(&mut op, t) {
             return v;
         }
         let v = self.f.add(op, t);
-        if !op.floats() && op != Op::Gone {
+        if !op.has_no_block() && op != Op::Gone {
             self.f.blocks[self.cur as usize].all.push(v);
         }
         v
@@ -110,7 +110,7 @@ impl Build {
         match from.size().cmp(&t.size()) {
             std::cmp::Ordering::Equal => x,
             std::cmp::Ordering::Greater => self.conv(Conv::Cut, x, t),
-            _ => self.conv(if signed { Conv::Sign } else { Conv::Zero }, x, t),
+            _ => self.conv(if signed { Conv::SignExtend } else { Conv::ZeroExtend }, x, t),
         }
     }
     fn not(&mut self, x: V) -> V {
@@ -135,16 +135,16 @@ impl Build {
         self.bin(Bin::Add, at, n)
     }
     /// This number goes where that is said of it.
-    fn note(&mut self, o: Of, x: V) {
-        if o != Of::NO {
+    fn note(&mut self, o: SaidOfNumber, x: V) {
+        if o != SaidOfNumber::NOTHING {
             self.put(Op::Note(o, x), T::No);
         }
     }
     /// What the type says of a value that was just read, or that came from elsewhere. `o` is the name of the field it was in.
-    fn say(&mut self, v: Vl, t: Ty, o: Of) {
+    fn say(&mut self, v: Vl, t: Ty, o: SaidOfNumber) {
         let mut one = |x: V, at: u64| {
-            if matches!(self.f.op(x), Op::Load(..) | Op::Param(_) | Op::Call(_) | Op::Second(_)) {
-                self.f.all[x as usize].of = if o != Of::NO { o } else { said::part(t, at) };
+            if matches!(self.f.op(x), Op::Load(..) | Op::Param(_) | Op::Call(_) | Op::SecondResult(_)) {
+                self.f.all[x as usize].of = if o != SaidOfNumber::NOTHING { o } else { said::part(t, at) };
             }
         };
         match (v, layout(t).shape) {
@@ -159,8 +159,8 @@ impl Build {
         }
     }
     /// The name of the number that is at this place, if it's in a field.
-    fn field_at(&self, vars: &Locals, p: Place) -> Of {
-        let [before @ .., (Pj::Field(i), t)] = p.path else { return Of::NO };
+    fn field_at(&self, vars: &Locals, p: Place) -> SaidOfNumber {
+        let [before @ .., (Pj::Field(i), t)] = p.path else { return SaidOfNumber::NOTHING };
         let (v, before) = match before {
             [before @ .., (Pj::AsVariant(v), _)] => (*v, before),
             _ => (0, before),
@@ -176,7 +176,7 @@ impl Build {
     }
     pub fn room(&mut self, l: La) -> V {
         let s = self.f.slot(l.size, l.align);
-        self.f.slots[s as usize].used = l.used;
+        self.f.slots[s as usize].used_bytes = l.used;
         self.f.add(Op::Slot(s, 0), T::I64)
     }
     /// One part of a type that takes two, or the whole.
@@ -203,7 +203,7 @@ impl Build {
             (Vl::Mem(from, o, _), _) => {
                 let to = self.addr(at, off);
                 let from = self.addr(from, o);
-                self.put(Op::Copy(to, from, l.size as u32), T::No);
+                self.put(Op::CopyApartOrSame(to, from, l.size as u32), T::No);
             }
         }
     }
@@ -211,7 +211,7 @@ impl Build {
         put(t, self.args)
     }
     fn check(&mut self, bad: V, what: u8) {
-        self.put(Op::Check(bad, what, self.at), T::No);
+        self.put(Op::StopIf(bad, what, self.at), T::No);
     }
     /// A loop over so many, with what to do for each.
     pub fn count(&mut self, n: V, f: impl FnOnce(&mut Build, V)) {
@@ -269,7 +269,7 @@ impl Build {
             Shape_::Two(t, u, _) if !never => (t, u),
             _ => (T::No, T::No),
         };
-        self.f.calls.push(Call { to, args, rets, abi, never, does: Does::ALL, at: self.at });
+        self.f.calls.push(Call { to, args, rets, abi, never_returns: never, effect: EffectOnMemory::ALL, at: self.at });
         let c = self.put(Op::Call(self.f.calls.len() as u32 - 1), rets.0);
         if never {
             self.end(ir::End::Never);
@@ -279,7 +279,7 @@ impl Build {
         let v = match l.shape {
             Shape_::Nothing => Vl::No,
             Shape_::One(_) => Vl::One(c),
-            Shape_::Two(_, u, _) => Vl::Two(c, self.put(Op::Second(c), u)),
+            Shape_::Two(_, u, _) => Vl::Two(c, self.put(Op::SecondResult(c), u)),
             Shape_::Memory => {
                 let (at, off) = place.unwrap();
                 return Vl::Mem(at, off, l);
@@ -496,10 +496,10 @@ impl Build {
                             (Vl::Two(_, y), Shape_::Two(_, _, second)) if there + second == o => y,
                             _ => continue,
                         };
-                        if self.f.t(x) == tt && !tt.is_float() && !self.f.op(x).floats() {
+                        if self.f.t(x) == tt && !tt.is_float() && !self.f.op(x).has_no_block() {
                             let n = self.int(tt, first as i64);
                             let c = self.cmp(Cc::Eq, x, n);
-                            self.put(Op::Check(c, SURE, self.at), T::No);
+                            self.put(Op::StopIf(c, CANNOT_FAIL, self.at), T::No);
                         }
                     }
                 }
@@ -586,7 +586,7 @@ impl Build {
             Vl::Mem(m, off, _) => return self.load(m, off + at as i32, t),
             Vl::No => unreachable!("{l:?}"),
         };
-        if self.f.t(x) != t { self.conv(Conv::Bits, x, t) } else { x }
+        if self.f.t(x) != t { self.conv(Conv::SameBits, x, t) } else { x }
     }
     pub fn from_blob(&mut self, b: &'static Blob, l: La) -> Vl {
         let mut read = |t: T, at: u64| {
@@ -710,9 +710,9 @@ impl Build {
             BinOp::And => self.bin(Bin::And, x, y),
             BinOp::Or => self.bin(Bin::Or, x, y),
             BinOp::Xor => self.bin(Bin::Xor, x, y),
-            BinOp::Add => self.put(Op::Over(Bin::Add, signed, x, y, at), t),
-            BinOp::Sub => self.put(Op::Over(Bin::Sub, signed, x, y, at), t),
-            BinOp::Mul => self.put(Op::Over(Bin::Mul, signed, x, y, at), t),
+            BinOp::Add => self.put(Op::CheckedBin(Bin::Add, signed, x, y, at), t),
+            BinOp::Sub => self.put(Op::CheckedBin(Bin::Sub, signed, x, y, at), t),
+            BinOp::Mul => self.put(Op::CheckedBin(Bin::Mul, signed, x, y, at), t),
             BinOp::Div | BinOp::Rem => {
                 let div = op == BinOp::Div;
                 let zero = self.int(t, 0);
@@ -912,7 +912,7 @@ impl Build {
                 let Vl::One(x) = v else { unreachable!() };
                 let Shape_::One(u) = layout(to).shape else { unreachable!() };
                 if t.is_float() {
-                    return Vl::One(self.conv(Conv::FtoF, x, u));
+                    return Vl::One(self.conv(Conv::FloatToFloat, x, u));
                 }
                 if !signed && t == T::I64 {
                     // The processor thinks that large ones are negative. Halve them, but let the last bit count.
@@ -922,12 +922,12 @@ impl Build {
                     let half = self.bin(Bin::Or, half, last);
                     let big = self.cmp(Cc::LtS, x, zero);
                     let y = self.select(big, half, x);
-                    let f = self.conv(Conv::ToF, y, u);
+                    let f = self.conv(Conv::SignedToFloat, y, u);
                     let twice = self.bin(Bin::Add, f, f);
                     return Vl::One(self.select(big, twice, f));
                 }
                 let wide = self.resize(x, signed, T::I64);
-                Vl::One(self.conv(Conv::ToF, wide, u))
+                Vl::One(self.conv(Conv::SignedToFloat, wide, u))
             }
             (Kind::Int(i), Shape_::One(t)) if t.is_float() => {
                 let Vl::One(x) = v else { unreachable!() };
@@ -962,16 +962,16 @@ impl Build {
         let bits = i.size() * 8;
         let least = float(self, if i.signed() { -((1u64 << (bits - 1)) as f64) } else { 0.0 });
         // Without a sign, what isn't a number becomes zero here too.
-        let x = if i.signed() && bits > 16 { x } else { self.put(Op::Bin(Bin::Max, x, least), t) };
+        let x = if i.signed() && bits > 16 { x } else { self.put(Op::Bin(Bin::MaxOrSecond, x, least), t) };
         let v = match bits {
             8 | 16 => {
                 let most = float(self, ((1u64 << (bits - i.signed() as u32)) - 1) as f64);
-                let v = self.put(Op::Bin(Bin::Min, x, most), t);
-                self.conv(Conv::ToI, v, T::I32)
+                let v = self.put(Op::Bin(Bin::MinOrSecond, x, most), t);
+                self.conv(Conv::FloatToSigned, v, T::I32)
             }
             32 if !i.signed() => {
                 // Too large for 64 bits looks like 2^63.
-                let v = self.conv(Conv::ToI, x, T::I64);
+                let v = self.conv(Conv::FloatToSigned, x, T::I64);
                 let most = self.word(u32::MAX as u64);
                 let over = self.cmp(Cc::GtU, v, most);
                 self.select(over, most, v)
@@ -980,9 +980,9 @@ impl Build {
                 // Below 2^63 it's as with a sign. Above, less 2^63.
                 let half = float(self, 9223372036854775808.0);
                 let end = float(self, 18446744073709551616.0);
-                let low = self.conv(Conv::ToI, x, T::I64);
+                let low = self.conv(Conv::FloatToSigned, x, T::I64);
                 let less = self.bin(Bin::Sub, x, half);
-                let high = self.conv(Conv::ToI, less, T::I64);
+                let high = self.conv(Conv::FloatToSigned, less, T::I64);
                 let top = self.word(1 << 63);
                 let high = self.bin(Bin::Xor, high, top);
                 let small = self.cmp(Cc::LtS, x, half);
@@ -993,7 +993,7 @@ impl Build {
             }
             // What doesn't fit looks like the smallest number.
             _ => {
-                let v = self.conv(Conv::ToI, x, to);
+                let v = self.conv(Conv::FloatToSigned, x, to);
                 let end = float(self, (1u64 << (bits - 1)) as f64);
                 let over = self.cmp(Cc::GeS, x, end);
                 let most = self.f.int(to, i64::MAX >> (64 - bits));
@@ -1164,23 +1164,23 @@ pub struct Packed {
 }
 /// In one run of the compiler, the number of something is a name for it.
 struct Itself;
-impl ir::Names for Itself {
+impl ir::LastingNames for Itself {
     fn thing(&self, g: Gid) -> Option<u64> {
         Some(g as u64)
     }
-    fn said(&self, o: Of) -> Option<u64> {
+    fn said(&self, o: SaidOfNumber) -> Option<u64> {
         Some(o.n() as u64)
     }
-    fn place(&self, s: Span) -> (u64, u32) {
+    fn place_near(&self, s: Span) -> (u64, u32) {
         (s.0 as u64 >> 12, s.0 & 4095)
     }
 }
-impl ir::Named for Itself {
+impl ir::NumbersOfNow for Itself {
     fn thing(&self, n: u64) -> Option<Gid> {
         Some(n as Gid)
     }
-    fn said(&self, n: u64) -> Option<Of> {
-        Some(Of::new(n as u32))
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
+        Some(SaidOfNumber::new(n as u32))
     }
     fn place(&self, n: u64) -> Option<Span> {
         Some(Span((n as u32) << 12))
@@ -1198,7 +1198,7 @@ impl Packed {
     }
     pub fn f(&self) -> Func {
         let mut from = In(&self.bytes);
-        Outside::read(&mut from, &Itself).and_then(|out| ir::read(from, &out)).expect("it's as it was written")
+        Outside::read_before_the_function(&mut from, &Itself).and_then(|out| ir::read_after_outside(from, &out)).expect("it's as it was written")
     }
 }
 static LOWERED: Memo<Inst, Arc<Packed>> = Memo::new();
@@ -1222,7 +1222,7 @@ fn lower(i: Inst) -> Lowered {
     };
     let mut b = Build::new(args, Span(0));
     let l = layout(ret);
-    b.f.never = ret.is_never();
+    b.f.never_returns = ret.is_never();
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
         if b.f.abi != Abi::Own || crate::whole::exported(f).is_some() {
@@ -1230,33 +1230,33 @@ fn lower(i: Inst) -> Lowered {
         }
     }
     b.f.rets = match l.shape {
-        _ if b.f.never => (T::No, T::No),
+        _ if b.f.never_returns => (T::No, T::No),
         Shape_::One(t) => (t, T::No),
         Shape_::Two(t, u, _) => (t, u),
         _ => (T::No, T::No),
     };
     // Where the result goes if it's too large to be returned.
-    let to = if l.shape == Shape_::Memory && !b.f.never { Some(b.param(0, T::I64)) } else { None };
+    let to = if l.shape == Shape_::Memory && !b.f.never_returns { Some(b.param(0, T::I64)) } else { None };
     if to.is_some() {
-        (b.f.points, b.f.only) = (1, 1);
+        (b.f.address_params, b.f.params_nobody_else_uses) = (1, 1);
     }
     let vals: Vec<Vl> = params.iter().map(|t| {
         let v = b.entry(*t);
-        b.say(v, *t, Of::NO);
+        b.say(v, *t, SaidOfNumber::NOTHING);
         v
     }).collect();
     match i {
         Inst::Fn(f, _) => {
             let it = func(f);
-            b.f.numbered = it.abi == Abi::Interrupt && params.len() > 1;
+            b.f.has_error_code = it.abi == Abi::Interrupt && params.len() > 1;
             if ast::has(it.ast.attrs, kw::cold) {
-                b.f.does.rare = true;
+                b.f.effect.said_to_be_rare = true;
                 b.f.inline = Inline::Never;
             }
             if let Some(a) = ast::attr(it.ast.attrs, kw::inline) {
                 b.f.inline = if a.toks.iter().any(|t| t.sym.str() == "never") { Inline::Never } else { Inline::Want };
             }
-            b.f.careful = it.ast.role != ast::Role::Plain || it.ast.prove;
+            b.f.has_contract_or_proof = it.ast.role != ast::Role::Plain || it.ast.prove;
             if matches!(it.ast.role, ast::Role::Door | ast::Role::Core) {
                 b.f.inline = Inline::Always;
             }
@@ -1355,9 +1355,9 @@ impl Build {
             _ => (l.shape == Shape_::Memory && (self.f.abi != Abi::Own || l.few.is_empty()), true, false),
         };
         if points && n < 63 {
-            self.f.points |= 1 << n;
-            self.f.only |= (only as u64) << n;
-            self.f.fixed |= (fixed as u64) << n;
+            self.f.address_params |= 1 << n;
+            self.f.params_nobody_else_uses |= (only as u64) << n;
+            self.f.params_nobody_writes |= (fixed as u64) << n;
         }
         if tail(t) != Tail::None {
             return Vl::Two(self.param(0, T::I64), self.param(0, T::I64));
@@ -1541,7 +1541,7 @@ impl Build {
                 mir::End::Goto(b) => self.goto(first + b),
                 mir::End::Never => self.end(ir::End::Never),
                 mir::End::Return => {
-                    if self.f.never {
+                    if self.f.never_returns {
                         self.end(ir::End::Never);
                         continue;
                     }
@@ -1836,13 +1836,13 @@ impl Build {
             }
             Step::Dead(l) => {
                 if let Op::Slot(s, 0) = self.f.op(vars.at[*l as usize].0) {
-                    self.put(Op::Done(s), T::No);
+                    self.put(Op::SlotDone(s), T::No);
                 }
             }
             Step::CheckIndex { index: i, list: p } => {
                 let i = self.load(vars.at[*i as usize].0, 0, T::I64);
                 let n = self.len(vars, *p);
-                self.put(Op::Bound(i, n, self.at), T::No);
+                self.put(Op::StopUnlessLess(i, n, self.at), T::No);
             }
             Step::KeepFixed { .. } => {}
         }

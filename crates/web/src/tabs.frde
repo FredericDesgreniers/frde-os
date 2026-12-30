@@ -8,7 +8,7 @@
 //!
 //! A tab can also show a machine on another computer. It then follows that one, and never has the disk.
 use crate::{distant::Distant, sites, surface::Surface, Event, Machine, Step};
-use fos_harness::{Command, Fatal, State};
+use fos_harness::{Command, Fatal, Spaces, State};
 use fos_link::{Note, Wanted};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
@@ -58,6 +58,8 @@ struct Follower {
     /// Since when we wait for the machine to answer.
     waiting: Option<u64>,
     full: bool,
+    /// Where the apps on this screen run, as far as they only show something.
+    spaces: Spaces,
     /// It said so since we last asked, so ask again in a while.
     refused: bool,
     /// The machine is on another computer. The way there loses nothing while it's open, and says so when it isn't.
@@ -77,10 +79,10 @@ struct Follower {
 }
 
 impl Follower {
-    fn new(screen: Option<u64>, linked: bool) -> Self {
+    fn new(screen: Option<u64>, linked: bool, spaces: Spaces) -> Self {
         Follower {
             surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, past: Distant::default(), durable: true, joined: false,
-            asked: None, waiting: None, full: false, refused: false, checking: false, alive: false, quiet: None, dead: None, sent: BTreeMap::new(), queue: vec![], count: 0,
+            asked: None, waiting: None, full: false, spaces, refused: false, checking: false, alive: false, quiet: None, dead: None, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
 
@@ -127,6 +129,7 @@ impl Follower {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
             Note::Welcome { tab, screen, mut state, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
+                state.spaces = self.spaces.clone();
                 self.past.forget();
                 self.saying = saying;
                 if self.state.is_none() {
@@ -226,17 +229,18 @@ pub struct Tab<D> {
     google: Option<(String, u64)>,
     up: u64,
     role: Role<D>,
+    spaces: Spaces,
     out: Vec<Note>,
 }
 
 impl<D: BlockDevice> Tab<D> {
     /// A tab with a name that no other has, which had this screen before.
-    pub fn new(name: String, screen: Option<u64>) -> Self {
-        Tab { name, seen: true, online: true, google: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen, false))), out: vec![] }
+    pub fn new(name: String, screen: Option<u64>, spaces: Spaces) -> Self {
+        Tab { name, seen: true, online: true, google: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen, false, spaces.clone()))), spaces, out: vec![] }
     }
     /// The same, for a machine on another computer.
-    pub fn linked(name: String, screen: Option<u64>) -> Self {
-        Tab { role: Role::Follower(Box::new(Follower::new(screen, true))), ..Tab::new(name, screen) }
+    pub fn linked(name: String, screen: Option<u64>, spaces: Spaces) -> Self {
+        Tab { role: Role::Follower(Box::new(Follower::new(screen, true, spaces.clone()))), ..Tab::new(name, screen, spaces) }
     }
 
     /// The machine, if it's in this tab.
@@ -310,7 +314,7 @@ impl<D: BlockDevice> Tab<D> {
 
     /// Give up the disk, and go on as a follower of whoever has it next.
     pub fn give(&mut self) -> Option<D> {
-        let follower = Role::Follower(Box::new(Follower::new(None, false)));
+        let follower = Role::Follower(Box::new(Follower::new(None, false, self.spaces.clone())));
         match std::mem::replace(&mut self.role, follower) {
             Role::Machine(mut m) => {
                 let Role::Follower(f) = &mut self.role else { return None };
@@ -358,7 +362,7 @@ impl<D: BlockDevice> Tab<D> {
             // Before the first state there is nothing to do anything with.
             event => {
                 let nothing = State::default();
-                if let Event::Size(..) | Event::Sharp(_) | Event::Graphics | Event::Calm(_) | Event::Covered(_) | Event::CanConnect = event {
+                if let Event::Size(..) | Event::Sharp(_) | Event::Graphics | Event::Calm(_) | Event::Covered(_) | Event::CanConnect | Event::Locking(_) = event {
                     f.surface.input(event, &nothing);
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
                     f.want(wanted(intent), &self.name, &mut self.out);

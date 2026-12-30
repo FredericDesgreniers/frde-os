@@ -1,12 +1,12 @@
 use crate::{fmt, cmp::Ordering, ops::*, slice::{self, SliceIndex}, mem};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Utf8Error { valid_up_to: usize, error_len: Option<u8> }
+pub struct Utf8Error { valid_up_to: usize, error_len: WrongBytesOrCutOff }
 impl Utf8Error { pub fn valid_up_to(&self) -> usize { self.valid_up_to } pub fn error_len(&self) -> Option<usize> { self.error_len.map(|b| b as usize) } }
 impl fmt::Display for Utf8Error { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { match self.error_len { Some(n) => write!(f, "invalid utf-8 sequence of {} bytes from index {}", n, self.valid_up_to), None => write!(f, "incomplete utf-8 byte sequence from index {}", self.valid_up_to) } } }
 impl crate::error::Error for Utf8Error {}
 
-/// How long the character at `i` is, or how many bytes are wrong. None: it's cut off.
-fn char_at(b: &[u8], i: usize) -> Result<usize, Option<u8>> {
+type WrongBytesOrCutOff = Option<u8>;
+fn length_of_char_at(b: &[u8], i: usize) -> Result<usize, WrongBytesOrCutOff> {
     let more = |k: usize| b.get(i + k).copied();
     let tail = |k: usize| match b.get(i + k) { None => Err(None), Some(b) if b & 0xc0 == 0x80 => Ok(()), Some(_) => Err(Some(k as u8)) };
     match b[i] {
@@ -32,9 +32,9 @@ pub fn from_utf8(b: &[u8]) -> Result<&str, Utf8Error> {
     let (n, mut i) = (b.len(), 0);
     while i < n {
         if b[i] < 128 {
-            i += plain(&b[i..]);
+            i += ascii_at_start(&b[i..]);
         } else {
-            match char_at(b, i) { Ok(k) => i += k, Err(bad) => return Err(Utf8Error { valid_up_to: i, error_len: bad }) }
+            match length_of_char_at(b, i) { Ok(k) => i += k, Err(bad) => return Err(Utf8Error { valid_up_to: i, error_len: bad }) }
         }
     }
     Ok(unsafe { from_utf8_unchecked(b) })
@@ -62,7 +62,6 @@ index! {
     RangeInclusive<usize>: self s => self.start..self.end + 1;
     RangeToInclusive<usize>: self s => 0..self.end + 1;
 }
-// With only one end there is only one place to look at.
 macro_rules! one_end {
     ($($t:ty: $me:ident $s:ident at $i:expr => $r:expr;)*) => { $(
         impl SliceIndex<str> for $t {
@@ -74,6 +73,7 @@ macro_rules! one_end {
         }
     )* };
 }
+// WHY: apart from those with two ends, because here there is only one place to look at.
 one_end! {
     RangeTo<usize>: self s at self.end => 0..self.end;
     RangeFrom<usize>: self s at self.start => self.start..s.len();
@@ -81,7 +81,6 @@ one_end! {
 impl<I: SliceIndex<str>> Index<I> for str { type Output = I::Output; #[inline] fn index(&self, i: I) -> &I::Output { i.index(self) } }
 impl<I: SliceIndex<str>> IndexMut<I> for str { #[inline] fn index_mut(&mut self, i: I) -> &mut I::Output { i.index_mut(self) } }
 
-/// Where this byte is for the first time from there on. Looks at 16 at a time, and at eight when there are no more.
 pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     const ONES: u64 = 0x0101010101010101;
     let (n, mut i) = (s.len(), from);
@@ -90,7 +89,7 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
         let two = [all, all];
         while n.wrapping_sub(i) >= 16 {
             // SAFETY: there are 16 more.
-            let hit = unsafe { crate::intrinsics::x86_same(s.as_ptr().add(i), &raw const two as *const u8) };
+            let hit = unsafe { crate::intrinsics::x86_bit_for_each_same_of_16(s.as_ptr().add(i), &raw const two as *const u8) };
             if hit != 0 { return Some(i.wrapping_add(hit.trailing_zeros() as usize)) }
             i = i.wrapping_add(16);
         }
@@ -98,7 +97,7 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     while i < n && n - i >= 8 {
         // SAFETY: there are eight more.
         let w = unsafe { crate::intrinsics::read(s.as_ptr().add(i) as *const u64) } ^ all;
-        // The lowest byte that is zero now is the first that has its highest bit here.
+        // WHY: the lowest byte that is zero now is the first that has its highest bit here.
         let hit = w.wrapping_sub(ONES) & !w & 0x8080808080808080;
         if hit != 0 { return Some(i.wrapping_add((hit.trailing_zeros() / 8) as usize)) }
         i = i.wrapping_add(8);
@@ -106,37 +105,35 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     while i < n { if s[i] == x { return Some(i) } i += 1; }
     None
 }
-/// The case of ASCII letters turned around: those from `a` or from `A` on.
-pub(crate) fn turn_case(b: &mut [u8], first: u8) {
+pub(crate) fn turn_case_of_ascii(b: &mut [u8], first_letter: u8) {
     const ONES: u64 = 0x0101010101010101;
     const HIGH: u64 = 0x8080808080808080;
     let (n, mut i) = (b.len(), 0usize);
-    let (low, past) = ((128 - first as u64).wrapping_mul(ONES), (128 - first as u64 - 26).wrapping_mul(ONES));
+    let (low, past) = ((128 - first_letter as u64).wrapping_mul(ONES), (128 - first_letter as u64 - 26).wrapping_mul(ONES));
     while n.wrapping_sub(i) >= 8 {
         // SAFETY: there are eight more.
         unsafe {
             let p = b.as_mut_ptr().add(i) as *mut u64;
             let w = crate::intrinsics::read(p as *const u64);
-            // Without its highest bit nothing in a byte reaches the next one.
+            // WHY: without its highest bit nothing in a byte reaches the next one.
             let x = w & !HIGH;
             let hit = x.wrapping_add(low) & !x.wrapping_add(past) & !w & HIGH;
             crate::intrinsics::write(p, w ^ hit >> 2);
         }
         i = i.wrapping_add(8);
     }
-    while i < n { if b[i].wrapping_sub(first) < 26 { b[i] ^= 32; } i += 1; }
+    while i < n { if b[i].wrapping_sub(first_letter) < 26 { b[i] ^= 32; } i += 1; }
 }
-/// How many bytes there are before the first that isn't ASCII.
-pub(crate) fn plain(b: &[u8]) -> usize {
+type AsciiAtStart = usize;
+pub(crate) fn ascii_at_start(b: &[u8]) -> AsciiAtStart {
     let (n, mut i) = (b.len(), 0usize);
     // SAFETY: there are as many more.
     let word = |i: usize| unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) };
-    while n.wrapping_sub(i) >= 64 && !unsafe { crate::intrinsics::x86_high(b.as_ptr().add(i)) } { i = i.wrapping_add(64); }
+    while n.wrapping_sub(i) >= 64 && !unsafe { crate::intrinsics::x86_not_ascii_in_64(b.as_ptr().add(i)) } { i = i.wrapping_add(64); }
     while n.wrapping_sub(i) >= 8 && word(i) & 0x8080808080808080 == 0 { i = i.wrapping_add(8); }
     while i < n && b[i] < 128 { i += 1; }
     i
 }
-/// What a string can be searched for. Both give the bytes where it starts and ends.
 pub trait Pattern: Sized {
     fn find_in(&mut self, s: &str, from: usize) -> Option<(usize, usize)>;
     fn rfind_in(&mut self, s: &str, to: usize) -> Option<(usize, usize)>;
@@ -186,7 +183,7 @@ impl Pattern for &str {
         if p.is_empty() { return if from <= s.len() { Some((from, from)) } else { None } }
         let mut i = from;
         loop {
-            // Often the next one is right behind the last.
+            // WHY: often the next one is right behind the last.
             let k = if i < s.len() && s[i] == p[0] { i } else { find_byte(s, i, p[0])? };
             if s.len() - k < p.len() { return None }
             if p.len() == 1 || s[k + p.len() - 1] == p[p.len() - 1] && s[k..k + p.len()] == *p { return Some((k, k + p.len())) }
@@ -279,24 +276,23 @@ impl str {
     pub fn to_ascii_lowercase(&self) -> String { let mut s = String::from(self); s.make_ascii_lowercase(); s }
     pub fn to_ascii_uppercase(&self) -> String { let mut s = String::from(self); s.make_ascii_uppercase(); s }
     pub fn to_lowercase(&self) -> String {
-        let (mut out, from) = self.cased(b'A');
+        let (mut out, from) = self.turn_ascii_at_start(b'A');
         for (i, c) in self[from..].char_indices() {
             let i = from + i;
-            // A sigma at the end of a word has a shape of its own.
-            if c == 'Σ' && self[..i].chars().next_back().is_some_and(char::is_alphabetic) && !self[i + 2..].chars().next().is_some_and(char::is_alphabetic) { out.push('ς') } else { out.extend(c.to_lowercase()) }
+            let ends_a_word = || self[..i].chars().next_back().is_some_and(char::is_alphabetic) && !self[i + 2..].chars().next().is_some_and(char::is_alphabetic);
+            if c == 'Σ' && ends_a_word() { out.push('ς') } else { out.extend(c.to_lowercase()) }
         }
         out
     }
-    /// What is ASCII at the start, in the other case, and how much that is.
-    fn cased(&self, first: u8) -> (String, usize) {
-        let n = plain(self.as_bytes());
+    fn turn_ascii_at_start(&self, first_letter: u8) -> (String, AsciiAtStart) {
+        let n = ascii_at_start(self.as_bytes());
         let mut out = String::with_capacity(self.len());
         out.push_str(&self[..n]);
         // SAFETY: ASCII stays ASCII.
-        turn_case(unsafe { out.as_bytes_mut() }, first);
+        turn_case_of_ascii(unsafe { out.as_bytes_mut() }, first_letter);
         (out, n)
     }
-    pub fn to_uppercase(&self) -> String { let (mut out, from) = self.cased(b'a'); for c in self[from..].chars() { out.extend(c.to_uppercase()) } out }
+    pub fn to_uppercase(&self) -> String { let (mut out, from) = self.turn_ascii_at_start(b'a'); for c in self[from..].chars() { out.extend(c.to_uppercase()) } out }
     pub fn replace<P: Pattern>(&self, p: P, to: &str) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p) { if i > at { out.push_str(&self[at..i]); } out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
     pub fn replacen<P: Pattern>(&self, p: P, to: &str, n: usize) -> String { let mut out = String::new(); let mut at = 0; for (i, m) in self.match_indices(p).take(n) { if i > at { out.push_str(&self[at..i]); } out.push_str(to); at = i + m.len(); } out.push_str(&self[at..]); out }
     pub fn repeat(&self, n: usize) -> String { unsafe { String::from_utf8_unchecked(self.as_bytes().repeat(n)) } }
@@ -312,9 +308,8 @@ impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { let r = unsafe
 pub struct Chars { b: slice::Iter<u8> }
 impl Chars {
     #[inline] pub fn as_str(&self) -> &str { unsafe { from_utf8_unchecked(self.b.as_slice()) } }
-    /// The rest of a character that starts with this byte.
     #[inline]
-    fn long(&mut self, a: u32) -> char {
+    fn rest_of_char(&mut self, a: u32) -> char {
         // SAFETY: a `str` is always whole, so the bytes that `a` promises are there.
         unsafe {
             let b = *self.b.next().unwrap_unchecked() as u32 & 63;
@@ -326,17 +321,16 @@ impl Chars {
         }
     }
 }
-/// How many of these bytes a character starts with, which is each that isn't `10xxxxxx`. Looks at 32 at a time.
-fn starts(b: &[u8]) -> usize {
+fn count_of_chars(b: &[u8]) -> usize {
     const ONES: u64 = 0x0101010101010101;
-    let (n, mut i, mut more) = (b.len(), 0usize, 0usize);
+    let (n, mut i, mut inside_of_chars) = (b.len(), 0usize, 0usize);
     // SAFETY: there are as many more.
     let part = |i: usize| { let w = unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) }; (w >> 7) & !(w >> 6) & ONES };
-    // The product has the sum of all bytes in its highest one.
+    // WHY: the product has the sum of all bytes in its highest one.
     let sum = |w: u64| (w.wrapping_mul(ONES) >> 56) as usize;
+    const BEFORE_A_BYTE_IS_FULL: usize = 32 * 60;
     while n.wrapping_sub(i) >= 32 {
-        // Each byte can count to 255.
-        let end = i.wrapping_add((n.wrapping_sub(i) & !31).min(32 * 60));
+        let end = i.wrapping_add((n.wrapping_sub(i) & !31).min(BEFORE_A_BYTE_IS_FULL));
         let (mut odd, mut even) = (0u64, 0u64);
         while i < end {
             let w = part(i).wrapping_add(part(i.wrapping_add(8))).wrapping_add(part(i.wrapping_add(16))).wrapping_add(part(i.wrapping_add(24)));
@@ -344,24 +338,24 @@ fn starts(b: &[u8]) -> usize {
             odd = odd.wrapping_add(w >> 8 & 0x00ff00ff00ff00ff);
             i = i.wrapping_add(32);
         }
-        more = more.wrapping_add((even.wrapping_add(odd).wrapping_mul(0x0001000100010001) >> 48) as usize);
+        inside_of_chars = inside_of_chars.wrapping_add((even.wrapping_add(odd).wrapping_mul(0x0001000100010001) >> 48) as usize);
     }
-    while n.wrapping_sub(i) >= 8 { more = more.wrapping_add(sum(part(i))); i = i.wrapping_add(8); }
-    while i < n { if b[i] & 0xc0 == 0x80 { more = more.wrapping_add(1); } i += 1; }
-    n.wrapping_sub(more)
+    while n.wrapping_sub(i) >= 8 { inside_of_chars = inside_of_chars.wrapping_add(sum(part(i))); i = i.wrapping_add(8); }
+    while i < n { if b[i] & 0xc0 == 0x80 { inside_of_chars = inside_of_chars.wrapping_add(1); } i += 1; }
+    n.wrapping_sub(inside_of_chars)
 }
 impl Iterator for Chars {
     type Item = char;
-    fn count(self) -> usize { starts(self.b.as_slice()) }
+    fn count(self) -> usize { count_of_chars(self.b.as_slice()) }
     #[inline]
     fn next(&mut self) -> Option<char> {
         let a = *self.b.next()?;
-        Some(if a < 128 { a as char } else { self.long(a as u32) })
+        Some(if a < 128 { a as char } else { self.rest_of_char(a as u32) })
     }
     #[inline]
     fn fold<A, F: FnMut(A, char) -> A>(mut self, mut all: A, mut f: F) -> A {
         while let Some(a) = self.b.next() {
-            let c = if *a < 128 { *a as char } else { self.long(*a as u32) };
+            let c = if *a < 128 { *a as char } else { self.rest_of_char(*a as u32) };
             all = f(all, c);
         }
         all

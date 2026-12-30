@@ -48,7 +48,7 @@ fn text(s: &State) -> String {
 }
 
 fn open(disk: Mem, now: u64) -> Runtime<Mem> {
-    Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0
+    fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0
 }
 
 /// A day at this computer: mostly a game that ticks, and now and then something else.
@@ -273,7 +273,7 @@ fn undo_never_guesses_from_a_damaged_past() {
 /// after it keep their numbers, so that is where the past ends.
 #[test]
 fn an_emptied_record_shifts_no_numbers() {
-    let mut rt = Runtime::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     let mut was = BTreeMap::new();
     for n in 0..6000 {
         let content = format!("{n} {}", n * 7919 % 1_000_003);
@@ -393,7 +393,7 @@ fn search_goes_through_all_of_history() {
     wrote.retain(|n| *n > first);
     wrote.reverse();
     assert_eq!(found, wrote);
-    let (base, used) = (rt.log().base(), rt.log().history().used());
+    let (base, used) = (rt.log().seq_after_snapshot(), rt.log().history().used());
     let old = wrote.iter().filter(|n| **n < base).count();
     println!("{calls} calls, {old} of {} from history, which is {used:?}", wrote.len());
     assert!(calls > 5 && old > 100 && used[1] > 0);
@@ -439,7 +439,7 @@ fn converting_an_old_disk_survives_anything() {
         let crashed = new.crashed;
         assert!(!(done && crashed), "cut {at}: said yes without power");
         new.power_cycle();
-        match Runtime::open(new, 2_000_000, fos_sim::EXTENSIONS) {
+        match fos_sim::open(new, 2_000_000, fos_sim::EXTENSIONS) {
             Ok((mut rt, _)) if done => {
                 assert_eq!((rt.state().events, &rt.state().files), (901, &state.files));
                 let past = rt.past(Moment::Event(400)).unwrap();
@@ -482,7 +482,7 @@ fn noise(rng: &mut Rng, n: usize) -> String {
 
 /// A machine with these files, and then this many changes to `other`: when, and what it had.
 fn with_past(blocks: u64, files: &[(&str, String)], many: u64, rng: &mut Rng) -> (Runtime<SimDisk>, Vec<(u64, std::rc::Rc<str>)>) {
-    let mut rt = Runtime::open(Runtime::format(SimDisk::new(blocks, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(blocks, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
         assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
     };
@@ -573,12 +573,12 @@ fn erasing_a_large_file_survives_anything() {
     let disk = rt.into_device();
     let mut cuts = 0;
     for at in 0.. {
-        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().crash_in = Some(at);
         let done = erase(&mut rt);
         let mut disk = rt.into_device();
         disk.power_cycle();
-        let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
         assert!(erase(&mut rt));
         for part in [&diary[..60], &diary[30_000..30_060], &diary[59_900..59_960]] {
             assert!(!rt.device().holds(part), "cut {at}: it can still be found");
@@ -618,7 +618,7 @@ fn erasing_empties_what_nobody_can_read() {
         key = next;
     }
     assert!(cut > 0);
-    let mut rt = Runtime::open(log.into_device(), 5000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 5000, &[]).ok().unwrap().0;
     assert!(rt.device().holds("dear diary") && erase(&mut rt));
     assert!(!rt.device().holds("dear diary"));
 }
@@ -645,7 +645,7 @@ fn erasing_clears_what_nobody_can_find() {
     for at in &places {
         disk.rot_at((at / BLOCK) as u64, 0);
     }
-    let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
     assert!(erase(&mut rt));
     rt.device().read(0, &mut all).unwrap();
     for (at, was) in places.iter().zip(second) {
@@ -687,7 +687,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
     let mut before = rt.into_device();
     let live: Vec<usize> = all(&mut before).chunks(BLOCK).enumerate().filter(|(_, b)| has(b)).map(|(at, _)| at).collect();
     let (mut unsure, mut restarted) = (0, 0);
-    let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(before.clone(), 5000, &[]).ok().unwrap().0;
     // Until all that has it is in history, and the rewriting begins.
     let last = rt.state().events;
     while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
@@ -697,7 +697,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
     let was = all(&mut disk);
     // The records that have some of it, and which of their blocks change if nothing goes wrong.
     let places: Vec<usize> = (0..8192).filter(|at| history::content_at(&was[at * BLOCK..]).is_some_and(|c| has(&c))).collect();
-    let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
     assert!(erase(&mut rt));
     let ops = rt.device().ops - disk.ops;
     let clean = all(&mut rt.into_device());
@@ -706,7 +706,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
     println!("{} copies, {} blocks, {ops} operations", places.len(), bad.len());
     assert!(places.len() >= 6 && bad.len() > 50);
     let check = |disk: SimDisk, what: &str| {
-        let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
         assert!(erase(&mut rt));
         let left = all(&mut rt.into_device());
         for (n, b) in left.chunks(BLOCK).enumerate() {
@@ -718,7 +718,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
         // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
         // are dangerous, so it's all of them.
         for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(every) {
-            let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
             rt.device().crash_in = Some(cut);
             assert!(!erase(&mut rt));
             let mut disk = rt.into_device();
@@ -742,12 +742,12 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
                 let mut disk = disk.clone();
                 disk.broken = vec![at, places[(n + 3) % places.len()] as u64];
                 disk.crash_in = cut;
-                let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
                 for _ in 0..3 {
                     erase(&mut rt);
                     let mut disk = rt.into_device();
                     disk.cut_in_order(false);
-                    rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+                    rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
                 }
                 rt.device().broken.clear();
                 check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
@@ -760,7 +760,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
         for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(every) {
             // Only one write fails, or all of them.
             for once in [true, false] {
-                let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+                let mut rt = fos_sim::open(before.clone(), 5000, &[]).ok().unwrap().0;
                 rt.device().stuck = vec![*at as u64];
                 let mut now = 5000;
                 while once && now < 5400 && !rt.state().erasing.is_empty() && rt.device().refused == 0 {
@@ -778,7 +778,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
                 rt.device().stuck.clear();
                 check(rt.into_device(), &format!("{at} was broken"));
             }
-            let mut rt = Runtime::open(before.clone(), 5000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(before.clone(), 5000, &[]).ok().unwrap().0;
             let start = rt.log().generation();
             rt.device().stuck = vec![*at as u64];
             while rt.log().generation() == start {
@@ -788,7 +788,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
                 continue; // Nothing was written there.
             }
             restarted += 1;
-            let mut rt = Runtime::open(rt.into_device(), 5000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(rt.into_device(), 5000, &[]).ok().unwrap().0;
             rt.device().stuck.clear();
             assert!(erase(&mut rt));
             assert!(!has(&all(rt.device())), "{at} was broken at the start, and has some of it");
@@ -796,7 +796,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
         assert!(unsure > 0 && restarted > 0);
         // One failed write long ago makes no difference, whichever area it was in.
         for disk in [&before, &disk] {
-            let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
             rt.device().broken = (0..ring as u64).collect();
             assert!(matches!(rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap(), Outcome::Done(_)));
             rt.device().broken.clear();
@@ -805,7 +805,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
     }
     if goes_wrong == Wrong::Broken {
         // It tries again by itself.
-        let mut rt = Runtime::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().broken = vec![places[part as usize] as u64];
         assert!(!erase(&mut rt) && !rt.device().crashed && rt.pump(100_000).is_ok());
         rt.device().broken.clear();
@@ -823,7 +823,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
         for at in others {
             let mut disk = disk.clone();
             disk.broken = vec![at as u64];
-            let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
             assert!(!erase(&mut rt) && !rt.device().crashed, "nobody knows what {at} has");
             rt.device().broken.clear();
             check(rt.into_device(), &format!("{at} is broken"));
@@ -847,7 +847,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
                     damaged += 1;
                 }
             }
-            let mut rt = Runtime::open(disk, 5000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
             rt.device().read_error_permille = [0, 100, 600][rng.below(3) as usize];
             rt.device().crash_in = Some(rng.below(ops));
             cuts += !erase(&mut rt) as u32;
@@ -885,7 +885,7 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
 fn erasing_notes_what_is_written_meanwhile() {
     const BLOCKS: u64 = 2048;
     let mut rng = Rng::new(1);
-    let mut rt = Runtime::open(Runtime::format(SimDisk::new(BLOCKS, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(BLOCKS, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     let mut write = |rt: &mut Runtime<SimDisk>, path: &str, n: usize| {
         let content = noise(&mut rng, n);
         assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
@@ -914,7 +914,7 @@ fn erasing_notes_what_is_written_meanwhile() {
     disk.flush().unwrap();
     let mut late = 0;
     for (steps, m) in (0..40).flat_map(|n| [(n, 0), (n, 1)]) {
-        let mut rt = Runtime::open(disk.clone(), 1000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk.clone(), 1000, &[]).ok().unwrap().0;
         (0..steps).for_each(|n| _ = rt.pump(1000 + n).unwrap());
         if rt.state().erasing.is_empty() {
             break;
@@ -933,7 +933,7 @@ fn erasing_notes_what_is_written_meanwhile() {
         let done = (0..300).any(|n| rt.pump(4100 + n).is_ok() && rt.state().erasing.is_empty());
         assert!(!done || !rt.device().holds(&diary[..60]), "{steps} steps, mirror {m}: it's still there");
         late += !done as u32;
-        let mut rt = Runtime::open(rt.into_device(), 1000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(rt.into_device(), 1000, &[]).ok().unwrap().0;
         assert!(erase(&mut rt) && !rt.device().holds(&diary[..60]));
     }
     println!("noticed {late} times");
@@ -946,7 +946,7 @@ fn erasing_notes_what_is_written_meanwhile() {
 fn erasing_takes_what_an_agent_read() {
     for still_working in [false, true] {
         let disk = Runtime::format(SimDisk::new(8192, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         let user = |rt: &mut Runtime<SimDisk>, c| assert!(matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_)));
         let write = |path: &str, content: &str| Command::FileWrite { path: path.into(), content: content.into() };
@@ -1011,7 +1011,7 @@ fn a_damaged_old_disk_is_never_trusted() {
         }
         match convert(&mut old, SimDisk::new(4096, seed), 5) {
             Ok(new) => {
-                let (rt, _) = Runtime::open(new, 2_000_000, fos_sim::EXTENSIONS).ok().unwrap();
+                let (rt, _) = fos_sim::open(new, 2_000_000, fos_sim::EXTENSIONS).ok().unwrap();
                 let n = rt.state().events - 1; // this start is one too
                 assert!(n >= 899, "seed {seed}: only {n} events");
                 let mut state = State::default();
@@ -1046,7 +1046,7 @@ fn a_view_makes_room_for_the_systems() {
         }
         let mut disk = log.into_device();
         for _ in 0..2 {
-            let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+            let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
             let ours = |rt: &Runtime<Mem>| {
                 let s = rt.state();
                 assert_eq!(s.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
@@ -1082,7 +1082,7 @@ fn an_old_name_leads_to_nobody_else() {
     let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
     let mut log = Log::open(disk).ok().unwrap().log;
     log.append(&[saved("Files", "old"), saved("Files 2", "other"), saved("Files", "new")]).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
     let point = When { event: Some(1), ..Default::default() };
     let done = rt.submit(2000, Actor::User, Command::Rewind { point, file: None, view: Some("Files".into()) }).unwrap();
     assert!(matches!(&done, Outcome::Done(s) if s.starts_with("Files 3 ")), "{done:?}");
@@ -1102,7 +1102,7 @@ fn a_view_keeps_what_it_was_called() {
         let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
         let mut log = Log::open(disk).ok().unwrap().log;
         log.append(&events).unwrap();
-        Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0
+        fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0
     };
     let back = |rt: &mut Runtime<Mem>, event: u64, view: Option<&str>| {
         let done = rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: None, view: view.map(String::from) }).unwrap();
@@ -1170,7 +1170,7 @@ fn going_back_mixes_up_no_names() {
         let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
         let mut log = Log::open(disk).ok().unwrap().log;
         log.append(&events).unwrap();
-        let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
         assert_eq!(sorted(&content(&rt)), sorted(&now), "seed {seed}: the update");
         for step in 0..14u64 {
             let before = content(&rt);
@@ -1203,7 +1203,7 @@ fn going_back_mixes_up_no_names() {
                     let name = before.keys().nth(rng.below(before.len() as u64) as usize).unwrap().clone();
                     rt.submit(2000, Actor::User, Command::ViewDelete { name }).unwrap();
                 },
-                2 => rt = Runtime::open(rt.into_device(), 2000, &[]).ok().unwrap().0,
+                2 => rt = fos_sim::open(rt.into_device(), 2000, &[]).ok().unwrap().0,
                 3 => {
                     if turns.is_empty() {
                         continue;
@@ -1249,7 +1249,7 @@ fn going_back_mixes_up_no_names() {
 #[test]
 fn a_renamed_app_goes_on_waiting() {
     let code = "let state = {got: 'nothing'}; function event(e) { if (e.type === 'web') state.got = e.body } const actions = {ask: {about: 'asks', run() { os({do: 'notice', text: 'Asking'}); os({do: 'web.request', url: 'https://a.test', tag: 'x'}) }}};";
-    let mut rt = Runtime::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     for command in [Command::ViewSave { name: "Fylez".into(), tree: None, code: Some(code.into()), file: None }, Command::AppRun { name: "Fylez".into(), action: "ask".into(), with: Default::default() }] {
         let done = rt.submit(1000, Actor::User, command).unwrap();
@@ -1258,7 +1258,7 @@ fn a_renamed_app_goes_on_waiting() {
     // As if it had been called like that all along.
     let old = String::from_utf8(fos_json::to_vec(rt.state())).unwrap().replace("Fylez", "Files");
     let disk = Log::format(Mem::new(1024), 1, old.as_bytes()).map(Log::into_device).ok().unwrap();
-    let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     assert!(rt.state().chat.iter().any(|c| c.app.as_deref() == Some("Files 2")), "{:?}", rt.state().chat);
     let start = rt.pump(2000).unwrap().pop().unwrap();
@@ -1279,7 +1279,7 @@ fn undo_leaves_the_names_of_the_system_alone() {
     let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
     let mut log = Log::open(disk).ok().unwrap().log;
     log.append(&events).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
     let undo = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Undo { turn: None }).unwrap();
     for (says, left) in [("Undid request 2. As before: b. Left alone, because it changed since: Files.", 1), ("Undid request 1. As before: a. Left alone", 0)] {
         let done = undo(&mut rt);

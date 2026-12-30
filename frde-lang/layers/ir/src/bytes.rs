@@ -1,27 +1,22 @@
-//! A function as bytes, and back. What is outside of it has another number each time that a program is compiled, so
-//! those have names here instead, from whoever knows what they are.
-//!
-//! A sum says whether some of these are the same. It's SipHash-2-4 with 128 bits, and not one of our own: two of those forgot
-//! all that came before some numbers, which a program can have in it. Each step of this one can be undone, so that can't be.
 use crate::*;
 
-/// One step of a sum. Whoever knows what comes out knows what went in.
 #[inline]
-pub fn stir([a, b, c, d]: [u64; 4]) -> [u64; 4] {
+pub fn siphash_round([a, b, c, d]: [u64; 4]) -> [u64; 4] {
     let (a, c) = (a.wrapping_add(b), c.wrapping_add(d));
     let (b, d) = (b.rotate_left(13) ^ a, d.rotate_left(16) ^ c);
     let (a, c) = (a.rotate_left(32).wrapping_add(d), c.wrapping_add(b));
     let (b, d) = (b.rotate_left(17) ^ c, d.rotate_left(21) ^ a);
     [a, b, c.rotate_left(32), d]
 }
-/// A sum of all of these bytes, so long that two that differ never have the same one by chance.
+// WHY: SipHash-2-4 with 128 bits, and not one of our own: two of those forgot all that came before some numbers, which a program
+// can have in it. Each round of this one can be undone, so that can't be.
 pub fn sum(bytes: &[u8]) -> u128 {
-    // The key is the one of the numbers that others have published to compare with. It's no secret: nobody has to be kept out.
-    let (k, l) = (0x0706050403020100, 0x0f0e0d0c0b0a0908);
+    const KEY_OF_THE_PUBLISHED_EXAMPLES: (u64, u64) = (0x0706050403020100, 0x0f0e0d0c0b0a0908);
+    let (k, l) = KEY_OF_THE_PUBLISHED_EXAMPLES;
     let mut v = [k ^ 0x736f6d6570736575, l ^ 0x646f72616e646f6d ^ 0xee, k ^ 0x6c7967656e657261, l ^ 0x7465646279746573];
     let mut take = |n: u64| {
         v[3] ^= n;
-        v = stir(stir(v));
+        v = siphash_round(siphash_round(v));
         v[0] ^= n;
     };
     let (all, rest) = bytes.as_chunks::<8>();
@@ -32,45 +27,45 @@ pub fn sum(bytes: &[u8]) -> u128 {
     take(u64::from_le_bytes(last));
     let mut end = |more: [u64; 4]| {
         (0..4).for_each(|i| v[i] ^= more[i]);
-        v = stir(stir(stir(stir(v))));
+        v = siphash_round(siphash_round(siphash_round(siphash_round(v))));
         (v[0] ^ v[1] ^ v[2] ^ v[3]) as u128
     };
     end([0, 0, 0xee, 0]) | end([0, 0xdd, 0, 0]) << 64
 }
 
-/// What things outside of a function are called, whoever looks and whenever.
-pub trait Names {
-    fn thing(&self, g: Gid) -> Option<u64>;
-    fn said(&self, o: Of) -> Option<u64>;
-    /// Something near it, and how far from there.
-    fn place(&self, s: Span) -> (u64, u32);
+// WHY: what is outside of a function has another number each time that a program is compiled, so it's written by a name that lasts.
+type LastingName = u64;
+type BytesFromThere = u32;
+pub trait LastingNames {
+    fn thing(&self, g: Gid) -> Option<LastingName>;
+    fn said(&self, o: SaidOfNumber) -> Option<LastingName>;
+    fn place_near(&self, s: Span) -> (LastingName, BytesFromThere);
 }
-/// Which ones these are now.
-pub trait Named {
-    fn thing(&self, n: u64) -> Option<Gid>;
-    fn said(&self, n: u64) -> Option<Of>;
-    fn place(&self, n: u64) -> Option<Span>;
+pub trait NumbersOfNow {
+    fn thing(&self, n: LastingName) -> Option<Gid>;
+    fn said(&self, n: LastingName) -> Option<SaidOfNumber>;
+    fn place(&self, n: LastingName) -> Option<Span>;
 }
 
-const TS: [T; 8] = [T::I8, T::I16, T::I32, T::I64, T::F32, T::F64, T::Four, T::No];
+const TS: [T; 8] = [T::I8, T::I16, T::I32, T::I64, T::F32, T::F64, T::FourTimes32, T::No];
+const SOMETHING_IS_SAID: u8 = 128;
 const BINS: [Bin; 18] = [
-    Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::Min, Bin::Max,
+    Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::MinOrSecond, Bin::MaxOrSecond,
 ];
-const CONVS: [Conv; 8] = [Conv::Zero, Conv::Sign, Conv::Cut, Conv::ToF, Conv::ToI, Conv::FtoF, Conv::Bits, Conv::All];
+const CONVS: [Conv; 8] = [Conv::ZeroExtend, Conv::SignExtend, Conv::Cut, Conv::SignedToFloat, Conv::FloatToSigned, Conv::FloatToFloat, Conv::SameBits, Conv::FourTimes];
 const CCS: [Cc; 10] = [Cc::Eq, Cc::Ne, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS, Cc::LtU, Cc::LeU, Cc::GtU, Cc::GeU];
 const ATS: [At; 5] = [At::Load, At::Store, At::Swap, At::Add, At::Cas];
 const ABIS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
 const INLINES: [Inline; 4] = [Inline::May, Inline::Want, Inline::Always, Inline::Never];
 const UNS: [Un; 7] = [Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt];
-const X86S: [X86; 25] = [
-    X86::Trap, X86::Pause, X86::Rdtsc, X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg, X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Syscall,
-    X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::Same, X86::Same64,
+const X86S: [X86; 27] = [
+    X86::Trap, X86::Pause, X86::Rdtsc, X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg, X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall,
+    X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::WhichOf16AreSame, X86::Are64Same,
 ];
 fn at<X: PartialEq>(all: &[X], x: &X) -> u8 {
     all.iter().position(|y| y == x).expect("each has a place in its list") as u8
 }
 
-/// Numbers one after the other. Small ones take less room.
 #[derive(Default)]
 pub struct Out(pub Vec<u8>);
 impl Out {
@@ -84,21 +79,19 @@ impl Out {
         }
         self.0.push(n as u8)
     }
-    /// One that can be below zero.
     pub fn i(&mut self, n: i64) {
         self.n((n << 1 ^ n >> 63) as u64)
     }
     pub fn whole(&mut self, n: u64) {
         self.0.extend_from_slice(&n.to_le_bytes())
     }
-    pub fn does(&mut self, d: &Does) {
-        let Does { keeps, changes, wild, rare } = *d;
+    pub fn does(&mut self, d: &EffectOnMemory) {
+        let EffectOnMemory { keeps_args: keeps, writes_behind_args: changes, writes_elsewhere: wild, said_to_be_rare: rare } = *d;
         self.n(!keeps);
         self.n(!changes);
         self.byte(wild as u8 | (rare as u8) << 1)
     }
 }
-/// The same, being read. Nothing comes out of what isn't there.
 pub struct In<'a>(pub &'a [u8]);
 impl<'a> In<'a> {
     pub fn byte(&mut self) -> Option<u8> {
@@ -135,8 +128,8 @@ impl<'a> In<'a> {
         self.0 = rest;
         Some(u64::from_le_bytes(*n))
     }
-    /// How many follow. Each takes at least a byte, so there can't be more than that.
-    pub fn many(&mut self) -> Option<usize> {
+    // WHY: each of them takes at least a byte, so there can't be more, and nobody makes room for what isn't there.
+    pub fn how_many_follow(&mut self) -> Option<usize> {
         self.n().map(|n| n as usize).filter(|n| *n <= self.0.len())
     }
     fn one<X: Copy>(&mut self, all: &[X]) -> Option<X> {
@@ -146,39 +139,38 @@ impl<'a> In<'a> {
         self.one(&[false, true])
     }
     fn vs(&mut self) -> Option<Vec<V>> {
-        let n = self.many()?;
+        let n = self.how_many_follow()?;
         (0..n).map(|_| self.u()).collect()
     }
-    pub fn does(&mut self) -> Option<Does> {
+    pub fn does(&mut self) -> Option<EffectOnMemory> {
         let (keeps, changes, b) = (!self.n()?, !self.n()?, self.byte()?);
-        Some(Does { keeps, changes, wild: b & 1 != 0, rare: b & 2 != 0 })
+        Some(EffectOnMemory { keeps_args: keeps, writes_behind_args: changes, writes_elsewhere: b & 1 != 0, said_to_be_rare: b & 2 != 0 })
     }
 }
 
-/// Each thing outside is named once, in the order in which they are first needed.
-struct Table<K> {
+struct NamedOnce<K> {
     at: Map<K, u32>,
-    names: Vec<u64>,
+    in_order_of_first_use: Vec<LastingName>,
 }
-impl<K: Copy + Eq + std::hash::Hash> Table<K> {
-    fn new() -> Table<K> {
-        Table { at: Map::default(), names: vec![] }
+impl<K: Copy + Eq + std::hash::Hash> NamedOnce<K> {
+    fn new() -> NamedOnce<K> {
+        NamedOnce { at: Map::default(), in_order_of_first_use: vec![] }
     }
     fn of(&mut self, k: K, name: impl FnOnce() -> Option<u64>) -> Option<u64> {
         if let Some(n) = self.at.get(&k) {
             return Some(*n as u64);
         }
-        self.names.push(name()?);
-        self.at.insert(k, self.names.len() as u32 - 1);
-        Some(self.names.len() as u64 - 1)
+        self.in_order_of_first_use.push(name()?);
+        self.at.insert(k, self.in_order_of_first_use.len() as u32 - 1);
+        Some(self.in_order_of_first_use.len() as u64 - 1)
     }
 }
 struct Writer<'a> {
     out: Out,
-    by: &'a dyn Names,
-    things: Table<Gid>,
-    saids: Table<Of>,
-    places: Table<u64>,
+    by: &'a dyn LastingNames,
+    things: NamedOnce<Gid>,
+    saids: NamedOnce<SaidOfNumber>,
+    places: NamedOnce<u64>,
 }
 impl Writer<'_> {
     fn thing(&mut self, g: Gid) -> Option<()> {
@@ -190,7 +182,7 @@ impl Writer<'_> {
         if s == Span(0) {
             return self.out.n(0);
         }
-        let (near, by) = self.by.place(s);
+        let (near, by) = self.by.place_near(s);
         let n = self.places.of(near, || Some(near)).unwrap_or(0);
         self.out.n(n + 1);
         self.out.n(by as u64)
@@ -211,10 +203,9 @@ impl Writer<'_> {
         self.t(b)
     }
     fn op(&mut self, op: &Op) -> Option<()> {
-        // What it is, and the numbers of the values that go in.
-        let mut say = |k: u8, l: &[V]| {
-            self.out.byte(k);
-            l.iter().for_each(|v| self.out.n(*v as u64))
+        let mut say = |which_op: u8, uses: &[V]| {
+            self.out.byte(which_op);
+            uses.iter().for_each(|v| self.out.n(*v as u64))
         };
         match *op {
             Op::Int(n) => {
@@ -255,23 +246,23 @@ impl Writer<'_> {
                 self.out.byte(at(&CCS, &c))
             }
             Op::Select(c, x, y) => say(9, &[c, x, y]),
-            Op::Over(b, s, x, y, p) => {
+            Op::CheckedBin(b, s, x, y, p) => {
                 say(10, &[x, y]);
                 self.out.byte(at(&BINS, &b));
                 self.out.byte(s as u8);
                 self.place(p)
             }
-            Op::Spills(b, s, x, y) => {
+            Op::Overflows(b, s, x, y) => {
                 say(11, &[x, y]);
                 self.out.byte(at(&BINS, &b));
                 self.out.byte(s as u8)
             }
-            Op::Check(x, n, p) => {
+            Op::StopIf(x, n, p) => {
                 say(12, &[x]);
                 self.out.byte(n);
                 self.place(p)
             }
-            Op::Bound(x, y, p) => {
+            Op::StopUnlessLess(x, y, p) => {
                 say(13, &[x, y]);
                 self.place(p)
             }
@@ -283,10 +274,10 @@ impl Writer<'_> {
                 say(15, &[p, x]);
                 self.out.i(o as i64)
             }
-            Op::Look(p) => say(16, &[p]),
-            Op::Put(p, x) => say(17, &[p, x]),
-            Op::Copy(p, q, n) => say(18, &[p, q, n]),
-            Op::Move(p, q, n) => say(19, &[p, q, n]),
+            Op::VolatileLoad(p) => say(16, &[p]),
+            Op::VolatileStore(p, x) => say(17, &[p, x]),
+            Op::CopyApartOrSame(p, q, n) => say(18, &[p, q, n]),
+            Op::CopyOverlapping(p, q, n) => say(19, &[p, q, n]),
             Op::Fill(p, q, n) => say(20, &[p, q, n]),
             Op::Compare(p, q, n) => say(21, &[p, q, n]),
             Op::Atomic(a, p, x, y) => {
@@ -295,7 +286,7 @@ impl Writer<'_> {
             }
             Op::Fence => say(23, &[]),
             Op::Call(c) => say(24, &[c]),
-            Op::Second(c) => say(25, &[c]),
+            Op::SecondResult(c) => say(25, &[c]),
             Op::Special(x, l) => {
                 say(26, &[l]);
                 let (k, n) = match x {
@@ -303,15 +294,15 @@ impl Writer<'_> {
                     X86::Out(t) => (101, at(&TS, &t)),
                     X86::ReadCr(n) => (102, n),
                     X86::WriteCr(n) => (103, n),
-                    X86::High => (104, 0),
-                    X86::Grow => (105, 0),
+                    X86::AnyHighBitOf64 => (104, 0),
+                    X86::GrowWebMemory => (105, 0),
                     x => (at(&X86S, &x), 0),
                 };
                 self.out.byte(k);
                 self.out.byte(n)
             }
-            Op::Hide(x) => say(27, &[x]),
-            Op::Done(s) => say(28, &[s]),
+            Op::HideWhatIsKnown(x) => say(27, &[x]),
+            Op::SlotDone(s) => say(28, &[s]),
             Op::Note(o, x) => {
                 say(29, &[x]);
                 self.said(o)?
@@ -320,8 +311,8 @@ impl Writer<'_> {
         }
         Some(())
     }
-    fn said(&mut self, o: Of) -> Option<()> {
-        if o == Of::NO {
+    fn said(&mut self, o: SaidOfNumber) -> Option<()> {
+        if o == SaidOfNumber::NOTHING {
             self.out.n(0);
             return Some(());
         }
@@ -330,20 +321,16 @@ impl Writer<'_> {
         Some(())
     }
 }
-/// The constants that are there already, if all are in it and nothing says which of two that are the same counts.
-fn ints(all: &[Ins]) -> Map<(T, i64), V> {
+fn ints_with_the_last_of_those_that_are_the_same(all: &[Ins]) -> Map<(T, i64), V> {
     all.iter().enumerate().filter_map(|(v, i)| if let Op::Int(n) = i.op { Some(((i.t, n), v as V)) } else { None }).collect()
 }
-/// Nothing if something in it has no name.
-pub fn write(f: &Func, by: &dyn Names) -> Option<Vec<u8>> {
-    // All that a function is has a name here, so that nothing new can be forgotten.
-    let Func { all, blocks, calls, lists, slots, rets, abi, inline, never, careful, numbered, points, only, fixed, does, known } = f;
-    let mut w = Writer { out: Out(Vec::with_capacity(all.len() * 6 + 64)), by, things: Table::new(), saids: Table::new(), places: Table::new() };
+pub fn write(f: &Func, by: &dyn LastingNames) -> Option<Vec<u8>> {
+    let Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: never, has_contract_or_proof: careful, has_error_code: numbered, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: known } = f;
+    let mut w = Writer { out: Out(Vec::with_capacity(all.len() * 6 + 64)), by, things: NamedOnce::new(), saids: NamedOnce::new(), places: NamedOnce::new() };
     w.out.n(all.len() as u64);
     for Ins { op, t, of } in all {
-        // Few have a name, so whether they do is said with the type.
-        w.out.byte(at(&TS, t) | if *of == Of::NO { 0 } else { 128 });
-        if *of != Of::NO {
+        w.out.byte(at(&TS, t) | if *of == SaidOfNumber::NOTHING { 0 } else { SOMETHING_IS_SAID });
+        if *of != SaidOfNumber::NOTHING {
             w.said(*of)?;
         }
         w.op(op)?;
@@ -382,7 +369,7 @@ pub fn write(f: &Func, by: &dyn Names) -> Option<Vec<u8>> {
         }
     }
     w.out.n(calls.len() as u64);
-    for Call { to, args, rets, abi, never, does, at: p } in calls {
+    for Call { to, args, rets, abi, never_returns: never, effect: does, at: p } in calls {
         match to {
             Callee::Global(g) => {
                 w.out.byte(0);
@@ -403,7 +390,7 @@ pub fn write(f: &Func, by: &dyn Names) -> Option<Vec<u8>> {
     w.out.n(lists.len() as u64);
     lists.iter().for_each(|l| w.vs(l));
     w.out.n(slots.len() as u64);
-    for Slot { size, align, used } in slots {
+    for Slot { size, align, used_bytes: used } in slots {
         w.out.n(*size as u64);
         w.out.n(*align as u64);
         w.out.n(!*used as u64);
@@ -415,7 +402,7 @@ pub fn write(f: &Func, by: &dyn Names) -> Option<Vec<u8>> {
     w.out.byte(*never as u8 | (*careful as u8) << 1 | (*numbered as u8) << 2);
     [points, only, fixed].into_iter().for_each(|n| w.out.n(*n));
     w.out.does(does);
-    let usual = *known == ints(all);
+    let usual = *known == ints_with_the_last_of_those_that_are_the_same(all);
     w.out.byte(usual as u8);
     if !usual {
         let mut l: Vec<_> = known.iter().map(|((t, n), v)| (at(&TS, t), *n, *v)).collect();
@@ -427,8 +414,8 @@ pub fn write(f: &Func, by: &dyn Names) -> Option<Vec<u8>> {
             w.out.n(v as u64)
         }
     }
-    let mut out = Out(Vec::with_capacity(w.out.0.len() + 8 * (w.things.names.len() + w.saids.names.len() + w.places.names.len()) + 12));
-    for l in [&w.things.names, &w.saids.names, &w.places.names] {
+    let mut out = Out(Vec::with_capacity(w.out.0.len() + 8 * (w.things.in_order_of_first_use.len() + w.saids.in_order_of_first_use.len() + w.places.in_order_of_first_use.len()) + 12));
+    for l in [&w.things.in_order_of_first_use, &w.saids.in_order_of_first_use, &w.places.in_order_of_first_use] {
         out.n(l.len() as u64);
         l.iter().for_each(|n| out.whole(*n));
     }
@@ -436,17 +423,15 @@ pub fn write(f: &Func, by: &dyn Names) -> Option<Vec<u8>> {
     Some(out.0)
 }
 
-/// What something that was written needs from outside, found again.
 pub struct Outside {
     things: Vec<Gid>,
-    saids: Vec<Of>,
+    saids: Vec<SaidOfNumber>,
     places: Vec<Span>,
 }
 impl Outside {
-    /// Nothing if any of it isn't there any more. What comes after it is left in `from`.
-    pub fn read(from: &mut In, now: &dyn Named) -> Option<Outside> {
+    pub fn read_before_the_function(from: &mut In, now: &dyn NumbersOfNow) -> Option<Outside> {
         let mut names = || {
-            let n = from.many()?;
+            let n = from.how_many_follow()?;
             (0..n).map(|_| from.whole()).collect::<Option<Vec<u64>>>()
         };
         let (things, saids, places) = (names()?, names()?, names()?);
@@ -465,9 +450,9 @@ impl Reader<'_> {
     fn thing(&mut self) -> Option<Gid> {
         self.out.things.get(self.from.n()? as usize).copied()
     }
-    fn said(&mut self) -> Option<Of> {
+    fn said(&mut self) -> Option<SaidOfNumber> {
         match self.from.n()? {
-            0 => Some(Of::NO),
+            0 => Some(SaidOfNumber::NOTHING),
             n => self.out.saids.get(n as usize - 1).copied(),
         }
     }
@@ -513,29 +498,29 @@ impl Reader<'_> {
             9 => Op::Select(r.u()?, r.u()?, r.u()?),
             10 => {
                 let (x, y, b, s) = (r.u()?, r.u()?, r.one(&BINS)?, r.yes()?);
-                Op::Over(b, s, x, y, self.place()?)
+                Op::CheckedBin(b, s, x, y, self.place()?)
             }
             11 => {
                 let (x, y) = (r.u()?, r.u()?);
-                Op::Spills(r.one(&BINS)?, r.yes()?, x, y)
+                Op::Overflows(r.one(&BINS)?, r.yes()?, x, y)
             }
             12 => {
                 let (x, n) = (r.u()?, r.byte()?);
-                Op::Check(x, n, self.place()?)
+                Op::StopIf(x, n, self.place()?)
             }
             13 => {
                 let (x, y) = (r.u()?, r.u()?);
-                Op::Bound(x, y, self.place()?)
+                Op::StopUnlessLess(x, y, self.place()?)
             }
             14 => Op::Load(r.u()?, r.small()?),
             15 => {
                 let (p, x) = (r.u()?, r.u()?);
                 Op::Store(p, r.small()?, x)
             }
-            16 => Op::Look(r.u()?),
-            17 => Op::Put(r.u()?, r.u()?),
-            18 => Op::Copy(r.u()?, r.u()?, r.u()?),
-            19 => Op::Move(r.u()?, r.u()?, r.u()?),
+            16 => Op::VolatileLoad(r.u()?),
+            17 => Op::VolatileStore(r.u()?, r.u()?),
+            18 => Op::CopyApartOrSame(r.u()?, r.u()?, r.u()?),
+            19 => Op::CopyOverlapping(r.u()?, r.u()?, r.u()?),
             20 => Op::Fill(r.u()?, r.u()?, r.u()?),
             21 => Op::Compare(r.u()?, r.u()?, r.u()?),
             22 => {
@@ -544,7 +529,7 @@ impl Reader<'_> {
             }
             23 => Op::Fence,
             24 => Op::Call(r.u()?),
-            25 => Op::Second(r.u()?),
+            25 => Op::SecondResult(r.u()?),
             26 => {
                 let (l, k, n) = (r.u()?, r.byte()?, r.byte()?);
                 let x = match k {
@@ -552,14 +537,14 @@ impl Reader<'_> {
                     101 => X86::Out(*TS.get(n as usize)?),
                     102 => X86::ReadCr(n),
                     103 => X86::WriteCr(n),
-                    104 => X86::High,
-                    105 => X86::Grow,
+                    104 => X86::AnyHighBitOf64,
+                    105 => X86::GrowWebMemory,
                     k => *X86S.get(k as usize)?,
                 };
                 Op::Special(x, l)
             }
-            27 => Op::Hide(r.u()?),
-            28 => Op::Done(r.u()?),
+            27 => Op::HideWhatIsKnown(r.u()?),
+            28 => Op::SlotDone(r.u()?),
             29 => {
                 let x = r.u()?;
                 Op::Note(self.said()?, x)
@@ -569,17 +554,16 @@ impl Reader<'_> {
         })
     }
 }
-/// What `write` wrote, after what `Outside` takes of it.
-pub fn read(from: In, out: &Outside) -> Option<Func> {
+pub fn read_after_outside(from: In, out: &Outside) -> Option<Func> {
     let mut r = Reader { from, out };
-    let n = r.from.many()?;
+    let n = r.from.how_many_follow()?;
     let mut all = Vec::with_capacity(n);
     for _ in 0..n {
         let b = r.from.byte()?;
-        let of = if b & 128 != 0 { r.said()? } else { Of::NO };
-        all.push(Ins { t: *TS.get(b as usize & 127)?, of, op: r.op()? });
+        let of = if b & SOMETHING_IS_SAID != 0 { r.said()? } else { SaidOfNumber::NOTHING };
+        all.push(Ins { t: *TS.get((b & !SOMETHING_IS_SAID) as usize)?, of, op: r.op()? });
     }
-    let n = r.from.many()?;
+    let n = r.from.how_many_follow()?;
     let mut blocks = Vec::with_capacity(n);
     for _ in 0..n {
         let (params, all, cold) = (r.from.vs()?, r.from.vs()?, r.from.yes()?);
@@ -587,7 +571,7 @@ pub fn read(from: In, out: &Outside) -> Option<Func> {
             0 => End::Goto(r.to()?),
             1 => End::If(r.from.u()?, r.to()?, r.to()?),
             2 => {
-                let (c, n) = (r.from.u()?, r.from.many()?);
+                let (c, n) = (r.from.u()?, r.from.how_many_follow()?);
                 let l = (0..n).map(|_| Some((r.from.i()?, r.to()?))).collect::<Option<Vec<_>>>()?;
                 End::Switch(c, l, r.to()?)
             }
@@ -597,27 +581,27 @@ pub fn read(from: In, out: &Outside) -> Option<Func> {
         };
         blocks.push(Block { params, all, end, cold });
     }
-    let n = r.from.many()?;
+    let n = r.from.how_many_follow()?;
     let mut calls = Vec::with_capacity(n);
     for _ in 0..n {
         let to = if r.from.yes()? { Callee::Ptr(r.from.u()?) } else { Callee::Global(r.thing()?) };
-        calls.push(Call { to, args: r.from.vs()?, rets: r.ts()?, abi: r.from.one(&ABIS)?, never: r.from.yes()?, does: r.from.does()?, at: r.place()? });
+        calls.push(Call { to, args: r.from.vs()?, rets: r.ts()?, abi: r.from.one(&ABIS)?, never_returns: r.from.yes()?, effect: r.from.does()?, at: r.place()? });
     }
-    let n = r.from.many()?;
+    let n = r.from.how_many_follow()?;
     let lists = (0..n).map(|_| r.from.vs()).collect::<Option<Vec<_>>>()?;
-    let n = r.from.many()?;
+    let n = r.from.how_many_follow()?;
     let mut slots = Vec::with_capacity(n);
     for _ in 0..n {
         let (size, align, low, high) = (r.from.u()?, r.from.u()?, r.from.n()?, r.from.n()?);
-        slots.push(Slot { size, align, used: !(low as u128 | (high as u128) << 64) });
+        slots.push(Slot { size, align, used_bytes: !(low as u128 | (high as u128) << 64) });
     }
     let (rets, abi, inline, b) = (r.ts()?, r.from.one(&ABIS)?, r.from.one(&INLINES)?, r.from.byte()?);
     let (points, only, fixed, does) = (r.from.n()?, r.from.n()?, r.from.n()?, r.from.does()?);
     let known = if r.from.yes()? {
-        ints(&all)
+        ints_with_the_last_of_those_that_are_the_same(&all)
     } else {
-        let n = r.from.many()?;
+        let n = r.from.how_many_follow()?;
         (0..n).map(|_| Some(((r.from.one(&TS)?, r.from.i()?), r.from.u()?))).collect::<Option<_>>()?
     };
-    r.from.0.is_empty().then(|| Func { all, blocks, calls, lists, slots, rets, abi, inline, never: b & 1 != 0, careful: b & 2 != 0, numbered: b & 4 != 0, points, only, fixed, does, known })
+    r.from.0.is_empty().then(|| Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: b & 1 != 0, has_contract_or_proof: b & 2 != 0, has_error_code: b & 4 != 0, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: known })
 }

@@ -13,6 +13,7 @@ fos-harness = { workspace = true, features = ["simulator"] }
 fos-net.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
+fos-run.workspace = true
 fos-shell.workspace = true
 fos-json.workspace = true
 fos-far.workspace = true

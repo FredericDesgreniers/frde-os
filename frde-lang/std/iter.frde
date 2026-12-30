@@ -9,7 +9,6 @@ pub trait Iterator {
     fn count(self) -> usize where Self: Sized { self.fold(0usize, |n, _| n.wrapping_add(1)) }
     #[inline]
     fn last(self) -> Option<Self::Item> where Self: Sized { self.fold(None, |_, v| Some(v)) }
-    // What is made of others passes `nth` and `fold` on to them, if they know a shorter way.
     #[inline]
     fn nth(&mut self, mut n: usize) -> Option<Self::Item> {
         while n > 0 { self.next()?; n -= 1; }
@@ -162,7 +161,6 @@ pub trait Iterator {
         true
     }
 }
-/// What a closure can return to stop early: an `Option`, a `Result` or a `ControlFlow`.
 pub trait Tried: Sized { type Good; fn good(v: Self::Good) -> Self; fn split(self) -> Result<Self::Good, Self>; }
 impl<T> Tried for Option<T> { type Good = T; fn good(v: T) -> Self { Some(v) } #[inline] fn split(self) -> Result<T, Self> { match self { Some(v) => Ok(v), None => Err(None) } } }
 impl<T, E> Tried for Result<T, E> { type Good = T; fn good(v: T) -> Self { Ok(v) } #[inline] fn split(self) -> Result<T, Self> { match self { Ok(v) => Ok(v), Err(e) => Err(Err(e)) } } }
@@ -498,7 +496,6 @@ pub struct Successors<T, F> { next: Option<T>, f: F }
 impl<T, F: FnMut(&T) -> Option<T>> Iterator for Successors<T, F> { type Item = T; fn next(&mut self) -> Option<T> { let v = self.next.take()?; self.next = (self.f)(&v); Some(v) } }
 pub fn successors<T, F: FnMut(&T) -> Option<T>>(first: Option<T>, f: F) -> Successors<T, F> { Successors { next: first, f } }
 
-/// Something that ranges can count through.
 pub trait Step: Clone + PartialOrd { fn up(&self, n: usize) -> Option<Self>; fn down(&self, n: usize) -> Option<Self>; fn between(a: &Self, b: &Self) -> usize; fn up_one(&self) -> Self; fn down_one(&self) -> Self; }
 macro_rules! steps {
     ($($t:ident $u:ident)*) => { $(impl Step for $t {
@@ -544,7 +541,7 @@ impl<T: Step> DoubleEndedIterator for Range<T> {
 impl<T: Step> ExactSizeIterator for Range<T> {}
 impl<T: Step> Iterator for RangeInclusive<T> {
     type Item = T;
-    /// Knows that the last one is the last without having to look that up for each.
+    // WHY: one look for each is enough, because the last one is taken by itself.
     #[inline]
     fn fold<A, G: FnMut(A, T) -> A>(self, start: A, mut g: G) -> A {
         if self.done || !(self.start <= self.end) { return start }

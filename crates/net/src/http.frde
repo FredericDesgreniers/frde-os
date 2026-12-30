@@ -1,4 +1,3 @@
-//! URLs, HTTP messages, and turning web pages into text an agent can read.
 use crate::unpack::Content;
 use alloc::{
     format,
@@ -6,7 +5,7 @@ use alloc::{
     vec::Vec,
 };
 
-/// Most of a response to keep, unpacked, so that an endless one can't fill the memory. No machine has room to keep more.
+// WHY: an endless answer can't fill the memory, and no machine has room to keep more of one.
 pub const MAX_BODY: usize = 8 << 20;
 const MAX_HEAD: usize = 64 << 10;
 
@@ -15,12 +14,10 @@ pub struct Url {
     pub secure: bool,
     pub host: String,
     pub port: u16,
-    /// Path and query, always starting with a slash.
     pub path: String,
 }
 
 impl Url {
-    /// A missing scheme means https.
     pub fn parse(s: &str) -> Result<Url, String> {
         let s = s.trim();
         let (secure, rest) = match s.split_once("://") {
@@ -53,8 +50,7 @@ impl Url {
         Ok(Url { secure, host: host.to_ascii_lowercase(), port, path })
     }
 
-    /// Where a redirect leads.
-    pub fn join(&self, to: &str) -> Result<Url, String> {
+    pub fn after_redirect(&self, to: &str) -> Result<Url, String> {
         let at = if let Some(rest) = to.strip_prefix("//") {
             format!("{}://{rest}", self.scheme())
         } else if to.contains("://") {
@@ -86,23 +82,21 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// Only this address will do. If the server points to another, that is the answer.
-    pub only_here: bool,
+    pub no_redirects: bool,
 }
 
 impl Request {
     pub fn get(url: &str) -> Self {
         Request { method: "GET".into(), url: url.into(), ..Default::default() }
     }
-    /// Safe to repeat, because it only asks for something.
     pub fn repeatable(&self) -> bool {
         matches!(self.method.as_str(), "GET" | "HEAD")
     }
     pub fn encode(&self, url: &Url, own_headers: bool) -> Vec<u8> {
+        const DESCRIBE_THE_MESSAGE_ITSELF: [&str; 4] = ["host", "connection", "content-length", "transfer-encoding"];
         let default_port = if url.secure { 443 } else { 80 };
         let port = if url.port == default_port { String::new() } else { format!(":{}", url.port) };
         let mut h = format!("{} {} HTTP/1.1\r\nHost: {}{port}\r\n", self.method, url.path, url.host);
-        // The others aren't used again.
         if !self.repeatable() {
             h += "Connection: close\r\n";
         }
@@ -113,14 +107,13 @@ impl Request {
         if !given("accept") {
             h += "Accept: */*\r\n";
         }
-        // Part of a packed answer can't be unpacked.
-        if !given("accept-encoding") && !given("range") {
+        let part_of_packed_is_useless = given("range");
+        if !given("accept-encoding") && !part_of_packed_is_useless {
             h += "Accept-Encoding: gzip\r\n";
         }
         if own_headers {
             for (n, v) in &self.headers {
-                // These describe the message itself, which is ours to get right.
-                if !["host", "connection", "content-length", "transfer-encoding"].iter().any(|x| n.eq_ignore_ascii_case(x)) {
+                if !DESCRIBE_THE_MESSAGE_ITSELF.iter().any(|x| n.eq_ignore_ascii_case(x)) {
                     h += &format!("{n}: {v}\r\n");
                 }
             }
@@ -140,7 +133,6 @@ pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// There was more than we were willing to keep, or its end never came.
     pub truncated: bool,
 }
 
@@ -152,39 +144,34 @@ impl Response {
 
 enum Body {
     Head,
-    /// So much is still to come.
-    Length(usize),
+    Length { left: usize },
     Chunked,
     UntilEnd,
 }
 
-/// Reads a response as it arrives.
 pub struct Reader {
     buf: Vec<u8>,
     body: Body,
     content: Content,
     response: Response,
     no_body: bool,
-    /// The site leaves the connection open, and it's clear where this answer ends.
-    stays: bool,
+    another_can_follow: bool,
 }
 
 impl Reader {
     pub fn new(method: &str) -> Self {
-        Reader { buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD", stays: false }
+        Reader { buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD", another_can_follow: false }
     }
 
-    /// Nothing has come yet.
     pub fn untouched(&self) -> bool {
         matches!(self.body, Body::Head) && self.buf.is_empty() && self.response.status == 0
     }
-    /// After the answer: whether the connection can be used for another one. What comes after an answer was never asked for.
     pub fn reusable(&self) -> bool {
-        self.stays && self.buf.is_empty()
+        let nothing_unasked_came = self.buf.is_empty();
+        self.another_can_follow && nothing_unasked_came
     }
 
-    /// Returns the response once it is complete. `ended` means nothing more will come.
-    pub fn read(&mut self, bytes: &[u8], ended: bool) -> Result<Option<Response>, String> {
+    pub fn read(&mut self, bytes: &[u8], nothing_more_comes: bool) -> Result<Option<Response>, String> {
         self.buf.extend(bytes);
         loop {
             match self.body {
@@ -193,34 +180,34 @@ impl Reader {
                         if self.buf.len() > MAX_HEAD {
                             return Err("the answer's headers were too long".into());
                         }
-                        return if ended { Err("the server hung up without answering".into()) } else { Ok(None) };
+                        return if nothing_more_comes { Err("the server hung up without answering".into()) } else { Ok(None) };
                     };
                     let head: Vec<u8> = self.buf.drain(..end + 4).collect();
                     self.head(&String::from_utf8_lossy(&head))?;
                 }
-                Body::Length(left) => {
+                Body::Length { left } => {
                     let n = left.min(self.buf.len());
                     self.content.add(&self.buf[..n])?;
                     self.buf.drain(..n);
-                    self.body = Body::Length(left - n);
-                    if left == n || self.content.full {
+                    self.body = Body::Length { left: left - n };
+                    if left == n || self.content.more_than_fits {
                         return Ok(Some(self.whole()));
                     }
-                    return if ended { Err("the answer was cut off".into()) } else { Ok(None) };
+                    return if nothing_more_comes { Err("the answer was cut off".into()) } else { Ok(None) };
                 }
                 Body::Chunked => {
-                    let done = self.chunk()?;
-                    if done || self.content.full {
+                    let done = self.take_complete_chunks()?;
+                    if done || self.content.more_than_fits {
                         return Ok(Some(self.whole()));
                     }
                     if self.buf.len() > MAX_BODY {
                         return Err("the answer was too large".into());
                     }
-                    return if ended { Err("the answer was cut off".into()) } else { Ok(None) };
+                    return if nothing_more_comes { Err("the answer was cut off".into()) } else { Ok(None) };
                 }
                 Body::UntilEnd => {
                     self.content.add(&core::mem::take(&mut self.buf))?;
-                    return Ok((ended || self.content.full).then(|| self.whole()));
+                    return Ok((nothing_more_comes || self.content.more_than_fits).then(|| self.whole()));
                 }
             }
         }
@@ -244,29 +231,30 @@ impl Reader {
             .map(|(n, v)| (n.trim().to_string(), v.trim().to_string()))
             .collect();
         self.response = Response { status, headers, ..Default::default() };
-        if (100..200).contains(&status) {
-            return Ok(()); // The real answer follows.
+        let real_answer_follows = (100..200).contains(&status);
+        if real_answer_follows {
+            return Ok(());
         }
         let packed = |v: &str| ["gzip", "x-gzip"].iter().any(|x| v.eq_ignore_ascii_case(x));
         self.content = Content::new(self.response.header("content-encoding").is_some_and(packed));
         self.body = if self.no_body || status == 204 || status == 304 {
-            Body::Length(0)
+            Body::Length { left: 0 }
         } else if self.response.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
             Body::Chunked
         } else if let Some(n) = self.response.header("content-length") {
-            Body::Length(n.parse().map_err(|_| "the answer's length made no sense")?)
+            Body::Length { left: n.parse().map_err(|_| "the answer's length made no sense")? }
         } else {
             Body::UntilEnd
         };
         let has = |name: &str| self.response.header(name).is_some();
         let closes = self.response.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("connection") && v.to_ascii_lowercase().contains("close"));
-        // With both lengths, someone on the way may see another end than we do.
-        self.stays = first.starts_with("HTTP/1.1") && !closes && !self.no_body && has("transfer-encoding") != has("content-length");
+        // WHY: with both lengths, someone on the way may see another end than we do, and slip an answer in.
+        let end_is_clear = has("transfer-encoding") != has("content-length");
+        self.another_can_follow = first.starts_with("HTTP/1.1") && !closes && !self.no_body && end_is_clear;
         Ok(())
     }
 
-    /// Take complete chunks. True when the last one has been read.
-    fn chunk(&mut self) -> Result<bool, String> {
+    fn take_complete_chunks(&mut self) -> Result<bool, String> {
         let mut at = 0;
         let mut done = false;
         while let Some(line) = self.buf[at..].windows(2).position(|w| w == b"\r\n") {
@@ -279,24 +267,22 @@ impl Reader {
                 at = start;
                 break;
             }
-            // With its line ending.
-            let Some(data) = self.buf.get(start..start + size + 2) else { break };
+            let (end, line_ending) = (start + size, 2);
+            let Some(data) = self.buf.get(start..end + line_ending) else { break };
             self.content.add(&data[..size])?;
-            at = start + size + 2;
+            at = end + line_ending;
         }
         self.buf.drain(..at);
-        if done && self.buf.starts_with(b"\r\n") {
+        let ends_as_usual = self.buf.starts_with(b"\r\n");
+        if done && ends_as_usual {
             self.buf.drain(..2);
         } else if done {
-            // There's more, or it hasn't come yet. It's not worth waiting for.
-            self.stays = false;
+            self.another_can_follow = false;
         }
         Ok(done)
     }
 }
 
-/// The body as text, with web pages reduced to what a person would read.
-/// `None` means it isn't text.
 pub fn readable(r: &Response, raw: bool) -> Option<String> {
     let kind = r.header("content-type").unwrap_or("").to_ascii_lowercase();
     let text = match core::str::from_utf8(&r.body) {
@@ -316,7 +302,6 @@ pub fn readable(r: &Response, raw: bool) -> Option<String> {
     Some(text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect())
 }
 
-/// Drop tags, scripts and styles, and keep the line structure.
 pub fn html_to_text(html: &str) -> String {
     const BLOCKS: &[&str] = &[
         "p", "div", "br", "li", "ul", "ol", "tr", "table", "section", "article", "header", "footer", "nav", "main",
@@ -324,8 +309,7 @@ pub fn html_to_text(html: &str) -> String {
     ];
     let mut out = String::new();
     let mut rest = html;
-    // Spaces are added late, so that runs of them collapse.
-    let mut space = false;
+    let mut space_before_next = false;
     while !rest.is_empty() {
         if let Some(tail) = rest.strip_prefix("<!--") {
             rest = tail.find("-->").map_or("", |i| &tail[i + 3..]);
@@ -350,33 +334,32 @@ pub fn html_to_text(html: &str) -> String {
                 if name == "li" && !body.starts_with('/') {
                     out += "- ";
                 }
-                space = false;
+                space_before_next = false;
             } else if matches!(name.as_str(), "td" | "th") {
-                space = true;
+                space_before_next = true;
             }
             continue;
         }
-        // The first character is text even if it's a stray `<` or `&`.
-        let end = rest.char_indices().skip(1).find(|(_, c)| matches!(c, '<' | '&')).map_or(rest.len(), |(i, _)| i);
-        let (piece, after) = match rest.strip_prefix('&').and_then(entity) {
+        let end_after_first = rest.char_indices().skip(1).find(|(_, c)| matches!(c, '<' | '&')).map_or(rest.len(), |(i, _)| i);
+        let (piece, after) = match rest.strip_prefix('&').and_then(decode_entity) {
             Some((c, len)) => (c.to_string(), &rest[1 + len..]),
-            None => (rest[..end].to_string(), &rest[end..]),
+            None => (rest[..end_after_first].to_string(), &rest[end_after_first..]),
         };
         rest = after;
         for c in piece.chars() {
             if c.is_whitespace() {
-                space = true;
+                space_before_next = true;
             } else {
-                if space && !out.is_empty() && !out.ends_with(['\n', ' ']) {
+                if space_before_next && !out.is_empty() && !out.ends_with(['\n', ' ']) {
                     out.push(' ');
                 }
-                space = false;
+                space_before_next = false;
                 out.push(c);
             }
         }
     }
-    // An item with nothing in it leaves a lone dash behind.
-    let lines: Vec<&str> = out.lines().map(str::trim_end).filter(|l| *l != "-").collect();
+    let is_empty_item = |l: &str| l == "-";
+    let lines: Vec<&str> = out.lines().map(str::trim_end).filter(|l| !is_empty_item(l)).collect();
     lines.join("\n").trim().to_string()
 }
 
@@ -393,8 +376,7 @@ fn skip_to_end<'a>(s: &'a str, name: &str) -> &'a str {
     ""
 }
 
-/// Decode what follows an ampersand. Returns the character and the length used.
-fn entity(s: &str) -> Option<(char, usize)> {
+fn decode_entity(s: &str) -> Option<(char, usize)> {
     let end = s.bytes().take(10).position(|b| b == b';')?;
     let name = &s[..end];
     let c = match name {
@@ -424,4 +406,53 @@ fn entity(s: &str) -> Option<(char, usize)> {
         }
     };
     Some((c, end + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn another_can_follow(head: &str) -> bool {
+        let mut r = Reader::new("GET");
+        assert!(r.read(format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n0\r\n\r\n").as_bytes(), false).unwrap().is_some());
+        r.reusable()
+    }
+
+    #[test]
+    fn nothing_follows_an_answer_with_two_lengths() {
+        assert!(another_can_follow("Content-Length: 5"));
+        assert!(another_can_follow("Transfer-Encoding: chunked"));
+        assert!(!another_can_follow("Content-Length: 5\r\nTransfer-Encoding: chunked"));
+    }
+
+    #[test]
+    fn a_connection_is_not_used_again_when_the_end_of_an_answer_is_still_on_its_way() {
+        for (end, reusable) in [("0\r\n\r\n", true), ("0\r\n\r", false), ("0\r\n", false), ("0\r\nTrailer: 1\r\n\r\n", false)] {
+            let mut r = Reader::new("GET");
+            let answer = r.read(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n{end}").as_bytes(), false);
+            assert_eq!(answer.unwrap().unwrap().body, b"hi");
+            assert_eq!(r.reusable(), reusable, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_text_is_not_readable() {
+        let answer = |kind: &str, body: &[u8]| Response { headers: Vec::from([("Content-Type".into(), kind.into())]), body: body.to_vec(), ..Default::default() };
+        assert_eq!(readable(&answer("image/png", &[0xff, 0xd8]), false), None);
+        assert_eq!(readable(&answer("text/plain", b"a\0b"), false), None);
+        assert_eq!(readable(&answer("text/plain; charset=iso-8859-1", &[0xe9]), false).as_deref(), Some("é"));
+    }
+
+    #[test]
+    fn nobody_else_says_how_long_a_message_is_or_where_it_goes() {
+        let headers = [("Host", "elsewhere.test"), ("content-length", "0"), ("Transfer-Encoding", "chunked"), ("CONNECTION", "keep-alive"), ("X-Own", "1")];
+        let r = Request { method: "POST".into(), url: "http://a.test/".into(), headers: headers.map(|(n, v)| (n.into(), v.into())).to_vec(), body: b"four".to_vec(), no_redirects: false };
+        let sent = String::from_utf8(r.encode(&Url::parse(&r.url).unwrap(), true)).unwrap();
+        assert_eq!(sent, "POST / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\nUser-Agent: os-agent/0.1\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nX-Own: 1\r\nContent-Length: 4\r\n\r\nfour");
+    }
+
+    #[test]
+    fn an_item_with_nothing_in_it_leaves_no_dash() {
+        assert_eq!(html_to_text("<ul><li><img src=x></li><li>one</li></ul>"), "- one");
+    }
 }

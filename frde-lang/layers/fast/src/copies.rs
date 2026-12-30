@@ -1,24 +1,25 @@
-//! What was copied is read from where it came from, as long as both are still the same. Mostly nobody needs
-//! the copy any more then, and `sweep` takes it away.
 use crate::*;
 
-/// As many copies as there are bits to keep track of them.
-const MOST: usize = 128;
+const ONE_FOR_EACH_BIT: usize = u128::BITS as usize;
+#[derive(Clone, Copy)]
+struct Copied {
+    to: V,
+    from: V,
+    size: u32,
+}
 
 struct Known<'a> {
     f: &'a Func,
     whose: Whose,
-    /// To, from, how many bytes.
-    all: Vec<(V, V, u32)>,
-    /// Which of them this is.
-    of: Vec<u128>,
+    all: Vec<Copied>,
+    bit_of_step: Vec<u128>,
 }
 impl Known<'_> {
-    /// Which of these aren't so any more after this step. Addresses that a loop makes anew are as in `recall`.
-    fn gone(&self, i: V, among: u128) -> u128 {
+    // WHY: for an address that a loop makes anew, the reason at `Places::forgotten_after` in `recall.rs` holds here too.
+    fn forgotten_after(&self, i: V, among: u128) -> u128 {
         let f = self.f;
         let mut gone = 0;
-        let mut drop = |bad: &dyn Fn(&(V, V, u32)) -> bool| {
+        let mut drop = |bad: &dyn Fn(&Copied) -> bool| {
             let mut left = among;
             while left != 0 {
                 let k = left.trailing_zeros();
@@ -28,54 +29,52 @@ impl Known<'_> {
                 }
             }
         };
-        let mut wrote = |w: (V, i32, u64)| drop(&|(p, q, n)| !self.whose.apart(f, w, (*p, 0, *n as u64)) || !self.whose.apart(f, w, (*q, 0, *n as u64)));
+        let mut wrote = |w: (V, i32, u64)| drop(&|c| !self.whose.write_leaves_alone(f, w, (c.to, 0, c.size as u64)) || !self.whose.write_leaves_alone(f, w, (c.from, 0, c.size as u64)));
         match f.op(i) {
             Op::Store(p, o, v) => wrote((p, o, f.t(v).size())),
-            Op::Copy(p, _, n) => wrote((p, 0, n as u64)),
-            Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => drop(&|(p, q, _)| self.whose.hits(f, i, *p) || self.whose.hits(f, i, *q)),
+            Op::CopyApartOrSame(p, _, n) => wrote((p, 0, n as u64)),
+            Op::Fill(p, _, n) | Op::CopyOverlapping(p, _, n) => wrote((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) | Op::SlotDone(_) => drop(&|c| self.whose.may_be_changed_by(f, i, c.to) || self.whose.may_be_changed_by(f, i, c.from)),
             _ => {}
         }
         gone
     }
     fn step(&self, i: V, now: &mut u128) {
-        *now = *now & !self.gone(i, *now) | self.of[i as usize];
+        *now = *now & !self.forgotten_after(i, *now) | self.bit_of_step[i as usize];
     }
 }
-/// A place as so many bytes after the start of something.
-fn place(f: &Func, v: V) -> (Op, i64) {
+fn start_and_distance(f: &Func, v: V) -> (Op, i64) {
     match f.op(v) {
         Op::Slot(s, o) => (Op::Slot(s, 0), o as i64),
-        Op::Bin(Bin::Add, a, n) if f.as_int(n).is_some() && !f.op(a).floats() => (Op::Hide(a), f.as_int(n).unwrap()),
-        _ => (Op::Hide(v), 0),
+        Op::Bin(Bin::Add, a, n) if f.as_int(n).is_some() && !f.op(a).has_no_block() => (Op::HideWhatIsKnown(a), f.as_int(n).unwrap()),
+        _ => (Op::HideWhatIsKnown(v), 0),
     }
 }
 
-/// Whether anything was.
-pub fn forward(f: &mut Func) -> bool {
+pub fn read_from_the_original(f: &mut Func) -> bool {
     let copy = |f: &Func, i: V| match f.op(i) {
-        Op::Copy(p, q, n) if n > 8 && p != q => Some((p, q, n)),
+        Op::CopyApartOrSame(to, from, size) if size > 8 && to != from => Some(Copied { to, from, size }),
         _ => None,
     };
     if !f.blocks.iter().flat_map(|b| &b.all).any(|i| copy(f, *i).is_some()) {
         return false;
     }
-    let over = Over::new(f);
-    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], of: vec![0; f.all.len()] };
+    let over = Dominators::new(f);
+    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], bit_of_step: vec![0; f.all.len()] };
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
-        if let (Some(c), true) = (copy(f, *i), k.all.len() < MOST) {
-            k.of[*i as usize] = 1 << k.all.len();
+        if let (Some(c), true) = (copy(f, *i), k.all.len() < ONE_FOR_EACH_BIT) {
+            k.bit_of_step[*i as usize] = 1 << k.all.len();
             k.all.push(c);
         }
     }
-    let every = if k.all.len() == MOST { !0 } else { (1 << k.all.len()) - 1 };
+    let every = if k.all.len() == ONE_FOR_EACH_BIT { !0 } else { (1 << k.all.len()) - 1 };
     let n = f.blocks.len();
     let (mut makes, mut keeps) = (vec![0u128; n], vec![0u128; n]);
     for b in &over.order {
         let (mut none, mut all) = (0, every);
         for i in &f.blocks[*b as usize].all {
-            let gone = k.gone(*i, none | all);
-            (none, all) = (none & !gone | k.of[*i as usize], all & !gone | k.of[*i as usize]);
+            let gone = k.forgotten_after(*i, none | all);
+            (none, all) = (none & !gone | k.bit_of_step[*i as usize], all & !gone | k.bit_of_step[*i as usize]);
         }
         (makes[*b as usize], keeps[*b as usize]) = (none, all);
     }
@@ -92,34 +91,33 @@ pub fn forward(f: &mut Func) -> bool {
             break;
         }
     }
-    // Which address is another one from now on: the instruction, whether it's its second one, and what it is.
-    let mut found: Vec<(V, V, Op, i64)> = vec![];
+    let mut address_from_now_on: Map<V, (Op, i64)> = Map::default();
     for b in &over.order {
         let mut now = into(&out, *b);
         for i in &f.blocks[*b as usize].all {
             let read = match f.op(*i) {
                 Op::Load(p, o) => Some((p, o as i64, f.t(*i).size() as i64)),
-                Op::Copy(_, q, n) => Some((q, 0, n as i64)),
+                Op::CopyApartOrSame(_, q, n) => Some((q, 0, n as i64)),
                 _ => None,
             };
             if let (Some((p, o, size)), true) = (read, now != 0) {
-                let (mut root, mut at) = place(f, p);
+                let (mut root, mut at) = start_and_distance(f, p);
                 at += o;
                 let mut some = false;
                 for _ in 0..16 {
-                    let next = k.all.iter().enumerate().find_map(|(j, (to, from, n))| {
+                    let next = k.all.iter().enumerate().find_map(|(j, c)| {
                         if now >> j & 1 == 0 {
                             return None;
                         }
-                        let (r, s) = place(f, *to);
-                        // For a single value only if that may spare all of the copy.
-                        let own = matches!(r, Op::Slot(s, _) if k.whose.alone(s));
-                        if r != root || at < s || at + size > s + *n as i64 || !own && matches!(f.op(*i), Op::Load(..)) {
+                        let (r, s) = start_and_distance(f, c.to);
+                        let is_single_value = matches!(f.op(*i), Op::Load(..));
+                        let may_spare_all_of_the_copy = matches!(r, Op::Slot(s, _) if k.whose.is_unknown_to_others(s));
+                        if r != root || at < s || at + size > s + c.size as i64 || is_single_value && !may_spare_all_of_the_copy {
                             return None;
                         }
-                        let (q, d) = match f.op(*from) {
+                        let (q, d) = match f.op(c.from) {
                             Op::Global(g, o) => (Op::Global(g, 0), o as i64),
-                            _ => place(f, *from),
+                            _ => start_and_distance(f, c.from),
                         };
                         Some((q, d + at - s))
                     });
@@ -128,28 +126,27 @@ pub fn forward(f: &mut Func) -> bool {
                     some = true;
                 }
                 if some {
-                    found.push((*i, p, root, at));
+                    address_from_now_on.insert(*i, (root, at));
                 }
             }
             k.step(*i, &mut now);
         }
     }
-    if found.is_empty() {
+    if address_from_now_on.is_empty() {
         return false;
     }
-    let mut new: Map<V, (Op, i64)> = found.into_iter().map(|(i, _, r, a)| (i, (r, a))).collect();
     for b in &over.order {
-        if !f.blocks[*b as usize].all.iter().any(|i| new.contains_key(i)) {
+        if !f.blocks[*b as usize].all.iter().any(|i| address_from_now_on.contains_key(i)) {
             continue;
         }
         for i in std::mem::take(&mut f.blocks[*b as usize].all) {
-            if let Some((root, at)) = new.remove(&i) {
+            if let Some((root, at)) = address_from_now_on.remove(&i) {
                 let near = |at: i64| i32::try_from(at).unwrap();
                 let from = match root {
                     Op::Slot(s, _) => f.add(Op::Slot(s, near(at)), T::I64),
                     Op::Global(g, _) => f.add(Op::Global(g, near(at)), T::I64),
-                    Op::Hide(v) if at == 0 => v,
-                    Op::Hide(v) => {
+                    Op::HideWhatIsKnown(v) if at == 0 => v,
+                    Op::HideWhatIsKnown(v) => {
                         let n = f.int(T::I64, at);
                         let v = f.add(Op::Bin(Bin::Add, v, n), T::I64);
                         f.blocks[*b as usize].all.push(v);
@@ -159,11 +156,11 @@ pub fn forward(f: &mut Func) -> bool {
                 };
                 f.all[i as usize].op = match f.op(i) {
                     Op::Load(..) => Op::Load(from, 0),
-                    Op::Copy(p, _, n) => Op::Copy(p, from, n),
+                    Op::CopyApartOrSame(p, _, n) => Op::CopyApartOrSame(p, from, n),
                     o => o,
                 };
-                if let Op::Copy(p, q, _) = f.op(i) {
-                    if f.op(p).floats() && f.op(p) == f.op(q) || p == q {
+                if let Op::CopyApartOrSame(p, q, _) = f.op(i) {
+                    if f.op(p).has_no_block() && f.op(p) == f.op(q) || p == q {
                         continue;
                     }
                 }
@@ -174,55 +171,51 @@ pub fn forward(f: &mut Func) -> bool {
     true
 }
 
-/// A table that never changes is read right where it is, also at a place that only shows when the program runs. For that
-/// nothing else may be written to the copy, and its address may not go anywhere but to what reads there.
-pub fn tables(f: &mut Func, w: &dyn World) -> bool {
-    let order = f.order();
-    // Which slot is a copy of what, or can't be one.
-    let mut from: Map<u32, Option<(Gid, i32)>> = Map::default();
+pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
+    let order = f.reachable_in_order();
+    let mut copy_of: Map<u32, Option<(Gid, i32)>> = Map::default();
     for i in order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
-        if let Op::Copy(p, q, n) = f.op(*i) {
+        if let Op::CopyApartOrSame(p, q, n) = f.op(*i) {
             if let (Op::Slot(s, 0), Op::Global(g, o)) = (f.op(p), f.op(q)) {
-                let all = f.slots[s as usize].size == n && w.data(g).is_some();
-                from.entry(s).and_modify(|x| *x = None).or_insert(all.then_some((g, o)));
+                let all = f.slots[s as usize].size == n && w.constant_data(g).is_some();
+                copy_of.entry(s).and_modify(|x| *x = None).or_insert(all.then_some((g, o)));
             }
         }
     }
-    from.retain(|_, x| x.is_some());
-    if from.is_empty() {
+    copy_of.retain(|_, x| x.is_some());
+    if copy_of.is_empty() {
         return false;
     }
-    // What leads to each slot, also after something was added.
-    let mut leads: Map<V, u32> = Map::default();
-    let of = |leads: &Map<V, u32>, v: V| if let Op::Slot(s, _) = f.op(v) { Some(s) } else { leads.get(&v).copied() };
+    let mut slot_of_sum: Map<V, u32> = Map::default();
+    let of = |slot_of_sum: &Map<V, u32>, v: V| if let Op::Slot(s, _) = f.op(v) { Some(s) } else { slot_of_sum.get(&v).copied() };
     for b in &order {
         let x = &f.blocks[*b as usize];
         for i in &x.all {
-            let reads = match f.op(*i) {
+            let only_reads_there = match f.op(*i) {
                 Op::Load(p, _) => p,
-                Op::Copy(_, q, _) => q,
-                Op::Bin(Bin::Add, p, y) if of(&leads, y).is_none() => {
-                    if let Some(s) = of(&leads, p) {
-                        leads.insert(*i, s);
+                Op::CopyApartOrSame(_, q, _) => q,
+                Op::Bin(Bin::Add, p, y) if of(&slot_of_sum, y).is_none() => {
+                    if let Some(s) = of(&slot_of_sum, p) {
+                        slot_of_sum.insert(*i, s);
                     }
                     p
                 }
                 _ => NONE,
             };
-            let made = matches!(f.op(*i), Op::Copy(p, q, _) if matches!((f.op(p), f.op(q)), (Op::Slot(_, 0), Op::Global(..))));
-            f.uses(*i, &mut |v| if let (Some(s), false) = (of(&leads, v), v == reads || made) { from.remove(&s); });
+            let makes_the_copy = matches!(f.op(*i), Op::CopyApartOrSame(p, q, _) if matches!((f.op(p), f.op(q)), (Op::Slot(_, 0), Op::Global(..))));
+            f.uses(*i, &mut |v| if let (Some(s), false) = (of(&slot_of_sum, v), v == only_reads_there || makes_the_copy) { copy_of.remove(&s); });
         }
-        x.end.uses(&mut |v| if let Some(s) = of(&leads, v) { from.remove(&s); });
+        x.end.uses(&mut |v| if let Some(s) = of(&slot_of_sum, v) { copy_of.remove(&s); });
     }
-    if from.is_empty() {
+    if copy_of.is_empty() {
         return false;
     }
-    let slot = |f: &Func, v: V| if let Op::Slot(s, o) = f.op(v) { from.get(&s).map(|x| (x.unwrap(), o)) } else { None };
+    let slot = |f: &Func, v: V| if let Op::Slot(s, o) = f.op(v) { copy_of.get(&s).map(|x| (x.unwrap(), o)) } else { None };
     for b in order {
         let mut all = std::mem::take(&mut f.blocks[b as usize].all);
         all.retain(|i| match f.op(*i) {
-            Op::Done(s) => !from.contains_key(&s),
-            Op::Copy(p, ..) => slot(f, p).is_none(),
+            Op::SlotDone(s) => !copy_of.contains_key(&s),
+            Op::CopyApartOrSame(p, ..) => slot(f, p).is_none(),
             _ => true,
         });
         for i in &all {

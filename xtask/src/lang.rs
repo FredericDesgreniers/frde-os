@@ -126,11 +126,15 @@ pub fn system(every: bool) -> Res<()> {
     let (passed, edition) = (Passed::shared(), root().join("extensions/computer.frde"));
     compiler()?;
     done(script(&root(), "vault.sh").arg("--if-older"))?;
-    let from = |layer: &str| made_from(&root(), &[], &said(script(&root(), "l.sh").arg(layer).env("V", "1"))?);
+    // What runs the apps is a program of its own, which is in both.
+    let from = |layer: &str| {
+        let [own, runs] = [layer, "run"].map(|l| said(script(&root(), "l.sh").arg(l).env("V", "1")));
+        made_from(&root(), &[], &(own? + &runs?))
+    };
     once(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false, false).map(drop))?;
     once(&passed, &root().join("target/page.wasm"), every, &|| from("web"), &|| page().map(drop))?;
     try_page(&root().join("target/page.wasm"))?;
-    try_graphics(&root().join("target/page.wasm"))?;
+    try_in_chrome(&root().join("target/page.wasm"))?;
     try_lock(&root().join("target/page.wasm"))
 }
 
@@ -187,13 +191,20 @@ fn try_page(page: &Path) -> Res<()> {
     Ok(())
 }
 
-/// Its programs for the graphics processor, which only a browser can run. Only who tests needs Chrome.
-fn try_graphics(page: &Path) -> Res<()> {
-    let (passed, [test, worker]) = (Passed::shared(), ["tests/draws.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
-    let all = hash(&[page, &test, &worker]);
-    if !passed.has("graphics", &all) {
-        done(nice("node").arg(&test).arg(page))?;
-        passed.add("graphics", &all);
+/// What only a browser can run: its programs for the graphics processor, and the spaces of apps.
+pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
+
+/// Only who tests needs Chrome.
+fn try_in_chrome(page: &Path) -> Res<()> {
+    let (passed, [chrome, worker]) = (Passed::shared(), ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
+    for file in IN_CHROME {
+        let test = root().join(file);
+        let name = &file.replace('/', "-");
+        let all = hash(&[page, &test, &chrome, &worker]);
+        if !passed.has(name, &all) {
+            done(nice("node").arg(&test).arg(page))?;
+            passed.add(name, &all);
+        }
     }
     Ok(())
 }

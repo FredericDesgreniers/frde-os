@@ -1,13 +1,11 @@
-//! All of it except for where the tokens come from, so that frde-lang can have the same.
 use super::{Delimiter, TokenStream, TokenTree, Tokens};
 use std::{collections::BTreeMap, fmt::Write};
 
 type Res<T> = Result<T, String>;
 
-/// What `#[json(...)]` says, with every word that was used so far taken out.
 #[derive(Default)]
-struct Attrs(BTreeMap<String, Vec<String>>);
-impl Attrs {
+struct UnreadWords(BTreeMap<String, Vec<String>>);
+impl UnreadWords {
     fn flag(&mut self, word: &str) -> bool {
         self.0.remove(word).is_some()
     }
@@ -30,8 +28,7 @@ struct Field {
     ty: String,
     name: String,
     aliases: Vec<String>,
-    /// What makes it if it's missing.
-    default: Option<String>,
+    make_missing: Option<String>,
     skip: bool,
     skip_if: Option<String>,
     silent: bool,
@@ -42,8 +39,7 @@ struct Field {
 
 enum Body {
     Unit,
-    /// How many are in it, and the type of the first.
-    Tuple(usize, String),
+    Tuple(TupleTypes),
     Fields(Vec<Field>),
 }
 
@@ -57,8 +53,7 @@ struct Variant {
 
 enum Kind {
     Struct(Vec<Field>),
-    /// Without names, as in `Body::Tuple`.
-    Tuple(usize, String),
+    Tuple(TupleTypes),
     Unit,
     Enum(Vec<Variant>),
 }
@@ -75,28 +70,21 @@ pub struct Type {
     kind: Kind,
 }
 
-/// What is between `<` and `>`, and after `where`.
 #[derive(Default)]
 struct Generics {
-    /// With their bounds, for after `impl`.
-    all: String,
-    /// Only their names, for after the type.
+    with_bounds: String,
     names: String,
-    /// Only those that are types.
-    types: Vec<String>,
+    type_names: Vec<String>,
     clause: String,
 }
-
-// Reading the type.
 
 fn unquote(s: &str) -> Res<String> {
     let inside = s.strip_prefix('"').and_then(|s| s.strip_suffix('"')).filter(|inside| format!("{inside:?}") == s);
     inside.map(String::from).ok_or(format!("{s} should be a text that needs no escapes"))
 }
 
-/// Everything before the next item: attributes and visibility.
-fn attrs(t: &mut Tokens) -> Res<Attrs> {
-    let mut out = Attrs::default();
+fn attributes_and_visibility(t: &mut Tokens) -> Res<UnreadWords> {
+    let mut out = UnreadWords::default();
     loop {
         match t.peek() {
             Some(TokenTree::Punct(p)) if p.as_char() == '#' => {
@@ -135,8 +123,7 @@ fn attrs(t: &mut Tokens) -> Res<Attrs> {
     }
 }
 
-/// A type, up to the comma after it.
-fn ty(t: &mut Tokens) -> String {
+fn type_and_its_comma(t: &mut Tokens) -> String {
     let mut out = TokenStream::new();
     let (mut open, mut dash) = (0, false);
     for token in t.by_ref() {
@@ -154,19 +141,22 @@ fn ty(t: &mut Tokens) -> String {
     out.to_string()
 }
 
-/// The types in `(...)`: how many, and all as one.
-fn types(s: TokenStream) -> Res<(usize, String)> {
+struct TupleTypes {
+    len: usize,
+    joined: String,
+}
+
+fn tuple_types(s: TokenStream) -> Res<TupleTypes> {
     let mut t = s.into_iter().peekable();
     let mut all = vec![];
     while t.peek().is_some() {
-        attrs(&mut t)?.done("a field without a name")?;
-        all.push(ty(&mut t));
+        attributes_and_visibility(&mut t)?.done("a field without a name")?;
+        all.push(type_and_its_comma(&mut t));
     }
-    Ok((all.len(), if all.len() == 1 { all.remove(0) } else { format!("({})", all.join(",")) }))
+    Ok(TupleTypes { len: all.len(), joined: if all.len() == 1 { all.remove(0) } else { format!("({})", all.join(",")) } })
 }
 
-/// Everything after the name of the type and before what is in it, except `where`.
-fn generics(t: &mut Tokens) -> Generics {
+fn generics_without_where(t: &mut Tokens) -> Generics {
     let mut out = Generics::default();
     if t.next_if(|t| t.to_string() == "<").is_none() {
         return out;
@@ -183,19 +173,18 @@ fn generics(t: &mut Tokens) -> Generics {
     }
     let mut inside = inside.into_iter().peekable();
     while let Some(first) = inside.peek().map(|t| t.to_string()) {
-        let one = ty(&mut inside);
+        let one = type_and_its_comma(&mut inside);
         let one = one.split(" = ").next().unwrap_or("").trim();
         let name = one.trim_start_matches("const ").split(':').next().unwrap_or("").trim();
         if !first.starts_with('\'') && first != "const" {
-            out.types.push(name.into());
+            out.type_names.push(name.into());
         }
-        write!(out.all, "{one},").unwrap();
+        write!(out.with_bounds, "{one},").unwrap();
         write!(out.names, "{name},").unwrap();
     }
     out
 }
 
-/// The words of a name in the way that `rename_all` says.
 fn renamed(name: &str, field: bool, how: &str) -> Res<String> {
     let mut words: Vec<String> = vec![];
     for (i, c) in name.char_indices() {
@@ -225,10 +214,10 @@ fn fields(s: TokenStream, how: Option<&str>) -> Res<Vec<Field>> {
     let mut t = s.into_iter().peekable();
     let mut out: Vec<Field> = vec![];
     loop {
-        let mut a = attrs(&mut t)?;
+        let mut a = attributes_and_visibility(&mut t)?;
         let Some(ident) = t.next() else { return Ok(out) };
         let ident = ident.to_string();
-        t.next(); // the colon
+        let _colon = t.next();
         let plain = ident.trim_start_matches("r#");
         let named = a.0.contains_key("rename");
         let f = Field {
@@ -238,25 +227,24 @@ fn fields(s: TokenStream, how: Option<&str>) -> Res<Vec<Field>> {
                 (None, None) => plain.into(),
             },
             aliases: a.all("alias"),
-            default: a.one("default").map(|f| if f.is_empty() { "::core::default::Default::default".into() } else { f }),
+            make_missing: a.one("default").map(|f| if f.is_empty() { "::core::default::Default::default".into() } else { f }),
             skip: a.flag("skip"),
             skip_if: a.one("skip_serializing_if"),
             silent: a.flag("skip_serializing"),
             flat: a.flag("flatten"),
             with: a.one("deserialize_with"),
             write_with: a.one("serialize_with"),
-            ty: ty(&mut t),
+            ty: type_and_its_comma(&mut t),
             ident,
         };
         a.done(&format!("the field {}", f.ident))?;
-        // All pairs of words of which one leaves nothing for the other to do.
         let (read, written) = (!f.aliases.is_empty() || f.with.is_some(), f.write_with.is_some());
-        let useless = match () {
+        let one_word_leaves_another_nothing_to_do = match () {
             _ if f.skip => named || read || written || f.skip_if.is_some() || f.silent || f.flat,
-            _ if f.flat => named || read || written || f.default.is_some() || f.silent && f.skip_if.is_some(),
+            _ if f.flat => named || read || written || f.make_missing.is_some() || f.silent && f.skip_if.is_some(),
             _ => f.silent && (written || f.skip_if.is_some()),
         };
-        if useless {
+        if one_word_leaves_another_nothing_to_do {
             return Err(format!("the field {} is skipped or flat, so some of what is said of it means nothing", f.ident));
         }
         out.push(f);
@@ -267,7 +255,7 @@ fn variants(s: TokenStream, how: Option<&str>, untagged: bool) -> Res<Vec<Varian
     let mut t = s.into_iter().peekable();
     let mut out = vec![];
     loop {
-        let mut a = attrs(&mut t)?;
+        let mut a = attributes_and_visibility(&mut t)?;
         let Some(ident) = t.next() else { return Ok(out) };
         let ident = ident.to_string();
         let mut body = Body::Unit;
@@ -275,8 +263,7 @@ fn variants(s: TokenStream, how: Option<&str>, untagged: bool) -> Res<Vec<Varian
             body = if g.delimiter() == Delimiter::Brace {
                 Body::Fields(fields(g.stream(), None)?)
             } else {
-                let (n, all) = types(g.stream())?;
-                Body::Tuple(n, all)
+                Body::Tuple(tuple_types(g.stream())?)
             };
             t.next();
         }
@@ -302,14 +289,14 @@ fn variants(s: TokenStream, how: Option<&str>, untagged: bool) -> Res<Vec<Varian
 
 pub fn parse(s: TokenStream) -> Res<Type> {
     let mut t = s.into_iter().peekable();
-    let mut a = attrs(&mut t)?;
+    let mut a = attributes_and_visibility(&mut t)?;
     let what = t.next().map(|w| w.to_string()).unwrap_or_default();
     let ident = t.next().map(|w| w.to_string()).unwrap_or_default();
-    let mut generics = generics(&mut t);
+    let mut generics = generics_without_where(&mut t);
     let how = a.one("rename_all");
     let mut tuple = None;
     if let Some(TokenTree::Group(g)) = t.next_if(|t| matches!(t, TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)) {
-        tuple = Some(types(g.stream())?);
+        tuple = Some(tuple_types(g.stream())?);
     }
     let mut body = None;
     for token in t {
@@ -317,8 +304,10 @@ pub fn parse(s: TokenStream) -> Res<Type> {
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => body = Some(g.stream()),
             TokenTree::Punct(p) if p.as_char() == ';' => {}
             other if generics.clause.is_empty() && other.to_string() == "where" => generics.clause = " ".into(),
-            // Without a space after it, or a lifetime would fall apart.
-            TokenTree::Punct(p) => generics.clause.push(p.as_char()),
+            TokenTree::Punct(p) => {
+                let maybe_the_start_of_a_lifetime = p.as_char();
+                generics.clause.push(maybe_the_start_of_a_lifetime);
+            }
             other => write!(generics.clause, "{other} ").unwrap(),
         }
     }
@@ -327,7 +316,7 @@ pub fn parse(s: TokenStream) -> Res<Type> {
     }
     let kind = match (what.as_str(), body, tuple) {
         ("struct", Some(body), _) => Kind::Struct(fields(body, how.as_deref())?),
-        ("struct", None, Some((n, all))) => Kind::Tuple(n, all),
+        ("struct", None, Some(types)) => Kind::Tuple(types),
         ("struct", None, None) => Kind::Unit,
         ("enum", Some(body), _) => Kind::Enum(variants(body, how.as_deref(), a.0.contains_key("untagged"))?),
         _ => return Err(format!("{ident} has to be a struct or an enum")),
@@ -340,7 +329,6 @@ pub fn parse(s: TokenStream) -> Res<Type> {
         tag: None, content: None, untagged: false, default: false, strict: false,
         first: a.one("first"),
     };
-    // Those that mean nothing for this kind stay, and are an error.
     match &out.kind {
         Kind::Enum(_) => {
             (out.tag, out.content, out.untagged) = (a.one("tag"), a.one("content"), a.flag("untagged"));
@@ -364,8 +352,6 @@ pub fn parse(s: TokenStream) -> Res<Type> {
     Ok(out)
 }
 
-// Writing the code. All paths are whole, so that nothing around it matters.
-
 const J: &str = "::fos_json";
 const SOME: &str = "::core::option::Option::Some";
 const NONE: &str = "::core::option::Option::None";
@@ -373,18 +359,15 @@ const OK: &str = "::core::result::Result::Ok";
 const ERR: &str = "::core::result::Result::Err";
 
 impl Type {
-    /// With its generics.
-    fn whole(&self) -> String {
+    fn with_generics(&self) -> String {
         format!("{}<{}>", self.ident, self.generics.names)
     }
 
-    /// What has to be true for a type to have this trait. `flat` is what a field that is
-    /// among others needs, if that isn't known yet.
-    fn clause(&self, needs: &str, flat: &str) -> String {
-        let Generics { types, clause, .. } = &self.generics;
+    fn clause(&self, trait_of_each: &str, trait_of_flat: &str) -> String {
+        let Generics { type_names, clause, .. } = &self.generics;
         let mut out = format!("where {clause}");
-        for t in types {
-            write!(out, "{t}: {J}::{needs},").unwrap();
+        for t in type_names {
+            write!(out, "{t}: {J}::{trait_of_each},").unwrap();
         }
         let mut flats: Vec<&str> = vec![];
         let mut bodies = vec![];
@@ -394,8 +377,7 @@ impl Type {
                 for v in all {
                     match &v.body {
                         Body::Fields(all) => bodies.push(all),
-                        // Next to a tag, the only thing in a variant is among others too.
-                        Body::Tuple(1, ty) if self.tag.is_some() && self.content.is_none() => flats.push(ty),
+                        Body::Tuple(types) if types.len == 1 && self.is_among_the_fields_of_its_tag() => flats.push(&types.joined),
                         _ => {}
                     }
                 }
@@ -404,15 +386,19 @@ impl Type {
         }
         flats.extend(bodies.into_iter().flatten().filter(|f| f.flat).map(|f| f.ty.as_str()));
         for ty in flats {
-            if ty.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| types.iter().any(|t| t == word)) {
-                write!(out, "{ty}: {J}::{flat},").unwrap();
+            if ty.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| type_names.iter().any(|t| t == word)) {
+                write!(out, "{ty}: {J}::{trait_of_flat},").unwrap();
             }
         }
         out
     }
 
-    fn implement(&self, needs: &str, flat: &str, of: &str, inside: &str) -> String {
-        format!("impl<{}> {J}::{of} for {} {} {{ {inside} }}", self.generics.all, self.whole(), self.clause(needs, flat))
+    fn is_among_the_fields_of_its_tag(&self) -> bool {
+        self.tag.is_some() && self.content.is_none()
+    }
+
+    fn implement(&self, trait_of_each: &str, trait_of_flat: &str, of: &str, inside: &str) -> String {
+        format!("impl<{}> {J}::{of} for {} {} {{ {inside} }}", self.generics.with_bounds, self.with_generics(), self.clause(trait_of_each, trait_of_flat))
     }
     fn from(&self, of: &str, inside: &str) -> String {
         self.implement("FromJson", "FromFields", of, inside)
@@ -422,24 +408,18 @@ impl Type {
     }
 }
 
-/// How a list of names looks as a pattern.
-fn pattern(name: &str, aliases: &[String]) -> String {
+fn pattern_of_names(name: &str, aliases: &[String]) -> String {
     [name].into_iter().chain(aliases.iter().map(String::as_str)).map(|n| format!("{n:?}")).collect::<Vec<_>>().join(" | ")
 }
 
-/// The code to read some fields, which are kept in a tuple until they are all there.
-struct Reading {
-    /// The type of that tuple.
-    partial: String,
-    /// It, with nothing in it. Needs `from`.
-    start: String,
-    /// Whether the value of `key` in `o` was put into `p`.
-    take: String,
-    /// `p` as fields of a struct.
-    done: String,
+struct CodeToReadFields {
+    type_of_p: String,
+    p_with_nothing_read: String,
+    whether_p_took_key_from_o: String,
+    fields_from_p: String,
 }
 
-fn reading(all: &[Field], base: bool, strict: bool) -> Reading {
+fn code_to_read(all: &[Field], base: bool, strict: bool) -> CodeToReadFields {
     let (mut partial, mut start, mut take, mut done, mut flat) = (String::new(), String::new(), String::new(), String::new(), String::new());
     let mut names = vec![];
     for (n, f) in all.iter().filter(|f| !f.skip).enumerate() {
@@ -456,30 +436,34 @@ fn reading(all: &[Field], base: bool, strict: bool) -> Reading {
         write!(partial, "::core::option::Option<{ty}>,").unwrap();
         write!(start, "{NONE},").unwrap();
         let read = match &f.with {
-            Some(with) => format!("{{ {J}::once(p.{n}.is_none(), {name:?})?; p.{n} = {SOME}({with}({J}::Object::value(o))?); true }}"),
-            None => format!("{J}::set(&mut p.{n}, {name:?}, {J}::Object::value(o))?"),
+            Some(with) => format!("{{ {J}::once(p.{n}.is_none(), {name:?})?; p.{n} = {SOME}({with}({J}::Object::value_of_last_key(o))?); true }}"),
+            None => format!("{J}::set(&mut p.{n}, {name:?}, {J}::Object::value_of_last_key(o))?"),
         };
-        write!(take, "{} => {read},", pattern(name, &f.aliases)).unwrap();
-        let missing = match &f.default {
-            Some(default) => format!("{default}()"),
+        write!(take, "{} => {read},", pattern_of_names(name, &f.aliases)).unwrap();
+        let missing = match &f.make_missing {
+            Some(make) => format!("{make}()"),
             None if base => format!("base.{ident}"),
             None => format!("<{ty} as {J}::FromJson>::missing({name:?})?"),
         };
         write!(done, "{ident}: match p.{n} {{ {SOME}(v) => v, {NONE} => {missing} }},").unwrap();
     }
-    for Field { ident, default, .. } in all.iter().filter(|f| f.skip) {
-        let value = match default {
-            Some(default) => format!("{default}()"),
+    for Field { ident, make_missing, .. } in all.iter().filter(|f| f.skip) {
+        let value = match make_missing {
+            Some(make) => format!("{make}()"),
             None if base => format!("base.{ident}"),
             None => "::core::default::Default::default()".into(),
         };
         write!(done, "{ident}: {value},").unwrap();
     }
     let other = if strict { format!("return {ERR}({J}::unknown_field(key, &{names:?}))") } else { format!("{flat}false") };
-    Reading { partial: format!("({partial})"), start: format!("({start})"), take: format!("match key {{ {take} _ => {other} }}"), done }
+    CodeToReadFields {
+        type_of_p: format!("({partial})"),
+        p_with_nothing_read: format!("({start})"),
+        whether_p_took_key_from_o: format!("match key {{ {take} _ => {other} }}"),
+        fields_from_p: done,
+    }
 }
 
-/// The names of the variants, for an error.
 fn names(all: &[Variant]) -> String {
     format!("&{:?}", all.iter().map(|v| v.name.as_str()).collect::<Vec<_>>())
 }
@@ -489,30 +473,27 @@ const START: &str = "fn start<S: ::fos_json::Source>(from: &S) -> ::fos_json::Re
 const DONE: &str = "fn done(p: Self::Partial) -> ::fos_json::Result<Self>";
 
 fn from_struct(t: &Type, all: &[Field]) -> String {
-    let r = reading(all, t.default, t.strict);
+    let r = code_to_read(all, t.default, t.strict);
     let base = if t.default { "let base: Self = ::core::default::Default::default();" } else { "" };
     t.from("FromFields", &format!(
         "type Partial = {partial};
         {START} {{ let _ = from; {OK}({start}) }}
         {TAKE} {{ {OK}({take}) }}
         {DONE} {{ {base} {OK}(Self {{ {done} }}) }}",
-        partial = r.partial, start = r.start, take = r.take, done = r.done
+        partial = r.type_of_p, start = r.p_with_nothing_read, take = r.whether_p_took_key_from_o, done = r.fields_from_p
     ))
 }
 
-/// An enum that has its name among its fields.
 fn from_tagged(t: &Type, tag: &str, all: &[Variant]) -> Res<String> {
     let (mut partial, mut start, mut take, mut done) = (String::new(), String::new(), String::new(), String::new());
-    // What is in each variant of `Partial`. It's generic over all of them, because it
-    // can't know the generics of the type itself.
-    let mut inside: Vec<String> = vec![];
+    let mut types_for_partial: Vec<String> = vec![];
     let mut unknown = format!("other => return {ERR}({J}::unknown_variant(other, {})),", names(all));
     for Variant { ident, name, aliases, other, body } in all {
-        let named = pattern(name, aliases);
+        let named = pattern_of_names(name, aliases);
         if *other {
             unknown = format!("_ => Partial::{ident},");
         }
-        let n = inside.len();
+        let n = types_for_partial.len();
         match body {
             Body::Unit => {
                 write!(partial, "{ident},").unwrap();
@@ -520,29 +501,28 @@ fn from_tagged(t: &Type, tag: &str, all: &[Variant]) -> Res<String> {
                 write!(take, "Partial::{ident} => false,").unwrap();
                 write!(done, "Partial::{ident} => Self::{ident},").unwrap();
             }
-            Body::Tuple(1, ty) => {
+            Body::Tuple(TupleTypes { len: 1, joined: ty }) => {
                 let inner = format!("<{ty} as {J}::FromFields>");
                 write!(partial, "{ident}(P{n}),").unwrap();
-                inside.push(format!("{inner}::Partial"));
+                types_for_partial.push(format!("{inner}::Partial"));
                 write!(start, "{named} => Partial::{ident}({inner}::start(from)?),").unwrap();
                 write!(take, "Partial::{ident}(p) => {inner}::take(p, key, o)?,").unwrap();
                 write!(done, "Partial::{ident}(p) => Self::{ident}({inner}::done(p)?),").unwrap();
             }
             Body::Tuple(..) => return Err(format!("{ident} has no names for what is in it, so it can't be next to a tag")),
             Body::Fields(all) => {
-                let r = reading(all, false, t.strict);
+                let r = code_to_read(all, false, t.strict);
                 write!(partial, "{ident}(P{n}),").unwrap();
-                inside.push(r.partial);
-                write!(start, "{named} => Partial::{ident}({}),", r.start).unwrap();
-                write!(take, "Partial::{ident}(p) => {},", r.take).unwrap();
-                write!(done, "Partial::{ident}(p) => Self::{ident} {{ {} }},", r.done).unwrap();
+                types_for_partial.push(r.type_of_p);
+                write!(start, "{named} => Partial::{ident}({}),", r.p_with_nothing_read).unwrap();
+                write!(take, "Partial::{ident}(p) => {},", r.whether_p_took_key_from_o).unwrap();
+                write!(done, "Partial::{ident}(p) => Self::{ident} {{ {} }},", r.fields_from_p).unwrap();
             }
         }
     }
-    let of = (0..inside.len()).map(|n| format!("P{n},")).collect::<String>();
+    let of = (0..types_for_partial.len()).map(|n| format!("P{n},")).collect::<String>();
     let from = t.from("FromFields", &format!(
-        "/// Whether the tag was passed, and the rest.
-        type Partial = (bool, Partial<{}>);
+        "type Partial = (bool, Partial<{}>);
         {START} {{
             let {SOME}(tag) = {J}::Source::tag(from, {tag:?})? else {{
                 return {ERR}({J}::Error::new({:?}));
@@ -550,16 +530,17 @@ fn from_tagged(t: &Type, tag: &str, all: &[Variant]) -> Res<String> {
             {OK}((false, match &*tag {{ {start} {unknown} }}))
         }}
         {TAKE} {{
+            let (tag_was_read, partial) = p;
             if key == {tag:?} {{
-                {J}::once(!p.0, key)?;
-                p.0 = true;
-                {J}::Source::skip({J}::Object::value(o))?;
+                {J}::once(!*tag_was_read, key)?;
+                *tag_was_read = true;
+                {J}::Source::skip({J}::Object::value_of_last_key(o))?;
                 return {OK}(true);
             }}
-            {OK}(match &mut p.1 {{ {take} }})
+            {OK}(match partial {{ {take} }})
         }}
         {DONE} {{ {OK}(match p.1 {{ {done} }}) }}",
-        inside.join(","), format!("missing field `{tag}`")
+        types_for_partial.join(","), format!("missing field `{tag}`")
     ));
     Ok(format!(
         "#[allow(clippy::large_enum_variant, reason = \"it is gone as soon as all fields are there\")]
@@ -568,17 +549,16 @@ fn from_tagged(t: &Type, tag: &str, all: &[Variant]) -> Res<String> {
     ))
 }
 
-/// The code that makes a variant of what is in it, which is `v`.
-fn from_body(t: &Type, v: &Variant) -> String {
+fn make_variant_from_v(t: &Type, v: &Variant) -> String {
     let (name, it) = (&v.name, format!("Self::{}", v.ident));
     match &v.body {
         Body::Unit => format!(
             "{{ if {J}::Source::or_null(v)?.is_some() {{ return {ERR}({J}::Error::new({:?})); }} {it} }}",
             format!("`{name}` has nothing in it")
         ),
-        Body::Tuple(n, ty) => from_tuple(*n, ty, &it),
+        Body::Tuple(types) => make_tuple_from_v(types, &it),
         Body::Fields(all) => {
-            let r = reading(all, false, t.strict);
+            let r = code_to_read(all, false, t.strict);
             format!(
                 "{{
                     let from = &v;
@@ -588,36 +568,35 @@ fn from_body(t: &Type, v: &Variant) -> String {
                     let o = &mut fields;
                     while let {SOME}(key) = {J}::Object::key(o)? {{
                         let key: &str = ::core::convert::AsRef::as_ref(&key);
-                        if !{{ {} }} {{ {J}::Source::skip({J}::Object::value(o))?; }}
+                        if !{{ {} }} {{ {J}::Source::skip({J}::Object::value_of_last_key(o))?; }}
                     }}
                     {it} {{ {} }}
                 }}",
-                r.partial, r.start, format!("struct variant {}::{}", t.ident, v.ident), r.take, r.done
+                r.type_of_p, r.p_with_nothing_read, format!("struct variant {}::{}", t.ident, v.ident), r.whether_p_took_key_from_o, r.fields_from_p
             )
         }
     }
 }
 
-/// The same for what has no names, which is a list, unless it's only one.
-fn from_tuple(n: usize, ty: &str, it: &str) -> String {
-    let parts = if n == 1 { "v".into() } else { (0..n).map(|i| format!("v.{i}")).collect::<Vec<_>>().join(",") };
+fn make_tuple_from_v(types: &TupleTypes, it: &str) -> String {
+    let TupleTypes { len, joined: ty } = types;
+    let parts = if *len == 1 { "v".into() } else { (0..*len).map(|i| format!("v.{i}")).collect::<Vec<_>>().join(",") };
     format!("{{ let v = <{ty} as {J}::FromJson>::read(v)?; {it}({parts}) }}")
 }
 
-/// An enum that is a name, or a name with what is in it.
-fn from_named(t: &Type, all: &[Variant]) -> String {
+fn from_name_or_name_with_content(t: &Type, all: &[Variant]) -> String {
     let names = names(all);
     let (mut alone, mut with) = (String::new(), String::new());
     let mut unknown = [format!("other => {ERR}({J}::unknown_variant(other, {names})),"), format!("other => return {ERR}({J}::unknown_variant(other, {names})),")];
     for v in all {
-        let (named, it) = (pattern(&v.name, &v.aliases), format!("Self::{}", v.ident));
+        let (named, it) = (pattern_of_names(&v.name, &v.aliases), format!("Self::{}", v.ident));
         if let Body::Unit = v.body {
             write!(alone, "{named} => {OK}({it}),").unwrap();
         }
         if v.other {
             unknown = [format!("_ => {OK}({it}),"), format!("_ => {{ {J}::Source::skip(v)?; {it} }}")];
         }
-        write!(with, "{named} => {},", from_body(t, v)).unwrap();
+        write!(with, "{named} => {},", make_variant_from_v(t, v)).unwrap();
     }
     let [unknown_alone, unknown_with] = unknown;
     format!(
@@ -627,7 +606,7 @@ fn from_named(t: &Type, all: &[Variant]) -> String {
         }}
         let mut all = {J}::Source::object(from, \"string or map\")?;
         let {SOME}(name) = {J}::Object::key(&mut all)? else {{ return {ERR}({J}::Error::new(\"expected the name of a variant\")) }};
-        let v = {J}::Object::value(&mut all);
+        let v = {J}::Object::value_of_last_key(&mut all);
         let out = match ::core::convert::AsRef::as_ref(&name) {{ {with} {unknown_with} }};
         if {J}::Object::key(&mut all)?.is_some() {{
             return {ERR}({J}::Error::new(\"expected only one variant\"));
@@ -636,15 +615,14 @@ fn from_named(t: &Type, all: &[Variant]) -> String {
     )
 }
 
-/// An enum that is only what is in it. Each variant is tried.
-fn from_untagged(t: &Type, all: &[Variant]) -> String {
+fn from_the_first_variant_that_fits(t: &Type, all: &[Variant]) -> String {
     let mut tries = String::new();
     for v in all {
         write!(
             tries,
             "let one = |v: {J}::Value| -> {J}::Result<Self> {{ {OK}({}) }};
             if let {OK}(it) = one(::core::clone::Clone::clone(&all)) {{ return {OK}(it); }}",
-            from_body(t, v)
+            make_variant_from_v(t, v)
         )
         .unwrap();
     }
@@ -655,30 +633,29 @@ pub fn from_json(t: &Type) -> Res<String> {
     let of_fields = format!("{J}::read_fields(from, {:?})", format!("struct {}", t.ident));
     let (fields, read) = match (&t.kind, &t.tag, &t.content) {
         (Kind::Struct(all), ..) => (from_struct(t, all), of_fields),
-        (Kind::Tuple(n, ty), ..) => (String::new(), format!("let v = from; {OK}({})", from_tuple(*n, ty, "Self"))),
+        (Kind::Tuple(types), ..) => (String::new(), format!("let v = from; {OK}({})", make_tuple_from_v(types, "Self"))),
         (Kind::Unit, ..) => (String::new(), format!("<() as {J}::FromJson>::read(from)?; {OK}(Self)")),
         (Kind::Enum(all), Some(tag), None) => (from_tagged(t, tag, all)?, of_fields),
         (Kind::Enum(all), Some(tag), Some(content)) => {
-            (String::new(), format!("let from = {J}::beside(from, {tag:?}, {content:?}, {})?; {}", t.strict, from_named(t, all)))
+            (String::new(), format!("let from = {J}::beside(from, {tag:?}, {content:?}, {})?; {}", t.strict, from_name_or_name_with_content(t, all)))
         }
-        (Kind::Enum(all), ..) if t.untagged => (String::new(), from_untagged(t, all)),
-        (Kind::Enum(all), ..) => (String::new(), from_named(t, all)),
+        (Kind::Enum(all), ..) if t.untagged => (String::new(), from_the_first_variant_that_fits(t, all)),
+        (Kind::Enum(all), ..) => (String::new(), from_name_or_name_with_content(t, all)),
     };
     let first = t.first.as_ref().map_or(String::new(), |f| format!("let from = {f}({J}::Source::value(from)?);"));
     Ok(fields + &t.from("FromJson", &format!("fn read<S: {J}::Source>(from: S) -> {J}::Result<Self> {{ {first} {read} }}")))
 }
 
-/// Code that adds one to `o`. A name has no quotes in it, so how it's written is known.
-fn add(o: &str, name: &str, value: &str) -> String {
-    format!("{J}::ObjectOut::add_known({o}, {name:?}, {:?}, {value});", format!("{name:?}:"))
+fn add_to_o(name: &str, value: &str) -> String {
+    let quoted_with_colon = format!("{name:?}:");
+    format!("{J}::ObjectOut::add_known(o, {name:?}, {quoted_with_colon:?}, {value});")
 }
 
-/// Code that adds each field to `o`. `of` goes before its name to get at it.
-fn writing(all: &[Field], of: &str) -> String {
+fn add_all_to_o(all: &[Field], before_each: &str) -> String {
     let mut out = String::new();
     for f in all.iter().filter(|f| !f.skip && !f.silent) {
-        let it = format!("{of}{}", f.ident);
-        let add = if f.flat { format!("{J}::ToFields::fields({it}, o);") } else { add("o", &f.name, &f.write_with.as_ref().map_or(it.clone(), |with| format!("&{with}({it})"))) };
+        let it = format!("{before_each}{}", f.ident);
+        let add = if f.flat { format!("{J}::ToFields::fields({it}, o);") } else { add_to_o(&f.name, &f.write_with.as_ref().map_or(it.clone(), |with| format!("&{with}({it})"))) };
         match &f.skip_if {
             Some(skip) => write!(out, "if !{skip}({it}) {{ {add} }}").unwrap(),
             None => out += &add,
@@ -687,33 +664,29 @@ fn writing(all: &[Field], of: &str) -> String {
     out
 }
 
-/// A pattern for the fields that `writing` needs.
-fn fields_of(all: &[Field]) -> String {
+fn pattern_of_written_fields(all: &[Field]) -> String {
     all.iter().filter(|f| !f.skip && !f.silent).map(|f| format!("{},", f.ident)).collect::<String>() + ".."
 }
 
-/// The same for what has no names.
-fn to_tuple(n: usize, of: &str) -> String {
-    if n == 1 { format!("{of}0") } else { format!("&({})", (0..n).map(|i| format!("{of}{i},")).collect::<String>()) }
+fn one_value_of_tuple(len: usize, before_each: &str) -> String {
+    if len == 1 { format!("{before_each}0") } else { format!("&({})", (0..len).map(|i| format!("{before_each}{i},")).collect::<String>()) }
 }
 
-/// An enum of which each variant is one value. `whole` makes that from its name and what is in it.
-fn to_named(t: &Type, all: &[Variant], whole: impl Fn(&str, Option<&str>) -> String) -> String {
+fn write_each_variant(t: &Type, all: &[Variant], from_name_and_content: impl Fn(&str, Option<&str>) -> String) -> String {
     let arms = all.iter().map(|Variant { ident, name, body, .. }| match body {
-        Body::Unit => format!("Self::{ident} => {},", whole(name, None)),
-        Body::Tuple(n, _) => {
-            let parts = (0..*n).map(|i| format!("v{i},")).collect::<String>();
-            format!("Self::{ident}({parts}) => {},", whole(name, Some(&to_tuple(*n, "v"))))
+        Body::Unit => format!("Self::{ident} => {},", from_name_and_content(name, None)),
+        Body::Tuple(types) => {
+            let parts = (0..types.len).map(|i| format!("v{i},")).collect::<String>();
+            format!("Self::{ident}({parts}) => {},", from_name_and_content(name, Some(&one_value_of_tuple(types.len, "v"))))
         }
         Body::Fields(fields) => {
-            // What is in it is one value too, so it needs a type of its own.
             let types: String = fields.iter().filter(|f| !f.skip && !f.silent).map(|f| format!("{}: &'json {},", f.ident, f.ty)).collect();
-            let some = fields_of(fields);
-            let (all, names, clause) = (&t.generics.all, &t.generics.names, t.clause("ToJson", "ToFields"));
+            let some = pattern_of_written_fields(fields);
+            let (all, names, clause) = (&t.generics.with_bounds, &t.generics.names, t.clause("ToJson", "ToFields"));
             format!(
                 "Self::{ident} {{ {some} }} => {{
-                    struct Inner<'json, {all}> {clause} {{ {types} of: ::core::marker::PhantomData<&'json {}> }}
-                    impl<'json, {all}> {J}::ToJson for Inner<'json, {names}> {clause} {{
+                    struct OneValue<'json, {all}> {clause} {{ {types} of: ::core::marker::PhantomData<&'json {}> }}
+                    impl<'json, {all}> {J}::ToJson for OneValue<'json, {names}> {clause} {{
                         fn write<S: {J}::Sink>(&self, to: S) -> S::Done {{
                             let mut fields = {J}::Sink::object(to);
                             let o = &mut fields;
@@ -723,9 +696,9 @@ fn to_named(t: &Type, all: &[Variant], whole: impl Fn(&str, Option<&str>) -> Str
                     }}
                     {}
                 }}",
-                t.whole(),
-                writing(fields, "self."),
-                whole(name, Some(&format!("&Inner::<{names}> {{ {} of: ::core::marker::PhantomData }}", some.trim_end_matches(".."))))
+                t.with_generics(),
+                add_all_to_o(fields, "self."),
+                from_name_and_content(name, Some(&format!("&OneValue::<{names}> {{ {} of: ::core::marker::PhantomData }}", some.trim_end_matches(".."))))
             )
         }
     });
@@ -736,14 +709,14 @@ pub fn to_json(t: &Type) -> Res<String> {
     let write = |code: String| t.to("ToJson", &format!("fn write<S: {J}::Sink>(&self, to: S) -> S::Done {{ {code} }}"));
     let object = |inside: String| format!("{{ let mut all = {J}::Sink::object(to); let o = &mut all; {inside} {J}::ObjectOut::end(all) }}");
     let fields = match (&t.kind, &t.tag, &t.content) {
-        (Kind::Struct(all), ..) => writing(all, "&self."),
-        (Kind::Tuple(n, _), ..) => return Ok(write(format!("{J}::ToJson::write({}, to)", to_tuple(*n, "&self.")))),
+        (Kind::Struct(all), ..) => add_all_to_o(all, "&self."),
+        (Kind::Tuple(types), ..) => return Ok(write(format!("{J}::ToJson::write({}, to)", one_value_of_tuple(types.len, "&self.")))),
         (Kind::Unit, ..) => return Ok(write(format!("{J}::Sink::null(to)"))),
         (Kind::Enum(all), Some(tag), None) => {
             let arms = all.iter().map(|Variant { ident, name, body, .. }| {
-                let tag = add("o", tag, &format!("{name:?}"));
+                let tag = add_to_o(tag, &format!("{name:?}"));
                 match body {
-                    Body::Fields(all) => format!("Self::{ident} {{ {} }} => {{ {tag} {} }}", fields_of(all), writing(all, "")),
+                    Body::Fields(all) => format!("Self::{ident} {{ {} }} => {{ {tag} {} }}", pattern_of_written_fields(all), add_all_to_o(all, "")),
                     Body::Tuple(..) => format!("Self::{ident}(v) => {{ {tag} {J}::ToFields::fields(v, o); }}"),
                     Body::Unit => format!("Self::{ident} => {{ {tag} }}"),
                 }
@@ -751,15 +724,15 @@ pub fn to_json(t: &Type) -> Res<String> {
             format!("match self {{ {} }}", arms.collect::<String>())
         }
         (Kind::Enum(all), Some(tag), Some(content)) => {
-            return Ok(write(to_named(t, all, |name, v| {
-                object(add("o", tag, &format!("{name:?}")) + &v.map_or(String::new(), |v| add("o", content, v)))
+            return Ok(write(write_each_variant(t, all, |name, v| {
+                object(add_to_o(tag, &format!("{name:?}")) + &v.map_or(String::new(), |v| add_to_o(content, v)))
             })));
         }
         (Kind::Enum(all), ..) if t.untagged => {
-            return Ok(write(to_named(t, all, |_, v| v.map_or(format!("{J}::Sink::null(to)"), |v| format!("{J}::ToJson::write({v}, to)")))));
+            return Ok(write(write_each_variant(t, all, |_, v| v.map_or(format!("{J}::Sink::null(to)"), |v| format!("{J}::ToJson::write({v}, to)")))));
         }
         (Kind::Enum(all), ..) => {
-            return Ok(write(to_named(t, all, |name, v| v.map_or(format!("{J}::Sink::text(to, {name:?})"), |v| object(add("o", name, v))))));
+            return Ok(write(write_each_variant(t, all, |name, v| v.map_or(format!("{J}::Sink::text(to, {name:?})"), |v| object(add_to_o(name, v))))));
         }
     };
     let fields = t.to("ToFields", &format!("fn fields<O: {J}::ObjectOut>(&self, o: &mut O) {{ {fields} }}"));

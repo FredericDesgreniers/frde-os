@@ -119,7 +119,8 @@ Rules that need a test and an entry in `rules.toml`:
 - Services outside get their first passkey from the person directly, and follow the same rule for the rest.
 - Someone who lost all of them starts over from the computer that runs the machine, not from inside.
 - Passkeys need an `https://` page. **A machine on its own screen, without a browser, has none**, so there the sheet says to
-  open the machine on a phone. The windows of home-made Mac apps have none either, and lead to the browser.
+  open the machine on a phone. The windows of home-made Mac apps have none either, and lead to the browser,
+  unless the app keeps one itself behind Touch ID ([reference](reference.md)). The owner decided on December 30, 2026 that it counts as a passkey.
 
 ## So that people don't stop reading
 

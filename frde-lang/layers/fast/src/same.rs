@@ -1,10 +1,7 @@
-//! Whether two functions are the same to the last step. Code for any type is there once for each type that it's
-//! used with, and more than half of all functions only differ in what the types were called.
 use frde_ir::*;
 use std::hash::{Hash, Hasher};
 
-/// A number that is the same for functions that are the same. Which others they call isn't in it.
-pub fn mark(f: &Func) -> u64 {
+pub fn hash_without_whom_it_calls(f: &Func) -> u64 {
     let mut h = frde_base::Fx::default();
     f.all.iter().for_each(|i| i.op.hash(&mut h));
     for b in &f.blocks {
@@ -15,23 +12,22 @@ pub fn mark(f: &Func) -> u64 {
     h.finish()
 }
 
-/// `call` says whether calling the first is the same as calling the second.
-pub fn same(f: &Func, g: &Func, call: &dyn Fn(Gid, Gid) -> bool) -> bool {
-    // All that a function is has a name here, so that nothing new can be forgotten.
-    let Func { all, blocks, calls, lists, slots, rets, abi, inline, never, careful, numbered, points, only, fixed, does, known: _ } = f;
-    let Does { keeps, changes, wild, rare } = *does;
-    (*rets, *abi, *inline, *never, *careful, *numbered) == (g.rets, g.abi, g.inline, g.never, g.careful, g.numbered)
-        && (*points, *only, *fixed) == (g.points, g.only, g.fixed)
-        && (keeps, changes, wild, rare) == (g.does.keeps, g.does.changes, g.does.wild, g.does.rare)
-        && *lists == g.lists
+pub fn same(f: &Func, g: &Func, same_to_call: &dyn Fn(Gid, Gid) -> bool) -> bool {
+    // WHY: Everything is named, without `..`, so that whoever adds something has to say here whether it matters.
+    let Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: never, has_contract_or_proof: careful, has_error_code: numbered, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: _ } = f;
+    let EffectOnMemory { keeps_args: keeps, writes_behind_args: changes, writes_elsewhere: wild, said_to_be_rare: rare } = *does;
+    (*rets, *abi, *inline, *never, *careful, *numbered) == (g.rets, g.abi, g.inline, g.never_returns, g.has_contract_or_proof, g.has_error_code)
+        && (*points, *only, *fixed) == (g.address_params, g.params_nobody_else_uses, g.params_nobody_writes)
+        && (keeps, changes, wild, rare) == (g.effect.keeps_args, g.effect.writes_behind_args, g.effect.writes_elsewhere, g.effect.said_to_be_rare)
+        && *lists == g.args_of_special
         && every(all, &g.all, |Ins { op, t, of }, y| *op == y.op && *t == y.t && *of == y.of)
-        && every(slots, &g.slots, |Slot { size, align, used }, y| (*size, *align, *used) == (y.size, y.align, y.used))
-        && every(calls, &g.calls, |Call { to, args, rets, abi, never, does: _, at }, y| {
+        && every(slots, &g.slots, |Slot { size, align, used_bytes: used }, y| (*size, *align, *used) == (y.size, y.align, y.used_bytes))
+        && every(calls, &g.calls, |Call { to, args, rets, abi, never_returns: never, effect: _, at }, y| {
             let there = match (*to, y.to) {
-                (Callee::Global(a), Callee::Global(b)) => call(a, b),
+                (Callee::Global(a), Callee::Global(b)) => same_to_call(a, b),
                 (a, b) => a == b,
             };
-            there && *args == y.args && (*rets, *abi, *never, *at) == (y.rets, y.abi, y.never, y.at)
+            there && *args == y.args && (*rets, *abi, *never, *at) == (y.rets, y.abi, y.never_returns, y.at)
         })
         && every(blocks, &g.blocks, |Block { params, all, end, cold }, y| *params == y.params && *all == y.all && *cold == y.cold && ends(end, &y.end))
 }

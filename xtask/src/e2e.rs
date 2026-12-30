@@ -1,7 +1,7 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Page}, viewer, vm::{self, Machine}};
-use fos_harness::{Moment, Past, Runtime};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
+use fos_harness::{Moment, Past};
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
     collections::VecDeque,
@@ -23,6 +23,7 @@ static PAGE: OnceLock<Page> = OnceLock::new();
 pub const CASES: &[Case] = &[
     ("agent", agent_builds_a_view),
     ("app", app_runs_without_the_model),
+    ("thinks", an_app_thinks_while_the_rest_goes_on),
     ("freedom", agent_acts_without_asking),
     ("web", fetches_pages),
     ("internet", real_https),
@@ -46,6 +47,7 @@ pub const CASES: &[Case] = &[
     ("panic", kernel_panic_recovers),
     ("disk-error", failed_flush_recovers),
     ("registers", interrupts_leave_the_registers),
+    ("spaces", nothing_leaves_its_space),
 ];
 /// Machines running at once. Each needs a core and about 700 MB.
 const PARALLEL: usize = 4;
@@ -102,10 +104,12 @@ pub fn run(only: &[String], landing: bool) {
 }
 
 /// Interrupts save the vector registers, but only their first 128 bits: `interrupt` in `frde-lang/src/emit.rs`, and the case
-/// `registers`. Whatever uses more could spoil its own results, or keys, whenever an interrupt comes.
+/// `registers`. Whatever uses more could spoil its own results, or keys, whenever an interrupt comes. Our own compiler has no words for
+/// them, so this only looks at what is there of the piece that rustc makes, which is last. Before that, a table between two functions can look like anything.
 fn no_large_registers(efi: &Path) {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
+    let code = code.rsplit_once("Disassembly of section .text:").map_or("", |(_, last)| last);
     assert!(out.status.success() && code.contains("rdrand"), "objdump can't read the kernel");
     if let Some(l) = code.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
         eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}");
@@ -116,6 +120,14 @@ fn no_large_registers(efi: &Path) {
 fn boot(m: &mut Machine) {
     m.start();
     m.expect("READY");
+}
+
+fn skip_the_tour(m: &mut Machine) {
+    let (x, y) = if m.sharp { (2 * 511, 2 * -376) } else { (511, -376) };
+    m.move_mouse(x, y);
+    m.click();
+    m.expect("the tour ended");
+    m.move_mouse(-x, -y);
 }
 
 /// Wait until the machine has an address too.
@@ -182,6 +194,28 @@ fn app_runs_without_the_model(m: &mut Machine) {
     assert_eq!(m.outside.model_calls.load(SeqCst), calls, "playing must not call the model");
 }
 
+/// What takes an app long goes on in the background, and begins again after a power cut.
+fn an_app_thinks_while_the_rest_goes_on(m: &mut Machine) {
+    boot_online(m);
+    m.type_line("think hard");
+    m.expect("view Counter opened");
+    m.expect("turn 1 ended");
+    thread::sleep(Duration::from_millis(2500));
+    m.keys(&["spc"]);
+    m.expect("requested: go on in Counter");
+    // Longer than it takes to show that it's still working.
+    thread::sleep(Duration::from_millis(1200));
+    m.screenshot("9-app-thinks");
+    // Away from it first, because it takes the keys while it's on the screen.
+    m.keys(&["f1"]);
+    m.type_line("/write other things");
+    m.expect("wrote other (6 B)");
+    assert!(!m.seen.iter().any(|l| l.contains("wrote counted")), "it was too quick to show anything");
+    m.kill();
+    boot(m);
+    m.expect("view:Counter wrote counted");
+}
+
 /// The one case that needs this computer to be online.
 /// Bad certificates are for `https_works_and_rejects_impostors`, which has its own.
 fn real_https(m: &mut Machine) {
@@ -235,7 +269,7 @@ fn signs_in(m: &mut Machine) {
     let path = m.dir.join("disk.img");
     let disk = fs::read(&path).unwrap();
     assert!(!disk.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()), "the token is on the disk");
-    let rt = Runtime::open(Image(fs::OpenOptions::new().read(true).write(true).open(&path).unwrap()), 0, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let rt = fos_sim::open(Image(fs::OpenOptions::new().read(true).write(true).open(&path).unwrap()), 0, fos_sim::EXTENSIONS).ok().unwrap().0;
     // Signed in this time, and then there was no internet to go to.
     let error = rt.state().views["Calendar"].vars["state"]["error"].as_str().unwrap().to_string();
     assert!(error.contains("www.googleapis.com"), "{error}");
@@ -466,6 +500,7 @@ fn asks_for_an_update(m: &mut Machine) {
     says(r#"{"now": {"name": "one"}}"#);
     boot_online(m);
     m.expect("runs version one");
+    skip_the_tour(m);
     says(r#"{"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps remember where you were", "A new sound for timers"], "more": 4}}"#);
     m.expect("version two is ready");
     thread::sleep(Duration::from_secs(1));
@@ -516,7 +551,7 @@ fn goes_back_in_time(m: &mut Machine) {
 
     // Look at what is really on the disk.
     let disk = Image(fs::File::options().read(true).write(true).open(m.dir.join("disk.img")).unwrap());
-    let mut rt = Runtime::open(disk, 0, fos_sim::EXTENSIONS).ok().expect("the disk opens").0;
+    let mut rt = fos_sim::open(disk, 0, fos_sim::EXTENSIONS).ok().expect("the disk opens").0;
     assert_eq!(&*rt.state().files["todo"].content, "first");
     assert!(!rt.state().files.contains_key("secret"));
     assert!(rt.state().views.is_empty(), "undo left the view");
@@ -531,6 +566,7 @@ fn goes_back_in_time(m: &mut Machine) {
 
 fn mouse_presses_a_button(m: &mut Machine) {
     boot_online(m);
+    skip_the_tour(m);
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(400));
@@ -575,6 +611,7 @@ fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
     m.sharp = true;
     m.share_memory = true;
     boot_online(m);
+    skip_the_tour(m);
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(900));
@@ -637,7 +674,7 @@ impl Elsewhere {
         let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
         socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
-        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None), socket, parts: vec![], from: Instant::now() };
+        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None, fos_sim::spaces()), socket, parts: vec![], from: Instant::now() };
         e.tab.event(0, fos_web::Event::Size(800, 600), b"").unwrap();
         e
     }
@@ -684,7 +721,7 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
         m.type_line(&format!("/get http://10.0.2.100/large more{n}"));
         m.expect(&format!("wrote more{n} (60000 B)"));
     }
-    let page = Page { html: "the page".into(), worker: String::new(), program: vec![], version: "1".into() };
+    let page = Page { html: Packed::new("the page".into()).unwrap(), version: "1".into(), ..Page::default() };
     let address = viewer::start(m, page, Some(0)).unwrap();
     let (port, key) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
     let (port, path) = (port.parse().unwrap(), format!("/{key}link?v=1"));
@@ -756,6 +793,7 @@ fn someone_approves_in_a_browser(m: &mut Machine) {
 /// The keys for editing and a drag, as a real keyboard and mouse send them.
 fn keys_and_a_drag_edit_text(m: &mut Machine) {
     boot_online(m);
+    skip_the_tour(m);
     // Each leaves a name for the file, which the log then shows.
     let wrote = |m: &mut Machine, name: &str| {
         let from = m.seen.len();
@@ -827,6 +865,7 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
 /// or other cases fail by bad luck.
 fn input_waits_for_the_processor(m: &mut Machine) {
     boot(m);
+    skip_the_tour(m);
     m.while_held(|m| m.type_line("/write typed while nobody was there to take it"));
     m.expect("wrote typed ");
     // As in `keys_and_a_drag_edit_text`. What the drag didn't select stays in the file's name.
@@ -865,6 +904,15 @@ fn interrupts_leave_the_registers(m: &mut Machine) {
     m.install(&tested());
     m.start();
     m.expect("REGISTERS kept through");
+    m.expect("READY");
+}
+
+/// The kernel starts programs that do what they can't, before it's ready: `space/hostile.frde`.
+fn nothing_leaves_its_space(m: &mut Machine) {
+    m.install(&tested());
+    m.start();
+    m.expect("SPACES held");
+    m.expect("SPACES work");
     m.expect("READY");
 }
 

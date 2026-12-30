@@ -1,5 +1,3 @@
-//! Packet formats. Everything read here comes from strangers, so every access
-//! is checked and anything malformed is simply not a packet.
 use alloc::vec::Vec;
 
 pub type Mac = [u8; 6];
@@ -38,12 +36,10 @@ fn fold(mut acc: u32) -> u16 {
     }
     !(acc as u16)
 }
-/// The internet checksum. Over data that includes a correct one, it is zero.
-pub fn checksum(bytes: &[u8]) -> u16 {
+pub fn internet_checksum(bytes: &[u8]) -> u16 {
     fold(sum(bytes, 0))
 }
-/// Checksum for TCP and UDP, which also covers the addresses.
-fn checksum_with(src: Ip, dst: Ip, proto: u8, body: &[u8]) -> u16 {
+fn checksum_with_addresses(src: Ip, dst: Ip, proto: u8, body: &[u8]) -> u16 {
     let pseudo = sum(&src, 0) + sum(&dst, 0) + proto as u32 + body.len() as u32;
     fold(sum(body, pseudo))
 }
@@ -75,16 +71,18 @@ pub struct IpPacket<'a> {
     pub proto: u8,
     pub body: &'a [u8],
 }
+const DONT_FRAGMENT: u16 = 0x4000;
+const MORE_FRAGMENTS_OR_OFFSET: u16 = 0x3fff;
 impl<'a> IpPacket<'a> {
     pub fn parse(b: &'a [u8]) -> Option<Self> {
         let first = *b.first()?;
         let header = (first & 15) as usize * 4;
         let total = u16_at(b, 2)? as usize;
-        if first >> 4 != 4 || header < 20 || total < header || checksum(b.get(..header)?) != 0 {
+        if first >> 4 != 4 || header < 20 || total < header || internet_checksum(b.get(..header)?) != 0 {
             return None;
         }
-        // We ask for no fragmentation, so fragments are not reassembled.
-        if u16_at(b, 6)? & 0x3fff != 0 {
+        let is_fragment = u16_at(b, 6)? & MORE_FRAGMENTS_OR_OFFSET != 0;
+        if is_fragment {
             return None;
         }
         Some(IpPacket { src: ip_at(b, 12)?, dst: ip_at(b, 16)?, proto: b[9], body: b.get(header..total)? })
@@ -93,10 +91,12 @@ impl<'a> IpPacket<'a> {
         let mut p = Vec::with_capacity(20 + self.body.len());
         p.extend([0x45, 0]);
         p.extend((20 + self.body.len() as u16).to_be_bytes());
-        p.extend([0, 0, 0x40, 0, 64, self.proto, 0, 0]);
+        p.extend([0, 0]);
+        p.extend(DONT_FRAGMENT.to_be_bytes());
+        p.extend([64, self.proto, 0, 0]);
         p.extend(self.src);
         p.extend(self.dst);
-        let c = checksum(&p);
+        let c = internet_checksum(&p);
         p[10..12].copy_from_slice(&c.to_be_bytes());
         p.extend(self.body);
         p
@@ -113,8 +113,8 @@ impl<'a> Udp<'a> {
         let b = ip.body;
         let len = u16_at(b, 4)? as usize;
         let b = b.get(..len)?;
-        // A checksum of zero means the sender didn't compute one.
-        if u16_at(b, 6)? != 0 && checksum_with(ip.src, ip.dst, UDP, b) != 0 {
+        let has_checksum = u16_at(b, 6)? != 0;
+        if has_checksum && checksum_with_addresses(ip.src, ip.dst, UDP, b) != 0 {
             return None;
         }
         Some(Udp { src: u16_at(b, 0)?, dst: u16_at(b, 2)?, body: b.get(8..)? })
@@ -126,7 +126,7 @@ impl<'a> Udp<'a> {
         p.extend((8 + self.body.len() as u16).to_be_bytes());
         p.extend([0, 0]);
         p.extend(self.body);
-        let c = checksum_with(src, dst, UDP, &p);
+        let c = checksum_with_addresses(src, dst, UDP, &p);
         p[6..8].copy_from_slice(&if c == 0 { 0xffff } else { c }.to_be_bytes());
         p
     }
@@ -146,7 +146,6 @@ pub struct Segment<'a> {
     pub ack: u32,
     pub flags: u8,
     pub window: u16,
-    /// Largest segment the sender accepts. Only sent with SYN.
     pub mss: Option<u16>,
     pub body: &'a [u8],
 }
@@ -154,7 +153,7 @@ impl<'a> Segment<'a> {
     pub fn parse(ip: &IpPacket<'a>) -> Option<Self> {
         let b = ip.body;
         let header = (*b.get(12)? >> 4) as usize * 4;
-        if header < 20 || checksum_with(ip.src, ip.dst, TCP, b) != 0 {
+        if header < 20 || checksum_with_addresses(ip.src, ip.dst, TCP, b) != 0 {
             return None;
         }
         let mut options = b.get(20..header)?;
@@ -200,12 +199,38 @@ impl<'a> Segment<'a> {
             p.extend(m.to_be_bytes());
         }
         p.extend(self.body);
-        let c = checksum_with(src, dst, TCP, &p);
+        let c = checksum_with_addresses(src, dst, TCP, &p);
         p[16..18].copy_from_slice(&c.to_be_bytes());
         p
     }
-    /// Sequence numbers this segment uses up.
-    pub fn len(&self) -> u32 {
+    pub fn sequence_len(&self) -> u32 {
         self.body.len() as u32 + (self.flags & SYN != 0) as u32 + (self.flags & FIN != 0) as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_checksum_over_a_correct_one_is_zero() {
+        let mut data = [1, 2, 0, 0, 250, 6, 7];
+        let sum = internet_checksum(&data);
+        data[2..4].copy_from_slice(&sum.to_be_bytes());
+        assert!(sum != 0 && internet_checksum(&data) == 0);
+    }
+
+    #[test]
+    fn a_part_of_a_packet_is_no_packet() {
+        let whole = IpPacket { src: [1; 4], dst: [2; 4], proto: UDP, body: &[7; 8] }.build();
+        assert!(IpPacket::parse(&whole).is_some());
+        for part in [0x2000u16, 0x0001, 0x2001] {
+            let mut p = whole.clone();
+            p[6..8].copy_from_slice(&part.to_be_bytes());
+            p[10..12].fill(0);
+            let sum = internet_checksum(&p[..20]);
+            p[10..12].copy_from_slice(&sum.to_be_bytes());
+            assert!(IpPacket::parse(&p).is_none(), "{part:x}");
+        }
     }
 }

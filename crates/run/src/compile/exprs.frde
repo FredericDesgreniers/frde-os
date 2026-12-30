@@ -1,0 +1,1179 @@
+//! Expressions: what the code works out.
+use super::*;
+use crate::{lib_calls::{fixed, is_native, native_at}, names::{arithmetic, math}};
+use frde_ir::Un;
+
+/// The number of an operator, for `enter::binary`.
+fn number(op: &str) -> i64 {
+    enter::OPERATORS.iter().position(|o| *o == op).unwrap_or_else(|| unreachable!("{op}")) as i64
+}
+
+/// Where something is assigned to.
+enum Spot<'a> {
+    Name(&'a Pattern, Sym),
+    /// A property with this name, or what this value says.
+    Prop(X, &'a Rc<str>),
+    Index(X, X),
+}
+
+impl<'a> Gen<'a> {
+    fn word(&mut self, s: &str) -> X {
+        let at = self.s.text(s);
+        let (t, v) = (self.tag(&Value::Str(S::NONE)), self.int(at));
+        X::Two(t, v)
+    }
+    /// Puts it in the next free place, which is where it already is if it was the last to be worked out.
+    fn next(&mut self, e: &'a Expr) -> u32 {
+        let n = self.used;
+        let x = self.expr(e);
+        self.settle(n, x)
+    }
+    fn settle(&mut self, n: u32, x: X) -> u32 {
+        if !matches!(x, X::At(k) if k == n) {
+            self.most = self.most.max(n + 1);
+            self.fill(n, x);
+        }
+        self.used = n + 1;
+        n
+    }
+    /// One value from several ways: for each, the block at its end and what it has. All go on after this.
+    fn join(&mut self, n: u32, all: &[(B, X)]) -> X {
+        let on = self.block();
+        let t = if all.iter().all(|x| matches!(x.1, X::Num(_))) {
+            T::F64
+        } else if all.iter().all(|x| matches!(x.1, X::Bool(_))) {
+            T::I8
+        } else {
+            T::No
+        };
+        let slot = if t == T::No { 0 } else { self.f.slot(t.size(), t.size()) };
+        for (b, x) in all {
+            self.at(*b);
+            match *x {
+                X::Num(v) | X::Bool(v) if t != T::No => self.put_slot(slot, v),
+                x => drop(self.settle(n, x)),
+            }
+            self.go(on);
+        }
+        self.at(on);
+        match t {
+            T::F64 => X::Num(self.get_slot(slot, t)),
+            T::I8 => X::Bool(self.get_slot(slot, t)),
+            _ => {
+                self.used = n + 1;
+                X::At(n)
+            }
+        }
+    }
+    /// The rare way, which is out of the way of the others.
+    fn rare(&mut self, b: B) {
+        self.at(b);
+        self.f.blocks[b as usize].cold = true;
+    }
+    /// Whether both are numbers. If it's certain, nobody has to look.
+    fn both_numbers(&mut self, a: X, b: X) -> Option<V> {
+        let unsure: Vec<X> = [a, b].into_iter().filter(|x| !matches!(x, X::Num(_))).collect();
+        let mut c = None;
+        for x in unsure {
+            let v = self.is(x, &Value::Num(0.0));
+            c = Some(match c {
+                Some(c) => self.bin(Bin::And, c, v, T::I8),
+                None => v,
+            });
+        }
+        c
+    }
+    /// The number in a value that is one for sure.
+    fn sure(&mut self, x: X) -> V {
+        if let X::Num(v) = x {
+            return v;
+        }
+        let (_, v) = self.two(x);
+        self.op(Op::Conv(Conv::SameBits, v), T::F64)
+    }
+
+    pub(super) fn expr(&mut self, e: &'a Expr) -> X {
+        self.steps += 1;
+        match &e.kind {
+            Kind::Undefined => X::Undefined,
+            Kind::Null => X::Null,
+            Kind::Bool(b) => X::Bool(self.bit(*b)),
+            Kind::Num(n) => X::Num(self.float(*n)),
+            Kind::Str(s) => self.word(s),
+            Kind::Var(s) => self.read(at(e), *s, e.line),
+            Kind::Template(texts, values) => {
+                let n = self.used;
+                // Always a text, whatever comes first.
+                let x = self.word(&texts.all()[0]);
+                self.settle(n, x);
+                for (v, text) in values.all().iter().zip(&texts.all()[1..]) {
+                    self.next(v);
+                    if !text.is_empty() {
+                        let x = self.word(text);
+                        let next = self.used;
+                        self.settle(next, x);
+                    }
+                    if self.used - n > MANY as u32 {
+                        self.glue(n, e.line);
+                    }
+                }
+                self.glue(n, e.line);
+                X::At(n)
+            }
+            Kind::Array(items) => X::At(self.array(items.all().iter().map(|a| (a.spread, &a.value)), e.line)),
+            Kind::Object(props) => X::At(self.make_object(props, e.line)),
+            Kind::Element(it) => self.element(it, e.line),
+            Kind::Function(f) => {
+                let Some(name) = f.name else { return self.closure(f) };
+                // A named function can call itself.
+                self.open(at(&**f) | 2);
+                let x = self.closure(f);
+                self.write(at(&f.name), name, x, true);
+                self.close(at(&**f) | 2);
+                x
+            }
+            Kind::Unary(op, a) => self.unary(op, a, e.line),
+            Kind::Binary(op, a, b) => {
+                let used = self.used;
+                let x = self.expr(a);
+                let x = self.hold_for(x, &[b]);
+                let y = self.expr(b);
+                let out = self.binary(op, x, y, e.line);
+                self.lift(out, used)
+            }
+            Kind::Logic(op, a, b) => {
+                let n = self.used;
+                let x = self.expr(a);
+                let first = self.b;
+                let (keep, other) = (self.block(), self.block());
+                self.either(op, x, keep, other);
+                self.at(other);
+                self.used = n;
+                let y = self.expr(b);
+                let second = self.b;
+                let _ = first;
+                self.join(n, &[(keep, x), (second, y)])
+            }
+            Kind::Cond(test, a, b) => {
+                let n = self.used;
+                let (yes, no) = (self.block(), self.block());
+                self.test(test, yes, no);
+                self.at(yes);
+                self.used = n;
+                let x = self.expr(a);
+                let first = self.b;
+                self.at(no);
+                self.used = n;
+                let y = self.expr(b);
+                let second = self.b;
+                self.join(n, &[(first, x), (second, y)])
+            }
+            Kind::Assign(to, op, value) => self.assign(to, op, value, e.line),
+            Kind::Update { target, add, prefix } => {
+                let used = self.used;
+                let spot = self.spot(target);
+                let old = self.look_at(&spot, e.line);
+                self.at_line(e.line);
+                let old = self.num(old);
+                let add = self.float(*add);
+                let new = self.bin(Bin::Add, old, add, T::F64);
+                self.put_at(&spot, X::Num(new), e.line);
+                self.used = used;
+                X::Num(if *prefix { new } else { old })
+            }
+            Kind::Member(of, name, maybe) => {
+                let used = self.used;
+                if let (Kind::Var(s), None) = (&of.kind, self.s.found.of(&**of)) {
+                    if let Some(n) = fixed(&self.s.names.list[*s as usize], name) {
+                        return X::Num(self.float(n));
+                    }
+                }
+                let of = self.expr(of);
+                self.cut(of, *maybe);
+                let x = self.member(of, name, e.line);
+                self.lift(x, used)
+            }
+            Kind::Index(of, i, maybe) => {
+                let used = self.used;
+                let x = self.expr(of);
+                self.cut(x, *maybe);
+                let x = self.hold_for(x, &[i]);
+                let y = self.expr(i);
+                let out = self.index(x, y, e.line);
+                self.lift(out, used)
+            }
+            Kind::Chain(inner) => {
+                let n = self.used;
+                let cut = self.block();
+                self.cuts.push(cut);
+                let x = self.expr(inner);
+                self.cuts.pop();
+                let b = self.b;
+                self.join(n, &[(b, x), (cut, X::Undefined)])
+            }
+            Kind::Call(f, args, maybe) => self.call_expr(f, args.all(), *maybe, e.line),
+            Kind::New(what, args) => {
+                let n = self.used;
+                self.settle(n, X::Undefined);
+                let count = self.args(n, args.all(), e.line);
+                self.at_line(e.line);
+                let what = self.s.text(what);
+                let (what, p) = (self.int(what), self.addr(n));
+                self.ask(enter::construct as *const () as usize, &[what, p, count]);
+                self.used = n + 1;
+                X::At(n)
+            }
+            Kind::Sequence(all) => {
+                let used = self.used;
+                let mut last = X::Undefined;
+                for e in all.all() {
+                    self.used = used;
+                    last = self.expr(e);
+                }
+                last
+            }
+        }
+    }
+
+    /// Puts all texts from here together, in the first place.
+    fn glue(&mut self, n: u32, line: u32) {
+        self.at_line(line);
+        let (p, count) = (self.addr(n), self.int((self.used - n) as i64));
+        self.ask(enter::template as *const () as usize, &[p, count]);
+        self.used = n + 1;
+    }
+
+    /// Makes a list, and says where it is.
+    fn array(&mut self, items: impl Iterator<Item = (bool, &'a Expr)>, line: u32) -> u32 {
+        let n = self.used;
+        let mut made = false;
+        let mut items = items.peekable();
+        loop {
+            // The first part becomes the list, and the others are put behind it.
+            let first = n + made as u32;
+            while let Some((_, e)) = items.next_if(|(spread, _)| !spread && self.used - first < MANY as u32) {
+                self.next(e);
+            }
+            let spread = items.peek().is_some_and(|i| i.0);
+            let more = items.peek().is_some();
+            if !made || self.used > first {
+                self.at_line(line);
+                let count = self.int((self.used - first) as i64);
+                self.most = self.most.max(n + 1);
+                let (list, p) = (self.addr(n), self.addr(first));
+                let how = if made { enter::push as *const () as usize } else { enter::array as *const () as usize };
+                self.ask(how, &[list, p, count]);
+                made = true;
+                self.used = n + 1;
+            }
+            if spread {
+                if let Some((_, e)) = items.next() {
+                    self.next(e);
+                    self.at_line(line);
+                    let (list, p) = (self.addr(n), self.addr(n + 1));
+                    self.ask(enter::extend as *const () as usize, &[list, p]);
+                    self.used = n + 1;
+                }
+            }
+            if !more {
+                return n;
+            }
+        }
+    }
+
+    fn make_object(&mut self, props: &'a Many<Prop>, line: u32) -> u32 {
+        let (n, props) = (self.used, props.all());
+        let names: Option<Vec<&str>> = props.iter().map(|p| if let Prop::Value(Key::Name(k), _) = p { Some(&**k) } else { None }).collect();
+        // Most have a few names, each once.
+        if let Some(names) = names.filter(|n| n.len() <= MANY && n.iter().enumerate().all(|(i, k)| !n[..i].contains(k))) {
+            for p in props {
+                if let Prop::Value(_, v) = p {
+                    self.next(v);
+                }
+            }
+            let shape: Box<[S]> = names.iter().map(|k| self.s.texts.add(k)).collect();
+            let (count, shape_at) = (self.int(names.len() as i64), self.int(shape.as_ptr() as usize as i64));
+            self.s.texts.shapes.push(shape);
+            self.at_line(line);
+            self.most = self.most.max(n + 1);
+            let p = self.addr(n);
+            self.ask(enter::object as *const () as usize, &[p, count, shape_at]);
+            self.used = n + 1;
+            return n;
+        }
+        self.most = self.most.max(n + 1);
+        let (p, zero) = (self.addr(n), self.int(0));
+        self.ask(enter::object as *const () as usize, &[p, zero, zero]);
+        self.used = n + 1;
+        for p in props {
+            match p {
+                Prop::Value(k, v) => {
+                    let key = match k {
+                        Key::Name(k) => self.word(k),
+                        Key::Computed(e) => X::At(self.key(e, line)),
+                    };
+                    let x = self.expr(v);
+                    self.at_line(line);
+                    let (of, key, x) = (self.addr(n), self.on_stack(key), self.on_stack(x));
+                    self.ask(enter::add_prop as *const () as usize, &[of, key, x]);
+                }
+                Prop::Spread(e) => {
+                    let from = self.next(e);
+                    self.at_line(line);
+                    let (of, from) = (self.addr(n), self.addr(from));
+                    self.ask(enter::spread_into as *const () as usize, &[of, from]);
+                }
+            }
+            self.used = n + 1;
+        }
+        n
+    }
+    /// The name that a value in `[…]` is, as a text.
+    fn key(&mut self, e: &'a Expr, line: u32) -> u32 {
+        let n = self.next(e);
+        self.at_line(line);
+        let p = self.addr(n);
+        self.ask(enter::text as *const () as usize, &[p]);
+        n
+    }
+
+    fn element(&mut self, it: &'a Element, line: u32) -> X {
+        let n = self.used;
+        // Room for what it's called with.
+        if it.own.is_some() {
+            self.settle(n, X::Undefined);
+        }
+        let props = self.make_object(&it.props, line);
+        let inside = self.array(it.inside.all().iter().map(|e| (false, e)), line);
+        self.at_line(line);
+        let name = self.s.text(&it.name);
+        let (props_at, inside, name, own) = (self.addr(props), self.addr(inside), self.int(name), self.int(it.own.is_some() as i64));
+        self.ask(enter::element as *const () as usize, &[props_at, inside, name, own]);
+        self.used = props + 1;
+        if let Some(own) = it.own {
+            let one = self.int(1);
+            self.call_name(at(it), own, n, one, line);
+        }
+        self.used = n + 1;
+        X::At(n)
+    }
+
+    fn unary(&mut self, op: &str, a: &'a Expr, line: u32) -> X {
+        let used = self.used;
+        match (op, &a.kind) {
+            ("delete", Kind::Member(..) | Kind::Index(..)) => {
+                let (of, key) = match &a.kind {
+                    Kind::Member(of, name, _) => {
+                        let of = self.next(of);
+                        (of, self.word(name))
+                    }
+                    Kind::Index(of, i, _) => {
+                        let of = self.next(of);
+                        (of, X::At(self.next(i)))
+                    }
+                    _ => unreachable!(),
+                };
+                self.at_line(line);
+                let (of, key) = (self.addr(of), self.on_stack(key));
+                self.ask(enter::delete as *const () as usize, &[of, key]);
+                self.used = used;
+                return X::Bool(self.bit(true));
+            }
+            ("delete", _) => {
+                self.at_line(line);
+                self.throw("delete needs a property");
+                return X::Undefined;
+            }
+            ("typeof", Kind::Var(s)) => {
+                let name = &self.s.names.list[*s as usize];
+                if self.s.found.of(a).is_none() && is_native("", name).is_none() && &**name != "this" {
+                    return self.word("undefined");
+                }
+            }
+            _ => {}
+        }
+        let x = self.expr(a);
+        self.at_line(line);
+        let out = match op {
+            "!" => {
+                let (v, zero) = (self.truthy(x), self.bit(false));
+                X::Bool(self.cmp(Cc::Eq, v, zero))
+            }
+            "-" => {
+                let v = self.num(x);
+                X::Num(self.op(Op::Un(Un::Neg, v), T::F64))
+            }
+            "+" => X::Num(self.num(x)),
+            "~" => {
+                let v = self.num(x);
+                let (v, all) = (self.int32(v), self.f.int(T::I32, -1));
+                let v = self.bin(Bin::Xor, v, all, T::I32);
+                X::Num(self.from_int32(v))
+            }
+            "typeof" => {
+                let p = self.on_stack(x);
+                self.made(enter::type_of as *const () as usize, &[p])
+            }
+            // `void`
+            _ => X::Undefined,
+        };
+        self.lift(out, used)
+    }
+
+    /// The low 32 bits of a number, as `|` and others see it.
+    fn int32(&mut self, v: V) -> V {
+        if let Op::Int(bits) = self.f.op(v) {
+            return self.f.int(T::I32, crate::run::int32(f64::from_bits(bits as u64)) as i64);
+        }
+        let (fits, far, on, out) = (self.block(), self.block(), self.block(), self.f.slot(4, 4));
+        let (least, most) = (self.float(-9e18), self.float(9e18));
+        let (a, b) = (self.cmp(Cc::GtS, v, least), self.cmp(Cc::LtS, v, most));
+        let c = self.bin(Bin::And, a, b, T::I8);
+        self.if_(c, fits, far);
+        self.at(fits);
+        let n = self.op(Op::Conv(Conv::FloatToSigned, v), T::I64);
+        let n = self.op(Op::Conv(Conv::Cut, n), T::I32);
+        self.put_slot(out, n);
+        self.go(on);
+        self.rare(far);
+        let to = self.int(enter::int32 as *const () as usize as i64);
+        let n = self.call(Callee::Ptr(to), vec![v], T::I64);
+        let n = self.op(Op::Conv(Conv::Cut, n), T::I32);
+        self.put_slot(out, n);
+        self.go(on);
+        self.at(on);
+        self.get_slot(out, T::I32)
+    }
+    fn from_int32(&mut self, v: V) -> V {
+        let v = self.op(Op::Conv(Conv::SignExtend, v), T::I64);
+        self.op(Op::Conv(Conv::SignedToFloat, v), T::F64)
+    }
+
+    /// Works out what gives a number, whatever it gets.
+    fn calculate(&mut self, op: &str, x: V, y: V) -> V {
+        let simple = match op {
+            "+" => Bin::Add,
+            "-" => Bin::Sub,
+            "*" => Bin::Mul,
+            "/" => Bin::DivS,
+            "%" => return self.rest_of(x, y),
+            "**" => return self.pure(enter::pow as *const () as usize, vec![x, y]),
+            _ => {
+                let (x, y) = (self.int32(x), self.int32(y));
+                let by = |g: &mut Self| {
+                    let most = g.f.int(T::I32, 31);
+                    g.bin(Bin::And, y, most, T::I32)
+                };
+                let v = match op {
+                    "&" => self.bin(Bin::And, x, y, T::I32),
+                    "|" => self.bin(Bin::Or, x, y, T::I32),
+                    "^" => self.bin(Bin::Xor, x, y, T::I32),
+                    "<<" => {
+                        let y = by(self);
+                        self.bin(Bin::Shl, x, y, T::I32)
+                    }
+                    ">>" => {
+                        let y = by(self);
+                        self.bin(Bin::ShrS, x, y, T::I32)
+                    }
+                    ">>>" => {
+                        let y = by(self);
+                        let v = self.bin(Bin::ShrU, x, y, T::I32);
+                        let v = self.op(Op::Conv(Conv::ZeroExtend, v), T::I64);
+                        return self.op(Op::Conv(Conv::SignedToFloat, v), T::F64);
+                    }
+                    _ => unreachable!("{op}"),
+                };
+                return self.from_int32(v);
+            }
+        };
+        self.bin(simple, x, y, T::F64)
+    }
+    /// A part of the machine that only works something out.
+    fn pure(&mut self, to: usize, args: Vec<V>) -> V {
+        let to = self.int(to as i64);
+        self.call(Callee::Ptr(to), args, T::F64)
+    }
+    fn rest_of(&mut self, x: V, y: V) -> V {
+        // Two whole numbers above zero, as nearly always.
+        let (try_it, fits, other, on, out) = (self.block(), self.block(), self.block(), self.block(), self.f.slot(8, 8));
+        let (zero, most) = (self.float(0.0), self.float(9e15));
+        let mut c = self.cmp(Cc::GtS, x, zero);
+        for (cc, a, b) in [(Cc::GtS, y, zero), (Cc::LtS, x, most), (Cc::LtS, y, most)] {
+            let v = self.cmp(cc, a, b);
+            c = self.bin(Bin::And, c, v, T::I8);
+        }
+        self.if_(c, try_it, other);
+        self.at(try_it);
+        let (i, j) = (self.op(Op::Conv(Conv::FloatToSigned, x), T::I64), self.op(Op::Conv(Conv::FloatToSigned, y), T::I64));
+        let (a, b) = (self.op(Op::Conv(Conv::SignedToFloat, i), T::F64), self.op(Op::Conv(Conv::SignedToFloat, j), T::F64));
+        let (a, b) = (self.cmp(Cc::Eq, a, x), self.cmp(Cc::Eq, b, y));
+        let c = self.bin(Bin::And, a, b, T::I8);
+        self.if_(c, fits, other);
+        self.at(fits);
+        let v = self.bin(Bin::RemU, i, j, T::I64);
+        let v = self.op(Op::Conv(Conv::SignedToFloat, v), T::F64);
+        self.put_slot(out, v);
+        self.go(on);
+        self.rare(other);
+        let v = self.pure(enter::rem as *const () as usize, vec![x, y]);
+        self.put_slot(out, v);
+        self.go(on);
+        self.at(on);
+        self.get_slot(out, T::F64)
+    }
+
+    fn binary(&mut self, op: &str, x: X, y: X, line: u32) -> X {
+        self.at_line(line);
+        if arithmetic(op) {
+            let (x, y) = (self.num(x), self.num(y));
+            return X::Num(self.calculate(op, x, y));
+        }
+        match op {
+            "===" => return X::Bool(self.same(x, y)),
+            "!==" => {
+                let (v, zero) = (self.same(x, y), self.bit(false));
+                return X::Bool(self.cmp(Cc::Eq, v, zero));
+            }
+            "==" | "!=" if matches!(x, X::Null | X::Undefined) || matches!(y, X::Null | X::Undefined) => {
+                let other = if matches!(x, X::Null | X::Undefined) { y } else { x };
+                let v = self.nothing(other);
+                let want = self.bit(op == "==");
+                return X::Bool(self.cmp(Cc::Eq, v, want));
+            }
+            _ => {}
+        }
+        let how = match op {
+            "<" => Some(Cc::LtS),
+            ">" => Some(Cc::GtS),
+            "<=" => Some(Cc::LeS),
+            ">=" => Some(Cc::GeS),
+            "==" => Some(Cc::Eq),
+            "!=" => Some(Cc::Ne),
+            _ => None,
+        };
+        if how.is_none() && op != "+" {
+            let (p, q) = (self.on_stack(x), self.on_stack(y));
+            let op = self.int(number(op));
+            return self.made(enter::binary as *const () as usize, &[op, p, q]);
+        }
+        let quick = |g: &mut Self| {
+            let (a, b) = (g.sure(x), g.sure(y));
+            match how {
+                Some(c) => X::Bool(g.cmp(c, a, b)),
+                None => X::Num(g.bin(Bin::Add, a, b, T::F64)),
+            }
+        };
+        let Some(c) = self.both_numbers(x, y) else { return quick(self) };
+        if !self.quick {
+            let (p, q, op) = (self.on_stack(x), self.on_stack(y), self.int(number(op)));
+            return self.made(enter::binary as *const () as usize, &[op, p, q]);
+        }
+        let (fast, slow) = (self.block(), self.block());
+        self.if_(c, fast, slow);
+        let used = self.used;
+        self.at(fast);
+        let a = quick(self);
+        let fast = self.b;
+        self.rare(slow);
+        self.at_line(line);
+        let (p, q) = (self.on_stack(x), self.on_stack(y));
+        let number = self.int(number(op));
+        let mut b = self.made(enter::binary as *const () as usize, &[number, p, q]);
+        if how.is_some() {
+            let (_, v) = self.two(b);
+            b = X::Bool(self.op(Op::Conv(Conv::Cut, v), T::I8));
+        }
+        let slow = self.b;
+        self.used = used;
+        self.join(used, &[(fast, a), (slow, b)])
+    }
+    /// Whether it's null or undefined.
+    pub(super) fn nothing(&mut self, x: X) -> V {
+        match x {
+            X::Null | X::Undefined => self.bit(true),
+            X::Num(_) | X::Bool(_) => self.bit(false),
+            x => {
+                let (a, b) = (self.is(x, &Value::Undefined), self.is(x, &Value::Null));
+                self.bin(Bin::Or, a, b, T::I8)
+            }
+        }
+    }
+    pub(super) fn same(&mut self, x: X, y: X) -> V {
+        for (x, y) in [(x, y), (y, x)] {
+            match x {
+                X::Undefined => return self.is(y, &Value::Undefined),
+                X::Null => return self.is(y, &Value::Null),
+                X::Bool(a) => {
+                    if let X::Bool(b) = y {
+                        return self.cmp(Cc::Eq, a, b);
+                    }
+                }
+                X::Num(a) => {
+                    // If it's something else, comparing its bits does no harm.
+                    let c = if let X::Num(_) = y { self.bit(true) } else { self.is(y, &Value::Num(0.0)) };
+                    let b = self.sure(y);
+                    let same = self.cmp(Cc::Eq, a, b);
+                    return self.bin(Bin::And, c, same, T::I8);
+                }
+                _ => {}
+            }
+        }
+        let used = self.used;
+        if !self.quick {
+            let (p, q, to) = (self.on_stack(x), self.on_stack(y), self.int(enter::same as *const () as usize as i64));
+            self.used = used;
+            let v = self.call(Callee::Ptr(to), vec![self.machine, p, q], T::I64);
+            return self.op(Op::Conv(Conv::Cut, v), T::I8);
+        }
+        // Two that are in the same place, or two numbers. Other pairs take more.
+        let ((s, v), (t, w)) = (self.two(x), self.two(y));
+        let (s, t) = (self.op(Op::Conv(Conv::Cut, s), T::I8), self.op(Op::Conv(Conv::Cut, t), T::I8));
+        let (alike, texts, numbers, slow, on, out) = (self.block(), self.block(), self.block(), self.block(), self.block(), self.f.slot(1, 1));
+        let no = self.bit(false);
+        self.put_slot(out, no);
+        let c = self.cmp(Cc::Eq, s, t);
+        self.if_(c, alike, on);
+        self.at(alike);
+        let number = self.f.int(T::I8, Value::Num(0.0).tag() as i64);
+        let c = self.cmp(Cc::Eq, s, number);
+        self.if_(c, numbers, texts);
+        self.at(numbers);
+        let (a, b) = (self.op(Op::Conv(Conv::SameBits, v), T::F64), self.op(Op::Conv(Conv::SameBits, w), T::F64));
+        let c = self.cmp(Cc::Eq, a, b);
+        self.put_slot(out, c);
+        self.go(on);
+        self.at(texts);
+        let text = self.f.int(T::I8, Value::Str(S::NONE).tag() as i64);
+        let (a, b) = (self.cmp(Cc::Eq, s, text), self.cmp(Cc::Eq, v, w));
+        let c = self.bin(Bin::And, a, b, T::I8);
+        self.put_slot(out, c);
+        self.if_(c, on, slow);
+        self.rare(slow);
+        let (p, q) = (self.on_stack(x), self.on_stack(y));
+        let to = self.int(enter::same as *const () as usize as i64);
+        let v = self.call(Callee::Ptr(to), vec![self.machine, p, q], T::I64);
+        let v = self.op(Op::Conv(Conv::Cut, v), T::I8);
+        self.put_slot(out, v);
+        self.go(on);
+        self.at(on);
+        self.used = used;
+        self.get_slot(out, T::I8)
+    }
+    /// Goes to `keep` if this is what `&&`, `||` or `??` give, and to `other` if it's the other side.
+    fn either(&mut self, op: &str, x: X, keep: B, other: B) {
+        match op {
+            "&&" => {
+                let c = self.truthy(x);
+                self.if_(c, other, keep);
+            }
+            "||" => {
+                let c = self.truthy(x);
+                self.if_(c, keep, other);
+            }
+            _ => {
+                let c = self.nothing(x);
+                self.if_(c, other, keep);
+            }
+        }
+    }
+
+    // ---- What is in others ----
+
+    /// A `?.` ends its whole chain if there is nothing.
+    fn cut(&mut self, of: X, maybe: bool) {
+        if let (true, Some(cut)) = (maybe, self.cuts.last().copied()) {
+            let c = self.nothing(of);
+            let on = self.block();
+            self.if_(c, cut, on);
+            self.at(on);
+        }
+    }
+    /// Where the items of a list are, and how many.
+    pub(super) fn list(&mut self, x: X) -> (V, V) {
+        let n = self.cell_of(x);
+        let cell = self.cell(n);
+        (self.load(cell, self.place.ptr, T::I64), self.load(cell, self.place.len, T::I64))
+    }
+    /// Two halves of a value, from several ways.
+    fn halves(&mut self) -> (u32, u32) {
+        (self.f.slot(8, 8), self.f.slot(8, 8))
+    }
+    fn put_halves(&mut self, to: (u32, u32), x: X) {
+        let (t, v) = self.two(x);
+        self.put_slot(to.0, t);
+        self.put_slot(to.1, v);
+    }
+    fn get_halves(&mut self, from: (u32, u32)) -> X {
+        X::Two(self.get_slot(from.0, T::I64), self.get_slot(from.1, T::I64))
+    }
+    pub(super) fn member(&mut self, of: X, name: &str, line: u32) -> X {
+        self.at_line(line);
+        if !self.quick {
+            let p = self.on_stack(of);
+            let (key, hint) = (self.s.text(name), self.s.texts.hint());
+            let (key, hint) = (self.int(key), self.int(hint));
+            return self.made(enter::prop as *const () as usize, &[p, key, hint]);
+        }
+        let used = self.used;
+        let (quick, slow, on, out) = (self.block(), self.block(), self.block(), self.halves());
+        if name == "length" {
+            let c = self.is(of, &Value::Array(0));
+            self.if_(c, quick, slow);
+            self.at(quick);
+            let (_, len) = self.list(of);
+            let len = self.op(Op::Conv(Conv::SignedToFloat, len), T::F64);
+            self.put_halves(out, X::Num(len));
+            self.go(on);
+            self.rare(slow);
+        } else {
+            // Where it was the last time, it probably is again. Names in the code are all in one place, and data has them too.
+            let hint = self.s.texts.hint();
+            let (c, look, right) = (self.is(of, &Value::Object(0)), self.block(), self.block());
+            self.if_(c, quick, slow);
+            self.at(quick);
+            let (props, len) = self.list(of);
+            let hint = self.int(hint);
+            let n = self.load(hint, 0, T::I64);
+            let c = self.cmp(Cc::LtU, n, len);
+            self.if_(c, look, slow);
+            self.at(look);
+            let size = self.int(size_of::<(S, Value)>() as i64);
+            let off = self.bin(Bin::Mul, n, size, T::I64);
+            let p = self.bin(Bin::Add, props, off, T::I64);
+            let key = self.s.text(name);
+            let (key, there) = (self.int(key), self.load(p, self.place.key, T::I64));
+            let c = self.cmp(Cc::Eq, key, there);
+            self.if_(c, right, slow);
+            self.at(right);
+            let x = self.get(p, self.place.value);
+            self.put_halves(out, x);
+            self.go(on);
+            self.rare(slow);
+            self.at_line(line);
+            let p = self.on_stack(of);
+            let x = self.made(enter::prop as *const () as usize, &[p, key, hint]);
+            self.put_halves(out, x);
+            self.go(on);
+            self.used = used;
+            self.at(on);
+            return self.get_halves(out);
+        }
+        self.at_line(line);
+        let p = self.on_stack(of);
+        let (key, none) = (self.s.text(name), self.int(0));
+        let key = self.int(key);
+        let x = self.made(enter::prop as *const () as usize, &[p, key, none]);
+        self.put_halves(out, x);
+        self.go(on);
+        self.used = used;
+        self.at(on);
+        self.get_halves(out)
+    }
+    /// The place in a list that a number means, if it's one of a list that has it. Goes to `slow` if not, and else on.
+    fn item(&mut self, of: X, i: X, slow: B) -> V {
+        let mut c = self.is(of, &Value::Array(0));
+        if !matches!(i, X::Num(_)) {
+            let v = self.is(i, &Value::Num(0.0));
+            c = self.bin(Bin::And, c, v, T::I8);
+        }
+        let (next, there) = (self.block(), self.block());
+        self.if_(c, next, slow);
+        self.at(next);
+        let n = self.sure(i);
+        let k = self.op(Op::Conv(Conv::FloatToSigned, n), T::I64);
+        let back = self.op(Op::Conv(Conv::SignedToFloat, k), T::F64);
+        let (items, len) = self.list(of);
+        let (a, b) = (self.cmp(Cc::Eq, n, back), self.cmp(Cc::LtU, k, len));
+        let c = self.bin(Bin::And, a, b, T::I8);
+        self.if_(c, there, slow);
+        self.at(there);
+        let size = self.int(VALUE as i64);
+        let off = self.bin(Bin::Mul, k, size, T::I64);
+        self.bin(Bin::Add, items, off, T::I64)
+    }
+    pub(super) fn index(&mut self, of: X, i: X, line: u32) -> X {
+        let used = self.used;
+        if !self.quick {
+            self.at_line(line);
+            let (p, q) = (self.on_stack(of), self.on_stack(i));
+            return self.made(enter::index as *const () as usize, &[p, q]);
+        }
+        let (slow, on, out) = (self.block(), self.block(), self.halves());
+        let p = self.item(of, i, slow);
+        let x = self.get(p, 0);
+        self.put_halves(out, x);
+        self.go(on);
+        self.rare(slow);
+        self.at_line(line);
+        let (p, q) = (self.on_stack(of), self.on_stack(i));
+        let x = self.made(enter::index as *const () as usize, &[p, q]);
+        self.put_halves(out, x);
+        self.go(on);
+        self.used = used;
+        self.at(on);
+        self.get_halves(out)
+    }
+
+    fn spot(&mut self, to: &'a Pattern) -> Spot<'a> {
+        match to {
+            Pattern::Name(n) => Spot::Name(to, *n),
+            Pattern::Place(Expr { kind: Kind::Member(of, name, _), .. }) => {
+                let of = self.expr(of);
+                Spot::Prop(self.hold(of), name)
+            }
+            Pattern::Place(Expr { kind: Kind::Index(of, i, _), .. }) => {
+                let x = self.expr(of);
+                let x = self.hold(x);
+                let y = self.expr(i);
+                Spot::Index(x, self.hold(y))
+            }
+            // The one that reads the code only makes places of these.
+            _ => unreachable!(),
+        }
+    }
+    fn look_at(&mut self, spot: &Spot<'a>, line: u32) -> X {
+        match spot {
+            Spot::Name(to, n) => self.read(at(*to), *n, line),
+            Spot::Prop(of, name) => self.member(*of, name, line),
+            Spot::Index(of, i) => self.index(*of, *i, line),
+        }
+    }
+    fn put_at(&mut self, spot: &Spot<'a>, x: X, line: u32) {
+        self.at_line(line);
+        match spot {
+            Spot::Name(to, n) => self.write(at(*to), *n, x, false),
+            Spot::Prop(of, name) => {
+                let used = self.used;
+                let (p, x) = (self.on_stack(*of), self.on_stack(x));
+                let name = self.s.text(name);
+                let (name, hint) = (self.int(name), self.s.texts.hint());
+                let hint = self.int(hint);
+                self.ask(enter::set_prop as *const () as usize, &[p, name, x, hint]);
+                self.used = used;
+            }
+            Spot::Index(of, i) => {
+                let used = self.used;
+                if !self.quick {
+                    let (p, q, x) = (self.on_stack(*of), self.on_stack(*i), self.on_stack(x));
+                    self.ask(enter::set_index as *const () as usize, &[p, q, x]);
+                    self.used = used;
+                    return;
+                }
+                let (slow, on, new) = (self.block(), self.block(), self.block());
+                // Lists from before this input have to hear that they change.
+                let n = self.cell_of(*of);
+                let old = self.load(self.machine, enter::OLD, T::I64);
+                let c = self.cmp(Cc::GeU, n, old);
+                self.if_(c, new, slow);
+                self.at(new);
+                let p = self.item(*of, *i, slow);
+                self.put(p, 0, x);
+                self.go(on);
+                self.rare(slow);
+                self.at_line(line);
+                let (p, q, x) = (self.on_stack(*of), self.on_stack(*i), self.on_stack(x));
+                self.ask(enter::set_index as *const () as usize, &[p, q, x]);
+                self.go(on);
+                self.at(on);
+                self.used = used;
+            }
+        }
+    }
+
+    fn assign(&mut self, to: &'a Pattern, op: &str, value: &'a Expr, line: u32) -> X {
+        let n = self.used;
+        if let Pattern::Array(..) | Pattern::Object(..) = to {
+            let x = X::At(self.next(value));
+            self.at_line(line);
+            self.bind(to, x, false);
+            self.used = n + 1;
+            return x;
+        }
+        let spot = self.spot(to);
+        match op {
+            "" => {
+                let x = self.expr(value);
+                self.put_at(&spot, x, line);
+                self.lift(x, n)
+            }
+            "&&" | "||" | "??" => {
+                let x = self.look_at(&spot, line);
+                let used = self.used;
+                let (keep, other) = (self.block(), self.block());
+                self.either(op, x, keep, other);
+                self.at(other);
+                let y = self.expr(value);
+                self.put_at(&spot, y, line);
+                let end = self.b;
+                self.used = used;
+                self.join(used, &[(keep, x), (end, y)])
+            }
+            _ => {
+                let old = self.look_at(&spot, line);
+                let old = self.hold_for(old, &[value]);
+                let y = self.expr(value);
+                let x = self.binary(op, old, y, line);
+                self.put_at(&spot, x, line);
+                self.lift(x, n)
+            }
+        }
+    }
+
+    /// Gives a value to a pattern: to new variables if `first`, else to places that are there.
+    pub(super) fn bind(&mut self, to: &'a Pattern, x: X, first: bool) {
+        match to {
+            Pattern::Name(n) => self.write(at(to), *n, x, first),
+            Pattern::Place(e) => {
+                let used = self.used;
+                let x = self.hold(x);
+                let spot = self.spot(to);
+                self.put_at(&spot, x, e.line);
+                self.used = used;
+            }
+            Pattern::Array(slots, rest) => {
+                let used = self.used;
+                let p = self.on_stack(x);
+                let list = self.made(enter::items as *const () as usize, &[p]);
+                for (i, slot) in slots.all().iter().enumerate() {
+                    if let Some(s) = slot {
+                        let now = self.used;
+                        let i = self.float(i as f64);
+                        let line = self.line;
+                        let x = self.index(list, X::Num(i), line);
+                        self.bind_slot(s, x, first);
+                        self.used = now;
+                    }
+                }
+                if let Some(r) = rest {
+                    let p = self.on_stack(list);
+                    let n = self.int(slots.all().len() as i64);
+                    let left = self.made(enter::tail as *const () as usize, &[p, n]);
+                    self.bind(r, left, first);
+                }
+                self.used = used;
+            }
+            Pattern::Object(slots, rest) => {
+                let used = self.used;
+                let x = self.hold(x);
+                let p = self.on_stack(x);
+                self.ask(enter::some as *const () as usize, &[p]);
+                // What is left needs to know what was taken.
+                let taken = self.used;
+                for _ in slots.all().iter().filter(|_| rest.is_some()) {
+                    let n = self.used;
+                    self.settle(n, X::Undefined);
+                }
+                for (i, (key, s)) in slots.all().iter().enumerate() {
+                    let now = self.used;
+                    let line = self.line;
+                    let (key, v) = match key {
+                        Key::Name(k) => (self.word(k), self.member(x, k, line)),
+                        Key::Computed(e) => {
+                            let k = X::At(self.key(e, line));
+                            (k, self.index(x, k, line))
+                        }
+                    };
+                    if rest.is_some() {
+                        self.fill(taken + i as u32, key);
+                    }
+                    self.bind_slot(s, v, first);
+                    self.used = now;
+                }
+                if let Some(r) = rest {
+                    let n = self.int(slots.all().len() as i64);
+                    let (p, keys) = (self.on_stack(x), if slots.all().is_empty() { n } else { self.addr(taken) });
+                    let left = self.made(enter::others as *const () as usize, &[p, keys, n]);
+                    self.write(at(to), *r, left, first);
+                }
+                self.used = used;
+            }
+        }
+    }
+    pub(super) fn bind_slot(&mut self, s: &'a Slot, x: X, first: bool) {
+        let Some(d) = &s.default else { return self.bind(&s.to, x, first) };
+        let n = self.used;
+        let c = self.is(x, &Value::Undefined);
+        let (none, there) = (self.block(), self.block());
+        self.if_(c, none, there);
+        self.at(none);
+        let v = self.expr(d);
+        let end = self.b;
+        let x = self.join(n, &[(there, x), (end, v)]);
+        self.bind(&s.to, x, first);
+        self.used = n;
+    }
+
+    // ---- Calls ----
+
+    /// Puts these after `n`, which is what the function sees as `this`, and says how many there are.
+    fn args(&mut self, n: u32, args: &'a [Arg], line: u32) -> V {
+        if args.len() <= MANY && !args.iter().any(|a| a.spread) {
+            for a in args {
+                self.next(&a.value);
+            }
+            return self.int(args.len() as i64);
+        }
+        self.array(args.iter().map(|a| (a.spread, &a.value)), line);
+        self.at_line(line);
+        let (to, p) = (self.int(enter::spread as *const () as usize as i64), self.addr(n));
+        let count = self.call(Callee::Ptr(to), vec![self.machine, p], T::I64);
+        let zero = self.int(0);
+        let c = self.cmp(Cc::LtS, count, zero);
+        let (bad, on) = (self.mistake(), self.block());
+        self.if_(c, bad, on);
+        self.at(on);
+        count
+    }
+    /// The function that a name always means, if it can be called right away.
+    fn known(&self, part: usize) -> Option<usize> {
+        let b = &self.s.found.binds[*self.s.found.means.get(&part)? as usize];
+        let code = if b.block == 0 { b.code? } else { return None };
+        Some(self.number_of(code))
+    }
+    /// Calls the function with this name. What it gives comes where `this` was.
+    fn call_name(&mut self, part: usize, name: Sym, n: u32, count: V, line: u32) {
+        if let Some(code) = self.known(part) {
+            let p = self.addr(n);
+            self.enter(code, p, count);
+        } else {
+            let f = self.read(part, name, line);
+            let f = self.on_stack(f);
+            self.at_line(line);
+            let p = self.addr(n);
+            self.ask(enter::call as *const () as usize, &[f, p, count]);
+        }
+        // It was somewhere else meanwhile.
+        self.line = 0;
+    }
+    fn call_expr(&mut self, f: &'a Expr, args: &'a [Arg], maybe: bool, line: u32) -> X {
+        let n = self.used;
+        let simple = !args.iter().any(|a| a.spread) && args.len() <= MANY;
+        // What belongs to the language itself.
+        let native = match &f.kind {
+            Kind::Var(s) if self.s.found.of(f).is_none() => native_at("", &self.s.names.list[*s as usize]),
+            Kind::Member(of, name, false) => match &of.kind {
+                Kind::Var(s) if self.s.found.of(&**of).is_none() => native_at(&self.s.names.list[*s as usize], name),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(native) = native {
+            let is_math = math(f, self.s.found, self.s.names);
+            if let (Some(name), true) = (is_math, simple) {
+                if let Some(x) = self.math(name, args, line) {
+                    self.used = n;
+                    return x;
+                }
+            }
+            self.settle(n, X::Undefined);
+            let count = self.args(n, args, line);
+            self.at_line(line);
+            let (native, p) = (self.int(native as i64), self.addr(n));
+            self.ask(enter::native as *const () as usize, &[native, p, count]);
+            self.used = n + 1;
+            return if is_math.is_some() { X::Num(self.sure(X::At(n))) } else { X::At(n) };
+        }
+        match &f.kind {
+            Kind::Member(of, name, first) => {
+                let x = self.expr(of);
+                self.cut(x, *first);
+                self.settle(n, x);
+                let key = self.s.text(name);
+                let key = self.int(key);
+                if let (true, Some(cut)) = (maybe, self.cuts.last().copied()) {
+                    let (to, p) = (self.int(enter::lacks as *const () as usize as i64), self.addr(n));
+                    let v = self.call(Callee::Ptr(to), vec![self.machine, p, key], T::I64);
+                    let zero = self.int(0);
+                    let c = self.cmp(Cc::Ne, v, zero);
+                    let on = self.block();
+                    self.if_(c, cut, on);
+                    self.at(on);
+                }
+                let count = self.args(n, args, line);
+                self.at_line(line);
+                let p = self.addr(n);
+                self.ask(enter::method as *const () as usize, &[key, p, count]);
+                self.line = 0;
+                self.used = n + 1;
+                X::At(n)
+            }
+            Kind::Var(s) if !maybe && self.known(at(f)).is_some() => {
+                self.settle(n, X::Undefined);
+                let count = self.args(n, args, line);
+                self.call_name(at(f), *s, n, count, line);
+                self.used = n + 1;
+                X::At(n)
+            }
+            _ => {
+                // The function first, then `this`.
+                let this = if let Kind::Index(of, i, false) = &f.kind {
+                    let of = self.next(of);
+                    let i = self.expr(i);
+                    let f = self.index(X::At(of), i, line);
+                    self.used = of + 1;
+                    // They change places.
+                    let of = self.lift(X::At(of), of);
+                    self.settle(n, f);
+                    of
+                } else {
+                    let x = self.expr(f);
+                    self.cut(x, maybe);
+                    self.settle(n, x);
+                    X::Undefined
+                };
+                self.settle(n + 1, this);
+                let count = self.args(n + 1, args, line);
+                self.at_line(line);
+                let (f, p) = (self.addr(n), self.addr(n + 1));
+                self.ask(enter::call as *const () as usize, &[f, p, count]);
+                self.line = 0;
+                self.lift(X::At(n + 1), n)
+            }
+        }
+    }
+    /// What there is an instruction for, or a short way.
+    fn math(&mut self, name: &str, args: &'a [Arg], line: u32) -> Option<X> {
+        let one = |g: &mut Self, e: &'a Expr| {
+            let x = g.expr(e);
+            g.at_line(line);
+            g.num(x)
+        };
+        if let ("random", []) = (name, args) {
+            return Some(X::Num(self.pure(enter::chance as *const () as usize, vec![self.machine])));
+        }
+        if let ("max" | "min" | "pow", [a, b]) = (name, args) {
+            let x = one(self, &a.value);
+            let y = one(self, &b.value);
+            if name == "pow" {
+                return Some(X::Num(self.calculate("**", x, y)));
+            }
+            // If one of them isn't a number, neither is this.
+            let v = self.bin(if name == "max" { Bin::MaxOrSecond } else { Bin::MinOrSecond }, x, y, T::F64);
+            let c = self.cmp(Cc::Ne, x, x);
+            return Some(X::Num(self.op(Op::Select(c, x, v), T::F64)));
+        }
+        let [a] = args else { return None };
+        if !matches!(name, "floor" | "ceil" | "trunc" | "sqrt" | "abs" | "round") {
+            return None;
+        }
+        let v = one(self, &a.value);
+        let un = |g: &mut Self, u: Un, v: V| g.op(Op::Un(u, v), T::F64);
+        Some(X::Num(match name {
+            "floor" => un(self, Un::Round(1), v),
+            "ceil" => un(self, Un::Round(2), v),
+            "trunc" => un(self, Un::Round(3), v),
+            "sqrt" => un(self, Un::Sqrt, v),
+            "round" => {
+                let half = self.float(0.5);
+                let v = self.bin(Bin::Add, v, half, T::F64);
+                un(self, Un::Round(1), v)
+            }
+            _ => {
+                let (bits, most) = (self.op(Op::Conv(Conv::SameBits, v), T::I64), self.int(i64::MAX));
+                let bits = self.bin(Bin::And, bits, most, T::I64);
+                self.op(Op::Conv(Conv::SameBits, bits), T::F64)
+            }
+        }))
+    }
+}

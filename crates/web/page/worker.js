@@ -96,7 +96,7 @@ const page = {
   disk_read: (from, at, n) => works(() => file.read(bytes(at, n), { at: from }) === n),
   disk_write: (to, at, n) => works(() => file.write(bytes(at, n), { at: to }) === n),
   disk_flush: () => works(() => (file.flush(), true)),
-  lock: () => postMessage({ lock: !!known?.locked }),
+  lock: (inPlace) => postMessage({ lock: !!known?.locked, inPlace: inPlace === 1 }),
   request: (at, n) => void carry(JSON.parse(text(at, n))),
   show(at, w, h, x, y, partW, partH) {
     if (context.canvas.width !== w || context.canvas.height !== h) {
@@ -152,6 +152,137 @@ const page = {
   prove: (at, n) => postMessage({ prove: text(at, n) }),
   start_over: () => postMessage({ startOver: true }),
 };
+
+// <spaces>
+/** Spaces that are kept at once. Another one that is needed again starts again. */
+const SPACES = 24;
+/** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
+const HELD = 1 << 30;
+/**
+ * A program that runs one app, with memory of its own. It can only reach what is here.
+ * @param {{ code: WebAssembly.Module, said: number, name: number }} runs The most that it may say, and that the name of a file can have, are from `crates/app`.
+ * @param {{ now: number, read(path: string): Uint8Array | undefined, files(): Uint8Array }} host
+ */
+function space(runs, host) {
+  let own, found, until = 0;
+  const wrong = (what) => { throw new RangeError(what); };
+  const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
+  const find = (what) => ((found = what), what ? what.length : -1);
+  const border = {
+    read: (at, n) => n >>> 0 > runs.name ? wrong("a long name") : find(host.read(new TextDecoder().decode(bytes(at, n)))),
+    files: () => find(host.files()),
+    take: (at) => bytes(at, found.length).set(found),
+    now: () => host.now,
+    more: () => (performance.now() < until ? 1 : 0),
+    make(at, n) {
+      const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
+      const place = own.table.grow(1);
+      own.table.set(place, added.exports.run);
+      return place;
+    },
+  };
+  own = new WebAssembly.Instance(runs.code, { space: border }).exports;
+  /** What it says to this. After so many milliseconds it's told to stop. */
+  const ask = (what, patience) => {
+    until = performance.now() + patience;
+    bytes(own.inbox(what.length), what.length).set(what);
+    const length = own.serve() >>> 0;
+    if (length > runs.said) wrong("too much");
+    return bytes(own.said() >>> 0, length).slice();
+  };
+  return { ask, held: () => own.memory.buffer.byteLength };
+}
+
+/** The spaces by their number, the one that was used last at the end. */
+const spaces = new Map(), jobs = new Map();
+let runs, said, took = 0;
+/** The files of the machine, while it waits for a space. */
+const files = {
+  get now() {
+    return wasm.host_now();
+  },
+  read(path) {
+    const name = new TextEncoder().encode(path);
+    bytes(wasm.host_box(name.length), name.length).set(name);
+    const length = wasm.host_read();
+    return length < 0 ? undefined : bytes(wasm.host_found(), length).slice();
+  },
+  files: () => bytes(wasm.host_found(), wasm.host_files()).slice(),
+};
+
+/** For the machine: runs apps in spaces. */
+const running = {
+  runs: (at, n, said, name) => (runs = { code: new WebAssembly.Module(bytes(at, n)), said, name }),
+  /** Answers how long what it said is, or less than 0 if it did what it can't. */
+  ask(who, at, n, patience) {
+    const begun = performance.now(), what = bytes(at, n).slice();
+    try {
+      const one = spaces.get(who) ?? space(runs, files);
+      spaces.delete(who);
+      spaces.set(who, one);
+      said = one.ask(what, patience);
+      const held = () => [...spaces.values()].reduce((all, s) => all + s.held(), 0);
+      while (spaces.size > SPACES || held() > HELD) spaces.delete(spaces.keys().next().value);
+      return said.length;
+    } catch (e) {
+      console.warn("An app was stopped", e);
+      spaces.delete(who);
+      return -1;
+    } finally {
+      took = performance.now() - begun;
+    }
+  },
+  answer: (at) => bytes(at, said.length).set(said),
+  took: () => took,
+  close: (who) => void spaces.delete(who),
+  /** Runs something without an end that anyone knows of in a worker of its own, which can be stopped. */
+  begin(job, at, n) {
+    const own = new Worker(self.location.href);
+    jobs.set(job, own);
+    const over = (what) => {
+      own.terminate();
+      if (!jobs.delete(job) || !timer) return;
+      run(() => {
+        if (what) {
+          const { read, said } = what, box = wasm.host_box(read.length + said.length);
+          bytes(box, read.length).set(read);
+          bytes(box + read.length, said.length).set(said);
+        }
+        wasm.host_done(job, what ? what.read.length : -1);
+      });
+    };
+    own.onmessage = ({ data }) => over(data.over);
+    own.onerror = () => over();
+    own.postMessage({ job: JSON.parse(text(at, n)), runs });
+  },
+  end(job) {
+    jobs.get(job)?.terminate();
+    jobs.delete(job);
+  },
+};
+// </spaces>
+Object.assign(page, running);
+
+/** In a worker of its own: does what `begin` was given, and says what came of it and which files it looked at. */
+function work({ all, now, files, names }) {
+  const encode = (s) => new TextEncoder().encode(s), read = new Set();
+  let listed = false;
+  const one = space(runs, {
+    now,
+    read(path) {
+      if (!Object.hasOwn(files, path)) return;
+      read.add(path);
+      return encode(files[path]);
+    },
+    files() {
+      listed = true;
+      return encode(names);
+    },
+  });
+  let last;
+  for (const what of all) last = one.ask(encode(what), Infinity);
+  return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };
+}
 
 function send(event, body = new Uint8Array()) {
   if (!timer) return;
@@ -708,10 +839,12 @@ async function lockUp({ id, salt, secret }) {
 }
 /** Only the tab with the disk can lock it. The person can be in any other, and even in two at once, so one goes after the other. */
 let locking = Promise.resolve();
+const MOVES_ON_MS = 2400;
 const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
+  if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
 });
@@ -721,8 +854,10 @@ async function take(opening) {
   const found = await opening;
   file = found?.file;
   if (!timer) return close();
-  postMessage({ disk: !!file });
+  postMessage({ disk: !!file, greets: !!found?.isNew });
   run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0));
+  if (known?.locked) send({ lock_question: { open: false } });
+  else if (file && found.isNew && (await program).canLock) send({ lock_question: { open: true } });
 }
 
 /** Holds the machine's lock until `release`. */
@@ -806,6 +941,16 @@ others.onmessage = ({ data }) => {
 };
 
 onmessage = async ({ data }) => {
+  if (data.job) {
+    let over;
+    try {
+      runs = data.runs;
+      over = work(data.job);
+    } catch (e) {
+      console.warn("An app was stopped", e);
+    }
+    return postMessage({ over });
+  }
   if (data.program) return arrived(data.program);
   if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
   if (data.secret) return tries(data.secret);

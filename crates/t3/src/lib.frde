@@ -37,213 +37,174 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use rows::{Item, Published};
+use rows::{Item, ListedThread, Published};
 use fos_json::{json, Map, Value};
 
-/// A question that watches gets an answer by now, also when nothing changed.
-const WATCH_MS: u64 = 25_000;
-/// Longest that a question waits for a T3 server.
-const CALL_MS: u64 = 40_000;
-/// A conversation that nobody asked about for this long is no longer followed.
-const UNWATCHED_MS: u64 = 90_000;
-/// All news that a machine hears stays in its history, which pushes out the oldest of it. So a terminal that
-/// never stops printing is heard less often: at most this many bytes a second, after a first burst.
-const NEWS_RATE: u64 = 8 << 10;
+const LONGEST_WATCH_MS: u64 = 25_000;
+const LONGEST_CALL_MS: u64 = 40_000;
+const FOLLOWED_AFTER_THE_LAST_LOOK_MS: u64 = 90_000;
+// WHY: all news that a machine hears stays in its history, which pushes out the oldest of it. So a terminal that
+// never stops printing is heard less often after a first burst.
+const NEWS_BYTES_A_SECOND: u64 = 8 << 10;
 const NEWS_BURST_MS: u64 = 8_000;
-/// How the names begin of what we send, so that we know it when it comes back.
-const OURS: &str = "frde-";
-/// Conversations to follow at once.
-const MAX_OPEN: usize = 4;
-/// Most of a conversation that one answer holds, in bytes. An app can keep
-/// 128 KiB: this and what it grows by, the list, one page more, and what someone types.
-const MAX_WINDOW: usize = 36 << 10;
-/// Threads in the list. The rest can be searched for.
-const MAX_ROWS: usize = 80;
-/// Settled threads in the list.
-const MAX_SETTLED: usize = 30;
-/// Side chats that come along with them.
-const MAX_SIDES: usize = 20;
+const START_OF_OUR_NAMES: &str = "frde-";
+const MOST_CONVERSATIONS_FOLLOWED: usize = 4;
+// WHY: an app can keep 128 KiB: this and what it grows by, the list, one page more, and what someone types.
+const MOST_BYTES_OF_A_CONVERSATION: usize = 36 << 10;
+const MOST_THREADS_LISTED: usize = 80;
+const MOST_SETTLED_LISTED: usize = 30;
+const MOST_SIDE_CHATS_LISTED: usize = 20;
 
-/// One computer that runs T3 Code.
 struct Machine {
     name: String,
-    /// The list of threads has arrived since we last connected.
     synced: bool,
-    /// Why it isn't there.
-    why: String,
+    why_not_connected: String,
     connected: bool,
     next: u64,
     out: Vec<String>,
-    /// The request that the list of threads arrives on.
-    list: String,
-    /// The request that what follows arrives on.
-    about: String,
-    /// What the server said about itself.
+    list_request: String,
+    config_request: String,
     config: Value,
     projects: BTreeMap<String, Value>,
     threads: BTreeMap<String, Map>,
-    /// The request that tells which terminals there are, and what it told.
-    shells: String,
-    terminals: BTreeMap<shells::Key, Value>,
+    terminals_request: String,
+    terminals: BTreeMap<shells::ThreadAndTerminal, Value>,
 }
 
-/// A conversation that someone is looking at.
 struct Open {
     machine: usize,
-    /// The request that it arrives on. Empty when it isn't followed.
-    request: String,
+    arrives_on: Option<String>,
     synced: bool,
-    /// Why it can't be shown.
-    refused: Option<String>,
+    refused_because: Option<String>,
     wanted: u64,
     thread: Value,
     runs: BTreeMap<String, Value>,
-    /// Messages of the person whose turn hasn't come, by their id.
-    early: BTreeMap<String, Value>,
-    /// What was decided about what the agent asked, by the id of the request.
-    decided: BTreeMap<String, Value>,
-    /// Requests whose refusal can say what to do instead.
-    advised: BTreeSet<String>,
-    /// How each turn left things, by its number, and before the first by 0: what to go back to.
-    points: BTreeMap<u64, Point>,
-    /// What only follows a folder that the thread also reaches. Nobody goes back to that.
-    beside: BTreeSet<String>,
+    waiting_messages: BTreeMap<String, Value>,
+    decision_by_request: BTreeMap<String, Value>,
+    requests_that_take_advice: BTreeSet<String>,
+    state_after_turn: BTreeMap<u64, PointToGoBackTo>,
+    scopes_of_other_folders: BTreeSet<String>,
     items: Vec<Item>,
-    /// Items that are no longer there, and since when.
-    gone: Vec<(String, u64)>,
+    gone_since: Vec<(String, u64)>,
     head: Published,
-    /// Before this version, nothing is known about what has gone.
-    since: u64,
-    /// Where the part of it that we don't have starts.
-    history: Option<String>,
+    knows_what_went_since: u64,
+    history_cursor: Option<String>,
 }
 
-/// Where a conversation can go back to.
-struct Point {
+struct PointToGoBackTo {
     id: String,
     scope: String,
-    /// The files can go back too.
-    files: bool,
+    files_too: bool,
 }
 
-/// Something that a T3 server was asked.
 struct Call {
     machine: usize,
-    /// The request on this connection. Empty when it still has to be sent.
-    request: String,
+    sent_as: Option<String>,
     tag: &'static str,
     payload: Value,
     kind: Reading,
     result: Option<(u16, String)>,
 }
 
-/// How to read what a T3 server answers.
 #[derive(Clone, Debug)]
 enum Reading {
     Done(Value),
     Item { from: usize },
-    /// What isn't committed, or what one turn did: of all files, or of one.
     Changes { file: Option<String> },
     Turn { file: Option<String> },
     Found,
     Branches,
-    /// Not a call, but a page that has to be fetched: what came before this item.
     History { thread: String, before: String },
-    /// The same, to look for words, on until some are found.
     Seek { thread: String, words: String, pages: usize },
     Folders,
-    /// Where this file can go.
     Upload { file: String },
-    /// Where a picture is.
     Picture,
+}
+
+impl Reading {
+    fn is_of_a_page_to_fetch(&self) -> bool {
+        matches!(self, Reading::History { .. } | Reading::Seek { .. })
+    }
 }
 
 enum Ticket {
     List { after: Option<String>, watch: bool, until: u64 },
     Thread { id: String, after: Option<String>, watch: bool, until: u64 },
-    /// What a terminal shows, or its words once it's quiet, asked for at this time.
-    Shell { key: shells::Key, after: Option<String>, watch: bool, words: Option<u64>, until: u64 },
-    /// Something that was typed in one.
+    Shell { key: shells::ThreadAndTerminal, after: Option<String>, watch: bool, words_asked_at: Option<u64>, until: u64 },
     Typed { id: String, until: u64 },
     Call { call: Call, until: u64 },
     Answer(u16, String),
 }
 
-/// A page to fetch with a plain request, because the socket doesn't offer it.
+// WHY: T3 Code's socket doesn't offer these pages, so they need a plain request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fetch {
     pub ticket: u64,
     pub path: String,
 }
 
+pub type UptimeMs = u64;
+pub type StatusAndText = (u16, String);
+
 pub struct Bridge {
-    /// A different word each time, so that nobody mistakes the versions of another one for ours.
-    word: String,
+    word_that_no_other_bridge_has: String,
     version: u64,
     machines: Vec<Machine>,
     open: BTreeMap<String, Open>,
     tickets: BTreeMap<u64, Ticket>,
     next: u64,
     rows: BTreeMap<String, Published>,
-    gone: Vec<(String, u64)>,
-    since: u64,
+    gone_since: Vec<(String, u64)>,
+    knows_what_went_since: u64,
     about: Published,
-    /// The list has to be made again before anyone sees it.
-    stale: bool,
-    /// Threads that a search found, which may not be in the list.
-    found: BTreeMap<String, usize>,
-    shells: BTreeMap<shells::Key, shells::Shell>,
-    /// What was typed in terminals, by its name, and in which order.
+    list_is_stale: bool,
+    machine_of_found_thread: BTreeMap<String, usize>,
+    shells: BTreeMap<shells::ThreadAndTerminal, shells::Shell>,
     typed: BTreeMap<String, shells::Typed>,
     typed_order: VecDeque<String>,
-    /// Files that someone adds to a message.
     files: Vec<files::File>,
-    /// When the news so far would have been told, at `NEWS_RATE`.
-    told: u64,
+    news_so_far_would_be_told_by: u64,
 }
 
 impl Bridge {
-    /// `word` must differ each time that one is made.
-    pub fn new(word: &str, names: &[String]) -> Self {
+    pub fn new(word_that_no_other_bridge_has: &str, names: &[String]) -> Self {
         let machine = |name: &String| Machine {
             name: name.clone(),
             synced: false,
-            why: "connecting".into(),
+            why_not_connected: "connecting".into(),
             connected: false,
             next: 0,
             out: Vec::new(),
-            list: String::new(),
-            about: String::new(),
+            list_request: String::new(),
+            config_request: String::new(),
             config: Value::Null,
             projects: BTreeMap::new(),
             threads: BTreeMap::new(),
-            shells: String::new(),
+            terminals_request: String::new(),
             terminals: BTreeMap::new(),
         };
         Bridge {
-            word: word.into(),
+            word_that_no_other_bridge_has: word_that_no_other_bridge_has.into(),
             version: 1,
             machines: names.iter().map(machine).collect(),
             open: BTreeMap::new(),
             tickets: BTreeMap::new(),
             next: 0,
             rows: BTreeMap::new(),
-            gone: Vec::new(),
-            since: 1,
+            gone_since: Vec::new(),
+            knows_what_went_since: 1,
             about: Published::default(),
-            stale: true,
-            found: BTreeMap::new(),
+            list_is_stale: true,
+            machine_of_found_thread: BTreeMap::new(),
             shells: BTreeMap::new(),
             typed: BTreeMap::new(),
             typed_order: VecDeque::new(),
             files: Vec::new(),
-            told: 0,
+            news_so_far_would_be_told_by: 0,
         }
     }
 
-    /// Ask something. The answer comes from `answer`, with the number that this returns.
-    /// `now` counts milliseconds and never jumps.
-    pub fn ask(&mut self, now: u64, ask: &Ask) -> u64 {
+    pub fn ask(&mut self, now: UptimeMs, ask: &Ask) -> u64 {
         self.next += 1;
         let ticket = self.read(now, ask).unwrap_or_else(|(status, why)| Ticket::Answer(status, why));
         self.tickets.insert(self.next, ticket);
@@ -251,14 +212,13 @@ impl Bridge {
         self.next
     }
 
-    /// The answer to a question, once there is one: a status as on the web, and a text.
-    pub fn answer(&mut self, now: u64, ticket: u64) -> Option<(u16, String)> {
+    pub fn answer(&mut self, now: UptimeMs, ticket: u64) -> Option<StatusAndText> {
         let asked = self.tickets.get(&ticket)?;
         let news = match asked {
             Ticket::Thread { watch, until, .. } | Ticket::Shell { watch, until, .. } => *watch && now < *until,
             _ => false,
         };
-        if news && self.told > now + NEWS_BURST_MS {
+        if news && self.news_so_far_would_be_told_by > now + NEWS_BURST_MS {
             return None;
         }
         let found = match asked {
@@ -277,10 +237,10 @@ impl Bridge {
                 self.follow(now, &id);
                 self.thread(&id, after.as_deref(), watch, late)
             }
-            Ticket::Shell { key, after, watch, words, until } => {
-                let (key, after, watch, words, late) = (key.clone(), after.clone(), *watch, *words, now >= *until);
+            Ticket::Shell { key, after, watch, words_asked_at, until } => {
+                let (key, after, watch, words_asked_at, late) = (key.clone(), after.clone(), *watch, *words_asked_at, now >= *until);
                 self.follow_shell(now, &key, false);
-                self.shell(now, &key, after.as_deref(), words, watch, late)
+                self.shell(now, &key, after.as_deref(), words_asked_at, watch, late)
             }
             Ticket::Typed { id, until } => {
                 let late = (now >= *until).then(|| (504, "there was no answer, so look whether it arrived".into()));
@@ -290,20 +250,18 @@ impl Bridge {
         if let Some((_, text)) = &found {
             self.tickets.remove(&ticket);
             if news {
-                self.told = self.told.max(now) + text.len() as u64 * 1000 / NEWS_RATE;
+                self.news_so_far_would_be_told_by = self.news_so_far_would_be_told_by.max(now) + text.len() as u64 * 1000 / NEWS_BYTES_A_SECOND;
             }
         }
         found
     }
 
-    /// Nobody waits for this answer any more.
     pub fn forget(&mut self, ticket: u64) {
         self.tickets.remove(&ticket);
     }
 
-    /// Stop following what nobody looks at.
-    pub fn tidy(&mut self, now: u64) {
-        let old: Vec<String> = self.open.iter().filter(|(_, o)| now >= o.wanted + UNWATCHED_MS).map(|(id, _)| id.clone()).collect();
+    pub fn tidy(&mut self, now: UptimeMs) {
+        let old: Vec<String> = self.open.iter().filter(|(_, o)| now >= o.wanted + FOLLOWED_AFTER_THE_LAST_LOOK_MS).map(|(id, _)| id.clone()).collect();
         for id in old {
             self.close(&id);
         }
@@ -314,90 +272,89 @@ impl Bridge {
     fn close(&mut self, id: &str) {
         let Some(open) = self.open.remove(id) else { return };
         let m = &mut self.machines[open.machine];
-        if m.connected && !open.request.is_empty() {
-            m.out.push(json!({"_tag": "Interrupt", "requestId": open.request}).to_string());
+        if m.connected {
+            if let Some(request) = &open.arrives_on {
+                m.out.push(json!({"_tag": "Interrupt", "requestId": request}).to_string());
+            }
         }
     }
 
-    /// Follow a conversation, if we don't already.
     fn follow(&mut self, now: u64, id: &str) {
         if !self.open.contains_key(id) {
             let Some(machine) = self.home(id) else { return };
-            while self.open.len() >= MAX_OPEN {
+            while self.open.len() >= MOST_CONVERSATIONS_FOLLOWED {
                 let Some(oldest) = self.open.iter().min_by_key(|(_, o)| o.wanted).map(|(id, _)| id.clone()) else { break };
                 self.close(&oldest);
             }
             self.version += 1;
             let open = Open {
                 machine,
-                request: String::new(),
+                arrives_on: None,
                 synced: false,
-                refused: None,
+                refused_because: None,
                 wanted: now,
                 thread: Value::Null,
                 runs: BTreeMap::new(),
-                early: BTreeMap::new(),
-                decided: BTreeMap::new(),
-                advised: BTreeSet::new(),
-                points: BTreeMap::new(),
-                beside: BTreeSet::new(),
+                waiting_messages: BTreeMap::new(),
+                decision_by_request: BTreeMap::new(),
+                requests_that_take_advice: BTreeSet::new(),
+                state_after_turn: BTreeMap::new(),
+                scopes_of_other_folders: BTreeSet::new(),
                 items: Vec::new(),
-                gone: Vec::new(),
+                gone_since: Vec::new(),
                 head: Published::default(),
-                since: self.version,
-                history: None,
+                knows_what_went_since: self.version,
+                history_cursor: None,
             };
             self.open.insert(id.into(), open);
         }
         let Some(open) = self.open.get_mut(id) else { return };
         open.wanted = now;
         let m = &mut self.machines[open.machine];
-        if open.request.is_empty() && m.connected && open.refused.is_none() {
-            open.request = m.subscribe(id);
+        if open.arrives_on.is_none() && m.connected && open.refused_because.is_none() {
+            open.arrives_on = Some(m.subscribe(id));
         }
     }
 
-    /// The computer that has this thread.
     fn home(&self, id: &str) -> Option<usize> {
+        let nowhere_else = (self.machines.len() == 1).then_some(0);
         let listed = self.machines.iter().position(|m| m.threads.contains_key(id));
-        // With only one computer, it can be nowhere else.
-        listed.or_else(|| self.found.get(id).copied()).or((self.machines.len() == 1).then_some(0))
+        listed.or_else(|| self.machine_of_found_thread.get(id).copied()).or(nowhere_else)
     }
 
     fn missing(&self, machine: usize) -> String {
         let m = &self.machines[machine];
-        if m.connected { format!("{} took too long to answer", m.name) } else { format!("{} isn't connected: {}", m.name, m.why) }
+        if m.connected { format!("{} took too long to answer", m.name) } else { format!("{} isn't connected: {}", m.name, m.why_not_connected) }
     }
 
     fn cursor(&self) -> String {
-        format!("{}.{}", self.word, self.version)
+        format!("{}.{}", self.word_that_no_other_bridge_has, self.version)
     }
 
-    /// The version that a cursor stands for, if it's one of ours.
-    fn version_of(&self, cursor: Option<&str>) -> Option<u64> {
+    fn version_if_ours(&self, cursor: Option<&str>) -> Option<u64> {
         let (word, version) = cursor?.rsplit_once('.')?;
         let version = version.parse().ok()?;
-        (word == self.word && version <= self.version).then_some(version)
+        (word == self.word_that_no_other_bridge_has && version <= self.version).then_some(version)
     }
 
     fn list(&mut self, after: Option<&str>, watch: bool, late: bool) -> Option<(u16, String)> {
-        self.make_list();
-        // What the news adds to, for someone who went back to an older state since they asked.
-        let from = after;
-        let waiting = self.machines.iter().any(|m| if m.connected { !m.synced } else { m.why == "connecting" });
-        let after = self.version_of(after).filter(|v| *v >= self.since);
-        if after.is_none() && waiting && !late {
-            return None; // Its first answer should be a whole one.
+        self.bring_list_up_to_date();
+        let what_the_news_adds_to = after;
+        let waiting = self.machines.iter().any(|m| if m.connected { !m.synced } else { m.why_not_connected == "connecting" });
+        let after = self.version_if_ours(after).filter(|v| *v >= self.knows_what_went_since);
+        let would_not_be_whole_the_first_time = after.is_none() && waiting;
+        if would_not_be_whole_the_first_time && !late {
+            return None;
         }
         let since = after.unwrap_or(0);
         let threads: Vec<&Value> = self.rows.values().filter(|r| r.version > since).map(|r| &r.value).collect();
-        let gone: Vec<&String> = self.gone.iter().filter(|(_, v)| *v > since && after.is_some()).map(|(id, _)| id).collect();
+        let gone: Vec<&String> = self.gone_since.iter().filter(|(_, v)| *v > since && after.is_some()).map(|(id, _)| id).collect();
         let about = self.about.version > since;
         let files: Vec<Value> = self.files.iter().filter(|f| f.version > since).map(files::File::news).collect();
         if threads.is_empty() && gone.is_empty() && !about && files.is_empty() && after.is_some() {
             return (!watch || late).then(|| (204, String::new()));
         }
-        let mut out = json!({"cursor": self.cursor(), "from": from, "all": after.is_none(), "threads": threads, "gone": gone});
+        let mut out = json!({"cursor": self.cursor(), "from": what_the_news_adds_to, "all": after.is_none(), "threads": threads, "gone": gone});
         if about {
             out["about"] = self.about.value.clone();
         }
@@ -407,52 +364,48 @@ impl Bridge {
         Some((200, out.to_string()))
     }
 
-    /// Work out what the list shows now, and note what is new about it.
-    fn make_list(&mut self) {
-        if !core::mem::take(&mut self.stale) {
+    fn bring_list_up_to_date(&mut self) {
+        if !core::mem::take(&mut self.list_is_stale) {
             return;
         }
-        let mut all: Vec<(bool, u64, Value)> = Vec::new();
+        let mut all: Vec<ListedThread> = Vec::new();
         for m in &self.machines {
             all.extend(m.threads.values().filter_map(|t| rows::thread(t, &m.name, &m.config)));
         }
-        // They belong to their thread, so they take no other's place in the list.
-        let (mut sides, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|(.., row)| !row["side"].is_null());
-        sides.sort_by_key(|(_, at, row)| (row["state"] != "asks", core::cmp::Reverse(*at)));
-        sides.truncate(MAX_SIDES);
-        // What isn't settled comes first, and then what is newest.
-        all.sort_by_key(|(settled, at, _)| (*settled, core::cmp::Reverse(*at)));
-        let done = |all: &[(bool, u64, Value)]| all.iter().filter(|(s, ..)| *s).count();
+        let (mut sides, mut all): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| !t.row["side"].is_null());
+        sides.sort_by_key(|t| (t.row["state"] != "asks", core::cmp::Reverse(t.last_active)));
+        sides.truncate(MOST_SIDE_CHATS_LISTED);
+        all.sort_by_key(|t| (t.settled, core::cmp::Reverse(t.last_active)));
+        let done = |all: &[ListedThread]| all.iter().filter(|t| t.settled).count();
         let (many, many_done, mut settled) = (all.len(), done(&all), 0);
-        all.retain(|(s, ..)| {
-            settled += usize::from(*s);
-            !s || settled <= MAX_SETTLED
+        all.retain(|t| {
+            settled += usize::from(t.settled);
+            !t.settled || settled <= MOST_SETTLED_LISTED
         });
-        all.truncate(MAX_ROWS);
+        all.truncate(MOST_THREADS_LISTED);
         let older_done = many_done - done(&all);
         let older = json!({"open": many - all.len() - older_done, "settled": older_done});
         let version = self.version + 1;
         let mut new = false;
         let mut rows = BTreeMap::new();
-        for (_, _, row) in all.into_iter().chain(sides) {
+        for ListedThread { row, .. } in all.into_iter().chain(sides) {
             let Some(id) = row["id"].as_str().map(String::from) else { continue };
             let mut kept = self.rows.remove(&id).unwrap_or_default();
             new |= kept.set(row, version);
             rows.insert(id, kept);
         }
         for id in core::mem::replace(&mut self.rows, rows).into_keys() {
-            self.gone.push((id, version));
+            self.gone_since.push((id, version));
             new = true;
         }
-        // One that came back isn't gone.
-        self.gone.retain(|(id, _)| !self.rows.contains_key(id));
-        while self.gone.len() > 200 {
-            self.since = self.gone.remove(0).1;
+        self.gone_since.retain(|(id, _)| !self.rows.contains_key(id));
+        while self.gone_since.len() > 200 {
+            self.knows_what_went_since = self.gone_since.remove(0).1;
         }
         let machines: Vec<Value> = self.machines.iter().map(|m| {
             let mut v = json!({"name": m.name, "there": m.connected && m.synced});
             if !m.connected {
-                v["why"] = json!(m.why);
+                v["why"] = json!(m.why_not_connected);
             }
             v
         }).collect();
@@ -464,31 +417,31 @@ impl Bridge {
     }
 
     fn thread(&mut self, id: &str, after: Option<&str>, watch: bool, late: bool) -> Option<(u16, String)> {
-        let from = after;
-        let after = self.version_of(after);
+        let what_the_news_adds_to = after;
+        let after = self.version_if_ours(after);
         let Some(open) = self.open.get(id) else {
             return late.then(|| (404, "there's no such thread".into()));
         };
-        if let Some(why) = &open.refused {
+        if let Some(why) = &open.refused_because {
             return Some((404, why.clone()));
         }
         let m = &self.machines[open.machine];
-        if !open.synced && open.head.version == 0 {
-            // Nothing is known about it yet.
-            let hopeless = !m.connected && m.why != "connecting";
+        let knows_nothing_yet = !open.synced && open.head.version == 0;
+        if knows_nothing_yet {
+            let hopeless = !m.connected && m.why_not_connected != "connecting";
             return (late || hopeless).then(|| (503, self.missing(open.machine)));
         }
-        let after = after.filter(|v| *v >= open.since);
+        let after = after.filter(|v| *v >= open.knows_what_went_since);
         let since = after.unwrap_or(0);
-        let gone: Vec<&String> = open.gone.iter().filter(|(_, v)| *v > since && after.is_some()).map(|(id, _)| id).collect();
-        let mut out = json!({"cursor": self.cursor(), "from": from, "id": id, "all": after.is_none(), "gone": gone});
+        let gone: Vec<&String> = open.gone_since.iter().filter(|(_, v)| *v > since && after.is_some()).map(|(id, _)| id).collect();
+        let mut out = json!({"cursor": self.cursor(), "from": what_the_news_adds_to, "id": id, "all": after.is_none(), "gone": gone});
         let mut size = usize::MAX;
         if after.is_some() {
             let mut before: Option<&str> = None;
             let mut items = Vec::new();
             for i in &open.items {
                 if let Some(mut v) = i.since(since) {
-                    if i.born > since {
+                    if i.came_in > since {
                         v["after"] = json!(before);
                     }
                     items.push(v);
@@ -501,10 +454,10 @@ impl Bridge {
             size = items.iter().map(|v| v.to_string().len()).sum();
             out["items"] = json!(items);
         }
-        if size > MAX_WINDOW {
-            let (from, items) = window(&open.items, open.items.len());
+        if size > MOST_BYTES_OF_A_CONVERSATION {
+            let (from, items) = window_that_ends_before(&open.items, open.items.len());
             (out["all"], out["items"], out["gone"]) = (json!(true), json!(items), json!([]));
-            out["earlier"] = json!(from > 0 || open.history.is_some());
+            out["earlier"] = json!(from > 0 || open.history_cursor.is_some());
         }
         if open.head.version > since || out["all"] == true {
             out["head"] = open.head.value.clone();
@@ -513,14 +466,13 @@ impl Bridge {
     }
 }
 
-/// As many items as fit, that end before `end`. Also where they start.
-fn window(items: &[Item], end: usize) -> (usize, Vec<Value>) {
+fn window_that_ends_before(items: &[Item], end: usize) -> (usize, Vec<Value>) {
     let mut out: Vec<Value> = Vec::new();
     let (mut from, mut size) = (end, 0);
     for i in items[..end].iter().rev() {
         let v = i.whole();
         size += v.to_string().len();
-        if size > MAX_WINDOW && !out.is_empty() {
+        if size > MOST_BYTES_OF_A_CONVERSATION && !out.is_empty() {
             break;
         }
         out.push(v);
@@ -534,12 +486,10 @@ fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 
-/// A short word, such as an id or the name of a choice. Anything else is nothing.
-fn word(v: &Value) -> Value {
+fn word_or_null(v: &Value) -> Value {
     v.as_str().filter(|s| s.len() <= 300).map_or(Value::Null, |_| v.clone())
 }
 
-/// The start of a text, with a sign that there is more.
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.into();
@@ -549,4 +499,288 @@ fn clip(s: &str, max: usize) -> String {
 
 fn id_text(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty() && s.len() <= 600).map(ToString::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const THREAD: &str = "t3://threads/one";
+    const TERMINAL: &str = "t3://threads/one/terminal/term-1";
+    const RUN: &str = "run-1";
+
+    struct Laptop {
+        bridge: Bridge,
+        asked: Vec<Value>,
+        now: u64,
+    }
+
+    impl Laptop {
+        fn with(names: &[&str], thread: Value) -> Laptop {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            let mut l = Laptop { bridge: Bridge::new("word", &names), asked: Vec::new(), now: 0 };
+            l.bridge.up(0);
+            l.lists(&[thread]);
+            l
+        }
+        fn new() -> Laptop {
+            Laptop::with(&["laptop"], thread("one"))
+        }
+        fn hears_what_we_ask(&mut self) -> Vec<Value> {
+            let new: Vec<Value> = self.bridge.say(0).iter().map(|f| fos_json::from_str(f).unwrap()).collect();
+            self.asked.extend(new.iter().cloned());
+            new
+        }
+        fn last_request(&mut self, tag: &str) -> Value {
+            self.hears_what_we_ask();
+            self.asked.iter().rfind(|f| f["tag"] == tag).unwrap()["id"].clone()
+        }
+        fn says(&mut self, on: &str, value: Value) {
+            let request = self.last_request(on);
+            self.bridge.heard(0, &json!({"_tag": "Chunk", "requestId": request, "values": [value]}).to_string()).unwrap();
+        }
+        fn answers(&mut self, tag: &str, value: Value) {
+            let request = self.last_request(tag);
+            self.bridge.heard(0, &json!({"_tag": "Exit", "requestId": request, "exit": {"_tag": "Success", "value": value}}).to_string()).unwrap();
+        }
+        fn lists(&mut self, threads: &[Value]) {
+            let projects = [json!({"id": "shop", "title": "Shop", "workspaceRoot": "/shop"})];
+            self.says("orchestration.subscribeShell", json!({"kind": "snapshot", "snapshot": {"threads": threads, "projects": projects}}));
+        }
+        fn shows(&mut self, items: &[Value]) {
+            let items: Vec<Value> = items.iter().map(|i| json!({"visibility": "local", "item": i})).collect();
+            let checkpoints = [json!({"id": "before-it", "scopeId": "root", "appRunOrdinal": 0, "status": "ready"})];
+            let projection = json!({"thread": self.bridge.machines[0].threads["one"], "runs": [{"id": RUN, "ordinal": 1, "status": "running"}], "checkpoints": checkpoints, "visibleTurnItems": items});
+            self.says("orchestration.subscribeThread", json!({"kind": "snapshot", "projection": projection}));
+        }
+        fn opens(items: &[Value]) -> Laptop {
+            let mut l = Laptop::new();
+            l.begins(items);
+            l
+        }
+        fn begins(&mut self, items: &[Value]) {
+            assert_eq!(self.look(THREAD), None);
+            self.shows(items);
+        }
+        fn event(&mut self, kind: &str, payload: Value) {
+            self.says("orchestration.subscribeThread", json!({"kind": "event", "event": {"type": kind, "payload": payload}}));
+        }
+        fn ask(&mut self, method: &str, url: &str, body: Value) -> u64 {
+            self.bridge.ask(self.now, &Ask { method: method.into(), url: url.into(), body: body.to_string(), watch: false })
+        }
+        fn look(&mut self, url: &str) -> Option<Value> {
+            let ticket = self.ask("GET", url, json!({}));
+            let (status, text) = self.bridge.answer(self.now, ticket)?;
+            assert_eq!(status, 200, "{text}");
+            Some(fos_json::from_str(&text).unwrap())
+        }
+        fn news(&mut self, url: &str, seen: &Value) -> Value {
+            self.look(&format!("{url}?after={}", text(&seen["cursor"]))).unwrap()
+        }
+        fn has_an_open_terminal(history: &str) -> Laptop {
+            let mut l = Laptop::new();
+            l.opens_the_terminal();
+            l.says("terminal.attach", json!({"type": "snapshot", "snapshot": {"status": "running", "history": history}}));
+            l
+        }
+        fn opens_the_terminal(&mut self) {
+            self.ask("PUT", &format!("{TERMINAL}/open"), json!({"id": "open-123"}));
+        }
+        fn types(&mut self, name: &str, seen: &Value) -> u64 {
+            self.ask("PUT", &format!("{TERMINAL}/write"), json!({"id": name, "seen": seen["cursor"], "text": "ls"}))
+        }
+        fn runs_what_was_typed(&mut self) -> bool {
+            self.hears_what_we_ask().iter().any(|f| f["tag"] == "terminal.write")
+        }
+    }
+
+    fn thread(id: &str) -> Value {
+        json!({"id": id, "projectId": "shop", "title": id, "status": "idle", "createdAt": "2026-12-27T09:00:00.000Z"})
+    }
+    fn thread_that(says: Value) -> Value {
+        let mut t = thread("one");
+        says.as_object().unwrap().iter().for_each(|(k, v)| t[k.as_str()] = v.clone());
+        t
+    }
+    fn item(id: &str, kind: &str, ordinal: u64) -> Value {
+        json!({"id": id, "type": kind, "text": id, "createdBy": "user", "ordinal": ordinal, "runId": RUN, "status": "completed"})
+    }
+    fn answer(id: &str, ordinal: u64) -> Value {
+        item(id, "assistant_message", ordinal)
+    }
+    fn texts(v: &Value) -> Vec<&str> {
+        v["items"].as_array().unwrap().iter().map(|i| text(&i["text"])).collect()
+    }
+
+    #[test]
+    fn a_conversation_in_another_order_comes_whole() {
+        let (a, b) = (answer("a", 1_000_001), answer("b", 1_000_002));
+        let mut l = Laptop::opens(&[a.clone(), b.clone()]);
+        let seen = l.look(THREAD).unwrap();
+        l.shows(&[b, a]);
+        let news = l.news(THREAD, &seen);
+        assert_eq!((&news["all"], texts(&news)), (&json!(true), ["b", "a"].into()));
+    }
+
+    #[test]
+    fn what_moves_is_gone_from_there_and_comes_anew() {
+        let mut l = Laptop::opens(&[answer("a", 1_000_001), answer("b", 1_000_002)]);
+        let seen = l.look(THREAD).unwrap();
+        l.event("turn-item.updated", answer("a", 1_000_003));
+        let news = l.news(THREAD, &seen);
+        let (a, b) = (&seen["items"][0]["id"], &seen["items"][1]["id"]);
+        assert_eq!((&news["all"], &news["gone"]), (&json!(false), &json!([a])));
+        assert_eq!((texts(&news), &news["items"][0]["after"]), (["a"].into(), b));
+    }
+
+    #[test]
+    fn only_what_began_a_turn_can_be_taken_back_and_with_files_only_in_a_folder_of_its_own() {
+        let messages = [item("first", "user_message", 1_000_001), item("during it", "user_message", 1_000_002)];
+        for (folder, back) in [(Value::Null, "talk"), (json!("/copy"), "files")] {
+            let mut l = Laptop::with(&["laptop"], thread_that(json!({"worktreePath": folder})));
+            l.begins(&messages);
+            let items = l.look(THREAD).unwrap()["items"].clone();
+            assert_eq!((&items[0]["back"], &items[1]["back"]), (&json!(back), &Value::Null));
+        }
+    }
+
+    #[test]
+    fn a_first_list_waits_for_every_computer_that_may_still_come() {
+        let mut l = Laptop::with(&["laptop", "desk"], thread("one"));
+        let ticket = l.ask("GET", "t3://threads", json!({}));
+        assert_eq!(l.bridge.answer(0, ticket), None);
+        l.bridge.down(1, "it's off");
+        assert_eq!(l.bridge.answer(0, ticket).unwrap().0, 200);
+        let mut l = Laptop::with(&["laptop", "desk"], thread("one"));
+        let ticket = l.ask("GET", "t3://threads", json!({}));
+        assert_eq!(l.bridge.answer(LONGEST_WATCH_MS, ticket).unwrap().0, 200, "it can't wait forever");
+    }
+
+    #[test]
+    fn models_get_their_names_once_the_server_told_them() {
+        let mut l = Laptop::with(&["laptop"], thread_that(json!({"modelSelection": {"instanceId": "claude", "model": "large-5"}})));
+        let seen = l.look("t3://threads").unwrap();
+        assert_eq!(seen["threads"][0]["with"], "large-5");
+        l.answers("server.getConfig", json!({"providers": [{"instanceId": "claude", "enabled": true, "status": "ready", "models": [{"slug": "large-5", "name": "Large"}]}]}));
+        assert_eq!(l.news("t3://threads", &seen)["threads"][0]["with"], "Large");
+    }
+
+    #[test]
+    fn every_agent_that_works_is_told_even_if_there_is_no_room_for_its_models() {
+        let mut l = Laptop::new();
+        let models: Vec<Value> = (0..300).map(|n| json!({"slug": format!("model-{n}"), "name": "long name ".repeat(8)})).collect();
+        let agent = |name: usize, status: &str| json!({"instanceId": format!("agent-{name}"), "enabled": true, "status": status, "models": models});
+        let all: Vec<Value> = (0..10).map(|n| agent(n, if n % 2 == 0 { "ready" } else { "warning" })).chain([agent(10, "error")]).collect();
+        l.answers("server.getConfig", json!({"providers": all}));
+        let told = l.look("t3://agents").unwrap();
+        let agents = told["agents"].as_array().unwrap();
+        assert!(agents.len() == 10 && agents.iter().all(|a| a["models"].as_array().unwrap().len() == 10), "{told}");
+        assert!(told.to_string().len() < 26 << 10);
+    }
+
+    #[test]
+    fn the_list_has_no_subagent_unless_it_asks_and_only_an_end_that_nobody_saw_is_news() {
+        let listed = |says: Value| Laptop::with(&["laptop"], thread_that(says)).look("t3://threads").unwrap()["threads"][0].clone();
+        let asks = json!({"id": "request", "kind": "command"});
+        let subagent = json!({"relationshipToParent": "subagent"});
+        assert_eq!(listed(json!({"lineage": subagent})), Value::Null);
+        assert_eq!(listed(json!({"lineage": subagent, "pendingRuntimeRequest": asks}))["state"], "asks");
+        let (before, after) = ("2026-12-27T10:00:00.000Z", "2026-12-27T11:00:00.000Z");
+        let ended = |seen: &str| listed(json!({"status": "completed", "latestRunCompletedAt": "2026-12-27T10:30:00.000Z", "lastVisitedAt": seen}))["unread"].clone();
+        assert_eq!((ended(before), ended(after)), (json!(true), Value::Null));
+    }
+
+    #[test]
+    fn a_command_that_nobody_let_run_was_refused_and_did_not_fail() {
+        let command = |id: &str, code: Value| json!({"id": id, "type": "command_execution", "input": "ls", "ordinal": 1_000_001, "status": "failed", "exitCode": code});
+        let mut l = Laptop::opens(&[command("a", Value::Null), command("b", json!(1)), command("c", json!(-1))]);
+        let items = l.look(THREAD).unwrap()["items"].clone();
+        assert_eq!([0, 1, 2].map(|n| text(&items[n]["state"]).to_string()), ["refused", "failed", "stopped"]);
+    }
+
+    #[test]
+    fn whoever_missed_more_than_is_remembered_gets_all_of_it() {
+        let mut l = Laptop::new();
+        let first = l.look("t3://threads").unwrap();
+        for round in 0..4 {
+            let other: Vec<Value> = (0..MOST_THREADS_LISTED).map(|n| thread(&format!("{round}-{n}"))).collect();
+            l.lists(&other);
+            l.look("t3://threads").unwrap();
+        }
+        let news = l.news("t3://threads", &first);
+        assert_eq!((&news["all"], news["threads"].as_array().unwrap().len()), (&json!(true), MOST_THREADS_LISTED));
+
+        let items: Vec<Value> = (0..501).map(|n| answer(&n.to_string(), 1_000_000 + n)).collect();
+        let mut l = Laptop::opens(&items);
+        let seen = l.look(THREAD).unwrap();
+        l.event("run.updated", json!({"id": RUN, "ordinal": 1, "status": "rolled_back"}));
+        let news = l.news(THREAD, &seen);
+        assert_eq!((&news["all"], &news["items"]), (&json!(true), &json!([])));
+    }
+
+    #[test]
+    fn what_was_typed_and_has_no_answer_yet_is_never_forgotten() {
+        let mut l = Laptop::has_an_open_terminal("$ ");
+        let seen = l.look(TERMINAL).unwrap();
+        l.types("type-first", &seen);
+        assert!(l.runs_what_was_typed());
+        for n in 0..600 {
+            l.types(&format!("type-{n:04}"), &seen);
+            l.answers("terminal.write", Value::Null);
+        }
+        l.types("type-first", &seen);
+        assert!(!l.runs_what_was_typed(), "the same would run twice");
+        l.types("type-0000", &seen);
+        assert!(l.runs_what_was_typed(), "not all has to be remembered");
+    }
+
+    #[test]
+    fn what_a_program_asked_before_we_came_is_not_answered_again() {
+        let asks_what_it_runs_in = "\u{1b}[c";
+        let mut l = Laptop::has_an_open_terminal(asks_what_it_runs_in);
+        l.says("terminal.attach", json!({"type": "output", "data": "x"}));
+        assert!(!l.runs_what_was_typed());
+        l.says("terminal.attach", json!({"type": "output", "data": asks_what_it_runs_in}));
+        assert!(l.runs_what_was_typed());
+    }
+
+    #[test]
+    fn a_terminal_says_that_there_may_have_been_more() {
+        for (history, cut) in [("$ ".to_string(), false), ("x".repeat(50 << 10), true), ("x".repeat(300 << 10), true)] {
+            let mut l = Laptop::has_an_open_terminal(&history);
+            let ticket = l.ask("GET", &format!("{TERMINAL}?words=1"), json!({}));
+            assert_eq!(l.bridge.answer(0, ticket), None);
+            let (_, told) = l.bridge.answer(1000, ticket).unwrap();
+            assert_eq!(fos_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{}", history.len());
+        }
+    }
+
+    #[test]
+    fn only_the_end_is_read_of_a_lot_that_a_program_prints_at_once() {
+        for (printed, cut) in [(200 << 10, false), (300 << 10, true)] {
+            let mut l = Laptop::has_an_open_terminal("$ ");
+            l.says("terminal.attach", json!({"type": "output", "data": "x".repeat(printed)}));
+            let ticket = l.ask("GET", &format!("{TERMINAL}?words=1"), json!({}));
+            assert_eq!(l.bridge.answer(0, ticket), None);
+            let (_, told) = l.bridge.answer(1000, ticket).unwrap();
+            assert_eq!(fos_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{printed}");
+        }
+    }
+
+    #[test]
+    fn a_terminal_that_was_closed_can_be_opened_again() {
+        let mut l = Laptop::has_an_open_terminal("$ ");
+        l.says("terminal.attach", json!({"type": "closed"}));
+        l.hears_what_we_ask();
+        l.opens_the_terminal();
+        assert!(l.hears_what_we_ask().iter().any(|f| f["tag"] == "terminal.attach"));
+    }
+
+    #[test]
+    fn who_knows_threads_does_not_wait_for_someone_to_pair() {
+        let ask = |url: &str| Ask { method: "GET".into(), url: url.into(), watch: true, ..Default::default() };
+        assert!(ask("t3://threads").can_wait() && ask("t3://threads").unpaired().0 == 204);
+        let has_to_hear_that_they_are_gone = ask("t3://threads?after=word.1");
+        assert!(!has_to_hear_that_they_are_gone.can_wait() && has_to_hear_that_they_are_gone.unpaired().0 == 424);
+    }
 }

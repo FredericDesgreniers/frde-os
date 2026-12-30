@@ -1,24 +1,21 @@
-//! Whether a passkey signed something. Only the owner of the key can do that, and nothing here is
-//! secret. The curve and the hash come from RustCrypto.
 use p256::{
     ecdsa::{signature::Verifier, Signature, VerifyingKey},
     pkcs8::DecodePublicKey,
 };
 use sha2::{Digest, Sha256};
 
-/// SHA-256.
 pub fn hash(of: &[u8]) -> [u8; 32] {
     Sha256::digest(of).into()
 }
 
-/// Whether this key, as browsers give it, belongs to a passkey that `signed` knows.
-pub fn is_key(key: &[u8]) -> bool {
-    VerifyingKey::from_public_key_der(key).is_ok()
+pub fn is_key(from_browser: &[u8]) -> bool {
+    VerifyingKey::from_public_key_der(from_browser).is_ok()
 }
 
-/// Whether the owner of `key` signed `what`. Only ES256, which every passkey knows.
-pub fn signed(key: &[u8], what: &[u8], signature: &[u8]) -> bool {
-    match (VerifyingKey::from_public_key_der(key), Signature::from_der(signature)) {
+// WHY: this knows only ES256, because every passkey does. How long it takes may depend on what it's given, since
+// nothing here is secret.
+pub fn signed(by_owner_of: &[u8], what: &[u8], signature: &[u8]) -> bool {
+    match (VerifyingKey::from_public_key_der(by_owner_of), Signature::from_der(signature)) {
         (Ok(key), Ok(signature)) => key.verify(what, &signature).is_ok(),
         _ => false,
     }
@@ -53,15 +50,18 @@ mod tests {
             assert!(!signed(&public, b"yes", &bad), "changed at {i}");
             assert!(!signed(&public, b"yes", &der.as_bytes()[..i]), "cut at {i}");
         }
-        // A signature of zeros was once good for every key in some libraries.
-        assert!(!signed(&public, b"yes", &[0x30, 6, 2, 1, 0, 2, 1, 0]));
         for i in 0..public.len() {
             assert!(!is_key(&public[..i]) && !signed(&public[..i], b"yes", der.as_bytes()));
         }
-        // Any point, also one that isn't on the curve.
-        let mut off = public.clone();
-        *off.last_mut().unwrap() ^= 1;
-        assert!(!is_key(&off));
+        let mut not_on_the_curve = public.clone();
+        *not_on_the_curve.last_mut().unwrap() ^= 1;
+        assert!(!is_key(&not_on_the_curve));
+    }
+
+    #[test]
+    fn a_signature_of_zeros_is_not_good_for_every_key() {
+        let (_, public) = pair(1);
+        assert!(!signed(&public, b"yes", &[0x30, 6, 2, 1, 0, 2, 1, 0]));
     }
 
     #[test]

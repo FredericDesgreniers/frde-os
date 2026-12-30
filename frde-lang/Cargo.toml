@@ -11,12 +11,13 @@ path = "src/main.rs"
 frde-base = { path = "layers/base" }
 frde-ir = { path = "layers/ir" }
 frde-fast = { path = "layers/fast" }
+frde-code = { path = "layers/code" }
 frde-form = { path = "layers/form" }
 frde-lives = { path = "layers/lives" }
 
 [features]
 # Every step of the optimiser is looked over, for whoever changes it.
-sound = ["frde-fast/sound"]
+sound = ["frde-fast/sound", "frde-code/sound"]
 # Programs look for themselves whether what was shown to be so is so.
 doubt = ["frde-fast/doubt"]
 

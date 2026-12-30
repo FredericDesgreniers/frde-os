@@ -12,9 +12,9 @@ fn door(g: Gid) -> Func {
     let mut all = vec![];
     let mut put = |f: &mut Func, op, t| { let v = f.add(op, t); all.push(v); v };
     let args = [(0, T::I64), (8, T::I32), (16, T::I64), (24, T::I64)].map(|(o, t)| put(&mut f, Op::Load(at, o), t)).to_vec();
-    f.calls.push(Call { to: Callee::Global(g), args, rets: (T::I64, SECOND), abi: Abi::Own, never: false, does: Does::ALL, at: frde_base::Span(0) });
+    f.calls.push(Call { to: Callee::Global(g), args, rets: (T::I64, SECOND), abi: Abi::Own, never_returns: false, effect: EffectOnMemory::ALL, at: frde_base::Span(0) });
     let c = put(&mut f, Op::Call(0), T::I64);
-    let d = put(&mut f, Op::Second(c), SECOND);
+    let d = put(&mut f, Op::SecondResult(c), SECOND);
     put(&mut f, Op::Store(at, 32, c), T::No);
     put(&mut f, Op::Store(at, 40, d), T::No);
     // Its own place on the stack is the same each time, if everyone gives back what they took.
@@ -60,12 +60,12 @@ fn run() {
                     let f = all[k as usize];
                     let (r, areas) = try_out(all, f, args, same);
                     let said = match r {
-                        Err(Stop::Long) => continue,
-                        Err(Stop::Wrong(why)) => panic!("seed {seed}: the test itself made something wrong: {why}\n{f}"),
-                        Err(Stop::Check) => "stops - -".into(),
+                        Err(Stop::TooManySteps) => continue,
+                        Err(Stop::MadeWrong(why)) => panic!("seed {seed}: the test itself made something wrong: {why}\n{f}"),
+                        Err(Stop::FailedCheck) => "stops - -".into(),
                         Ok(r) => format!("{} {} {}", r[0], cut(r[1], SECOND), hex(&areas)),
                     };
-                    writeln!(says, "{seed} {} {} {} {} {} {said}", start + k * 2 + 1, args[0], cut(args[1], T::I32), same as u8, hex(&before(args[0]))).unwrap();
+                    writeln!(says, "{seed} {} {} {} {} {} {said}", start + k * 2 + 1, args[0], cut(args[1], T::I32), same as u8, hex(&start_of_areas(args[0]))).unwrap();
                 }
             }
         }

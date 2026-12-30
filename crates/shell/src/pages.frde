@@ -7,7 +7,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Effect, EffectKind, EffectState, Live, Permission, State, Tour, View, FILES, FILES_LISTED, HELP, HISTORY};
+use fos_harness::{Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, FILES_LISTED, HELP, HISTORY};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -29,11 +29,11 @@ pub fn card(title: &str, children: Vec<Node>) -> Node {
 pub fn boxed(f: Frame) -> Node {
     Node::Frame(Box::new(f))
 }
-fn icon(name: &str, size: i32, color: &str) -> Node {
+pub fn icon(name: &str, size: i32, color: &str) -> Node {
     Node::Icon(Icon { name: name.into(), size, color: color.into(), ..Default::default() })
 }
 /// As wide as there is room for.
-fn wide() -> Place {
+pub fn wide() -> Place {
     Place { width: Some(Size::Share(1)), ..Default::default() }
 }
 fn line() -> Node {
@@ -165,12 +165,20 @@ fn heading(text: &str) -> Node {
     Node::Heading { text: text.into() }
 }
 
-/// What a new machine suggests to make: a title, what it is, how to ask for it, and its icon.
-const IDEAS: [(&str, &str, &str, &str, usize); 3] = [
-    ("Grocery list", "Tick things off as you shop.", "Make a grocery list I can tick off, with milk, eggs and bread", "shopping-cart", 5),
-    ("Habits", "Small things to do every day.", "Make a habit tracker I can tick off, with reading and a walk", "circle-check", 2),
-    ("Your day", "A plan, and a timer to focus.", "Plan my day", "calendar", 0),
-];
+const DRAWN: [(&str, usize); 3] = [("gamepad-2", 2), ("cat", 5), ("map", 0)];
+
+pub fn ideas(columns: i32) -> Node {
+    grid(columns, IDEAS.into_iter().zip(DRAWN).map(|(idea, (icon, color))| tile(face(icon, color, 48), idea.title, idea.about, json!({"suggest": idea.asks}))).collect())
+}
+
+pub fn ideas_upright() -> Node {
+    let one = |(idea, (icon, color)): (Idea, (&str, usize))| boxed(Frame { action: json!({"suggest": idea.asks}), ..panel(Flow::Column, 16, vec![face(icon, color, 40), named(idea.title, idea.about)]) });
+    grid(IDEAS.len() as i32, IDEAS.into_iter().zip(DRAWN).map(one).collect())
+}
+
+pub fn tiles(width: i32) -> i32 {
+    ((width + 16) / (2 * APP + 32)).max(1)
+}
 
 fn files(live: &Live, roomy: bool) -> Vec<Node> {
     let all = Data::files(live);
@@ -241,7 +249,7 @@ fn asks(light: bool, roomy: bool) -> Node {
 fn help(light: bool, roomy: bool) -> Vec<Node> {
     vec![
         heading("Help"),
-        text("Ask for anything in your own words, such as one of these.", Tone::Muted),
+        text("Ask in your own words, such as one of these.", Tone::Muted),
         asks(light, roomy),
         heading("Getting around"),
         rows([
@@ -351,8 +359,8 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
         }
         Page::Home | Page::View(_) => {
             let new = s.views.is_empty();
-            let tiles = ((width + 16) / (2 * APP + 32)).max(1);
-            children.push(heading(if new { "What should we make first?" } else { "Home" }));
+            let tiles = tiles(width);
+            children.push(heading(if new { "What should we do first?" } else { "Home" }));
             for (id, e) in &s.effects {
                 if e.state != EffectState::Unknown {
                     continue;
@@ -392,13 +400,9 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
                 let one = |(name, view): (&String, &alloc::rc::Rc<View>)| app(face(sign(name, view.is_app()), color_of(name), 56), name, json!({"do": "view.open", "name": name}));
                 children.push(grid(2 * tiles, s.views.iter().map(one).collect()));
             }
-            let mut first: Vec<Node> = demo.and_then(|d| d.tile(s)).into_iter().collect();
-            if new || s.tour == Some(Tour::Ask) {
-                let idea = |(title, what, ask, icon, color): (&str, &str, &str, &str, usize)| tile(face(icon, color, 48), title, what, json!({"suggest": ask}));
-                first.extend(IDEAS.map(idea));
-            }
-            if !first.is_empty() {
-                children.push(grid(tiles, first));
+            children.extend(demo.and_then(|d| d.tile(s)).map(|one| grid(tiles, vec![one])));
+            if new {
+                children.push(ideas(tiles));
             }
             if !s.timers.is_empty() {
                 children.extend([heading("Timers"), timers(live, tiles)]);
@@ -435,7 +439,7 @@ mod tests {
 
     #[test]
     fn every_sign_is_an_icon() {
-        for icon in SIGNS.iter().map(|s| s.1).chain(IDEAS.iter().map(|i| i.3)).chain(ASKS.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user", "lock"]) {
+        for icon in SIGNS.iter().map(|s| s.1).chain(DRAWN.iter().map(|i| i.0)).chain(ASKS.iter().map(|a| a.1)).chain(["refresh-cw", "sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user", "lock"]) {
             assert!(fos_ui::icon_names().any(|n| n == icon), "{icon}");
         }
     }

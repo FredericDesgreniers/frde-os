@@ -1,0 +1,9 @@
+//! Asks the system that this runs on: Linux, or our own for a program in a space of its own.
+
+/// # Safety
+/// As for whatever is asked.
+pub unsafe fn ask(what: usize, with: [usize; 6]) -> usize {
+    let [a, b, c, d, e, f] = with.map(|n| n as u64);
+    // SAFETY: whoever calls this knows what it does.
+    unsafe { core::arch::x86_syscall(what as u64, a, b, c, d, e, f) as usize }
+}

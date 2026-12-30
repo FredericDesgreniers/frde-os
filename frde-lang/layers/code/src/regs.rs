@@ -1,5 +1,7 @@
 //! Decides where every value is while the program runs: in which register, or on the stack.
-use crate::{asm::*, ir::*, util::*};
+use crate::asm::*;
+use frde_base::*;
+use frde_ir::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Loc {
@@ -83,14 +85,14 @@ const fn m(r: R) -> u32 {
 }
 pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
     let t = f.t(v);
-    if let Op::Bin(_, _, y) | Op::Over(_, _, _, y, _) = f.op(v) {
+    if let Op::Bin(_, _, y) | Op::CheckedBin(_, _, _, y, _) = f.op(v) {
         if fold[y as usize] && carry(f, v).is_some() {
             // All of the comparison is done before anything is written.
             return Rule { takes: 0, late: 0, after: false };
         }
         if fold[y as usize] {
             // The first one is moved to where the result goes, and only then the second one is read from memory.
-            return Rule { takes: 0, late: 2, after: matches!(f.op(v), Op::Over(Bin::Mul, ..)) };
+            return Rule { takes: 0, late: 2, after: matches!(f.op(v), Op::CheckedBin(Bin::Mul, ..)) };
         }
     }
     let all = |takes| Rule { takes, late: !0, after: true };
@@ -98,10 +100,10 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
         Op::Call(c) => Rule { takes: if f.calls[c as usize].abi == Abi::Efi { FREE_EFI } else { FREE }, late: 0, after: true },
         Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, ..) if !t.is_float() => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
         Op::Bin(Bin::HighS | Bin::HighU, ..) => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
-        Op::Over(Bin::Mul, false, a, ..) | Op::Spills(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
-        Op::Over(Bin::Mul, ..) | Op::Spills(..) => Rule { takes: 0, late: !0, after: true },
+        Op::CheckedBin(Bin::Mul, false, a, ..) | Op::Overflows(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
+        Op::CheckedBin(Bin::Mul, ..) | Op::Overflows(..) => Rule { takes: 0, late: !0, after: true },
         Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) if f.as_int(n).is_none() => Rule { takes: m(RCX), late: 0, after: false },
-        Op::Copy(_, _, n) if n > INLINE_COPY => Rule { takes: m(RDI) | m(RSI) | m(RCX), late: 0, after: false },
+        Op::CopyApartOrSame(_, _, n) if n > INLINE_COPY => Rule { takes: m(RDI) | m(RSI) | m(RCX), late: 0, after: false },
         Op::Atomic(At::Cas, ..) => all(m(RAX)),
         Op::Atomic(..) => all(0),
         // It's asked before anything is written, and either one can be where the result goes.
@@ -111,8 +113,11 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
             X86::Rdmsr | X86::Wrmsr => m(RAX) | m(RDX) | m(RCX),
             X86::Cpuid => m(RAX) | m(RBX) | m(RCX) | m(RDX),
             X86::Fs => m(RAX),
-            X86::Same64 => m(X + 13),
+            X86::Are64Same => m(X + 13),
             X86::Syscall | X86::Clone => m(RAX) | m(RDI) | m(RSI) | m(RDX) | m(10) | m(8) | m(9) | m(RCX) | m(11),
+            // Someone else goes on, who only gives back what every function has to.
+            X86::Switch => FREE,
+            X86::Outer => m(RDI) | m(RSI) | m(RDX) | m(RCX),
             X86::RepMovs => m(RDI) | m(RSI) | m(RCX),
             X86::RepStos => m(RDI) | m(RAX) | m(RCX),
             _ => 0,
@@ -125,7 +130,7 @@ pub const INLINE_COPY: u32 = 192;
 fn done(f: &Func, r: Rule, v: V, at: u32) -> u32 {
     match f.op(v) {
         // Together with the first one, by the call right before it.
-        Op::Second(_) => at,
+        Op::SecondResult(_) => at,
         _ if r.after => at + 2,
         _ => at + 1,
     }
@@ -194,7 +199,7 @@ pub fn direct(f: &Func, fold: &[bool], v: V) -> Option<(V, i32)> {
 /// Everything that an instruction reads from a register or from the stack.
 pub fn reads(f: &Func, fold: &[bool], v: V, to: &mut dyn FnMut(V, usize)) {
     // The call itself puts it where it belongs.
-    if let Op::Second(_) = f.op(v) {
+    if let Op::SecondResult(_) = f.op(v) {
         return;
     }
     let mut n = 0;
@@ -204,7 +209,7 @@ pub fn reads(f: &Func, fold: &[bool], v: V, to: &mut dyn FnMut(V, usize)) {
     });
 }
 fn read(f: &Func, fold: &[bool], u: V, n: usize, to: &mut dyn FnMut(V, usize)) {
-    if f.op(u).floats() {
+    if f.op(u).has_no_block() {
         return;
     }
     if fold[u as usize] {
@@ -221,10 +226,10 @@ pub fn end_reads(f: &Func, fold: &[bool], e: &End, to: &mut dyn FnMut(V)) {
 pub fn carry(f: &Func, v: V) -> Option<(V, V)> {
     let (sure, x, y) = match f.op(v) {
         Op::Bin(Bin::Add | Bin::Sub, x, y) => (true, x, y),
-        Op::Over(Bin::Add | Bin::Sub, _, x, y, _) => (false, x, y),
+        Op::CheckedBin(Bin::Add | Bin::Sub, _, x, y, _) => (false, x, y),
         _ => return None,
     };
-    let Op::Conv(Conv::Zero, c) = f.op(y) else { return None };
+    let Op::Conv(Conv::ZeroExtend, c) = f.op(y) else { return None };
     let Op::Cmp(k, a, b) = f.op(c) else { return None };
     let can = match k {
         Cc::LtU | Cc::GtU => true,
@@ -233,7 +238,7 @@ pub fn carry(f: &Func, v: V) -> Option<(V, V)> {
         Cc::Ne => sure && f.as_int(b) == Some(0),
         _ => false,
     };
-    (can && f.t(v).size() >= 4 && !f.t(v).is_float() && !f.t(a).is_float() && !f.op(x).floats()).then_some((y, c))
+    (can && f.t(v).size() >= 4 && !f.t(v).is_float() && !f.t(a).is_float() && !f.op(x).has_no_block()).then_some((y, c))
 }
 /// What can be part of the instruction that uses it.
 fn folds(f: &Func, order: &[B]) -> Vec<bool> {
@@ -263,17 +268,17 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
         for i in &x.all {
             f.uses(*i, &mut |u| used[u as usize] += 1);
             match f.op(*i) {
-                Op::Load(p, _) | Op::Store(p, ..) | Op::Look(p) | Op::Put(p, _) | Op::Atomic(_, p, ..) => good[p as usize] += 1,
-                Op::Copy(p, q, n) if n <= INLINE_COPY => {
+                Op::Load(p, _) | Op::Store(p, ..) | Op::VolatileLoad(p) | Op::VolatileStore(p, _) | Op::Atomic(_, p, ..) => good[p as usize] += 1,
+                Op::CopyApartOrSame(p, q, n) if n <= INLINE_COPY => {
                     good[p as usize] += 1;
                     good[q as usize] += 1;
                 }
-                Op::Check(c, ..) | Op::Select(c, ..) => {
+                Op::StopIf(c, ..) | Op::Select(c, ..) => {
                     good[c as usize] += 1;
                     bits[c as usize] = true;
                 }
                 Op::Cmp(Cc::Eq | Cc::Ne, x, y) if f.as_int(y) == Some(0) && !carried[*i as usize] => bits[x as usize] = true,
-                Op::Conv(Conv::Zero, c) if carries[*i as usize] => good[c as usize] += 1,
+                Op::Conv(Conv::ZeroExtend, c) if carries[*i as usize] => good[c as usize] += 1,
                 _ => {}
             }
             if let Some((z, _)) = carry(f, *i) {
@@ -291,7 +296,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
         for i in &f.blocks[*b as usize].all {
             let v = *i as usize;
             if let Op::Bin(Bin::And, x, _) = f.op(*i) {
-                if used[v] == 1 && bits[v] && !f.op(x).floats() {
+                if used[v] == 1 && bits[v] && !f.op(x).has_no_block() {
                     fold[v] = true;
                     continue;
                 }
@@ -301,7 +306,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
             }
             match f.op(*i) {
                 Op::Cmp(..) => fold[v] = used[v] <= 2,
-                Op::Conv(Conv::Zero, c) if carries[v] => fold[v] = used[v] == 1 && fold[c as usize],
+                Op::Conv(Conv::ZeroExtend, c) if carries[v] => fold[v] = used[v] == 1 && fold[c as usize],
                 Op::Bin(Bin::Add, _, x) if used[v] <= 4 && f.t(*i) == T::I64 => {
                     fold[v] = f.as_int(x).is_none();
                 }
@@ -319,7 +324,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
         }
     }
     for v in 0..n {
-        if inside[v] > 0 && inside[v] == used[v] && !f.op(v as V).floats() {
+        if inside[v] > 0 && inside[v] == used[v] && !f.op(v as V).has_no_block() {
             if let Op::Bin(Bin::Shl, _, n) = f.op(v as V) {
                 fold[v] = f.as_int(n).is_some_and(|n| (1..4).contains(&n)) && f.t(v as V) == T::I64;
             }
@@ -348,25 +353,25 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
             let mut asks = NONE;
             match i.map(|i| (i, f.op(i))) {
                 Some((i, _)) if fold[i as usize] => {}
-                Some((i, op @ (Op::Bin(b, x, y) | Op::Over(b, _, x, y, _)))) => {
+                Some((i, op @ (Op::Bin(b, x, y) | Op::CheckedBin(b, _, x, y, _)))) => {
                     let (t, turns) = (f.t(i), matches!(b, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor));
-                    let signed = matches!(op, Op::Over(_, true, ..));
+                    let signed = matches!(op, Op::CheckedBin(_, true, ..));
                     let can = match op {
-                        Op::Over(Bin::Mul, ..) => signed && t.size() >= 4,
-                        _ => t.is_float() && t != T::Four && matches!(b, Bin::Add | Bin::Sub | Bin::Mul | Bin::DivS | Bin::DivU | Bin::Min | Bin::Max) || !t.is_float() && t.size() >= 4 && (turns || b == Bin::Sub),
+                        Op::CheckedBin(Bin::Mul, ..) => signed && t.size() >= 4,
+                        _ => t.is_float() && t != T::FourTimes32 && matches!(b, Bin::Add | Bin::Sub | Bin::Mul | Bin::DivS | Bin::DivU | Bin::MinOrSecond | Bin::MaxOrSecond) || !t.is_float() && t.size() >= 4 && (turns || b == Bin::Sub),
                     };
-                    if can && there(f, y) && !f.op(x).floats() {
+                    if can && there(f, y) && !f.op(x).has_no_block() {
                         fold[y as usize] = true;
-                    } else if can && turns && there(f, x) && !f.op(y).floats() && !fold[y as usize] {
+                    } else if can && turns && there(f, x) && !f.op(y).has_no_block() && !fold[y as usize] {
                         fold[x as usize] = true;
-                        if let Op::Bin(_, x, y) | Op::Over(_, _, x, y, _) = &mut f.all[i as usize].op {
+                        if let Op::Bin(_, x, y) | Op::CheckedBin(_, _, x, y, _) = &mut f.all[i as usize].op {
                             std::mem::swap(x, y);
                         }
                     }
                 }
-                Some((i, Op::Conv(Conv::Zero | Conv::Sign | Conv::Cut, x))) if !f.t(i).is_float() && !f.t(x).is_float() && there(f, x) => fold[x as usize] = true,
-                Some((i, Op::Cmp(..) | Op::Bound(..))) => asks = i,
-                Some((_, Op::Check(c, ..) | Op::Select(c, ..))) if fold[c as usize] && used[c as usize] == 1 => asks = c,
+                Some((i, Op::Conv(Conv::ZeroExtend | Conv::SignExtend | Conv::Cut, x))) if !f.t(i).is_float() && !f.t(x).is_float() && there(f, x) => fold[x as usize] = true,
+                Some((i, Op::Cmp(..) | Op::StopUnlessLess(..))) => asks = i,
+                Some((_, Op::StopIf(c, ..) | Op::Select(c, ..))) if fold[c as usize] && used[c as usize] == 1 => asks = c,
                 Some((_, Op::Store(p, o, b))) => {
                     // Changed right where it is.
                     if let (Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor, x, y), 1, false) = (f.op(b), used[b as usize], f.t(b).is_float()) {
@@ -393,10 +398,10 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
                 _ => {}
             }
             if asks != NONE {
-                if let Op::Cmp(_, x, y) | Op::Bound(x, y, _) = f.op(asks) {
+                if let Op::Cmp(_, x, y) | Op::StopUnlessLess(x, y, _) = f.op(asks) {
                     // Of two fractions, only the one that the instruction names last.
                     let (first, last) = if !f.t(x).is_float() { (true, true) } else if matches!(f.op(asks), Op::Cmp(Cc::LtS | Cc::LtU | Cc::LeS | Cc::LeU, ..)) { (true, false) } else { (false, true) };
-                    if last && there(f, y) && !(f.op(x).floats() && f.t(x).is_float()) {
+                    if last && there(f, y) && !(f.op(x).has_no_block() && f.t(x).is_float()) {
                         fold[y as usize] = true;
                     } else if first && there(f, x) {
                         fold[x as usize] = true;
@@ -405,7 +410,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
             }
             if let Some(i) = i {
                 match f.op(i) {
-                    Op::Store(..) | Op::Put(..) | Op::Copy(..) | Op::Move(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::Done(_) | Op::Look(_) => now += 1,
+                    Op::Store(..) | Op::VolatileStore(..) | Op::CopyApartOrSame(..) | Op::CopyOverlapping(..) | Op::Fill(..) | Op::Atomic(..) | Op::Fence | Op::Call(_) | Op::Special(..) | Op::SlotDone(_) | Op::VolatileLoad(_) => now += 1,
                     _ => read[i as usize] = now,
                 }
             }
@@ -414,7 +419,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
 }
 
 type Ranges = Vec<(u32, u32)>;
-fn overlap(a: &Ranges, b: &Ranges) -> bool {
+fn overlap(a: &[(u32, u32)], b: &[(u32, u32)]) -> bool {
     let (mut i, mut j) = (0, 0);
     if a.len() * 8 < b.len() {
         return a.iter().any(|r| hits(b, *r));
@@ -433,34 +438,84 @@ fn overlap(a: &Ranges, b: &Ranges) -> bool {
     }
     false
 }
-fn hits(all: &Ranges, r: (u32, u32)) -> bool {
+fn hits(all: &[(u32, u32)], r: (u32, u32)) -> bool {
     let i = all.partition_point(|x| x.1 <= r.0);
     i < all.len() && all[i].0 < r.1
 }
-fn join(a: &mut Ranges, b: &Ranges) {
+/// Only what comes after the first of the shorter one moves: a value of a long function can have thousands.
+fn join(a: &mut Ranges, b: &[(u32, u32)]) {
+    let short;
+    let b = if a.len() < b.len() {
+        short = std::mem::replace(a, b.to_vec());
+        &short
+    } else {
+        b
+    };
     if b.is_empty() {
         return;
     }
-    if a.last().is_none_or(|l| l.1 <= b[0].0) {
-        a.extend_from_slice(b);
-        return;
-    }
-    if b.len() == 1 {
-        let i = a.partition_point(|x| x.1 <= b[0].0);
-        a.insert(i, b[0]);
-        return;
-    }
-    let old = std::mem::take(a);
-    a.reserve(old.len() + b.len());
+    let old = a.split_off(a.partition_point(|x| x.1 <= b[0].0));
     let (mut i, mut j) = (0, 0);
-    while i < old.len() || j < b.len() {
-        if j == b.len() || i < old.len() && old[i].0 < b[j].0 {
+    while i < old.len() && j < b.len() {
+        if old[i].0 < b[j].0 {
             a.push(old[i]);
             i += 1;
         } else {
             a.push(b[j]);
             j += 1;
         }
+    }
+    a.extend_from_slice(&old[i..]);
+    a.extend_from_slice(&b[j..]);
+}
+
+/// When a register, or a place on the stack, is taken. A long function is in parts, since what comes next can be anywhere
+/// and moves all that is after it. What goes from one part to others is in each of them.
+#[derive(Default)]
+struct Taken {
+    first: Ranges,
+    more: Vec<Ranges>,
+}
+const PART: u32 = 12;
+impl Taken {
+    fn part(&self, at: u32) -> &[(u32, u32)] {
+        match at >> PART {
+            0 => &self.first,
+            k => self.more.get(k as usize - 1).map_or(&[], |p| p),
+        }
+    }
+    /// Which parts these are in, until one says that it's enough.
+    fn parts<'a>(mut l: &'a [(u32, u32)], mut each: impl FnMut(u32, &'a [(u32, u32)]) -> bool) -> bool {
+        while let Some(a) = l.first() {
+            let k = a.0 >> PART;
+            let (here, rest) = l.split_at(l.partition_point(|r| r.0 >> PART == k));
+            let last = &here[here.len() - 1..];
+            if each(k << PART, here) || (k + 1..=(last[0].1 - 1) >> PART).any(|k| each(k << PART, last)) {
+                return true;
+            }
+            l = rest;
+        }
+        false
+    }
+    fn hit(&self, l: &[(u32, u32)]) -> bool {
+        Taken::parts(l, |at, l| overlap(l, self.part(at)))
+    }
+    fn put(&mut self, l: &[(u32, u32)]) {
+        Taken::parts(l, |at, l| {
+            let k = (at >> PART) as usize;
+            if k > self.more.len() {
+                self.more.resize(k, vec![]);
+            }
+            join(if k == 0 { &mut self.first } else { &mut self.more[k - 1] }, l);
+            false
+        });
+    }
+    /// The first time from `a` to `z` that it's taken.
+    fn next(&self, a: u32, z: u32) -> Option<u32> {
+        (a >> PART..=(z - 1) >> PART).find_map(|k| {
+            let l = self.part(k << PART);
+            l.get(l.partition_point(|x| x.1 <= a)).filter(|x| x.0 < z).map(|x| x.0.max(a))
+        })
     }
 }
 
@@ -512,30 +567,47 @@ fn split(f: &mut Func) {
     }
 }
 
-pub struct Bits {
-    pub words: usize,
-    pub all: Vec<u64>,
+struct Bits {
+    words: usize,
+    all: Vec<u64>,
 }
 impl Bits {
-    pub fn new(rows: usize, n: usize) -> Bits {
+    fn new(rows: usize, n: usize) -> Bits {
         let words = n.div_ceil(64);
         Bits { words, all: vec![0; rows * words] }
     }
-    pub fn set(&mut self, r: B, i: u32) {
+    fn set(&mut self, r: B, i: u32) {
         self.all[r as usize * self.words + i as usize / 64] |= 1 << (i % 64);
     }
-    pub fn clear(&mut self, r: B, i: u32) {
+    fn clear(&mut self, r: B, i: u32) {
         self.all[r as usize * self.words + i as usize / 64] &= !(1 << (i % 64));
     }
-    pub fn row(&self, r: B) -> &[u64] {
+    fn row(&self, r: B) -> &[u64] {
         &self.all[r as usize * self.words..][..self.words]
     }
-    pub fn each(&self, r: B, mut f: impl FnMut(u32)) {
+    fn each(&self, r: B, mut f: impl FnMut(u32)) {
         for (w, x) in self.row(r).iter().enumerate() {
             let mut x = *x;
             while x != 0 {
                 f(w as u32 * 64 + x.trailing_zeros());
                 x &= x - 1;
+            }
+        }
+    }
+}
+
+/// Says of each value at the start of which blocks it's needed, once for each. `uses` are the blocks that use them, and
+/// `home` is the one that makes it. A long function has too many of both to have a place for each pair.
+pub fn needed(before: &LeadingTo, mut uses: Vec<(u32, B)>, home: impl Fn(u32) -> B, mut each: impl FnMut(u32, B)) {
+    uses.sort_unstable();
+    let mut seen: Vec<u32> = vec![NONE; before.len()];
+    let mut todo = vec![];
+    for (k, b) in uses {
+        todo.push(b);
+        while let Some(b) = todo.pop() {
+            if b != home(k) && std::mem::replace(&mut seen[b as usize], k) != k {
+                each(k, b);
+                todo.extend_from_slice(&before[b as usize]);
             }
         }
     }
@@ -590,10 +662,10 @@ pub fn plan(f: &mut Func) -> Plan {
     sink(f);
     split(f);
     for v in 0..f.all.len() {
-        if let Op::Bin(Bin::Add, x, y) | Op::Over(Bin::Add, _, x, y, _) = f.all[v].op {
+        if let Op::Bin(Bin::Add, x, y) | Op::CheckedBin(Bin::Add, _, x, y, _) = f.all[v].op {
             // What `carry` looks for comes last.
-            if matches!(f.op(x), Op::Conv(Conv::Zero, c) if matches!(f.op(c), Op::Cmp(..))) && !f.op(y).floats() {
-                if let Op::Bin(_, x, y) | Op::Over(_, _, x, y, _) = &mut f.all[v].op {
+            if matches!(f.op(x), Op::Conv(Conv::ZeroExtend, c) if matches!(f.op(c), Op::Cmp(..))) && !f.op(y).has_no_block() {
+                if let Op::Bin(_, x, y) | Op::CheckedBin(_, _, x, y, _) = &mut f.all[v].op {
                     std::mem::swap(x, y);
                 }
             }
@@ -606,7 +678,7 @@ pub fn plan(f: &mut Func) -> Plan {
     }
     let p = place(f);
     // One that got no register after all would only be copied from one place on the stack to another.
-    let back: Vec<(V, V)> = (first..f.all.len()).filter(|c| matches!(p.loc[*c], Loc::S(_))).filter_map(|c| if let Op::Conv(Conv::Bits, v) = f.op(c as V) { Some((c as V, v)) } else { None }).collect();
+    let back: Vec<(V, V)> = (first..f.all.len()).filter(|c| matches!(p.loc[*c], Loc::S(_))).filter_map(|c| if let Op::Conv(Conv::SameBits, v) = f.op(c as V) { Some((c as V, v)) } else { None }).collect();
     if back.is_empty() {
         return p;
     }
@@ -631,8 +703,8 @@ pub fn plan(f: &mut Func) -> Plan {
 /// What got no register because it's needed for so long can still have one for as long as a loop takes: it
 /// becomes several values, one of them only there in the loop.
 fn part(f: &mut Func, p: &Plan) -> bool {
-    let over = Over::new(f);
-    let all = loops(f, &over);
+    let over = Dominators::new(f);
+    let all = loops_inner_first(f, &over);
     if all.is_empty() {
         return false;
     }
@@ -675,9 +747,9 @@ fn part(f: &mut Func, p: &Plan) -> bool {
                 to.extend(over.order.iter().filter(|b| !within(**b) && matches!(over.before[**b as usize][..], [q] if within(q))).map(|b| (*b, false)));
             }
             for (at, ahead) in to {
-                let c = f.add(Op::Conv(Conv::Bits, v), f.t(v));
+                let c = f.add(Op::Conv(Conv::SameBits, v), f.t(v));
                 let mut some = false;
-                let there: Vec<B> = if ahead { blocks.clone() } else { over.order.iter().copied().filter(|b| over.over(at, *b)).collect() };
+                let there: Vec<B> = if ahead { blocks.clone() } else { over.order.iter().copied().filter(|b| over.dominates(at, *b)).collect() };
                 for b in there {
                     let mut change = |u: &mut V| if *u == v { *u = c; some = true; };
                     for i in f.blocks[b as usize].all.clone() {
@@ -696,7 +768,7 @@ fn part(f: &mut Func, p: &Plan) -> bool {
     more
 }
 fn place(f: &mut Func) -> Plan {
-    let depth = depths(f);
+    let depth = loops_around_each(f);
     let order = arrange(f, &depth);
     let mut fold = folds(f, &order);
     from_memory(f, &order, &mut fold);
@@ -736,14 +808,12 @@ fn place(f: &mut Func) -> Plan {
             end_reads(f, &fold, &x.end, &mut |v| see(v, *b));
         }
     }
-    let blocks = f.blocks.len();
-    let mut live = Bits::new(blocks, names.len());
-    let mut makes = Bits::new(blocks, names.len());
+    let mut uses = vec![];
     for b in &order {
         let x = &f.blocks[*b as usize];
         let mut need = |v: V| {
-            if cross[v as usize] != NONE && home[v as usize] != *b {
-                live.set(*b, cross[v as usize]);
+            if home[v as usize] != *b {
+                uses.push((cross[v as usize], *b));
             }
         };
         for i in &x.all {
@@ -752,35 +822,20 @@ fn place(f: &mut Func) -> Plan {
             }
         }
         end_reads(f, &fold, &x.end, &mut need);
-        for v in x.params.iter().chain(&x.all) {
-            if cross[*v as usize] != NONE {
-                makes.set(*b, cross[*v as usize]);
+    }
+    // What is needed after each block: the last one that was found, and which was found before each.
+    let mut out = vec![NONE; f.blocks.len()];
+    let mut others: Vec<(u32, u32)> = vec![];
+    let before = LeadingTo::new(f, &order);
+    needed(&before, uses, |k| home[names[k as usize] as usize], |k, b| {
+        for q in &before[b as usize] {
+            let last = &mut out[*q as usize];
+            if *last == NONE || others[*last as usize].0 != k {
+                others.push((k, *last));
+                *last = others.len() as u32 - 1;
             }
         }
-    }
-    let words = live.words;
-    let mut out = Bits::new(blocks, names.len());
-    if words > 0 {
-        loop {
-            let mut more = false;
-            for b in order.iter().rev() {
-                let b = *b as usize;
-                let nexts: Vec<B> = f.blocks[b].end.targets().map(|t| t.b).collect();
-                for w in 0..words {
-                    let o = nexts.iter().fold(0, |o, t| o | live.all[*t as usize * words + w]);
-                    out.all[b * words + w] = o;
-                    let i = live.all[b * words + w] | o & !makes.all[b * words + w];
-                    if i != live.all[b * words + w] {
-                        live.all[b * words + w] = i;
-                        more = true;
-                    }
-                }
-            }
-            if !more {
-                break;
-            }
-        }
-    }
+    });
     // From the end to the start: the ranges of each value come out backwards.
     let mut ranges: Vec<Ranges> = vec![vec![]; n];
     let mut weight = vec![0f32; n];
@@ -793,11 +848,14 @@ fn place(f: &mut Func) -> Plan {
         let cost = if x.cold { 0.001 } else { 8f32.powi(depth[*b as usize].min(6) as i32) };
         // `until` says up to where a value is needed in this block, if it is.
         let mut open: Vec<V> = vec![];
-        out.each(*b, |i| {
-            let v = names[i as usize];
+        let mut next = out[*b as usize];
+        while next != NONE {
+            let (k, before) = others[next as usize];
+            let v = names[k as usize];
             until[v as usize] = e + 2;
             open.push(v);
-        });
+            next = before;
+        }
         let mut need = |v: V, to: u32, until: &mut Vec<u32>, open: &mut Vec<V>| {
             weight[v as usize] += cost;
             if until[v as usize] == 0 {
@@ -871,7 +929,7 @@ fn place(f: &mut Func) -> Plan {
         let d = if x.cold { 0 } else { depth[*b as usize] + 1 };
         if let End::Goto(t) = &x.end {
             for (p, a) in f.blocks[t.b as usize].params.iter().zip(&t.args) {
-                if !f.op(*a).floats() {
+                if !f.op(*a).has_no_block() {
                     pairs.push((d * 2 + 1, *p, *a));
                 }
             }
@@ -881,9 +939,9 @@ fn place(f: &mut Func) -> Plan {
                 continue;
             }
             match f.op(*i) {
-                Op::Bin(b, x, y) | Op::Over(b, _, x, y, _) => {
+                Op::Bin(b, x, y) | Op::CheckedBin(b, _, x, y, _) => {
                     let mut pair = |x: V| {
-                        if !f.op(x).floats() && !fold[x as usize] {
+                        if !f.op(x).has_no_block() && !fold[x as usize] {
                             pairs.push((d * 2, *i, x))
                         }
                     };
@@ -892,12 +950,12 @@ fn place(f: &mut Func) -> Plan {
                         pair(y);
                     }
                 }
-                Op::Conv(Conv::Cut | Conv::Zero, x) | Op::Un(Un::Not | Un::Neg | Un::Swap, x) | Op::Hide(x) => {
-                    if !f.op(x).floats() && !fold[x as usize] {
+                Op::Conv(Conv::Cut | Conv::ZeroExtend, x) | Op::Un(Un::Not | Un::Neg | Un::Swap, x) | Op::HideWhatIsKnown(x) => {
+                    if !f.op(x).has_no_block() && !fold[x as usize] {
                         pairs.push((d * 2, *i, x))
                     }
                 }
-                Op::Select(_, x, y) => pairs.extend([x, y].iter().filter(|x| !f.op(**x).floats() && !fold[**x as usize]).map(|x| (d * 2, *i, *x))),
+                Op::Select(_, x, y) => pairs.extend([x, y].iter().filter(|x| !f.op(**x).has_no_block() && !fold[**x as usize]).map(|x| (d * 2, *i, *x))),
                 _ => {}
             }
         }
@@ -924,7 +982,7 @@ fn place(f: &mut Func) -> Plan {
     let mut wish: Map<V, Vec<R>> = Map::default();
     {
         let mut ask = |web: &mut [V], v: V, l: Loc| {
-            if let (Loc::R(r), false) = (l, f.op(v).floats()) {
+            if let (Loc::R(r), false) = (l, f.op(v).has_no_block()) {
                 let w = wish.entry(root(web, v)).or_default();
                 if !w.contains(&r) {
                     w.push(r);
@@ -951,7 +1009,7 @@ fn place(f: &mut Func) -> Plan {
                         }
                         last = r[1] as V;
                     }
-                    Op::Second(_) => ask(&mut web, *i, Loc::R(last as R)),
+                    Op::SecondResult(_) => ask(&mut web, *i, Loc::R(last as R)),
                     Op::Bin(Bin::DivS | Bin::DivU, ..) if !f.t(*i).is_float() => ask(&mut web, *i, Loc::R(RAX)),
                     Op::Bin(Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => ask(&mut web, *i, Loc::R(RDX)),
                     Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) => ask(&mut web, n, Loc::R(RCX)),
@@ -965,6 +1023,11 @@ fn place(f: &mut Func) -> Plan {
             }
         }
     }
+    let mut taken: Vec<Taken> = taken.iter().map(|l| {
+        let mut t = Taken::default();
+        t.put(l);
+        t
+    }).collect();
     // What is used most for how long it's needed chooses first.
     let mut all: Vec<(f32, V)> = vec![];
     for v in 0..n {
@@ -975,7 +1038,7 @@ fn place(f: &mut Func) -> Plan {
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut loc = vec![Loc::No; n];
-    let mut stack: Vec<Ranges> = vec![];
+    let mut stack: Vec<Taken> = vec![];
     // When those are needed that are on the stack.
     let mut away: Map<V, Ranges> = Map::default();
     let mut used = 0u32;
@@ -986,11 +1049,11 @@ fn place(f: &mut Func) -> Plan {
     let mut within: Map<V, Vec<(V, V)>> = Map::default();
     let mut parted = vec![false; n];
     let mut whole = vec![Loc::No; n];
-    let find = |v: V, mine: &Ranges, taken: &[Ranges]| {
+    let find = |v: V, mine: &Ranges, taken: &[Taken]| {
         let float = f.t(v).is_float();
         let wishes: &[R] = wish.get(&v).map_or(&[], |w| w);
         let usual: &[R] = if float { &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } else { &INTS };
-        wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual).find(|r| !overlap(mine, &taken[**r as usize])).copied()
+        wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual).find(|r| !taken[**r as usize].hit(mine)).copied()
     };
     for (_, v) in all {
         let mut mine = std::mem::take(&mut ranges[v as usize]);
@@ -1035,7 +1098,7 @@ fn place(f: &mut Func) -> Plan {
                 let us = std::mem::take(&mut some[k].2);
                 k += 1;
                 if let Some(r) = find(v, &own, &taken) {
-                    join(&mut taken[r as usize], &own);
+                    taken[r as usize].put(&own);
                     used |= 1 << r;
                     for u in us {
                         loc[u as usize] = Loc::R(r);
@@ -1054,7 +1117,7 @@ fn place(f: &mut Func) -> Plan {
         }
         whole[v as usize] = match pick {
             Some(r) => {
-                join(&mut taken[r as usize], &mine);
+                taken[r as usize].put(&mine);
                 used |= 1 << r;
                 Loc::R(r)
             }
@@ -1062,14 +1125,14 @@ fn place(f: &mut Func) -> Plan {
                 if !groups.contains_key(&v) {
                     away.insert(v, mine.clone());
                 }
-                let s = match stack.iter().position(|s| !overlap(&mine, s)) {
+                let s = match stack.iter().position(|s| !s.hit(&mine)) {
                     Some(s) => s,
                     None => {
-                        stack.push(vec![]);
+                        stack.push(Taken::default());
                         stack.len() - 1
                     }
                 };
-                join(&mut stack[s], &mine);
+                stack[s].put(&mine);
                 Loc::S(s as u32)
             }
         };
@@ -1086,7 +1149,7 @@ fn place(f: &mut Func) -> Plan {
         pieces(f, &mut p, &end, &depth, &away, &mut taken);
     }
     for (i, at) in rare {
-        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && hits(&taken[*r as usize], (at, at + 1))).collect();
+        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && taken[*r as usize].hit(&[(at, at + 1)])).collect();
         if !l.is_empty() {
             p.spare = p.spare.max(l.len() as u32);
             p.saves.insert(i, l);
@@ -1096,7 +1159,7 @@ fn place(f: &mut Func) -> Plan {
 }
 
 /// What is on the stack gets a register for as long as one is free and it's used more than once.
-fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Ranges>, taken: &mut [Ranges]) {
+fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Ranges>, taken: &mut [Taken]) {
     let n = p.order.len();
     let mut index = vec![NONE; f.blocks.len()];
     p.order.iter().enumerate().for_each(|(i, b)| index[*b as usize] = i as u32);
@@ -1170,10 +1233,8 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Rang
                 let t = &taken[r as usize];
                 let mut c = u32::MAX;
                 for (a, z) in &live[live.partition_point(|x| x.1 <= from)..] {
-                    let a = (*a).max(from);
-                    let k = t.partition_point(|x| x.1 <= a);
-                    if k < t.len() && t[k].0 < *z {
-                        c = t[k].0.max(a);
+                    if let Some(at) = t.next((*a).max(from), *z) {
+                        c = at;
                         break;
                     }
                 }
@@ -1210,7 +1271,7 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], depth: &[u32], away: &Map<V, Rang
                 continue;
             }
             let mine: Ranges = live.iter().filter(|x| x.1 > from && x.0 < to).map(|x| (x.0.max(from), x.1.min(to))).collect();
-            join(&mut taken[best as usize], &mine);
+            taken[best as usize].put(&mine);
             p.used |= 1 << best;
             if l[i].made && j + 1 == l.len() && mine == *live {
                 p.loc[v as usize] = Loc::R(best);
@@ -1254,7 +1315,7 @@ fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
         let s = start[*b as usize];
         for (k, i) in x.all.iter().enumerate() {
             let p = s + 2 + k as u32 * 2;
-            if let Op::Done(s) = f.op(*i) {
+            if let Op::SlotDone(s) = f.op(*i) {
                 l.push((p, s, false));
             } else {
                 f.uses(*i, &mut |v| {

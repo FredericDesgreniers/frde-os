@@ -1,9 +1,7 @@
-//! What has to be so in every function, whoever made it.
 use crate::*;
 
-/// Looks whether everything is worked out before it's used, for whoever looks for a mistake here.
 pub fn sound(f: &Func) -> Result<(), String> {
-    let over = Over::new(f);
+    let over = Dominators::new(f);
     let mut home = vec![(NONE, 0); f.all.len()];
     for b in &over.order {
         let x = &f.blocks[*b as usize];
@@ -24,12 +22,15 @@ pub fn sound(f: &Func) -> Result<(), String> {
         let mut bad = NONE;
         let mut see = |v: V, at: usize| {
             let h = home[v as usize];
-            if !f.op(v).floats() && !(h.0 == *b && h.1 < at || h.0 != *b && h.0 != NONE && over.over(h.0, *b)) {
+            if !f.op(v).has_no_block() && !(h.0 == *b && h.1 < at || h.0 != *b && h.0 != NONE && over.dominates(h.0, *b)) {
                 bad = v;
             }
         };
         x.all.iter().enumerate().for_each(|(i, v)| f.uses(*v, &mut |v| see(v, x.params.len() + i)));
         x.end.uses(&mut |v| see(v, usize::MAX));
+        if let Some(v) = x.all.iter().find(|v| matches!(f.op(**v), Op::Cmp(c, x, _) if f.t(x).is_float() && !c.is_for_floats())) {
+            return Err(format!("v{v} compares fractions as if they were numbers of a kind that has no sign"));
+        }
         if bad != NONE {
             return Err(format!("v{bad} isn't known in {b}"));
         }

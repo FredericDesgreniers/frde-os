@@ -1,7 +1,7 @@
 //! A machine and the screens elsewhere that follow it over one wire. The wire can break
 //! at any byte, the machine can lose power, and the screens say whatever they like.
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
-use fos_link::{clean, close, say, Door, Line, Lines, Note, Wanted, MOST, START};
+use fos_link::{close, is_one_line, say, Door, Host, Line, Lines, Note, Wanted, LONGEST_NOTE, START};
 use fos_shell::{Outside, Read};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
@@ -48,7 +48,7 @@ impl World {
     /// With this many blocks on its disk.
     fn with(blocks: u64, seed: u64) -> World {
         let disk = Runtime::format(SimDisk::new(blocks, seed), 1).unwrap();
-        let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
         let mut w = World { rt: Some(rt), door: Door::new(0, true), screens: BTreeMap::new(), there: VecDeque::new(), back: Lines::new(64 << 20), last: 0, up: 0, rng: Rng::new(seed), most: 1 << 20, started: false };
         // Before that, nobody can connect.
@@ -58,7 +58,7 @@ impl World {
         w
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
-        let mut tab = Tab::linked(name.into(), screen);
+        let mut tab = Tab::linked(name.into(), screen, fos_sim::spaces());
         tab.event(NOW, Event::Size(0, 0), b"").unwrap();
         self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], outside: vec![], words: vec![], trouble: None, asleep: false, again: 0 });
         self.connect(name);
@@ -81,7 +81,7 @@ impl World {
     fn power_cut(&mut self) {
         let mut disk = self.rt.take().unwrap().into_device();
         disk.power_cycle();
-        self.rt = Some(Runtime::open(disk, NOW + self.up, EXTENSIONS).ok().unwrap().0);
+        self.rt = Some(fos_sim::open(disk, NOW + self.up, EXTENSIONS).ok().unwrap().0);
         self.door = Door::new(0, true);
         // What was halfway through the wire is lost.
         let lost = self.rng.below(self.there.len() as u64 + 1) as usize;
@@ -139,7 +139,7 @@ impl World {
         s.words = out.words.unwrap_or(std::mem::take(&mut s.words));
         for note in s.tab.notes() {
             let note = fos_json::to_string(&note);
-            assert!(clean(note.as_bytes()));
+            assert!(is_one_line(note.as_bytes()));
             if let (Some(who), false) = (s.who, s.asleep) {
                 self.there.extend(say(who, note.as_bytes()));
             }
@@ -372,7 +372,7 @@ fn the_state_is_asked_for_once() {
         w.up += 16;
         w.event("a", Event::Coming);
         w.step("a");
-        hellos += Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len();
+        hellos += Lines::new(LONGEST_NOTE).read(&w.there.drain(..).collect::<Vec<_>>()).len();
     }
     assert_eq!((hellos, w.screens["a"].trouble), (1, Some("Connecting…")));
     // Without room it asks once more, a while after each time that it hears so.
@@ -384,14 +384,14 @@ fn the_state_is_asked_for_once() {
         }
         assert!(w.screens["a"].trouble.unwrap().contains("too many places"));
     }
-    assert_eq!(Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 3);
+    assert_eq!(Lines::new(LONGEST_NOTE).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 3);
     w.connect("a");
     for _ in 0..1000 {
         w.up += 16;
         w.event("a", Event::Coming);
         w.step("a");
     }
-    assert_eq!(Lines::new(MOST).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 1, "on a new connection it asks once");
+    assert_eq!(Lines::new(LONGEST_NOTE).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 1, "on a new connection it asks once");
 }
 
 /// Everyone comes back at once after a restart, and all their states together are more than can wait.
@@ -537,7 +537,7 @@ fn hostile_screens() {
         }
     }
     // More than anyone may say, and a line that never ends.
-    let long = "x".repeat(MOST + 100);
+    let long = "x".repeat(LONGEST_NOTE + 100);
     w.send(700, &long);
     w.there.extend(b"99999999999 {}\nstart\n-1 {}\n 5\n");
     w.run(20);
@@ -567,10 +567,43 @@ fn nobody_speaks_for_another() {
     assert_eq!(w.state().files.len(), 1);
     assert_eq!(w.screens["a"].who, Some(1), "someone else took its place");
     // More than one line at once would be in the name of another.
-    assert!(!clean(format!("x\n1 {}", delete("a")).as_bytes()));
+    assert!(!is_one_line(format!("x\n1 {}", delete("a")).as_bytes()));
     w.send(50, &delete("c"));
     w.run(5);
     assert_eq!(w.state().files.len(), 0, "it can still speak for itself");
+}
+
+#[test]
+fn who_joins_hears_no_event_that_its_state_already_has() {
+    let mut w = two();
+    let rt = w.rt.as_mut().unwrap();
+    w.door.send(usize::MAX);
+    rt.submit(NOW, Actor::User, Command::FileWrite { path: "one".into(), content: "1".into() }).unwrap();
+    w.door.hear(rt, NOW, &say(9, hello("c").as_bytes())).unwrap();
+    w.door.step(rt, NOW, 0).unwrap();
+    let heard = Lines::new(64 << 20).read(&w.door.send(usize::MAX)).into_iter().filter_map(|l| match l {
+        Line::Said(9, note) => fos_json::from_slice::<Note>(&note).ok(),
+        _ => None,
+    });
+    let heard: Vec<Note> = heard.collect();
+    let joins = heard.iter().position(|n| matches!(n, Note::Welcome { .. })).unwrap();
+    let Note::Welcome { state, .. } = &heard[joins] else { unreachable!() };
+    assert!(state.files.contains_key("one"));
+    assert!(heard[joins + 1..].iter().all(|n| !matches!(n, Note::Events { after, .. } if *after < state.events)), "{:?} after {}", &heard[joins + 1..], state.events);
+}
+
+fn said_by(w: &mut World, bytes: &[u8]) -> Vec<Line> {
+    w.door.send(usize::MAX);
+    w.door.hear(w.rt.as_mut().unwrap(), NOW, bytes).unwrap();
+    Lines::new(64 << 20).read(&w.door.send(usize::MAX))
+}
+
+#[test]
+fn who_is_back_ends_the_connection_that_it_lost() {
+    let mut w = two();
+    let (lost, new) = (w.screens["a"].who.unwrap(), 50);
+    assert!(said_by(&mut w, &say(new, hello("a").as_bytes())).contains(&Line::Gone(lost)));
+    assert!(said_by(&mut w, &say(lost, delete("a").as_bytes())).is_empty(), "the old one can still speak");
 }
 
 /// What nobody reads can't fill the memory. A crowd can't either.
@@ -618,7 +651,18 @@ fn pictures_come_from_beside_the_page() {
     w.run(60);
     let asked = &w.screens["a"].asked;
     assert_eq!(asked.iter().map(|r| (&*r.method, &*r.url, std::str::from_utf8(&r.body).unwrap())).collect::<Vec<_>>(), [("POST", "./picture", r#"{"from":"https://pictures.test/a.png"}"#)]);
-    assert!(asked[0].only_here);
+    assert!(asked[0].no_redirects);
     let known = fos_json::to_string(&fos_json::to_value(w.state()));
     assert!(!known.contains("GIF89a") && w.state().effects.is_empty(), "nothing waits for it, and the log doesn't have it");
+}
+
+#[test]
+fn a_wish_that_an_earlier_machine_may_have_carried_out_is_neither_done_nor_refused() {
+    let mut w = two();
+    let rt = w.rt.as_mut().unwrap();
+    let wish = Note::Do { tab: "from before".into(), n: 1, wanted: Wanted::User(Command::FileWrite { path: "twice".into(), content: "".into() }) };
+    let mut new_here = Host::default();
+    new_here.hear(rt, NOW, 0, true, wish).unwrap();
+    assert!(matches!(&new_here.notes()[..], [Note::Here { tab: Some(tab) }] if tab == "from before"));
+    assert!(!rt.state().files.contains_key("twice"));
 }

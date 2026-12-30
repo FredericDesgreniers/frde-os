@@ -128,14 +128,14 @@ enum Done {
     /// It can become a part of others, so it's looked at often.
     Open(Arc<Func>),
     /// Others only ask what calling it does.
-    Shut(Arc<lower::Packed>, Does),
+    Shut(Arc<lower::Packed>, EffectOnMemory),
 }
 impl Done {
     fn new(f: Func) -> Done {
-        if opt::could_go_in(&f) {
+        if opt::may_be_inlined(&f) {
             return Done::Open(Arc::new(f));
         }
-        let does = f.does;
+        let does = f.effect;
         Done::Shut(Arc::new(lower::Packed::new(lower::Lowered { f, heard: Default::default() })), does)
     }
     fn f(self) -> Arc<Func> {
@@ -144,9 +144,9 @@ impl Done {
             Done::Shut(p, _) => Arc::new(p.f()),
         }
     }
-    fn does(&self) -> Does {
+    fn does(&self) -> EffectOnMemory {
         match self {
-            Done::Open(f) => f.does,
+            Done::Open(f) => f.effect,
             Done::Shut(_, does) => *does,
         }
     }
@@ -172,7 +172,7 @@ pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], said: &said::Known, kep
     // What has an address can be called by anyone, and so can what the last steps put in.
     let mut open: Set<Gid> = roots.iter().chain(asked).copied().filter(code).collect();
     let w = World::default();
-    for h in [opt::Help::Move, opt::Help::Fill, opt::Help::Compare] {
+    for h in [opt::MemoryHelper::Move, opt::MemoryHelper::Fill, opt::MemoryHelper::Compare] {
         open.insert(opt::World::helper(&w, h));
     }
     for (g, f) in &fns {
@@ -182,9 +182,9 @@ pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], said: &said::Known, kep
         }
     }
     every.iter().filter(|g| !code(g)).for_each(|g| leads(*g, &mut |h| if code(&h) { drop(open.insert(h)) }));
-    let known = opt::Whole::new(&opt::Start { all: &fns.iter().map(|(g, f)| (*g, &**f)).collect::<Vec<_>>(), open: &open, always: &said::always, before: &|o| said.before(o) });
+    let known = opt::Whole::new(&opt::Start { all: &fns.iter().map(|(g, f)| (*g, &**f)).collect::<Vec<_>>(), called_by_anybody: &open, always: &said::always, before_it_runs: &|o| said.before(o) });
     if std::env::var("FRDE_SAID").is_ok() {
-        let mut l: Vec<_> = known.said().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
+        let mut l: Vec<_> = known.what_names_stand_for().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
         l.sort();
         l.iter().for_each(|l| eprintln!("{l}"));
     }
@@ -192,8 +192,8 @@ pub fn narrow(all: &[Gid], roots: &[Gid], asked: &[Gid], said: &said::Known, kep
     let fns: Vec<(Gid, Mutex<Option<Arc<Func>>>)> = fns.into_iter().map(|(g, f)| (g, Mutex::new(Some(f)))).collect();
     let new = each(&fns, |(g, f)| {
         let f = &f.lock().unwrap().take().unwrap();
-        let facts = opt::Told::new(f, &opt::From { whole: &known, me: *g, always: &said::always });
-        kept.or(|k| k.again(*g, &facts.all), || opt::again(f, &World { facts: Some(&facts), ..World::default() })).0
+        let facts = opt::Told::new(f, &opt::WholeSeenFrom { whole: &known, me: *g, always: &said::always });
+        kept.or(|k| k.again(*g, &facts.every_answer), || opt::optimise_again_with_facts(f, &World { facts: Some(&facts), ..World::default() })).0
     });
     // Some were only different in which fields their numbers are from.
     let ids: Vec<Gid> = fns.into_iter().map(|x| x.0).collect();
@@ -227,7 +227,7 @@ fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
 fn alike(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
     let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
     let mut found: Map<u64, Vec<Gid>> = Map::default();
-    for (g, m) in order.iter().zip(each(order, |g| opt::mark(&how(*g)))) {
+    for (g, m) in order.iter().zip(each(order, |g| opt::hash_without_whom_it_calls(&how(*g)))) {
         // What the compiler knows by its name stays what it is.
         if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
             continue;
@@ -325,7 +325,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     let start = order.iter().copied().filter(|g| waits[*g as usize].load(Relaxed) == 0).collect();
     spread(start, |g, more| {
         if let Ok(n) = std::env::var("FRDE_STEPS") {
-            opt::TRACE.set(name(g).strip_prefix(&n).is_some_and(|r| r.is_empty() || r.starts_with('<')));
+            opt::SHOW_EVERY_STEP.set(name(g).strip_prefix(&n).is_some_and(|r| r.is_empty() || r.starts_with('<')));
         }
         // What comes from elsewhere has no place here, and its number can be higher than all that have.
         let once = |h: Gid| called.get(first(h) as usize) == Some(&1);
@@ -345,7 +345,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         let w = World { near: around(&f, &once, &ready, &knew), facts: None };
         let (f, sum) = kept.one(f, |k, f| k.first(f, &w.near), |f| {
             let mut f = opt::optimise(f, &w);
-            f.trim();
+            f.give_back_spare_room();
             f
         });
         kept.is(g, sum);
@@ -476,8 +476,8 @@ fn weak(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
             // What was shown is only looked at again to test the one who shows it.
-            Op::Check(_, SURE | 12, _) => {}
-            Op::Check(_, what, at) => to(Ok((
+            Op::StopIf(_, CANNOT_FAIL | 12, _) => {}
+            Op::StopIf(_, what, at) => to(Ok((
                 at,
                 match what {
                     0 => "this is in bounds",
@@ -486,13 +486,13 @@ fn weak(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
                     _ => "this fits",
                 },
             ))),
-            Op::Bound(.., at) => to(Ok((at, "this is in bounds"))),
-            Op::Over(.., at) => to(Ok((at, "this fits"))),
+            Op::StopUnlessLess(.., at) => to(Ok((at, "this is in bounds"))),
+            Op::CheckedBin(.., at) => to(Ok((at, "this fits"))),
             Op::Call(n) => {
                 let c = &f.calls[n as usize];
                 match c.to {
                     // What stops the program is told where it's called.
-                    Callee::Global(h) if c.never && !matches!(get(h), Global::Code(i) if out_of_memory(i)) => to(Ok((c.at, "this never happens"))),
+                    Callee::Global(h) if c.never_returns && !matches!(get(h), Global::Code(i) if out_of_memory(i)) => to(Ok((c.at, "this never happens"))),
                     Callee::Global(h) => to(Err(h)),
                     Callee::Ptr(_) => to(Ok((c.at, "whatever is called here works"))),
                 }

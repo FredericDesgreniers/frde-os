@@ -1,0 +1,215 @@
+//! What the values of a running app are in memory. The code that `compile` makes reads and writes them too, so nothing
+//! here may be laid out as the compiler likes.
+//!
+//! Nothing ever moves. `Machine::clean` finds what nobody can reach any more and gives it back.
+use core::{cell::RefCell, fmt, ops::Deref};
+use std::alloc::{alloc, dealloc, Layout as Room};
+
+#[derive(Clone, Copy, Debug)]
+#[repr(C, u8)]
+pub enum Value {
+    Undefined,
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(S),
+    Object(u32),
+    Array(u32),
+    Function(u32),
+    /// A Set or Map.
+    Table(u32),
+    /// Milliseconds since 1970.
+    Date(f64),
+    /// A built-in function or group of them, by its full name.
+    Native(&'static &'static str),
+    /// What a variable has before the line that makes it. No code ever gets one.
+    Unset,
+    /// The variables of a block, where something on the stack has to keep them.
+    Scope(u32),
+}
+impl Value {
+    /// The first byte of one in memory.
+    pub fn tag(&self) -> u8 {
+        // SAFETY: with this layout, that's what it starts with.
+        unsafe { *core::ptr::from_ref(self).cast::<u8>() }
+    }
+    /// The cell that it's in, if it's one of those that can change.
+    pub fn cell(&self) -> Option<u32> {
+        match self {
+            Value::Object(i) | Value::Array(i) | Value::Function(i) | Value::Table(i) | Value::Scope(i) => Some(*i),
+            _ => None,
+        }
+    }
+}
+
+/// In all of them, the list comes first, at the same place.
+#[repr(C, u8)]
+pub enum Cell {
+    Object(Vec<(S, Value)>),
+    Array(Vec<Value>),
+    Table { entries: Vec<(Value, Value)>, set: bool },
+    /// The variables of a block that functions may use after it's done, and the block around it.
+    Scope { vars: Vec<Value>, parent: u32 },
+    Function { code: u32, scope: u32, this: Value },
+    /// Nothing is here, and this is the next one like it.
+    Free(u32),
+}
+
+/// Where the code finds things in those.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub ptr: i32,
+    pub len: i32,
+    pub key: i32,
+    pub value: i32,
+}
+/// A list has three words, and only the compiler that made us knows which is which.
+pub fn layout() -> Layout {
+    let mut v: Vec<usize> = Vec::with_capacity(5);
+    v.extend([1, 2, 3]);
+    // SAFETY: a list is three words long, which `size_of` says too, and all of them are there.
+    let words: [usize; 3] = unsafe { core::ptr::from_ref(&v).cast::<[usize; 3]>().read() };
+    let place = |n: usize| 8 + 8 * words.iter().position(|w| *w == n).expect("a list has all of this") as i32;
+    let pair = (S::NONE, Value::Null);
+    let start = core::ptr::from_ref(&pair) as usize;
+    let within = |at: usize| (at - start) as i32;
+    Layout { ptr: place(v.as_ptr() as usize), len: place(3), key: within(core::ptr::from_ref(&pair.0) as usize), value: within(core::ptr::from_ref(&pair.1) as usize) }
+}
+// Whoever changes one of these has to look at `compile` too.
+const _: () = assert!(size_of::<Value>() == 16 && size_of::<(S, Value)>() == 24 && size_of::<Vec<Value>>() == 24 && size_of::<Cell>() == 40);
+
+/// A text, which never changes. It's as long as one address, and is only gone when `clean` doesn't find it or its machine is.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct S(*const Head);
+#[repr(C)]
+struct Head {
+    len: usize,
+    used: core::cell::Cell<bool>,
+}
+const HEAD: usize = size_of::<Head>();
+
+#[derive(Default)]
+struct Texts {
+    /// All that a machine has made, in this order.
+    all: Vec<S>,
+    /// One for each simple letter, which are asked for very often. They stay.
+    letters: Vec<S>,
+}
+std::thread_local!(static TEXTS: RefCell<Texts> = RefCell::new(Texts::default()));
+
+impl S {
+    /// Only to know what a text looks like. There is nothing behind it.
+    pub const NONE: S = S(core::ptr::null());
+    fn room(len: usize) -> Room {
+        Room::from_size_align(HEAD + len, 8).expect("no text is that long")
+    }
+    /// One that nobody cleans up, until it's freed by whoever made it.
+    pub fn forever(s: &str) -> S {
+        // SAFETY: there is room for both parts, one after the other, and the head is written before anyone sees it.
+        unsafe {
+            let p = alloc(Self::room(s.len()));
+            assert!(!p.is_null(), "there is no memory left");
+            p.cast::<Head>().write(Head { len: s.len(), used: core::cell::Cell::new(false) });
+            core::ptr::copy_nonoverlapping(s.as_ptr(), p.add(HEAD), s.len());
+            S(p.cast())
+        }
+    }
+    /// Nobody may have it any more.
+    pub fn free(self) {
+        let room = Self::room(self.len());
+        // SAFETY: it was made with this room, and whoever calls this says that it's the last one.
+        unsafe { dealloc(self.0.cast_mut().cast(), room) }
+    }
+    pub fn at(self) -> usize {
+        self.0 as usize
+    }
+    pub fn from_at(at: usize) -> S {
+        S(at as *const Head)
+    }
+    fn head(&self) -> &Head {
+        // SAFETY: it's there until it's freed.
+        unsafe { &*self.0 }
+    }
+    pub fn mark(self) {
+        self.head().used.set(true);
+    }
+    pub fn letter(c: char) -> S {
+        if !c.is_ascii() {
+            return (&*c.encode_utf8(&mut [0; 4])).into();
+        }
+        TEXTS.with_borrow_mut(|t| {
+            if t.letters.is_empty() {
+                t.letters = (0..128u8).map(|b| S::forever((b as char).encode_utf8(&mut [0; 4]))).collect();
+            }
+            t.letters[c as usize]
+        })
+    }
+    /// How many there are, for whoever clears away those after it.
+    pub fn made() -> usize {
+        TEXTS.with_borrow(|t| t.all.len())
+    }
+    /// Those from here on that aren't marked are gone. Says how much room the others take.
+    pub fn sweep(from: usize) -> usize {
+        TEXTS.with_borrow_mut(|t| {
+            let (mut to, mut room) = (from, 0);
+            for n in from..t.all.len() {
+                let s = t.all[n];
+                if s.head().used.replace(false) {
+                    room += s.len();
+                    t.all[to] = s;
+                    to += 1;
+                } else {
+                    s.free();
+                }
+            }
+            t.all.truncate(to);
+            room
+        })
+    }
+}
+impl From<&str> for S {
+    fn from(s: &str) -> S {
+        let new = S::forever(s);
+        TEXTS.with_borrow_mut(|t| t.all.push(new));
+        new
+    }
+}
+impl From<String> for S {
+    fn from(s: String) -> S {
+        (&*s).into()
+    }
+}
+impl Deref for S {
+    type Target = str;
+    fn deref(&self) -> &str {
+        // SAFETY: `forever` put a text of this length there.
+        unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.0.cast::<u8>().add(HEAD), self.head().len)) }
+    }
+}
+impl fmt::Display for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self)
+    }
+}
+impl PartialEq for S {
+    fn eq(&self, other: &S) -> bool {
+        self.0 == other.0 || **self == **other
+    }
+}
+impl Eq for S {}
+impl PartialOrd for S {
+    fn partial_cmp(&self, other: &S) -> Option<core::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for S {
+    fn cmp(&self, other: &S) -> core::cmp::Ordering {
+        (**self).cmp(&**other)
+    }
+}
+impl fmt::Debug for S {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_null() { f.write_str("nothing") } else { (**self).fmt(f) }
+    }
+}

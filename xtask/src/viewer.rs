@@ -158,17 +158,18 @@ impl Viewer {
         };
         let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
         match (rest, &r.websocket) {
-            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", self.page.html.as_bytes()),
-            ("/worker.js", _) => web::answer(&s, "200 OK", "text/javascript", self.page.worker.as_bytes()),
+            ("/", _) => self.page.html.answer(&s, &r, "text/html; charset=utf-8", "no-store"),
+            ("/worker.js", _) => self.page.worker.answer(&s, &r, "text/javascript", "no-store"),
             // Its address changes with it, so browsers can keep it.
-            ("/os.bin", _) => web::answer_with(&s, "200 OK", "application/wasm", "Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable", &self.page.program),
+            ("/os.bin", _) => self.page.program.answer(&s, &r, "application/wasm", "private, max-age=31536000, immutable"),
             ("/link", Some(key)) => {
                 let _ = s.set_read_timeout(None);
-                if web::accept_socket(&s, key).is_err() {
+                let accepted = if r.takes_packed_messages { web::accept_for_a_packer(&s, key) } else { web::accept_socket(&s, key) };
+                if accepted.is_err() {
                     return;
                 }
                 if version == self.page.version {
-                    self.relay.serve(&s);
+                    self.relay.serve(&s, r.takes_packed_messages);
                 } else {
                     // A page from another version could take what the machine says for something else.
                     let _ = (&s).write_all(&web::text("old"));
@@ -395,17 +396,11 @@ impl Viewer {
 #[cfg(test)]
 #[test]
 fn links_are_noticed() {
-    struct Nothing;
-    impl fos_app::Host for Nothing {
-        fn spent(&self, _: u64) {}
-        fn now(&self) -> u64 { 0 }
-        fn read(&self, _: &str) -> Option<String> { None }
-        fn files(&self) -> Vec<String> { vec![] }
-    }
+    let state = fos_sim::state();
     let code = PAIRING.split("// <links>").nth(1).unwrap();
     let find = |text: &str| {
         let code = format!("{code}\nlet found = findLink({}); function view() {{ return [] }}", json!(text));
-        let (app, _) = fos_app::App::start(&code, &json!({}), &Nothing).unwrap();
+        let (app, _) = fos_app::App::start(&code, &json!({}), &fos_harness::Live(&state, 0)).unwrap();
         app.vars["found"].as_str().unwrap().to_string()
     };
     let links = [
@@ -437,7 +432,7 @@ fn links_only_from_where_nobody_reads_along() {
         picture: Arc::default(),
         mouse: Mutex::new(None),
         t3: t3.clone(),
-        page: Page { html: "<html></html>".into(), worker: String::new(), program: vec![], version: String::new() },
+        page: Page::default(),
         relay: Relay::start(std::os::unix::net::UnixStream::pair().unwrap().0).unwrap(),
     });
     for (from, private) in [("192.168.1.5", false), ("8.8.8.8", false), ("100.64.0.1", true), ("127.0.0.1", true)] {

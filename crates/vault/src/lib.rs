@@ -20,7 +20,6 @@ pub use passkey::{hash, is_key, signed};
 pub use rustls::ClientConfig;
 pub use tls::{config, Clock, Tls};
 
-/// Random numbers from the processor, or the system that this runs on. False if there are none.
 pub fn random(to: &mut [u8]) -> bool {
     getrandom::fill(to).is_ok()
 }

@@ -1,8 +1,11 @@
-// Runs what `web.sh` made in Node, with a border of its own instead of the page, and says how long everything takes: page.mjs file.wasm
+// Runs what `web.sh` made in Node, with a border of its own instead of most of the page, and says how long everything takes: page.mjs file.wasm
 import fs from "node:fs"; const f = process.argv[2]; const buf = fs.readFileSync(f);
 let t = performance.now(); const m = new WebAssembly.Module(buf); let w, shows = 0, logs = [], reqs = [];
 const text = (a, n) => Buffer.from(w.memory.buffer, a, n).toString();
-const page = new Proxy({ log: (a, n) => logs.push(text(a, n)), show: () => shows++, request: (a, n) => reqs.push(text(a, n)) }, { get: (o, k) => o[k] ?? (() => 0) });
+const glue = fs.readFileSync(new URL("../crates/web/page/worker.js", import.meta.url), "utf8").split(/\/\/ <\/?spaces>/)[1];
+const bytes = (at, n) => new Uint8Array(w.memory.buffer, at, n);
+const running = new Function("bytes", "text", "now", "wasm", `${glue.replaceAll("wasm.", "wasm().")}; return running`)(bytes, text, () => now, () => w);
+const page = new Proxy({ ...running, log: (a, n) => logs.push(text(a, n)), show: () => shows++, request: (a, n) => reqs.push(text(a, n)) }, { get: (o, k) => o[k] ?? (() => 0) });
 w = new WebAssembly.Instance(m, { page: page }).exports;
 const imports = WebAssembly.Module.imports(m); const load = performance.now() - t;
 const put = s => { const j = new TextEncoder().encode(s); const at = w.inbox(j.length); new Uint8Array(w.memory.buffer, at, j.length).set(j); return j.length };

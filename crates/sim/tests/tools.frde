@@ -1,5 +1,5 @@
 //! How an agent works on things larger than what it can see at once.
-#[path = "../../app/tests/cost/mod.frde"]
+#[path = "../../run/tests/cost/mod.frde"]
 mod cost;
 use cost::{used, worked};
 use fos_harness::*;
@@ -28,7 +28,7 @@ impl Desk {
     }
     fn with(files: &[(&str, &str)], blocks: u64) -> Desk {
         let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
-        let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         for (path, content) in files {
             let done = rt.submit(1000, Actor::User, Command::FileWrite { path: path.to_string(), content: content.to_string() }).unwrap();
@@ -102,7 +102,7 @@ impl Desk {
     fn restart(self) -> Runtime<SimDisk> {
         let mut disk = self.rt.into_device();
         disk.power_cycle();
-        Runtime::open(disk, 2000, &[]).ok().unwrap().0
+        fos_sim::open(disk, 2000, &[]).ok().unwrap().0
     }
 }
 
@@ -1291,7 +1291,7 @@ fn no_step_takes_forever() {
     let app = format!("{functions}function tick() {{}}\nfunction view() {{ return [] }}");
     let edit = |new: &str, all: bool| json!({"do": "file.edit", "path": "a", "old": "a", "new": new, "all": all});
     // Slow in every way that an app can be, but never more than one input may take.
-    let slow = "let state = {n: 0}; function slow() { for (let i = 0; i < 150000; i++) {} }\nslow(); function key() { state.n++; slow() } function view() { slow(); return ['x'] }";
+    let slow = "let state = {n: 0}; function slow() { for (let i = 0; i < 2400000; i++) {} }\nslow(); function key() { state.n++; slow() } function view() { slow(); return ['x'] }";
     let end = "\nfunction tick() {} function view() { return ['x'] }";
     let names = format!("function f() {{ return [{}0] }}{end}", (0..36_000).map(|n| format!("a{n},")).collect::<String>());
     let marks = "//# file a\n".repeat(22_000) + end;
@@ -1490,7 +1490,7 @@ fn asking_is_paid_for() {
     let Desk { rt, call, .. } = d;
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     let mut d = Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0 };
     let mut asked = vec![];
@@ -1512,7 +1512,7 @@ fn asking_is_paid_for() {
 /// app gets its turn.
 #[test]
 fn busy_apps_hold_nobody_up() {
-    let code = "let state = {n: 0, t: 0}; function burn() { const most = read('slow') ? 150000 : 1; for (let i = 0; i < most; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
+    let code = "let state = {n: 0, t: 0}; function burn() { const most = read('slow') ? 2400000 : 1; for (let i = 0; i < most; i++) {} }\nburn(); function event() { burn(); state.n++ } let every = 60000; function tick() { burn(); state.t++ } function view() { return ['x'] }";
     let mut d = Desk::new(&[("a.js", code)]);
     while d.rt.state().views.len() < 36 {
         let n = d.rt.state().views.len();
@@ -1777,7 +1777,7 @@ fn many_files_change_at_once() {
 /// When many apps hear of the same thing, they don't all do their work at once.
 #[test]
 fn apps_take_turns() {
-    let code = "let state = {n: 0}; function slow() { for (let i = 0; i < 150000; i++) {} }\nslow(); function event() { slow(); state.n++ } function view() { return ['x'] }";
+    let code = "let state = {n: 0}; function slow() { for (let i = 0; i < 2400000; i++) {} }\nslow(); function event() { slow(); state.n++ } function view() { return ['x'] }";
     let mut d = Desk::new(&[("a.js", code)]);
     for _ in 0..8 {
         let n = d.rt.state().views.len();

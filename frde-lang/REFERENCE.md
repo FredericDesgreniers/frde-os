@@ -77,7 +77,7 @@ What is different:
 ## In a web page
 
 `--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
-`node.mjs` runs. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
+`node.mjs` runs. With `--room 256`, the browser never lets the program have more than 256 MB of memory. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
 used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
 
@@ -104,6 +104,9 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 - What makes functions fast counts with the same functions of `simple.rs` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
 - `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself. rustc only makes one if there is none
   yet on this computer, or if the approved one doesn't understand the new source. `make.sh` says so then.
+- A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
+  other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
+  compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
 - No hole in the check of lifetimes that we know of is open, but reviews found some in rare code. The compiler itself isn't proven.
 

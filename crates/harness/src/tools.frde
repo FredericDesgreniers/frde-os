@@ -20,7 +20,7 @@ use alloc::{
 };
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write;
-use fos_app::{App, Did, Host, Input, Start};
+use fos_app::{App, Did, Fault, Host, Input, Spaces, Start};
 use fos_json::{json, Value};
 
 /// Places to show at once.
@@ -429,6 +429,9 @@ impl Noting<'_> {
     }
 }
 impl Host for Noting<'_> {
+    fn spaces(&self) -> &Spaces {
+        self.live.spaces()
+    }
     fn now(&self) -> u64 {
         self.live.now()
     }
@@ -451,6 +454,39 @@ impl Host for Noting<'_> {
     }
 }
 
+/// For an app that takes long, while everything else goes on: the files stay as they were when it began.
+pub struct Frozen {
+    pub state: State,
+    pub quoted: Quoted,
+    pub named: Quoted,
+    pub steps: Cell<u64>,
+}
+impl Frozen {
+    fn noting(&self) -> Noting<'_> {
+        Noting { live: Live(&self.state, self.state.now), quoted: &self.quoted, named: &self.named, steps: &self.steps }
+    }
+}
+impl Host for Frozen {
+    fn spaces(&self) -> &Spaces {
+        &self.state.spaces
+    }
+    fn now(&self) -> u64 {
+        self.state.now
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.noting().read(path)
+    }
+    fn peek(&self, path: &str) -> Option<String> {
+        Host::read(&self.noting().live, path)
+    }
+    fn files(&self) -> Vec<String> {
+        self.noting().files()
+    }
+    fn spent(&self, steps: u64) {
+        self.noting().spent(steps);
+    }
+}
+
 /// Most files to remember of what one app reads as it starts.
 const READ: usize = 100;
 
@@ -461,6 +497,9 @@ pub struct Reading<'a> {
     pub read: RefCell<Option<BTreeSet<String>>>,
 }
 impl Host for Reading<'_> {
+    fn spaces(&self) -> &Spaces {
+        self.host.spaces()
+    }
     fn now(&self) -> u64 {
         self.host.now()
     }
@@ -517,7 +556,10 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
         let times = times.min(MAX_TICKS);
         write!(out, "\n- {}{}: ", input.describe(), if times > 1 { format!(", {times} times") } else { String::new() }).map_err(more)?;
         for _ in 0..times {
-            let did: Did = app.input(host, input.clone())?;
+            let did: Did = app.input(host, input.clone()).map_err(|e| match e {
+                Fault::Long(_) => "this takes longer than can be tried here. In the app it goes on in the background until it's done, unless it's an endless loop".to_string(),
+                e => e.into(),
+            })?;
             answer = did.answer;
             others += did.commands.len();
             commands.extend(did.commands.into_iter().take(20usize.saturating_sub(commands.len())));

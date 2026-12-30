@@ -13,7 +13,7 @@
 //! macros declare in bodies, and closures, are told by whose they are. Places are told by their piece of the source.
 //!
 //! It distrusts the file, like `keep`: another compiler could have written it, or something could have damaged it.
-use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, Of, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
+use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
 use crate::mir::FnTrait;
 use std::{path::Path, sync::OnceLock};
 
@@ -78,7 +78,7 @@ fn included() -> Vec<&'static util::File> {
 /// The function or constant in which this one was declared, if that was in a body.
 fn outermost(mut w: Whole, lates: &[noted::Late]) -> Option<Whole> {
     loop {
-        let (k, n) = match w { Whole::Fn(f) => (N::Fn, f), Whole::Const(c) => (N::Const, c) };
+        let (k, n) = match w { Whole::Fn(f) => (N::Fn, f), Whole::ConstOrStatic(c) => (N::Const, c) };
         if n < early()[k as usize] {
             return Some(w);
         }
@@ -100,7 +100,7 @@ fn only_named() -> bool {
 fn whole(out: &mut Out, w: Whole) {
     match w {
         Whole::Fn(f) => out.n((f as u64) << 1),
-        Whole::Const(c) => out.n((c as u64) << 1 | 1),
+        Whole::ConstOrStatic(c) => out.n((c as u64) << 1 | 1),
     }
 }
 fn u(from: &mut In) -> Option<u32> {
@@ -109,17 +109,17 @@ fn u(from: &mut In) -> Option<u32> {
 fn read_whole(from: &mut In) -> Option<Whole> {
     let n = from.n()?;
     let (k, i) = (if n & 1 == 0 { N::Fn } else { N::Const }, u32::try_from(n >> 1).ok()?);
-    (i < early()[k as usize]).then_some(if n & 1 == 0 { Whole::Fn(i) } else { Whole::Const(i) })
+    (i < early()[k as usize]).then_some(if n & 1 == 0 { Whole::Fn(i) } else { Whole::ConstOrStatic(i) })
 }
 fn long(from: &mut In) -> Option<u128> {
     Some(from.whole()? as u128 | (from.whole()? as u128) << 64)
 }
 fn many<X>(from: &mut In, mut f: impl FnMut(&mut In) -> Option<X>) -> Option<Vec<X>> {
-    let n = from.many()?;
+    let n = from.how_many_follow()?;
     (0..n).map(|_| f(from)).collect()
 }
 fn text(from: &mut In) -> Option<&'static str> {
-    let n = from.many()?;
+    let n = from.how_many_follow()?;
     let (b, rest) = from.0.split_at(n);
     from.0 = rest;
     std::str::from_utf8(b).ok().map(|s| &*s.to_string().leak())
@@ -141,7 +141,7 @@ impl Front {
     }
     /// Whether this one has to be checked.
     pub fn needs(&self, w: Whole) -> bool {
-        let late = match w { Whole::Fn(f) => f >= early()[N::Fn as usize], Whole::Const(c) => c >= early()[N::Const as usize] };
+        let late = match w { Whole::Fn(f) => f >= early()[N::Fn as usize], Whole::ConstOrStatic(c) => c >= early()[N::Const as usize] };
         self.old.as_ref().is_none_or(|o| late || o.always.contains(&w) || o.changed.contains(&w))
     }
     /// Once all that has to be is checked: everything that is known of the others. If it can't be read, nothing was kept.
@@ -187,7 +187,7 @@ impl Old {
         }
         // What was included has to be there, and the same.
         let mut more = vec![];
-        for _ in 0..from.many()? {
+        for _ in 0..from.how_many_follow()? {
             let (path, was, source) = (text(from)?, long(from)?, from.byte()? != 0);
             let now = std::fs::read(path).ok().filter(|b| sum(b) == was)?;
             noted::read(Path::new(path), &now, source);
@@ -195,7 +195,7 @@ impl Old {
                 more.push(add_file(path, String::from_utf8(now).ok()?));
             }
         }
-        for _ in 0..from.many()? {
+        for _ in 0..from.how_many_follow()? {
             let (key, was) = (text(from)?, long(from)?);
             let now = std::env::var(key).ok();
             if noted::answer(now.as_deref()) != was {
@@ -224,7 +224,7 @@ impl Old {
         }
         // More rests on these than what was kept says.
         let (ran, hides) = (many(from, read_whole)?, many(from, read_whole)?);
-        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
+        if changed.iter().any(|w| matches!(w, Whole::ConstOrStatic(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
             return None;
         }
         let always = many(from, read_whole)?.into_iter().chain(hides).collect();
@@ -240,7 +240,7 @@ struct Loaded {
     things: Vec<Option<Gid>>,
     by: Map<Gid, u32>,
     types: Vec<Option<Ty>>,
-    saids: Vec<Option<Of>>,
+    saids: Vec<Option<SaidOfNumber>>,
     pieces: Vec<Span>,
     /// Where each function or value is, how long it is, and a sum of it.
     lines: Vec<(usize, usize, u128)>,
@@ -253,8 +253,8 @@ pub fn lowered(i: Inst) -> Option<Lowered> {
     let l = LOADED.get()?;
     let it = l.find(code(i)).filter(|_| i.whole().is_none_or(|w| !l.changed.contains(&w))).and_then(|mut from| {
         let heard = l.heard(&mut from)?;
-        let out = Outside::read(&mut from, l)?;
-        Some(Lowered { f: ir::read(from, &out)?, heard })
+        let out = Outside::read_before_the_function(&mut from, l)?;
+        Some(Lowered { f: ir::read_after_outside(from, &out)?, heard })
     });
     if it.is_none() {
         l.anew.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -268,11 +268,11 @@ pub fn value(i: Inst) -> Option<Value> {
     let mut from = l.find(global(Global::Static(c)))?;
     Some(Value { heard: l.heard(&mut from)?, blob: l.blob(&mut from)?? })
 }
-impl ir::Named for Loaded {
+impl ir::NumbersOfNow for Loaded {
     fn thing(&self, n: u64) -> Option<Gid> {
         *self.things.get(n as usize)?
     }
-    fn said(&self, n: u64) -> Option<Of> {
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
         *self.saids.get(n as usize)?
     }
     fn place(&self, n: u64) -> Option<Span> {
@@ -291,7 +291,7 @@ impl Numbers {
         Some(self.0.get(n as usize >> 1)?.map(|l| l[k as usize] + by))
     }
     fn whole(&self, from: &mut In) -> Option<Option<Whole>> {
-        Some(if from.byte()? == 0 { self.read(from, N::Fn)?.map(Whole::Fn) } else { self.read(from, N::Const)?.map(Whole::Const) })
+        Some(if from.byte()? == 0 { self.read(from, N::Fn)?.map(Whole::Fn) } else { self.read(from, N::Const)?.map(Whole::ConstOrStatic) })
     }
 }
 const HOWS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
@@ -312,7 +312,7 @@ impl Loaded {
         let name = |from: &mut In| names.get(from.n()? as usize).copied();
         let lates = noted::lates();
         let mut numbers = Numbers(vec![]);
-        for _ in 0..from.many()? {
+        for _ in 0..from.how_many_follow()? {
             let (by, nth) = (numbers.whole(from)?, u(from)?);
             let count = [u(from)?, u(from)?, u(from)?, u(from)?];
             let there = by.filter(|w| outermost(*w, &lates).is_some_and(|w| !old.changed.contains(&w)));
@@ -328,7 +328,7 @@ impl Loaded {
             let (by, nth, near, off) = (numbers.whole(from)?, u(from)?, *pieces.get(from.n()? as usize)?, u(from)?);
             Some(by.filter(|w| !gone(*w)).map(|w| noted::closure_of(w, nth, Span(near.0 + off))))
         })?;
-        let n = from.many()?;
+        let n = from.how_many_follow()?;
         let mut types: Vec<Option<Ty>> = Vec::with_capacity(n);
         for _ in 0..n {
             let t = |from: &mut In| one_ty(from, &types);
@@ -402,7 +402,7 @@ impl Loaded {
             bytes: old.bytes, things: vec![], by: Map::default(), types, saids, lines: vec![], changed: old.changed.clone(), anew: Default::default(),
             pieces,
         };
-        for _ in 0..from.many()? {
+        for _ in 0..from.how_many_follow()? {
             let t = |from: &mut In| one_ty(from, &it.types);
             let l = |from: &mut In| tys(from, &it.types);
             let g = match from.byte()? {
@@ -442,7 +442,7 @@ impl Loaded {
     }
     /// Something that it leads to can be gone, and then so is this.
     fn blob(&self, from: &mut In) -> Option<Option<Blob>> {
-        let (align, n) = (u(from)?, from.many()?);
+        let (align, n) = (u(from)?, from.how_many_follow()?);
         let (bytes, rest) = from.0.split_at(n);
         from.0 = rest;
         let links = many(from, |from| Some((u(from)?, *self.things.get(from.n()? as usize)?, from.i()?)))?;
@@ -453,7 +453,7 @@ impl Loaded {
         let mut h = Heard::default();
         let said = |from: &mut In| *self.saids.get(from.n()? as usize)?;
         let ty = |from: &mut In| one_ty(from, &self.types)?;
-        for _ in 0..from.many()? {
+        for _ in 0..from.how_many_follow()? {
             h.all.insert(match from.byte()? {
                 0 => Word::Open(said(from)?),
                 1 => Word::Any(ty(from)?),
@@ -461,7 +461,7 @@ impl Loaded {
                 _ => Word::Which(ty(from)?),
             });
         }
-        for _ in 0..from.many()? {
+        for _ in 0..from.how_many_follow()? {
             h.ran.insert(said(from)?, Reach { u: (from.n()?, from.n()?), s: (from.i()?, from.i()?), slow: from.byte()? != 0 });
         }
         Some(h)
@@ -484,14 +484,14 @@ struct Saver {
     closure: Map<u32, u32>,
     things: Vec<u32>,
 }
-impl ir::Names for Saver {
+impl ir::LastingNames for Saver {
     fn thing(&self, g: Gid) -> Option<u64> {
         self.things.get(g as usize).filter(|n| **n != u32::MAX).map(|n| *n as u64)
     }
-    fn said(&self, o: Of) -> Option<u64> {
+    fn said(&self, o: SaidOfNumber) -> Option<u64> {
         Some(o.n() as u64 - 1)
     }
-    fn place(&self, s: Span) -> (u64, u32) {
+    fn place_near(&self, s: Span) -> (u64, u32) {
         // One that isn't in any file can't be found again either.
         self.pieces.place(s).map_or((u64::MAX, 0), |(p, by)| (p as u64, by))
     }
@@ -539,7 +539,7 @@ impl Saver {
                 out.byte(0);
                 self.number(out, N::Fn, f)
             }
-            Whole::Const(c) => {
+            Whole::ConstOrStatic(c) => {
                 out.byte(1);
                 self.number(out, N::Const, c)
             }
@@ -684,7 +684,7 @@ impl Saver {
         out.n(b.links.len() as u64);
         for (at, g, by) in &b.links {
             out.n(*at as u64);
-            out.n(ir::Names::thing(self, *g)?);
+            out.n(ir::LastingNames::thing(self, *g)?);
             out.i(*by)
         }
         Some(())
@@ -791,7 +791,7 @@ impl Saver {
         let mut saids = Out::default();
         saids.n(said::said() as u64);
         for o in 1..=said::said() {
-            match said::stands_for(Of::new(o)) {
+            match said::stands_for(SaidOfNumber::new(o)) {
                 Ok((lo, hi)) => {
                     saids.byte(0);
                     saids.i(lo);
@@ -919,5 +919,5 @@ fn in_order(mut l: Vec<Whole>) -> Vec<Whole> {
     l
 }
 fn key(w: Whole) -> (bool, u32) {
-    match w { Whole::Fn(f) => (false, f), Whole::Const(c) => (true, c) }
+    match w { Whole::Fn(f) => (false, f), Whole::ConstOrStatic(c) => (true, c) }
 }

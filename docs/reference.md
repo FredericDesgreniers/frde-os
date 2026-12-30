@@ -23,6 +23,9 @@ don't wait for the network. What changes something does: it's done once the mach
 - The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a port of a virtual console
   into the machine (`kernel/src/wire.frde`). The machine's network doesn't lead there.
   When the relay is slow, the machine waits, so nothing is lost on the way.
+- The page and its program go out packed with zstd, or gzip for browsers that don't know it and in the first seconds, while
+  the other is still being made. Without the `zstd` program it's always gzip. Browsers only take zstd over HTTPS or from this computer.
+  The notes are packed too, if the browser can (`permessage-deflate`), and each only says what is new compared to those before.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
@@ -45,7 +48,7 @@ this computer can open it. Let something else pass it on to your own devices, su
 address is in `run/<name>/viewer-key`: remove that file to get another one.
 
 Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
-and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
+and a real model drives it. Ask in your own words: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
@@ -96,10 +99,14 @@ publishes `main`, and needs the right to push to the website.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
   there is a lock, anyone who has the file can use it.
-- **`/lock` puts the key behind a passkey**, and so does the button on "About this demo". The passkey makes a secret, the
+- **`/lock` puts the key behind a passkey**, and so do the button on "About this demo" and the first question that someone new gets.
+  That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. There the page itself says how it goes, without the sheet, and a passkey that was made stays for another try. The passkey makes a secret, the
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
-  - Before anything is locked, the passkey has to give the same secret twice. Then the whole disk is copied to a file with a new key and compared. The start of
+  - Before anything is locked, the passkey has to give the same secret twice, because a few browsers made another one each time. Only the first question
+    to someone new trusts the first secret, on a machine with nothing on it yet: once someone puts anything there, that question is over. That takes one touch, or two where a browser only gives the secret once the passkey is used.
+    In a browser with that mistake, the next visit can't open the machine, and all that's left is to start over.
+  - Then the whole disk is copied to a file with a new key and compared. The start of
     that file is written last, which makes it count, and then the old one is deleted. Stopped at any moment, the machine is whole in one of
     the two, and the next start deletes the other. Only if the power goes in the seconds after it's done, that
     depends on how soon the browser wrote down which files there are.
@@ -142,9 +149,9 @@ publishes `main`, and needs the right to push to the website.
   from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
   A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
-  `shell/src/demo.frde`: someone new first reads which model gets their words, and that
+  `shell/src/demo.frde`: the first page says which model gets someone's words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page, the first message and the links that came with `fred.md` can open links. `page/model.json` names the
+  "Start over". Only that page and the links that came with `fred.md` can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
@@ -197,7 +204,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 67 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 72 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -274,14 +281,14 @@ those that measure time run alone after them, on the fast cores if the processor
 
 What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
 The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
-ones copy (`crates/app/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
+ones copy (`crates/run/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
 `/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
 
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
 `main.frde` says what the layer owns. The compiler has its own list, `frde-lang/layers.toml`,
-and neither can use what is in the other. `./os check` enforces the first. For the
+and neither can use what is in the other, except for `run`, which compiles apps with the back half of it. `./os check` enforces the first. For the
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
@@ -321,6 +328,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
+- What runs the apps is a program of its own. `k.sh` and `web.sh` build it first, and it's a part of what they make.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
 - [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
 
@@ -335,8 +343,14 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - **Encryption.** HTTPS uses X25519MLKEM768 wherever the site can, so that what is
   recorded today stays closed to a quantum computer. Other sites get a classic exchange.
   Certificates still use classic signatures, as everywhere on the web.
-- **Memory.** Only the kernel has unsafe code. Only code can execute, and code
+- **Memory.** Of the system, only the kernel and what connects the web page to the browser have unsafe code. Only code can execute, and code
   can't be written.
+- **Apps.** What runs an app, with its compiler, has unsafe code too, but it's not trusted: it runs in the outer ring of the processor, with page
+  tables of its own, where only its own memory can be reached. It has six calls: what to do next, read a file, list them, take what was found, the time, and whether to
+  go on, and those that its library needs: for memory, for where its thread is, and for a line in the kernel's log before it gives up. Anything else ends it, and the app shows an error. It has 256 MB, and what the kernel remembers for it counts too. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
+  never gives it more than 256 MB. The
+  e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
+  that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
 
 What it doesn't do yet:
 
@@ -348,6 +362,10 @@ What it doesn't do yet:
   rest of the request.
 - `http://` addresses work, and `./os run --web` uses one. Neither is private.
 - Nothing checks that the system itself wasn't changed before it starts.
+- A web page can neither stop a program that it waits for, nor learn how much memory the browser takes for its instructions. The compiler puts a look at the time in every loop
+  and call, but an app that got around it could make its own tab wait forever, or end it. It can't reach anything else, and what was saved stays. The real machine stops such an app after 5 seconds.
+- On processors from before about 2019, a program can find out what is in memory that it can't read, by how long things take. The system's memory is in
+  the tables of an app's space, out of its reach, so it would be of use there. But an app first has to get around the compiler to run such instructions.
 
 ## JSON
 
@@ -449,10 +467,16 @@ The page fills the screen, and the agent is a layer on top of it.
   such as a file, that can be undone too.
   Timers and sent messages stay. Up to 500 names are known of one request, and
   1000 of the last ones together.
-- A new machine shows its person around: a line above the pill says what to try
-  next, and goes on once that has happened, in whatever way (`harness/src/tour.frde`). Ask for
-  something, use it by hand, let the agent go on from there, take that back, and open the
-  conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
+- A new machine shows its person around, and that has the whole screen (`shell/src/welcome.frde`). In place of Home
+  is a question with the pill right below it and three ideas, and then what is being made. Only what waits for an answer from the
+  person brings Home back before that. News of updates can wait until the tour goes on. After that, a headline
+  above the page says what to try next, and the agent suggests a request for it. Each step goes on once
+  that has happened, in whatever way (`harness/src/tour.frde`): ask for something, use it by hand, let the agent go
+  on from there, take that back, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
+  so does going on with something else at the end. Typing `tour` starts it again.
+- To take something back in the tour, drag the line above the pill: the page shows how it was at each moment, and can't be
+  used until the line is let go, which brings that moment back. With the keyboard, the arrows move along it and
+  Enter brings it back. On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
@@ -516,6 +540,9 @@ press every button, but it can't sign. So far that is only which passkeys can ap
   that belongs to the page around the screen, since an app could draw one that looks the same. What it shows is read from the text that is signed.
 - Browsers only have passkeys on a page with `https://`, or on the computer itself, and a passkey only works at the address it was made at. The machine's
   own screen, `/screen` and the windows of home-made Mac apps have none. The first two can still refuse, and the last leads to the browser.
+  A Mac app that keeps a passkey itself, behind Touch ID, says so to the page with `ownPasskeys` and answers for `navigator.credentials`. Its passkey is
+  added and checked like any other. It's a bit weaker, since another program of the same person could copy it and ask for their finger. So the sheet
+  doesn't offer it as the first one. That is only advice to the person: the machine can't tell such a passkey from another.
 
 - The first passkey counts at once. `passkey.add` only takes it from the person at a screen: not from the agent, an app or any script.
 - Another one, or removing one with `passkey.remove`, is a question that waits until a passkey that is there approves it. The last one can't be removed.
@@ -534,7 +561,7 @@ will be familiar.
 |---|---|
 | `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
 | `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
-| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
+| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
@@ -637,7 +664,7 @@ What is missing: turning or tilting a map, live traffic, directions for each cor
 ## Apps
 
 A view is either a fixed tree of components or code that returns one. The code
-is a subset of JavaScript, run by our own interpreter:
+is a subset of JavaScript, which the machine compiles by itself, also in a browser:
 
 ```js
 let state = {count: 0};                  // also survives new versions of the code
@@ -655,7 +682,7 @@ function view() {
 }
 ```
 
-Tags are JSX, read by the interpreter itself, and stand for plain data: `<text bold>Hi</text>` is
+Tags are JSX, and stand for plain data: `<text bold>Hi</text>` is
 `{type: "text", bold: true, text: "Hi"}`, which works too. A `text`, `heading` or `button` can also hold others, such as
 an icon, in `children`. A button shows those instead of its `label`, which is then only its name. In an app from before
 there were tags, these did nothing there, so it can look different now. A name with a capital is a function of the app,
@@ -677,7 +704,13 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
   the line, and the old version stays.
-- Each call has a limit on steps and memory, so a stuck app shows an error
+- What an app does for longer than about 40 ms goes on in the background. The app says that it's still working on it, with a button that
+  stops it, and everything else goes on. There is no limit on how long that takes. What waits for the app comes after it, in
+  order. Four apps can do that at once, because each takes memory of its own, and a fifth says which it waits for. After a restart it begins again, because nothing of it was saved,
+  but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
+  An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
+  later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
+- An app can have 64 MB of values, so one that needs more shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
   a megabyte of it is too much for the memory, so data belongs in files.
 - A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240, with 200 for each map on it that was moved. There can be as many as fit.
@@ -904,7 +937,7 @@ For other apps, the addresses are:
 | | |
 |---|---|
 | `GET t3://threads`, `t3://threads/ID` | The list, and a conversation. With `?after=<cursor>`, only what changed since then, and with `watch`, once something does. |
-| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer. |
+| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer: what is in `PATH` if it ends with a slash, and otherwise what begins like it. |
 | `GET t3://threads/ID/terminal/NAME` | What a terminal shows, with `?after=<cursor>` as above, or `?words=1` for plain text. |
 | `PUT t3://threads/ID/terminal/NAME/open`, `…/write`, `…/close` | `write` needs an `id`, and as `seen` the cursor of what you saw. |
 | `PUT t3://projects` | Add a `folder` as a project. |
@@ -970,8 +1003,7 @@ Work:
 - However much apps do, a request to the model waits for them at most twice. What an app can
   do is then left out if it isn't known yet, and the model is told so.
 - An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
-  Keeping more of it than there is room for stops the app with "storage is full", and reading more than half a
-  million values from it in one run takes too long.
+  Keeping more of it than there is room for stops the app with "storage is full", and it can only have as many values at once as fit in 64 MB.
 - A request has no limit on steps, but on what it costs: 1 dollar, until someone changes it with `/budget 2`, or an
   agent with `budget.set`. That also counts for those that are running, and the agent sees how far it is. At the end the
   request stops, and asking to go on gives it as much again. The computer or website that asks the model says what each step cost, in a last
@@ -1033,8 +1065,7 @@ place, the check shows what it said.
   an answer is kept, counted after unpacking.
 - **Large storage.** All files and apps are in memory and in each snapshot, so together
   they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
-- **Isolation.** Everything runs in one address space on one core. There are no
-  separate processes. Apps are held in by their interpreter.
+- **Isolation.** The system itself runs in one address space on one core. Only apps are apart from it.
 - **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
   in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.
 - **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as

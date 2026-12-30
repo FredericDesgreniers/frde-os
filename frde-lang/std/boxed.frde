@@ -1,5 +1,5 @@
 use crate::{alloc::{self, Layout}, fmt, ops::*, hash::{Hash, Hasher}, cmp::Ordering, mem};
-/// One value on the heap. The compiler knows it: what's in it can be moved out, and it drops that itself.
+// WHY: there is no `Drop`, because what's in it can be moved out, so the compiler drops it.
 #[lang = "box"]
 pub struct Box<T: ?Sized> { p: crate::ptr::NonNull<T> }
 #[lang = "box_free"]
@@ -8,7 +8,7 @@ unsafe fn box_free<T: ?Sized>(p: *mut T) { alloc::free(p as *mut u8, Layout::fro
 unsafe impl<T: Send + ?Sized> Send for Box<T> {}
 unsafe impl<T: Sync + ?Sized> Sync for Box<T> {}
 impl<T> Box<T> {
-    #[inline] pub fn new(v: T) -> Box<T> { unsafe { let p = alloc::must(Layout::new::<T>()) as *mut T; p.write(v); Box::from_raw(p) } }
+    #[inline] pub fn new(v: T) -> Box<T> { unsafe { let p = alloc::alloc_or_stop(Layout::new::<T>()) as *mut T; p.write(v); Box::from_raw(p) } }
     #[inline] pub fn pin(v: T) -> Box<T> { Box::new(v) }
 }
 impl<T: ?Sized> Box<T> {

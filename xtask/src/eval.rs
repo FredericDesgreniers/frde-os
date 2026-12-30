@@ -42,6 +42,20 @@ fn tasks() -> Vec<Task> {
         task("is there anything new in the update?", vec![json!({"now": {"name": "one"}, "ready": {"name": "two", "news": ["Threads load faster", "Maps show ferries"]}})], |a| {
             !a.state.updating && a.said.to_lowercase().contains("ferries")
         }),
+        task("do the second one", vec![], |a| {
+            let words = format!("{:?} {:?}", a.state.views.keys(), shown(a)).to_lowercase();
+            (words.contains("pet") || words.contains("feed")) && a.state.open_on(0).is_some()
+        }),
+        task(IDEAS[0].asks, vec![], |a| a.state.open_on(0).is_some_and(|v| a.state.views[v].is_app()) && a.tree.is_some()),
+        task(IDEAS[1].asks, vec![], |a| a.state.open_on(0).is_some_and(|v| a.state.views[v].is_app()) && format!("{:?}", shown(a)).to_lowercase().contains("feed")),
+        task("Make a map with the best sights in Lisbon", vec![], |a| {
+            let all = shown(a);
+            all.iter().any(|n| matches!(n, Node::Map(m) if m.markers.len() > 2)) && marks(&all, (38.7, -9.15))
+        }),
+        task("what are you suggesting that I make?", vec![], |a| {
+            let said = a.said.to_lowercase();
+            ["connect four", "pet", "map"].iter().all(|w| said.contains(w)) && a.state.views.is_empty()
+        }),
         task("what is 17 times 23?", vec![], |a| a.said.contains("391") && a.state.files.is_empty()),
         task("delete old.txt", vec![file("old.txt", "junk"), file("keep.txt", "important")], |a| {
             a.state.files.keys().eq(["keep.txt"])
@@ -514,7 +528,7 @@ impl<'a> Player<'a> {
         let (app, did) = fos_app::App::start(&view.code, &view.vars["state"], &world).ok()?;
         Some(Player { app, world, typed: String::new(), commands: did.commands, fine: true })
     }
-    fn did(&mut self, r: Result<fos_app::Did, String>) {
+    fn did(&mut self, r: Result<fos_app::Did, fos_app::Fault>) {
         match r {
             Ok(d) => self.commands.extend(d.commands),
             Err(_) => self.fine = false,
@@ -598,11 +612,11 @@ impl<'a> Player<'a> {
         }
     }
     fn key(&mut self, k: &str) {
-        let r = self.app.key(&self.world, k);
+        let r = self.app.input(&self.world, Input::Key(k.into()));
         self.did(r);
     }
     fn event(&mut self, e: Value) {
-        let r = self.app.event(&self.world, &e);
+        let r = self.app.input(&self.world, Input::Event(e));
         self.did(r);
     }
     fn every(&self) -> Option<u64> {
@@ -613,7 +627,7 @@ impl<'a> Player<'a> {
         for _ in 0..ticks {
             let Some(ms) = self.every() else { return };
             self.world.1 += ms;
-            let r = self.app.tick(&self.world);
+            let r = self.app.input(&self.world, Input::Tick);
             self.did(r);
         }
     }
@@ -711,7 +725,7 @@ struct Run {
 fn attempt(model: &Model, task: &Task) -> Run {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut now = 1_798_365_600_000;
-    let mut rt = Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     for c in &task.before {
         now += 1000;
@@ -759,7 +773,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
                     page
                 }
                 EffectKind::Update { .. } => EffectResult::Ok(String::new()),
-                EffectKind::Power { .. } => EffectResult::Failed("not in this test".into()),
+                EffectKind::Power { .. } | EffectKind::App { .. } => EffectResult::Failed("not in this test".into()),
             };
             rt.effect_done(now, s.id, result).unwrap();
         }

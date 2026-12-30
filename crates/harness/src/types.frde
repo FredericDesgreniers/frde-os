@@ -295,6 +295,9 @@ pub enum Command {
         #[json(default)]
         fresh: bool,
     },
+    /// Stop an app, also one that is still working on something. It keeps its variables until someone starts it again.
+    #[json(rename = "app.stop")]
+    AppStop { name: String },
     /// Ask an app to do one of its actions.
     #[json(rename = "app.run")]
     AppRun {
@@ -458,6 +461,7 @@ impl Command {
             AppPress { name, press } => format!("{name}: {}", Input::Press(press.clone()).describe()),
             AppSet { name, values } => format!("{name}: set {}", values.keys().cloned().collect::<Vec<_>>().join(", ")),
             AppRestart { name, .. } => format!("Start {name} again"),
+            AppStop { name } => format!("Stop {name}"),
             AppRun { name, action, .. } => format!("Ask {name} to {action}"),
             AppInstall { name } => format!("Install {name}"),
             ViewOpen { name, .. } => format!("Open the view {name}"),
@@ -512,7 +516,7 @@ impl Web {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(tag = "kind", rename_all = "lowercase")]
 pub enum EffectKind {
     /// Ask the model for the next step of a turn. Harmless to repeat.
@@ -525,12 +529,24 @@ pub enum EffectKind {
     /// Ask the computer that runs this one for a newer version than `from`. Once that is there, it
     /// ignores this, so it's harmless to repeat.
     Update { from: String },
+    /// Give an app an input that takes it longer than others can wait, or that has to wait for such a one. Until
+    /// it's done the app is as it was, so it's harmless to begin again.
+    App {
+        name: String,
+        input: Input,
+        /// What to write down instead of the input, if that may repeat a file.
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        logged: Option<Input>,
+        /// The signal that this is.
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        heard: Option<u64>,
+    },
 }
 
 impl EffectKind {
     pub fn repeatable(&self) -> bool {
         match self {
-            EffectKind::Model { .. } | EffectKind::Update { .. } => true,
+            EffectKind::Model { .. } | EffectKind::Update { .. } | EffectKind::App { .. } => true,
             EffectKind::Web(w) => w.repeatable(),
             _ => false,
         }
@@ -539,8 +555,13 @@ impl EffectKind {
     pub fn watches(&self) -> bool {
         matches!(self, EffectKind::Web(w) if w.watch)
     }
+    /// Takes out what an app was given, which may repeat a file. What went to others stays. True if there was something.
+    pub(crate) fn forget(&mut self) -> bool {
+        let EffectKind::App { input, .. } = self else { return false };
+        core::mem::replace(input, Input::Tick) != Input::Tick
+    }
     pub fn needs_network(&self) -> bool {
-        !matches!(self, EffectKind::Power { .. })
+        !matches!(self, EffectKind::Power { .. } | EffectKind::App { .. })
     }
 }
 
@@ -782,7 +803,11 @@ pub enum Body {
     /// What a step of a turn cost.
     Spent { turn: u64, millionths: u64 },
     /// Someone new is shown around from the start, or that is over.
-    Tour { on: bool },
+    Tour {
+        on: bool,
+        #[json(default, skip_serializing_if = "core::ops::Not::not")]
+        lock: bool,
+    },
     /// We got an address on the network, or lost it.
     NetworkChanged { address: Option<String> },
     /// The computer that runs this one said something else about versions of the system, or no longer does.
@@ -819,6 +844,8 @@ pub enum Body {
         of: Vec<String>,
     },
     EffectResolved { id: u64, again: bool },
+    /// It takes so long that the turn goes on without it.
+    EffectLeft { id: u64 },
     /// Something that the person should know, from whoever did this.
     Noticed { text: String },
     /// Everything, or what is named, went back to how it was after event `to`, at

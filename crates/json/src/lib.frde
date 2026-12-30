@@ -23,8 +23,6 @@ mod write;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt;
 
-/// Words in `#[json(...)]` that mean nothing where they are, don't compile:
-///
 /// ```
 /// #[derive(fos_json::FromJson)]
 /// #[json(rename_all = "lowercase")]
@@ -77,32 +75,29 @@ pub use write::{ListOut, ObjectOut, Sink, ToFields, ToJson};
 #[doc(hidden)]
 pub use alloc::vec;
 
-/// Why something couldn't be read, in words that a model can act on.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Error(Box<Why>); // Small, because it's a part of every result.
+pub struct Error(Box<Why>);
+const _: () = assert!(size_of::<Error>() == size_of::<usize>(), "it's a part of every result");
 
 #[derive(Clone, PartialEq, Eq)]
 struct Why {
     what: String,
-    /// The line and column in the text, from 1.
-    place: Option<(usize, usize)>,
+    line_and_column_from_1: Option<(usize, usize)>,
 }
 
 impl Error {
     #[cold]
     pub fn new(what: impl Into<String>) -> Error {
-        Error(Box::new(Why { what: what.into(), place: None }))
+        Error(Box::new(Why { what: what.into(), line_and_column_from_1: None }))
     }
-    /// The line and column in the text, from 1. For who can't repeat the rest, because it
-    /// quotes the text.
     pub fn place(&self) -> Option<(usize, usize)> {
-        self.0.place
+        self.0.line_and_column_from_1
     }
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(&self.0.what)?;
-        self.0.place.map_or(Ok(()), |(line, column)| write!(f, " at line {line} column {column}"))
+        self.0.line_and_column_from_1.map_or(Ok(()), |(line, column)| write!(f, " at line {line} column {column}"))
     }
 }
 impl fmt::Debug for Error {
@@ -136,24 +131,21 @@ pub fn to_vec(v: &(impl ToJson + ?Sized)) -> Vec<u8> {
     to_string(v).into_bytes()
 }
 
-/// With line breaks, for people.
 pub fn to_string_pretty(v: &(impl ToJson + ?Sized)) -> String {
-    write::spread(&to_string(v))
+    write::with_line_breaks(&to_string(v))
 }
 
 pub fn to_value(v: impl ToJson) -> Value {
     v.write(write::Tree)
 }
 
-/// A [`Value`] from something that looks like JSON, with expressions in it.
 #[macro_export]
 macro_rules! json {
-    // The items of a list that are done, and then what is left.
-    (@list [$($v:expr,)*]) => { $crate::vec![$($v),*] };
-    (@list [$($v:expr,)*] null $(, $($t:tt)*)?) => { $crate::json!(@list [$($v,)* $crate::Value::Null,] $($($t)*)?) };
-    (@list [$($v:expr,)*] [$($i:tt)*] $(, $($t:tt)*)?) => { $crate::json!(@list [$($v,)* $crate::json!([$($i)*]),] $($($t)*)?) };
-    (@list [$($v:expr,)*] {$($i:tt)*} $(, $($t:tt)*)?) => { $crate::json!(@list [$($v,)* $crate::json!({$($i)*}),] $($($t)*)?) };
-    (@list [$($v:expr,)*] $i:expr $(, $($t:tt)*)?) => { $crate::json!(@list [$($v,)* $crate::to_value(&$i),] $($($t)*)?) };
+    (@list [$($done:expr,)*]) => { $crate::vec![$($done),*] };
+    (@list [$($done:expr,)*] null $(, $($left:tt)*)?) => { $crate::json!(@list [$($done,)* $crate::Value::Null,] $($($left)*)?) };
+    (@list [$($done:expr,)*] [$($i:tt)*] $(, $($left:tt)*)?) => { $crate::json!(@list [$($done,)* $crate::json!([$($i)*]),] $($($left)*)?) };
+    (@list [$($done:expr,)*] {$($i:tt)*} $(, $($left:tt)*)?) => { $crate::json!(@list [$($done,)* $crate::json!({$($i)*}),] $($($left)*)?) };
+    (@list [$($done:expr,)*] $i:expr $(, $($left:tt)*)?) => { $crate::json!(@list [$($done,)* $crate::to_value(&$i),] $($($left)*)?) };
     (@object $o:ident) => {};
     (@object $o:ident $k:tt : null $(, $($t:tt)*)?) => { $o.insert($k.into(), $crate::Value::Null); $crate::json!(@object $o $($($t)*)?) };
     (@object $o:ident $k:tt : [$($i:tt)*] $(, $($t:tt)*)?) => { $o.insert($k.into(), $crate::json!([$($i)*])); $crate::json!(@object $o $($($t)*)?) };

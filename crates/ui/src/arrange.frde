@@ -238,6 +238,7 @@ struct Run {
 }
 type Runs = Vec<Run>;
 const AIR_BESIDE_CODE: i32 = 4;
+const LARGEST_ICON_IN_TEXT: i32 = 64;
 
 fn style_of(t: &Text) -> Style {
     let wanted = match t.size {
@@ -1052,9 +1053,10 @@ impl<'a> Ctx<'a> {
                 }
             }
             Kind::Icon(i) => {
-                let color = self.readable_color(&i.color, bg, fg);
+                let only_decorates = self.theme.word_color(&i.color).filter(|c| i.size > LARGEST_ICON_IN_TEXT && c >> 24 > 0);
+                let color = only_decorates.unwrap_or_else(|| self.readable_color(&i.color, bg, fg));
                 let size = icon_size(i).min(r.w);
-                if let Some(name) = crate::icon_names().find(|n| *n == i.name) {
+                if let Some(name) = crate::icon_names().chain([crate::OWN_MARK]).find(|n| *n == i.name) {
                     let rect = Rect::new(r.x, r.y, size, size);
                     self.scene.ops.push(if i.spin { Op::Spin { rect, name, color, step: 0 } } else { Op::Icon { rect, name, color } });
                     self.say(rect, name, What::Icon);
@@ -1177,6 +1179,29 @@ mod tests {
         v["type"] = json!("box");
         v["fill"] = json!("red");
         v
+    }
+
+    #[test]
+    fn only_a_large_icon_may_be_faint() {
+        let color = |size: i32| {
+            let s = show(json!({"type": "icon", "name": "lock", "size": size, "color": "text/45"}), 200);
+            s.ops.iter().find_map(|op| if let Op::Icon { color, .. } = op { Some(*color) } else { None }).unwrap()
+        };
+        assert_eq!(Some(color(96)), Theme::DARK.word_color("text/45"));
+        assert_ne!(Some(color(24)), Theme::DARK.word_color("text/45"));
+    }
+
+    #[test]
+    fn what_is_only_to_look_at_looks_the_same() {
+        let all = json!({"type": "column", "children": [
+            {"type": "button", "label": "Go", "action": {"do": "power", "reboot": true}},
+            {"type": "input", "name": "a", "label": "A"},
+            {"type": "map", "height": 200, "center": [48.86, 2.35], "zoom": 9},
+        ]});
+        let (usual, mut looks) = (show(all.clone(), 600), show(all, 600));
+        assert!(usual.hits.len() > 2);
+        looks.only_to_look_at();
+        assert!(looks.hits.is_empty() && looks.ops == usual.ops);
     }
 
     #[test]
