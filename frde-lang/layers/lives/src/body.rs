@@ -108,7 +108,10 @@ fn look(b: &Body, of: Of, around: Around) {
                 match said {
                     Some(t) if !t.has(ERROR) && look.erased(t) == plain => t,
                     _ => {
-                        let mine = look.filled(plain, 0, &mut |s, _| new(s));
+                        let mut mine = look.filled(plain, 0, &mut |s, _| new(s));
+                        if let Some(w) = want.as_ref().and_then(|w| w.get(l - 2)) {
+                            mine = look.as_said(mine, *w);
+                        }
                         said.iter().for_each(|t| look.relate(mine, *t, SAME));
                         mine
                     }
@@ -566,7 +569,7 @@ impl Check<'_, '_> {
         })
     }
     /// What is said where something that can be called goes, of what it takes and, last, returns.
-    fn wants(&self, l: Loc, depth: u32) -> Option<Vec<Ty>> {
+    fn wants(&mut self, l: Loc, depth: u32) -> Option<Vec<Ty>> {
         let names = self.around.names;
         let call = |t: u32| matches!(names.trait_(t).is, Known::Call(_));
         let sig = |mut t: Ty| loop {
@@ -582,7 +585,8 @@ impl Check<'_, '_> {
             return Some(l);
         }
         let mine = |v: &Val| matches!(v, Val::Copy(p) | Val::Move(p) if p.local == l && p.path.is_empty());
-        self.b.blocks.iter().flat_map(|b| &b.steps).find_map(|(s, _)| match s {
+        let b = self.b;
+        b.blocks.iter().flat_map(|b| &b.steps).find_map(|(s, _)| match s {
             Step::Set(p, Rv::Use(v)) if depth < 20 && p.path.is_empty() && mine(v) => self.wants(p.local, depth + 1),
             Step::Set(p, Rv::Ref(_, q)) if depth < 20 && p.path.is_empty() && *q == Place::of(l) => self.wants(p.local, depth + 1),
             Step::Call(_, Callee::Fn(f, ..), all) => {
@@ -591,7 +595,26 @@ impl Check<'_, '_> {
                 let said = &f.contract.bounds.preds;
                 let takes = said.iter().find_map(|p| if let Pred::Trait(u, w) = p { (call(*u) && w[0] == t).then(|| w[1].parts()) } else { None })?;
                 let ret = said.iter().find_map(|p| if let Pred::Proj(u, _, w, ret) = p { (call(*u) && w[0] == t).then_some(*ret) } else { None });
-                Some([takes, vec![ret.unwrap_or(Ty::error())]].concat())
+                // What it's generic over can be seen in the other arguments.
+                let known: Vec<Option<Ty>> = (0..f.contract.bounds.types as u32).map(|i| f.params.iter().zip(all.iter()).find_map(|(p, v)| match v {
+                    Val::Copy(q) | Val::Move(q) if *self.tys[q.local as usize] != Kind::Error => found_in(*p, self.place(*q), i),
+                    _ => None,
+                })).collect();
+                // Its own lifetimes aren't known here.
+                let own: Vec<Ty> = f.contract.bounds.lives.iter().map(|_| self.look.fresh()).collect();
+                let takes = takes.into_iter().map(|t| {
+                    let mut all = true;
+                    let new = t.fold(&mut |t| match *t {
+                        Kind::Param(i, _) if i < LIVES => {
+                            all &= known[i as usize].is_some();
+                            known[i as usize]
+                        }
+                        Kind::Param(i, _) if i != u32::MAX => own.get((i - LIVES) as usize).copied(),
+                        _ => None,
+                    });
+                    if all { self.look.norm(new) } else { t }
+                });
+                Some(takes.chain([ret.unwrap_or(Ty::error())]).collect())
             }
             _ => None,
         })
@@ -608,7 +631,7 @@ impl Check<'_, '_> {
     }
     /// The type of what a step makes, if that can be seen from it alone.
     fn made(&mut self, s: &Step, plain: Ty) -> Option<Ty> {
-        if let (Step::Set(to, Rv::Unsize(..) | Rv::FnPtr(..)), false) = (s, self.b.said.is_empty()) {
+        if let Step::Set(to, Rv::Unsize(..) | Rv::FnPtr(..)) = s {
             // Someone wrote what it becomes in the end.
             if let Some(t) = self.goes(to.local, 0).filter(|t| self.look.erased(*t) == plain && !t.loose()) {
                 return Some(t);

@@ -610,7 +610,30 @@ pub fn read_all(sources: &[Source]) {
         let _ = PRELUDE.set(m);
     }
     stop_if_failed();
+    traits_end();
     index_impls();
+    stop_if_failed();
+}
+
+/// A trait can't need itself. All that goes through what a trait needs counts on that.
+fn traits_end() {
+    fn go(t: u32, on: &mut Vec<u32>, done: &mut Vec<bool>) {
+        if on.contains(&t) {
+            error(trait_(t).name.span, format!("`{}` needs itself", trait_(t).name.sym));
+        }
+        if std::mem::replace(&mut done[t as usize], true) {
+            return;
+        }
+        on.push(t);
+        for b in trait_(t).ast.supers.iter() {
+            if let Ok((Def::Trait(s), _)) = resolve(trait_(t).module, b.path, Space::Types) {
+                go(s, on, done);
+            }
+        }
+        on.pop();
+    }
+    let mut done = vec![false; TRAITS.len() as usize];
+    (0..TRAITS.len()).for_each(|t| go(t as u32, &mut vec![], &mut done));
     stop_if_failed();
 }
 
@@ -1460,7 +1483,8 @@ impl<'a> Scope<'a> {
                 let d = self.dynamic(b, t.span);
                 self.lives.map_or(d, |l| {
                     let open = matches!(l.unnamed.get(), Unnamed::Open);
-                    mk(Kind::In(l.life(life.or((!open).then_some(kw::static_life)), t.span), d))
+                    // Nobody wrote it if it lasts forever, so it isn't what a function returns either.
+                    mk(Kind::In(if life.is_none() && !open { crate::lives::fixed() } else { l.life(life, t.span) }, d))
                 })
             }
             TyKind::Impl(bounds, life) => match &self.impl_trait {
