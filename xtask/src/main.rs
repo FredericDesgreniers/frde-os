@@ -20,6 +20,7 @@
 //! Instead: that goes in the library it belongs to, and what tests share in `sim`. The eval's own pages and player stay here.
 //! Distrusts: whoever connects to the viewer, what the machine asks, and what the servers it talks to answer.
 mod check;
+mod comments;
 mod rules;
 mod connect;
 mod e2e;

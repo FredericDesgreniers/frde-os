@@ -1,6 +1,6 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
-    e2e, lang, marks, names,
+    comments, e2e, lang, marks, names,
     passed::{built, each, hash, here, is_fine, to_build, turn, Passed, Turn, ALL},
     rules,
     vm::root,
@@ -478,6 +478,7 @@ fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
 pub fn run(landing: bool) {
     let files = here();
     stop_if("layers", &problems(&layers(), &crates()));
+    stop_if("comments", &comments::problems());
     let turn_to_build = to_build(landing);
     // Side by side, because each spends much of its time waiting.
     let strict = ["--", "-D", "warnings"];
