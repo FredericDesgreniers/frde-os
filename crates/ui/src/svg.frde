@@ -1,24 +1,18 @@
-//! The wallpaper and the mark as SVG, for a page that shows them before this program is there.
-//! They come from the same numbers as the real ones, so that one can turn into the other without a jump.
-use crate::{glass::{ridge, BAR, F, HILLS, HORIZON, RADIUS, SUN, THICK}, theme::Theme};
+use crate::{glass::{ridge_in_256ths, BAR_FROM_TO, F_FROM_ITS_FOOT_TO_THE_RING, HALF_A_LINE_IN_16THS, HILLS, HILLS_IN_THE_SUN, HORIZON_OF_32, RING_RADIUS_IN_16THS, SUN_OF_32}, theme::Theme};
 use alloc::{format, string::String};
 
-/// How high the picture is, in its own units, and how far it goes to each side of the middle.
-const HIGH: i32 = 800;
-const ASIDE: i32 = 2400;
+const SVG_HEIGHT: i32 = 800;
+const TO_EACH_SIDE: i32 = 2400;
 
-/// The hills of every theme, each in a group with the name of the theme as its class. Show one of them,
-/// as high as the window. What is too wide falls off on both sides, as it does in the real one.
 pub fn wallpaper_svg() -> String {
-    let mut out = format!("<svg id=\"sky\" aria-hidden=\"true\" viewBox=\"{} 0 {} {HIGH}\" preserveAspectRatio=\"xMidYMid slice\"><defs>", -ASIDE, 2 * ASIDE);
+    let mut out = format!("<svg id=\"sky\" aria-hidden=\"true\" viewBox=\"{} 0 {} {SVG_HEIGHT}\" preserveAspectRatio=\"xMidYMid slice\"><defs>", -TO_EACH_SIDE, 2 * TO_EACH_SIDE);
     for (i, hill) in HILLS.iter().enumerate() {
-        out += &format!("<path id=\"hill{i}\" d=\"M{} {HIGH}", -ASIDE);
-        for x in (-ASIDE..=ASIDE).step_by(24) {
-            // In tenths, which nobody can see.
-            let y = ridge(x, HIGH, *hill) * 10 / 256;
-            out += &format!("L{x} {}.{}", y / 10, y % 10);
+        out += &format!("<path id=\"hill{i}\" d=\"M{} {SVG_HEIGHT}", -TO_EACH_SIDE);
+        for x in (-TO_EACH_SIDE..=TO_EACH_SIDE).step_by(24) {
+            let tenths = ridge_in_256ths(x, SVG_HEIGHT, hill) * 10 / 256;
+            out += &format!("L{x} {}.{}", tenths / 10, tenths % 10);
         }
-        out += &format!("V{HIGH}Z\"/>");
+        out += &format!("V{SVG_HEIGHT}Z\"/>");
     }
     out += "</defs>";
     for name in Theme::NAMES {
@@ -28,35 +22,33 @@ pub fn wallpaper_svg() -> String {
 }
 
 fn hills(name: &str, t: &Theme) -> String {
-    let [a, b, c] = t.sky;
-    let part = HORIZON as f32 / 32.0;
+    let [a, b, c] = t.sky_from_the_top_down;
+    let part = HORIZON_OF_32 as f32 / 32.0;
     let mut out = format!("<g class=\"{name}\"><linearGradient id=\"sky-{name}\" x2=\"0\" y2=\"1\"><stop stop-color=\"#{a:06x}\"/><stop offset=\"{part}\" stop-color=\"#{b:06x}\"/><stop offset=\"{}\" stop-color=\"#{c:06x}\"/></linearGradient>", part * 2.0);
-    let [left, down, reach] = SUN.map(|v| HIGH * v / 32);
+    let [left, down, reach] = [SUN_OF_32.left_of_the_middle, SUN_OF_32.down, SUN_OF_32.reach].map(|v| SVG_HEIGHT * v / 32);
     out += &format!("<radialGradient id=\"sun-{name}\" gradientUnits=\"userSpaceOnUse\" cx=\"0\" cy=\"0\" r=\"1\" gradientTransform=\"translate({} {down}) scale({reach} {})\">", -left, reach * 5 / 8);
     for i in 0..=10 {
         let from = i as f32 / 10.0;
-        let lit = (1.0 - from * from) * (1.0 - from * from) * t.dawn.1 as f32 / 256.0;
-        out += &format!("<stop offset=\"{from}\" stop-color=\"#{:06x}\" stop-opacity=\"{lit:.3}\"/>", t.dawn.0);
+        let lit = (1.0 - from * from) * (1.0 - from * from) * t.dawn.strength_of_256 as f32 / 256.0;
+        out += &format!("<stop offset=\"{from}\" stop-color=\"#{:06x}\" stop-opacity=\"{lit:.3}\"/>", t.dawn.color);
     }
     out += "</radialGradient>";
-    let all = format!("x=\"{}\" width=\"{}\" height=\"{HIGH}\"", -ASIDE, 2 * ASIDE);
+    let all = format!("x=\"{}\" width=\"{}\" height=\"{SVG_HEIGHT}\"", -TO_EACH_SIDE, 2 * TO_EACH_SIDE);
     out += &format!("<rect {all} fill=\"url(#sky-{name})\"/><rect {all} fill=\"url(#sun-{name})\"/>");
-    let [far, near] = t.hills;
+    let [far, near] = t.hills_farthest_first;
     for i in 0..HILLS.len() as i32 {
         let last = HILLS.len() as i32 - 1;
-        let (top, foot) = (between(far.0, near.0, i, last), between(far.1, near.1, i, last));
-        // The far ridges are out of focus: each line covers as much more as the one above it.
-        let soft = (5 - 2 * i).max(1);
-        for y in 0..soft {
-            out += &format!("<use href=\"#hill{i}\" y=\"{y}\" fill=\"#{top:06x}\" opacity=\"{:.3}\"/>", 1.0 / (soft - y) as f32);
+        let (top, foot) = (between(far.ridge, near.ridge, i, last), between(far.mist_at_its_foot, near.mist_at_its_foot, i, last));
+        let out_of_focus = (5 - 2 * i).max(1);
+        for y in 0..out_of_focus {
+            out += &format!("<use href=\"#hill{i}\" y=\"{y}\" fill=\"#{top:06x}\" opacity=\"{:.3}\"/>", 1.0 / (out_of_focus - y) as f32);
         }
-        // The mist follows the ridge, which no gradient can. A step for each colour is as smooth as one.
+        // WHY: no gradient can follow a ridge, so the mist is one copy of the hill for each step of colour.
         let steps = [16, 8, 0].map(|by| ((top >> by & 255) as i32 - (foot >> by & 255) as i32).abs()).into_iter().max().unwrap_or(0);
         for s in 1..=steps {
-            out += &format!("<use href=\"#hill{i}\" y=\"{}\" fill=\"#{:06x}\"/>", (HIGH / 6 * s / steps).max(soft), between(top, foot, s, steps));
+            out += &format!("<use href=\"#hill{i}\" y=\"{}\" fill=\"#{:06x}\"/>", (SVG_HEIGHT / 6 * s / steps).max(out_of_focus), between(top, foot, s, steps));
         }
-        // The sun still reaches the farthest two.
-        if i < 2 {
+        if i < HILLS_IN_THE_SUN as i32 {
             out += &format!("<use href=\"#hill{i}\" fill=\"url(#sun-{name})\" fill-opacity=\"{}\"/>", 1.0 / (2 << i) as f32);
         }
     }
@@ -70,32 +62,36 @@ fn between(a: u32, b: u32, part: i32, of: i32) -> u32 {
     }).sum()
 }
 
-/// The agent's mark at rest, in the colour of the text around it.
 pub fn mark_svg() -> String {
-    let side = RADIUS + THICK;
-    let mut out = format!("<svg id=\"mark\" aria-hidden=\"true\" viewBox=\"{} {} {} {}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle r=\"{RADIUS}\"/><path d=\"M{} {}", -side, -side, 2 * side, 2 * side, 2 * THICK, F[0].0, F[0].1);
-    // At this size the corners between its points would show, so it bends through them.
-    let at = |i: usize| F[i.min(F.len() - 1)];
-    for i in 1..F.len() {
+    let side = RING_RADIUS_IN_16THS + HALF_A_LINE_IN_16THS;
+    let (from, thick) = (F_FROM_ITS_FOOT_TO_THE_RING[0], 2 * HALF_A_LINE_IN_16THS);
+    let mut out = format!("<svg id=\"mark\" aria-hidden=\"true\" viewBox=\"{} {} {} {}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"{}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle r=\"{RING_RADIUS_IN_16THS}\"/><path d=\"M{} {}", -side, -side, 2 * side, 2 * side, thick, from.0, from.1);
+    out += &curve_through(&F_FROM_ITS_FOOT_TO_THE_RING);
+    out + &format!("M{} 0H{}\"/></svg>", BAR_FROM_TO.0, BAR_FROM_TO.1)
+}
+
+fn curve_through(points: &[(i32, i32)]) -> String {
+    let mut out = String::new();
+    let at = |i: usize| points[i.min(points.len() - 1)];
+    for i in 1..points.len() {
         let (before, from, to, after) = (at(i.saturating_sub(2)), at(i - 1), at(i), at(i + 1));
         let (a, b) = ((from.0 + (to.0 - before.0) / 6, from.1 + (to.1 - before.1) / 6), (to.0 - (after.0 - from.0) / 6, to.1 - (after.1 - from.1) / 6));
         out += &format!("C{} {} {} {} {} {}", a.0, a.1, b.0, b.1, to.0, to.1);
     }
-    out + &format!("M{} 0H{}\"/></svg>", BAR.0, BAR.1)
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Any part of it that is missing would show as a jump when the real one appears.
     #[test]
-    fn it_has_every_theme_and_hill() {
+    fn every_theme_and_hill_is_there_so_that_nothing_jumps_when_the_real_ones_appear() {
         let svg = wallpaper_svg();
         for name in Theme::NAMES {
             let t = Theme::named(name);
             let own = svg.split(&format!("<g class=\"{name}\">")).nth(1).and_then(|s| s.split("</g>").next()).unwrap();
-            for c in t.sky.into_iter().chain([t.dawn.0, t.hills[0].0, t.hills[0].1, t.hills[1].0, t.hills[1].1]) {
+            for c in t.sky_from_the_top_down.into_iter().chain([t.dawn.color, t.hills_farthest_first[0].ridge, t.hills_farthest_first[0].mist_at_its_foot, t.hills_farthest_first[1].ridge, t.hills_farthest_first[1].mist_at_its_foot]) {
                 assert!(own.contains(&format!("#{c:06x}")), "{name} has no {c:06x}");
             }
             for i in 0..HILLS.len() {

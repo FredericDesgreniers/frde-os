@@ -4,7 +4,6 @@ crates/kernel/
 crates/run/
 crates/shell/
 crates/sim/
-crates/ui/
 crates/web/
 extensions/
 frde-lang/layers/code/

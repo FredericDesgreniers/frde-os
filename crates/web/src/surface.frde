@@ -5,7 +5,7 @@ use fos_effects::{Carrier, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::{Command, State};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
-use fos_ui::{gpu::{Gpu, LONGEST}, Canvas, Fonts, Rect, TileId};
+use fos_ui::{gpu::{Gpu, LONGEST_SIDE}, Canvas, Fonts, Rect, TileId};
 use fos_json::FromJson;
 
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
@@ -186,7 +186,7 @@ impl Surface {
     /// How many pixels to a unit we draw.
     fn scale(&self) -> i32 {
         let (w, h) = self.size;
-        (1..=self.sharp).rev().find(|n| w * h * n * n <= SHARPEST && (self.gpu.is_none() || w * n <= LONGEST)).unwrap_or(1)
+        (1..=self.sharp).rev().find(|n| w * h * n * n <= SHARPEST && (self.gpu.is_none() || w * n <= LONGEST_SIDE)).unwrap_or(1)
     }
 
     pub fn gpu(&self) -> Option<&Gpu> {

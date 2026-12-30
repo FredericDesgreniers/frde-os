@@ -1,5 +1,3 @@
-//! What makes the screen look lit: glass that blurs what is under it, soft
-//! shadows and glows, the agent's ring, and the wallpaper behind it all.
 use crate::{
     canvas::{corner_coverage, mix},
     gpu::kind,
@@ -7,83 +5,75 @@ use crate::{
 };
 use alloc::{vec, vec::Vec};
 
-/// Blurs are kept at a quarter of the size, since nobody can see the difference.
+// WHY: nobody can see that a blur is kept at a quarter of the size, and it takes a sixteenth of the work.
 const CELL: i32 = 4;
-/// How many cells are filled together.
-const AT_ONCE: usize = 32;
-/// How far from its edge glass bends the light.
-pub(crate) const LENS: i32 = 9;
-/// How far light gathers inside its upper edge, and how strong that is of 256. Then the same at the lower one.
-pub(crate) const SHEEN: [i32; 4] = [15, 26, 9, 10];
-/// How far the light or shade around a panel reaches.
+const CELLS_FILLED_TOGETHER: usize = 32;
+pub(crate) const LENS_REACH: i32 = 9;
+pub(crate) struct Gathered {
+    pub reach: i32,
+    pub strength_of_256: i32,
+}
+pub(crate) const LIGHT_AT_THE_TOP: Gathered = Gathered { reach: 15, strength_of_256: 26 };
+pub(crate) const LIGHT_AT_THE_FOOT: Gathered = Gathered { reach: 9, strength_of_256: 10 };
 pub const REACH: i32 = 36;
 const SHADOW_DOWN: i32 = 8;
+const GLASS_RIM_FURTHER_DOWN: u32 = 60;
+const BACKGROUND_OVER_WHAT_IS_FAR: u32 = 80;
 
-/// A sine: a full circle is 65536, and the result runs from -256 to 256.
-fn wave(angle: i32) -> i32 {
-    let half = angle & 0x7fff;
+fn sine_times_256(angle_of_65536: i32) -> i32 {
+    let half = angle_of_65536 & 0x7fff;
     let v = (half * (0x8000 - half)) >> 20;
-    if angle & 0x8000 == 0 { v } else { -v }
+    if angle_of_65536 & 0x8000 == 0 { v } else { -v }
 }
 
-/// How far a change on the screen can show in a blurred copy, and a bit, in whole cells.
-const SPREAD: i32 = 8 * CELL;
+const FARTHER_THAN_A_CHANGE_CAN_SHOW: i32 = 8 * CELL;
 
-/// A blurred copy of part of the screen, all in pixels.
 struct Blur {
     area: Rect,
-    /// How many pixels one of its own is wide and high.
-    cell: i32,
+    cell_px: i32,
     w: i32,
     h: i32,
     px: Vec<u32>,
-    /// How far each pixel in a cell is on the way to the next cell, in 1/256. For `AT_ONCE` cells and one more.
-    steps: Vec<u32>,
+    way_to_the_next_cell_of_256: Vec<u32>,
 }
 
 impl Blur {
-    /// `area` has to be inside the picture. Two areas that start at multiples of
-    /// a cell look the same where both are further than `SPREAD` from their edges.
     fn of(pixels: &[u32], stride: usize, area: Rect, scale: i32) -> Blur {
         let cell = CELL * scale;
         let (w, h) = ((area.w + cell - 1) / cell, (area.h + cell - 1) / cell);
         let mut px = Vec::with_capacity((w * h) as usize);
-        // Down each column first, because that goes along whole rows. Then what is in a cell is added across.
         let (mut rb, mut g) = (vec![0u32; area.w as usize], vec![0u32; area.w as usize]);
-        // A multiplication in place of a division by how many are in each sum.
-        let share = (1u64 << 32) / (cell * cell) as u64 + 1;
-        let part = |sum: u32| ((sum as u64 * share) >> 32) as u32;
+        let one_by_the_pixels_of_a_cell = (1u64 << 32) / (cell * cell) as u64 + 1;
+        let average_of_a_cell = |sum: u32| ((sum as u64 * one_by_the_pixels_of_a_cell) >> 32) as u32;
         for y in 0..h {
             rb.fill(0);
             g.fill(0);
+            // WHY: along whole rows and not cell by cell, so that four pixels are added at once.
             for dy in 0..cell {
                 let sy = (area.y + (y * cell + dy).min(area.h - 1)) as usize;
                 let row = &pixels[sy * stride + area.x as usize..][..area.w as usize];
-                // At most 255 for each pixel of a cell, so it all fits.
                 for ((rb, g), p) in rb.iter_mut().zip(&mut g).zip(row) {
                     *rb = rb.wrapping_add(p & 0xff00ff);
                     *g = g.wrapping_add(p & 0x00ff00);
                 }
             }
             for (rb, g) in rb.chunks(cell as usize).zip(g.chunks(cell as usize)) {
-                // The last one goes on as the picture ends.
-                let more = cell as usize - rb.len();
-                let sum = |all: &[u32]| all.iter().sum::<u32>() + all[all.len() - 1] * more as u32;
+                let past_the_edge = cell as usize - rb.len();
+                let sum = |all: &[u32]| all.iter().sum::<u32>() + all[all.len() - 1] * past_the_edge as u32;
                 let (rb, g) = (sum(rb), sum(g));
-                px.push((part(rb >> 16) << 16) | (part(g >> 8) << 8) | part(rb & 0xffff));
+                px.push((average_of_a_cell(rb >> 16) << 16) | (average_of_a_cell(g >> 8) << 8) | average_of_a_cell(rb & 0xffff));
             }
         }
-        let steps = (0..(AT_ONCE as i32 + 1) * cell).map(|i| ((2 * (i % cell) + 1) * 128 / cell) as u32).collect();
-        let mut blur = Blur { area, cell, w, h, px, steps };
+        let way_to_the_next_cell_of_256 = (0..(CELLS_FILLED_TOGETHER as i32 + 1) * cell).map(|i| ((2 * (i % cell) + 1) * 128 / cell) as u32).collect();
+        let mut blur = Blur { area, cell_px: cell, w, h, px, way_to_the_next_cell_of_256 };
         if !blur.px.is_empty() {
-            blur.smooth();
-            blur.smooth();
+            blur.average_with_two_on_every_side();
+            blur.average_with_two_on_every_side();
         }
         blur
     }
 
-    /// Average each pixel with two on every side, first across and then down.
-    fn smooth(&mut self) {
+    fn average_with_two_on_every_side(&mut self) {
         let w = self.w as usize;
         let mut across = Vec::with_capacity(self.px.len());
         let mut line = Vec::with_capacity(w + 4);
@@ -105,43 +95,38 @@ impl Blur {
         }
     }
 
-    /// Change every colour in it.
     fn map(mut self, f: impl Fn(u32) -> u32) -> Blur {
         self.px.iter_mut().for_each(|p| *p = f(*p));
         self
     }
 
-    /// Fill `out` with the blurred row at `y`, starting at `x`. `line` is only room to work in.
-    fn row(&self, x: i32, y: i32, out: &mut [u32], line: &mut Vec<u32>) {
+    fn row(&self, x: i32, y: i32, out: &mut [u32], scratch: &mut Vec<u32>) {
         if self.px.is_empty() {
             return;
         }
-        // Where the middle of a pixel falls between those of two blurred ones, in 1/256.
-        let v = ((2 * (y - self.area.y) + 1) * 128 / self.cell - 128).clamp(0, (self.h - 1) * 256);
+        let down_in_256ths = ((2 * (y - self.area.y) + 1) * 128 / self.cell_px - 128).clamp(0, (self.h - 1) * 256);
         let row = |y: i32| &self.px[(y.min(self.h - 1) * self.w) as usize..][..self.w as usize];
         let w = self.w as usize;
-        line.clear();
-        line.extend(row(v >> 8).iter().zip(row((v >> 8) + 1)).map(|(a, b)| mix(*a, *b, (v & 255) as u32)));
-        // Across, that place goes through the same steps from each to the next.
-        let x = x - self.area.x - self.cell / 2;
-        let (from, step) = (x.div_euclid(self.cell), x.rem_euclid(self.cell) as usize);
-        // Every one of them as wide as it is, so that the next one is always as far away.
-        let cell = self.cell as usize;
-        line.resize(w + (step + out.len()).div_ceil(cell) * cell + cell, 0);
-        let (short, wide) = line.split_at_mut(w);
+        scratch.clear();
+        scratch.extend(row(down_in_256ths >> 8).iter().zip(row((down_in_256ths >> 8) + 1)).map(|(a, b)| mix(*a, *b, (down_in_256ths & 255) as u32)));
+        let x = x - self.area.x - self.cell_px / 2;
+        let (from, step) = (x.div_euclid(self.cell_px), x.rem_euclid(self.cell_px) as usize);
+        let cell = self.cell_px as usize;
+        scratch.resize(w + (step + out.len()).div_ceil(cell) * cell + cell, 0);
+        let (short, wide) = scratch.split_at_mut(w);
         for (fours, i) in wide.as_chunks_mut::<{ CELL as usize }>().0.chunks_mut(cell / CELL as usize).zip(from..) {
             fours.fill([short[i.clamp(0, self.w - 1) as usize]; CELL as usize]);
         }
-        let many = AT_ONCE * cell;
+        let many = CELLS_FILLED_TOGETHER * cell;
+        // WHY: `wide` has a colour for every pixel, so that the next one is always as far away and four are mixed at once.
         for (now, i) in out.chunks_mut(many).zip(0..) {
             let near = &wide[step + i * many..];
-            let (a, b, parts) = (&near[..now.len()], &near[cell..][..now.len()], &self.steps[step..][..now.len()]);
+            let (a, b, parts) = (&near[..now.len()], &near[cell..][..now.len()], &self.way_to_the_next_cell_of_256[step..][..now.len()]);
             now.iter_mut().zip(a).zip(b).zip(parts).for_each(|(((o, a), b), part)| *o = mix(*a, *b, *part));
         }
     }
 }
 
-/// The colour at one place, as `row` has it. `corner` is where the blurred picture `px` begins, and `f` goes over its pixels.
 pub(crate) fn blurred((px, w, h): (&[u32], i32, i32), corner: (i32, i32), cell: i32, (x, y): (i32, i32), f: impl Fn(u32) -> u32) -> u32 {
     let v = ((2 * (y - corner.1) + 1) * 128 / cell - 128).clamp(0, (h - 1) * 256);
     let x = x - corner.0 - cell / 2;
@@ -151,7 +136,6 @@ pub(crate) fn blurred((px, w, h): (&[u32], i32, i32), corner: (i32, i32), cell: 
     mix(down(from), down(from + 1), ((2 * step + 1) * 128 / cell) as u32)
 }
 
-/// Part of a picture that is `stride` wide, blurred: how wide and high that is, and its pixels.
 pub(crate) fn smoothed(px: &[u32], stride: usize, area: Rect, cell: i32) -> (i32, i32, Vec<u32>) {
     let b = Blur::of(px, stride, area, cell / CELL);
     (b.w, b.h, b.px)
@@ -166,94 +150,82 @@ fn average(five: [u32; 5]) -> u32 {
     part(rb & 0xffff) | part(g) << 8 | part(rb >> 16) << 16
 }
 
-/// Squared so that light falls off softly. `x` runs from 0 to `of`.
-pub(crate) fn soft(x: i32, of: i32, strength: u32) -> u32 {
+pub(crate) fn fades_softly(x: i32, of: i32, strength: u32) -> u32 {
     let left = (of - x).clamp(0, of) * 256 / of.max(1);
     (((left * left) >> 8) as u32 * strength) >> 8
 }
 
-/// How far from the middle of a light this is, from 0 to 1024 at its rim.
-pub(crate) fn off(v: i32, size: i32) -> i32 {
+pub(crate) fn off_the_middle_squared_of_1024(v: i32, size: i32) -> i32 {
     let d = (v * 2 + 1 - size) as i64;
     (d * d * 1024 / (size as i64 * size as i64).max(1)) as i32
 }
 
-/// How strong a light around a panel is, by how far a place is from the middle of its
-/// round corner, across and down. All in pixels.
 pub(crate) struct Halo {
     radius: i32,
     side: i32,
     strength: u32,
-    fades: Vec<u32>,
+    fades_by_place_from_the_corner: Vec<u32>,
 }
 
 impl Halo {
-    /// A graphics processor works out the light itself.
     pub(crate) fn new(radius: i32, reach: i32, strength: u32, c: &Canvas) -> Halo {
         let (radius, reach) = (radius * c.scale(), reach * c.scale());
         let side = radius + reach + 1;
         if c.gpu.is_some() {
-            return Halo { radius, side, strength, fades: Vec::new() };
+            return Halo { radius, side, strength, fades_by_place_from_the_corner: Vec::new() };
         }
-        Halo { radius, side, strength, fades: (0..side).flat_map(|dy| (0..side).map(move |dx| faded((dx, dy), radius, reach, strength))).collect() }
+        Halo { radius, side, strength, fades_by_place_from_the_corner: (0..side).flat_map(|dy| (0..side).map(move |dx| light_around_a_corner((dx, dy), radius, reach, strength))).collect() }
     }
     fn reach(&self) -> i32 {
         self.side - self.radius - 1
     }
 }
 
-/// How far glass bends the light this far from its edge, in pixels, of which `n` are a unit.
-pub(crate) fn bend(d: i32, n: i32) -> i32 {
-    (LENS * n - d).max(0).pow(2) / (5 * n)
+pub(crate) fn bent_by_the_lens(from_its_edge: i32, px_per_unit: i32) -> i32 {
+    (LENS_REACH * px_per_unit - from_its_edge).max(0).pow(2) / (5 * px_per_unit)
 }
-/// How much light gathers on it there.
-pub(crate) fn sheen(above: i32, below: i32, n: i32) -> u32 {
-    let [a, strong, b, weak] = SHEEN;
-    soft(above, a * n, strong as u32) + soft(below, b * n, weak as u32)
+pub(crate) fn gathered_light(above: i32, below: i32, px_per_unit: i32) -> u32 {
+    let gathers = |from_its_edge: i32, light: Gathered| fades_softly(from_its_edge, light.reach * px_per_unit, light.strength_of_256 as u32);
+    gathers(above, LIGHT_AT_THE_TOP) + gathers(below, LIGHT_AT_THE_FOOT)
 }
 
-/// How strong the light around a panel is this far from the middle of its round corner.
-pub(crate) fn faded((dx, dy): (i32, i32), radius: i32, reach: i32, strength: u32) -> u32 {
-    soft((((dx * dx + dy * dy) as u32).isqrt() as i32 - radius).max(0), reach, strength)
+pub(crate) fn light_around_a_corner((dx, dy): (i32, i32), radius: i32, reach: i32, strength: u32) -> u32 {
+    fades_softly((((dx * dx + dy * dy) as u32).isqrt() as i32 - radius).max(0), reach, strength)
 }
 
-/// What is left of a light where the round corner of its panel covers some of it.
-pub(crate) fn open(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
+pub(crate) fn beside_the_round_corner(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
     if side < 0 || above < 0 { fade } else { (fade * (256 - corner_coverage(radius, side, above))) >> 8 }
 }
 
 impl Canvas<'_> {
-    /// Glass over whatever has been drawn so far. However bright or dark that
-    /// is, text on the glass stays readable: see `Theme::limit`.
-    /// `shadow` is how much of its shadow there is, of 256.
-    pub fn glass(&mut self, r: Rect, radius: i32, shadow: u32, t: &Theme) {
+    pub fn glass(&mut self, r: Rect, radius: i32, shadow_of_256: u32, t: &Theme) {
         let n = self.scale();
         let clear = 256 - (t.glass >> 24);
         let behind = r.inset(-REACH).intersect(&self.size).times(n);
-        let shade = if t.light { 30 } else { 120 } * shadow / 256;
+        let shade = if t.light { 30 } else { 120 } * shadow_of_256 / 256;
         if let Some((gpu, on)) = self.gpu {
             if behind.is_empty() {
                 return;
             }
             let back = gpu.blur(on, behind, CELL * n);
             self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
-            let (all, limit) = (r.times(n), t.limit as i32 | (t.light as i32) << 8);
+            let (all, limit) = (r.times(n), t.farthest_glass_from_black_or_white as i32 | (t.light as i32) << 8);
             let round = (radius * n).min(all.w / 2).min(all.h / 2).max(0);
             let look = [kind::GLASS, (t.glass & 0xff_ffff) as i32, clear as i32, round, behind.x, behind.y, CELL * n, limit];
-            gpu.quad(on, back.id().unwrap_or(0), all.intersect(&self.clip), all, look);
-            return self.lined(r, radius, t.rim, 60);
+            gpu.quad(on, back.id().unwrap_or(0), all.intersect(&self.clip_px), all, look);
+            return self.lined(r, radius, t.glass_rim, GLASS_RIM_FURTHER_DOWN);
         }
         let back = Blur::of(self.pixels, self.stride, behind, n);
-        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.limit, t.light));
+        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.farthest_glass_from_black_or_white, t.light));
         self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
-        let (mut line, mut room) = (vec![0; r.w.max(0) as usize], Vec::new());
-        for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
+        let (mut line, mut scratch) = (vec![0; r.w.max(0) as usize], Vec::new());
+        for y in r.y.max(self.clip_px.y)..(r.y + r.h).min(self.clip_px.y + self.clip_px.h) {
             let (above, below) = (y - r.y, r.y + r.h - 1 - y);
-            back.row(r.x, y - bend(above, n) + bend(below, n), &mut line, &mut room);
-            let sheen = sheen(above, below, n);
+            back.row(r.x, y - bent_by_the_lens(above, n) + bent_by_the_lens(below, n), &mut line, &mut scratch);
+            let sheen = gathered_light(above, below, n);
             if sheen > 0 {
                 line.iter_mut().for_each(|p| *p = mix(*p, 0xffffff, sheen));
             }
@@ -266,119 +238,110 @@ impl Canvas<'_> {
             }
             self.copy(r.x + round, y, &line[round as usize..(r.w - round) as usize]);
         }
-        self.lined(all, wide, t.rim, 60);
+        self.lined(all, wide, t.glass_rim, GLASS_RIM_FURTHER_DOWN);
     }
 
-    /// Bring `far`, a copy of a whole page that is dimmer and out of focus, up to date with a change in the
-    /// part `r` of the page. Returns where that shows. Both are as large as this.
     pub fn unfocus(&self, page: &Layer, r: Rect, far: &mut Layer, t: &Theme) -> Rect {
         let (full, scale) = (self.size, self.scale());
-        // Blurred copies only agree when their cells do.
-        let around = |r: Rect| {
-            let down = |v: i32| (v - SPREAD).div_euclid(SPREAD) * SPREAD;
+        let around_in_whole_cells = |r: Rect| {
+            let down = |v: i32| (v - FARTHER_THAN_A_CHANGE_CAN_SHOW).div_euclid(FARTHER_THAN_A_CHANGE_CAN_SHOW) * FARTHER_THAN_A_CHANGE_CAN_SHOW;
             let up = |v: i32| -down(-v);
             let (x, y) = (down(r.x), down(r.y));
             Rect::new(x, y, up(r.x + r.w) - x, up(r.y + r.h) - y).intersect(&full)
         };
-        let shows = around(r);
-        let (area, px) = (around(shows).times(scale), shows.times(scale));
+        let shows = around_in_whole_cells(r);
+        let (area, px) = (around_in_whole_cells(shows).times(scale), shows.times(scale));
         self.onto(far, |c| {
             if let Some((gpu, on)) = c.gpu {
                 let Some(page) = page.id().filter(|_| !px.is_empty()) else { return };
                 let blur = gpu.blur(page, area, CELL * scale);
-                return gpu.quad(on, blur.id().unwrap_or(0), px, px, [kind::FAR, t.bg as i32, 80, 0, area.x, area.y, CELL * scale, 0]);
+                return gpu.quad(on, blur.id().unwrap_or(0), px, px, [kind::FAR, t.bg as i32, BACKGROUND_OVER_WHAT_IS_FAR as i32, 0, area.x, area.y, CELL * scale, 0]);
             }
-            let blur = Blur::of(page.px(), c.stride, area, scale).map(|p| mix(p, t.bg, 80));
-            let mut room = Vec::new();
+            let blur = Blur::of(page.px(), c.stride, area, scale).map(|p| mix(p, t.bg, BACKGROUND_OVER_WHAT_IS_FAR));
+            let mut scratch = Vec::new();
             for y in px.y..px.y + px.h {
-                blur.row(px.x, y, c.row(px.x, y, px.w), &mut room);
+                blur.row(px.x, y, c.row(px.x, y, px.w), &mut scratch);
             }
         });
         shows
     }
 
-    /// Light or shade around a panel, up to `REACH` away from it.
     pub fn around(&mut self, r: Rect, radius: i32, down: i32, color: u32, strength: u32) {
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         self.halo(r, &Halo::new(radius, REACH, strength, self), down, color);
     }
 
-    /// The same, for many panels with the same corners.
     pub(crate) fn halo(&mut self, r: Rect, halo: &Halo, down: i32, color: u32) {
         let n = self.scale();
         let (r, down, radius) = (r.times(n), down * n, halo.radius);
         if self.gpu.is_some() {
-            return self.dark(r, halo, down, color);
+            return self.halo_on_the_gpu(r, halo, down, color);
         }
         let core = Rect { y: r.y + down, ..r }.inset(radius);
-        let all = Rect { h: r.h + 2 * halo.reach() + down, ..r.inset(-halo.reach()) }.intersect(&self.clip);
+        let all = Rect { h: r.h + 2 * halo.reach() + down, ..r.inset(-halo.reach()) }.intersect(&self.clip_px);
         let (left, right) = (core.x, core.x + core.w);
         for y in all.y..all.y + all.h {
             let dy = (core.y - y).max(y - core.y - core.h + 1).max(0);
-            let Some(fades) = halo.fades.chunks(halo.side as usize).nth(dy as usize) else { continue };
+            let Some(fades) = halo.fades_by_place_from_the_corner.chunks(halo.side as usize).nth(dy as usize) else { continue };
             let above = (y - r.y).min(r.y + r.h - 1 - y);
             if above < 0 {
                 self.row(left, y, core.w).iter_mut().for_each(|p| *p = mix(*p, color, fades[0]));
             }
-            // The panel covers what is inside of it, except beside its round corners.
-            let cover = if above >= radius { radius } else { 0 };
+            let covered_by_the_panel = if above >= radius { radius } else { 0 };
             let from = (left - halo.side + 1).max(all.x);
-            for (x, p) in (from..).zip(self.row(from, y, left - cover - from)) {
-                *p = mix(*p, color, open(fades[(left - x) as usize], halo.radius, x - r.x, above));
+            for (x, p) in (from..).zip(self.row(from, y, left - covered_by_the_panel - from)) {
+                *p = mix(*p, color, beside_the_round_corner(fades[(left - x) as usize], halo.radius, x - r.x, above));
             }
-            let from = (right + cover).max(all.x);
+            let from = (right + covered_by_the_panel).max(all.x);
             for (x, p) in (from..).zip(self.row(from, y, (right + halo.side - 1).min(all.x + all.w) - from)) {
-                *p = mix(*p, color, open(fades[(x - right + 1) as usize], halo.radius, r.x + r.w - 1 - x, above));
+                *p = mix(*p, color, beside_the_round_corner(fades[(x - right + 1) as usize], halo.radius, r.x + r.w - 1 - x, above));
             }
         }
     }
 
-    /// The same on a graphics processor, in pixels. What the panel covers isn't looked at.
-    fn dark(&self, r: Rect, halo: &Halo, down: i32, color: u32) {
+    fn halo_on_the_gpu(&self, px: Rect, halo: &Halo, down: i32, color: u32) {
+        let r = px;
         let (reach, side) = (halo.reach(), halo.radius);
         let all = Rect { h: r.h + 2 * reach + down, ..r.inset(-reach) };
         let (top, foot) = (r.y + side, r.y + r.h - side);
-        let parts = [
+        let all_but_what_the_panel_covers = [
             Rect { h: top - all.y, ..all },
             Rect { y: top, h: foot - top, w: r.x - all.x, ..all },
             Rect { x: r.x + r.w, y: top, h: foot - top, w: all.x + all.w - r.x - r.w },
             Rect { y: foot, h: all.y + all.h - foot, ..all },
         ];
-        for part in parts {
+        for part in all_but_what_the_panel_covers {
             self.quad(part, r, kind::HALO, (color, halo.strength), [side, reach, down, 0, 0]);
         }
     }
 
-    /// An oval of light, brightest in the middle.
     pub fn glow(&mut self, r: Rect, color: u32, strength: u32) {
         let r = r.times(self.scale());
         if self.gpu.is_some() {
             return self.quad(r, r, kind::GLOW, (color, strength), [0; 5]);
         }
-        let seen = r.intersect(&self.clip);
-        let columns: Vec<i32> = (seen.x..seen.x + seen.w).map(|x| off(x - r.x, r.w)).collect();
+        let seen = r.intersect(&self.clip_px);
+        let columns: Vec<i32> = (seen.x..seen.x + seen.w).map(|x| off_the_middle_squared_of_1024(x - r.x, r.w)).collect();
         for y in seen.y..seen.y + seen.h {
-            let down = off(y - r.y, r.h);
+            let down = off_the_middle_squared_of_1024(y - r.y, r.h);
             for (p, across) in self.row(seen.x, y, seen.w).iter_mut().zip(&columns) {
-                *p = mix(*p, color, soft(down + across, 1024, strength));
+                *p = mix(*p, color, fades_softly(down + across, 1024, strength));
             }
         }
     }
 
-    /// The agent's mark: an f that runs on into a ring as one line. While it
-    /// opens, the f is pulled out into the ring, which turns amber and is lit
-    /// from the direction `angle`. `open` goes up to 256.
-    pub fn mark(&mut self, (x, y): (i32, i32), angle: i32, open: i32, t: &Theme) {
-        let color = mix(t.text, t.fills[0], open as u32);
-        let light = (wave(angle + 0x4000), wave(angle));
-        let letter = letter(open);
+    pub fn mark(&mut self, (x, y): (i32, i32), light_from_of_65536: i32, open_of_256: i32, t: &Theme) {
+        let open = open_of_256;
+        let color = mix(t.text, t.fills.accent, open as u32);
+        let light = (sine_times_256(light_from_of_65536 + 0x4000), sine_times_256(light_from_of_65536));
+        let of_the_f = lines_left_of_the_f(open);
         let n = self.scale();
         let (x, y) = (x * n, y * n);
-        self.small(Rect::new(x, y, 0, 0).inset(-11 * n), color, |px, py| {
+        self.each_pixel_around_the_middle(Rect::new(x, y, 0, 0).inset(-11 * n), color, |px, py| {
             let (dx, dy) = ((px * 16 + 8) / n, (py * 16 + 8) / n);
             let d = length(dx, dy);
-            let near = letter.iter().map(|(a, b)| from_line((dx, dy), *a, *b)).fold((d - RADIUS).abs(), i32::min);
-            let covered = ((THICK - near) * 16 * n + 128).clamp(0, 256);
+            let near = of_the_f.iter().map(|(a, b)| from_line((dx, dy), *a, *b)).fold((d - RING_RADIUS_IN_16THS).abs(), i32::min);
+            let covered = ((HALF_A_LINE_IN_16THS - near) * 16 * n + 128).clamp(0, 256);
             if covered == 0 {
                 return 0;
             }
@@ -389,18 +352,17 @@ impl Canvas<'_> {
         });
     }
 
-    /// Something small of one colour, by how much of each pixel around the middle of `r` it covers, of 256.
-    fn small(&mut self, r: Rect, color: u32, covered: impl Fn(i32, i32) -> u32) {
+    fn each_pixel_around_the_middle(&mut self, r: Rect, color: u32, covered_of_256: impl Fn(i32, i32) -> u32) {
         let half = r.w / 2;
         if self.gpu.is_none() {
             for py in -half..half {
                 for px in -half..half {
-                    self.blend(r.x + half + px, r.y + half + py, color, covered(px, py));
+                    self.blend(r.x + half + px, r.y + half + py, color, covered_of_256(px, py));
                 }
             }
-        } else if !r.intersect(&self.clip).is_empty() {
-            // All of it is there at 255 too.
-            let mask: Vec<u8> = (-half..half).flat_map(|py| (-half..half).map(move |px| (px, py))).map(|(px, py)| covered(px, py).min(255) as u8).collect();
+        } else if !r.intersect(&self.clip_px).is_empty() {
+            let all_that_a_byte_holds = 255;
+            let mask: Vec<u8> = (-half..half).flat_map(|py| (-half..half).map(move |px| (px, py))).map(|(px, py)| covered_of_256(px, py).min(all_that_a_byte_holds) as u8).collect();
             self.stamp(&mask, None, r, color);
         }
     }
@@ -409,18 +371,17 @@ impl Canvas<'_> {
 type Spot = (i32, i32);
 
 impl Canvas<'_> {
-    /// What is behind every page, as large as this.
     pub fn wallpaper(&self, t: &Theme) -> Layer {
         let all = self.size.times(self.scale());
         if self.gpu.is_none() {
             return self.made(wallpaper(t, all.w, all.h));
         }
         let mut new = self.blank();
-        let ([a, b, c], [far, near]) = (t.sky.map(|c| c as i32), t.hills);
-        let shape = Rect { x: t.dawn.1 as i32, y: t.dawn.0 as i32, ..all };
+        let ([a, b, c], [far, near]) = (t.sky_from_the_top_down.map(|c| c as i32), t.hills_farthest_first);
+        let the_dawn_instead_of_its_corner = Rect { x: t.dawn.strength_of_256 as i32, y: t.dawn.color as i32, ..all };
         self.onto(&mut new, |c2| {
             if let Some((gpu, on)) = c2.gpu {
-                gpu.quad(on, 0, all, shape, [kind::WALL, a, b, c, far.0 as i32, far.1 as i32, near.0 as i32, near.1 as i32]);
+                gpu.quad(on, 0, all, the_dawn_instead_of_its_corner, [kind::WALL, a, b, c, far.ridge as i32, far.mist_at_its_foot as i32, near.ridge as i32, near.mist_at_its_foot as i32]);
             }
         });
         new
@@ -428,66 +389,59 @@ impl Canvas<'_> {
 }
 
 impl Canvas<'_> {
-    /// A sun that turns into a moon: its rays draw in while it grows, and then a shadow comes
-    /// over it. `night` goes up to 256.
-    pub fn sky(&mut self, (x, y): (i32, i32), night: i32, color: u32) {
-        // In sixteenths of a pixel. At both ends it looks like our icons.
-        const HALF: i32 = 13;
-        const BITE: i32 = 85;
+    pub fn sky(&mut self, (x, y): (i32, i32), night_of_256: i32, color: u32) {
+        let night = night_of_256;
+        const HALF_A_LINE: i32 = 13;
+        const SUN_OF_OUR_ICON: i32 = 53;
+        const MOON_OF_OUR_ICON: i32 = 118;
+        const BITE_OF_OUR_ICON: i32 = 85;
         let part = |from: i32, to: i32, of: i32| from + (to - from) * of / 256;
-        let radius = part(53, 118, night);
-        // Where the shadow is, up and to the right.
-        let off = part(180, 60, night);
-        let shade = (off, -off);
-        // The two places where its edge cuts that of the moon, if it's there yet.
-        let far = length(off, off);
-        let along = (far * far + radius * radius - BITE * BITE) / (2 * far);
+        let radius = part(SUN_OF_OUR_ICON, MOON_OF_OUR_ICON, night);
+        let up_and_to_the_right = part(180, 60, night);
+        let shadow = (up_and_to_the_right, -up_and_to_the_right);
+        let far = length(shadow.0, shadow.1);
+        let along = (far * far + radius * radius - BITE_OF_OUR_ICON * BITE_OF_OUR_ICON) / (2 * far);
         let aside = radius * radius - along * along;
-        let tips = (aside > 0).then(|| {
+        let tips_of_the_moon = (aside > 0).then(|| {
             let (a, b) = (along * 181 / 256, (aside as u32).isqrt() as i32 * 181 / 256);
             [(a + b, b - a), (a - b, -a - b)]
         });
-        // They are gone before it has grown to where they were.
-        let left = (256 - 2 * night).max(0);
-        let rays: Vec<(Spot, Spot)> = (0..if left > 0 { 8 } else { 0 }).map(|i| {
+        let left_of_the_rays = (256 - 2 * night).max(0);
+        let rays: Vec<(Spot, Spot)> = (0..if left_of_the_rays > 0 { 8 } else { 0 }).map(|i| {
             let angle = i * 0x2000 + night * 64;
-            let at = |r: i32| (wave(angle + 0x4000) * r / 256, wave(angle) * r / 256);
-            (at(107), at(part(107, 133, left)))
+            let at = |r: i32| (sine_times_256(angle + 0x4000) * r / 256, sine_times_256(angle) * r / 256);
+            (at(107), at(part(107, 133, left_of_the_rays)))
         }).collect();
         let n = self.scale();
         let (x, y) = (x * n, y * n);
-        self.small(Rect::new(x, y, 0, 0).inset(-11 * n), color, |px, py| {
+        self.each_pixel_around_the_middle(Rect::new(x, y, 0, 0).inset(-11 * n), color, |px, py| {
             let p = ((px * 16 + 8) / n, (py * 16 + 8) / n);
-            // Each edge counts only where the other one leaves it, and between them there are the tips.
-            let on = |(x, y): Spot, from: Spot, r: i32| {
+            let nearest_on_a_circle = |(x, y): Spot, from: Spot, r: i32| {
                 let far = length(x - from.0, y - from.1).max(1);
                 (from.0 + (x - from.0) * r / far, from.1 + (y - from.1) * r / far, (far - r).abs())
             };
-            let (rim, edge) = (on(p, (0, 0), radius), on(p, shade, BITE));
-            let rim = (length(rim.0 - shade.0, rim.1 - shade.1) >= BITE).then_some(rim.2);
-            let edge = (length(edge.0, edge.1) <= radius).then_some(edge.2);
-            let tips = tips.iter().flatten().map(|t| length(p.0 - t.0, p.1 - t.1));
-            let near = tips.chain(rim).chain(edge).min().unwrap_or(1 << 12);
+            let (rim, edge) = (nearest_on_a_circle(p, (0, 0), radius), nearest_on_a_circle(p, shadow, BITE_OF_OUR_ICON));
+            let rim_outside_of_the_shadow = (length(rim.0 - shadow.0, rim.1 - shadow.1) >= BITE_OF_OUR_ICON).then_some(rim.2);
+            let edge_on_the_moon = (length(edge.0, edge.1) <= radius).then_some(edge.2);
+            let tips = tips_of_the_moon.iter().flatten().map(|t| length(p.0 - t.0, p.1 - t.1));
+            let near = tips.chain(rim_outside_of_the_shadow).chain(edge_on_the_moon).min().unwrap_or(1 << 12);
             let covered = |near: i32, half: i32| ((half - near) * 16 * n + 128).clamp(0, 256);
-            let ray = rays.iter().map(|(a, b)| from_line(p, *a, *b)).min().map_or(0, |near| covered(near, HALF * left / 256));
-            covered(near, HALF).max(ray) as u32
+            let ray = rays.iter().map(|(a, b)| from_line(p, *a, *b)).min().map_or(0, |near| covered(near, HALF_A_LINE * left_of_the_rays / 256));
+            covered(near, HALF_A_LINE).max(ray) as u32
         });
     }
 }
 
-/// The f of the mark, from its foot to where it meets the ring.
-pub(crate) const F: [Spot; 10] = [(-32, 80), (-32, -16), (-28, -46), (-16, -71), (1, -89), (23, -101), (47, -105), (72, -102), (96, -89), (118, -68)];
-/// From where to where its bar goes.
-pub(crate) const BAR: (i32, i32) = (-74, 20);
-/// How large the ring of the mark is, and half of how thick its line is, in sixteenths of a pixel, like F.
-pub(crate) const RADIUS: i32 = 136;
-pub(crate) const THICK: i32 = 15;
+pub(crate) const F_FROM_ITS_FOOT_TO_THE_RING: [Spot; 10] = [(-32, 80), (-32, -16), (-28, -46), (-16, -71), (1, -89), (23, -101), (47, -105), (72, -102), (96, -89), (118, -68)];
+pub(crate) const BAR_FROM_TO: (i32, i32) = (-74, 20);
+pub(crate) const RING_RADIUS_IN_16THS: i32 = 136;
+pub(crate) const HALF_A_LINE_IN_16THS: i32 = 15;
 
-/// The lines that are left of the f when the mark is this far open.
-fn letter(open: i32) -> Vec<(Spot, Spot)> {
+fn lines_left_of_the_f(open_of_256: i32) -> Vec<(Spot, Spot)> {
+    const F: [Spot; 10] = F_FROM_ITS_FOOT_TO_THE_RING;
     let part = |a: i32, b: i32, done: i32, all: i32| a + (b - a) * done / all.max(1);
     let lines = || F.iter().zip(&F[1..]).map(|(a, b)| (*a, *b, length(b.0 - a.0, b.1 - a.1)));
-    let mut gone = lines().map(|l| l.2).sum::<i32>() * open / 256;
+    let mut gone = lines().map(|l| l.2).sum::<i32>() * open_of_256 / 256;
     let mut left = Vec::new();
     for (a, b, long) in lines() {
         if gone < long {
@@ -495,9 +449,9 @@ fn letter(open: i32) -> Vec<(Spot, Spot)> {
         }
         gone = (gone - long).max(0);
     }
-    if open < 256 {
-        // The bar draws back into the stem.
-        left.push(((part(BAR.0, F[0].0, open, 256), 0), (part(BAR.1, F[0].0, open, 256), 0)));
+    if open_of_256 < 256 {
+        let stem = F[0].0;
+        left.push(((part(BAR_FROM_TO.0, stem, open_of_256, 256), 0), (part(BAR_FROM_TO.1, stem, open_of_256, 256), 0)));
     }
     left
 }
@@ -506,15 +460,13 @@ fn length(x: i32, y: i32) -> i32 {
     ((x * x + y * y) as u32).isqrt() as i32
 }
 
-/// How far `p` is from the line between `a` and `b`.
 fn from_line(p: Spot, a: Spot, b: Spot) -> i32 {
     let (to, off) = ((b.0 - a.0, b.1 - a.1), (p.0 - a.0, p.1 - a.1));
     let along = ((to.0 * off.0 + to.1 * off.1) * 256 / (to.0 * to.0 + to.1 * to.1).max(1)).clamp(0, 256);
     length(off.0 - to.0 * along / 256, off.1 - to.1 * along / 256)
 }
 
-/// To multiply with in place of a division by each number, in 1/2^24. That's exact for up to 16 bits.
-const SHARE: [u32; 256] = {
+const ONE_BY_EACH_BYTE_IN_2_POW_24THS: [u32; 256] = {
     let mut all = [0; 256];
     let mut i = 1;
     while i < 256 {
@@ -524,93 +476,97 @@ const SHARE: [u32; 256] = {
     all
 };
 
-/// More of its own colour, as what is behind frosted glass has.
-fn vivid(p: u32) -> u32 {
+fn more_vivid(p: u32) -> u32 {
     let part = |by: u32| (p >> by & 255) as i32;
     let grey = (part(16) * 3 + part(8) * 6 + part(0)) / 10;
     let more = |by: u32| ((grey + (part(by) - grey) * 3 / 2).clamp(0, 255) as u32) << by;
     more(16) | more(8) | more(0)
 }
 
-/// A colour through glass that has one of its own, and is `clear` of 256. One that text would be hard to read on is held back.
-pub(crate) fn behind_glass(p: u32, (glass, clear): (u32, u32), limit: u32, light: bool) -> u32 {
-    let p = mix(vivid(p), glass, clear);
+pub(crate) fn behind_glass(p: u32, (glass, clear_of_256): (u32, u32), limit: u32, light: bool) -> u32 {
+    let p = mix(more_vivid(p), glass, clear_of_256);
     let p = if light { !p & 0xffffff } else { p & 0xffffff };
     let most = (p & 0xff).max(p >> 8 & 0xff).max(p >> 16);
-    let p = if most > limit { mix(0, p, ((limit as u64 * 256 * SHARE[most as usize] as u64) >> 24) as u32) } else { p };
+    let p = if most > limit { mix(0, p, ((limit as u64 * 256 * ONE_BY_EACH_BYTE_IN_2_POW_24THS[most as usize] as u64) >> 24) as u32) } else { p };
     if light { !p & 0xffffff } else { p }
 }
 
-/// The hills of the wallpaper. Each in 1/256 of the height: how far down it starts, how high its waves are,
-/// how many of them there are to a height, in 1/65536, and where they start.
-pub(crate) const HILLS: [(i32, i32, i32, i32); 5] = [(136, 9, 41000, 9000), (152, 12, 33000, 40000), (172, 12, 37000, 21000), (196, 13, 27000, 52000), (224, 12, 23000, 30000)];
-/// How far down the sky ends, in 1/32 of the height. Then how far left of the middle the sun is, how far down, and how far its light goes.
-pub(crate) const HORIZON: i32 = 9;
-pub(crate) const SUN: [i32; 3] = [8, 18, 24];
-/// What makes the grain that hides the steps between its colours.
-pub(crate) const GRAIN: [i32; 3] = [4398, 382, 53];
+pub(crate) struct Ridge {
+    pub down_of_256: i32,
+    pub tall_of_256: i32,
+    pub waves_to_a_height_of_65536: i32,
+    pub starts_at_of_65536: i32,
+}
+pub(crate) const HILLS: [Ridge; 5] = {
+    const fn hill(down_of_256: i32, tall_of_256: i32, waves_to_a_height_of_65536: i32, starts_at_of_65536: i32) -> Ridge {
+        Ridge { down_of_256, tall_of_256, waves_to_a_height_of_65536, starts_at_of_65536 }
+    }
+    [hill(136, 9, 41000, 9000), hill(152, 12, 33000, 40000), hill(172, 12, 37000, 21000), hill(196, 13, 27000, 52000), hill(224, 12, 23000, 30000)]
+};
+pub(crate) const HILLS_IN_THE_SUN: usize = 2;
+pub(crate) const HORIZON_OF_32: i32 = 9;
+pub(crate) struct SunPlace {
+    pub left_of_the_middle: i32,
+    pub down: i32,
+    pub reach: i32,
+}
+pub(crate) const SUN_OF_32: SunPlace = SunPlace { left_of_the_middle: 8, down: 18, reach: 24 };
+pub(crate) const GRAIN_THAT_HIDES_THE_STEPS: [i32; 3] = [4398, 382, 53];
 
-/// Where the top of a hill is, in 1/256 pixel, `x` pixels to the right of the middle of a picture that is `h` high.
-/// So a narrow screen shows the middle of a wide one, and not all of it squeezed.
-pub(crate) fn ridge(x: i32, h: i32, (top, tall, many, from): (i32, i32, i32, i32)) -> i32 {
-    let at = |part: i32| wave(((x as i64 * part as i64 / h.max(1) as i64) as i32).wrapping_add(from));
-    h * top + tall * h / 256 * (at(many) + at(many * 5 / 2) / 3)
+pub(crate) fn ridge_in_256ths(from_the_middle: i32, h: i32, hill: &Ridge) -> i32 {
+    let at = |waves: i32| sine_times_256(((from_the_middle as i64 * waves as i64 / h.max(1) as i64) as i32).wrapping_add(hill.starts_at_of_65536));
+    let waves = hill.waves_to_a_height_of_65536;
+    h * hill.down_of_256 + hill.tall_of_256 * h / 256 * (at(waves) + at(waves * 5 / 2) / 3)
 }
 
-/// Hills under a sky, as far as the eye can see, `w` by `h` pixels. Mist lies
-/// between them, so that each stands out from the one behind it.
 pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
     const COUNT: usize = HILLS.len();
-    let lines: Vec<[i32; COUNT]> = (0..w).map(|x| HILLS.map(|hill| ridge(x - w / 2, h, hill))).collect();
-    // Colours in 1/256 of what a screen can show, which `grain` then hides the steps between.
-    type Fine = [u32; 3];
+    let tops: Vec<[i32; COUNT]> = (0..w).map(|x| core::array::from_fn(|i| ridge_in_256ths(x - w / 2, h, &HILLS[i]))).collect();
+    type ColorIn256ths = [u32; 3];
     let fine = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255].map(|v| v << 8);
-    let between = |a: Fine, b: Fine, part: i64, of: i64| -> Fine {
+    let between = |a: ColorIn256ths, b: ColorIn256ths, part: i64, of: i64| -> ColorIn256ths {
         core::array::from_fn(|i| (a[i] as i64 + (b[i] as i64 - a[i] as i64) * part.clamp(0, of) / of.max(1)) as u32)
     };
-    let grain = |x: i32, y: i32, c: Fine| {
-        let n = ((((x * GRAIN[0] + y * GRAIN[1]) & 0xffff) * GRAIN[2]) >> 8 & 255) as u32;
+    let grain = |x: i32, y: i32, c: ColorIn256ths| {
+        let [across, down, more] = GRAIN_THAT_HIDES_THE_STEPS;
+        let n = ((((x * across + y * down) & 0xffff) * more) >> 8 & 255) as u32;
         let part = |v: u32| ((v + n) >> 8).min(255);
         part(c[0]) << 16 | part(c[1]) << 8 | part(c[2])
     };
     let deepest = (h / 6).max(1);
-    let [far, near] = t.hills;
-    let mut shades: [Vec<Fine>; COUNT] = Default::default();
+    let [far, near] = t.hills_farthest_first;
+    let mut shades: [Vec<ColorIn256ths>; COUNT] = Default::default();
     for (i, shades) in shades.iter_mut().enumerate() {
         let part = |a: u32, b: u32| between(fine(a), fine(b), i as i64, COUNT as i64 - 1);
-        let (top, below) = (part(far.0, near.0), part(far.1, near.1));
+        let (top, below) = (part(far.ridge, near.ridge), part(far.mist_at_its_foot, near.mist_at_its_foot));
         shades.extend((0..=deepest).map(|d| between(top, below, d as i64, deepest as i64)));
     }
-    let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.0));
-    // The light of the sun, which is about to come up a little left of the middle.
+    let (sky, dawn) = (t.sky_from_the_top_down.map(fine), fine(t.dawn.color));
     let sun = |v: i32, at: i32, reach: i32| ((v - at) as i64 * 256 / reach.max(1) as i64).pow(2);
-    let (sun_x, sun_y, reach) = (w / 2 - h * SUN[0] / 32, h * SUN[1] / 32, h * SUN[2] / 32);
+    let of_32 = |part: i32| h * part / 32;
+    let (sun_x, sun_y, reach) = (w / 2 - of_32(SUN_OF_32.left_of_the_middle), of_32(SUN_OF_32.down), of_32(SUN_OF_32.reach));
     let across: Vec<i64> = (0..w).map(|x| sun(x, sun_x, reach)).collect();
-    // The far ridges are out of focus.
-    let soft = |i: usize| (256 * h / 800 * (5 - 2 * i as i32).max(1)).max(256);
-    let edges: [i32; COUNT] = core::array::from_fn(soft);
+    let softer_the_farther = |i: usize| (256 * h / 800 * (5 - 2 * i as i32).max(1)).max(256);
+    let edges: [i32; COUNT] = core::array::from_fn(softer_the_farther);
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
-        // It ends where the first hills begin.
-        let (part, half) = (y as i64, (h * HORIZON / 32) as i64);
+        let (part, half) = (y as i64, (h * HORIZON_OF_32 / 32) as i64);
         let sky = if part < half { between(sky[0], sky[1], part, half) } else { between(sky[1], sky[2], part - half, half) };
         let down = sun(y, sun_y, reach * 5 / 8);
-        for (x, tops) in lines.iter().enumerate() {
+        for (x, tops) in tops.iter().enumerate() {
             let lit = (65536 - down - across[x]).max(0);
-            let lit = ((lit * lit) >> 16) * t.dawn.1 as i64;
+            let lit = ((lit * lit) >> 16) * t.dawn.strength_of_256 as i64;
             let mut p = sky;
-            // What is in front covers what is behind, so begin with the nearest that does.
             let depth = |i: usize| y * 256 + 128 - tops[i];
-            let first = (0..COUNT).rev().find(|i| depth(*i) >= edges[*i]);
-            if first.is_none_or(|i| i < 2) && lit > 0 {
+            let nearest_that_covers_all_behind_it = (0..COUNT).rev().find(|i| depth(*i) >= edges[*i]);
+            if nearest_that_covers_all_behind_it.is_none_or(|i| i < HILLS_IN_THE_SUN) && lit > 0 {
                 p = between(p, dawn, lit, 1 << 24);
             }
-            for i in first.unwrap_or(0)..COUNT {
+            for i in nearest_that_covers_all_behind_it.unwrap_or(0)..COUNT {
                 let inside = depth(i);
                 if inside > 0 {
                     let mut shade = shades[i][(inside >> 8).min(deepest) as usize];
-                    // It still reaches the farthest hills.
-                    if i < 2 && lit > 0 {
+                    if i < HILLS_IN_THE_SUN && lit > 0 {
                         shade = between(shade, dawn, lit >> (i + 1), 1 << 24);
                     }
                     p = if inside >= edges[i] { shade } else { between(p, shade, inside as i64, edges[i] as i64) };
@@ -626,16 +582,35 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
 mod tests {
     use super::*;
 
-    /// The fast ways to add up and to divide give what counting pixel by pixel does, also where
-    /// the last cell sticks out of the picture.
+    const WHITE_WHICH_HAS_THE_LARGEST_SUM: u32 = 0xffffff;
+
     #[test]
-    fn a_blur_is_exact() {
+    fn dividing_by_a_byte_through_the_table_is_exact() {
+        for by in 1..256u64 {
+            for what in (0..1 << 16).filter(|n| n % by == 0 || n % by == by - 1) {
+                assert_eq!((what * ONE_BY_EACH_BYTE_IN_2_POW_24THS[by as usize] as u64) >> 24, what / by, "{what} / {by}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_screen_shows_the_middle_of_the_wallpaper_of_a_wide_one() {
+        let (narrow, wide) = (wallpaper(&Theme::DARK, 90, 120), wallpaper(&Theme::DARK, 210, 120));
+        for (y, (narrow, wide)) in narrow.chunks(90).zip(wide.chunks(210)).enumerate() {
+            for (x, (a, b)) in narrow.iter().zip(&wide[60..]).enumerate() {
+                let only_the_grain_differs = [16, 8, 0].iter().all(|by| (a >> by & 255).abs_diff(b >> by & 255) <= 1);
+                assert!(only_the_grain_differs, "{a:x} and {b:x} at {x} {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blur_is_exact_also_where_the_last_cell_sticks_out() {
         let mut seed = 1u32;
         let mut next = |most: u32| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) % most };
         for round in 0..300 {
             let (stride, high) = (60, 40);
-            // Also all white, which is the largest sum.
-            let px: Vec<u32> = (0..stride * high).map(|_| if round % 9 == 0 { 0xffffff } else { next(1 << 24) }).collect();
+            let px: Vec<u32> = (0..stride * high).map(|_| if round % 9 == 0 { WHITE_WHICH_HAS_THE_LARGEST_SUM } else { next(1 << 24) }).collect();
             let (x, y) = (next(20) as i32, next(20) as i32);
             let area = Rect::new(x, y, 1 + next(40) as i32, 1 + next(20) as i32);
             let scale = 1 + round % 3;
@@ -648,20 +623,19 @@ mod tests {
                 let part = |by: u32| (0..cell * cell).map(|k| dot(left + k % cell, top + k / cell, by)).sum::<u32>() / (cell * cell) as u32;
                 part(16) << 16 | part(8) << 8 | part(0)
             };
-            let mut plain = Blur { area, cell, w: blur.w, h: blur.h, px: (0..blur.w * blur.h).map(middle).collect(), steps: Vec::new() };
-            plain.smooth();
-            plain.smooth();
+            let mut plain = Blur { area, cell_px: cell, w: blur.w, h: blur.h, px: (0..blur.w * blur.h).map(middle).collect(), way_to_the_next_cell_of_256: Vec::new() };
+            plain.average_with_two_on_every_side();
+            plain.average_with_two_on_every_side();
             assert!(plain.px == blur.px, "round {round}: {area:?}");
 
             let (from, y) = (area.x - 9 + next(20) as i32, area.y - 9 + next(40) as i32);
             let (mut line, mut room) = (vec![0; 50], Vec::new());
             blur.row(from, y, &mut line, &mut room);
             let at = |x: i32, y: i32| blur.px[(y.clamp(0, blur.h - 1) * blur.w + x.clamp(0, blur.w - 1)) as usize];
-            // The cell before a place and how far it is from there to the next.
-            let split = |v: i32| (v.div_euclid(cell), ((2 * v.rem_euclid(cell) + 1) * 128 / cell) as u32);
+            let cell_and_way_to_the_next = |v: i32| (v.div_euclid(cell), ((2 * v.rem_euclid(cell) + 1) * 128 / cell) as u32);
             let v = ((2 * (y - area.y) + 1) * 128 / cell - 128).clamp(0, (blur.h - 1) * 256);
             for (i, p) in line.iter().enumerate() {
-                let (cx, across) = split(from + i as i32 - area.x - cell / 2);
+                let (cx, across) = cell_and_way_to_the_next(from + i as i32 - area.x - cell / 2);
                 let down = |x: i32| mix(at(x, v >> 8), at(x, (v >> 8) + 1), (v & 255) as u32);
                 assert_eq!(*p, mix(down(cx), down(cx + 1), across), "round {round}: {area:?} {from} {y} {i}");
             }

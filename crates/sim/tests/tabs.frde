@@ -261,6 +261,13 @@ fn every_tab_shows_the_same_machine() {
     b.run(3);
     b.agree();
     assert_eq!(b.state("b").files.len(), 2);
+    b.command("b", fos_json::json!({"do": "rewind", "ago": 100000}));
+    b.run(3);
+    b.agree();
+    assert!(b.state("a").files.is_empty());
+    b.command("b", fos_json::json!({"do": "file.write", "path": "one", "content": "1"}));
+    b.command("b", fos_json::json!({"do": "file.write", "path": "two", "content": "2"}));
+    b.run(3);
     // One that comes later has everything too.
     b.open("c", None);
     b.run(3);

@@ -144,7 +144,7 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, wel
 }
 
 fn row(children: Vec<Node>, high: i32) -> Node {
-    boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() })
+    boxed(Frame { flow: Flow::Row, gap: Gap::same(12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() })
 }
 
 fn until_it_moves_on(been_ms: u64) -> Node {
@@ -230,7 +230,7 @@ impl Shell {
                 Scene::default()
             } else {
                 let size = if wide >= 560 { 30 } else { 25 };
-                let all = Frame { gap: Gap(4, 4), pad: Pad([4, 0, 10, 0]), children: vec![words(&says.0, size, Tone::Normal), words(&says.1, 15, Tone::Muted)], ..Default::default() };
+                let all = Frame { gap: Gap::same(4), pad: Pad([4, 0, 10, 0]), children: vec![words(&says.0, size, Tone::Normal), words(&says.1, 15, Tone::Muted)], ..Default::default() };
                 layout(&boxed(all), wide, fonts, t, &Live(state, now), &BTreeMap::new(), None)
             };
             (self.welcome.high, self.welcome.head, self.welcome.says) = (scene.height, scene, says);

@@ -40,7 +40,7 @@ pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, FILES, HELP, SYSTEM};
-use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, TURNS, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
+use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use pages::built_in_page;
 use thing::Things;
@@ -845,8 +845,8 @@ impl Shell {
     fn move_line(&mut self, by: i32) -> bool {
         let Some((lines, _)) = self.long_input() else { return false };
         let caret = self.field_marked.caret;
-        let on = lines.iter().rposition(|l| l.stops.iter().any(|s| s.0 == caret)).unwrap_or(0);
-        let x = lines.get(on).and_then(|l| l.stops.iter().find(|s| s.0 == caret)).map_or(0, |s| s.1);
+        let on = lines.iter().rposition(|l| l.stops.iter().any(|s| s.byte == caret)).unwrap_or(0);
+        let x = lines.get(on).and_then(|l| l.stops.iter().find(|s| s.byte == caret)).map_or(0, |s| s.x);
         let to = match (lines.get((on as i32 + by).max(0) as usize), on as i32 + by) {
             (Some(l), 0..) => Edit::Move(To::At(nearest(&l.stops, x))),
             // Beyond what shows, one step brings the next line into sight.
@@ -1113,12 +1113,12 @@ impl Shell {
             }
         }
         let place = match &hit.target {
-            Target::Canvas { scale, .. } => {
+            Target::Canvas { canvas_per_screen: scale, .. } => {
                 let (x, y) = at.unwrap_or((hit.rect.w / 2, hit.rect.h / 2));
                 Some(At::Canvas(x * scale[0].0 / scale[0].1, y * scale[1].0 / scale[1].1))
             }
-            Target::Map { view, corner, .. } => {
-                let (x, y) = at.map_or((view.w / 2, view.h / 2), |(x, y)| (x + corner.0, y + corner.1));
+            Target::Map { view, cut_off, .. } => {
+                let (x, y) = at.map_or((view.w / 2, view.h / 2), |(x, y)| (x + cut_off.0, y + cut_off.1));
                 let (lat, lon) = view.place(x as f64, y as f64);
                 Some(At::Map(lat, lon))
             }
@@ -1355,7 +1355,7 @@ impl Shell {
     /// The boxes that scroll here, from the outer to the inner one.
     fn scrolls_at(&self, x: i32, y: i32) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let (x, y) = self.on_page(x, y);
-        self.on.scene.scrolls.iter().enumerate().filter(move |(_, s)| s.rect.contains(x, y) && s.most != (0, 0)).map(|(n, _)| n)
+        self.on.scene.scrolls.iter().enumerate().filter(move |(_, s)| s.in_sight.contains(x, y) && s.most != (0, 0)).map(|(n, _)| n)
     }
 
     /// Whether this one can go any further that way.
@@ -1462,7 +1462,7 @@ impl Shell {
         match self.on.scene.hits.get(i) {
             Some(Hit { rect, target: Target::Input { lines, .. }, .. }) => {
                 let y = self.on_page(x, y).1 - rect.y;
-                let line = lines.iter().rev().find(|l| l.y <= y).or(lines.first());
+                let line = lines.iter().rev().find(|l| l.y_in_input <= y).or(lines.first());
                 line.map_or(0, |l| nearest(&l.stops, x - self.on.content.x - rect.x))
             }
             _ => 0,
@@ -1496,7 +1496,7 @@ impl Shell {
         let kept = self.kept_free();
         let over = (core::mem::replace(&mut self.over_was, over) != over) | (core::mem::replace(&mut self.kept_was, kept) != kept);
         self.turned_ms = self.turned_ms.saturating_add(ms);
-        let turn = if self.calm { 0 } else { (self.turned_ms / (TURN_MS / TURNS as u64) % TURNS as u64) as i32 };
+        let turn = if self.calm { 0 } else { (self.turned_ms / (TURN_MS / PICTURES_PER_TURN as u64) % PICTURES_PER_TURN as u64) as i32 };
         let turns = core::mem::replace(&mut self.turn, turn) != turn;
         let mut page = self.glide_page(ms, covered || over, agent || pushed, turns);
         if self.welcome.counts(ms) {
@@ -1540,7 +1540,7 @@ impl Shell {
 
     /// Turn what turns. Returns whether any of that can be seen.
     fn turn_on(&mut self) -> bool {
-        let all = self.on.scene.spin(self.turn);
+        let all = self.on.scene.turn_spinning_icons_to(self.turn);
         let seen = all.into_iter().map(|r| self.on.on_screen(r)).filter(|r| !r.is_empty()).map(|r| r.inset(-1));
         let before = self.spots.len();
         let new: Vec<Rect> = seen.collect();
@@ -1583,10 +1583,10 @@ impl Shell {
         let Some(i) = self.keys.page() else { return self.agent.caret_at(self.marked.caret) };
         let Some(Hit { rect, target: Target::Input { lines, .. }, .. }) = self.on.scene.hits.get(i) else { return Rect::default() };
         let caret = self.field_marked.caret;
-        let line = lines.iter().rev().find(|l| l.stops.first().is_some_and(|s| s.0 <= caret)).or(lines.first());
+        let line = lines.iter().rev().find(|l| l.stops.first().is_some_and(|s| s.byte <= caret)).or(lines.first());
         let Some(line) = line else { return Rect::default() };
-        let x = line.stops.iter().find(|s| s.0 >= caret).or(line.stops.last()).map_or(0, |s| s.1);
-        self.on.on_screen(Rect::new(rect.x + x, rect.y + line.y, (rect.w - x).max(0), Style::BODY.line_height()))
+        let x = line.stops.iter().find(|s| s.byte >= caret).or(line.stops.last()).map_or(0, |s| s.x);
+        self.on.on_screen(Rect::new(rect.x + x, rect.y + line.y_in_input, (rect.w - x).max(0), Style::BODY.line_height()))
     }
 
     /// Whether what a finger scrolls is at its top, and at its end.
@@ -1658,7 +1658,7 @@ impl Shell {
     /// Whoever is at the end of a page that is read from there, such as a conversation, stays
     /// there when it grows. Whoever reads further up stays where they are.
     fn follow(&mut self, old: &Node, at_end: bool, before: &Scene) {
-        let began = before.begins;
+        let began = before.show_first;
         let about = |n: &Node| if let Node::Frame(f) = n { f.follow.clone() } else { String::new() };
         let (was, is, end) = (if self.on.scene_page == self.on.page { about(old) } else { String::new() }, about(&self.on.tree), self.ends_page());
         let tapped = if *old == self.on.tree { None } else { self.on.tapped_at.take() };
@@ -1677,11 +1677,11 @@ impl Shell {
             if !stays {
                 self.on.scroll.aim(end);
             }
-        } else if self.on.scene_page == self.on.page && matches!(self.on.page, Page::View(ref v) if !SYSTEM.contains(&&v[..])) && (*old != self.on.tree || self.on.scene.pictures_turned_out(before)) {
+        } else if self.on.scene_page == self.on.page && matches!(self.on.page, Page::View(ref v) if !SYSTEM.contains(&&v[..])) && (*old != self.on.tree || self.on.scene.has_pictures_of_other_sizes_than(before)) {
             self.hold_still(before);
         }
         // It comes a moment after the rest of its page.
-        if let Some(y) = self.on.scene.begins.filter(|_| began.is_none()) {
+        if let Some(y) = self.on.scene.show_first.filter(|_| began.is_none()) {
             // With some of what comes before it.
             self.on.scroll = Ease::rest((y - self.on.content.h / 4).clamp(0, end.max(0)));
         }
@@ -1708,7 +1708,7 @@ impl Shell {
         for (text, was) in places(&before.says) {
             let Some(was) = was.filter(|s| !s.rect.is_empty() && s.rect.y + s.rect.h > top && s.rect.y < end && before.side.is_none_or(|to| s.rect.x >= to)) else { continue };
             if let Some(is) = now.get(text).copied().flatten() {
-                *went.entry(is.at.1 - was.at.1).or_default() += 1;
+                *went.entry(is.at_if_not_scrolled.1 - was.at_if_not_scrolled.1).or_default() += 1;
             }
         }
         let all: usize = went.values().sum();
@@ -1741,9 +1741,9 @@ impl Shell {
             if let Some((n, r, s)) = h.inside.and_then(|(n, r)| Some((n, r, *self.on.scene.scrolls.get(n)?))) {
                 let to = |at: i32, room: i32, from: i32, size: i32| if from < at { from - 12 } else if from + size > at + room { (from + size + 12 - room).min(from) } else { at };
                 let now = self.on.scrolled.get(&n).map_or(s.at, |(x, y)| (x.target(), y.target()));
-                self.scroll_box(n, (to(now.0, s.rect.w, r.x, r.w) - now.0, to(now.1, s.rect.h, r.y, r.h) - now.1), How::AtOnce);
+                self.scroll_box(n, (to(now.0, s.in_sight.w, r.x, r.w) - now.0, to(now.1, s.in_sight.h, r.y, r.h) - now.1), How::AtOnce);
                 if rect.is_empty() {
-                    rect = s.rect;
+                    rect = s.in_sight;
                 }
             }
             let h = Hit { rect, ..h };
@@ -1931,7 +1931,7 @@ impl Shell {
             raised: self.welcome.pill,
             asks: self.asks,
             prompt: &self.prompt,
-            marked: self.marked.within(&self.prompt),
+            marked: self.marked.between_characters_of(&self.prompt),
             notice: self.notice.as_deref(),
             active: self.keys == Keys::Prompt,
             pick: pick.as_ref(),
@@ -2066,7 +2066,7 @@ impl Shell {
         self.on.content = Rect::new(slot.x + (slot.w - w) / 2, slot.y + top, w, slot.h - top);
         let size = (w, self.on.content.h - BARE);
         // Before the page, because the maps that count are those of what is laid out last.
-        self.on.end_button = layout(&to_end(END_W), END_W, fonts, t, &live, &BTreeMap::new(), None);
+        self.on.end_button = layout(&to_end_button(END_W), END_W, fonts, t, &live, &BTreeMap::new(), None);
         let boxes = self.boxes();
         let mut scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.field_marked)), &boxes);
         if self.keys.page().is_some() && self.on.scene_page != self.on.page {
@@ -2100,7 +2100,7 @@ impl Shell {
             }
         }
         scene.show_caret(self.caret_shown(), t);
-        scene.spin(self.turn);
+        scene.turn_spinning_icons_to(self.turn);
         let old_scene = core::mem::replace(&mut self.on.scene, scene);
         let changed = self.on.scene.changed(&old_scene);
         // The bar says how much there is.
@@ -2143,7 +2143,7 @@ impl Shell {
         c.put(r, c.size, &self.wall.2);
         let glow = self.on.look[0];
         if glow > 0 {
-            c.glow(light(c.size), t.lamp, t.glow() * glow as u32 / 256);
+            c.glow(light(c.size), t.working_light, t.working_glow() * glow as u32 / 256);
         }
         self.paint_page(r, c, fonts, t);
         self.asides(|s| s.paint_page(r.intersect(&s.on.slot), c, fonts, t));
@@ -2210,7 +2210,7 @@ impl Shell {
         let parts = self.on.scene.parts(c, fonts, &seen.collect::<Vec<_>>());
         let mut part = |c: &mut Canvas, p: (Rect, i32)| {
             let (by, content, around) = ((self.on.content.x, p.1), cut(self.on.content, p), cut(self.on.around_content(), p));
-            c.clipped(around, |c| self.on.scene.lift(c, by, t));
+            c.clipped(around, |c| self.on.scene.draw_card_shadows(c, by, t));
             c.clipped(content, |c| parts.draw(c, fonts, Rect { x: by.0, w: content.x + content.w - by.0, ..content }, content.y - by.1));
             c.clipped(around, |c| self.on.scene.draw_ring(c, by, t));
             c.clipped(content, |c| {
@@ -2247,7 +2247,7 @@ impl Shell {
         if bar > 0 {
             let side = self.bar_at();
             let side = Rect { h: side.h - covered, ..side };
-            self.on.scene.draw_bar(c, side, (scroll, self.on.content.h - covered, self.on.scene.height + room), bar as u32, t);
+            self.on.scene.draw_scroll_bar(c, side, (scroll, self.on.content.h - covered, self.on.scene.height + room), bar as u32, t);
         }
         // The old page is gone halfway, or two could be read at once.
         if arrived < 256 && self.before.size() == self.wall.2.size() {

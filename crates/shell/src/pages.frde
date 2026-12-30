@@ -34,7 +34,7 @@ pub fn icon(name: &str, size: i32, color: &str) -> Node {
 }
 /// As wide as there is room for.
 pub fn wide() -> Place {
-    Place { width: Some(Size::Fill(1)), ..Default::default() }
+    Place { width: Some(Size::Share(1)), ..Default::default() }
 }
 fn line() -> Node {
     boxed(Frame { fill: Fill(vec!["edge".into()]), place: Place { height: Some(Size::Px(1)), ..wide() }, ..Default::default() })
@@ -92,7 +92,7 @@ fn color_of(name: &str) -> usize {
 }
 
 fn panel(flow: Flow, pad: i32, children: Vec<Node>) -> Frame {
-    Frame { flow, gap: Gap(12, 12), pad: Pad([pad; 4]), children, ..fos_ui::card(false) }
+    Frame { flow, gap: Gap::same(12), pad: Pad([pad; 4]), children, ..fos_ui::card(false) }
 }
 
 /// A title and what it is about, below each other.
@@ -101,7 +101,7 @@ fn named(title: &str, about: &str) -> Node {
     if !about.is_empty() {
         words.push(Node::Text(Box::new(Text { text: about.into(), size: 13, tone: Tone::Muted, ..Default::default() })));
     }
-    boxed(Frame { gap: Gap(2, 2), place: wide(), children: words, ..Default::default() })
+    boxed(Frame { gap: Gap::same(2), place: wide(), children: words, ..Default::default() })
 }
 
 /// A screen, as a large face with its name.
@@ -116,7 +116,7 @@ pub fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
 
 /// As many beside each other as fit, and as wide as if there were enough to fill a line.
 fn grid(columns: i32, children: Vec<Node>) -> Node {
-    boxed(Frame { flow: Flow::Grid, columns: Some(Tracks::Same(columns, Size::Fill(1))), gap: Gap(16, 16), children, ..Default::default() })
+    boxed(Frame { flow: Flow::Grid, columns: Some(Tracks::Same(columns, Size::Share(1))), gap: Gap::same(16), children, ..Default::default() })
 }
 /// The least width of a screen on Home. What says more is twice as wide, so their edges line up.
 const APP: i32 = 150;
@@ -186,10 +186,10 @@ fn files(live: &Live, roomy: bool) -> Vec<Node> {
         let mut name = Text { text: path.clone(), lines: 1, ..Default::default() };
         name.place = wide();
         let both = vec![Node::Text(Box::new(name)), small(amount(bytes), Tone::Muted)];
-        let both = boxed(Frame { flow: Flow::Row, gap: Gap(12, 12), align: Some(Align::Baseline), pad: Pad([0, 0, 0, 6]), place: wide(), children: both, ..Default::default() });
+        let both = boxed(Frame { flow: Flow::Row, gap: Gap::same(12), align: Some(Align::Baseline), pad: Pad([0, 0, 0, 6]), place: wide(), children: both, ..Default::default() });
         boxed(Frame {
             flow: Flow::Row,
-            gap: Gap(6, 6),
+            gap: Gap::same(6),
             // The arrow has air of its own.
             pad: Pad([11, row_pad(roomy) - 5, 11, row_pad(roomy)]),
             radius: 10,
@@ -212,8 +212,8 @@ fn keys(all: &[(&str, &str)], roomy: bool) -> Node {
         let key = boxed(Frame { fill: Fill(vec!["control".into()]), radius: 7, pad: Pad([3, 8, 3, 8]), place: Place { width: Some(Size::Fit), ..Default::default() }, children: vec![Node::Text(Box::new(key))], ..Default::default() });
         boxed(Frame {
             flow: Flow::Grid,
-            columns: Some(if roomy { Tracks::Each(vec![Size::Px(230), Size::Fill(1)]) } else { Tracks::Min(230) }),
-            gap: Gap(6, 16),
+            columns: Some(if roomy { Tracks::Each(vec![Size::Px(230), Size::Share(1)]) } else { Tracks::AsManyAsFit { least: 230 } }),
+            gap: Gap { between_rows: 6, between_columns: 16 },
             pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]),
             align: Some(Align::Center),
             children: vec![key, text(*does, Tone::Normal)],
@@ -233,7 +233,7 @@ fn asks(light: bool, roomy: bool) -> Node {
         words.place = wide();
         boxed(Frame {
             flow: Flow::Row,
-            gap: Gap(12, 12),
+            gap: Gap::same(12),
             // The arrow has air of its own.
             pad: Pad([11, row_pad(roomy) - 5, 11, row_pad(roomy)]),
             radius: 10,
@@ -445,7 +445,7 @@ mod tests {
     fn every_face_has_a_white_sign() {
         use fos_ui::Theme;
         for (from, to) in FACES {
-            let [from, to] = [from, to].map(|c| Theme::DARK.color(c).unwrap());
+            let [from, to] = [from, to].map(|c| Theme::DARK.word_color(c).unwrap());
             let middle = (0..3).map(|i| ((((from >> (8 * i)) & 255) + ((to >> (8 * i)) & 255)) / 2) << (8 * i)).sum();
             assert_eq!(Theme::DARK.readable(0xffffff, middle), 0xffffff, "{middle:06x}");
         }
