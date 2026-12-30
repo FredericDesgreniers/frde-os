@@ -129,4 +129,12 @@ async function sheetOfTheMacApp(offers) {
 await sheetOfTheMacApp("Open in the browser");
 await chromes("Page.addScriptToEvaluateOnNewDocument", { source: "window.ownPasskeys = true" });
 await sheetOfTheMacApp("Add this device");
+await press("Close", sheet);
+await press("Answer");
+await shows("Laptop");
+await run(`navigator.credentials.get = async () => { throw new DOMException("", "NotFoundError"); }`);
+await press("Approve", sheet);
+const toldWhatToDo = `${sheet}.querySelector("output").textContent.includes("Add it under Approvals first")`;
+awaited = toldWhatToDo;
+while (!done && !(await run(toldWhatToDo))) await new Promise((r) => setTimeout(r, 50));
 over();

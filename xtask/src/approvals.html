@@ -34,8 +34,8 @@ const dialog = document.querySelector("#approvals"), $ = q => dialog.querySelect
 const title = $("h2"), what = $("b"), note = $("p"), list = $("ul"), label = $("label"), name = $("input"), wrong = $("output"), row = $(".row");
 const HERE = location.hostname, browser = navigator.userAgent;
 // WHY: The windows of apps that someone made from a web page on a Mac say that they can, and then can't. They don't call themselves Safari.
-// An app that keeps passkeys itself sets `ownPasskeys`.
-const isMacApp = !window.ownPasskeys && /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
+const appKeepsItsOwnPasskeys = !!window.ownPasskeys;
+const isMacApp = !appKeepsItsOwnPasskeys && /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
 const can = !isMacApp && isSecureContext && !!window.PublicKeyCredential;
 const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const decode = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
@@ -132,7 +132,7 @@ function show(whole) {
   });
 }
 function overview() {
-  const first = !all.passkeys.length, onlyLater = first && !!window.ownPasskeys, here = can && !onlyLater;
+  const first = !all.passkeys.length, onlyLater = first && appKeepsItsOwnPasskeys, here = can && !onlyLater;
   fill({
     head: "Approvals",
     about: onlyLater ? "Set up your phone or a browser first. After that, this app can have a passkey too." : can ? first ? "Some things should only happen when you say so. You confirm them with Face ID, Touch ID or a security key, which no agent can do for you."
