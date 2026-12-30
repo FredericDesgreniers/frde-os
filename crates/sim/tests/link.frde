@@ -1,7 +1,7 @@
 //! A machine and the screens elsewhere that follow it over one wire. The wire can break
 //! at any byte, the machine can lose power, and the screens say whatever they like.
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
-use fos_link::{clean, close, say, Door, Line, Lines, Note, Wanted, MOST, START};
+use fos_link::{clean, close, say, Door, Host, Line, Lines, Note, Wanted, MOST, START};
 use fos_shell::{Outside, Read};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
@@ -655,4 +655,15 @@ fn pictures_come_from_beside_the_page() {
     assert!(asked[0].only_here);
     let known = fos_json::to_string(&fos_json::to_value(w.state()));
     assert!(!known.contains("GIF89a") && w.state().effects.is_empty(), "nothing waits for it, and the log doesn't have it");
+}
+
+#[test]
+fn a_wish_that_an_earlier_machine_may_have_carried_out_is_neither_done_nor_refused() {
+    let mut w = two();
+    let rt = w.rt.as_mut().unwrap();
+    let wish = Note::Do { tab: "from before".into(), n: 1, wanted: Wanted::User(Command::FileWrite { path: "twice".into(), content: "".into() }) };
+    let mut new_here = Host::default();
+    new_here.hear(rt, NOW, 0, true, wish).unwrap();
+    assert!(matches!(&new_here.notes()[..], [Note::Here { tab: Some(tab) }] if tab == "from before"));
+    assert!(!rt.state().files.contains_key("twice"));
 }

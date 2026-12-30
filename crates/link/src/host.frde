@@ -69,8 +69,6 @@ impl Host {
             }
             Note::Do { tab, n, wanted } => {
                 let Some(screen) = self.guests.get(&tab).map(|g| g.screen) else {
-                    // WHY: this isn't refused, because the machine in the tab before this one may have done it. The
-                    // one that asked knows that, and says so itself.
                     self.out.push(Note::Here { tab: Some(tab) });
                     return Ok(());
                 };
