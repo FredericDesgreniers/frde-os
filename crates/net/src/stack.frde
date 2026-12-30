@@ -471,7 +471,8 @@ impl Stack {
         let mut failed = vec![];
         for (name, l) in &mut self.lookups {
             if now >= l.next {
-                if l.tries >= DNS_TRIES {
+                // A renewed lease may have no servers any more.
+                if l.tries >= DNS_TRIES || servers.is_empty() {
                     failed.push(name.clone());
                     continue;
                 }
