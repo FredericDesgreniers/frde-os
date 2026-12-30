@@ -211,6 +211,26 @@ fn an_agent_isnt_kept_by_what_waits_for_that() {
     assert!(t.rt().state().turns.is_empty());
 }
 
+/// Each change makes it begin again.
+#[test]
+fn an_agent_isnt_kept_by_an_app_that_others_change() {
+    let mut t = Test::new(&[("Slow", SLOW)]);
+    t.steps = vec![json!({"say": "", "commands": [{"do": "app.run", "name": "Slow", "action": "count"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    for n in 1..30 {
+        t.live(1000);
+        t.user(json!({"do": "app.set", "name": "Slow", "values": {"state.n": n}}));
+        t.held.hold.set(false);
+        t.live(20);
+        t.held.hold.set(true);
+        t.live(980);
+        assert_eq!((t.var("Slow", "n"), t.held.begun.borrow().len()), (json!(n), 1), "it began again");
+    }
+    assert_eq!(t.seen.len(), 1);
+    t.live(3000);
+    assert!(t.seen.len() == 2 && t.seen[1].contains("Slow has been working on that for 60 seconds"), "{:?}", t.seen);
+}
+
 #[test]
 fn only_so_many_work_at_once_and_an_agent_hears_which() {
     let forever = |app: &str| json!({"do": "app.run", "name": app, "action": "forever"});

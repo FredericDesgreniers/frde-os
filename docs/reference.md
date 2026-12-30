@@ -341,7 +341,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - **Apps.** What runs an app, with its compiler, has unsafe code too, but it's not trusted: it runs in the outer ring of the processor, with page
   tables of its own, where only its own memory can be reached. It has six calls: what to do next, read a file, list them, take what was found, the time, and whether to
   go on, and those for memory. Anything else ends it, and the app shows an error. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
-  never gives it more than 256 MB, and functions that it adds can take 256 MB more. The
+  never gives it more than 256 MB, and functions that it adds can take 512 MB more. The
   e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
   that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
 

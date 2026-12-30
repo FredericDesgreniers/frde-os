@@ -454,6 +454,14 @@ fn homes(f: &Func, order: &[B], second: &Map<V, V>) -> Homes {
     locals.extend(sorted.iter().map(|l| old[*l]));
     Homes { fold, lone, slim, long, local, locals }
 }
+/// What is still to do after a block, the last of these first.
+enum Left<'a> {
+    Tree(B),
+    /// The other side of an `if`.
+    Else(B, &'a To),
+    /// The end of what is around it, and what comes next without going anywhere then.
+    Close(Option<B>),
+}
 struct Emit<'a> {
     a: Asm,
     f: &'a Func,
@@ -473,6 +481,7 @@ struct Emit<'a> {
     sites: Vec<(u8, Span)>,
     imports: Vec<(Gid, Wants)>,
     ways: Vec<Way>,
+    left: Vec<Left<'a>>,
     over: &'a Over,
     /// The place of each block in `over.order`, where many ways meet, and which blocks are the start of a loop.
     at: Vec<u32>,
@@ -529,7 +538,7 @@ pub fn emit(mut f: Func) -> Code {
     let sig = (kinds(f.blocks[0].params.iter().map(|v| f.t(*v))), kinds([f.rets.0, f.rets.1].into_iter()));
     let Homes { fold, lone, slim, long, local, locals } = homes(&f, &over.order, &second);
     let mut e = Emit {
-        a: Asm::default(), f: &f, slots: &slots, fold, lone, slim, long, falls: None, local, locals, params: f.blocks[0].params.len(), base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![],
+        a: Asm::default(), f: &f, slots: &slots, fold, lone, slim, long, falls: None, local, locals, params: f.blocks[0].params.len(), base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![], left: vec![],
         over: &over, at, meets, heads, kids, next: None, second, spare: Map::default(),
     };
     if e.room > 0 {
@@ -541,12 +550,13 @@ pub fn emit(mut f: Func) -> Code {
         e.global(0x24);
     }
     if tangled { e.by_number() } else { e.tree(0) }
+    e.finish();
     e.a.op(0);
     e.a.op(0x0b);
     Code { sig, locals: e.locals.split_off(e.params), bytes: e.a.b, needs: e.a.needs, sites: e.sites, imports: e.imports }
 }
 
-impl Emit<'_> {
+impl<'a> Emit<'a> {
     fn new_local(&mut self, k: u8) -> u32 {
         self.locals.push(k);
         self.locals.len() as u32 - 1
@@ -574,32 +584,41 @@ impl Emit<'_> {
 
     // ---- Blocks ----
 
+    /// Goes on until nothing is left to do. A long function has blocks in blocks thousands deep, and a web page has no stack for that.
+    fn finish(&mut self) {
+        while let Some(left) = self.left.pop() {
+            match left {
+                Left::Tree(b) => self.tree(b),
+                Left::Else(from, to) => {
+                    self.a.op(0x05);
+                    self.go(from, to);
+                }
+                Left::Close(falls) => {
+                    self.a.op(0x0b);
+                    self.ways.pop();
+                    self.falls = falls;
+                }
+            }
+        }
+    }
     /// A block and all that can only be reached through it.
     fn tree(&mut self, b: B) {
+        let outer = self.falls;
         if self.heads[b as usize] {
             self.a.b.extend([0x03, VOID]);
             self.ways.push(Way::Again(b));
+            self.left.push(Left::Close(outer));
         }
         let mut after: Vec<B> = self.kids[b as usize].iter().copied().filter(|k| self.meets[*k as usize]).collect();
-        after.sort_by_key(|k| self.at[*k as usize]);
-        for k in after.iter().rev() {
-            self.a.b.extend([0x02, VOID]);
-            self.ways.push(Way::To(*k));
-        }
-        let outer = self.falls;
-        self.falls = after.first().copied().or(outer);
-        self.block(b);
-        for (i, k) in after.iter().enumerate() {
-            self.a.op(0x0b);
-            self.ways.pop();
-            self.falls = after.get(i + 1).copied().or(outer);
-            self.tree(*k);
-        }
+        after.sort_by_key(|k| std::cmp::Reverse(self.at[*k as usize]));
         self.falls = outer;
-        if self.heads[b as usize] {
-            self.a.op(0x0b);
-            self.ways.pop();
+        for k in after {
+            self.a.b.extend([0x02, VOID]);
+            self.ways.push(Way::To(k));
+            self.left.extend([Left::Tree(k), Left::Close(self.falls)]);
+            self.falls = Some(k);
         }
+        self.block(b);
     }
     /// For ways that aren't made of loops: one loop around everything, which goes to a block by its number.
     fn by_number(&mut self) {
@@ -620,6 +639,7 @@ impl Emit<'_> {
             self.a.op(0x0b);
             self.ways.pop();
             self.block(b);
+            self.finish();
         }
         self.a.op(0x0b);
         self.ways.pop();
@@ -654,11 +674,8 @@ impl Emit<'_> {
                 }
                 self.a.b.extend([0x04, VOID]);
                 self.ways.push(Way::Other);
+                self.left.extend([Left::Close(self.falls), Left::Else(b, y)]);
                 self.go(b, x);
-                self.a.op(0x05);
-                self.go(b, y);
-                self.a.op(0x0b);
-                self.ways.pop();
             }
             End::Switch(c, l, d) => self.switch(*c, l, d.b),
             End::Return(l) => {
@@ -695,7 +712,7 @@ impl Emit<'_> {
             _ => None,
         }
     }
-    fn go(&mut self, from: B, t: &To) {
+    fn go(&mut self, from: B, t: &'a To) {
         let moves = self.moves(t);
         // All of them are read before any is written.
         for (p, a) in &moves {
@@ -714,7 +731,7 @@ impl Emit<'_> {
         }
         let back = self.at[t.b as usize] <= self.at[from as usize];
         if !back && !self.meets[t.b as usize] {
-            return self.tree(t.b);
+            return self.left.push(Left::Tree(t.b));
         }
         if !back && self.falls == Some(t.b) {
             return;

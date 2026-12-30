@@ -363,9 +363,9 @@ test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
 
 [[rule]]
 rule = "A turn isn't kept by what waits for an app that never ends"
-file = "crates/harness/src/state.frde"
-code = "Some(asked)"
-without = "None"
+file = "crates/harness/src/runtime.frde"
+code = "e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+without = "matches!(e.state, EffectState::Running { .. }) && e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
 test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
 
 [[rule]]

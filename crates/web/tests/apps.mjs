@@ -75,6 +75,13 @@ async function apps() {
   }
   const save = (name, code) => [{ do: "view.save", name, code }, { do: "view.open", name }];
 
+  // A large one comes first, while the browser still runs everything in its slowest way, which takes the most of the stack.
+  const all = Array.from({ length: 1000 }, (_, i) => i);
+  await commands(...save("Large", `${all.map((i) => `function f${i}(a, b) { const x = {p: a + ${i}}; let s = 0; for (let k = 0; k < 3; k++) s += x.p * k - b; return s > 5 ? "v" + s : s }`).join("\n")}
+    let state = {n: 0}; function key() { ${all.map((i) => `f${i}(1, 2);`).join(" ")} state.n = 7 } function view() { return [] }`));
+  await commands({ do: "app.key", name: "Large", key: "a" });
+  if (!last.includes("Now state.n = 7")) throw new Error(`a large app didn't do it: ${last.slice(-3000)}`);
+
   // Four in a row, and it looks at what can come of the next seven moves. That takes a while.
   const game = `
     let state = {board: Array(42).fill(0), moves: 0}, every = 1000;

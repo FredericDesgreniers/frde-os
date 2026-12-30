@@ -158,10 +158,10 @@ const page = {
 const SPACES = 24;
 /** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
 const HELD = 1 << 30;
-/** Bytes that functions may take that one adds to itself, and about how many the browser needs for each besides its instructions. */
-const ADDED = 256 << 20, EACH = 12 << 10;
-/** What those can be made of: types, what they ask for, functions, their names and what they do. Memory of their own would have no limit. */
-const PARTS = [1, 2, 3, 7, 10];
+/** Bytes that functions may take that one adds to itself, how many the browser needs for each, and the most that it makes of one byte of instructions: Chrome makes 26 of the worst. */
+const ADDED = 512 << 20, EACH = 12 << 10, GROWS = 32;
+/** What those can be made of: types, what they ask for, functions, their names and what they do. The types are only of functions, that take and give an i32, i64, f32, f64 or v128. */
+const TYPES = 1, PARTS = [TYPES, 2, 3, 7, 10], FUNCTION = 0x60, NUMBERS = [0x7f, 0x7e, 0x7d, 0x7c, 0x7b];
 
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
@@ -181,8 +181,8 @@ function space(runs, host) {
     more: () => (performance.now() < until ? 1 : 0),
     make(at, n) {
       const code = bytes(at, n);
-      if ((added += code.length + EACH) > ADDED) wrong("too many functions");
-      if (!parts(code).every((p) => PARTS.includes(p))) wrong("more than functions");
+      if ((added += code.length * GROWS + EACH) > ADDED) wrong("too many functions");
+      if (!onlyFunctions(code)) wrong("more than functions");
       const one = new WebAssembly.Instance(new WebAssembly.Module(code), { program: own });
       const place = own.table.grow(1);
       own.table.set(place, one.exports.run);
@@ -201,16 +201,32 @@ function space(runs, host) {
   return { ask, held: () => own.memory.buffer.byteLength + added };
 }
 
-/** The kinds of parts that a program of WebAssembly has. */
-function parts(code) {
-  const all = [];
-  for (let at = 8; at < code.length;) {
-    all.push(code[at++]);
-    let size = 0, b, shift = 0;
-    do size += ((b = code[at++]) & 127) * 2 ** shift; while (b & 128 && (shift += 7) < 35);
-    at += size;
+/**
+ * Whether this has only functions, of plain numbers. WebAssembly also has memories of its own and values that the browser keeps for it,
+ * such as arrays, and nothing would count what those take.
+ */
+function onlyFunctions(code) {
+  let at = 8;
+  const number = () => {
+    let n = 0, b, shift = 0;
+    do n += ((b = code[at++]) & 127) * 2 ** shift; while (b & 128 && (shift += 7) < 35);
+    return n;
+  };
+  const plain = () => {
+    const end = number() + at;
+    while (at < end) if (!NUMBERS.includes(code[at++])) return false;
+    return at === end;
+  };
+  while (at < code.length) {
+    const part = code[at++], end = number() + at;
+    if (!PARTS.includes(part)) return false;
+    if (part === TYPES) {
+      for (let left = number(); left > 0; left--) if (code[at++] !== FUNCTION || !plain() || !plain()) return false;
+      if (at !== end) return false;
+    }
+    at = end;
   }
-  return all;
+  return at === code.length;
 }
 
 /** The spaces by their number, the one that was used last at the end. */

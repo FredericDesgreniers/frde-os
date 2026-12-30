@@ -443,6 +443,8 @@ pub struct Effect {
     pub cause: u64,
     pub kind: EffectKind,
     pub state: EffectState,
+    #[json(default)]
+    pub requested_at: u64,
     pub attempts: u32,
     /// The turn that waits for it, though an app asked for it.
     #[json(default)]
@@ -484,13 +486,9 @@ impl Effect {
         self.kind.forget()
     }
 
-    /// Since when an app works on this, or it waits for its turn there.
+    /// Since when someone waits for an app to do this, however often it had to begin again.
     pub(crate) fn app_since(&self) -> Option<u64> {
-        match (&self.kind, self.state) {
-            (EffectKind::App { .. }, EffectState::Running { since }) => Some(since),
-            (EffectKind::App { .. }, EffectState::Waiting { not_before: asked }) => Some(asked),
-            _ => None,
-        }
+        matches!(self.kind, EffectKind::App { .. }).then_some(self.requested_at)
     }
 
     /// The turn that waits for it.
@@ -1454,7 +1452,7 @@ impl State {
                 self.updating |= matches!(effect, EffectKind::Update { .. });
                 let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
+                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
                 // A script can read a file, erase it, and then use what it read.
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
@@ -1773,7 +1771,7 @@ impl State {
         self.effects.retain(|id, e| {
             // Nobody could work on it while the machine was off.
             if matches!(e.kind, EffectKind::App { .. }) {
-                e.state = EffectState::Waiting { not_before: now };
+                e.requested_at = now;
             }
             if matches!(e.state, EffectState::Running { .. }) {
                 // The restart is the proof that it happened.
