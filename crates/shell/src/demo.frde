@@ -10,6 +10,9 @@ use fos_json::{json, Value};
 const OPENROUTER: &str = "https://openrouter.ai";
 const SOURCE: &str = "https://github.com/FredericDesgreniers/frde-os";
 
+/// A longer file about whose website this is shows like any other.
+const LONGEST: usize = 4 << 10;
+
 pub struct Demo {
     /// The model, who made it, and its name at OpenRouter.
     pub model: String,
@@ -63,13 +66,14 @@ impl Demo {
     }
 
     /// The file about whose website this is, if this is its name. Anyone can change it, also the
-    /// model, so only a link that came with it can be pressed.
+    /// model, so the buttons are the links that came with it, as long as it still has them.
     pub(crate) fn file(&self, path: &str, state: &State) -> Option<Node> {
         let (name, came) = self.about;
-        let now = &state.files.get(path).filter(|_| path == name)?.content;
-        let (links, words): (Vec<&str>, Vec<&str>) = now.lines().partition(|l| address(l).is_some() && came.lines().any(|c| c == *l));
-        let links = links.into_iter().filter_map(address).map(|(label, url)| link(label, url)).collect();
-        Some(card("", vec![Node::Markdown { text: words.join("\n"), mark: String::new() }, Node::Row { children: links }]))
+        let now = &state.files.get(path).filter(|f| path == name && f.content.len() <= LONGEST)?.content;
+        let links = || came.lines().filter(|c| address(c).is_some());
+        let words: Vec<&str> = now.lines().filter(|l| !links().any(|c| c == *l)).collect();
+        let buttons = links().filter(|c| now.lines().any(|l| l == *c)).filter_map(address).map(|(label, url)| link(label, url)).collect();
+        Some(card("", vec![Node::Markdown { text: words.join("\n"), mark: String::new() }, Node::Row { children: buttons }]))
     }
 
     /// For Home, where people find it later.

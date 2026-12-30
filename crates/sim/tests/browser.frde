@@ -245,7 +245,12 @@ fn the_file_about_the_website_comes_once() {
     let mut p = Page::new(5);
     p.ask("make a game");
     p.run(20);
-    // From before the website had this file.
+    // From before the website had this file, and with one that is called almost the same.
+    p.focus_prompt();
+    p.ask("/write fred-notes.md hello");
+    p.run(3);
+    p.ask("/open Ring");
+    p.run(3);
     p.restart();
     p.introduced();
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
@@ -600,6 +605,32 @@ fn a_hostile_page_changes_nothing() {
     for seed in rounds(0..20) {
         hostile_notes_to_a_follower(seed);
     }
+    rounds(0..20).for_each(hostile_file);
+}
+
+/// Whatever is in the file that the website begins with, only what came with it leads out, and it's never much to draw.
+fn hostile_file(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let ours: Vec<String> = LINKS.iter().map(|(label, url)| format!("[{label}]({url})")).collect();
+    let bits = [&ours[0][..], &ours[1][..], "[LinkedIn](https://evil.example)", "[Evil](https://www.linkedin.com/in/frederic-desgreniers/)", " ", "[](", "| a | b |\n|---|---|", "> > > >", "```", "# é", "**", "- [ ] "];
+    let content = match seed % 4 {
+        0 => format!("{}\n", ours[0]).repeat(500),
+        _ => (0..rng.below(200)).flat_map(|_| [*rng.pick(&bits), if rng.below(4) == 0 { "" } else { "\n" }]).collect::<String>(),
+    };
+    let mut p = Page::new(seed);
+    p.introduced();
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: ABOUT.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.introduced();
+    let buttons: Vec<_> = p.m().words().iter().filter(|w| w.role == Role::Button && LINKS.iter().any(|l| l.0 == w.text)).cloned().collect();
+    assert!(buttons.len() <= LINKS.len(), "{seed}: {buttons:?}");
+    assert!(!p.m().words().iter().any(|w| w.role == Role::Button && w.text == "Evil"), "{seed}");
+    for b in buttons {
+        p.event(Event::Click(b.rect.x + b.rect.w / 2, b.rect.y + b.rect.h / 2), b"").unwrap();
+        p.run(1);
+    }
+    assert!(p.outside.iter().all(|o| matches!(o, Outside::Open(url) if LINKS.iter().any(|l| l.1 == url) || url == "https://openrouter.ai")), "{seed}: {:?}", p.outside);
 }
 
 /// A small part of that by itself, for the rule that it guards: that has to be quick on a busy computer.
@@ -1421,7 +1452,8 @@ impl BlockDevice for Counted {
 fn little_is_read_to_start() {
     const ALL: u64 = 16384;
     let start = |disk, new| {
-        let m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        m.introduce(NOW).unwrap();
         let Counted(disk, read) = m.into_device().into_device();
         (disk, read)
     };

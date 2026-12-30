@@ -13,7 +13,7 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Actor, Command, EffectKind, EffectResult, EffectState, Fatal, Past, Runtime, State};
+use fos_harness::{EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
 use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
@@ -214,26 +214,12 @@ impl<D: BlockDevice> Machine<D> {
         })
     }
 
-    /// Put the file about whose website this is on the disk, and begin with it. Whoever deleted it doesn't get it again.
+    /// Begin with the file about whose website this is.
     pub fn introduce(&mut self, now: u64) -> Result<(), Fatal> {
         let (path, content) = ABOUT;
-        if !self.state().files.contains_key(path) && !self.had(path) {
-            self.rt.submit(now, Actor::System, Command::FileWrite { path: path.into(), content: content.into() })?;
-        }
+        self.rt.bring(now, path, content)?;
         self.surface.restart(self.screen, self.rt.state());
         Ok(())
-    }
-
-    /// Whether anything ever happened to a file with this name.
-    fn had(&mut self, path: &str) -> bool {
-        let mut before = None;
-        loop {
-            let (hits, more) = self.rt.find(path, before, 1);
-            if !hits.is_empty() || more.is_none() {
-                return !hits.is_empty();
-            }
-            before = more;
-        }
     }
 
     pub fn state(&self) -> &State {
