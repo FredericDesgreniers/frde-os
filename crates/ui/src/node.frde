@@ -377,6 +377,7 @@ impl Node {
         };
         let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
         o.retain(|k, _| k == "type" || had_before_there_were_primitives.contains(&k.as_str()));
+        // WHY: each is taken out and put back, because a copy for every level could be very large.
         if let Some(Value::Array(all)) = o.get_mut("children") {
             all.iter_mut().for_each(|c| *c = Node::as_before(core::mem::take(c)));
         }

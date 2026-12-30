@@ -768,6 +768,16 @@ mod tests {
     }
 
     #[test]
+    fn the_picture_of_a_map_keeps_its_size_while_the_page_scrolls() {
+        for (w, h) in [(280, 150_000), (150_000, 100), (4000, 4000), (280, 500)] {
+            for (x, y) in (-100..=10).map(|n| (n * (w - SCREEN.w).max(0) / 100, n * (h - SCREEN.h).max(0) / 100)) {
+                let part = in_sight(Rect::new(x, y, w, h), SCREEN);
+                assert_eq!((part.w, part.h), (w.min(SCREEN.w), h.min(SCREEN.h)), "{w} by {h} at {x}, {y}");
+            }
+        }
+    }
+
+    #[test]
     fn only_the_first_names_are_kept() {
         let name = |i: usize| Name { text: alloc::format!("{i}").into(), style: Style::BODY, color: NameOf::Place, on: (0, 0), middle: (0, 0), slant: 0, dot: false, longest: 0, around: SCREEN };
         let first = |i: usize| ((i * 7919 % 251) as u8, (i * 31 % 17) as u8);

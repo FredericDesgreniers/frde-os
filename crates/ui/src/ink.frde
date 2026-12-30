@@ -429,5 +429,8 @@ mod tests {
         let corner = filled_also_by_a_gpu(60, 60, |ink| ink.line([(5.0, 40.0), (40.0, 40.0), (40.0, 5.0)].map(fine).into_iter(), 20 * PARTS_OF_A_PIXEL, None));
         assert_eq!(corner[45 * 60 + 45] & 255, 255, "outside of the bend");
         assert_eq!(corner[49 * 60 + 49] & 255, 0, "it's round");
+        for (x, y) in [(35, 42), (10, 40)] {
+            assert_eq!(corner[y * 60 + x] & 255, 255, "a round end and a straight part don't cancel out at {x}, {y}");
+        }
     }
 }
