@@ -1037,7 +1037,7 @@ test = "crates/run/tests/language.frde long_files_are_not_all_read"
 [[rule]]
 rule = "Text that is too large for code is never read as code"
 file = "crates/run/src/files.frde"
-code = "len * 5 + size * PER_TOKEN > host.left(0)"
+code = "len * 5 + size * MEMORY_PER_TOKEN > host.left(0)"
 without = "false"
 test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
@@ -1864,7 +1864,7 @@ test = "crates/run/tests/language.frde nothing_fills_the_memory"
 [[rule]]
 rule = "Code of an app can't take more memory than there is"
 file = "crates/run/src/parse.frde"
-code = "take(PER_TOKEN, line)"
+code = "take(MEMORY_PER_TOKEN, line)"
 without = "take(0, line)"
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 

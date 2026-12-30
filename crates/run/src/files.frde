@@ -1,6 +1,6 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names, PER_TOKEN}, Host, MAX_WHY};
+use crate::{parse::{parse, Import, Names, MEMORY_PER_TOKEN}, Host, MAX_WHY};
 use fos_app::start;
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
@@ -50,7 +50,7 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
 /// Reading code takes hundreds of times the memory of its text, so nothing may be read before this.
 /// `size` is how many words and signs there are, as far as that's known.
 pub fn fits(len: usize, size: usize, host: &dyn Host) -> Result<(), String> {
-    if len * 5 + size * PER_TOKEN > host.left(0) {
+    if len * 5 + size * MEMORY_PER_TOKEN > host.left(0) {
         host.has_too_little();
         return Err("this is too much code for the memory that is free, with everything it imports: keep data in files, and the rest in more apps".into());
     }

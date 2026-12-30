@@ -100,7 +100,6 @@ pub struct Machine<'h> {
     pub touched: Vec<bool>,
 }
 
-/// A text that is being put together. It's paid for before it grows, so nothing can build a huge one by mistake.
 #[derive(Default)]
 pub struct Text(String);
 impl Text {

@@ -22,8 +22,7 @@ pub type Sym = u32;
 const MAX_NESTING: u32 = 120;
 const MAX_DEPTH: u32 = 300;
 
-/// Roughly the memory that each word or sign takes for as long as the app is there.
-pub const PER_TOKEN: usize = 250;
+pub const MEMORY_PER_TOKEN: usize = 250;
 
 pub type Result<T> = core::result::Result<T, (u32, String)>;
 
@@ -407,7 +406,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     // As characters, and once more in the tokens.
     take(src.len() * 5, line)?;
     // Each token, also in what is between tags.
-    let mut another = |line: u32| take(PER_TOKEN, line);
+    let mut another = |line: u32| take(MEMORY_PER_TOKEN, line);
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
     let mut inside: Vec<In> = vec![];
