@@ -149,6 +149,7 @@ pub(crate) fn smoothed(px: &[u32], stride: usize, area: Rect, cell: i32) -> (i32
     (b.w, b.h, b.px)
 }
 
+#[inline]
 fn average(five: [u32; 5]) -> u32 {
     const FIFTH: u32 = 65536 / 5 + 1;
     let rb: u32 = five.iter().map(|p| p & 0xff00ff).sum();

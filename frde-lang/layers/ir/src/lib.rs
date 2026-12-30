@@ -33,6 +33,8 @@ pub enum T {
     I64,
     F32,
     F64,
+    /// Four numbers of 32 bits, each worked with on its own. Only `lanes` in `fast` makes these, at the very end.
+    Four,
     /// Nothing at all.
     No,
 }
@@ -43,6 +45,7 @@ impl T {
             T::I16 => 2,
             T::I32 | T::F32 => 4,
             T::I64 | T::F64 => 8,
+            T::Four => 16,
             T::No => 0,
         }
     }
@@ -55,8 +58,9 @@ impl T {
             _ => T::No,
         }
     }
+    /// Whether it's in one of the registers for fractions.
     pub fn is_float(self) -> bool {
-        matches!(self, T::F32 | T::F64)
+        matches!(self, T::F32 | T::F64 | T::Four)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -108,6 +112,8 @@ pub enum Conv {
     ToF, ToI, FtoF,
     /// The same bits as something else.
     Bits,
+    /// The same number four times.
+    All,
 }
 /// The ones with a sign are also for fractions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

@@ -96,7 +96,7 @@ pub fn conv(c: Conv, x: i64, from: T, to: T) -> i64 {
         Conv::Zero => sign(cut(x, from) as i64, to),
         Conv::Sign => sign(sign(x, from), to),
         Conv::Cut => sign(x, to),
-        Conv::Bits => sign(x, to),
+        Conv::Bits | Conv::All => sign(x, to),
         Conv::ToF => {
             let x = sign(x, from);
             if to == T::F64 { (x as f64).to_bits() as i64 } else { (x as f32).to_bits() as i32 as i64 }

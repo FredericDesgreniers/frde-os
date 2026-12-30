@@ -6,6 +6,7 @@
 //! Instead: what it has to know of others is asked through `World`.
 //! Distrusts: itself: with `sound`, every step is looked over.
 mod copies;
+mod lanes;
 mod loops;
 mod promote;
 mod prove;
@@ -16,7 +17,7 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Whole}};
+pub use {lanes::four, prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Whole}};
 use whose::Whose;
 
 /// What a function is besides its code, for those who change others that call it.
@@ -781,58 +782,35 @@ fn sweep(f: &mut Func) {
     let mut live = vec![false; f.all.len()];
     let mut home: Vec<(B, u32)> = vec![(NONE, 0); f.all.len()];
     let mut todo: Vec<V> = vec![];
-    // Nobody ever looks at a slot that is only written to.
-    let mut read = vec![false; f.slots.len()];
-    let into = |f: &Func, i: V| match f.op(i) {
+    // What is written to a slot only matters if something that matters looks at it.
+    let into = |i: V| match f.op(i) {
         Op::Store(p, ..) | Op::Copy(p, ..) | Op::Fill(p, ..) => match f.op(p) {
             Op::Slot(s, _) => Some(s as usize),
             _ => None,
         },
         _ => None,
     };
-    for b in order.iter().filter(|_| !f.slots.is_empty()) {
-        let x = &f.blocks[*b as usize];
-        for i in &x.all {
-            if matches!(f.op(*i), Op::Done(_)) {
-                continue;
-            }
-            let w = into(f, *i);
-            let mut first = w.is_some();
-            f.uses(*i, &mut |v| {
-                if std::mem::take(&mut first) {
-                    return;
-                }
-                if let Op::Slot(s, _) = f.op(v) {
-                    read[s as usize] = true;
-                }
-            });
+    let mut writes: Vec<Vec<V>> = vec![vec![]; f.slots.len()];
+    let mut mark = |v: V, todo: &mut Vec<V>| {
+        if !std::mem::replace(&mut live[v as usize], true) {
+            todo.push(v);
         }
-        x.end.uses(&mut |v| {
-            if let Op::Slot(s, _) = f.op(v) {
-                read[s as usize] = true;
-            }
-        });
-    }
+    };
     for b in &order {
         let x = &f.blocks[*b as usize];
         for (i, p) in x.params.iter().enumerate() {
             home[*p as usize] = (*b, i as u32);
         }
         for i in &x.all {
-            let dead = f.op(*i).pure() || into(f, *i).is_some_and(|s| !read[s]);
-            if !dead {
-                live[*i as usize] = true;
-                todo.push(*i);
+            if let Some(s) = into(*i) {
+                writes[s].push(*i);
+            } else if !f.op(*i).pure() {
+                mark(*i, &mut todo);
             }
         }
-        let mut mark = |v: V| {
-            if !std::mem::replace(&mut live[v as usize], true) {
-                todo.push(v);
-            }
-        };
         match &x.end {
-            End::If(v, ..) | End::Switch(v, ..) => mark(*v),
-            End::Return(l) => l.iter().for_each(|v| mark(*v)),
+            End::If(v, ..) | End::Switch(v, ..) => mark(*v, &mut todo),
+            End::Return(l) => l.iter().for_each(|v| mark(*v, &mut todo)),
             _ => {}
         }
     }
@@ -840,19 +818,15 @@ fn sweep(f: &mut Func) {
         let (b, i) = home[v as usize];
         if b != NONE {
             for p in &before[b as usize] {
-                for t in f.blocks[*p as usize].end.targets().filter(|t| t.b == b) {
-                    let a = t.args[i as usize];
-                    if !std::mem::replace(&mut live[a as usize], true) {
-                        todo.push(a);
-                    }
-                }
+                f.blocks[*p as usize].end.targets().filter(|t| t.b == b).for_each(|t| mark(t.args[i as usize], &mut todo));
             }
         }
-        f.uses(v, &mut |u| {
-            if !std::mem::replace(&mut live[u as usize], true) {
-                todo.push(u);
-            }
-        });
+        if let Op::Slot(s, _) = f.op(v) {
+            std::mem::take(&mut writes[s as usize]).into_iter().for_each(|w| mark(w, &mut todo));
+        }
+        // Where something is written to isn't looked at.
+        let mut to = into(v).is_some();
+        f.uses(v, &mut |u| if !std::mem::take(&mut to) { mark(u, &mut todo) });
     }
     for b in &order {
         let mut x = std::mem::replace(&mut f.blocks[*b as usize], Block { params: vec![], all: vec![], end: End::Never, cold: false });

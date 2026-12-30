@@ -154,6 +154,7 @@ layers/lives   how long each thing lasts: first all rules, then whether they hol
 lower          values (SSA), one version for each set of types. run.rs runs them while compiling
 opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
 whole, spans   between what each number in the whole program is. said.rs has the names of the fields
+lanes          four times around a loop at once, where it goes through rows of 32-bit numbers. Not on a web page
 whose, recall  who else can know of an address, and what doesn't have to be read again
 regs, asm      registers and x86-64 machine code
 link           an ELF or EFI file

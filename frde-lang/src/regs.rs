@@ -353,7 +353,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
                     let signed = matches!(op, Op::Over(_, true, ..));
                     let can = match op {
                         Op::Over(Bin::Mul, ..) => signed && t.size() >= 4,
-                        _ => t.is_float() && matches!(b, Bin::Add | Bin::Sub | Bin::Mul | Bin::DivS | Bin::DivU | Bin::Min | Bin::Max) || !t.is_float() && t.size() >= 4 && (turns || b == Bin::Sub),
+                        _ => t.is_float() && t != T::Four && matches!(b, Bin::Add | Bin::Sub | Bin::Mul | Bin::DivS | Bin::DivU | Bin::Min | Bin::Max) || !t.is_float() && t.size() >= 4 && (turns || b == Bin::Sub),
                     };
                     if can && there(f, y) && !f.op(x).floats() {
                         fold[y as usize] = true;

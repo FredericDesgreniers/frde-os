@@ -411,8 +411,9 @@ impl Asm {
     pub fn sse(&mut self, op: u8, size: u64, to: R, from: R) {
         self.rr(if size == 8 { 0xf2 } else { 0xf3 }, false, &[0x0f, op], to - X, from - X, false);
     }
+    /// Loads and stores can be of all 16 bytes, wherever they are.
     pub fn sse_mem(&mut self, op: u8, size: u64, to: R, m: M) {
-        self.rm(if size == 8 { 0xf2 } else { 0xf3 }, false, &[0x0f, op], to - X, m, false, 0);
+        self.rm(match size { 16 => 0, 8 => 0xf2, _ => 0xf3 }, false, &[0x0f, op], to - X, m, false, 0);
     }
     pub fn ucomis(&mut self, size: u64, a: R, b: R) {
         self.rr(if size == 8 { 0x66 } else { 0 }, false, &[0x0f, 0x2e], a - X, b - X, false);
