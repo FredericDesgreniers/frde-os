@@ -1,5 +1,5 @@
 //! Writes instructions of an x86-64 processor as bytes.
-use crate::ir::{Cc, Gid};
+use frde_ir::{Cc, Gid};
 
 pub type R = u8;
 pub const RAX: R = 0;

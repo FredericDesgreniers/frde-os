@@ -7,14 +7,12 @@
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
-mod asm;
 mod ast;
 mod build;
 mod check;
 mod contract;
 mod globals;
 mod defs;
-mod emit;
 mod fits;
 mod front;
 mod infer;
@@ -34,9 +32,6 @@ mod own;
 mod own_fns;
 mod parse;
 mod pieces;
-#[cfg(feature = "sound")]
-mod placed;
-mod regs;
 mod run;
 mod said;
 mod tables;
@@ -44,7 +39,7 @@ mod tree;
 pub mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
-use {frde_base as util, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
+use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use noted::Whole;
 use util::*;
@@ -102,7 +97,7 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
     let nodes = util::Nodes::new();
     let mut bodies = vec![];
     while f < defs::funcs() || k < defs::konsts() {
-        let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::Const)).filter(|w| needs(*w)).collect();
+        let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w)).collect();
         (f, k) = (defs::funcs(), defs::konsts());
         bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(Box::new(c)))))).filter_map(|(w, c)| Some((w, c?))));
     }
@@ -141,7 +136,7 @@ fn run() {
     let mut with = vec![];
     let mut sure = false;
     let mut proven = String::new();
-    let mut target = link::Target::Linux;
+    let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
@@ -160,11 +155,17 @@ fn run() {
             marks::ON.store(true, std::sync::atomic::Ordering::Relaxed);
         } else if a == "--sure" {
             sure = true;
+        } else if a == "--at" {
+            let Some(at) = rest.next().and_then(|n| u64::from_str_radix(n.trim_start_matches("0x"), 16).ok()) else { return wrong("--at needs an address") };
+            target = link::Target::Linux(at);
         } else if a == "--efi" {
             target = link::Target::Efi;
         } else if a == "--web" || a == "--node" {
-            target = link::Target::Web;
+            target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
+        } else if a == "--room" {
+            let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
+            target = link::Target::Web(Some(room));
         } else if let Some((name, path)) = a.split_once('=') {
             // name=path, name=path:feature,feature or name=path:feature:crate,crate
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
@@ -190,8 +191,9 @@ fn run() {
         out = Some(made.clone());
     }
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
-    let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
-    parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    let web = matches!(target, link::Target::Web(_));
+    let unix: &[&str] = if system == "linux" && !web { &["unix"] } else { &[] };
+    parse::configure(unix, &[("target_os", system), ("target_arch", if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
     let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.uses)).collect::<Vec<_>>());
     // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
@@ -306,8 +308,10 @@ Usage:
 
 Options:
   --web            make WebAssembly for a web page
+  --room <MB>      after --web: never let it have more memory than this
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
+    --at <address>   put a program for Linux there in memory
   --sure           list which functions can never fail
   --proven <file>  refuse the program unless the functions named in this file can never fail
   --with <file>    link a finished piece of machine code into it
@@ -332,7 +336,9 @@ fn wrong(why: &str) {
 fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
-    let _ = ir::NAMES.set(globals::name);
+    let foreign = |g| matches!(globals::get(g), globals::Global::Foreign(_));
+    let _ = frde_code::OUTER.set(frde_code::Outer { foreign, panics: marks::panics, data: globals::data });
+    let _ = ir::NAME_OF_GLOBAL.set(globals::name);
     let _ = ty::NAMES.set(defs::called);
     let _ = ty::ENDLESS.set(defs::endless);
     let usual = std::panic::take_hook();

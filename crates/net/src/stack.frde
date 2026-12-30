@@ -1,5 +1,3 @@
-//! From a network card to TCP connections: ARP, DHCP, DNS and routing. No I/O
-//! happens here. Frames go in and out as bytes, and time is an argument.
 use crate::{
     tcp::{Out, Tcp},
     wire::*,
@@ -12,15 +10,18 @@ use alloc::{
     vec::Vec,
 };
 
-/// Frames waiting for the card. More than this and the oldest are dropped.
 const MAX_QUEUE: usize = 256;
 const ARP_LIFE: u64 = 300_000;
 const ARP_RETRY: u64 = 1000;
 const ARP_TRIES: u32 = 4;
 const DNS_RETRY: u64 = 1200;
 const DNS_TRIES: u32 = 8;
-/// How long a finished connection stays to answer stragglers.
-const LINGER: u64 = 10_000;
+const ANSWER_STRAGGLERS_MS: u64 = 10_000;
+const IPV4_ADDRESS: u16 = 1;
+const INTERNET: u16 = 1;
+const NO_ERROR: u16 = 0;
+const NO_SUCH_NAME: u16 = 3;
+const MOST_LABELS_AND_POINTERS: u32 = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lease {
@@ -36,9 +37,7 @@ pub struct Lease {
 
 enum Dhcp {
     Off,
-    /// Looking for a server.
     Discover { id: u32, tries: u32, next: u64 },
-    /// Asked a server for the address it offered.
     Request { id: u32, tries: u32, next: u64, address: Ip, server: Ip },
     Bound { id: u32, next: u64 },
 }
@@ -58,21 +57,19 @@ struct Lookup {
 pub enum Resolved {
     Waiting,
     Found(Vec<Ip>),
-    /// The name doesn't exist, or has no IPv4 address.
-    Missing,
+    HasNoAddress,
     NoAnswer,
 }
 
 struct Connection {
     peer: (Ip, u16),
     tcp: Tcp,
-    /// Nobody is using it any more; forget it at this time.
-    until: Option<u64>,
+    released_until: Option<u64>,
 }
 
 pub struct Stack {
     mac: Mac,
-    random: Box<dyn FnMut() -> u64>,
+    unpredictable: Box<dyn FnMut() -> u64>,
     out: VecDeque<Vec<u8>>,
     up: bool,
     dhcp: Dhcp,
@@ -80,16 +77,15 @@ pub struct Stack {
     neighbours: BTreeMap<Ip, Neighbour>,
     lookups: BTreeMap<String, Lookup>,
     names: BTreeMap<String, (Resolved, u64)>,
-    /// The name server that answered last, to ask first next time.
-    good_server: usize,
+    server_that_answered_last: usize,
     connections: BTreeMap<u16, Connection>,
 }
 
 impl Stack {
-    pub fn new(mac: Mac, random: Box<dyn FnMut() -> u64>) -> Self {
+    pub fn new(mac: Mac, unpredictable: Box<dyn FnMut() -> u64>) -> Self {
         Stack {
             mac,
-            random,
+            unpredictable,
             out: VecDeque::new(),
             up: false,
             dhcp: Dhcp::Off,
@@ -97,7 +93,7 @@ impl Stack {
             neighbours: BTreeMap::new(),
             lookups: BTreeMap::new(),
             names: BTreeMap::new(),
-            good_server: 0,
+            server_that_answered_last: 0,
             connections: BTreeMap::new(),
         }
     }
@@ -106,12 +102,11 @@ impl Stack {
         self.lease.as_ref().map(|l| l.address)
     }
 
-    /// The cable was plugged in or pulled out.
-    pub fn link(&mut self, now: u64, up: bool) {
-        if up != self.up {
-            self.up = up;
+    pub fn link(&mut self, now: u64, plugged_in: bool) {
+        if plugged_in != self.up {
+            self.up = plugged_in;
             self.lose_address(now);
-            if !up {
+            if !plugged_in {
                 self.dhcp = Dhcp::Off;
                 self.out.clear();
             }
@@ -126,7 +121,7 @@ impl Stack {
         for c in self.connections.values_mut() {
             c.tcp.error.get_or_insert(crate::tcp::Error::Reset);
         }
-        self.dhcp = Dhcp::Discover { id: (self.random)() as u32, tries: 0, next: now };
+        self.dhcp = Dhcp::Discover { id: (self.unpredictable)() as u32, tries: 0, next: now };
     }
 
     pub fn transmit(&mut self) -> Option<Vec<u8>> {
@@ -141,8 +136,6 @@ impl Stack {
             self.out.push_back(ethernet(to, self.mac, kind, body));
         }
     }
-
-    // ---- Receiving ----
 
     pub fn receive(&mut self, now: u64, frame: &[u8]) {
         let _ = self.accept(now, frame);
@@ -163,7 +156,6 @@ impl Stack {
                     UDP => {
                         let udp = Udp::parse(&ip)?;
                         match (udp.src, udp.dst) {
-                            // Before we have an address, answers may come to any address.
                             (67, 68) => self.on_dhcp(now, udp.body),
                             (53, _) if mine => self.on_dns(now, ip.src, &udp),
                             _ => None,
@@ -187,7 +179,6 @@ impl Stack {
         if target != ours || mac[0] & 1 != 0 {
             return None;
         }
-        // Learn only from hosts we asked about, or already talk to.
         if let Some(n) = self.neighbours.get_mut(&ip) {
             let old = core::mem::replace(n, Neighbour::Known { mac, until: now + ARP_LIFE });
             if let Neighbour::Asking { waiting, .. } = old {
@@ -203,13 +194,13 @@ impl Stack {
     }
 
     fn on_ping(&mut self, now: u64, ip: &IpPacket) -> Option<()> {
-        if ip.body.len() < 8 || ip.body[0] != 8 || checksum(ip.body) != 0 {
+        if ip.body.len() < 8 || ip.body[0] != 8 || internet_checksum(ip.body) != 0 {
             return None;
         }
         let mut reply = ip.body.to_vec();
         reply[0] = 0;
         reply[2..4].fill(0);
-        let c = checksum(&reply);
+        let c = internet_checksum(&reply);
         reply[2..4].copy_from_slice(&c.to_be_bytes());
         self.send_ip(now, ip.src, ICMP, &reply);
         Some(())
@@ -219,10 +210,9 @@ impl Stack {
         let s = Segment::parse(ip)?;
         match self.connections.get_mut(&s.dst) {
             Some(c) if c.peer == (ip.src, s.src) => c.tcp.on_segment(now, &s),
-            // Nothing here: say so, unless that would answer a reset with a reset.
             _ if s.flags & RST == 0 => {
                 let (seq, ack, flags) = match s.flags & ACK {
-                    0 => (0, s.seq.wrapping_add(s.len()), RST | ACK),
+                    0 => (0, s.seq.wrapping_add(s.sequence_len()), RST | ACK),
                     _ => (s.ack, 0, RST),
                 };
                 let out = Out { seq, ack, flags, window: 0, mss: None, body: vec![] };
@@ -232,8 +222,6 @@ impl Stack {
         }
         Some(())
     }
-
-    // ---- Sending ----
 
     fn send_tcp(&mut self, now: u64, port: u16, peer: (Ip, u16), o: Out) {
         let Some(from) = self.address() else { return };
@@ -302,8 +290,7 @@ impl Stack {
         }
     }
 
-    /// Do whatever is due. Call after receiving and at least every few milliseconds.
-    pub fn poll(&mut self, now: u64) {
+    pub fn do_what_is_due(&mut self, now: u64) {
         if !self.up {
             return;
         }
@@ -313,15 +300,13 @@ impl Stack {
         for port in self.connections.keys().copied().collect::<Vec<_>>() {
             while self.out.len() < MAX_QUEUE / 2 {
                 let Some(c) = self.connections.get_mut(&port) else { break };
-                let Some(o) = c.tcp.output(now) else { break };
+                let Some(o) = c.tcp.next_segment(now) else { break };
                 let peer = c.peer;
                 self.send_tcp(now, port, peer, o);
             }
         }
-        self.connections.retain(|_, c| c.until.is_none_or(|t| now < t && c.tcp.error.is_none()));
+        self.connections.retain(|_, c| c.released_until.is_none_or(|t| now < t && c.tcp.error.is_none()));
     }
-
-    // ---- DHCP ----
 
     fn poll_dhcp(&mut self, now: u64) {
         if self.lease.as_ref().is_some_and(|l| now >= l.end) {
@@ -338,7 +323,7 @@ impl Stack {
             }
             Dhcp::Request { id, tries, next, address, server } if now >= *next => {
                 if *tries >= 4 {
-                    self.dhcp = Dhcp::Discover { id: (self.random)() as u32, tries: 0, next: now };
+                    self.dhcp = Dhcp::Discover { id: (self.unpredictable)() as u32, tries: 0, next: now };
                     return;
                 }
                 *next = now + wait(*tries);
@@ -407,10 +392,7 @@ impl Stack {
                 self.dhcp = Dhcp::Request { id, tries: 0, next: now, address, server: server? };
             }
             (Dhcp::Request { id: ours, .. } | Dhcp::Bound { id: ours, .. }, 5) if *ours == id && usable => {
-                // Times come from the network, so keep them sane and in order.
-                let life = life.unwrap_or(3600).max(20) as u64 * 1000;
-                let renew = renew.map_or(life / 2, |t| t as u64 * 1000).clamp(5000, life / 2);
-                let rebind = rebind.map_or(life / 8 * 7, |t| t as u64 * 1000).clamp(renew, life / 8 * 7);
+                let (renew, rebind, life) = sane_times(renew, rebind, life);
                 if self.address().is_some_and(|a| a != address) {
                     self.lose_address(now);
                 }
@@ -434,9 +416,6 @@ impl Stack {
         Some(())
     }
 
-    // ---- DNS ----
-
-    /// Look a name up. Call again until it stops saying `Waiting`.
     pub fn resolve(&mut self, now: u64, name: &str) -> Resolved {
         let name = name.trim_end_matches('.').to_ascii_lowercase();
         if let Some((r, until)) = self.names.get(&name) {
@@ -449,10 +428,10 @@ impl Stack {
             return Resolved::NoAnswer;
         }
         if !self.lookups.contains_key(&name) {
-            if question(0, &name).is_none() {
-                return Resolved::Missing;
+            if ipv4_question(0, &name).is_none() {
+                return Resolved::HasNoAddress;
             }
-            let r = (self.random)();
+            let r = (self.unpredictable)();
             self.lookups.insert(name, Lookup { id: r as u16, port: 49152 + (r >> 16) as u16 % 16000, tries: 0, next: now });
         }
         Resolved::Waiting
@@ -471,12 +450,11 @@ impl Stack {
         let mut failed = vec![];
         for (name, l) in &mut self.lookups {
             if now >= l.next {
-                // A renewed lease may have no servers any more.
                 if l.tries >= DNS_TRIES || servers.is_empty() {
                     failed.push(name.clone());
                     continue;
                 }
-                send.push((l.port, servers[(self.good_server + l.tries as usize) % servers.len()], question(l.id, name)));
+                send.push((l.port, servers[(self.server_that_answered_last + l.tries as usize) % servers.len()], ipv4_question(l.id, name)));
                 l.tries += 1;
                 l.next = now + DNS_RETRY;
             }
@@ -503,70 +481,74 @@ impl Stack {
         at += 4;
         let (mut found, mut life) = (vec![], 3600);
         match flags & 15 {
-            0 => {
+            NO_ERROR => {
                 for _ in 0..u16_at(m, 6)? {
-                    let (_, next) = read_name(m, at)?;
+                    let (_this_or_an_alias, next) = read_name(m, at)?;
                     let (kind, class) = (u16_at(m, next)?, u16_at(m, next + 2)?);
                     let (secs, len) = (u32_at(m, next + 4)?, u16_at(m, next + 8)? as usize);
                     let data = m.get(next + 10..next + 10 + len)?;
-                    // Aliases come first, then the addresses of what they lead to.
-                    if (kind, class, len) == (1, 1, 4) && found.len() < 8 {
+                    if (kind, class, len) == (IPV4_ADDRESS, INTERNET, 4) && found.len() < 8 {
                         found.push(ip_at(data, 0)?);
                     }
                     life = life.min(secs);
                     at = next + 10 + len;
                 }
             }
-            3 => life = 30,
-            // The server is having trouble. The next try may go to another one.
-            _ => return None,
+            NO_SUCH_NAME => life = 30,
+            _having_trouble => return None,
         }
-        self.good_server = server;
+        self.server_that_answered_last = server;
         self.lookups.remove(&name);
-        let r = if found.is_empty() { Resolved::Missing } else { Resolved::Found(found) };
+        let r = if found.is_empty() { Resolved::HasNoAddress } else { Resolved::Found(found) };
         self.remember(now, name, r, life);
         Some(())
     }
 
-    // ---- TCP connections ----
-
-    /// Start connecting. The returned number stands for the connection.
     pub fn connect(&mut self, now: u64, to: (Ip, u16)) -> u16 {
         let mut port;
         loop {
-            port = 49152 + (self.random)() as u16 % 16384;
+            port = 49152 + (self.unpredictable)() as u16 % 16384;
             if !self.connections.contains_key(&port) {
                 break;
             }
         }
-        let start = (self.random)() as u32;
-        self.connections.insert(port, Connection { peer: to, tcp: Tcp::connect(now, start), until: None });
+        let start = (self.unpredictable)() as u32;
+        self.connections.insert(port, Connection { peer: to, tcp: Tcp::connect(now, start), released_until: None });
         port
     }
 
     pub fn tcp(&mut self, port: u16) -> Option<&mut Tcp> {
-        self.connections.get_mut(&port).filter(|c| c.until.is_none()).map(|c| &mut c.tcp)
+        self.connections.get_mut(&port).filter(|c| c.released_until.is_none()).map(|c| &mut c.tcp)
     }
 
-    /// Finish politely in the background, or cut it off.
-    pub fn release(&mut self, now: u64, port: u16, abort: bool) {
+    pub fn finish_in_background(&mut self, now: u64, port: u16) {
         let Some(c) = self.connections.get_mut(&port) else { return };
-        c.tcp.close();
-        c.until = Some(now + LINGER);
-        if abort {
-            let c = self.connections.remove(&port);
-            if let Some(c) = c.filter(|c| c.tcp.connected() && !c.tcp.finished()) {
-                self.send_tcp(now, port, c.peer, c.tcp.reset_segment());
-            }
+        c.tcp.close_after_sending();
+        c.released_until = Some(now + ANSWER_STRAGGLERS_MS);
+    }
+
+    pub fn abort(&mut self, now: u64, port: u16) {
+        let Some(c) = self.connections.remove(&port) else { return };
+        if c.tcp.connected() && !c.tcp.finished() {
+            self.send_tcp(now, port, c.peer, c.tcp.reset_segment());
         }
     }
 }
 
+fn sane_times(renew: Option<u32>, rebind: Option<u32>, life: Option<u32>) -> (u64, u64, u64) {
+    let life = life.unwrap_or(3600).max(20) as u64 * 1000;
+    let renew = renew.map_or(life / 2, |t| t as u64 * 1000).clamp(5000, life / 2);
+    let rebind = rebind.map_or(life / 8 * 7, |t| t as u64 * 1000).clamp(renew, life / 8 * 7);
+    (renew, rebind, life)
+}
+
+const ANSWER_BY_BROADCAST: u16 = 0x8000;
 fn dhcp_message(id: u32, mac: Mac, current: Ip, kind: u8, extra: &[(u8, Ip)]) -> Vec<u8> {
     let mut m = vec![1, 1, 6, 0];
     m.extend(id.to_be_bytes());
-    // Ask for broadcast answers while we have no address to send them to.
-    m.extend([0, 0, if current == ANY { 0x80 } else { 0 }, 0]);
+    let flags = if current == ANY { ANSWER_BY_BROADCAST } else { 0 };
+    m.extend([0, 0]);
+    m.extend(flags.to_be_bytes());
     m.extend(current);
     m.extend([0; 12]);
     m.extend(mac);
@@ -581,8 +563,7 @@ fn dhcp_message(id: u32, mac: Mac, current: Ip, kind: u8, extra: &[(u8, Ip)]) ->
     m
 }
 
-/// A DNS question for a name's IPv4 addresses, if the name can be written as one.
-fn question(id: u16, name: &str) -> Option<Vec<u8>> {
+fn ipv4_question(id: u16, name: &str) -> Option<Vec<u8>> {
     let mut m = Vec::from(id.to_be_bytes());
     m.extend([1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
     for label in name.split('.') {
@@ -596,11 +577,9 @@ fn question(id: u16, name: &str) -> Option<Vec<u8>> {
     (m.len() <= 12 + 255 + 4).then_some(m)
 }
 
-/// Read a name, following compression pointers. Returns where it ended.
 fn read_name(m: &[u8], mut at: usize) -> Option<(String, usize)> {
     let (mut name, mut end) = (String::new(), None);
-    // Each step uses up a label or a pointer, so loops run out of steps.
-    for _ in 0..128 {
+    for _ in 0..MOST_LABELS_AND_POINTERS {
         let len = *m.get(at)? as usize;
         match len {
             0 => return Some((name, end.unwrap_or(at + 1))),
@@ -619,4 +598,98 @@ fn read_name(m: &[u8], mut at: usize) -> Option<(String, usize)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_that_points_at_itself_is_no_name() {
+        let header = [0; 12];
+        let points_at_itself = [&header[..], &[192, 12]].concat();
+        assert_eq!(read_name(&points_at_itself, 12), None);
+        let label_and_then_itself = [&header[..], &[1, b'a', 192, 12]].concat();
+        assert_eq!(read_name(&label_and_then_itself, 12), None);
+        let there_and_back = [&header[..], &[1, b'a', 0, 192, 12, 9]].concat();
+        assert_eq!(read_name(&there_and_back, 15), Some(("a".into(), 17)));
+    }
+
+    #[test]
+    fn times_from_the_network_become_sane_and_in_order() {
+        let odd = [None, Some(0), Some(1), Some(100), Some(u32::MAX)];
+        for n in 0..125 {
+            let (renew, rebind, life) = (odd[n % 5], odd[n / 5 % 5], odd[n / 25]);
+            let (first, second, last) = sane_times(renew, rebind, life);
+            assert!(5000 <= first && first <= second && second < last && last >= 20_000, "{renew:?} {rebind:?} {life:?}");
+        }
+        assert_eq!(sane_times(Some(100), Some(200), Some(300)), (100_000, 200_000, 300_000));
+    }
+
+    const US: Ip = [10, 0, 0, 77];
+    const FIRST_SERVER: Ip = [10, 0, 0, 1];
+    const SECOND_SERVER: Ip = [10, 0, 0, 2];
+
+    fn with_two_servers() -> Stack {
+        let mut s = Stack::new([2; 6], Box::new(|| 7));
+        s.link(0, true);
+        s.dhcp = Dhcp::Off;
+        s.lease = Some(Lease { address: US, mask: [255, 255, 255, 0], gateway: None, dns: vec![FIRST_SERVER, SECOND_SERVER], server: FIRST_SERVER, renew: u64::MAX, rebind: u64::MAX, end: u64::MAX });
+        for server in [FIRST_SERVER, SECOND_SERVER] {
+            s.neighbours.insert(server, Neighbour::Known { mac: [4; 6], until: u64::MAX });
+        }
+        s
+    }
+
+    fn who_is_asked(s: &mut Stack, now: u64, name: &str) -> Ip {
+        assert_eq!(s.resolve(now, name), Resolved::Waiting);
+        s.do_what_is_due(now);
+        let frame = s.transmit().unwrap();
+        assert!(s.transmit().is_none());
+        ip_at(&frame, 14 + 16).unwrap()
+    }
+
+    fn answer(s: &mut Stack, now: u64, from: Ip, name: &str, code: u8, records: &[(&str, u16, &[u8])]) {
+        let mut m = ipv4_question(7, name).unwrap();
+        (m[2], m[3], m[7]) = (0x80, code, records.len() as u8);
+        for (of, kind, data) in records {
+            let question = ipv4_question(0, of).unwrap();
+            m.extend(&question[12..question.len() - 4]);
+            m.extend([0, *kind as u8, 0, 1, 0, 0, 0, 60, 0, data.len() as u8]);
+            m.extend(*data);
+        }
+        s.on_dns(now, from, &Udp { src: 53, dst: 49152, body: &m });
+    }
+
+    #[test]
+    fn a_server_that_has_trouble_is_followed_by_the_next_and_who_answers_is_asked_first() {
+        let mut s = with_two_servers();
+        assert_eq!(who_is_asked(&mut s, 0, "a.test"), FIRST_SERVER);
+        let having_trouble = 2;
+        answer(&mut s, 1, FIRST_SERVER, "a.test", having_trouble, &[]);
+        assert_eq!(who_is_asked(&mut s, DNS_RETRY, "a.test"), SECOND_SERVER);
+        const ALIAS: u16 = 5;
+        answer(&mut s, DNS_RETRY, SECOND_SERVER, "a.test", 0, &[("a.test", ALIAS, &[1, b'b', 0]), ("b", IPV4_ADDRESS, &[9, 9, 9, 9])]);
+        assert_eq!(s.resolve(DNS_RETRY, "a.test"), Resolved::Found(vec![[9; 4]]));
+        assert_eq!(who_is_asked(&mut s, DNS_RETRY, "c.test"), SECOND_SERVER);
+    }
+
+    #[test]
+    fn a_connection_that_is_over_still_answers_stragglers_for_a_while() {
+        let mut s = with_two_servers();
+        let port = s.connect(0, (FIRST_SERVER, 80));
+        s.finish_in_background(0, port);
+        assert!(s.tcp(port).is_none(), "nobody uses it");
+        s.do_what_is_due(ANSWER_STRAGGLERS_MS - 1);
+        assert!(s.connections.contains_key(&port));
+        s.do_what_is_due(ANSWER_STRAGGLERS_MS);
+        assert!(!s.connections.contains_key(&port));
+    }
+
+    #[test]
+    fn when_too_much_waits_for_the_card_the_oldest_goes() {
+        let mut s = with_two_servers();
+        (0..=MAX_QUEUE).for_each(|n| s.frame([4; 6], IPV4, &(n as u32).to_be_bytes()));
+        assert_eq!((s.out.len(), &s.out[0][14..18]), (MAX_QUEUE, &1u32.to_be_bytes()[..]));
+    }
 }

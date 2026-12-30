@@ -37,7 +37,7 @@ fn next(which: impl FnOnce(&mut Now) -> &mut u32) -> Option<(Whole, u32)> {
 static IDS: Memo<(Whole, u32), u32> = Memo::new();
 /// The number of a closure of this body.
 pub fn closure_of(whole: Whole, nth: u32, at: Span) -> u32 {
-    IDS.or((whole, nth), || CLOSURES.add(Closure::new(at, Some((whole, nth)))))
+    IDS.get_or_make((whole, nth), || CLOSURES.add(Closure::new(at, Some((whole, nth)))))
 }
 fn open(id: u32) {
     let it = CLOSURES.get(id);
@@ -95,7 +95,7 @@ pub fn lates() -> Vec<Late> {
 
 /// Words for a function or constant that are its own, also if a macro declared it in a body: which number that got is luck.
 pub fn words(w: Whole) -> String {
-    let (k, n) = match w { Whole::Fn(f) => (0, f), Whole::Const(c) => (1, c) };
+    let (k, n) = match w { Whole::Fn(f) => (0, f), Whole::ConstOrStatic(c) => (1, c) };
     if n < defs::early()[k] {
         return format!("{k} {n}");
     }

@@ -9,4 +9,3 @@ path = "../../target/rust/crates/app/src/lib.rs"
 [dependencies]
 fos-ui.workspace = true
 fos-json.workspace = true
-libm = "0.2"

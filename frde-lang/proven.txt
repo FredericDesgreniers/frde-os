@@ -17,6 +17,6 @@ Decoder::keyboard
 # What is read from a disk that may be broken.
 Header::blocks
 split
-split_prologue
+SnapshotPayload::decode
 Heads::decode
 History::decode

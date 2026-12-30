@@ -3,6 +3,7 @@
 //! same text many times, or letters that JSON writes with six others.
 use alloc::string::String;
 use core::fmt::{Display, Result, Write};
+use fos_json::Value as Json;
 
 struct Count(usize);
 impl Write for Count {
@@ -46,4 +47,23 @@ pub fn start(v: &impl Display, most: usize) -> String {
     let mut out = Start::new(most);
     let _ = write!(out, "{v}");
     out.0
+}
+
+/// What a value takes as JSON in memory, what an object takes on top of that, and what each thing in it adds.
+/// Fixed, so that the same data fits whichever compiler made us.
+pub const VALUE: usize = 32;
+const OBJECT: usize = 128;
+const ENTRY: usize = 72;
+
+/// What data takes to keep: as text on the disk, or a part of what it takes in memory if
+/// that is more. Otherwise many tiny values could fill the memory long before the disk.
+pub fn size(data: &Json) -> usize {
+    fn memory(v: &Json) -> usize {
+        VALUE + match v {
+            Json::Array(a) => a.iter().map(memory).sum(),
+            Json::Object(o) => OBJECT + o.values().map(|v| ENTRY + memory(v)).sum::<usize>(),
+            _ => 0,
+        }
+    }
+    length(data, usize::MAX).unwrap_or(usize::MAX).max(memory(data) / 16)
 }

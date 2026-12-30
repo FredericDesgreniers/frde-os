@@ -4,7 +4,7 @@
 //! Owns: the form of this code, its text, how it's kept as bytes, what each step means when all that goes into it is known, and what is wrong in a function.
 //! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
-//! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read` makes a function of them or nothing.
+//! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read_after_outside` makes a function of them or nothing.
 mod bytes;
 mod eval;
 mod graph;
@@ -13,19 +13,15 @@ mod wrong;
 use frde_base::*;
 pub use {bytes::*, eval::*, graph::*, simple::*, wrong::*};
 
-
 pub type V = u32;
 pub type B = u32;
-/// Something with an address that is known when the program starts.
 pub type Gid = u32;
 pub const NONE: V = u32::MAX;
-/// What people call something with an address. Whoever hands out the numbers knows.
-pub static NAMES: std::sync::OnceLock<fn(Gid) -> String> = std::sync::OnceLock::new();
-fn name(g: Gid) -> String {
-    NAMES.get().map_or(format!("{g}"), |f| f(g))
+pub static NAME_OF_GLOBAL: std::sync::OnceLock<fn(Gid) -> String> = std::sync::OnceLock::new();
+pub fn called(g: Gid) -> String {
+    NAME_OF_GLOBAL.get().map_or(format!("{g}"), |f| f(g))
 }
 
-/// What a register holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, PartialOrd, Ord)]
 pub enum T {
     I8,
@@ -34,9 +30,8 @@ pub enum T {
     I64,
     F32,
     F64,
-    /// Four numbers of 32 bits, each worked with on its own. Only `lanes` in `fast` makes these, at the very end.
-    Four,
-    /// Nothing at all.
+    // WHY: only `lanes` in `fast` makes these, at the very end, so nothing before that has to know them.
+    FourTimes32,
     No,
 }
 impl T {
@@ -46,7 +41,7 @@ impl T {
             T::I16 => 2,
             T::I32 | T::F32 => 4,
             T::I64 | T::F64 => 8,
-            T::Four => 16,
+            T::FourTimes32 => 16,
             T::No => 0,
         }
     }
@@ -59,9 +54,8 @@ impl T {
             _ => T::No,
         }
     }
-    /// Whether it's in one of the registers for fractions.
     pub fn is_float(self) -> bool {
-        matches!(self, T::F32 | T::F64 | T::Four)
+        matches!(self, T::F32 | T::F64 | T::FourTimes32)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -71,35 +65,30 @@ pub enum Abi {
     Efi,
     Interrupt,
 }
-/// What a function does with the memory that it's given, as far as that matters to whoever calls it.
+type BitForEachParam = u64;
 #[derive(Clone, Copy, Debug)]
-pub struct Does {
-    /// The arguments that are still known somewhere when it's done, one bit for each.
-    pub keeps: u64,
-    /// Those behind which it writes.
-    pub changes: u64,
-    /// It writes elsewhere too.
-    pub wild: bool,
-    /// It's hardly ever called, says whoever wrote it.
-    pub rare: bool,
+pub struct EffectOnMemory {
+    pub keeps_args: BitForEachParam,
+    pub writes_behind_args: BitForEachParam,
+    pub writes_elsewhere: bool,
+    pub said_to_be_rare: bool,
 }
-impl Does {
-    pub const ALL: Does = Does { keeps: !0, changes: !0, wild: true, rare: false };
+impl EffectOnMemory {
+    pub const ALL: EffectOnMemory = EffectOnMemory { keeps_args: !0, writes_behind_args: !0, writes_elsewhere: true, said_to_be_rare: false };
 }
-/// Bytes with addresses in them.
+type AtByte = u32;
+type PlusBytes = i64;
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Blob {
     pub bytes: Vec<u8>,
-    /// Where, which, and how far into it.
-    pub links: Vec<(u32, Gid, i64)>,
+    pub links: Vec<(AtByte, Gid, PlusBytes)>,
     pub align: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Bin {
     Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrS, ShrU, Rol, HighU, HighS,
-    /// Of fractions: the first if it's the smaller or the larger one, and in all other cases the second.
-    Min, Max,
+    MinOrSecond, MaxOrSecond,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Un {
@@ -107,21 +96,19 @@ pub enum Un {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Conv {
-    /// To a larger one, with zeros or with its sign.
-    Zero, Sign, Cut,
-    /// Between numbers with a sign and fractions.
-    ToF, ToI, FtoF,
-    /// The same bits as something else.
-    Bits,
-    /// The same number four times.
-    All,
+    ZeroExtend, SignExtend, Cut,
+    SignedToFloat, FloatToSigned, FloatToFloat,
+    SameBits,
+    FourTimes,
 }
-/// The ones with a sign are also for fractions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cc {
     Eq, Ne, LtS, LeS, GtS, GeS, LtU, LeU, GtU, GeU,
 }
 impl Cc {
+    pub fn is_for_floats(self) -> bool {
+        !matches!(self, Cc::LtU | Cc::LeU | Cc::GtU | Cc::GeU)
+    }
     pub fn not(self) -> Cc {
         use Cc::*;
         match self {
@@ -147,85 +134,65 @@ impl Cc {
 pub enum At {
     Load, Store, Swap, Add, Cas,
 }
-/// What only this processor has, with what goes in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum X86 {
-    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Syscall, Clone, Fs, RepMovs, RepStos,
-    /// Which of 16 bytes here and there are the same, a bit for each.
-    Same,
-    /// Whether 64 bytes are the same.
-    Same64,
-    /// Whether the highest bit is set in any of 64 bytes.
-    High,
-    /// More memory, on a web page: so many pieces of 64 kB. It says how many there were, or -1.
-    Grow,
+    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, Syscall, Clone, Fs, RepMovs, RepStos,
+    WhichOf16AreSame, Are64Same, AnyHighBitOf64, GrowWebMemory,
 }
+type Signed = bool;
+type WhatIsWrong = u8;
+type ToAddress = V;
+type FromAddress = V;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Op {
-    /// These four have no place in a block: they are the same everywhere.
     Int(i64),
     Undef,
     Global(Gid, i32),
     Slot(u32, i32),
-    /// Of the block that it's in, at this place.
     Param(u32),
     Bin(Bin, V, V),
     Un(Un, V),
     Conv(Conv, V),
     Cmp(Cc, V, V),
     Select(V, V, V),
-    /// Stops the program if the result doesn't fit.
-    Over(Bin, bool, V, V, Span),
-    /// Whether it wouldn't fit.
-    Spills(Bin, bool, V, V),
-    /// Stops the program if this is so. The number says what is wrong.
-    Check(V, u8, Span),
-    /// Stops unless the first is less than the second.
-    Bound(V, V, Span),
+    CheckedBin(Bin, Signed, V, V, Span),
+    Overflows(Bin, Signed, V, V),
+    StopIf(V, WhatIsWrong, Span),
+    StopUnlessLess(V, V, Span),
     Load(V, i32),
     Store(V, i32, V),
-    /// The same, but every one of them has to happen, just once.
-    Look(V),
-    Put(V, V),
-    /// To, from, how many bytes. They are apart, or the same.
-    Copy(V, V, u32),
-    /// To, from, how many bytes. They can overlap.
-    Move(V, V, V),
+    VolatileLoad(V),
+    VolatileStore(V, V),
+    CopyApartOrSame(ToAddress, FromAddress, u32),
+    CopyOverlapping(ToAddress, FromAddress, V),
     Fill(V, V, V),
     Compare(V, V, V),
     Atomic(At, V, V, V),
     Fence,
     Call(u32),
-    /// The second result of a call.
-    Second(V),
+    SecondResult(V),
     Special(X86, u32),
-    /// The same value, but nothing is known of it.
-    Hide(V),
-    /// What was in this slot isn't needed any more.
-    Done(u32),
-    /// This number goes where that is said of it. Nothing happens here when the program runs.
-    Note(Of, V),
+    HideWhatIsKnown(V),
+    SlotDone(u32),
+    Note(SaidOfNumber, V),
     Gone,
 }
-/// The number of a check that isn't one: it can't fail, which is there to be known.
-pub const SURE: u8 = 255;
+pub const CANNOT_FAIL: WhatIsWrong = 255;
 #[derive(Clone, Copy, Debug)]
 pub struct Ins {
     pub op: Op,
     pub t: T,
-    /// What else is known of the number.
-    pub of: Of,
+    pub of: SaidOfNumber,
 }
-/// A name for something that is said of a number from elsewhere, such as in which field it was. Whoever hands them
-/// out knows what it means. 0 says nothing. It's this small so that a step takes no more room with it.
+const _: () = assert!(size_of::<(Op, T)>() == size_of::<Ins>(), "what is said of a number takes no more room");
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct Of([u8; 3]);
-impl Of {
-    pub const NO: Of = Of([0; 3]);
-    pub fn new(n: u32) -> Of {
+pub struct SaidOfNumber([u8; 3]);
+impl SaidOfNumber {
+    pub const NOTHING: SaidOfNumber = SaidOfNumber([0; 3]);
+    pub fn new(n: u32) -> SaidOfNumber {
         let [a, b, c, d] = n.to_le_bytes();
         assert!(d == 0, "more than 16 million things are said of numbers");
-        Of([a, b, c])
+        SaidOfNumber([a, b, c])
     }
     pub fn n(self) -> u32 {
         let [a, b, c] = self.0;
@@ -243,9 +210,8 @@ pub struct Call {
     pub args: Vec<V>,
     pub rets: (T, T),
     pub abi: Abi,
-    /// It doesn't come back.
-    pub never: bool,
-    pub does: Does,
+    pub never_returns: bool,
+    pub effect: EffectOnMemory,
     pub at: Span,
 }
 #[derive(Clone, Debug)]
@@ -311,48 +277,41 @@ pub struct Block {
     pub params: Vec<V>,
     pub all: Vec<V>,
     pub end: End,
-    /// It ends in a panic, so it matters little how fast it is.
     pub cold: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Inline {
     May,
     Want,
-    /// However long it is: the parts of a function with a contract, each of which is there for one place.
+    // WHY: however long it is, for the parts of a function with a contract, each of which is there for one place.
     Always,
     Never,
 }
+type BitForEachOfTheFirstBytes = u128;
 #[derive(Clone, Copy, Debug)]
 pub struct Slot {
     pub size: u32,
     pub align: u32,
-    /// Which bytes can mean something, if it isn't larger than there are bits here.
-    pub used: u128,
+    pub used_bytes: BitForEachOfTheFirstBytes,
 }
 #[derive(Clone, Debug)]
 pub struct Func {
     pub all: Vec<Ins>,
     pub blocks: Vec<Block>,
     pub calls: Vec<Call>,
-    /// What goes into the special instructions.
-    pub lists: Vec<Vec<V>>,
+    pub args_of_special: Vec<Vec<V>>,
     pub slots: Vec<Slot>,
     pub rets: (T, T),
     pub abi: Abi,
     pub inline: Inline,
-    pub never: bool,
-    /// It has a contract or has to be proven, so more is done to know more.
-    pub careful: bool,
-    /// The processor pushes a number before it calls this.
-    pub numbered: bool,
-    /// The parameters that are addresses, one bit for each. Behind some of them nobody else reads or writes
-    /// meanwhile, and behind others nobody writes at all.
-    pub points: u64,
-    pub only: u64,
-    pub fixed: u64,
-    pub does: Does,
-    /// Constants that are there already.
-    pub known: Map<(T, i64), V>,
+    pub never_returns: bool,
+    pub has_contract_or_proof: bool,
+    pub has_error_code: bool,
+    pub address_params: BitForEachParam,
+    pub params_nobody_else_uses: BitForEachParam,
+    pub params_nobody_writes: BitForEachParam,
+    pub effect: EffectOnMemory,
+    pub ints: Map<(T, i64), V>,
 }
 
 pub fn cut(v: i64, t: T) -> u64 {
@@ -372,17 +331,16 @@ pub fn sign(v: i64, t: T) -> i64 {
     }
 }
 impl Op {
-    pub fn floats(&self) -> bool {
+    pub fn has_no_block(&self) -> bool {
         matches!(self, Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..))
     }
-    /// Nothing changes if it isn't there when nobody uses it.
-    pub fn pure(&self) -> bool {
-        matches!(self, Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Spills(..) | Op::Load(..) | Op::Compare(..) | Op::Second(_) | Op::Gone)
+    pub fn can_go_if_unused(&self) -> bool {
+        matches!(self, Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::Load(..) | Op::Compare(..) | Op::SecondResult(_) | Op::Gone)
     }
 }
 impl Func {
     pub fn new() -> Func {
-        Func { all: vec![], blocks: vec![], calls: vec![], lists: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Own, inline: Inline::May, never: false, careful: false, numbered: false, points: 0, only: 0, fixed: 0, does: Does::ALL, known: Map::default() }
+        Func { all: vec![], blocks: vec![], calls: vec![], args_of_special: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Own, inline: Inline::May, never_returns: false, has_contract_or_proof: false, has_error_code: false, address_params: 0, params_nobody_else_uses: 0, params_nobody_writes: 0, effect: EffectOnMemory::ALL, ints: Map::default() }
     }
     pub fn t(&self, v: V) -> T {
         self.all[v as usize].t
@@ -392,15 +350,15 @@ impl Func {
     }
     pub fn int(&mut self, t: T, n: i64) -> V {
         let n = sign(n, t);
-        if let Some(v) = self.known.get(&(t, n)) {
+        if let Some(v) = self.ints.get(&(t, n)) {
             return *v;
         }
         let v = self.add(Op::Int(n), t);
-        self.known.insert((t, n), v);
+        self.ints.insert((t, n), v);
         v
     }
     pub fn add(&mut self, op: Op, t: T) -> V {
-        self.all.push(Ins { op, t, of: Of::NO });
+        self.all.push(Ins { op, t, of: SaidOfNumber::NOTHING });
         self.all.len() as V - 1
     }
     pub fn as_int(&self, v: V) -> Option<i64> {
@@ -410,18 +368,18 @@ impl Func {
         }
     }
     pub fn slot(&mut self, size: u64, align: u64) -> u32 {
-        self.slots.push(Slot { size: size as u32, align: align.max(1) as u32, used: !0 });
+        self.slots.push(Slot { size: size as u32, align: align.max(1) as u32, used_bytes: !0 });
         self.slots.len() as u32 - 1
     }
     pub fn uses(&self, v: V, f: &mut dyn FnMut(V)) {
         match self.all[v as usize].op {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::Done(_) | Op::Gone => {}
-            Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Over(_, _, a, b, _) | Op::Spills(_, _, a, b) | Op::Bound(a, b, _) | Op::Store(a, _, b) | Op::Put(a, b) | Op::Copy(a, b, _) => {
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::SlotDone(_) | Op::Gone => {}
+            Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::CheckedBin(_, _, a, b, _) | Op::Overflows(_, _, a, b) | Op::StopUnlessLess(a, b, _) | Op::Store(a, _, b) | Op::VolatileStore(a, b) | Op::CopyApartOrSame(a, b, _) => {
                 f(a);
                 f(b)
             }
-            Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) | Op::Note(_, a) => f(a),
-            Op::Select(a, b, c) | Op::Move(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
+            Op::Un(_, a) | Op::Conv(_, a) | Op::StopIf(a, ..) | Op::Load(a, _) | Op::VolatileLoad(a) | Op::SecondResult(a) | Op::HideWhatIsKnown(a) | Op::Note(_, a) => f(a),
+            Op::Select(a, b, c) | Op::CopyOverlapping(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
                 f(a);
                 f(b);
                 f(c)
@@ -434,14 +392,13 @@ impl Func {
                 }
                 c.args.iter().for_each(|v| f(*v))
             }
-            Op::Special(_, l) => self.lists[l as usize].iter().for_each(|v| f(*v)),
+            Op::Special(_, l) => self.args_of_special[l as usize].iter().for_each(|v| f(*v)),
         }
     }
     pub fn change(&mut self, v: V, f: &mut dyn FnMut(&mut V)) {
-        each_use(&mut self.all[v as usize].op, &mut self.calls, &mut self.lists, f)
+        each_use(&mut self.all[v as usize].op, &mut self.calls, &mut self.args_of_special, f)
     }
-    /// Its lists have no more room than they need, for one that others wait for.
-    pub fn trim(&mut self) {
+    pub fn give_back_spare_room(&mut self) {
         self.all.shrink_to_fit();
         self.calls.shrink_to_fit();
         self.slots.shrink_to_fit();
@@ -451,9 +408,8 @@ impl Func {
             b.all.shrink_to_fit();
         }
     }
-    /// Leaves out what nothing leads to any more, and gives new numbers to the rest.
-    pub fn compact(&mut self) {
-        let order = self.order();
+    pub fn renumber_without_what_is_gone(&mut self) {
+        let order = self.reachable_in_order();
         let mut new = vec![NONE; self.all.len()];
         let mut all = Vec::new();
         let mut blocks = Vec::with_capacity(order.len());
@@ -479,7 +435,7 @@ impl Func {
         let mut renew = |v: &mut V, all: &mut Vec<Ins>| {
             if new[*v as usize] == NONE {
                 let mut i = old[*v as usize];
-                debug_assert!(i.op.floats(), "{:?}", i.op);
+                debug_assert!(i.op.has_no_block(), "{:?}", i.op);
                 if let Op::Slot(s, _) = &mut i.op {
                     if slots[*s as usize] == NONE {
                         slots[*s as usize] = kept.len() as u32;
@@ -500,17 +456,17 @@ impl Func {
                     *c = calls.len() as u32 - 1;
                 }
                 Op::Special(_, l) => {
-                    lists.push(self.lists[*l as usize].clone());
+                    lists.push(self.args_of_special[*l as usize].clone());
                     *l = lists.len() as u32 - 1;
                 }
                 _ => {}
             }
         }
-        (me.calls, me.lists) = (calls, lists);
+        (me.calls, me.args_of_special) = (calls, lists);
         let mut more = std::mem::take(&mut me.all);
         for i in 0..placed {
             let mut one = more[i];
-            each_use(&mut one.op, &mut me.calls, &mut me.lists, &mut |v| renew(v, &mut more));
+            each_use(&mut one.op, &mut me.calls, &mut me.args_of_special, &mut |v| renew(v, &mut more));
             more[i] = one;
         }
         for b in &mut blocks {
@@ -520,10 +476,10 @@ impl Func {
             }
         }
         for i in 0..placed {
-            // Nobody has its address any more.
-            if let Op::Done(s) = &mut more[i].op {
+            if let Op::SlotDone(s) = &mut more[i].op {
+                let nobody_has_its_address = NONE;
                 match slots[*s as usize] {
-                    NONE => more[i].op = Op::Gone,
+                    s if s == nobody_has_its_address => more[i].op = Op::Gone,
                     n => *s = n,
                 }
             }
@@ -533,25 +489,22 @@ impl Func {
         }
         for (i, x) in more.iter().enumerate().skip(placed) {
             if let Op::Int(n) = x.op {
-                me.known.insert((x.t, n), i as V);
+                me.ints.insert((x.t, n), i as V);
             }
         }
-        (self.all, self.blocks, self.calls, self.lists, self.slots, self.known) = (more, blocks, me.calls, me.lists, kept, me.known);
+        (self.all, self.blocks, self.calls, self.args_of_special, self.slots, self.ints) = (more, blocks, me.calls, me.args_of_special, kept, me.ints);
     }
-    /// The blocks that can be reached, each after those that lead to it, except around loops.
-    pub fn order(&self) -> Vec<B> {
-        const DONE: B = 1 << 31;
+    pub fn reachable_in_order(&self) -> Vec<B> {
+        const ALL_BEHIND_IT_ARE_OUT: B = 1 << 31;
         let mut seen = vec![false; self.blocks.len()];
         let mut out = Vec::with_capacity(self.blocks.len());
-        // Where else it leads, and under that each block on the way here, marked, for when all of that is done.
         let mut todo: Vec<B> = Vec::with_capacity(self.blocks.len() + 8);
         todo.push(0);
-        // The last ones first, so that they come last when it's turned around.
         while let Some(b) = todo.pop() {
-            if b & DONE != 0 {
-                out.push(b & !DONE);
+            if b & ALL_BEHIND_IT_ARE_OUT != 0 {
+                out.push(b & !ALL_BEHIND_IT_ARE_OUT);
             } else if !std::mem::replace(&mut seen[b as usize], true) {
-                todo.push(b | DONE);
+                todo.push(b | ALL_BEHIND_IT_ARE_OUT);
                 for t in self.blocks[b as usize].end.targets() {
                     if !seen[t.b as usize] {
                         todo.push(t.b);
@@ -565,13 +518,12 @@ impl Func {
 }
 
 impl Func {
-    /// After a call that doesn't come back there is nothing.
-    pub fn never_ends(&mut self) {
+    pub fn end_after_never_returning(&mut self) {
         for b in 0..self.blocks.len() {
             let x = &self.blocks[b];
             let end = x.all.iter().position(|i| match self.op(*i) {
-                Op::Call(c) => self.calls[c as usize].never,
-                Op::Check(c, ..) => self.as_int(c).is_some_and(|n| n != 0),
+                Op::Call(c) => self.calls[c as usize].never_returns,
+                Op::StopIf(c, ..) => self.as_int(c).is_some_and(|n| n != 0),
                 _ => false,
             });
             if let Some(i) = end {
@@ -588,13 +540,13 @@ impl Func {
 
 pub fn each_use(op: &mut Op, calls: &mut [Call], lists: &mut [Vec<V>], f: &mut dyn FnMut(&mut V)) {
     match op {
-        Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::Done(_) | Op::Gone => {}
-        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::Over(_, _, a, b, _) | Op::Spills(_, _, a, b) | Op::Bound(a, b, _) | Op::Store(a, _, b) | Op::Put(a, b) | Op::Copy(a, b, _) => {
+        Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::SlotDone(_) | Op::Gone => {}
+        Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::CheckedBin(_, _, a, b, _) | Op::Overflows(_, _, a, b) | Op::StopUnlessLess(a, b, _) | Op::Store(a, _, b) | Op::VolatileStore(a, b) | Op::CopyApartOrSame(a, b, _) => {
             f(a);
             f(b)
         }
-        Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) | Op::Note(_, a) => f(a),
-        Op::Select(a, b, c) | Op::Move(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
+        Op::Un(_, a) | Op::Conv(_, a) | Op::StopIf(a, ..) | Op::Load(a, _) | Op::VolatileLoad(a) | Op::SecondResult(a) | Op::HideWhatIsKnown(a) | Op::Note(_, a) => f(a),
+        Op::Select(a, b, c) | Op::CopyOverlapping(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
             f(a);
             f(b);
             f(c)
@@ -615,8 +567,8 @@ impl std::fmt::Display for Func {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let v = |v: V| match self.all.get(v as usize).map(|i| i.op) {
             Some(Op::Int(n)) => format!("{n}"),
-            Some(Op::Global(g, 0)) => format!("@{}", name(g)),
-            Some(Op::Global(g, o)) => format!("@{}+{o}", name(g)),
+            Some(Op::Global(g, 0)) => format!("@{}", called(g)),
+            Some(Op::Global(g, o)) => format!("@{}+{o}", called(g)),
             Some(Op::Slot(s, 0)) => format!("s{s}"),
             Some(Op::Slot(s, o)) => format!("s{s}+{o}"),
             Some(Op::Undef) => "?".into(),
@@ -628,7 +580,7 @@ impl std::fmt::Display for Func {
             write!(f, " s{i}:{}", s.size)?;
         }
         writeln!(f)?;
-        for b in self.order() {
+        for b in self.reachable_in_order() {
             let x = &self.blocks[b as usize];
             write!(f, " {b}{}:", if x.cold { " (cold)" } else { "" })?;
             for p in &x.params {
@@ -644,17 +596,17 @@ impl std::fmt::Display for Func {
                     Op::Un(b, ..) => format!("{b:?}"),
                     Op::Conv(b, ..) => format!("{b:?}"),
                     Op::Cmp(b, a, _) => format!("{b:?} {:?}", self.t(a)),
-                    Op::Over(b, s, ..) => format!("{b:?}! {}", if s { "signed" } else { "" }),
-                    Op::Spills(b, s, ..) => format!("{b:?}? {}", if s { "signed" } else { "" }),
-                    Op::Check(_, n, _) => format!("Check {n}"),
+                    Op::CheckedBin(b, s, ..) => format!("{b:?}! {}", if s { "signed" } else { "" }),
+                    Op::Overflows(b, s, ..) => format!("{b:?}? {}", if s { "signed" } else { "" }),
+                    Op::StopIf(_, n, _) => format!("Check {n}"),
                     Op::Load(_, o) => format!("Load +{o}"),
                     Op::Store(_, o, x) => format!("Store {:?} +{o}", self.t(x)),
-                    Op::Copy(_, _, n) => format!("Copy {n}"),
+                    Op::CopyApartOrSame(_, _, n) => format!("Copy {n}"),
                     Op::Atomic(a, ..) => format!("Atomic {a:?}"),
-                    Op::Done(s) => format!("Done s{s}"),
+                    Op::SlotDone(s) => format!("Done s{s}"),
                     Op::Special(x, _) => format!("{x:?}"),
                     Op::Call(c) => match self.calls[c as usize].to {
-                        Callee::Global(g) => format!("Call {}", name(g)),
+                        Callee::Global(g) => format!("Call {}", called(g)),
                         _ => "Call".into(),
                     },
                     op => format!("{op:?}").split('(').next().unwrap().to_string(),

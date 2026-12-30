@@ -1,6 +1,6 @@
 //! The instructions that the language has no words for, so nothing but them belongs here.
 use crate::cpu::{on_interrupt, Pointer, Racy, VECTORS};
-use crate::efi::Boot;
+use crate::{efi::Boot, space::on_stop};
 use core::{arch::*, ptr};
 
 pub use core::arch::{x86_in8 as inb, x86_in32 as inl, x86_out8 as outb, x86_out32 as outl};
@@ -8,6 +8,7 @@ pub use core::arch::cycles;
 pub use core::arch::{x86_cli as cli, x86_sti as sti, x86_hlt as hlt, x86_sti_hlt as sti_hlt};
 pub use core::arch::{x86_read_cr0 as read_cr0, x86_read_cr2 as read_cr2, x86_read_cr3 as read_cr3};
 pub use core::arch::{x86_write_cr0 as write_cr0, x86_write_cr3 as write_cr3};
+pub use core::arch::x86_wrmsr as wrmsr;
 
 pub fn flags() -> u64 {
     // SAFETY: it only reads.
@@ -16,8 +17,32 @@ pub fn flags() -> u64 {
 pub unsafe fn allow_no_execute() {
     x86_wrmsr(0xc000_0080, x86_rdmsr(0xc000_0080) | 0x800)
 }
+/// For programs in the outer ring: whatever they want from us goes through an interrupt, so the shorter ways in are closed. And where the
+/// processor can, it refuses to let the system run or read what is theirs, and tells them nothing about its tables.
+pub unsafe fn guard_against_programs() {
+    x86_wrmsr(0xc000_0080, x86_rdmsr(0xc000_0080) & !1);
+    x86_wrmsr(0x174, 0);
+    let mut cr4 = x86_read_cr4() & !(1 << 8 | 1 << 16);
+    if cpuid(0, 0)[0] >= 7 {
+        let [_, b, c, _] = cpuid(7, 0);
+        for (has, bit) in [(b >> 7, 20), (b >> 20, 21), (c >> 2, 11)] {
+            cr4 |= ((has & 1) as u64) << bit;
+        }
+    }
+    x86_write_cr4(cr4);
+}
+/// Starts a program in the outer ring, with the segments that `cpu` has for them.
+pub unsafe fn outer(at: u64, stack: u64) -> ! {
+    x86_run_untrusted_with_empty_registers(at, stack, 48 | 3, 40 | 3)
+}
+/// Goes on with what stopped on another stack, and returns when someone does the same with where this one stopped, which goes to `from`.
+/// Never part of what calls it, because then nothing would keep the vector registers.
+#[inline(never)]
+pub unsafe fn switch(from: *mut u64, to: u64) {
+    x86_switch(from, to)
+}
 pub unsafe fn load(gdt: &Pointer, idt: &Pointer) {
-    x86_lgdt(ptr::from_ref(gdt).cast(), 8, 16);
+    x86_lgdt_and_use(ptr::from_ref(gdt).cast(), 8, 16);
     x86_ltr(24);
     x86_lidt(ptr::from_ref(idt).cast());
 }
@@ -37,20 +62,26 @@ pub unsafe fn enter(stack: u64, main: extern "efiapi" fn(&static Boot) -> !, boo
 
 /// What the processor saves when it stops what it was doing.
 #[repr(C)]
-struct Frame {
-    rip: u64,
-    cs: u64,
-    flags: u64,
-    rsp: u64,
-    ss: u64,
+pub struct Frame {
+    pub rip: u64,
+    pub cs: u64,
+    pub flags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+fn on(vector: u64, error: u64, f: &Frame) {
+    if f.cs & 3 == 3 {
+        return on_stop(vector, error, ptr::from_ref(f).cast_mut());
+    }
+    on_interrupt(vector, error, f.rip, f.rsp)
 }
 
 /// The compiler saves every register for functions like these. Some faults also bring a number.
 extern "interrupt" fn plain<const N: u64>(f: &Frame) {
-    on_interrupt(N, 0, f.rip, f.rsp)
+    on(N, 0, f)
 }
 extern "interrupt" fn numbered<const N: u64>(f: &Frame, error: u64) {
-    on_interrupt(N, error, f.rip, f.rsp)
+    on(N, error, f)
 }
 macro_rules! entries {
     ($($kind:ident $n:literal)*) => { [$($kind::<$n> as *const () as u64),*] };

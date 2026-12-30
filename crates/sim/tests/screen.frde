@@ -15,7 +15,7 @@ fn runtime() -> Runtime<SimDisk> {
 }
 fn runtime_on(blocks: u64) -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -426,7 +426,7 @@ fn a_turn_waits_for_the_web() {
 
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 3000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 3000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert!(rt.pump(3000).unwrap().is_empty(), "there is no network yet");
     rt.network(3000, Some("10.0.0.7".into())).unwrap();
     let web = start(&mut rt, 3000);
@@ -476,7 +476,7 @@ fn an_interrupted_post_is_not_repeated() {
     let id = start(&mut rt, 1000).id;
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 2000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 2000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     assert!(rt.pump(900_000).unwrap().is_empty());
     rt.submit(900_000, Actor::User, Command::Resolve { id, again: true }).unwrap();
@@ -724,22 +724,22 @@ fn instructions_match_the_system() {
         }
     }
     for code in codes {
-        fos_app::try_out(code, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(code);
+        fos_app::try_out(code, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(code);
     }
     for s in screens.iter().filter(|s| !s.is_empty()) {
         nodes.push(s[1..].split(|c: char| !c.is_alphanumeric()).next().unwrap());
-        fos_app::try_out(s, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(s);
+        fos_app::try_out(s, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(s);
     }
     // The parts of an app work too.
     for app in INSTRUCTIONS.split("```").skip(1).step_by(2) {
         let shown = if app.contains("function view()") { "" } else { "function view() { return <Chip on>Today</Chip> }" };
-        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     let reference = include_str!("../../../docs/reference.md");
     let apps: Vec<&str> = reference.split("```js\n").skip(1).map(|a| a.split("```").next().unwrap()).collect();
     assert!(apps.len() > 1);
     for app in apps {
-        fos_app::try_out(app, &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+        fos_app::try_out(app, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     // Only a page has an account to ask for, so this one is only in its part.
     let skip = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
@@ -796,6 +796,15 @@ impl Desk {
             self.key(Key::Agent);
         }
     }
+    fn skip_tour(&mut self) {
+        self.rt.submit(self.now, Actor::User, Command::Tour { on: false }).unwrap();
+    }
+    fn guided(&mut self) {
+        self.rt.submit(self.now, Actor::User, Command::Tour { on: true }).unwrap();
+        let name = self.rt.state().open_on(0).unwrap().to_string();
+        self.rt.submit(self.now, Actor::Agent { turn: 99 }, Command::ViewOpen { name, screen: None }).unwrap();
+        assert_eq!(self.rt.state().tour, Some(Tour::Use));
+    }
     fn typed(&mut self, line: &str) {
         self.focus_prompt();
         line.chars().for_each(|c| self.key(Key::Char(c)));
@@ -834,7 +843,7 @@ impl Desk {
     fn restart(self) -> Desk {
         let mut disk = self.rt.into_device();
         disk.power_cycle();
-        let rt = Runtime::open(disk, self.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+        let rt = fos_sim::open(disk, self.now, fos_sim::EXTENSIONS).ok().unwrap().0;
         let shell = Shell::new(rt.state());
         let mut d = Desk { rt, shell, ..self };
         d.pass(0);
@@ -1193,7 +1202,7 @@ fn the_agent_knows_what_was_done_by_hand() {
 
     // It survives a restart, and doesn't grow without end.
     let acts = d.rt.state().acts.clone();
-    let mut rt = Runtime::open(d.rt.into_device(), d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(d.rt.into_device(), d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().acts, acts);
     for i in 0..100 {
         rt.submit(d.now, Actor::User, press("Add", 0, fos_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
@@ -1312,7 +1321,7 @@ fn an_answer_belongs_to_what_asked_for_it() {
     assert_eq!(run(&mut d).len(), 1);
     let mut disk = d.rt.into_device();
     disk.power_cycle();
-    d.rt = Runtime::open(disk, d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    d.rt = fos_sim::open(disk, d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
     d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
     let again = run(&mut d);
@@ -1439,7 +1448,7 @@ fn old_logs_still_open() {
         fos_json::json!({"at": 7, "by": "user", "event": "view_saved", "name": "Two", "tree": {"type": "divider"}, "code": WALKER, "data": {"x": 9}}),
     ];
     log.append(&old.map(|e| e.to_string())).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     // What was kept as lines stays as it was, and what comes after it is told by who did it.
     let old = Told { who: None, what: "user      view Walk saved".into() };
     assert_eq!(rt.state().diary.iter().filter(|t| **t == old).count(), 1);
@@ -1461,7 +1470,7 @@ fn an_old_snapshot_keeps_its_open_view() {
     state["opened_at"] = 3.into();
     state.as_object_mut().unwrap().retain(|k, _| k != "screens" && k != "last_screen");
     let log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
-    let rt = Runtime::open(log.into_device(), 1000, &[]).ok().unwrap().0;
+    let rt = fos_sim::open(log.into_device(), 1000, &[]).ok().unwrap().0;
     assert_eq!(rt.state().open_on(0), Some("V"));
     assert!(fos_json::to_value(rt.state()).get("open_view").is_none());
 }
@@ -1505,7 +1514,7 @@ fn old_disks_without_causes_still_open() {
     state.as_object_mut().unwrap().remove("typing");
     let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
     log.append(&[fos_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
     rt.effect_done(1000, 7, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
@@ -1521,7 +1530,7 @@ fn only_new_machines_are_light() {
     let mut state = fos_json::to_value(State::default());
     state["theme"] = "dark".into();
     let log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
-    let rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().theme, "dark");
 }
 
@@ -2455,7 +2464,7 @@ fn what_the_agent_changed_glows() {
     // How much of the left and the right half is in the colour of the glow's edge.
     let mut glowing = |rt: &Runtime<SimDisk>, shell: &mut Shell| {
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-        let lit = |i: &usize| px[*i] == Theme::LIGHT.fills[0] && (*i as i32 / W) < 300;
+        let lit = |i: &usize| px[*i] == Theme::LIGHT.fills.accent && (*i as i32 / W) < 300;
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
@@ -2516,7 +2525,7 @@ fn it_shows_what_happens_after_asking() {
     let model = start(&mut rt, 1000);
     let reply = r#"{"commands": [{"do": "view.save", "name": "a", "tree": {"type": "card", "title": "A", "children": []}}, {"do": "view.open", "name": "a"}], "done": true}"#;
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.into())).unwrap();
-    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::LIGHT.fills[0]).map(|i| i as i32 / W);
+    let top = |px: &[u32]| px.iter().position(|p| *p == Theme::LIGHT.fills.accent).map(|i| i as i32 / W);
     assert_eq!(top(&look(&rt, &mut shell, None)), None, "it was there at once");
     // The upper edge of the card is the most amber line up there.
     let edge = |px: &[u32]| {
@@ -2573,6 +2582,7 @@ fn the_status_line_keeps_what_matters() {
 fn undo_fits_on_a_phone() {
     const PHONE: i32 = 412;
     let mut rt = runtime();
+    rt.submit(1000, Actor::User, Command::Tour { on: false }).unwrap();
     let mut shell = Shell::new(rt.state());
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = start(&mut rt, 1000);
@@ -2641,7 +2651,7 @@ fn a_request_is_undone_with_a_press() {
         let reply = fos_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
         d.rt.effect_done(d.now, model.id, EffectResult::Ok(reply)).unwrap();
     };
-    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::LIGHT.fills[0]).count() > 500;
+    let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::LIGHT.fills.accent).count() > 500;
     d.pass(1100);
     assert!(!glows(&d.draw()), "it only ticked");
     turn(&mut d, fos_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
@@ -2881,11 +2891,14 @@ fn an_idea_goes_to_the_prompt_first() {
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
     let mut shell = Shell::new(rt.state());
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    while shell.glide(100) {
+        shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
+    }
     assert_eq!(shell.key(Key::Tab, rt.state()), None);
     assert_eq!(shell.key(Key::Enter, rt.state()), None);
     assert_eq!(shell.key(Key::Char('!'), rt.state()), None);
     let Some(Intent::User(Command::Prompt { text })) = shell.key(Key::Enter, rt.state()) else { panic!("nothing was asked") };
-    assert!(text.starts_with("Make a grocery list") && text.ends_with('!'), "{text}");
+    assert!(text == format!("{}!", IDEAS[0].asks), "{text}");
 }
 
 /// What the tour suggests is where it's drawn, and goes to the prompt too.
@@ -2908,9 +2921,9 @@ fn a_click_on_what_the_tour_suggests() {
     shell.click(580, 685, rt.state());
     let asked = shell.key(Key::Enter, rt.state());
     assert_eq!(asked, Some(Intent::User(Command::Prompt { text: "Add what's missing for pancakes".into() })));
-    // And beside it is the way out.
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
-    assert_eq!(shell.click(770, 685, rt.state()), Some(Intent::User(Command::Tour { on: false })));
+    let skip = shell.read().into_iter().find(|r| r.text == "Skip the tour").expect("the way out").rect;
+    assert_eq!(shell.click(skip.x + skip.w / 2, skip.y + skip.h / 2, rt.state()), Some(Intent::User(Command::Tour { on: false })));
 }
 
 /// There is always a way back in sight, and going back leaves things as they were.
@@ -3105,6 +3118,7 @@ fn what_needs_an_answer_is_one_press_away() {
 #[test]
 fn a_newer_app_is_one_press_away() {
     let mut d = Desk::new("Threads", "// Threads: from long ago\nlet state = {}; function view() { return [] }").restart();
+    d.skip_tour();
     d.key(Key::F(1));
     d.pass(20);
     place(&mut d, "There's a new version of Threads").expect("it says so");
@@ -3377,6 +3391,7 @@ fn a_draft_is_only_sent_from_the_prompt() {
     for (from, to) in [(Key::F(1), "Files"), (Key::F(1), "History"), (Key::F(1), "A"), (Key::F(2), "a.md"), (Key::F(3), "Back to Home")] {
         let mut d = Desk::new("A", code);
         d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "file.write", "path": "a.md", "content": "x"})).unwrap()).unwrap();
+        d.skip_tour();
         d.key(from);
         d.pass(50);
         "not yet".chars().for_each(|c| d.key(Key::Char(c)));
@@ -3436,7 +3451,7 @@ fn a_draft_is_only_sent_from_the_prompt() {
 fn an_old_key_leaves_nothing_with_the_focus() {
     let code = "let state = {rows: ['a', 'b', 'c'], gone: []}; const actions = {add: {about: 'add one', run() { state.rows = ['new', ...state.rows] }}};
         function view() { return state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r}, {type: 'button', label: 'Remove', action: () => { state.gone.push(r) }}]})) }";
-    for to in ["Remove", "Ask for anything: not yet"] {
+    for to in ["Remove", "Type what you need: not yet"] {
         for choose in [false, true] {
             let mut d = Desk::new("Rows", code);
             "not yet".chars().for_each(|c| d.key(Key::Char(c)));
@@ -3845,6 +3860,7 @@ fn the_page_says_how_often_someone_said_where_they_are() {
 fn the_screen_can_be_heard() {
     let code = "let state = {n: 0}; function view() { return [{type: 'heading', text: 'Counter'}, {type: 'text', text: 'Pressed ' + state.n}, {type: 'button', label: 'Again', action: () => state.n++}, {type: 'input', name: 'note'}] }";
     let mut d = Desk::new("Count", code);
+    d.skip_tour();
     let heard = |d: &mut Desk| {
         d.draw();
         d.shell.read()
@@ -3884,6 +3900,13 @@ fn nothing_stays_hidden_on_a_phone() {
     let mut rt = runtime();
     // Words are the brightest there.
     rt.submit(1000, Actor::User, Command::ThemeSet { name: "dark".into() }).unwrap();
+    let saved = r#"{"say": "Here is your list. Press what you have, and it counts for you. I can add more to it whenever you like, and show it in another way too.", "commands": [{"do": "view.save", "name": "Groceries", "code": "let state = {n: 0}; function view() { return {type: \"button\", label: \"Milk\", action: () => state.n++} }"}, {"do": "view.open", "name": "Groceries"}], "done": true}"#;
+    rt.submit(1000, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+    let id = rt.pump(1000).unwrap()[0].id;
+    rt.effect_done(1000, id, EffectResult::Ok(saved.into())).unwrap();
+    let press = Press { button: Some("Milk".into()), n: Some(0), ..Default::default() };
+    rt.submit(1000, Actor::User, Command::AppPress { name: "Groceries".into(), press }).unwrap();
+    rt.submit(1000, Actor::User, Command::ViewClose { screen: None }).unwrap();
     let (w, h) = (390, 640);
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (w * h) as usize]);
     let mut shell = Shell::new(rt.state());
@@ -4162,7 +4185,7 @@ fn no_letter_is_lost() {
     d.key(Key::Char(' '));
     d.key(Key::Char('o'));
     d.draw();
-    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Type what you need: h o"), "{:?}", d.shell.read());
     assert_eq!(d.data("Count")["n"], 1);
 }
 
@@ -4211,6 +4234,7 @@ fn what_is_said_can_be_swiped_away() {
         pull(d, at, way);
         d.shell.finger(None);
     };
+    d.guided();
     d.shell.wheel(-1, -1, 0, 400);
     // The tour says something about what is in the prompt.
     d.key(Key::Char('h'));
@@ -4234,7 +4258,7 @@ fn what_is_said_can_be_swiped_away() {
     // Who starts the tour again wants to see it.
     d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
     assert_eq!(look(&mut d, None, false), None);
-    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    d.guided();
     assert_eq!(look(&mut d, None, false).unwrap().0, hint);
     d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
     d.key(Key::Backspace);
@@ -4639,7 +4663,7 @@ fn a_conversation_is_heard_where_it_is() {
     }
     let all = d.shell.read();
     let of = |text: &str| all.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text} in {all:?}")).rect;
-    let places = [of("one"), of("two"), of("three"), of("Ask for anything")];
+    let places = [of("one"), of("two"), of("three"), of("Type what you need")];
     assert!(places.windows(2).all(|w| w[0].h > 0 && w[0].y + w[0].h <= w[1].y), "{places:?}");
 }
 
@@ -5740,7 +5764,7 @@ fn the_foot_of_a_page_stays() {
     }
     assert_eq!(find(&mut d, 0x00ff00).1.unwrap(), end);
     // The end of the page can come out from under words that stay.
-    d.rt.submit(d.now, Actor::User, Command::Tour { on: true }).unwrap();
+    d.guided();
     d.focus_prompt();
     d.key(Key::Char('x'));
     assert_eq!(find(&mut d, 0x0000ff), foot);

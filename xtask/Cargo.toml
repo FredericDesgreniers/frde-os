@@ -16,6 +16,7 @@ fos-ui.workspace = true
 fos-app.workspace = true
 fos-json.workspace = true
 # The browser viewer: WebSocket handshakes and fast compression.
+miniz_oxide.workspace = true
 lz4_flex = { version = "1", default-features = false, features = ["std"] }
 sha1 = "0.10"
 ureq = "3"

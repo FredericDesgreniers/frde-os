@@ -1069,3 +1069,13 @@ trait Show { fn show(&self) -> u8 { 1 } } impl Show for i32 {} impl<T: Show> Sho
 struct Node { l: Option<Box<Node>>, v: i32, k: Vec<Node> } impl Show for Node where Option<Box<Node>>: Show, i32: Show, Vec<Node>: Show {} fn go<T: Show>(_: T) {} fn main() { go(Node { l: None, v: 1, k: vec![] }); }
 //# right-long_after_cycle
 fn main() { let v = vec![1i32, 2]; let r: Vec<i32> = v.into_iter().map(|x| x + 1).cycle().enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).take(3).collect(); println!("{r:?}"); }
+//# more_after_a_stray_brace
+fn main() {} }
+fn nobody_reads_this() {}
+//# super_for_from_further_out
+trait Sup<F> { fn get(&self) -> F; } trait Tr<'a>: Sup<for<'b> fn(&'b u8, &'a str) -> &'a str> {}
+fn g(f: &dyn for<'a> Tr<'a>) -> for<'b> fn(&'b u8, &'b str) -> &'b str { f.get() }
+//# hidden_gives_what_is_not_named
+trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; }
+fn mk<R: Default>(_: &R) -> impl A + 'static { || R::default() }
+fn main() { let _ = mk(&"a"); }

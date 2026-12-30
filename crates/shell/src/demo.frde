@@ -1,4 +1,4 @@
-use crate::{agent::Offer, pages::{button, card, face, text, tile}};
+use crate::pages::{button, card, face, text, tile};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{Passkey, Permission, State};
 use fos_ui::{Node, Tone};
@@ -23,7 +23,7 @@ pub enum Outside {
     Open(String),
     Connect,
     StartOver,
-    Lock,
+    Lock { in_place: bool },
     Approvals(String),
 }
 
@@ -41,7 +41,7 @@ impl Outside {
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
-            _ if action["lock"] == true => Some(Outside::Lock),
+            _ if action["lock"] == true => Some(Outside::Lock { in_place: false }),
             _ => (action["start_over"] == true).then_some(Outside::StartOver),
         }
     }
@@ -59,10 +59,6 @@ impl Demo {
     pub(crate) fn first_words_to_someone_new(&self) -> String {
         let Demo { model, maker, .. } = self;
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")
-    }
-
-    pub(crate) fn offers() -> Vec<Offer> {
-        vec![Offer::Start, Offer::Link("openrouter.ai", OPENROUTER), Offer::About]
     }
 
     pub(crate) fn file(&self, path: &str, state: &State) -> Option<Node> {

@@ -330,7 +330,7 @@ impl Canvas<'_> {
 
     pub fn mark(&mut self, (x, y): (i32, i32), light_from_of_65536: i32, open_of_256: i32, t: &Theme) {
         let open = open_of_256;
-        let color = mix(t.text, t.fills[0], open as u32);
+        let color = mix(t.text, t.fills.accent, open as u32);
         let light = (sine_times_256(light_from_of_65536 + 0x4000), sine_times_256(light_from_of_65536));
         let of_the_f = lines_left_of_the_f(open);
         let n = self.scale();
@@ -375,7 +375,7 @@ impl Canvas<'_> {
             return self.made(wallpaper(t, all.w, all.h));
         }
         let mut new = self.blank();
-        let ([a, b, c], [far, near]) = (t.sky.map(|c| c as i32), t.hills);
+        let ([a, b, c], [far, near]) = (t.sky_from_the_top_down.map(|c| c as i32), t.hills_farthest_first);
         let the_dawn_instead_of_its_corner = Rect { x: t.dawn.strength_of_256 as i32, y: t.dawn.color as i32, ..all };
         self.onto(&mut new, |c2| {
             if let Some((gpu, on)) = c2.gpu {
@@ -532,14 +532,14 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         part(c[0]) << 16 | part(c[1]) << 8 | part(c[2])
     };
     let deepest = (h / 6).max(1);
-    let [far, near] = t.hills;
+    let [far, near] = t.hills_farthest_first;
     let mut shades: [Vec<ColorIn256ths>; COUNT] = Default::default();
     for (i, shades) in shades.iter_mut().enumerate() {
         let part = |a: u32, b: u32| between(fine(a), fine(b), i as i64, COUNT as i64 - 1);
         let (top, below) = (part(far.ridge, near.ridge), part(far.mist_at_its_foot, near.mist_at_its_foot));
         shades.extend((0..=deepest).map(|d| between(top, below, d as i64, deepest as i64)));
     }
-    let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.color));
+    let (sky, dawn) = (t.sky_from_the_top_down.map(fine), fine(t.dawn.color));
     let sun = |v: i32, at: i32, reach: i32| ((v - at) as i64 * 256 / reach.max(1) as i64).pow(2);
     let of_32 = |part: i32| h * part / 32;
     let (sun_x, sun_y, reach) = (w / 2 - of_32(SUN_OF_32.left_of_the_middle), of_32(SUN_OF_32.down), of_32(SUN_OF_32.reach));

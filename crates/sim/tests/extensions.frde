@@ -9,7 +9,7 @@ const NOW: u64 = 1_798_380_000_000;
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -97,7 +97,7 @@ fn the_calendar() {
     let mut disk = rt.into_device();
     disk.power_cycle();
     now += 11 * 60_000;
-    let mut rt = Runtime::open(disk, now, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, now, &[]).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     let mut moved = |w: &Web| {
         asked.push(w.url.clone());
@@ -206,7 +206,7 @@ fn chaos(seed: u64, count: &mut [u32; 5]) {
     let mut rng = Rng::new(seed);
     let mut now = NOW;
     let disk = Runtime::format(SimDisk::new(2048, seed), seed | 1).unwrap();
-    let mut rt = Some(Runtime::open(disk, now, EXTENSIONS).ok().unwrap().0);
+    let mut rt = Some(fos_sim::open(disk, now, EXTENSIONS).ok().unwrap().0);
     assert!(matches!(user(rt.as_mut().unwrap(), now, json!({"do": "view.save", "name": "C", "code": COUNTER})), Outcome::Done(_)));
     let mut work: Vec<Start> = vec![];
     for step in 0..400 {
@@ -259,7 +259,7 @@ fn chaos(seed: u64, count: &mut [u32; 5]) {
             work.clear();
             let mut disk = m.into_device();
             disk.power_cycle();
-            m = Runtime::open(disk, now, EXTENSIONS).ok().unwrap().0;
+            m = fos_sim::open(disk, now, EXTENSIONS).ok().unwrap().0;
         }
         let s = m.state();
         let v = &s.views["C"];
@@ -428,7 +428,7 @@ const actions = {post: {about: 'post', run() { os({do: 'web.request', method: 'P
 fn only_what_a_build_offers_can_be_installed() {
     const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
     let now = NOW;
-    let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[LAMP]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[LAMP]).ok().unwrap().0;
     let offered = |rt: &Runtime<SimDisk>, list| model_request(rt.state(), list, 0, None, Value::Null)["can_install"].clone();
     assert_eq!(offered(&rt, &[LAMP]), json!([{"name": "Lamp", "about": "the light on the desk"}]));
     let mail = json!({"do": "app.install", "name": "Mail"});
@@ -437,7 +437,7 @@ fn only_what_a_build_offers_can_be_installed() {
     assert_eq!(offered(&rt, &[LAMP]), json!([]));
 
     // Another build keeps what was installed, but doesn't offer it.
-    let mut rt = Runtime::open(rt.into_device(), now, EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(rt.into_device(), now, EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().views["Lamp"].vars["state"]["on"], false);
     assert!(matches!(user(&mut rt, now, json!({"do": "app.install", "name": "Lamp"})), Outcome::Rejected(_)));
     assert!(matches!(user(&mut rt, now, mail), Outcome::Done(_)));
@@ -575,7 +575,7 @@ fn answer(rt: &mut Runtime<SimDisk>, now: u64, body: String) {
 /// A disk as large as the one in a browser.
 fn big() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -673,7 +673,7 @@ fn a_long_answer_is_kept_whole() {
     assert!(rt.state().stored_bytes() <= 2 << 20 && rt.state().files.len() < left);
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
     rt.network(NOW, Some("10.0.0.7".into())).unwrap();
     assert_eq!(rt.state().files["mine"].content.len(), note.len());
     // Nothing is cut in silence, even if it can't all be kept.
@@ -806,7 +806,7 @@ fn nothing_grows_past_the_storage() {
     // An app that wants more stops.
     let out = user(&mut rt, NOW, json!({"do": "app.run", "name": "A", "action": "grow"}));
     assert!(full(out));
-    let rt = Runtime::open(rt.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
+    let rt = fos_sim::open(rt.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
     assert_eq!(room(&rt), 0);
 }
 
@@ -845,7 +845,7 @@ const actions = {
         // On to the next with what it left, and with all of it again after a power cut.
         let mut disk = rt.into_device();
         disk.power_cycle();
-        rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         if n % 3 == 2 {
             rt = big();
         }
@@ -911,7 +911,7 @@ fn many_tiny_things_fit_in_a_snapshot() {
     let opened = fos_log::Log::open(rt.into_device()).ok().unwrap();
     let area = opened.log.capacity_bytes() as usize;
     assert!(opened.snapshot.len() < area / 2, "{} of {area}", opened.snapshot.len());
-    let rt = Runtime::open(opened.log.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
+    let rt = fos_sim::open(opened.log.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
     assert_eq!((rt.state().files.len(), rt.state().views.len()), there);
 }
 
@@ -1084,7 +1084,7 @@ fn what_waits_fits_in_a_snapshot() {
         let area = 8 << 20;
         assert!(n > 100 && size < area / 2, "{n} take {size}: {}", &command.to_string()[..40]);
         let disk = rt.into_device();
-        let rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        let rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         assert_eq!(rt.state().turns.len() + rt.state().timers.len() + rt.state().effects.len(), n);
     }
 }
@@ -1138,7 +1138,7 @@ fn a_flood_from_an_app_is_saved() {
         assert!(matches!(out, Outcome::Done(_)), "{out:?}");
         let mut disk = rt.into_device();
         disk.power_cycle();
-        rt = Runtime::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         assert_eq!(*rt.state().files["f"].content, *"z".repeat(1_500_000));
         for n in 0..200 {
             rt.pump(NOW + n).unwrap();
@@ -1187,9 +1187,9 @@ fn a_newer_version_is_offered() {
     const NEW: Extension = Extension::new("// Lamp: the light\nlet state = {on: false};\nfunction view() { return {type: 'text', text: 'new'} }\n");
     let now = NOW;
     let done = |rt: &mut Runtime<SimDisk>, c: Value| assert!(matches!(user(rt, now, c.clone()), Outcome::Done(_)), "{c}");
-    let boot = |rt: Runtime<SimDisk>, list: &'static [Extension]| Runtime::open(rt.into_device(), now, list).ok().unwrap().0;
+    let boot = |rt: Runtime<SimDisk>, list: &'static [Extension]| fos_sim::open(rt.into_device(), now, list).ok().unwrap().0;
     let newer = |rt: &Runtime<SimDisk>| rt.state().views["Lamp"].newer;
-    let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[OLD]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), now, &[OLD]).ok().unwrap().0;
     // People don't type the capitals.
     done(&mut rt, json!({"do": "app.install", "name": "lamp"}));
     done(&mut rt, json!({"do": "app.run", "name": "Lamp", "action": "press"}));

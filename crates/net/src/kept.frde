@@ -1,68 +1,61 @@
-//! Connections that stay open after an answer, for the next question to the same site. That
-//! saves finding it, connecting and agreeing on keys.
-//!
-//! A site can hang up at any moment, also while we're asking, and then nobody knows whether it
-//! heard us. So only requests that can be repeated may use one.
 use crate::stack::Stack;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use fos_vault::Tls;
 
-/// Sites hang up by themselves after a while, and what is in between forgets about it.
+// WHY: sites hang up by themselves after a while, and what is in between forgets about the connection.
 const KEEP_MS: u64 = 60_000;
 const MOST: usize = 6;
 
-struct One {
-    /// It's only for this.
+struct Connection {
     origin: String,
     port: u16,
     tls: Option<Box<Tls>>,
     until: u64,
 }
 
-/// The one that was used last is at the end.
 #[derive(Default)]
-pub struct Kept(Vec<One>);
+pub struct Kept {
+    last_used_at_the_end: Vec<Connection>,
+}
 
 impl Kept {
     pub fn put(&mut self, now: u64, stack: &mut Stack, origin: String, port: u16, tls: Option<Box<Tls>>) {
-        if self.0.len() == MOST {
-            stack.release(now, self.0.remove(0).port, false);
+        let all = &mut self.last_used_at_the_end;
+        if all.len() == MOST {
+            stack.finish_in_background(now, all.remove(0).port);
         }
-        self.0.push(One { origin, port, tls, until: now + KEEP_MS });
+        all.push(Connection { origin, port, tls, until: now + KEEP_MS });
     }
 
     pub fn take(&mut self, origin: &str) -> Option<(u16, Option<Box<Tls>>)> {
-        let i = self.0.iter().rposition(|c| c.origin == origin)?;
-        let c = self.0.remove(i);
+        let i = self.last_used_at_the_end.iter().rposition(|c| c.origin == origin)?;
+        let c = self.last_used_at_the_end.remove(i);
         Some((c.port, c.tls))
     }
 
-    /// One to this site was dead, so the others probably are too.
-    pub fn forget(&mut self, now: u64, stack: &mut Stack, origin: &str) {
-        self.0.extract_if(.., |c| c.origin == origin).for_each(|c| stack.release(now, c.port, true));
+    pub fn forget_all_to(&mut self, now: u64, stack: &mut Stack, origin: &str) {
+        self.last_used_at_the_end.extract_if(.., |c| c.origin == origin).for_each(|c| stack.abort(now, c.port));
     }
 
-    /// Let go of those that are old, that the site has closed, or on which it says something that nobody asked for:
-    /// that could be taken for the next answer.
     pub fn tend(&mut self, now: u64, stack: &mut Stack) {
-        self.0.retain_mut(|c| {
-            let stays = now < c.until && quiet(c, stack);
+        self.last_used_at_the_end.retain_mut(|c| {
+            let stays = now < c.until && is_open_and_silent(c, stack);
             if !stays {
-                stack.release(now, c.port, false);
+                stack.finish_in_background(now, c.port);
             }
             stays
         });
     }
 }
 
-fn quiet(c: &mut One, stack: &mut Stack) -> bool {
+fn is_open_and_silent(c: &mut Connection, stack: &mut Stack) -> bool {
     let Some(tcp) = stack.tcp(c.port) else { return false };
     let bytes = tcp.receive();
-    let open = !tcp.ended() && tcp.error.is_none();
+    let open = !tcp.other_side_finished() && tcp.error.is_none();
     let Some(tls) = c.tls.as_mut().filter(|_| !bytes.is_empty()) else { return open && bytes.is_empty() };
-    // Encryption has messages of its own.
     let (mut wire, mut plain) = (Vec::new(), Vec::new());
     let fine = tls.advance(&bytes, &mut wire, &mut plain).is_ok();
     tcp.send(&wire);
-    open && fine && plain.is_empty() && !tls.ended
+    let only_tls_said_something = fine && plain.is_empty();
+    open && only_tls_said_something && !tls.said_goodbye
 }

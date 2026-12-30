@@ -74,9 +74,9 @@ The system checks every action of the model before carrying it out:
 - **Seeing the result.** A request isn't over until the agent has seen what its app made of
   the answers it waited for. What is too long to show at once is kept whole, and it can read on.
 - **Atomic steps.** Each step of the agent is saved whole or not at all.
-- **Sandboxed, metered code.** Apps run in our own interpreter, with limits on
-  steps and memory. New code is tried on a copy first, and if it fails, the old
-  version stays.
+- **Sandboxed, metered code.** Apps are compiled to instructions for the processor, and each runs
+  in a space of its own: memory that nothing else is in, and no way to the system but text. What takes long goes
+  on in the background. New code is tried on a copy first, and if it fails, the old version stays.
 
 ## The layers
 
@@ -87,12 +87,15 @@ kernel      hardware and the main loop, or `web` in a browser
 link        screens elsewhere that show the same machine
 shell       the screen              effects    requests to the outside world
 harness     commands, events, state
-app         the language of apps
+app         what goes into an app and comes out
 ui          components                  layout     what is beside what
 map         where things are        picture    reading picture files
 log         the disk                net        the network
 json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
+
+Apps themselves run in `run`, which compiles them with the back half of [frde-lang's compiler](../frde-lang/ARCHITECTURE.md). It's a program
+of its own that no layer can use. The kernel and `web` only carry it, and start it in each space.
 
 One more, `t3`, runs next to the machine and not in it: it speaks with
 [T3 Code](reference.md#your-threads-in-t3-code), whose sign-in has to stay outside.

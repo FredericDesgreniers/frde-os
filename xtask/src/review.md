@@ -20,7 +20,9 @@ Look for:
   good reason. Quote "New behaviour needs a test" from AGENTS.md for this one.
 - A new or changed `// WHY: ` or `// SAFETY: ` that a type, a name or a test could say, or a comment that was
   removed although it held a promise or a reason that nothing says or tests now. Quote
-  "A comment is the last resort" from AGENTS.md for this one.
+  "A comment is the last resort" from AGENTS.md for this one. It's a problem if forgetting
+  it could break, leak, lose or slow down something, also when you aren't sure. If the worst is that
+  something looks or reads a little less nice, it's a remark.
 
 For each problem give the file and line, quote the line of the contract or the
 rule it breaks, and say where the code should go. If you can't quote one, it
@@ -28,5 +30,8 @@ isn't a finding. If the contract itself is wrong, say so: the owner decides that
 If an earlier review found the same kind of problem, say that a check, a test or a
 type should catch it from now on.
 
+Say all that you found at once, because each round costs a new review. Put remarks under a
+heading of their own: they don't decide, and whoever made the change says for each what became of it.
+
 Don't change any code. Write your review to the file named below. Its first line
-is exactly PASS if there are no problems, and FAIL if there are.
+is exactly PASS if there are no problems, also when there are remarks, and FAIL if there are.

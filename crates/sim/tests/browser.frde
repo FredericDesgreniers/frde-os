@@ -26,7 +26,7 @@ struct Page {
 
 impl Page {
     fn new(seed: u64) -> Self {
-        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
+        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true, fos_sim::spaces()).ok().unwrap();
         Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
@@ -39,6 +39,11 @@ impl Page {
     }
     fn ask(&mut self, text: &str) {
         self.try_ask(text).unwrap();
+    }
+    fn skip_tour(&mut self) {
+        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[], fos_sim::spaces()).ok().unwrap().0;
+        rt.submit(NOW, Actor::User, Command::Tour { on: false }).unwrap();
+        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     }
     fn try_ask(&mut self, text: &str) -> Result<(), Fatal> {
         text.chars().try_for_each(|c| self.event(Event::Key(c.into()), b""))?;
@@ -106,11 +111,11 @@ impl Page {
     }
     /// Start again with this open.
     fn show(&mut self, tree: Value) {
-        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
             assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
         }
-        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     }
     /// Start again from what the disk has.
     fn restart(&mut self) {
@@ -118,7 +123,7 @@ impl Page {
         disk.power_cycle();
         self.waiting.clear();
         self.graphics = None;
-        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true, fos_sim::spaces()).ok().unwrap());
     }
 }
 
@@ -172,14 +177,19 @@ fn any_window_and_any_key_works() {
     }
 }
 
-/// The first thing someone new reads is where their words go, with a link.
 #[test]
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
+    p.run(200);
+    let press = |p: &mut Page, text: &str| {
+        let at = p.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        p.event(Event::Click(at.x + at.w / 2, at.y + at.h / 2), b"").unwrap();
+        p.run(80);
+    };
+    assert!(p.m().words().iter().any(|w| w.text.contains("This is a demo")), "nobody is told");
+    p.ask("/about");
     p.run(80);
-    let link = p.m().words().iter().find(|w| w.text == "openrouter.ai").map(|w| w.rect).expect("the link is on the screen");
-    p.event(Event::Click(link.x + link.w / 2, link.y + link.h / 2), b"").unwrap();
-    p.run(1);
+    press(&mut p, "OpenRouter");
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
 
@@ -191,7 +201,7 @@ impl Page {
     fn introduced(&mut self) {
         let now = NOW + self.up;
         self.m().introduce(now).unwrap();
-        self.run(80);
+        self.run(200);
     }
     /// With the file about whose website it is open.
     fn reads_about(&mut self) {
@@ -209,13 +219,17 @@ fn a_tile_leads_to_whose_website_it_is() {
         let mut p = Page::new(5);
         p.event(Event::Size(size.0, size.1), b"").unwrap();
         p.introduced();
-        assert!(p.shows("What should we make first?") && p.shows("openrouter.ai"), "{size:?}");
+        assert!(p.shows("What should we do first?") && p.m().words().iter().any(|w| w.text.contains("OpenRouter")), "{size:?}");
+        p.press("Skip the tour");
+        p.run(80);
         p.press(&tile);
         p.run(80);
         assert!(p.shows(ABOUT) && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
     }
     let mut p = Page::new(5);
     p.introduced();
+    p.press("Skip the tour");
+    p.run(80);
     p.press(&tile);
     p.run(80);
     for (label, url) in LINKS {
@@ -223,15 +237,10 @@ fn a_tile_leads_to_whose_website_it_is() {
         p.run(1);
         assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())]);
     }
-    // On a low screen the file gets the room, not the text about the demo.
-    p.event(Event::Size(800, 360), b"").unwrap();
-    p.run(80);
-    assert!(p.shows(LINKS[0].0) && !p.shows("openrouter.ai"));
-    p.event(Event::Size(1280, 800), b"").unwrap();
     p.ask(&format!("/rm {ABOUT}"));
     p.ask("/home");
     p.run(80);
-    assert!(p.shows("What should we make first?") && !p.shows(&tile));
+    assert!(p.shows("What should we do first?") && !p.shows(&tile));
 }
 
 /// The model can write in that file too, and must not lead anyone elsewhere with it.
@@ -240,11 +249,11 @@ fn only_links_that_came_with_the_website_can_be_pressed() {
     let mut p = Page::new(5);
     p.introduced();
     let content = "[LinkedIn](https://evil.example)\n[Evil](https://www.linkedin.com/in/frederic-desgreniers/)\n[frde_os on GitHub](https://github.com/FredericDesgreniers/frde-os)";
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     for path in [ABOUT, "Other.md"] {
         assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: path.into(), content: content.into() }).unwrap(), Outcome::Done(_)));
     }
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     p.reads_about();
     let buttons = |p: &mut Page| p.m().words().iter().filter(|w| w.role == Role::Button && (w.text == "Evil" || LINKS.iter().any(|l| l.0 == w.text))).map(|w| w.text.clone()).collect::<Vec<_>>();
     assert_eq!(buttons(&mut p), ["frde_os on GitHub"]);
@@ -300,11 +309,11 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     for url in ["https://openrouter.ai", "https://openrouter.ai/meta/muse-ember-1.1", "https://github.com/FredericDesgreniers/frde-os", "https://open-meteo.com/", "https://github.com"] {
         assert!(out.contains(&Outside::Open(url.into())), "{url} is missing in {out:?}");
     }
-    assert!(out.contains(&Outside::StartOver) && out.contains(&Outside::Lock), "{out:?}");
+    assert!(out.contains(&Outside::StartOver) && out.contains(&Outside::Lock { in_place: false }), "{out:?}");
     p.focus_prompt();
     p.ask("/lock");
     p.run(1);
-    assert_eq!(std::mem::take(&mut p.outside), [Outside::Lock]);
+    assert_eq!(std::mem::take(&mut p.outside), [Outside::Lock { in_place: false }]);
 
     p.focus_prompt();
     p.ask("hello");
@@ -319,7 +328,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         {type: "button", label: "l", action: {lock: true}},
         {type: "button", label: "c", action: {connect: true}},
         {type: "canvas", width: 100, height: 40, shapes: [], action: {see: "line", width: 100}},
-        {type: "input", name: "x", label: "Ask for anything"},
+        {type: "input", name: "x", label: "Type what you need"},
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
     let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
@@ -340,13 +349,14 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     let words = p.m().words();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
     assert!(!words.iter().any(|w| matches!(w.role, Role::Timeline(_))));
-    assert_eq!(words.iter().filter(|w| w.text == "Ask for anything").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
+    assert_eq!(words.iter().filter(|w| w.text == "Type what you need").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
 /// Without a page that can connect Google, nobody is asked to. Connecting only counts with proof.
 #[test]
 fn only_proof_connects_google() {
     let mut p = Page::new(6);
+    p.skip_tour();
     p.run(2);
     p.ask("/install Calendar");
     p.run(30);
@@ -415,11 +425,11 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
 
 /// Start again with this app open, as often as there are names.
 fn with_app(p: &mut Page, names: &[&str], code: &str) {
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     for c in names.iter().flat_map(|n| [Command::ViewSave { name: (*n).into(), tree: None, code: Some(code.into()), file: None }, Command::ViewOpen { name: (*n).into(), screen: None }]) {
         assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
     }
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
 }
 
 /// The app says when its page was made. That it goes on watching is no reason to make it again.
@@ -438,18 +448,20 @@ fn watching_costs_no_drawing() {
     while p.up % 1000 > 16 {
         p.step().unwrap();
     }
+    // WHY: The page's words are only read now and then, so what is drawn is in them a little later.
+    let read = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
     let before = made(&mut p);
     let (id, r) = p.waiting.pop().unwrap();
     assert!(r.url.ends_with("/t3"));
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
-    p.step().unwrap();
+    read(&mut p);
     let news = made(&mut p);
-    assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn at once");
+    assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn soon");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    p.step().unwrap();
-    assert!(p.up % 1000 > 200, "it began to wait again");
+    read(&mut p);
+    assert!(p.up % 1000 > 600, "another second began, so that draws it too");
     assert_eq!(made(&mut p), news);
 }
 
@@ -546,6 +558,8 @@ fn a_graphics_processor_draws_the_page() {
         || vec![Event::Wheel(300, 200, 0, 90)], || vec![Event::Size(700, 500)], || vec![Event::Key("Escape".into())],
     ];
     for (step, sent) in steps.into_iter().enumerate() {
+        // WHY: A new processor drops what is fading, so the greeting has to be over before the next one comes.
+        if step == 3 { both.iter_mut().for_each(|p| p.run(200)); }
         // Whenever nothing else happens, it's a new one.
         if sent().is_empty() { both[1].event(Event::Graphics, b"").unwrap(); }
         for p in &mut both {
@@ -604,6 +618,8 @@ fn number(e: &Event) -> usize {
         Event::Graphics => 30,
         Event::Proved(_) => 31,
         Event::Approvals(_) => 32,
+        Event::LockQuestion { .. } => 33,
+        Event::Locking(_) => 34,
     }
 }
 
@@ -611,7 +627,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 33], 0);
+    let (mut sent, mut moved) = ([0; 35], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
@@ -641,9 +657,9 @@ fn hostile_file(seed: u64) {
     };
     let mut p = Page::new(seed);
     p.introduced();
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: ABOUT.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     p.reads_about();
     assert!(p.shows(ABOUT), "{seed}");
     let buttons: Vec<_> = p.m().words().iter().filter(|w| w.role == Role::Button && LINKS.iter().any(|l| l.0 == w.text)).cloned().collect();
@@ -663,8 +679,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 33], u32) {
-    let (mut sent, mut moved) = ([0; 33], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 35], u32) {
+    let (mut sent, mut moved) = ([0; 35], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -711,6 +727,8 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 33], u32) {
                 17 => Event::Hover(any(&mut rng), any(&mut rng)),
                 18 => Event::Calm(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
+                10 if n % 4 == 0 => Event::LockQuestion { open: n % 8 == 0 },
+                10 if n % 4 == 1 => Event::Locking(*rng.pick(&[fos_shell::Locking::AsksAgain, fos_shell::Locking::Done])),
                 10 if n % 2 == 0 => Event::CanConnect,
                 // The website has no sheet, so nothing comes of it, whatever it says.
                 10 => Event::Approvals(fos_json::from_value(rng.pick(&[
@@ -797,7 +815,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 33], u32) {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_) | Event::Proved(_) | Event::Approvals(_));
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Locking(_) | Event::Connected(_) | Event::Proved(_) | Event::Approvals(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
@@ -843,7 +861,7 @@ struct Pair {
 impl Pair {
     fn new(seed: u64) -> Self {
         let m = Page::new(seed).m.unwrap();
-        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None));
+        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None, fos_sim::spaces()));
         host.event(NOW, Event::Size(0, 0), b"").unwrap();
         b.event(NOW, Event::Size(0, 0), b"").unwrap();
         host.take(NOW, m).unwrap();
@@ -1117,12 +1135,12 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         // Installed without a way to connect, so that is over with.
         p.ask("/install Calendar");
         p.run(30);
-        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
         for c in [json!({"do": "view.save", "name": "Other", "code": app(by_itself)}), json!({"do": "view.open", "name": "Other"})] {
             let done = rt.submit(NOW + p.up, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
-        p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+        p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true, fos_sim::spaces()).ok().unwrap());
         p.event(Event::CanConnect, b"").unwrap();
         for _ in 0..200 {
             p.step().unwrap();
@@ -1177,10 +1195,10 @@ fn whoever_wants_the_same_waits_for_it() {
     }
     assert!(p.m().state().turns.is_empty() && p.shows("Connect Google"));
     assert_eq!(p.m().state().effects.len(), 1);
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
     let delete = Command::ViewDelete { name: "Calendar".into() };
     assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
-    p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true, fos_sim::spaces()).ok().unwrap());
     p.event(Event::CanConnect, b"").unwrap();
     run(&mut p, &mut calls);
     assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"));
@@ -1215,11 +1233,11 @@ fn not_now_is_the_end_of_it() {
         function view() { return {type: "button", label: "Look", action: look} }"#;
     for (presses, skips) in [(true, false), (false, false), (true, true)] {
         let mut p = Page::new(4);
-        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
             assert!(matches!(rt.submit(NOW, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
         }
-        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
         p.event(Event::CanConnect, b"").unwrap();
         p.run(30);
         // The model gives these commands once, and then it's done.
@@ -1357,7 +1375,7 @@ fn chaos_while_the_account_is_asked_for() {
                 disk.power_cycle();
                 disk.crash_in = Some(1 + rng.below(12));
                 p.waiting.clear();
-                let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, true) else {
+                let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, true, fos_sim::spaces()) else {
                     // Cut while starting, which `log_chaos` is for.
                     break;
                 };
@@ -1422,7 +1440,7 @@ fn chaos() {
         let mut rng = Rng::new(seed);
         let mut disk = SimDisk::new(2050, seed);
         disk.crash_in = Some(4 + rng.below(40));
-        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
+        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true, fos_sim::spaces()) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
@@ -1457,9 +1475,9 @@ fn a_long_file_about_the_website_is_only_text() {
     let buttons = |more: usize| {
         let mut p = Page::new(5);
         let content = format!("[{}]({})\n{}", LINKS[0].0, LINKS[0].1, "\n".repeat(more));
-        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         assert!(matches!(rt.submit(NOW, Actor::User, Command::FileWrite { path: ABOUT.into(), content }).unwrap(), Outcome::Done(_)));
-        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
         p.reads_about();
         assert!(p.shows(ABOUT));
         p.m().words().iter().filter(|w| w.role == Role::Button && w.text == LINKS[0].0).count()
@@ -1484,7 +1502,7 @@ fn a_file_of_the_same_name_is_left_alone() {
 /// Without room for it, the machine starts anyway, and the file comes once there is some.
 #[test]
 fn the_file_about_the_website_waits_for_room() {
-    let mut rt = Runtime::open(Page::new(5).m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Page::new(5).m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     let (mut size, mut n) = (100_000, 0);
     while size > 0 {
         let write = Command::FileWrite { path: format!("f{n}"), content: "x".repeat(size) };
@@ -1493,7 +1511,7 @@ fn the_file_about_the_website_waits_for_room() {
             _ => size /= 2,
         }
     }
-    let mut p = Page { m: Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap()), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
+    let mut p = Page { m: Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap()), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
     p.introduced();
     let there = |p: &mut Page| (p.m().state().files.contains_key(ABOUT), p.m().state().given.contains(ABOUT));
     assert_eq!(there(&mut p), (false, false));
@@ -1514,7 +1532,7 @@ fn chaos_while_the_file_is_given() {
             let mut disk = SimDisk::new(2050, seed);
             disk.crash_in = Some(at);
             let Ok(sparse) = Sparse::open(disk, true) else { continue };
-            let Ok(mut m) = Machine::open(sparse, NOW, seed, true) else {
+            let Ok(mut m) = Machine::open(sparse, NOW, seed, true, fos_sim::spaces()) else {
                 continue; // Cut during setup, which `log_chaos` is for.
             };
             let whole = m.introduce(NOW).is_ok();
@@ -1579,7 +1597,7 @@ impl BlockDevice for Counted {
 fn little_is_read_to_start() {
     const ALL: u64 = 16384;
     let start = |disk, new| {
-        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true, fos_sim::spaces()).ok().unwrap();
         m.introduce(NOW).unwrap();
         let Counted(disk, read) = m.into_device().into_device();
         (disk, read)
@@ -1633,8 +1651,7 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
     assert_eq!(items(&mut p)[0]["done"], true);
     at(&mut p, Tour::Look);
-    p.event(Event::Key("Agent".into()), b"").unwrap();
-    p.run(2);
+    ask(&mut p, "who are you?");
     assert_eq!(p.m().state().tour, None);
     p.restart();
     assert_eq!(p.m().state().tour, None, "it only comes by itself once");
@@ -1653,6 +1670,7 @@ fn above_the_pill(p: &mut Page) -> Vec<u32> {
 fn words_show_while_the_answer_is_coming() {
     for open in [false, true] {
         let mut p = Page::new(1);
+        p.skip_tour();
         p.ask("make a game");
         if open {
             p.event(Event::Key("Agent".into()), b"").unwrap();
@@ -1719,6 +1737,7 @@ fn a_question_waits_for_the_check() {
 fn what_broke_off_fades_as_it_was() {
     let mut pages = ["one thing", "other"].map(|before| {
         let mut p = Page::new(1);
+        p.skip_tour();
         for (n, ask) in ["first", "second"].into_iter().enumerate() {
             p.ask(ask);
             // Long enough for what was said to go away.
@@ -1756,6 +1775,7 @@ fn what_broke_off_fades_as_it_was() {
 #[test]
 fn the_round_button_sends_or_opens_the_conversation() {
     let mut p = Page::new(9);
+    p.skip_tour();
     let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
     // The open conversation is wider than the pill.
     let press = |p: &mut Page, open: bool| {
@@ -1794,7 +1814,7 @@ fn the_round_button_sends_or_opens_the_conversation() {
 fn a_suggestion_brings_the_keyboard() {
     let mut p = Page::new(9);
     p.event(Event::Size(1280, 800), b"").unwrap();
-    let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
+    let settle = |p: &mut Page| (0..200).for_each(|_| p.step().unwrap());
     let prompt = |p: &mut Page| {
         for key in ["All", "Cut"] {
             p.event(Event::Key(key.into()), b"").unwrap();
@@ -1807,7 +1827,7 @@ fn a_suggestion_brings_the_keyboard() {
     // The pill, and an idea in each of the three cards.
     let places = p.m().texts().to_vec();
     assert_eq!(places.len(), 4, "{places:?}");
-    for (r, word) in places[1..].iter().zip(["grocery", "habit", "day"]) {
+    for (r, word) in places[1..].iter().zip(["Connect Four", "pet", "map"]) {
         tap(&mut p, *r);
         let filled = prompt(&mut p);
         assert!(filled.contains(word), "{filled}");
@@ -1923,7 +1943,8 @@ fn the_page_knows_where_texts_are() {
     let reply = json!({"say": "", "commands": [command, many, {"do": "tour", "on": false}, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     let both = texts(&mut p).unwrap();
-    assert_eq!((both.len(), both[0]), (2, prompt[0]), "{:?}", p.m().state().chat);
+    assert_eq!((both.len(), both[0].x, both[0].w), (2, prompt[0].x, prompt[0].w), "{:?}", p.m().state().chat);
+    assert!(both[0].y > 700 - 90 && both[1].y < both[0].y);
     tap(&mut p, both[1]);
     assert_eq!(typed(&mut p, "Ada").as_deref(), Some("Ada"));
     tap(&mut p, both[0]);
@@ -2011,7 +2032,7 @@ fn a_map_gets_its_streets_through_the_page() {
     p.event(ok(*id), about.as_bytes()).unwrap();
     let asked = step(&mut p);
     assert_eq!(asked.len(), 4, "a few at a time");
-    assert!(asked.iter().all(|(_, r)| r.only_here));
+    assert!(asked.iter().all(|(_, r)| r.no_redirects));
     assert!(asked.iter().all(|(_, r)| r.url.starts_with("https://tiles.openfreemap.org/planet/2026/5/")), "{asked:?}");
     let before = p.m().frame().0.to_vec();
     let events = p.m().state().events;

@@ -134,7 +134,8 @@ Each needs a real device, and comes before the code that depends on it.
 1. That the secret is the same on an iPhone and a Mac with the same passkey, and after updates. Apple's first versions
    with it (iOS 18.0 to 18.3) could give a wrong one when a phone unlocked another computer. So a key is only trusted after it opened the disk once.
 2. Which browsers give it. Safari from 18 and Chrome from 132 do on a Mac with a passkey from iCloud. Some password managers don't. Such a passkey can't protect a machine, and the setup says so before it is made the only one.
-3. That the windows of home-made Mac apps can hand this over to the browser and get the answer back.
+3. That the windows of home-made Mac apps can hand this over to the browser and get the answer back. An app with a passkey of its own could make
+   the secret itself, which nobody tried yet.
 4. How fast it is. Every record is encrypted, and starting reads the whole log.
 
 ## In which order

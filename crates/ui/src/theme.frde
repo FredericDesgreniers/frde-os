@@ -19,7 +19,7 @@ pub struct Theme {
     pub warn: u32,
     pub bad: u32,
     // WHY: words need more contrast than a bar or a button, which would look muddy in the colours of words.
-    pub fills: [u32; 4],
+    pub fills: Fills,
     pub card: u32,
     pub edge: u32,
     pub control: u32,
@@ -29,10 +29,18 @@ pub struct Theme {
     pub farthest_glass_from_black_or_white: u32,
     pub light: bool,
     pub working_light: u32,
-    pub sky: [u32; 3],
+    pub sky_from_the_top_down: [u32; 3],
     pub dawn: Sun,
-    pub hills: [Hill; 2],
+    pub hills_farthest_first: [Hill; 2],
     pub card_shadow: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fills {
+    pub accent: u32,
+    pub good: u32,
+    pub warn: u32,
+    pub bad: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +70,7 @@ impl Theme {
         good: 0x86dfa8,
         warn: 0xffbb8c,
         bad: 0xffb6ae,
-        fills: [0xf2b84b, 0x3fcf7f, 0xf07a2b, 0xff6b5f],
+        fills: Fills { accent: 0xf2b84b, good: 0x3fcf7f, warn: 0xf07a2b, bad: 0xff6b5f },
         card: see_through(0x283d47, 8),
         edge: see_through(0xffffff, 86),
         control: see_through(0xffffff, 88),
@@ -72,9 +80,9 @@ impl Theme {
         farthest_glass_from_black_or_white: 52,
         light: false,
         working_light: 0xf2b84b,
-        sky: [0x0a1218, 0x10232b, 0x142e38],
+        sky_from_the_top_down: [0x0a1218, 0x10232b, 0x142e38],
         dawn: Sun { color: 0x2f6a70, strength_of_256: 20 },
-        hills: [Hill { ridge: 0x122a34, mist_at_its_foot: 0x152f39 }, Hill { ridge: 0x0a151b, mist_at_its_foot: 0x060f14 }],
+        hills_farthest_first: [Hill { ridge: 0x122a34, mist_at_its_foot: 0x152f39 }, Hill { ridge: 0x0a151b, mist_at_its_foot: 0x060f14 }],
         card_shadow: 0,
     };
     pub const LIGHT: Theme = Theme {
@@ -89,7 +97,7 @@ impl Theme {
         good: 0x095c32,
         warn: 0x963300,
         bad: 0x9f2019,
-        fills: [0xf5a524, 0x2fbd6b, 0xf28a2e, 0xee5a4c],
+        fills: Fills { accent: 0xf5a524, good: 0x2fbd6b, warn: 0xf28a2e, bad: 0xee5a4c },
         card: see_through(0xffffff, 12),
         edge: see_through(0x0c2a34, 88),
         control: see_through(0x0c2a34, 90),
@@ -99,16 +107,22 @@ impl Theme {
         farthest_glass_from_black_or_white: 34,
         light: true,
         working_light: 0xffd78c,
-        sky: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
+        sky_from_the_top_down: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
         dawn: Sun { color: 0xffe2bd, strength_of_256: 170 },
-        hills: [Hill { ridge: 0xd0e1ea, mist_at_its_foot: 0xdfeaee }, Hill { ridge: 0xb0cdd9, mist_at_its_foot: 0xbfd8e0 }],
+        hills_farthest_first: [Hill { ridge: 0xd0e1ea, mist_at_its_foot: 0xdfeaee }, Hill { ridge: 0xb0cdd9, mist_at_its_foot: 0xbfd8e0 }],
         card_shadow: 13,
     };
 
     pub fn fill_color(&self, name: &str) -> Option<u32> {
         let (tone, part) = name.split_once('/').map_or((name, None), |(tone, part)| (tone, Some(part)));
-        let Some(i) = ["accent", "good", "warn", "bad"].iter().position(|t| *t == tone) else { return self.word_color(name) };
-        let same = format!("#{:06x}{}{}", self.fills[i], if part.is_some() { "/" } else { "" }, part.unwrap_or(""));
+        let fill = match tone {
+            "accent" => self.fills.accent,
+            "good" => self.fills.good,
+            "warn" => self.fills.warn,
+            "bad" => self.fills.bad,
+            _ => return self.word_color(name),
+        };
+        let same = format!("#{:06x}{}{}", fill, if part.is_some() { "/" } else { "" }, part.unwrap_or(""));
         self.word_color(&same)
     }
 
@@ -248,6 +262,7 @@ const fn by_area(all: [(Area, u32); AREAS]) -> [u32; AREAS] {
     out
 }
 
+// WHY: all of these are quiet, so that what someone puts on the map stands out.
 pub(crate) struct MapLook {
     pub areas: [u32; AREAS],
     pub land: u32,
@@ -383,7 +398,7 @@ mod tests {
                     }
                 }
             }
-            assert!(contrast(t.on_accent, t.fills[0]) >= 4.5);
+            assert!(contrast(t.on_accent, t.fills.accent) >= 4.5);
         }
     }
 
@@ -420,7 +435,8 @@ mod tests {
         assert_eq!((t.word_color("#fa0"), t.word_color("#ffaa00"), t.word_color("#ffaa0080")), (Some(0xffaa00), Some(0xffaa00), Some(0xffaa00)));
         assert_eq!((t.word_color("#ff"), t.word_color("blurple"), t.word_color("red/101")), (None, None, None));
         assert_eq!((t.word_color("white/100"), t.word_color("white/20%"), t.word_color("white/0")), (Some(0xffffff), Some(0xccff_ffff), Some(0xffff_ffff)));
-        assert_eq!((t.word_color("good"), t.fill_color("good")), (Some(t.good), Some(t.fills[1])));
+        assert_eq!(["accent", "good", "warn", "bad"].map(|c| t.word_color(c).unwrap()), [t.accent, t.good, t.warn, t.bad]);
+        assert_eq!(["accent", "good", "warn", "bad"].map(|c| t.fill_color(c).unwrap()), [t.fills.accent, t.fills.good, t.fills.warn, t.fills.bad]);
     }
 
     #[test]

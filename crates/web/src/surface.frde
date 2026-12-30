@@ -1,7 +1,7 @@
 //! What one tab shows and hears: the shell with its picture. The same whether
 //! the machine is here or in another tab, because it only needs the state.
 use crate::{key, sites::{self, Fetches}, Event};
-use fos_effects::{Carrier, STREETS};
+use fos_effects::{Carrier, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::{Command, State};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
@@ -165,10 +165,10 @@ impl Surface {
     /// Take what the page got for the maps and pictures. Everything else isn't for here.
     pub fn streets(&mut self, event: Event, body: &[u8]) -> Option<Event> {
         match event {
-            Event::Answer { id, status, headers, truncated } if id >= STREETS => {
+            Event::Answer { id, status, headers, truncated } if id >= FIRST_THAT_IS_NO_EFFECT => {
                 self.streets.answered(id, Response { status, headers, body: body.to_vec(), truncated });
             }
-            Event::Failed { id, reason } if id >= STREETS => self.streets.failed(id, reason),
+            Event::Failed { id, reason } if id >= FIRST_THAT_IS_NO_EFFECT => self.streets.failed(id, reason),
             event => return Some(event),
         }
         let now = self.streets.now;
@@ -251,6 +251,7 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.zoom(x, y, by);
             }
+            Event::Locking(l) => self.shell.locking(l),
             Event::CanConnect => self.can_connect = true,
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
             Event::Graphics => {

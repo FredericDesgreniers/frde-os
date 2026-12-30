@@ -1,4 +1,4 @@
-use crate::{canvas::{mix, Mask}, gpu::Spot, Canvas, Fonts, Rect};
+use crate::{canvas::{mix, Mask}, glass::{BAR_FROM_TO, F_FROM_ITS_FOOT_TO_THE_RING, HALF_A_LINE_IN_16THS, RING_RADIUS_IN_16THS}, gpu::Spot, Canvas, Fonts, Rect};
 use alloc::{vec, vec::Vec};
 use core::cell::Cell;
 
@@ -14,6 +14,9 @@ pub fn icon_names() -> impl Iterator<Item = &'static str> {
 }
 
 pub(crate) fn icon_coverage(name: &str, size: i32, degrees: i32) -> Vec<u8> {
+    if name == OWN_MARK {
+        return own_mark(size);
+    }
     let ((sin, cos), middle) = (sin_cos_times_4096(degrees), size * SUBPIXELS / 2);
     let turned = |(x, y): (i32, i32)| {
         let (x, y) = ((x - middle) as i64, (y - middle) as i64);
@@ -24,9 +27,27 @@ pub(crate) fn icon_coverage(name: &str, size: i32, degrees: i32) -> Vec<u8> {
     let mut out = vec![];
     for part in line.split('|') {
         let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).map(|p| if degrees == 0 { p } else { turned(p) }).collect();
-        let (normal, thinner) = (size * SUBPIXELS / 12, size * SUBPIXELS / 15);
-        let width = if size > 24 { thinner } else { normal };
-        stroke(&points, width.max(SUBPIXELS * 5 / 4), &mut out);
+        let thinner_the_larger = match size {
+            ..=24 => 12,
+            25..=64 => 15,
+            _ => 30,
+        };
+        stroke(&points, (size * SUBPIXELS / thinner_the_larger).max(SUBPIXELS * 5 / 4), &mut out);
+    }
+    cover(&out, Rect::new(0, 0, size, size))
+}
+
+pub const OWN_MARK: &str = "frde_os";
+
+fn own_mark(size: i32) -> Vec<u8> {
+    let to_pixels = |n: i32| n * size * SUBPIXELS / (2 * (RING_RADIUS_IN_16THS + HALF_A_LINE_IN_16THS));
+    let at = |(x, y): (i32, i32)| (size * SUBPIXELS / 2 + to_pixels(x), size * SUBPIXELS / 2 + to_pixels(y));
+    let ring = arc_from_the_top(at((0, 0)), to_pixels(RING_RADIUS_IN_16THS), 0, 360);
+    let letter = curve(&F_FROM_ITS_FOOT_TO_THE_RING.map(at));
+    let bar = [at((BAR_FROM_TO.0, 0)), at((BAR_FROM_TO.1, 0))];
+    let mut out = vec![];
+    for line in [&ring[..], &letter, &bar] {
+        stroke(line, to_pixels(2 * HALF_A_LINE_IN_16THS), &mut out);
     }
     cover(&out, Rect::new(0, 0, size, size))
 }

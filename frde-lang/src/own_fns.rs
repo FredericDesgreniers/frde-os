@@ -35,8 +35,8 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         ($op:expr, $t:expr) => {{ let op = $op; Vl::One(b.put(op, $t)) }};
     }
     let special = |b: &mut Build, x: X86, args: Vec<V>, t: T| {
-        b.f.lists.push(args);
-        let v = b.put(Op::Special(x, b.f.lists.len() as u32 - 1), t);
+        b.f.args_of_special.push(args);
+        let v = b.put(Op::Special(x, b.f.args_of_special.len() as u32 - 1), t);
         if t == T::No { Vl::No } else { Vl::One(v) }
     };
     match name {
@@ -48,9 +48,9 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             Vl::One(if name == "size_of_val" { s } else { a })
         }
         "needs_drop" => Vl::One(b.f.int(T::I8, drops(t) as i64)),
-        "is_number" => Vl::One(b.f.int(T::I8, matches!(*t, Kind::Int(_) | Kind::Bool | Kind::Char) as i64)),
-        "is_easy" => Vl::One(b.f.int(T::I8, crate::mono::is_easy(t) as i64)),
-        "is_plain" => Vl::One(b.f.int(T::I8, crate::mono::is_plain(t) as i64)),
+        "is_int_char_or_bool" => Vl::One(b.f.int(T::I8, matches!(*t, Kind::Int(_) | Kind::Bool | Kind::Char) as i64)),
+        "is_the_same_if_its_number_is" => Vl::One(b.f.int(T::I8, crate::mono::is_easy(t) as i64)),
+        "is_cloned_by_copying" => Vl::One(b.f.int(T::I8, crate::mono::is_plain(t) as i64)),
         "is_copy" => Vl::One(b.f.int(T::I8, crate::mono::is_copy(t) as i64)),
         "type_name" => {
             let s = told(t);
@@ -67,7 +67,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 if let Vl::Two(_, m) = vals[0] {
                     args.push(m);
                 }
-                b.f.calls.push(Call { to: Callee::Global(code(Inst::Drop(t))), args, rets: (T::No, T::No), abi: Abi::Own, never: false, does: Does::ALL, at: b.at });
+                b.f.calls.push(Call { to: Callee::Global(code(Inst::Drop(t))), args, rets: (T::No, T::No), abi: Abi::Own, never_returns: false, effect: EffectOnMemory::ALL, at: b.at });
                 b.put(Op::Call(b.f.calls.len() as u32 - 1), T::No);
             }
             no
@@ -89,12 +89,12 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             no
         }
         "volatile_read" => match sized().shape {
-            Shape_::One(t) => put!(Op::Look(one(0)), t),
+            Shape_::One(t) => put!(Op::VolatileLoad(one(0)), t),
             _ => {
                 let r = b.room(sized());
                 in_pieces(b, sized(), |b, t, o| {
                     let p = b.bin(Bin::Add, one(0), o);
-                    let v = b.put(Op::Look(p), t);
+                    let v = b.put(Op::VolatileLoad(p), t);
                     let q = b.bin(Bin::Add, r, o);
                     b.put(Op::Store(q, 0, v), T::No);
                 });
@@ -102,7 +102,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             }
         },
         "volatile_write" => match vals[1] {
-            Vl::One(x) => put!(Op::Put(one(0), x)),
+            Vl::One(x) => put!(Op::VolatileStore(one(0), x)),
             v => {
                 let r = b.room(sized());
                 b.store_as(r, 0, sized(), v);
@@ -110,7 +110,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                     let q = b.bin(Bin::Add, r, o);
                     let v = b.put(Op::Load(q, 0), t);
                     let p = b.bin(Bin::Add, one(0), o);
-                    b.put(Op::Put(p, v), T::No);
+                    b.put(Op::VolatileStore(p, v), T::No);
                 });
                 no
             }
@@ -120,10 +120,10 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let n = b.bin(Bin::Mul, one(2), s);
             if name == "copy_apart" {
                 if let Some(n) = b.f.as_int(n).filter(|n| *n < 1 << 31) {
-                    return put!(Op::Copy(one(1), one(0), n as u32));
+                    return put!(Op::CopyApartOrSame(one(1), one(0), n as u32));
                 }
             }
-            put!(Op::Move(one(1), one(0), n))
+            put!(Op::CopyOverlapping(one(1), one(0), n))
         }
         "fill_bytes" => {
             b.heard.any(t);
@@ -186,7 +186,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 return Vl::One(b.wide_spills(op, signed, x, y, r));
             }
             let op = match name { "add_over" => Bin::Add, "sub_over" => Bin::Sub, _ => Bin::Mul };
-            put!(Op::Spills(op, signed, one(0), one(1)), T::I8)
+            put!(Op::Overflows(op, signed, one(0), one(1)), T::I8)
         }
         "shl_wrap" | "shr_wrap" => {
             let (signed, wide) = int();
@@ -201,7 +201,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let n = b.resize(n, false, b.f.t(x));
             Vl::One(b.bin(if left { Bin::Shl } else if signed { Bin::ShrS } else { Bin::ShrU }, x, n))
         }
-        "rotate" => {
+        "rotate_left_32_or_64" => {
             let x = one(0);
             let n = b.resize(one(1), false, b.f.t(x));
             Vl::One(b.bin(Bin::Rol, x, n))
@@ -247,7 +247,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             put!(Op::Un(Un::Round(h as u8), one(0)), if name == "round64" { T::F64 } else { T::F32 })
         }
 
-        "atomic_load" | "atomic_swap" | "atomic_add" | "atomic_cas" | "atomic_store" => {
+        "atomic_load" | "atomic_swap" | "atomic_add" | "atomic_swap_if" | "atomic_store" => {
             let Shape_::One(at) = sized().shape else {
                 error(b.at, format!("`{t}` can't be changed in one step"));
                 return b.nothing(layout(ret));
@@ -268,15 +268,15 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             b.stop();
             no
         }
-        "unreachable" => {
+        "unreachable_unchecked" => {
             b.stop();
             no
         }
         "hide" => match vals[0] {
-            Vl::One(x) => put!(Op::Hide(x), b.f.t(x)),
+            Vl::One(x) => put!(Op::HideWhatIsKnown(x), b.f.t(x)),
             Vl::Two(x, y) => {
-                let x = b.put(Op::Hide(x), b.f.t(x));
-                Vl::Two(x, b.put(Op::Hide(y), b.f.t(y)))
+                let x = b.put(Op::HideWhatIsKnown(x), b.f.t(x));
+                Vl::Two(x, b.put(Op::HideWhatIsKnown(y), b.f.t(y)))
             }
             v => v,
         },
@@ -307,7 +307,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let list = data(list);
             crate::marks::TESTS.get_or_init(|| list);
             let list = b.global(list);
-            Vl::One(b.put(Op::Hide(list), T::I64))
+            Vl::One(b.put(Op::HideWhatIsKnown(list), T::I64))
         }
         "the_panic" => {
             let f = panic_fn();
@@ -336,7 +336,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "x86_write_cr4" => special(b, X86::WriteCr(4), vec![one(0)], T::No),
         "x86_rdmsr" => special(b, X86::Rdmsr, vec![one(0)], T::I64),
         "x86_wrmsr" => special(b, X86::Wrmsr, vec![one(0), one(1)], T::No),
-        "x86_lgdt" => special(b, X86::Lgdt, vec![one(0), one(1), one(2)], T::No),
+        "x86_lgdt_and_use" => special(b, X86::Lgdt, vec![one(0), one(1), one(2)], T::No),
         "x86_lidt" => special(b, X86::Lidt, vec![one(0)], T::No),
         "x86_ltr" => special(b, X86::Ltr, vec![one(0)], T::No),
         "x86_invlpg" => special(b, X86::Invlpg, vec![one(0)], T::No),
@@ -348,13 +348,19 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             b.stop();
             no
         }
+        "x86_switch" => special(b, X86::Switch, vec![one(0), one(1)], T::No),
+        "x86_run_untrusted_with_empty_registers" => {
+            special(b, X86::Outer, (0..4).map(one).collect(), T::No);
+            b.stop();
+            no
+        }
         "x86_rep_movs" => special(b, X86::RepMovs, (0..3).map(one).collect(), T::No),
         "x86_rep_stos" => special(b, X86::RepStos, (0..3).map(one).collect(), T::No),
-        "x86_high" => special(b, X86::High, vec![one(0)], T::I8),
-        "x86_same64" => special(b, X86::Same64, (0..2).map(one).collect(), T::I8),
-        "x86_same" => special(b, X86::Same, (0..2).map(one).collect(), T::I32),
-        "wasm_grow" => special(b, X86::Grow, vec![one(0)], T::I64),
-        "x86_fs" => special(b, X86::Fs, vec![], T::I64),
+        "x86_not_ascii_in_64" => special(b, X86::AnyHighBitOf64, vec![one(0)], T::I8),
+        "x86_are_64_same" => special(b, X86::Are64Same, (0..2).map(one).collect(), T::I8),
+        "x86_bit_for_each_same_of_16" => special(b, X86::WhichOf16AreSame, (0..2).map(one).collect(), T::I32),
+        "wasm_grow" => special(b, X86::GrowWebMemory, vec![one(0)], T::I64),
+        "x86_first_word_of_this_thread" => special(b, X86::Fs, vec![], T::I64),
         "x86_clone" => special(b, X86::Clone, (0..6).map(one).collect(), T::I64),
         "x86_syscall" => special(b, X86::Syscall, (0..7).map(one).collect(), T::I64),
         _ => {

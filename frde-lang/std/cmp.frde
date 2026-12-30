@@ -67,7 +67,7 @@ macro_rules! ints {
             #[inline] fn gt(&self, o: &$t) -> bool { *self > *o }
             #[inline] fn ge(&self, o: &$t) -> bool { *self >= *o }
         }
-        // 1 - 0, 0 - 0 or 0 - 1. The compiler knows this form.
+        // WHY: the compiler knows this form.
         impl Ord for $t { #[inline] fn cmp(&self, o: &$t) -> Ordering { unsafe { crate::intrinsics::transmute(crate::intrinsics::sub_wrap((*self > *o) as i8, (*self < *o) as i8)) } } }
     )* };
 }

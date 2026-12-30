@@ -31,26 +31,20 @@ use stack::{Resolved, Stack};
 use fos_vault::{ClientConfig, Clock, Tls};
 
 const CONNECT_MS: u64 = 10_000;
-/// Give up when nothing has arrived for this long.
-const SILENCE_MS: u64 = 60_000;
-/// On a connection that was used before, a question has to arrive within this time. Otherwise it may be dead.
-const STALE_MS: u64 = 2000;
-/// Longest a whole request may take.
-const TOTAL_MS: u64 = 110_000;
+const GIVE_UP_AFTER_SILENCE_MS: u64 = 60_000;
+const DEAD_UNLESS_DELIVERED_MS: u64 = 2000;
+const WHOLE_REQUEST_MS: u64 = 110_000;
 const MAX_REDIRECTS: u32 = 8;
 
-/// Why a request didn't work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: String,
-    /// The server may have received it, so it may have had an effect.
-    pub maybe: bool,
+    pub may_have_had_an_effect: bool,
 }
 
 impl Failure {
-    /// `sent` is false only if the request certainly never left.
-    pub fn of(request: &Request, sent: bool, reason: String) -> Self {
-        Failure { reason, maybe: sent && !request.repeatable() }
+    pub fn of(request: &Request, may_have_left: bool, reason: String) -> Self {
+        Failure { reason, may_have_had_an_effect: may_have_left && !request.repeatable() }
     }
 }
 
@@ -66,8 +60,7 @@ struct Job {
     phase: Phase,
     redirects: u32,
     deadline: u64,
-    /// The request left this machine, at least partly.
-    sent: bool,
+    may_have_left: bool,
 }
 
 pub struct Net {
@@ -80,18 +73,16 @@ pub struct Net {
 }
 
 impl Net {
-    /// `random` must be hard to predict, since it protects connections and
-    /// lookups from forgery. `authorities` are extra certificates to trust.
-    pub fn new(mac: Mac, random: Box<dyn FnMut() -> u64>, authorities: &[Vec<u8>]) -> Self {
+    // WHY: whoever can predict these numbers can forge a connection or an answer to a lookup.
+    pub fn new(mac: Mac, unpredictable: Box<dyn FnMut() -> u64>, authorities: &[Vec<u8>]) -> Self {
         let clock = Clock::default();
         let tls = fos_vault::config(&clock, authorities);
-        Net { stack: Stack::new(mac, random), clock, tls, jobs: BTreeMap::new(), kept: Kept::default(), done: Vec::new() }
+        Net { stack: Stack::new(mac, unpredictable), clock, tls, jobs: BTreeMap::new(), kept: Kept::default(), done: Vec::new() }
     }
 
-    pub fn link(&mut self, now: u64, up: bool) {
-        self.stack.link(now, up);
+    pub fn link(&mut self, now: u64, plugged_in: bool) {
+        self.stack.link(now, plugged_in);
     }
-    /// Our address, once the network has given us one.
     pub fn address(&self) -> Option<Ip> {
         self.stack.address()
     }
@@ -102,22 +93,20 @@ impl Net {
         self.stack.transmit()
     }
 
-    /// Begin a request. It replaces an earlier one with the same id.
     pub fn start(&mut self, now: u64, id: u64, request: Request) {
         self.keep(now, |other| other != id);
         match Url::parse(&request.url) {
             Ok(url) => {
-                self.jobs.insert(id, Job { request, url, phase: Phase::Resolve, redirects: 0, deadline: now + TOTAL_MS, sent: false });
+                self.jobs.insert(id, Job { request, url, phase: Phase::Resolve, redirects: 0, deadline: now + WHOLE_REQUEST_MS, may_have_left: false });
             }
-            Err(reason) => self.done.push((id, Err(Failure { reason, maybe: false }))),
+            Err(reason) => self.done.push((id, Err(Failure { reason, may_have_had_an_effect: false }))),
         }
     }
 
-    /// Drop requests nobody is waiting for any more.
     pub fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
         for (_, job) in self.jobs.extract_if(.., |id, _| !wanted(*id)) {
             if let Phase::Connect { port, .. } | Phase::Exchange { port, .. } = job.phase {
-                self.stack.release(now, port, true);
+                self.stack.abort(now, port);
             }
         }
     }
@@ -126,10 +115,10 @@ impl Net {
         core::mem::take(&mut self.done)
     }
 
-    /// `now` counts milliseconds and never jumps. `wall` is the time of day.
-    pub fn poll(&mut self, now: u64, wall: u64) {
-        self.clock.set(wall);
-        self.stack.poll(now);
+    pub fn poll(&mut self, monotonic_ms: u64, unix_ms: u64) {
+        let now = monotonic_ms;
+        self.clock.set(unix_ms);
+        self.stack.do_what_is_due(now);
         self.kept.tend(now, &mut self.stack);
         let (stack, kept, tls, done) = (&mut self.stack, &mut self.kept, &self.tls, &mut self.done);
         self.jobs.retain(|id, job| match job.step(now, stack, kept, tls) {
@@ -140,14 +129,13 @@ impl Net {
             }
             Err(reason) => {
                 if let Phase::Connect { port, .. } | Phase::Exchange { port, .. } = job.phase {
-                    stack.release(now, port, true);
+                    stack.abort(now, port);
                 }
-                done.push((*id, Err(Failure::of(&job.request, job.sent, reason))));
+                done.push((*id, Err(Failure::of(&job.request, job.may_have_left, reason))));
                 false
             }
         });
-        // Send what the requests just queued.
-        self.stack.poll(now);
+        self.stack.do_what_is_due(now);
     }
 }
 
@@ -162,15 +150,16 @@ impl Job {
                 if stack.address().is_none() {
                     return Err("there's no network".into());
                 }
-                // What may change something has a connection of its own.
+                // WHY: a site can hang up just as we ask, and then nobody knows whether it heard us. So what may
+                // change something never goes out on a connection that was used before.
                 if let Some((port, mut tls)) = self.request.repeatable().then(|| kept.take(&self.url.origin())).flatten() {
                     let message = message(&self.request, &self.url);
                     let wire = match &mut tls {
-                        Some(t) => encrypted(t, &message),
+                        Some(t) => encrypted_or_first_handshake(t, &message),
                         None => Ok(message),
                     };
                     let (Ok(wire), Some(c)) = (wire, stack.tcp(port)) else {
-                        stack.release(now, port, true);
+                        stack.abort(now, port);
                         return Ok(None);
                     };
                     c.send(&wire);
@@ -187,7 +176,7 @@ impl Job {
                     None => match stack.resolve(now, host) {
                         Resolved::Waiting => return Ok(None),
                         Resolved::Found(ips) => ips,
-                        Resolved::Missing => return Err(format!("there's no site called {host}")),
+                        Resolved::HasNoAddress => return Err(format!("there's no site called {host}")),
                         Resolved::NoAnswer => return Err(format!("nothing could tell me where {host} is")),
                     },
                 };
@@ -201,7 +190,7 @@ impl Job {
                     if others.is_empty() {
                         return Err(format!("{host} can't be reached"));
                     }
-                    stack.release(now, *port, true);
+                    stack.abort(now, *port);
                     *port = stack.connect(now, (others.remove(0), self.url.port));
                     *since = now;
                     return Ok(None);
@@ -213,13 +202,13 @@ impl Job {
                 let message = message(&self.request, &self.url);
                 let tls = if self.url.secure {
                     let mut t = Tls::new(config, host)?;
-                    let wire = encrypted(&mut t, &message)?;
+                    let wire = encrypted_or_first_handshake(&mut t, &message)?;
                     if let Some(c) = stack.tcp(port) {
                         c.send(&wire);
                     }
                     Some(Box::new(t))
                 } else {
-                    self.sent = true;
+                    self.may_have_left = true;
                     if let Some(c) = stack.tcp(port) {
                         c.send(&message);
                     }
@@ -232,19 +221,19 @@ impl Job {
                 let port = *port;
                 let Some(tcp) = stack.tcp(port) else { return Err("the connection was lost".into()) };
                 let bytes = tcp.receive();
-                let ended = tcp.ended();
+                let ended = tcp.other_side_finished();
                 let error = tcp.error;
                 if !bytes.is_empty() {
                     *heard = now;
                 }
-                let delivered = tcp.delivered();
+                let delivered = tcp.all_delivered();
                 let mut plain = Vec::new();
                 let mut broken = None;
                 let bytes = match tls {
                     Some(t) if !bytes.is_empty() || ended => {
                         let mut wire = Vec::new();
                         let r = t.advance(&bytes, &mut wire, &mut plain);
-                        self.sent |= t.sent();
+                        self.may_have_left |= t.all_encrypted();
                         tcp.send(&wire);
                         broken = r.err();
                         plain
@@ -252,13 +241,13 @@ impl Job {
                     Some(_) => plain,
                     None => bytes,
                 };
-                let goodbye = tls.as_ref().map(|t| t.ended);
+                let goodbye = tls.as_ref().map(|t| t.said_goodbye);
                 let over = ended || error.is_some() || goodbye == Some(true);
-                let dead = over || broken.is_some() || !delivered && now > *heard + STALE_MS;
-                if *used && dead && bytes.is_empty() && reader.untouched() {
-                    // Not a word came back, so ask again on another one.
-                    stack.release(now, port, true);
-                    kept.forget(now, stack, &self.url.origin());
+                let dead = over || broken.is_some() || !delivered && now > *heard + DEAD_UNLESS_DELIVERED_MS;
+                let nothing_came_back = bytes.is_empty() && reader.untouched();
+                if *used && dead && nothing_came_back {
+                    stack.abort(now, port);
+                    kept.forget_all_to(now, stack, &self.url.origin());
                     self.phase = Phase::Resolve;
                     return Ok(None);
                 }
@@ -271,17 +260,19 @@ impl Job {
                 });
                 match answer? {
                     Some(mut r) => {
-                        // Without a goodbye, someone may have cut the end off.
-                        let open_ended = r.header("content-length").is_none() && r.header("transfer-encoding").is_none();
-                        r.truncated |= open_ended && (goodbye == Some(false) || error.is_some());
+                        let ends_with_the_connection = r.header("content-length").is_none() && r.header("transfer-encoding").is_none();
+                        let someone_may_have_cut_it = goodbye == Some(false) || error.is_some();
+                        r.truncated |= ends_with_the_connection && someone_may_have_cut_it;
                         if !over && !r.truncated && self.request.repeatable() && reader.reusable() {
                             kept.put(now, stack, self.url.origin(), port, tls.take());
+                        } else if r.truncated {
+                            stack.abort(now, port);
                         } else {
-                            stack.release(now, port, r.truncated);
+                            stack.finish_in_background(now, port);
                         }
                         self.redirect(r)
                     }
-                    None if now > *heard + SILENCE_MS => Err(format!("{host} stopped answering")),
+                    None if now > *heard + GIVE_UP_AFTER_SILENCE_MS => Err(format!("{host} stopped answering")),
                     None => Ok(None),
                 }
             }
@@ -289,28 +280,26 @@ impl Job {
     }
 
     fn redirect(&mut self, r: Response) -> Result<Option<Response>, String> {
-        let to = r.header("location").filter(|_| !self.request.only_here && self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
+        let to = r.header("location").filter(|_| !self.request.no_redirects && self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
         let Some(to) = to else { return Ok(Some(r)) };
         self.redirects += 1;
         if self.redirects > MAX_REDIRECTS {
             return Err("it redirected too many times".into());
         }
-        self.url = self.url.join(to)?;
+        self.url = self.url.after_redirect(to)?;
         self.phase = Phase::Resolve;
         Ok(None)
     }
 }
 
 fn message(request: &Request, url: &Url) -> Vec<u8> {
-    // A redirect to another site must not carry credentials along.
-    let own = Url::parse(&request.url).is_ok_and(|u| u.origin() == url.origin());
-    request.encode(url, own)
+    let to_the_site_that_was_asked = Url::parse(&request.url).is_ok_and(|u| u.origin() == url.origin());
+    request.encode(url, to_the_site_that_was_asked)
 }
 
-/// What goes out for this message. Without keys so far, that is only the start of agreeing on them.
-fn encrypted(tls: &mut Tls, message: &[u8]) -> Result<Vec<u8>, String> {
+fn encrypted_or_first_handshake(tls: &mut Tls, message: &[u8]) -> Result<Vec<u8>, String> {
     let mut wire = Vec::new();
-    tls.send(message);
+    tls.send_after_handshake(message);
     tls.advance(&[], &mut wire, &mut Vec::new())?;
     Ok(wire)
 }

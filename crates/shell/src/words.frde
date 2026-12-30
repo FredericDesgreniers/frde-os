@@ -1,4 +1,4 @@
-use crate::{thing::Things, Intent, Keys, Own, Shell};
+use crate::{thing::Things, Intent, Keys, Own, Shell, DONE};
 use alloc::{
     format,
     string::{String, ToString},
@@ -58,7 +58,7 @@ impl Shell {
                 does
             }
             Keys::Own(own) => self.press_own(own, state),
-            Keys::Prompt | Keys::App | Keys::Gone(_) => None,
+            Keys::Prompt | Keys::App | Keys::Gone { .. } => None,
         }
     }
 
@@ -68,10 +68,10 @@ impl Shell {
 
     pub fn stand(&mut self, n: usize, key: &str, state: &State) {
         self.sync(state);
-        (self.led, self.stood) = (None, self.stood.wrapping_add(1));
+        (self.waits_to_open, self.times_said_where_they_are) = (None, self.times_said_where_they_are.wrapping_add(1));
         match self.find(n, key) {
-            Some(keys) => (self.keys, self.field_marked) = (keys, Selection::ALL),
-            None => self.lose(),
+            Some(keys) => (self.keys, self.selected_in_the_input) = (keys, Selection::ALL),
+            None => self.lose_the_focus(),
         }
         self.reveal_focus();
     }
@@ -91,7 +91,7 @@ impl Shell {
         };
         let shows_the_page = !self.agent.is_open();
         if shows_the_page {
-            if let Some((_, name)) = self.above() {
+            if let Some((_, name)) = self.above_this_one_and_its_name() {
                 let text = if name == "Close" { "Close this pane".to_string() } else { format!("Back to {name}") };
                 out.push(own(Own::Back, text, self.back));
             }
@@ -105,10 +105,11 @@ impl Shell {
             if self.on.end_button_at.w > 0 {
                 out.push(own(Own::End, "To the end".to_string(), self.on.end_button_at));
             }
-            for around in self.around_page().into_iter().filter(|own| self.has(own)) {
+            for around in self.what_panes_add_around_the_page().into_iter().filter(|own| self.can_still_be_pressed(own)) {
                 let (text, rect) = match &around {
                     Own::Split => ("Show something beside this".to_string(), self.split),
-                    Own::Next => (format!("Next pane. This is {}", self.others), self.split),
+                    Own::Skip => (if self.split_says == DONE { "End the tour" } else { "Skip the tour" }.to_string(), self.split),
+                    Own::NextPane => (format!("Next pane. This is {}", self.split_says), self.split),
                     Own::Pane(leaf) => {
                         let pane = self.panes.others.iter().find(|p| p.leaf == *leaf);
                         (format!("Go to {}, which is beside this", pane.map_or("", |p| p.page.name())), pane.map_or(Rect::default(), |p| p.slot))
@@ -118,7 +119,11 @@ impl Shell {
                 };
                 out.push(own(around, text, rect));
             }
-            let seat = self.on.seat(self.on.scroll.target(), self.on.covered_when_the_bottom_of_the_screen_is(self.covered.target()));
+            let (title, more, ..) = &self.welcome.says;
+            for (role, text) in [(Role::Heading, title), (Role::Text, more)].into_iter().filter(|(_, text)| !text.is_empty()) {
+                out.push((Read { role, text: text.clone(), rect: self.head_at(), ..Default::default() }, None));
+            }
+            let seat = self.on.seat(self.on.scroll.target(), self.on.covered_when_the_bottom_of_the_screen_is(self.covered_by_a_keyboard.target()));
             let on_the_screen_even_if_scrolled_out_of_sight = |r: Rect| seat.place(r);
             let hits = &self.on.scene.hits;
             let mut labels: Vec<String> = hits.iter().map(|_| String::new()).collect();
@@ -156,7 +161,8 @@ impl Shell {
                     What::Picture => Role::Picture,
                     _ => Role::Text,
                 };
-                let is_the_next_line_of_the_same_text = r.x == last.x && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
+                let begins_or_is_centred_like_the_last = r.x == last.x || (2 * r.x + r.w - 2 * last.x - last.w).abs() <= 2;
+                let is_the_next_line_of_the_same_text = begins_or_is_centred_like_the_last && (r.y - last.y - last.h).abs() <= 1 && r.h == last.h;
                 last = r;
                 match out.last_mut().filter(|(o, what)| is_the_next_line_of_the_same_text && role != Role::Picture && what.is_none() && o.role == role) {
                     Some((o, _)) => {
@@ -212,9 +218,9 @@ impl Shell {
             }
         }
         out.truncate(MOST_THAT_ANYONE_LISTENS_TO);
-        let prompt = if self.prompt.is_empty() { "Ask for anything".to_string() } else { format!("Ask for anything: {}", self.prompt) };
+        let prompt = if self.prompt.is_empty() { "Type what you need".to_string() } else { format!("Type what you need: {}", self.prompt) };
         out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(Keys::Prompt)));
-        for (role, text, rect) in self.agent.words() {
+        for (role, text, rect) in self.agent.words_to_hear() {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }
         for (rect, touch) in self.agent.buttons() {
@@ -226,7 +232,7 @@ impl Shell {
                 out.push((Read { role: Role::News, text, ..Default::default() }, None));
             }
         }
-        let how_often_someone_said_where_they_are = self.stood.to_string();
+        let how_often_someone_said_where_they_are = self.times_said_where_they_are.to_string();
         out.push((Read { role: Role::Page, text: self.on.page.name().into(), value: how_often_someone_said_where_they_are, ..Default::default() }, None));
         out
     }

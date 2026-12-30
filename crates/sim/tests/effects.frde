@@ -1,6 +1,6 @@
 //! From a command to a server and back, over a network that misbehaves: the
 //! real harness, the code that carries out its effects, and our network stack.
-use fos_effects::{Carrier, Part, To, Wire, STREETS};
+use fos_effects::{Carrier, Part, To, Wire, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::*;
 use fos_net::{Failure, Request, Response};
 use fos_sim::{disk::SimDisk, net::*, rounds::{all_rounds, rounds}, Rng};
@@ -60,7 +60,7 @@ fn asking_about_threads() {
     assert_eq!(carry(&mut i, watch()), said);
     assert_eq!(i.posted.values().copied().collect::<Vec<_>>(), [3]);
     // Nothing was changed by asking, so nobody has to wonder whether it arrived.
-    for services in ["http://missing.test", "http://10.0.0.200"] {
+    for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang"] {
         assert!(matches!(carry_with(&mut i, &mut Carrier::new(services), watch()), EffectResult::Failed(_)), "{services}");
     }
 }
@@ -117,7 +117,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
     let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), delay: rng.below(120) };
     let mut i = Internet::new(seed, trouble);
     let disk = Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap();
-    let mut rt = Runtime::open(disk, WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
     let mut c = Carrier::new(SERVICES);
     let texts: Vec<String> = (0..6).map(|n| format!("<{n}>{}", pattern(rng.below(20_000) as usize))).collect();
     for body in &texts {
@@ -165,7 +165,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
             c = Carrier::new(SERVICES);
             let mut disk = rt.into_device();
             disk.power_cycle();
-            rt = Runtime::open(disk, WALL + now, fos_sim::EXTENSIONS).ok().unwrap().0;
+            rt = fos_sim::open(disk, WALL + now, fos_sim::EXTENSIONS).ok().unwrap().0;
         }
         if rt.state().effects.values().all(|e| e.state == EffectState::Unknown) {
             break;
@@ -220,7 +220,7 @@ fn hostile(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
         i.online();
-        let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
+        let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
         let mut c = Carrier::new("http://evil.test");
         let ask = |method: &str, body: &str, raw| Command::Web(Web { method: method.into(), url: "http://evil.test/".into(), body: body.into(), raw, ..Default::default() });
         let signed = |method: &str, body: &str| Command::Web(Web { method: method.into(), url: "https://good.test/headers".into(), body: body.into(), sign_in: Some("google".into()), ..Default::default() });
@@ -298,7 +298,7 @@ impl Post {
     /// Answer all that was asked, and return the addresses.
     fn serve(&mut self, answer: impl Fn(&str) -> (u16, Vec<u8>)) -> Vec<String> {
         std::mem::take(&mut self.asked).into_iter().map(|(id, to, r)| {
-            assert!((STREETS..1 << 53).contains(&id) && to == To::Streets && r.method == "GET" && r.headers.is_empty() && r.body.is_empty());
+            assert!((FIRST_THAT_IS_NO_EFFECT..1 << 53).contains(&id) && to == To::Streets && r.method == "GET" && r.headers.is_empty() && r.body.is_empty());
             let (status, body) = answer(&r.url);
             self.came.push((id, Ok(Response { status, headers: vec![], body, truncated: false })));
             r.url
@@ -319,11 +319,11 @@ fn pictures_come_from_the_services() {
     from.iter().for_each(|f| c.picture(&mut net, 0, f));
     c.keep(&mut net, 0, |_| false);
     for (id, to, r) in std::mem::take(&mut net.asked) {
-        assert!(to == To::Service && id >= STREETS && r.only_here && r.method == "POST" && r.url == format!("{SERVICES}/picture"), "{r:?}");
+        assert!(to == To::Service && id >= FIRST_THAT_IS_NO_EFFECT && r.no_redirects && r.method == "POST" && r.url == format!("{SERVICES}/picture"), "{r:?}");
         let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
         let from = asked["from"].as_str().unwrap();
         net.came.push((id, if from.ends_with("down") {
-            Err(Failure { reason: "x".into(), maybe: true })
+            Err(Failure { reason: "x".into(), may_have_had_an_effect: true })
         } else {
             Ok(Response { status: if from.ends_with("gone") { 502 } else { 200 }, headers: vec![], body: from.into(), truncated: from.ends_with("cut") })
         }));
@@ -431,7 +431,7 @@ fn replay() {
 fn say_versions(net: &mut Post, c: &mut Carrier, now: u64, status: u16, body: &[u8]) -> String {
     c.ask_versions(net, now);
     let [(id, to, r)] = &std::mem::take(&mut net.asked)[..] else { panic!("one question") };
-    assert!(*to == To::Service && *id >= STREETS && r.only_here && r.url == format!("{SERVICES}/versions"), "{r:?}");
+    assert!(*to == To::Service && *id >= FIRST_THAT_IS_NO_EFFECT && r.no_redirects && r.url == format!("{SERVICES}/versions"), "{r:?}");
     net.came.push((*id, Ok(Response { status, headers: vec![], body: body.into(), truncated: false })));
     c.finished(net, now);
     let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
@@ -486,7 +486,7 @@ fn hostile_answers_about_versions() {
 /// It can't fill the storage or the screen, nor ask for anything in our name.
 #[test]
 fn hostile_versions() {
-    let mut rt = Runtime::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
     let mut rng = Rng::new(7);
     let text = |rng: &mut Rng| {
         let bits = ["two\nlines", "\u{1b}[2J", "\u{202e}", "🙂", "\0", "word ", "\"\\", "{{x}}"];

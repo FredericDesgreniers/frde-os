@@ -73,10 +73,16 @@ attacks = ["crates/sim/tests/screen.frde fuzz_trees_a"]
 
 [fos-app]
 pure = true
-uses = ["fos-json", "fos-ui", "libm"]
+uses = ["fos-json", "fos-ui"]
+attacks = ["crates/app/tests/hostile.frde a_space_that_lies"]
+
+# Compiles apps and runs them, always in a space away from the system: in a program of its own in the outer ring of the processor, or on a web
+# page in one of WebAssembly. The kernel and the page only carry the finished program. It has the back half of the compiler, which no other layer can use.
+[fos-run]
+uses = ["fos-app", "fos-json", "fos-ui", "frde-base", "frde-code", "frde-fast", "frde-ir", "libm"]
 attacks = [
-    "crates/app/tests/language.frde fuzz",
-    "crates/app/tests/language.frde nothing_runs_away",
+    "crates/run/tests/language.frde fuzz",
+    "crates/run/tests/language.frde nothing_runs_away",
 ]
 
 [fos-layout]
@@ -136,12 +142,12 @@ attacks = [
 
 [fos-kernel]
 uses = ["fos-effects", "fos-harness", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "fos-vault"]
-attacks = ["e2e bad-disk", "e2e bad-net"]
+attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
 uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui"]
-attacks = ["crates/sim/tests/browser.frde a_hostile_page_changes_nothing"]
+attacks = ["crates/sim/tests/browser.frde a_hostile_page_changes_nothing", "crates/web/tests/walls.mjs"]
 
 # The other end of the simulated network, which is other people's Rust and C.
 [fos-far]
@@ -149,15 +155,15 @@ uses = ["fos-json", "rcgen", "rustls", "smoltcp"]
 
 [fos-sim]
 uses = [
-    "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell",
+    "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-run", "fos-shell",
     "fos-t3", "fos-ui", "fos-web",
 ]
 
-# The compiler stands by itself: its layers are in `frde-lang/layers.toml`, and nothing here can use them.
+# The compiler stands by itself: its layers are in `frde-lang/layers.toml`, and nothing here but `fos-run` can use them.
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "ring", "rustls",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "miniz_oxide", "ring", "rustls",
     "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
 ]
 attacks = [

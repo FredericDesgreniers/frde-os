@@ -1,6 +1,3 @@
-//! Reads the log as it was before it kept history, so that an old disk can be
-//! brought up to date. Two mirrors, each with two areas: a snapshot and the
-//! events after it. The live area is the one with the newest snapshot.
 use crate::{crc32c, BlockDevice, OpenError, BLOCK};
 use alloc::{vec, vec::Vec};
 
@@ -10,19 +7,19 @@ const KIND_SNAPSHOT: u32 = 1;
 const KIND_BATCH: u32 = 2;
 const SCAN_BLOCKS: u64 = 64;
 
-/// What an old disk holds: a snapshot of the state, and the events after it.
 pub struct Opened {
     pub snapshot: Vec<u8>,
     pub events: Vec<Vec<u8>>,
 }
+
+const FIRST_GEN: u64 = 1;
 
 #[derive(Clone, Copy, Debug)]
 struct Header {
     kind: u32,
     salt: u64,
     gen: u64,
-    /// Sequence number of the first event (batch) or the next event (snapshot).
-    seq: u64,
+    seq_from_here: u64,
     count: u32,
     len: u32,
     chain: u32,
@@ -37,7 +34,7 @@ impl Header {
         b[8..12].copy_from_slice(&self.kind.to_le_bytes());
         b[12..20].copy_from_slice(&self.salt.to_le_bytes());
         b[20..28].copy_from_slice(&self.gen.to_le_bytes());
-        b[28..36].copy_from_slice(&self.seq.to_le_bytes());
+        b[28..36].copy_from_slice(&self.seq_from_here.to_le_bytes());
         b[36..40].copy_from_slice(&self.count.to_le_bytes());
         b[40..44].copy_from_slice(&self.len.to_le_bytes());
         b[44..48].copy_from_slice(&self.chain.to_le_bytes());
@@ -57,7 +54,7 @@ impl Header {
             kind: u32_at(8),
             salt: u64_at(12),
             gen: u64_at(20),
-            seq: u64_at(28),
+            seq_from_here: u64_at(28),
             count: u32_at(36),
             len: u32_at(40),
             chain: u32_at(44),
@@ -99,10 +96,7 @@ struct Record {
     good: [bool; 2],
 }
 
-/// Read one record, taking whichever mirror holds a valid copy.
-/// `Ok(None)` means neither copy is valid; an I/O error is only reported when
-/// it could be hiding a valid copy.
-fn read_record<D: BlockDevice>(
+fn read_from_either_mirror<D: BlockDevice>(
     dev: &mut D,
     geo: &Geometry,
     area: u64,
@@ -110,11 +104,11 @@ fn read_record<D: BlockDevice>(
     accept: impl Fn(&Header) -> bool,
 ) -> Result<Option<Record>, OpenError> {
     let mut found: Option<Record> = None;
-    let mut io_failed = false;
+    let mut unread_copy_may_be_valid = false;
     for mirror in 0..2u64 {
         let mut raw = vec![0u8; BLOCK];
         if dev.read(geo.at(mirror, area, offset), &mut raw).is_err() {
-            io_failed = true;
+            unread_copy_may_be_valid = true;
             continue;
         }
         let Some(header) = Header::decode(&raw) else { continue };
@@ -125,7 +119,7 @@ fn read_record<D: BlockDevice>(
         if total > BLOCK {
             raw.resize(total, 0);
             if dev.read(geo.at(mirror, area, offset + 1), &mut raw[BLOCK..]).is_err() {
-                io_failed = true;
+                unread_copy_may_be_valid = true;
                 continue;
             }
         }
@@ -141,14 +135,13 @@ fn read_record<D: BlockDevice>(
             Some(first) => first.good[1] = first.header.crc == header.crc,
         }
     }
-    if found.is_none() && io_failed {
+    if found.is_none() && unread_copy_may_be_valid {
         return Err(OpenError::Io);
     }
     Ok(found)
 }
 
-/// Look for any intact record header matching `hit` from `offset` onwards.
-fn scan<D: BlockDevice>(
+fn find_header<D: BlockDevice>(
     dev: &mut D,
     geo: &Geometry,
     area: u64,
@@ -171,20 +164,18 @@ fn scan<D: BlockDevice>(
     Ok(None)
 }
 
-/// Whether a device holds a log from then. Every area of either copy starts with its name.
 pub fn is_old<D: BlockDevice>(dev: &mut D) -> bool {
     let Ok(geo) = Geometry::of(dev) else { return false };
     let mut b = vec![0; BLOCK];
-    let mut starts = (0..4).map(|i| geo.at(i / 2, i % 2, 0));
-    starts.any(|at| dev.read(at, &mut b).is_ok() && b.starts_with(MAGIC))
+    let mut areas_of_both_mirrors = (0..4).map(|i| geo.at(i / 2, i % 2, 0));
+    areas_of_both_mirrors.any(|at| dev.read(at, &mut b).is_ok() && b.starts_with(MAGIC))
 }
 
-/// Read what is there, and change nothing.
 pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
     let geo = Geometry::of(dev)?;
     let mut best: Option<(u64, Record)> = None;
     for area in 0..2 {
-        let rec = read_record(dev, &geo, area, 0, |h| h.kind == KIND_SNAPSHOT)?;
+        let rec = read_from_either_mirror(dev, &geo, area, 0, |h| h.kind == KIND_SNAPSHOT)?;
         if let Some(rec) = rec {
             if best.as_ref().is_none_or(|(_, b)| rec.header.gen > b.header.gen) {
                 best = Some((area, rec));
@@ -196,24 +187,22 @@ pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
     };
     let (salt, gen) = (snap.header.salt, snap.header.gen);
 
-    // Batches from a newer generation mean its snapshot was acknowledged
-    // and has since been destroyed. Falling back would lose events.
-    let newer = scan(dev, &geo, 1 - area, 0, |h| h.kind == KIND_BATCH && h.salt == salt && h.gen > gen)?;
-    if let Some(h) = newer {
-        return Err(OpenError::Corrupt { seq: h.seq });
+    let proves_its_snapshot_counted = |h: &Header| h.kind == KIND_BATCH && h.salt == salt;
+    if let Some(h) = find_header(dev, &geo, 1 - area, 0, |h| proves_its_snapshot_counted(h) && h.gen > gen)? {
+        return Err(OpenError::Corrupt { seq: h.seq_from_here });
     }
 
     let mut events = Vec::new();
     let mut tail = snap.header.blocks();
-    let mut next_seq = snap.header.seq;
+    let mut next_seq = snap.header.seq_from_here;
     let mut chain = snap.header.crc;
     while tail < geo.area {
         let (want_seq, want_chain) = (next_seq, chain);
-        let rec = read_record(dev, &geo, area, tail, |h| {
+        let rec = read_from_either_mirror(dev, &geo, area, tail, |h| {
             h.kind == KIND_BATCH
                 && h.salt == salt
                 && h.gen == gen
-                && h.seq == want_seq
+                && h.seq_from_here == want_seq
                 && h.chain == want_chain
         })?;
         let Some(rec) = rec else { break };
@@ -235,12 +224,8 @@ pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
     }
 
     if tail < geo.area {
-        // A batch is only written once the one before it was acknowledged,
-        // so anything later than the gap proves the gap is damage.
-        let later = scan(dev, &geo, area, tail + 1, |h| {
-            h.kind == KIND_BATCH && h.salt == salt && h.gen == gen && h.seq > next_seq
-        })?;
-        if later.is_some() {
+        let written_after_the_gap = find_header(dev, &geo, area, tail + 1, |h| proves_its_snapshot_counted(h) && h.gen == gen && h.seq_from_here > next_seq)?;
+        if written_after_the_gap.is_some() {
             return Err(OpenError::Corrupt { seq: next_seq });
         }
     }
@@ -251,10 +236,10 @@ pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
 
 fn classify<D: BlockDevice>(dev: &mut D, geo: &Geometry) -> Result<OpenError, OpenError> {
     for area in 0..2 {
-        // Generation 1 is the empty log being formatted: a crash there loses nothing.
-        let lost = scan(dev, geo, area, 0, |h| h.kind == KIND_BATCH || h.gen > 1)?;
+        let more_than_an_unfinished_format = |h: &Header| h.kind == KIND_BATCH || h.gen > FIRST_GEN;
+        let lost = find_header(dev, geo, area, 0, more_than_an_unfinished_format)?;
         if let Some(h) = lost {
-            return Ok(OpenError::Corrupt { seq: h.seq });
+            return Ok(OpenError::Corrupt { seq: h.seq_from_here });
         }
     }
     let mut b = vec![0u8; BLOCK];
@@ -269,11 +254,10 @@ fn classify<D: BlockDevice>(dev: &mut D, geo: &Geometry) -> Result<OpenError, Op
     Ok(OpenError::Blank)
 }
 
-/// The blocks that the old version would have written: a snapshot, and one batch for
-/// each event. For tests, which have no old version to ask.
-pub fn write(blocks: u64, snapshot: &[u8], first: u64, events: &[Vec<u8>]) -> Vec<(u64, Vec<u8>)> {
+pub use blocks_as_the_old_version_wrote_them as write;
+pub fn blocks_as_the_old_version_wrote_them(blocks: u64, snapshot: &[u8], first: u64, events: &[Vec<u8>]) -> Vec<(u64, Vec<u8>)> {
     let geo = Geometry { mirror: blocks / 4 * 2, area: blocks / 4 };
-    let mut header = Header { kind: KIND_SNAPSHOT, salt: 5, gen: 3, seq: first, count: 0, len: 0, chain: 0, payload_crc: 0, crc: 0 };
+    let mut header = Header { kind: KIND_SNAPSHOT, salt: 5, gen: 3, seq_from_here: first, count: 0, len: 0, chain: 0, payload_crc: 0, crc: 0 };
     let (mut tail, mut out) = (0, vec![]);
     let batches = events.iter().map(|e| [&(e.len() as u32).to_le_bytes()[..], e].concat());
     for payload in core::iter::once(snapshot.to_vec()).chain(batches) {
@@ -284,7 +268,7 @@ pub fn write(blocks: u64, snapshot: &[u8], first: u64, events: &[Vec<u8>]) -> Ve
             out.extend([0, 1].map(|mirror| (geo.at(mirror, 1, tail), block.to_vec())));
             tail += 1;
         }
-        header = Header { kind: KIND_BATCH, seq: header.seq + header.count as u64, count: 1, chain: header.crc, ..header };
+        header = Header { kind: KIND_BATCH, seq_from_here: header.seq_from_here + header.count as u64, count: 1, chain: header.crc, ..header };
     }
     out
 }

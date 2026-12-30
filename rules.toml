@@ -18,17 +18,17 @@ rule = "Events are on the disk before they count as saved"
 file = "crates/log/src/lib.frde"
 code = '''
 self.flush()?;
-        self.tail += blocks;'''
-without = "self.tail += blocks;"
+        self.used_blocks += blocks;'''
+without = "self.used_blocks += blocks;"
 test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
 
 [[rule]]
 rule = "A snapshot is on the disk before it counts"
 file = "crates/log/src/lib.frde"
 code = '''
-// Everything it needs must be there before it counts.
-        self.flush()?;'''
-without = ""
+self.flush()?;
+        self.make_checkpoint_count(area, &head, &w.first_block)?;'''
+without = "self.make_checkpoint_count(area, &head, &w.first_block)?;"
 test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
 
 [[rule]]
@@ -48,21 +48,21 @@ test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
 [[rule]]
 rule = "A lost snapshot is reported, instead of going on from the one before"
 file = "crates/log/src/lib.frde"
-code = "scan(dev, &layout, 1 - area, 0, |h| proof(h) && h.gen > gen)?"
+code = "find_header(dev, &layout, 1 - area, 0, |h| proves_its_snapshot_counted(h) && h.gen > gen)?"
 without = "None::<Header>"
 test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
 
 [[rule]]
 rule = "A hole in the log is reported, instead of ending there"
 file = "crates/log/src/lib.frde"
-code = "later.is_some()"
+code = "written_after_the_gap.is_some()"
 without = "false"
 test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
 
 [[rule]]
 rule = "Nothing old stays behind a record that was cut off"
 file = "crates/log/src/lib.frde"
-code = "raw[end..].iter().all(|x| *x == 0)"
+code = "raw[zeros_to..].iter().all(|x| *x == 0)"
 without = "true"
 test = "crates/sim/tests/log_chaos.frde nothing_old_stays_behind_a_record"
 
@@ -87,26 +87,26 @@ rule = "History is rewritten one mirror at a time"
 file = "crates/log/src/history.frde"
 code = '''
 for (e, content) in records {
-                written &= self.put_again(m, &Entry { version, ..*e }, content).is_ok();
+                written &= self.write_again(m, &Entry { rewrite, ..*e }, content).is_ok();
             }
             self.flush()?;'''
 without = '''
 for (e, content) in records {
-                written &= self.put_again(m, &Entry { version, ..*e }, content).is_ok();
+                written &= self.write_again(m, &Entry { rewrite, ..*e }, content).is_ok();
             }'''
 test = "crates/sim/tests/log_chaos.frde rewriting_history_survives_anything"
 
 [[rule]]
 rule = "The parts of a state that was rewritten are all old or all new, or it can't be read"
 file = "crates/log/src/history.frde"
-code = "copies.iter().flatten().find(|c| c.entry.version == v).cloned()"
-without = "{ let _ = v; copies.iter().flatten().next().cloned() }"
+code = "copies.iter().flatten().find(|c| c.entry.rewrite == r).cloned()"
+without = "{ let _ = r; copies.iter().flatten().next().cloned() }"
 test = "crates/sim/tests/log_chaos.frde rewriting_a_state_survives_anything"
 
 [[rule]]
 rule = "A state that has lost a part can't be read, or it could look like one that never was"
 file = "crates/log/src/history.frde"
-code = "next.n != last.n + 1"
+code = "next.index != last.index + 1"
 without = "false"
 test = "crates/sim/tests/log_chaos.frde a_state_is_whole_or_nothing"
 
@@ -120,8 +120,8 @@ test = "crates/sim/tests/history.frde erasing_leaves_the_past_of_others"
 [[rule]]
 rule = "A copy that can't be read now is written again, or it could come back with what was erased"
 file = "crates/log/src/history.frde"
-code = "alike && copy.as_ref().is_some_and(|c| c.clean)"
-without = "copy.as_ref().is_none_or(|c| alike && c.clean)"
+code = "alike && copy.as_ref().is_some_and(|c| c.nothing_behind_it)"
+without = "copy.as_ref().is_none_or(|c| alike && c.nothing_behind_it)"
 test = "crates/sim/tests/log_chaos.frde rewriting_history_survives_anything"
 
 [[rule]]
@@ -148,14 +148,14 @@ test = "crates/sim/tests/history.frde erased_for_good_broken_a"
 [[rule]]
 rule = "A block of the live area is mended, or it still counts as wrong"
 file = "crates/log/src/lib.frde"
-code = "!repair(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default())"
+code = "!make_mirrors_same(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default())"
 without = "false"
 test = "crates/sim/tests/history.frde erased_for_good_live_few"
 
 [[rule]]
 rule = "A new record that reaches only one mirror is noted, because the other can have an older one"
 file = "crates/log/src/lib.frde"
-code = "self.history.missed += (ok == 1) as u64"
+code = "self.history.writes_missed_by_a_mirror += (written == 1) as u64"
 without = "()"
 test = "crates/sim/tests/history.frde erasing_notes_what_is_written_meanwhile"
 
@@ -176,7 +176,7 @@ test = "crates/sim/tests/log_chaos.frde the_start_of_a_gap_is_the_same_in_both_m
 [[rule]]
 rule = "What is left of a record that nobody can find is cleared when something is erased"
 file = "crates/log/src/history.frde"
-code = "self.clear(self.place(tier, pos) + m * self.layout.mirror, 1)"
+code = "self.clear_if_needed(self.place(tier, pos) + m * self.layout.mirror, 1)"
 without = "false"
 test = "crates/sim/tests/history.frde erasing_clears_what_nobody_can_find"
 
@@ -313,7 +313,7 @@ test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 [[rule]]
 rule = "Dropped history isn't overwritten before the drop is saved"
 file = "crates/log/src/history.frde"
-code = "self.history.done.rings[tier].tail + len"
+code = "self.history.saved.rings[tier].tail + len"
 without = "self.history.now.rings[tier].tail + len"
 test = "crates/sim/tests/log_chaos.frde dropped_history_stays_until_that_is_saved"
 
@@ -357,9 +357,30 @@ test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 [[rule]]
 rule = "What comes of a request or a message says nothing of a file that was erased"
 file = "crates/harness/src/state.frde"
-code = "self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);"
+code = "e.hidden = true;"
 without = ""
 test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
+
+[[rule]]
+rule = "A turn isn't kept by what waits for an app that never ends"
+file = "crates/harness/src/runtime.frde"
+code = "e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+without = "matches!(e.state, EffectState::Running { .. }) && e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
+
+[[rule]]
+rule = "What takes the system down each time doesn't begin again forever"
+file = "crates/harness/src/state.frde"
+code = "e.went_down >= WENT_DOWN_MOST"
+without = "false"
+test = "crates/sim/tests/long.frde what_takes_the_system_down_doesnt_begin_again_forever"
+
+[[rule]]
+rule = "What an app that is still working was given goes with a file that it may quote"
+file = "crates/harness/src/types.frde"
+code = "core::mem::replace(input, Input::Tick) != Input::Tick"
+without = "false"
+test = "crates/sim/tests/long.frde what_it_was_given_is_erased_too"
 
 [[rule]]
 rule = "A turn remembers what was erased while the model was asked"
@@ -711,21 +732,73 @@ test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 [[rule]]
 rule = "A record of history has room to be packed again, or all in it would be lost"
 file = "crates/log/src/history.frde"
-code = "spare(len)"
+code = "room_to_pack_again(len)"
 without = "0"
 test = "crates/sim/tests/log_chaos.frde a_record_has_room_to_be_packed_again"
+
+[[rule]]
+rule = "A disk that was made larger still finds its log"
+file = "crates/log/src/lib.frde"
+code = "layout.or(found)"
+without = "layout.or(found).and(None)"
+test = "crates/sim/tests/log_chaos.frde a_disk_that_grew_keeps_the_layout_that_it_was_set_up_with"
+
+[[rule]]
+rule = "A power cut while a disk is set up isn't called damage"
+file = "crates/log/src/lib.frde"
+code = "h.kind == KIND_BATCH || h.gen > FIRST_GEN"
+without = "h.kind == KIND_BATCH || h.gen >= FIRST_GEN"
+test = "crates/sim/tests/log_chaos.frde a_power_cut_while_a_disk_is_set_up_is_never_called_damage"
+
+[[rule]]
+rule = "A block that can't be read ahead hides none of the others"
+file = "crates/log/src/ahead.frde"
+code = "n > 0 && self.dev.read(block, &mut data).is_ok()"
+without = "n > 0 && self.dev.read(block, &mut data).map(|_| true)?"
+test = "crates/sim/tests/log_chaos.frde a_block_that_cannot_be_read_ahead_hides_none_of_the_others"
+
+[[rule]]
+rule = "What was read ahead is forgotten once someone may have changed the disk"
+file = "crates/log/src/ahead.frde"
+code = "self.forget_what_was_read_ahead();"
+without = ""
+test = "crates/sim/tests/log_chaos.frde what_was_read_ahead_does_not_hide_what_was_changed_since"
+
+[[rule]]
+rule = "Where history moved to isn't noted while a checkpoint is written that says where it was"
+file = "crates/log/src/history.frde"
+code = '''
+if next_snapshot_already_says_where_history_was {
+            return Err(AppendError::Full);
+        }'''
+without = ""
+test = "crates/sim/tests/log_chaos.frde moved_history_waits_for_the_checkpoint_that_is_being_written"
+
+[[rule]]
+rule = "No two rewrites of a state are taken for the same one"
+file = "crates/log/src/history.frde"
+code = "records.iter().fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.unpacked_len.to_le_bytes()), &p.bytes))"
+without = "records.iter().take(1).fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.unpacked_len.to_le_bytes()), &p.bytes))"
+test = "crates/sim/tests/log_chaos.frde two_rewrites_that_share_a_part_are_never_mixed"
+
+[[rule]]
+rule = "Clearing starts over when records have moved the unused space"
+file = "crates/log/src/history.frde"
+code = "around != wipe.around"
+without = "around.gen != wipe.around.gen"
+test = "crates/sim/tests/log_chaos.frde clearing_starts_over_when_a_new_record_has_moved_the_unused_space"
 
 [[rule]]
 rule = "Clearing old data isn't called done while some of it has to wait"
 file = "crates/log/src/history.frde"
 code = '''
 match self.commit_history() {
-            Err(AppendError::Full) => return Ok(false),
+            Err(AppendError::Full) => return Ok(crate::MORE_TO_DO),
             r => r?,
         }'''
 without = '''
 match self.commit_history() {
-            Err(AppendError::Full) => return Ok(true),
+            Err(AppendError::Full) => return Ok(crate::NOTHING_LEFT_TO_TRY),
             r => r?,
         }'''
 test = "crates/sim/tests/log_chaos.frde dropped_history_is_cleared_too"
@@ -770,8 +843,8 @@ test = "crates/sim/tests/effects.frde signing_in"
 [[rule]]
 rule = "A sign-in never comes back in an answer"
 file = "crates/effects/src/lib.frde"
-code = "secret.map_or(body.to_string(), |s| without(&body, &s))"
-without = "secret.map_or(body.to_string(), |_| body.to_string())"
+code = "signed_in_with.map_or(body.to_string(), |s| without_in_any_case(&body, &s))"
+without = "signed_in_with.map_or(body.to_string(), |_| body.to_string())"
 test = "crates/sim/tests/effects.frde signing_in"
 
 [[rule]]
@@ -854,7 +927,7 @@ test = "crates/sim/tests/net.frde what_may_change_something_has_its_own_connecti
 [[rule]]
 rule = "Altered data from the network isn't used"
 file = "crates/net/src/wire.frde"
-code = "checksum_with(ip.src, ip.dst, TCP, b) != 0"
+code = "checksum_with_addresses(ip.src, ip.dst, TCP, b) != 0"
 without = "false"
 test = "crates/sim/tests/net.frde chaos_a"
 
@@ -892,73 +965,80 @@ test = "crates/sim/tests/screen.frde going_back_stops_when_storage_is_full"
 
 [[rule]]
 rule = "Long code pays for its length each time it runs"
-file = "crates/app/src/parse.frde"
-code = "if self.0.len() > 8 { self.0.len() / 2 } else { 0 }"
-without = "0"
-test = "crates/app/tests/language.frde long_code_is_paid_for"
+file = "crates/run/src/compile.frde"
+code = "1 + self.steps + self.vars as i64 / 2"
+without = "1 + self.vars as i64 / 2"
+test = "crates/run/tests/language.frde a_call_pays_for_what_is_in_it"
+
+[[rule]]
+rule = "Each round of a loop pays for all that is in it"
+file = "crates/run/src/compile.frde"
+code = "Op::Int(1 + self.steps)"
+without = "Op::Int(1)"
+test = "crates/run/tests/language.frde long_code_is_paid_for"
 
 [[rule]]
 rule = "Everything built in pays for the long texts it's given"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "if let Value::Str(s) = v { s.len() / 16 } else { 0 }"
 without = "{ let _ = v; 0 }"
-test = "crates/app/tests/language.frde built_ins_are_paid_for_long_texts"
+test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts"
 
 [[rule]]
 rule = "A text never grows larger than one may be"
-file = "crates/app/src/run.frde"
+file = "crates/run/src/run.frde"
 code = "self.0.len() + s.len() > MAX_STR"
 without = "false"
-test = "crates/app/tests/language.frde a_text_has_a_largest_size"
+test = "crates/run/tests/language.frde a_text_has_a_largest_size"
 
 [[rule]]
 rule = "Reading a number from a text pays for how long the text is"
-file = "crates/app/src/run.frde"
+file = "crates/run/src/run.frde"
 code = "self.work(s.len() / 8)?;"
 without = ""
-test = "crates/app/tests/language.frde long_numbers_are_paid_for"
+test = "crates/run/tests/language.frde long_numbers_are_paid_for"
 
 [[rule]]
 rule = "Data for the system pays for the room it takes, not only for its text"
-file = "crates/app/src/keep.frde"
+file = "crates/run/src/save.frde"
 code = "m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;"
 without = ""
-test = "crates/app/tests/language.frde nothing_fills_the_memory"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "What an app gives to others can only be so large"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.held() - before > room || length.is_none()"
 without = "false"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "What is typed into a command counts for each place it goes to"
 file = "crates/ui/src/layout.frde"
 code = "*left = left.checked_sub(part.len())?;"
 without = ""
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "Only a short look is copied to each word in a text or button"
 file = "crates/ui/src/node.frde"
 code = "s.len() <= MAX_LOOK"
 without = "s.len() < usize::MAX"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "A command with what was typed in it leaves an app like any other"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "m.value_of(&filled).and_then(|v| m.leaving(&v, GIVEN, None))"
 without = "Ok::<_, Error>(filled.clone())"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "All commands that an app gives at once can only be so large"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.given += self.held() - before;"
 without = "let _ = before;"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "What is wrong with a command is said in few words"
@@ -976,40 +1056,40 @@ test = "crates/sim/tests/tools.frde an_error_is_short"
 
 [[rule]]
 rule = "Code from files is counted before all of it is read"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = '''
 self.size.1 += names.size;
         fits(self.size.0, self.size.1)?;'''
 without = ""
-test = "crates/app/tests/language.frde long_files_are_not_all_read"
+test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
 [[rule]]
 rule = "The names of files that each import is looked for in are short"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = "marks.iter().any(|(_, file)| file.len() > MAX_NAME)"
 without = "false"
-test = "crates/app/tests/language.frde long_files_are_not_all_read"
+test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
 [[rule]]
 rule = "Text that is too large for code is never read as code"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = "len * 5 + size * PER_TOKEN > MAX_MEMORY"
 without = "false"
-test = "crates/app/tests/language.frde long_files_are_not_all_read"
+test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
 [[rule]]
 rule = "What an app keeps in memory counts its constants"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "p.room += m.held() - before;"
 without = "let _ = before;"
-test = "crates/app/tests/language.frde room_is_enough"
+test = "crates/run/tests/language.frde room_is_enough"
 
 [[rule]]
 rule = "Measuring what leaves an app is paid for"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.work(length.unwrap_or(long) / 64)?;"
 without = ""
-test = "crates/app/tests/language.frde measuring_is_paid_for"
+test = "crates/run/tests/language.frde measuring_is_paid_for"
 
 [[rule]]
 rule = "Apps that hear the same thing don't do all of their work at once"
@@ -1020,10 +1100,10 @@ test = "crates/sim/tests/tools.frde apps_take_turns"
 
 [[rule]]
 rule = "What isn't a text yet is paid for like one once it's made"
-file = "crates/app/src/run.frde"
+file = "crates/run/src/run.frde"
 code = "self.work(out.0.len() / 16)?;"
 without = ""
-test = "crates/app/tests/language.frde made_texts_are_paid_for"
+test = "crates/run/tests/language.frde made_texts_are_paid_for"
 
 [[rule]]
 rule = "An answer with too many parts is refused before it's read"
@@ -1065,10 +1145,10 @@ test = "crates/sim/tests/tools.frde erased_words_leave_what_apps_can_do"
 
 [[rule]]
 rule = "Changing the case of a text pays for looking up its letters"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.work((s.len() + first.len()) / 4)?;"
 without = ""
-test = "crates/app/tests/language.frde made_texts_are_paid_for"
+test = "crates/run/tests/language.frde made_texts_are_paid_for"
 
 [[rule]]
 rule = "What had to wait for apps goes before them the next time"
@@ -1121,17 +1201,17 @@ test = "crates/sim/tests/tools.frde large_boxes_have_short_names"
 
 [[rule]]
 rule = "Whatever is wrong with an app is said in few words"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "start(&name, 100)"
 without = "name.to_string()"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "Whatever is wrong with files that go together is said in few words"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = "start(&e, MAX_WHY)"
 without = "e"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "The screen looks at an app again when files changed"
@@ -1142,10 +1222,10 @@ test = "crates/sim/tests/screen.frde a_file_mends_an_app"
 
 [[rule]]
 rule = "What an app says about its actions can only be so long"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "left.checked_sub(name.len() + about.len())"
 without = "Some(left)"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "Apps that were read already only take so much memory"
@@ -1170,24 +1250,24 @@ test = "crates/sim/tests/tools.frde code_that_fails_is_kept_as_a_draft"
 
 [[rule]]
 rule = "Saving an app pays for every path that it writes"
-file = "crates/app/src/keep.frde"
+file = "crates/run/src/save.frde"
 code = "m.charge(64 + if let Step::Key(k) = step { k.len() } else { 0 })?;"
 without = "let _ = step; m.charge(0)?;"
-test = "crates/app/tests/language.frde large_apps_are_paid_for"
+test = "crates/run/tests/language.frde large_apps_are_paid_for"
 
 [[rule]]
 rule = "Saying what changed in an app never takes much more than all of it"
 file = "crates/app/src/keep.frde"
 code = "named > 1000 && crate::length(v, named - 1).is_some()"
 without = "false"
-test = "crates/app/tests/language.frde large_apps_are_paid_for"
+test = "crates/run/tests/language.frde large_apps_are_paid_for"
 
 [[rule]]
 rule = "Trying an app out stops when it took enough"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }"
 without = "Ok(())"
-test = "crates/app/tests/language.frde trying_out_stops"
+test = "crates/run/tests/language.frde trying_out_stops"
 
 [[rule]]
 rule = "What one step writes fits in memory"
@@ -1386,10 +1466,10 @@ test = "crates/sim/tests/screen.frde a_box_that_scrolls_can_be_moved_by_everythi
 
 [[rule]]
 rule = "An app from before there were primitives still opens"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "read(&Node::as_before(tree)).map_err(|_: String| why)"
 without = "Err(why)"
-test = "crates/app/tests/language.frde an_old_app_still_opens"
+test = "crates/run/tests/language.frde an_old_app_still_opens"
 
 [[rule]]
 rule = "A box that can't scroll any further leaves the wheel to the page"
@@ -1428,7 +1508,7 @@ test = "crates/sim/tests/screen.frde a_press_counts_where_it_ends"
 
 [[rule]]
 rule = "A press is for what its app named, never for another one that is called the same"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "action[\"key\"] == key.as_str()"
 without = "(action[\"key\"] == key.as_str() || true)"
 test = "crates/sim/tests/screen.frde a_press_counts_when_the_clocks_differ"
@@ -1601,7 +1681,7 @@ test = "crates/sim/tests/effects.frde a_map_can_not_lead_elsewhere"
 [[rule]]
 rule = "Nothing about maps follows a redirect"
 file = "crates/effects/src/lib.frde"
-code = "Request { only_here: true, ..Request::get(&url) }"
+code = "Request { no_redirects: true, ..Request::get(&url) }"
 without = "Request::get(&url)"
 test = "crates/sim/tests/effects.frde a_map_follows_nobody"
 
@@ -1685,14 +1765,14 @@ test = "crates/map/tests/tiles.frde a_tile_weighs_what_it_keeps"
 [[rule]]
 rule = "Tiles that are on the screen don't push each other out, or they would be asked for forever"
 file = "crates/map/src/atlas.frde"
-code = "!self.wanted.contains(k)"
+code = "!self.on_the_screen.contains(k)"
 without = "true"
 test = "crates/map/tests/tiles.frde what_is_on_the_screen_does_not_push_itself_out"
 
 [[rule]]
 rule = "Long values in a tile of a map aren't read, because everything in it can share them"
 file = "crates/map/src/tile.frde"
-code = "v.len() <= LONGEST_VALUE"
+code = "v.len() <= LONGEST_VALUE_BYTES"
 without = "true"
 test = "crates/map/tests/tiles.frde what_many_things_share_is_short"
 
@@ -1792,14 +1872,14 @@ test = "crates/sim/tests/browser.frde watching_costs_no_drawing"
 [[rule]]
 rule = "A program that never stops printing doesn't push everything else out of history"
 file = "crates/t3/src/lib.frde"
-code = "news && self.told > now + NEWS_BURST_MS"
+code = "news && self.news_so_far_would_be_told_by > now + NEWS_BURST_MS"
 without = "false"
 test = "crates/sim/tests/t3.frde a_terminal_that_never_stops"
 
 [[rule]]
 rule = "What isn't encrypted only goes to where nobody can read along"
 file = "crates/t3/src/trust.frde"
-code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale(ip))"
+code = "encrypted || ip.is_loopback() || matches!(ip, IpAddr::V4(ip) if tailscale_encrypts_the_way_to(ip))"
 without = "true"
 test = "crates/sim/tests/t3.frde what_is_not_encrypted_stays_private"
 
@@ -1819,17 +1899,17 @@ test = "crates/sim/tests/screen.frde live_data_shares_the_room_of_a_page"
 
 [[rule]]
 rule = "JSON from outside is counted while it's read, not after"
-file = "crates/app/src/run.frde"
-code = "self.charge(size)?;"
-without = ""
-test = "crates/app/tests/language.frde nothing_fills_the_memory"
+file = "crates/run/src/lib_calls.frde"
+code = "self.to.charge(100 + name.len())"
+without = "self.to.charge(0)"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "Code of an app can't take more memory than there is"
-file = "crates/app/src/parse.frde"
+file = "crates/run/src/parse.frde"
 code = "take(PER_TOKEN, line)"
 without = "take(0, line)"
-test = "crates/app/tests/language.frde nothing_fills_the_memory"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "Very many tiny files count for what they take"
@@ -1885,21 +1965,35 @@ test = "crates/sim/tests/extensions.frde nothing_is_left_out_in_silence"
 [[rule]]
 rule = "A batch that is too large for the log is still saved"
 file = "crates/log/src/lib.frde"
-code = "blocks_for(size) + self.layout.reserve() <= self.layout.area"
+code = "blocks_for(size) + self.layout.reserved_for_history_heads() <= self.layout.area"
 without = "true"
 test = "crates/sim/tests/extensions.frde a_flood_from_an_app_is_saved"
 
 [[rule]]
 rule = "Events that only a snapshot knows of keep their numbers"
 file = "crates/log/src/lib.frde"
-code = "w.seq += extra.len() as u64"
-without = "w.seq += 0"
+code = "w.seq_after += only_in_state"
+without = "w.seq_after += 0"
 test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
+
+[[rule]]
+rule = "Events that only a snapshot holds are still in the live area, so erasing them waits"
+file = "crates/log/src/lib.frde"
+code = "self.seq_after_snapshot - self.only_in_snapshot.len() as u64"
+without = "self.seq_after_snapshot"
+test = "crates/sim/tests/log_chaos.frde events_that_are_only_in_the_snapshot_are_still_live"
+
+[[rule]]
+rule = "An old disk that lost its newer snapshot is damaged, not older"
+file = "crates/log/src/old.frde"
+code = "proves_its_snapshot_counted(h) && h.gen > gen"
+without = "proves_its_snapshot_counted(h) && h.gen > gen && false"
+test = "crates/sim/tests/log_chaos.frde an_old_log_that_lost_its_newer_snapshot_is_damaged"
 
 [[rule]]
 rule = "Losing what arrived during a snapshot is damage, not a torn write"
 file = "crates/log/src/lib.frde"
-code = "snap.header.count > 0 && at.n == 1"
+code = "snap.header.count > 0 && at.index == 1"
 without = "false"
 test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
 
@@ -1971,7 +2065,7 @@ test = "crates/json/tests/hostile.frde nothing_gets_too_deep"
 [[rule]]
 rule = "Keys that were made to have the same hash don't make an object slow"
 file = "crates/json/src/map.frde"
-code = "from + FAR"
+code = "from + MOST_STEPS_FROM_HOME"
 without = "from + len"
 test = "crates/json/tests/hostile.frde keys_made_to_collide_are_not_slow"
 
@@ -1985,8 +2079,8 @@ test = "crates/json/tests/form.frde every_number_reads_back_as_itself_and_is_the
 [[rule]]
 rule = "Half of a character is an error, instead of something else"
 file = "crates/json/src/read.frde"
-code = "(0xdc00..0xe000).contains(&low)"
-without = "((0xdc00..0xe000).contains(&low) || true)"
+code = "(0xdc00..0xe000).contains(&second)"
+without = "((0xdc00..0xe000).contains(&second) || true)"
 test = "crates/json/tests/hostile.frde broken_text_is_an_error"
 
 # Pictures
@@ -1994,7 +2088,7 @@ test = "crates/json/tests/hostile.frde broken_text_is_an_error"
 [[rule]]
 rule = "A picture is only fetched from where T3 Code gives them out"
 file = "crates/t3/src/pictures.frde"
-code = 'answer["relativeUrl"].as_str().filter(|p| is_path(p))'
+code = 'answer["relativeUrl"].as_str().filter(|p| stays_on_that_computer(p))'
 without = 'answer["relativeUrl"].as_str()'
 test = "crates/sim/tests/t3.frde a_picture_only_comes_from_its_place"
 
@@ -2008,7 +2102,7 @@ test = "crates/picture/tests/files.frde enormous_ones_are_refused"
 [[rule]]
 rule = "No more is kept of a picture than a screen can show"
 file = "crates/picture/src/lib.frde"
-code = "w as i64 * h as i64 > MOST_KEPT"
+code = "w as i64 * h as i64 > MOST_PIXELS_KEPT"
 without = "false"
 test = "crates/sim/tests/worst.frde an_enormous_picture_only_takes_so_much_memory"
 
@@ -2104,3 +2198,68 @@ file = "crates/harness/src/permits.frde"
 code = "now < p.until"
 without = "true"
 test = "crates/sim/tests/permissions.frde an_approval_works_once"
+
+# What comes from a space
+
+[[rule]]
+rule = "What a space says that an app shows is looked over like anything from outside"
+file = "crates/app/src/said.frde"
+code = "node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;"
+without = ""
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "Whatever a space gives as an app's variables is an object"
+file = "crates/app/src/said.frde"
+code = "vars.as_ref().is_some_and(|v| !v.is_object())"
+without = "false"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says about an app's actions can only be so long"
+file = "crates/app/src/said.frde"
+code = "left.checked_sub(name.len() + about.len())"
+without = "Some(left)"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says is wrong is said in few words"
+file = "crates/app/src/said.frde"
+code = "said.get(k).and_then(Json::as_str).map(|why| start(&why, MAX_WHY))"
+without = "said.get(k).and_then(Json::as_str).map(String::from)"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says is refused before it's read if that would take too much memory"
+file = "crates/app/src/said.frde"
+code = "weight(s) <= MAX_READ"
+without = "true"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "A space can only say so much at once"
+file = "crates/app/src/said.frde"
+code = "s.len() <= MAX_SAID"
+without = "true"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "However often a space says that an app ticks, the machine has time for others"
+file = "crates/app/src/said.frde"
+code = "n.clamp(PACE.0, PACE.1)"
+without = "n"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "Once anything is on a machine, a passkey has to show twice that it makes the same secret"
+file = "crates/harness/src/tour.frde"
+code = "ev.by != Actor::System && !only_looks(body)"
+without = "matches!(body, Body::TurnStarted { .. })"
+test = "crates/sim/tests/welcome.frde only_an_empty_machine_trusts_a_passkey_at_once"
+
+[[rule]]
+rule = "What the tour's line shows of the past can't be used, not even a map"
+file = "crates/ui/src/layout.frde"
+code = "self.hits.clear();"
+without = ""
+test = "crates/sim/tests/welcome.frde what_the_line_shows_is_only_to_look_at"

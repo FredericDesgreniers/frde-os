@@ -1,5 +1,6 @@
-//! What a single step comes to when enough is known of what goes in.
 use crate::*;
+
+type Undo = Box<dyn Fn(i64) -> Option<i64>>;
 
 pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
     match b {
@@ -15,8 +16,8 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
             Bin::Sub => x - y,
             Bin::Mul => x * y,
             Bin::DivS => x / y,
-            Bin::Min => if x < y { x } else { y },
-            Bin::Max => if x > y { x } else { y },
+            Bin::MinOrSecond => if x < y { x } else { y },
+            Bin::MaxOrSecond => if x > y { x } else { y },
             _ => return None,
         }.to_bits() as i64);
     }
@@ -27,8 +28,8 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
             Bin::Sub => x - y,
             Bin::Mul => x * y,
             Bin::DivS => x / y,
-            Bin::Min => if x < y { x } else { y },
-            Bin::Max => if x > y { x } else { y },
+            Bin::MinOrSecond => if x < y { x } else { y },
+            Bin::MaxOrSecond => if x > y { x } else { y },
             _ => return None,
         }.to_bits() as i32 as i64);
     }
@@ -52,11 +53,10 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
         Bin::Rol => if by == 0 { x } else { (ux << by | ux >> (bits as u32 - by)) as i64 },
         Bin::HighU => (ux as u128 * uy as u128 >> bits) as i64,
         Bin::HighS => (sx as i128 * sy as i128 >> bits) as i64,
-        Bin::Min | Bin::Max => return None,
+        Bin::MinOrSecond | Bin::MaxOrSecond => return None,
     }, t))
 }
-/// The result, if it fits.
-pub fn exact(b: Bin, signed: bool, x: i64, y: i64, t: T) -> Option<i64> {
+pub fn result_if_it_fits(b: Bin, signed: bool, x: i64, y: i64, t: T) -> Option<i64> {
     let (x, y) = if signed { (sign(x, t) as i128, sign(y, t) as i128) } else { (cut(x, t) as i128, cut(y, t) as i128) };
     let r = match b {
         Bin::Add => x + y,
@@ -93,22 +93,21 @@ pub fn un(u: Un, x: i64, t: T) -> Option<i64> {
 }
 pub fn conv(c: Conv, x: i64, from: T, to: T) -> i64 {
     match c {
-        Conv::Zero => sign(cut(x, from) as i64, to),
-        Conv::Sign => sign(sign(x, from), to),
+        Conv::ZeroExtend => sign(cut(x, from) as i64, to),
+        Conv::SignExtend => sign(sign(x, from), to),
         Conv::Cut => sign(x, to),
-        Conv::Bits | Conv::All => sign(x, to),
-        Conv::ToF => {
+        Conv::SameBits | Conv::FourTimes => sign(x, to),
+        Conv::SignedToFloat => {
             let x = sign(x, from);
             if to == T::F64 { (x as f64).to_bits() as i64 } else { (x as f32).to_bits() as i32 as i64 }
         }
-        Conv::ToI => {
+        Conv::FloatToSigned => {
             let x = if from == T::F64 { f64::from_bits(x as u64) } else { f32::from_bits(x as u32) as f64 };
-            // As the processor does it: what doesn't fit is the smallest number.
-            let least = if to == T::I64 { i64::MIN } else { i32::MIN as i64 };
-            let end = -(least as f64);
-            if x >= -end && x < end || x > -end - 1.0 && x < end { x as i64 } else { least }
+            let least_as_the_processor_does_if_it_does_not_fit = if to == T::I64 { i64::MIN } else { i32::MIN as i64 };
+            let end = -(least_as_the_processor_does_if_it_does_not_fit as f64);
+            if x >= -end && x < end || x > -end - 1.0 && x < end { x as i64 } else { least_as_the_processor_does_if_it_does_not_fit }
         }
-        Conv::FtoF => {
+        Conv::FloatToFloat => {
             if from == T::F64 { (f64::from_bits(x as u64) as f32).to_bits() as i32 as i64 } else { (f32::from_bits(x as u32) as f64).to_bits() as i64 }
         }
     }
@@ -129,60 +128,54 @@ pub fn compare(c: Cc, x: i64, y: i64, t: T) -> bool {
     }
 }
 impl Func {
-    /// Which bits can be set at all, as far as that is easy to see.
-    fn may(&self, v: V, deep: u32) -> u64 {
+    fn bits_that_may_be_set(&self, v: V, deep: u32) -> u64 {
         let t = self.t(v);
         let all = cut(-1, t);
         if deep == 0 || t.is_float() {
             return all;
         }
-        let may = |v: V| self.may(v, deep - 1);
-        // The second of two is mostly short, and looking far into both could take forever.
-        let less = |v: V| self.may(v, (deep - 1).min(3));
+        let may = |v: V| self.bits_that_may_be_set(v, deep - 1);
+        // WHY: the second of two is mostly short, and looking far into both could take forever.
+        let less = |v: V| self.bits_that_may_be_set(v, (deep - 1).min(3));
         match self.op(v) {
             Op::Int(n) => cut(n, t),
             Op::Bin(Bin::And, x, y) => may(x) & less(y),
             Op::Bin(Bin::Or | Bin::Xor, x, y) => may(x) | less(y),
             Op::Bin(Bin::Shl, x, n) => self.as_int(n).map_or(all, |n| all & may(x) << (n as u64 & (t.size() * 8 - 1))),
             Op::Bin(Bin::ShrU, x, n) => self.as_int(n).map_or(all, |n| may(x) >> (n as u64 & (t.size() * 8 - 1))),
-            Op::Conv(Conv::Zero, x) => may(x),
+            Op::Conv(Conv::ZeroExtend, x) => may(x),
             Op::Cmp(..) => 1,
             _ => all,
         }
     }
-    /// What `v` comes to if only these bits of it are looked at: a part of what it's put together from, if the rest is elsewhere.
-    fn only(&self, v: V, bits: u64) -> Option<V> {
+    fn part_of_or_with_all_of(&self, v: V, bits: u64) -> Option<V> {
         let Op::Bin(Bin::Or, x, y) = self.op(v) else { return None };
-        if self.may(x, 12) & bits == 0 { Some(y) } else if self.may(y, 12) & bits == 0 { Some(x) } else { None }
+        if self.bits_that_may_be_set(x, 12) & bits == 0 { Some(y) } else if self.bits_that_may_be_set(y, 12) & bits == 0 { Some(x) } else { None }
     }
-    /// Only ever 0 or 1.
-    pub fn is_truth(&self, v: V) -> bool {
+    pub fn is_0_or_1(&self, v: V) -> bool {
         match self.op(v) {
-            Op::Cmp(..) | Op::Spills(..) => true,
+            Op::Cmp(..) | Op::Overflows(..) => true,
             Op::Int(n) => n == 0 || n == 1,
-            Op::Bin(Bin::And, a, b) => self.is_truth(a) || self.is_truth(b),
-            Op::Bin(Bin::Or | Bin::Xor, a, b) => self.is_truth(a) && self.is_truth(b),
+            Op::Bin(Bin::And, a, b) => self.is_0_or_1(a) || self.is_0_or_1(b),
+            Op::Bin(Bin::Or | Bin::Xor, a, b) => self.is_0_or_1(a) && self.is_0_or_1(b),
             _ => false,
         }
     }
-    /// Whether this is -1, 0 or 1 for less, the same or more, and of what.
-    pub fn three(&self, v: V) -> Option<(V, V, bool)> {
+    pub fn as_minus_1_0_or_1_for_order_of(&self, v: V) -> Option<(V, V, Signed)> {
         let Op::Bin(Bin::Sub, g, l) = self.op(v) else { return None };
         let (Op::Cmp(c, p, q), Op::Cmp(d, r, s)) = (self.op(g), self.op(l)) else { return None };
         let signed = c == Cc::GtS;
         let less = if signed { Cc::LtS } else { Cc::LtU };
         ((signed || c == Cc::GtU) && !self.t(p).is_float() && (d, r, s) == (less, p, q)).then_some((p, q, signed))
     }
-    /// If a value is only another way to say another one: that one, and which number it is if this is that
-    /// number, if it can be.
-    pub fn under(&self, x: V) -> Option<(V, Box<dyn Fn(i64) -> Option<i64>>)> {
+    pub fn made_reversibly_from(&self, x: V) -> Option<(V, Undo)> {
         let t = self.t(x);
         match self.op(x) {
-            Op::Conv(c @ (Conv::Sign | Conv::Zero), y) => {
+            Op::Conv(c @ (Conv::SignExtend | Conv::ZeroExtend), y) => {
                 let u = self.t(y);
                 Some((y, Box::new(move |n| {
                     let m = sign(n, u);
-                    let back = if c == Conv::Sign { m } else { cut(m, u) as i64 };
+                    let back = if c == Conv::SignExtend { m } else { cut(m, u) as i64 };
                     (sign(back, t) == n).then_some(m)
                 })))
             }
@@ -193,8 +186,7 @@ impl Func {
             _ => None,
         }
     }
-    /// What it comes to if that is there already. Otherwise it may become something simpler.
-    pub fn simple(&mut self, op: &mut Op, t: T) -> Option<V> {
+    pub fn known_or_made_simpler(&mut self, op: &mut Op, t: T) -> Option<V> {
         loop {
             match *op {
                 Op::Bin(b, x, y) => {
@@ -220,7 +212,7 @@ impl Func {
                         }
                     }
                     if let Some(n) = cy {
-                        // Only the low bits of how far it shifts count, and the rest of the compiler only knows such.
+                        // WHY: only the low bits of how far it shifts count, and the rest of the compiler only knows such.
                         let most = t.size() as i64 * 8 - 1;
                         if matches!(b, Bin::Shl | Bin::ShrS | Bin::ShrU) && n != n & most {
                             let n = self.int(t, n & most);
@@ -267,20 +259,18 @@ impl Func {
                                 }
                             }
                             (Bin::And, Op::Undef) => return Some(self.int(t, 0)),
-                            (Bin::And, Op::Bin(Bin::Or, ..)) if self.only(x, u).is_some() => {
-                                *op = Op::Bin(b, self.only(x, u).unwrap(), y);
+                            (Bin::And, Op::Bin(Bin::Or, ..)) if self.part_of_or_with_all_of(x, u).is_some() => {
+                                *op = Op::Bin(b, self.part_of_or_with_all_of(x, u).unwrap(), y);
                                 continue;
                             }
-                            (Bin::And, Op::Bin(..) | Op::Conv(..)) if self.may(x, 12) & !u == 0 => return Some(x),
-                            // What was put next to each other is taken apart again.
-                            (Bin::ShrU, Op::Bin(Bin::Or, ..)) if n > 0 && self.only(x, cut(-1, t) & cut(-1, t) << n).is_some() => {
-                                *op = Op::Bin(b, self.only(x, cut(-1, t) & cut(-1, t) << n).unwrap(), y);
+                            (Bin::And, Op::Bin(..) | Op::Conv(..)) if self.bits_that_may_be_set(x, 12) & !u == 0 => return Some(x),
+                            (Bin::ShrU, Op::Bin(Bin::Or, ..)) if n > 0 && self.part_of_or_with_all_of(x, cut(-1, t) & cut(-1, t) << n).is_some() => {
+                                *op = Op::Bin(b, self.part_of_or_with_all_of(x, cut(-1, t) & cut(-1, t) << n).unwrap(), y);
                                 continue;
                             }
-                            (Bin::ShrU, Op::Bin(Bin::Shl, z, k)) if self.as_int(k) == Some(n) && self.may(z, 12) & cut(-1, t) & !(cut(-1, t) >> n) == 0 => return Some(z),
-                            // Bits that aren't there don't have to be taken off.
-                            (Bin::And, Op::Conv(Conv::Zero, w)) if n >= 0 && n as u64 & cut(-1, self.t(w)) == cut(-1, self.t(w)) => return Some(x),
-                            (Bin::And, _) if n == 1 && self.is_truth(x) => return Some(x),
+                            (Bin::ShrU, Op::Bin(Bin::Shl, z, k)) if self.as_int(k) == Some(n) && self.bits_that_may_be_set(z, 12) & cut(-1, t) & !(cut(-1, t) >> n) == 0 => return Some(z),
+                            (Bin::And, Op::Conv(Conv::ZeroExtend, w)) if n >= 0 && n as u64 & cut(-1, self.t(w)) == cut(-1, self.t(w)) => return Some(x),
+                            (Bin::And, _) if n == 1 && self.is_0_or_1(x) => return Some(x),
                             (Bin::Xor, Op::Cmp(c, p, q)) if n == 1 && !self.t(p).is_float() => {
                                 *op = Op::Cmp(c.not(), p, q);
                                 continue;
@@ -304,28 +294,28 @@ impl Func {
                 }
                 Op::Conv(c, x) => {
                     let from = self.t(x);
-                    if from == t && c != Conv::Bits || c == Conv::Bits && from == t {
+                    if from == t && c != Conv::SameBits || c == Conv::SameBits && from == t {
                         return Some(x);
                     }
                     if let Some(n) = self.as_int(x) {
                         return Some(self.int(t, conv(c, n, from, t)));
                     }
-                    // Even when nobody knows what is in it, the bits that are added are known.
                     if self.op(x) == Op::Undef {
-                        return Some(if matches!(c, Conv::Zero | Conv::Sign) { self.int(t, 0) } else { self.add(Op::Undef, t) });
+                        let added_bits_are_known = matches!(c, Conv::ZeroExtend | Conv::SignExtend);
+                        return Some(if added_bits_are_known { self.int(t, 0) } else { self.add(Op::Undef, t) });
                     }
                     match (c, self.op(x)) {
-                        (Conv::Zero, Op::Conv(Conv::Zero, y)) | (Conv::Sign, Op::Conv(Conv::Sign, y)) | (Conv::Cut, Op::Conv(Conv::Cut, y)) => *op = Op::Conv(c, y),
-                        (Conv::Sign, Op::Conv(Conv::Zero, y)) => *op = Op::Conv(Conv::Zero, y),
-                        (Conv::Cut, Op::Conv(d @ (Conv::Zero | Conv::Sign), y)) => {
+                        (Conv::ZeroExtend, Op::Conv(Conv::ZeroExtend, y)) | (Conv::SignExtend, Op::Conv(Conv::SignExtend, y)) | (Conv::Cut, Op::Conv(Conv::Cut, y)) => *op = Op::Conv(c, y),
+                        (Conv::SignExtend, Op::Conv(Conv::ZeroExtend, y)) => *op = Op::Conv(Conv::ZeroExtend, y),
+                        (Conv::Cut, Op::Conv(d @ (Conv::ZeroExtend | Conv::SignExtend), y)) => {
                             let s = self.t(y);
                             if s == t {
                                 return Some(y);
                             }
                             *op = Op::Conv(if s.size() < t.size() { d } else { Conv::Cut }, y);
                         }
-                        (Conv::Bits, Op::Conv(Conv::Bits, y)) => *op = Op::Conv(Conv::Bits, y),
-                        (Conv::Cut, Op::Bin(Bin::Or, ..)) => *op = Op::Conv(c, self.only(x, cut(-1, t))?),
+                        (Conv::SameBits, Op::Conv(Conv::SameBits, y)) => *op = Op::Conv(Conv::SameBits, y),
+                        (Conv::Cut, Op::Bin(Bin::Or, ..)) => *op = Op::Conv(c, self.part_of_or_with_all_of(x, cut(-1, t))?),
                         _ => return None,
                     }
                 }
@@ -356,7 +346,7 @@ impl Func {
                         _ => {}
                     }
                     if matches!(c, Cc::Eq | Cc::Ne) {
-                        match self.under(x) {
+                        match self.made_reversibly_from(x) {
                             Some((y, f)) => {
                                 match f(n) {
                                     Some(m) => {
@@ -384,11 +374,11 @@ impl Func {
                             }
                         }
                     }
-                    // Addresses of what exists are never zero.
-                    if n == 0 && matches!(self.op(x), Op::Global(..) | Op::Slot(..)) && matches!(c, Cc::Eq | Cc::Ne) {
+                    let is_never_0 = matches!(self.op(x), Op::Global(..) | Op::Slot(..));
+                    if n == 0 && is_never_0 && matches!(c, Cc::Eq | Cc::Ne) {
                         return Some(self.int(T::I8, (c == Cc::Ne) as i64));
                     }
-                    if self.is_truth(x) && (n == 0 || n == 1) && matches!(c, Cc::Eq | Cc::Ne) {
+                    if self.is_0_or_1(x) && (n == 0 || n == 1) && matches!(c, Cc::Eq | Cc::Ne) {
                         if (c == Cc::Ne) == (n == 0) && at == T::I8 {
                             return Some(x);
                         }
@@ -399,14 +389,14 @@ impl Func {
                             }
                         }
                     }
-                    if self.is_truth(x) && !matches!(c, Cc::Eq | Cc::Ne) || self.is_truth(x) && n != 0 && n != 1 {
+                    if self.is_0_or_1(x) && !matches!(c, Cc::Eq | Cc::Ne) || self.is_0_or_1(x) && n != 0 && n != 1 {
                         match (compare(c, 0, n, at), compare(c, 1, n, at)) {
                             (true, true) => return Some(self.int(T::I8, 1)),
                             (false, false) => return Some(self.int(T::I8, 0)),
                             _ => {}
                         }
                     }
-                    if let Some((p, q, signed)) = self.three(x) {
+                    if let Some((p, q, signed)) = self.as_minus_1_0_or_1_for_order_of(x) {
                         let c = match (compare(c, -1, n, at), compare(c, 0, n, at), compare(c, 1, n, at)) {
                             (true, true, true) => return Some(self.int(T::I8, 1)),
                             (false, false, false) => return Some(self.int(T::I8, 0)),
@@ -427,7 +417,7 @@ impl Func {
                                     (true, true) => return Some(self.int(T::I8, 1)),
                                     (false, false) => return Some(self.int(T::I8, 0)),
                                     (yes, _) => {
-                                        if yes && self.t(k) == T::I8 && self.is_truth(k) {
+                                        if yes && self.t(k) == T::I8 && self.is_0_or_1(k) {
                                             return Some(k);
                                         }
                                         let z = self.int(self.t(k), 0);
@@ -438,7 +428,7 @@ impl Func {
                             }
                             return None;
                         }
-                        Op::Conv(Conv::Zero, w) if n >= 0 => {
+                        Op::Conv(Conv::ZeroExtend, w) if n >= 0 => {
                             let s = self.t(w);
                             if n as u64 <= cut(-1, s) {
                                 let m = self.int(s, n);
@@ -448,7 +438,7 @@ impl Func {
                             }
                             return Some(self.int(T::I8, matches!(c, Cc::Ne | Cc::LtS | Cc::LeS | Cc::LtU | Cc::LeU) as i64));
                         }
-                        Op::Conv(Conv::Sign, w) if sign(n, self.t(w)) == n => {
+                        Op::Conv(Conv::SignExtend, w) if sign(n, self.t(w)) == n => {
                             let m = self.int(self.t(w), n);
                             *op = Op::Cmp(c, w, m);
                             continue;
@@ -469,20 +459,20 @@ impl Func {
                     if let Some(n) = self.as_int(c) {
                         return Some(if n != 0 { x } else { y });
                     }
-                    // Nobody looks at it where it's undefined.
-                    if self.op(x) == Op::Undef {
+                    let nobody_looks_at_it = |v: V| self.op(v) == Op::Undef;
+                    if nobody_looks_at_it(x) {
                         return Some(y);
                     }
-                    if self.op(y) == Op::Undef {
+                    if nobody_looks_at_it(y) {
                         return Some(x);
                     }
-                    if t == T::I8 && self.t(c) == t && self.is_truth(c) {
+                    if t == T::I8 && self.t(c) == t && self.is_0_or_1(c) {
                         match (self.as_int(x), self.as_int(y)) {
-                            (Some(1), None) if self.is_truth(y) => {
+                            (Some(1), None) if self.is_0_or_1(y) => {
                                 *op = Op::Bin(Bin::Or, c, y);
                                 continue;
                             }
-                            (None, Some(0)) if self.is_truth(x) => {
+                            (None, Some(0)) if self.is_0_or_1(x) => {
                                 *op = Op::Bin(Bin::And, c, x);
                                 continue;
                             }
@@ -497,10 +487,10 @@ impl Func {
                     }
                     return None;
                 }
-                Op::Over(b, s, x, y, _) => {
+                Op::CheckedBin(b, s, x, y, _) => {
                     match (self.as_int(x), self.as_int(y)) {
                         (Some(p), Some(q)) => {
-                            let r = exact(b, s, p, q, t)?;
+                            let r = result_if_it_fits(b, s, p, q, t)?;
                             return Some(self.int(t, r));
                         }
                         (_, Some(0)) if b != Bin::Mul => return Some(x),
@@ -510,16 +500,16 @@ impl Func {
                         (Some(1), _) if b == Bin::Mul => return Some(y),
                         (Some(0), _) if b == Bin::Mul => return Some(x),
                         (Some(_), None) if b != Bin::Sub => {
-                            let Op::Over(b, s, x, y, at) = *op else { unreachable!() };
-                            *op = Op::Over(b, s, y, x, at);
+                            let Op::CheckedBin(b, s, x, y, at) = *op else { unreachable!() };
+                            *op = Op::CheckedBin(b, s, y, x, at);
                             return None;
                         }
                         _ => return None,
                     }
                 }
-                Op::Spills(b, s, x, y) => {
+                Op::Overflows(b, s, x, y) => {
                     if let (Some(p), Some(q)) = (self.as_int(x), self.as_int(y)) {
-                        let r = exact(b, s, p, q, self.t(x)).is_none();
+                        let r = result_if_it_fits(b, s, p, q, self.t(x)).is_none();
                         return Some(self.int(T::I8, r as i64));
                     }
                     if !s && b == Bin::Sub {
@@ -528,11 +518,11 @@ impl Func {
                     }
                     return None;
                 }
-                Op::Check(c, ..) if self.as_int(c) == Some(0) => {
+                Op::StopIf(c, ..) if self.as_int(c) == Some(0) => {
                     *op = Op::Gone;
                     return None;
                 }
-                Op::Bound(x, y, _) => {
+                Op::StopUnlessLess(x, y, _) => {
                     if let (Some(p), Some(q)) = (self.as_int(x), self.as_int(y)) {
                         if (p as u64) < q as u64 {
                             *op = Op::Gone;
@@ -562,16 +552,16 @@ impl Func {
                     }
                     return None;
                 }
-                Op::Copy(p, q, n) if n == 0 || p == q => {
+                Op::CopyApartOrSame(p, q, n) if n == 0 || p == q => {
                     *op = Op::Gone;
                     return None;
                 }
-                Op::Move(p, q, n) => {
+                Op::CopyOverlapping(p, q, n) => {
                     if let Some(n) = self.as_int(n) {
                         if n == 0 {
                             *op = Op::Gone;
                         } else if matches!((self.op(p), self.op(q)), (Op::Slot(a, _), Op::Slot(b, _)) if a != b) && n < 1 << 31 {
-                            *op = Op::Copy(p, q, n as u32);
+                            *op = Op::CopyApartOrSame(p, q, n as u32);
                         }
                     }
                     return None;

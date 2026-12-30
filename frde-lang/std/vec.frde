@@ -1,18 +1,16 @@
 use crate::{alloc::{self, Layout}, ptr::{self, NonNull}, mem, fmt, ops::*, slice::{self, SliceIndex}, cmp::Ordering, hash::{Hash, Hasher}, marker::PhantomData, borrow::Cow};
-/// A list that grows. Only the first `len` values are there.
 #[lang = "vec"]
-/// `count` says that it counts what is in memory, so it can't be more than fits there.
+// WHY: `count` says that it counts what is in memory, so it can't be more than fits there.
 pub struct Vec<T> { p: NonNull<T>, #[count] cap: usize, #[count] len: usize, of: PhantomData<T> }
 unsafe impl<T: Send> Send for Vec<T> {}
 unsafe impl<T: Sync> Sync for Vec<T> {}
 
-/// Room for `new` values instead of `old`, with what was there still there.
-unsafe fn resize(p: *mut u8, size: usize, align: usize, old: usize, new: usize) -> *mut u8 {
+unsafe fn with_room_for(p: *mut u8, size: usize, align: usize, old: usize, new: usize) -> *mut u8 {
     let l = match size.checked_mul(new) { Some(s) if s <= isize::MAX as usize - 15 => Layout::from_size_align_unchecked(s, align), _ => alloc::no_room() };
-    // It fit when it was asked for.
+    // WHY: it fit when it was asked for.
     let had = Layout::from_size_align_unchecked(size.wrapping_mul(old), align);
     if l.size() == 0 { alloc::free(p, had); return align as *mut u8 }
-    if had.size() == 0 { return alloc::must(l) }
+    if had.size() == 0 { return alloc::alloc_or_stop(l) }
     let q = alloc::realloc(p, had, l.size());
     if q.is_null() { alloc::handle_alloc_error(l) }
     q
@@ -21,7 +19,7 @@ impl<T> Vec<T> {
     #[inline] pub const fn new() -> Vec<T> { Vec { p: NonNull::dangling(), cap: 0, len: 0, of: PhantomData } }
     #[inline] pub fn with_capacity(n: usize) -> Vec<T> { let mut v = Vec::new(); if n > 0 { v.set_room(n); } v }
     #[inline] pub unsafe fn from_raw_parts(p: *mut T, len: usize, cap: usize) -> Vec<T> { Vec { p: NonNull::new_unchecked(p), cap, len, of: PhantomData } }
-    fn set_room(&mut self, n: usize) { unsafe { self.p = NonNull::new_unchecked(resize(self.p.as_ptr() as *mut u8, mem::size_of::<T>(), mem::align_of::<T>(), self.cap, n) as *mut T); } self.cap = n; }
+    fn set_room(&mut self, n: usize) { unsafe { self.p = NonNull::new_unchecked(with_room_for(self.p.as_ptr() as *mut u8, mem::size_of::<T>(), mem::align_of::<T>(), self.cap, n) as *mut T); } self.cap = n; }
     #[cold]
     fn grow(&mut self, more: usize) {
         if mem::size_of::<T>() == 0 { self.cap = usize::MAX; return }
@@ -79,25 +77,24 @@ impl<T> Vec<T> {
     pub fn split_off(&mut self, i: usize) -> Vec<T> { let n = self.len; if i > n { panic!("`at` split index (is {i}) should be <= len (is {n})") } let mut v = Vec::with_capacity(n - i); unsafe { ptr::copy_nonoverlapping(self.as_ptr().add(i), v.p.as_ptr(), n - i); } v.len = n - i; self.len = i; v }
     pub fn extend_from_slice(&mut self, s: &[T]) where T: Clone {
         self.reserve(s.len());
-        if unsafe { crate::intrinsics::is_plain::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len = self.len.wrapping_add(s.len()); return }
-        // Counted at the end, because nothing runs after a `clone` that panics.
+        if unsafe { crate::intrinsics::is_cloned_by_copying::<T>() } { unsafe { ptr::copy_nonoverlapping(s.as_ptr(), self.p.as_ptr().add(self.len), s.len()); } self.len = self.len.wrapping_add(s.len()); return }
+        // WHY: counted at the end, because nothing runs after a `clone` that panics.
         let mut p = unsafe { self.p.as_ptr().add(self.len) };
         for v in s { unsafe { p.write(v.clone()); p = p.add(1); } }
         self.len = self.len.wrapping_add(s.len());
     }
     pub fn extend_from_within(&mut self, r: impl RangeBounds<usize>) where T: Clone { let r = slice::range(r, self.len); self.reserve(r.len()); for i in r { let v = self[i].clone(); self.push(v); } }
-    /// There has to be room for them.
     #[inline]
-    fn add_same(&mut self, v: T, n: usize) where T: Clone {
-        if unsafe { crate::intrinsics::is_plain::<T>() } {
-            unsafe { mem::fill_same(self.p.as_ptr().add(self.len), &v, n); }
+    unsafe fn add_same_in_room(&mut self, v: T, n: usize) where T: Clone {
+        if unsafe { crate::intrinsics::is_cloned_by_copying::<T>() } {
+            unsafe { mem::fill_with_copies(self.p.as_ptr().add(self.len), &v, n); }
             self.len += n;
         } else if n > 0 {
             for _ in 1..n { self.push(v.clone()); }
             self.push(v);
         }
     }
-    pub fn resize(&mut self, n: usize, v: T) where T: Clone { if n <= self.len { return self.truncate(n) } let more = n - self.len; self.reserve(more); self.add_same(v, more); }
+    pub fn resize(&mut self, n: usize, v: T) where T: Clone { if n <= self.len { return self.truncate(n) } let more = n - self.len; self.reserve(more); unsafe { self.add_same_in_room(v, more) } }
     pub fn resize_with(&mut self, n: usize, mut f: impl FnMut() -> T) { if n <= self.len { return self.truncate(n) } self.reserve(n - self.len); while self.len < n { self.push(f()); } }
     pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) { self.retain_mut(|v| f(v)) }
     pub fn retain_mut(&mut self, mut f: impl FnMut(&mut T) -> bool) {
@@ -122,9 +119,9 @@ impl<T> Vec<T> {
     pub fn drain(&mut self, r: impl RangeBounds<usize>) -> Drain<T> {
         let r = slice::range(r, self.len);
         let after = self.len - r.end;
-        // If the drain is forgotten, what it took is lost but never seen twice.
+        // WHY: if the drain is forgotten, what it took is lost but never seen twice.
         self.len = r.start;
-        Drain { at: r.start, end: r.end, stop: r.end, from: r.start, after, v: self }
+        Drain { at: r.start, end: r.end, rest_starts_at: r.end, from: r.start, after, v: self }
     }
     pub fn splice<I: IntoIterator<Item = T>>(&mut self, r: impl RangeBounds<usize>, with: I) -> IntoIter<T> {
         let r = slice::range(r, self.len);
@@ -158,13 +155,13 @@ unsafe impl<T> Drop for Vec<T> {
     }
 }
 pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> {
-    // Memory that is new from the system is empty already.
-    if unsafe { crate::intrinsics::is_plain::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
+    // WHY: memory that is new from the system is empty already.
+    if unsafe { crate::intrinsics::is_cloned_by_copying::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
         if let Ok(l) = Layout::array::<T>(n) {
             unsafe { let p = alloc::alloc_zeroed(l); if p.is_null() { alloc::handle_alloc_error(l) } return Vec::from_raw_parts(p as *mut T, n, n); }
         }
     }
-    let mut out = Vec::with_capacity(n); out.add_same(v, n); out }
+    let mut out = Vec::with_capacity(n); unsafe { out.add_same_in_room(v, n) } out }
 #[inline]
 pub fn from_array<T, const N: usize>(v: [T; N]) -> Vec<T> { let v = mem::ManuallyDrop::new(v); let mut out = Vec::with_capacity(N); unsafe { ptr::copy_nonoverlapping(&*v as *const [T; N] as *const T, out.p.as_ptr(), N); } out.len = N; out }
 impl<T> Deref for Vec<T> { type Target = [T]; #[inline] fn deref(&self) -> &[T] { self.as_slice() } }
@@ -200,7 +197,7 @@ impl<T> From<crate::collections::VecDeque<T>> for Vec<T> { fn from(d: crate::col
 impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) { 
     let mut i = i.into_iter();
     self.reserve(i.size_hint().0);
-    // Counted here, so that it doesn't go through memory each time.
+    // WHY: counted here, so that it doesn't go through memory each time.
     let (mut p, mut n, mut cap) = (self.p.as_ptr(), self.len, self.cap);
     while let Some(v) = i.next() {
         if n == cap { self.len = n; self.grow(1); p = self.p.as_ptr(); cap = self.cap; }
@@ -216,8 +213,9 @@ pub struct IntoIter<T> { v: Vec<T>, #[count] at: usize }
 impl<T> IntoIter<T> { pub fn as_slice(&self) -> &[T] { unsafe { slice::from_raw_parts(self.v.as_ptr().add(self.at), self.v.len - self.at) } } }
 impl<T> Iterator for IntoIter<T> {
     type Item = T;
-    // `at` never passes `len`, and what's before `at` was given away.
-    #[inline] fn next(&mut self) -> Option<T> { let i = self.at; if i == self.v.len { return None } unsafe { self.at = crate::intrinsics::add_wrap(i, 1); Some(self.v.p.as_ptr().add(i).read()) } }
+    // SAFETY: `at` never passes `len`, and what's before `at` was given away.
+    #[inline]
+    fn next(&mut self) -> Option<T> { let i = self.at; if i == self.v.len { return None } unsafe { self.at = crate::intrinsics::add_wrap(i, 1); Some(self.v.p.as_ptr().add(i).read()) } }
     #[inline] fn size_hint(&self) -> (usize, Option<usize>) { let n = self.v.len - self.at; (n, Some(n)) }
     #[inline] fn nth(&mut self, n: usize) -> Option<T> { if !mem::needs_drop::<T>() { self.at += n.min(self.v.len - self.at); } else { for _ in 0..n { self.next()?; } } self.next() }
 }
@@ -232,16 +230,15 @@ impl<T> IntoIterator for &Vec<T> { type Item = &T; type IntoIter = slice::Iter<T
 impl<T> IntoIterator for &mut Vec<T> { type Item = &mut T; type IntoIter = slice::IterMut<T>; #[inline] fn into_iter(self) -> slice::IterMut<T> { self.iter_mut() } }
 impl<T> IntoIterator for Box<[T]> { type Item = T; type IntoIter = IntoIter<T>; #[inline] fn into_iter(self) -> IntoIter<T> { self.into_vec().into_iter() } }
 
-pub struct Drain<T> { v: &mut Vec<T>, #[count] at: usize, #[count] end: usize, #[count] stop: usize, #[count] from: usize, #[count] after: usize }
+pub struct Drain<T> { v: &mut Vec<T>, #[count] at: usize, #[count] end: usize, #[count] rest_starts_at: usize, #[count] from: usize, #[count] after: usize }
 impl<T> Iterator for Drain<T> { type Item = T; #[inline] fn next(&mut self) -> Option<T> { if self.at == self.end { return None } self.at += 1; Some(unsafe { self.v.p.as_ptr().add(self.at - 1).read() }) } fn size_hint(&self) -> (usize, Option<usize>) { (self.end - self.at, Some(self.end - self.at)) } }
 impl<T> DoubleEndedIterator for Drain<T> { #[inline] fn next_back(&mut self) -> Option<T> { if self.at == self.end { return None } self.end -= 1; Some(unsafe { self.v.p.as_ptr().add(self.end).read() }) } }
 impl<T> ExactSizeIterator for Drain<T> {}
 impl<T> Drop for Drain<T> {
     fn drop(&mut self) {
         let (end, p) = (self.end, self.v.p.as_ptr());
-        // The end moves when values are taken from the back, but what comes after starts where it always did.
         while self.at < end { let i = self.at; self.at += 1; unsafe { p.add(i).drop_in_place() } }
-        unsafe { ptr::copy(p.add(self.stop) as *const T, p.add(self.from), self.after); }
+        unsafe { ptr::copy(p.add(self.rest_starts_at) as *const T, p.add(self.from), self.after); }
         self.v.len = self.from + self.after;
     }
 }

@@ -32,7 +32,6 @@ impl<T> Clone for Discriminant<T> { fn clone(&self) -> Self { *self } }
 impl<T> Copy for Discriminant<T> {}
 impl<T> crate::hash::Hash for Discriminant<T> { fn hash<H: crate::hash::Hasher>(&self, h: &mut H) { self.0.hash(h) } }
 
-/// Holds a value, but never drops it.
 #[lang = "manually_drop"]
 #[derive(Clone, Copy)]
 pub struct ManuallyDrop<T> { v: T }
@@ -49,7 +48,6 @@ impl<T> ManuallyDrop<T> {
 impl<T> crate::ops::Deref for ManuallyDrop<T> { type Target = T; #[inline] fn deref(&self) -> &T { &self.v } }
 impl<T> crate::ops::DerefMut for ManuallyDrop<T> { #[inline] fn deref_mut(&mut self) -> &mut T { &mut self.v } }
 
-/// Room for a value that may not be there yet.
 pub union MaybeUninit<T> { none: (), v: ManuallyDrop<T> }
 impl<T> MaybeUninit<T> {
     #[inline]
@@ -67,8 +65,7 @@ impl<T> MaybeUninit<T> {
     #[inline]
     pub fn write(&mut self, v: T) -> &mut T { unsafe { i::write(self.as_mut_ptr(), v); &mut *self.as_mut_ptr() } }
 }
-/// The same value `n` times, which can be copied as it is.
-pub(crate) unsafe fn fill_same<T>(p: *mut T, v: &T, n: usize) {
+pub(crate) unsafe fn fill_with_copies<T>(p: *mut T, v: &T, n: usize) {
     let b = v as *const T as *const u8;
     let size = size_of::<T>();
     if n == 0 || size == 0 { return }
@@ -78,25 +75,24 @@ pub(crate) unsafe fn fill_same<T>(p: *mut T, v: &T, n: usize) {
     if same { return i::fill_bytes(p, *b, n) }
     let mut done = 1;
     if size <= 8 && 8 % size == 0 && n * size >= 64 {
-        // Such as a colour: sixteen bytes at a time to begin with, and the last ones over some that are there already.
-        let mut w = 0u64;
+        let mut repeated = 0u64;
         let mut k = 0;
-        while k < 8 { i::copy_apart(b, (&mut w as *mut u64 as *mut u8).add(k), size); k += size; }
+        while k < 8 { i::copy_apart(b, (&mut repeated as *mut u64 as *mut u8).add(k), size); k += size; }
         let (to, all) = (p as *mut u8, (n * size).min(256));
         let mut o = 0;
-        while o < all - 16 { i::write(to.add(o) as *mut [u64; 2], [w, w]); o += 16; }
-        i::write(to.add(all - 16) as *mut [u64; 2], [w, w]);
+        while o < all - 16 { i::write(to.add(o) as *mut [u64; 2], [repeated, repeated]); o += 16; }
+        let last_over_some_that_are_there = to.add(all - 16) as *mut [u64; 2];
+        i::write(last_over_some_that_are_there, [repeated, repeated]);
         done = all / size;
     } else {
         if n < 8 { let mut k = 0; while k < n { i::copy_apart(v as *const T, p.add(k), 1); k += 1; } return }
         i::copy_apart(v as *const T, p, 1);
     }
-    // What is there already is copied to what comes after it, twice as much each time.
     let most = (4096 / size).max(1);
     while done < n {
-        let more = done.min(n - done).min(most);
-        i::copy_apart(p as *const T, p.add(done), more);
-        done += more;
+        let as_many_again = done.min(n - done).min(most);
+        i::copy_apart(p as *const T, p.add(done), as_many_again);
+        done += as_many_again;
     }
 }
 pub(crate) unsafe fn is_zero<T>(v: &T) -> bool { let b = v as *const T as *const u8; let mut k = 0; while k < size_of::<T>() { if *b.add(k) != 0 { return false } k += 1; } true }

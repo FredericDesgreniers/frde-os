@@ -198,7 +198,7 @@ fn make(t: Ty) -> Layout {
             let l = layout(e);
             let Kind::Const(n) = *n else { panic!("the length of `{t}` got lost") };
             let size = l.size.checked_mul(n as u64).filter(|s| *s < 1 << 47).unwrap_or_else(|| {
-                give_up(Span(0), format!("`{}..` is too large", t.to_string().chars().take(100).collect::<String>()))
+                stop_with_error(Span(0), format!("`{}..` is too large", t.to_string().chars().take(100).collect::<String>()))
             });
             let shape = match (n, l.shape) {
                 (0, _) | (_, Shape_::Nothing) => Shape_::Nothing,

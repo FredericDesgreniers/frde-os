@@ -1,4 +1,3 @@
-//! Blends one picture over another, a few hundred times: rows of 32-bit pixels, which lanes are made for.
 fn blend(to: &mut [u32], from: &[u32], alpha: u32) {
     for (t, f) in to.iter_mut().zip(from) {
         let rb = ((*f & 0xff00ff) * alpha + (*t & 0xff00ff) * (256 - alpha)) >> 8 & 0xff00ff;

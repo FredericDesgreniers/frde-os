@@ -1,23 +1,23 @@
-//! Changes the shape of the code: goes past tests that come out the same every time on some way,
-//! tests loops at their end instead of their start, and does once what a loop would do each time.
 use crate::*;
 
-/// Blocks that are there twice now, and what each value of the first is in the second.
+struct Twin {
+    first: B,
+    second: B,
+    in_second: Map<V, V>,
+}
 #[derive(Default)]
 struct Twins {
-    all: Vec<(B, B, Map<V, V>)>,
+    all: Vec<Twin>,
 }
 fn can_copy(f: &Func, b: B, most: usize) -> bool {
     let x = &f.blocks[b as usize];
-    x.all.len() <= most && x.all.iter().all(|i| !matches!(f.op(*i), Op::Call(_) | Op::Special(..) | Op::Second(_)))
+    x.all.len() <= most && x.all.iter().all(|i| !matches!(f.op(*i), Op::Call(_) | Op::Special(..) | Op::SecondResult(_)))
 }
 impl Twins {
-    /// The same block once more. Given what goes in, it doesn't have to ask for it.
     fn copy(&mut self, f: &mut Func, n: B, args: Option<&[V]>) -> B {
         self.copy_after(f, n, args, Map::default())
     }
-    /// The same, after others that were copied: `map` says what their values are now.
-    fn copy_after(&mut self, f: &mut Func, n: B, args: Option<&[V]>, mut map: Map<V, V>) -> B {
+    fn copy_after(&mut self, f: &mut Func, n: B, args: Option<&[V]>, mut in_second: Map<V, V>) -> B {
         let old = f.blocks[n as usize].clone();
         let mut x = Block { params: vec![], all: Vec::with_capacity(old.all.len()), end: old.end, cold: old.cold };
         for (i, p) in old.params.iter().enumerate() {
@@ -29,12 +29,12 @@ impl Twins {
                     v
                 }
             };
-            map.insert(*p, v);
+            in_second.insert(*p, v);
         }
         for i in &old.all {
             let Ins { mut op, t, of } = f.all[*i as usize];
-            each_use(&mut op, &mut [], &mut [], &mut |v| *v = *map.get(v).unwrap_or(v));
-            let v = f.simple(&mut op, t);
+            each_use(&mut op, &mut [], &mut [], &mut |v| *v = *in_second.get(v).unwrap_or(v));
+            let v = f.known_or_made_simpler(&mut op, t);
             if op == Op::Gone {
                 continue;
             }
@@ -44,21 +44,19 @@ impl Twins {
                 x.all.push(v);
                 v
             });
-            map.insert(*i, v);
+            in_second.insert(*i, v);
         }
-        x.end.change(&mut |v| *v = *map.get(v).unwrap_or(v));
+        x.end.change(&mut |v| *v = *in_second.get(v).unwrap_or(v));
         f.blocks.push(x);
         let b = f.blocks.len() as B - 1;
-        self.all.push((n, b, map));
+        self.all.push(Twin { first: n, second: b, in_second });
         b
     }
-    /// What comes after both doesn't know which of the two it was. So the values go through the
-    /// stack, and `promote` finds out where they meet.
-    fn mend(self, f: &mut Func) {
+    fn send_values_through_the_stack(self, f: &mut Func) {
         let mut home = vec![NONE; f.all.len()];
-        for (n, ..) in &self.all {
-            let x = &f.blocks[*n as usize];
-            x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *n);
+        for Twin { first, .. } in &self.all {
+            let x = &f.blocks[*first as usize];
+            x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *first);
         }
         let mut todo: Vec<V> = vec![];
         let mut touched = vec![false; f.blocks.len()];
@@ -79,12 +77,12 @@ impl Twins {
             }
             let t = f.t(v);
             slots.insert(v, f.slot(t.size(), t.size()));
-            // What goes into a copy may be from one that is there twice as well.
-            for (_, b, map) in self.all.iter().filter(|x| x.0 == home[v as usize]) {
-                let w = map[&v];
-                if home.get(w as usize).is_some_and(|h| *h != NONE) {
-                    touched[*b as usize] = true;
-                    todo.push(w);
+            for Twin { second, in_second, .. } in self.all.iter().filter(|x| x.first == home[v as usize]) {
+                let given = in_second[&v];
+                let is_from_a_block_that_has_a_twin = home.get(given as usize).is_some_and(|h| *h != NONE);
+                if is_from_a_block_that_has_a_twin {
+                    touched[*second as usize] = true;
+                    todo.push(given);
                 }
             }
         }
@@ -92,8 +90,8 @@ impl Twins {
             return;
         }
         let mut done: Set<B> = Set::default();
-        for (n, b, map) in &self.all {
-            let x = &f.blocks[*n as usize];
+        for Twin { first, second, in_second } in &self.all {
+            let x = &f.blocks[*first as usize];
             let mine: Vec<(V, u32)> = x.params.iter().chain(&x.all).filter_map(|v| slots.get(v).map(|s| (*v, *s))).collect();
             let keep = |f: &mut Func, b: B, get: &dyn Fn(V) -> V| {
                 for (v, s) in &mine {
@@ -103,10 +101,10 @@ impl Twins {
                     f.blocks[b as usize].all.push(i);
                 }
             };
-            if done.insert(*n) {
-                keep(f, *n, &|v| v);
+            if done.insert(*first) {
+                keep(f, *first, &|v| v);
             }
-            keep(f, *b, &|v| map[&v]);
+            keep(f, *second, &|v| in_second[&v]);
         }
         for b in 0..f.blocks.len() as B {
             if !touched[b as usize] {
@@ -144,25 +142,22 @@ impl Twins {
     }
 }
 
-/// Where the outcome of a test is known from the way that leads to it, the test is left out there.
-pub fn thread(f: &mut Func) -> bool {
-    let order = f.order();
+pub fn thread_jumps(f: &mut Func) -> bool {
+    let order = f.reachable_in_order();
     let mut at = vec![NONE; f.blocks.len()];
     order.iter().enumerate().for_each(|(i, b)| at[*b as usize] = i as u32);
-    // Going into the middle of a loop would make it something else than a loop.
-    let mut head = vec![false; f.blocks.len()];
+    let mut head_of_loop = vec![false; f.blocks.len()];
     for b in &order {
         for t in f.blocks[*b as usize].end.targets() {
-            head[t.b as usize] |= at[t.b as usize] <= at[*b as usize];
+            head_of_loop[t.b as usize] |= at[t.b as usize] <= at[*b as usize];
         }
     }
-    // The only way to a block, if there is just one.
-    let mut from = vec![NONE; f.blocks.len()];
-    let mut ways = vec![0; f.blocks.len()];
+    let mut last_way_in = vec![NONE; f.blocks.len()];
+    let mut ways_in = vec![0; f.blocks.len()];
     for b in &order {
         for t in f.blocks[*b as usize].end.targets() {
-            from[t.b as usize] = *b;
-            ways[t.b as usize] += 1;
+            last_way_in[t.b as usize] = *b;
+            ways_in[t.b as usize] += 1;
         }
     }
     let mut twins = Twins::default();
@@ -175,31 +170,31 @@ pub fn thread(f: &mut Func) -> bool {
         for k in 0..count {
             let t = f.blocks[*b as usize].end.targets().nth(k).unwrap();
             let n = t.b;
-            if n == *b || head[n as usize] || twins.all.len() >= most {
+            // WHY: a way into a loop that goes past its head would make it something else than a loop.
+            if n == *b || head_of_loop[n as usize] || twins.all.len() >= most {
                 continue;
             }
             let (End::If(c, ..) | End::Switch(c, ..)) = f.blocks[n as usize].end else { continue };
-            // The same test may have been done on the way here.
-            let mut tested = None;
+            let mut tested_on_the_way_here = None;
             let (mut a, mut to) = (*b, n);
             for up in 0..8 {
                 match &f.blocks[a as usize].end {
                     End::If(d, x, y) if *d == c && x.b != y.b => {
-                        tested = Some((x.b == to) as i64);
+                        tested_on_the_way_here = Some((x.b == to) as i64);
                         break;
                     }
                     _ => {}
                 }
-                if ways.get(a as usize) != Some(&1) || up == 7 {
+                if ways_in.get(a as usize) != Some(&1) || up == 7 {
                     break;
                 }
-                (to, a) = (a, from[a as usize]);
+                (to, a) = (a, last_way_in[a as usize]);
             }
             let args = t.args.clone();
-            if tested.is_none() && !args.iter().any(|v| f.op(*v).floats()) || !can_copy(f, n, 8) || f.op(c).floats() {
+            if tested_on_the_way_here.is_none() && !args.iter().any(|v| f.op(*v).has_no_block()) || !can_copy(f, n, 8) || f.op(c).has_no_block() {
                 continue;
             }
-            let Some(r) = tested.or_else(|| known(f, n, c, &args, 6)) else { continue };
+            let Some(r) = tested_on_the_way_here.or_else(|| known_if_given(&args, f, n, c, 6)) else { continue };
             let m = twins.copy(f, n, Some(&args));
             let to = match &f.blocks[m as usize].end {
                 End::If(_, x, y) => if r != 0 { x } else { y },
@@ -213,22 +208,21 @@ pub fn thread(f: &mut Func) -> bool {
     if twins.all.is_empty() {
         return false;
     }
-    twins.mend(f);
+    twins.send_values_through_the_stack(f);
     true
 }
-/// What a value in a block is, given what goes into the block.
-fn known(f: &mut Func, b: B, v: V, args: &[V], deep: u32) -> Option<i64> {
+fn known_if_given(args: &[V], f: &mut Func, b: B, v: V, deep: u32) -> Option<i64> {
     let get = |f: &mut Func, v: V| -> Option<V> {
-        if f.op(v).floats() {
+        if f.op(v).has_no_block() {
             return Some(v);
         }
         if let Some(i) = f.blocks[b as usize].params.iter().position(|p| *p == v) {
-            return Some(args[i]).filter(|v| f.op(*v).floats());
+            return Some(args[i]).filter(|v| f.op(*v).has_no_block());
         }
         if deep == 0 || !f.blocks[b as usize].all.contains(&v) {
             return None;
         }
-        let n = known(f, b, v, args, deep - 1)?;
+        let n = known_if_given(args, f, b, v, deep - 1)?;
         Some(f.int(f.t(v), n))
     };
     let Ins { mut op, t, .. } = f.all[v as usize];
@@ -244,13 +238,12 @@ fn known(f: &mut Func, b: B, v: V, args: &[V], deep: u32) -> Option<i64> {
         }
         _ => return None,
     }
-    let v = f.simple(&mut op, t)?;
+    let v = f.known_or_made_simpler(&mut op, t)?;
     f.as_int(v)
 }
-/// A loop that starts with a test does the test once before, and then at its end.
-pub fn turn(f: &mut Func) -> bool {
-    let over = Over::new(f);
-    let mut all = loops(f, &over);
+pub fn test_at_their_end(f: &mut Func) -> bool {
+    let over = Dominators::new(f);
+    let mut all = loops_inner_first(f, &over);
     let mut twins = Twins::default();
     for i in 0..all.len() {
         let (inner, rest) = all.split_at_mut(i + 1);
@@ -258,7 +251,7 @@ pub fn turn(f: &mut Func) -> bool {
         let h = l.head;
         let within = |b: B| l.inside.get(b as usize).copied().unwrap_or(false);
         let End::If(_, x, y) = &f.blocks[h as usize].end else { continue };
-        if h == 0 || within(x.b) == within(y.b) || l.ends.contains(&h) || !can_copy(f, h, 12) || f.blocks[h as usize].cold {
+        if h == 0 || within(x.b) == within(y.b) || l.leading_back.contains(&h) || !can_copy(f, h, 12) || f.blocks[h as usize].cold {
             continue;
         }
         let from: Vec<B> = (0..f.blocks.len() as B).filter(|b| !within(*b) && f.blocks[*b as usize].end.targets().any(|t| t.b == h)).collect();
@@ -276,17 +269,14 @@ pub fn turn(f: &mut Func) -> bool {
     if twins.all.is_empty() {
         return false;
     }
-    twins.mend(f);
+    twins.send_values_through_the_stack(f);
     true
 }
 
-/// A short loop that goes around a few times, always as often, becomes that many copies one after the other.
-/// Then it's known which part of an array each of them is about.
-pub fn unroll(f: &mut Func) -> bool {
-    // Only those that can be reached: what a loop was before it was turned may still be there.
-    let mut before = vec![vec![]; f.blocks.len()];
-    for b in f.order() {
-        f.blocks[b as usize].end.targets().for_each(|t| before[t.b as usize].push(b));
+pub fn unroll_single_blocks(f: &mut Func) -> bool {
+    let mut before_that_can_be_reached = vec![vec![]; f.blocks.len()];
+    for b in f.reachable_in_order() {
+        f.blocks[b as usize].end.targets().for_each(|t| before_that_can_be_reached[t.b as usize].push(b));
     }
     let mut twins = Twins::default();
     for h in 1..f.blocks.len() as B {
@@ -297,12 +287,11 @@ pub fn unroll(f: &mut Func) -> bool {
         }
         let stays = a.b == h;
         let (back, out) = if stays { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) };
-        let from: Vec<B> = before[h as usize].iter().copied().filter(|b| *b != h).collect();
+        let from: Vec<B> = before_that_can_be_reached[h as usize].iter().copied().filter(|b| *b != h).collect();
         let [from] = from[..] else { continue };
         let first: Vec<To> = f.blocks[from as usize].end.targets().filter(|t| t.b == h).cloned().collect();
-        // One that comes right after another one has to wait for the next time.
-        let ([first], false) = (&first[..], twins.all.iter().any(|x| x.0 == from)) else { continue };
-        // The test has to be about a number that is counted on from one that is known.
+        let comes_right_after_one_that_was_unrolled = twins.all.iter().any(|x| x.first == from);
+        let ([first], false) = (&first[..], comes_right_after_one_that_was_unrolled) else { continue };
         let Op::Cmp(cc, i, n) = f.op(*c) else { continue };
         let Some(n) = f.as_int(n) else { continue };
         let (p, ahead) = match f.op(i) {
@@ -328,8 +317,8 @@ pub fn unroll(f: &mut Func) -> bool {
         let mut last = NONE;
         for _ in 0..times {
             let b = twins.copy(f, h, Some(&args));
-            let map = &twins.all.last().unwrap().2;
-            let to = |v: &V| *map.get(v).unwrap_or(v);
+            let in_second = &twins.all.last().unwrap().in_second;
+            let to = |v: &V| *in_second.get(v).unwrap_or(v);
             args = back.args.iter().map(to).collect();
             f.blocks[b as usize].end = End::Goto(To { b: out.b, args: out.args.iter().map(to).collect() });
             if last == NONE {
@@ -343,12 +332,11 @@ pub fn unroll(f: &mut Func) -> bool {
     if twins.all.is_empty() {
         return false;
     }
-    twins.mend(f);
+    twins.send_values_through_the_stack(f);
     true
 }
 
-/// How often a loop goes around, if a test in one of these blocks leaves it after a few times, always as many.
-fn times(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[B], first: &[V], back: &[V]) -> Option<usize> {
+fn times_if_always_as_many(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[B], first: &[V], back: &[V]) -> Option<usize> {
     tests.iter().find_map(|b| {
         let End::If(c, x, y) = &f.blocks[*b as usize].end else { return None };
         let stays = within(x.b);
@@ -360,49 +348,46 @@ fn times(f: &Func, h: B, within: &dyn Fn(B) -> bool, tests: &[B], first: &[V], b
         };
         let params = &f.blocks[h as usize].params;
         let k = params.iter().position(|q| *q == p)?;
-        // One may only be what another was the time before, so all that are known go along.
-        let mut now: Vec<Option<i64>> = first.iter().map(|v| f.as_int(*v)).collect();
-        let next = |now: &[Option<i64>], v: V| {
+        let mut params_now: Vec<Option<i64>> = first.iter().map(|v| f.as_int(*v)).collect();
+        let next = |params_now: &[Option<i64>], v: V| {
             let (p, by) = match f.op(v) {
                 Op::Int(n) => return Some(n),
-                Op::Bin(Bin::Add, q, s) | Op::Over(Bin::Add, _, q, s, _) => (q, f.as_int(s)?),
+                Op::Bin(Bin::Add, q, s) | Op::CheckedBin(Bin::Add, _, q, s, _) => (q, f.as_int(s)?),
                 _ => (v, 0),
             };
-            now[params.iter().position(|q| *q == p)?].map(|n| sign(n.wrapping_add(by), f.t(v)))
+            params_now[params.iter().position(|q| *q == p)?].map(|n| sign(n.wrapping_add(by), f.t(v)))
         };
         for i in 1..17 {
-            if compare(cc, sign(now[k]?.wrapping_add(ahead), f.t(p)), n, f.t(p)) != stays {
+            if compare(cc, sign(params_now[k]?.wrapping_add(ahead), f.t(p)), n, f.t(p)) != stays {
                 return Some(i);
             }
-            now = back.iter().map(|v| next(&now, *v)).collect();
+            params_now = back.iter().map(|v| next(&params_now, *v)).collect();
         }
         None
     })
 }
-/// The same as `unroll`, for a loop with ways to go in it, and with others that lead out of it.
-pub fn unfold(f: &mut Func) -> bool {
-    let over = Over::new(f);
-    let all = loops(f, &over);
+pub fn unroll_several_blocks(f: &mut Func) -> bool {
+    let over = Dominators::new(f);
+    let all = loops_inner_first(f, &over);
     let mut twins = Twins::default();
-    let mut done = vec![false; f.blocks.len()];
+    let mut touches_one_that_was_unrolled = vec![false; f.blocks.len()];
     for l in &all {
         let h = l.head;
-        let (within, [latch]) = (|b: B| l.inside.get(b as usize).copied().unwrap_or(false), &l.ends[..]) else { continue };
+        let (within, [latch]) = (|b: B| l.inside.get(b as usize).copied().unwrap_or(false), &l.leading_back[..]) else { continue };
         let blocks: Vec<B> = over.order.iter().copied().filter(|b| within(*b)).collect();
         if blocks.len() < 2 || blocks.len() > 12 || h == 0 || all.iter().any(|o| o.head != h && within(o.head)) {
             continue;
         }
         let from: Vec<B> = over.before[h as usize].iter().copied().filter(|b| !within(*b)).collect();
         let [from] = from[..] else { continue };
-        // One that touches another has to wait for the next time.
-        if done[from as usize] || blocks.iter().any(|b| done[*b as usize] || f.blocks[*b as usize].cold || !can_copy(f, *b, 40)) {
+        if touches_one_that_was_unrolled[from as usize] || blocks.iter().any(|b| touches_one_that_was_unrolled[*b as usize] || f.blocks[*b as usize].cold || !can_copy(f, *b, 40)) {
             continue;
         }
         let args = |f: &Func, b: B| -> Vec<Vec<V>> { f.blocks[b as usize].end.targets().filter(|t| t.b == h).map(|t| t.args.clone()).collect() };
         let (first, back) = (args(f, from), args(f, *latch));
         let ([first], [back]) = (&first[..], &back[..]) else { continue };
-        let tests: Vec<B> = blocks.iter().copied().filter(|b| over.over(*b, *latch)).collect();
-        let Some(times) = times(f, h, &within, &tests, first, back) else { continue };
+        let tests: Vec<B> = blocks.iter().copied().filter(|b| over.dominates(*b, *latch)).collect();
+        let Some(times) = times_if_always_as_many(f, h, &within, &tests, first, back) else { continue };
         if times * blocks.iter().map(|b| f.blocks[*b as usize].all.len() + 1).sum::<usize>() > 160 {
             continue;
         }
@@ -412,7 +397,7 @@ pub fn unfold(f: &mut Func) -> bool {
             let start = f.blocks.len() as B;
             for b in &blocks {
                 twins.copy_after(f, *b, (*b == h).then_some(&args), map);
-                map = twins.all.last().unwrap().2.clone();
+                map = twins.all.last().unwrap().in_second.clone();
             }
             f.blocks[last as usize].end.targets_mut().filter(|t| t.b == h).for_each(|t| *t = To::new(start));
             for k in 0..blocks.len() {
@@ -425,19 +410,23 @@ pub fn unfold(f: &mut Func) -> bool {
             args = back.iter().map(|v| *map.get(v).unwrap_or(v)).collect();
             last = start + blocks.iter().position(|b| b == latch).unwrap() as B;
         }
-        blocks.iter().chain([&from]).for_each(|b| done[*b as usize] = true);
+        blocks.iter().chain([&from]).for_each(|b| touches_one_that_was_unrolled[*b as usize] = true);
     }
     if twins.all.is_empty() {
         return false;
     }
-    twins.mend(f);
+    twins.send_values_through_the_stack(f);
     true
 }
 
-/// What comes out the same each time around a loop is done before it.
-pub fn before(f: &mut Func) -> bool {
-    let over = Over::new(f);
-    let all = loops(f, &over);
+const BEFORE_THE_LOOP: B = NONE - 1;
+struct Added {
+    block: B,
+    before_loop: B,
+}
+pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
+    let over = Dominators::new(f);
+    let all = loops_inner_first(f, &over);
     if all.is_empty() {
         return false;
     }
@@ -448,52 +437,52 @@ pub fn before(f: &mut Func) -> bool {
         x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
     }
     let mut more = false;
-    // Blocks that were put before a loop are inside of those around it.
-    let mut added: Vec<(B, B)> = vec![];
+    let mut added: Vec<Added> = vec![];
     for l in &all {
         if l.head == 0 || f.blocks[l.head as usize].cold {
             continue;
         }
-        let within = |b: B, added: &[(B, B)]| match l.inside.get(b as usize) {
+        let within = |b: B, added: &[Added]| match l.inside.get(b as usize) {
             Some(i) => *i,
-            None => added.iter().any(|a| a.0 == b && l.inside[a.1 as usize] && a.1 != l.head),
+            None => added.iter().any(|a| a.block == b && l.inside[a.before_loop as usize] && a.before_loop != l.head),
         };
-        let blocks: Vec<B> = over.order.iter().copied().filter(|b| l.inside[*b as usize]).flat_map(|b| added.iter().filter(move |a| a.1 == b && b != l.head).map(|a| a.0).chain([b])).collect();
+        let blocks: Vec<B> = over.order.iter().copied().filter(|b| l.inside[*b as usize]).flat_map(|b| added.iter().filter(move |a| a.before_loop == b && b != l.head).map(|a| a.block).chain([b])).collect();
         let mut writes: Vec<(V, i32, u64)> = vec![];
         let mut calls: Vec<V> = vec![];
         for b in &blocks {
             for i in &f.blocks[*b as usize].all {
                 match f.op(*i) {
                     Op::Store(p, o, v) => writes.push((p, o, f.t(v).size())),
-                    Op::Copy(p, _, n) => writes.push((p, 0, n as u64)),
-                    Op::Fill(p, _, n) | Op::Move(p, _, n) => writes.push((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-                    Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) => calls.push(*i),
+                    Op::CopyApartOrSame(p, _, n) => writes.push((p, 0, n as u64)),
+                    Op::Fill(p, _, n) | Op::CopyOverlapping(p, _, n) => writes.push((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
+                    Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) => calls.push(*i),
                     _ => {}
                 }
             }
         }
         let still = |f: &Func, p: V, o: i32, t: T| {
-            writes.len() < 40 && writes.iter().all(|w| whose.apart(f, *w, (p, o, t.size()))) && calls.iter().all(|c| !whose.hits(f, *c, p))
+            writes.len() < 40 && writes.iter().all(|w| whose.write_leaves_alone(f, *w, (p, o, t.size()))) && calls.iter().all(|c| !whose.may_be_changed_by(f, *c, p))
         };
         let mut out: Vec<V> = vec![];
         let mut read: Set<(V, i32, T)> = Set::default();
         for b in &blocks {
-            // In the first block nothing was done yet, so what stops the program may stop it earlier.
-            let mut first = *b == l.head;
+            let mut nothing_was_done_yet = *b == l.head;
             let old = std::mem::take(&mut f.blocks[*b as usize].all);
             let mut new = Vec::with_capacity(old.len());
             for i in old {
                 let mut same = true;
-                f.uses(i, &mut |v| same &= f.op(v).floats() || home[v as usize] != NONE && !within(home[v as usize], &added));
+                f.uses(i, &mut |v| same &= f.op(v).has_no_block() || home[v as usize] != NONE && !within(home[v as usize], &added));
                 let goes = same && match f.op(i) {
-                    Op::Load(p, o) => (first || read.contains(&(p, o, f.t(i)))) && still(f, p, o, f.t(i)),
+                    Op::Load(p, o) => (nothing_was_done_yet || read.contains(&(p, o, f.t(i)))) && still(f, p, o, f.t(i)),
                     Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, _, d) if !f.t(i).is_float() => f.as_int(d).is_some_and(|d| d != 0 && d != -1),
-                    // What the processor does along the way isn't worth a place of its own.
-                    Op::Bin(b, _, y) => f.t(i).is_float() || f.as_int(y).is_none() || !matches!(b, Bin::Add | Bin::Sub),
+                    Op::Bin(b, _, y) => {
+                        let the_processor_does_it_along_the_way = !f.t(i).is_float() && f.as_int(y).is_some() && matches!(b, Bin::Add | Bin::Sub);
+                        !the_processor_does_it_along_the_way
+                    }
                     Op::Un(..) => true,
-                    Op::Conv(c, x) => c == Conv::ToF || c == Conv::FtoF || c == Conv::ToI || f.t(x).is_float() != f.t(i).is_float(),
+                    Op::Conv(c, x) => c == Conv::SignedToFloat || c == Conv::FloatToFloat || c == Conv::FloatToSigned || f.t(x).is_float() != f.t(i).is_float(),
                     Op::Select(..) => true,
-                    Op::Check(..) | Op::Bound(..) | Op::Over(..) => first,
+                    Op::StopIf(..) | Op::StopUnlessLess(..) | Op::CheckedBin(..) => nothing_was_done_yet,
                     _ => false,
                 };
                 if goes {
@@ -501,11 +490,11 @@ pub fn before(f: &mut Func) -> bool {
                         read.insert((p, o, f.t(i)));
                     }
                     out.push(i);
-                    home[i as usize] = NONE - 1;
+                    home[i as usize] = BEFORE_THE_LOOP;
                     more = true;
                     continue;
                 }
-                first &= matches!(f.op(i), Op::Check(_, SURE, _) | Op::Note(..)) || f.op(i).pure() || f.op(i).floats();
+                nothing_was_done_yet &= matches!(f.op(i), Op::StopIf(_, CANNOT_FAIL, _) | Op::Note(..)) || f.op(i).can_go_if_unused() || f.op(i).has_no_block();
                 new.push(i);
             }
             f.blocks[*b as usize].all = new;
@@ -513,7 +502,6 @@ pub fn before(f: &mut Func) -> bool {
         if out.is_empty() {
             continue;
         }
-        // A place of its own, that everything goes through that comes from outside.
         let n = f.blocks.len() as B;
         out.iter().for_each(|v| home[*v as usize] = n);
         let mut params = vec![];
@@ -528,15 +516,14 @@ pub fn before(f: &mut Func) -> bool {
             }
         }
         f.blocks.push(Block { params: params.clone(), all: out, end: End::Goto(To { b: l.head, args: params }), cold: false });
-        added.push((n, l.head));
+        added.push(Added { block: n, before_loop: l.head });
     }
     more
 }
 
-/// Large numbers take a step of their own each time. Those that a loop needs are put in registers before it.
-pub fn hold(f: &mut Func) {
+pub fn keep_large_numbers_in_registers(f: &mut Func) {
     let large = |f: &Func, v: V| f.t(v) == T::I64 && f.as_int(v).is_some_and(|n| i32::try_from(n).is_err() && u32::try_from(n).is_err());
-    let plain = |op: Op| matches!(op, Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Store(..) | Op::Over(..) | Op::Spills(..));
+    let plain = |op: Op| matches!(op, Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Store(..) | Op::CheckedBin(..) | Op::Overflows(..));
     let mut any = false;
     for i in f.blocks.iter().flat_map(|b| &b.all).filter(|i| plain(f.op(**i))) {
         f.uses(*i, &mut |v| any |= large(f, v));
@@ -544,10 +531,10 @@ pub fn hold(f: &mut Func) {
     if !any {
         return;
     }
-    let over = Over::new(f);
-    let mut left = 6;
-    for l in loops(f, &over).iter().rev() {
-        // The outer ones come first, and then nothing is left for the inner ones.
+    let over = Dominators::new(f);
+    let mut registers_left = 6;
+    let inner_first = loops_inner_first(f, &over);
+    for l in inner_first.iter().rev() {
         let blocks: Vec<B> = over.order.iter().copied().filter(|b| l.inside[*b as usize]).collect();
         let calls = |b: B| f.blocks[b as usize].all.iter().any(|i| matches!(f.op(*i), Op::Call(_)));
         if l.head == 0 || blocks.iter().any(|b| calls(*b) && !f.blocks[*b as usize].cold) {
@@ -562,11 +549,11 @@ pub fn hold(f: &mut Func) {
                 }
             }
         }
-        list.truncate(left);
-        left -= list.len();
-        let to = over.parent[l.head as usize] as usize;
+        list.truncate(registers_left);
+        registers_left -= list.len();
+        let to = over.nearest[l.head as usize] as usize;
         for v in list {
-            let h = f.add(Op::Hide(v), T::I64);
+            let h = f.add(Op::HideWhatIsKnown(v), T::I64);
             f.blocks[to].all.insert(0, h);
             held.insert(v, h);
         }
@@ -578,14 +565,19 @@ pub fn hold(f: &mut Func) {
     }
 }
 
-/// Where two ways meet again soon and only little is done on each, both are done, and then one result is taken.
-/// That takes less time than guessing wrongly which way it goes. Only for what is kept between two limits: a choice
-/// that can mostly be foreseen costs nothing, and waiting for both sides of it does.
-/// With `flags` it's only about what is known to be so or not on each way, together with something that only
-/// matters on one of them: that needs no choice at all, and what is tested later can then be known here.
-pub fn choose(f: &mut Func, flags: bool) -> bool {
+pub enum Choice {
+    // WHY: Doing both takes less time than guessing wrongly which way it goes. Any other choice can mostly be foreseen,
+    // and then it costs nothing, but waiting for both sides of it does.
+    KeptBetweenLimits,
+    KnownOnEachWay,
+}
+pub fn choose_without_jumping(f: &mut Func, kind: Choice) -> bool {
+    let most_steps = match kind {
+        Choice::KeptBetweenLimits => 2,
+        Choice::KnownOnEachWay => 3,
+    };
     let mut ins = vec![0u32; f.blocks.len()];
-    let order = f.order();
+    let order = f.reachable_in_order();
     for b in &order {
         f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
     }
@@ -596,8 +588,7 @@ pub fn choose(f: &mut Func, flags: bool) -> bool {
         if x.b == y.b || f.blocks[b as usize].cold {
             continue;
         }
-        // What is done on the way, and where it leads with what.
-        let way = |f: &Func, t: &To| -> Option<(Vec<V>, To)> {
+        let steps_and_target = |f: &Func, t: &To| -> Option<(Vec<V>, To)> {
             let n = &f.blocks[t.b as usize];
             let End::Goto(to) = &n.end else { return None };
             let cheap = |i: &V| !f.t(*i).is_float() && match f.op(*i) {
@@ -607,9 +598,9 @@ pub fn choose(f: &mut Func, flags: bool) -> bool {
                 Op::Select(..) => true,
                 _ => false,
             };
-            (ins[t.b as usize] == 1 && t.b != b && n.params.is_empty() && !n.cold && n.all.len() <= 2 + flags as usize && n.all.iter().all(cheap)).then(|| (n.all.clone(), to.clone()))
+            (ins[t.b as usize] == 1 && t.b != b && n.params.is_empty() && !n.cold && n.all.len() <= most_steps && n.all.iter().all(cheap)).then(|| (n.all.clone(), to.clone()))
         };
-        let (p, q) = (way(f, &x), way(f, &y));
+        let (p, q) = (steps_and_target(f, &x), steps_and_target(f, &y));
         let arms = [x.b, y.b];
         let (all, u, w) = match (p, q) {
             (Some((a, u)), Some((c, w))) if u.b == w.b => (a.into_iter().chain(c).collect::<Vec<V>>(), u, w),
@@ -618,20 +609,24 @@ pub fn choose(f: &mut Func, flags: bool) -> bool {
             _ => continue,
         };
         let differ: Vec<V> = u.args.iter().zip(&w.args).filter(|(a, b)| a != b).map(|(a, _)| *a).collect();
-        if flags {
-            let free = |(a, b): (&V, &V)| {
-                let sure = |v: V| f.t(v) == T::I8 && matches!(f.as_int(v), Some(0 | 1));
-                a == b || f.op(*a) == Op::Undef || f.op(*b) == Op::Undef || sure(*a) && f.is_truth(*b) || sure(*b) && f.is_truth(*a)
-            };
-            if all.len() > 3 || !u.args.iter().zip(&w.args).all(free) || u.b == b {
-                continue;
-            }
-        } else
-        // A loop that is left or goes on stays one.
-        if all.len() > 2 || !all.iter().any(|i| matches!(f.op(*i), Op::Select(..))) || differ.is_empty() || differ.len() > 2 || differ.iter().any(|v| f.t(*v).is_float()) || u.b == b {
+        // WHY: the loop has to stay one, whether it's left or goes on.
+        let one_way_goes_around_a_loop = u.b == b;
+        if one_way_goes_around_a_loop || all.len() > most_steps {
             continue;
         }
-        // They are in only one place.
+        let fits = match kind {
+            Choice::KnownOnEachWay => {
+                let needs_no_choice = |(a, b): (&V, &V)| {
+                    let sure = |v: V| f.t(v) == T::I8 && matches!(f.as_int(v), Some(0 | 1));
+                    a == b || f.op(*a) == Op::Undef || f.op(*b) == Op::Undef || sure(*a) && f.is_0_or_1(*b) || sure(*b) && f.is_0_or_1(*a)
+                };
+                u.args.iter().zip(&w.args).all(needs_no_choice)
+            }
+            Choice::KeptBetweenLimits => all.iter().any(|i| matches!(f.op(*i), Op::Select(..))) && (1..=2).contains(&differ.len()) && !differ.iter().any(|v| f.t(*v).is_float()),
+        };
+        if !fits {
+            continue;
+        }
         for t in arms {
             f.blocks[t as usize].all.retain(|i| !all.contains(i));
         }
@@ -644,44 +639,49 @@ pub fn choose(f: &mut Func, flags: bool) -> bool {
     more
 }
 
-/// All numbers for which a comparison is so, as the first one and how many follow it, all around if need be.
-fn those(c: Cc, n: i64, t: T) -> (u128, u128) {
-    let all = 1u128 << (t.size() * 8);
+#[derive(Clone, Copy)]
+struct InARowAllAround {
+    first: u128,
+    count: u128,
+}
+fn count_of_all(t: T) -> u128 {
+    1 << (t.size() * 8)
+}
+fn those_for_which(c: Cc, n: i64, t: T) -> InARowAllAround {
+    let all = count_of_all(t);
     let least = all / 2;
     let n = cut(n, t) as u128;
-    // The signed ones are in order if they are counted from the least one on.
-    let up = (n + least) % all;
-    match c {
+    let above_least = (n + least) % all;
+    let (first, count) = match c {
         Cc::Eq => (n, 1),
         Cc::Ne => ((n + 1) % all, all - 1),
         Cc::LtU => (0, n),
         Cc::LeU => (0, n + 1),
         Cc::GeU => (n, all - n),
         Cc::GtU => ((n + 1) % all, all - n - 1),
-        Cc::LtS => (least, up),
-        Cc::LeS => (least, up + 1),
-        Cc::GeS => (n, all - up),
-        Cc::GtS => ((n + 1) % all, all - up - 1),
-    }
+        Cc::LtS => (least, above_least),
+        Cc::LeS => (least, above_least + 1),
+        Cc::GeS => (n, all - above_least),
+        Cc::GtS => ((n + 1) % all, all - above_least - 1),
+    };
+    InARowAllAround { first, count }
 }
-/// Those that are in both, if they are all in a row.
-fn both(a: (u128, u128), b: (u128, u128), all: u128) -> Option<(u128, u128)> {
-    let s = (b.0 + all - a.0) % all;
-    let end = s + b.1;
+fn in_both_if_in_a_row(a: InARowAllAround, b: InARowAllAround, all: u128) -> Option<InARowAllAround> {
+    let start = (b.first + all - a.first) % all;
+    let end = start + b.count;
     let (from, to) = if end <= all {
-        (s, end.min(a.1))
-    } else if s >= a.1 {
-        (0, (end - all).min(a.1))
+        (start, end.min(a.count))
+    } else if start >= a.count {
+        (0, (end - all).min(a.count))
     } else if end == all {
-        (s, a.1)
+        (start, a.count)
     } else {
         return None;
     };
-    Some(((a.0 + from) % all, to.saturating_sub(from)))
+    Some(InARowAllAround { first: (a.first + from) % all, count: to.saturating_sub(from) })
 }
-/// Whether a number is between two others takes one comparison.
-pub fn ranges(f: &mut Func) -> bool {
-    let order = f.order();
+pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
+    let order = f.reachable_in_order();
     let mut ins = vec![0u32; f.blocks.len()];
     for b in &order {
         f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
@@ -693,10 +693,10 @@ pub fn ranges(f: &mut Func) -> bool {
         n.end.uses(&mut |v| used[v as usize] += 1);
     }
     let test = |f: &Func, c: V| match f.op(c) {
-        Op::Cmp(k, x, n) if !f.t(x).is_float() && !f.op(x).floats() => f.as_int(n).map(|n| (x, those(k, n, f.t(x)))),
+        Op::Cmp(k, x, n) if !f.t(x).is_float() && !f.op(x).has_no_block() => f.as_int(n).map(|n| (x, those_for_which(k, n, f.t(x)))),
         _ => None,
     };
-    let make = |f: &mut Func, x: V, (from, many): (u128, u128), new: &mut Vec<V>| -> V {
+    let make = |f: &mut Func, x: V, InARowAllAround { first, count }: InARowAllAround, new: &mut Vec<V>| -> V {
         let t = f.t(x);
         let mut step = |f: &mut Func, op: Op, t: T| {
             let v = f.add(op, t);
@@ -704,23 +704,24 @@ pub fn ranges(f: &mut Func) -> bool {
             v
         };
         let mut y = x;
-        if from != 0 && many > 1 {
-            let n = f.int(t, (from as i64).wrapping_neg());
+        if first != 0 && count > 1 {
+            let n = f.int(t, (first as i64).wrapping_neg());
             y = step(f, Op::Bin(Bin::Add, x, n), t);
         }
-        let n = f.int(t, if many == 1 { from as i64 } else { many as i64 });
-        step(f, Op::Cmp(if many == 1 { Cc::Eq } else { Cc::LtU }, y, n), T::I8)
+        let n = f.int(t, if count == 1 { first as i64 } else { count as i64 });
+        step(f, Op::Cmp(if count == 1 { Cc::Eq } else { Cc::LtU }, y, n), T::I8)
     };
     let mut more = false;
     for b in order.into_iter().rev() {
         let b = b as usize;
-        // Two answers that are put together.
+        const ONCE_IN_A_LATER_BLOCK: u32 = 1;
+        used.resize(f.all.len(), ONCE_IN_A_LATER_BLOCK);
         let mut k = 0;
         while let Some(i) = f.blocks[b].all.get(k).copied() {
             if let Op::Bin(Bin::And, p, q) = f.op(i) {
                 if let (Some((x, r)), Some((y, s))) = (test(f, p), test(f, q)) {
-                    let all = 1u128 << (f.t(x).size() * 8);
-                    if let Some(r) = both(r, s, all).filter(|r| x == y && r.1 > 0 && r.1 < all) {
+                    let all = count_of_all(f.t(x));
+                    if let Some(r) = in_both_if_in_a_row(r, s, all).filter(|r| x == y && r.count > 0 && r.count < all) {
                         let mut new = vec![];
                         let v = make(f, x, r, &mut new);
                         f.all[i as usize].op = f.op(v);
@@ -745,10 +746,10 @@ pub fn ranges(f: &mut Func) -> bool {
             if v != w {
                 continue;
             }
-            let all = 1u128 << (f.t(v).size() * 8);
-            let not = |r: (u128, u128)| ((r.0 + r.1) % all, all - r.1);
+            let all = count_of_all(f.t(v));
+            let not = |r: InARowAllAround| InARowAllAround { first: (r.first + r.count) % all, count: all - r.count };
             let (r, s) = (if yes { r } else { not(r) }, if so { s } else { not(s) });
-            let Some(r) = both(r, s, all).filter(|r| r.1 > 0 && r.1 < all) else { continue };
+            let Some(r) = in_both_if_in_a_row(r, s, all).filter(|r| r.count > 0 && r.count < all) else { continue };
             let to = to.clone();
             let mut new = vec![];
             let c = make(f, v, r, &mut new);
@@ -762,18 +763,16 @@ pub fn ranges(f: &mut Func) -> bool {
     more
 }
 
-/// What is worked out from one value, and only matters later on one of the ways, is worked out there. For a
-/// number that counts a loop on this means that the old one isn't needed any more by then, so both can be in
-/// the same register.
-pub fn later(f: &mut Func, depth: &[u32]) {
-    let order = f.order();
-    // The one block that uses each, or nothing if there are more.
-    const MANY: B = NONE - 1;
-    let mut by = vec![NONE; f.all.len()];
+// WHY: The number that counts a loop on is then worked out when the old one isn't needed any more, so both can be in the
+// same register.
+pub fn work_out_where_it_is_needed(f: &mut Func, depth: &[u32]) {
+    let order = f.reachable_in_order();
+    const SEVERAL: B = NONE - 1;
+    let mut used_in = vec![NONE; f.all.len()];
     for b in &order {
         let mut see = |v: V| {
-            let u = &mut by[v as usize];
-            *u = if *u == NONE || *u == *b { *b } else { MANY };
+            let u = &mut used_in[v as usize];
+            *u = if *u == NONE || *u == *b { *b } else { SEVERAL };
         };
         f.blocks[*b as usize].all.iter().for_each(|i| f.uses(*i, &mut see));
         f.blocks[*b as usize].end.uses(&mut see);
@@ -781,10 +780,10 @@ pub fn later(f: &mut Func, depth: &[u32]) {
     let mut to: Map<B, Vec<V>> = Map::default();
     for b in order.iter().rev() {
         let goes = |i: &V| {
-            let y = by[*i as usize];
+            let y = used_in[*i as usize];
             let mut ins = 0;
-            f.uses(*i, &mut |v| ins += !f.op(v).floats() as u32);
-            y < MANY && y != *b && depth[y as usize] <= depth[*b as usize] && ins == 1 && !f.t(*i).is_float() && matches!(f.op(*i), Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrU | Bin::ShrS, ..) | Op::Conv(..))
+            f.uses(*i, &mut |v| ins += !f.op(v).has_no_block() as u32);
+            y < SEVERAL && y != *b && depth[y as usize] <= depth[*b as usize] && ins == 1 && !f.t(*i).is_float() && matches!(f.op(*i), Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor | Bin::Shl | Bin::ShrU | Bin::ShrS, ..) | Op::Conv(..))
         };
         let all: Vec<V> = f.blocks[*b as usize].all.iter().copied().filter(goes).collect();
         if all.is_empty() {
@@ -792,16 +791,15 @@ pub fn later(f: &mut Func, depth: &[u32]) {
         }
         f.blocks[*b as usize].all.retain(|i| !all.contains(i));
         for i in all {
-            to.entry(by[i as usize]).or_default().push(i);
+            to.entry(used_in[i as usize]).or_default().push(i);
         }
     }
     for (b, l) in to {
-        // Right before it's first needed.
         let old = std::mem::take(&mut f.blocks[b as usize].all);
         let mut new = Vec::with_capacity(old.len() + l.len());
-        let mut left = l;
+        let mut not_needed_yet = l;
         for i in old {
-            left.retain(|g| {
+            not_needed_yet.retain(|g| {
                 let mut asks = false;
                 f.uses(i, &mut |v| asks |= v == *g);
                 if asks {
@@ -811,7 +809,7 @@ pub fn later(f: &mut Func, depth: &[u32]) {
             });
             new.push(i);
         }
-        new.extend(left);
+        new.extend(not_needed_yet);
         f.blocks[b as usize].all = new;
     }
 }

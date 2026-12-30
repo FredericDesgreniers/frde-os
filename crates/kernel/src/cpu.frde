@@ -70,6 +70,8 @@ pub fn on_interrupt(vector: u64, error: u64, rip: u64, rsp: u64) {
             }
         }
         33 | 44 => crate::ps2::on_interrupt(),
+        // A program can ask for this after each of its steps, and then it can come right after the way in.
+        1 => return,
         34..=47 => {}
         n => {
             let addr = unsafe { read_cr2() };
@@ -91,17 +93,17 @@ pub struct Pointer {
 }
 #[repr(C, align(16))]
 struct Tables {
-    gdt: [u64; 5],
+    gdt: [u64; 7],
     idt: [[u64; 2]; VECTORS],
     tss: [u32; 26],
     fault_stack: [u8; 32768],
 }
 static TABLES: Racy<Tables> =
-    Racy::new(Tables { gdt: [0; 5], idt: [[0; 2]; VECTORS], tss: [0; 26], fault_stack: [0; 32768] });
+    Racy::new(Tables { gdt: [0; 7], idt: [[0; 2]; VECTORS], tss: [0; 26], fault_stack: [0; 32768] });
 
 unsafe fn load_tables() {
     let t = &mut *TABLES.get();
-    // Faults get their own stack, so running out of stack is still reported.
+    // Running out of stack is a fault within a fault. That gets a stack of its own, so it's still reported.
     let stack = (ptr::addr_of!(t.fault_stack) as u64 + 32768) & !15;
     t.tss[9] = stack as u32;
     t.tss[10] = (stack >> 32) as u32;
@@ -113,12 +115,14 @@ unsafe fn load_tables() {
         0x00cf_9300_0000_ffff,
         103 | (tss & 0xff_ffff) << 16 | 0x89 << 40 | (tss >> 24 & 0xff) << 56,
         tss >> 32,
+        0x00cf_f300_0000_ffff,
+        0x00af_fb00_0000_ffff,
     ];
     for (i, (e, h)) in t.idt.iter_mut().zip(entries()).enumerate() {
-        let ist = matches!(i, 8 | 13 | 14) as u64;
+        let ist = (i == 8) as u64;
         *e = [(h & 0xffff) | 8 << 16 | ist << 32 | 0x8e << 40 | (h >> 16 & 0xffff) << 48, h >> 32];
     }
-    let gdt = Pointer { limit: 39, base: t.gdt.as_ptr() as u64 };
+    let gdt = Pointer { limit: 55, base: t.gdt.as_ptr() as u64 };
     let idt = Pointer { limit: (VECTORS * 16 - 1) as u16, base: t.idt.as_ptr() as u64 };
     load(&gdt, &idt);
 }
@@ -141,12 +145,14 @@ unsafe fn start_timer_and_irqs() {
 
 // ---- Page tables ----
 
-const PRESENT: u64 = 1;
-const WRITE: u64 = 2;
+pub const PRESENT: u64 = 1;
+pub const WRITE: u64 = 2;
+/// Programs in the outer ring can reach it too.
+pub const USER: u64 = 4;
 const DEVICE: u64 = 0x18; // uncached
 const LARGE: u64 = 0x80;
-const NO_EXEC: u64 = 1 << 63;
-const ADDR: u64 = 0x000f_ffff_ffff_f000;
+pub const NO_EXEC: u64 = 1 << 63;
+pub const ADDR: u64 = 0x000f_ffff_ffff_f000;
 const BIG: u64 = 2 << 20;
 /// Memory for page tables, taken from the front of the heap.
 const TABLE_POOL: u64 = 4 << 20;
@@ -215,6 +221,32 @@ pub fn map_device(start: u64, len: u64) {
     }
 }
 
+/// The tables of a program: ours, which it can't use, and an empty place for its own.
+///
+/// # Safety
+/// `to` has to be a new table.
+pub unsafe fn copy_root(to: *mut u64, own: usize) {
+    let root = (*PAGING.get()).root as *const u64;
+    assert!(*root.add(own) == 0, "something is where programs go");
+    ptr::copy_nonoverlapping(root, to, 512);
+}
+/// Back to our own tables.
+///
+/// # Safety
+/// Whoever runs has to be the system.
+pub unsafe fn own_memory() {
+    write_cr3((*PAGING.get()).root)
+}
+/// Where the processor goes on when it stops a program.
+///
+/// # Safety
+/// It has to be the end of memory that nobody else uses until then.
+pub unsafe fn stack_for_stops(end: u64) {
+    let tss = &mut (*TABLES.get()).tss;
+    tss[1] = end as u32;
+    tss[2] = (end >> 32) as u32;
+}
+
 /// Let this memory be code instead of data.
 ///
 /// # Safety
@@ -260,6 +292,7 @@ unsafe fn protect_memory(boot: &Boot, tables: u64, stack: u64) {
     }
 
     allow_no_execute();
+    guard_against_programs();
     write_cr3(p.root);
     write_cr0(read_cr0() | 0x10000); // read-only applies to us too
 }

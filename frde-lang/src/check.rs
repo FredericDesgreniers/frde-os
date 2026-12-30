@@ -6,7 +6,7 @@ use crate::{
     noted,
     infer::{as_ctor, ctor, risky_fn, show_pred, From, Has, Infer, Var, CLOSURES},
     lives, mac,
-    mir::Said,
+    mir::WrittenArgs,
     parse::Parser,
     tree::*,
     ty::*,
@@ -86,28 +86,28 @@ fn names_life(t: Ty) -> bool {
 }
 /// A lifetime that isn't written, so it's found out.
 fn open() -> Ty {
-    mk(Kind::At(Life::Open(0)))
+    mk(Kind::At(Life::ToFind(0)))
 }
-fn said_as(me: Option<Ty>, types: &[Ty], lives: &[Ty]) -> Option<&'static Said> {
+fn said_as(me: Option<Ty>, types: &[Ty], lives: &[Ty]) -> Option<&'static WrittenArgs> {
     let named = me.iter().chain(types).chain(lives).any(|t| names_life(*t));
-    named.then(|| keep(Said { me, types: list(types), lives: list(lives) }))
+    named.then(|| keep(WrittenArgs { type_before_name: me, types_or_error: list(types), lives_or_to_find: list(lives) }))
 }
 /// The arguments of a type that someone wrote.
-fn said_in(t: Ty) -> Option<&'static Said> {
+fn said_in(t: Ty) -> Option<&'static WrittenArgs> {
     let Kind::Adt(a, l) = *t else { return None };
     let (types, lives) = l.split_at(adt(a).generics.names.len().min(l.len()));
     said_as(None, types, lives)
 }
 /// The same expression, with what someone wrote of its lifetimes.
-fn as_said<'a>(nodes: &'a Nodes, e: E<'a>, said: Option<&'static Said>) -> E<'a> {
+fn as_said<'a>(nodes: &'a Nodes, e: E<'a>, said: Option<&'static WrittenArgs>) -> E<'a> {
     let Some(s) = said else { return e };
     match (e.kind, *e.ty) {
         (EK::Fn(_), _) => ex(nodes, EK::Fn(said), e.ty, e.span),
         (EK::Const(c, args, _), _) => ex(nodes, EK::Const(c, args, said), e.ty, e.span),
         (EK::Adt(..) | EK::Call(..), Kind::Adt(a, _)) => {
             let (n, k) = (adt(a).generics.names.len(), lives::adt_lives(a));
-            let types = (0..n).map(|i| s.types.get(i).copied().unwrap_or(Ty::error()));
-            let all: Vec<Ty> = types.chain((0..k).map(|i| s.lives.get(i).copied().unwrap_or(open()))).collect();
+            let types = (0..n).map(|i| s.types_or_error.get(i).copied().unwrap_or(Ty::error()));
+            let all: Vec<Ty> = types.chain((0..k).map(|i| s.lives_or_to_find.get(i).copied().unwrap_or(open()))).collect();
             ex(nodes, EK::Said(e, mk(Kind::Adt(a, list(&all)))), e.ty, e.span)
         }
         _ => e,
@@ -172,7 +172,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     Some(c.done(params, ret, body))
 }
 pub fn check_const(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::during(Some(Whole::Const(n)), || check_const_(n, nodes))
+    noted::during(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
 }
 fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = konst(n);
@@ -258,7 +258,7 @@ impl<'a> Check<'a> {
         }
         for (v, t, span) in std::mem::take(&mut self.ints) {
             if let Kind::Int(i) = *self.cx.look(t) {
-                let (low, high) = i.range();
+                let (low, high) = i.range_within_i128();
                 if i != Int::U128 && !(low..=high).contains(&v) {
                     let t = self.cx.full(t);
                     error(span, if v == -1 { format!("a `{t}` can't be negative") } else { format!("{v} doesn't fit in a `{t}`, which goes from {low} to {high}") });
@@ -311,7 +311,7 @@ impl<'a> Check<'a> {
         Some(self.said_ty(t)).filter(|t| names_life(*t))
     }
     /// What something generic is given: `types` for what is around it, and then its own, that are written there.
-    fn said_args(&self, g: &Generics, me: Option<Ty>, mut types: Vec<Ty>, mut lives: Vec<Ty>, given: Option<&ast::GArgs>, at: Span) -> Option<&'static Said> {
+    fn said_args(&self, g: &Generics, me: Option<Ty>, mut types: Vec<Ty>, mut lives: Vec<Ty>, given: Option<&ast::GArgs>, at: Span) -> Option<&'static WrittenArgs> {
         let own = |i: usize| g.names.get(i).is_some_and(|n| !n.1);
         if let Some(given) = given {
             for t in given.args {
@@ -782,7 +782,7 @@ impl<'a> Check<'a> {
     }
     /// The types and lifetimes that someone wrote for a trait, with `Self`.
     fn said_trait(&self, tr: u32, me: Ty, given: Option<&ast::GArgs>, at: Span) -> (Vec<Ty>, Vec<Ty>) {
-        self.said_args(&trait_(tr).generics, None, vec![me], vec![], given, at).map_or((vec![], vec![]), |s| (s.types.to_vec(), s.lives.to_vec()))
+        self.said_args(&trait_(tr).generics, None, vec![me], vec![], given, at).map_or((vec![], vec![]), |s| (s.types_or_error.to_vec(), s.lives_or_to_find.to_vec()))
     }
     /// The type that the first names of a path are, and the same with lifetimes.
     fn type_prefix(&mut self, p: &ast::Path, n: usize) -> (Ty, Ty) {
@@ -918,7 +918,7 @@ impl<'a> Check<'a> {
         list(&out)
     }
     /// What someone wrote for a function in an impl or trait, of which nothing else is known than the type that it's in.
-    fn said_own(&self, f: u32, me: Option<Ty>, outer: usize, seg: &ast::Seg) -> Option<&'static Said> {
+    fn said_own(&self, f: u32, me: Option<Ty>, outer: usize, seg: &ast::Seg) -> Option<&'static WrittenArgs> {
         let around = lives::owner_lives(func(f).owner).len();
         self.said_args(fn_generics(f), me, vec![Ty::error(); outer], vec![open(); around], seg.args, seg.name.span)
     }
@@ -2182,7 +2182,7 @@ impl<'a> Check<'a> {
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
     /// The type and variant that a path before `{` or `(` names.
-    fn made_of(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static Said>)> {
+    fn made_of(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
         let at = p.span;
         let segs = p.segs;
         let from_ty = |c: &mut Self, (t, said): (Ty, Ty), rest: &[ast::Seg]| {

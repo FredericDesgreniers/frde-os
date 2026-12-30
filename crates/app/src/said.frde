@@ -1,0 +1,122 @@
+//! What a space said. Nothing of it can be reached without going through here, where all of it is looked over.
+use crate::{size, start, Did, Fault, MAX_ACTIONS};
+use alloc::{string::String, vec, vec::Vec};
+use fos_json::Value as Json;
+use fos_ui::Node;
+
+/// Bytes that a space can say at once. More isn't even copied. An app's variables take at most half of that, and what it gives to others less.
+pub const MAX_SAID: usize = 64 << 20;
+/// Memory that reading it may take.
+const MAX_READ: usize = 128 << 20;
+/// Bytes that say what went wrong.
+const MAX_WHY: usize = 1100;
+/// Milliseconds between ticks.
+const PACE: (u64, u64) = (16, 86_400_000);
+
+/// What it takes to read this. A few bytes can take a hundred times as many once they're read, but not those of a text.
+fn weight(said: &str) -> usize {
+    let (mut all, mut text, mut skip) = (said.len(), false, false);
+    for b in said.bytes() {
+        match b {
+            _ if skip => skip = false,
+            b'\\' if text => skip = true,
+            b'"' => text = !text,
+            _ if text => {}
+            b'{' => all += 640,
+            b':' => all += 130,
+            b',' | b'[' => all += 64,
+            _ => {}
+        }
+    }
+    all
+}
+
+/// It was `{"ok": …}`, and this is what was in there.
+pub struct Said(Json);
+impl Said {
+    /// `None` if the space has no program, because it had to begin again. Otherwise what it said, or which fault it was and why.
+    pub fn read(said: Option<String>) -> Result<Option<Said>, Fault> {
+        let broke = || Fault::Broke("it did something that apps can't, or needed more memory than there is".into());
+        let said = said.filter(|s| s.len() <= MAX_SAID).filter(|s| weight(s) <= MAX_READ);
+        let Some(Json::Object(mut said)) = said.and_then(|s| fos_json::from_str(&s).ok()) else { return Err(broke()) };
+        if let Some(ok) = said.remove("ok") {
+            return Ok(Some(Said(ok)));
+        }
+        if said.get("closed") == Some(&Json::Bool(true)) {
+            return Ok(None);
+        }
+        let why = |k: &str| said.get(k).and_then(Json::as_str).map(|why| start(&why, MAX_WHY));
+        Err(if let Some(why) = why("refused") {
+            Fault::Refused(why)
+        } else if let Some(why) = why("long") {
+            Fault::Long(why)
+        } else {
+            why("broke").map_or_else(broke, Fault::Broke)
+        })
+    }
+
+    /// What a run did, as `Did::say` wrote it.
+    pub fn did(mut self) -> Result<Did, Fault> {
+        let mut take = |k: &str| self.0.as_object_mut().and_then(|o| o.remove(k)).filter(|v| !v.is_null());
+        let vars = take("vars");
+        if vars.as_ref().is_some_and(|v| !v.is_object()) {
+            return Err(Fault::Broke("its variables are gone".into()));
+        }
+        let commands = match take("commands") {
+            Some(Json::Array(all)) => all,
+            _ => vec![],
+        };
+        Ok(Did {
+            vars,
+            given: commands.iter().map(size).sum(),
+            commands,
+            answer: take("answer"),
+            every: take("every").and_then(|v| Said(v).every()),
+            printed: take("printed").and_then(|v| v.as_str().map(String::from)).unwrap_or_default(),
+        })
+    }
+
+    /// Milliseconds between ticks.
+    pub fn every(&self) -> Option<u64> {
+        self.0.as_u64().map(|n| n.clamp(PACE.0, PACE.1))
+    }
+
+    /// What a view shows, which can only be what components may be.
+    pub fn shown(self) -> Result<Node, String> {
+        let node: Node = fos_json::from_value(self.0).map_err(|e| start(&e, MAX_WHY))?;
+        node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
+        Ok(node)
+    }
+
+    pub fn text(&self) -> Option<String> {
+        self.0.as_str().map(String::from)
+    }
+    pub fn has(&self, what: &str) -> bool {
+        self.0[what].as_bool().unwrap_or(false)
+    }
+    /// How much memory it says that it takes.
+    pub fn room(&self) -> usize {
+        self.0["room"].as_u64().unwrap_or(0) as usize
+    }
+    /// The names of an app's actions, and what each is about.
+    pub fn about(&self) -> Result<Vec<(String, String)>, String> {
+        let (mut left, mut all) = (MAX_ACTIONS, vec![]);
+        for one in self.0["actions"].as_array().into_iter().flatten() {
+            let (Some(name), Some(about)) = (one[0].as_str(), one[1].as_str()) else { continue };
+            left = left.checked_sub(name.len() + about.len()).ok_or("the names and descriptions of its actions take more than 64 KiB")?;
+            all.push((name.into(), about.into()));
+        }
+        Ok(all)
+    }
+    pub fn error(&self) -> Option<String> {
+        self.0["error"].as_str().map(|why| start(&why, MAX_WHY))
+    }
+    /// A part that is one of these itself.
+    pub fn part(&mut self, what: &str) -> Said {
+        Said(self.0[what].take())
+    }
+    /// Whether all commands under this name are as `valid` wants them.
+    pub fn all(&self, what: &str, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
+        self.0[what].as_array().into_iter().flatten().try_for_each(valid)
+    }
+}

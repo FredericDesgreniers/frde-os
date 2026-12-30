@@ -1,4 +1,3 @@
-//! Five planets pull at each other: floating point and small arrays.
 #[derive(Clone, Copy)]
 struct Body { at: [f64; 3], speed: [f64; 3], mass: f64 }
 const SUN: f64 = 39.47841760435743;

@@ -195,6 +195,10 @@ type WhereItEnds = i32;
 const CARD_SHADOW_REACH: i32 = 20;
 
 impl Scene {
+    pub fn only_to_look_at(&mut self) {
+        self.hits.clear();
+    }
+
     pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
         self.cards.iter().copied()
     }
@@ -248,7 +252,7 @@ impl Scene {
     }
 
     pub fn show_caret(&mut self, shown: bool, t: &Theme) -> Rect {
-        let new = if shown { t.fills[0] } else { NO_FILL };
+        let new = if shown { t.fills.accent } else { NO_FILL };
         match self.caret.and_then(|i| self.ops.get_mut(i)) {
             Some(Op::Fill { rect, color }) if *color != new => {
                 *color = new;
@@ -283,7 +287,7 @@ impl Scene {
             let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
             c.around(r, RADIUS, 0, t.working_light, light_of_256 * 90 / 256);
             c.rounded(r, RADIUS, see_through(t.working_light, 100 - light_of_256 * 9 / 256));
-            c.outline(r, RADIUS, t.fills[0] | (255 - (light_of_256 * 255 / 256)) << 24);
+            c.outline(r, RADIUS, t.fills.accent | (255 - (light_of_256 * 255 / 256)) << 24);
         }
     }
 
@@ -860,7 +864,7 @@ impl Ctx<'_> {
         }
         if let Some(rect) = caret {
             self.scene.caret = Some(self.scene.ops.len());
-            self.scene.ops.push(Op::Fill { rect, color: t.fills[0] });
+            self.scene.ops.push(Op::Fill { rect, color: t.fills.accent });
         }
     }
 
