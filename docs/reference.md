@@ -90,6 +90,10 @@ publishes `main`, and needs the right to push to the website.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
   Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
   `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
+- Where nothing else is open, the page begins with `fred.md`, a file about whose website it is,
+  from `crates/web/page/fred.md`. The disk gets it once, so who deletes it doesn't
+  get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
+  model can write there too, and over 4 KiB the whole file shows as any other.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
@@ -117,7 +121,8 @@ publishes `main`, and needs the right to push to the website.
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page and the first message can open links. `page/model.json` names the
+  "Start over". On a low screen the first message would hide the page, so there it comes with the first
+  letter that someone types. Only that page, the first message and the links that came with `fred.md` can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.

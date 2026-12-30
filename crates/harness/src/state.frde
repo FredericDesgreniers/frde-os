@@ -656,6 +656,9 @@ pub struct State {
     /// Files that are being erased from history, and since which event.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
+    /// Files that the build brought once. Whoever deleted one doesn't want it again.
+    #[json(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub given: BTreeSet<String>,
     /// The latest things the person did directly, for the agent to know about.
     #[json(default)]
     pub acts: VecDeque<Act>,
@@ -705,6 +708,7 @@ impl Default for State {
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
+            given: BTreeSet::new(),
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
@@ -1469,6 +1473,9 @@ impl State {
                     d.more = true;
                 }
             }
+            Body::FileGiven { path } => {
+                self.given.insert(path.clone());
+            }
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
                 // There will be nothing to bring back.
@@ -2016,6 +2023,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::EffectShared { id, .. } => format!("effect {id} was asked for again"),
         Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
+        Body::FileGiven { path } => format!("the system won't bring {path} again"),
         Body::Erased { path } => format!("erased {path} from history"),
         Body::EffectResolved { id, again } => {
             format!("effect {id} {}", if *again { "repeated" } else { "dropped" })
