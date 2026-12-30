@@ -183,6 +183,79 @@ fn a_demo_says_so_first() {
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
 
+const ABOUT: &str = "About me.md";
+const LINKS: [(&str, &str); 2] = [("LinkedIn", "https://www.linkedin.com/in/frederic-desgreniers/"), ("frde_os on GitHub", "https://github.com/FredericDesgreniers/frde-os")];
+
+impl Page {
+    /// As the website starts it.
+    fn introduced(&mut self) {
+        let now = NOW + self.up;
+        self.m().introduce(now).unwrap();
+        self.run(80);
+    }
+}
+
+/// The website begins with who made it, in a file like any other, and still says where words go, also on a low screen.
+#[test]
+fn a_visitor_first_sees_whose_website_it_is() {
+    for size in [(1280, 800), (390, 700), (800, 360)] {
+        let mut p = Page::new(5);
+        p.event(Event::Size(size.0, size.1), b"").unwrap();
+        p.introduced();
+        assert!(p.m().words().iter().any(|w| w.text.contains("Frederic Desgreniers")), "{size:?}: {:?}", p.m().words());
+        assert!(p.shows("openrouter.ai"), "{size:?}");
+        assert!(p.m().state().files.contains_key(ABOUT));
+    }
+    let mut p = Page::new(5);
+    p.introduced();
+    for (label, url) in LINKS {
+        p.press(label);
+        p.run(1);
+        assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())]);
+    }
+}
+
+/// The model can write in that file too, and must not lead anyone elsewhere with it.
+#[test]
+fn only_links_that_came_with_the_website_can_be_pressed() {
+    let mut p = Page::new(5);
+    p.introduced();
+    let content = "[LinkedIn](https://evil.example)\n[Evil](https://www.linkedin.com/in/frederic-desgreniers/)\n[frde_os on GitHub](https://github.com/FredericDesgreniers/frde-os)";
+    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    for path in [ABOUT, "Other.md"] {
+        assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: path.into(), content: content.into() }).unwrap(), Outcome::Done(_)));
+    }
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.introduced();
+    let buttons = |p: &mut Page| p.m().words().iter().filter(|w| w.role == Role::Button && (w.text == "Evil" || LINKS.iter().any(|l| l.0 == w.text))).map(|w| w.text.clone()).collect::<Vec<_>>();
+    assert_eq!(buttons(&mut p), ["frde_os on GitHub"]);
+    p.ask("/show Other.md");
+    p.run(80);
+    assert!(p.m().words().iter().any(|w| w.text.contains("evil.example")));
+    assert_eq!(buttons(&mut p), [""; 0]);
+}
+
+/// It's the visitor's machine, so what they had open stays, and what they deleted stays away.
+#[test]
+fn the_file_about_the_website_comes_once() {
+    let mut p = Page::new(5);
+    p.ask("make a game");
+    p.run(20);
+    // From before the website had this file.
+    p.restart();
+    p.introduced();
+    assert_eq!(p.m().state().open_on(0), Some("Ring"));
+    assert!(p.m().state().files.contains_key(ABOUT));
+    p.focus_prompt();
+    p.ask(&format!("/rm {ABOUT}"));
+    p.run(3);
+    for _ in 0..2 {
+        assert!(!p.m().state().files.contains_key(ABOUT));
+        p.restart();
+        p.introduced();
+    }
+}
+
 /// The page about the demo opens links and starts over. What the model made can't.
 #[test]
 fn only_our_own_page_reaches_out_of_the_machine() {

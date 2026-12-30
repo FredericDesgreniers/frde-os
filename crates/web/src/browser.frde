@@ -219,10 +219,11 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
         }
     }
     let saved = opened.is_some();
-    let m = opened.unwrap_or_else(|| {
+    let mut m = opened.unwrap_or_else(|| {
         let disk = Disk::Memory(vec![0; MEMORY_DISK]);
         Machine::open(disk, now as u64, salt as u64, false).expect("memory disk")
     });
+    m.introduce(now as u64).expect("the disk was just opened");
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));
     tab(|t| {
         t.take(now as u64, m)?;
