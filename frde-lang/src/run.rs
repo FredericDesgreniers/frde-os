@@ -1,6 +1,6 @@
 //! Runs code while compiling, to know what constants are. It works on real memory of its own,
 //! and refuses to touch any other. What comes out is written down as bytes and links.
-use crate::{globals::*, infer::CLOSURES, ir::*, layout::*, lower, mono::*, said, ty::*, util::*};
+use crate::{globals::*, infer::closure, ir::*, layout::*, lower, mono::*, said, ty::*, util::*};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -341,6 +341,7 @@ impl Machine {
                     let Global::Code(i) = get(g) else { return Err("a constant can't use what is written elsewhere".into()) };
                     let to = lower::lowered_with(i);
                     if self.called.insert(i) {
+                        crate::noted::ran(i);
                         self.heard.with(&to.heard);
                     }
                     if failed() {
@@ -370,7 +371,7 @@ fn has_links(t: Ty) -> bool {
         Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::Dyn(_) => true,
         Kind::Array(e, _) | Kind::Slice(e) => has_links(e),
         Kind::Tuple(l) => l.iter().any(|t| has_links(*t)),
-        Kind::Closure(c, _) if CLOSURES.get(c).holds.get().is_some_and(|h| h.is_empty()) => false,
+        Kind::Closure(c, _) if closure(c).holds.get().is_some_and(|h| h.is_empty()) => false,
         Kind::Adt(a, _) => ALL.get(&t).unwrap_or_else(|| {
             let n = crate::defs::adt(a).variants.len() as u32;
             let b = (0..n).any(|v| fields_of(t, v).iter().any(|f| has_links(*f)));

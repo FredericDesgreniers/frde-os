@@ -4,7 +4,7 @@ use frde_lives::Whole;
 use crate::{
     ast::BinOp,
     defs::*,
-    infer::{as_ctor, Fns, From, Has, Infer, CLOSURES},
+    infer::{as_ctor, Fns, From, Has, Infer, closure},
     mir::*,
     tree::*,
     ty::*,
@@ -105,7 +105,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
             By::Mut => Fns::Mut,
             By::Value => Fns::Once,
         }).max().unwrap_or(Fns::Ref);
-        let it = CLOSURES.get(c.closures[n].id);
+        let it = closure(c.closures[n].id);
         let _ = it.kind.set(kind);
         let full = |t: Ty| cx.full(t);
         for c in &mut out {
@@ -137,13 +137,13 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     }
     // Now that it's known what closures are, some things can still turn out wrong.
     for (id, want, at) in std::mem::take(&mut cx.needs) {
-        let kind = CLOSURES.get(id).kind.get().copied().unwrap_or(Fns::Ref);
+        let kind = closure(id).kind.get().copied().unwrap_or(Fns::Ref);
         if kind > want {
             let how = match kind {
                 Fns::Mut => "changes something, so it can't be called from several places at once",
                 _ => "gives away something that it holds, so it can only be called once",
             };
-            error(if at.0 == 0 { CLOSURES.get(id).at } else { at }, format!("this closure {how}"));
+            error(if at.0 == 0 { closure(id).at } else { at }, format!("this closure {how}"));
         }
     }
     for (p, at) in cx.settle() {
@@ -161,7 +161,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     for (n, cl) in c.closures.iter().enumerate() {
         let id = cl.id;
         let me = mk(Kind::Closure(id, c.generics));
-        let by = *CLOSURES.get(id).kind.get().unwrap();
+        let by = *closure(id).kind.get().unwrap();
         let me = match by {
             Fns::Once => me,
             k => me.refer(k == Fns::Mut),
@@ -472,7 +472,7 @@ impl Taker<'_> {
 /// How something that isn't a plain function is called: in the way that asks the least of it.
 fn calls(cx: &mut Infer, t: Ty) -> Fns {
     match *t {
-        Kind::Closure(c, _) => return CLOSURES.get(c).kind.get().copied().unwrap_or(Fns::Ref),
+        Kind::Closure(c, _) => return closure(c).kind.get().copied().unwrap_or(Fns::Ref),
         Kind::Ref(false, _) => return Fns::Ref,
         Kind::Ref(true, u) => return calls(cx, cx.full(u)).min(Fns::Mut),
         _ => {}
@@ -575,7 +575,7 @@ fn closures_in(t: Ty, out: &mut Vec<u32>) {
     t.walk(&mut |t| if let Kind::Closure(c, _) = *t {
         if !out.contains(&c) {
             out.push(c);
-            CLOSURES.get(c).holds.get().into_iter().flatten().for_each(|t| closures_in(*t, out));
+            closure(c).holds.get().into_iter().flatten().for_each(|t| closures_in(*t, out));
         }
     });
 }
@@ -586,7 +586,7 @@ pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
         Kind::Dyn(_) => true,
         Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, memo, e),
         Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, memo, *t)),
-        Kind::Closure(c, args) => CLOSURES.get(c).holds.get().is_none_or(|h| h.iter().any(|t| may_drop(cx, memo, t.subst(args)))),
+        Kind::Closure(c, args) => closure(c).holds.get().is_none_or(|h| h.iter().any(|t| may_drop(cx, memo, t.subst(args)))),
         Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) => !copyable(cx, memo, t),
         Kind::Adt(a, args) => {
             let it = adt(a);
@@ -2189,7 +2189,7 @@ pub fn is_frozen(cx: &mut Infer, t: Ty, depth: u32) -> bool {
                     is_frozen(cx, f, depth + 1)
                 }))
         }
-        Kind::Closure(c, args) => CLOSURES.get(c).holds.get().is_some_and(|h| h.iter().all(|t| is_frozen(cx, t.subst(args), depth + 1))),
+        Kind::Closure(c, args) => closure(c).holds.get().is_some_and(|h| h.iter().all(|t| is_frozen(cx, t.subst(args), depth + 1))),
         _ => true,
     }
 }

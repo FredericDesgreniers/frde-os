@@ -377,6 +377,9 @@ pub fn block_module(b: L<ast::Block>) -> Option<u32> {
 }
 /// Declare what is in a block that a macro made, while the function around it is being checked.
 pub fn late_block(m: u32, b: L<ast::Block>) -> u32 {
+    crate::noted::late(|| declare_late(m, b))
+}
+fn declare_late(m: u32, b: L<ast::Block>) -> u32 {
     let mut c = Collect::default();
     let it = module(m);
     let new = new_module(kw::Empty, Some(nearest(m)), Some(m), Some(it.root), it.rust, false);
@@ -477,6 +480,18 @@ pub fn path_in_crate(m: u32, name: Sym) -> String {
     }
 }
 
+/// How many functions, constants, types and traits there are.
+pub fn counts() -> [u32; 4] {
+    [FNS.len(), CONSTS.len(), ADTS.len(), TRAITS.len()]
+}
+/// What was known once all was read: how many of each, and which files that took.
+static EARLY: OnceLock<([u32; 4], Set<u32>)> = OnceLock::new();
+pub fn early() -> [u32; 4] {
+    EARLY.get().unwrap().0
+}
+pub fn is_source(f: &File) -> bool {
+    EARLY.get().unwrap().1.contains(&f.start)
+}
 pub fn read_all(sources: &[Source]) {
     let mut c = Collect::default();
     let mut wave = vec![];
@@ -616,6 +631,7 @@ pub fn read_all(sources: &[Source]) {
     traits_end();
     index_impls();
     stop_if_failed();
+    let _ = EARLY.set((counts(), files().iter().map(|f| f.start).collect()));
 }
 
 /// A trait can't need itself. All that goes through what a trait needs counts on that.

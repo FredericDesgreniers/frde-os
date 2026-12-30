@@ -4,7 +4,7 @@ use crate::{
     ast::{self, BinOp},
     defs::*,
     globals::*,
-    infer::{Fns, CLOSURES},
+    infer::{Fns, closure},
     ir::{self, *},
     layout::*,
     mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
@@ -336,7 +336,7 @@ impl Build {
                 self.call_by(how, u, inner, args, ret, dest)
             }
             Kind::Closure(c, a) => {
-                let own = *CLOSURES.get(c).kind.get().unwrap();
+                let own = *closure(c).kind.get().unwrap();
                 let l = layout(t);
                 let i = Inst::Closure(c, a);
                 match (k, own) {
@@ -1090,7 +1090,7 @@ pub fn table(t: Ty, d: Ty) -> Gid {
                 let all = args[1];
                 match *t {
                     // What's behind the pointer is just what the closure wants.
-                    Kind::Closure(c, a) if k != Fns::Once && *CLOSURES.get(c).kind.get().unwrap() != Fns::Once => Inst::Closure(c, a),
+                    Kind::Closure(c, a) if k != Fns::Once && *closure(c).kind.get().unwrap() != Fns::Once => Inst::Closure(c, a),
                     _ => Inst::Call(k, t, all),
                 }
             }
@@ -1118,7 +1118,7 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
             (s.params.iter().map(|t| put(*t, args)).collect(), put(s.ret, args))
         }
         Inst::Closure(c, args) => {
-            let it = CLOSURES.get(c);
+            let it = closure(c);
             let me = mk(Kind::Closure(c, args));
             let me = match it.kind.get().unwrap() {
                 Fns::Once => me,
@@ -1134,7 +1134,7 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
             (std::iter::once(t.ptr(true)).chain(l.iter().copied()).collect(), ret)
         }
         Inst::Plain(c, args) => {
-            let (p, r) = CLOSURES.get(c).sig.get().unwrap();
+            let (p, r) = closure(c).sig.get().unwrap();
             (p.iter().map(|t| put(*t, args)).collect(), put(*r, args))
         }
         Inst::Make(a, v, args) => {
@@ -1245,7 +1245,7 @@ fn lower(i: Inst) -> Lowered {
         }
         Inst::Plain(c, a) => {
             let t = mk(Kind::Closure(c, a));
-            let me = match CLOSURES.get(c).kind.get().unwrap() {
+            let me = match closure(c).kind.get().unwrap() {
                 Fns::Once => Vl::No,
                 _ => Vl::One(b.room(layout(t))),
             };

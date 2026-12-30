@@ -66,6 +66,7 @@ static CLOSED: Memo<u32, &'static mir::Body> = Memo::new();
 fn built(c: crate::tree::Checked, of: Whole) -> &'static mir::Body {
     let (b, inner) = crate::build::build(c, of);
     for (id, b) in inner {
+        crate::noted::closed(id);
         CLOSED.put(id, keep(b));
     }
     keep(b)
@@ -81,6 +82,17 @@ pub fn const_body(c: u32) -> Option<&'static mir::Body> {
         let b = crate::check::check_const(c).map(|b| built(b, Whole::Const(c)));
         CONSTS.put(c, b)
     })
+}
+/// The next step for something that nobody needed until now. What was built before stays.
+pub fn check(it: Whole) -> Option<crate::tree::Checked> {
+    let there = match it { Whole::Fn(f) => FNS.get(&f).is_some(), Whole::Const(c) => CONSTS.get(&c).is_some() };
+    if there {
+        return None;
+    }
+    let c = match it { Whole::Fn(f) => crate::check::check_fn(f), Whole::Const(c) => crate::check::check_const(c) };
+    // It's built by another thread, if nobody was faster.
+    crate::infer::AGAIN.with_borrow_mut(|l| l.clear());
+    c
 }
 pub fn put_fn(f: u32, c: crate::tree::Checked) {
     if FNS.get(&f).is_none() {

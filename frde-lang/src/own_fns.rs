@@ -368,6 +368,7 @@ fn vals_two(vals: &[Vl]) -> Vl {
     }
 }
 /// The same for the same type in every build, and different for every other type.
+use crate::pieces::steady;
 fn type_id(t: Ty) -> u64 {
     static ALL: Memo<Ty, u64> = Memo::new();
     static USED: std::sync::Mutex<Vec<(u64, Ty)>> = std::sync::Mutex::new(vec![]);
@@ -377,9 +378,12 @@ fn type_id(t: Ty) -> u64 {
     let mut s = t.to_string();
     // Two types can have the same name in different places.
     t.walk(&mut |t| match *t {
-        Kind::Adt(a, _) => s.push_str(&adt(a).name.span.to_string()),
-        Kind::Closure(c, _) => s.push_str(&crate::infer::CLOSURES.get(c).at.to_string()),
-        Kind::FnDef(f, _) if crate::infer::as_ctor(f).is_none() => s.push_str(&func(f).name.span.to_string()),
+        Kind::Adt(a, _) => s.push_str(&steady(adt(a).name.span)),
+        Kind::Closure(c, _) => {
+            let it = crate::infer::closure(c);
+            s.push_str(&format!("{} {}", steady(it.at), it.of.map_or(0, |o| o.1)))
+        }
+        Kind::FnDef(f, _) if crate::infer::as_ctor(f).is_none() => s.push_str(&steady(func(f).name.span)),
         _ => {}
     });
     let n = hash_of(s.as_str());

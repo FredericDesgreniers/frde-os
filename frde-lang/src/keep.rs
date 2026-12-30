@@ -102,8 +102,11 @@ impl Names {
         n.places = places;
         let mut closures = all(CLOSURES.len(), |c| {
             let c = CLOSURES.get(c);
-            let of = c.of.map_or(0, |o| match o { Whole::Fn(f) => n.fns[f as usize], Whole::Const(c) => n.consts[c as usize] });
-            name_of(&[6, of, n.at(c.at)])
+            match c.of {
+                Some((Whole::Fn(f), nth)) => name_of(&[6, n.fns[f as usize], nth as u64]),
+                Some((Whole::Const(c), nth)) => name_of(&[59, n.consts[c as usize], nth as u64]),
+                None => name_of(&[60, n.at(c.at)]),
+            }
         });
         differ(&mut closures);
         n.closures = closures;

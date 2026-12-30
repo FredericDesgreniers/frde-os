@@ -23,6 +23,7 @@ mod konst;
 mod layout;
 mod lex;
 mod link;
+mod noted;
 mod lives;
 mod lower;
 mod mac;
@@ -31,6 +32,7 @@ mod mono;
 mod own;
 mod own_fns;
 mod parse;
+mod pieces;
 #[cfg(feature = "sound")]
 mod placed;
 mod regs;

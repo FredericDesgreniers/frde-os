@@ -172,7 +172,7 @@ pub fn check_hidden(f: u32) {
             if let Kind::Closure(c, args) = *t {
                 if !seen.contains(&t) && seen.len() < 200 {
                     seen.push(t);
-                    let held = CLOSURES.get(c).holds.get().map_or(&[][..], |l| l);
+                    let held = closure(c).holds.get().map_or(&[][..], |l| l);
                     found |= held.iter().any(|u| look(u.subst(args), of, seen));
                 }
             }

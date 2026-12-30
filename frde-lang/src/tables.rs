@@ -123,7 +123,7 @@ impl frde_lives::Names for Tables {
         kept!(t, frde_lives::Trait, trait_of)
     }
     fn holds(&self, c: u32) -> &'static [Ty] {
-        CLOSURES.get(c).holds.get().map_or(&[], |h| &h[..])
+        closure(c).holds.get().map_or(&[], |h| &h[..])
     }
     fn call_once(&self) -> u32 {
         t_fn_once()

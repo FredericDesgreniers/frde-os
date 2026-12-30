@@ -1,7 +1,7 @@
 //! Follows which values are there at each point of a body. Using what was given away or never
 //! made is a mistake. What is left at the end of a scope is dropped, and where that depends on
 //! the way there, the body remembers it in a flag.
-use crate::{build::may_drop, defs::*, infer::{Infer, CLOSURES}, mir::*, ty::*, util::*};
+use crate::{build::may_drop, defs::*, infer::{Infer, closure}, mir::*, ty::*, util::*};
 
 /// A place that is given away somewhere, or a local. Each can have others in it.
 struct Node {
@@ -491,7 +491,7 @@ impl Own<'_> {
             }
             Kind::Tuple(l) => fields(self, at, p, &kids, l.to_vec()),
             Kind::Closure(c, args) => {
-                let l = CLOSURES.get(c).holds.get().unwrap().iter().map(|t| t.subst(args)).collect();
+                let l = closure(c).holds.get().unwrap().iter().map(|t| t.subst(args)).collect();
                 fields(self, at, p, &kids, l)
             }
             Kind::Adt(a, args) if adt(a).shape != Shape::Enum => {
