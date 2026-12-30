@@ -71,7 +71,7 @@ impl Pool {
         let aligned = |at: usize| at.wrapping_add(largest_power_of_two_in_it.wrapping_sub(1)) & largest_power_of_two_in_it.wrapping_neg();
         let mut at = aligned(AT);
         if at.wrapping_add(n) > END {
-            let m = map_as(1 << 22, MAY_BE_DIRTY);
+            let m = map_as(1 << 22, ONLY_FOR_US | MAY_BE_DIRTY);
             if m.is_null() { LOCK.leave(); return m }
             at = aligned(m as usize);
             END = (m as usize).wrapping_add(1 << 22);
@@ -101,8 +101,9 @@ fn smallest_that_fits(l: Layout) -> usize {
     let b = 63 - n.leading_zeros() as usize;
     b * 4 - 20 + (n >> (b - 2) & 3)
 }
-const MAY_BE_DIRTY: u64 = 0x4000022;
-unsafe fn map(n: usize) -> *mut u8 { map_as(n, 0x22) }
+const ONLY_FOR_US: u64 = 0x22;
+const MAY_BE_DIRTY: u64 = 0x4000000;
+unsafe fn map(n: usize) -> *mut u8 { map_as(n, ONLY_FOR_US) }
 unsafe fn map_as(n: usize, how: u64) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, how, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 // WHY: one of a few sizes, so that what is given back fits the next one.
 fn asked_of_linux(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
@@ -125,10 +126,27 @@ unsafe fn kept(n: usize) -> *mut u8 {
     p as *mut u8
 }
 #[cold]
-unsafe fn take_large(n: usize) -> *mut u8 { let p = kept(n); if p.is_null() { map_as(asked_of_linux(n), MAY_BE_DIRTY) } else { p } }
+unsafe fn take_large(l: Layout) -> *mut u8 {
+    if l.align() > PAGE { return take_large_aligned(at_least_its_alignment(l), l.align()) }
+    let p = kept(l.size());
+    if p.is_null() { map_as(asked_of_linux(l.size()), ONLY_FOR_US | MAY_BE_DIRTY) } else { p }
+}
+const PAGE: usize = 4096;
+// WHY: what is given back is kept for others, in lists that begin with the smallest size that isn't small.
+fn at_least_its_alignment(l: Layout) -> usize { l.size().max(l.align()) }
+unsafe fn take_large_aligned(n: usize, align: usize) -> *mut u8 {
+    let n = asked_of_linux(n);
+    let all = map_as(n.wrapping_add(align), ONLY_FOR_US | MAY_BE_DIRTY);
+    if all.is_null() { return all }
+    let before = (all as usize).wrapping_neg() & align - 1;
+    let p = all.add(before);
+    if before > 0 { x86_syscall(11, all as usize as u64, before as u64, 0, 0, 0, 0); }
+    x86_syscall(11, p.add(n) as usize as u64, (align - before) as u64, 0, 0, 0, 0);
+    p
+}
 #[cold]
-unsafe fn give_large(p: *mut u8, n: usize) {
-    let (k, n) = list_and_size(n);
+unsafe fn give_large(p: *mut u8, l: Layout) {
+    let (k, n) = list_and_size(at_least_its_alignment(l));
     if k < KEPT_SIZES {
         LOCK.enter();
         // WHY: what was used last is what is needed next, so when there is no room, others make place. They take turns.
@@ -151,7 +169,7 @@ unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let c = smallest_that_fits(l);
-        if c >= SMALL_SIZES { return take_large(l.size()) }
+        if c >= SMALL_SIZES { return take_large(l) }
         let pool = crate::thread::pool();
         let p = pool.lists[c];
         if p.is_null() { return pool.take_and_keep_some(c) }
@@ -162,7 +180,7 @@ unsafe impl GlobalAlloc for System {
     #[inline]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let c = smallest_that_fits(l);
-        if c >= SMALL_SIZES { return give_large(p, l.size()) }
+        if c >= SMALL_SIZES { return give_large(p, l) }
         let pool = crate::thread::pool();
         (*(p as *mut Free)).next = pool.lists[c];
         pool.lists[c] = p as *mut Free;
@@ -172,20 +190,20 @@ unsafe impl GlobalAlloc for System {
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let new = Layout::from_size_align_unchecked(n, l.align());
         if smallest_that_fits(l) == smallest_that_fits(new) && smallest_that_fits(l) < SMALL_SIZES { return p }
-        if smallest_that_fits(l) >= SMALL_SIZES && smallest_that_fits(new) >= SMALL_SIZES { 
+        if smallest_that_fits(l) >= SMALL_SIZES && smallest_that_fits(new) >= SMALL_SIZES && l.align() <= PAGE {
             let (had, new) = (asked_of_linux(l.size()), asked_of_linux(n));
             if had == new { return p }
             // WHY: copying what isn't much is quicker than asking Linux to move it. One that is there already has its memory, which
             // Linux would have to find for what is added here.
             let q = if l.size() < 1 << 22 { kept(n) } else { 0 as *mut u8 };
-            if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); give_large(p, l.size()); return q }
+            if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); give_large(p, l); return q }
             if new > 1 << 20 { let r = x86_syscall(25, p as usize as u64, had as u64, new as u64, 1, 0, 0); return if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
         }
         let q = self.alloc(new);
         if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); self.dealloc(p, l); }
         q
     }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if smallest_that_fits(l) >= SMALL_SIZES { let p = kept(l.size()); if p.is_null() { return map(asked_of_linux(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if smallest_that_fits(l) >= SMALL_SIZES && l.align() <= PAGE { let p = kept(l.size()); if p.is_null() { return map(asked_of_linux(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
 fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::panic::say(i); exit(101) }
