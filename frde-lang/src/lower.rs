@@ -1837,6 +1837,7 @@ impl Build {
             Rv::Unsize(v, from, to) => {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
+                said::loses_size(from, to);
                 let (at, old) = match v {
                     Vl::One(x) => (x, None),
                     Vl::Two(x, m) => (x, Some(m)),

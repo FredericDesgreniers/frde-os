@@ -5,8 +5,12 @@
 //!
 //! What else could write it is looked for: whoever has the address of just this number, whoever makes something of one
 //! type look like another, and types with a form that others know too, such as devices. Such a field can be anything.
-//! Memory can be zero at first, so everything can be that. Bytes that are written over something by their number aren't seen. That's a mistake in `unsafe` code anyway, as nobody
+//! Memory can be zero at first, so everything can be that.
+//! Bytes that are written over something by their number aren't seen. That's a mistake in `unsafe` code anyway, as nobody
 //! can know where in such a type its fields are.
+//!
+//! Every way in which memory gets another type comes here: `looks_like` and `is_a` for a cast, `loses_size`, `becomes`
+//! for `transmute`, `overlaps` for a union, and `any` for bytes that are written over it.
 use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, ty::*, util::*};
 use std::sync::Mutex;
 
@@ -172,6 +176,28 @@ pub fn looks_like(a: Ty, b: Ty, at: Span) {
     looks(q, 0, &mut y);
     if x != y || layout(p).size != layout(q).size {
         becomes(p, q);
+    }
+}
+/// An address of the one becomes one of the other, which doesn't say how large its last field is. That stays the same
+/// memory with the same types in it, but the numbers before it are fields of another type now.
+pub fn loses_size(a: Ty, b: Ty) {
+    static DONE: Mutex<Option<Set<(Ty, Ty)>>> = Mutex::new(None);
+    if a == b || !DONE.lock().unwrap().get_or_insert_default().insert((a, b)) {
+        return;
+    }
+    match (*a, *b) {
+        (Kind::Ref(_, a) | Kind::Ptr(_, a), Kind::Ref(_, b) | Kind::Ptr(_, b)) => loses_size(a, b),
+        (Kind::Adt(x, _), Kind::Adt(y, _)) if x == y => {
+            for v in 0..adt(x).variants.len() as u32 {
+                for (i, (p, q)) in fields_of(a, v).into_iter().zip(fields_of(b, v)).enumerate() {
+                    let i = i as u32;
+                    open(field(a, v, i, p));
+                    open(field(b, v, i, q));
+                    loses_size(p, q);
+                }
+            }
+        }
+        _ => {}
     }
 }
 /// A value of one type is taken for one of the other, with everything behind it.

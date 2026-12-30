@@ -248,3 +248,22 @@ fn main() { let n = std::env::args().count(); println!("{} {}", get(&[1, 2, 3, 4
 //# counts_only_in_library refused only the standard library can say `count`
 struct L<T> { #[count] n: usize, t: Option<T> }
 fn main() { println!("{}", L { n: 1, t: Some(1) }.n); }
+//# field_read_without_size stops index out of bounds
+struct S<T: ?Sized> { n: usize, t: T }
+#[inline(never)] fn get(v: &[u8; 4], s: &S<[u8]>) -> u8 { v[s.n] ^ s.t[0] }
+fn main() { println!("{}", get(&[1, 2, 3, 4], &S { n: std::env::args().count() * 200, t: [0u8; 3] })); }
+//# field_written_without_size stops index out of bounds
+struct S<T: ?Sized> { n: usize, t: T }
+#[inline(never)] fn set(s: &mut S<[u8]>, n: usize) { s.n = n; s.t[0] = 1 }
+#[inline(never)] fn get(v: &[u8; 4], s: &S<[u8; 3]>) -> u8 { v[s.n] ^ s.t[0] }
+fn main() { let mut s = S { n: 0, t: [0u8; 3] }; set(&mut s, std::env::args().count() << 40); println!("{}", get(&[1, 2, 3, 4], &s)); }
+//# field_before_dyn stops index out of bounds
+use std::fmt::Debug;
+struct I<T: ?Sized> { m: u16, t: T }  struct S<T: ?Sized> { n: usize, i: I<T> }
+#[inline(never)] fn get(v: &[u8; 4], s: &S<dyn Debug>) -> u8 { println!("{:?}", &s.i.t); v[s.n] ^ v[s.i.m as usize] }
+fn main() { let n = std::env::args().count(); println!("{}", get(&[1, 2, 3, 4], &*Box::new(S { n: 0 * n, i: I { m: n as u16 * 77, t: 5u8 } }) as &S<dyn Debug>)); }
+//# field_in_box_of_dyn stops index out of bounds
+use std::{fmt::Debug, rc::Rc};
+struct S<T: ?Sized> { n: usize, t: T }
+#[inline(never)] fn get(v: &[u8; 4], s: &Rc<S<dyn Debug>>) -> u8 { println!("{:?}", &s.t); v[s.n] }
+fn main() { let s: Rc<S<dyn Debug>> = Rc::new(S { n: std::env::args().count() * 77, t: 5u8 }); println!("{}", get(&[1, 2, 3, 4], &s)); }
