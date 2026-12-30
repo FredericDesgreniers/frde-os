@@ -735,7 +735,8 @@ fn large_apps_are_paid_for() {
         let start = worked();
         let most = used(run);
         let (took, steps) = (worked() - start, host.1.get());
-        assert!(took < 100_000 + cost::USUAL * steps && most < 200, "{what}: {took} and {most} MB for {steps} steps");
+        // The first part is for what is done only once, also by the switches that `./os rules` puts in.
+        assert!(took < 500_000 + cost::USUAL * steps && most < 200, "{what}: {took} and {most} MB for {steps} steps");
     };
     for what in views {
         for size in [10, 1_000_000] {
