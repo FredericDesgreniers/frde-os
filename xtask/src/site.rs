@@ -1,6 +1,6 @@
 //! Builds the machine for a web page, into a checkout of the website that shows it,
 //! and puts what is on main on that website.
-use crate::{lang, land::{git, Res}, passed::turn, vm::root};
+use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root};
 use fos_ui::Theme;
 use sha1::{Digest, Sha1};
 use std::{fs, path::Path, process::Command, thread, time::Duration};
@@ -44,7 +44,7 @@ fn colours() -> String {
 /// The same machine as this one has to be behind it, or they don't understand each other.
 pub fn linked() -> Res<Page> {
     let program = Command::new("gzip").arg("-9nc").arg(lang::page()?).output().map_err(|e| format!("gzip: {e}"))?.stdout;
-    let (html, worker) = (page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", ""), page("worker.js"));
+    let (html, worker) = (with_sheets(&page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", "")), page("worker.js"));
     let version = version(&[&program, html.as_bytes(), worker.as_bytes()]);
     Ok(Page { html: html.replace("VERSION", &version), worker: worker.replace("VERSION", &version), program, version })
 }

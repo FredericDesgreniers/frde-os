@@ -749,7 +749,8 @@ fn someone_approves_in_a_browser(m: &mut Machine) {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     m.expect("passkey Phone added");
     m.expect("the person approved a request");
-    m.expect("passkey Laptop added");
+    m.expect("passkey Tablet added");
+    assert!(!m.seen.iter().any(|l| l.contains("passkey Laptop added")), "a touch counted for a question that was gone");
 }
 
 /// The keys for editing and a drag, as a real keyboard and mouse send them.

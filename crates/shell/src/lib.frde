@@ -1196,7 +1196,7 @@ impl Shell {
                 match self.on.scene_page {
                     _ if action["show"].is_string() && (self.on.scene_page == Page::Home || self.on.scene_page.is(FILES)) => return self.go(Page::Show(action["show"].as_str()?.into())),
                     Page::Home if action["approvals"].is_string() => {
-                        self.outside = Some(demo::approvals(state, action["approvals"].as_str()?));
+                        self.outside = Some(demo::approvals(state, self.seen_now, action["approvals"].as_str()?));
                         return None;
                     }
                     Page::Home if action["about"] == true => return self.go(Page::About),

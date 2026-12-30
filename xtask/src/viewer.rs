@@ -143,8 +143,9 @@ fn with_pairing(page: &str) -> String {
     page.replace("</html>", &format!("{PAIRING}</html>"))
 }
 
-fn with_approvals(page: &str) -> String {
-    page.replace("</html>", &format!("{APPROVALS}</html>"))
+/// The page that draws the machine by itself, with all that is asked next to it.
+pub fn with_sheets(page: &str) -> String {
+    with_pairing(page).replace("</html>", &format!("{APPROVALS}</html>"))
 }
 
 impl Viewer {
@@ -157,7 +158,7 @@ impl Viewer {
         };
         let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
         match (rest, &r.websocket) {
-            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_approvals(&with_pairing(&self.page.html)).as_bytes()),
+            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", self.page.html.as_bytes()),
             ("/worker.js", _) => web::answer(&s, "200 OK", "text/javascript", self.page.worker.as_bytes()),
             // Its address changes with it, so browsers can keep it.
             ("/os.bin", _) => web::answer_with(&s, "200 OK", "application/wasm", "Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable", &self.page.program),

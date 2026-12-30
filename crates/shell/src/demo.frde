@@ -38,12 +38,12 @@ pub enum Outside {
 }
 
 /// What the page's sheet needs. `about` is the question that someone wants to answer, or nothing for all of them.
-pub(crate) fn approvals(state: &State, about: &str) -> Outside {
+pub(crate) fn approvals(state: &State, now: u64, about: &str) -> Outside {
     let one = |p: &Passkey| json!({"id": p.id, "name": p.name, "site": p.site});
     let all = json!({
         "about": about,
         "passkeys": state.permits.passkeys.iter().map(one).collect::<Vec<_>>(),
-        "waiting": state.permits.waiting.iter().map(Permission::whole).collect::<Vec<_>>(),
+        "waiting": state.permits.open(now).map(Permission::whole).collect::<Vec<_>>(),
     });
     Outside::Approvals(format!("{all}"))
 }

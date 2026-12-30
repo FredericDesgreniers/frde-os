@@ -22,7 +22,7 @@
   <b></b>
   <p></p>
   <ul></ul>
-  <label>Name of this device <input maxlength="30" autocomplete="off" spellcheck="false"></label>
+  <label>Name of this device <input maxlength="20" autocomplete="off" spellcheck="false"></label>
   <output></output>
   <div class="row"></div>
 </dialog>
@@ -52,20 +52,30 @@ function tell(command) {
   all.send({ approvals: command });
   dialog.close();
 }
-/** Ask for the passkey. Whoever closes the browser's window for that is still here. */
+/** What is being asked for a passkey. It's over once the sheet closes or shows something else, or the answer would be for what is gone. */
+let asking = new AbortController();
+const forget = () => asking.abort();
+/** Ask for the passkey, and tell the machine what `how` makes of it. Whoever closes the browser's window for that is still here. */
 async function ask(how) {
-  const buttons = dialog.querySelectorAll("button");
+  forget();
+  const { signal } = asking = new AbortController(), buttons = dialog.querySelectorAll("button");
   buttons.forEach(b => b.disabled = true);
   wrong.textContent = "";
+  let command, problem = "";
   try {
-    await how();
+    command = await how(signal);
   } catch (e) {
-    console.error(e);
-    wrong.textContent = e.name === "InvalidStateError" ? "This device has a passkey here already." : "That didn't work. Try again.";
+    if (!signal.aborted) console.error(e);
+    problem = e.name === "InvalidStateError" ? "This device has a passkey here already." : "That didn't work. Try again.";
   }
+  if (signal.aborted) return;
+  if (command) return tell(command);
+  wrong.textContent = problem;
   buttons.forEach(b => b.disabled = false);
 }
-const add = () => ask(async () => {
+/** The machine decides what a name may be. But it only hears it once the passkey is made, and that would then stay on the device for nothing. */
+const called = () => name.value.replace(/[^\p{L}\p{N} '’()_.,+&-]/gu, "").trim() || "This device";
+const add = () => ask(async signal => {
   const options = {
     rp: { id: HERE, name: "frde_os" }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `frde_os on ${HERE}`, displayName: `frde_os on ${HERE}` },
     // Nobody checks this one: the machine only takes the first passkey, and one that is known approves the others.
@@ -75,19 +85,20 @@ const add = () => ask(async () => {
     // Some keys only give a secret later if they're asked now, and the disk will need one (`docs/lock.md`).
     extensions: { prf: {} },
   };
-  const made = await navigator.credentials.create({ publicKey: options });
-  tell({ do: "passkey.add", passkey: { id: made.id, key: encode(made.response.getPublicKey()), site: HERE, name: name.value.trim() || "This device" } });
+  const made = await navigator.credentials.create({ publicKey: options, signal });
+  return { do: "passkey.add", passkey: { id: made.id, key: encode(made.response.getPublicKey()), site: HERE, name: called() } };
 });
-const approve = (whole, id) => ask(async () => {
+const approve = (whole, id) => ask(async signal => {
   // What is signed is the text that the question was read from, so nothing else can be approved than what is shown.
   const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(whole));
   const allowCredentials = all.passkeys.filter(p => p.site === HERE).map(p => ({ type: "public-key", id: decode(p.id) }));
-  const said = await navigator.credentials.get({ publicKey: { rpId: HERE, challenge, allowCredentials, userVerification: "required", timeout: 120000 } });
+  const said = await navigator.credentials.get({ signal, publicKey: { rpId: HERE, challenge, allowCredentials, userVerification: "required", timeout: 120000 } });
   const { clientDataJSON, authenticatorData, signature } = said.response;
-  tell({ do: "permission.give", id, proof: { passkey: said.id, client: encode(clientDataJSON), auth: encode(authenticatorData), signature: encode(signature) } });
+  return { do: "permission.give", id, proof: { passkey: said.id, client: encode(clientDataJSON), auth: encode(authenticatorData), signature: encode(signature) } };
 });
 
 function fill({ head, text = "", about, names = false, buttons, rows = [] }) {
+  forget();
   title.textContent = head;
   what.textContent = text;
   what.hidden = !text;
@@ -131,13 +142,13 @@ function overview() {
 }
 addEventListener("approvals", e => {
   all = e.detail;
-  all.waiting = all.waiting.filter(w => JSON.parse(w).until > Date.now());
   document.activeElement?.blur();
   name.value = /iPhone/.test(browser) ? "iPhone" : /iPad/.test(browser) ? "iPad" : /Android/.test(browser) ? "Android phone" : /Mac/.test(browser) ? "Mac" : "This device";
   const about = all.waiting.find(w => JSON.parse(w).id === all.about);
   if (about) show(about); else overview();
   if (!dialog.open) dialog.showModal();
 });
+dialog.addEventListener("close", forget);
 // The page sends every key to the machine, and pastes too. None of that is for it now.
 for (const type of ["keydown", "keyup", "paste", "input", "compositionend"]) addEventListener(type, e => {
   if (dialog.open) e.stopImmediatePropagation();

@@ -1,5 +1,5 @@
 // Goes through the sheet of `approvals.html` in Chrome, with a device that Chrome plays: approvals.mjs address
-// It adds a passkey, asks for a second one, and approves that with the first. The keys and signatures are real, and the
+// It adds a passkey, asks for two more, and approves the last one with the first. The keys and signatures are real, and the
 // machine behind the address is too. Whoever starts this looks at what the machine made of it.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -9,7 +9,7 @@ import path from "node:path";
 const url = process.argv[2], folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-approvals-"));
 const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${folder}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "about:blank"];
 const chrome = spawn(process.env.CHROME ?? "google-chrome", args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
-let noise = "", done = false;
+let noise = "", done = false, awaited = "Chrome";
 
 function over(wrong) {
   if (done) return;
@@ -26,7 +26,7 @@ function over(wrong) {
 chrome.on("error", (e) => over(`Chrome has to be there to try the sheet, as google-chrome or what CHROME says: ${e.message}`));
 chrome.on("exit", () => over(`Chrome ended.\n${noise}`));
 // However busy the computer is.
-setTimeout(() => over("Chrome wasn't done after 5 minutes."), 300_000).unref();
+setTimeout(() => over(`Chrome wasn't done after 5 minutes. It waited for ${awaited}`), 300_000).unref();
 
 const where = await new Promise((r) => chrome.stderr.on("data", (d) => {
   noise = (noise + d).slice(-4000);
@@ -52,20 +52,25 @@ async function run(expression) {
   if (wrong) over(`${expression}: ${wrong.exception?.description}`);
   return result.value;
 }
-/** Until this holds in the page. If it never does, the time above is over. */
-async function until(expression) {
-  while (!done && !(await run(expression))) await new Promise((r) => setTimeout(r, 50));
-}
 const sheet = `document.querySelector("#approvals")`;
+/** Until this holds in the page. Nothing here should go wrong on the sheet, so what it says about that ends it, and else the time above does. */
+async function until(expression) {
+  awaited = expression;
+  while (!done && !(await run(expression))) {
+    const wrong = await run(`${sheet}?.querySelector("output").textContent`);
+    if (wrong) over(`The sheet said "${wrong}" while this was awaited: ${expression}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
 /** On the sheet, or on the machine's own screen, which has a button for a screen reader wherever there is one. */
-async function press(what, on) {
+async function press(what, on, nth = 0) {
   const all = `[...${on ?? "document"}.querySelectorAll("button")].filter((b) => ${on ? "true" : `!b.closest("dialog")`} && !b.disabled)`;
-  const one = `${all}.find((b) => (b.ariaLabel ?? b.textContent).startsWith(${JSON.stringify(what)}))`;
+  const one = `${all}.filter((b) => (b.ariaLabel ?? b.textContent).startsWith(${JSON.stringify(what)}))[${nth}]`;
   await until(`!!${one}`);
   await run(`${one}.click()`);
 }
-const device = async () => (await chromes("WebAuthn.addVirtualAuthenticator", { options: {
-  protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+const device = async (touched = true) => (await chromes("WebAuthn.addVirtualAuthenticator", { options: {
+  protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: touched,
 } })).authenticatorId;
 async function add(name, button) {
   await press("Approvals");
@@ -82,12 +87,27 @@ await add("Phone", "Set up this device");
 await until(`[...document.querySelectorAll("button")].some((b) => (b.ariaLabel ?? b.textContent).includes("1 passkey"))`);
 const [key] = (await chromes("WebAuthn.getCredentials", { authenticatorId: phone })).credentials;
 await chromes("WebAuthn.removeVirtualAuthenticator", { authenticatorId: phone });
-const laptop = await device();
-await add("Laptop", "Add this device");
+// Each on a device of its own.
+for (const name of ["Laptop", "Tablet"]) {
+  const authenticatorId = await device();
+  await add(name, "Add this device");
+  await until(`[...document.querySelectorAll("button")].filter((b) => !b.closest("dialog") && b.textContent.startsWith("Answer")).length === ${name === "Laptop" ? 1 : 2}`);
+  await chromes("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+}
+const shows = (name) => until(`${sheet}.open && ${sheet}.innerText.includes('Let "${name}" approve requests too, on localhost')`);
+const authenticatorId = await device(false);
+await chromes("WebAuthn.addCredential", { authenticatorId, credential: key });
+// Someone thinks better of the laptop, and only touches the device once the tablet is on the sheet. That may not count for the laptop.
 await press("Answer");
-await until(`${sheet}.open && ${sheet}.innerText.includes('Let "Laptop" approve requests too, on localhost')`);
-await chromes("WebAuthn.removeVirtualAuthenticator", { authenticatorId: laptop });
-await chromes("WebAuthn.addCredential", { authenticatorId: await device(), credential: key });
+await shows("Laptop");
+await press("Approve", sheet);
+for (const type of ["keyDown", "keyUp"]) await chromes("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+await until(`!${sheet}.open`);
+await press("Answer", undefined, 1);
+await shows("Tablet");
+await chromes("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
+await new Promise((r) => setTimeout(r, 500));
+if (!(await run(`${sheet}.open && !${sheet}.querySelector("output").textContent`))) over("What was asked before still did something on the sheet of another question.");
 await press("Approve", sheet);
 await until(`!${sheet}.open`);
 over();
