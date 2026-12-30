@@ -37,6 +37,55 @@ fn fetches_every_kind_of_answer() {
     assert_eq!(readable(&page, false).unwrap(), "A page\n\nHello & welcome");
 }
 
+/// Sites pack what they send if we ask, in every way that's allowed.
+#[test]
+fn packed_answers_are_unpacked() {
+    let mut i = internet(9, CLEAN);
+    for how in ["length", "chunked", "open", "named", "followed", "falsely"] {
+        for n in [0, 1, 16 << 10, 200_001] {
+            let r = fetch(&mut i, &format!("http://a.test/packed/{how}/{n}")).unwrap();
+            assert!(r.body == pattern(n).as_bytes() && !r.truncated, "{how} {n}: {} bytes", r.body.len());
+        }
+    }
+    assert_eq!(body(fetch(&mut i, "https://good.test/packed/chunked/300000")), pattern(300_000));
+    // HEAD says how the content would come, without any.
+    i.start(1, Request { method: "HEAD".into(), ..Request::get("http://a.test/packed/head/9") });
+    let r = i.finish(1, 60_000).remove(&1).unwrap().unwrap();
+    assert!(r.header("content-encoding").is_some() && r.body.is_empty() && !r.truncated);
+    // Whoever wants a part of it, or chose how it's packed, gets what they asked for.
+    for (name, value) in [("Range", "bytes=0-9"), ("accept-encoding", "identity")] {
+        i.start(1, Request { headers: vec![(name.into(), value.into())], ..Request::get("http://a.test/packed/length/9") });
+        assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), "not packed", "{name}");
+    }
+}
+
+/// Little that arrives can become a lot, or never become anything.
+#[test]
+fn hostile_packed_answers() {
+    let mut i = internet(10, CLEAN);
+    for (n, all) in [(MAX_BODY, true), (MAX_BODY + 1, false), (5 * MAX_BODY, false)] {
+        let r = fetch(&mut i, &format!("http://a.test/packed/length/{n}")).unwrap();
+        assert!(r.body == pattern(n.min(MAX_BODY)).as_bytes() && r.truncated != all, "{n}: {} bytes", r.body.len());
+    }
+    // What came is kept, and it's said that it isn't all.
+    let r = fetch(&mut i, "http://a.test/packed/cut/100000").unwrap();
+    assert!(r.truncated && r.body.len() > 10_000 && pattern(100_000).as_bytes().starts_with(&r.body));
+    let r = fetch(&mut i, "http://a.test/packed/empty/50000").unwrap();
+    assert!(r.truncated && r.body.is_empty());
+    assert!(reason(fetch(&mut i, "http://a.test/packed/endless/200000")).contains("garbled"));
+    let mut garbled = 0;
+    for n in 2000..2300 {
+        match fetch(&mut i, &format!("http://a.test/packed/damaged/{n}")) {
+            Ok(r) => assert!(r.body.len() <= MAX_BODY),
+            Err(f) => {
+                assert!(f.reason.contains("garbled"), "{n}: {}", f.reason);
+                garbled += 1;
+            }
+        }
+    }
+    assert!(garbled > 50, "only {garbled} were garbled");
+}
+
 #[test]
 fn explains_what_went_wrong() {
     let mut i = internet(2, CLEAN);
@@ -99,11 +148,80 @@ fn what_is_sent_does_not_follow_a_redirect() {
     assert_eq!((r.status, i.posted.get("once")), (307, Some(&1)));
 }
 
+/// How many connections it takes to get these, one after the other.
+fn connections(i: &mut Internet, urls: &[&str]) -> usize {
+    let before = i.made.len();
+    for url in urls {
+        fetch(i, url).unwrap();
+    }
+    i.made.len() - before
+}
+
+#[test]
+fn connections_are_used_again() {
+    // This far end hangs up after a while, so not every seed will do.
+    let mut i = internet(4, CLEAN);
+    for site in ["http://a.test", "https://good.test", "https://old.test", "https://quantum.test"] {
+        let before = i.made.len();
+        for (path, n) in [("bytes", 9), ("chunked", 5000), ("packed/chunked", 90_000), ("bytes", 200_000), ("bytes", 0), ("chunked", 0), ("bytes", 7)] {
+            assert_eq!(body(fetch(&mut i, &format!("{site}/{path}/{n}"))), pattern(n), "{site} {path} {n}");
+        }
+        assert!(i.made.len() - before < 5, "{site}: {} connections for 7 answers", i.made.len() - before);
+    }
+    // Not for another site at the same place, nor without encryption, and not when it says no or doesn't say where it ends.
+    for (first, second) in [("http://a.test/page", "http://second.test/page"), ("http://a.test/last", "http://a.test/page"), ("http://a.test/open/9", "http://a.test/page"), ("https://good.test/page", "http://good.test/page")] {
+        let mut i = internet(4, CLEAN);
+        assert_eq!(connections(&mut i, &[first, second]), 2, "{first}, {second}");
+    }
+}
+
+/// It can be dead without anyone having said so, or die just as we ask. Nobody notices but for a moment.
+#[test]
+fn a_dead_connection_is_replaced() {
+    for site in ["http://a.test", "https://good.test"] {
+        let mut i = internet(4, CLEAN);
+        assert_eq!(connections(&mut i, &[&format!("{site}/tired"), &format!("{site}/bytes/9")]), 2, "{site}");
+        let mut i = internet(4, CLEAN);
+        fetch(&mut i, &format!("{site}/page")).unwrap();
+        i.forgotten = i.made.clone();
+        let asked = i.now();
+        assert_eq!(body(fetch(&mut i, &format!("{site}/bytes/5000"))), pattern(5000));
+        assert!((2000..3000).contains(&(i.now() - asked)), "{site}: it took {} ms", i.now() - asked);
+    }
+}
+
+/// What a site says before anyone asked is never an answer.
+#[test]
+fn nobody_answers_in_advance() {
+    for site in ["http://a.test", "https://good.test"] {
+        for how in ["more", "later"] {
+            let mut i = internet(4, CLEAN);
+            assert_eq!(body(fetch(&mut i, &format!("{site}/{how}"))), "asked");
+            (0..100).for_each(|_| i.step(4));
+            assert_eq!(body(fetch(&mut i, &format!("{site}/bytes/9"))), pattern(9));
+        }
+    }
+}
+
+/// If the site hangs up just then, nobody knows whether it heard us, and we could neither repeat it nor say that it failed.
+#[test]
+fn what_may_change_something_has_its_own_connection() {
+    let mut i = internet(4, CLEAN);
+    for n in 1..4 {
+        fetch(&mut i, "http://a.test/page").unwrap();
+        let before = i.made.len();
+        i.start(1, Request { method: "POST".into(), url: "http://a.test/".into(), body: b"once".to_vec(), ..Default::default() });
+        assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), "posted");
+        assert_eq!((i.made.len() - before, i.posted["once"]), (1, n));
+    }
+}
+
 /// Requests of every kind over a terrible network. Answers must be exact,
 /// posts must arrive at most once, and "it didn't happen" must be true.
 fn chaos(seeds: std::ops::Range<u64>) {
     let (mut good, mut failed, mut unsure) = (0, 0, 0);
     let mut reasons = std::collections::BTreeMap::<String, u32>::new();
+    let (mut asked, mut again) = (0, 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let t = Trouble {
@@ -124,9 +242,13 @@ fn chaos(seeds: std::ops::Range<u64>) {
                 i.start(id, r);
                 expect.push((id, None, text));
             } else {
-                let kind = *rng.pick(&["bytes", "chunked"]);
+                let kind = *rng.pick(&["bytes", "chunked", "packed/length", "packed/chunked"]);
                 i.start(id, Request::get(&format!("{secure}/{kind}/{n}")));
                 expect.push((id, Some(n), String::new()));
+            }
+            // Some come after others are done, and find a connection that is still open, or that is just closing.
+            if id >= 3 {
+                (0..rng.below(250)).for_each(|_| i.step(8));
             }
         }
         // Now and then the cable falls out for a moment.
@@ -161,10 +283,14 @@ fn chaos(seeds: std::ops::Range<u64>) {
                 }
             }
         }
+        asked += 8;
+        again += 8usize.saturating_sub(i.made.len());
         let damaged = i.posted.keys().find(|k| !k.contains(':') || k.split_once(':').unwrap().1 != pattern(k.len() - 2));
         assert_eq!(damaged, None, "seed {seed}: a post was corrupted");
     }
     println!("good {good}, failed {failed}, unsure {unsure}: {reasons:#?}");
+    println!("at least {again} of {asked} used a connection again");
+    assert!(!all_rounds() || again > asked / 50);
     assert!(!all_rounds() || good > 6 * failed && unsure > 0, "good {good}, failed {failed}, unsure {unsure}");
 }
 fn runs(first: u64) {
@@ -186,7 +312,7 @@ fn fuzz(seeds: std::ops::Range<u64>) {
         for _ in 0..400 {
             i.step(4);
             if i.net.address().is_some() && rng.below(20) == 0 {
-                i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "https://good.test/bytes/9000", "https://quantum.test/bytes/9000", "http://a.test/open/3000"])));
+                i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "http://a.test/packed/chunked/90000", "https://good.test/bytes/9000", "https://quantum.test/bytes/9000", "http://a.test/open/3000"])));
             }
             for _ in 0..rng.below(4) {
                 let seen = i.record.as_ref().unwrap();
@@ -240,6 +366,37 @@ fn keeps_its_address_for_days_and_gives_it_up_when_told_nothing() {
     assert!(reason(fetch(&mut i, "http://a.test/")).contains("no network"));
     i.leases = true;
     i.online();
+}
+
+/// Anyone on the local network can renew our address, and leave out who to ask for names, also while we're asking.
+#[test]
+fn names_have_nobody_to_ask_any_more() {
+    let mut i = Internet::new(8, CLEAN);
+    i.record = Some(vec![]);
+    i.online();
+    // The answer that gave us our address, from port 67 to 68.
+    let mut given = i.record.take().unwrap().into_iter().rfind(|f| f[23] == 17 && f[34..38] == [0, 67, 0, 68]).unwrap();
+    let mut at = 14 + 20 + 8 + 240;
+    while given[at] != 6 {
+        at += 2 + given[at + 1] as usize;
+    }
+    // An option that means nothing to us.
+    given[at] = 224;
+    fix_checksums(&mut given);
+    i.trouble.lost = 100;
+    i.start(1, Request::get("http://a.test/"));
+    (0..5).for_each(|_| i.step(4));
+    i.inject(&given);
+    let f = reason(i.finish(1, 60_000).remove(&1).unwrap());
+    assert!(f.contains("a.test"), "{f}");
+    // By now it would ask again.
+    (0..100).for_each(|_| i.step(100));
+    i.trouble.lost = 0;
+    i.plugged = false;
+    i.step(4);
+    i.plugged = true;
+    i.online();
+    assert_eq!(body(fetch(&mut i, "http://a.test/bytes/5000")), pattern(5000));
 }
 
 #[test]

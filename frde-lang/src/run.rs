@@ -245,6 +245,10 @@ impl Machine {
             Ok(match it.op {
                 Op::Int(n) => n,
                 Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Fence => 0,
+                Op::Note(o, v) => {
+                    crate::said::ran(o, r(v), f.t(v));
+                    0
+                }
                 Op::Bin(b, x, y) => crate::ir::bin(b, r(x), r(y), t).ok_or("this divides by zero")?,
                 Op::Un(u, x) => crate::ir::un(u, r(x), f.t(x)).unwrap(),
                 Op::Conv(c, x) => crate::ir::conv(c, r(x), f.t(x), t),

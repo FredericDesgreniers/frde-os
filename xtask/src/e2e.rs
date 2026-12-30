@@ -52,9 +52,9 @@ pub fn run(only: &[String], landing: bool) {
     fs::create_dir_all(efi.parent().unwrap()).unwrap();
     // Not while we have the turn for e2e, or two checkouts could wait for each other.
     let build = to_build(landing);
-    fs::copy(vm::build(None), &efi).unwrap();
+    fs::copy(vm::build(None, false), &efi).unwrap();
     no_large_registers(&efi);
-    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
+    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true, false).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
     drop(build);
     // First, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing);

@@ -292,6 +292,12 @@ pub fn add_file(path: &str, text: String) -> &'static File {
     FILES.write().unwrap().push(f);
     f
 }
+/// All of them, by where they start.
+pub fn files() -> Vec<&'static File> {
+    let mut l = FILES.read().unwrap().clone();
+    l.sort_by_key(|f| f.start);
+    l
+}
 pub fn file_of(s: Span) -> Option<&'static File> {
     let files = FILES.read().unwrap();
     files.iter().find(|f| f.start <= s.0 && s.0 <= f.start + f.text.len() as u32 + 1).copied()
@@ -308,6 +314,11 @@ impl Span {
 }
 /// Where the standard library is.
 pub static LIBRARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// Whether this is written in the standard library.
+pub fn in_library(at: Span) -> bool {
+    let all = LIBRARY.get().and_then(|l| l.parent());
+    file_of(at).is_some_and(|f| all.is_some_and(|l| std::path::Path::new(&f.path).starts_with(l)))
+}
 /// What a program says about where it's from: without the folders of this computer, which are nobody's business,
 /// and would make the same program another one in another folder.
 pub fn short(path: &str) -> &str {
@@ -354,6 +365,13 @@ pub fn error(at: Span, what: impl Into<String>) {
     ERROR_COUNT.fetch_add(1, Relaxed);
     ERRORS.lock().unwrap().push((at, what.into()));
 }
+/// Say what is wrong and stop at once, because going on would have no end.
+pub fn give_up(at: Span, what: String) -> ! {
+    QUIET.set(false);
+    error(at, what);
+    stop_if_failed();
+    unreachable!()
+}
 pub fn failed() -> bool {
     ERROR_COUNT.load(Relaxed) > 0
 }
@@ -362,7 +380,8 @@ pub fn stop_if_failed() {
     if !failed() {
         return;
     }
-    let mut all = std::mem::take(&mut *ERRORS.lock().unwrap());
+    // Kept locked until the end, so that no other thread says the same again.
+    let mut all = ERRORS.lock().unwrap();
     all.sort();
     all.dedup();
     let most = std::env::var("FRDE_ERRORS").ok().and_then(|n| n.parse().ok()).unwrap_or(40);

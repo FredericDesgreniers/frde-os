@@ -107,7 +107,10 @@ publishes `main`, and needs the right to push to the website.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
-  `random_input` compares it with drawing everything.
+  `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table by itself, and every
+  two of them in turn. By itself, on a page or from a start that its row doesn't exclude, a change also has to look different
+  from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
+  A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
@@ -121,10 +124,16 @@ publishes `main`, and needs the right to push to the website.
   kernel the machine still waits for the whole answer.
 - When you start typing, at most once a minute, the page asks the website to
   connect to the model already.
+- The website only lets people use the model, because bots would use up its budget. It answers 401 to who it doesn't know,
+  and the page then runs Cloudflare's Turnstile, which rarely asks anything. The website trades its proof for a
+  cookie that holds for a day and one address, and the machine asks again, once (`sites.frde`). It usually happens when you start typing.
+  `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` at the website turn it on. Everything but the model works without it,
+  and the website tells who fails it. Turnstile's program runs in our page and can't be compared with a known one, so it could reach what the
+  page can. That trusts nobody new: Cloudflare already carries the whole website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.frde` keeps to the pace that they ask
-  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. The page asks no other site, though
+  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to
@@ -146,6 +155,8 @@ publishes `main`, and needs the right to push to the website.
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. `./os check` only finds names in them that
   don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+  The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`), but not the programs that run
+  on a real one (`crates/ui/src/gpu/`). Whoever changes those has to compare them with the pixels in a browser.
 
 ## Test it
 
@@ -153,7 +164,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 67 everyday requests, three times each (--detail shows failures)
+./os eval [model...]       # score real models on 67 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -172,8 +183,9 @@ fixed, so the same code does the same. Checkouts whose checks differ, as in a br
 that changes them, don't count on each other. Always run are test programs that
 contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
-everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
-that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
+everything when `CHAOS_RUNS` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
+test enters in the copy, with the rule or without it. Where the test program has no marks, or in a landing, all rules
+of the program are tried again when it or that list changed. The exceptions are the same. `./os e2e` skips a case that passed with the same kernel, the same
 `./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
 
@@ -183,6 +195,17 @@ probably does others. `./os land` and `./os check --all` do all of them, and so 
 a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
 asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+Of `drawing.frde`, which leaves nothing to luck, a check only does the first tests, which find most, and a landing all.
+
+Whether the screen is drawn right after more than two changes, or on a page with something random in it, isn't part of a landing.
+`xtask/search.sh on`, once in the main folder, makes a systemd timer of the user that searches for that every night
+from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
+is in `main` by then. It takes no turn that a check or a landing waits for. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
+still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
+number follows the name of its page, something random was on it, and what it takes of that goes into the page itself.
+`systemctl --user disable --now frde-os-search.timer` ends it. A landing neither turns it on nor waits for it.
+It has rows of three until each had its turn. A part that crashes or takes more than half an hour ends there, and what was left of it isn't tried: the
+next part comes after it. To begin with the first one again, take `~/.cache/frde-search/next` away.
 
 Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test
@@ -191,19 +214,29 @@ when all of these had the same numbers. Code that only moved is the same. What c
 passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
 them, and all tests of a program that always runs or that measures something.
 
+Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
+the same every time, and one for those that encrypt. `TOGETHER` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
+its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
+file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
+and a check compile all of them. `frde-lang/tests.sh` still compiles each file by itself.
+
 `./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
 a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
 other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
+`./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
+same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
+looks at. The rules' copy is compiled with the `std` that is in it. `made_from` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
+the same although a check would have skipped it. The list of known holes is always asked for.
+
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
 side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing
-changed since a whole `./os check` was fine doesn't wait for that one: it only compiles
-the system and the test programs again, to see that they're the same. A landing goes first: whoever runs test programs or
+changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules. Three test programs run at a time, and
+for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 
 What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
@@ -246,6 +279,8 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, and runs what goes into the web page once in Node. That takes `node`. rustc
   has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
+- `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
+  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
@@ -305,6 +340,13 @@ enum Event { AppSet { name: String, #[json(default)] values: Map } }
 It is ours except for encryption, which comes from rustls and RustCrypto. The
 simulator tests it against a different TCP (smoltcp) and different TLS
 implementations (ring and AWS-LC).
+
+It asks sites to pack their answers with gzip, unless a request has a `Range` or `Accept-Encoding` of its own, and
+unpacks them as they arrive. If a packed answer stops early, what came is kept, and marked as not all of it.
+
+After an answer the connection stays open for a minute, at most 6 of them, and the next GET or HEAD to the same site
+uses it. If it turns out to be dead, which takes 2 seconds if nobody says so, it asks again on a new one. Every other request
+has a connection of its own, because nobody could tell whether it had arrived on one that was just being closed.
 
 ## The screen
 
@@ -374,15 +416,20 @@ The page fills the screen, and the agent is a layer on top of it.
   something, use it by hand, let the agent go on from there, take that back, and open the
   conversation. How far it is, is in the log. "Skip the tour" ends it, and typing `tour` starts it again.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
-  turns into a moon, and back. A machine from when dark was the first theme keeps what it had.
+  turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
 - During a game the pill shrinks to its f. Ctrl+K brings it back, and Esc goes Home.
 - A view with a picture in it, such as a game, sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
 
-Everything is drawn by the processor. While only the agent moves, only its part
-of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
+On our own kernel, everything is drawn by the processor. In a browser with WebGL 2, the graphics processor does it:
+the machine sends it a list of what to colour in (`crates/ui/src/gpu.frde`), and `worker.js` carries that out. Colours may
+differ a little, at most 6 of 255 in the tests. The ground of a map is still drawn by the processor, so moving one costs nearly as much as before.
+A browser that has no WebGL 2, or only a slow one, gets pixels as our kernel does. When the graphics processor loses what
+it had, all of it is drawn again, and if it isn't back in 5 seconds, the page starts the machine again without it.
+
+While only the agent moves, only its part of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
 times in a browser, where a computer that can't keep up gets fewer while things move, and twice on our own
 kernel from 1600 lines on, if the firmware starts the screen that way. Everything is laid out in the same pixels, so sizes don't change.
 
@@ -904,7 +951,8 @@ Work:
 test that guards it. `./os check` builds a copy of the code in `target/rules`, apart from the real one, in which every
 rule has a switch, and runs each test with its rule off. If it still passes, the
 rule could be lost without anyone noticing, so the check fails. The same goes for a test
-that fails with every rule in place, that is gone, or that takes over a minute.
+that fails with every rule in place, that is gone, or that takes over a minute. Of one that fails with every rule in
+place, the check shows what it said.
 
 - An event reported as saved is never lost, whenever the power fails.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.
@@ -938,7 +986,7 @@ that fails with every rule in place, that is gone, or that takes over a minute.
 - **Real hardware.** Only virtio disks and network cards and PS/2 input work. A
   PC needs NVMe, USB and its own network card driver.
 - **Network limits.** IPv4 only, and only outgoing connections. At most 8 MB of
-  an answer is downloaded.
+  an answer is kept, counted after unpacking.
 - **Large storage.** All files and apps are in memory and in each snapshot, so together
   they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
 - **Isolation.** Everything runs in one address space on one core. There are no

@@ -7,7 +7,7 @@ const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 8192;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
-let wasm, context, file, timer, image, name, stepped = 0, shown = false;
+let wasm, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
 /** Whether this tab has the machine's lock, and what lets go of it or stops waiting for it. */
 let held = false, release = () => {}, quit = () => {};
 // Tabs with another version of this program may not understand each other, so those can't meet here.
@@ -110,6 +110,13 @@ const page = {
     if (!shown) postMessage({ shown: true });
     shown = true;
   },
+  paint(orders, count, quads, many, at, length, w, h) {
+    const { buffer } = wasm.memory;
+    paint(new Int32Array(buffer, orders, count), new Int32Array(buffer, quads, many), bytes(at, length), w, h);
+    if (!shown) postMessage({ shown: true });
+    shown = true;
+  },
+  programs: (at, n) => (programs = JSON.parse(text(at, n))),
   texts: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
   maps: (at, n) => postMessage({ maps: JSON.parse(text(at, n)) }),
   words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
@@ -138,6 +145,7 @@ const page = {
   reconnect: () => link?.again(),
   open: (at, n) => postMessage({ open: text(at, n) }),
   connect: () => postMessage({ connect: true }),
+  prove: (at, n) => postMessage({ prove: text(at, n) }),
   start_over: () => postMessage({ startOver: true }),
 };
 
@@ -150,6 +158,216 @@ function send(event, body = new Uint8Array()) {
     bytes(at + json.length, body.length).set(body);
     wasm.event(Date.now(), json.length);
   });
+}
+
+/** How many times it draws until the place of a picture that nobody used goes. */
+const SPARE = 60;
+
+/**
+ * Lets the graphics processor carry out the lists of `crates/ui/src/gpu.frde`. Returns what does that.
+ * @param {WebGL2RenderingContext} gl
+ * @param programs What `crates/ui/src/quad.frde` has for it: the programs, how wide a sheet of masks is, and the longest side of a picture.
+ */
+function graphics(gl, programs) {
+  if (gl.getParameter(gl.MAX_TEXTURE_SIZE) < programs.longest) throw new Error("The graphics processor has no room for a large screen");
+  function program(vertex, fragment) {
+    const p = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+      const s = gl.createShader(+type);
+      gl.shaderSource(s, source);
+      gl.compileShader(s);
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const said = gl.getAttachedShaders(p).map((s) => gl.getShaderInfoLog(s));
+      throw new Error(`The graphics processor doesn't take our program: ${gl.getProgramInfoLog(p)} ${said.join(" ")}`);
+    }
+    return { p, at: (name) => gl.getUniformLocation(p, name) };
+  }
+  const colour = program(programs.place, programs.colour), smooth = program(programs.all, programs.smooth);
+  const [size, area, cell, way] = [colour.at("size"), smooth.at("area"), smooth.at("cell"), smooth.at("way")];
+  gl.useProgram(colour.p);
+  ["other", "kept", "once"].forEach((name, i) => gl.uniform1i(colour.at(name), i));
+
+  function texture(format, w, h) {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    return t;
+  }
+  const sheets = [1, 2].map((unit) => {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    return texture(gl.R8, programs.sheet, programs.sheet);
+  });
+  gl.activeTexture(gl.TEXTURE0);
+  // What a quad looks at that looks at nothing: never the picture that it's drawn on.
+  const nothing = texture(gl.RGBA8, 1, 1);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+  gl.clearColor(0, 0, 0, 1);
+  const quads = gl.createBuffer(), none = gl.createVertexArray();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quads);
+  for (let i = 0; i < 4; i++) {
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribDivisor(i, 1);
+  }
+
+  /** The pictures by their number, and those that wait for another use. */
+  const all = new Map();
+  let spare = [], count = 0;
+  function make(w, h) {
+    const i = spare.findIndex((s) => s.w === w && s.h === h);
+    if (i >= 0) return spare.splice(i, 1)[0];
+    const t = texture(gl.RGBA8, w, h), on = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, on);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    return { t, on, w, h, since: 0 };
+  }
+  function free(one) {
+    one.since = count;
+    spare.push(one);
+  }
+  function drop(one) {
+    gl.deleteFramebuffer(one.on);
+    gl.deleteTexture(one.t);
+  }
+  function on(one) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, one.on);
+    gl.viewport(0, 0, one.w, one.h);
+  }
+
+  function blur(from, x, y, w, h, n) {
+    const [cw, ch] = [Math.ceil(w / n), Math.ceil(h / n)];
+    let [to, other] = [make(cw, ch), make(cw, ch)];
+    gl.useProgram(smooth.p);
+    gl.bindVertexArray(none);
+    gl.disable(gl.BLEND);
+    const pass = (source, cells, across, down) => {
+      on(to);
+      gl.bindTexture(gl.TEXTURE_2D, source.t);
+      gl.uniform1i(cell, cells);
+      gl.uniform2i(way, across, down);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      [to, other] = [other, to];
+    };
+    gl.uniform4i(area, x, y, w, h);
+    pass(from, n, 0, 0);
+    for (let i = 0; i < 2; i++) {
+      pass(other, 0, 1, 0);
+      pass(other, 0, 0, 1);
+    }
+    free(to);
+    gl.useProgram(colour.p);
+    gl.bindVertexArray(null);
+    return other;
+  }
+
+  return (/** @type {Int32Array} */ orders, numbers, bytes, w, h) => {
+    count++;
+    const old = all.get(0);
+    if (old?.w !== w || old.h !== h) {
+      if (old) drop(old);
+      all.set(0, make(w, h));
+      gl.canvas.width = w;
+      gl.canvas.height = h;
+    }
+    gl.bufferData(gl.ARRAY_BUFFER, numbers, gl.STREAM_DRAW);
+    for (let i = 0; i < orders.length;) {
+      const next = (n) => orders.subarray(i, i += n);
+      switch (orders[i++]) {
+        case 0: { // DRAW
+          const [to, from, first, many] = next(4), target = all.get(to);
+          on(target);
+          gl.enable(gl.BLEND);
+          gl.uniform2f(size, target.w, target.h);
+          gl.bindTexture(gl.TEXTURE_2D, from ? all.get(from).t : nothing);
+          for (let k = 0; k < 4; k++) gl.vertexAttribIPointer(k, 4, gl.INT, 64, first * 64 + k * 16);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, many);
+          break;
+        }
+        case 1: { // NEW
+          const [id, w, h] = next(3), one = make(w, h);
+          all.set(id, one);
+          on(one);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          break;
+        }
+        case 2: { // FREE
+          const [id] = next(1);
+          free(all.get(id));
+          all.delete(id);
+          break;
+        }
+        case 3: { // TAKE
+          const [id, from, x, y, w, h] = next(6), one = make(w, h);
+          all.set(id, one);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, all.get(from).on);
+          gl.bindTexture(gl.TEXTURE_2D, one.t);
+          gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x, y, w, h);
+          break;
+        }
+        case 4: { // LOAD
+          const [id, x, y, w, h, at] = next(6);
+          gl.bindTexture(gl.TEXTURE_2D, all.get(id).t);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes, at);
+          break;
+        }
+        case 5: { // MASK
+          const [sheet, x, y, w, h, at] = next(6);
+          gl.bindTexture(gl.TEXTURE_2D, sheets[sheet]);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, gl.UNSIGNED_BYTE, bytes, at);
+          break;
+        }
+        case 6: { // BLUR
+          const [id, from, x, y, w, h, n] = next(7);
+          all.set(id, blur(all.get(from), x, y, w, h, n));
+          break;
+        }
+      }
+    }
+    // A browser counts its rows from the bottom.
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, all.get(0).on);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    spare = spare.filter((s) => count - s.since < SPARE || drop(s));
+  };
+}
+
+/**
+ * The way to the graphics processor, or nothing if there is none that is faster than we are. What it returns begins with it
+ * once the program is here, and says whether that worked. When the processor loses everything, as after a phone slept, the
+ * machine draws all of it again.
+ */
+function accelerate(canvas) {
+  const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
+  if (!gl) return;
+  // This canvas can't show anything else from now on, so without the processor the page needs another one.
+  const plain = () => off({ plain: true });
+  const begin = () => {
+    try {
+      wasm.graphics();
+      paint = graphics(gl, programs);
+      return true;
+    } catch (e) {
+      console.error(e);
+      plain();
+      return false;
+    }
+  };
+  let waits;
+  canvas.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+    paint = () => {};
+    waits = setTimeout(plain, 5000);
+  });
+  canvas.addEventListener("webglcontextrestored", () => {
+    clearTimeout(waits);
+    if (begin()) send({ graphics: null });
+  });
+  return begin;
 }
 
 /** Which requests may go out, and when, was decided before they come here. */
@@ -284,7 +502,8 @@ onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
   if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
   if (!data.canvas) return send(data);
-  context = data.canvas.getContext("2d", { alpha: false });
+  const fast = data.plain ? undefined : accelerate(data.canvas);
+  if (!fast) context = data.canvas.getContext("2d", { alpha: false });
   name = data.name;
   const elsewhere = data.link;
   // The machine hears from this lock when we are gone. An earlier worker of this page may still have it.
@@ -302,6 +521,8 @@ onmessage = async ({ data }) => {
     const { code, ...now } = await program;
     ({ size, online, seen } = now);
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
+    // Then the page starts another worker, without it.
+    if (fast && !fast()) return;
     // The first picture is of the machine, if it's here.
     if (await first) await opening;
   } catch (e) {
@@ -314,6 +535,7 @@ onmessage = async ({ data }) => {
     wasm.start(me.length, data.screen ?? -1, elsewhere ? 1 : 0);
     // A page that nobody sees gets no pictures, but its work goes on.
     timer = setInterval(() => performance.now() - stepped > 90 && step(), 100);
+    if (fast) send({ graphics: null });
     send({ size });
     send({ online });
     send({ seen });

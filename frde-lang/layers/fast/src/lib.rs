@@ -6,18 +6,22 @@
 //! Instead: what it has to know of others is asked through `World`.
 //! Distrusts: itself: with `sound`, every step is looked over.
 mod copies;
+mod lanes;
 mod loops;
 mod promote;
 mod prove;
 mod recall;
 mod same;
+mod spans;
+mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use same::{mark, same};
+pub use {lanes::four, prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Told, Whole}};
 use whose::Whose;
 
 /// What a function is besides its code, for those who change others that call it.
+#[derive(Clone, Copy)]
 pub enum Means {
     /// What it's asked is so. Nobody has to look.
     Assume,
@@ -43,8 +47,16 @@ pub trait World {
     fn helper(&self, h: Help) -> Gid;
     /// Whether this is only called once.
     fn once(&self, g: Gid) -> bool;
-    /// How it became, if it was made before.
+    /// How it became, if it was made before. Those that don't pass `could_go_in` can be left out.
     fn done(&self, g: Gid) -> Option<&'static Func>;
+    /// What calling it does, if it was made before.
+    fn does(&self, g: Gid) -> Option<Does> {
+        self.done(g).map(|f| f.does)
+    }
+    /// What the numbers of this function can be, if someone looked at the whole program.
+    fn facts(&self) -> Option<&dyn Facts> {
+        None
+    }
 }
 
 fn look(new: &[V], mut v: V) -> V {
@@ -273,7 +285,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
     f.known.clear();
     let mut floats = Seen::new(f.all.iter().filter(|i| i.op.floats()).count());
     for v in 0..f.all.len() {
-        let Ins { op, t } = f.all[v];
+        let Ins { op, t, .. } = f.all[v];
         if op.floats() {
             let k = key(op, t);
             let x = floats.place(k);
@@ -424,7 +436,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                 }
                 Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.called(f, &whose, i),
                 Op::Bound(x, y, _) => {
-                    if let Some(n) = f.as_int(y) {
+                    if let Some(n @ 1..) = f.as_int(y) {
                         under.add(x, b, n - 1);
                     }
                     // The same as a test before it.
@@ -775,58 +787,35 @@ fn sweep(f: &mut Func) {
     let mut live = vec![false; f.all.len()];
     let mut home: Vec<(B, u32)> = vec![(NONE, 0); f.all.len()];
     let mut todo: Vec<V> = vec![];
-    // Nobody ever looks at a slot that is only written to.
-    let mut read = vec![false; f.slots.len()];
-    let into = |f: &Func, i: V| match f.op(i) {
+    // What is written to a slot only matters if something that matters looks at it.
+    let into = |i: V| match f.op(i) {
         Op::Store(p, ..) | Op::Copy(p, ..) | Op::Fill(p, ..) => match f.op(p) {
             Op::Slot(s, _) => Some(s as usize),
             _ => None,
         },
         _ => None,
     };
-    for b in order.iter().filter(|_| !f.slots.is_empty()) {
-        let x = &f.blocks[*b as usize];
-        for i in &x.all {
-            if matches!(f.op(*i), Op::Done(_)) {
-                continue;
-            }
-            let w = into(f, *i);
-            let mut first = w.is_some();
-            f.uses(*i, &mut |v| {
-                if std::mem::take(&mut first) {
-                    return;
-                }
-                if let Op::Slot(s, _) = f.op(v) {
-                    read[s as usize] = true;
-                }
-            });
+    let mut writes: Vec<Vec<V>> = vec![vec![]; f.slots.len()];
+    let mut mark = |v: V, todo: &mut Vec<V>| {
+        if !std::mem::replace(&mut live[v as usize], true) {
+            todo.push(v);
         }
-        x.end.uses(&mut |v| {
-            if let Op::Slot(s, _) = f.op(v) {
-                read[s as usize] = true;
-            }
-        });
-    }
+    };
     for b in &order {
         let x = &f.blocks[*b as usize];
         for (i, p) in x.params.iter().enumerate() {
             home[*p as usize] = (*b, i as u32);
         }
         for i in &x.all {
-            let dead = f.op(*i).pure() || into(f, *i).is_some_and(|s| !read[s]);
-            if !dead {
-                live[*i as usize] = true;
-                todo.push(*i);
+            if let Some(s) = into(*i) {
+                writes[s].push(*i);
+            } else if !f.op(*i).pure() {
+                mark(*i, &mut todo);
             }
         }
-        let mut mark = |v: V| {
-            if !std::mem::replace(&mut live[v as usize], true) {
-                todo.push(v);
-            }
-        };
         match &x.end {
-            End::If(v, ..) | End::Switch(v, ..) => mark(*v),
-            End::Return(l) => l.iter().for_each(|v| mark(*v)),
+            End::If(v, ..) | End::Switch(v, ..) => mark(*v, &mut todo),
+            End::Return(l) => l.iter().for_each(|v| mark(*v, &mut todo)),
             _ => {}
         }
     }
@@ -834,19 +823,15 @@ fn sweep(f: &mut Func) {
         let (b, i) = home[v as usize];
         if b != NONE {
             for p in &before[b as usize] {
-                for t in f.blocks[*p as usize].end.targets().filter(|t| t.b == b) {
-                    let a = t.args[i as usize];
-                    if !std::mem::replace(&mut live[a as usize], true) {
-                        todo.push(a);
-                    }
-                }
+                f.blocks[*p as usize].end.targets().filter(|t| t.b == b).for_each(|t| mark(t.args[i as usize], &mut todo));
             }
         }
-        f.uses(v, &mut |u| {
-            if !std::mem::replace(&mut live[u as usize], true) {
-                todo.push(u);
-            }
-        });
+        if let Op::Slot(s, _) = f.op(v) {
+            std::mem::take(&mut writes[s as usize]).into_iter().for_each(|w| mark(w, &mut todo));
+        }
+        // Where something is written to isn't looked at.
+        let mut to = into(v).is_some();
+        f.uses(v, &mut |u| if !std::mem::take(&mut to) { mark(u, &mut todo) });
     }
     for b in &order {
         let mut x = std::mem::replace(&mut f.blocks[*b as usize], Block { params: vec![], all: vec![], end: End::Never, cold: false });
@@ -894,6 +879,8 @@ const WANTED: usize = 120;
 /// From here on only what is hardly longer than calling it becomes a part of a function.
 const LARGEST: usize = 12_000;
 const TINY: usize = 6;
+/// Shorter than this, and what is only called once goes there.
+const ONCE: usize = 400;
 
 /// Numbers that lie next to each other and are compared at the same time are compared as one.
 fn beside(f: &mut Func) -> bool {
@@ -1089,11 +1076,31 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     let mut f = raw;
     for c in &mut f.calls {
         if let Callee::Global(g) = c.to {
-            c.does = w.done(g).map_or(Does::ALL, |f| f.does);
+            c.does = w.does(g).unwrap_or(Does::ALL);
         }
     }
     trace("raw", &f);
     inline(&mut f, w);
+    work(f, w)
+}
+/// Goes on with a function that was done, now that `facts` can tell more.
+pub fn again(f: &Func, w: &dyn World) -> Func {
+    let mut f = f.clone();
+    for b in 0..f.blocks.len() {
+        let mut all = std::mem::take(&mut f.blocks[b].all);
+        all.retain(|i| !matches!(f.op(*i), Op::Note(..)));
+        f.blocks[b].all = all;
+    }
+    if let (true, Some(k)) = (cfg!(feature = "doubt"), w.facts()) {
+        prove::doubt_spans(&mut f, k);
+    }
+    prove::prove(&mut f, w.facts());
+    f = work(f, w);
+    // Nobody asks again.
+    f.all.iter_mut().for_each(|i| i.of = Of::NO);
+    f
+}
+fn work(mut f: Func, w: &dyn World) -> Func {
     f.never_ends();
     trace("inlined", &f);
     promote::promote(&mut f);
@@ -1113,7 +1120,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
         // An address that went through something else on the stack is known to be one now.
         let more = more | loops::thread(&mut f);
         trace("threaded", &f);
-        let more = more | copies::forward(&mut f);
+        let more = more | copies::forward(&mut f) | copies::tables(&mut f, w);
         trace("copied less", &f);
         if !(promote::promote(&mut f) | more) {
             stale = false;
@@ -1160,7 +1167,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
         trace("before loops", &f);
     }
     for _ in 0..2 {
-        if !prove::prove(&mut f) {
+        if !prove::prove(&mut f, w.facts()) {
             break;
         }
         trace("proven", &f);
@@ -1220,7 +1227,7 @@ fn steady(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
         matches!(
             f.op(*i),
-            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Load(..) | Op::Compare(..) | Op::Gone
+            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Over(..) | Op::Spills(..) | Op::Check(..) | Op::Bound(..) | Op::Load(..) | Op::Compare(..) | Op::Note(..) | Op::Gone
         )
     })
 }
@@ -1228,6 +1235,12 @@ fn steady(f: &Func) -> bool {
 fn short(f: &Func) -> bool {
     let over = Over::new(f);
     f.steps() <= 60 && over.order.iter().all(|b| f.blocks[*b as usize].end.targets().all(|t| !over.over(t.b, *b)))
+}
+/// Whether this is ever put where it's called, whoever does that. If not, it matters little to them how it is.
+pub fn could_go_in(f: &Func) -> bool {
+    let size = f.steps();
+    let most = SMALL + f.blocks[0].params.len() * (2 + 6);
+    f.abi == Abi::Own && f.inline != Inline::Never && (f.inline == Inline::Always || size < ONCE || size <= WANTED || size <= most)
 }
 fn inline(f: &mut Func, w: &dyn World) {
     let mut total = f.steps();
@@ -1272,7 +1285,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 continue;
             };
             odd |= matches!(w.means(g), Means::Old) && !steady(inner);
-            if inner.abi != Abi::Own || inner.inline == Inline::Never {
+            if !could_go_in(inner) {
                 continue;
             }
             let size = inner.steps();
@@ -1283,7 +1296,7 @@ fn inline(f: &mut Func, w: &dyn World) {
                 Inline::Always => true,
                 Inline::Want => size <= WANTED,
                 _ => size <= SMALL + args * 2 + sure * 6,
-            } || w.once(g) && size < 400;
+            } || w.once(g) && size < ONCE;
             if !ok || total + size > LARGEST && size > TINY + args && inner.inline != Inline::Always {
                 continue;
             }
@@ -1330,7 +1343,7 @@ fn splice(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
     let end = std::mem::replace(&mut f.blocks[b].end, End::Goto(To { b: blocks, args: call.args }));
     let mut params = vec![];
     if call.rets.0 != T::No {
-        f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0 };
+        f.all[c as usize] = Ins { op: Op::Param(0), t: call.rets.0, of: Of::NO };
         params.push(c);
     }
     let mut after = after;
@@ -1403,18 +1416,20 @@ pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<G
 /// Work on memory that takes a loop becomes a call.
 pub fn settle(f: &mut Func, w: &dyn World) {
     // What was relied on has done its work.
-    if !cfg!(feature = "doubt") {
-        let mut some = false;
-        for b in 0..f.blocks.len() {
-            let mut all = std::mem::take(&mut f.blocks[b].all);
-            let n = all.len();
-            all.retain(|i| !matches!(f.op(*i), Op::Check(c, SURE, _) if f.as_int(c).is_none()));
-            some |= all.len() < n;
-            f.blocks[b].all = all;
-        }
-        if some {
-            sweep(f);
-        }
+    let mut some = false;
+    for b in 0..f.blocks.len() {
+        let mut all = std::mem::take(&mut f.blocks[b].all);
+        let n = all.len();
+        all.retain(|i| match f.op(*i) {
+            Op::Note(..) => false,
+            Op::Check(c, SURE, _) => cfg!(feature = "doubt") || f.as_int(c).is_some(),
+            _ => true,
+        });
+        some |= all.len() < n;
+        f.blocks[b].all = all;
+    }
+    if some {
+        sweep(f);
     }
     // Short pieces of which only matters whether they are the same are read as numbers.
     let mut asked: Map<V, Vec<V>> = Map::default();

@@ -173,6 +173,23 @@ fn mistakes_are_explained_with_their_line() {
     fails("const a = {}; a.a = a; out = a", "contains itself");
 }
 
+/// However it gets longer. Whether that also ends soon is in `nothing_runs_away`.
+#[test]
+fn a_text_has_a_largest_size() {
+    fails("let s = 'x'; for (let i = 0; i < 25; i++) s += s; out = s.length", "too long");
+}
+
+/// Also those that don't look at it. Whether it's enough for each is in `nothing_runs_away`.
+#[test]
+fn built_ins_are_paid_for_long_texts() {
+    let steps = |text: &str| {
+        let host = Files(vec![], Default::default());
+        assert_eq!(fos_app::script(&format!("const k = {text}; for (let i = 0; i < 100; i++) Array.isArray(k)"), &host).error, None);
+        host.1.get()
+    };
+    assert!(steps("'x'.repeat(160000)") > steps("'x'") + 100 * 160_000 / 20);
+}
+
 /// Whatever an app does, it stops soon and the machine is fine.
 #[test]
 fn nothing_runs_away() {

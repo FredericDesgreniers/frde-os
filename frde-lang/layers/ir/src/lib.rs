@@ -1,16 +1,17 @@
 //! Code for a machine that isn't chosen yet. Every value is made once and fits in a register;
 //! where paths meet, a block has parameters. What doesn't fit is in a slot of the stack.
 //!
-//! Owns: the form of this code, its text, what each step means when all that goes into it is known, and what is wrong in a function.
+//! Owns: the form of this code, its text, how it's kept as bytes, what each step means when all that goes into it is known, and what is wrong in a function.
 //! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
-//! Distrusts: whoever made or changed a function: `sound` looks it over.
+//! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read` makes a function of them or nothing.
+mod bytes;
 mod eval;
 mod graph;
 mod simple;
 mod wrong;
 use frde_base::*;
-pub use {eval::*, graph::*, simple::*, wrong::*};
+pub use {bytes::*, eval::*, graph::*, simple::*, wrong::*};
 
 
 pub type V = u32;
@@ -33,6 +34,8 @@ pub enum T {
     I64,
     F32,
     F64,
+    /// Four numbers of 32 bits, each worked with on its own. Only `lanes` in `fast` makes these, at the very end.
+    Four,
     /// Nothing at all.
     No,
 }
@@ -43,6 +46,7 @@ impl T {
             T::I16 => 2,
             T::I32 | T::F32 => 4,
             T::I64 | T::F64 => 8,
+            T::Four => 16,
             T::No => 0,
         }
     }
@@ -55,8 +59,9 @@ impl T {
             _ => T::No,
         }
     }
+    /// Whether it's in one of the registers for fractions.
     pub fn is_float(self) -> bool {
-        matches!(self, T::F32 | T::F64)
+        matches!(self, T::F32 | T::F64 | T::Four)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -108,6 +113,8 @@ pub enum Conv {
     ToF, ToI, FtoF,
     /// The same bits as something else.
     Bits,
+    /// The same number four times.
+    All,
 }
 /// The ones with a sign are also for fractions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -196,6 +203,8 @@ pub enum Op {
     Hide(V),
     /// What was in this slot isn't needed any more.
     Done(u32),
+    /// This number goes where that is said of it. Nothing happens here when the program runs.
+    Note(Of, V),
     Gone,
 }
 /// The number of a check that isn't one: it can't fail, which is there to be known.
@@ -204,6 +213,24 @@ pub const SURE: u8 = 255;
 pub struct Ins {
     pub op: Op,
     pub t: T,
+    /// What else is known of the number.
+    pub of: Of,
+}
+/// A name for something that is said of a number from elsewhere, such as in which field it was. Whoever hands them
+/// out knows what it means. 0 says nothing. It's this small so that a step takes no more room with it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Of([u8; 3]);
+impl Of {
+    pub const NO: Of = Of([0; 3]);
+    pub fn new(n: u32) -> Of {
+        let [a, b, c, d] = n.to_le_bytes();
+        assert!(d == 0, "more than 16 million things are said of numbers");
+        Of([a, b, c])
+    }
+    pub fn n(self) -> u32 {
+        let [a, b, c] = self.0;
+        u32::from_le_bytes([a, b, c, 0])
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Callee {
@@ -373,7 +400,7 @@ impl Func {
         v
     }
     pub fn add(&mut self, op: Op, t: T) -> V {
-        self.all.push(Ins { op, t });
+        self.all.push(Ins { op, t, of: Of::NO });
         self.all.len() as V - 1
     }
     pub fn as_int(&self, v: V) -> Option<i64> {
@@ -393,7 +420,7 @@ impl Func {
                 f(a);
                 f(b)
             }
-            Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) => f(a),
+            Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) | Op::Note(_, a) => f(a),
             Op::Select(a, b, c) | Op::Move(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
                 f(a);
                 f(b);
@@ -544,7 +571,7 @@ impl Func {
         }
     }
     pub fn steps(&self) -> usize {
-        self.blocks.iter().map(|b| b.all.len() + 1).sum()
+        self.blocks.iter().map(|b| b.all.iter().filter(|i| !matches!(self.op(**i), Op::Note(..))).count() + 1).sum()
     }
 }
 
@@ -555,7 +582,7 @@ pub fn each_use(op: &mut Op, calls: &mut [Call], lists: &mut [Vec<V>], f: &mut d
             f(a);
             f(b)
         }
-        Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) => f(a),
+        Op::Un(_, a) | Op::Conv(_, a) | Op::Check(a, ..) | Op::Load(a, _) | Op::Look(a) | Op::Second(a) | Op::Hide(a) | Op::Note(_, a) => f(a),
         Op::Select(a, b, c) | Op::Move(a, b, c) | Op::Fill(a, b, c) | Op::Compare(a, b, c) => {
             f(a);
             f(b);

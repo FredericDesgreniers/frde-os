@@ -296,7 +296,7 @@ pub const FACES: [(&str, &str); 7] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wallpaper;
+    use crate::glass::wallpaper;
     extern crate std;
 
     /// Any two colours that a model picks.

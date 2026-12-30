@@ -32,7 +32,7 @@ impl Twins {
             map.insert(*p, v);
         }
         for i in &old.all {
-            let Ins { mut op, t } = f.all[*i as usize];
+            let Ins { mut op, t, of } = f.all[*i as usize];
             each_use(&mut op, &mut [], &mut [], &mut |v| *v = *map.get(v).unwrap_or(v));
             let v = f.simple(&mut op, t);
             if op == Op::Gone {
@@ -40,6 +40,7 @@ impl Twins {
             }
             let v = v.unwrap_or_else(|| {
                 let v = f.add(op, t);
+                f.all[v as usize].of = of;
                 x.all.push(v);
                 v
             });
@@ -230,7 +231,7 @@ fn known(f: &mut Func, b: B, v: V, args: &[V], deep: u32) -> Option<i64> {
         let n = known(f, b, v, args, deep - 1)?;
         Some(f.int(f.t(v), n))
     };
-    let Ins { mut op, t } = f.all[v as usize];
+    let Ins { mut op, t, .. } = f.all[v as usize];
     match &mut op {
         Op::Param(_) => return get(f, v).and_then(|v| f.as_int(v)),
         Op::Int(n) => return Some(*n),
@@ -504,7 +505,7 @@ pub fn before(f: &mut Func) -> bool {
                     more = true;
                     continue;
                 }
-                first &= matches!(f.op(i), Op::Check(_, SURE, _)) || f.op(i).pure() || f.op(i).floats();
+                first &= matches!(f.op(i), Op::Check(_, SURE, _) | Op::Note(..)) || f.op(i).pure() || f.op(i).floats();
                 new.push(i);
             }
             f.blocks[*b as usize].all = new;

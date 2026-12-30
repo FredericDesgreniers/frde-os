@@ -29,8 +29,9 @@ you do, and Undo takes a move back.
 ## How it's designed
 
 **You and the agent have the same controls.** Whatever you can press, type or open, the
-agent can too, and nothing inside the machine asks for permission. Only your passkeys, which
-approve requests, are yours alone. The prompt is on every screen, and turns amber while the agent works.
+agent can too, and nothing inside the machine asks for permission. The exception
+is your passkeys, which approve requests: only you can add one, and later changes to them wait
+for your approval. The prompt is on every screen, and turns amber while the agent works.
 
 **Every change is an event in one log.** Your files, the timers and the variables inside
 each app are all computed from that log, and each event says whether you, the agent or an

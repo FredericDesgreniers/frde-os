@@ -14,6 +14,8 @@ struct Emit<'a> {
     p: &'a Plan,
     /// Where the places on the stack start, after what goes to others and before the slots.
     spill_at: i32,
+    /// How much room each of them has.
+    unit: i32,
     slot_at: i32,
     frame: i32,
     saved: Vec<R>,
@@ -72,6 +74,7 @@ fn straighten(f: &mut Func, p: &mut Plan) {
 }
 
 pub fn emit(mut f: Func, me: Gid) -> Code {
+    crate::opt::four(&mut f);
     let mut p = plan(&mut f);
     #[cfg(feature = "sound")]
     if let Err(e) = crate::placed::check(&f, &p) {
@@ -92,7 +95,8 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
         }
     }
     let spill_at = out;
-    let slot_at = (spill_at + (p.spills + p.spare) as i32 * 8 + 15) & !15;
+    let unit = if f.all.iter().any(|i| i.t == T::Four) { 16 } else { 8 };
+    let slot_at = (spill_at + (p.spills + p.spare) as i32 * unit + 15) & !15;
     let mut frame = slot_at + p.room as i32;
     let floats_at = (frame + 15) & !15;
     if !floats.is_empty() {
@@ -101,7 +105,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     // Calls start with the stack at a multiple of 16, and this one came with 8 on top of it.
     let pushed = saved.len() as i32 * 8 + 8;
     frame = ((frame + pushed + 15) & !15) - pushed;
-    let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false };
+    let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, unit, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false };
     e.a.labels = vec![0; f.blocks.len()];
     if crate::marks::ON.load(std::sync::atomic::Ordering::Relaxed) {
         // One byte is set to 1. That changes no register and no flag, so all that follows stays as it is.
@@ -207,7 +211,7 @@ impl Emit<'_> {
         [Some(self.p.loc[v as usize]), self.p.made(v).map(Loc::R)].into_iter().flatten().map(move |l| (l, from, t))
     }
     fn spill(&self, s: u32) -> M {
-        M::frame(self.spill_at + s as i32 * 8)
+        M::frame(self.spill_at + s as i32 * self.unit)
     }
     fn t(&self, v: V) -> T {
         self.f.t(v)
@@ -314,7 +318,7 @@ impl Emit<'_> {
     }
     fn done(&mut self, v: V, r: R) {
         if let (Some(_), Loc::S(s)) = (self.p.made(v), self.p.loc[v as usize]) {
-            self.keep(s, r);
+            self.keep(s, r, self.t(v));
         }
         match self.goal(v) {
             Loc::R(q) if q >= X => self.a.movf(q, r),
@@ -323,13 +327,13 @@ impl Emit<'_> {
                     self.a.mov(if self.wide(v) == 8 { 8 } else { 4 }, q, r)
                 }
             }
-            Loc::S(s) => self.keep(s, r),
+            Loc::S(s) => self.keep(s, r, self.t(v)),
             Loc::No => {}
         }
     }
-    fn keep(&mut self, s: u32, r: R) {
+    fn keep(&mut self, s: u32, r: R, t: T) {
         let m = self.spill(s);
-        if r >= X { self.a.sse_mem(0x11, 8, r, m) } else { self.a.store(8, m, r) }
+        if r >= X { self.a.sse_mem(0x11, t.size().max(8), r, m) } else { self.a.store(8, m, r) }
     }
     /// Where a value is in memory, if it's there and not in a register. `s` can be used to work that out.
     fn away(&mut self, v: V, s: R) -> Option<M> {
@@ -435,6 +439,10 @@ impl Emit<'_> {
             From::V(v) => !e.f.op(v).floats() && e.loc(v) == to,
             From::In(_) => false,
         };
+        if cfg!(feature = "sound") {
+            let twice = all.iter().enumerate().any(|(i, m)| m.0 != Loc::No && all[..i].iter().any(|n| n.0 == m.0));
+            assert!(!twice, "two numbers are put in the same place\n{}", self.f);
+        }
         all.retain(|m| m.0 != Loc::No && !same(self, m.0, m.1) && !matches!(m.1, From::V(v) if self.f.op(v) == Op::Undef));
         while !all.is_empty() {
             let mut any = false;
@@ -498,7 +506,7 @@ impl Emit<'_> {
             From::In(o) => self.a.load(8, r, M::frame(o)),
         }
         if let Loc::S(s) = to {
-            self.keep(s, r);
+            self.keep(s, r, t);
         }
     }
 
@@ -717,7 +725,8 @@ impl Emit<'_> {
         let t = self.t(v);
         let size = t.size();
         match self.f.op(v) {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Second(_) => {}
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::Done(_) | Op::Note(..) | Op::Second(_) => {}
+            Op::Bin(b, x, y) if t == T::Four => self.four(v, b, x, y),
             Op::Bin(b, x, y) if t.is_float() => {
                 let op = match b {
                     Bin::Add => 0x58,
@@ -939,6 +948,30 @@ impl Emit<'_> {
         let (n, a) = if k == B { (0, if add { Alu::Adc } else { Alu::Sbb }) } else { (-1, if add { Alu::Sbb } else { Alu::Adc }) };
         self.a.alu_int(a, size, d, n);
         d
+    }
+    /// The same with each of four numbers.
+    fn four(&mut self, v: V, b: Bin, x: V, y: V) {
+        if let Some(n) = self.int(y) {
+            let d = self.to(v);
+            self.into(d, x);
+            let how = match b { Bin::Shl => 6, Bin::ShrS => 4, _ => 2 };
+            self.a.rr(0x66, false, &[0x0f, 0x72], how, d - X, false);
+            self.a.b(n as u8);
+            return self.done(v, d);
+        }
+        let (d, y, moved) = self.first(v, x, y, b != Bin::Sub);
+        let q = if moved { F2 } else { self.reg(y, F2) };
+        let op: &[u8] = match b {
+            Bin::Add => &[0x0f, 0xfe],
+            Bin::Sub => &[0x0f, 0xfa],
+            Bin::And => &[0x0f, 0xdb],
+            Bin::Or => &[0x0f, 0xeb],
+            Bin::Xor => &[0x0f, 0xef],
+            Bin::Mul => &[0x0f, 0x38, 0x40],
+            _ => unreachable!("{b:?} of four"),
+        };
+        self.a.rr(0x66, false, op, d - X, q - X, false);
+        self.done(v, d);
     }
     fn bin(&mut self, v: V, b: Bin, x: V, y: V) {
         let t = self.t(v);
@@ -1296,6 +1329,12 @@ impl Emit<'_> {
             Conv::FtoF => {
                 let q = self.reg(x, F2);
                 self.a.sse(0x5a, from.size(), d, q);
+            }
+            Conv::All => {
+                let q = self.reg(x, S2);
+                self.a.bits(4, d, q);
+                self.a.rr(0x66, false, &[0x0f, 0x70], d - X, d - X, false);
+                self.a.b(0);
             }
             Conv::Bits => {
                 if from.is_float() == to.is_float() {

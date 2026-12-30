@@ -79,7 +79,8 @@ impl Demo {
                 row(vec![link("Source code", SOURCE), button("Start over", json!({"start_over": true}))]),
             ]),
             card("What it can reach", {
-                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered.")];
+                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),
+                    say("Before the model answers, your browser also asks Cloudflare, which carries this website, to check that you're not a bot.")];
                 // More than this don't fit next to each other.
                 all.extend(credits.chunks(3).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
                 all

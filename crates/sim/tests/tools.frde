@@ -483,6 +483,19 @@ fn erasing_a_file_takes_every_quote_along() {
 /// it read, or a site is about to repeat what it was asked. That may not come back either.
 #[test]
 fn what_arrives_after_an_erase_brings_nothing_back() {
+    after_an_erase(&[], &["diary", "mum's diary", "/home/diary", "apps/diary", "apps/mine/diary.js", "apps/mum's.js", "apps/mum's/diary.js"]);
+}
+/// Some of the same, for the rules in `rules.toml`: each is tried by itself, and needs only one of these.
+#[test]
+fn what_the_model_says_after_an_erase_brings_nothing_back() {
+    after_an_erase(&["file.edit", "theme.set", "print('xyzzy')", "xyzzy m", "turn.cancel"], &["diary"]);
+}
+#[test]
+fn an_answer_after_an_erase_brings_nothing_back() {
+    after_an_erase(&["read('diary').slice(0, 4); os({do: 'web.request', url", "state.n++", "path: e.body"], &["diary"]);
+}
+/// With `only`, the ways that have one of these in their commands.
+fn after_an_erase(only: &[&str], names: &[&str]) {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Erased {
         BeforeTheModel,
@@ -546,14 +559,16 @@ fn what_arrives_after_an_erase_brings_nothing_back() {
     // This one keeps the answer, so what came before the erase stays in it.
     let keeps = fos_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
     ways.extend([page(404), failed()].map(|r| (keeps.clone(), Some(r))));
+    let has = |w: &(Value, Option<EffectResult>), what: &str| w.0.to_string().contains(what);
+    assert!(only.iter().all(|o| ways.iter().any(|w| has(w, o))), "a way isn't there any more");
+    ways.retain(|w| only.is_empty() || only.iter().any(|o| has(w, o)));
     // Names that look different where they're used, in code between single quotes too.
-    let names = ["diary", "mum's diary", "/home/diary", "apps/diary", "apps/mine/diary.js", "apps/mum's.js", "apps/mum's/diary.js"];
     let rename = |v: &Value, name: &str| {
         let text = v.to_string().replace("'diary'", "'NAME'").replace("diary", name);
         text.replace("NAME", &name.replace('\'', "\\\\'"))
     };
     // Each on a machine of its own, so they can go at the same time.
-    let cases: Vec<_> = ways.iter().flat_map(|w| names.map(|n| (w, n))).collect();
+    let cases: Vec<_> = ways.iter().flat_map(|w| names.iter().map(move |n| (w, *n))).collect();
     std::thread::scope(|threads| {
         for part in 0..4 {
             let (cases, rename, keeps, save, send) = (&cases, &rename, &keeps, &save, &send);
@@ -913,7 +928,7 @@ fn leaves_with_the_file(cases: &[&str]) {
             let waits = case == "app that waits";
             if waits {
                 // They take so long that others can't be asked again right away.
-                let slow = slow_to_start("const k = read('k'); const actions = {go: {about: 'x', run() {}}}; function view() { return ['x'] }");
+                let slow = slow_to_start_once("k", "const k = read('k'); const actions = {go: {about: 'x', run() {}}}; function view() { return ['x'] }");
                 d.rt.submit(1000, Actor::User, Command::FileWrite { path: "a.js".into(), content: slow }).unwrap();
                 d.save_many("H", 28);
             }
@@ -1571,6 +1586,10 @@ fn files_change_what_apps_can_do() {
     assert!(heard(&rt) > before);
 }
 
+/// The same, but only once there is this file. Then saving many of them is quick.
+fn slow_to_start_once(file: &str, rest: &str) -> String {
+    slow_to_start(rest).replace("i < 14", &format!("i < (read('{file}') ? 14 : 1)"))
+}
 /// As slow as an app may be to start, with as much code as fits many times.
 fn slow_to_start(rest: &str) -> String {
     format!("const c = 'Σ'.repeat(100000); for (let i = 0; i < 14; i++) 'a'.localeCompare(c); {rest}//{}", "x".repeat(200_000))
@@ -1622,7 +1641,7 @@ fn ticks_follow_a_file() {
 /// there are too many apps to ask all of them before the model has to know.
 #[test]
 fn erased_words_leave_what_apps_can_do() {
-    let code = slow_to_start("const actions = {look: {about: 'has ' + read('diary') + read('w'), run() { return 1 }}}");
+    let code = slow_to_start_once("w", "const actions = {look: {about: 'has ' + read('diary') + read('w'), run() { return 1 }}}");
     let mut d = Desk::with(&[("diary", "secret words"), ("a.js", &code)], 131_072);
     d.save_many("R", 32);
     assert_eq!(d.call.request["actions"]["R31"]["look"], "has secret wordsnull");
@@ -1640,7 +1659,7 @@ fn erased_words_leave_what_apps_can_do() {
 /// that is, the model is asked, and the others hear what happens.
 #[test]
 fn changing_files_hold_nobody_up() {
-    let code = slow_to_start("const actions = {a: {about: 'does it', run() { return files().length }}}; files(); function view() { return ['x'] }");
+    let code = slow_to_start_once("w", "const actions = {a: {about: 'does it', run() { return files().length }}}; files(); function view() { return ['x'] }");
     let mut d = Desk::with(&[("a.js", &code)], 131_072);
     d.save_many("v", 28);
     d.step(json!([{"do": "view.save", "name": "z", "code": "let state = {n: 0}; function event() { state.n++ } function view() { return ['x'] }"}]));
@@ -1688,8 +1707,7 @@ fn large_boxes_have_short_names() {
 /// the model is asked, and the app on the screen ticks.
 #[test]
 fn apps_that_come_back_hold_nobody_up() {
-    let code = slow_to_start("let state = {n: 0}; const actions = {a: {about: 'does it', run() { state.n++ }}}; function view() { return ['x'] }");
-    let code = code.replace("i < 14", "i < (read('slow') ? 14 : 1)");
+    let code = slow_to_start_once("slow", "let state = {n: 0}; const actions = {a: {about: 'does it', run() { state.n++ }}}; function view() { return ['x'] }");
     let mut d = Desk::with(&[("a.js", &code)], 131_072);
     d.step(json!([
         {"do": "view.save", "name": "z", "code": "let state = {n: 0}; let every = 1000; function tick() { state.n++ } function view() { return ['x'] }"},
@@ -1729,6 +1747,7 @@ fn apps_that_come_back_hold_nobody_up() {
                 d.rt.effect_done(now, s.id, ended()).unwrap();
             }
         }
+        assert!(!waits.is_empty(), "nobody was asked");
     }
     println!("waits {waits:?}, {unknown} not known, ticked {ticked} times");
     assert!(waits.len() == 9 && waits.iter().all(|w| *w <= 2), "{waits:?}");
@@ -1795,9 +1814,12 @@ fn large_apps_rest() {
     // The first time they are all read.
     rt.pump(2000).unwrap();
     let start = worked();
-    (0..100).for_each(|n| drop(rt.pump(2000 + n).unwrap()));
-    let each = (worked() - start) / 100;
-    assert!(each < 100_000, "{each}");
+    for n in 0..100 {
+        drop(rt.pump(2000 + n).unwrap());
+        // For all 100 of them. Looked at each time, because it takes long if it's too much.
+        let all = worked() - start;
+        assert!(all < 100 * 100_000, "{all} after {n}");
+    }
 }
 
 /// Apps stay in memory once they were read, but never too many large ones.

@@ -12,6 +12,7 @@ use fos_harness::{Command, Fatal, State};
 use fos_link::{Note, Wanted};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
+use fos_ui::gpu::Gpu;
 use std::collections::BTreeMap;
 
 /// How long a tab waits before it asks again.
@@ -264,6 +265,22 @@ impl<D: BlockDevice> Tab<D> {
         }
     }
 
+    /// The way to the graphics processor, if the page has one.
+    pub fn gpu(&self) -> Option<&Gpu> {
+        match &self.role {
+            Role::Machine(m) => m.gpu(),
+            Role::Follower(f) => f.surface.gpu(),
+        }
+    }
+
+    /// How many pixels the picture has, across and down.
+    pub fn pixels(&self) -> (i32, i32) {
+        match &self.role {
+            Role::Machine(m) => m.pixels(),
+            Role::Follower(f) => f.surface.pixels(),
+        }
+    }
+
     /// This tab has the disk now, and `m` was just started from it.
     pub fn take(&mut self, now: u64, mut m: Machine<D>) -> Result<(), Fatal> {
         let Role::Follower(f) = &mut self.role else { return Ok(()) };
@@ -340,7 +357,7 @@ impl<D: BlockDevice> Tab<D> {
             // Before the first state there is nothing to do anything with.
             event => {
                 let nothing = State::default();
-                if let Event::Size(..) | Event::Sharp(_) | Event::Calm(_) | Event::Covered(_) | Event::CanConnect = event {
+                if let Event::Size(..) | Event::Sharp(_) | Event::Graphics | Event::Calm(_) | Event::Covered(_) | Event::CanConnect = event {
                     f.surface.input(event, &nothing);
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
                     f.want(wanted(intent), &self.name, &mut self.out);

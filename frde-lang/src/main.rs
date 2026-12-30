@@ -4,22 +4,21 @@
 //! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, or a web page.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
-//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses.
+//! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `keep` looks over.
 // The tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod asm;
 mod ast;
-mod borrow;
 mod build;
 mod check;
 mod contract;
-mod flow;
 mod globals;
 mod defs;
 mod emit;
 mod fits;
 mod infer;
 mod json_derive;
+mod keep;
 mod konst;
 mod layout;
 mod lex;
@@ -28,7 +27,6 @@ mod lives;
 mod lower;
 mod mac;
 mod marks;
-mod mir;
 mod mono;
 mod own;
 mod own_fns;
@@ -37,12 +35,13 @@ mod parse;
 mod placed;
 mod regs;
 mod run;
+mod said;
+mod tables;
 mod tree;
-mod ty;
 pub mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
-use {frde_base as util, frde_fast as opt, frde_ir as ir};
+use {frde_base as util, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use util::*;
 
@@ -136,6 +135,8 @@ fn run() {
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let unix: &[&str] = if system == "linux" && target != link::Target::Web { &["unix"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if target == link::Target::Web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    // Which program this is, wherever it's compiled.
+    let what = format!("{system} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features)).collect::<Vec<_>>());
     defs::read_all(&sources);
     clock.lap("read");
     // Checking can declare more, in blocks that macros make.
@@ -146,7 +147,9 @@ fn run() {
     each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
     each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
     each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
-    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| if !util::failed() { borrow::check_impl(*i) });
+    if !util::failed() {
+        each(&tables::declared(), tables::check);
+    }
     clock.lap("declarations");
     let (mut f, mut k, mut n) = (0, 0, 0);
     while f < defs::funcs() || k < defs::konsts() {
@@ -185,24 +188,38 @@ fn run() {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     stop_if_failed();
-    let left = whole::optimise(&all, &roots);
-    whole::check_proofs(&all);
+    // In doubt, or when someone wants to see how it goes, nothing comes from before.
+    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok());
+    let kept = keep::Kept::new(std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from), &what);
+    if clock.1 {
+        clock.lap("names");
+    }
+    let left = whole::optimise(&all, &roots, &kept);
+    if clock.1 {
+        clock.lap(&format!("optimise {}", whole::sorts(&left)));
+    }
+    let asked = whole::asked(&all, &proven);
+    let left = whole::narrow(&left, &roots, &asked, &kept);
+    whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
-        whole::check_listed(&all, &proven);
+        whole::check_listed(&asked, &proven);
     }
     if sure {
-        whole::tell_sure(&all);
+        whole::tell_sure(&left);
     }
     let all = left;
     if clock.1 {
-        clock.lap(&format!("optimise {}", whole::sorts(&all)));
+        clock.lap(&format!("narrow {}", whole::sorts(&all)));
     }
+    let told = if clock.1 { kept.told() } else { String::new() };
+    kept.save();
+    clock.lap(&format!("keep: {told}"));
     if !show.is_empty() {
         for g in &all {
             if let globals::Global::Code(i) = globals::get(*g) {
                 if mono::inst_name(i).starts_with(&show) {
-                    eprintln!("{}\n{}", mono::inst_name(i), whole::optimised(*g).unwrap());
+                    eprintln!("{}\n{}", mono::inst_name(i), whole::made(*g).unwrap());
                 }
             }
         }
@@ -252,6 +269,8 @@ fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
     let _ = ir::NAMES.set(globals::name);
+    let _ = ty::NAMES.set(defs::called);
+    let _ = ty::ENDLESS.set(defs::endless);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);

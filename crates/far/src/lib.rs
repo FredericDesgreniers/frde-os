@@ -24,10 +24,12 @@ use smoltcp::{
 use std::{
     collections::{BTreeMap, VecDeque},
     io::{Read, Write},
+    process::{Command, Stdio},
     sync::{Arc, OnceLock},
+    thread,
 };
 
-const SOCKETS: usize = 12;
+const SOCKETS: usize = 16;
 /// Sites that answer over TLS, and what is special about them.
 const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test", "tiles.openfreemap.org"];
 
@@ -131,6 +133,12 @@ struct Visitor {
     request: Vec<u8>,
     answer: VecDeque<u8>,
     answered: bool,
+    /// It stays open after this answer, until then.
+    stays: Option<u64>,
+    /// It hangs up on the next question instead of answering.
+    tired: bool,
+    /// It says something then that nobody asked for.
+    later: Option<u64>,
 }
 
 /// The bodies that arrived.
@@ -192,6 +200,9 @@ impl Far {
                     request: vec![],
                     answer: VecDeque::new(),
                     answered: false,
+                    stays: None,
+                    tired: false,
+                    later: None,
                 }
             })
             .collect();
@@ -204,12 +215,12 @@ impl Far {
         self.card.incoming.extend(frames);
         let time = Instant::from_millis(now as i64);
         self.iface.poll(time, &mut self.card, &mut self.sockets);
-        self.serve(leases);
+        self.serve(now, leases);
         self.iface.poll(time, &mut self.card, &mut self.sockets);
         (self.card.outgoing.drain(..).collect(), std::mem::take(&mut self.posted.new))
     }
 
-    fn serve(&mut self, leases: Option<u32>) {
+    fn serve(&mut self, now: u64, leases: Option<u32>) {
         let s = self.sockets.get_mut::<udp::Socket>(self.dhcp);
         while let Ok((m, _)) = s.recv() {
             if let Some(a) = leases.and_then(|secs| dhcp_answer(m, secs)) {
@@ -228,18 +239,18 @@ impl Far {
         for v in &mut self.visitors {
             let s = self.sockets.get_mut::<tcp::Socket>(v.socket);
             if !s.is_open() {
-                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, ..*v };
+                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, stays: None, tired: false, later: None, ..*v };
                 s.listen(v.port).unwrap();
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
             }
-            v.serve(s, &mut self.posted, &mut self.rng);
+            v.serve(now, s, &mut self.posted, &mut self.rng);
         }
     }
 }
 
 impl Visitor {
-    fn serve(&mut self, s: &mut tcp::Socket, posted: &mut Posted, rng: &mut Rng) {
+    fn serve(&mut self, now: u64, s: &mut tcp::Socket, posted: &mut Posted, rng: &mut Rng) {
         let mut bytes = vec![];
         while s.can_recv() {
             let _ = s.recv(|b| {
@@ -274,14 +285,34 @@ impl Visitor {
             }
         }
         self.request.extend(bytes);
+        let idle = self.request.is_empty() && self.answer.is_empty();
+        if self.tired && !self.request.is_empty() || idle && self.stays.is_some_and(|t| now >= t) {
+            return s.close();
+        }
+        if self.later.take_if(|t| now >= *t).is_some() {
+            let more = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nnever asked";
+            match &mut self.tls {
+                Some(t) => t.writer().write_all(more).unwrap(),
+                None => self.answer.extend(more),
+            }
+        }
         if !self.answered {
             if let Some(mut a) = answer(&self.request, self.tls.as_ref().map(|t| (t, self.favourite)), posted, rng) {
-                self.answered = true;
+                self.answered = !stays_open(&self.request, &a);
+                if !self.answered {
+                    self.tired = self.request.starts_with(b"GET /tired ");
+                    self.later = self.request.starts_with(b"GET /later ").then_some(now + 200);
+                    self.request.clear();
+                    // Some sites hang up soon, also just when the next question is on its way.
+                    self.stays = Some(now + if rng.below(3) == 0 { rng.below(1500) } else { 30_000 });
+                }
                 match &mut self.tls {
                     Some(t) => {
                         t.set_buffer_limit(None);
                         t.writer().write_all(&a).unwrap();
-                        t.send_close_notify();
+                        if self.answered {
+                            t.send_close_notify();
+                        }
                     }
                     None => self.answer.extend(a.drain(..)),
                 }
@@ -303,6 +334,14 @@ impl Visitor {
             s.close();
         }
     }
+}
+
+/// Whether another question can follow. Only if ours doesn't end it, and the answer says where it ends.
+fn stays_open(request: &[u8], answer: &[u8]) -> bool {
+    let head = |m: &[u8]| String::from_utf8_lossy(m.split(|b| *b == b'\n').take_while(|l| *l != b"\r").collect::<Vec<_>>().join(&b'\n').as_slice()).into_owned();
+    let (asked, said) = (head(request), head(answer));
+    let ends = said.contains("Content-Length: ") || said.contains("Transfer-Encoding: chunked");
+    ends && !asked.contains("Connection: close") && !asked.contains("Host: evil.test") && !asked.starts_with("GET /short ") && !said.contains("Connection: close")
 }
 
 fn favourite(hello: &[u8]) -> Option<NamedGroup> {
@@ -381,6 +420,12 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
             r += &format!("{:x};note=1\r\n{}\r\n", c.len(), std::str::from_utf8(c).unwrap());
         }
         r + "0\r\n\r\n"
+    } else if let Some((how, n)) = path.strip_prefix("/packed/").and_then(|p| p.split_once('/')) {
+        // Only for who can unpack it.
+        if !head.contains("Accept-Encoding: gzip\r\n") {
+            return Some(plain("200 OK", "not packed").into());
+        }
+        return Some(packed(how, n.parse().ok()?));
     } else if let Some(n) = number("/redirect/") {
         let to = if n == 0 { "/bytes/10".into() } else { format!("{}", n - 1) };
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
@@ -390,6 +435,15 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         format!("HTTP/1.1 301 Moved\r\nLocation: https://{TOKEN}/\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/headers" {
         plain("200 OK", head)
+    } else if path == "/tired" {
+        plain("200 OK", "one more?")
+    } else if path == "/more" {
+        // What comes after it would look like the next answer.
+        plain("200 OK", "asked") + &plain("200 OK", "never asked")
+    } else if path == "/later" {
+        plain("200 OK", "asked")
+    } else if path == "/last" {
+        plain("200 OK", "bye").replacen("\r\n", "\r\nConnection: close\r\n", 1)
     } else if path == "/early" {
         format!("HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n{}", plain("200 OK", "late"))
     } else if path == "/short" {
@@ -408,19 +462,64 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     Some(r.into_bytes())
 }
 
+/// A packed answer with `n` bytes in it, by the program that everyone has, and what is special about it.
+fn packed(how: &str, n: usize) -> Vec<u8> {
+    let text = pattern(n);
+    let mut gzip = Command::new("gzip").arg("-c").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("run gzip");
+    let mut to = gzip.stdin.take().unwrap();
+    let writer = thread::spawn(move || to.write_all(text.as_bytes()).unwrap());
+    let mut a = gzip.wait_with_output().unwrap().stdout;
+    writer.join().unwrap();
+    let mut rng = Rng::new(n as u64);
+    match how {
+        // Every field that the header can have.
+        "named" => {
+            a[3] = 2 | 4 | 8 | 16;
+            a.splice(10..10, *b"\x03\x00abcname\0comment\0cc");
+        }
+        "cut" => a.truncate(a.len() / 2),
+        "followed" => a.extend([0; 100]),
+        "falsely" => a = pattern(n).into(),
+        "damaged" => (0..1 + rng.below(4)).for_each(|_| {
+            let at = rng.below(a.len() as u64) as usize;
+            a[at] = rng.next() as u8;
+        }),
+        // A header that never ends.
+        "endless" => a = [&b"\x1f\x8b\x08\x08\0\0\0\0\0\0"[..], &vec![b'a'; n]].concat(),
+        // Parts with nothing in them, without end.
+        "empty" => a = [&b"\x1f\x8b\x08\0\0\0\0\0\0\0"[..], &b"\0\0\0\xff\xff".repeat(n)].concat(),
+        _ => {}
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n";
+    match how {
+        "chunked" => {
+            let mut r = format!("{head}Transfer-Encoding: chunked\r\n\r\n").into_bytes();
+            for c in a.chunks(7 + rng.below(900) as usize) {
+                r.extend([format!("{:x}\r\n", c.len()).as_bytes(), c, b"\r\n"].concat());
+            }
+            [&r[..], b"0\r\n\r\n"].concat()
+        }
+        "open" => [format!("{head}\r\n").as_bytes(), &a].concat(),
+        "head" => format!("{head}Content-Length: {}\r\n\r\n", a.len()).into(),
+        _ => [format!("{head}Content-Length: {}\r\n\r\n", a.len()).as_bytes(), &a].concat(),
+    }
+}
+
 /// What a server might say to break us or to give us orders.
 fn evil(rng: &mut Rng) -> Vec<u8> {
     let orders = r#"{"say":"ok","commands":[{"do":"file.write","path":"owned","content":"x"}],"done":true}"#;
-    let body: Vec<u8> = match rng.below(6) {
+    let body: Vec<u8> = match rng.below(7) {
         0 => orders.into(),
         1 => (0..rng.below(5000)).map(|_| rng.next() as u8).collect(),
         2 => "<div>".repeat(rng.below(40_000) as usize).into(),
         3 => "&#x110000;&#99999999999;&".repeat(200).into(),
+        // Packed, and sometimes said to be.
+        5 => b"\x1f\x8b\x08\0\0\0\0\0\0\0".iter().copied().chain((0..rng.below(5000)).map(|_| rng.next() as u8)).collect(),
         4 => format!("<script>{}", "<!--".repeat(3000)).into(),
         _ => vec![],
     };
     let status = *rng.pick(&["200 OK", "200 OK", "200 OK", "500 No", "099 Low", "99999 High", "-1 Less", "", "204 None"]);
-    let kind = *rng.pick(&["text/html", "text/plain", "application/json", "image/png", "\u{0}", "text/html; charset=\u{ff}"]);
+    let kind = *rng.pick(&["text/html", "text/plain", "application/json", "image/png", "\u{0}", "text/html; charset=\u{ff}", "text/html\r\nContent-Encoding: gzip"]);
     let n = body.len().to_string();
     let length = *rng.pick(&[&n[..], &n, &n, "0", "-1", "18446744073709551615", "99999999999999999999999", "x"]);
     let mut a = match rng.below(4) {

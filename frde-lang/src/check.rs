@@ -1,9 +1,11 @@
 //! Finds out the types in a body, and what its names mean.
+use frde_lives::Whole;
 use crate::{
     ast::{self, BinOp, Expr, ExprKind, GArg, Lit, Name, PatKind, Stmt, L},
     defs::*,
     infer::{as_ctor, ctor, risky_fn, show_pred, Closure, From, Has, Infer, Var, CLOSURES},
-    mac,
+    lives, mac,
+    mir::Said,
     parse::Parser,
     tree::*,
     ty::*,
@@ -49,6 +51,10 @@ pub struct Check<'a> {
     generics: &'a Generics,
     owner: Owner,
     me: Option<Ty>,
+    /// The lifetimes that can be named in it. Nobody looks at those in a number.
+    lives: Option<&'static [Sym]>,
+    /// Which body this is of, if it has a name.
+    whole: Option<Whole>,
     locals: Vec<Local>,
     names: Vec<(Sym, u32, u32)>,
     labels: Vec<Label>,
@@ -71,6 +77,41 @@ pub struct Check<'a> {
     or_names: Vec<(Sym, u32, u32)>,
 }
 
+/// Whether this says something of lifetimes: that it's this one, or in `fn(&u8)` that it can be any.
+fn names_life(t: Ty) -> bool {
+    let mut named = false;
+    t.walk(&mut |t| named |= t.is_life() && t != open());
+    named
+}
+/// A lifetime that isn't written, so it's found out.
+fn open() -> Ty {
+    mk(Kind::At(Life::Open(0)))
+}
+fn said_as(me: Option<Ty>, types: &[Ty], lives: &[Ty]) -> Option<&'static Said> {
+    let named = me.iter().chain(types).chain(lives).any(|t| names_life(*t));
+    named.then(|| keep(Said { me, types: list(types), lives: list(lives) }))
+}
+/// The arguments of a type that someone wrote.
+fn said_in(t: Ty) -> Option<&'static Said> {
+    let Kind::Adt(a, l) = *t else { return None };
+    let (types, lives) = l.split_at(adt(a).generics.names.len().min(l.len()));
+    said_as(None, types, lives)
+}
+/// The same expression, with what someone wrote of its lifetimes.
+fn as_said(e: E, said: Option<&'static Said>) -> E {
+    let Some(s) = said else { return e };
+    match (e.kind, *e.ty) {
+        (EK::Fn(_), _) => ex(EK::Fn(said), e.ty, e.span),
+        (EK::Const(c, args, _), _) => ex(EK::Const(c, args, said), e.ty, e.span),
+        (EK::Adt(..) | EK::Call(..), Kind::Adt(a, _)) => {
+            let (n, k) = (adt(a).generics.names.len(), lives::adt_lives(a));
+            let types = (0..n).map(|i| s.types.get(i).copied().unwrap_or(Ty::error()));
+            let all: Vec<Ty> = types.chain((0..k).map(|i| s.lives.get(i).copied().unwrap_or(open()))).collect();
+            ex(EK::Said(e, mk(Kind::Adt(a, list(&all)))), e.ty, e.span)
+        }
+        _ => e,
+    }
+}
 fn ex(kind: EK, ty: Ty, span: Span) -> E {
     keep(Ex { kind, ty, span })
 }
@@ -87,6 +128,8 @@ pub fn check_fn(f: u32) -> Option<Checked> {
     let s = sig(f);
     let body = it.ast.body?;
     let mut c = Check::new(it.module, &s.generics, it.owner, s.preds.clone());
+    c.lives = Some(&lives::sig(f).bounds.lives);
+    c.whole = Some(Whole::Fn(f));
     let at = it.name.span;
     let mut hidden = vec![];
     // What it hides is found out like any other type that isn't written.
@@ -133,6 +176,8 @@ pub fn check_const(n: u32) -> Option<Checked> {
         Owner::None => vec![],
     };
     let mut c = Check::new(it.module, &it.generics, it.owner, env);
+    c.lives = Some(lives::owner_lives(it.owner));
+    c.whole = Some(Whole::Const(n));
     let ty = c.cx.normal(const_ty(n), it.name.span);
     c.ret = ty;
     let body = c.coerce_to(it.ast.value?.expr, ty);
@@ -156,7 +201,8 @@ impl<'a> Check<'a> {
         cx.take_apart();
         let me = Scope::of(module, generics, owner).me;
         Check {
-            cx, module, generics, owner, me,
+            cx, module, generics, owner, me, lives: None,
+            whole: None,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
             ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0), sizes: vec![], ints: vec![],
         }
@@ -221,7 +267,10 @@ impl<'a> Check<'a> {
             for p in &self.cx.pending {
                 if let Pred::Trait(t, a) = p.pred {
                     let me = self.cx.full(a[0]);
-                    if !matches!(*me, Kind::Closure(..)) && !is_marker(t) {
+                    // What a closure holds isn't known yet, so what has one in it is asked again when it is.
+                    let mut waits = false;
+                    me.walk(&mut |t| waits |= matches!(*t, Kind::Closure(..)));
+                    if !waits && !is_marker(t) {
                         error(p.at, format!("more has to be known of `{me}` to see whether it is `{}`", trait_(t).name.sym));
                     }
                 }
@@ -232,6 +281,41 @@ impl<'a> Check<'a> {
         let mut s = Scope::of(self.module, self.generics, self.owner);
         s.me = self.me.or(s.me);
         s
+    }
+    /// What someone wrote, with its lifetimes. Those that aren't there are `Open`, and `_` is `Error`. `f` isn't asked if
+    /// something is wrong with it already, or if nobody looks at lifetimes here.
+    fn said<T>(&self, none: T, f: impl FnOnce(&Scope) -> T) -> T {
+        let Some(names) = self.lives.filter(|_| !failed()) else { return none };
+        let l = Lives::new(names, Unnamed::Open);
+        let hole = || Ty::error();
+        let mut s = self.scope();
+        s.lives = Some(&l);
+        s.fresh = Some(&hole);
+        if let Owner::Impl(i) = self.owner {
+            s.me = Some(lives::impl_in(i).ty);
+        }
+        f(&s)
+    }
+    fn said_ty(&self, t: &ast::Ty) -> Ty {
+        self.said(Ty::error(), |s| s.ty(t))
+    }
+    /// The same, if it names a lifetime.
+    fn promise(&self, t: &ast::Ty) -> Option<Ty> {
+        Some(self.said_ty(t)).filter(|t| names_life(*t))
+    }
+    /// What something generic is given: `types` for what is around it, and then its own, that are written there.
+    fn said_args(&self, g: &Generics, me: Option<Ty>, mut types: Vec<Ty>, mut lives: Vec<Ty>, given: Option<&ast::GArgs>, at: Span) -> Option<&'static Said> {
+        let own = |i: usize| g.names.get(i).is_some_and(|n| !n.1);
+        if let Some(given) = given {
+            for t in given.args {
+                types.push(match t {
+                    GArg::Ty(t) if own(types.len()) => self.said_ty(t),
+                    _ => Ty::error(),
+                });
+            }
+            lives.extend(given.lives.iter().map(|n| self.said(open(), |s| s.lives.unwrap().life(Some(*n), at))));
+        }
+        said_as(me, &types, &lives)
     }
     /// A type as it's written in a body, where `_` can be found out.
     fn written(&mut self, t: &ast::Ty) -> Ty {
@@ -324,6 +408,12 @@ impl<'a> Check<'a> {
                 let mut k = None;
                 field_types(d)[0].last()?.walk(&mut |t| if let Kind::Param(n, _) = *t { k = Some(n as usize) });
                 let k = k?;
+                // Another field that knows the type would be of another type then.
+                let mut other = false;
+                field_types(d)[0].split_last()?.1.iter().for_each(|t| t.walk(&mut |t| other |= matches!(*t, Kind::Param(n, _) if n as usize == k)));
+                if other {
+                    return None;
+                }
                 let to = self.cx.look(y[k]);
                 if !matches!(*to, Kind::Slice(_) | Kind::Dyn(_)) || *self.cx.look(x[k]) == *to {
                     return None;
@@ -403,7 +493,7 @@ impl<'a> Check<'a> {
                 }
                 self.cx.unify(a, b).then(|| ex(EK::RawRef(n, ex(EK::Deref(x), a, at)), to, at))
             }
-            (Kind::Ptr(m, a), Kind::Ptr(n, b)) if m && !n => self.cx.unify(a, b).then(|| ex(EK::Cast(x), to, at)),
+            (Kind::Ptr(m, a), Kind::Ptr(n, b)) if m && !n => self.cx.unify(a, b).then(|| ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)),
             (Kind::Adt(d, a), Kind::Adt(e, b)) if d == e && !a.is_empty() && adt(d).lang.is_some_and(|l| matches!(l.str(), "box" | "rc" | "arc")) => {
                 if let Some(ok) = self.unsizes(a[0], b[0], at) {
                     return ok.then(|| ex(EK::Unsize(x), to, at));
@@ -568,7 +658,7 @@ impl<'a> Check<'a> {
             }
             Some((a, _)) => self.makes(a, args, at),
         }
-        ex(EK::Fn, mk(Kind::FnDef(f, args)), at)
+        ex(EK::Fn(None), mk(Kind::FnDef(f, args)), at)
     }
     /// What a type says of its parameters has to be so where one is made.
     fn makes(&mut self, a: u32, args: Tys, at: Span) {
@@ -585,7 +675,7 @@ impl<'a> Check<'a> {
             }
             return ex(EK::Static(c), ty, at);
         }
-        ex(EK::Const(c, args), ty, at)
+        ex(EK::Const(c, args, None), ty, at)
     }
     fn risky(&self, at: Span, what: &str) {
         if !self.in_unsafe {
@@ -596,9 +686,9 @@ impl<'a> Check<'a> {
         let at = p.span;
         let segs = p.segs;
         if let Some((t, n)) = p.of {
-            let me = self.written(t);
+            let (me, said) = (self.written(t), self.said_ty(t));
             if n == 0 {
-                return self.from_type(me, segs, at);
+                return self.from_type(me, said, segs, at);
             }
             let of = ast::Path { segs: &segs[..n], of: None, global: p.global, span: at };
             let Ok((Def::Trait(tr), _)) = resolve(self.module, &of, Space::Types) else {
@@ -607,11 +697,14 @@ impl<'a> Check<'a> {
             };
             let args = self.written_args(&trait_(tr).generics, Some(me), segs[n - 1].args, at);
             if segs.len() > n + 1 {
-                let ty = self.scope().path(&ast::Path { segs: &segs[..segs.len() - 1], ..*p });
+                let of = ast::Path { segs: &segs[..segs.len() - 1], ..*p };
+                let ty = self.scope().path(&of);
                 let ty = self.cx.normal(ty, at);
-                return self.from_type(ty, &segs[segs.len() - 1..], at);
+                let said = self.said(Ty::error(), |s| s.path(&of));
+                return self.from_type(ty, said, &segs[segs.len() - 1..], at);
             }
-            return self.from_trait(tr, args, &segs[n], at);
+            let said = self.said_trait(tr, said, segs[n - 1].args, at);
+            return self.from_trait(tr, args, said, &segs[n], at);
         }
         let first = segs[0].name;
         if segs.len() == 1 && !p.global {
@@ -620,7 +713,8 @@ impl<'a> Check<'a> {
             }
             if first.sym == kw::Self_ {
                 if let Some(Kind::Adt(a, args)) = self.me.map(|t| *t) {
-                    return self.ctor(a, 0, args, at);
+                    let x = self.ctor(a, 0, args, at);
+                    return as_said(x, said_in(self.said_me()));
                 }
             }
             if let Some(t) = self.scope().param(first.sym) {
@@ -637,20 +731,23 @@ impl<'a> Check<'a> {
                 error(at, "there is no `Self` here");
                 return ex(EK::Error, Ty::error(), at);
             };
-            return self.from_type(me, &segs[1..], at);
+            let said = if first.sym == kw::Self_ { self.said_me() } else { me };
+            return self.from_type(me, said, &segs[1..], at);
         }
         let _ = want;
         match resolve(self.module, p, Space::Values) {
             Ok((d, n)) if n == segs.len() => match d {
                 Def::Fn(f) => {
                     let args = self.written_args(fn_generics(f), None, segs[n - 1].args, at);
-                    self.fn_item(f, args, at)
+                    let said = self.said_args(fn_generics(f), None, vec![], vec![], segs[n - 1].args, at);
+                    as_said(self.fn_item(f, args, at), said)
                 }
                 Def::Const(c) => self.const_item(c, &[], at),
                 Def::Ctor(a, v) => {
                     let given = segs[n - 1].args.or(if n > 1 { segs[n - 2].args } else { None });
                     let args = self.written_args(&adt(a).generics, None, given, at);
-                    self.ctor(a, v, args, at)
+                    let said = self.said_args(&adt(a).generics, None, vec![], vec![], given, at);
+                    as_said(self.ctor(a, v, args, at), said)
                 }
                 _ => {
                     error(at, format!("`{}` isn't a value", segs[n - 1].name.sym));
@@ -660,11 +757,12 @@ impl<'a> Check<'a> {
             Ok((Def::Trait(tr), n)) => {
                 let me = self.cx.fresh();
                 let args = self.written_args(&trait_(tr).generics, Some(me), segs[n - 1].args, at);
-                self.from_trait(tr, args, &segs[n], at)
+                let said = self.said_trait(tr, Ty::error(), segs[n - 1].args, at);
+                self.from_trait(tr, args, said, &segs[n], at)
             }
             Ok((_, n)) => {
-                let ty = self.type_prefix(p, n);
-                self.from_type(ty, &segs[n..], at)
+                let (ty, said) = self.type_prefix(p, n);
+                self.from_type(ty, said, &segs[n..], at)
             }
             Err(why) => {
                 error(at, why);
@@ -672,10 +770,18 @@ impl<'a> Check<'a> {
             }
         }
     }
-    /// The type that the first names of a path are.
-    fn type_prefix(&mut self, p: &ast::Path, n: usize) -> Ty {
+    fn said_me(&self) -> Ty {
+        self.said(Ty::error(), |s| s.me.unwrap_or(Ty::error()))
+    }
+    /// The types and lifetimes that someone wrote for a trait, with `Self`.
+    fn said_trait(&self, tr: u32, me: Ty, given: Option<&ast::GArgs>, at: Span) -> (Vec<Ty>, Vec<Ty>) {
+        self.said_args(&trait_(tr).generics, None, vec![me], vec![], given, at).map_or((vec![], vec![]), |s| (s.types.to_vec(), s.lives.to_vec()))
+    }
+    /// The type that the first names of a path are, and the same with lifetimes.
+    fn type_prefix(&mut self, p: &ast::Path, n: usize) -> (Ty, Ty) {
         let path = keep(ast::Path { segs: &p.segs[..n], ..*p });
-        self.written(&ast::Ty { kind: ast::TyKind::Path(path), span: p.span })
+        let t = ast::Ty { kind: ast::TyKind::Path(path), span: p.span };
+        (self.written(&t), self.said_ty(&t))
     }
     fn const_param_ty(&self, name: Sym) -> Ty {
         for g in &self.generics.ast {
@@ -689,11 +795,11 @@ impl<'a> Check<'a> {
         self.makes(a, args, at);
         match adt(a).variants[v as usize].ast {
             ast::Fields::Unit => ex(EK::Adt(a, v, &[], None), mk(Kind::Adt(a, args)), at),
-            _ => ex(EK::Fn, mk(Kind::FnDef(ctor(a, v), args)), at),
+            _ => ex(EK::Fn(None), mk(Kind::FnDef(ctor(a, v), args)), at),
         }
     }
-    /// `T::name`
-    fn from_type(&mut self, t: Ty, segs: &'static [ast::Seg], at: Span) -> E {
+    /// `T::name`, where `said` is the type as it's written, with lifetimes.
+    fn from_type(&mut self, t: Ty, said: Ty, segs: &'static [ast::Seg], at: Span) -> E {
         let t = self.cx.normal(t, at);
         let t = self.known(t);
         if segs.len() > 1 {
@@ -702,14 +808,19 @@ impl<'a> Check<'a> {
             let me = ast::Seg { name: Name { sym: kw::Self_, ctx: 0, span: at }, args: None };
             let path = ast::Path { segs: keep_all([&[me], &segs[..segs.len() - 1]].concat()), of: None, global: false, span: at };
             let u = s.path(&path);
-            return self.from_type(u, &segs[segs.len() - 1..], at);
+            let said = self.said(Ty::error(), |l| {
+                let mut s = Scope { me: Some(said), ..Scope::new(self.module, self.generics) };
+                (s.lives, s.fresh) = (l.lives, l.fresh);
+                s.path(&path)
+            });
+            return self.from_type(u, said, &segs[segs.len() - 1..], at);
         }
         let seg = &segs[0];
         let name = seg.name.sym;
         if let Kind::Adt(a, args) = *t {
             if adt(a).shape == Shape::Enum {
                 if let Some(v) = adt(a).variants.iter().position(|v| v.name.sym == name) {
-                    return self.ctor(a, v as u32, args, at);
+                    return as_said(self.ctor(a, v as u32, args, at), said_in(said));
                 }
             }
         }
@@ -725,7 +836,8 @@ impl<'a> Check<'a> {
             if self.cx.commit(|c| c.unify(of, t).then_some(())).is_some() {
                 self.visible(func(*f).public, name, at);
                 let args = self.own_args(*f, &made, seg);
-                return self.fn_item(*f, args, at);
+                let said = self.said_own(*f, Some(said), made.len(), seg);
+                return as_said(self.fn_item(*f, args, at), said);
             }
         }
         for (i, c) in inherent_consts(head, name) {
@@ -735,7 +847,7 @@ impl<'a> Check<'a> {
                 for p in impl_preds(*i) {
                     self.cx.need(p.subst(&made), at);
                 }
-                return self.const_item(*c, list(&made), at);
+                return as_said(self.const_item(*c, list(&made), at), said_as(Some(said), &[], &[]));
             }
         }
         // Then the traits that it has.
@@ -775,7 +887,7 @@ impl<'a> Check<'a> {
             [(tr, _), ..] => {
                 let mut args = vec![t];
                 args.extend(self.cx.fresh_args(trait_(tr).generics.names.len() - 1));
-                self.from_trait(tr, list(&args), seg, at)
+                self.from_trait(tr, list(&args), (vec![said], vec![]), seg, at)
             }
         }
     }
@@ -798,21 +910,30 @@ impl<'a> Check<'a> {
         }
         list(&out)
     }
-    fn from_trait(&mut self, tr: u32, args: Tys, seg: &ast::Seg, at: Span) -> E {
+    /// What someone wrote for a function in an impl or trait, of which nothing else is known than the type that it's in.
+    fn said_own(&self, f: u32, me: Option<Ty>, outer: usize, seg: &ast::Seg) -> Option<&'static Said> {
+        let around = lives::owner_lives(func(f).owner).len();
+        self.said_args(fn_generics(f), me, vec![Ty::error(); outer], vec![open(); around], seg.args, seg.name.span)
+    }
+    fn from_trait(&mut self, tr: u32, args: Tys, (mut types, mut lives): (Vec<Ty>, Vec<Ty>), seg: &ast::Seg, at: Span) -> E {
         let name = seg.name.sym;
         if let Some((_, f)) = trait_(tr).fns.iter().find(|f| f.0 == name) {
+            types.resize(args.len(), Ty::error());
+            lives.resize(trait_(tr).generics.lives.len(), open());
             let args = self.own_args(*f, args, seg);
-            return self.fn_item(*f, args, at);
+            let said = self.said_args(fn_generics(*f), None, types, lives, seg.args, at);
+            return as_said(self.fn_item(*f, args, at), said);
         }
         if let Some((_, c)) = trait_(tr).consts.iter().find(|c| c.0 == name) {
             self.cx.need(Pred::Trait(tr, args), at);
             let ty = self.cx.normal(const_ty(*c).subst(args), at);
-            return ex(EK::Const(*c, args), ty, at);
+            return as_said(ex(EK::Const(*c, args, None), ty, at), said_as(None, &types, &lives));
         }
         for p in supers(tr) {
             if let Pred::Trait(s, a) = p.subst(args) {
                 if trait_(s).fns.iter().any(|f| f.0 == name) || trait_(s).consts.iter().any(|c| c.0 == name) {
-                    return self.from_trait(s, a, seg, at);
+                    types.truncate(1);
+                    return self.from_trait(s, a, (types, vec![]), seg, at);
                 }
             }
         }
@@ -838,6 +959,7 @@ impl<'a> Check<'a> {
         for s in stmts.iter() {
             match *s {
                 Stmt::Let { pat, ty, init, els, span } => {
+                    let said = ty.and_then(|t| self.promise(t));
                     let declared = match ty {
                         Some(t) => self.written(t),
                         None => self.cx.fresh(),
@@ -865,7 +987,7 @@ impl<'a> Check<'a> {
                     });
                     let p = self.pattern(pat, declared);
                     let init = init.map(|x| if changes(p) { self.changing(x) } else { x });
-                    out.push(St::Let(p, init, els, span));
+                    out.push(St::Let(p, init, els, said, span));
                 }
                 Stmt::Expr(e, semi) => {
                     let x = self.expr(e, if semi { Nothing } else { Is(Ty::unit()) });
@@ -1283,7 +1405,8 @@ impl<'a> Check<'a> {
             }
             ExprKind::Closure(c) => self.closure(c, want, at),
             ExprKind::Cast(a, t) => {
-                let to = self.written(t);
+                let (to, said) = (self.written(t), self.promise(t));
+                let as_said = |x: E| said.map_or(x, |t| ex(EK::Said(x, t), to, at));
                 let hint = match *self.cx.look(to) {
                     Kind::Int(_) | Kind::Float(_) => if is_literal(a) { Like(to) } else { Nothing },
                     Kind::Char => Like(Ty::int(Int::U8)),
@@ -1293,10 +1416,12 @@ impl<'a> Check<'a> {
                 let from = self.known(x.ty);
                 // What would happen by itself can also be asked for.
                 let plain = !(self.is_number(from) && (self.is_number(to) || self.cx.unknown(to)));
-                if plain && from != to && !(self.cx.unknown(from) && self.is_number(to)) {
+                // From one pointer to another, `as` can also say that it's for another lifetime.
+                let pointers = matches!((*from, *self.cx.look(to)), (Kind::Ptr(..), Kind::Ptr(..)));
+                if plain && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
                     let y = self.cx.commit(|_| Some(())).and_then(|_| self.quiet_coerce(x, to));
                     if let Some(y) = y {
-                        return ex(y.kind, to, at);
+                        return as_said(ex(y.kind, to, at));
                     }
                 }
                 if let (Kind::Ptr(_, a), Kind::Ptr(_, b)) = (*from, *self.cx.look(to)) {
@@ -1305,7 +1430,7 @@ impl<'a> Check<'a> {
                     }
                 }
                 self.casts.push((from, to, at));
-                ex(EK::Cast(x), to, at)
+                as_said(ex(EK::Cast(x), to, at))
             }
             ExprKind::Try(a) => self.question(a, at),
             ExprKind::Macro(p, toks) => {
@@ -1509,13 +1634,13 @@ impl<'a> Check<'a> {
             let x = self.expr(b, Nothing);
             if let ExprKind::Under = a.kind {
                 let p = keep(Pat { kind: PK::Wild, ty: x.ty, span: at });
-                return ex(EK::Block(keep_all(vec![St::Let(p, Some(x), None, at)]), None), Ty::unit(), at);
+                return ex(EK::Block(keep_all(vec![St::Let(p, Some(x), None, None, at)]), None), Ty::unit(), at);
             }
             let mut later = vec![];
             let names = self.names.len();
             let p = self.taken_apart(a, x.ty, &mut later);
             self.names.truncate(names);
-            let mut stmts = vec![St::Let(p, Some(x), None, at)];
+            let mut stmts = vec![St::Let(p, Some(x), None, None, at)];
             stmts.extend(later.into_iter().map(St::Expr));
             return ex(EK::Block(keep_all(stmts), None), Ty::unit(), at);
         }
@@ -1586,10 +1711,10 @@ impl<'a> Check<'a> {
         let n = self.declare(Name { sym: sym("iter"), ctx: u32::MAX, span: at }, it, true);
         let start = trait_(into).fns.iter().find(|f| f.0 == kw::into_iter).unwrap().1;
         let next = trait_(iter).fns.iter().find(|f| f.0 == kw::next).unwrap().1;
-        let made = ex(EK::Call(ex(EK::Fn, mk(Kind::FnDef(start, args)), at), keep_all(vec![of])), it, at);
+        let made = ex(EK::Call(ex(EK::Fn(None), mk(Kind::FnDef(start, args)), at), keep_all(vec![of])), it, at);
         let me = ex(EK::Ref(true, ex(EK::Local(n), it, at)), it.refer(true), at);
         let some = mk(Kind::Adt(a_option(), list(&[item])));
-        let call = ex(EK::Call(ex(EK::Fn, mk(Kind::FnDef(next, list(&[it]))), at), keep_all(vec![me])), some, at);
+        let call = ex(EK::Call(ex(EK::Fn(None), mk(Kind::FnDef(next, list(&[it]))), at), keep_all(vec![me])), some, at);
         let id = self.label(label, Nothing, true);
         self.labels.last_mut().unwrap().ty = Some(Ty::unit());
         let dead = self.dead;
@@ -1655,7 +1780,7 @@ impl<'a> Check<'a> {
             let (ok, err) = (find(kw::Ok_), find(kw::Err_));
             let (p, v) = bind(self, args[0]);
             let (q, w) = bind(self, args[1]);
-            let made = ex(EK::Call(ex(EK::Fn, mk(Kind::FnDef(from, given)), at), keep_all(vec![w])), e, at);
+            let made = ex(EK::Call(ex(EK::Fn(None), mk(Kind::FnDef(from, given)), at), keep_all(vec![w])), e, at);
             let out = ex(EK::Return(Some(ex(EK::Adt(d, err, keep_all(vec![(0, made)]), None), ret, at))), Ty::never(), at);
             let arms = vec![
                 Arm { pat: keep(Pat { kind: PK::Fields(ok, keep_all(vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
@@ -1681,7 +1806,11 @@ impl<'a> Check<'a> {
                         self.risky(at, "an unsafe function");
                     }
                     let xs = self.arguments(params, ret, args, want, at);
-                    return ex(EK::Call(x, keep_all(xs)), ret, at);
+                    let made = ex(EK::Call(x, keep_all(xs)), ret, at);
+                    return match (x.kind, *t) {
+                        (EK::Fn(said), Kind::FnDef(f, _)) if as_ctor(f).is_some() => as_said(ex(made.kind, self.known(ret), at), said),
+                        _ => made,
+                    };
                 }
                 Kind::Closure(..) => {
                     let (params, ret) = self.cx.call_sig(t).unwrap();
@@ -1701,6 +1830,11 @@ impl<'a> Check<'a> {
                         let ret = self.cx.normal(mk(Kind::Proj(once, kw::Output, of)), at);
                         let Kind::Tuple(params) = *self.known(given) else { break };
                         let xs = self.arguments(params, ret, args, want, at);
+                        // It changes something, so what it's in has to be reached that way.
+                        let mut has = |t: u32| matches!(self.cx.has(t, of), Has::Yes(_));
+                        if has(t_fn_mut()) && !has(t_fn()) {
+                            x = self.changing(x);
+                        }
                         return ex(EK::CallBy(x, keep_all(xs)), ret, at);
                     }
                 }
@@ -1839,7 +1973,7 @@ impl<'a> Check<'a> {
                 };
                 self.visible(func(f).public, name, at);
                 let of = self.own_args(f, &outer, seg);
-                let item = self.fn_item(f, of, at);
+                let item = as_said(self.fn_item(f, of, at), self.said_own(f, None, outer.len(), seg));
                 if func(f).ast.is_unsafe {
                     self.risky(at, "an unsafe function");
                 }
@@ -2041,15 +2175,15 @@ impl<'a> Check<'a> {
         ex(EK::Error, Ty::error(), at)
     }
     /// The type and variant that a path before `{` or `(` names.
-    fn made_of(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys)> {
+    fn made_of(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static Said>)> {
         let at = p.span;
         let segs = p.segs;
-        let from_ty = |c: &mut Self, t: Ty, rest: &[ast::Seg]| {
+        let from_ty = |c: &mut Self, (t, said): (Ty, Ty), rest: &[ast::Seg]| {
             let t = c.cx.normal(t, at);
             let Kind::Adt(a, args) = *c.known(t) else { return None };
             match rest {
-                [] if adt(a).shape != Shape::Enum => Some((a, 0, args)),
-                [s] => adt(a).variants.iter().position(|v| v.name.sym == s.name.sym).map(|v| (a, v as u32, args)),
+                [] if adt(a).shape != Shape::Enum => Some((a, 0, args, said_in(said))),
+                [s] => adt(a).variants.iter().position(|v| v.name.sym == s.name.sym).map(|v| (a, v as u32, args, said_in(said))),
                 _ => None,
             }
         };
@@ -2058,7 +2192,7 @@ impl<'a> Check<'a> {
             return from_ty(self, t, &[]);
         }
         if segs[0].name.sym == kw::Self_ {
-            let me = self.me?;
+            let me = (self.me?, self.said_me());
             if segs.len() == 1 {
                 return from_ty(self, me, &[]);
             }
@@ -2073,7 +2207,8 @@ impl<'a> Check<'a> {
                 let is_enum = adt(a).shape == Shape::Enum;
                 let given = segs[n - 1].args.or(if n > 1 && is_enum { segs[n - 2].args } else { None });
                 let args = self.written_args(&adt(a).generics, None, given, at);
-                Some((a, v, args))
+                let said = self.said_args(&adt(a).generics, None, vec![], vec![], given, at);
+                Some((a, v, args, said))
             }
             Ok((_, n)) => {
                 let t = self.type_prefix(p, n);
@@ -2086,7 +2221,7 @@ impl<'a> Check<'a> {
         }
     }
     fn structure(&mut self, p: L<ast::Path>, fields: ast::Ls<(Name, L<Expr>)>, base: Option<L<Expr>>, want: Want, at: Span) -> E {
-        let Some((a, v, args)) = self.made_of(p, Space::Types) else {
+        let Some((a, v, args, said)) = self.made_of(p, Space::Types) else {
             if !failed() {
                 error(at, "this isn't something with fields");
             }
@@ -2133,7 +2268,7 @@ impl<'a> Check<'a> {
             }
         }
         self.makes(a, args, at);
-        ex(EK::Adt(a, v, keep_all(out), base), ty, at)
+        as_said(ex(EK::Adt(a, v, keep_all(out), base), ty, at), said)
     }
     fn closure(&mut self, c: L<ast::Closure>, want: Want, at: Span) -> E {
         let (mut params, mut ret): (Option<Vec<Ty>>, Option<Ty>) = (None, None);
@@ -2185,8 +2320,8 @@ impl<'a> Check<'a> {
             }
         }
         let params = params.filter(|p| p.len() == c.params.len());
-        let id = CLOSURES.add(Closure { at, sig: OnceLock::new(), kind: OnceLock::new(), holds: OnceLock::new() });
-        self.closures.push(ClosureBody { id, params: vec![], ret: Ty::unit(), body: self.unit(at), moves: c.moves, around: self.in_closure, span: at });
+        let id = CLOSURES.add(Closure { at, of: self.whole, sig: OnceLock::new(), kind: OnceLock::new(), holds: OnceLock::new() });
+        self.closures.push(ClosureBody { id, params: vec![], ret: Ty::unit(), said: vec![], body: self.unit(at), moves: c.moves, around: self.in_closure, span: at });
         let n = self.closures.len();
         let around = std::mem::replace(&mut self.in_closure, n as u32);
         let (names, dead) = (self.names.len(), self.dead);
@@ -2209,6 +2344,7 @@ impl<'a> Check<'a> {
             tys.push(ty);
             pats.push(self.pattern(p, ty));
         }
+        self.closures[n - 1].said = std::iter::once(&c.ret).chain(c.params.iter().map(|p| &p.1)).map(|t| t.and_then(|t| self.promise(t))).collect();
         let ret = match (c.ret, ret) {
             (Some(t), _) => self.written(t),
             (None, Some(r)) => self.cx.normal(r, at),
@@ -2474,13 +2610,13 @@ impl<'a> Check<'a> {
                 }
                 let x = self.path(path, Nothing);
                 self.same(at, x.ty, ty);
-                match x.kind {
+                match if let EK::Said(x, _) = x.kind { x.kind } else { x.kind } {
                     EK::Adt(_, v, ..) => make(PK::Fields(v, &[]), ty),
                     _ => make(PK::Is(x), ty),
                 }
             }
             PatKind::TupleStruct(path, all) => {
-                let Some((a, v, args)) = self.made_of(path, Space::Values) else {
+                let Some((a, v, args, _)) = self.made_of(path, Space::Values) else {
                     all.iter().for_each(|p| { self.pat(p, Ty::error(), mode); });
                     return make(PK::Wild, ty);
                 };
@@ -2495,7 +2631,7 @@ impl<'a> Check<'a> {
                 make(PK::Fields(v, f), ty)
             }
             PatKind::Struct(path, fields, rest) => {
-                let Some((a, v, args)) = self.made_of(path, Space::Types) else {
+                let Some((a, v, args, _)) = self.made_of(path, Space::Types) else {
                     fields.iter().for_each(|p| { self.pat(&p.1, Ty::error(), mode); });
                     return make(PK::Wild, ty);
                 };

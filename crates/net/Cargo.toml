@@ -8,3 +8,4 @@ path = "../../target/rust/crates/net/src/lib.rs"
 
 [dependencies]
 fos-vault.workspace = true
+miniz_oxide.workspace = true

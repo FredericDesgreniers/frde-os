@@ -39,7 +39,7 @@ pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM, system_app, FILES, HELP, HISTORY, SYSTEM};
-use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, wallpaper, TURNS, Canvas, Fonts, Hit, InputLine, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
+use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, TURNS, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use history::{History, Look};
 use pages::built_in_page;
@@ -85,7 +85,7 @@ const GLOW_MS: i64 = 220;
 /// How long what was pressed stays lit, and how fast what the pointer is on lights up.
 const PRESS_MS: i64 = 140;
 const HOVER_MS: i64 = 50;
-/// How the sun turns into the moon.
+/// How the sun turns into the moon, and all else into the other theme.
 const NIGHT_MS: i64 = 110;
 /// How strong those lights are, of 256.
 const OVER: i32 = 13;
@@ -263,6 +263,26 @@ enum Own {
     Agent(Touch),
 }
 
+/// The whole picture from before something changed, which goes over into the new one.
+struct Fade {
+    old: Layer,
+    /// How much there is of the new one, up to 256.
+    there: Ease,
+    /// The conversation came or went, and not only another theme.
+    talk: bool,
+}
+impl Fade {
+    fn from(c: &Canvas, talk: bool) -> Fade {
+        let mut there = Ease::rest(0);
+        there.aim(256);
+        Fade { old: c.read(c.size), there, talk }
+    }
+    fn step(&mut self, ms: u64) -> bool {
+        // Another theme comes along with its sun or moon.
+        if self.talk { self.there.step(ms, ARRIVE_MS) } else { self.there.spring(ms, NIGHT_MS) }
+    }
+}
+
 pub struct Shell {
     /// Which of the machine's screens this is.
     screen: u64,
@@ -290,12 +310,11 @@ pub struct Shell {
     sliding: Option<i32>,
     /// Nothing should fly around, because it makes some people sick.
     calm: bool,
-    /// For someone who wants no motion: the picture from before the conversation came or went, and
-    /// how much of the new one there is.
-    fades: Option<(Vec<u32>, Ease)>,
+    /// From one theme to the other. For someone who wants no motion, also when the conversation comes or goes.
+    fades: Option<Fade>,
     was_open: bool,
     /// What the page before this one looked like, while this one comes in, and from where it comes.
-    before: Vec<u32>,
+    before: Layer,
     /// It was just swapped, so keep what is there before that is painted over.
     swapped: bool,
     /// The way back, in the status line.
@@ -333,10 +352,10 @@ pub struct Shell {
     /// How strongly the agent's light shines, up to 256.
     glow: Ease,
     /// The wallpaper with its theme, size and scale.
-    wall: (String, (Rect, i32), Vec<u32>),
+    wall: (String, (Rect, i32), Layer),
     /// The page drawn on it, only while the screen shows it changed. Otherwise that is empty, and the page is
     /// painted straight on the canvas, because copying all of it took much of the time while it moves.
-    drawn: Vec<u32>,
+    drawn: Layer,
     /// How far what turns is, for how long it does, and where that has to be drawn again.
     turn: i32,
     turned_ms: u64,
@@ -388,7 +407,7 @@ impl Shell {
             calm: false,
             fades: None,
             was_open: false,
-            before: Vec::new(),
+            before: Layer::default(),
             swapped: false,
             back: Rect::default(),
             sky: Rect::default(),
@@ -411,7 +430,7 @@ impl Shell {
             agent: Agent::new(state),
             glow: Ease::default(),
             wall: Default::default(),
-            drawn: Vec::new(),
+            drawn: Layer::default(),
             turn: 0,
             turned_ms: 0,
             spots: Vec::new(),
@@ -1507,7 +1526,7 @@ impl Shell {
     /// did, so that `draw_moved` has something to do.
     pub fn glide(&mut self, ms: u64) -> bool {
         self.clicked_ms = self.clicked_ms.saturating_add(ms);
-        let agent = self.agent.step(ms, self.keys == Keys::App, self.calm) | self.fades.as_mut().is_some_and(|(_, there)| there.step(ms, ARRIVE_MS));
+        let agent = self.agent.step(ms, self.keys == Keys::App, self.calm) | self.fades.as_mut().is_some_and(|f| f.step(ms));
         // Whoever is on it may still be reading, or about to press.
         if self.on_bubble() {
             self.agent.linger(ms);
@@ -1797,11 +1816,17 @@ impl Shell {
         let t = Theme::named(&state.theme);
         // Nobody saw another theme before, so the sun or moon is just there.
         let first = self.wall.0.is_empty();
-        if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
+        if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) || self.wall.2.is_empty() {
             if self.wall.1 != (c.size, c.scale()) {
                 self.agent.forget();
+                // What it would fade from has the old size.
+                self.fades = None;
+            } else if self.stale != c.size {
+                // If all of it is new, what is on the canvas may not be a picture of this.
+                let talk = self.fades.as_ref().is_some_and(|f| f.talk);
+                self.fades = Some(Fade::from(c, talk));
             }
-            self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
+            self.wall = (state.theme.clone(), (c.size, c.scale()), c.wallpaper(&t));
             self.stale = c.size;
         }
         self.agent.hear(status.saying);
@@ -1861,9 +1886,7 @@ impl Shell {
         }
         let open = self.agent.is_open();
         if core::mem::replace(&mut self.was_open, open) != open && self.calm && self.stale != c.size {
-            let mut there = Ease::rest(0);
-            there.aim(256);
-            self.fades = Some((c.read(c.size), there));
+            self.fades = Some(Fade::from(c, true));
         }
         if self.fades.is_some() {
             self.stale = c.size;
@@ -1883,7 +1906,8 @@ impl Shell {
         }
         let (ringed, pick) = match &self.keys {
             Keys::Own(Own::Agent(touch)) => (None, Some(touch.clone())),
-            Keys::Own(own) => (Some(own.clone()), None),
+            // It can go while it has the focus. Then there is nothing for a ring to be around.
+            Keys::Own(own) if self.has(own) => (Some(own.clone()), None),
             _ => (None, None),
         };
         if self.ringed != ringed {
@@ -1910,14 +1934,12 @@ impl Shell {
             drawn = self.agent.page(c);
         }
         if core::mem::take(&mut self.swapped) {
-            self.before = if apart { drawn.clone() } else { self.agent.page(c) };
+            self.before = if apart { c.copy_of(&mut drawn) } else { self.agent.page(c) };
         }
         let parts: Vec<Rect> = spots.iter().map(|r| r.intersect(&c.size)).chain([stale, beside]).filter(|r| !r.is_empty()).collect();
         if apart {
-            drawn.resize(self.wall.2.len(), 0);
-            let n = c.scale();
             for r in parts {
-                Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(r, |c| self.paint(r, c, fonts, &t));
+                c.onto(&mut drawn, |c| c.clipped(r, |c| self.paint(r, c, fonts, &t)));
             }
             spots.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &drawn));
         } else {
@@ -1943,17 +1965,17 @@ impl Shell {
             lit: self.on.lit,
             caret: self.caret_shown(),
             playing: self.keys == Keys::App,
-            fading: self.fades.as_ref().is_some_and(|(_, there)| there.get() < 256),
+            fading: self.fades.as_ref().is_some_and(|f| f.talk && f.there.get() < 256),
             covered: (self.covered.get(), self.covered.target()),
             page: &self.on.page,
             foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
-        self.fades = self.fades.take().filter(|(old, there)| there.get() < 256 && old.len() == self.wall.2.len());
-        if let Some((old, there)) = &self.fades {
+        self.fades = self.fades.take().filter(|f| f.there.get() < 256 && f.old.size() == self.wall.2.size());
+        if let Some(Fade { old, there, .. }) = &self.fades {
             c.appear(c.size, c.size, old, there.get() as u32);
         } else if !self.agent.is_over_all() {
-            self.drawn = Vec::new();
+            self.drawn = Layer::default();
         }
         [spots.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size))), beside]
     }
@@ -2033,12 +2055,13 @@ impl Shell {
         Some((words.into(), tries.into_iter().chain([Offer::EndTour]).collect()))
     }
 
-    /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go.
+    /// Where the button stands that leads to the end of a conversation, if there is more than a glance to go, and room for it with
+    /// its ring. Above its page, it would be in the line at the top or another pane, and stay there when the page goes.
     fn way_to_end(&self) -> Rect {
         let follows = matches!(&self.on.tree, Node::Frame(f) if !f.follow.is_empty());
         let far = self.most_scroll(self.on.under(self.covered.target() + self.kept_was)) - self.on.scroll.target() > END_FAR;
-        match self.on.seated.end(self.on.look[6]) {
-            Some(y) if follows && far && !self.agent.is_open() => Rect::new((self.on.slot.x + self.on.slot.w + self.on.scene.side.map_or(self.on.slot.x, |to| self.on.content.x + to) - END_W) / 2, y - RING - END_W - 6, END_W, END_W),
+        match self.on.seated.end(self.on.look[6]).map(|y| y - RING - END_W - 6) {
+            Some(y) if follows && far && !self.agent.is_open() && y - RING >= self.on.slot.y => Rect::new((self.on.slot.x + self.on.slot.w + self.on.scene.side.map_or(self.on.slot.x, |to| self.on.content.x + to) - END_W) / 2, y, END_W, END_W),
             _ => Rect::default(),
         }
     }
@@ -2248,7 +2271,7 @@ impl Shell {
             self.on.scene.draw_bar(c, side, (scroll, self.on.content.h - covered, self.on.scene.height + room), bar as u32, t);
         }
         // The old page is gone halfway, or two could be read at once.
-        if arrived < 256 && self.before.len() == self.wall.2.len() {
+        if arrived < 256 && self.before.size() == self.wall.2.size() {
             c.clipped(slot, |c| c.appear(r, c.size, &self.before, (2 * arrived).min(256) as u32));
         }
     }

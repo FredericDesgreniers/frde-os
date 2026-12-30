@@ -5,12 +5,13 @@ cd "$(dirname "$0")"; d=target/run/wrong; mkdir -p target/run/wrong; rm -f targe
 n=0
 for f in ${@:-tests/wrong/*.rs}; do
   k=$(basename $f .rs)
-  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".rs"; next } { print > o }' $f
+  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".rs"; next } o { print > o }' $f
 done
 awk -v d=$d 'sub(/^\/\/# /, "") { o = d "/" $1 ".want"; printf "" > o; next } { print > o }' tests/wrong/right.out
 one() {
   f=$1; b=${f%.rs}; k=$(basename $b); grep -q 'fn main' $f || echo 'fn main() {}' >> $f
-  timeout -s KILL 300 ${FRDE:-./target/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
+  # Each takes less than a second. One without an end isn't refused, and nobody should wait long for it.
+  timeout -s KILL 60 ${FRDE:-./target/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
   case $k in
     *+more) [ $e = 0 ] || { echo "$k: frde-lang refuses it now"; head -4 $b.err; };;
     *right-*) [ $e = 0 ] || { echo "$k: is right, and is refused"; head -4 $b.err; return; }

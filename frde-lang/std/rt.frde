@@ -443,7 +443,7 @@ pub struct Test { pub name: &static str, pub f: fn(), pub fails: bool }
 extern "frde" { fn the_tests() -> &static &static [Test]; }
 /// Runs every test in a process of its own, so that one that breaks doesn't take the others along.
 /// With words after the name of the program, only those that have one of them in their name, or with `--exact` that name.
-/// `--list` only says which there are, and `--one` runs them one after the other. Those that are skipped aren't in it at all.
+/// `--list` only says which there are, `--one` runs them one after the other, and `--at-once=32` that many side by side instead of 16. Those that are skipped aren't in it at all.
 /// It takes the other words that rustc's have, and says how it ended as they do.
 #[lang = "run_tests"]
 fn run_tests() {
@@ -455,7 +455,7 @@ fn run_tests() {
     let mut together = 16;
     let (mut list, mut exact, mut folder) = (false, false, None);
     while let Some(a) = arg(n) {
-        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--marks=") => folder = Some(&a[8..]), a if a.starts_with("--") => {} _ => names.push(a) }
+        match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--marks=") => folder = Some(&a[8..]), a if a.starts_with("--at-once=") => together = a[10..].parse().expect("--at-once=<how many>"), a if a.starts_with("--") => {} _ => names.push(a) }
         n += 1;
     }
     let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();

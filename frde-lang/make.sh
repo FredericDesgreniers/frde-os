@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes the compiler, target/frde, if it's older than its source. The last one that `./os check` approved makes a new
 # one, and that makes itself. Without one, or if it doesn't understand the new source, rustc makes the first.
-cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
+cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
 exec 9> target/making; flock 9
 # It knows where its std is, so one in another folder is another one.
 of="$PWD $(find src layers own.sh std ../crates/json-derive/src -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)"

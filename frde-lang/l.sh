@@ -46,4 +46,7 @@ case $TEST in /*) t=$(basename $TEST .frde)=$TEST;; *) t=$TEST=$C/$want/tests/$T
 [ -n "$V" ] && { echo $a; exit; }
 [ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.frde} CARGO_PKG_VERSION=0.1.0
 export CARGO_MANIFEST_DIR=$(realpath $C/$want)
+# Someone who tries things gets functions that didn't change from the last time. The checks make everything.
+[ -n "$TURN" ] || export FRDE_KEEP=${FRDE_KEEP-$HOME/.cache/frde-lang/kept}
+find ~/.cache/frde-lang/kept -maxdepth 1 -type f -mtime +14 -delete 2> /dev/null
 exec ./t.sh $a "$@"

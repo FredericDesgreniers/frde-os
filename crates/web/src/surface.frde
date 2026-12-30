@@ -5,7 +5,7 @@ use fos_effects::{Carrier, STREETS};
 use fos_harness::State;
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
-use fos_ui::{Canvas, Fonts, Rect, TileId};
+use fos_ui::{gpu::{Gpu, LONGEST}, Canvas, Fonts, Rect, TileId};
 use fos_json::FromJson;
 
 /// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
@@ -35,7 +35,9 @@ pub struct Surface {
     sharp: i32,
     /// What the page says that a keyboard covers.
     covered: i32,
+    /// Empty with a graphics processor, which draws it.
     frame: Vec<u32>,
+    gpu: Option<Gpu>,
     dirty: bool,
     seen: (u64, u64),
     said: Option<String>,
@@ -74,7 +76,7 @@ impl Surface {
     /// `demo` is whether it's the machine on the website, which says so.
     pub fn new(screen: u64, state: &State, demo: bool) -> Self {
         let shell = shell(screen, state, demo);
-        Surface { shell, demo, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(if demo { sites::SERVICES } else { sites::BESIDE }), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, demo, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, can_connect: false, asked: false, carrier: Carrier::new(if demo { sites::SERVICES } else { sites::BESIDE }), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     /// Begin with this screen, as nobody has seen it here yet.
@@ -175,7 +177,16 @@ impl Surface {
     /// How many pixels to a unit we draw.
     fn scale(&self) -> i32 {
         let (w, h) = self.size;
-        (1..=self.sharp).rev().find(|n| w * h * n * n <= SHARPEST).unwrap_or(1)
+        (1..=self.sharp).rev().find(|n| w * h * n * n <= SHARPEST && (self.gpu.is_none() || w * n <= LONGEST)).unwrap_or(1)
+    }
+
+    pub fn gpu(&self) -> Option<&Gpu> {
+        self.gpu.as_ref()
+    }
+
+    /// How many pixels of the display the picture has.
+    pub fn pixels(&self) -> (i32, i32) {
+        (self.size.0 * self.scale(), self.size.1 * self.scale())
     }
 
     pub fn frame(&self) -> (&[u32], i32) {
@@ -229,6 +240,11 @@ impl Surface {
             }
             Event::CanConnect => self.can_connect = true,
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
+            Event::Graphics => {
+                self.gpu.get_or_insert_default().forget();
+                self.frame = vec![];
+                self.shell.forget();
+            }
             Event::Sharp(n) => self.sharp = n.clamp(1, 3),
             Event::Hover(x, y) => self.shell.hover((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
             Event::Calm(calm) => self.shell.calm(calm),
@@ -256,8 +272,12 @@ impl Surface {
         self.dirty |= self.fonts.maps().is_news() | self.fonts.pictures().is_news();
         self.glided = up;
         let ((w, h), n) = (self.size, self.scale());
-        self.frame.resize((w * h * n * n) as usize, 0);
-        let mut canvas = Canvas::sharp(&mut self.frame, w, h, (w * n) as usize, n);
+        let mut canvas = if let Some(gpu) = &self.gpu {
+            Canvas::on_gpu(gpu, w, h, n)
+        } else {
+            self.frame.resize((w * h * n * n) as usize, 0);
+            Canvas::sharp(&mut self.frame, w, h, (w * n) as usize, n)
+        };
         let drawn = if self.dirty || now / 1000 != self.drawn_second && !self.shell.scrolls_now() {
             (self.dirty, self.drawn_second) = (false, now / 1000);
             self.shell.draw(state, now, status, &mut canvas, &mut self.fonts)

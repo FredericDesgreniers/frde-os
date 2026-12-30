@@ -2,7 +2,7 @@
 //! with a simulated disk, page and model.
 use fos_harness::{Actor, Command, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
-use fos_sim::{disk::SimDisk, google::Google, model::scripted, rounds::{all_rounds, rounds}, Rng};
+use fos_sim::{disk::SimDisk, graphics::Graphics, google::Google, model::scripted, rounds::{all_rounds, rounds}, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_link::Note;
@@ -20,18 +20,21 @@ struct Page {
     outside: Vec<Outside>,
     /// How many steps back there are.
     depth: usize,
+    /// Only if the page said that it has one.
+    graphics: Option<Graphics>,
 }
 
 impl Page {
     fn new(seed: u64) -> Self {
         let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
-        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0 }
+        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
         self.m.as_mut().unwrap()
     }
     fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
         let now = NOW + self.up;
+        if matches!(e, Event::Graphics) { self.graphics = Some(Graphics::default()); }
         self.m().event(now, e, body)
     }
     fn ask(&mut self, text: &str) {
@@ -45,9 +48,15 @@ impl Page {
         self.up += 16;
         let (now, up) = (NOW + self.up, self.up);
         let out = self.m().step(now, up)?;
-        for r in out.drawn {
-            let (frame, w) = self.m().frame();
-            assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= frame.len() as i32 / w);
+        let m = self.m.as_ref().unwrap();
+        let (w, h) = m.pixels();
+        assert_eq!(m.gpu().is_some(), self.graphics.is_some());
+        assert!(out.drawn.iter().all(|r| r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h));
+        if !out.drawn.is_empty() {
+            match (m.gpu(), &mut self.graphics) {
+                (Some(gpu), Some(its)) => gpu.work(|list| its.paint(list, w, h)),
+                _ => assert_eq!(m.frame().0.len() as i32, w * h),
+            }
         }
         self.waiting.extend(out.requests);
         self.outside.extend(out.outside);
@@ -108,6 +117,7 @@ impl Page {
         let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
         self.waiting.clear();
+        self.graphics = None;
         self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true).ok().unwrap());
     }
 }
@@ -425,6 +435,36 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
+/// It shows the same with a graphics processor, also after that lost all that it had, and in a window of another size.
+#[test]
+fn a_graphics_processor_draws_the_page() {
+    let mut both = [Page::new(9), Page::new(9)];
+    let steps: [fn() -> Vec<Event>; 8] = [
+        || vec![], || vec![Event::Size(640, 480)], || vec![Event::Sharp(2)], || vec![Event::Key("Agent".into())], || vec![],
+        || vec![Event::Wheel(300, 200, 0, 90)], || vec![Event::Size(700, 500)], || vec![Event::Key("Escape".into())],
+    ];
+    for (step, sent) in steps.into_iter().enumerate() {
+        // Whenever nothing else happens, it's a new one.
+        if sent().is_empty() { both[1].event(Event::Graphics, b"").unwrap(); }
+        for p in &mut both {
+            sent().into_iter().for_each(|e| p.event(e, b"").unwrap());
+            p.run(12);
+        }
+        let [plain, gpu] = &mut both;
+        let (a, b) = (plain.m().frame().0.to_vec(), gpu.graphics.as_ref().unwrap().screen().to_vec());
+        assert!(gpu.m().frame().0.is_empty(), "nothing is drawn twice");
+        assert_eq!(a.len(), b.len(), "step {step}");
+        let far = a.iter().zip(&b).flat_map(|(a, b)| [16, 8, 0].map(|by| (a >> by & 255).abs_diff(b >> by & 255))).max();
+        assert!(far <= Some(6), "step {step}: {far:?} of 255 off");
+    }
+    // So many pixels in a row are more than some have room for.
+    for p in &mut both {
+        p.event(Event::Size(4500, 320), b"").unwrap();
+        p.run(1);
+    }
+    assert_eq!(both.map(|mut p| p.m().pixels()), [(9000, 640), (4500, 320)]);
+}
+
 /// By name, so that a new event doesn't compile until it has a number here.
 /// After that, the test below fails until it sends it.
 fn number(e: &Event) -> usize {
@@ -459,6 +499,8 @@ fn number(e: &Event) -> usize {
         Event::Wheel(..) => 27,
         Event::Fling(..) => 28,
         Event::Coming => 29,
+        Event::Graphics => 30,
+        Event::Proved(_) => 31,
     }
 }
 
@@ -466,7 +508,7 @@ fn number(e: &Event) -> usize {
 /// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 30], 0);
+    let (mut sent, mut moved) = ([0; 32], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
@@ -491,8 +533,8 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
 }
 
 /// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 30], u32) {
-    let (mut sent, mut moved) = ([0; 30], 0);
+fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 32], u32) {
+    let (mut sent, mut moved) = ([0; 32], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -501,18 +543,30 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 30], u32) {
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
-        for _ in 0..230 {
+        for step in 0..230 {
             let n = rng.next() as i32;
             let id = if rng.below(2) == 0 { p.waiting.first().map_or(1, |(id, _)| *id) } else { rng.next() };
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(26) {
+            let e = match rng.below(27) {
+                26 => {
+                    // Also when the website wants that, and with an answer to what isn't asked any more.
+                    if rng.below(2) == 0 {
+                        let before = p.m().state().events;
+                        p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"\u0000"}"#).unwrap();
+                        assert!(known || p.m().state().events == before, "seed {seed}: an answer to nothing did something");
+                        p.waiting.retain(|(w, _)| *w != id);
+                    }
+                    Event::Proved(rng.below(2) == 0)
+                }
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
                 21 => Event::Touch(any(&mut rng), any(&mut rng)),
-                22 => match n.rem_euclid(3) {
+                22 => match n.rem_euclid(4) {
+                    // Late, because the simulated one takes long.
+                    3 if step > 190 => Event::Graphics,
                     0 => Event::Back,
                     1 => Event::Rejoin,
                     _ => Event::Coming,
@@ -560,8 +614,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 30], u32) {
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
                     // A drag only counts after a click in a text, such as the prompt.
-                    let (picture, w) = p.m().frame();
-                    let (w, h) = (w, picture.len() as i32 / w);
+                    let (w, h) = p.m().pixels();
                     p.event(Event::Key("é".into()), b"").unwrap();
                     p.event(Event::Click(w / 2, h - 47), b"").unwrap();
                     Event::Drag(any(&mut rng), any(&mut rng))
@@ -609,7 +662,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 30], u32) {
                 }
             };
             let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_));
+            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Connected(_) | Event::Proved(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
@@ -1237,7 +1290,7 @@ fn chaos() {
         let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
-        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0 };
+        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
         // Drawing isn't what this is about, and a small screen is quick.
         p.event(Event::Size(0, 0), b"").unwrap();
         let mut asked = false;
@@ -1412,6 +1465,28 @@ fn words_show_while_the_answer_is_coming() {
         p.run(400);
         assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
     }
+}
+
+/// The website can want to know that a person is here first. The question then goes again, and nobody has to ask twice.
+#[test]
+fn a_question_waits_for_the_check() {
+    let mut p = Page::new(1);
+    p.ask("make a game");
+    while p.waiting.is_empty() {
+        p.step().unwrap();
+    }
+    let (id, asked) = p.waiting.remove(0);
+    let events = p.m().state().events;
+    p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"k"}"#).unwrap();
+    let up = p.up;
+    assert_eq!(p.m().step(NOW + up, up).unwrap().prove.as_deref(), Some("k"));
+    p.run(50);
+    assert!(p.waiting.is_empty() && p.m().state().events == events);
+    p.event(fos_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
+    p.step().unwrap();
+    assert_eq!((p.waiting[0].0, &p.waiting[0].1.body), (id, &asked.body));
+    p.run(400);
+    assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
 }
 
 /// While words that broke off fade out, nothing said before them comes back.

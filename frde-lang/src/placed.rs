@@ -72,6 +72,13 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
             }
             let saved = p.saves.get(&i).map_or(0, |l| l.iter().fold(0, |a, r| a | 1u32 << r));
             (0..32).filter(|r| (rule.takes & !saved) >> r & 1 == 1).for_each(|r| drop(s.remove(&r)));
+            if let Op::Second(c) = f.op(i) {
+                // The call writes both of its results at the same time.
+                let places = |v: V| [key(p.loc[v as usize]), p.made(v).map(|r| r as u32)];
+                if places(i).iter().any(|k| k.is_some() && places(c).contains(k)) {
+                    return Err(format!("both results of v{c} in block {b} are written to one place"));
+                }
+            }
             if f.t(i) != crate::layout::T::No {
                 put(&mut s, key(p.loc[i as usize]), i);
                 if let Some(r) = p.made(i) {

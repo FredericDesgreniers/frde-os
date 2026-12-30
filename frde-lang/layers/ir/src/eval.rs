@@ -65,12 +65,15 @@ impl Eval<'_> {
             };
         }
         f.blocks[0].params.iter().zip(args).for_each(|(p, v)| all[*p as usize] = *v);
+        let mut fours: Map<V, [i64; 4]> = Map::default();
         let mut b = 0;
         let out = loop {
             let x = &f.blocks[b as usize];
             self.steps = self.steps.checked_sub(x.all.len() as u64 + 1).ok_or(Stop::Long)?;
             for i in &x.all {
-                all[*i as usize] = self.step(f, &mut all, *i)?;
+                if !self.four(f, &all, &mut fours, *i)? {
+                    all[*i as usize] = self.step(f, &mut all, *i)?;
+                }
             }
             let is = |v: V| all[v as usize];
             let to = match &x.end {
@@ -86,6 +89,37 @@ impl Eval<'_> {
         };
         self.areas.truncate(first as usize);
         Ok(out)
+    }
+    /// If it's about four numbers at once, that's the same as for each of them.
+    fn four(&mut self, f: &Func, all: &[i64], fours: &mut Map<V, [i64; 4]>, i: V) -> Result<bool, Stop> {
+        const T4: [i64; 4] = [0, 4, 8, 12];
+        let is = |v: V| all[v as usize];
+        let four = match f.op(i) {
+            Op::Store(p, o, v) if f.t(v) == T::Four => {
+                // All or nothing, as the processor does it.
+                self.at(is(p).wrapping_add(o as i64), 16)?;
+                for (k, n) in T4.into_iter().zip(fours[&v]) {
+                    self.write(is(p).wrapping_add(o as i64 + k), T::I32, n)?;
+                }
+                return Ok(true);
+            }
+            _ if f.t(i) != T::Four => return Ok(false),
+            Op::Load(p, o) => {
+                let mut l = [0; 4];
+                for (n, k) in l.iter_mut().zip(T4) {
+                    *n = self.read(is(p).wrapping_add(o as i64 + k), T::I32)?;
+                }
+                l
+            }
+            Op::Conv(Conv::All, x) => [is(x); 4],
+            Op::Bin(b, x, y) => {
+                let (x, y) = (fours[&x], fours.get(&y).copied().unwrap_or([is(y); 4]));
+                std::array::from_fn(|k| bin(b, x[k], y[k], T::I32).unwrap())
+            }
+            op => return Err(Stop::Wrong(format!("nothing is said of four times {op:?}"))),
+        };
+        fours.insert(i, four);
+        Ok(true)
     }
     fn step(&mut self, f: &Func, all: &mut [i64], i: V) -> Result<i64, Stop> {
         let is = |v: V| all[v as usize];
@@ -149,7 +183,7 @@ impl Eval<'_> {
                 self.areas[first + s as usize].fill(0xa5);
                 0
             }
-            Op::Undef | Op::Fence | Op::Gone => 0,
+            Op::Undef | Op::Fence | Op::Gone | Op::Note(..) => 0,
             op => return Err(Stop::Wrong(format!("nothing is said of {op:?}"))),
         })
     }

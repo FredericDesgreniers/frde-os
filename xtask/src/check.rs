@@ -128,18 +128,27 @@ fn not_ignored(program: &str) -> BTreeSet<String> {
 }
 
 pub struct Program {
-    /// Its source, from the root of the repo.
+    /// Its source, from the root of the repo, or its name if it's made of several.
     pub file: String,
+    /// Those, each of which is a module in it.
+    pub its: Vec<String>,
     /// The folder of its crate, where cargo would run it too.
     pub folder: String,
     pub path: String,
+}
+impl Program {
+    /// The file of this test and its name in there, as in `layers.toml` and `rules.toml`.
+    fn place<'a>(&'a self, test: &'a str) -> (&'a str, &'a str) {
+        let apart = test.split_once("::").and_then(|(module, test)| Some((self.its.iter().find(|f| lang::module(f) == module)?, test)));
+        apart.map_or((&self.file, test), |(file, test)| (file, test))
+    }
 }
 
 /// What stays Rust: the tools, the cryptography, and the other end of the simulated internet.
 const RUST: [&str; 8] = ["-p", "xtask", "-p", "fos-vault", "-p", "fos-far", "-p", "fos-json-derive"];
 
 /// Build every test program: those of the layers with frde-lang, and those of what stays Rust with cargo.
-fn programs() -> Result<Vec<Program>, String> {
+fn programs(landing: bool) -> Result<Vec<Program>, String> {
     let out = cargo()
         .args(["test", "--no-run", "--quiet", "--message-format=json-render-diagnostics", "--lib", "--bins", "--tests"])
         .args(RUST)
@@ -155,6 +164,7 @@ fn programs() -> Result<Vec<Program>, String> {
         let path = v["executable"].as_str().filter(|_| v["profile"]["test"] == true)?;
         Some(Program {
             file: local(v["target"]["src_path"].as_str()?),
+            its: vec![],
             folder: local(v["manifest_path"].as_str()?).replace("Cargo.toml", ""),
             path: path.into(),
         })
@@ -165,7 +175,7 @@ fn programs() -> Result<Vec<Program>, String> {
     if !far.success() {
         return Err("fos-far didn't build".into());
     }
-    let layers = lang::tests(&root(), &root().join("target/tests"), None)?;
+    let layers = lang::tests(&root(), &root().join("target/tests"), None, landing)?;
     Ok(layers.into_iter().chain(rust).collect())
 }
 
@@ -183,26 +193,25 @@ fn encrypts(program: &[u8]) -> bool {
     ENCRYPTION.iter().any(|name| names(program, name))
 }
 const ENCRYPTION: [&str; 2] = ["/rustls-0", "/rustls-rustcrypto-0"];
-const PLAIN: &str = "crates/log/src/lib.frde";
+const PLAIN: [&str; 2] = ["crates/log/src/lib.frde", lang::SAME];
 
 pub fn names(program: &[u8], name: &str) -> bool {
     program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())
 }
 
-/// Tests that surely encrypt, and one that surely doesn't. If one of the names isn't in the first, it wouldn't be
-/// found in others either. If one is in the last, it's in all, and then nothing is ever remembered as passed.
+/// Tests that surely encrypt, and some that surely don't. If one of the names isn't in the first, it wouldn't be
+/// found in others either. If one is in the others, too much always runs, and nothing of that is ever remembered as passed.
 fn unseen(programs: &[Program]) -> Vec<String> {
-    let known = ["net", "effects"].map(|name| format!("crates/sim/tests/{name}.frde"));
-    let seen = |file: &String| programs.iter().any(|p| p.file == *file && {
+    let seen = |file: &str| programs.iter().any(|p| p.file == file && {
         let program = fs::read(&p.path).unwrap();
         ENCRYPTION.iter().all(|name| names(&program, name))
     });
-    let mut wrong: Vec<_> = known.iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `ENCRYPTION` in check.rs is in it. Correct the names there.")).collect();
-    let plain = programs.iter().find(|p| p.file == PLAIN).map(|p| encrypts(&fs::read(&p.path).unwrap()));
-    if plain != Some(false) {
-        wrong.push(format!("{PLAIN} can't encrypt, but it isn't there or has the vault in it. Then every test always runs again."));
-    }
-    wrong
+    let hidden = [lang::NEW_KEYS].into_iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `ENCRYPTION` in check.rs is in it. Correct the names there."));
+    let plain = |file: &str| programs.iter().find(|p| p.file == file).map(|p| encrypts(&fs::read(&p.path).unwrap()));
+    let loud = PLAIN.into_iter().filter(|file| plain(file) != Some(false)).map(|file| {
+        format!("{file} can't encrypt, but it isn't there or has the vault in it. Then its tests always run again. If one of its files encrypts now, move it in `TOGETHER` in lang.rs.")
+    });
+    hidden.chain(loud).collect()
 }
 
 fn code(folder: &Path) -> String {
@@ -232,7 +241,7 @@ pub fn usual() -> bool {
 }
 
 /// Test programs running at once. Most use all cores for a while, and then wait for one
-/// slow test. More would need too much memory: `world_chaos` takes 4 GB, and others up to 2 GB.
+/// slow test. More would need too much memory: the 32 tests of `lang::SAME` that run at once take 5 GB, and others up to 2 GB.
 const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.
@@ -245,7 +254,8 @@ pub fn measures(file: &str) -> bool {
     measures_time(file) || has(file, &["mod cost"])
 }
 fn has(file: &str, words: &[&str]) -> bool {
-    // The tests in `src` are one program, and each file in `tests` is one.
+    // The tests in `src` are one program. One that is made of several files has none that it could find here: `grouped` in
+    // lang.rs has asked for each of them.
     let own = match file.rsplit_once("/src/") {
         Some((its, _)) => code(&root().join(its).join("src")),
         None => fs::read_to_string(root().join(file)).unwrap_or_default(),
@@ -259,9 +269,8 @@ fn fast_cores() -> Option<String> {
     Some(fs::read_to_string("/sys/devices/cpu_core/cpus").ok()?.trim().into())
 }
 
-/// They start first, so that none of them is left to run alone at the end. Of those that need
-/// much memory, only two start together. If this is out of date, it only takes longer.
-const SLOWEST: [&str; 5] = ["world_chaos", "screen", "t3", "browser", "history"];
+/// It starts first, so that it isn't left to run alone at the end.
+const SLOWEST: &str = lang::SAME;
 
 /// Which tenth of its rounds this program does, if it has long random tests. The same program always does the same one,
 /// and each change to it leads to any of them, so that together they try more than one tenth.
@@ -274,7 +283,7 @@ fn tenth(program: &[u8], code: &str) -> Option<u8> {
 /// only the tests that enter something that changed. `turn` waits until we may use the whole computer.
 pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn() -> Option<Turn>) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
-    built.sort_by_key(|(p, _)| SLOWEST.iter().position(|s| p.file == format!("crates/sim/tests/{s}.frde")).unwrap_or(SLOWEST.len()));
+    built.sort_by_key(|(p, _)| p.file != SLOWEST);
     let turn = turn();
     let start = Instant::now();
     let whole = landing || ALL.load(Relaxed) || !usual();
@@ -295,6 +304,7 @@ pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn(
         // Also when someone stops us, an earlier pass says nothing any more.
         [&name, &part].iter().for_each(|n| passed.remove(n, code));
         let (tests, content) = (not_ignored(&p.path), fs::read(&p.path).unwrap_or_default());
+        let files: BTreeSet<String> = tests.iter().map(|t| p.place(t).0.to_string()).collect();
         let all = tests.len();
         let tenth = tenth(&content, code).filter(|_| !whole);
         short.fetch_add(tenth.is_some() as usize, Relaxed);
@@ -311,6 +321,10 @@ pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn(
             None => nice(&p.path),
         };
         run.env("FAR", lang::far()).env_remove(TENTH).envs(tenth.map(|n| (TENTH, n.to_string()))).args(marked.iter().flat_map(marks::Run::words));
+        // By itself it runs 16 tests at a time, which leaves cores without work once the other programs are done.
+        if !p.its.is_empty() {
+            run.arg("--at-once=32");
+        }
         // Without any names, all would run.
         if marked.is_some() && some == 0 {
             run = Command::new("true");
@@ -319,9 +333,12 @@ pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn(
         let same = hash(&[p.path.as_ref()]) == *before;
         marked.filter(|_| same).into_iter().flat_map(marks::Run::over).for_each(|wrong| println!("{wrong}"));
         if !out.status.success() {
-            println!("FAILED {}\n{}", p.file, String::from_utf8_lossy(&[out.stdout, out.stderr].concat()));
-            if let Some(n) = tenth {
-                let words = p.file.trim_start_matches("crates/").trim_end_matches(".frde").replace("/tests/", " ");
+            let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).to_string();
+            println!("FAILED {}\n{said}", p.file);
+            // Of several files, only those with a test that failed.
+            for file in files.iter().filter(|f| p.its.is_empty() || said.lines().any(|l| l.starts_with(&format!("{}::", lang::module(f))))) {
+                let Some(n) = tenth else { break };
+                let words = file.trim_start_matches("crates/").trim_end_matches(".frde").replace("/tests/", " ");
                 println!("The long random tests did a tenth of their rounds, which is another one after each change. To repeat these: {TENTH}={n} frde-lang/tests.sh {words}");
             }
             return Some(false);
@@ -352,7 +369,7 @@ pub fn test(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn(
 /// every e2e case, and the compiler's own tests. The programs say so themselves, so nothing can hide it.
 fn running(programs: &[Program]) -> BTreeSet<String> {
     let cases = e2e::CASES.iter().map(|c| format!("e2e {}", c.0));
-    let tests = programs.iter().flat_map(|p| not_ignored(&p.path).into_iter().map(move |test| format!("{} {test}", p.file)));
+    let tests = programs.iter().flat_map(|p| not_ignored(&p.path).into_iter().map(move |test| { let (file, test) = p.place(&test); format!("{file} {test}") }));
     cases.chain(tests).chain(lang::SCRIPTS.map(String::from)).collect()
 }
 
@@ -496,8 +513,8 @@ pub fn run(landing: bool) {
         let its = part();
         let built = s.spawn(move || {
             let _turn = its;
-            match lang::kernel(&root().join("extensions/computer.frde"), false).and_then(|_| lang::tried_page()) {
-                Ok(_) => {
+            match lang::system(landing) {
+                Ok(()) => {
                     println!("ok     the kernel builds, and the web page runs");
                     true
                 }
@@ -507,7 +524,7 @@ pub fn run(landing: bool) {
                 }
             }
         });
-        let programs = programs();
+        let programs = programs(landing);
         drop(turn_to_build);
         let tests = match &programs {
             Ok(all) => test(all, &Passed::shared(), landing, &|| Some(turn("tests", landing))),
@@ -605,16 +622,16 @@ mod tests {
         assert!(encrypts(&fs::read(std::env::current_exe().unwrap()).unwrap()), "ours has all of the vault");
         // Each of the names has to be in both of the first, and none in the last.
         let (path, plain) = (std::env::temp_dir().join(format!("fos-encrypts-{}", std::process::id())), std::env::temp_dir().join(format!("fos-plain-{}", std::process::id())));
-        let of = |file: &str, path: &Path| Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() };
-        let all = [of(PLAIN, &plain), of("crates/sim/tests/net.frde", &path), of("crates/sim/tests/effects.frde", &path)];
+        let of = |file: &str, path: &Path| Program { file: file.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() };
+        let all = [of(lang::NEW_KEYS, &path), of(PLAIN[0], &plain), of(PLAIN[1], &plain)];
         let wrong = |names: &[&str], in_plain: &str| {
             fs::write(&path, names.join(" ")).unwrap();
             fs::write(&plain, in_plain).unwrap();
             unseen(&all).len()
         };
-        assert_eq!((wrong(&ENCRYPTION, ""), wrong(&ENCRYPTION[1..], ""), wrong(&ENCRYPTION[..1], ""), wrong(&ENCRYPTION, ENCRYPTION[0])), (0, 2, 2, 1));
+        assert_eq!((wrong(&ENCRYPTION, ""), wrong(&ENCRYPTION[1..], ""), wrong(&ENCRYPTION[..1], ""), wrong(&ENCRYPTION, ENCRYPTION[0])), (0, 1, 1, 2));
         wrong(&ENCRYPTION, "");
-        assert_eq!((unseen(&all[..2]).len(), unseen(&all[1..]).len()), (1, 1), "each has to be there");
+        assert_eq!([&all[..2], &all[1..], &[]].map(|some| unseen(some).len()), [1, 1, 3], "each has to be there");
         fs::remove_file(&plain).unwrap();
         fs::remove_file(&path).unwrap();
     }
@@ -635,7 +652,7 @@ mod tests {
         for (file, names) in [("crates/sim/tests/history.frde", "nothing"), ("crates/sim/tests/net.frde", "/rustls-0.23.49")] {
             let build = |end: &str| build(end, names);
             let passed = Passed::at(dir.join("passed"));
-            let all = [Program { file: file.into(), folder: String::new(), path: path.to_str().unwrap().into() }];
+            let all = [Program { file: file.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
                 let before = runs();
                 let ok = test(&all, &passed, false, &|| {
@@ -678,7 +695,7 @@ mod tests {
             assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
         };
         let passed = Passed::at(dir.join("passed"));
-        let programs = [Program { file: "crates/sim/tests/history.frde".into(), folder: String::new(), path: path.to_str().unwrap().into() }];
+        let programs = [Program { file: "crates/sim/tests/history.frde".into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() }];
         // Which rounds it did, if it ran.
         let look = |landing: bool| {
             let _ = fs::remove_file(&said);
@@ -715,6 +732,15 @@ mod tests {
         }
         let counts = ["sim/tests/tools", "app/tests/language", "json/tests/hostile", "sim/tests/history", "sim/tests/screen"].map(|f| measures(&format!("crates/{f}.frde")));
         assert_eq!(counts, [true, true, true, false, false]);
+    }
+
+    /// Also in one program with others, a test is called as it is in `layers.toml` and `rules.toml`.
+    #[test]
+    fn a_test_keeps_its_name() {
+        let of = |its: &[&str]| Program { file: "a/tests/all".into(), its: its.iter().map(|f| f.to_string()).collect(), folder: String::new(), path: String::new() };
+        let all = of(&["a/tests/one.frde", "a/tests/two.frde"]);
+        assert_eq!([all.place("two::deep::x"), all.place("three::x"), all.place("x")], [("a/tests/two.frde", "deep::x"), ("a/tests/all", "three::x"), ("a/tests/all", "x")]);
+        assert_eq!(of(&[]).place("one::x"), ("a/tests/all", "one::x"));
     }
 
     #[test]

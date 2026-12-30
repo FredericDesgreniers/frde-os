@@ -384,7 +384,7 @@ impl Scene {
                 continue;
             }
             let known = halos.iter().position(|h| h.0 == *radius).unwrap_or_else(|| {
-                halos.push((*radius, [(CARD_REACH, t.lift), (4, t.lift)].map(|(reach, strength)| Halo::new(*radius, reach, strength, c.scale()))));
+                halos.push((*radius, [(CARD_REACH, t.lift), (4, t.lift)].map(|(reach, strength)| Halo::new(*radius, reach, strength, c))));
                 halos.len() - 1
             });
             let [wide, close] = &halos[known].1;

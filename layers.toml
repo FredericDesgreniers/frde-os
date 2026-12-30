@@ -46,8 +46,8 @@ attacks = [
 
 [fos-net]
 pure = true
-uses = ["fos-vault"]
-attacks = ["crates/sim/tests/net.frde fuzz_a"]
+uses = ["fos-vault", "miniz_oxide"]
+attacks = ["crates/sim/tests/net.frde fuzz_a", "crates/sim/tests/net.frde hostile_packed_answers", "crates/sim/tests/net.frde nobody_answers_in_advance"]
 
 [fos-map]
 pure = true
