@@ -52,7 +52,7 @@ layers/form/src/mir.rs | never(a + b < n.max(m)), | never(true), | random | The 
 layers/form/src/mir.rs | never(n < from || len.is_some_and(|l| n + to >= l)), | never(true), | random | An element can be in the rest of the list, counted from the start
 layers/form/src/mir.rs | never(n <= to), | never(true), | random | The same, counted from the end
 layers/form/src/mir.rs | never(len.is_some_and(|l| a + y >= l || b + x >= l)) | never(true) | sl_cut_cut | Two parts of a list can have the same in them
-src/check.rs | ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)), | ex(EK::Cast(x), to, at)), | random | A pointer that can't change anything any more is still to the same
+src/check.rs | ex(self.nodes, EK::RawRef(false, ex(self.nodes, EK::Deref(x), a, at)), to, at)), | ex(self.nodes, EK::Cast(x), to, at)), | random | A pointer that can't change anything any more is still to the same
 relate.rs | && t.loose()).then(Ty::unit)); | && false).then(Ty::unit)); | asks_known_of_dyn | That something for any lifetimes lasts says nothing of what it's worked out from
 relate.rs | self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, f)); | (); | asks_real_in_bound | Whoever puts a lifetime in a type of a trait shows what that asks for
 relate.rs | pairs(&l[n..]).for_each(|(a, l)| self.lasts(a, l)); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
