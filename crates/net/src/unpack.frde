@@ -14,8 +14,6 @@ use miniz_oxide::inflate::{
 const MAX_HEAD: usize = 80 << 10;
 /// Room to unpack into at first.
 const ROOM: usize = 16 << 10;
-/// The most room: for one byte more than is kept, to see whether there is more.
-const MOST: usize = MAX_BODY + 1;
 
 /// What an answer holds, plain, also if it comes packed. It never grows past `MAX_BODY`.
 #[derive(Default)]
@@ -64,15 +62,17 @@ impl Content {
             }
             Packed::Inside(state, filled) => {
                 let mut more = more;
+                // One more than is kept, to see whether there is more.
+                let most = MAX_BODY + 1;
                 const FLAGS: u32 = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
                 while !more.is_empty() && !self.full {
                     if *filled == self.bytes.len() {
-                        self.bytes.resize((*filled * 2).clamp(ROOM, MOST), 0);
+                        self.bytes.resize((*filled * 2).clamp(ROOM, most), 0);
                     }
                     let (status, used, new) = decompress(state, more, &mut self.bytes, *filled, FLAGS);
                     more = &more[used..];
                     *filled += new;
-                    self.full = *filled == MOST;
+                    self.full = *filled == most;
                     match status {
                         TINFLStatus::NeedsMoreInput | TINFLStatus::HasMoreOutput => {}
                         TINFLStatus::Done => {
