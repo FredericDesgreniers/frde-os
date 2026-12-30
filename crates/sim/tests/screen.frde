@@ -2,7 +2,7 @@
 use fos_harness::*;
 use fos_json::json;
 use fos_shell::*;
-use fos_sim::{disk::SimDisk, model, Rng};
+use fos_sim::{disk::SimDisk, model, rounds::{all_rounds, least, rounds}, Rng};
 use fos_ui::*;
 use std::collections::BTreeMap;
 
@@ -26,7 +26,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
     let state = State::default();
     let area = Rect::new(37, 41, 0, 300);
     let (mut drawn, mut hidden) = (0, 0);
-    for seed in seeds {
+    for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
         let Ok(node) = fos_json::from_value::<Node>(model::tree(&mut rng, 0)) else { continue };
         if node.validate(&mut |_| Ok(())).is_err() {
@@ -107,8 +107,8 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         assert!(scene.hits.is_empty(), "seed {seed}: something in a picture can be used");
         drawn += 1;
     }
-    assert!(drawn > 500, "only {drawn} trees were valid");
-    assert!(hidden > 5, "only {hidden} controls had to be scrolled to");
+    assert!(drawn > least(500), "only {drawn} trees were valid");
+    assert!(!all_rounds() || hidden > 5, "only {hidden} controls had to be scrolled to");
 }
 #[test] fn fuzz_trees_a() { fuzz_trees(0..2500) }
 #[test] fn fuzz_trees_b() { fuzz_trees(2500..5000) }
@@ -179,6 +179,7 @@ fn fuzz_replies() {
 
 /// In six parts at once, because it takes long.
 fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
+    let seeds = rounds(seeds);
     let part = (seeds.end - seeds.start).div_ceil(6);
     let (mut partial, mut past, mut moved) = (0, 0, 0);
     std::thread::scope(|s| {
@@ -189,6 +190,9 @@ fn random_input(seeds: std::ops::Range<u64>, scrolls: bool) {
             (partial, past, moved) = (partial + a, past + b, moved + c);
         }
     });
+    if !all_rounds() {
+        return;
+    }
     if scrolls {
         assert!(moved > 20, "a box was only scrolled {moved} times");
         return;
@@ -355,8 +359,13 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> (u32, u32, u32) 
 #[test] fn random_input_b() { random_input(60..120, false) }
 // These once left something behind: what turned as the conversation opened, and the button that leads to the end.
 #[test] fn random_input_e() { [3069, 4015, 3011, 3043, 4039, 4073].into_iter().for_each(|n| { random_inputs(n..n + 1, true); }) }
-// Seed 575 once changed a page that was still coming in.
-#[test] fn random_input_c() { random_input(560..620, false) }
+// Seed 575 once changed a page that was still coming in, so it's always there.
+#[test] fn random_input_c() {
+    random_input(560..620, false);
+    if !rounds(560..620).contains(&575) {
+        random_inputs(575..576, false);
+    }
+}
 
 #[test]
 fn field_values_stay_data() {
@@ -3154,13 +3163,14 @@ fn the_round_button_stops_the_agent() {
 #[test]
 fn enter_never_presses_another_one() {
     let kept: u32 = std::thread::scope(|all| {
-        let some = (0..4).map(|n| all.spawn(move || {
+        let seeds = rounds(0..1200);
+        let some = (seeds.start..seeds.start + 4).map(|n| all.spawn(move || {
             let mut fonts = None;
-            (n..1200).step_by(4).map(|seed| enter_after_changes(seed, &mut fonts)).sum::<u32>()
+            (n..seeds.end).step_by(4).map(|seed| enter_after_changes(seed, &mut fonts)).sum::<u32>()
         })).collect::<Vec<_>>();
         some.into_iter().map(|one| one.join().unwrap()).sum()
     });
-    assert!(kept > 100, "the focus stayed only {kept} times");
+    assert!(!all_rounds() || kept > 100, "the focus stayed only {kept} times");
 }
 
 /// Whether the focus stayed.

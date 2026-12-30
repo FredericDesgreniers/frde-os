@@ -8,7 +8,7 @@
 //!   cargo xtask e2e [name...]                boot real VMs and break them
 //!   cargo xtask build [--edition=file]       just build it: the EFI file, and the page for browsers
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
-//!   cargo xtask check [--all]                layers, clippy and simulated tests: what can have changed since it passed, or all
+//!   cargo xtask check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
 //!   cargo xtask rules                        take out each rule in rules.toml, to see that a test notices
 //!   cargo xtask review                       print what a reviewer needs for this branch
 //!   cargo xtask land                         check everything, move main to this branch, and publish it

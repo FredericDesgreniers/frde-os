@@ -2,7 +2,7 @@
 use fos_harness::*;
 use fos_json::{from_value, json, to_value, Value};
 use fos_shell::*;
-use fos_sim::{disk::SimDisk, Rng};
+use fos_sim::{disk::SimDisk, rounds::{all_rounds, rounds}, Rng};
 use fos_ui::*;
 
 const STATUS: Status = Status { durable: true, saying: None, asks: false };
@@ -373,7 +373,7 @@ fn far_from_the_machine() {
 fn random(seeds: std::ops::Range<u64>) {
     // `SEED=n` repeats one.
     let one: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
-    let seeds = one.map_or(seeds, |n| n..n + 1);
+    let seeds = one.map_or(rounds(seeds), |n| n..n + 1);
     let (mut most, mut pulled, mut turned) = (0, 0, 0);
     let mut fonts = Some(Fonts::new());
     for seed in seeds {
@@ -462,7 +462,7 @@ fn random(seeds: std::ops::Range<u64>) {
         assert_eq!(d.rt.state().events, events);
         fonts = Some(d.fonts);
     }
-    assert!(one.is_some() || most >= 3 && pulled > 10 && turned > 10, "{most} {pulled} {turned}");
+    assert!(one.is_some() || !all_rounds() || most >= 3 && pulled > 10 && turned > 10, "{most} {pulled} {turned}");
 }
 #[test]
 fn random_a() {

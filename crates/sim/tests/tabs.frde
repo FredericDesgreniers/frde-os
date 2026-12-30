@@ -5,7 +5,7 @@ use fos_log::Sparse;
 use fos_net::Request;
 use fos_shell::{Outside, Read};
 use fos_ui::Rect;
-use fos_sim::{disk::SimDisk, model::scripted, Rng};
+use fos_sim::{disk::SimDisk, model::scripted, rounds::{all_rounds, rounds}, Rng};
 use fos_link::{Note, Wanted};
 use fos_web::{Event, Machine, Tab};
 use std::collections::{BTreeMap, VecDeque};
@@ -1082,7 +1082,7 @@ fn there_is_a_limit_to_tabs() {
 /// end everyone agrees.
 fn chaos(seeds: std::ops::Range<u64>) {
     let (mut moves, mut lost) = (0, 0);
-    for seed in seeds {
+    for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
         let mut b = Browser::new(seed);
         b.open("t0", None);
@@ -1152,7 +1152,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
         b.run(3);
         assert!(b.signed() > 0, "seed {seed}: the sign-in got lost");
     }
-    assert!(moves > 50 && lost > 10, "only {moves} moves and {lost} lost tabs");
+    assert!(!all_rounds() || moves > 50 && lost > 10, "only {moves} moves and {lost} lost tabs");
 }
 #[test]
 fn chaos_a() {

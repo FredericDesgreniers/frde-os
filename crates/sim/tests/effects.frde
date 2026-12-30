@@ -3,7 +3,7 @@
 use fos_effects::{Carrier, Part, To, Wire, STREETS};
 use fos_harness::*;
 use fos_net::{Failure, Request, Response};
-use fos_sim::{disk::SimDisk, net::*, Rng};
+use fos_sim::{disk::SimDisk, net::*, rounds::{all_rounds, rounds}, Rng};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SERVICES: &str = "http://a.test";
@@ -202,11 +202,11 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
 fn runs(first: u64) {
     let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let mut count = BTreeMap::new();
-    (first..first + n).for_each(|seed| chaos(seed, &mut count));
+    rounds(first..first + n).for_each(|seed| chaos(seed, &mut count));
     println!("{count:?}");
     // If any of these is missing, the run proved nothing about it.
     for kind in ["good", "failed", "unknown", "interrupted", "power cuts", "not signed in", "signed in, then unknown", "signed in, then good"] {
-        assert!(count.contains_key(kind), "no {kind}: {count:?}");
+        assert!(!all_rounds() || count.contains_key(kind), "no {kind}: {count:?}");
     }
 }
 #[test] fn chaos_a() { runs(0) }

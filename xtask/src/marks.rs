@@ -4,10 +4,12 @@
 //!
 //! In doubt, a test runs: whatever is missing, damaged or not understood here is as if it never passed.
 use crate::{
+    check::names,
     land::git,
     passed::{hex, Passed},
     vm::root,
 };
+use fos_sim::rounds::TENTH;
 use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -30,14 +32,21 @@ type Name = [u8; 8];
 pub struct Marked {
     all: Vec<(Name, String)>,
     at: HashMap<Name, usize>,
+    /// Those that say which tenth of the rounds to do. If nobody knows which that is, it's what every test enters.
+    asks: Vec<Name>,
 }
 impl Marked {
     pub fn read(program: &[u8]) -> Option<Marked> {
         let of = |l: &str| l.split_once(' ').map(|(number, name)| (Sha1::digest(name)[..8].try_into().unwrap(), number.to_string()));
         let all: Vec<(Name, String)> = std::str::from_utf8(apart(program).1?).ok()?.lines().map(of).collect::<Option<_>>()?;
         let at: HashMap<_, _> = all.iter().enumerate().map(|(i, (name, _))| (*name, i)).collect();
+        let mut asks: Vec<Name> = std::str::from_utf8(apart(program).1?).ok()?.lines().zip(&all)
+            .filter(|(l, _)| l.split_once(' ').is_some_and(|(_, name)| name.starts_with("rounds::tenth"))).map(|(_, f)| f.0).collect();
+        if asks.is_empty() && names(program, TENTH) {
+            asks.push(all.first()?.0);
+        }
         // Which of two with one name was entered, nobody could say.
-        (at.len() == all.len() && !all.is_empty()).then_some(Marked { all, at })
+        (at.len() == all.len() && !all.is_empty()).then_some(Marked { all, at, asks })
     }
     /// What the functions with these names do, all together. Nothing if one of them is gone.
     fn does(&self, names: &[u8]) -> Option<[u8; 20]> {
@@ -50,33 +59,47 @@ impl Marked {
 }
 
 /// What one test entered, each time that it passed. Each file is for one time: what all of these functions did, the commit
-/// that it was built from or that others came on top of, and their names. It's called after its content, so that one that
-/// is damaged or was only written in part is never believed.
+/// that it was built from or that others came on top of, which tenth of its rounds it did or `a` for all, and the functions'
+/// names. It's called after its content, so that one that is damaged or was only written in part is never believed.
 pub struct Test(PathBuf);
+/// One of those times, if all of these functions still do that.
+pub struct Before {
+    file: PathBuf,
+    commit: String,
+    /// Whether it says anything about a run with these rounds. If the test asked for them, it does only if they
+    /// were the same ones, or all.
+    enough: bool,
+}
+fn rounds(tenth: Option<u8>) -> u8 {
+    tenth.map_or(b'a', |n| b'0' + n)
+}
 impl Test {
     pub fn of(passed: &Passed, program: &str, test: &str) -> Test {
         Test(passed.0.join("tests").join(hex(&Sha1::digest(format!("{program} {test}")))))
     }
-    /// Each time that it passed when it did exactly what it does in this program: where that is written, and at which commit.
-    pub fn passed(&self, now: &Marked) -> Vec<(PathBuf, String)> {
+    /// Each time that it passed when it did exactly what it does in this program.
+    pub fn passed(&self, now: &Marked, tenth: Option<u8>) -> Vec<Before> {
         let files = fs::read_dir(&self.0).into_iter().flatten().flatten().map(|e| e.path());
         files.filter_map(|file| {
             let all = fs::read(&file).ok()?;
             let (did, rest) = all.split_first_chunk::<20>()?;
-            let (commit, names) = rest.split_at_checked(40)?;
+            let (commit, rest) = rest.split_at_checked(40)?;
+            let (did_rounds, names) = rest.split_first()?;
             let right = file.ends_with(hex(&Sha1::digest(&all))) && !names.is_empty() && now.does(names)? == *did;
-            right.then(|| (file, String::from_utf8_lossy(commit).to_string()))
+            let asked = names.chunks(8).any(|n| now.asks.iter().any(|a| a == n));
+            let enough = !asked || [rounds(tenth), rounds(None)].contains(did_rounds);
+            right.then(|| Before { file, commit: String::from_utf8_lossy(commit).to_string(), enough })
         }).collect()
     }
     /// It passed, and these are the marks of its process and of the one that started it.
-    pub fn add(&self, now: &Marked, commit: &str, marks: [&[u8]; 2]) {
+    pub fn add(&self, now: &Marked, commit: &str, tenth: Option<u8>, marks: [&[u8]; 2]) {
         let functions = now.all.len() - 1;
         if commit.len() != 40 || marks.iter().any(|m| m.len() != functions.next_multiple_of(4096)) {
             return;
         }
         let entered = (0..functions).filter(|i| marks.iter().any(|m| m[*i] != 0)).map(|i| i + 1);
         let names: Vec<u8> = [0].into_iter().chain(entered).flat_map(|i| now.all[i].0).collect();
-        let all = [&now.does(&names).expect("its own names")[..], commit.as_bytes(), &names].concat();
+        let all = [&now.does(&names).expect("its own names")[..], commit.as_bytes(), &[rounds(tenth)], &names].concat();
         let new = self.0.join(format!("new-{}", std::process::id()));
         fs::create_dir_all(&self.0).unwrap();
         fs::write(&new, &all).unwrap();
@@ -91,28 +114,29 @@ impl Test {
 /// The tests of one program that run now.
 pub struct Run {
     now: Marked,
+    tenth: Option<u8>,
     /// Each with the commit at which it passed, if it would do exactly the same again.
     tests: Vec<(String, Test, Option<String>)>,
     marks: PathBuf,
 }
 impl Run {
     /// Without those that would do the same again, unless `every` one has to run. Nothing if the program has no marks.
-    pub fn new(passed: &Passed, name: &str, program: &[u8], tests: BTreeSet<String>, every: bool) -> Option<Run> {
+    pub fn new(passed: &Passed, name: &str, program: &[u8], tests: BTreeSet<String>, tenth: Option<u8>, every: bool) -> Option<Run> {
         let now = Marked::read(program)?;
         let tests = tests.into_iter().filter_map(|t| {
             let its = Test::of(passed, name, &t);
-            let known = its.passed(&now);
-            if !known.is_empty() && !every {
+            let known = its.passed(&now, tenth);
+            if known.iter().any(|k| k.enough) && !every {
                 return None;
             }
             // If it's stopped now, that it passed says nothing any more.
-            known.iter().for_each(|(file, _)| drop(fs::remove_file(file)));
-            let commit = known.into_iter().next().map(|k| k.1);
+            known.iter().for_each(|k| drop(fs::remove_file(&k.file)));
+            let commit = known.into_iter().find(|k| k.enough).map(|k| k.commit);
             Some((t, its, commit))
         }).collect();
         let marks = root().join("target/marks").join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
         fs::create_dir_all(&marks).unwrap();
-        Some(Run { now, tests, marks })
+        Some(Run { now, tenth, tests, marks })
     }
     pub fn count(&self) -> usize {
         self.tests.len()
@@ -127,7 +151,7 @@ impl Run {
         let runner = of("the runner").unwrap_or_default();
         let wrong = self.tests.iter().filter_map(|(name, its, known)| match of(&format!("{name}.ok")) {
             Some(marks) => {
-                its.add(&self.now, &commit, [&marks, &runner]);
+                its.add(&self.now, &commit, self.tenth, [&marks, &runner]);
                 None
             }
             // It didn't even start.
@@ -243,8 +267,11 @@ mod tests {
         }
         /// Runs all, and says what it finds wrong.
         fn run(&self, program: &Path, names: BTreeSet<String>) -> Vec<String> {
-            let run = Run::new(&self.passed, &self.name, &fs::read(program).unwrap(), names, true).unwrap();
-            nice(program.to_str().unwrap()).args(run.words()).output().unwrap();
+            self.run_tenth(program, names, None)
+        }
+        fn run_tenth(&self, program: &Path, names: BTreeSet<String>, tenth: Option<u8>) -> Vec<String> {
+            let run = Run::new(&self.passed, &self.name, &fs::read(program).unwrap(), names, tenth, true).unwrap();
+            nice(program.to_str().unwrap()).args(run.words()).env_remove(TENTH).envs(tenth.map(|n| (TENTH, n.to_string()))).output().unwrap();
             run.over()
         }
         fn test(&self, name: &str) -> Test {
@@ -252,7 +279,7 @@ mod tests {
         }
         /// Those that have to run again.
         fn left(&self, now: &Marked) -> BTreeSet<&'static str> {
-            names().filter(|t| self.test(t).passed(now).is_empty()).collect()
+            names().filter(|t| self.test(t).passed(now, None).is_empty()).collect()
         }
     }
     fn names() -> impl Iterator<Item = &'static str> {
@@ -334,8 +361,8 @@ mod tests {
             marks
         };
         let its = it.test("made up");
-        its.add(&first, COMMIT, [&marks(3), &marks(5)]);
-        assert_eq!([&first, &other(4), &other(5), &other(6)].map(|now| its.passed(now).len()), [1, 0, 1, 0]);
+        its.add(&first, COMMIT, None, [&marks(3), &marks(5)]);
+        assert_eq!([&first, &other(4), &other(5), &other(6)].map(|now| its.passed(now, None).len()), [1, 0, 1, 0]);
 
         // What isn't whole is never believed.
         let its = it.test("cube").0;
@@ -349,8 +376,8 @@ mod tests {
         fs::write(&file, &good).unwrap();
         assert!(!it.left(&first).contains("cube"));
         // Marks that aren't those of this program say nothing.
-        it.test("new").add(&first, COMMIT, [&[1; 4096], &[0; 100]]);
-        assert!(it.test("new").passed(&first).is_empty());
+        it.test("new").add(&first, COMMIT, None, [&[1; 4096], &[0; 100]]);
+        assert!(it.test("new").passed(&first, None).is_empty());
         // A program without marks, or with a part of them.
         assert!(Marked::read(&whole[..whole.len() - 1]).is_none() && Marked::read(b"frde marks").is_none());
         fs::remove_dir_all(&it.dir).unwrap();
@@ -371,6 +398,32 @@ mod tests {
         it.run(&first, ["ball", "cube"].map(String::from).into());
         let left = |program: &Path| it.left(&Marked::read(&fs::read(program).unwrap()).unwrap()).into_iter().filter(|t| ["ball", "cube"].contains(t)).collect::<Vec<_>>();
         assert_eq!((left(&first), left(&build(&other))), (vec![], vec!["cube"]));
+        fs::remove_dir_all(&it.dir).unwrap();
+    }
+
+    /// What passed with a tenth of its rounds says nothing about the others, and nothing at all to a landing.
+    #[test]
+    fn a_tenth_only_counts_for_the_same_tenth() {
+        let it = Try::new("marks-tenth");
+        let lib = "pub mod rounds { #[inline(never)] pub fn tenth() -> bool { std::env::var(\"TENTH\").is_ok() } }";
+        let tests = "#[test] fn long() { a::rounds::tenth(); } #[test] fn plain() {}";
+        let build = |lib: &str, tests: &str| it.build(lib, tests, "", &[]);
+        let both = || ["long", "plain"].map(String::from).into();
+        let enough = |program: &Path| {
+            let now = Marked::read(&fs::read(program).unwrap()).unwrap();
+            ["long", "plain"].map(|t| [Some(3), Some(4), None].map(|tenth| it.test(t).passed(&now, tenth).iter().filter(|k| k.enough).count()))
+        };
+        let program = build(lib, tests);
+        it.run_tenth(&program, both(), Some(3));
+        assert_eq!(enough(&program), [[1, 0, 0], [1, 1, 1]]);
+        it.run_tenth(&program, both(), Some(4));
+        assert_eq!(enough(&program), [[0, 1, 0], [1, 1, 1]], "when it runs again, no earlier time counts");
+        it.run(&program, both());
+        assert_eq!(enough(&program), [[1, 1, 1], [1, 1, 1]], "all of them are enough for each");
+        // If the one that asks has another name, anyone could have asked.
+        let program = build(&lib.replace("tenth()", "part()"), &tests.replace("tenth()", "part()"));
+        it.run_tenth(&program, both(), Some(3));
+        assert_eq!(enough(&program), [[1, 0, 0], [1, 0, 0]]);
         fs::remove_dir_all(&it.dir).unwrap();
     }
 
@@ -408,7 +461,7 @@ mod tests {
         fs::hard_link(&two, &next).unwrap();
         assert!(!checks(&path, false) && !next.exists());
         let its = Test::of(&it.passed, name, "one");
-        assert!(its.passed(&Marked::read(&fs::read(&three).unwrap()).unwrap()).is_empty());
+        assert!(its.passed(&Marked::read(&fs::read(&three).unwrap()).unwrap(), None).is_empty());
         // And it's said.
         let names = || ["one", "two"].map(String::from).into();
         fs::write(&file, "").unwrap();
