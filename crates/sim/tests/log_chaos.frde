@@ -1433,3 +1433,48 @@ fn a_map_on_a_disk_says_what_it_always_did() {
     map[508..512].copy_from_slice(&[32, 175, 241, 145]);
     assert!([0, 1].iter().all(|copy| disk.block(*copy) == map));
 }
+
+#[test]
+fn two_rewrites_that_share_a_part_are_never_mixed() {
+    let (mut old, mut new) = (0, 0);
+    for seed in 0..40 {
+        for at in 0.. {
+            let (mut log, places) = with_state(seed * 100 + at);
+            assert!(rewrite(&mut log, &places, "second"));
+            let first = log.entry(0, places[0]).unwrap();
+            let mut records = log.key(&first).unwrap();
+            (1..3).for_each(|n| records[n].1 = Packed::of(&part("third", n)));
+            log.device().crash_in = Some(at);
+            let done = log.rewrite_history(&records).is_ok();
+            let mut disk = log.into_device();
+            disk.power_cycle();
+            let mut log = Log::open(disk).unwrap().log;
+            let first = log.entry(0, places[0]).unwrap();
+            let parts: Vec<_> = log.key(&first).unwrap().iter().map(|(_, p)| p.open().unwrap()).collect();
+            let all_from = |word: &str| parts[1] == part(word, 1) && parts[2] == part(word, 2);
+            assert!(parts[0] == part("second", 0) && (all_from("third") || all_from("second") && !done), "seed {seed}, cut {at}");
+            (old, new) = (old + all_from("second") as u32, new + all_from("third") as u32);
+            if done {
+                break;
+            }
+        }
+    }
+    assert!(old > 40 && new > 40, "{old} {new}");
+}
+
+#[test]
+fn clearing_starts_over_when_a_new_record_has_moved_the_unused_space() {
+    const SECOND_RING: u64 = 1 + 2 * 15 + 16;
+    for steps in 0..8 {
+        let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+        for mirror in [0, BLOCKS / 2] {
+            log.device().write(mirror + SECOND_RING, &b"old data".repeat(BLOCK / 8)).unwrap();
+        }
+        let mut wipe = Wipe::default();
+        (0..steps).for_each(|_| _ = log.wipe_unused(&mut wipe).unwrap());
+        let note = Note { kind: Kind::Events, first: 1, last: 1, from: 1, to: 1, chapter: None, ends: true, marks: [0; MARKS] };
+        log.put_history(0, note, &Packed::of(b"new")).unwrap().unwrap();
+        while !log.wipe_unused(&mut wipe).unwrap() {}
+        assert!(!log.device().holds("old data"), "after {steps} steps");
+    }
+}
