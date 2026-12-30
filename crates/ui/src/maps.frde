@@ -2,7 +2,7 @@
 //! along, only the strip that comes into sight is drawn, and no more is kept of it than
 //! fits on the screen, however large a view makes its map. Names go on top of what is put
 //! on the map, and each looks for a place where it covers no other.
-use crate::{canvas::{Canvas, Mask}, draw::turn, gpu::{kind, Gpu, Texture}, ink::{Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
+use crate::{canvas::{Canvas, Mask}, draw::turn, gpu::{kind, Gpu, Texture, QUAD}, ink::{Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
@@ -114,7 +114,7 @@ impl Maps {
         // One that has another size now is drawn again anyway. Its old picture goes before any new one is made.
         self.sheets.retain(|n, s| self.pictured.iter().position(|p| p == n).is_none_or(|i| sizes[i] == (s.w, s.h)));
         // What was in sight before stays while there is room, for when it comes back.
-        let before = self.sheets.iter().filter(|(n, _)| !self.pictured.contains(n)).map(|(_, s)| s.px.len() as i64);
+        let before = self.sheets.iter().filter(|(n, _)| !self.pictured.contains(n)).map(|(_, s)| s.w as i64 * s.h as i64);
         if before.sum::<i64>() > room || self.sheets.len() > 8 {
             self.sheets.retain(|n, _| self.pictured.contains(n));
         }
@@ -129,16 +129,16 @@ impl Maps {
             return c.fill(r, look.land);
         }
         let sheet = self.sheets.entry(name.into()).or_default();
-        let old = sheet.world > 0.0 && (sheet.w, sheet.h) == (part.w, part.h) && sheet.land == look.land;
+        let old = sheet.world > 0.0 && sheet.is_there(c.gpu.is_some()) && (sheet.w, sheet.h) == (part.w, part.h) && sheet.land == look.land;
         // While it gets closer, the old picture grows with it. A sharp one follows.
         if !still && old {
             sheet.grown(view, c, r, look);
             return;
         }
-        sheet.follow(view, part, scale, &mut self.atlas, look, PICTURE_WORK / self.pictured.len() as u32);
+        sheet.follow(view, part, scale, &mut self.atlas, look, PICTURE_WORK / self.pictured.len() as u32, c.gpu.map(|g| g.0));
         if let Some((gpu, on)) = c.gpu {
             let shape = Rect { x: at.x + part.x, y: at.y + part.y, ..part };
-            return gpu.quad(on, sheet.loaded(gpu), shape.intersect(&c.clip), shape, [kind::PICTURE, 0, 256, 1, 0, 0, 0, 0]);
+            return gpu.quad(on, sheet.id(), shape.intersect(&c.clip), shape, [kind::PICTURE, 0, 256, 1, 0, 0, 0, 0]);
         }
         for y in 0..sheet.h {
             c.copy(at.x + part.x, at.y + part.y + y, &sheet.px[(y * sheet.w) as usize..][..sheet.w as usize]);
@@ -438,39 +438,13 @@ struct Sheet {
     from: Vec<((TileId, i32), Option<TileId>)>,
     names: Vec<Name>,
     named: Option<(View, u64, i32)>,
-    /// The same on a graphics processor, how far all of it moved since then, and which parts are new.
+    /// Where a graphics processor draws it, that has it instead.
     texture: Option<Texture>,
-    moved: (i32, i32),
-    fresh: Vec<Rect>,
 }
 
 impl Sheet {
-    /// Bring the one on the graphics processor up to date. Returns its number.
-    fn loaded(&mut self, gpu: &Gpu) -> i32 {
-        let all = Rect::new(0, 0, self.w, self.h);
-        let (moved, fresh) = (core::mem::take(&mut self.moved), core::mem::take(&mut self.fresh));
-        let old = self.texture.take().filter(|t| (t.w, t.h) == (self.w, self.h)).and_then(|t| Some((t.id()?, t)));
-        // Another one starts as only new.
-        let fresh = if old.is_some() { fresh } else { vec![all] };
-        let texture = match old {
-            Some((id, _)) if moved != (0, 0) => {
-                // Only what came into sight has to go there. The rest just moves.
-                let new = gpu.blank(self.w, self.h);
-                let there = Rect { x: -moved.0, y: -moved.1, ..all };
-                gpu.quad(new.id().unwrap_or(0), id, there.intersect(&all), there, [kind::COPY, 0, 256, 0, 0, 0, there.x, there.y]);
-                new
-            }
-            Some((_, t)) => t,
-            None => gpu.blank(self.w, self.h),
-        };
-        fresh.iter().for_each(|r| texture.load(*r, &self.px));
-        let id = texture.id().unwrap_or(0);
-        self.texture = Some(texture);
-        id
-    }
-
     /// Show this now, with as little work as possible.
-    fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook, mut work: u32) {
+    fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook, mut work: u32, gpu: Option<&Gpu>) {
         let world = view.world() * scale as f64;
         let (w, h) = (part.w, part.h);
         // Down to a whole pixel, so that what is there can stay.
@@ -479,22 +453,18 @@ impl Sheet {
         let from: Vec<_> = view.tiles().into_iter().map(|t| (t, atlas.source(t.0))).collect();
         let all = Rect::new(0, 0, w, h);
         let mut stale = vec![];
-        if (self.world, self.w, self.h, self.land) != (world, w, h, look.land) || self.at.0.abs_diff(at.0) >= w as u64 || self.at.1.abs_diff(at.1) >= h as u64 {
-            let long = (w * h) as usize;
+        if !self.is_there(gpu.is_some()) || (self.world, self.w, self.h, self.land) != (world, w, h, look.land) || self.at.0.abs_diff(at.0) >= w as u64 || self.at.1.abs_diff(at.1) >= h as u64 {
+            let long = if gpu.is_some() { 0 } else { (w * h) as usize };
+            self.texture = gpu.map(|g| g.blank(w, h));
             if self.px.len() == long {
                 self.px.fill(look.land);
             } else {
                 self.px = vec![look.land; long].into();
             }
             stale.push(all);
-            self.moved = (0, 0);
-            self.fresh.clear();
         } else {
             let (dx, dy) = ((at.0 - self.at.0) as i32, (at.1 - self.at.1) as i32);
-            self.pull(dx, dy);
-            // What is new and wasn't on the graphics processor yet moves too.
-            self.fresh.iter_mut().for_each(|r| *r = Rect { x: r.x - dx, y: r.y - dy, ..*r }.intersect(&all));
-            self.moved = (self.moved.0 + dx, self.moved.1 + dy);
+            self.pull(dx, dy, gpu);
             let across = if dx > 0 { Rect::new(w - dx, 0, dx, h) } else { Rect::new(0, 0, -dx, h) };
             let down = if dy > 0 { Rect::new(0, h - dy, w, dy) } else { Rect::new(0, 0, w, -dy) };
             stale.extend([across, down]);
@@ -509,18 +479,22 @@ impl Sheet {
         }
         self.from = from;
         for r in stale.into_iter().filter(|r| !r.is_empty()) {
-            self.render(r, view.depth(), scale, atlas, look, &mut work);
-            // Without one, nobody asks for these.
-            if self.fresh.len() < 64 { self.fresh.push(r) } else { self.fresh = vec![all] }
+            self.render(r, view.depth(), scale, atlas, look, &mut work, gpu);
         }
     }
 
     /// Move what is in the picture.
-    fn pull(&mut self, dx: i32, dy: i32) {
+    fn pull(&mut self, dx: i32, dy: i32, gpu: Option<&Gpu>) {
         if (dx, dy) == (0, 0) {
             return;
         }
         let (w, h) = (self.w, self.h);
+        if let Some(gpu) = gpu {
+            let (new, there) = (gpu.blank(w, h), Rect::new(-dx, -dy, w, h));
+            gpu.quad(new.id().unwrap_or(0), self.id(), there.intersect(&Rect::new(0, 0, w, h)), there, [kind::COPY, 0, 256, 0, 0, 0, there.x, there.y]);
+            self.texture = Some(new);
+            return;
+        }
         let keep = (w - dx.abs()) as usize;
         let row = |y: i32| if dy > 0 { y } else { h - 1 - y };
         for y in 0..h - dy.abs() {
@@ -537,7 +511,8 @@ impl Sheet {
         Rect::new(left, top, edge(x + 1, self.at.0) - left, edge(y + 1, self.at.1) - top)
     }
 
-    fn render(&mut self, r: Rect, depth: u8, scale: i32, atlas: &mut Atlas, look: &MapLook, work: &mut u32) {
+    fn render(&mut self, r: Rect, depth: u8, scale: i32, atlas: &mut Atlas, look: &MapLook, work: &mut u32, gpu: Option<&Gpu>) {
+        let mut layers = Layers::new();
         let n = 1i64 << depth;
         let side = self.world / n as f64;
         let all = |from: i64, long: i32| (from as f64 / side) as i64 - 1..=((from + long as i64) as f64 / side) as i64 + 1;
@@ -549,9 +524,15 @@ impl Sheet {
                     continue;
                 }
                 // In pieces, so that adding up what is covered never takes much memory.
-                for area in pieces(area) {
+                let long = if gpu.is_some() { usize::MAX } else { 512 };
+                for area in pieces(area, long) {
+                let ground = if (0..n).contains(&y) { look.land } else { look.areas[Area::Water as usize] };
+                if let Some(gpu) = gpu {
+                    gpu.quad(self.id(), 0, area, area, [kind::ROUNDED, ground as i32, 256, 0, ground as i32, 256, 0, 0]);
+                } else {
                 for row in self.px.chunks_mut(self.w as usize).skip(area.y as usize).take(area.h as usize) {
-                    row[area.x as usize..][..area.w as usize].fill(if (0..n).contains(&y) { look.land } else { look.areas[Area::Water as usize] });
+                    row[area.x as usize..][..area.w as usize].fill(ground);
+                }
                 }
                 if !(0..n).contains(&y) {
                     continue;
@@ -571,11 +552,50 @@ impl Sheet {
                     zoom: self.zoom,
                     scale: scale as f64,
                 };
-                let start = (area.y * self.w + area.x) as usize;
-                to.tile(tile, &mut self.px[start..], self.w as usize, look, work);
+                let most = MOST_WORK.min(*work);
+                if most == 0 {
+                    continue;
+                }
+                let (w, h) = (area.w as usize, area.h as usize);
+                let left = if gpu.is_some() {
+                    let mut ink = Ink::shapes(w, h, (area.x - r.x, area.y - r.y), most);
+                    to.tile(tile, &mut ink, look, &mut |ink, step, color, strong| {
+                        let new = ink.taken();
+                        if !new.is_empty() { layers.entry(step).or_insert_with(|| (color, strong, Vec::new())).2.extend(new) }
+                    });
+                    ink.work
+                } else {
+                    let (mut ink, start, stride) = (Ink::new(w, h, most), (area.y * self.w + area.x) as usize, self.w as usize);
+                    to.tile(tile, &mut ink, look, &mut |ink, _, color, strong| ink.dry(color, strong, &mut self.px[start..], stride));
+                    ink.work
+                };
+                *work -= most - left;
                 }
             }
         }
+        let Some(gpu) = gpu else { return };
+        let layers: Vec<_> = layers.into_values().collect();
+        // All tiles at once, because each time it begins to draw on something else takes long.
+        for four in layers.chunks(4) {
+            let shapes = four.iter().enumerate().flat_map(|(i, layer)| layer.2.iter().map(move |s| {
+                let mut s = *s;
+                s[12] = i as i32;
+                s
+            }));
+            let covered = gpu.cover(r.w, r.h, shapes);
+            let mut look = [kind::INK, 0, 0, 0, 0, 0, 0, 0];
+            look[1..].iter_mut().zip(four).for_each(|(to, (color, strong, _))| *to = (color & 0xff_ffff | (*strong).min(255) << 24) as i32);
+            gpu.quad(self.id(), covered.id().unwrap_or(0), r, r, look);
+        }
+    }
+
+    /// Whether there is a picture, where it's drawn now.
+    fn is_there(&self, gpu: bool) -> bool {
+        if gpu { self.texture.as_ref().is_some_and(|t| t.id().is_some()) } else { !self.px.is_empty() }
+    }
+    /// Its number on the graphics processor.
+    fn id(&self) -> i32 {
+        self.texture.as_ref().and_then(Texture::id).unwrap_or(0)
     }
 
     /// The picture as it was, closer or farther away than when it was made.
@@ -592,7 +612,7 @@ impl Sheet {
         if let Some((gpu, on)) = c.gpu {
             // Farther away than this, there is only land.
             let [left, top, step] = [left, top, step].map(|v| v.clamp(-1 << 30, 1 << 30) as i32);
-            return gpu.quad(on, self.loaded(gpu), r.intersect(&c.clip), r, [kind::GROWN, look.land as i32, 256, left, top, step, 0, 0]);
+            return gpu.quad(on, self.id(), r.intersect(&c.clip), r, [kind::GROWN, look.land as i32, 256, left, top, step, 0, 0]);
         }
         let mut line = vec![look.land; r.w as usize];
         for y in 0..r.h {
@@ -615,10 +635,13 @@ impl Sheet {
     }
 }
 
-fn pieces(r: Rect) -> impl Iterator<Item = Rect> {
-    const SIDE: usize = 512;
+/// What is drawn in each step of a map, by its number, with its colour and how strong that is.
+type Layers = BTreeMap<u16, (u32, u32, Vec<[i32; QUAD]>)>;
+
+fn pieces(r: Rect, long: usize) -> impl Iterator<Item = Rect> {
     let (right, foot) = (r.x + r.w, r.y + r.h);
-    (r.y..foot).step_by(SIDE).flat_map(move |y| (r.x..right).step_by(SIDE).map(move |x| Rect::new(x, y, (right - x).min(SIDE as i32), (foot - y).min(SIDE as i32))))
+    let most = long.min(1 << 20) as i32;
+    (r.y..foot).step_by(long).flat_map(move |y| (r.x..right).step_by(long).map(move |x| Rect::new(x, y, (right - x).min(most), (foot - y).min(most))))
 }
 
 /// Where the points of a tile are in a picture of this size.
@@ -663,12 +686,8 @@ fn wide(way: Way, zoom: f64) -> f64 {
 }
 
 impl Drawn {
-    fn tile(&self, tile: &Tile, px: &mut [u32], stride: usize, look: &MapLook, work: &mut u32) {
-        let most = MOST_WORK.min(*work);
-        if most == 0 {
-            return;
-        }
-        let mut ink = Ink::new(self.w as usize, self.h as usize, most);
+    /// Each step of it ends with `dry`, which gets its number, its colour and how strong that is. They are in the same order for all tiles.
+    fn tile(&self, tile: &Tile, ink: &mut Ink, look: &MapLook, dry: &mut dyn FnMut(&mut Ink, u16, u32, u32)) {
         let long = |n: i32| (n as i64 * self.size) >> 20;
         let fine = |n: f64| (n * FINE as f64) as i64;
         let at = |p: &[i16; 2]| (long(p[0] as i32) + self.from.0, long(p[1] as i32) + self.from.1);
@@ -688,16 +707,17 @@ impl Drawn {
                 }
                 tile.lines(part).for_each(|l| ink.outline(l.iter().map(at)));
             }
-            ink.dry(color, 256, px, stride);
+            let step = 2 * kind[0].kind as u16;
+            dry(ink, step, color, 256);
             if kind[0].kind == Area::Building && self.zoom > 16.0 {
                 ink.spend(EACH_PART * kind.len() as u32);
                 for part in kind.iter().filter(|p| near(&p.reach, 2 * FINE)) {
                     tile.lines(part).for_each(|l| ink.line(l.iter().chain(l.first()).map(at), fine(self.scale.min(1.5)), None));
                 }
-                ink.dry(look.wall, 200, px, stride);
+                dry(ink, step + 1, look.wall, 200);
             }
         }
-        let mut line = |kind: &[fos_map::Part<Way>], width: f64, dash: Option<(f64, f64)>, color: u32, px: &mut [u32]| {
+        let mut line = |step: u16, kind: &[fos_map::Part<Way>], width: f64, dash: Option<(f64, f64)>, color: u32| {
             // Thinner than a pixel is a paler one.
             let width = width * self.scale;
             let strong = (width.min(1.0) * 256.0) as u32;
@@ -707,7 +727,7 @@ impl Drawn {
             for part in kind.iter().filter(|p| near(&p.reach, width)) {
                 tile.lines(part).for_each(|l| ink.line(l.iter().map(at), width, dash));
             }
-            ink.dry(color, strong, px, stride);
+            dry(ink, step, color, strong);
         };
         let kinds: Vec<_> = tile.ways.chunk_by(|a, b| a.kind == b.kind).filter(|k| wide(k[0].kind, self.zoom) > 0.05).collect();
         let grade = |way: Way| match way {
@@ -722,13 +742,13 @@ impl Drawn {
                 Way::Taxiway | Way::Runway => (look.areas[Area::Paved as usize], None),
                 _ => (look.areas[Area::Water as usize], None),
             };
-            line(kind, width, dash, color, px);
+            line(100 + kind[0].kind as u16, kind, width, dash, color);
         }
         // The edges of all roads come first, so that crossings are open.
         for kind in kinds.iter().filter(|k| k[0].kind.is_road()) {
             let width = wide(kind[0].kind, self.zoom);
             if width > 1.8 {
-                line(kind, width + 1.6, None, look.edges[grade(kind[0].kind)], px);
+                line(200 + kind[0].kind as u16, kind, width + 1.6, None, look.edges[grade(kind[0].kind)]);
             }
         }
         for kind in kinds.iter().filter(|k| (Way::Path..=Way::Motorway).contains(&k[0].kind)) {
@@ -741,20 +761,20 @@ impl Drawn {
                 _ if width < 1.8 => (look.edges[grade(way)], None),
                 _ => (look.roads[grade(way)], None),
             };
+            let step = 300 + 3 * way as u16;
             // A tunnel is only a hint of a road, and what is rail down there isn't on a map at all.
             if way.is_road() && !below.is_empty() {
-                line(&below, width, dash, crate::canvas::mix(look.land, color, 150), px);
+                line(step, &below, width, dash, crate::canvas::mix(look.land, color, 150));
             }
-            line(&above, width, dash, color, px);
+            line(step + 1, &above, width, dash, color);
             if way == Way::Rail && self.zoom > 14.5 {
-                line(&above, width + 2.6, Some((1.0, 7.0)), look.rail, px);
+                line(step + 2, &above, width + 2.6, Some((1.0, 7.0)), look.rail);
             }
         }
         for kind in kinds.iter().filter(|k| k[0].kind >= Way::Region) {
             let dash = if kind[0].kind == Way::Region { Some((3.0, 3.0)) } else { None };
-            line(kind, wide(kind[0].kind, self.zoom), dash, look.border, px);
+            line(400 + kind[0].kind as u16, kind, wide(kind[0].kind, self.zoom), dash, look.border);
         }
-        *work -= most - ink.work;
     }
 }
 

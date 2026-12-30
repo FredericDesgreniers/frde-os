@@ -18,6 +18,8 @@ pub struct Programs {
     /// The same for all of a picture, to blur it.
     pub all: String,
     pub smooth: String,
+    /// This one also comes after `place`, for `order::COVER`.
+    pub cover: String,
     /// See `SHEET` and `LONGEST`.
     pub sheet: i32,
     pub longest: i32,
@@ -29,7 +31,7 @@ impl Programs {
         let mut numbers = String::new();
         for (name, n) in [
             ("ROUNDED", kind::ROUNDED), ("LINED", kind::LINED), ("MASK", kind::MASK), ("LINE", kind::LINE), ("HALO", kind::HALO), ("GLOW", kind::GLOW),
-            ("COPY", kind::COPY), ("PICTURE", kind::PICTURE), ("GROWN", kind::GROWN), ("GLASS", kind::GLASS), ("FAR", kind::FAR), ("WALL", kind::WALL),
+            ("COPY", kind::COPY), ("PICTURE", kind::PICTURE), ("GROWN", kind::GROWN), ("GLASS", kind::GLASS), ("FAR", kind::FAR), ("WALL", kind::WALL), ("INK", kind::INK),
             ("DOWN", how::DOWN), ("ASIDE", how::ASIDE), ("CORNERS", how::CORNERS), ("LENS", LENS), ("HORIZON", HORIZON),
         ] {
             numbers += &format!("const int {name} = {n};\n");
@@ -44,6 +46,7 @@ impl Programs {
             colour: format!("{head}{numbers}{}", include_str!("gpu/colour.glsl")),
             all: format!("{head}{}", include_str!("gpu/all.glsl")),
             smooth: format!("{head}{}", include_str!("gpu/smooth.glsl")),
+            cover: format!("{head}{}", include_str!("gpu/cover.glsl")),
             sheet: SHEET,
             longest: LONGEST,
         }
@@ -56,7 +59,8 @@ impl Default for Programs {
     }
 }
 
-/// A picture that a quad looks at. Its pixels are 0xttrrggbb, where `tt` is how much can be seen through it.
+/// A picture that a quad looks at. Its pixels are 0xttrrggbb, where `tt` is how much can be seen through it. One of
+/// `order::COVER` has four numbers for each pixel, which `covered` adds up.
 pub struct Seen<'a> {
     pub w: i32,
     pub h: i32,
@@ -73,6 +77,14 @@ impl Seen<'_> {
 /// What a pixel looks like with this quad over the colour `under`. `mask` is what a sheet has at a place.
 /// Not for a wallpaper: `Canvas::wallpaper` makes all of it at once.
 pub fn pixel(q: &[i32; QUAD], at: (i32, i32), under: u32, look: Option<&Seen>, mask: impl Fn(usize, i32, i32) -> u8) -> u32 {
+    if q[8] == kind::INK {
+        let from = look.expect("ink looks at what is covered");
+        let i = ((at.1 - q[5]) * from.w + at.0 - q[4]) as usize * 4;
+        return q[9..].iter().zip(&from.px[i..i + 4]).fold(under, |p, (color, sum)| {
+            let strong = *color as u32 >> 24;
+            mix(p, *color as u32, (sum.cast_signed().unsigned_abs().min(256) * (strong + (strong >> 7)) + 128) >> 8)
+        });
+    }
     let (color, a) = color(q, at, look, mask);
     assert!(a <= 256, "{q:?} is {a} of 256 strong at {at:?}");
     mix(under, color, a)
@@ -134,6 +146,24 @@ fn color(q: &[i32; QUAD], (x, y): (i32, i32), look: Option<&Seen>, mask: impl Fn
         }
         other => panic!("no quad of kind {other} is done pixel by pixel"),
     }
+}
+
+/// How much of a pixel a shape of `order::COVER` covers, of 256. Less than nothing if it turns to the left.
+pub fn covered(q: &[i32; QUAD], (x, y): (i32, i32)) -> i32 {
+    let at = |i: usize| ((q[4 + 2 * i] - x * 256) as f32, (q[5 + 2 * i] - y * 256) as f32);
+    let so_far = |u: f32| if u <= 0.0 { 0.0 } else if u < 1.0 { u * u / 2.0 } else { u - 0.5 };
+    let side = |a: (f32, f32), b: (f32, f32)| {
+        let (top, foot) = (a.1.clamp(0.0, 256.0), b.1.clamp(0.0, 256.0));
+        if top == foot {
+            return 0;
+        }
+        let slope = (b.0 - a.0) / (b.1 - a.1);
+        let [u, v] = [top, foot].map(|y| 1.0 - (a.0 + (y - a.1) * slope) / 256.0);
+        let part = if u.min(v) >= 1.0 { 1.0 } else if u.max(v) <= 0.0 { 0.0 } else if (u - v).abs() < 0.02 { ((u + v) / 2.0).clamp(0.0, 1.0) } else { (so_far(v) - so_far(u)) / (v - u) };
+        // It rounds towards zero, so from above that.
+        (part * (foot - top) + 256.5) as i32 - 256
+    };
+    (0..4).map(|i| side(at(i), at((i + 1) % 4))).sum()
 }
 
 /// What `order::BLUR` makes of part of a picture, whose width comes first.

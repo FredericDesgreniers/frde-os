@@ -24,6 +24,10 @@ pub mod order {
     pub const MASK: i32 = 5;
     /// New picture, from which one, which part of that, and how many pixels are one of the new picture. It's smoothed.
     pub const BLUR: i32 = 6;
+    /// New picture, width, height, first shape, how many. Those are among the quads: each has the part of the picture that it's in,
+    /// its four corners in 1/256 pixel, and to which of four layers it adds how much of each pixel it covers.
+    /// A shape that turns to the left takes that away. Only a quad of the kind `INK` can look at such a picture.
+    pub const COVER: i32 = 7;
 }
 
 /// The ways to colour in a quad. Its numbers are: the part of the picture, a rectangle that says where the
@@ -56,6 +60,8 @@ pub mod kind {
     /// The wallpaper, which begins at the corner. The place of its shape has the strength and the colour of the dawn.
     /// Then the three colours of the sky, and those of the farthest and the nearest hill, at their top and below.
     pub const WALL: i32 = 11;
+    /// Four colours, one after the other, each where that layer of a `COVER` is. A colour has how strong it is above it, of 255.
+    pub const INK: i32 = 12;
 }
 
 /// How strong a copy is.
@@ -214,6 +220,19 @@ impl Gpu {
         let id = work.picture();
         work.order(&[order::TAKE, id, from, r.x, r.y, r.w, r.h]);
         self.made(id, r.w, r.h, work.life)
+    }
+
+    /// How much of each pixel these shapes cover. Each adds that to the layer that its last numbers begin with.
+    pub(crate) fn cover(&self, w: i32, h: i32, shapes: impl Iterator<Item = [i32; QUAD]>) -> Texture {
+        let mut work = self.0.borrow_mut();
+        let id = work.picture();
+        work.close();
+        let first = work.first;
+        shapes.for_each(|s| work.list.quads.extend(s));
+        work.first = work.list.quads.len() / QUAD;
+        let many = work.first - first;
+        work.list.orders.extend([order::COVER, id, w, h, first as i32, many as i32]);
+        self.made(id, w, h, work.life)
     }
 
     pub(crate) fn blur(&self, from: i32, r: Rect, cell: i32) -> Texture {

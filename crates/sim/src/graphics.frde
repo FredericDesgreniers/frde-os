@@ -1,11 +1,12 @@
 //! A graphics processor that carries out the lists of `crates/ui/src/gpu.frde` on pixels. It refuses what a real one would
 //! only leave to chance, such as a picture that is gone. What a quad looks like, it asks `ui`.
-use fos_ui::{gpu::{kind, order, List, LONGEST, QUAD, SHEET}, quad::{blur, pixel, Seen}, Canvas, Rect, Theme};
+use fos_ui::{gpu::{kind, order, List, LONGEST, QUAD, SHEET}, quad::{blur, covered, pixel, Seen}, Canvas, Rect, Theme};
 use std::collections::BTreeMap;
 
 struct Picture {
     w: i32,
     h: i32,
+    /// One for each pixel, or four with what shapes cover.
     px: Vec<u32>,
 }
 
@@ -47,7 +48,7 @@ impl Graphics {
         }
         let mut left = &list.orders[..];
         while let [what, rest @ ..] = left {
-            let many = match *what { order::DRAW => 4, order::NEW => 3, order::FREE => 1, order::BLUR => 7, _ => 6 };
+            let many = match *what { order::DRAW => 4, order::NEW => 3, order::FREE => 1, order::BLUR => 7, order::COVER => 5, _ => 6 };
             let (n, later) = rest.split_at(many);
             left = later;
             match *what {
@@ -87,6 +88,19 @@ impl Graphics {
                     let (w, h, px) = blur(from.w, &from.px, r, n[6]);
                     self.add(n[0], Picture::new(w, h, px));
                 }
+                order::COVER => {
+                    let (w, h) = (n[1], n[2]);
+                    let mut px = vec![0; (w * h * 4) as usize];
+                    for q in &list.quads.as_chunks::<QUAD>().0[n[3] as usize..][..n[4] as usize] {
+                        within(Rect::new(q[0], q[1], q[2], q[3]), w, h);
+                        let layer = usize::try_from(q[12]).ok().filter(|l| *l < 4).expect("one of four layers");
+                        for (x, y) in (q[1]..q[1] + q[3]).flat_map(|y| (q[0]..q[0] + q[2]).map(move |x| (x, y))) {
+                            let sum: &mut u32 = &mut px[(y * w + x) as usize * 4 + layer];
+                            *sum = sum.wrapping_add_signed(covered(q, (x, y)));
+                        }
+                    }
+                    self.add(n[0], Picture { w, h, px });
+                }
                 other => panic!("no order is {other}"),
             }
         }
@@ -114,8 +128,13 @@ impl Graphics {
         // So it isn't there while it's drawn on, because it can't look at itself.
         let mut to = self.pictures.remove(&on).unwrap_or_else(|| panic!("there is no picture {on} to draw on"));
         to.has(r);
+        assert!(to.px.len() as i32 == to.w * to.h, "nothing is drawn on what shapes cover");
         let wall = (q[8] == kind::WALL).then(|| wall(q));
         let look = (look != 0).then(|| self.picture(look)).map(|p| Seen { w: p.w, h: p.h, px: &p.px });
+        // Others in the same list may look at nothing.
+        let looks = [kind::COPY, kind::PICTURE, kind::GROWN, kind::GLASS, kind::FAR].contains(&q[8]);
+        let covers = look.as_ref().is_some_and(|p| p.px.len() as i32 == p.w * p.h * 4);
+        assert!(!looks && q[8] != kind::INK || covers == (q[8] == kind::INK), "{q:?} can't look at that");
         let mask = |sheet: usize, x: i32, y: i32| {
             within(Rect::new(x, y, 1, 1), SHEET, SHEET);
             self.sheets[sheet][(y * SHEET + x) as usize].expect("a mask is in the sheet before it's drawn")
