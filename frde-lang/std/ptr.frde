@@ -55,8 +55,9 @@ macro_rules! pointer {
             #[inline] pub const unsafe fn add(self, n: usize) -> Self { i::offset(self as *const T, n as isize) as Self }
             #[inline] pub const unsafe fn sub(self, n: usize) -> Self { i::offset(self as *const T, i::sub_wrap(0, n as isize)) as Self }
             #[inline] pub const unsafe fn offset(self, n: isize) -> Self { i::offset(self as *const T, n) as Self }
-            #[inline] pub const fn wrapping_add(self, n: usize) -> Self { unsafe { i::offset(self as *const T, n as isize) as Self } }
-            #[inline] pub const fn wrapping_sub(self, n: usize) -> Self { unsafe { i::offset(self as *const T, i::sub_wrap(0, n as isize)) as Self } }
+            // By bytes, because the product can wrap to a part of `T`. Then its fields aren't where they were.
+            #[inline] pub const fn wrapping_add(self, n: usize) -> Self { unsafe { i::offset(self as *const u8, i::mul_wrap(n, crate::mem::size_of::<T>()) as isize) as Self } }
+            #[inline] pub const fn wrapping_sub(self, n: usize) -> Self { self.wrapping_add(unsafe { i::sub_wrap(0, n) }) }
             #[inline] pub const unsafe fn offset_from(self, o: *const T) -> isize { (self as *const u8 as usize as isize - o as *const u8 as usize as isize) / crate::mem::size_of::<T>() as isize }
             #[inline] pub const unsafe fn read(self) -> T { i::read(self as *const T) }
             #[inline] pub unsafe fn read_volatile(self) -> T { i::volatile_read(self as *const T) }

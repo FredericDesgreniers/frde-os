@@ -433,3 +433,21 @@ struct C { n: usize, i: (u8, usize), b: usize }
 #[inline(never)] fn put(c: &mut C, x: usize) { let d = far(c); unsafe { let p = &raw mut c.n; p.offset(d).write(x) } }
 #[inline(never)] fn get(v: &[u8; 4], s: &C) -> u8 { v[s.b] ^ v[s.i.1] }
 fn main() { let mut c = C { n: 0, i: (0, 1), b: 1 }; put(&mut c, std::env::args().count() * 200); println!("{} {}", c.n, get(&[1, 2, 3, 4], &c)); }
+//# field_moved_by_a_part stops index out of bounds
+struct W { a: usize, b: usize, c: usize }
+#[inline(never)] fn fill(v: &mut [u8; 4], s: &W) { v[s.a] = 9; v[s.b] = 9 }
+fn main() {
+    let x = std::env::args().count() << 40;
+    let l = [W { a: 0, b: 0, c: x }, W { a: 0, b: 0, c: x }];
+    let p = l.as_ptr().wrapping_add(0xAAAA_AAAA_AAAA_AAAB);
+    let mut v = [0; 4]; fill(&mut v, unsafe { &*p }); println!("{v:?}");
+}
+//# field_moved_back_by_a_part stops index out of bounds
+struct W { a: usize, b: usize, c: usize }
+#[inline(never)] fn get(v: &[u8; 4], s: &W) -> u8 { v[s.a] ^ v[s.b] }
+fn main() {
+    let x = std::env::args().count() * 200;
+    let mut l = [W { a: 0, b: 0, c: x }, W { a: 0, b: 0, c: x }];
+    let p = l.as_mut_ptr().wrapping_sub(0x5555_5555_5555_5555);
+    println!("{}", get(&[1, 2, 3, 4], &unsafe { p.read() }));
+}
