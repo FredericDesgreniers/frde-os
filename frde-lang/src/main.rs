@@ -9,11 +9,9 @@
 #![allow(dead_code, unused_assignments)]
 mod asm;
 mod ast;
-mod borrow;
 mod build;
 mod check;
 mod contract;
-mod flow;
 mod globals;
 mod defs;
 mod emit;
@@ -28,7 +26,6 @@ mod lives;
 mod lower;
 mod mac;
 mod marks;
-mod mir;
 mod mono;
 mod own;
 mod own_fns;
@@ -37,12 +34,12 @@ mod parse;
 mod placed;
 mod regs;
 mod run;
+mod tables;
 mod tree;
-mod ty;
 pub mod wasm;
 mod whole;
 // Those of these that are layers of their own already.
-use {frde_base as util, frde_fast as opt, frde_ir as ir};
+use {frde_base as util, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use util::*;
 
@@ -146,7 +143,9 @@ fn run() {
     each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
     each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
     each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
-    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| if !util::failed() { borrow::check_impl(*i) });
+    if !util::failed() {
+        each(&tables::declared(), tables::check);
+    }
     clock.lap("declarations");
     let (mut f, mut k, mut n) = (0, 0, 0);
     while f < defs::funcs() || k < defs::konsts() {
@@ -252,6 +251,7 @@ fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
     let _ = ir::NAMES.set(globals::name);
+    let _ = ty::NAMES.set(defs::called);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);

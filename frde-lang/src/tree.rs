@@ -1,5 +1,5 @@
 //! Code with its types: what `check` makes of a body, and `build` turns into steps.
-use crate::{ast::BinOp, infer::Infer, ty::*, util::*};
+use crate::{ast::BinOp, infer::Infer, mir::Said, ty::*, util::*};
 
 pub type E = &'static Ex;
 #[derive(Clone, Copy, Debug)]
@@ -18,11 +18,11 @@ pub enum EK {
     Bytes(Sym),
     Local(u32),
     Static(u32),
-    Const(u32, Tys),
+    Const(u32, Tys, Option<&'static Said>),
     /// What a parameter that is a constant stands for.
     Param(Ty),
-    /// A function by its name, which is all in its type.
-    Fn,
+    /// A function by its name, which is all in its type but the lifetimes that someone wrote.
+    Fn(Option<&'static Said>),
     Neg(E),
     Not(E),
     Bin(BinOp, E, E),
@@ -58,6 +58,8 @@ pub enum EK {
     Return(Option<E>),
     Closure(u32),
     Cast(E),
+    /// The same value, of a type that someone wrote with a lifetime in it.
+    Said(E, Ty),
     /// Something that never ends, where a value of any type may be.
     Never(E),
     /// A pointer to something of which the size is no longer known.
@@ -80,7 +82,7 @@ pub struct Arm {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum St {
-    Let(Pt, Option<E>, Option<E>, Span),
+    Let(Pt, Option<E>, Option<E>, Option<Ty>, Span),
     Expr(E),
 }
 pub type Pt = &'static Pat;
@@ -119,6 +121,8 @@ pub struct ClosureBody {
     pub id: u32,
     pub params: Vec<Pt>,
     pub ret: Ty,
+    /// The types that someone wrote for its result and its parameters, if they name a lifetime.
+    pub said: Vec<Option<Ty>>,
     pub body: E,
     pub moves: bool,
     /// The closure around it, from 1.

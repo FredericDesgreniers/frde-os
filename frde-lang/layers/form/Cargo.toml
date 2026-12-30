@@ -1,0 +1,8 @@
+[package]
+name = "frde-form"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+frde-base = { path = "../base" }
+frde-ir = { path = "../ir" }

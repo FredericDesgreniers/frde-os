@@ -1,6 +1,6 @@
 //! Types. Each exists once, so two are the same if they are in the same place.
-pub use crate::ir::Abi;
-use crate::util::*;
+use frde_base::*;
+pub use frde_ir::Abi;
 use std::{
     cell::RefCell,
     fmt,
@@ -53,6 +53,19 @@ impl Int {
 
 pub type Tys = &'static [Ty];
 
+/// Something that is declared, by its number.
+#[derive(Clone, Copy)]
+pub enum Named {
+    Adt(u32),
+    Trait(u32),
+    Fn(u32),
+}
+/// What people call it. Whoever hands out the numbers knows.
+pub static NAMES: std::sync::OnceLock<fn(Named) -> String> = std::sync::OnceLock::new();
+fn name(n: Named) -> String {
+    NAMES.get().map_or("?".into(), |f| f(n))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Int(Int),
@@ -80,13 +93,30 @@ pub enum Kind {
     /// What a function returns if it only says which traits that has.
     Opaque(u32, u32, Tys),
     Infer(u32),
-    /// How long something may be used. Only `lives` and `borrow` work with types that have these.
-    Life(u32),
+    /// How long something may be used. Only types that are read for the check of lifetimes have these.
+    At(Life),
     /// A reference or a `dyn` with its lifetime.
     In(Ty, Ty),
     /// The value of a constant, where that is an argument.
     Const(i128),
     Error,
+}
+/// How long something may be used. Lifetimes in a declaration are parameters from `LIVES` on until it's used.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Life {
+    /// `'static`
+    Forever,
+    /// Any at all, for each use: it belongs to the `for<..>` that is so many further out than the nearest, and is this one of
+    /// those that that has. What can be called, a `dyn` and a `Pred` are such a `for<..>`, also if it has none.
+    Any(u16, u16),
+    /// The same, while the type it's in is still being read, and nobody knows yet which `for<..>` it belongs to.
+    Unplaced(u32),
+    /// Whoever uses what is looked at gives it. Nothing is known of it but what is said.
+    Given(u32),
+    /// It stands for all that there are, to see whether something holds for any.
+    All(u32),
+    /// Still to be found out.
+    Open(u32),
 }
 /// How the function that a pointer leads to is called.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -117,6 +147,8 @@ pub const PROJ: u8 = 4;
 pub const OPAQUE: u8 = 8;
 pub const ERROR: u8 = 16;
 pub const LIFE: u8 = 32;
+/// It has a `Life::Any` in it.
+pub const FOR: u8 = 64;
 /// A parameter that is a lifetime has its number after this.
 pub const LIVES: u32 = 1 << 16;
 
@@ -200,7 +232,8 @@ fn flags(k: &Kind) -> u8 {
         Kind::Fn(_, l, r) => all(l) | r.flags(),
         Kind::Dyn(b) => b.iter().fold(0, |f, b| f | all(b.args) | b.binds.iter().fold(0, |f, b| f | b.1.flags())),
         Kind::Param(i, _) => if *i >= LIVES && *i != u32::MAX { PARAM | LIFE } else { PARAM },
-        Kind::Life(_) => LIFE,
+        Kind::At(Life::Any(..)) => LIFE | FOR,
+        Kind::At(_) => LIFE,
         Kind::In(l, t) => LIFE | l.flags() | t.flags(),
         Kind::Proj(_, _, l) => PROJ | all(l),
         Kind::Opaque(_, _, l) => OPAQUE | all(l),
@@ -339,7 +372,7 @@ impl Ty {
         }
     }
     pub fn is_life(self) -> bool {
-        matches!(*self, Kind::Life(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
+        matches!(*self, Kind::At(_)) || matches!(*self, Kind::Param(i, _) if i >= LIVES && i != u32::MAX)
     }
     /// Everything directly in a type.
     pub fn parts(self) -> Vec<Ty> {
@@ -351,6 +384,40 @@ impl Ty {
             Kind::Dyn(b) => b.iter().flat_map(|b| b.args.iter().copied().chain(b.binds.iter().map(|x| x.1))).collect(),
             _ => vec![],
         }
+    }
+    /// The same with other parts, in the order of `parts`.
+    pub fn with_parts(self, new: &[Ty]) -> Ty {
+        let mut new = new.iter().copied();
+        let mut depth = 0;
+        self.fold(&mut |t| {
+            depth += 1;
+            if depth == 1 { None } else { Some(new.next().unwrap_or(t)) }
+        })
+    }
+    /// Something in a `for<..>`, with the lifetimes that this has filled in.
+    pub fn open(self, with: &mut dyn FnMut(u16) -> Ty) -> Ty {
+        self.at_depth(0, &mut |t, depth| match *t {
+            Kind::At(Life::Any(d, n)) if d == depth => Some(with(n)),
+            _ => (!t.has(FOR)).then_some(t),
+        })
+    }
+    /// Whether it has a lifetime of a `for<..>` around it, without which it says nothing.
+    pub fn loose(self) -> bool {
+        let mut loose = false;
+        self.at_depth(0, &mut |t, depth| {
+            loose |= matches!(*t, Kind::At(Life::Any(d, _)) if d >= depth);
+            (!t.has(FOR)).then_some(t)
+        });
+        loose
+    }
+    /// The type with every part changed by `f`, which is also told how many `for<..>` there are around it in here.
+    pub fn at_depth(self, depth: u16, f: &mut dyn FnMut(Ty, u16) -> Option<Ty>) -> Ty {
+        if let Some(t) = f(self, depth) {
+            return t;
+        }
+        let further = depth + matches!(*self, Kind::Fn(..) | Kind::Dyn(_)) as u16;
+        let new: Vec<Ty> = self.parts().into_iter().map(|t| t.at_depth(further, f)).collect();
+        self.with_parts(&new)
     }
     pub fn walk(self, f: &mut dyn FnMut(Ty)) {
         self.fold(&mut |t| {
@@ -396,7 +463,6 @@ impl fmt::Display for Ty {
             all(f, l)?;
             f.write_str(">")
         };
-        use crate::defs as d;
         match **self {
             Kind::Int(i) => f.write_str(i.name()),
             Kind::Float(b) => write!(f, "f{b}"),
@@ -414,7 +480,7 @@ impl fmt::Display for Ty {
                 f.write_str(if l.len() == 1 { ",)" } else { ")" })
             }
             Kind::Adt(i, l) => {
-                write!(f, "{}", d::adt(i).name.sym)?;
+                f.write_str(&name(Named::Adt(i)))?;
                 args(f, l)
             }
             Kind::Fn(_, l, r) => {
@@ -423,9 +489,9 @@ impl fmt::Display for Ty {
                 write!(f, ") -> {r}")
             }
             Kind::FnDef(i, l) => {
-                match crate::infer::as_ctor(i) {
-                    Some((a, v)) => write!(f, "fn {}#{v}", d::adt(a).name.sym)?,
-                    None => write!(f, "fn {}", d::fn_name(i))?,
+                match as_ctor(i) {
+                    Some((a, v)) => write!(f, "fn {}#{v}", name(Named::Adt(a)))?,
+                    None => write!(f, "fn {}", name(Named::Fn(i)))?,
                 }
                 args(f, l)
             }
@@ -436,24 +502,28 @@ impl fmt::Display for Ty {
             Kind::Dyn(b) => {
                 f.write_str("dyn ")?;
                 for (i, b) in b.iter().enumerate() {
-                    write!(f, "{}{}", if i > 0 { " + " } else { "" }, d::trait_(b.of).name.sym)?;
+                    write!(f, "{}{}", if i > 0 { " + " } else { "" }, name(Named::Trait(b.of)))?;
                     args(f, b.args)?;
                 }
                 Ok(())
             }
             Kind::Param(_, n) => write!(f, "{n}"),
             Kind::Proj(t, n, l) => {
-                write!(f, "<{} as {}", l[0], d::trait_(t).name.sym)?;
+                write!(f, "<{} as {}", l[0], name(Named::Trait(t)))?;
                 args(f, &l[1..])?;
                 write!(f, ">::{n}")
             }
             Kind::Opaque(i, _, l) => {
-                write!(f, "impl(of {})", d::fn_name(i))?;
+                write!(f, "impl(of {})", name(Named::Fn(i)))?;
                 args(f, l)
             }
             Kind::Infer(_) => f.write_str("_"),
-            Kind::Life(0) => f.write_str("'static"),
-            Kind::Life(n) => write!(f, "'{n}"),
+            Kind::At(Life::Forever) => f.write_str("'static"),
+            Kind::At(Life::Any(d, n)) => write!(f, "'any{d}.{n}"),
+            Kind::At(Life::Unplaced(_)) => f.write_str("'_"),
+            Kind::At(Life::Given(n)) => write!(f, "'given{n}"),
+            Kind::At(Life::All(n)) => write!(f, "'all{n}"),
+            Kind::At(Life::Open(n)) => write!(f, "'{n}"),
             Kind::In(l, t) => write!(f, "{l} {t}"),
             Kind::Const(v) => write!(f, "{v}"),
             Kind::Error => f.write_str("?"),
@@ -469,4 +539,65 @@ impl fmt::Debug for Kind {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", mk(*self))
     }
+}
+
+/// What is said of a type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Pred {
+    /// A trait, and `Self` with its arguments.
+    Trait(u32, Tys),
+    /// A type of a trait is this.
+    Proj(u32, Sym, Tys, Ty),
+}
+impl Pred {
+    pub fn subst(self, args: &[Ty]) -> Pred {
+        match self {
+            Pred::Trait(t, l) => Pred::Trait(t, subst_all(l, args)),
+            Pred::Proj(t, n, l, ty) => Pred::Proj(t, n, subst_all(l, args), ty.subst(args)),
+        }
+    }
+    pub fn fold(self, f: &mut dyn FnMut(Ty) -> Option<Ty>) -> Pred {
+        match self {
+            Pred::Trait(t, l) => Pred::Trait(t, fold_all(l, f)),
+            Pred::Proj(t, n, l, ty) => {
+                let l = fold_all(l, f);
+                Pred::Proj(t, n, l, ty.fold(f))
+            }
+        }
+    }
+    pub fn each(self, f: &mut dyn FnMut(Ty)) {
+        self.fold(&mut |t| {
+            f(t);
+            None
+        });
+    }
+    /// Everything directly in it, and the same with others.
+    pub fn parts(self) -> Vec<Ty> {
+        match self {
+            Pred::Trait(_, l) => l.to_vec(),
+            Pred::Proj(_, _, l, ty) => l.iter().copied().chain([ty]).collect(),
+        }
+    }
+    pub fn with_parts(self, new: &[Ty]) -> Pred {
+        match self {
+            Pred::Trait(t, _) => Pred::Trait(t, list(new)),
+            Pred::Proj(t, n, l, _) => Pred::Proj(t, n, list(&new[..l.len()]), new[l.len()]),
+        }
+    }
+    pub fn has(self, f: u8) -> bool {
+        self.parts().iter().any(|t| t.has(f))
+    }
+    /// Whether it's said for any lifetimes. A `for<..>` inside of a type in it, such as `fn(&u8)`, doesn't make it that.
+    pub fn loose(self) -> bool {
+        self.parts().iter().any(|t| t.loose())
+    }
+}
+
+const CTOR: u32 = 1 << 31;
+/// A struct or variant with fields, as a function that makes one.
+pub fn ctor(adt: u32, variant: u32) -> u32 {
+    CTOR | adt << 11 | variant
+}
+pub fn as_ctor(f: u32) -> Option<(u32, u32)> {
+    (f & CTOR != 0).then_some(((f & !CTOR) >> 11, f & 2047))
 }

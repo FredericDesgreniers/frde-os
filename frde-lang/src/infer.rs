@@ -1,4 +1,5 @@
 //! Types that aren't known yet, and which traits a type has.
+pub use crate::{mir::Fns, ty::{as_ctor, ctor}};
 use crate::{defs::*, ty::*, util::*};
 use std::sync::OnceLock;
 
@@ -35,12 +36,6 @@ pub struct Closure {
     pub kind: OnceLock<Fns>,
     /// The types of what it holds.
     pub holds: OnceLock<Vec<Ty>>,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
-pub enum Fns {
-    Ref,
-    Mut,
-    Once,
 }
 pub static CLOSURES: Table<Closure> = Table::new();
 
@@ -820,14 +815,6 @@ impl Infer {
     }
 }
 
-const CTOR: u32 = 1 << 31;
-/// A struct or variant with fields, as a function that makes one.
-pub fn ctor(adt: u32, variant: u32) -> u32 {
-    CTOR | adt << 11 | variant
-}
-pub fn as_ctor(f: u32) -> Option<(u32, u32)> {
-    (f & CTOR != 0).then_some(((f & !CTOR) >> 11, f & 2047))
-}
 /// Whether a function may only be called in `unsafe`.
 pub fn risky_fn(f: u32) -> bool {
     as_ctor(f).is_none() && (func(f).ast.is_unsafe || func(f).foreign)

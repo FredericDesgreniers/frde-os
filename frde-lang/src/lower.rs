@@ -1517,11 +1517,11 @@ impl Build {
                     pl.at = self.bin(Bin::Add, pl.at, o);
                     pl.meta = NONE;
                 }
-                Pj::Nth(n) => {
+                Pj::Nth(n, _) => {
                     pl.off += (n * layout(ty).size) as i32;
                     pl.meta = NONE;
                 }
-                Pj::Last(n) => {
+                Pj::Last(n, _) => {
                     let size = layout(ty).size;
                     if let Kind::Array(_, k) = *pl.ty {
                         let Kind::Const(k) = *k else { unreachable!() };
@@ -1599,8 +1599,8 @@ impl Build {
                 let Kind::Const(n) = *self.ty(p) else { unreachable!() };
                 self.con(&Con::Int(n), t, l)
             }
-            Con::Nothing => Vl::No,
-            Con::Named(k, args) => {
+            Con::Nothing | Con::Fn(_) => Vl::No,
+            Con::Named(k, args, _) => {
                 let i = match named(k, put_all(args, self.args)) {
                     Some(i) => i,
                     None => {
@@ -1661,7 +1661,7 @@ impl Build {
                 let lay = layout(ret);
                 let dest = (direct || lay.shape != Shape_::Memory).then_some((pl.at, pl.off));
                 let v = match to {
-                    mir::Callee::Fn(f, a) => {
+                    mir::Callee::Fn(f, a, _) => {
                         let a = put_all(a, self.args);
                         let never = ret.is_never() || put(sig(real(*f)).ret, if real(*f) == *f { a } else { &[] }).is_never();
                         self.call_fn(*f, a, &vals, tys, ret, dest, never)
