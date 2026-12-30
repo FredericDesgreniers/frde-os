@@ -16,6 +16,8 @@ struct After<'a> {
     sent: Vec<(String, String)>,
     web: Vec<Web>,
     said: String,
+    /// What the view on screen shows, also if it's an app.
+    tree: Option<Node>,
 }
 
 struct Task {
@@ -654,9 +656,9 @@ fn has(a: &After, path: &str, words: &[&str]) -> bool {
 }
 
 /// Every component of the view on screen.
-fn shown<'a>(a: &After<'a>) -> Vec<&'a Node> {
+fn shown<'a>(a: &'a After) -> Vec<&'a Node> {
     let mut out = vec![];
-    let mut left: Vec<&Node> = a.state.open_on(0).iter().filter_map(|v| Some(&a.state.views.get(*v)?.tree)).collect();
+    let mut left: Vec<&Node> = a.tree.iter().collect();
     while let Some(n) = left.pop() {
         left.extend(n.children());
         out.push(n);
@@ -766,7 +768,11 @@ fn attempt(model: &Model, task: &Task) -> Run {
     let agent = |c: &&ChatItem| c.from == Chat::Agent;
     let said = state.chat.iter().skip(chat).filter(agent).map(|c| c.text.clone()).collect::<Vec<_>>().join("\n");
     let ended = state.turns.is_empty();
-    let passed = ended && (task.passed)(&After { state, sent, web, said });
+    let tree = state.open_on(0).and_then(|v| state.views.get(v)).and_then(|v| match v.is_app() {
+        true => fos_app::Program::new(&v.code, v.born, &Live(state, now)).ok()?.view(&v.vars, &Live(state, now)).ok(),
+        false => Some(v.tree.clone()),
+    });
+    let passed = ended && (task.passed)(&After { state, sent, web, said, tree });
     Run { passed, calls, story }
 }
 
