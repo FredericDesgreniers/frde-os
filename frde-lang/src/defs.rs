@@ -485,12 +485,18 @@ pub fn counts() -> [u32; 4] {
     [FNS.len(), CONSTS.len(), ADTS.len(), TRAITS.len()]
 }
 /// What was known once all was read: how many of each, and which files that took.
-static EARLY: OnceLock<([u32; 4], Set<u32>)> = OnceLock::new();
+static EARLY: OnceLock<([u32; 4], u32, Set<u32>)> = OnceLock::new();
 pub fn early() -> [u32; 4] {
     EARLY.get().unwrap().0
 }
+/// Where all of that is, in the order of its numbers.
+pub fn declared() -> impl Iterator<Item = Span> {
+    let &([fns, consts, adts, traits], impls, _) = EARLY.get().unwrap();
+    let names = (0..fns).map(|f| func(f).name.span).chain((0..consts).map(|c| konst(c).name.span)).chain((0..adts).map(|a| adt(a).name.span));
+    names.chain((0..traits).map(|t| trait_(t).name.span)).chain((0..impls).map(|i| impl_(i).span))
+}
 pub fn is_source(f: &File) -> bool {
-    EARLY.get().unwrap().1.contains(&f.start)
+    EARLY.get().unwrap().2.contains(&f.start)
 }
 pub fn read_all(sources: &[Source]) {
     let mut c = Collect::default();
@@ -631,7 +637,7 @@ pub fn read_all(sources: &[Source]) {
     traits_end();
     index_impls();
     stop_if_failed();
-    let _ = EARLY.set((counts(), files().iter().map(|f| f.start).collect()));
+    let _ = EARLY.set((counts(), impls(), files().iter().map(|f| f.start).collect()));
 }
 
 /// A trait can't need itself. All that goes through what a trait needs counts on that.

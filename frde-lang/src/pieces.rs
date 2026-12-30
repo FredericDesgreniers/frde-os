@@ -25,9 +25,11 @@ pub struct Pieces {
     order: Vec<(u32, usize)>,
 }
 impl Pieces {
-    /// Always in the same order, whichever was read first.
-    pub fn new(mut files: Vec<&'static File>) -> Pieces {
-        files.sort_by_key(|f| &f.path);
+    /// Those of `own`, and then these files.
+    pub fn with(own: &Pieces, more: Vec<&'static File>) -> Pieces {
+        Pieces::of(own.files.iter().map(|f| f.0).chain(more).collect())
+    }
+    fn of(files: Vec<&'static File>) -> Pieces {
         let mut bodies = BODIES.lock().unwrap().clone();
         // What a body declares is known outside of it, if only by its number. Then it's as if it was outside itself.
         bodies.retain(|b| b.2.blocks.iter().all(|b| b.0.items.is_empty()));
@@ -76,7 +78,21 @@ impl Pieces {
 /// Those of what the program is made of, without the files that something in it includes later.
 pub fn sources() -> &'static Pieces {
     static ALL: OnceLock<Pieces> = OnceLock::new();
-    ALL.get_or_init(|| Pieces::new(files().into_iter().filter(|f| defs::is_source(f)).collect()))
+    ALL.get_or_init(|| {
+        // In the order in which something is declared in them, which is always the same. Which one was read first is luck, and
+        // two can have the same name: one that is there as two modules, or what `derive` wrote.
+        let mut all: Vec<&'static File> = files().into_iter().filter(|f| defs::is_source(f)).collect();
+        let mut first = vec![usize::MAX; all.len()];
+        for (n, s) in defs::declared().enumerate() {
+            let i = all.partition_point(|f| f.start <= s.0);
+            if i > 0 {
+                first[i - 1] = first[i - 1].min(n);
+            }
+        }
+        let first: Map<u32, usize> = all.iter().map(|f| f.start).zip(first).collect();
+        all.sort_by_key(|f| (first[&f.start], &f.path, f.text));
+        Pieces::of(all)
+    })
 }
 /// Where something is, in words that stay the same as long as nothing changes in the same piece.
 pub fn steady(s: Span) -> String {

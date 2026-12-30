@@ -1159,7 +1159,7 @@ pub fn lowered(i: Inst) -> &'static Func {
 pub fn lowered_with(i: Inst) -> &'static Lowered {
     LOWERED.get(&i).unwrap_or_else(|| {
         let was = NOW.replace(Some(i));
-        let f = LOWERED.put(i, keep(lower(i)));
+        let f = LOWERED.put(i, keep(crate::front::lowered(i).unwrap_or_else(|| lower(i))));
         NOW.set(was);
         f
     })

@@ -100,6 +100,9 @@ pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
         error(at, format!("`{}` needs itself to know what it is", inst_name(i)));
         return None;
     }
+    if let Some(v) = crate::front::value(i) {
+        return VALUES.put(i, Some(keep(v)));
+    }
     BUSY.with(|b| b.borrow_mut().push(i));
     let f = lower::lowered_with(i);
     let v = if failed() { None } else {

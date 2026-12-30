@@ -94,14 +94,12 @@ pub fn check(it: Whole) -> Option<crate::tree::Checked> {
     crate::infer::AGAIN.with_borrow_mut(|l| l.clear());
     c
 }
-pub fn put_fn(f: u32, c: crate::tree::Checked) {
-    if FNS.get(&f).is_none() {
-        FNS.put(f, Some(built(c, Whole::Fn(f))));
-    }
-}
-pub fn put_const(k: u32, c: crate::tree::Checked) {
-    if CONSTS.get(&k).is_none() {
-        CONSTS.put(k, Some(built(c, Whole::Const(k))));
+/// Builds what `check` said of it.
+pub fn finish(it: Whole, c: crate::tree::Checked) {
+    match it {
+        Whole::Fn(f) if FNS.get(&f).is_none() => drop(FNS.put(f, Some(built(c, it)))),
+        Whole::Const(k) if CONSTS.get(&k).is_none() => drop(CONSTS.put(k, Some(built(c, it)))),
+        _ => {}
     }
 }
 pub fn closure_body(c: u32) -> &'static mir::Body {

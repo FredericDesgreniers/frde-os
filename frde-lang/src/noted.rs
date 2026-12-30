@@ -53,9 +53,9 @@ pub fn closed(id: u32) {
     if AGAIN.with_borrow_mut(|l| l.remove(&id)).is_some() {
         let it = CLOSURES.get(id);
         // Another thread may have been first, with the same.
-        now.kind.get().inspect(|k| drop(it.kind.set(**k)));
-        now.sig.get().inspect(|s| drop(it.sig.set(**s)));
-        now.holds.get().inspect(|h| drop(it.holds.set(h.to_vec())));
+        if let (Some(kind), Some(holds)) = (now.kind.get(), now.holds.get()) {
+            let _ = (it.kind.set(*kind), it.holds.set(holds.clone()), now.sig.get().map(|s| it.sig.set(*s)));
+        }
     }
 }
 

@@ -46,8 +46,12 @@ fn of(s: Said) -> Of {
     // 0 says nothing.
     Of::new(IDS.or(s, || ALL.add(s)) + 1)
 }
-fn between(lo: i64, hi: i64) -> Of {
+pub fn between(lo: i64, hi: i64) -> Of {
     of(Said::Between(lo, hi))
+}
+/// That field, which was found to have a name before.
+pub fn field_of(t: Ty, v: u32, i: u32) -> Of {
+    of(Said::Field(t, v, i))
 }
 fn number(t: Ty) -> bool {
     matches!(*t, Kind::Int(i) if i.size() < 16)
