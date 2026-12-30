@@ -46,8 +46,10 @@ fn made_from(folder: &Path, its: &[String], words: &str) -> Res<String> {
     for library in words.split_whitespace().filter_map(|w| Some(w.split_once("=/")?.1.split_once("/src/lib.rs")?.0)) {
         all.extend(within(&Path::new("/").join(library)));
     }
+    // These two are ours also for a copy. The scripts take another compiler if someone asks for it.
     all.extend(["frde", "vault.elf"].map(|f| root().join("frde-lang/target").join(f)));
-    let mut said: Vec<_> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v)).filter(|(k, _)| k.starts_with("FRDE") || text.contains(&format!("env!(\"{k}\")"))).collect();
+    all.extend(std::env::var_os("FRDE").map(|f| root().join("frde-lang").join(f)).filter(|f| f.is_file()));
+    let mut said: Vec<_> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v)).filter(|(k, _)| k.starts_with("FRDE") || text.contains(&format!("env!(\"{k}\""))).collect();
     said.sort();
     let names: Vec<_> = all.iter().map(|f| f.as_path()).collect();
     Ok(hash_with(&names, &format!("{names:?} {folder:?} {words} {said:?}")))
@@ -134,10 +136,16 @@ pub fn compiler() -> Res<Command> {
     Ok(nice(root().join("frde-lang/target/frde").to_str().unwrap()))
 }
 
+/// The std that is compiled with what is in this folder. The compiler would take the one of the checkout that it was made in, also for
+/// a copy, and then `made_from` would look at another one than went into the program.
+fn library(folder: &Path) -> PathBuf {
+    folder.join("frde-lang/std/lib.frde")
+}
+
 fn script(root: &Path, name: &str) -> Command {
     let mut c = nice("sh");
     // The turn for it is ours to take, so it may not wait for one itself.
-    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken");
+    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken").env("FRDE_STD", library(root));
     c
 }
 
@@ -231,6 +239,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
                 .args(words.split_whitespace())
                 .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
                 .args(marks)
+                .env("FRDE_STD", library(copy))
                 .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
             fs::rename(&made, &path).map_err(|e| e.to_string())
         })?;
@@ -359,6 +368,29 @@ mod tests {
         let files: Vec<String> = list.split_terminator('\0').map(String::from).collect();
         let has = |test: &str| inside(&root(), &files, &[format!("crates/sim/tests/{test}.frde")]).0.contains(&root().join("docs/reference.md"));
         assert_eq!([has("screen"), has("tools")], [true, false]);
+    }
+
+    /// The rules are tried in a copy, while someone can change what is in the checkout.
+    #[test]
+    fn a_copy_is_compiled_with_what_is_in_it() {
+        let dir = std::env::temp_dir().join(format!("fos-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--", "frde-lang", "crates", "Cargo.*"])).unwrap();
+        for f in list.split_terminator('\0').filter(|f| root().join(f).is_file()) {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::copy(root().join(f), dir.join(f)).unwrap();
+        }
+        let (test, std) = ("crates/json/tests/form.frde", library(&dir));
+        fs::write(dir.join(test), "#[test] fn its_own() { assert!(std::only_in_the_copy()); }").unwrap();
+        let ours = fs::read_to_string(&std).unwrap();
+        // Whether the test in there passes.
+        let look = |says: bool| {
+            fs::write(&std, format!("{ours}\npub fn only_in_the_copy() -> bool {{ {says} }}\n")).unwrap();
+            let made = tests(&dir, &dir.join("made"), Some(&[test].into()), false).unwrap();
+            Command::new(&made[0].path).output().unwrap().status.success()
+        };
+        assert_eq!([look(true), look(false), look(true)], [true, false, true]);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

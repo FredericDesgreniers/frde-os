@@ -205,7 +205,7 @@ other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have 
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
-looks at. `made_from` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
+looks at. The rules' copy is compiled with the `std` that is in it. `made_from` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
 the same although a check would have skipped it. The list of known holes is always asked for.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
