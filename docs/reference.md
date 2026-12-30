@@ -107,7 +107,8 @@ publishes `main`, and needs the right to push to the website.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `little_is_drawn_again` limits how much that is, and
-  `random_input` compares it with drawing everything.
+  `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table alone, and right after each
+  other. A new way to change the screen needs a line there. `random_input` compares it for input that is left to luck.
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
@@ -184,6 +185,7 @@ probably does others. `./os land` and `./os check --all` do all of them, and so 
 a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
 asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+Of `drawing.frde`, which leaves nothing to luck, a check only does the first tests, which find most, and a landing all.
 
 Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test

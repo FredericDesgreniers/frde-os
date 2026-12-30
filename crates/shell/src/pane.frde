@@ -357,6 +357,8 @@ impl Shell {
         (self.held, self.clicked, self.on.came) = (None, None, false);
         self.on.pressed.much.aim(0);
         self.on.over.much.aim(0);
+        // Its light in the line at the top is outside of the room of the panes.
+        self.stale = self.on.lit.iter().fold(self.stale, |all, l| all.around(&self.lights(*l)));
         core::mem::swap(&mut self.on, &mut self.panes.others[i]);
         // The one that lost it has no caret any more, and what both can be asked for is new.
         (self.on.travel.moved, self.panes.others[i].travel.moved) = (true, true);
