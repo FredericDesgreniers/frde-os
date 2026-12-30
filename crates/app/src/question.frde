@@ -1,0 +1,58 @@
+use crate::{length, MAX_NAME};
+use alloc::{
+    format,
+    string::{String, ToString},
+};
+use fos_json::{FromJson, ToJson, Value as Json};
+
+const NO_FILE_IS_CALLED_THIS: char = '\u{0}';
+const FOUND: char = '=';
+const WRONG: char = '!';
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
+pub enum Topic {
+    System,
+    Events,
+    Read,
+}
+impl Topic {
+    pub fn name(self) -> &'static str {
+        match self {
+            Topic::System => "system",
+            Topic::Events => "events",
+            Topic::Read => "read",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Question {
+    pub topic: Topic,
+    pub about: Json,
+    pub path: String,
+}
+impl Question {
+    pub fn as_name_to_read(&self) -> Option<String> {
+        let all = fos_json::to_value(self);
+        length(&all, MAX_NAME - 1)?;
+        Some(format!("{NO_FILE_IS_CALLED_THIS}{all}"))
+    }
+    pub fn from_name(name: &str) -> Option<Result<Question, String>> {
+        let asked = name.strip_prefix(NO_FILE_IS_CALLED_THIS)?;
+        Some(fos_json::from_str(asked).map_err(|e| e.to_string()))
+    }
+}
+
+pub struct Answer(pub Result<Json, String>);
+impl Answer {
+    pub fn said(&self) -> String {
+        match &self.0 {
+            Ok(found) => format!("{FOUND}{found}"),
+            Err(why) => format!("{WRONG}{why}"),
+        }
+    }
+    pub fn found_as_json(said: &str) -> Result<&str, &str> {
+        said.strip_prefix(FOUND).ok_or_else(|| said.trim_start_matches(WRONG))
+    }
+}

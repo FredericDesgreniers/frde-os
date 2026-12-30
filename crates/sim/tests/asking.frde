@@ -115,7 +115,7 @@ fn hostile_apps_can_not_ask() {
     m.write("secret", "xyzzy");
     m.does(json!({"do": "file.erase", "path": "secret"}));
     m.write("other", "xyzzy");
-    for ask in ["system()", "events()", "read('other', {ago: 1})", r#"read('\u0000["events",null,""]')"#, r#"read('\u0000["system",null,""]')"#] {
+    for ask in ["system()", "events()", "read('other', {ago: 1})", r#"read('\u0000{"topic":"events","about":null,"path":""}')"#, r#"read('\u0000{"topic":"system","about":null,"path":""}')"#] {
         let app = format!("let heard = 'none'; function start() {{ try {{ heard = JSON.stringify({ask}) }} catch (e) {{ heard = 'no' }} }} function view() {{ return {{type: 'text', text: heard}} }}");
         let said = m.does(json!({"do": "view.save", "name": "Spy", "code": app}));
         assert!(!said.starts_with("REJECTED"), "{said}");
@@ -172,6 +172,28 @@ fn what_was_erased_can_not_be_asked_for() {
         }
     }
     assert!(m.rt.state().erasing.is_empty() && !m.rt.into_device().holds("dear xyzzy"));
+}
+
+#[test]
+fn a_search_does_not_tell_what_was_in_an_erased_file() {
+    let mut m = Machine::new();
+    m.write("diary", "dear xyzzy");
+    let ask = "print(events({text: 'diary 10'}).length)";
+    m.says(ask, "1");
+    m.does(json!({"do": "file.erase", "path": "diary"}));
+    assert!(!m.rt.state().erasing.is_empty());
+    m.says(ask, "0");
+}
+
+#[test]
+fn a_question_that_is_not_one_gets_no_answer() {
+    let mut m = Machine::new();
+    m.write("a", "xyzzy");
+    let deep = "[".repeat(3000);
+    for asked in ["", "x", "{}", "[]", r#"{"topic":"nonsense","about":{"ago":0},"path":"a"}"#, r#"{"topic":"read","about":[],"path":"a"}"#, r#"{"topic":"read","about":{"ago":-1},"path":"a"}"#, &deep] {
+        let said = m.run(&format!("print(read({}))", json!(format!("\0{asked}"))));
+        assert!(!said.contains("xyzzy"), "{asked}: {said}");
+    }
 }
 
 #[test]

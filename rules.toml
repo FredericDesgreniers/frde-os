@@ -2260,13 +2260,13 @@ test = "crates/sim/tests/asking.frde what_was_erased_can_not_be_asked_for"
 [[rule]]
 rule = "What a script heard of the past goes when a file that it may quote is erased"
 file = "crates/harness/src/query.frde"
-code = "rt.host().quoted.list(&[ANY.into()])"
-without = "()"
+code = "rt.host().quoted.any();\n        let more"
+without = "let more"
 test = "crates/sim/tests/asking.frde what_a_script_heard_goes_with_the_file"
 
 [[rule]]
 rule = "What a script heard of the whole system goes when a file that an app read is erased"
 file = "crates/harness/src/query.frde"
-code = "rt.host().quoted.any()"
-without = "()"
+code = "rt.host().quoted.any();\n            let told"
+without = "let told"
 test = "crates/sim/tests/asking.frde what_a_script_heard_goes_with_the_file"

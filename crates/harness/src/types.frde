@@ -565,7 +565,6 @@ impl EffectKind {
     }
 }
 
-// WHY: only whoever runs the machine knows this. As long as it wasn't an event, the agent said that a locked machine wasn't.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Disk {
     pub saved: bool,

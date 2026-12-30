@@ -293,14 +293,15 @@ pub(crate) fn events<D: BlockDevice, T>(
     let text = Text::new(text);
     let any = text.marks.is_empty() && text.numbers.iter().all(String::is_empty);
     let hit = |n: u64, ev: &Event| {
-        let has = |ev: &Event| any || text.is_in(&summary(ev, None));
-        if erasing.is_empty() {
-            return has(ev).then(|| wanted(n, ev)).flatten();
-        }
-        // WHY: whether the words were in it would tell what was erased.
-        let mut ev = ev.clone();
-        erasing.redact(n, &mut ev);
-        has(&ev).then(|| wanted(n, &ev)).flatten()
+        let mut redacted;
+        let ev = if erasing.is_empty() {
+            ev
+        } else {
+            redacted = ev.clone();
+            erasing.redact(n, &mut redacted);
+            &redacted
+        };
+        (any || text.is_in(&summary(ev, None))).then(|| wanted(n, ev)).flatten()
     };
     let mut found = vec![];
     for (i, (ev, _)) in batch.iter().enumerate().rev() {
