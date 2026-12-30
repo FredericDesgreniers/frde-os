@@ -527,3 +527,9 @@ hi
 3
 //# parts-right-named_item_impl
 5;5;
+//# parts-right-dyn_self
+1
+3 1
+1 1 1
+abcabc
+abc

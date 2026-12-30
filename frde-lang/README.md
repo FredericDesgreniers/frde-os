@@ -59,7 +59,8 @@ What is different:
 - What a type of a trait asks for (`type I<'a> where Self: 'a`) is counted on in a `for<'a>`, so `for_each` of an iterator that lends works
   without `Self: 'static`, which Rust wants. It's shown where a real lifetime is put in. The same goes for all that a type
   needs to exist, as in `for<'a> &'a C: IntoIterator`. Refused is only an impl that spells such a type out in a `dyn FnMut(..)` or `fn(..)` for any
-  lifetimes: write `Self::I<'_>` there, as the trait does. And what follows from a trait `for<'a>` is known for the same
+  lifetimes: write `Self::I<'_>` there, as the trait does. And a struct that keeps one, `struct Q<'a, T: L>(T::I<'a>)`, has to say `T: 'a`, as in
+  Rust. And what follows from a trait `for<'a>` is known for the same
   lifetimes as that, which Rust forgets.
 - A lifetime that is written inside a body is a promise, as in Rust, so `let x: &'static str = &s` is refused. What isn't written, or is `'_`, is
   worked out. In three places it isn't looked at. That is safe, as the lifetimes there are worked out too: a function that is kept in a variable
@@ -78,7 +79,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 1327 small programs, most of them wrong, and the answer is written down
+- **As safe as Rust.** `w.sh` has 1338 small programs, most of them wrong, and the answer is written down
   for each. Those were rustc's answers too. A known hole of rustc, with lifetimes of a function pointer that can't exist, is closed here.
 - **It does the same as Rust.** `fuzz.py`, for by hand, makes random programs and compares what they say with rustc, also when each thing goes away. `less.py` makes
   one that differs as small as possible.

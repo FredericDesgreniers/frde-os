@@ -1,6 +1,6 @@
 # The rules that matter most, and how each is taken out: the file (of `lives`, if it says no folder), what is there, what goes there instead, who has to notice
 # that (`random` programs, or this one in `tests/wrong`), and the rule. `./r.sh rules` does that one at a time.
-declared.rs | look.show(&asks, &args); | let _ = &asks; | impl_self_static | An impl shows what its trait asks for
+declared.rs | look.show(&tr.asked(), &args); | let _ = &args; | impl_self_static | An impl shows what its trait asks for
 declared.rs | to.iter().zip(params).for_each(|(a, b)| look.relate(*a, b, 1)); | let _ = params; | impl_method_wf | A function of an impl takes all that its trait says
 declared.rs | look.relate(ret, to, 1); | (); | impl_method_wf | A function of an impl returns what its trait says
 declared.rs | look.exists(t.put(&all, it.contract.bounds.types)); | let _ = t; | struct_holds_static_only | The types in a struct can exist
@@ -57,6 +57,9 @@ relate.rs | && t.loose()).then(Ty::unit)); | && false).then(Ty::unit)); | asks_k
 relate.rs | self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, f)); | (); | asks_real_in_bound | Whoever puts a lifetime in a type of a trait shows what that asks for
 relate.rs | pairs(&l[n..]).for_each(|(a, l)| self.lasts(a, l)); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
 relate.rs | pairs(&l[2..]).for_each(|(a, l)| self.lasts(a, l)); | (); | asks_worked_out_call | What is called with any lifetimes is only called with those that it was shown for
-relate.rs | if s.has(FOR) { new.when.clone() } | if s.has(ERROR) { new.when.clone() } | asks_super | What a trait needs is known for the same lifetimes as the trait
+relate.rs | if s.loose() { new.when.clone() } | if s.has(ERROR) { new.when.clone() } | asks_super | What a trait needs is known for the same lifetimes as the trait
 relate.rs | self.show_named(&l, exist); | let _ = exist; | named_dyn | What is in a type for any lifetimes is only used with those with which that can exist
 relate.rs | self.needed(&p.parts(), exist_of(self.names, p)).into_iter().for_each(|(a, l)| self.lasts(a, l)); | (); | named_where | Whoever uses something shows that what its bounds name can exist
+relate.rs | if !p.loose() {\n                self.needed | if !p.has(FOR) {\n                self.needed | own_for | A `for<..>` in a type that someone gives doesn't change what is shown for it
+relate.rs | self.show(&tr.asked(), args); | (); | dyn_super_names | Whoever uses a `dyn` shows what its trait asks for, because nobody wrote an impl
+lib.rs | outlives: b.outlives.clone(), numbers: vec![] }, exist | outlives: vec![], numbers: vec![] }, exist | impl_self_static | How long a trait asks `Self` to last is shown too

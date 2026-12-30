@@ -1419,7 +1419,7 @@ impl<'a> Scope<'a> {
                 Some(l) => {
                     let life = l.life(life, t.span);
                     let to = match to.kind {
-                        TyKind::Dyn(b, None) => mk(Kind::In(life, self.dynamic(b, to.span))),
+                        TyKind::Dyn(b, None) => lasting(self.dynamic(b, to.span), || life),
                         _ => self.ty(to),
                     };
                     mk(Kind::In(life, to.refer(m)))
@@ -1914,6 +1914,32 @@ pub fn type_in_supers(tr: u32, name: Sym) -> bool {
     let t = trait_(tr);
     t.types.iter().any(|a| a.name == name)
         || t.ast.supers.iter().any(|b| matches!(resolve(t.module, b.path, Space::Types), Ok((Def::Trait(s), _)) if type_in_supers(s, name)))
+}
+/// How long a trait says that all lasts that has it: as long as this one of its own lifetimes, or forever.
+fn lasts_as(tr: u32) -> Option<Option<usize>> {
+    let t = trait_(tr);
+    let own = |n: Sym| if n == kw::static_life { Some(None) } else { t.generics.lives.iter().position(|l| *l == n).map(Some) };
+    // It can be said as `trait A: 'static` or as `where Self: 'static`.
+    let is_me = |t: &ast::Ty| matches!(t.kind, TyKind::Path(p) if p.segs.len() == 1 && p.segs[0].name.sym == kw::Self_);
+    let me = t.ast.generics.outlives.iter().filter(|o| matches!(o.0, ast::Lived::Ty(t) if is_me(t))).map(|o| o.1);
+    let supers = t.ast.supers.iter().filter_map(|b| {
+        let Ok((Def::Trait(s), _)) = resolve(t.module, b.path, Space::Types) else { return None };
+        match lasts_as(s)? {
+            None => Some(None),
+            Some(i) => own(*b.path.segs.last()?.args?.lives.get(i)?),
+        }
+    });
+    let all: Vec<Option<usize>> = t.ast.lasts.iter().copied().chain(me).filter_map(own).chain(supers).collect();
+    all.iter().find(|l| l.is_none()).or(all.first()).copied()
+}
+/// A `dyn` behind a `&`, where nobody wrote how long it lasts. If its trait says something of that, then so long, because it has to anyway.
+pub fn lasting(d: Ty, usual: impl FnOnce() -> Ty) -> Ty {
+    let said = if let Kind::Dyn([b, ..]) = *d {
+        lasts_as(b.of).and_then(|l| l.map_or(Some(crate::lives::fixed()), |i| b.args.get(trait_(b.of).generics.names.len() - 1 + i).copied()))
+    } else {
+        None
+    };
+    mk(Kind::In(said.unwrap_or_else(usual), d))
 }
 /// Which trait really has a type of this name, and its arguments.
 pub fn owner_of_type(tr: u32, args: Tys, name: Sym) -> Option<(u32, Tys)> {

@@ -587,6 +587,10 @@ impl Pred {
     pub fn has(self, f: u8) -> bool {
         self.parts().iter().any(|t| t.has(f))
     }
+    /// Whether it's said for any lifetimes. A `for<..>` inside of a type in it, such as `fn(&u8)`, doesn't make it that.
+    pub fn loose(self) -> bool {
+        self.parts().iter().any(|t| t.loose())
+    }
 }
 
 const CTOR: u32 = 1 << 31;

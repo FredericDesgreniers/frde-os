@@ -82,8 +82,8 @@ impl Rules {
         }
         let n = self.nodes.len() as u32;
         let mut world = 0;
-        // Of the lifetimes in it, one is in all worlds that the others are in.
-        ty.walk(&mut |t| if t.is_life() {
+        // Of the lifetimes in it, one is in all worlds that the others are in. Those of a `for<..>` in here aren't in any.
+        ty.walk(&mut |t| if t.is_life() && !t.has(FOR) {
             let w = self.nodes[self.life(t) as usize].world;
             world = if self.sees(w, world) { w } else { world };
         });

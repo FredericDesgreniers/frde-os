@@ -624,6 +624,57 @@ trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>(mut f: impl FnMut(T::I<'_>
 trait L { type I<'a> where Self: 'a; } fn f<T: L>(mut f: impl FnMut(T::I<'static>)) {}
 //# asks_real_said more
 trait L { type I<'a> where Self: 'a; } fn f<'s, T: L>() where T::I<'s>: Copy {}
+// Of a type that someone gives, a `for<..>` in it, such as `fn(&u8)`, doesn't change what has to be shown for it.
+//# own_for
+use std::fmt::Debug;
+fn f<'s, C: Fn(&u8) -> u8, T: Debug>(t: T, _: C, _: &'s u8) -> Box<dyn Debug + 's> where (&'s T, C): Copy { Box::new(t) }
+fn main() { let r; { let s = String::from("gone"); let b: fn(&u8) -> u8 = |x| *x; r = f(&s[..], b, &1); } println!("{r:?}"); }
+//# own_for_in_tuple
+use std::fmt::Debug; struct K(fn(&u8) -> u8); impl Debug for K { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } } struct G<T>(T); impl<T> Debug for G<T> { fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { Ok(()) } }
+fn f<'s, T: Debug>(t: T, _: &'s u8) -> Box<dyn Debug + 's> where &'s G<(T, fn(&u8) -> u8)>: Debug { Box::new(t) }
+fn main() { let r; { let s = String::from("gone"); r = f((&s[..], K(|x| *x)), &1); } println!("{:?}", r); }
+//# own_for_impl
+use std::fmt::Debug;
+trait Go<'s> { fn go(self) -> Box<dyn Debug + 's>; } impl<'s, T: Debug, F: Fn(&u8) -> u8> Go<'s> for (T, F) where (&'s T, F): Clone { fn go(self) -> Box<dyn Debug + 's> { Box::new(self.0) } }
+fn main() { let r; { let s = String::from("gone"); let b: fn(&u8) -> u8 = |x| *x; r = (&s[..], b).go(); } println!("{r:?}"); }
+//# own_for_real more
+use std::fmt::Debug;
+fn f<'s, C: Fn(&u8) -> u8, T: Debug>(t: T, c: C, _: &'s u8) -> Box<dyn Debug + 's> where (&'s T, C): Copy { println!("{}", c(&2)); Box::new(t) }
+trait Has<'a> { type X; } impl<'a, T: 'a> Has<'a> for Vec<T> { type X = &'a [T]; }
+fn h<C>() -> impl for<'a> Fn(Option<<C as Has<'a>>::X>, C) where for<'x> C: Has<'x> { |_x: Option<<C as Has<'_>>::X>, _c: C| () }
+fn main() { let s = String::from("here"); let b: fn(&u8) -> u8 = |x| *x; let r = f(&s[..], b, &1); println!("{r:?}"); h::<Vec<fn(&u8)>>()(None, vec![]); h::<Vec<(fn(&u8), &u8)>>()(None, vec![]); }
+// Nobody writes an impl for a `dyn`, so whoever uses one shows what its trait asks for: of `Self`, and what the traits behind it name.
+//# dyn_super_names
+trait B<X> {} trait A<'a, T>: B<&'a T> {}
+fn g<'a, 'b, D: ?Sized + A<'a, &'b str>>(t: &'b str) -> &'a str { t }
+fn main() { let r; { let s = String::from("gone"); r = g::<dyn A<'static, &str>>(&s); } println!("{r:?}"); }
+//# dyn_super_names_far
+trait B<X> {} trait M<'a, T>: B<&'a T> {} trait A<'a, T>: M<'a, T> {}
+fn g<'a, 'b, D: ?Sized + A<'a, &'b str>>(t: &'b str) -> &'a str { t }
+fn main() { let r; { let s = String::from("gone"); r = g::<dyn A<'static, &str>>(&s); } println!("{r:?}"); }
+//# dyn_super_calls
+trait A<'a, T>: Fn(&'a T) -> u8 {}
+fn g<'a, 'b, D: ?Sized + A<'a, &'b str>>(t: &'b str) -> &'a str { t }
+fn main() { let r; { let s = String::from("gone"); r = g::<dyn A<'static, &str>>(&s); } println!("{r:?}"); }
+//# dyn_super_method
+trait B<X> {} trait A<'a, T>: B<&'a T> {}
+trait Go<'a, T> { fn go(&self, t: T) -> Box<dyn std::fmt::Debug + 'a>; } impl<'a, T: std::fmt::Debug, D: ?Sized + A<'a, T>> Go<'a, T> for Option<Box<D>> { fn go(&self, t: T) -> Box<dyn std::fmt::Debug + 'a> { Box::new(t) } }
+fn main() { let r; { let s = String::from("gone"); let o: Option<Box<dyn A<'static, &str>>> = None; r = o.go(&s[..]); } println!("{r:?}"); }
+//# dyn_self
+use std::fmt::Debug; trait A: 'static { type X; } fn g<D: ?Sized + A>(x: D::X) -> Box<dyn Debug> where D::X: Debug { Box::new(x) }
+fn k<'b>(s: &'b str) -> Box<dyn Debug> { g::<dyn A<X = &'b str> + 'b>(s) }
+fn main() { let r; { let s = String::from("gone"); r = k(&s); } println!("{r:?}"); }
+//# dyn_self_far
+use std::fmt::Debug; trait Z: 'static {} trait A: Z { type X; } fn g<D: ?Sized + A>(x: D::X) -> Box<dyn Debug> where D::X: Debug { Box::new(x) }
+fn k<'b>(s: &'b str) -> Box<dyn Debug> { g::<dyn A<X = &'b str> + 'b>(s) }
+fn main() { let r; { let s = String::from("gone"); r = k(&s); } println!("{r:?}"); }
+// If a trait says how long all lasts that has it, a `dyn` of it lasts so long where nobody wrote it.
+//# right-dyn_self
+trait A: 'static { fn g(&self) -> u8 { 1 } } impl A for u8 {} trait Z: A { fn z(&self) -> u8 { self.g() } } impl Z for u8 {} trait W where Self: 'static { fn w(&self) -> u8 { 2 } } impl W for u8 {}
+struct H<'a> { a: &'a dyn A, b: Box<dyn Z> } fn f(a: &dyn A, w: &mut dyn W) -> u8 { a.g() + w.w() } fn h<'x>(a: &'x mut dyn A) -> &'x dyn A { a } impl dyn Z { fn m(&self) -> u8 { self.z() } }
+fn e(f: &dyn Fn(&Vec<Box<dyn A>>) -> u8) -> u8 { f(&vec![Box::new(1u8) as Box<dyn A>]) }
+trait O<'a>: 'a { fn o(&self) -> &'a str; } trait P<'b>: O<'b> {} impl<'a> O<'a> for &'a str { fn o(&self) -> &'a str { self } } impl<'a> P<'a> for &'a str {} fn o<'a>(a: &dyn O<'a>, b: &mut dyn P<'a>, c: &dyn P<'a>) -> &'a str { println!("{}{}", a.o(), c.o()); b.o() }
+fn main() { let mut x = 5u8; { let y: &dyn A = &x; println!("{}", y.g()); } println!("{} {}", f(&6u8, &mut x), h(&mut x).g()); let h = H { a: &x, b: Box::new(x) }; println!("{} {} {}", h.a.g(), h.b.m(), e(&|l| l[0].g())); let s = String::from("abc"); let k = &s[..]; println!("{}", o(&k, &mut { k }, &k)); }
 // Rust wants `Self: 'static` for these, or for another reason a `where` that isn't needed.
 //# asks_for_any_each more
 trait Li { type I<'a> where Self: 'a; fn next(&mut self) -> Option<Self::I<'_>>; fn each<F: FnMut(Self::I<'_>)>(&mut self, mut f: F) { while let Some(x) = self.next() { f(x) } } }

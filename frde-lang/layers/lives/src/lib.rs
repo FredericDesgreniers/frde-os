@@ -105,6 +105,14 @@ pub struct Trait {
     pub consts: Vec<(Sym, u32)>,
     pub is: Known,
 }
+impl Trait {
+    /// What it asks of all that has it: whoever writes an impl shows this, and whoever uses a `dyn`, for which there is none.
+    fn asked(&self) -> Contract {
+        let b = &self.contract.bounds;
+        let preds = self.supers.iter().chain(&b.preds[1..]).copied().collect();
+        Contract { names: &[], bounds: Bounds { types: b.types, lives: vec![], preds, outlives: b.outlives.clone(), numbers: vec![] }, exist: vec![] }
+    }
+}
 /// A type of a trait.
 pub struct Assoc {
     pub name: Sym,

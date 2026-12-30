@@ -286,7 +286,7 @@ pub fn impl_in(i: u32) -> &'static ImplIn {
             s.lives = Some(&l);
             let me = match it.ast.ty.kind {
                 // What a trait's values can do, they can for as long as they last.
-                TyKind::Dyn(b, None) if !module(it.module).rust => mk(Kind::In(l.add(), s.dynamic(b, it.ast.ty.span))),
+                TyKind::Dyn(b, None) if !module(it.module).rust => lasting(s.dynamic(b, it.ast.ty.span), || l.add()),
                 _ => s.ty(it.ast.ty),
             };
             s.me = Some(me);

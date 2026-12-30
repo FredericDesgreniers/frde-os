@@ -55,12 +55,12 @@ pub fn check_impl(i: u32, names: &dyn Names, whys: Whys) {
         });
     }
     // That it has the trait is what is said here.
-    let asks = Contract { names: &[], bounds: Bounds { types: n, lives: vec![], preds: tr.supers.iter().chain(&tr.contract.bounds.preds[1..]).copied().collect(), outlives: tr.contract.bounds.outlives.clone(), numbers: vec![] }, exist: vec![] };
-    look.show(&asks, &args);
+    look.show(&tr.asked(), &args);
     for a in &tr.types {
         // Whoever is given one counts on it that it can exist, for any lifetimes of its own that the trait allows.
         look.for_any(a.lives, |look, own| {
             let inside: Vec<Ty> = args.iter().copied().chain(own.iter().copied()).collect();
+            // Shown by who names the type: `needs`.
             for (x, l) in &a.asks {
                 look.know(x.put(&inside, n), l.put(&inside, n));
             }
@@ -93,12 +93,13 @@ fn check_blind(it: &Impl, names: &dyn Names, whys: Whys) {
     let plain: Vec<Pred> = c.bounds.preds.iter().copied().filter(is_plain).collect();
     let bounds = |preds, outlives| Bounds { types: c.bounds.types, lives: c.bounds.lives.clone(), preds, outlives, numbers: c.bounds.numbers.clone() };
     let all = start(&mut look, &Contract { names: c.names, bounds: bounds(vec![], vec![]), exist: vec![] });
-    // What the type asks for itself is so for each that there is.
+    // What the type asks for itself is so for each that there is: shown by who names the type.
     for t in &c.exist {
         if let Kind::Adt(a, args) = *t.put(&all, c.bounds.types) {
             look.assume(&names.adt(a).contract, args);
         }
     }
+    // Shown where the impl is chosen: these are only about what a type is, and that is looked at there without lifetimes.
     look.assume(&Contract { names: c.names, bounds: bounds(plain, vec![]), exist: c.exist.clone() }, &all);
     let rest = c.bounds.preds.iter().copied().filter(|p| !is_plain(p)).collect();
     look.show(&Contract { names: c.names, bounds: bounds(rest, c.bounds.outlives.clone()), exist: vec![] }, &all);
@@ -129,8 +130,9 @@ pub fn check_does(i: u32, f: u32, names: &dyn Names, whys: Whys) {
     let ours: Vec<Ty> = types[..b.types].iter().chain(&around).copied().collect();
     let args = put_all(args, &ours, b.types);
     let all: Vec<Ty> = args[..n].iter().chain(&types[b.types..]).chain(&args[n..]).chain(&own).copied().collect();
+    // Shown by who uses the impl.
     look.assume(&it.contract, &ours);
-    // What the trait asks for itself was shown for the impl.
+    // Shown by who calls it, and what the trait asks for itself by `check_impl`.
     look.assume(&said.contract, &all);
     // The one here is used like that.
     let with: Vec<Ty> = types.iter().chain(&around).copied().chain(mine.contract.bounds.lives[around.len()..].iter().map(|_| look.fresh())).collect();

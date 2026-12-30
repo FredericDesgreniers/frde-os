@@ -231,6 +231,8 @@ impl<'a> Look<'a> {
     }
 
     // ---- What is counted on, and what has to be shown for it ----
+    //
+    // Whoever counts on something says who shows it. All that is counted on ends up in `know` or in `env`.
 
     /// Inside of something that is generic, this holds: whoever uses it has to `show` it.
     pub fn assume(&mut self, c: &Contract, all: &[Ty]) {
@@ -238,11 +240,14 @@ impl<'a> Look<'a> {
         let mut env = std::mem::take(&mut self.env);
         for p in &b.preds {
             let p = put_pred(*p, all, b.types);
+            // Shown by who uses it, with `prove`. What the traits that it needs say: by who wrote the impl or uses the `dyn`, for
+            // all that `Trait::asked` says.
             self.add(&mut env, p, self.when(p), true);
         }
-        // What is said without a `for<..>`, and what the trait asks for: whoever wrote the impl has shown that.
+        // That what is said without a `for<..>` can be named, and what the trait asks for. The first is shown by who uses it, and
+        // for what follows from that by who wrote the impl or uses the `dyn`, as is the second.
         let mut known = vec![];
-        for p in env.iter().map(|f| f.is).filter(|p| !p.has(FOR)) {
+        for p in env.iter().map(|f| f.is).filter(|p| !p.loose()) {
             known.extend(self.needed(&p.parts(), exist_of(self.names, p)));
             if let Pred::Trait(t, args) = p {
                 let b = &self.names.trait_(t).contract.bounds;
@@ -255,6 +260,7 @@ impl<'a> Look<'a> {
             self.env[i] = self.settle(f);
         }
         known.into_iter().for_each(|(a, l)| self.know(a, l));
+        // Shown by who uses it, and so is that these types exist.
         for (t, l) in &b.outlives {
             self.know(t.put(all, b.types), l.put(all, b.types));
         }
@@ -270,7 +276,7 @@ impl<'a> Look<'a> {
         let b = &c.bounds;
         for p in &b.preds {
             let p = put_pred(*p, all, b.types);
-            if !p.has(FOR) {
+            if !p.loose() {
                 self.needed(&p.parts(), exist_of(self.names, p)).into_iter().for_each(|(a, l)| self.lasts(a, l));
             }
             self.prove(p);
@@ -301,7 +307,7 @@ impl<'a> Look<'a> {
         let tr = self.names.trait_(t);
         for s in tr.supers.iter().filter_map(|s| super_of(*s, args, tr)) {
             // Only known for the lifetimes for which the first is.
-            let mut when = if s.has(FOR) { new.when.clone() } else { vec![] };
+            let mut when = if s.loose() { new.when.clone() } else { vec![] };
             for w in self.when(s) {
                 if !when.contains(&w) {
                     when.push(w);
@@ -312,7 +318,7 @@ impl<'a> Look<'a> {
     }
     /// What has to be so of the lifetimes for which something is said.
     fn when(&self, p: Pred) -> Vec<(Ty, Ty)> {
-        if !p.has(FOR) {
+        if !p.loose() {
             return vec![];
         }
         // They have names meanwhile, so that they aren't taken for those of a `for<..>` further in.
@@ -320,7 +326,7 @@ impl<'a> Look<'a> {
             Kind::Param(i, _) if i >= FREE && i != u32::MAX => Some(mk(Kind::At(Life::Any(depth, (i - FREE) as u16)))),
             _ => (!t.has(PARAM)).then_some(t),
         });
-        self.needed(&self.opened_as_names(&p.parts()), exist_of(self.names, p)).into_iter().map(|(a, l)| (close(a), close(l))).filter(|(a, l)| a.has(FOR) || l.has(FOR)).collect()
+        self.needed(&self.opened_as_names(&p.parts()), exist_of(self.names, p)).into_iter().map(|(a, l)| (close(a), close(l))).filter(|(a, l)| a.loose() || l.loose()).collect()
     }
     /// What is known, also with the types of traits in it worked out: `F: Fn(Self::Item)` in an impl that says what `Item` is.
     fn settle(&mut self, f: Fact) -> Fact {
@@ -331,12 +337,13 @@ impl<'a> Look<'a> {
         let n = p.parts().len();
         let l: Vec<Ty> = p.parts().into_iter().chain(f.when.iter().flat_map(|w| [w.0, w.1])).collect();
         let l = self.inside(&l, |s, l| {
+            // Shown by who puts a real lifetime in, with `fit`.
             pairs(&l[n..]).for_each(|(a, l)| s.know(a, l));
             [s.norm_all(&l[..n]), l[n..].to_vec()].concat()
         });
         Fact { is: p.with_parts(&l[..n]), when: pairs(&l[n..]).collect(), said: f.said }
     }
-    /// Counts on it that a type exists. With `all`, also on what that says of nothing that stands for any lifetime.
+    /// Counts on it that a type exists. Shown by who gives it, with `exists`. With `all`, also on what that says of nothing that stands for any lifetime.
     pub fn assume_exists(&mut self, t: Ty, all: bool) {
         self.count_on(&[t], 1, all);
     }
@@ -390,17 +397,17 @@ impl<'a> Look<'a> {
         }
         let mut lasts = |a: Ty, l: Ty, f: &mut dyn FnMut(Exists)| if !a.loose() && !l.loose() { f(Exists::Lasts(a, l)) };
         match *t {
-            Kind::In(l, r) if exist => {
-                if let Kind::Ref(_, x) = *r {
-                    lasts(x, l, f);
-                }
-            }
+            Kind::In(l, r) if exist => match *r {
+                Kind::Ref(_, x) => lasts(x, l, f),
+                Kind::Dyn([b, ..]) => self.asked_to_last(b.of, list(&[&[t], b.args].concat()), &mut |m| lasts(l, m, f)),
+                _ => {}
+            },
             Kind::Adt(a, args) if exist => {
                 let b = &self.names.adt(a).contract.bounds;
                 for (t, l) in &b.outlives {
                     lasts(t.put(args, b.types), l.put(args, b.types), f);
                 }
-                b.preds.iter().map(|p| put_pred(*p, args, b.types)).filter(|p| !p.parts().iter().any(|t| t.loose())).for_each(|p| f(Exists::Has(p)));
+                b.preds.iter().map(|p| put_pred(*p, args, b.types)).filter(|p| !p.loose()).for_each(|p| f(Exists::Has(p)));
             }
             Kind::Proj(tr, name, args) => {
                 self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, f));
@@ -414,6 +421,18 @@ impl<'a> Look<'a> {
             _ => {}
         }
         t.parts().iter().for_each(|t| self.needs(*t, exist, f));
+    }
+    /// How long a trait, or one that it needs, says that all lasts that has it.
+    fn asked_to_last(&self, t: u32, args: Tys, f: &mut dyn FnMut(Ty)) {
+        let tr = self.names.trait_(t);
+        let b = &tr.contract.bounds;
+        b.outlives.iter().filter(|o| matches!(*o.0, Kind::Param(0, _))).for_each(|o| f(o.1.put(args, b.types)));
+        tr.supers.iter().filter_map(|s| super_of(*s, args, tr)).for_each(|s| if let Pred::Trait(u, with) = s {
+            // Not what it says of something else, as in `where u8: Into<Self>`.
+            if with[0] == args[0] {
+                self.asked_to_last(u, with, f);
+            }
+        });
     }
     /// What a type of a trait asks for: `where Self: 'a`.
     fn asks(&self, t: u32, name: Sym, args: Tys) -> Vec<(Ty, Ty)> {
@@ -503,6 +522,7 @@ impl<'a> Look<'a> {
         let from = self.worked_out_from(t);
         let (n, new) = self.rules.name(t, from);
         if new {
+            // Shown by who wrote the impl or uses the `dyn`, and for an `impl Trait` by the function that returns it.
             for l in self.said_to_last(t) {
                 let world = self.rules.world_of(n);
                 self.rules.know(n, l, world);
@@ -592,6 +612,7 @@ impl<'a> Look<'a> {
         self.world = self.rules.inside(was);
         let world = self.world;
         let l = self.opened(l, &mut |s| s.rules.add(Is::All, world));
+        // Shown by who puts a real lifetime in: `for_some` or `fit`.
         self.count_on(&l, exist, false);
         let l = self.norm_all(&l);
         let r = f(self, &l);
@@ -615,7 +636,7 @@ impl<'a> Look<'a> {
     pub fn fill(&mut self, t: Ty) -> Ty {
         let t = self.filled(t, 0, &mut |s, _| s.fresh());
         self.exists(t);
-        t
+        self.norm(t)
     }
     /// Which one is for `new` to say, that is told in how many `for<..>` it is.
     pub fn filled(&mut self, t: Ty, depth: u16, new: &mut dyn FnMut(&mut Self, u16) -> Ty) -> Ty {
@@ -936,7 +957,7 @@ impl<'a> Look<'a> {
     fn fit(&mut self, f: Fact, args: Tys) -> Pred {
         let p = f.is;
         // Whoever said it has only shown it for those that can exist.
-        if p.has(FOR) {
+        if p.loose() {
             args.iter().for_each(|t| self.exists(*t));
         }
         let (mut map, mut rest) = (Map::default(), vec![]);
@@ -1022,23 +1043,25 @@ impl<'a> Look<'a> {
             Some(Why::Said | Why::Calls) | None => self.never(format!("nothing here says why `{}` is `{}`", args[0].erase(), it.name)),
         }
     }
-    /// What a trait asks of what it's generic over, and says of its types.
+    /// For a `dyn` the same has to be shown as for an impl, and so do the traits that this one needs.
     fn allowed(&mut self, t: u32, args: Tys) {
         let tr = self.names.trait_(t);
         let b = &tr.contract.bounds;
-        for (a, l) in b.outlives.iter().filter(|o| !matches!(*o.0, Kind::Param(0, _))) {
-            self.lasts(a.put(args, b.types), l.put(args, b.types));
+        // It can lead to itself, and then it's shown if the rest is.
+        if self.shown.contains_key(&(t, args)) || !self.step() {
+            return;
         }
+        if self.is_far(args) {
+            self.shown.insert((t, args), vec![]);
+        }
+        self.depth += 1;
+        self.show(&tr.asked(), args);
         for a in tr.types.iter().filter(|a| a.lives == 0) {
             a.preds.iter().for_each(|p| self.prove(put_pred(*p, args, b.types)));
             let ty = self.norm(mk(Kind::Proj(t, a.name, args)));
             a.lasts.iter().for_each(|l| self.lasts(ty, l.put(args, b.types)));
         }
-        for p in &tr.supers {
-            if let Pred::Trait(u, args) = put_pred(*p, args, b.types) {
-                self.allowed(u, args);
-            }
-        }
+        self.depth -= 1;
     }
     fn why(&self, t: u32, args: Tys) -> Option<Why> {
         (self.whys)(t, self.erased_all(args))
@@ -1557,7 +1580,8 @@ impl<'a> Look<'a> {
             Kind::Fn(..) => said.iter().find(|s| self.erased(**s) == self.erased(t)).copied(),
             _ => (!t.has(LIFE)).then_some(t),
         });
-        self.again(new)
+        let new = self.again(new);
+        self.norm(new)
     }
     /// The same type with new lifetimes, except where it can be any. Those that were the same still are.
     pub fn again(&mut self, t: Ty) -> Ty {
@@ -1603,7 +1627,7 @@ impl<'a> Look<'a> {
 const FREE: u32 = 1 << 24;
 /// What a trait needs, for these arguments of it. Not if that would have to be said for lifetimes from further out.
 fn super_of(p: Pred, args: Tys, tr: &Trait) -> Option<Pred> {
-    if args.iter().any(|a| a.has(FOR)) {
+    if args.iter().any(|a| a.loose()) {
         return Some(p.with_parts(&put_deep(&p.parts(), args, tr.contract.bounds.types)?));
     }
     Some(put_pred(p, args, tr.contract.bounds.types))
@@ -1614,7 +1638,7 @@ fn put_deep(l: &[Ty], args: &[Ty], n: usize) -> Option<Vec<Ty>> {
     let l = l.iter().map(|t| t.at_depth(0, &mut |t, depth| match *t {
         Kind::Param(i, _) if i != u32::MAX => {
             let a = args.get(if i >= LIVES { n + (i - LIVES) as usize } else { i as usize }).copied()?;
-            fine &= depth == 0 || !a.has(FOR);
+            fine &= depth == 0 || !a.loose();
             Some(a)
         }
         _ => (!t.has(PARAM)).then_some(t),
