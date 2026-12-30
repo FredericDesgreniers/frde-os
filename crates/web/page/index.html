@@ -104,7 +104,7 @@ let proving, turnstile;
 const prove = (sitekey) => proving ??= proof(sitekey).then(async (body) => (await fetch("/os/api/person", { method: "POST", body })).ok)
   .catch((e) => (console.error(e), false))
   .finally(() => (proving = undefined));
-async function proof(sitekey) {
+function proof(sitekey) {
   turnstile ??= new Promise((done, failed) => {
     const script = document.createElement("script");
     script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
@@ -115,26 +115,28 @@ async function proof(sitekey) {
     };
     document.head.append(script);
   });
-  const check = await turnstile, box = $("#person"), place = box.appendChild(document.createElement("div"));
-  let widget, late;
-  try {
-    return await new Promise((done, failed) => {
-      const no = (why) => failed(new Error(`The check that you're not a bot failed: ${why}`));
-      // The machine gives up on a call after two minutes, and the model needs its part of that.
-      late = setTimeout(no, 60_000, "it took too long");
-      widget = check.render(place, {
+  const box = $("#person"), place = box.appendChild(document.createElement("div"));
+  let check, widget, late;
+  return new Promise((done, failed) => {
+    const no = (why) => failed(new Error(`The check that you're not a bot failed: ${why}`));
+    // The machine gives up on a call after two minutes, and the model needs its part of that.
+    late = setTimeout(no, 60_000, "it took too long");
+    turnstile.then((t) => {
+      if (!place.isConnected) return;
+      check = t;
+      widget = t.render(place, {
         sitekey, theme: "dark", appearance: "interaction-only", callback: done,
         "error-callback": (code) => (no(code), true),
         "timeout-callback": () => no("nobody answered"),
         "before-interactive-callback": () => box.classList.add("asks"),
       });
-    });
-  } finally {
+    }).catch(failed);
+  }).finally(() => {
     clearTimeout(late);
     if (widget) check.remove(widget);
     place.remove();
     box.classList.remove("asks");
-  }
+  });
 }
 
 function stop(why, canStart) {

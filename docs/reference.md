@@ -126,9 +126,10 @@ publishes `main`, and needs the right to push to the website.
   connect to the model already.
 - The website only lets people use the model, because bots would use up its budget. It answers 401 to who it doesn't know,
   and the page then runs Cloudflare's Turnstile, which rarely asks anything. The website trades its proof for a
-  cookie that holds for a day and one address, and the worker asks again. It usually happens when you start typing.
+  cookie that holds for a day and one address, and the machine asks again, once (`sites.frde`). It usually happens when you start typing.
   `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` at the website turn it on. Everything but the model works without it,
-  and who fails it is told so.
+  and the website tells who fails it. Turnstile's program runs in our page and can't be compared with a known one, so it could reach what the
+  page can. That trusts nobody new: Cloudflare already carries the whole website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.frde` keeps to the pace that they ask
