@@ -1699,11 +1699,11 @@ impl Build {
     }
     fn con(&mut self, c: &Con, t: Ty, l: La) -> Vl {
         match *c {
-            Con::Int(n) => match l.shape {
-                Shape_::One(T::F64) => Vl::One(self.int(T::F64, (n as f64).to_bits() as i64)),
-                Shape_::One(T::F32) => Vl::One(self.int(T::F32, (n as f32).to_bits() as i64)),
-                Shape_::One(t) => Vl::One(self.int(t, n as i64)),
-                Shape_::Two(..) => Vl::Two(self.word(n as u64), self.word((n >> 64) as u64)),
+            Con::Int(n) => match (n.get(), l.shape) {
+                (n, Shape_::One(T::F64)) => Vl::One(self.int(T::F64, (n as f64).to_bits() as i64)),
+                (n, Shape_::One(T::F32)) => Vl::One(self.int(T::F32, (n as f32).to_bits() as i64)),
+                (n, Shape_::One(t)) => Vl::One(self.int(t, n as i64)),
+                (n, Shape_::Two(..)) => Vl::Two(self.word(n as u64), self.word((n >> 64) as u64)),
                 _ => Vl::No,
             },
             Con::Float(x) => Vl::One(match l.shape {
@@ -1723,10 +1723,10 @@ impl Build {
             }
             Con::Param(p) => {
                 let Kind::Const(n) = *self.ty(p) else { unreachable!() };
-                self.con(&Con::Int(n), t, l)
+                self.con(&Con::int(n), t, l)
             }
             Con::Nothing | Con::Fn(_) => Vl::No,
-            Con::Named(k, args, _) => {
+            Con::Named(k, (args, _)) => {
                 let i = match named(k, put_all(args, self.args)) {
                     Some(i) => i,
                     None => {
@@ -1883,7 +1883,7 @@ impl Build {
                 let at = self.addr(q.at, q.off);
                 if q.meta != NONE { Vl::Two(at, q.meta) } else { Vl::One(at) }
             }
-            Rv::Bin(op, a, b, x, y) => {
+            Rv::Bin(op, [a, b], x, y) => {
                 let (a, b) = (self.val(vars, a, false), self.val(vars, b, false));
                 let (x, y) = (self.ty(*x), self.ty(*y));
                 self.arith(*op, a, b, x, y)

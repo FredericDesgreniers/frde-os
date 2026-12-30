@@ -38,7 +38,8 @@ try {
   #below p { margin: 0; max-width: 26rem; text-wrap: balance; }
   #off button { color: inherit; background: color-mix(in srgb, var(--text) 10%, transparent); border: 0; border-radius: 999px; padding: 8px 18px; min-height: 40px; }
   #off button:hover { background: color-mix(in srgb, var(--text) 16%, transparent); }
-  #off:not(.starts) #wait, #off.starts #below p { position: absolute; opacity: 0; pointer-events: none; }
+  #off:not(.starts) #wait { display: none; }
+  #off.starts #below p { position: absolute; opacity: 0; pointer-events: none; }
   /* Most starts are over before this is worth looking at. */
   #wait { width: 160px; height: 4px; margin-top: 12px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); animation: appear 0.4s 0.8s both; }
   #wait::before { content: ""; display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--text); animation: along 1.6s ease-in-out infinite; }
@@ -57,6 +58,13 @@ try {
   #typed.composing { z-index: 1; opacity: 1; width: auto; min-width: 8.5em; height: 26px; margin-top: -3px; padding: 0 6px; border-radius: 6px; outline: none; background: #2a2e35; color: #fff; field-sizing: content; transform: translateY(var(--lift, 0)); }
   dialog { color-scheme: dark; max-width: 34rem; background: #15171b; color: inherit; border: 1px solid #2c3037; border-radius: 8px; padding: 20px; }
   dialog::backdrop { background: #000a; }
+  #lock { width: min(440px, calc(100% - 24px)); border-radius: 16px; padding: 22px; font-size: 15px; }
+  #lock p { margin: 12px 0; text-wrap: pretty; }
+  #lock [role=alert] { color: #ff9a8a; }
+  #lock p:empty { display: none; }
+  #lock div { display: flex; flex-direction: row-reverse; gap: 8px; margin-top: 18px; }
+  #lock button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: #ffffff1a; color: #fff; }
+  #lock button:first-child { background: #fff; color: #111; font-weight: 600; }
   #agreed { font: inherit; font-size: 16px; color: inherit; background: #0b0c0e; border: 1px solid #2c3037; border-radius: 6px; padding: 6px 10px; width: 100%; }
   button:disabled { opacity: 0.5; cursor: default; }
   /* Cloudflare's check, which nearly always finishes without showing anything. */
@@ -73,7 +81,7 @@ try {
     <!-- SKY -->
     <div id="front">
       <!-- MARK -->
-      <div id="below"><div id="wait"></div><p role="status">Starting…</p><button hidden>Turn on</button><button hidden>Start over</button></div>
+      <div id="below"><div id="wait"></div><p role="status">Starting…</p><button hidden>Unlock</button><button hidden>Turn on</button><button hidden>Start over</button></div>
     </div>
   </div>
   <input id="typed" aria-label="Ask for anything" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
@@ -94,10 +102,16 @@ try {
     <button value="" formnovalidate>Cancel</button>
   </form>
 </dialog>
+<dialog id="lock" aria-labelledby="locking">
+  <h2 id="locking"></h2>
+  <p></p>
+  <p role="alert"></p>
+  <div><button></button><button></button></div>
+</dialog>
 <script type="module">
 const $ = (q) => document.querySelector(q);
 const screen = $("#screen"), off = $("#off"), typed = $("#typed"), warning = $("#warning"), agreed = $("#agreed");
-const [, sign, on, over] = $("#below").children;
+const [, sign, opens, on, over] = $("#below").children;
 const LARGEST = [5120, 2880], LOWEST = 320;
 
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
@@ -193,7 +207,10 @@ function stop(why, canStart) {
   disk = false;
   off.hidden = false;
   say(why);
+  opens.hidden = true;
   on.hidden = over.hidden = !canStart;
+  // Whatever it asked for a passkey, it's gone.
+  forget();
 }
 
 /** The sky before the next start is the one that the machine has now. */
@@ -204,13 +221,26 @@ function wear(theme) {
   } catch {} // Then it starts light.
 }
 
+/** Whether it waits for a passkey, whether there is a picture, and what is wrong with it. */
+let waits = false, drawn = false, trouble = "";
+/** Shows the picture, or what is wrong. What a locked machine waits for matters more. */
+function uncover() {
+  if (waits) return;
+  off.hidden = drawn && !trouble;
+  if (!trouble) return;
+  say(trouble);
+  on.hidden = over.hidden = true;
+}
+const MISSING = "This browser couldn't load the machine. Try again, or use a newer browser.";
+
 /** Whether the graphics processor turned out to be of no use here, so the worker shouldn't try it again. */
 let plain = false;
 
 async function start(why = "") {
+  [waits, drawn, trouble] = [false, false, ""];
   isOff = false;
   say(why || "Starting…", !why);
-  on.hidden = over.hidden = true;
+  opens.hidden = on.hidden = over.hidden = true;
   // A canvas can only be handed to one worker, so each start gets a new one.
   canvas?.remove();
   canvas = document.createElement("canvas");
@@ -223,18 +253,32 @@ async function start(why = "") {
   worker.onmessage = ({ data }) => {
     if (worker !== mine) return;
     if (data.ready) {
+      send({ size: size() });
+      send({ online: navigator.onLine });
+      send({ seen: !document.hidden });
       send({ sharp: sharp() });
       send({ covered });
       calm();
       if (!PHONE && document.activeElement === document.body) typeAt();
       signIn();
-    } else if (data.shown) off.hidden = true;
+    } else if (data.shown) {
+      drawn = true;
+      uncover();
+    }
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
+    else if (data.locked) locked(data.locked);
+    else if (data.unlocked) {
+      waits = false;
+      forget();
+      opens.hidden = over.hidden = true;
+      say("Starting…", true);
+      uncover();
+    } else if (data.lock !== undefined) askLock(data.lock);
+    else if (data.lockUp) lockedUp(data.lockUp);
     else if (data.trouble !== undefined) {
-      off.hidden = !data.trouble;
-      if (data.trouble) say(data.trouble);
-      on.hidden = over.hidden = true;
-      if (data.trouble) tabs.postMessage({ version: BUILD });
+      trouble = data.trouble;
+      uncover();
+      if (trouble) tabs.postMessage({ version: BUILD });
     } else if (data.copied !== undefined) copied(data.copied);
     else if (data.texts) {
       ({ at: texts, caret, ends } = data.texts);
@@ -262,6 +306,7 @@ async function start(why = "") {
       plain = true;
       again();
     }
+    else if (data.missing) stop(MISSING, false);
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
@@ -273,7 +318,7 @@ async function start(why = "") {
   try {
     compiled = await code;
   } catch {
-    return stop("This browser couldn't load the machine. Try again, or use a newer browser.", false);
+    return stop(MISSING, false);
   }
   mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden } });
 }
@@ -314,11 +359,7 @@ async function erase() {
   for (let tries = 0; tries < 20; tries++) {
     try {
       const folder = await navigator.storage.getDirectory();
-      for (const name of ["frde_os.img", "frde_os.disk"]) {
-        await folder.removeEntry(name).catch((e) => {
-          if (e.name !== "NotFoundError") throw e;
-        });
-      }
+      for (const name of await Array.fromAsync(folder.keys())) if (name.startsWith("frde_os.")) await folder.removeEntry(name);
       break;
     } catch (e) {
       if (tries === 19) return stop("The disk is in use, probably by another tab. Close that and try again.", true);
@@ -357,6 +398,116 @@ tabs.onmessage = ({ data }) => {
 tabs.postMessage({ who: true });
 // One from before an update can't share its machine with us, so it should load the new version before we need it.
 tabs.postMessage({ version: BUILD });
+
+// The lock on the disk. A passkey can make a secret, the same one each time, which nothing else gets out of the person's device. The
+// worker keeps the machine's key behind that (`worker.js`), so without the passkey nobody can read what is here, and neither can we.
+const lock = $("#lock"), [title, about, wrong, { children: [go, close] }] = lock.children;
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const some = (n) => crypto.getRandomValues(new Uint8Array(n));
+/** What is being asked for a passkey. It ends when it's no longer what the person sees. */
+let asking = new AbortController();
+const forget = () => asking.abort();
+/** Asks for a passkey, and returns nothing if the person did something else in the meantime. */
+async function ask(how) {
+  forget();
+  const { signal } = asking = new AbortController();
+  try {
+    const found = await how(signal);
+    return signal.aborted ? undefined : { found };
+  } catch (e) {
+    if (signal.aborted) return;
+    console.error(e);
+    return { failed: true };
+  }
+}
+/** The secret that this passkey makes. */
+const secretOf = async ({ id, salt }, signal) => {
+  const prf = { eval: { first: Uint8Array.from(salt) } }, allowCredentials = [{ type: "public-key", id: Uint8Array.from(id) }];
+  const said = await navigator.credentials.get({ signal, publicKey: { rpId: location.hostname, challenge: some(32), allowCredentials, userVerification: "required", extensions: { prf } } });
+  const first = said.getClientExtensionResults().prf?.results?.first;
+  if (!first) throw new Error("This passkey makes no secret here");
+  return new Uint8Array(first);
+};
+
+/** The machine waits for its key. */
+function locked({ id, salt, wrong }) {
+  waits = true;
+  off.hidden = over.hidden = false;
+  opens.hidden = !id;
+  opens.disabled = false;
+  say(!id ? "The disk of this machine is damaged, so nothing can open it. \"Start over\" gives you a new one." : wrong || "This machine is locked.");
+  opens.onclick = async () => {
+    opens.disabled = true;
+    const got = await ask((signal) => secretOf({ id, salt }, signal));
+    if (got?.found) return worker?.postMessage({ secret: got.found });
+    if (got) locked({ id, salt, wrong: "That didn't work. Try again." });
+  };
+}
+
+/** One step of the sheet: what it says, and what its button does. */
+function step(head, text, label, act) {
+  [title.textContent, about.textContent, wrong.textContent, go.textContent] = [head, text, "", label];
+  go.hidden = !act;
+  close.textContent = act ? "Cancel" : "Close";
+  go.disabled = close.disabled = false;
+  go.onclick = act;
+}
+function askLock(has) {
+  attempt = undefined;
+  if (has) step("This machine is locked", "Its disk can only be read with your passkey. The next time you open this page, it asks for that.");
+  else if (!isSecureContext || !window.PublicKeyCredential) step("Lock this machine", "This browser has no passkeys, so it can't lock the machine.");
+  else step("Lock this machine", "After this it only opens with your passkey: Face ID, Touch ID or a security key. Its disk is encrypted already, but until now the key lies beside it. Without the passkey nobody can open it, and we can't either. All you can do then is start over.", "Make a passkey", make);
+  if (!lock.open) lock.showModal();
+}
+async function make() {
+  go.disabled = true;
+  const salt = some(32), HERE = location.hostname, name = `frde_os on ${HERE}`;
+  const got = await ask((signal) => navigator.credentials.create({ signal, publicKey: {
+    rp: { id: HERE, name: "frde_os" }, user: { id: some(16), name, displayName: name }, challenge: some(32),
+    pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+    authenticatorSelection: { residentKey: "preferred", userVerification: "required" }, extensions: { prf: { eval: { first: salt } } },
+  } }));
+  if (!got) return;
+  go.disabled = false;
+  if (got.failed) return wrong.textContent = "That didn't work. Try again.";
+  const prf = got.found.getClientExtensionResults().prf;
+  if (!prf?.enabled && !prf?.results?.first) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
+  const made = { id: new Uint8Array(got.found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
+  step("Now use it once", "Your passkey is made. Before anything is locked, use it to show that it opens the lock.", "Use it and lock", () => use(made));
+}
+/** Some browsers had passkeys that made another secret the next time. So it has to make the same one twice, and before anything is encrypted. */
+async function use(made) {
+  go.disabled = true;
+  const got = await ask((signal) => secretOf(made, signal));
+  if (!got) return;
+  if (got.failed) return go.disabled = false, wrong.textContent = "That didn't work, and nothing was locked. Try again.";
+  // Many only make one once they are used.
+  if (!made.first) return step("And once more", "Your passkey has to do the same each time, or it would lock you out.", "Use it and lock", () => use({ ...made, first: got.found }));
+  if (!same(made.first, got.found)) return wrong.textContent = "This passkey isn't the same each time, so it could lock you out. Nothing was locked. Try another one.";
+  about.textContent = "Locking…";
+  close.disabled = true;
+  attempt = crypto.randomUUID();
+  worker?.postMessage({ lock: { n: attempt, id: [...made.id], salt: made.salt, secret: got.found } });
+  // The tab with the machine can be gone.
+  late = setTimeout(lockedUp, 30_000, { n: attempt, slow: true });
+}
+let late, attempt;
+function lockedUp({ n, done = false, already = false, unsure = false, slow = false }) {
+  if (n !== attempt) return;
+  clearTimeout(late);
+  if (!lock.open) return;
+  if (done) step("This machine is locked", "The next time you open this page, it asks for your passkey. Don't delete that, because nothing else opens the machine.");
+  else if (already) step("It was locked already", "Another tab did that with another passkey, and only that one opens the machine. The one that you made here opens nothing, so you can remove it.");
+  else if (unsure) step("Is it locked?", "Something went wrong at the end. The machine starts again, and asks for your passkey if it's locked. Keep that until you know.");
+  else if (slow) step("Is it locked?", "The tab with the machine doesn't answer. Load this page again to see whether it's locked.");
+  else step("It isn't locked", "The disk couldn't be locked. Everything is as it was. The browser may have too little room, or no disk for this page at all, as in a private window.");
+}
+close.onclick = () => lock.close();
+lock.addEventListener("close", forget);
+// Until it's done, nobody knows yet whether it's locked.
+lock.addEventListener("cancel", (e) => close.disabled && e.preventDefault());
+/** What is typed in a sheet isn't for the machine. */
+const covers = () => warning.open || lock.open;
 
 const CLIENT = "GOOGLE_CLIENT";
 const SCOPES = ["calendar", "gmail"].map((s) => `https://www.googleapis.com/auth/${s}.readonly`);
@@ -426,7 +577,7 @@ function copy() {
 
 addEventListener("keydown", (e) => {
   // What is typed in the warning isn't for the machine.
-  if (warning.open || e.isComposing || e.target.closest("#off button")) return;
+  if (covers() || e.isComposing || e.target.closest("#off button")) return;
   // A screen reader is on something to press, and the browser presses it.
   const on = e.target.closest("#words button"), types = on?.ariaRoleDescription;
   if (on && !types && (e.key === "Enter" || e.key === " ")) return;
@@ -461,7 +612,7 @@ const type = (text) => {
   for (const c of text.replace(/\s+/g, " ")) send({ key: c });
 };
 addEventListener("paste", (e) => {
-  if (warning.open) return;
+  if (covers()) return;
   // Lines stay lines where there can be some, and Shift+Enter never sends what is there so far.
   const lines = e.clipboardData.getData("text").trimEnd().split(/\r?\n/);
   lines.forEach((l, i) => {
@@ -506,7 +657,8 @@ function describe(all) {
   titled = title;
   const fresh = all.filter(([role]) => role === "news").map(([, text]) => text);
   all = all.filter(([role]) => role !== "news");
-  document.title = `${title} – ${SITE}`;
+  // The browser writes it down in its history, which isn't encrypted.
+  document.title = LINKED ? `${title} – ${SITE}` : SITE;
   const [w, h] = size(), stretch = [screen.clientWidth / w, screen.clientHeight / h];
   // The machine knows what is still the same: that has the same key, or still has the focus there.
   // Anything else is another one, or someone would press what they never heard.
@@ -821,7 +973,8 @@ if (PHONE) {
 document.addEventListener("visibilitychange", () => send({ seen: !document.hidden }));
 // The browser is about to stop this tab, and would keep the disk from the others. They can go on with it, and
 // this one starts again once its clock runs again.
-document.addEventListener("freeze", () => disk && again());
+// One that is still starting or waits for a passkey may have the disk too.
+document.addEventListener("freeze", () => worker && (disk || waits || !drawn) && again());
 for (const type of ["online", "offline"]) addEventListener(type, () => send({ online: navigator.onLine }));
 start();
 </script>

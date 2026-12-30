@@ -66,26 +66,34 @@ pub fn build(site: &Path) -> Res<()> {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
     }
     let program = lang::tried_page()?;
-    fs::create_dir_all(&public).unwrap();
     fs::create_dir_all(&server).unwrap();
-    // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
-    let machine = public.join("os.bin");
-    fs::copy(program, &machine).map_err(|e| e.to_string())?;
 
     // The public name of the website at Google. Without it, nobody can sign in there.
     let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
-    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
-    let mut all = vec![fs::read(&machine).unwrap()];
-    all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
-    all.push(google.clone().into_bytes());
-    let version = version(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
-    for (name, text) in &files {
-        fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", google.trim())).unwrap();
-    }
+    let version = files(&public, &program, &google)?;
     // The server puts these in front of every question, where nobody can change them.
     fs::write(server.join("instructions.md"), [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat()).unwrap();
     println!("built version {version} into {}", public.display());
     Ok(())
+}
+
+/// Everything that a browser gets, with this machine, into this folder. Returns its version.
+pub fn files(public: &Path, program: &Path, google: &str) -> Res<String> {
+    fs::create_dir_all(public).unwrap();
+    // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
+    let programs = [("os.bin", program.to_path_buf()), ("vault.bin", lang::vault()?)];
+    let mut all = vec![google.as_bytes().to_vec()];
+    for (name, from) in &programs {
+        fs::copy(from, public.join(name)).map_err(|e| e.to_string())?;
+        all.push(fs::read(from).unwrap());
+    }
+    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
+    all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
+    let version = version(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    for (name, text) in &files {
+        fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", google.trim())).unwrap();
+    }
+    Ok(version)
 }
 
 /// Put main on the website, and wait until it's there.

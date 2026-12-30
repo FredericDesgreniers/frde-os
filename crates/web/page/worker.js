@@ -2,8 +2,8 @@
 // Only one tab can have the disk. The machine runs there, and the others follow it.
 // It has to be a worker, because only there can a file be written and flushed
 // before the next line runs, and the machine counts on that.
-// A map of what was written comes before the disk itself, except in the old file.
-const FILE = "frde_os.disk", OLD = "frde_os.img", BYTES = 64 << 20, MAP = 8192;
+// The machine sees a disk of this many bytes: a map of what was written, and then the rest.
+const BYTES = (64 << 20) + 8192;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
@@ -28,7 +28,7 @@ function off(what) {
 
 function close() {
   file?.close();
-  file = undefined;
+  file = head = undefined;
   postMessage({ disk: false });
 }
 
@@ -96,6 +96,7 @@ const page = {
   disk_read: (from, at, n) => works(() => file.read(bytes(at, n), { at: from }) === n),
   disk_write: (to, at, n) => works(() => file.write(bytes(at, n), { at: to }) === n),
   disk_flush: () => works(() => (file.flush(), true)),
+  lock: () => postMessage({ lock: !!known?.locked }),
   request: (at, n) => void carry(JSON.parse(text(at, n))),
   show(at, w, h, x, y, partW, partH) {
     if (context.canvas.width !== w || context.canvas.height !== h) {
@@ -192,7 +193,7 @@ function space(code, host) {
 
 /** The spaces by their number, the one that was used last at the end. */
 const spaces = new Map(), jobs = new Map();
-let runs, said, asked = 0;
+let runs, said, took = 0;
 /** The files of the machine, while it waits for a space. */
 const files = {
   get now() {
@@ -227,11 +228,11 @@ const running = {
       spaces.delete(who);
       return -1;
     } finally {
-      asked = performance.now() - begun;
+      took = performance.now() - begun;
     }
   },
   answer: (at) => bytes(at, said.length).set(said),
-  took: () => asked,
+  took: () => took,
   close: (who) => void spaces.delete(who),
   /** Runs something without an end that anyone knows of in a worker of its own, which can be stopped. */
   begin(job, at, n) {
@@ -527,7 +528,8 @@ async function carry({ id, method, url, headers, body, onlyHere }) {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
     const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";
     const signal = AbortSignal.timeout(100_000);
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal });
+    // What the browser keeps is readable for who has its files, so it keeps nothing.
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal, cache: "no-store" });
     const type = r.headers.get("content-type") ?? "";
     const parts = [], reader = r.body?.getReader();
     for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {
@@ -541,41 +543,312 @@ async function carry({ id, method, url, headers, body, onlyHere }) {
   }
 }
 
-/** The disk's file. A machine from before the map keeps the one it has. */
-async function open() {
-  const folder = await navigator.storage.getDirectory();
-  const has = (name) => folder.getFileHandle(name).then(() => true, (e) => {
-    // Any other reason says nothing, and taking it for "no" could hide a machine for good.
-    if (e.name === "NotFoundError") return false;
-    throw e;
-  });
-  const old = !(await has(FILE)) && (await has(OLD));
-  const handle = await (await folder.getFileHandle(old ? OLD : FILE, { create: true })).createSyncAccessHandle();
-  const isNew = handle.getSize() === 0;
-  const size = old ? BYTES : BYTES + MAP;
-  if (handle.getSize() < size) handle.truncate(size);
-  return { handle, isNew, old };
+// The disk. Its file is never readable without its key, which stands at the start of it. There the key is sealed too: with the secret that the
+// person's passkey makes, or with one that everyone knows if the machine isn't locked. What opens and seals is `crates/vault/src/disk.rs`.
+//
+// A file is `frde_os.` and a number: twice a head, and then the records. A new lock is a new file, with a new key and the next number, and
+// its head is written last. So the highest one with a head is the machine, whenever that was stopped, and what the browser may
+// have kept of an older one doesn't say what the new key is.
+const BLOCK = 4096, NONCE = 24, RECORD = 4608, MANY = 64, NAME = "frde_os.";
+// Of a head: a hash of the rest, the sealed key, a salt that no other disk has, and which passkey it is, after its length.
+const HEAD = 4096, HASH = 32, SEALED = NONCE + 32 + 16, SALT = HASH + SEALED, ID = SALT + 32 + 2;
+const FULL = 2 * HEAD + BYTES / BLOCK * RECORD, EVERYONES = new Uint8Array(32);
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+async function headOf({ id, salt, key }) {
+  const b = new Uint8Array(HEAD);
+  b.set(key, HASH);
+  b.set(salt, SALT);
+  b.set([id.length & 255, id.length >> 8], ID - 2);
+  b.set(id, ID);
+  b.set(await hashOf(b));
+  return b;
+}
+const hashOf = async (head) => new Uint8Array(await crypto.subtle.digest("SHA-256", head.subarray(HASH)));
+/** What the head says, or nothing if it isn't whole. */
+async function readHead(b) {
+  if (!same(await hashOf(b), b.subarray(0, HASH))) return;
+  return { key: b.slice(HASH, SALT), salt: b.slice(SALT, ID - 2), id: b.slice(ID, ID + b[ID - 2] + 256 * b[ID - 1]) };
+}
+/** One after the other, so that one is whole whenever this is stopped. The second one says that the first one was finished. */
+function writeHead(handle, b) {
+  for (const at of [0, HEAD]) {
+    whole(handle.write(b, { at }), HEAD);
+    handle.flush();
+  }
+}
+const whole = (n, wanted) => {
+  if (n !== wanted) throw new Error("The disk did only a part");
+};
+
+/** Its functions, and the memory that they work in. */
+let vault;
+const load = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v=VERSION")).then(({ instance: { exports } }) => {
+  const { memory, seal, open, seal_key, open_key } = exports;
+  const secret = new Uint8Array(memory.buffer, exports.key(), 32), records = new Uint8Array(memory.buffer, exports.records(), MANY * RECORD);
+  return {
+    /** The key `inside`, sealed so that only `key` opens it. */
+    sealKey(key, inside) {
+      secret.set(key);
+      crypto.getRandomValues(records.subarray(0, NONCE));
+      records.set(inside, NONCE);
+      seal_key();
+      return records.slice(0, SEALED);
+    },
+    /** The key in there, or nothing. */
+    openKey(key, record) {
+      records.set(record);
+      secret.set(key);
+      return open_key() ? records.slice(NONCE, NONCE + 32) : undefined;
+    },
+    /** Seals what is in `from`, so many bytes that it's whole blocks. It's valid until the next call. */
+    seal(key, place, from) {
+      const n = from.length / BLOCK;
+      secret.set(key);
+      // What an earlier call left after the tag would be written too.
+      records.fill(0, 0, n * RECORD);
+      for (let i = 0; i < n; i++) {
+        crypto.getRandomValues(records.subarray(i * RECORD, i * RECORD + NONCE));
+        records.set(from.subarray(i * BLOCK, (i + 1) * BLOCK), i * RECORD + NONCE);
+      }
+      seal(place, n);
+      return records.subarray(0, n * RECORD);
+    },
+    /** Opens what `read` puts there into `to`. */
+    open(key, place, to, read) {
+      const n = to.length / BLOCK;
+      read(records.subarray(0, n * RECORD));
+      secret.set(key);
+      open(place, n);
+      for (let i = 0; i < n; i++) to.set(records.subarray(i * RECORD + NONCE, i * RECORD + NONCE + BLOCK), i * BLOCK);
+    },
+  };
+}, (e) => {
+  vault = undefined;
+  throw e;
+});
+
+/** The disk in a file, with nothing sealed for who uses it. A damaged block reads as one: the log has another copy. */
+function unsealed(handle, safe, key, n) {
+  /** The same for each part that fits. */
+  function parts(all, at, f) {
+    for (let i = 0; i < all.length; i += MANY * BLOCK) f(all.subarray(i, i + MANY * BLOCK), (at + i) / BLOCK);
+  }
+  const at = (place) => ({ at: 2 * HEAD + place * RECORD });
+  return {
+    n,
+    read(to, { at: from }) {
+      parts(to, from, (part, place) => safe.open(key, place, part, (r) => whole(handle.read(r, at(place)), r.length)));
+      return to.length;
+    },
+    write(from, { at: to }) {
+      parts(from, to, (part, place) => {
+        const r = safe.seal(key, place, part);
+        whole(handle.write(r, at(place)), r.length);
+      });
+      return from.length;
+    },
+    flush: () => handle.flush(),
+    close: () => handle.close(),
+  };
 }
 
-/** The disk, or nothing if the browser has none for us. After a power cut it can take a moment to be free again. */
+const use = async (folder, n) => (await folder.getFileHandle(NAME + n, { create: true })).createSyncAccessHandle();
+
+/** The machine's file and its head, which is missing if it's damaged. Makes a new one if there is none, and then nothing else stays. */
+async function open(safe) {
+  const folder = await navigator.storage.getDirectory(), names = [];
+  for await (const name of folder.keys()) if (name.startsWith(NAME)) names.push(name);
+  const numbers = names.map((name) => name.slice(NAME.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
+  let found, handle;
+  try {
+    for (const n of numbers) {
+      handle = await use(folder, n);
+      const heads = new Uint8Array(2 * HEAD);
+      handle.read(heads, { at: 0 });
+      const copies = [heads.subarray(0, HEAD), heads.subarray(HEAD)], head = await readHead(copies[0]) ?? await readHead(copies[1]);
+      // Another one may still be there, but it's an older one, and maybe one from before the lock.
+      if (!head && copies[1].some((b) => b)) return { handle, n };
+      if (head) {
+        found = { handle, n, head };
+        if (handle.getSize() < FULL) handle.truncate(FULL);
+        break;
+      }
+      // It was stopped before it counted.
+      handle.close();
+    }
+    if (!found) {
+      const n = (numbers[0] ?? 0) + 1, [salt, key] = [0, 0].map(() => crypto.getRandomValues(new Uint8Array(32)));
+      const note = await headOf({ id: [], salt, key: safe.sealKey(EVERYONES, key) });
+      handle = await use(folder, n);
+      handle.truncate(0);
+      handle.truncate(FULL);
+      writeHead(handle, note);
+      found = { handle, n, head: await readHead(note), isNew: true };
+    }
+  } catch (e) {
+    works(() => handle?.close());
+    throw e;
+  }
+  for (const name of names) if (name !== NAME + found.n) await folder.removeEntry(name).catch(console.error);
+  return found;
+}
+
+/** The key that this tab knows, with the salt of the disk that it's for, and whether that one is locked. The tabs tell each other, only in memory. */
+let known, heard = () => {};
+/** The head of the disk that this tab has. A tab that slept through something may tell us the key of an older one. */
+let head;
+function learn(k) {
+  if (head && !same(head.salt, k.salt)) return;
+  known = k;
+  heard();
+  if (asked) postMessage({ unlocked: true });
+  asked = undefined;
+}
+const tell = (k) => (learn(k), others.postMessage({ known: k }));
+
+/** The head of the machine that waits for its passkey, as this tab heard it. Without an `id` it's damaged, and nothing opens it. */
+let asked;
+function ask(one, wrong) {
+  asked = one;
+  postMessage({ locked: { id: one.id, salt: one.salt, wrong } });
+}
+/** Tries what a passkey made. Any tab can. */
+async function tries(secret) {
+  const one = asked, safe = await load().catch(console.error), key = one?.key && safe?.openKey(secret, one.key);
+  if (one !== asked || !one) return;
+  if (!safe) ask(one, "What opens the lock couldn't be loaded. Check your connection and try again.");
+  else if (key) tell({ key, salt: one.salt, locked: true });
+  else ask(one, "This passkey doesn't open the lock.");
+}
+
+/** The disk once it can be read, or nothing if the browser has none for us. If it's locked, that takes until someone opens it, in this tab or another. */
 async function disk() {
-  for (let tries = 0; tries < 12; tries++) {
+  const safe = await load().catch((e) => (console.error(e), off({ missing: true })));
+  // Then the page ends this worker.
+  if (!safe) return new Promise(() => {});
+  let found;
+  // After a power cut it can take a moment to be free again.
+  for (let tries = 0; tries < 12 && !found; tries++) {
     try {
-      return await open();
+      found = await open(safe);
     } catch (e) {
-      if (e.name !== "NoModificationAllowedError") return undefined;
+      if (e.name !== "NoModificationAllowedError") return console.error(e);
       await new Promise((r) => setTimeout(r, 150));
     }
   }
+  if (!found) return;
+  const { handle, n, isNew } = found, isOpen = found.head && !found.head.id.length, key = isOpen && safe.openKey(EVERYONES, found.head.key);
+  head = found.head;
+  if (!head || isOpen && !key) {
+    head = undefined;
+    const none = {};
+    ask(none);
+    others.postMessage({ locked: none });
+    return new Promise(() => {});
+  }
+  if (isOpen) tell({ key, salt: head.salt, locked: false });
+  else if (!known || !same(known.salt, head.salt)) {
+    known = undefined;
+    others.postMessage({ wants: "key" });
+    // Another tab usually has it, and then nobody has to be asked.
+    const asks = setTimeout(() => {
+      ask(head);
+      others.postMessage({ locked: head });
+    }, 200);
+    while (!known) await new Promise((r) => (heard = r));
+    clearTimeout(asks);
+  }
+  // One of them may still wait for a passkey, from when another tab had the disk.
+  others.postMessage({ known });
+  return { file: unsealed(handle, safe, known.key, n), isNew };
 }
+
+/**
+ * Locks the machine while it runs. All of its disk is copied to one with a new key, and compared. Then that one's head is written, which is what
+ * makes it count, and only then the old one goes. Whenever this is stopped, the machine is whole in one of the two.
+ */
+async function lockUp({ id, salt, secret }) {
+  const from = file, safe = await load(), folder = await navigator.storage.getDirectory();
+  if (!from) throw new Error("There is no disk to lock");
+  const n = from.n + 1, fresh = crypto.getRandomValues(new Uint8Array(32)), key = safe.sealKey(secret, fresh), note = await headOf({ id, salt, key });
+  const handle = file === from && await use(folder, n);
+  // The machine moved to another tab in the meantime. That one may have locked it, and then this is its file, so nothing may happen to it.
+  if (file !== from) {
+    if (handle) handle.close();
+    throw new Error("The machine moved");
+  }
+  // Nothing waits from here on, so the machine stays here and can't write in between, and it notices none of this.
+  try {
+    const to = unsealed(handle, safe, fresh, n);
+    handle.truncate(0);
+    handle.truncate(FULL);
+    const [part, back, empty] = [0, 0, 0].map(() => new Uint8Array(MANY * BLOCK));
+    // By numbers of four bytes, because there are many.
+    const equal = (a, b, n) => {
+      const [x, y] = [a, b].map((all) => new Uint32Array(all.buffer, 0, n / 4));
+      return x.every((one, i) => one === y[i]);
+    };
+    const each = (f) => {
+      for (let at = 0; at < BYTES; at += part.length) {
+        const n = Math.min(part.length, BYTES - at);
+        from.read(part.subarray(0, n), { at });
+        f(at, n);
+      }
+    };
+    each((at, n) => equal(part, empty, n) || to.write(part.subarray(0, n), { at }));
+    to.flush();
+    each((at, n) => {
+      to.read(back.subarray(0, n), { at });
+      if (!equal(part, back, n)) throw new Error("The copy isn't the same");
+    });
+    if (!same(safe.openKey(secret, key) ?? [], fresh)) throw new Error("The lock doesn't open");
+    writeHead(handle, note);
+    for (const at of [0, HEAD]) {
+      handle.read(back.subarray(0, HEAD), { at });
+      if (!same(back.subarray(0, HEAD), note)) throw new Error("The lock can't be written");
+    }
+    // It counts from here.
+    file = to;
+  } catch (e) {
+    console.error(e);
+    // If its head stayed, the next start would believe it, and this machine goes on without it.
+    const undone = works(() => {
+      handle.truncate(0);
+      handle.flush();
+      return true;
+    });
+    works(() => handle.close());
+    return { unsure: !undone };
+  }
+  head = { id: Uint8Array.from(id), salt, key };
+  tell({ key: fresh, salt, locked: true });
+  // If this fails, it's done at the next start.
+  try {
+    from.close();
+    await folder.removeEntry(NAME + from.n);
+  } catch (e) {
+    console.error(e);
+  }
+  return { done: true };
+}
+/** Only the tab with the disk can lock it. The person can be in any other, and even in two at once, so one goes after the other. */
+let locking = Promise.resolve();
+const locks = (lock) => locking = locking.then(async () => {
+  // It can also get one while it tries, in another tab.
+  const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
+  for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
+  // Only a new start finds out which one counts.
+  if (said.unsure) off({ crashed: true });
+});
 
 /** Starts the machine here, from what `disk` found. */
 async function take(opening) {
   const found = await opening;
-  file = found?.handle;
+  file = found?.file;
   if (!timer) return close();
   postMessage({ disk: !!file });
-  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file?.getSize() ?? 0, found?.isNew ? 1 : 0, found?.old ? 1 : 0));
+  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0));
 }
 
 /** Holds the machine's lock until `release`. */
@@ -642,6 +915,16 @@ function follow(address) {
 }
 
 others.onmessage = ({ data }) => {
+  if (data.known) return learn(data.known);
+  // Who has the machine but not its key says what it takes.
+  if (data.wants) return known ? others.postMessage({ known }) : held && asked && others.postMessage({ locked: asked });
+  if (data.locked) {
+    if (known && data.locked.salt && same(known.salt, data.locked.salt)) others.postMessage({ known });
+    else if (!head) ask(data.locked);
+    return;
+  }
+  if (data.lock) return held && locks(data.lock);
+  if (data.lockUp) return postMessage({ lockUp: data.lockUp });
   if (data.note) send("note", new TextEncoder().encode(data.note));
   // One that is still starting looks for the machine when it's done.
   else if (data.yours && timer && !held) wait(data.yours === name ? 0 : 500);
@@ -661,6 +944,8 @@ onmessage = async ({ data }) => {
   }
   if (data.program) return arrived(data.program);
   if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
+  if (data.secret) return tries(data.secret);
+  if (data.lock) return held ? locks(data.lock) : others.postMessage({ lock: data.lock });
   if (!data.canvas) return send(data);
   const fast = data.plain ? undefined : accelerate(data.canvas);
   if (!fast) context = data.canvas.getContext("2d", { alpha: false });
@@ -683,8 +968,9 @@ onmessage = async ({ data }) => {
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
     // Then the page starts another worker, without it.
     if (fast && !fast()) return;
-    // The first picture is of the machine, if it's here.
+    // The first picture is of the machine, if it's here. If it's elsewhere and locked, that tab says so.
     if (await first) await opening;
+    else if (!elsewhere) others.postMessage({ wants: "key" });
   } catch (e) {
     console.error(e);
     return off({ crashed: true });

@@ -102,14 +102,22 @@ pub struct Said {
     pub types: Tys,
     pub lives: Tys,
 }
+/// A number of 16 bytes that fits between those of 8, as there are many more steps than numbers this long.
+#[derive(Clone, Copy, Debug)]
+pub struct Wide(u64, u64);
+impl Wide {
+    pub fn get(self) -> i128 {
+        (self.1 as i128) << 64 | self.0 as i128
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub enum Con {
-    Int(i128),
+    Int(Wide),
     Float(f64),
     Str(Sym),
     Bytes(Sym),
     /// The value of a constant by its name.
-    Named(u32, Tys, Option<&'static Said>),
+    Named(u32, &'static (Tys, Option<&'static Said>)),
     /// The number that a parameter stands for.
     Param(Ty),
     /// Everything about it is in its type.
@@ -120,6 +128,11 @@ pub enum Con {
     Kept(&'static Body),
     /// Where a static is.
     Static(u32),
+}
+impl Con {
+    pub fn int(n: i128) -> Con {
+        Con::Int(Wide(n as u64, (n >> 64) as u64))
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub enum Val {
@@ -140,7 +153,7 @@ pub enum Rv {
     Ref(bool, Place),
     Raw(bool, Place),
     /// The type of both sides comes along, or of the left one for a shift.
-    Bin(BinOp, Val, Val, Ty, Ty),
+    Bin(BinOp, &'static [Val; 2], Ty, Ty),
     Neg(Val, Ty),
     Not(Val, Ty),
     Cast(Val, Ty, Ty),
@@ -247,7 +260,7 @@ pub fn uses(s: &Step, f: &mut dyn FnMut(&Val)) {
     match s {
         Step::Set(_, r) => match r {
             Rv::Use(v) | Rv::Neg(v, _) | Rv::Not(v, _) | Rv::Cast(v, ..) | Rv::Unsize(v, ..) | Rv::Repeat(v, _) => f(v),
-            Rv::Bin(_, a, b, ..) => {
+            Rv::Bin(_, [a, b], ..) => {
                 f(a);
                 f(b);
             }

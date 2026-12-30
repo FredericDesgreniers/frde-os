@@ -29,7 +29,7 @@ async function apps() {
   bytes(wasm.inbox(3), 3).set([116, 97, 98]);
   timer = 1;
   wasm.start(3, -1, 0);
-  wasm.take(now, 7, 0, 1, 0);
+  wasm.take(now, 7, 0, 1);
   does({ size: [800, 600] });
   does({ online: true });
   const shows = () => words.map((w) => w[1]).join(" | ");

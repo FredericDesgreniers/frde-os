@@ -67,6 +67,23 @@ fn main() {
     });
     let inside = small.iter().flatten().filter(|p| large[..large.partition_point(|l| l.0 <= p.as_ptr() as usize)].last().is_some_and(|l| (p.as_ptr() as usize) < l.0 + l.1)).count();
     eprintln!("{inside} of {}", n * 20_000);
+    // What is put in one room by all of them stays what it is until the room is gone, and then its memory is free.
+    let places = || {
+        let room = base::Nodes::new();
+        let had = base::each(&ids, |me| {
+            let one: Vec<(&u8, &[u64])> = (0..5_000).map(|i| (room.keep(*me as u8), room.all(&vec![(me * 5_000 + i) as u64; i % 9]))).collect();
+            all.wait();
+            assert!(one.iter().enumerate().all(|(i, (a, l))| **a == *me as u8 && l.len() == i % 9 && l.iter().all(|x| *x == (me * 5_000 + i) as u64)), "two things in a room are in the same place");
+            assert_eq!(room.all(&vec![7u8; 1_000_000]).iter().map(|b| *b as usize).sum::<usize>(), 7_000_000);
+            one.iter().map(|x| x.0 as *const u8 as usize >> 12).collect::<BTreeSet<_>>()
+        });
+        had.into_iter().flatten().collect::<BTreeSet<usize>>()
+    };
+    // With ten rooms, one after the other, there are not ten times as many places.
+    let all_of: Vec<BTreeSet<usize>> = (0..10).map(|_| places()).collect();
+    let (sum, places) = (all_of.iter().map(|p| p.len()).sum::<usize>(), all_of.into_iter().flatten().collect::<BTreeSet<usize>>().len());
+    eprintln!("{places} of {sum}");
+    println!("rooms: {}", if places * 2 < sum { "the same memory" } else { "new memory" });
     // And what shrinks gives back the rest.
     let mut one = Vec::with_capacity(200_000);
     one.push(1u8);

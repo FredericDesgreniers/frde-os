@@ -296,11 +296,15 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     };
     p.ask("about");
     p.run(2);
-    let out = press_all(&mut p, 13);
+    let out = press_all(&mut p, 14);
     for url in ["https://openrouter.ai", "https://openrouter.ai/meta/muse-ember-1.1", "https://github.com/FredericDesgreniers/frde-os", "https://open-meteo.com/", "https://github.com"] {
         assert!(out.contains(&Outside::Open(url.into())), "{url} is missing in {out:?}");
     }
-    assert!(out.contains(&Outside::StartOver), "{out:?}");
+    assert!(out.contains(&Outside::StartOver) && out.contains(&Outside::Lock), "{out:?}");
+    p.focus_prompt();
+    p.ask("/lock");
+    p.run(1);
+    assert_eq!(std::mem::take(&mut p.outside), [Outside::Lock]);
 
     p.focus_prompt();
     p.ask("hello");
@@ -312,6 +316,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     function view() { return state.n > 4 ? {type: "column", children: [
         {type: "button", label: "a", action: {open: "https://evil.example"}},
         {type: "button", label: "b", action: {start_over: true}},
+        {type: "button", label: "l", action: {lock: true}},
         {type: "button", label: "c", action: {connect: true}},
         {type: "canvas", width: 100, height: 40, shapes: [], action: {see: "line", width: 100}},
         {type: "input", name: "x", label: "Ask for anything"},
@@ -328,7 +333,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         p.event(Event::Key("Enter".into()), b"").unwrap();
         p.run(1);
     }
-    assert_eq!(press_all(&mut p, 5), []);
+    assert_eq!(press_all(&mut p, 6), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
     // Nor does it pass for the timeline or the prompt, for someone who only hears it.
     p.run(20);

@@ -20,7 +20,7 @@ pub struct Contract {
     /// Each with what the result is called there.
     pub promises: Vec<(Option<L<Pat>>, Ask)>,
     /// What stood in `old( )`, and the name that stands there now.
-    pub old: Vec<(Ls<Token>, Name)>,
+    pub old: Vec<(Vec<Token>, Name)>,
     pub before: Vec<Ask>,
     pub read: usize,
 }
@@ -38,7 +38,7 @@ fn result(span: Span) -> Name {
     hidden("result'".into(), span)
 }
 /// Puts a name in place of each `old( )`, and in place of what the result is called.
-pub fn before(toks: Ls<Token>, called: Option<Name>, old: &mut Vec<(Ls<Token>, Name)>) -> Ls<Token> {
+pub fn before(toks: &[Token], called: Option<Name>, old: &mut Vec<(Vec<Token>, Name)>) -> Vec<Token> {
     let mut out: Vec<Token> = vec![];
     let mut p = Parser::new(toks, false);
     while p.tok().t != T::Eof {
@@ -46,7 +46,7 @@ pub fn before(toks: Ls<Token>, called: Option<Name>, old: &mut Vec<(Ls<Token>, N
             let t = p.bump();
             let Ok(inner) = p.group() else { break };
             let name = hidden(format!("old'{}", old.len()), t.span);
-            old.push((inner, name));
+            old.push((inner.to_vec(), name));
             out.push(path(&[name], None, t.span).token(t.span));
         } else {
             let t = p.bump();
@@ -54,7 +54,7 @@ pub fn before(toks: Ls<Token>, called: Option<Name>, old: &mut Vec<(Ls<Token>, N
             out.push(if is { path(&[result(t.span)], None, t.span).token(t.span) } else { t });
         }
     }
-    keep_all(out)
+    out
 }
 /// Code that looks whether these are so, and stops the program if not.
 fn look(w: &mut Written, all: &[Ask], who: &str) {

@@ -30,6 +30,9 @@ pub struct SimDisk {
     pub ops: u64,
     /// Blocks that a power cut may have broken, until they're written again.
     torn: BTreeSet<u64>,
+    /// Its blocks are encrypted, as in a page that is locked. Then a block that was written in part is damaged as a whole, and reads as
+    /// `crates/vault/src/disk.rs` says.
+    pub sealed: bool,
     pub rng: Rng,
 }
 
@@ -49,6 +52,7 @@ impl SimDisk {
             refused: 0,
             ops: 0,
             torn: BTreeSet::new(),
+            sealed: false,
             rng: Rng::new(seed),
         }
     }
@@ -65,6 +69,20 @@ impl SimDisk {
     /// is left as garbage. Then power comes back.
     pub fn power_cycle(&mut self) {
         let keep = self.rng.below(101); // from "nothing landed" to "everything did"
+        const WHOLE: usize = BLOCK / SECTOR;
+        if self.sealed {
+            // They are always written as whole blocks.
+            for block in std::mem::take(&mut self.cache).chunks(WHOLE) {
+                if self.rng.below(100) < keep {
+                    self.media.extend(block.iter().copied());
+                    continue;
+                }
+                self.torn.insert(block[0].0 / WHOLE as u64);
+                if self.rng.below(4) == 0 {
+                    self.media.extend(block.iter().map(|(s, _)| (*s, [0xa5; SECTOR])));
+                }
+            }
+        }
         for (s, data) in std::mem::take(&mut self.cache) {
             if self.rng.below(100) < keep {
                 self.media.insert(s, data);

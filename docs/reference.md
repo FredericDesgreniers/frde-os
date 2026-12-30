@@ -81,7 +81,6 @@ publishes `main`, and needs the right to push to the website.
   for the page. Only one tab can have it, so the machine runs in that one.
   In front of it is a map of which parts were ever written (`log/src/sparse.frde`), because
   the log looks at its whole disk to start, and each read is slow in a browser.
-  A disk from before the map is a file with another name.
   A disk from before there was history isn't converted here: it's left alone until
   the user starts over.
 - The page starts the worker, which opens the disk, while the program still
@@ -94,6 +93,29 @@ publishes `main`, and needs the right to push to the website.
   The disk gets it once, so who deletes it doesn't
   get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
   model can write there too, and over 4 KiB the whole file shows as any other.
+- **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
+  (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
+  there is a lock, anyone who has the file can use it.
+- **`/lock` puts the key behind a passkey**, and so does the button on "About this demo". The passkey makes a secret, the
+  same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
+  anything, and without it someone can only start over. There is no other way in.
+  - Before anything is locked, the passkey has to give the same secret twice. Then the whole disk is copied to a file with a new key and compared. The start of
+    that file is written last, which makes it count, and then the old one is deleted. Stopped at any moment, the machine is whole in one of
+    the two, and the next start deletes the other. Only if the power goes in the seconds after it's done, that
+    depends on how soon the browser wrote down which files there are.
+  - The browser keeps nothing else about the machine, locked or not: no answers in its cache, and in its history only the name of the page. Only what the machine opens
+    in a tab of its own is there as any other page.
+  - A browser or an SSD may keep pieces of a file that was deleted. The key of the old one is one of them, so what was on the disk before the lock could be read
+    with these. What came after has another key. So a machine that is locked before anything is on it was never readable.
+  - It asks once, until the last tab with the machine closes, or it restarts. The tabs give each other the key, only in memory.
+  - It protects from who gets the files: another account on the computer, a backup, a stolen disk. It doesn't protect from someone who uses
+    the browser while a tab is open, from extensions that may read the page, or from whoever can change the website, because that sends the program that asks for the passkey.
+  - Someone with the files still sees how much was written, and when. If they can also write there, they can delete them, empty a part, put an older copy back, or
+    put another machine in its place, one that doesn't ask for a passkey.
+  - It's for this browser only. The passkey may be on other devices of the person, but the machine isn't.
+  - A lock can't be taken off or get a second passkey yet. Windows of web pages made into Mac apps, and some password managers, can't make the secret. The page then says so, and locks nothing.
+  - `crates/web/tests/lock.mjs` does all of this in Chrome, with a passkey that Chrome plays, and looks for the words in the browser's files.
+    It also makes each step of locking stop, fail and write something wrong, and moves the machine to another tab in the middle of it.
 - Other tabs show the same machine (`tabs.frde`). They start from its state, apply the
   events that follow, and draw that themselves. What you do there goes to the machine as
   a command, and shows once its event comes back. Each tab is a screen of its own: it has its own open view, and
@@ -318,7 +340,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 
 What it doesn't do yet:
 
-- The disk isn't encrypted. Who has it can read everything, also history.
+- The disk isn't encrypted, except in a web page, where `/lock` puts its key behind a passkey. Who has another one can read everything, also history.
 - An agent that reads a hostile page or file can be talked into something, and it
   may do anything, also send your files away. Its instructions tell it not to
   listen, which helps but guarantees nothing.

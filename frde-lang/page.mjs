@@ -12,7 +12,7 @@ const put = s => { const j = new TextEncoder().encode(s); const at = w.inbox(j.l
 let now = 1.8e12, up = 0; const ev = e => w.event(now, put(JSON.stringify(e))); const step = (d = 16) => { now += d; up += d; w.step(now, up) };
 const time = (n, g) => { const t = performance.now(); g(); console.log(n.padEnd(10), (performance.now() - t).toFixed(1)) };
 console.log("load      ", load.toFixed(1));
-time("boot", () => { w.start(put("tab"), -1, 0); w.take(now, 7, 0, 1, 0); step(); });
+time("boot", () => { w.start(put("tab"), -1, 0); w.take(now, 7, 0, 1); step(); });
 time("size", () => { ev({ size: [1280, 800] }); step() });
 time("idle", () => { for (let i = 0; i < 2000; i++) step() });
 const type = s => { for (const c of s) { ev({ key: c }); step() } };

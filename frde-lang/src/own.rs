@@ -572,5 +572,5 @@ impl Own<'_> {
     }
 }
 fn flag(f: Loc, there: bool) -> (Step, Span) {
-    (Step::Set(Place::of(f), Rv::Use(Val::Con(Con::Int(there as i128), Ty::bool()))), Span(0))
+    (Step::Set(Place::of(f), Rv::Use(Val::Con(Con::int(there as i128), Ty::bool()))), Span(0))
 }
