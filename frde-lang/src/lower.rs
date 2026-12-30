@@ -363,9 +363,8 @@ impl Build {
                 let all = Ty::tuple(&args.iter().map(|a| a.0).collect::<Vec<_>>());
                 let l = layout(all);
                 let r = self.room(l);
-                for (i, (t, v)) in args.iter().enumerate() {
-                    self.store_as(r, l.at[0][i] as i32, layout(*t), *v);
-                }
+                let fields: Vec<(u32, La, Vl)> = args.iter().enumerate().map(|(i, (t, v))| (i as u32, layout(*t), *v)).collect();
+                self.make(r, 0, all, 0, &fields);
                 let v = self.load_as(r, 0, l);
                 let tr = match k {
                     Fns::Ref => t_fn(),
@@ -1543,6 +1542,7 @@ impl Build {
                     continue;
                 }
                 Pj::Field(i) => {
+                    said::overlaps(pl.ty);
                     let l = layout(pl.ty);
                     let o = l.at[variant as usize][i as usize];
                     let how = tail(ty);

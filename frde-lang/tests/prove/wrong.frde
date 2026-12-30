@@ -187,3 +187,64 @@ fn main() { let r; { let s = String::from("gone gone gone gone"); r = mk()(&S, &
 #[inline(never)] fn f(n: u32, a: &[u8]) -> u8 { let x = if n > 0 { g(n - 1, a) } else { 0 }; x ^ a[n as usize] }
 #[inline(never)] prove fn g(n: u32, a: &[u8]) -> u8 { if n > 0 { f(n - 1, a) } else { 1 } }
 fn main() { println!("{} {}", first(&[1, 2]), g(9, &[1])); }
+//# field_of_boxed_call stops index out of bounds
+// What is known of a field counts everything that is ever put there. All of these put something there in another way.
+#[inline(never)] fn run<F: Fn(usize, i8) -> u8>(f: F, n: usize) -> u8 { f(n, 3).wrapping_add(f(n, 4)) }
+fn main() {
+    let v: Vec<usize> = (0..3).collect();
+    let t = [1u8, 2, 3, 4];
+    println!("{}", run(Box::new(move |i: usize, k: i8| {
+        println!("{v:?} {k}"); println!("{v:?} {k}"); println!("{v:?} {k}"); println!("{v:?} {k}"); println!("{v:?} {k}"); println!("{v:?} {k}");
+        t[i]
+    }), std::env::args().count() * 200));
+}
+//# field_past_slow stops index out of bounds
+struct S { a: usize }
+#[inline(never)] fn mk(x: usize) -> S { if x <= 1 << 62 { let y = x + 8; if y > 1 << 62 { return S { a: y } } } S { a: 0 } }
+#[inline(never)] fn get(v: &[u8; 4], s: &S) -> u8 { v[s.a & 0xff] }
+fn main() { println!("{}", get(&[1, 2, 3, 4], &mk(std::env::args().count() << 62))); }
+//# field_past_slow_end stops index out of bounds
+struct S { a: usize }
+#[inline(never)] fn mk(x: usize) -> S { if x <= 3 << 61 { let y = x + 8; if y > 3 << 61 { return S { a: y } } } S { a: 0 } }
+#[inline(never)] fn get(v: &[u8; 4], s: &S) -> u8 { v[s.a & 0xff] }
+fn main() { println!("{}", get(&[1, 2, 3, 4], &mk(std::env::args().count() * (3 << 61)))); }
+//# field_from_byte stops index out of bounds
+struct W { a: u8 }
+#[inline(never)] fn mk(x: u8) -> W { unsafe { std::mem::transmute(x) } }
+#[inline(never)] fn get(v: &[u8; 4], s: &W) -> u8 { v[s.a as usize] }
+fn main() { println!("{}", get(&[1, 2, 3, 4], &mk(std::env::args().count() as u8 * 200))); }
+//# field_through_byte stops index out of bounds
+struct W { a: u8 }
+#[inline(never)] fn set(w: &mut W, x: u8) { unsafe { *(w as *mut W as *mut u8) = x } }
+#[inline(never)] fn get(v: &[u8; 4], s: &W) -> u8 { v[s.a as usize] }
+fn main() { let mut w = W { a: 0 }; set(&mut w, std::env::args().count() as u8 * 200); println!("{}", get(&[1, 2, 3, 4], &w)); }
+//# field_behind_address stops index out of bounds
+struct S { a: usize, b: usize }
+#[inline(never)] fn set(s: &mut S, x: usize) { let l: &mut [usize; 2] = unsafe { std::mem::transmute(s) }; *l = [x, x]; }
+#[inline(never)] fn get(v: &[u8; 4], s: &S) -> u8 { v[s.a] ^ v[s.b] }
+fn main() { let mut s = S { a: 0, b: 0 }; set(&mut s, std::env::args().count() * 77); println!("{}", get(&[1, 2, 3, 4], &s)); }
+//# field_behind_two_addresses stops index out of bounds
+struct S { a: usize, b: usize }
+#[inline(never)] fn set(mut s: &mut S, x: usize) { let l = &raw mut s as *mut *mut [usize; 2]; unsafe { **l = [x, x] } }
+#[inline(never)] fn get(v: &[u8; 4], s: &S) -> u8 { v[s.a] ^ v[s.b] }
+fn main() { let mut s = S { a: 0, b: 0 }; set(&mut s, std::env::args().count() * 77); println!("{}", get(&[1, 2, 3, 4], &s)); }
+//# field_in_union stops index out of bounds
+#[derive(Clone, Copy)] struct P { x: usize, y: usize }
+union U { s: P, n: [usize; 2] }
+#[inline(never)] fn mk(u: &mut U, v: usize) { unsafe { u.n = [v, v]; } }
+#[inline(never)] fn get(u: &U, t: &[u8; 4]) -> u8 { t[unsafe { u.s.x ^ u.s.y ^ u.s.x }] }
+fn main() { let mut u = U { n: [0, 0] }; mk(&mut u, std::env::args().count() * 77); println!("{}", get(&u, &[1, 2, 3, 4])); }
+//# field_of_other_order stops index out of bounds
+// Both types have the same fields in them, at other places.
+#[repr(C)] struct P { a: A, b: B }  #[repr(C)] struct Q { b: B, a: A }  struct A { x: usize }  struct B { y: usize }
+#[inline(never)] fn turn(p: &P) -> &Q { unsafe { &*(p as *const P as *const Q) } }
+#[inline(never)] fn get(v: &[u8; 4], q: &Q) -> u8 { v[q.a.x] ^ v[q.b.y & 1] }
+fn main() { let p = P { a: A { x: 0 }, b: B { y: std::env::args().count() * 77 } }; println!("{}", get(&[1, 2, 3, 4], turn(&p))); }
+//# field_of_other_variant stops index out of bounds
+#[repr(C, usize)] enum P { One(usize), Two(usize) }  #[repr(C, usize)] enum Q { Two(usize), One(usize) }
+#[inline(never)] fn turn(p: &P) -> &Q { unsafe { &*(p as *const P as *const Q) } }
+#[inline(never)] fn get(v: &[u8; 4], q: &Q) -> u8 { match q { Q::One(n) => v[*n], Q::Two(n) => v[*n] } }
+fn main() { let n = std::env::args().count(); println!("{} {}", get(&[1, 2, 3, 4], turn(&P::Two(n))), get(&[1, 2, 3, 4], turn(&P::One(n * 77)))); }
+//# counts_only_in_library refused only the standard library can say `count`
+struct L<T> { #[count] n: usize, t: Option<T> }
+fn main() { println!("{}", L { n: 1, t: Some(1) }.n); }

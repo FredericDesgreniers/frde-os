@@ -96,21 +96,41 @@ pub fn open(o: Of) {
         OPEN.lock().unwrap().get_or_insert_default().insert(o.n());
     }
 }
-/// All numbers with a name in a value of this type, not behind addresses.
-fn names(t: Ty, seen: &mut Vec<Ty>, to: &mut Set<u32>) {
-    if seen.contains(&t) {
+/// All numbers with a name in a value of this type, and behind the addresses in it.
+fn names(t: Ty, seen: &mut Set<Ty>, to: &mut Set<u32>) {
+    if !seen.insert(t) {
         return;
     }
-    seen.push(t);
     match *t {
-        Kind::Array(e, _) | Kind::Slice(e) => names(e, seen, to),
+        Kind::Array(e, _) | Kind::Slice(e) | Kind::Ref(_, e) | Kind::Ptr(_, e) => names(e, seen, to),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
-            let l = layout(t);
-            for v in 0..l.at.len() as u32 {
+            for v in 0..layout(t).at.len() as u32 {
                 for (i, f) in fields_of(t, v).into_iter().enumerate() {
                     let o = field(t, v, i as u32, f);
                     if o != Of::NO { drop(to.insert(o.n())) } else { names(f, seen, to) }
                 }
+            }
+        }
+        _ => {}
+    }
+}
+/// What matters of how a type looks: where in it is a number with a name, an address, or something that can look in
+/// more than one way. Types that are the same in this can be taken for each other.
+#[derive(PartialEq, Eq, Hash)]
+enum Look {
+    Number(u32),
+    To(Ty),
+    Whole(Ty),
+}
+fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
+    match *t {
+        Kind::Ref(_, u) | Kind::Ptr(_, u) => drop(to.insert((at, Look::To(u)))),
+        Kind::Array(..) | Kind::Slice(_) => drop(to.insert((at, Look::Whole(t)))),
+        Kind::Adt(a, _) if adt(a).variants.len() > 1 => drop(to.insert((at, Look::Whole(t)))),
+        Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
+            for (i, (f, o)) in layout(t).at.first().into_iter().flat_map(|l| fields_of(t, 0).into_iter().zip(l)).enumerate() {
+                let n = field(t, 0, i as u32, f);
+                if n != Of::NO { drop(to.insert((at + o, Look::Number(n.n())))) } else { looks(f, at + o, to) }
             }
         }
         _ => {}
@@ -124,19 +144,47 @@ fn bytes(t: Ty) -> bool {
         _ => layout(t).size <= 1,
     }
 }
-/// The same memory is looked at as two types from here on. What only one of them has a name for can be anything.
+/// The same memory is looked at as two types from here on.
 pub fn looks_like(a: Ty, b: Ty, at: Span) {
-    if a == b || bytes(b) {
+    // An address of one is one of many too.
+    let one = |mut t: Ty| {
+        while let Kind::Array(e, _) | Kind::Slice(e) = *t {
+            t = e;
+        }
+        t
+    };
+    let (p, q) = (one(a), one(b));
+    if p == q {
+        return;
+    }
+    if bytes(b) {
+        // Nobody can know where in a type its fields are, unless there is only one place.
+        if layout(p).size <= 1 {
+            any(p);
+        }
         return;
     }
     if bytes(a) {
         return is_a(b, at);
     }
-    let (mut p, mut q) = (Set::default(), Set::default());
-    names(a, &mut vec![], &mut p);
-    names(b, &mut vec![], &mut q);
-    if p != q {
-        OPEN.lock().unwrap().get_or_insert_default().extend(p.iter().filter(|x| !q.contains(x)).chain(q.iter().filter(|x| !p.contains(x))));
+    let (mut x, mut y) = (Set::default(), Set::default());
+    looks(p, 0, &mut x);
+    looks(q, 0, &mut y);
+    if x != y || layout(p).size != layout(q).size {
+        becomes(p, q);
+    }
+}
+/// A value of one type is taken for one of the other, with everything behind it.
+pub fn becomes(a: Ty, b: Ty) {
+    if a != b {
+        any(a);
+        any(b);
+    }
+}
+/// The parts of a union lie on top of each other, so what is put in one is read from another.
+pub fn overlaps(t: Ty) {
+    if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) && fields_of(t, 0).into_iter().filter(|f| layout(*f).size > 0).count() > 1 {
+        any(t);
     }
 }
 /// Bytes, or an address that was a number, are taken for this type. Whoever does that knows what is there, and we don't.
@@ -146,10 +194,14 @@ pub fn is_a(t: Ty, at: Span) {
         any(t)
     }
 }
-/// The bytes of this type come from somewhere else.
+/// What is in this type, and behind the addresses in it, comes from somewhere else.
 pub fn any(t: Ty) {
+    static DONE: Mutex<Option<Set<Ty>>> = Mutex::new(None);
+    if !DONE.lock().unwrap().get_or_insert_default().insert(t) {
+        return;
+    }
     let mut p = Set::default();
-    names(t, &mut vec![], &mut p);
+    names(t, &mut Set::default(), &mut p);
     OPEN.lock().unwrap().get_or_insert_default().extend(p);
 }
 /// Something that ran while compiling put this there.
@@ -159,7 +211,7 @@ pub fn ran(o: Of, n: i64, t: T) {
 }
 pub fn always(o: Of) -> Option<Reach> {
     match *ALL.get(o.n() - 1) {
-        Said::Between(lo, hi) => Some(Reach { u: (lo as u64, hi as u64), s: (lo, hi) }),
+        Said::Between(lo, hi) => Some(Reach { u: (lo as u64, hi as u64), s: (lo, hi), slow: false }),
         Said::Field(..) => None,
     }
 }
@@ -169,7 +221,7 @@ pub fn before(o: Of) -> Option<Reach> {
         return None;
     }
     // Memory that nobody has written yet is often zero.
-    let zero = Reach { u: (0, 0), s: (0, 0) };
+    let zero = Reach { u: (0, 0), s: (0, 0), slow: false };
     Some(RAN.lock().unwrap().as_ref().and_then(|l| l.get(&o.n()).copied()).map_or(zero, |s| s.join(zero)))
 }
 pub fn name(o: Of) -> String {

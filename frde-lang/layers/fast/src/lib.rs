@@ -430,7 +430,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                 }
                 Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => m.called(f, &whose, i),
                 Op::Bound(x, y, _) => {
-                    if let Some(n) = f.as_int(y) {
+                    if let Some(n @ 1..) = f.as_int(y) {
                         under.add(x, b, n - 1);
                     }
                     // The same as a test before it.

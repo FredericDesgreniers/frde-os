@@ -5,7 +5,7 @@
 //! steps. After that it goes around again to take back what was too much, which is right however often it's done.
 //!
 //! One thing is taken for granted, and nowhere else: a number of 64 bits that starts small and only ever grows by a few at
-//! a time doesn't come past 2^62. Each time takes the processor a step, and even if it did nothing else, that would take it
+//! a time doesn't come far past 2^62. Each time takes the processor a step, and even if it did nothing else, that would take it
 //! years.
 use crate::*;
 
@@ -14,11 +14,12 @@ use crate::*;
 pub struct Span {
     pub u: (u64, u64),
     pub s: (i64, i64),
+    /// It grew here from at most `START`, and only a little at a time. `s` ends with `SLOW` then.
+    pub slow: bool,
 }
-/// The most of a number that only grows a little at a time. How far it really gets depends on how long the computer
-/// runs, but not to `SLOW_END`. Whoever works out something else with it counts with that one.
-pub const SLOW: u64 = 1 << 62;
-const SLOW_END: u64 = SLOW + SLOW / 2;
+/// Nothing that grows a little at a time comes from `START` to here.
+const SLOW: u64 = START + START / 2;
+const START: u64 = 1 << 62;
 /// How much counts as a little.
 const LITTLE: u64 = 8;
 
@@ -35,16 +36,17 @@ const STEPS: [u64; 7] = [255, 0xffff, 1 << 24, i32::MAX as u64, u32::MAX as u64,
 
 impl Span {
     /// No number at all: nothing gets here, as far as is known.
-    pub const NONE: Span = Span { u: (1, 0), s: (1, 0) };
+    pub const NONE: Span = Span { u: (1, 0), s: (1, 0), slow: false };
+    const SLOWLY: Span = Span { u: (0, SLOW), s: (0, SLOW as i64), slow: true };
     pub fn all(t: T) -> Span {
         let (u, s) = most(t);
-        Span { u: (0, u), s: (-s - 1, s) }
+        Span { u: (0, u), s: (-s - 1, s), slow: false }
     }
     pub fn is_none(&self) -> bool {
         self.u.0 > self.u.1 || self.s.0 > self.s.1
     }
     pub fn one(n: i64, t: T) -> Span {
-        Span { u: (cut(n, t), cut(n, t)), s: (sign(n, t), sign(n, t)) }
+        Span { u: (cut(n, t), cut(n, t)), s: (sign(n, t), sign(n, t)), slow: false }
     }
     /// All between these two, in one of the readings.
     pub fn from(lo: i128, hi: i128, signed: bool, t: T) -> Span {
@@ -77,6 +79,7 @@ impl Span {
         } else if self.s.1 < 0 {
             self.u = (self.u.0.max(wrap(self.s.0)), self.u.1.min(wrap(self.s.1)));
         }
+        self.slow &= self.s.1 == SLOW as i64;
         if self.is_none() { Span::NONE } else { self }
     }
     pub fn join(self, o: Span) -> Span {
@@ -86,10 +89,12 @@ impl Span {
         if o.is_none() {
             return self;
         }
-        Span { u: (self.u.0.min(o.u.0), self.u.1.max(o.u.1)), s: (self.s.0.min(o.s.0), self.s.1.max(o.s.1)) }
+        let s = (self.s.0.min(o.s.0), self.s.1.max(o.s.1));
+        let slow = s.1 == SLOW as i64 && [self, o].iter().all(|x| x.slow || x.s.1 <= START as i64);
+        Span { u: (self.u.0.min(o.u.0), self.u.1.max(o.u.1)), s, slow }
     }
     pub fn meet(self, o: Span, t: T) -> Span {
-        Span { u: (self.u.0.max(o.u.0), self.u.1.min(o.u.1)), s: (self.s.0.max(o.s.0), self.s.1.min(o.s.1)) }.both(t)
+        Span { u: (self.u.0.max(o.u.0), self.u.1.min(o.u.1)), s: (self.s.0.max(o.s.0), self.s.1.min(o.s.1)), slow: self.slow || o.slow }.both(t)
     }
     /// `self` came out of `was` and more. Whatever moved goes on to the next step.
     pub fn grow(self, was: Span, t: T) -> Span {
@@ -106,7 +111,9 @@ impl Span {
             r.u.0 = 0;
         }
         if r.s.1 > was.s.1 {
-            r.s.1 = if r.s.1 < 0 { 0 } else { up(r.s.1 as u64, half as u64) as i64 };
+            let n = up(r.s.1.max(0) as u64, half as u64);
+            r.slow = n == SLOW && (r.slow || r.s.1 <= START as i64);
+            r.s.1 = n as i64;
         }
         if r.s.0 < was.s.0 {
             r.s.0 = if r.s.0 >= 0 { 0 } else { STEPS.into_iter().map(|s| -(s as i64)).find(|s| *s <= r.s.0 && *s > -half).unwrap_or(-half - 1) };
@@ -115,11 +122,7 @@ impl Span {
     }
     /// The two ends in one of the readings, to count with.
     pub fn ends(&self, signed: bool) -> (i128, i128) {
-        let end = |n: u64| if n == SLOW { SLOW_END } else { n };
-        if signed { (self.s.0 as i128, if self.s.1 > 0 { end(self.s.1 as u64) as i128 } else { self.s.1 as i128 }) } else { (self.u.0 as i128, end(self.u.1) as i128) }
-    }
-    fn slow(&self) -> bool {
-        self.u.1 == SLOW
+        if signed { (self.s.0 as i128, self.s.1 as i128) } else { (self.u.0 as i128, self.u.1 as i128) }
     }
     /// The only number that it can be.
     pub fn just(&self) -> Option<i64> {
@@ -275,7 +278,9 @@ impl Go<'_> {
                     let n = if signed { n as i128 } else { cut(n, t) as i128 };
                     let n = if b == Bin::Add { n } else { -n };
                     let (lo, hi) = new.ends(signed);
-                    self.learn(x, Span::from(lo - n, hi - n, signed, t), deep - 1);
+                    // What gets larger here and is slow then was slow before.
+                    let r = if new.slow && new.s.0 >= 0 && n >= 0 { Span { slow: true, ..Span::from(lo - n, hi, signed, t) } } else { Span::from(lo - n, hi - n, signed, t) };
+                    self.learn(x, r, deep - 1);
                 }
             }
             _ => {}
@@ -306,11 +311,13 @@ impl Go<'_> {
             return;
         }
         let signed = matches!(c, Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS);
-        // Slowly growing numbers stay that here: what is less than one doesn't get further than it.
-        let raw = |s: Span| if signed { (s.s.0 as i128, s.s.1 as i128) } else { (s.u.0 as i128, s.u.1 as i128) };
-        let less = |s: Span, by: i128| { let h = raw(s).1; if h == SLOW as i128 { h } else { h - by } };
-        let all = |s: bool| { let a = Span::all(t); if s { (a.s.0 as i128, a.s.1 as i128) } else { (a.u.0 as i128, a.u.1 as i128) } };
-        let (low, high) = all(signed);
+        let (low, high) = Span::all(t).ends(signed);
+        // What is less than something slow is slow too.
+        let less = |s: Span, by: i128| {
+            let h = s.ends(signed).1;
+            if s.slow && h == SLOW as i128 { Span { slow: true, ..Span::from(low, h, signed, t) } } else { Span::from(low, h - by, signed, t) }
+        };
+        let more = |s: Span, by: i128| Span::from(s.ends(signed).0 + by, high, signed, t);
         let (p, q) = match c {
             Cc::Eq => (b, a),
             Cc::Ne => {
@@ -329,10 +336,10 @@ impl Go<'_> {
                 off(y, b, a.just());
                 return;
             }
-            Cc::LtS | Cc::LtU => (Span::from(low, less(b, 1), signed, t), Span::from(raw(a).0 + 1, high, signed, t)),
-            Cc::LeS | Cc::LeU => (Span::from(low, less(b, 0), signed, t), Span::from(raw(a).0, high, signed, t)),
-            Cc::GtS | Cc::GtU => (Span::from(raw(b).0 + 1, high, signed, t), Span::from(low, less(a, 1), signed, t)),
-            Cc::GeS | Cc::GeU => (Span::from(raw(b).0, high, signed, t), Span::from(low, less(a, 0), signed, t)),
+            Cc::LtS | Cc::LtU => (less(b, 1), more(a, 1)),
+            Cc::LeS | Cc::LeU => (less(b, 0), more(a, 0)),
+            Cc::GtS | Cc::GtU => (more(b, 1), less(a, 1)),
+            Cc::GeS | Cc::GeU => (more(b, 0), less(a, 0)),
         };
         self.learn(x, p, 2);
         self.learn(y, q, 2);
@@ -470,21 +477,18 @@ impl Go<'_> {
         }
     }
     /// A number that grows a little stays one that grows slowly, and one that gets smaller does too.
-    fn slowly(&self, b: Bin, p: Span, q: Span, t: T, mut r: Span) -> Span {
+    fn slowly(&self, b: Bin, p: Span, q: Span, t: T, r: Span) -> Span {
         if t != T::I64 || r.is_none() {
             return r;
         }
         let little = |s: Span| s.s.0 >= 0 && s.u.1 <= LITTLE;
+        let slow = |s: Span| s.slow && s.s.0 >= 0;
         let slow = match b {
-            Bin::Add => p.slow() && little(q) || q.slow() && little(p),
-            Bin::Sub => p.slow() && q.s.0 >= 0 && r.s.0 >= 0,
+            Bin::Add => slow(p) && little(q) || slow(q) && little(p),
+            Bin::Sub => slow(p) && q.s.0 >= 0 && r.s.0 >= 0,
             _ => false,
         };
-        if slow {
-            r.u.1 = r.u.1.min(SLOW);
-            r.s.1 = r.s.1.min(SLOW as i64);
-        }
-        r
+        if slow { r.meet(Span::SLOWLY, t) } else { r }
     }
     fn made(&self, op: Op, t: T) -> Span {
         let f = self.f;
@@ -498,7 +502,6 @@ impl Go<'_> {
             return Span::NONE;
         }
         let u = |v: V| self.at(v).ends(false);
-        let raw = |v: V| self.at(v).u.1 as i128;
         let no = |lo: i128, hi: i128| Span::from(lo, hi, false, t);
         let bits = t.size() as i128 * 8;
         match op {
@@ -521,10 +524,10 @@ impl Go<'_> {
                 };
                 let r = one(true).meet(one(false), t);
                 let r = if r.is_none() { Span::all(t) } else { r };
-                let less = b == Bin::Add && p.slow() && f.as_int(y).is_some_and(|n| n < 0) && r.s.0 >= 0;
-                if less && t == T::I64 { r.meet(Span::from(0, SLOW as i128, false, t), t) } else { self.slowly(b, p, q, t, r) }
+                let less = b == Bin::Add && p.slow && p.s.0 >= 0 && f.as_int(y).is_some_and(|n| n < 0) && r.s.0 >= 0;
+                if less { r.meet(Span::SLOWLY, t) } else { self.slowly(b, p, q, t, r) }
             }
-            Op::Bin(Bin::And, x, y) => no(0, raw(x).min(raw(y))),
+            Op::Bin(Bin::And, x, y) => no(0, u(x).1.min(u(y).1)),
             Op::Bin(Bin::Or | Bin::Xor, x, y) => {
                 let top = ((u(x).1 | u(y).1) as u128 + 1).next_power_of_two() as i128 - 1;
                 no(if matches!(op, Op::Bin(Bin::Or, ..)) { u(x).0.max(u(y).0) } else { 0 }, top)
@@ -534,7 +537,7 @@ impl Go<'_> {
                     let n = n as u64 & (bits as u64 - 1);
                     if n == 0 { self.at(x) } else { no(u(x).0 >> n, u(x).1 >> n) }
                 }
-                None => no(0, raw(x)),
+                None => no(0, u(x).1),
             },
             Op::Bin(Bin::ShrS, x, y) => {
                 let s = self.at(x).ends(true);
@@ -564,7 +567,7 @@ impl Go<'_> {
                 }
             },
             Op::Bin(Bin::DivU, x, y) => no(u(x).0 / u(y).1.max(1), u(x).1 / u(y).0.max(1)),
-            Op::Bin(Bin::RemU, x, y) => no(0, raw(x).min((u(y).1 - 1).max(0))),
+            Op::Bin(Bin::RemU, x, y) => no(0, u(x).1.min((u(y).1 - 1).max(0))),
             Op::Bin(Bin::DivS, x, y) => {
                 let (s, d) = (self.at(x).ends(true), self.at(y).ends(true));
                 if d.0 > 0 { Span::from((s.0 / d.0).min(s.0 / d.1), (s.1 / d.0).max(s.1 / d.1), true, t) } else { Span::all(t) }
@@ -574,7 +577,10 @@ impl Go<'_> {
                 let m = (d.0.abs().max(d.1.abs()) - 1).max(0);
                 Span::from(if s.0 < 0 { (-m).max(s.0) } else { 0 }, if s.1 > 0 { m.min(s.1) } else { 0 }, true, t)
             }
-            Op::Bin(Bin::HighU, x, y) if t == T::I64 => no((u(x).0 * u(y).0) >> 64, if u(x).1 < 1 << 63 && u(y).1 < 1 << 63 { (u(x).1 * u(y).1) >> 64 } else { raw(x).min(raw(y)) }),
+            Op::Bin(Bin::HighU, x, y) if t == T::I64 => {
+                let high = |x: i128, y: i128| ((x as u128 * y as u128) >> 64) as i128;
+                no(high(u(x).0, u(y).0), high(u(x).1, u(y).1))
+            }
             Op::Un(Un::Leading, x) => {
                 let zeros = |n: i128| f.t(x).size() as i128 * 8 - (128 - n.leading_zeros() as i128);
                 no(zeros(u(x).1), zeros(u(x).0))
@@ -585,7 +591,7 @@ impl Go<'_> {
                 let s = self.at(x).ends(true);
                 Span::from(-s.1 - 1, -s.0 - 1, true, t)
             }
-            Op::Conv(Conv::Zero, x) => no(u(x).0, raw(x)),
+            Op::Conv(Conv::Zero, x) => no(u(x).0, u(x).1),
             Op::Conv(Conv::Sign, x) => {
                 let s = self.at(x).ends(true);
                 Span::from(s.0, s.1, true, t)
@@ -607,15 +613,19 @@ impl Go<'_> {
                         // The larger or the smaller one of both.
                         let cc = if (a, b) == (x, y) { cc } else { cc.swap() };
                         let signed = matches!(cc, Cc::LtS | Cc::LeS | Cc::GtS | Cc::GeS);
-                        let raw = |s: Span| if signed { (s.s.0 as i128, s.s.1 as i128) } else { (s.u.0 as i128, s.u.1 as i128) };
-                        let (a, b) = (raw(p), raw(q));
+                        let (a, b) = (p.ends(signed), q.ends(signed));
                         let r = match cc {
-                            Cc::LtS | Cc::LeS | Cc::LtU | Cc::LeU => Some((a.0.min(b.0), a.1.min(b.1))),
-                            Cc::GtS | Cc::GeS | Cc::GtU | Cc::GeU => Some((a.0.max(b.0), a.1.max(b.1))),
+                            Cc::LtS | Cc::LeS | Cc::LtU | Cc::LeU => {
+                                let end = a.1.min(b.1);
+                                // The smaller one isn't larger than one that is slow.
+                                let slow = end == SLOW as i128 && (p.slow && a.1 == end || q.slow && b.1 == end);
+                                Some(Span { slow, ..Span::from(a.0.min(b.0), end, signed, t) })
+                            }
+                            Cc::GtS | Cc::GeS | Cc::GtU | Cc::GeU => Some(Span::from(a.0.max(b.0), a.1.max(b.1), signed, t)),
                             _ => None,
                         };
                         if let Some(r) = r {
-                            return p.join(q).meet(Span::from(r.0, r.1, signed, t), t);
+                            return p.join(q).meet(r, t);
                         }
                     }
                 }
