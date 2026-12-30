@@ -5,7 +5,6 @@ use std::{collections::BTreeMap, io::{stdin, stdout, Write}};
 fn main() {
     let (mut questions, mut answers) = (stdin().lock(), stdout().lock());
     let mut all = BTreeMap::new();
-    // Until the test that asks has gone.
     while let Ok(q) = receive(&mut questions) {
         let id = number(&q[1]);
         let answer = match q[0][0] {

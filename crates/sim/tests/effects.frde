@@ -60,7 +60,7 @@ fn asking_about_threads() {
     assert_eq!(carry(&mut i, watch()), said);
     assert_eq!(i.posted.values().copied().collect::<Vec<_>>(), [3]);
     // Nothing was changed by asking, so nobody has to wonder whether it arrived.
-    for services in ["http://missing.test", "http://10.0.0.200"] {
+    for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang"] {
         assert!(matches!(carry_with(&mut i, &mut Carrier::new(services), watch()), EffectResult::Failed(_)), "{services}");
     }
 }

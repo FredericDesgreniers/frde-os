@@ -1,10 +1,6 @@
 crates/app/
-crates/far/
 crates/harness/
 crates/kernel/
-crates/layout/
-crates/map/
-crates/picture/
 crates/shell/
 crates/sim/
 crates/t3/

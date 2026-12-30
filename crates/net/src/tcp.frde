@@ -443,6 +443,20 @@ mod tests {
         assert_eq!(t.error, Some(Error::Reset));
     }
 
+    #[test]
+    fn a_window_that_was_full_says_when_it_has_room_again() {
+        let mut t = connected(1000);
+        t.next_segment(1);
+        let body = [7; 1000];
+        for n in 0..60 {
+            t.on_segment(2, &Segment { body: &body, ..from_them(THEIR_START + 1 + n * 1000, 101, ACK, 1000) });
+            assert!(t.next_segment(2).is_some());
+        }
+        assert!(t.next_segment(2).is_none());
+        assert_eq!(t.receive().len(), 60_000);
+        assert_eq!(t.next_segment(3).map(|s| s.window as usize), Some(RECEIVE));
+    }
+
     fn survives_being_full(answers: bool) -> bool {
         let mut t = connected(0);
         t.send(b"more");

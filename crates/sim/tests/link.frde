@@ -573,6 +573,40 @@ fn nobody_speaks_for_another() {
     assert_eq!(w.state().files.len(), 0, "it can still speak for itself");
 }
 
+#[test]
+fn who_joins_hears_no_event_that_its_state_already_has() {
+    let mut w = two();
+    let rt = w.rt.as_mut().unwrap();
+    w.door.send(usize::MAX);
+    rt.submit(NOW, Actor::User, Command::FileWrite { path: "one".into(), content: "1".into() }).unwrap();
+    w.door.hear(rt, NOW, &say(9, hello("c").as_bytes())).unwrap();
+    w.door.step(rt, NOW, 0).unwrap();
+    let heard = Lines::new(64 << 20).read(&w.door.send(usize::MAX)).into_iter().filter_map(|l| match l {
+        Line::Said(9, note) => fos_json::from_slice::<Note>(&note).ok(),
+        _ => None,
+    });
+    let heard: Vec<Note> = heard.collect();
+    let joins = heard.iter().position(|n| matches!(n, Note::Welcome { .. })).unwrap();
+    let Note::Welcome { state, .. } = &heard[joins] else { unreachable!() };
+    assert!(state.files.contains_key("one"));
+    assert!(heard[joins + 1..].iter().all(|n| !matches!(n, Note::Events { after, .. } if *after < state.events)), "{:?} after {}", &heard[joins + 1..], state.events);
+}
+
+fn said_by(w: &mut World, bytes: &[u8]) -> Vec<Line> {
+    w.door.send(usize::MAX);
+    w.door.hear(w.rt.as_mut().unwrap(), NOW, bytes).unwrap();
+    Lines::new(64 << 20).read(&w.door.send(usize::MAX))
+}
+
+#[test]
+fn who_is_back_ends_the_connection_that_it_lost() {
+    let mut w = two();
+    let (lost, new) = (w.screens["a"].who.unwrap(), 50);
+    assert!(said_by(&mut w, &say(new, hello("a").as_bytes())).contains(&Line::Gone(lost)));
+    assert!(said_by(&mut w, &say(lost, delete("a").as_bytes())).is_empty(), "the old one can still speak");
+}
+
+
 /// What nobody reads can't fill the memory. A crowd can't either.
 #[test]
 fn a_wire_that_nobody_reads() {

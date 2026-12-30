@@ -1678,14 +1678,14 @@ test = "crates/map/tests/tiles.frde a_tile_weighs_what_it_keeps"
 [[rule]]
 rule = "Tiles that are on the screen don't push each other out, or they would be asked for forever"
 file = "crates/map/src/atlas.frde"
-code = "!self.wanted.contains(k)"
+code = "!self.on_the_screen.contains(k)"
 without = "true"
 test = "crates/map/tests/tiles.frde what_is_on_the_screen_does_not_push_itself_out"
 
 [[rule]]
 rule = "Long values in a tile of a map aren't read, because everything in it can share them"
 file = "crates/map/src/tile.frde"
-code = "v.len() <= LONGEST_VALUE"
+code = "v.len() <= LONGEST_VALUE_BYTES"
 without = "true"
 test = "crates/map/tests/tiles.frde what_many_things_share_is_short"
 
@@ -2001,7 +2001,7 @@ test = "crates/picture/tests/files.frde enormous_ones_are_refused"
 [[rule]]
 rule = "No more is kept of a picture than a screen can show"
 file = "crates/picture/src/lib.frde"
-code = "w as i64 * h as i64 > MOST_KEPT"
+code = "w as i64 * h as i64 > MOST_PIXELS_KEPT"
 without = "false"
 test = "crates/sim/tests/worst.frde an_enormous_picture_only_takes_so_much_memory"
 

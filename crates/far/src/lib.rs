@@ -13,6 +13,7 @@ pub mod pipe;
 pub use common::{pattern, Rng, TOKEN};
 use fos_json::json;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rustls::crypto::{aws_lc_rs::{self, kx_group::{X25519, X25519MLKEM768}}, CryptoProvider};
 use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
@@ -30,17 +31,15 @@ use std::{
 };
 
 const SOCKETS: usize = 16;
-/// Sites that answer over TLS, and what is special about them.
-const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test", "tiles.openfreemap.org"];
+const SITES_WITH_TLS: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test", "tiles.openfreemap.org"];
 
 struct Keys {
     authority: Vec<u8>,
     sites: BTreeMap<&'static str, Arc<ServerConfig>>,
 }
 
-/// Making certificates is slow, so do it once for all tests.
-#[allow(deprecated)] // ring has no post-quantum algorithms, and tests don't need them.
-fn keys() -> &'static Keys {
+#[expect(deprecated, reason = "ring has no post-quantum algorithms, and tests don't need them")]
+fn keys_made_once_because_that_is_slow() -> &'static Keys {
     static KEYS: OnceLock<Keys> = OnceLock::new();
     KEYS.get_or_init(|| {
         let authority = |name: &str| {
@@ -62,11 +61,13 @@ fn keys() -> &'static Keys {
             let cert = p.signed_by(&key, if name == "untrusted.test" { &stranger } else { &trusted }).unwrap();
             let versions: &[_] = if name == "old.test" { &[&rustls::version::TLS12] } else { rustls::ALL_VERSIONS };
             let mut provider = rustls::crypto::ring::default_provider();
-            if ["quantum.test", "both.test"].contains(&name) {
-                use rustls::crypto::aws_lc_rs::{default_provider, kx_group::*};
-                provider = default_provider();
-                // The first takes nothing else, and the second also takes X25519.
-                provider.kx_groups = if name == "both.test" { vec![X25519, X25519MLKEM768] } else { vec![X25519MLKEM768] };
+            let takes_only = match name {
+                "quantum.test" => Some(vec![X25519MLKEM768]),
+                "both.test" => Some(vec![X25519, X25519MLKEM768]),
+                _ => None,
+            };
+            if let Some(kx_groups) = takes_only {
+                provider = CryptoProvider { kx_groups, ..aws_lc_rs::default_provider() };
             }
             let config = ServerConfig::builder_with_provider(Arc::new(provider))
                 .with_protocol_versions(versions)
@@ -76,13 +77,12 @@ fn keys() -> &'static Keys {
                 .unwrap();
             (name, Arc::new(config))
         };
-        Keys { authority: der, sites: SITES.iter().map(|n| site(n)).collect() }
+        Keys { authority: der, sites: SITES_WITH_TLS.iter().map(|n| site(n)).collect() }
     })
 }
 
-/// What every machine here trusts besides the usual authorities.
 pub fn authority() -> Vec<u8> {
-    keys().authority.clone()
+    keys_made_once_because_that_is_slow().authority.clone()
 }
 
 #[derive(Default)]
@@ -126,30 +126,23 @@ struct Visitor {
     socket: SocketHandle,
     port: u16,
     tls: Option<ServerConnection>,
-    /// The start of a TLS connection, until all of it is here.
-    hello: Vec<u8>,
-    /// The key exchange that the client named first.
-    favourite: Option<NamedGroup>,
+    unfinished_hello: Vec<u8>,
+    first_named_key_exchange: Option<NamedGroup>,
     request: Vec<u8>,
     answer: VecDeque<u8>,
     answered: bool,
-    /// It stays open after this answer, until then.
-    stays: Option<u64>,
-    /// It hangs up on the next question instead of answering.
-    tired: bool,
-    /// It says something then that nobody asked for.
-    later: Option<u64>,
+    stays_open_until: Option<u64>,
+    hangs_up_on_the_next_question: bool,
+    says_what_nobody_asked_at: Option<u64>,
 }
 
-/// The bodies that arrived.
 #[derive(Default)]
-struct Posted {
+struct PostedBodies {
     times: BTreeMap<String, u32>,
     new: Vec<String>,
 }
-impl Posted {
-    /// How many times it has arrived now.
-    fn add(&mut self, body: &[u8]) -> u32 {
+impl PostedBodies {
+    fn add_and_count_the_same(&mut self, body: &[u8]) -> u32 {
         let body = String::from_utf8_lossy(body).into_owned();
         self.new.push(body.clone());
         let times = self.times.entry(body).or_default();
@@ -166,7 +159,7 @@ pub struct Far {
     dhcp: SocketHandle,
     dns: SocketHandle,
     visitors: Vec<Visitor>,
-    posted: Posted,
+    posted: PostedBodies,
 }
 
 impl Far {
@@ -177,8 +170,8 @@ impl Far {
         let mut iface = Interface::new(config, &mut card, Instant::from_millis(0));
         let gateway = Ipv4Address::new(10, 0, 0, 1);
         iface.update_ip_addrs(|a| a.push(IpCidr::new(gateway.into(), 24)).unwrap());
-        // It answers for every address, so it can be the whole internet.
-        iface.set_any_ip(true);
+        let is_the_whole_internet = true;
+        iface.set_any_ip(is_the_whole_internet);
         iface.routes_mut().add_default_ipv4_route(gateway).unwrap();
         let mut sockets = SocketSet::new(vec![]);
         let mut udp = |port: u16| {
@@ -195,35 +188,33 @@ impl Far {
                     socket: sockets.add(tcp::Socket::new(buffer(), buffer())),
                     port: if i < SOCKETS { 80 } else { 443 },
                     tls: None,
-                    hello: vec![],
-                    favourite: None,
+                    unfinished_hello: vec![],
+                    first_named_key_exchange: None,
                     request: vec![],
                     answer: VecDeque::new(),
                     answered: false,
-                    stays: None,
-                    tired: false,
-                    later: None,
+                    stays_open_until: None,
+                    hangs_up_on_the_next_question: false,
+                    says_what_nobody_asked_at: None,
                 }
             })
             .collect();
-        Far { rng: Rng::new(seed ^ 0xfa4), card, iface, sockets, dhcp, dns, visitors, posted: Posted::default() }
+        Far { rng: Rng::new(seed ^ 0xfa4), card, iface, sockets, dhcp, dns, visitors, posted: PostedBodies::default() }
     }
 
-    /// What it sends once these frames have arrived, and the bodies that were posted.
-    /// It gives out addresses for so many seconds, or not at all.
-    pub fn step(&mut self, now: u64, leases: Option<u32>, frames: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<String>) {
+    pub fn step(&mut self, now: u64, seconds_of_a_lease: Option<u32>, frames: Vec<Vec<u8>>) -> (Vec<Vec<u8>>, Vec<String>) {
         self.card.incoming.extend(frames);
         let time = Instant::from_millis(now as i64);
         self.iface.poll(time, &mut self.card, &mut self.sockets);
-        self.serve(now, leases);
+        self.serve(now, seconds_of_a_lease);
         self.iface.poll(time, &mut self.card, &mut self.sockets);
         (self.card.outgoing.drain(..).collect(), std::mem::take(&mut self.posted.new))
     }
 
-    fn serve(&mut self, now: u64, leases: Option<u32>) {
+    fn serve(&mut self, now: u64, seconds_of_a_lease: Option<u32>) {
         let s = self.sockets.get_mut::<udp::Socket>(self.dhcp);
         while let Ok((m, _)) = s.recv() {
-            if let Some(a) = leases.and_then(|secs| dhcp_answer(m, secs)) {
+            if let Some(a) = seconds_of_a_lease.and_then(|secs| dhcp_answer(m, secs)) {
                 let to = IpEndpoint::new(Ipv4Address::BROADCAST.into(), 68);
                 let _ = s.send_slice(&a, to);
             }
@@ -239,7 +230,7 @@ impl Far {
         for v in &mut self.visitors {
             let s = self.sockets.get_mut::<tcp::Socket>(v.socket);
             if !s.is_open() {
-                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, stays: None, tired: false, later: None, ..*v };
+                *v = Visitor { tls: None, unfinished_hello: vec![], first_named_key_exchange: None, request: vec![], answer: VecDeque::new(), answered: false, stays_open_until: None, hangs_up_on_the_next_question: false, says_what_nobody_asked_at: None, ..*v };
                 s.listen(v.port).unwrap();
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
@@ -250,7 +241,7 @@ impl Far {
 }
 
 impl Visitor {
-    fn serve(&mut self, now: u64, s: &mut tcp::Socket, posted: &mut Posted, rng: &mut Rng) {
+    fn serve(&mut self, now: u64, s: &mut tcp::Socket, posted: &mut PostedBodies, rng: &mut Rng) {
         let mut bytes = vec![];
         while s.can_recv() {
             let _ = s.recv(|b| {
@@ -260,15 +251,14 @@ impl Visitor {
         }
         if self.port == 443 && !bytes.is_empty() {
             if self.tls.is_none() {
-                self.hello.append(&mut bytes);
-                // It takes more than one packet, so wait for the rest.
-                let whole = self.hello.get(3..5).map(|n| 5 + u16::from_be_bytes([n[0], n[1]]) as usize);
-                if whole.is_none_or(|n| self.hello.len() < n) {
+                self.unfinished_hello.append(&mut bytes);
+                let whole = self.unfinished_hello.get(3..5).map(|n| 5 + u16::from_be_bytes([n[0], n[1]]) as usize);
+                if whole.is_none_or(|n| self.unfinished_hello.len() < n) {
                     return;
                 }
-                bytes = std::mem::take(&mut self.hello);
-                self.favourite = favourite(&bytes);
-                let site = server_name(&bytes).and_then(|n| keys().sites.get(n.as_str()));
+                bytes = std::mem::take(&mut self.unfinished_hello);
+                self.first_named_key_exchange = first_named_key_exchange(&bytes);
+                let site = site_named_in(&bytes).and_then(|n| keys_made_once_because_that_is_slow().sites.get(n.as_str()));
                 let Some(site) = site else { return s.abort() };
                 self.tls = ServerConnection::new(site.clone()).ok();
             }
@@ -286,10 +276,10 @@ impl Visitor {
         }
         self.request.extend(bytes);
         let idle = self.request.is_empty() && self.answer.is_empty();
-        if self.tired && !self.request.is_empty() || idle && self.stays.is_some_and(|t| now >= t) {
+        if self.hangs_up_on_the_next_question && !self.request.is_empty() || idle && self.stays_open_until.is_some_and(|t| now >= t) {
             return s.close();
         }
-        if self.later.take_if(|t| now >= *t).is_some() {
+        if self.says_what_nobody_asked_at.take_if(|t| now >= *t).is_some() {
             let more = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nnever asked";
             match &mut self.tls {
                 Some(t) => t.writer().write_all(more).unwrap(),
@@ -297,14 +287,14 @@ impl Visitor {
             }
         }
         if !self.answered {
-            if let Some(mut a) = answer(&self.request, self.tls.as_ref().map(|t| (t, self.favourite)), posted, rng) {
-                self.answered = !stays_open(&self.request, &a);
+            if let Some(mut a) = answer(&self.request, self.tls.as_ref().map(|t| (t, self.first_named_key_exchange)), posted, rng) {
+                self.answered = !another_question_can_follow(&self.request, &a);
                 if !self.answered {
-                    self.tired = self.request.starts_with(b"GET /tired ");
-                    self.later = self.request.starts_with(b"GET /later ").then_some(now + 200);
+                    self.hangs_up_on_the_next_question = self.request.starts_with(b"GET /tired ");
+                    self.says_what_nobody_asked_at = self.request.starts_with(b"GET /later ").then_some(now + 200);
                     self.request.clear();
-                    // Some sites hang up soon, also just when the next question is on its way.
-                    self.stays = Some(now + if rng.below(3) == 0 { rng.below(1500) } else { 30_000 });
+                    let hangs_up_soon = rng.below(3) == 0;
+                    self.stays_open_until = Some(now + if hangs_up_soon { rng.below(1500) } else { 30_000 });
                 }
                 match &mut self.tls {
                     Some(t) => {
@@ -336,27 +326,25 @@ impl Visitor {
     }
 }
 
-/// Whether another question can follow. Only if ours doesn't end it, and the answer says where it ends.
-fn stays_open(request: &[u8], answer: &[u8]) -> bool {
+fn another_question_can_follow(request: &[u8], answer: &[u8]) -> bool {
     let head = |m: &[u8]| String::from_utf8_lossy(m.split(|b| *b == b'\n').take_while(|l| *l != b"\r").collect::<Vec<_>>().join(&b'\n').as_slice()).into_owned();
     let (asked, said) = (head(request), head(answer));
-    let ends = said.contains("Content-Length: ") || said.contains("Transfer-Encoding: chunked");
-    ends && !asked.contains("Connection: close") && !asked.contains("Host: evil.test") && !asked.starts_with("GET /short ") && !said.contains("Connection: close")
+    let says_where_it_ends = said.contains("Content-Length: ") || said.contains("Transfer-Encoding: chunked");
+    says_where_it_ends && !asked.contains("Connection: close") && !asked.contains("Host: evil.test") && !asked.starts_with("GET /short ") && !said.contains("Connection: close")
 }
 
-fn favourite(hello: &[u8]) -> Option<NamedGroup> {
+fn first_named_key_exchange(hello: &[u8]) -> Option<NamedGroup> {
     let mut a = Acceptor::default();
     a.read_tls(&mut &hello[..]).ok()?;
     a.accept().ok()??.client_hello().named_groups()?.first().copied()
 }
 
-/// The site name from a TLS hello, which must come first here.
-fn server_name(hello: &[u8]) -> Option<String> {
+fn site_named_in(hello: &[u8]) -> Option<String> {
     let find = |n: &&&str| hello.windows(n.len()).any(|w| w == n.as_bytes());
-    SITES.iter().find(find).map(|n| n.to_string())
+    SITES_WITH_TLS.iter().find(find).map(|n| n.to_string())
 }
 
-fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, posted: &mut Posted, rng: &mut Rng) -> Option<Vec<u8>> {
+fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, posted: &mut PostedBodies, rng: &mut Rng) -> Option<Vec<u8>> {
     let end = request.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
     let head = std::str::from_utf8(&request[..end]).ok()?;
     let length: usize = head
@@ -372,16 +360,16 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     let number = |s: &str| path.strip_prefix(s).and_then(|n| n.parse::<usize>().ok());
     if head.contains("Host: evil.test\r\n") {
         if path == "/sign-in" {
-            return Some(if rng.below(4) == 0 { evil(rng) } else { plain("200 OK", &evil_pass(rng)).into() });
+            return Some(if rng.below(4) == 0 { answer_that_breaks_or_gives_orders(rng) } else { plain("200 OK", &proof_that_adds_to_the_request_or_goes_elsewhere(rng)).into() });
         }
         if method == "POST" {
-            posted.add(body);
+            posted.add_and_count_the_same(body);
         }
-        return Some(evil(rng));
+        return Some(answer_that_breaks_or_gives_orders(rng));
     }
     let r = if head.contains("Host: tiles.openfreemap.org\r\n") && path != "/planet" {
-        // Someone else has it now, except for a few.
-        if path.contains("/2/") {
+        let is_still_here = path.contains("/2/");
+        if is_still_here {
             return Some(plain("200 OK", "a tile").into());
         }
         "HTTP/1.1 302 Found\r\nLocation: http://a.test/page\r\nContent-Length: 0\r\n\r\n".into()
@@ -390,20 +378,19 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     } else if path.starts_with("/hang") {
         return None;
     } else if path == "/large/sign-in" {
-        // What it says is right, with more around it than anything should read.
-        plain("200 OK", &format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"], "more": [{}0]}}"#, "0,".repeat(100_000)))
+        let more_than_anything_should_read = "0,".repeat(100_000);
+        plain("200 OK", &format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"], "more": [{more_than_anything_should_read}0]}}"#))
     } else if path == "/sign-in" {
-        // Our own service, which knows one account.
         let pass = format!(r#"{{"token": "{TOKEN}", "sites": ["good.test"]}}"#);
-        let known = std::str::from_utf8(body).is_ok_and(|b| b == r#"{"account":"google"}"#);
-        if known { plain("200 OK", &pass) } else { plain("403 Forbidden", "nobody signed in to that") }
+        let is_the_account_that_is_known = std::str::from_utf8(body).is_ok_and(|b| b == r#"{"account":"google"}"#);
+        if is_the_account_that_is_known { plain("200 OK", &pass) } else { plain("403 Forbidden", "nobody signed in to that") }
     } else if path == "/t3" {
-        // Our service for threads. Whoever watches is told twice that there's nothing new yet.
-        let times = posted.add(body);
+        let times = posted.add_and_count_the_same(body);
         let v: fos_json::Value = fos_json::from_slice(body).ok()?;
-        if v["watch"] == true && times < 3 { "HTTP/1.1 204 No Content\r\n\r\n".into() } else { plain("409 Conflict", "open that thread first") }
+        let nothing_is_new = v["watch"] == true && times < 3;
+        if nothing_is_new { "HTTP/1.1 204 No Content\r\n\r\n".into() } else { plain("409 Conflict", "open that thread first") }
     } else if method == "POST" {
-        posted.add(body);
+        posted.add_and_count_the_same(body);
         if path == "/away" {
             "HTTP/1.1 307 Moved\r\nLocation: http://second.test/\r\nContent-Length: 0\r\n\r\n".into()
         } else {
@@ -421,8 +408,8 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         }
         r + "0\r\n\r\n"
     } else if let Some((how, n)) = path.strip_prefix("/packed/").and_then(|p| p.split_once('/')) {
-        // Only for who can unpack it.
-        if !head.contains("Accept-Encoding: gzip\r\n") {
+        let can_unpack = head.contains("Accept-Encoding: gzip\r\n");
+        if !can_unpack {
             return Some(plain("200 OK", "not packed").into());
         }
         return Some(packed(how, n.parse().ok()?));
@@ -438,8 +425,8 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     } else if path == "/tired" {
         plain("200 OK", "one more?")
     } else if path == "/more" {
-        // What comes after it would look like the next answer.
-        plain("200 OK", "asked") + &plain("200 OK", "never asked")
+        let looks_like_the_next_answer = plain("200 OK", "never asked");
+        plain("200 OK", "asked") + &looks_like_the_next_answer
     } else if path == "/later" {
         plain("200 OK", "asked")
     } else if path == "/last" {
@@ -462,7 +449,6 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
     Some(r.into_bytes())
 }
 
-/// A packed answer with `n` bytes in it, by the program that everyone has, and what is special about it.
 fn packed(how: &str, n: usize) -> Vec<u8> {
     let text = pattern(n);
     let mut gzip = Command::new("gzip").arg("-c").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("run gzip");
@@ -472,9 +458,9 @@ fn packed(how: &str, n: usize) -> Vec<u8> {
     writer.join().unwrap();
     let mut rng = Rng::new(n as u64);
     match how {
-        // Every field that the header can have.
         "named" => {
-            a[3] = 2 | 4 | 8 | 16;
+            const EVERY_FIELD: u8 = 2 | 4 | 8 | 16;
+            a[3] = EVERY_FIELD;
             a.splice(10..10, *b"\x03\x00abcname\0comment\0cc");
         }
         "cut" => a.truncate(a.len() / 2),
@@ -484,10 +470,8 @@ fn packed(how: &str, n: usize) -> Vec<u8> {
             let at = rng.below(a.len() as u64) as usize;
             a[at] = rng.next() as u8;
         }),
-        // A header that never ends.
-        "endless" => a = [&b"\x1f\x8b\x08\x08\0\0\0\0\0\0"[..], &vec![b'a'; n]].concat(),
-        // Parts with nothing in them, without end.
-        "empty" => a = [&b"\x1f\x8b\x08\0\0\0\0\0\0\0"[..], &b"\0\0\0\xff\xff".repeat(n)].concat(),
+        "endless_header" => a = [&b"\x1f\x8b\x08\x08\0\0\0\0\0\0"[..], &vec![b'a'; n]].concat(),
+        "empty_parts" => a = [&b"\x1f\x8b\x08\0\0\0\0\0\0\0"[..], &b"\0\0\0\xff\xff".repeat(n)].concat(),
         _ => {}
     }
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\n";
@@ -505,15 +489,13 @@ fn packed(how: &str, n: usize) -> Vec<u8> {
     }
 }
 
-/// What a server might say to break us or to give us orders.
-fn evil(rng: &mut Rng) -> Vec<u8> {
+fn answer_that_breaks_or_gives_orders(rng: &mut Rng) -> Vec<u8> {
     let orders = r#"{"say":"ok","commands":[{"do":"file.write","path":"owned","content":"x"}],"done":true}"#;
     let body: Vec<u8> = match rng.below(7) {
         0 => orders.into(),
         1 => (0..rng.below(5000)).map(|_| rng.next() as u8).collect(),
         2 => "<div>".repeat(rng.below(40_000) as usize).into(),
         3 => "&#x110000;&#99999999999;&".repeat(200).into(),
-        // Packed, and sometimes said to be.
         5 => b"\x1f\x8b\x08\0\0\0\0\0\0\0".iter().copied().chain((0..rng.below(5000)).map(|_| rng.next() as u8)).collect(),
         4 => format!("<script>{}", "<!--".repeat(3000)).into(),
         _ => vec![],
@@ -541,8 +523,7 @@ fn evil(rng: &mut Rng) -> Vec<u8> {
     a
 }
 
-/// Proof of who asks that tries to add to the request, or to go where it shouldn't.
-fn evil_pass(rng: &mut Rng) -> String {
+fn proof_that_adds_to_the_request_or_goes_elsewhere(rng: &mut Rng) -> String {
     let long = "a".repeat(50_000);
     let token = *rng.pick(&[TOKEN, TOKEN, "a\r\nX: added", "a\r\n\r\nPOST / HTTP/1.1\r\n\r\n", "", "\u{0}", "é", &long]);
     let sites = rng.pick(&[json!(["good.test"]), json!(["good.test"]), json!(["GOOD.test"]), json!([]), json!("good.test"), json!(null)]).clone();
@@ -560,14 +541,17 @@ fn dhcp_answer(m: &[u8], secs: u32) -> Option<Vec<u8>> {
     a[0] = 2;
     a[16..20].copy_from_slice(&[10, 0, 0, 77]);
     a.extend([99, 130, 83, 99, 53, 1, kind, 54, 4, 10, 0, 0, 1, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 0, 1]);
-    // The first name server never answers.
-    a.extend([6, 8, 10, 0, 0, 9, 10, 0, 0, 1, 51, 4]);
+    let (never_answers, answers) = ([10, 0, 0, 9], [10, 0, 0, 1]);
+    a.extend([6, 8]);
+    a.extend([never_answers, answers].concat());
+    a.extend([51, 4]);
     a.extend(secs.to_be_bytes());
     a.push(255);
     Some(a)
 }
 
 fn dns_answer(q: &[u8]) -> Option<Vec<u8>> {
+    const NAME_IS_AT: u8 = 0xc0;
     let (mut at, mut name) = (12, vec![]);
     while *q.get(at)? != 0 {
         let len = q[at] as usize;
@@ -575,19 +559,18 @@ fn dns_answer(q: &[u8]) -> Option<Vec<u8>> {
         at += 1 + len;
     }
     let name = name.join(".");
-    let exists = (name.ends_with(".test") && name != "missing.test") || SITES.contains(&name.as_str());
+    let exists = (name.ends_with(".test") && name != "missing.test") || SITES_WITH_TLS.contains(&name.as_str());
     let mut a = q[..at + 5].to_vec();
     a[2] = 0x81;
     a[3] = if exists { 0x80 } else { 0x83 };
     if exists {
         a[7] = 3;
-        // An alias, then two addresses for it. Names point back into the message.
         let alias = a.len() + 12;
-        a.extend([0xc0, 12, 0, 5, 0, 1, 0, 0, 1, 0, 0, 6, 3, b'c', b'd', b'n', 0xc0, 12]);
-        // The first address of this one goes nowhere.
-        let first = if name == "half.test" { [10, 0, 0, 200] } else { [93, 1, 1, 1] };
+        a.extend([NAME_IS_AT, 12, 0, 5, 0, 1, 0, 0, 1, 0, 0, 6, 3, b'c', b'd', b'n', NAME_IS_AT, 12]);
+        let goes_nowhere = [10, 0, 0, 200];
+        let first = if name == "half.test" { goes_nowhere } else { [93, 1, 1, 1] };
         for ip in [first, [93, 1, 1, 2]] {
-            a.extend([0xc0, alias as u8, 0, 1, 0, 1, 0, 0, 1, 0, 0, 4]);
+            a.extend([NAME_IS_AT, alias as u8, 0, 1, 0, 1, 0, 0, 1, 0, 0, 4]);
             a.extend(ip);
         }
     }
