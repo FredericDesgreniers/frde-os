@@ -273,7 +273,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - `xtask` uses some layers too. `os` gives rustc a copy of them in `target/rust`, with names that it knows. So
   a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
-  the compiler makes itself again to the last byte, and runs what goes into the web page once in Node. That takes `node`. rustc
+  the compiler makes itself again to the last byte, and runs what goes into the web page once in Node and in Chrome. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
