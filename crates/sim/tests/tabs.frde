@@ -1,6 +1,6 @@
 //! One machine in many tabs of a browser. The tabs share a disk that only one of
 //! them can have, hear each other's notes, and are closed at the worst moments.
-use fos_harness::{Command, State, Tour};
+use fos_harness::{Command, State};
 use fos_log::Sparse;
 use fos_net::Request;
 use fos_shell::{Outside, Read};
@@ -670,19 +670,27 @@ fn a_forgotten_tab_comes_back() {
 /// refused, or that nobody knows whether it was done.
 #[test]
 fn a_tab_says_what_became_of_it() {
+    let past_the_greeting = || {
+        let mut b = two();
+        b.keys("a", &["Escape"]);
+        b.keys("b", &["Escape"]);
+        b.run(100);
+        b
+    };
     // Who asked shows nowhere else, because nothing is open.
     let refused = |by: &str| {
-        let mut b = two();
+        let mut b = past_the_greeting();
         b.ask(by, "/open nothing");
         b.run(100);
         b
     };
     let lost = |ask: bool| {
-        let mut b = two();
-        b.run(3);
+        let mut b = past_the_greeting();
         if ask {
             b.ask("b", "/write maybe x");
             b.tabs.get_mut("a").unwrap().1.clear();
+        } else {
+            b.keys("b", &["Escape"]);
         }
         b.close("a");
         b.run(100);
