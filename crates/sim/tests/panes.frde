@@ -37,6 +37,8 @@ struct Desk {
     size: (i32, i32),
     px: Vec<u32>,
     fonts: Fonts,
+    /// All is laid out, but not painted.
+    unseen: bool,
 }
 
 impl Desk {
@@ -48,7 +50,7 @@ impl Desk {
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
         let shell = Shell::new(rt.state());
-        let mut d = Desk { rt, shell, now: 1000, size, px: vec![0; (size.0 * size.1) as usize], fonts: Fonts::new() };
+        let mut d = Desk { rt, shell, now: 1000, size, px: vec![0; (size.0 * size.1) as usize], fonts: Fonts::new(), unseen: false };
         d.draw();
         d
     }
@@ -86,7 +88,8 @@ impl Desk {
     }
     fn draw(&mut self) {
         let mut c = Canvas::new(&mut self.px, self.size.0, self.size.1, self.size.0 as usize);
-        self.shell.draw(self.rt.state(), 1000, STATUS, &mut c, &mut self.fonts);
+        let seen = if self.unseen { Rect::default() } else { c.size };
+        c.clipped(seen, |c| self.shell.draw(self.rt.state(), 1000, STATUS, c, &mut self.fonts));
     }
     fn key(&mut self, k: Key) {
         let i = self.shell.key(k, self.rt.state());
@@ -368,8 +371,8 @@ fn far_from_the_machine() {
     assert_eq!(d.open(), Some("B"));
 }
 
-/// Whatever anyone does, the layout holds what has the focus, the screen and the system agree in the
-/// end, and drawing only what changed looks the same as drawing all of it.
+/// Whatever anyone does, the layout holds what has the focus, and the screen and the system agree in the
+/// end. `drawing.frde` is about what that looks like, so nothing is painted here.
 fn random(seeds: std::ops::Range<u64>) {
     // `SEED=n` repeats one.
     let one: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
@@ -379,7 +382,7 @@ fn random(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut d = Desk::new(*rng.pick(&[(1280, 800), (900, 1100), (1500, 600), (390, 700)]));
-        d.fonts = fonts.take().unwrap();
+        (d.fonts, d.unseen) = (fonts.take().unwrap(), true);
         for step in 0..60 {
             let (x, y) = (rng.below(d.size.0 as u64) as i32, rng.below(d.size.1 as u64) as i32);
             let state = d.rt.state().clone();
@@ -440,15 +443,6 @@ fn random(seeds: std::ops::Range<u64>) {
             most = most.max(screen.views().len());
             pulled += (before["sizes"] != d.layout()["sizes"]) as u32;
             turned += (before == d.layout() && open.as_deref() != d.open()) as u32;
-            // What the agent says finds its place in one picture and shows in the next.
-            d.draw();
-            let seen = d.px.clone();
-            d.shell.forget();
-            d.draw();
-            let differs = (0..seen.len()).filter(|i| seen[*i] != d.px[*i]).map(|i| Rect::new(i as i32 % d.size.0, i as i32 / d.size.0, 1, 1));
-            if let Some(r) = differs.reduce(|all, r| all.around(&r)) {
-                panic!("seed {seed}, step {step}: {r:?} differs on {}, {}", d.layout(), d.page());
-            }
         }
         // Let go of everything, and they agree.
         d.shell.finger(None);
@@ -466,19 +460,7 @@ fn random(seeds: std::ops::Range<u64>) {
 }
 #[test]
 fn random_a() {
-    random(0..40);
-}
-#[test]
-fn random_b() {
-    random(40..80);
-}
-#[test]
-fn random_c() {
-    random(80..120);
-}
-#[test]
-fn random_d() {
-    random(120..160);
+    random(0..160);
 }
 
 /// The apps of the system are opened and laid out like any other, by anyone.

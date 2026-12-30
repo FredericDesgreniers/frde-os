@@ -1799,6 +1799,8 @@ impl Shell {
         if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
             if self.wall.1 != (c.size, c.scale()) {
                 self.agent.forget();
+                // What it would fade from has the old size.
+                self.fades = None;
             }
             self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
             self.stale = c.size;
@@ -1882,7 +1884,8 @@ impl Shell {
         }
         let (ringed, pick) = match &self.keys {
             Keys::Own(Own::Agent(touch)) => (None, Some(touch.clone())),
-            Keys::Own(own) => (Some(own.clone()), None),
+            // It can go while it has the focus. Then there is nothing for a ring to be around.
+            Keys::Own(own) if self.has(own) => (Some(own.clone()), None),
             _ => (None, None),
         };
         if self.ringed != ringed {

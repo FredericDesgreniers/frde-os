@@ -6,20 +6,21 @@
 use fos_harness::*;
 use fos_json::{from_value, json, Value};
 use fos_shell::*;
-use fos_sim::{disk::SimDisk, rounds::all_rounds};
+use fos_sim::{disk::SimDisk, model, rounds::all_rounds, Rng};
 use fos_ui::*;
 
 /// A page with all that is drawn in a way of its own: a side, a foot, boxes that scroll, cards, and what turns in each of them.
 /// Wherever it is scrolled to, there is something to press and a field in a box. What there is more of has a number.
 const ALL: &str = r##"
 let state = {n: 3};
+const more = [];
 const spin = () => ({type: "icon", name: "refresh-cw", size: 20, spin: true});
 const go = (i) => ({type: "button", label: "Press " + i, action: () => state.n = (state.n + 1) % 6});
 const box = (k) => ({type: "box", scroll: 900, height: 160, children: [spin(), ...Array.from({length: 12}, (_, i) => ({type: "input", name: "Field " + (12 * k + i)}))]});
 function view() { return {type: "box", follow: "talk", children: [
   {type: "box", side: true, children: [spin(), {type: "input", name: "find"}, ...Array.from({length: 20}, (_, i) => ({type: "box", height: 40, fill: i == state.n ? "accent" : "card"}))]},
   {type: "canvas", width: 200, height: 60, shapes: [{line: [0, 5, 190, 5 + 10 * state.n], color: "red", width: 3}]},
-  go(0), {type: "card", title: "Card " + state.n, children: [{type: "text", text: "Wyj".repeat(1 + state.n)}, spin()]}, box(0), go(21),
+  go(0), ...more, {type: "card", title: "Card " + state.n, children: [{type: "text", text: "Wyj".repeat(1 + state.n)}, spin()]}, box(0), go(21),
   {type: "chart", label: "Chart", points: [1, 5, state.n, 2].map((value) => ({label: "p", value}))}, go(1),
   ...Array.from({length: 8 + 2 * state.n}, (_, i) => i % 2 == 0 ? box(1 + i) : {type: "box", height: 90, fill: "card", children: [{type: "row", children: [go(2 + i), spin()]}]}),
   box(20), spin(), go(20),
@@ -27,13 +28,15 @@ function view() { return {type: "box", follow: "talk", children: [
 ]} }"##;
 const LONG: &str = r##"
 let state = {n: 3};
+const more = [];
 const box = (k) => ({type: "box", scroll: 900, height: 120, children: Array.from({length: 12}, (_, i) => ({type: "input", name: "Field " + (12 * k + i)}))});
 const go = (i) => ({type: "button", label: "Press " + i, action: () => state.n = (state.n + 1) % 6});
-function view() { return [go(0), ...Array.from({length: 9 + state.n}, (_, i) => i % 2 == 0 ? box(i) : {type: "card", title: "Row " + i, children: [{type: "row", children: [go(1 + i), {type: "text", text: i == 1 ? "It is " + state.n : "x"}]}]})] }"##;
+function view() { return [go(0), ...more, ...Array.from({length: 9 + state.n}, (_, i) => i % 2 == 0 ? box(i) : {type: "card", title: "Row " + i, children: [{type: "row", children: [go(1 + i), {type: "text", text: i == 1 ? "It is " + state.n : "x"}]}]})] }"##;
 /// Little, so that one change can't hide behind another. It has a foot far below the rest, and nothing to scroll.
 const SMALL: &str = r##"
 let state = {n: 3};
-function view() { return {type: "box", width: state.n == 4 ? 300 : 0, children: [{type: "button", label: "Press 0", action: () => state.n = (state.n + 1) % 6}, {type: "input", name: "a"},
+const more = [];
+function view() { return {type: "box", width: state.n == 4 ? 300 : 0, children: [{type: "button", label: "Press 0", action: () => state.n = (state.n + 1) % 6}, {type: "input", name: "a"}, ...more,
   ...Array.from({length: state.n % 3}, (_, i) => ({type: "text", text: "Line " + i})), state.n == 5 && {type: "box", width: 90, height: 40, x: 9, fill: "card"},
   {type: "box", foot: true, children: [{type: "text", text: "Foot " + state.n}]}]} }"##;
 
@@ -48,6 +51,8 @@ fn middle(r: Rect) -> (i32, i32) {
 
 struct Eyes {
     page: String,
+    /// What a change is aimed at has to be there. Not in a search, which is only about how it looks.
+    known: bool,
     rt: Runtime<SimDisk>,
     shell: Shell,
     fonts: Fonts,
@@ -61,8 +66,9 @@ struct Eyes {
 }
 
 impl Eyes {
-    /// On this page, when it stands still.
+    /// On this page, when it stands still. With a number after its name, something random is in it.
     fn new(page: &str, size: (i32, i32, i32), fonts: Fonts) -> Eyes {
+        let (page, seed) = page.split_once(' ').map_or((page, None), |(page, n)| (page, n.parse().ok()));
         let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
         let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
@@ -70,8 +76,13 @@ impl Eyes {
         for (name, code) in [("All", ALL), ("Long", LONG), ("Small", SMALL)] {
             // Each has another one that differs a little, to go to.
             for (name, code) in [(name.to_string(), code.to_string()), (format!("{name} too"), code.replace("{n: 3}", "{n: 2}"))] {
-                let done = rt.submit(1000, Actor::User, Command::ViewSave { name, tree: None, code: Some(code), file: None }).unwrap();
+                let mut save = |code: String| rt.submit(1000, Actor::User, Command::ViewSave { name: name.clone(), tree: None, code: Some(code), file: None }).unwrap();
+                let done = save(code.clone());
                 assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+                if let Some(seed) = seed {
+                    // Not all that is random can be on a page. Then it stays as it was.
+                    save(code.replace("const more = [];", &format!("const more = [{}];", model::tree(&mut Rng::new(seed), 0))));
+                }
             }
         }
         // Enough that the conversation can scroll.
@@ -81,9 +92,9 @@ impl Eyes {
         }
         let shell = Shell::new(rt.state());
         let px = vec![0; (size.0 * size.1 * size.2 * size.2) as usize];
-        let mut e = Eyes { page: page.into(), rt, shell, fonts, size, px, status: (true, None, false), change: 0, turned: 0 };
+        let mut e = Eyes { page: page.into(), known: std::env::var("SEARCH").is_err(), rt, shell, fonts, size, px, status: (true, None, false), change: 0, turned: 0 };
         match page {
-            "Panes" => { e.page = "All".into(); e.does(json!({"do": "layout.set", "layout": {"row": ["All", "Long"]}})) }
+            "Panes" | "Stacked" => { e.page = "All".into(); e.does(json!({"do": "layout.set", "layout": {(if page == "Panes" { "row" } else { "column" }): ["All", "Long"]}})) }
             _ => e.does(json!({"do": "view.open", "name": page})),
         }
         e.draw(true);
@@ -113,9 +124,12 @@ impl Eyes {
         let i = self.shell.key(k, self.rt.state());
         self.asks(i);
     }
+    fn shows(&self, words: &str) -> bool {
+        self.shell.read().iter().any(|w| w.text.starts_with(words))
+    }
     /// The conversation is in front of the page and the line at the top.
     fn talks(&self) -> bool {
-        !self.shell.read().iter().any(|w| w.text.starts_with("Use the"))
+        !self.shows("Use the")
     }
     fn splits(&self) -> bool {
         self.rt.state().layout_on(0).is_split()
@@ -126,7 +140,8 @@ impl Eyes {
         let first = all.iter().find(|w| words.iter().any(|its| w.text.starts_with(its)) && !w.rect.is_empty());
         first.map_or_else(|| self.misses(&format!("{words:?}")), |w| w.rect)
     }
-    fn misses(&self, what: &str) -> ! {
+    fn misses(&self, what: &str) -> Rect {
+        if !self.known { return Rect::new(0, 0, self.size.0, self.size.1); }
         panic!("{}: no {what} on the screen, only {:?}", CHANGES[self.change].0, self.shell.read().iter().map(|w| (&w.text, w.rect)).collect::<Vec<_>>())
     }
     /// The middle of one that stays where it is.
@@ -162,7 +177,7 @@ impl Eyes {
             self.shell.glide(50);
             self.draw(false);
         }
-        self.misses(what)
+        middle(self.misses(what))
     }
     /// What a press on that button changes.
     fn pressed(&self) -> (bool, Value) {
@@ -241,13 +256,13 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
     ("a pointer on a button", &[], |e| e.points(Eyes::button)),
     ("a pointer on the line", &[], |e| e.points(|e| if e.talks() { e.round() } else { e.at(&["Use the"]) })),
     ("a pointer on the pill", &[], |e| e.points(|e| e.round())),
-    ("a pointer on an edge", &["All", "Long", "Small", "in conversation"], |e| e.points(|e| if e.splits() && !e.talks() { e.at(&["Edge"]) } else { (3, 200) })),
+    ("a pointer on an edge", &["All", "Long", "Small", "in conversation"], |e| e.points(|e| if e.shows("Edge") { e.at(&["Edge"]) } else { (3, 200) })),
     ("a finger comes down or lets go", &[], |e| { let i = if e.turn() { let at = e.button(); e.shell.down(at.0, at.1, e.rt.state()) } else { e.shell.up(5, 60, e.rt.state()) }; e.asks(i) }),
     ("a press changes the page", &[], |e| {
         let (at, was) = (e.button(), e.pressed());
         let i = e.shell.click(at.0, at.1, e.rt.state());
         e.asks(i);
-        assert!(e.pressed() != was, "the press hit nothing");
+        assert!(!e.known || e.pressed() != was, "the press hit nothing");
     }),
     ("another page", &[], |e| { let to = if e.turn() { format!("{} too", e.page) } else { e.page.clone() }; e.does(json!({"do": "view.open", "name": to})) }),
     ("the agent works or answers", &[], |e| match e.rt.state().turns.is_empty() {
@@ -259,13 +274,23 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
         says(&mut e.rt, json!({"say": "ok", "commands": [{"do": "view.save", "name": "Long", "code": code}], "done": true})) }),
     ("an answer is on its way", &[], |e| e.status.1 = match e.status.1 { None => Some("It begins"), Some("It begins") => Some("It begins, and goes on for more than one line, as answers often do, until it's all there."), _ => None }),
     ("something needs an answer", &[], |e| e.status.2 = !e.status.2),
+    ("nobody knows how something went", &[], |e| match e.rt.state().effects.iter().find(|(_, f)| f.state == EffectState::Unknown).map(|(id, _)| *id) {
+        Some(id) => e.does(json!({"do": "effect.resolve", "id": id, "again": false})),
+        None => {
+            e.does(json!({"do": "message.send", "to": "Sam", "body": "hi"}));
+            for s in e.rt.pump(1000).unwrap() {
+                let model = matches!(s.kind, EffectKind::Model { .. });
+                e.rt.effect_done(1000, s.id, if model { EffectResult::Ok(json!({"say": "ok", "done": true}).to_string()) } else { EffectResult::Unknown }).unwrap();
+            }
+        }
+    }),
     ("nothing is saved", &[], |e| e.status.0 = !e.status.0),
     ("panes", &[], |e| { let l = if e.splits() { json!(e.page) } else { json!({"row": [e.page, if e.page == "Long" { "All" } else { "Long" }]}) }; e.does(json!({"do": "layout.set", "layout": l})) }),
     ("the next pane", &["All", "Long", "Small", "in conversation"], |e| e.key(Key::F(6))),
-    ("an edge is pulled", &["All", "Long", "Small", "in conversation"], |e| if e.splits() && !e.talks() {
+    ("an edge is pulled", &["All", "Long", "Small", "in conversation"], |e| if e.shows("Edge") {
         let (x, y) = e.at(&["Edge"]);
-        let to = if e.turn() { x + 30 } else { x - 30 };
-        for i in [e.shell.down(x, y, e.rt.state()), { e.shell.drag(to, y); None }, e.shell.up(to, y, e.rt.state())] { e.asks(i) }
+        let by = if e.turn() { 30 } else { -30 };
+        for i in [e.shell.down(x, y, e.rt.state()), { e.shell.drag(x + by, y + by); None }, e.shell.up(x + by, y + by, e.rt.state())] { e.asks(i) }
     }),
     ("no motion, or motion", &["Small alone", "Long alone"], |e| { let calm = e.turn(); e.shell.calm(calm) }),
     ("another size", &[], |e| { let (w, h, n) = e.size; let w = if w % 10 == 0 { w - 61 } else { w + 61 }; e.size.0 = w; e.px = vec![0; (w * h * n * n) as usize] }),
@@ -289,7 +314,7 @@ fn alone(n: usize) {
     at_once(&used(FIRST, &[page]), |first| {
         let (first, _, set) = FIRST[*first];
         let mut seen = vec![];
-        tries(page, size, set, |_| {}, &mut |_, px| { seen.push(px.to_vec()); true })?;
+        tries(page, size, set, |_| {}, &mut |_, px| { seen.push(px.to_vec()); true }).map_err(|wrong| format!("{page}, {first}{wrong}"))?;
         for i in used(CHANGES, &[page, first, &format!("{page} alone")]) {
             tries(page, size, set, |e| drop(e.change(i)), &mut |n, px| differs(px, &seen[n])).map_err(|wrong| format!("{page}, {first}: {}{wrong}", CHANGES[i].0))?;
         }
@@ -324,6 +349,9 @@ fn differs(a: &[u32], b: &[u32]) -> bool {
 
 #[test]
 fn every_change_is_tried_alone() {
+    for n in 0..ALONE.len() {
+        assert!(include_str!("drawing.frde").contains(&format!("alone({n}) }}")), "no test tries {:?}", ALONE[n]);
+    }
     for (i, (name, ..)) in CHANGES.iter().enumerate() {
         assert!(ALONE.iter().any(|(page, _)| used(CHANGES, &[page, &format!("{page} alone")]).contains(&i)), "nothing would notice if this did nothing: {name}");
     }
@@ -386,8 +414,18 @@ const ONCE: &[(&str, (i32, i32, i32), &[&str])] = &[
     ("Panes", PANES, &["the focus goes back", "an edge is pulled", "the focus goes back", "an edge is pulled"]),
     // A page that was still coming in.
     ("Long", PHONE, &["another size", "another page", "nothing is saved", "a finger comes down or lets go"]),
+    // The button for panes in the line at the top goes, in a low window where nothing else there changes.
+    ("Panes", (900, 480, 1), &["panes"]),
     // The button to the end stood where the bubble was going, and not where it was drawn.
     ("All", PHONE, &["a keyboard comes or goes", "something needs an answer"]),
+    // Without motion the conversation fades, and the bubble waits for that, but a fade ends when the size changes.
+    ("Small", PHONE, &["the conversation opens or closes", "no motion, or motion", "something needs an answer", "another size", "the conversation opens or closes", "the conversation opens or closes", "another size"]),
+    // The ring of the button for panes, without the button.
+    ("Small", PHONE, &["the focus goes on", "the focus goes on", "the focus goes on", "the focus goes on", "the focus goes on", "nothing is saved", "another size", "panes", "the next pane"]),
+    // The bubble was still growing, and the ring in it already where its button would be.
+    ("Long", PHONE, &["the agent changes cards", "a letter comes or goes", "the focus goes back", "the focus goes back", "something needs an answer"]),
+    // Where the lower of two panes fades out, though the other one has the focus.
+    ("Stacked", STACKED, &["nothing is saved", "a keyboard comes or goes", "something needs an answer"]),
 ];
 #[test]
 fn what_once_went_wrong() {
@@ -401,10 +439,99 @@ fn what_once_went_wrong() {
     }
 }
 
+/// Drawing all of it would do this too, so it has to be looked for: if what has the focus goes, all is as if it never had it.
+#[test]
+fn no_ring_is_around_nothing() {
+    let does = |e: &mut Eyes, name: &str| { e.change(CHANGES.iter().position(|c| c.0 == name).unwrap()); e.draw(true); };
+    // A thing is settled, the window has no room for a button, or none for a second pane.
+    for (page, size, goes) in [("Small", PHONE, "nobody knows how something went"), ("Small", PHONE, "another size"), ("Panes", PANES, "")] {
+        let after = |way: &str, stops: usize| {
+            let mut e = Eyes::new(page, size, Fonts::new());
+            does(&mut e, "nobody knows how something went");
+            for _ in 0..stops { does(&mut e, way); }
+            if goes.is_empty() {
+                e.size = PHONE;
+                e.px = vec![0; (PHONE.0 * PHONE.1) as usize];
+                e.draw(true);
+            } else {
+                does(&mut e, goes);
+            }
+            e
+        };
+        let (never, mut gone) = (after("", 0), 0);
+        for (way, stops) in ["the focus goes on", "the focus goes back"].into_iter().flat_map(|way| (1..8).map(move |n| (way, n))) {
+            let e = after(way, stops);
+            if !e.shell.read().iter().any(|w| w.here) {
+                gone += 1;
+                assert!(!differs(&e.px, &never.px), "{page}, {goes}: a ring is around nothing, after {stops} times {way}");
+            }
+        }
+        assert!(gone > 0, "{page}, {goes}: nothing went that had the focus");
+    }
+}
+
+/// Not a test of what is known, but a search for what isn't: `xtask/search.sh` asks for one part after the other. Half
+/// of them are all rows of three, until each had its turn, and the others longer ones on a page with something random in it. What
+/// it finds is said as short as it can be, for `ONCE`, and then it goes on. Only what panics ends a part before its end.
+#[test]
+fn search() {
+    const PART: usize = 300;
+    let Some(part) = std::env::var("SEARCH").ok().map(|n| n.parse::<usize>().unwrap()) else { return };
+    // Past all of them for the others.
+    let mut from = if part % 2 == 0 { part / 2 * PART } else { usize::MAX };
+    for (page, size) in [("Small", PHONE), ("Long", PHONE), ("All", PHONE), ("Panes", PANES), ("Stacked", STACKED)] {
+        let its = used(CHANGES, &[page]);
+        let (n, all) = (its.len(), its.len().pow(3));
+        if from < all {
+            let found = finds(page, size, (from..all.min(from + PART)).flat_map(|k| [its[k / n / n], its[k / n % n], its[k % n]]).collect());
+            assert!(found == 0, "found {found}");
+            return;
+        }
+        from -= all.next_multiple_of(PART);
+    }
+    let (mut rng, mut found) = (Rng::new(part as u64), 0);
+    for _ in 0..20 {
+        let page = *rng.pick(&["Small", "Long", "All", "Panes", "Stacked"]);
+        let size = (340 + rng.below(900) as i32, 480 + rng.below(400) as i32, 1 + (rng.below(8) == 0) as i32);
+        let its = used(CHANGES, &[page]);
+        found += finds(&format!("{page} {}", rng.below(1 << 30)), size, (0..30).map(|_| *rng.pick(&its)).collect());
+    }
+    assert!(found == 0, "found {found}");
+}
+
+/// How often one of these goes wrong. Each time, it says the fewest that still do, and goes on after that row of three.
+fn finds(page: &str, size: (i32, i32, i32), mut left: Vec<usize>) -> usize {
+    let say = |what: &str, changes: &[usize]| println!("{what} ({page:?}, {size:?}): {:?}", changes.iter().map(|i| CHANGES[*i].0).collect::<Vec<_>>());
+    let mut found = 0;
+    while !left.is_empty() {
+        // If something panics instead, this is where.
+        say("on", &left);
+        let mut step = 0;
+        if row_without(None, page, size, &left, false, &mut |_| step += 1).is_ok() { break; }
+        let mut changes = left[..left.len().min(step + 1)].to_vec();
+        left.drain(..left.len().min(step / 3 * 3 + 3));
+        // Fours keep how long each waits, see `row_without`.
+        let mut many = changes.len().next_power_of_two() / 2;
+        while many > 0 {
+            let mut at = 0;
+            while at < changes.len() {
+                let less = [&changes[..at], &changes[(at + many).min(changes.len())..]].concat();
+                if row(page, size, &less, false).is_err() { changes = less; } else { at += many; }
+            }
+            many /= 2;
+        }
+        say("FOUND", &changes);
+        println!("FOUND {:?}", row(page, size, &changes, false));
+        found += 1;
+    }
+    found
+}
+
 /// The sharp one is small, as it has four times as many pixels.
 const SHARP: (i32, i32, i32) = (390, 420, 2);
 const PHONE: (i32, i32, i32) = (470, 600, 1);
 const PANES: (i32, i32, i32) = (900, 620, 1);
+const STACKED: (i32, i32, i32) = (900, 700, 1);
 /// Where each is tried by itself.
 const ALONE: &[(&str, (i32, i32, i32))] = &[("Small", PHONE), ("Long", PHONE), ("All", PHONE), ("Long", (1280, 460, 1)), ("Panes", PANES)];
 // `./os check` asks for a part of the long tests, and these find most of it.
