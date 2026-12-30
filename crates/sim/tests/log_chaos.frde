@@ -1356,20 +1356,38 @@ fn a_power_cut_while_a_disk_is_set_up_is_never_called_damage() {
     assert!(whole > 100 && blank > 100, "{whole} {blank}");
 }
 
-#[test]
-fn an_old_log_that_was_never_finished_setting_up_is_not_called_damage() {
+fn as_of_generation(gen: u64, mut old_record: Vec<u8>) -> Vec<u8> {
     const GEN: std::ops::Range<usize> = 20..28;
     const CRC: std::ops::Range<usize> = 60..64;
+    old_record[GEN].copy_from_slice(&gen.to_le_bytes());
+    let crc = crc32c(0, &old_record[..CRC.start]);
+    old_record[CRC].copy_from_slice(&crc.to_le_bytes());
+    old_record
+}
+
+#[test]
+fn an_old_log_that_was_never_finished_setting_up_is_not_called_damage() {
     for (gen, says) in [(1u64, OpenError::Blank), (2, OpenError::Corrupt { seq: 1 })] {
         let mut disk = SimDisk::new(BLOCKS, 1);
         let without_its_end = old::write(BLOCKS, &[7; 2 * BLOCK], 1, &[]).into_iter().take(2);
-        for (at, mut block) in without_its_end {
-            block[GEN].copy_from_slice(&gen.to_le_bytes());
-            let crc = crc32c(0, &block[..CRC.start]);
-            block[CRC].copy_from_slice(&crc.to_le_bytes());
-            disk.write(at, &block).unwrap();
+        for (at, block) in without_its_end {
+            disk.write(at, &as_of_generation(gen, block)).unwrap();
         }
         assert_eq!(old::read(&mut disk).err(), Some(says));
+    }
+}
+
+#[test]
+fn an_old_log_that_lost_its_newer_snapshot_is_damaged() {
+    const AREA: u64 = BLOCKS / 4;
+    let generation_of_the_older = 3;
+    let all = old::write(BLOCKS, b"older", 1, &[b"event".to_vec()]);
+    for (gen, says) in [(generation_of_the_older - 1, None), (generation_of_the_older + 1, Some(OpenError::Corrupt { seq: 1 }))] {
+        let mut disk = SimDisk::new(BLOCKS, 1);
+        all.iter().for_each(|(at, block)| disk.write(*at, block).unwrap());
+        let (at, event) = all.last().unwrap().clone();
+        disk.write(at - AREA, &as_of_generation(gen, event)).unwrap();
+        assert_eq!(old::read(&mut disk).err(), says, "generation {gen}");
     }
 }
 
@@ -1477,4 +1495,17 @@ fn clearing_starts_over_when_a_new_record_has_moved_the_unused_space() {
         while !log.wipe_unused(&mut wipe).unwrap() {}
         assert!(!log.device().holds("old data"), "after {steps} steps");
     }
+}
+
+#[test]
+fn events_that_are_only_in_the_snapshot_are_still_live() {
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    log.append(&[b"saved"]).unwrap();
+    let only_in_the_snapshot = log.next_seq();
+    log.checkpoint(b"state", &[b"unsaved".to_vec()]).unwrap();
+    assert_eq!((log.live_from(), log.base()), (only_in_the_snapshot, only_in_the_snapshot + 1));
+    let mut log = Log::open(log.into_device()).map_err(|(e, _)| e).unwrap().log;
+    assert_eq!(log.live_from(), only_in_the_snapshot);
+    log.checkpoint(b"state", &[]).unwrap();
+    assert_eq!(log.live_from(), log.base());
 }

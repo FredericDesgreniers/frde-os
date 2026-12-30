@@ -1939,6 +1939,20 @@ without = "w.seq_after += 0"
 test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
 
 [[rule]]
+rule = "Events that only a snapshot holds are still in the live area, so erasing them waits"
+file = "crates/log/src/lib.frde"
+code = "self.seq_after_snapshot - self.only_in_snapshot.len() as u64"
+without = "self.seq_after_snapshot"
+test = "crates/sim/tests/log_chaos.frde events_that_are_only_in_the_snapshot_are_still_live"
+
+[[rule]]
+rule = "An old disk that lost its newer snapshot is damaged, not older"
+file = "crates/log/src/old.frde"
+code = "proves_its_snapshot_counted(h) && h.gen > gen)"
+without = "proves_its_snapshot_counted(h) && h.gen > gen && false)"
+test = "crates/sim/tests/log_chaos.frde an_old_log_that_lost_its_newer_snapshot_is_damaged"
+
+[[rule]]
 rule = "Losing what arrived during a snapshot is damage, not a torn write"
 file = "crates/log/src/lib.frde"
 code = "snap.header.count > 0 && at.index == 1"
