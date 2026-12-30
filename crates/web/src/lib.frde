@@ -13,7 +13,7 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
+use fos_harness::{Command, EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
 use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
@@ -97,6 +97,8 @@ pub enum Event {
     Connected(bool),
     /// Whether the page could show the website that a person is here.
     Proved(bool),
+    /// What the person did on the page's sheet for approvals.
+    Approvals(Command),
 }
 
 /// The key we know for a browser's name of it.

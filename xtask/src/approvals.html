@@ -1,0 +1,146 @@
+<style>
+  #approvals { box-sizing: border-box; width: min(440px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; border: 1px solid #ffffff1f; border-radius: 16px; padding: 22px; background: #1b1d22; color: #c9ccd1; line-height: 1.45; }
+  #approvals::backdrop { background: #000a; }
+  #approvals h2 { margin: 0 0 8px; font-size: 20px; color: #fff; }
+  #approvals b { display: block; margin: 12px 0; font-size: 19px; line-height: 1.3; font-weight: 600; color: #fff; overflow-wrap: anywhere; }
+  #approvals p { margin: 12px 0; font-size: 14px; color: #9a9ea6; overflow-wrap: anywhere; }
+  #approvals ul { list-style: none; margin: 12px 0; padding: 0; }
+  #approvals li { display: flex; align-items: center; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+  #approvals li + li { margin-top: 8px; }
+  #approvals label { display: block; margin: 12px 0; font-size: 14px; }
+  #approvals input { box-sizing: border-box; width: 100%; margin-top: 6px; padding: 12px; border: 1px solid #ffffff2e; border-radius: 10px; background: #0b0c0e; color: #fff; font: 16px system-ui, sans-serif; }
+  #approvals button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: #ffffff1a; color: #fff; font: inherit; }
+  #approvals button.main { background: #fff; color: #111; font-weight: 600; }
+  #approvals button:disabled { opacity: .5; }
+  #approvals .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  #approvals output { display: block; margin: 12px 0; color: #ff9a8a; }
+  #approvals output:empty, #approvals [hidden] { display: none; }
+</style>
+<!-- Drawn here and not by the machine, because apps draw in its picture and could show a sheet of their own. -->
+<dialog id="approvals" aria-labelledby="approving">
+  <h2 id="approving"></h2>
+  <b></b>
+  <p></p>
+  <ul></ul>
+  <label>Name of this device <input maxlength="30" autocomplete="off" spellcheck="false"></label>
+  <output></output>
+  <div class="row"></div>
+</dialog>
+<script>
+// What the person approves, with a passkey. The machine says what waits, and checks the answer. A
+// function, so that the page's own names stay its own.
+(() => {
+const dialog = document.querySelector("#approvals"), $ = q => dialog.querySelector(q);
+const title = $("h2"), what = $("b"), note = $("p"), list = $("ul"), label = $("label"), name = $("input"), wrong = $("output"), row = $(".row");
+const HERE = location.hostname, browser = navigator.userAgent;
+// The windows of apps that someone made from a web page on a Mac say that they can, and then can't. They don't call themselves Safari.
+const isMacApp = /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
+const can = !isMacApp && isSecureContext && !!window.PublicKeyCredential;
+const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const decode = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+let all;
+
+function button(text, act, main) {
+  const b = document.createElement("button");
+  b.textContent = text;
+  b.className = main ? "main" : "";
+  b.onclick = act;
+  return b;
+}
+/** Tell the machine, which checks it and says on its screen if something is wrong. */
+function tell(command) {
+  all.send({ approvals: command });
+  dialog.close();
+}
+/** Ask for the passkey. Whoever closes the browser's window for that is still here. */
+async function ask(how) {
+  const buttons = dialog.querySelectorAll("button");
+  buttons.forEach(b => b.disabled = true);
+  wrong.textContent = "";
+  try {
+    await how();
+  } catch (e) {
+    console.error(e);
+    wrong.textContent = e.name === "InvalidStateError" ? "This device has a passkey here already." : "That didn't work. Try again.";
+  }
+  buttons.forEach(b => b.disabled = false);
+}
+const add = () => ask(async () => {
+  const options = {
+    rp: { id: HERE, name: "frde_os" }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: `frde_os on ${HERE}`, displayName: `frde_os on ${HERE}` },
+    // Nobody checks this one: the machine only takes the first passkey, and one that is known approves the others.
+    challenge: crypto.getRandomValues(new Uint8Array(32)), pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+    excludeCredentials: all.passkeys.filter(p => p.site === HERE).map(p => ({ type: "public-key", id: decode(p.id) })),
+    authenticatorSelection: { residentKey: "preferred", userVerification: "required" }, timeout: 120000,
+    // Some keys only give a secret later if they're asked now, and the disk will need one (`docs/lock.md`).
+    extensions: { prf: {} },
+  };
+  const made = await navigator.credentials.create({ publicKey: options });
+  tell({ do: "passkey.add", passkey: { id: made.id, key: encode(made.response.getPublicKey()), site: HERE, name: name.value.trim() || "This device" } });
+});
+const approve = (whole, id) => ask(async () => {
+  // What is signed is the text that the question was read from, so nothing else can be approved than what is shown.
+  const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(whole));
+  const allowCredentials = all.passkeys.filter(p => p.site === HERE).map(p => ({ type: "public-key", id: decode(p.id) }));
+  const said = await navigator.credentials.get({ publicKey: { rpId: HERE, challenge, allowCredentials, userVerification: "required", timeout: 120000 } });
+  const { clientDataJSON, authenticatorData, signature } = said.response;
+  tell({ do: "permission.give", id, proof: { passkey: said.id, client: encode(clientDataJSON), auth: encode(authenticatorData), signature: encode(signature) } });
+});
+
+function fill({ head, text = "", about, names = false, buttons, rows = [] }) {
+  title.textContent = head;
+  what.textContent = text;
+  what.hidden = !text;
+  note.textContent = about;
+  label.hidden = !names;
+  wrong.textContent = "";
+  list.replaceChildren(...rows.map(([says, does, act]) => {
+    const li = document.createElement("li"), b = button(does, act);
+    b.setAttribute("aria-label", `${does} ${says}`);
+    li.append(says, b);
+    return li;
+  }));
+  row.replaceChildren(...buttons);
+}
+const elsewhere = () => isMacApp ? "Touch ID only works in the browser."
+  : isSecureContext ? "This browser has no passkeys. Open this machine on your phone or in another browser."
+  : "This page isn't encrypted, so browsers allow no passkeys here. Open this machine at an address with https://.";
+const inBrowser = () => isMacApp ? [button("Open in the browser", () => open(location.href), true)] : [];
+
+function show(whole) {
+  const p = JSON.parse(whole), known = all.passkeys.some(k => k.site === HERE), ready = can && known;
+  fill({
+    head: "Do you allow this?", text: p.text,
+    about: `Asked by ${p.asker}. ${!can ? elsewhere() : known ? "Face ID, Touch ID or a security key confirms that it's you." : "None of your passkeys is for this address. Open the machine where you added one."}`,
+    buttons: [button("Later", () => dialog.close()), button("Refuse", () => tell({ do: "permission.end", id: p.id })), ...inBrowser(), ...(ready ? [button("Approve", () => approve(whole, p.id), true)] : [])],
+  });
+}
+function overview() {
+  const first = !all.passkeys.length;
+  fill({
+    head: "Approvals",
+    about: can ? first ? "Some things should only happen when you say so. You confirm them with Face ID, Touch ID or a security key, which no agent can do for you."
+      : "These can approve requests. Adding or removing one needs an approval too." : elsewhere(),
+    names: can,
+    rows: [
+      ...all.waiting.map(w => [JSON.parse(w).text, "Answer", () => show(w)]),
+      ...all.passkeys.map(p => [p.name, "Remove", () => tell({ do: "passkey.remove", id: p.id })]).slice(all.passkeys.length > 1 ? 0 : all.passkeys.length),
+      ],
+    buttons: [button("Close", () => dialog.close()), ...inBrowser(), ...(can ? [button(first ? "Set up this device" : "Add this device", add, true)] : [])],
+  });
+}
+addEventListener("approvals", e => {
+  all = e.detail;
+  all.waiting = all.waiting.filter(w => JSON.parse(w).until > Date.now());
+  document.activeElement?.blur();
+  name.value = /iPhone/.test(browser) ? "iPhone" : /iPad/.test(browser) ? "iPad" : /Android/.test(browser) ? "Android phone" : /Mac/.test(browser) ? "Mac" : "This device";
+  const about = all.waiting.find(w => JSON.parse(w).id === all.about);
+  if (about) show(about); else overview();
+  if (!dialog.open) dialog.showModal();
+});
+// The page sends every key to the machine, and pastes too. None of that is for it now.
+for (const type of ["keydown", "keyup", "paste", "input", "compositionend"]) addEventListener(type, e => {
+  if (dialog.open) e.stopImmediatePropagation();
+}, true);
+})();
+</script>

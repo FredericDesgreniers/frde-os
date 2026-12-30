@@ -93,10 +93,13 @@ impl What {
 }
 
 impl Permission {
+    /// All of it as one text. The passkey signs the hash of this, so whoever shows the question reads it from here.
+    pub fn whole(&self) -> String {
+        fos_json::to_value(self).to_string()
+    }
     /// What the passkey has to sign, in the letters that it uses.
     pub fn challenge(&self, checks: &Checks) -> String {
-        let said = fos_json::to_value(self).to_string();
-        for_web(&(checks.hash)(said.as_bytes()))
+        for_web(&(checks.hash)(self.whole().as_bytes()))
     }
 }
 

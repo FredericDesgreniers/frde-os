@@ -1,7 +1,6 @@
 # Permissions: a design
 
-**Built so far:** passkeys, questions, and checking the approval of one, all in the core. No page asks for a passkey yet, and
-no place outside is guarded. The owner agreed to the idea on December 29, 2026. What is still to decide is at the end.
+**Built so far:** passkeys, questions, checking the approval of one, and the sheet that asks for it. No place outside is guarded yet. The owner agreed to the idea on December 29, 2026. What is still to decide is at the end.
 
 ## The idea
 
@@ -88,9 +87,9 @@ machine what it did when asked.
 | `vault` | Checking a P-256 signature, and SHA-256. Both come from RustCrypto, which was in the build already. The kernel hands them to the harness |
 | `harness` | In `permits`: the shape of a permission, its words, its limits, and whether an approval is good. The commands and events below, and an effect that waits for permission |
 | `effects` | Gives a token only to a request that the harness let go. Takes the refusal of a service apart |
-| `shell` | The list of permissions, and "Waits for you" above the pill |
+| `shell` | On Home: what waits, with "Answer" and "Refuse", and the way to the passkeys. Still to come: "Waits for you" above the pill |
 | `link` | Carries the question to a screen, and the approval back |
-| the page around the screen | The sheet and the passkey. It's outside the picture that apps draw in |
+| the page around the screen | The sheet and the passkey (`xtask/src/approvals.html`). It's outside the picture that apps draw in. It gets the question as the text whose hash is signed, and reads its words from that |
 
 **Commands**, the same for everyone but the last:
 
@@ -150,7 +149,7 @@ protects against mistakes and against tricks that don't know of that door, and n
 ## In which order
 
 1. The events, the passkeys and the check, with nothing guarded. The simulator plays the enemy: forged, old, changed and repeated approvals. **This is built.**
-2. The sheet on the page, and the list of permissions.
+2. The sheet on the page, and the list of permissions. **The sheet is built**, and the list comes with the first lasting permission.
 3. The first service outside, with a lasting permission.
 4. Sending mail. This also needs a new right from Google, `gmail.send`, which the person gives when they connect the account.
 

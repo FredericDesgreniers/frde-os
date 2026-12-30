@@ -481,8 +481,13 @@ and which event led to it: a press leads to the commands that an app then gives,
 to the answers that these get later. What the agent does has the number of its request instead.
 
 The exception is what only the person can approve, with a passkey: Face ID, Touch ID or a security key. An agent can
-press every button, but it can't sign. So far that is only which passkeys can approve, and no page asks
-for one yet. [Permissions](permissions.md) says what comes next.
+press every button, but it can't sign. So far that is only which passkeys can approve.
+[Permissions](permissions.md) says what comes next, and [the lock](lock.md) what else a passkey could open.
+
+- What waits is on Home, with "Answer" and "Refuse". "Approvals" there lists the passkeys and adds this device. It opens a sheet
+  that belongs to the page around the screen, since an app could draw one that looks the same. What it shows is read from the text that is signed.
+- Browsers only have passkeys on a page with `https://`, or on the computer itself, and a passkey only works at the address it was made at. The machine's
+  own screen, `/screen` and the windows of home-made Mac apps have none. The first two can still refuse, and the last leads to the browser.
 
 - The first passkey counts at once. `passkey.add` only takes it from the person at a screen: not from the agent, an app or any script.
 - Another one, or removing one with `passkey.remove`, is a question that waits until a passkey that is there approves it. The last one can't be removed.

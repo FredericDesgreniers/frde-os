@@ -34,6 +34,8 @@ const SCREEN: &str = include_str!("viewer.html");
 /// Asks for a link to connect a computer, in every page that shows the machine. It's drawn there
 /// because the link is a key, which the machine never sees.
 const PAIRING: &str = include_str!("pairing.html");
+/// Asks the person for their passkey. Only next to the page that draws the machine by itself, since pictures of its screen can't ask for it.
+const APPROVALS: &str = include_str!("approvals.html");
 const PORT: u16 = 8008;
 /// Frames on their way at once, and bytes. Distant browsers need several frames
 /// to stay smooth, while more bytes would only add delay on a slow connection.
@@ -141,6 +143,10 @@ fn with_pairing(page: &str) -> String {
     page.replace("</html>", &format!("{PAIRING}</html>"))
 }
 
+fn with_approvals(page: &str) -> String {
+    page.replace("</html>", &format!("{APPROVALS}</html>"))
+}
+
 impl Viewer {
     fn serve(&self, s: TcpStream, from: IpAddr) {
         let _ = s.set_nodelay(true);
@@ -151,7 +157,7 @@ impl Viewer {
         };
         let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
         match (rest, &r.websocket) {
-            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_pairing(&self.page.html).as_bytes()),
+            ("/", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_approvals(&with_pairing(&self.page.html)).as_bytes()),
             ("/worker.js", _) => web::answer(&s, "200 OK", "text/javascript", self.page.worker.as_bytes()),
             // Its address changes with it, so browsers can keep it.
             ("/os.bin", _) => web::answer_with(&s, "200 OK", "application/wasm", "Content-Encoding: gzip\r\nCache-Control: private, max-age=31536000, immutable", &self.page.program),
