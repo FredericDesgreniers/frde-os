@@ -260,7 +260,7 @@ mod tests {
         #[test] fn same_b() { assert!(a::b::same(9) < 9); }
         #[test] fn doubled() { let mut l = [1, 2]; a::doubled(&mut l); assert!(l[0] > 0); }
         #[test] fn halved() { let mut l = [8, 2]; a::halved(&mut l); assert!(l[0] > 0); }
-        #[test] fn checked() { assert!(a::checked(&[1, 2], 1) > 0); }
+        #[test] fn checked() { assert!(a::checked(&[1; 100], std::env::args().count()) > 0); }
         #[test] fn who() { assert!(a::who() > 0); }
         #[test] fn broken() { assert!(a::first() == 0); }
         #[test] #[should_panic] fn panics() { a::checked(&[1], 1); }";
