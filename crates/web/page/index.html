@@ -33,6 +33,7 @@ try {
   #sky { position: absolute; top: 0; left: 50%; height: 100%; min-width: 100%; transform: translateX(-50%); }
   #front { position: absolute; inset: 0; display: grid; grid-template-rows: 1fr auto 1fr; justify-items: center; gap: 28px; padding: 16px; text-align: center; font-size: 15px; }
   #off[hidden] #front { opacity: 0; transform: scale(0.96); transition: opacity 0.25s ease-in 0.2s, transform 0.25s ease-in 0.2s; }
+  #off.greets[hidden] #front { opacity: 1; transform: none; transition: none; }
   #mark { grid-row: 2; width: 80px; height: 80px; }
   #below { grid-row: 3; display: grid; align-content: start; justify-items: center; gap: 16px; }
   #below p { margin: 0; max-width: 26rem; text-wrap: balance; }
@@ -84,7 +85,7 @@ try {
       <div id="below"><div id="wait"></div><p role="status">Starting…</p><button hidden>Unlock</button><button hidden>Turn on</button><button hidden>Start over</button></div>
     </div>
   </div>
-  <input id="typed" aria-label="Ask for anything" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
+  <input id="typed" aria-label="Type what you need" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
   <!-- What the picture shows, for who can't see it. -->
   <div id="words"></div>
   <p id="here" class="heard" aria-live="polite"></p>
@@ -233,6 +234,9 @@ function uncover() {
 }
 const MISSING = "This browser couldn't load the machine. Try again, or use a newer browser.";
 
+const HAS_PASSKEYS = isSecureContext && !!window.PublicKeyCredential;
+const mayLock = HAS_PASSKEYS ? Promise.resolve(PublicKeyCredential.getClientCapabilities?.()).then((can) => can?.["extension:prf"] !== false, () => true) : Promise.resolve(false);
+
 /** Whether the graphics processor turned out to be of no use here, so the worker shouldn't try it again. */
 let plain = false;
 
@@ -273,7 +277,7 @@ async function start(why = "") {
       opens.hidden = over.hidden = true;
       say("Starting…", true);
       uncover();
-    } else if (data.lock !== undefined) askLock(data.lock);
+    } else if (data.lock !== undefined) data.inPlace ? lockInPlace(data.lock) : askLock(data.lock);
     else if (data.lockUp) lockedUp(data.lockUp);
     else if (data.trouble !== undefined) {
       trouble = data.trouble;
@@ -285,7 +289,10 @@ async function start(why = "") {
       placeField();
       reach();
     }
-    else if (data.disk !== undefined) disk = data.disk;
+    else if (data.disk !== undefined) {
+      disk = data.disk;
+      off.classList.toggle("greets", data.greets);
+    }
     else if (data.theme) wear(data.theme);
     else if (data.maps) maps = data.maps;
     else if (data.words) describe(data.words);
@@ -314,13 +321,13 @@ async function start(why = "") {
   // A page that is loaded again goes on with the screen it had.
   const link = LINKED && new URL(`link?v=${BUILD}`, location.href).href.replace(/^http/, "ws");
   worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, plain, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
-  let compiled;
+  let compiled, canLock;
   try {
-    compiled = await code;
+    [compiled, canLock] = await Promise.all([code, mayLock]);
   } catch {
     return stop(MISSING, false);
   }
-  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden } });
+  mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden, canLock } });
 }
 
 function crashed() {
@@ -454,25 +461,32 @@ function step(head, text, label, act) {
 }
 function askLock(has) {
   attempt = undefined;
+  inPlace = false;
   if (has) step("This machine is locked", "Its disk can only be read with your passkey. The next time you open this page, it asks for that.");
-  else if (!isSecureContext || !window.PublicKeyCredential) step("Lock this machine", "This browser has no passkeys, so it can't lock the machine.");
+  else if (!HAS_PASSKEYS) step("Lock this machine", "This browser has no passkeys, so it can't lock the machine.");
   else step("Lock this machine", "After this it only opens with your passkey: Face ID, Touch ID or a security key. Its disk is encrypted already, but until now the key lies beside it. Without the passkey nobody can open it, and we can't either. All you can do then is start over.", "Make a passkey", make);
   if (!lock.open) lock.showModal();
 }
-async function make() {
-  go.disabled = true;
-  const salt = some(32), HERE = location.hostname, name = `frde_os on ${HERE}`;
-  const got = await ask((signal) => navigator.credentials.create({ signal, publicKey: {
+function newPasskey(salt) {
+  const HERE = location.hostname, name = `frde_os on ${HERE}`;
+  return ask((signal) => navigator.credentials.create({ signal, publicKey: {
     rp: { id: HERE, name: "frde_os" }, user: { id: some(16), name, displayName: name }, challenge: some(32),
     pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
     authenticatorSelection: { residentKey: "preferred", userVerification: "required" }, extensions: { prf: { eval: { first: salt } } },
   } }));
+}
+function madeBy(found, salt) {
+  const prf = found.getClientExtensionResults().prf;
+  if (prf?.enabled || prf?.results?.first) return { id: new Uint8Array(found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
+}
+async function make() {
+  go.disabled = true;
+  const salt = some(32), got = await newPasskey(salt);
   if (!got) return;
   go.disabled = false;
   if (got.failed) return wrong.textContent = "That didn't work. Try again.";
-  const prf = got.found.getClientExtensionResults().prf;
-  if (!prf?.enabled && !prf?.results?.first) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
-  const made = { id: new Uint8Array(got.found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
+  const made = madeBy(got.found, salt);
+  if (!made) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
   step("Now use it once", "Your passkey is made. Before anything is locked, use it to show that it opens the lock.", "Use it and lock", () => use(made));
 }
 /** Some browsers had passkeys that made another secret the next time. So it has to make the same one twice, and before anything is encrypted. */
@@ -486,15 +500,42 @@ async function use(made) {
   if (!same(made.first, got.found)) return wrong.textContent = "This passkey isn't the same each time, so it could lock you out. Nothing was locked. Try another one.";
   about.textContent = "Locking…";
   close.disabled = true;
+  lockWith(made, got.found);
+}
+function lockWith(made, secret) {
   attempt = crypto.randomUUID();
-  worker?.postMessage({ lock: { n: attempt, id: [...made.id], salt: made.salt, secret: got.found } });
+  worker?.postMessage({ lock: { n: attempt, id: [...made.id], salt: made.salt, secret } });
   // The tab with the machine can be gone.
   late = setTimeout(lockedUp, 30_000, { n: attempt, slow: true });
+}
+let inPlace = false, ours;
+async function lockInPlace(has) {
+  const shows = (locking) => send({ locking });
+  if (has) return shows("done");
+  shows("asks_for_passkey");
+  if (!ours) {
+    const salt = some(32), got = await newPasskey(salt);
+    if (!got?.found) return shows("failed");
+    ours = madeBy(got.found, salt);
+    if (!ours) return shows("needs_another_passkey");
+  }
+  if (!ours.first) {
+    shows("asks_again");
+    const got = await ask((signal) => secretOf(ours, signal));
+    if (!got?.found) return shows("failed");
+    ours.first = got.found;
+  }
+  inPlace = true;
+  lockWith(ours, ours.first);
 }
 let late, attempt;
 function lockedUp({ n, done = false, already = false, unsure = false, slow = false }) {
   if (n !== attempt) return;
   clearTimeout(late);
+  if (inPlace) {
+    inPlace = false;
+    return send({ locking: done || already ? "done" : unsure || slow ? "unsure" : "failed" });
+  }
   if (!lock.open) return;
   if (done) step("This machine is locked", "The next time you open this page, it asks for your passkey. Don't delete that, because nothing else opens the machine.");
   else if (already) step("It was locked already", "Another tab did that with another passkey, and only that one opens the machine. The one that you made here opens nothing, so you can remove it.");

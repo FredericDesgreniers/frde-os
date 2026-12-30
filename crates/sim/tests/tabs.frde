@@ -1,6 +1,6 @@
 //! One machine in many tabs of a browser. The tabs share a disk that only one of
 //! them can have, hear each other's notes, and are closed at the worst moments.
-use fos_harness::{Command, Disk as Kept, State, Tour};
+use fos_harness::{Command, Disk as Kept, State};
 use fos_log::Sparse;
 use fos_net::Request;
 use fos_shell::{Outside, Read};
@@ -670,19 +670,27 @@ fn a_forgotten_tab_comes_back() {
 /// refused, or that nobody knows whether it was done.
 #[test]
 fn a_tab_says_what_became_of_it() {
+    let past_the_greeting = || {
+        let mut b = two();
+        b.keys("a", &["Escape"]);
+        b.keys("b", &["Escape"]);
+        b.run(100);
+        b
+    };
     // Who asked shows nowhere else, because nothing is open.
     let refused = |by: &str| {
-        let mut b = two();
+        let mut b = past_the_greeting();
         b.ask(by, "/open nothing");
         b.run(100);
         b
     };
     let lost = |ask: bool| {
-        let mut b = two();
-        b.run(3);
+        let mut b = past_the_greeting();
         if ask {
             b.ask("b", "/write maybe x");
             b.tabs.get_mut("a").unwrap().1.clear();
+        } else {
+            b.keys("b", &["Escape"]);
         }
         b.close("a");
         b.run(100);
@@ -1016,39 +1024,6 @@ fn every_tab_says_whether_it_connected() {
     };
     let [no, unproven, proven] = [(false, false), (false, true), (true, true)].map(|(p, s)| shows(p, s));
     assert!(no == unproven && no != proven);
-}
-
-/// The tour ends once, however long the machine takes to hear it, and again the next time.
-#[test]
-fn the_tour_ends_once() {
-    let mut b = two();
-    for _ in 0..2 {
-        b.command("b", fos_json::json!({"do": "tour", "on": true}));
-        for what in ["Make a grocery list I can tick off, with milk, eggs and bread", "", "Add what's missing for pancakes", "Take that back"] {
-            if what.is_empty() {
-                b.keys("b", &["Tab", "Enter", "BackTab", "Agent"]);
-            } else {
-                what.chars().for_each(|c| b.event("b", Event::Key(c.into())));
-                b.keys("b", &["Enter"]);
-            }
-            b.run(20);
-        }
-        assert_eq!(b.state("b").tour, Some(Tour::Look));
-        b.said.clear();
-        b.keys("b", &["Agent"]);
-        for _ in 0..5 {
-            b.up += 16;
-            b.step("b");
-        }
-        assert_eq!(b.said.iter().filter(|n| n.contains("\"tour\"") && n.starts_with("{\"do\"")).count(), 1);
-        // The machine stops before it hears that, so it's said again.
-        b.tabs.get_mut("a").unwrap().1.clear();
-        b.move_to("a");
-        b.run(20);
-        assert_eq!(b.state("b").tour, None);
-        b.keys("b", &["Agent"]);
-        b.command("b", fos_json::json!({"do": "view.delete", "name": "Groceries"}));
-    }
 }
 
 /// However much another tab asks for at once, it gets little.

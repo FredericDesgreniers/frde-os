@@ -203,6 +203,9 @@ impl Shell {
             return if self.agent.is_open() || self.agent.covers(x, y) { None } else { self.aim_on_page(x, y) };
         }
         if self.agent.is_open() || self.agent.covers(x, y) {
+            if self.agent.line_at(x, y).is_some() {
+                return None;
+            }
             let Some((rect, touch)) = self.agent.button_at(x, y) else {
                 let (rect, touch) = self.agent.bubble(x, y)?;
                 return Some((Aim::Agent(touch), lit(On::Agent, rect, 20)));
@@ -289,7 +292,7 @@ impl Shell {
     /// It came up again. Elsewhere, nothing happens, because someone thought better of it.
     pub fn up(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.let_go();
-        if self.drops_edge() {
+        if self.drops_edge() || self.drops_line() {
             return None;
         }
         // A map that wasn't pulled along was pressed.
@@ -329,6 +332,7 @@ impl Shell {
     pub fn finger(&mut self, at: Option<(i32, i32)>) {
         self.let_go();
         self.drops_edge();
+        self.drops_line();
         if let Some((x, y)) = at.filter(|(x, y)| !self.takes_edge(*x, *y)) {
             self.turn_here(x, y);
         }
@@ -339,7 +343,8 @@ impl Shell {
             (self.hand.fling, self.hand.scrolls) = (None, [None; 2]);
             self.hand.began = at.map(|(x, y)| self.under(x, y));
             self.agent.let_go();
-            self.hand.swipe = at.and_then(|(x, y)| match self.agent.is_open() {
+            let line = at.is_some_and(|(x, y)| self.takes_line(x, y));
+            self.hand.swipe = at.filter(|_| !line).and_then(|(x, y)| match self.agent.is_open() {
                 // On words that still scrolled, it only stops them.
                 true => (self.agent.closes(x, y) && !self.hand.caught).then_some(Away::Talk),
                 false => self.agent.bubble(x, y).and_then(|_| self.told()).map(Away::Said),
@@ -522,6 +527,10 @@ impl Shell {
     /// Move what is here by this much. What can't go that way when a movement begins leaves it to what is around it.
     pub(crate) fn scrolls(&mut self, x: i32, y: i32, (dx, dy): (i32, i32), how: How) {
         self.hand.pushed = true;
+        if let Some(at) = self.pulls.filter(|_| how == How::AtOnce) {
+            self.pulls_line(at.saturating_sub(dx));
+            return;
+        }
         // What is scrolled goes up when the finger goes down.
         if how == How::AtOnce && self.swipes(dy.saturating_neg()) {
             return;

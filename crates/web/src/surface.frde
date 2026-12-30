@@ -251,6 +251,7 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.zoom(x, y, by);
             }
+            Event::Locking(l) => self.shell.locking(l),
             Event::CanConnect => self.can_connect = true,
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
             Event::Graphics => {

@@ -258,7 +258,7 @@ impl World {
                                 s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Booted });
                                 // Never one without the other.
                                 if new {
-                                    s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Tour { on: true } });
+                                    s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::Tour { on: true, lock: false } });
                                 }
                                 // Nor without what this build offers instead of what is there. It's only said once.
                                 for (name, v) in &got.views {

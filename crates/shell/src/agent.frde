@@ -1,12 +1,12 @@
 //! The agent's own layer, always on top: the pill you talk to, what it just
 //! said, and the conversation that the pill grows into. Only this is glass.
-use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
+use crate::{ease::Ease, hand::{Glow, On}, history::{History, KNOB}, words::Role, Page};
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, HISTORY, THE_SYSTEM};
 use fos_ui::{breaks, span, stops, wrap, wrap_well, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
 
-const PILL: i32 = 54;
+pub const PILL: i32 = 54;
 const PILL_W: i32 = 440;
 const OPEN_W: i32 = 640;
 pub const BOTTOM: i32 = 20;
@@ -44,6 +44,9 @@ pub struct Agent {
     pub opened: Ease,
     w: Ease,
     h: Ease,
+    lift: Ease,
+    is_away: bool,
+    wants: i32,
     pub scroll: Ease,
     /// How far it's pulled past an end, and how far it can scroll.
     pub pull: Ease,
@@ -150,6 +153,7 @@ struct Bubble {
     /// Where its words begin, how well they can be seen, and which button has the focus.
     from: (i32, i32),
     shown: u32,
+    knob: i32,
     pick: Option<Rect>,
     lit: Vec<Glow>,
 }
@@ -178,11 +182,8 @@ impl Words {
 pub enum Offer {
     /// Put this in the prompt.
     Try(String),
-    EndTour,
-    /// Of a demo: go on to the tour, open an address, and read more.
-    Start,
-    Link(&'static str, &'static str),
-    About,
+    Line,
+    Home,
     /// Let it read a Google account, or go on without.
     Connect,
     NotNow,
@@ -192,17 +193,15 @@ impl Offer {
     fn label(&self) -> &str {
         match self {
             Offer::Try(text) => text,
-            Offer::EndTour => "Skip the tour",
-            Offer::Start => "Start",
-            Offer::Link(label, _) => label,
-            Offer::About => "About this demo",
+            Offer::Line => "Take it back",
+            Offer::Home => "Go to Home",
             Offer::Connect => "Connect Google",
             Offer::NotNow => "Not now",
         }
     }
     /// The one that leads on stands out.
     fn stands_out(&self) -> bool {
-        matches!(self, Offer::Try(_) | Offer::Start | Offer::Connect)
+        matches!(self, Offer::Try(_) | Offer::Line | Offer::Home | Offer::Connect)
     }
 }
 
@@ -333,6 +332,8 @@ pub struct Talk<'a> {
     pub hint: Option<(String, Vec<Offer>)>,
     /// That is a question, and work waits for the answer.
     pub asks: bool,
+    pub line: Option<&'a History>,
+    pub raised: Option<i32>,
 }
 
 impl Agent {
@@ -342,6 +343,9 @@ impl Agent {
             opened: Ease::default(),
             w: Ease::rest(PILL_W),
             h: Ease::rest(PILL),
+            lift: Ease::default(),
+            is_away: false,
+            wants: PILL,
             scroll: Ease::default(),
             pull: Ease::default(),
             most: 0,
@@ -391,6 +395,16 @@ impl Agent {
             told_w: 0,
             above: Above::default(),
         }
+    }
+
+    pub fn wants(&self) -> i32 {
+        self.wants
+    }
+
+    pub fn line_at(&self, x: i32, y: i32) -> Option<Rect> {
+        let on = |r: &Rect| crate::large(*r).contains(x, y);
+        let shown = self.offers.iter().filter(|_| self.bubble.target() > 0 && !self.open);
+        shown.filter(|(r, o)| *o == Offer::Line && on(r)).map(|(r, _)| track(*r)).next()
     }
 
     pub fn is_open(&self) -> bool {
@@ -520,6 +534,9 @@ impl Agent {
         // A finger that has hold of the conversation decides how high it is.
         if !(self.held && self.open) {
             moved |= go(&mut self.h, PACE) | go(&mut self.opened, PACE);
+        }
+        if self.lift.get() != self.lift.target() {
+            moved |= go(&mut self.lift, PACE);
         }
         moved |= self.bubble.spring(ms, FADE) | self.swap.step(ms, SWAP_MS);
         moved |= self.orbit.spring(ms, ORBIT_MS) | self.sends.spring(ms, PACE);
@@ -674,7 +691,7 @@ impl Agent {
 
     /// Whether what the bubble says stays until someone does something about it.
     pub fn stays(&self) -> bool {
-        self.bubble.target() > 0 && !self.open && (self.said_ms == u64::MAX || !self.words.hint.is_empty())
+        self.bubble.target() > 0 && !self.open && self.lift.target() == 0 && (self.said_ms == u64::MAX || !self.words.hint.is_empty())
     }
 
     /// How far above what it stands on the bubble ends once it's there.
@@ -745,6 +762,19 @@ impl Agent {
         }
     }
 
+    pub fn is_away(&self) -> bool {
+        self.is_away
+    }
+
+    pub fn goes_away(&mut self, away: bool, c: &mut Canvas) -> bool {
+        if away && !self.is_away {
+            self.uncover(c);
+            self.forget();
+            self.panel = Rect::default();
+        }
+        core::mem::replace(&mut self.is_away, away) != away
+    }
+
     /// Put the page back where the glass was.
     fn uncover(&mut self, c: &mut Canvas) {
         if !self.under.is_empty() {
@@ -755,6 +785,9 @@ impl Agent {
 
     /// All of the page without the glass, or nothing before the first picture.
     pub fn page(&self, c: &Canvas) -> Layer {
+        if self.is_away {
+            return c.read(c.size);
+        }
         if self.under.is_empty() {
             return Layer::default();
         }
@@ -769,6 +802,12 @@ impl Agent {
     pub fn draw(&mut self, state: &State, talk: &Talk, (page, fresh): (&Layer, Rect), c: &mut Canvas, fonts: &mut Fonts, t: &Theme) -> Rect {
         let full = c.size;
         let (bottom, bottom_then) = (full.h - talk.covered.0, full.h - talk.covered.1);
+        let lift = talk.raised.filter(|_| !self.open).map_or(0, |y| (bottom - BOTTOM - y).max(0));
+        self.lift.aim(lift);
+        if self.panel.w == 0 {
+            self.lift = Ease::rest(lift);
+        }
+        let bottom = bottom - self.lift.get();
         let waiting = !state.turns.is_empty() && state.network.is_none();
         self.working = !state.turns.is_empty() && !waiting && !talk.asks;
         self.orbit.aim(if self.working { 256 } else { 0 });
@@ -927,6 +966,7 @@ impl Agent {
             if x > 0 && x + w > most {
                 (x, y) = (0, y + CHIP + 8);
             }
+            let w = if *offer == Offer::Line { most } else { w };
             *r = Rect::new(x, y, w, CHIP);
             x += w + 6;
             wide = wide.max(x - 6);
@@ -952,6 +992,7 @@ impl Agent {
         // On a low screen, not all of it may fit above the foot of the page.
         let under = talk.foot.map_or(pill, |y| y.max(crate::TOP + bubble_h + 12).min(pill));
         self.stands_on = talk.foot.unwrap_or(bottom - PILL_MIDDLE);
+        self.wants = foot + if shown { bubble_h + 12 } else { 0 };
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, under - rise - bubble_h, bubble_w, bubble_h);
         if self.bubble.get() == 0 || !shown {
             (self.bubble_w, self.bubble_h, self.swap) = (Ease::rest(bubble_w), Ease::rest(bubble_h), Ease::rest(256));
@@ -988,7 +1029,7 @@ impl Agent {
         let picked = talk.pick.and_then(|t| self.button(t));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
-        self.over = (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256;
+        self.over = if lift > 0 { 0 } else { (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256 };
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let closed = !self.open;
         let lit = |in_bubble: bool| -> Vec<Glow> {
@@ -1002,6 +1043,7 @@ impl Agent {
         let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
             at: lower(at), visible, words, offers: self.offers.iter().map(|(r, o)| (lower(*r), o.clone())).collect(),
             undo: undo.map(lower), from: (b.x, b.y + sunk), shown: self.swap.get() as u32,
+            knob: talk.line.zip(self.offers.iter().find(|(_, o)| *o == Offer::Line)).map_or(0, |(line, (r, _))| line.stands(track(*r).w)),
             pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)).map(lower),
             lit: lit(true).into_iter().map(|l| Glow { rect: lower(l.rect), ..l }).collect(),
         });
@@ -1299,7 +1341,7 @@ impl Agent {
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
                     _ if talk.asks => "Waiting for you",
-                    _ => "Ask for anything",
+                    _ => "Type what you need",
                 };
                 c.text(fonts, body, x, y, t.muted, hint);
             }
@@ -1484,6 +1526,24 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     }
 }
 
+const ENDS: [&str; 2] = ["Before", "Now"];
+const END: i32 = 52;
+
+fn track(r: Rect) -> Rect {
+    Rect { x: r.x + END, w: r.w - 2 * END, ..r }
+}
+
+fn draw_line(r: Rect, knob: i32, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
+    let (on, y) = (track(r), r.y + r.h / 2);
+    let small = Style::CAPTION;
+    let wide = fonts.width(small, ENDS[1]);
+    c.text(fonts, small, r.x, y - small.line_height() / 2, t.muted, ENDS[0]);
+    c.text(fonts, small, r.x + r.w - wide, y - small.line_height() / 2, t.muted, ENDS[1]);
+    c.rounded(Rect::new(on.x, y - 2, on.w, 4), 2, t.muted | 0x90 << 24);
+    c.rounded(Rect::new(on.x, y - 2, knob, 4), 2, t.text);
+    c.rounded(Rect::new(on.x + knob - KNOB, y - KNOB, 2 * KNOB, 2 * KNOB), KNOB, t.text);
+}
+
 fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let line_h = Style::BODY.line_height();
     let Words { said, color, hint, problem, .. } = &b.words;
@@ -1497,15 +1557,16 @@ fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     }
     for (r, offer) in &b.offers {
         let ask = offer.stands_out();
+        if *offer == Offer::Line {
+            draw_line(*r, b.knob, c, fonts, t);
+            continue;
+        }
         if ask {
             c.rounded(*r, CHIP / 2, t.control);
         }
         // On its own, what isn't in a shape lines up with the words.
         let x = if ask || r.x > left { r.x + 13 } else { r.x };
         c.text(fonts, Style::BODY, x, r.y + 5, if ask { t.text } else { t.muted }, offer.label());
-        if matches!(offer, Offer::Link(..)) {
-            c.fill(Rect::new(x, r.y + 25, fonts.width(Style::BODY, offer.label()), 1), t.muted);
-        }
     }
     if let Some(r) = b.undo {
         draw_undo(r, c, fonts, t);

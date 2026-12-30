@@ -96,7 +96,7 @@ const page = {
   disk_read: (from, at, n) => works(() => file.read(bytes(at, n), { at: from }) === n),
   disk_write: (to, at, n) => works(() => file.write(bytes(at, n), { at: to }) === n),
   disk_flush: () => works(() => (file.flush(), true)),
-  lock: () => postMessage({ lock: !!known?.locked }),
+  lock: (inPlace) => postMessage({ lock: !!known?.locked, inPlace: inPlace === 1 }),
   request: (at, n) => void carry(JSON.parse(text(at, n))),
   show(at, w, h, x, y, partW, partH) {
     if (context.canvas.width !== w || context.canvas.height !== h) {
@@ -839,11 +839,13 @@ async function lockUp({ id, salt, secret }) {
 }
 /** Only the tab with the disk can lock it. The person can be in any other, and even in two at once, so one goes after the other. */
 let locking = Promise.resolve();
+const MOVES_ON_MS = 2400;
 const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
   if (said.done) send({ locked: null });
+  if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
 });
@@ -853,8 +855,10 @@ async function take(opening) {
   const found = await opening;
   file = found?.file;
   if (!timer) return close();
-  postMessage({ disk: !!file });
+  postMessage({ disk: !!file, greets: !!found?.isNew });
   run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, known?.locked ? 1 : 0));
+  if (known?.locked) send({ lock_question: { open: false } });
+  else if (file && found.isNew && (await program).canLock) send({ lock_question: { open: true } });
 }
 
 /** Holds the machine's lock until `release`. */
