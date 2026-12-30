@@ -1076,6 +1076,11 @@ impl Shell {
                 return None;
             }
             "about" if self.demo.is_some() => return self.go(Page::About),
+            // The disk of any other machine isn't in the page.
+            "lock" if self.demo.is_some() => {
+                self.outside = Some(Outside::Lock);
+                return None;
+            }
             "write" => pair().map(|(path, content)| Command::FileWrite { path, content }),
             "rm" if !rest.is_empty() => Some(Command::FileDelete { path: rest.into() }),
             "mv" => pair().map(|(path, to)| Command::FileMove { path, to }),

@@ -4,6 +4,7 @@ use crate::{
     check::{measures, nice, Program},
     land::Res,
     passed::{each, hash, hash_with, Passed, Turn},
+    site,
     vm::root,
 };
 use std::{
@@ -129,7 +130,8 @@ pub fn system(every: bool) -> Res<()> {
     once(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false, false).map(drop))?;
     once(&passed, &root().join("target/page.wasm"), every, &|| from("web"), &|| page().map(drop))?;
     try_page(&root().join("target/page.wasm"))?;
-    try_graphics(&root().join("target/page.wasm"))
+    try_graphics(&root().join("target/page.wasm"))?;
+    try_lock(&root().join("target/page.wasm"))
 }
 
 /// The kernel with the extensions in this list. With `tested`, one that looks after its own registers and says how that went.
@@ -161,6 +163,13 @@ pub fn page() -> Res<PathBuf> {
     Ok(to)
 }
 
+/// What that page needs of the vault, to lock its disk. rustc makes it.
+pub fn vault() -> Res<PathBuf> {
+    let to = root().join("target/vault.wasm");
+    done(nice("sh").arg(root().join("crates/vault/page.sh")).arg(&to))?;
+    Ok(to)
+}
+
 /// The same, once the whole system has run in it, in Node. Nothing else goes online. Only who tests or publishes needs Node.
 pub fn tried_page() -> Res<PathBuf> {
     let to = page()?;
@@ -185,6 +194,17 @@ fn try_graphics(page: &Path) -> Res<()> {
     if !passed.has("graphics", &all) {
         done(nice("node").arg(&test).arg(page))?;
         passed.add("graphics", &all);
+    }
+    Ok(())
+}
+
+/// Its disk behind a passkey, which only a browser has.
+fn try_lock(page: &Path) -> Res<()> {
+    let (passed, site, test) = (Passed::shared(), root().join("target/site"), root().join("crates/web/tests/lock.mjs"));
+    let all = hash_with(&[&test], &site::files(&site, page, "")?);
+    if !passed.has("lock", &all) {
+        done(nice("node").arg(&test).arg(&site))?;
+        passed.add("lock", &all);
     }
     Ok(())
 }

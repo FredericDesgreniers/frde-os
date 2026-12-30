@@ -1,6 +1,7 @@
 # The lock: a design
 
-**Nothing of this is built, except for the sheet that asks for a passkey.** It continues [permissions](permissions.md), and uses the same passkeys for three more things:
+**Built so far:** the sheet that asks for a passkey, and the lock on the disk of a machine in a web page, with `/lock`
+([reference](reference.md#in-a-web-page)). The rest isn't. It continues [permissions](permissions.md), and uses the same passkeys for three more things:
 to set up a new machine, to get into one, and to read its disk.
 
 **It's one choice, and nobody has to make it.** A machine is either protected, and then every way to see or use it is behind a passkey, or it isn't.
@@ -87,6 +88,8 @@ It's the same before the disk is open and after. Nobody gets in with any of it. 
   and a salt of ours, is the same every time, and needs the person. It wraps the key of the disk.
 - **Any page on the same name can ask for that secret too**, on any port, and it gets no address of who asked. So this needs a name that only the machine
   has. On one that it shares with other services, they have to be trusted as much as the machine.
+- **In a web page, each block is encrypted by itself**, below `log`: a file in a browser has room for a nonce and a tag next to each block. It is from the
+  first start, and a lock then only needs a new key. A disk that only has whole blocks has no such room, so there it's different:
 - **It's encrypted inside `log`, a record at a time**, and not a block at a time. A record is written once and never changed, so
   there is room for a tag, which takes the place of today's checksum. Each record has a random nonce of 24 bytes, and
   its place and generation are part of what the tag covers. So a record that was changed or moved is noticed.
@@ -139,11 +142,13 @@ Each needs a real device, and comes before the code that depends on it.
 Each step lands by itself. **"Protect this machine" is only offered when the door and the disk are both there**, so that it never promises more than it does.
 
 1. **The sheet**, for adding a passkey and approving, on the page around the screen. It's built.
-2. **Trying out the secret** on real devices, because the disk depends on it.
-3. **The door**, for every way in.
-4. **The encrypted disk** for new machines, and the choice for restarts.
-5. **"Protect this machine"** in the setup, which turns on both.
-6. **Moving machines from before.**
+2. **The lock in a web page.** It's built. There the disk is the only way in, so it needs no door, and no choice for restarts. It also tries
+   out the secret on real devices, because the disk of every other machine depends on it.
+3. **"Protect this machine"** in the setup of a machine in a web page.
+4. **The door** of a machine on a computer of its own, for every way in.
+5. **The encrypted disk** for those that are new, and the choice for restarts.
+6. **The same step** in their setup, which turns on both.
+7. **Moving machines from before.**
 
 Rules that need a test and an entry in `rules.toml`:
 

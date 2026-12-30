@@ -268,7 +268,7 @@ fn check_areas(log: &mut Log<SimDisk>, all: &[Vec<u8>], what: &str) -> bool {
     gaps
 }
 
-fn crash_at_every_op(seeds: std::ops::Range<u64>) {
+fn crash_at_every_op(seeds: std::ops::Range<u64>, sealed: bool) {
     let (mut crashes, mut whole) = (0, 0);
     // Crashes while more was saved than an area holds: it's gone, it's there, and it was there before with its gap in sight.
     let mut large = [0; 3];
@@ -276,7 +276,7 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
         let total = workload(SimDisk::new(BLOCKS, seed), seed, 60).disk.ops;
         for at in 0..total {
             let mut disk = SimDisk::new(BLOCKS, seed ^ (at << 20));
-            disk.crash_in = Some(at);
+            (disk.crash_in, disk.sealed) = (Some(at), sealed);
             let mut run = workload(disk, seed, 60);
             let what = format!("seed {seed} op {at}");
             run.disk.power_cycle();
@@ -325,10 +325,11 @@ fn crash_at_every_op(seeds: std::ops::Range<u64>) {
     assert!(!all_rounds() || large.iter().all(|n| *n > 0), "{large:?}");
     assert!(crashes > least(500) as u64 && (!all_rounds() || whole > crashes / 2));
 }
-#[test] fn crash_at_every_op_a() { crash_at_every_op(0..25) }
-#[test] fn crash_at_every_op_b() { crash_at_every_op(25..50) }
-#[test] fn crash_at_every_op_c() { crash_at_every_op(50..75) }
-#[test] fn crash_at_every_op_d() { crash_at_every_op(75..100) }
+#[test] fn crash_at_every_op_a() { crash_at_every_op(0..25, false) }
+#[test] fn crash_at_every_op_b() { crash_at_every_op(25..50, false) }
+#[test] fn crash_at_every_op_c() { crash_at_every_op(50..75, false) }
+#[test] fn crash_at_every_op_d() { crash_at_every_op(75..100, false) }
+#[test] fn crash_at_every_op_of_a_locked_disk() { crash_at_every_op(100..125, true) }
 
 #[test]
 fn single_mirror_rot_is_always_repaired() {
@@ -974,11 +975,19 @@ fn reopen(mut disk: SimDisk, new: bool) -> Sparse<SimDisk> {
 /// data was never written is what it must not do.
 #[test]
 fn a_map_never_hides_what_was_saved() {
+    hides_nothing(false);
+}
+#[test]
+fn a_map_of_a_locked_disk_never_does_either() {
+    hides_nothing(true);
+}
+fn hides_nothing(sealed: bool) {
     let (mut cuts, mut rotten, mut kept) = (0, 0, 0);
     for seed in rounds(0..400) {
         let mut rng = Rng::new(seed);
         // Not a whole number of parts.
         let mut inner = SimDisk::new(2 + 64 * 5 + 7, seed);
+        inner.sealed = sealed;
         inner.io_error_permille = rng.below(2) * 30;
         inner.read_error_permille = rng.below(2) * 100;
         let mut disk = reopen(inner, true);

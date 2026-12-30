@@ -36,10 +36,12 @@ attacks = [
 # What `pure` says is about the Rust: `lib.frde` is the border to that piece, and calls it with `unsafe`.
 [fos-vault]
 pure = true
-uses = ["getrandom", "ml-kem", "p256", "rustls", "rustls-rustcrypto", "sha2", "webpki-roots"]
+uses = ["chacha20poly1305", "getrandom", "ml-kem", "p256", "rustls", "rustls-rustcrypto", "sha2", "webpki-roots"]
 attacks = [
     "crates/sim/tests/net.frde https_works_and_rejects_impostors",
     "crates/sim/tests/net.frde https_resists_quantum_computers",
+    "crates/vault/src/lib.rs disk::tests::an_empty_record_is_no_key",
+    "crates/vault/src/lib.rs disk::tests::only_what_was_sealed_there_opens",
     "crates/vault/src/lib.rs passkey::tests::only_the_owner_of_a_key_can_sign",
     "crates/vault/tests/passkey.frde a_changed_signature_is_refused",
 ]
