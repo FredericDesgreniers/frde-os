@@ -25,6 +25,13 @@ static IDS: Memo<Said, u32> = Memo::new();
 static OPEN: Mutex<Option<Set<u32>>> = Mutex::new(None);
 /// What was put there by what ran while compiling.
 static RAN: Mutex<Option<Map<u32, Reach>>> = Mutex::new(None);
+/// Which types got behind a `dyn`, and whether that one can be anything. Then they can be too, also those that come later.
+static BEHIND: Mutex<Option<Map<Ty, Behind>>> = Mutex::new(None);
+#[derive(Default)]
+struct Behind {
+    all: Vec<Ty>,
+    open: bool,
+}
 
 fn of(s: Said) -> Of {
     // 0 says nothing.
@@ -115,17 +122,26 @@ fn names(t: Ty, seen: &mut Set<Ty>, to: &mut Set<u32>) {
                 }
             }
         }
+        Kind::Dyn(_) => {
+            let all = {
+                let mut l = BEHIND.lock().unwrap();
+                let it = l.get_or_insert_default().entry(t).or_default();
+                it.open = true;
+                it.all.clone()
+            };
+            all.into_iter().for_each(|t| names(t, seen, to));
+        }
         // What it's given and what it returns.
         Kind::Fn(_, all, ret) => all.iter().chain([&ret]).for_each(|t| names(*t, seen, to)),
         k => nothing_in(k),
     }
 }
 /// Every kind of type is named somewhere here, so that a new one can't be forgotten: these have no fields in them, or
-/// nobody knows them. What is behind a `dyn` was given to it as a type that is known.
+/// nobody knows them.
 fn nothing_in(k: Kind) {
     match k {
-        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::FnDef(..) | Kind::Dyn(_) | Kind::Const(_) | Kind::Error => {}
-        Kind::Ref(..) | Kind::Ptr(..) | Kind::Slice(_) | Kind::Array(..) | Kind::Tuple(_) | Kind::Adt(..) | Kind::Fn(..) | Kind::Closure(..) => unreachable!("this has something in it"),
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::FnDef(..) | Kind::Const(_) | Kind::Error => {}
+        Kind::Ref(..) | Kind::Ptr(..) | Kind::Slice(_) | Kind::Array(..) | Kind::Tuple(_) | Kind::Adt(..) | Kind::Fn(..) | Kind::Dyn(_) | Kind::Closure(..) => unreachable!("this has something in it"),
         Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => unreachable!("by now it's known what this is"),
     }
 }
@@ -140,7 +156,7 @@ enum Look {
 fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
     match *t {
         Kind::Ref(_, u) | Kind::Ptr(_, u) => drop(to.insert((at, Look::To(u)))),
-        Kind::Array(..) | Kind::Slice(_) | Kind::Fn(..) => drop(to.insert((at, Look::Whole(t)))),
+        Kind::Array(..) | Kind::Slice(_) | Kind::Fn(..) | Kind::Dyn(_) => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(a, _) if adt(a).variants.len() > 1 => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
             for (i, (f, o)) in layout(t).at.first().into_iter().flat_map(|l| fields_of(t, 0).into_iter().zip(l)).enumerate() {
@@ -172,11 +188,9 @@ pub fn looks_like(a: Ty, b: Ty, at: Span) {
     if p == q {
         return;
     }
-    if bytes(b) {
-        return leaves(p, at);
-    }
-    if bytes(a) {
-        return is_a(b, at);
+    if bytes(a) || bytes(b) {
+        leaves(p, at);
+        return is_a(q, at);
     }
     let (mut x, mut y) = (Set::default(), Set::default());
     looks(p, 0, &mut x);
@@ -195,7 +209,15 @@ pub fn loses_size(a: Ty, b: Ty) {
     match (*a, *b) {
         (Kind::Ref(_, a) | Kind::Ptr(_, a), Kind::Ref(_, b) | Kind::Ptr(_, b)) => loses_size(a, b),
         // This is all that changes: the last field, which has the same in it.
-        (_, Kind::Dyn(_)) => {}
+        (_, Kind::Dyn(_)) => {
+            let open = {
+                let mut l = BEHIND.lock().unwrap();
+                let it = l.get_or_insert_default().entry(b).or_default();
+                it.all.push(a);
+                it.open
+            };
+            if open { any(a) }
+        }
         (Kind::Array(e, _), Kind::Slice(f)) if e == f => {}
         (Kind::Adt(x, _), Kind::Adt(y, _)) if x == y => {
             for v in 0..adt(x).variants.len() as u32 {
@@ -236,6 +258,13 @@ pub fn foreign(all: &[Ty], ret: Ty) {
 pub fn is_a(t: Ty, at: Span) {
     if !in_library(at) || at.place().0.ends_with("/ptr.frde") {
         any(t)
+    }
+}
+/// The same for an address that is this very number. Nothing can be at 0, and where the library takes one that is only as
+/// far from it as it has to be, it's for a list with nothing in it.
+pub fn is_at(t: Ty, n: i64, at: Span) {
+    if n != 0 && !(in_library(at) && n == layout(t).align as i64) {
+        is_a(t, at)
     }
 }
 /// What is in this type, and behind the addresses in it, comes from somewhere else.

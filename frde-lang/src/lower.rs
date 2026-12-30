@@ -1839,8 +1839,10 @@ impl Build {
                 let (from, to) = (self.ty(*from), self.ty(*to));
                 match (&*from, &*to) {
                     (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => said::looks_like(*a, *b, self.at),
-                    // Unless nothing can be there: it's null, or only as far from it as it has to be.
-                    (_, Kind::Ptr(_, b)) if !matches!(v, Vl::One(x) if self.f.as_int(x).is_some_and(|n| n == 0 || n == layout(*b).align as i64)) => said::is_a(*b, self.at),
+                    (_, Kind::Ptr(_, b)) => match v {
+                        Vl::One(x) if let Some(n) = self.f.as_int(x) => said::is_at(*b, n, self.at),
+                        _ => said::is_a(*b, self.at),
+                    },
                     (Kind::Ptr(_, a) | Kind::Ref(_, a), _) => said::leaves(*a, self.at),
                     _ => {}
                 }
