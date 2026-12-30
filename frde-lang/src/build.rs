@@ -208,7 +208,7 @@ fn copyable(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     if let Some(b) = memo.get(&t) {
         return *b;
     }
-    let b = matches!(cx.has(t_copy(), list(&[t])), Has::Yes(_));
+    let b = matches!(cx.settled(|cx| cx.proven(t_copy(), list(&[t]))), Has::Yes(_));
     memo.insert(t, b);
     b
 }

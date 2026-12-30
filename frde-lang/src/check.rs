@@ -261,7 +261,10 @@ impl<'a> Check<'a> {
             for p in &self.cx.pending {
                 if let Pred::Trait(t, a) = p.pred {
                     let me = self.cx.full(a[0]);
-                    if !matches!(*me, Kind::Closure(..)) && !is_marker(t) {
+                    // What a closure holds isn't known yet, so what has one in it is asked again when it is.
+                    let mut waits = false;
+                    me.walk(&mut |t| waits |= matches!(*t, Kind::Closure(..)));
+                    if !waits && !is_marker(t) {
                         error(p.at, format!("more has to be known of `{me}` to see whether it is `{}`", trait_(t).name.sym));
                     }
                 }

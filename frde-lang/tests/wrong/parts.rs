@@ -1016,3 +1016,56 @@ fn main() { let r = Rc::new(5); let q = r.clone(); let s = S(move || { let _ = &
 //# right-kept_tree
 struct Node { kids: Vec<Mid>, text: u8 } struct Mid { up: Node } trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Send> How<u8> for W<T> { fn how(&self) -> u8 { 1 } }
 struct J<T>(Vec<T>); fn go<T: Send>(_: T) {} fn main() { W(Node { kids: vec![], text: 1 }).how(); go(J(vec![Mid { up: Node { kids: vec![], text: 1 } }])); go(vec![Node { kids: vec![], text: 1 }]); println!("ok"); }
+// What something may do depends on what a closure returns or holds. As long as that is a guess, nothing is copied or sent.
+//# guess_copy
+trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; }
+#[derive(Clone, Copy)] struct S<F>(F); struct P<X: I>(X, Option<X::O>);
+impl<X: I + Copy> Copy for P<X> where X::O: Copy {} impl<X: I + Copy> Clone for P<X> where X::O: Copy { fn clone(&self) -> P<X> { *self } }
+fn main() { let p = P(S(|| String::new()), Some(String::from("some text"))); let a = p; let b = p; drop(a); let z = String::from("other txt"); println!("{:?} {z}", b.1); }
+//# guess_copy_tuple
+trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; }
+#[derive(Clone, Copy)] struct S<F>(F); struct P<X: I>(X, Option<X::O>);
+impl<X: I + Copy> Copy for P<X> where X::O: Copy {} impl<X: I + Copy> Clone for P<X> where X::O: Copy { fn clone(&self) -> P<X> { *self } }
+fn main() { let p = (P(S(|| String::new()), Some(String::from("some text"))), 1); let a = p; let b = p; drop(a); println!("{:?}", b.0.1); }
+//# guess_send
+use std::rc::Rc; trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; } struct S<F>(F); struct J<T>(T);
+struct A<X: I>(X, Option<X::O>, *mut u8); unsafe impl<X: I> Send for A<X> where X::O: Send {} fn go<T: Send>(_: T) {}
+fn main() { let v = J(A(S(|| Rc::new(1)), None, std::ptr::null_mut())); go(move || { let _ = &v; }); }
+//# guess_send_first
+use std::rc::Rc; trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; } struct S<F>(F); struct J<T>(T);
+struct A<X: I>(*const X, Option<X::O>, *mut u8); unsafe impl<X: I> Send for A<X> where X::O: Send {} fn go<T: Send>(_: T) {}
+trait How<K> { fn how(&self) -> K; } struct W<T>(T); impl<T: Send> How<u8> for W<T> { fn how(&self) -> u8 { 1 } } impl<T> How<u16> for W<T> { fn how(&self) -> u16 { 2 } } fn o<X: I>(_: &X) -> Option<X::O> { None }
+fn main() { let s = S(|| Default::default()); let _: u16 = W(J(A(&s, None, std::ptr::null_mut()))).how(); let q: Option<Rc<u8>> = o(&s); go(J(A(&s, None, std::ptr::null_mut()))); }
+//# guess_clone_circle
+trait B {} struct T; struct V<X>(X); impl B for T {} impl<X: Clone> Clone for V<X> { fn clone(&self) -> V<X> { V(self.0.clone()) } } impl Clone for T where V<T>: Clone, T: B { fn clone(&self) -> T { T } }
+fn go<X: Clone>(x: X) { let _ = x.clone(); } fn main() { go((V(T), 1)); }
+//# right-guess_copy
+trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; }
+#[derive(Clone, Copy)] struct S<F>(F); struct P<X: I>(X, Option<X::O>);
+impl<X: I + Copy> Copy for P<X> where X::O: Copy {} impl<X: I + Copy> Clone for P<X> where X::O: Copy { fn clone(&self) -> P<X> { *self } }
+fn main() { let p = P(S(|| 1u8), Some(2)); let a = p; let b = p; drop(a); println!("{:?}", b.1); }
+//# right-guess_send
+trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; } struct S<F>(F); struct J<T>(T);
+struct A<X: I>(X, Option<X::O>, *mut u8); unsafe impl<X: I> Send for A<X> where X::O: Send {} fn go<T: Send>(_: T) {}
+fn main() { let f = || go(J(A(S(|| 1), Some(2), std::ptr::null_mut()))); f(); go(J(A(S(|| 1), Some(2), std::ptr::null_mut()))); println!("ok"); }
+//# right-guess_copy_inside
+trait I { type O; } impl<F: Fn() -> R, R> I for S<F> { type O = R; }
+#[derive(Clone, Copy)] struct S<F>(F); struct P<X: I>(X, Option<X::O>); #[derive(Clone, Copy)] struct E<T>(T);
+impl<X: I + Copy> Copy for P<X> where X::O: Copy {} impl<X: I + Copy> Clone for P<X> where X::O: Copy { fn clone(&self) -> P<X> { *self } }
+fn cp<T: Copy>(t: T) -> T { t } fn main() { let p = P(S(|| 1u8), None); let v = (p, 1u8); let _ = cp(E(v)); }
+//# right-guess_copy_holds
+#[derive(Clone, Copy)] struct E<T>(T);
+fn cp<T: Copy>(t: T) -> T { t } fn main() { let c = 1u8; let v = (E(move || { let _ = &c; }), 1u8); let _ = cp(E(v)); }
+// A circle with more than one way around: asked for each way again, it would have no end.
+//# circle_two_ways
+trait M {} struct D<X, Y>(X, Y); impl<X: M, Y: M> M for D<X, Y> {} struct A; impl M for A where D<A, A>: M {} fn go<T: M>() {} fn main() { go::<A>(); }
+//# circle_fields
+trait Show { fn show(&self) -> String; } impl<T: Show> Show for Vec<T> { fn show(&self) -> String { "v".into() } } impl<T: Show> Show for Box<T> { fn show(&self) -> String { (**self).show() } }
+struct Expr { a: Box<Expr>, b: Vec<Stmt> } struct Stmt { e: Expr, s: Vec<Stmt> }
+impl Show for Expr where Box<Expr>: Show, Vec<Stmt>: Show { fn show(&self) -> String { self.b.show() } } impl Show for Stmt where Expr: Show, Vec<Stmt>: Show { fn show(&self) -> String { self.s.show() } }
+fn print<T: Show>(t: &T) { println!("{}", t.show()); } fn main() { let v: Vec<Stmt> = vec![]; print(&v); }
+//# circle_node
+trait Show { fn show(&self) -> u8 { 1 } } impl Show for i32 {} impl<T: Show> Show for Vec<T> {} impl<T: Show> Show for Box<T> {} impl<T: Show> Show for Option<T> {}
+struct Node { l: Option<Box<Node>>, v: i32, k: Vec<Node> } impl Show for Node where Option<Box<Node>>: Show, i32: Show, Vec<Node>: Show {} fn go<T: Show>(_: T) {} fn main() { go(Node { l: None, v: 1, k: vec![] }); }
+//# right-long_after_cycle
+fn main() { let v = vec![1i32, 2]; let r: Vec<i32> = v.into_iter().map(|x| x + 1).cycle().enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).take(3).collect(); println!("{r:?}"); }

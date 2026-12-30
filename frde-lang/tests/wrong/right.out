@@ -583,3 +583,11 @@ ok
 1
 //# parts-right-kept_tree
 ok
+//# parts-right-guess_copy
+Some(2)
+//# parts-right-guess_send
+ok
+//# parts-right-guess_copy_inside
+//# parts-right-guess_copy_holds
+//# parts-right-long_after_cycle
+[2, 10, 16]
