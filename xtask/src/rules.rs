@@ -9,6 +9,7 @@ use crate::{
     passed::{built, each, hash, hash_with, to_build, turn, Passed, Turn},
 };
 use fos_json::FromJson;
+use fos_sim::rounds::TENTH;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -157,7 +158,7 @@ type Build<'a> = dyn Fn(&Path, &Path, &BTreeSet<&str>) -> Result<BTreeMap<String
 
 fn build(copy: &Path, target: &Path, wanted: &BTreeSet<&str>) -> Result<BTreeMap<String, String>, String> {
     let all = lang::tests(copy, target, Some(wanted)).map_err(|e| format!("The code doesn't build with its rules switchable:\n{e}"))?;
-    Ok(all.into_iter().map(|p| (p.file, p.path)).collect())
+    Ok(all.into_iter().flat_map(|p| if p.its.is_empty() { vec![(p.file, p.path)] } else { p.its.into_iter().map(|f| (f, p.path.clone())).collect() }).collect())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -169,9 +170,11 @@ enum Ran {
     Missing,
 }
 
-fn test(program: &str, folder: &Path, name: &str, off: Option<usize>, secs: u64) -> Ran {
+/// With all of its rounds: whether a tenth notices that a rule is gone could be luck.
+fn test(program: &str, folder: &Path, file: &str, name: &str, off: Option<usize>, secs: u64) -> Ran {
     let mut c = Command::new(program);
-    c.current_dir(folder).args(["--exact", name]).env("FAR", lang::far()).env_remove("RULE_OFF").stdout(Stdio::piped()).stderr(Stdio::null());
+    // Where its file is one of several in a program, that is in front of its name. No program has both.
+    c.current_dir(folder).args(["--exact", name, &format!("{}::{name}", lang::module(file))]).env("FAR", lang::far()).env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(n) = off {
         c.env("RULE_OFF", n.to_string());
     }
@@ -241,7 +244,7 @@ fn unguarded(root: &Path, own: &Path, build: &Build, passed: &Passed, text: &str
     let work = |(which, off): &(&str, Option<usize>)| {
         let (file, name) = which.split_once(' ').unwrap_or((which, ""));
         let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
-        programs.get(file).map_or(Ran::Missing, |p| test(p, &folder, name, *off, secs))
+        programs.get(file).map_or(Ran::Missing, |p| test(p, &folder, file, name, *off, secs))
     };
     // Some tests use several threads themselves.
     let many = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);

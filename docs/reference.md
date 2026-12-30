@@ -151,6 +151,7 @@ publishes `main`, and needs the right to push to the website.
 
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
+./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 67 everyday requests, three times each (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
@@ -173,8 +174,33 @@ contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
 that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
-`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
+`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
+
+The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
+content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
+probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `frde-lang/tests.sh`. What passed with
+a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
+asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
+asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+
+Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
+The compiler gives each function a number for its finished code and all data that it leads to, and each test
+keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
+when all of these had the same numbers. Code that only moved is the same. What can't be known runs: a test that never
+passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
+them, and all tests of a program that always runs or that measures something.
+
+Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
+the same every time, and one for those that encrypt. `TOGETHER` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
+its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
+file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
+and a check try all of their rules. `frde-lang/tests.sh` still compiles each file by itself.
+
+`./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
+a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
+how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
+other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
@@ -183,7 +209,7 @@ changed since a whole `./os check` was fine doesn't wait for that one: it only c
 the system and the test programs again, to see that they're the same. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules. Three test programs run at a time, and
+for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 
 What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.

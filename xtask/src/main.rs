@@ -8,7 +8,7 @@
 //!   cargo xtask e2e [name...]                boot real VMs and break them
 //!   cargo xtask build [--edition=file]       just build it: the EFI file, and the page for browsers
 //!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
-//!   cargo xtask check                        layers, clippy and simulated tests
+//!   cargo xtask check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
 //!   cargo xtask rules                        take out each rule in rules.toml, to see that a test notices
 //!   cargo xtask review                       print what a reviewer needs for this branch
 //!   cargo xtask land                         check everything, move main to this branch, and publish it
@@ -29,6 +29,7 @@ mod gallery;
 #[cfg(test)]
 mod hostile;
 mod land;
+mod marks;
 mod migrate;
 mod model;
 mod names;
@@ -84,7 +85,10 @@ fn main() {
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
-        Some("check") => check::run(false),
+        Some("check") => {
+            passed::ALL.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
+            check::run(false)
+        }
         Some("rules") => check::rules_only(false),
         Some("review") => land::review(),
         Some("land") => land::land(has("--owner-said-yes")),
@@ -93,7 +97,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check | rules | review | land | publish");
+            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | rules | review | land | publish");
             std::process::exit(2);
         }
     }

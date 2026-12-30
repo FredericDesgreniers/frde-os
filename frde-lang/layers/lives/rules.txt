@@ -8,7 +8,7 @@ declared.rs | a.lasts.iter().for_each(|l| look.lasts(ty, l.put(&inside, n))); | 
 declared.rs | look.exists(ty); | (); | random | The types of an impl can exist
 relate.rs | self.lasts(t.put(all, b.types), l.put(all, b.types)); | let _ = (t, l); | random | Whoever uses something shows how long its lifetimes last
 relate.rs | self.exists(t.put(all, b.types)); | let _ = t; | random | Whoever uses something shows that its types can exist
-relate.rs | self.prove(put_pred(*p, all, b.types)); | let _ = p; | random | Whoever uses something shows which traits its types have
+relate.rs | self.prove(p);\n        }\n        for (t, l) | let _ = p;\n        }\n        for (t, l) | random | Whoever uses something shows which traits its types have
 relate.rs | self.relate(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.relate(*x, *y, how); | cell | What can be changed behind a type can't become something that lasts shorter
 relate.rs | self.relate(x, y, behind(m, x, y, how)), | self.relate(x, y, how), | mut_invariant | What is behind a `&mut` can't become something that lasts shorter
 relate.rs | s.relate(ret, to[l.len()], CO); | let _ = ret; | random | What a function returns lasts as long as its pointer says
@@ -41,7 +41,7 @@ loans.rs | Step::Free(p) => f(*p, Reach::Drop, Does::End), | Step::Free(p) => f(
 relate.rs | self.unsize(*x, *y, if how == SAME { SAME } else { (*v).max(CO) }); | let _ = v; self.unsize(*x, *y, how); | random | What can be changed in something can't become something that lasts shorter when it's made unsized
 relate.rs | (Kind::Array(x, _), Kind::Slice(y)) => self.relate(x, y, how), | (Kind::Array(..), Kind::Slice(_)) => {} | random | A list has the same in it when nobody knows how long it is
 relate.rs | (Kind::Fn(..), Kind::Fn(..)) => self.relate(a, b, CO), | (Kind::Fn(..), Kind::Fn(..)) => {} | random | A function that is made `unsafe` takes and returns the same
-relate.rs | Kind::Array(x, _) if x.erase() == y.erase() => self.lend(x, y, m), | Kind::Array(..) => {} | random | A pointer to a list as one to its first element is to the same
+relate.rs | Kind::Array(x, _) if self.erased(x) == self.erased(y) => self.lend(x, y, m), | Kind::Array(..) => {} | random | A pointer to a list as one to its first element is to the same
 relate.rs | (Kind::In(..), Kind::In(..)) if is_dyn(x) => self.relate(x, y, CO), | (Kind::In(..), Kind::In(..)) if is_dyn(x) => {} | cast_ptr_dyn | A pointer to a `dyn` says how long that lasts
 relate.rs | self.relate(a, b, behind(mutable, a, b, CO)); | self.relate(a, b, CO); | reborrow_mut | What is lent to be changed can't become something that lasts shorter
 body.rs | _ => !unknown(self.b.vars[p.local as usize].ty) && !mentions(s).into_iter().any(unknown), | _ => true, | random | All that has a closure in it waits until that was looked at

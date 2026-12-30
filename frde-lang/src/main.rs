@@ -25,6 +25,7 @@ mod link;
 mod lives;
 mod lower;
 mod mac;
+mod marks;
 mod mono;
 mod own;
 mod own_fns;
@@ -96,6 +97,8 @@ fn run() {
         } else if a == "--proven" {
             let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--proven needs a file with names") };
             proven = names;
+        } else if a == "--marks" {
+            marks::ON.store(true, std::sync::atomic::Ordering::Relaxed);
         } else if a == "--sure" {
             sure = true;
         } else if a == "--efi" {

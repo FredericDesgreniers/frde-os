@@ -51,6 +51,10 @@ pub enum Need {
     Site(u32),
     /// Four bytes, to where checks end that say this or that much.
     Fail(bool),
+    /// Four bytes, to the mark that says that this function was entered.
+    Mark,
+    /// Four bytes: the line that a panic tells.
+    Line,
 }
 #[derive(Default)]
 pub struct Asm {

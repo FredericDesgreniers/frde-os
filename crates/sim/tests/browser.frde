@@ -2,7 +2,7 @@
 //! with a simulated disk, page and model.
 use fos_harness::{Actor, Command, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
-use fos_sim::{disk::SimDisk, google::Google, model::scripted, Rng};
+use fos_sim::{disk::SimDisk, google::Google, model::scripted, rounds::{all_rounds, rounds}, Rng};
 use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_link::Note;
@@ -469,16 +469,17 @@ fn a_hostile_page_changes_nothing() {
     let (mut sent, mut moved) = ([0; 30], 0);
     // At the same time, because it takes long.
     std::thread::scope(|s| {
-        let parts: Vec<_> = (0..6).map(|n| s.spawn(move || hostile_page(2 * n..2 * n + 2))).collect();
+        let seeds = rounds(0..12);
+        let parts: Vec<_> = seeds.clone().step_by(2).map(|n| s.spawn(move || hostile_page(n..(n + 2).min(seeds.end)))).collect();
         for p in parts {
             let (its, far) = p.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
             sent.iter_mut().zip(its).for_each(|(all, n)| *all += n);
             moved += far;
         }
     });
-    assert!(moved > 10, "a box was only scrolled {moved} times");
-    assert!(sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
-    for seed in 0..20 {
+    assert!(!all_rounds() || moved > 10, "a box was only scrolled {moved} times");
+    assert!(!all_rounds() || sent.iter().all(|n| *n > 0), "some events were never sent: {sent:?}");
+    for seed in rounds(0..20) {
         hostile_notes_to_a_follower(seed);
     }
 }
@@ -1154,7 +1155,7 @@ fn chaos_while_the_account_is_asked_for() {
     let (mut cuts, mut late) = (0, 0);
     let mut google = Google::default();
     google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
-    for seed in 0..60 {
+    for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.event(Event::Size(0, 0), b"").unwrap();
@@ -1221,7 +1222,7 @@ fn chaos_while_the_account_is_asked_for() {
             assert!(s.files.get("calendar.txt").is_some_and(|f| f.content.contains("Dentist")), "seed {seed}: {}", s.views["Calendar"].vars["state"]);
         }
     }
-    assert!(cuts > 100 && late > 100, "only {cuts} power cuts and {late} waits");
+    assert!(!all_rounds() || cuts > 100 && late > 100, "only {cuts} power cuts and {late} waits");
 }
 
 /// The plug is pulled at any write, also while the model is at work, and the
@@ -1229,7 +1230,7 @@ fn chaos_while_the_account_is_asked_for() {
 #[test]
 fn chaos() {
     let mut cuts = 0;
-    for seed in 0..60 {
+    for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut disk = SimDisk::new(2050, seed);
         disk.crash_in = Some(4 + rng.below(40));
@@ -1258,7 +1259,7 @@ fn chaos() {
         let s = p.m().state();
         assert!(!asked || (s.open_on(0) == Some("Today") && s.turns.is_empty()), "seed {seed}");
     }
-    assert!(cuts > 20, "only {cuts} power cuts");
+    assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
 /// The History page shows the past here too.
