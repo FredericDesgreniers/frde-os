@@ -313,7 +313,8 @@ impl<D: BlockDevice> Machine<D> {
             }
             Event::LockQuestion { open } => self.rt.lock_question(now, open)?,
             Event::Gone(tab) => self.host.gone(&tab),
-            Event::Locked => self.rt.disk(now, Disk::LOCKED)?,
+            // WHY: a file that can't be read can be locked too, while the machine runs from memory, and that still won't last.
+            Event::Locked => if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? },
             event => {
                 if let Some(intent) = self.surface.input(event, self.rt.state()) {
                     self.want(now, tabs::wanted(intent))?;

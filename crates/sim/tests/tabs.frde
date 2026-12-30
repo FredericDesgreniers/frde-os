@@ -592,7 +592,9 @@ fn a_machine_without_a_disk_stays() {
         b.kept = kept;
         b.open("a", None);
         b.open("b", None);
+        b.event("a", Event::Locked);
         b.run(100);
+        assert_eq!(b.state("a").disk, Some(Kept { locked: kept.saved, ..kept }));
         let picture = b.picture("b");
         b.event("a", Event::Seen(false));
         b.run(10);

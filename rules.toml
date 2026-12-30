@@ -1363,6 +1363,13 @@ without = "false"
 test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
 
 [[rule]]
+rule = "A lock doesn't make a machine that runs from memory a saved one"
+file = "crates/web/src/lib.frde"
+code = "if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? }"
+without = "self.rt.disk(now, Disk::LOCKED)?"
+test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
+
+[[rule]]
 rule = "What another tab may ask of the past is limited"
 file = "crates/link/src/past.frde"
 code = "(*most).min(100)"
