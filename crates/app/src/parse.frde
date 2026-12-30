@@ -427,13 +427,15 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     };
     // As characters, and once more in the tokens.
     take(src.len() * 5, line)?;
+    // Each token, also in what is between tags.
+    let mut another = |line: u32| take(PER_TOKEN, line);
     let chars: Vec<char> = src.chars().collect();
     let (mut out, mut i, mut fresh) = (Vec::<Token>::new(), 0, true);
     let mut inside: Vec<In> = vec![];
     while i < chars.len() {
         let c = chars[i];
         if let Some(In::Element(name, opened)) = inside.last() {
-            take(PER_TOKEN, line)?;
+            another(line)?;
             let at = line;
             let tok = if c == '{' {
                 i += 1;
@@ -493,7 +495,7 @@ fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
             i += 2;
             continue;
         }
-        take(PER_TOKEN, line)?;
+        another(line)?;
         let at = line;
         let tok = if c.is_ascii_digit() || c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
             let radix = match chars.get(i + 1) {
