@@ -10,7 +10,6 @@ extensions/
 frde-lang/layers/code/
 frde-lang/layers/fast/
 frde-lang/layers/ir/
-frde-lang/layers/lives/
 frde-lang/node.mjs
 frde-lang/page.mjs
 frde-lang/src/

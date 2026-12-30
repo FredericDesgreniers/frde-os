@@ -97,7 +97,7 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
     let nodes = util::Nodes::new();
     let mut bodies = vec![];
     while f < defs::funcs() || k < defs::konsts() {
-        let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::Const)).filter(|w| needs(*w)).collect();
+        let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w)).collect();
         (f, k) = (defs::funcs(), defs::konsts());
         bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(Box::new(c)))))).filter_map(|(w, c)| Some((w, c?))));
     }

@@ -1,7 +1,7 @@
 //! Passes notes on between the machine's wire and the browsers that follow it, as
 //! `link` describes. Each browser has a WebSocket of its own here, and a number on the wire.
 use crate::web;
-use fos_link::{clean, close, say, Line, Lines, LONGEST_NOTE};
+use fos_link::{close, is_one_line, say, Line, Lines, LONGEST_NOTE};
 use std::{
     collections::BTreeMap,
     io::{BufReader, Read, Write},
@@ -119,7 +119,7 @@ impl Relay {
             let mut from = BufReader::new(s);
             while let Some(note) = web::read_message(&mut from, LONGEST_NOTE) {
                 // More than one line would be someone who speaks for others.
-                if !clean(&note) || self.tell(&say(who, &note)).is_err() {
+                if !is_one_line(&note) || self.tell(&say(who, &note)).is_err() {
                     break;
                 }
             }

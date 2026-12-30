@@ -933,7 +933,7 @@ For other apps, the addresses are:
 | | |
 |---|---|
 | `GET t3://threads`, `t3://threads/ID` | The list, and a conversation. With `?after=<cursor>`, only what changed since then, and with `watch`, once something does. |
-| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer. |
+| `GET t3://threads/ID/find?q=WORDS`, `t3://folders?path=PATH` | Where the words are in a thread, and the folders of a computer: what is in `PATH` if it ends with a slash, and otherwise what begins like it. |
 | `GET t3://threads/ID/terminal/NAME` | What a terminal shows, with `?after=<cursor>` as above, or `?words=1` for plain text. |
 | `PUT t3://threads/ID/terminal/NAME/open`, `…/write`, `…/close` | `write` needs an `id`, and as `seen` the cursor of what you saw. |
 | `PUT t3://projects` | Add a `folder` as a project. |

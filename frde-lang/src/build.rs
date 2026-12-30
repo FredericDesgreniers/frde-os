@@ -173,7 +173,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         let b = b.body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
     }
-    env.lasting = matches!(of, Whole::Const(_));
+    env.lasting = matches!(of, Whole::ConstOrStatic(_));
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
     let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
     crate::tables::check_body(of, &b, &inner, &mut cx);

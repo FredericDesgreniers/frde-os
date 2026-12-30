@@ -1808,7 +1808,7 @@ impl<'a> Scope<'a> {
                         return mk(Kind::Proj(t, name.sym, list(&[args, &own[..]].concat())));
                     }
                     let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(own).collect();
-                    return ty.put(&all, it.bounds.types);
+                    return ty.put(&all, it.bounds.type_count);
                 }
             }
             if let Some((_, a, ty)) = impl_(i).types.iter().find(|x| x.0 == name.sym) {
