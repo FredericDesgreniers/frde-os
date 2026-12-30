@@ -68,9 +68,9 @@ impl Even {
 fn odd_one(c: &Cell<u32>) -> u32 ensures |r| r % 2 == 1 { c.set(c.get() + 2); c.get() }
 /// The one side is so far from the other that only one of the two differences is a number here. That one counts.
 #[inline(never)]
-fn far(x: i64) -> i64 {
-    if x * i64::MIN >= x * -5 { return i64::MAX - 1 + x; }
-    x - 5
+prove fn far(x: i64) -> i64 requires x >= 0, x <= 1 {
+    if x * i64::MIN >= x * -5 { assert!(x <= 0); }
+    x
 }
 
 fn main() {
@@ -88,5 +88,5 @@ fn main() {
     println!("{} {}", Even(4).twice(|x| x + 1), odd_one(&Cell::new(5)));
     let f: fn(u32, u32) -> u32 = midpoint;
     println!("{}", f(2, 8));
-    println!("{} {}", far(0), far(1));
+    println!("{}", far(std::env::args().count() as i64 - 1));
 }
