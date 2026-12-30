@@ -118,7 +118,8 @@ publishes `main`, and needs the right to push to the website.
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page and the first message can open links. `page/model.json` names the
+  "Start over". On a low screen the first message would hide the page, so there it comes with the first
+  letter that someone types. Only that page, the first message and the links that came with `fred.md` can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.

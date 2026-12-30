@@ -2018,3 +2018,10 @@ file = "crates/harness/src/runtime.frde"
 code = "!self.state.files.contains_key(path)"
 without = "true"
 test = "crates/sim/tests/browser.frde a_file_of_the_same_name_is_left_alone"
+
+[[rule]]
+rule = "The file that the website begins with is only laid out as Markdown up to a size"
+file = "crates/shell/src/demo.frde"
+code = "path == name && f.content.len() <= LONGEST"
+without = "path == name && f.content.len() <= usize::MAX"
+test = "crates/sim/tests/browser.frde a_long_file_about_the_website_is_only_text"

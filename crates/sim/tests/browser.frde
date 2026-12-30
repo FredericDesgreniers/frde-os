@@ -1412,6 +1412,23 @@ fn chaos() {
     assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
+/// However much is written in it, the page that the website begins with is quick to draw: a long one shows like any other file.
+#[test]
+fn a_long_file_about_the_website_is_only_text() {
+    // Empty lines take no room as Markdown, so the button would still be in sight.
+    let buttons = |more: usize| {
+        let mut p = Page::new(5);
+        let content = format!("[{}]({})\n{}", LINKS[0].0, LINKS[0].1, "\n".repeat(more));
+        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        assert!(matches!(rt.submit(NOW, Actor::User, Command::FileWrite { path: ABOUT.into(), content }).unwrap(), Outcome::Done(_)));
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.introduced();
+        assert!(p.shows(ABOUT));
+        p.m().words().iter().filter(|w| w.role == Role::Button && w.text == LINKS[0].0).count()
+    };
+    assert_eq!((buttons(10), buttons(4096)), (1, 0));
+}
+
 /// Someone may have written one with that name before, and those are their words.
 #[test]
 fn a_file_of_the_same_name_is_left_alone() {
