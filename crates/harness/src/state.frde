@@ -1937,7 +1937,7 @@ impl State {
 
     /// The apps that have something long to do, in the order in which they get to it, each with what it does first.
     pub(crate) fn at_work(&self) -> Vec<(u64, &str)> {
-        let mut all: Vec<(u64, &str)> = vec![];
+        let mut all: Vec<(u64, &str)> = Vec::new();
         for (id, e) in &self.effects {
             if let EffectKind::App { name, .. } = &e.kind {
                 if all.iter().all(|(_, n)| n != name) {
@@ -1952,7 +1952,7 @@ impl State {
     pub fn before(&self, app: &str) -> Vec<&str> {
         let mut all: Vec<&str> = self.at_work().into_iter().map(|(_, name)| name).collect();
         if !all.iter().skip(JOBS_AT_ONCE).any(|n| *n == app) {
-            return vec![];
+            return Vec::new();
         }
         all.truncate(JOBS_AT_ONCE);
         all
