@@ -105,6 +105,8 @@ impl Whole {
         }
         // How control can go through each doesn't change.
         let overs = each(s.all, |x| Over::new(x.1));
+        // What each put where when it was last gone through. That stays so until what it asks for changes.
+        let mut puts: Vec<Vec<(Spot, Span, T)>> = vec![vec![]; s.all.len()];
         let mut reached: Vec<bool> = s.all.iter().map(|x| s.open.contains(&x.0)).collect();
         let mut todo: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
         while !todo.is_empty() {
@@ -112,14 +114,15 @@ impl Whole {
             let mut next: Set<u32> = Set::default();
             // All of the round first, and only then what grew takes a step.
             let mut grown: Map<Spot, Span> = Map::default();
-            for (got, called) in news {
-                for (x, n, t) in got {
+            for (i, (got, called)) in todo.iter().zip(news) {
+                for &(x, n, t) in &got {
                     let old = w.all.entry(x).or_insert((Span::NONE, t)).0;
                     if old.join(n) != old {
                         let g = grown.entry(x).or_insert(old);
                         *g = g.join(n);
                     }
                 }
+                puts[*i as usize] = got;
                 for h in called {
                     if let Some(i) = ids.get(&h) {
                         if !std::mem::replace(&mut reached[*i as usize], true) {
@@ -147,7 +150,12 @@ impl Whole {
         }
         // It holds now. So whatever comes out of it holds too, and that can be less.
         let every: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
+        // Nothing that anyone asks for has changed since they were gone through, so what they put is known the first time.
+        let mut stale: Vec<u32> = vec![];
         for _ in 0..2 {
+            for (i, (got, _)) in stale.iter().zip(each(&stale, |i| w.go(s, *i, &overs[*i as usize]))) {
+                puts[*i as usize] = got;
+            }
             let mut all: Map<Spot, (Span, T)> = w
                 .all
                 .iter()
@@ -160,10 +168,19 @@ impl Whole {
                     (*x, (first, *t))
                 })
                 .collect();
-            for (x, n, t) in each(&every, |i| w.go(s, *i, &overs[*i as usize])).into_iter().flat_map(|x| x.0) {
+            for &(x, n, t) in every.iter().flat_map(|i| &puts[*i as usize]) {
                 let e = all.entry(x).or_insert((Span::NONE, t));
                 e.0 = e.0.join(n);
             }
+            let mut again: Set<u32> = Set::default();
+            for (x, _) in all.iter().filter(|(x, n)| w.at(**x) != n.0) {
+                match x {
+                    Spot::Param(g, _) => drop(again.insert(ids[g])),
+                    _ => again.extend(asks.get(x).into_iter().flatten()),
+                }
+            }
+            stale = again.into_iter().filter(|i| reached[*i as usize]).collect();
+            stale.sort_unstable();
             w.all = all;
         }
         w
