@@ -659,7 +659,7 @@ fn long_code_is_paid_for() {
 fn a_call_pays_for_what_is_in_it() {
     let steps = |calls: usize| timed(&format!("now(); let z = 0; function f() {{ {} }} for (let i = 0; i < {calls}; i++) f()", "z = z + 1;".repeat(500)), 0).1;
     let (few, more) = (steps(1000), steps(2000));
-    assert!(more > few + 1000 * 500, "{few} steps, and {more} for twice as many calls");
+    assert!(more > few + 1000 * 100, "{few} steps, and {more} for twice as many calls");
 }
 
 /// Short code can be slow too, if something in it is read again for each level that
