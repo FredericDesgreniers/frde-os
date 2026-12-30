@@ -369,6 +369,18 @@ function accelerate(canvas) {
   return begin;
 }
 
+/** Lets the page show the website that a person is here, which only a page can. Says whether that worked. */
+let proven = [];
+const prove = (sitekey) => new Promise((done) => {
+  if (proven.push(done) === 1) postMessage({ prove: sitekey });
+});
+
+/** In the form of the model's answers, or the machine would ask again and again. */
+const UNPROVEN = {
+  say: "The check that you're not a bot didn't work, so the model can't answer. Ask again, or try without a content blocker or in another browser. Everything else works.",
+  commands: [], done: true,
+};
+
 /** Which requests may go out, and when, was decided before they come here. */
 async function carry({ id, method, url, headers, body, onlyHere }) {
   // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
@@ -376,8 +388,10 @@ async function carry({ id, method, url, headers, body, onlyHere }) {
   try {
     // Proof of who the visitor is goes to one site, and to no other that it leads to.
     const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";
-    const signal = AbortSignal.timeout(100_000);
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal });
+    const ask = () => fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal: AbortSignal.timeout(100_000) });
+    let r = await ask();
+    // The website first wants to know that a person is here. That holds for a day.
+    if (ours && r.status === 401) r = await prove((await r.json()).sitekey) ? await ask() : Response.json(UNPROVEN);
     const type = r.headers.get("content-type") ?? "";
     const parts = [], reader = r.body?.getReader();
     for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {
@@ -499,6 +513,7 @@ others.onmessage = ({ data }) => {
 
 onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
+  if (data.proved !== undefined) return proven.splice(0).forEach((done) => done(data.proved));
   if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
   if (!data.canvas) return send(data);
   const fast = data.plain ? undefined : accelerate(data.canvas);
