@@ -159,6 +159,9 @@ CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the networ
 (cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
 ```
 
+`tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
+which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
+
 A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
 repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 

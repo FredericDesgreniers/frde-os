@@ -3,7 +3,8 @@
 # after it's made fast, and as WebAssembly, in Node. That takes longer for each, so there are fewer of them.
 # And small programs, with `r.sh lives [how many] [first seed]` only those: none that the compiler accepts may look at something that is gone.
 # With `r.sh rules`, the same for a compiler that forgets a rule, for each of those in `layers/lives/rules.txt`: that has to be noticed.
-cd "$(dirname "$0")"; mkdir -p target/run; k=4
+cd "$(dirname "$0")"; . ./turn.sh; turn build
+mkdir -p target/run; k=4
 export FRDE_STD=$PWD/std/lib.frde; frde=$(realpath ${FRDE:-./target/frde})
 fast() {
   n=${1:-60000}; from=${2:-1}; o=target/run/random; rm -f $o $o.* $o-web*
