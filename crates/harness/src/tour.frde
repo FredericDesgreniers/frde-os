@@ -44,12 +44,19 @@ pub struct Says {
     pub ask: Option<&'static str>,
 }
 
+fn only_looks(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::ViewOpened { .. } | Body::ViewClosed | Body::LaidOut { .. } | Body::ScreenOpened | Body::ScreenClosed | Body::ThemeChanged { .. } | Body::CommandRejected { .. } | Body::Tour { .. }
+    )
+}
+
 impl Tour {
     pub(crate) fn after(self, ev: &Event) -> Option<Tour> {
         let agent = matches!(ev.by, Actor::Agent { .. });
         Some(match (self, &ev.body) {
             (Tour::Lock | Tour::Ask, Body::ViewOpened { .. }) if agent => Tour::Use,
-            (Tour::Lock, Body::TurnStarted { .. }) => Tour::Ask,
+            (Tour::Lock, body) if ev.by != Actor::System && !only_looks(body) => Tour::Ask,
             (Tour::Use, Body::AppRan { input: Input::Press(_) | Input::Key(_), .. }) if !agent => Tour::Share,
             // WHY: Not everything can be pressed, such as a map. Whoever asks for more goes on with that.
             (Tour::Use, Body::TurnStarted { .. }) => Tour::Share,

@@ -33,7 +33,6 @@ pub enum Outside {
     Connect,
     /// Erase the disk, if the person is sure.
     StartOver,
-    /// Put the disk behind the person's passkey. The page asks for that, and says what it means.
     Lock { in_place: bool },
     /// Show what waits for the person's approval, and what they approve with, in JSON.
     Approvals(String),

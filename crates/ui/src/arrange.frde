@@ -1245,6 +1245,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_large_icon_may_be_faint() {
+        let color = |size: i32| {
+            let s = show(json!({"type": "icon", "name": "lock", "size": size, "color": "text/45"}), 200);
+            s.ops.iter().find_map(|op| if let Op::Icon { color, .. } = op { Some(*color) } else { None }).unwrap()
+        };
+        assert_eq!(Some(color(96)), Theme::DARK.color("text/45"));
+        assert_ne!(Some(color(24)), Theme::DARK.color("text/45"));
+    }
+
+    #[test]
+    fn what_is_only_to_look_at_looks_the_same() {
+        let all = json!({"type": "column", "children": [
+            {"type": "button", "label": "Go", "action": {"do": "power", "reboot": true}},
+            {"type": "input", "name": "a", "label": "A"},
+            {"type": "map", "height": 200, "center": [48.86, 2.35], "zoom": 9},
+        ]});
+        let (usual, mut looks) = (show(all.clone(), 600), show(all, 600));
+        assert!(usual.hits.len() > 2);
+        looks.only_to_look_at();
+        assert!(looks.hits.is_empty() && looks.ops == usual.ops);
+    }
+
+    #[test]
     fn a_schedule_is_a_grid() {
         let long = json!({"type": "text", "text": "Words that need far more room than half an hour has, whatever the size of the screen is"});
         let day = json!({"type": "grid", "columns": [50, "fill", "fill"], "rows": {"count": 48, "size": 20}, "gap": [0, 10], "children": [

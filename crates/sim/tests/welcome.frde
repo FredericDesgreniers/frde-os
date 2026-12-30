@@ -176,6 +176,22 @@ fn a_lock_can_wait_or_be_passed_over() {
 }
 
 #[test]
+fn only_an_empty_machine_trusts_a_passkey_at_once() {
+    let mut p = page_that_can_lock(1280, 800);
+    p.ask("/theme dark");
+    p.wait(20);
+    p.ask("/lock");
+    p.wait(20);
+    assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock { in_place: true }], Some(Tour::Lock)));
+    p.ask("/write note.txt hello");
+    p.wait(20);
+    assert_eq!(p.tour(), Some(Tour::Ask));
+    p.ask("/lock");
+    p.wait(20);
+    assert_eq!(p.outside, [Outside::Lock { in_place: false }]);
+}
+
+#[test]
 fn a_lock_made_later_leaves_the_tour_where_it_is() {
     let mut p = Page::at_the_line(1280, 800);
     p.event(Event::LockQuestion { open: false });

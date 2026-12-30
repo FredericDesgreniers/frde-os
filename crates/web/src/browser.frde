@@ -45,7 +45,6 @@ extern "C" {
     fn connect();
     /// Erase the disk, if the person is sure.
     fn start_over();
-    /// Put the disk behind the person's passkey, once they've read what that means.
     fn lock(in_place: i32);
     /// Show the sheet for approvals, with this in it, in JSON.
     fn approvals(json: *const u8, len: usize);

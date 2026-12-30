@@ -101,7 +101,7 @@ publishes `main`, and needs the right to push to the website.
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
   - Before anything is locked, the passkey has to give the same secret twice, because a few browsers made another one each time. Only the first question
-    to someone new trusts the first secret, on a machine with nothing on it yet. That takes one touch, or two where a browser only gives the secret once the passkey is used.
+    to someone new trusts the first secret, on a machine with nothing on it yet: once someone puts anything there, that question is over. That takes one touch, or two where a browser only gives the secret once the passkey is used.
     In a browser with that mistake, the next visit can't open the machine, and all that's left is to start over.
   - Then the whole disk is copied to a file with a new key and compared. The start of
     that file is written last, which makes it count, and then the old one is deleted. Stopped at any moment, the machine is whole in one of
@@ -557,7 +557,7 @@ will be familiar.
 |---|---|
 | `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
 | `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
-| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). |
+| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |

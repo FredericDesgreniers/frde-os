@@ -1147,9 +1147,6 @@ impl Shell {
 
     /// `at` is where on the control the pointer was.
     fn press(&mut self, i: usize, at: Option<(i32, i32)>, state: &State) -> Option<Intent> {
-        if matches!(&self.on.page, Page::View(name) if self.before_that(name).is_some()) {
-            return None;
-        }
         let hit = self.on.scene.hits.get(i)?;
         if matches!(hit.target, Target::Button { .. } | Target::Zoom { .. }) {
             self.on.pressed = Lit { on: On::Page, rect: hit.rect, radius: hit.radius, much: Ease::rest(256) };
@@ -2136,8 +2133,9 @@ impl Shell {
         let live = Live(state, now);
         let room = self.room_for_pill(state);
         let before = if let Page::View(name) = &self.on.page { self.before_that(name) } else { None };
+        let is_past = before.is_some();
         let tree = match &self.on.page {
-            _ if before.is_some() => before.unwrap_or(Node::Divider),
+            _ if is_past => before.unwrap_or(Node::Divider),
             Page::Home if room.is_some() => room.map_or(Node::Divider, |room| welcome::page(&live, self.demo.as_ref(), widest.min(READING), room, &self.welcome)),
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
@@ -2207,6 +2205,9 @@ impl Shell {
                 self.field_marked = Selection::at(usize::MAX);
                 scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, Some((i, self.field_marked)), &boxes);
             }
+        }
+        if is_past {
+            scene.only_to_look_at();
         }
         scene.show_caret(self.caret_shown(), t);
         scene.spin(self.turn);

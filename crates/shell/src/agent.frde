@@ -762,7 +762,6 @@ impl Agent {
         }
     }
 
-    /// Put the page back where the glass was.
     pub fn is_away(&self) -> bool {
         self.is_away
     }
@@ -776,6 +775,7 @@ impl Agent {
         core::mem::replace(&mut self.is_away, away) != away
     }
 
+    /// Put the page back where the glass was.
     fn uncover(&mut self, c: &mut Canvas) {
         if !self.under.is_empty() {
             c.put(self.glass.covers, self.glass.covers, &self.under);

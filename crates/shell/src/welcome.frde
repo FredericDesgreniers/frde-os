@@ -7,9 +7,7 @@ use fos_ui::{layout, Align, Fill, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Plac
 const AIR: i32 = 28;
 const LOCK: i32 = 96;
 const LINE: i32 = 144;
-// WHY: As large as the one in `index.html` that is there until the first picture, so that it only stays.
 const MARK: i32 = 80;
-// WHY: `worker.js` waits this long too.
 pub(crate) const MOVES_ON_MS: u64 = 2400;
 const WIDE: i32 = 720;
 const LOW: i32 = 440;
@@ -359,5 +357,21 @@ impl Shell {
             }
         }
         self.goes_back(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MARK, MOVES_ON_MS};
+    use alloc::format;
+
+    #[test]
+    fn the_page_moves_on_when_the_line_is_full() {
+        assert!(include_str!("../../web/page/worker.js").contains(&format!("send({{ lock_question: {{ open: false }} }}), {MOVES_ON_MS})")));
+    }
+
+    #[test]
+    fn the_mark_stays_as_large_as_while_it_loads() {
+        assert!(include_str!("../../web/page/index.html").contains(&format!("#mark {{ grid-row: 2; width: {MARK}px; height: {MARK}px; }}")));
     }
 }
