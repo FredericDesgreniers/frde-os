@@ -18,52 +18,128 @@ use std::{
     },
 };
 
-/// Memory for a program that ends soon: cut from large chunks, and what is given back is used again
-/// for something as large, by the same thread or one that comes after it.
+/// Memory for a program that ends soon: cut from large chunks, and what is given back is used again by any thread, for
+/// something as large, or for smaller things if nothing else is left.
 pub struct Bump;
 const CHUNK: usize = 1 << 20;
 const LARGE: usize = CHUNK / 4;
 const SORTS: usize = 64 + 33;
+/// How many bytes of one sort a thread has in one list. It has two, and gives others what is more than that. With only
+/// one, it could go back and forth between giving and taking.
+const LIST: usize = 1 << 15;
 struct Heap {
     at: Cell<usize>,
     end: Cell<usize>,
     /// Those that were given back, by size, each with the address of the next one in it.
     free: [Cell<usize>; SORTS],
+    /// How many bytes are in that list, or it's less.
+    much: [Cell<usize>; SORTS],
+    /// The other list of this sort.
+    full: [Cell<usize>; SORTS],
+    /// This thread ends, so it has nothing of its own any more.
+    over: Cell<bool>,
 }
 thread_local! {
-    static HEAP_: Heap = const { Heap::new() };
+    static HEAP_: Heap = const { Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(0) }; SORTS], much: [const { Cell::new(0) }; SORTS], full: [const { Cell::new(0) }; SORTS], over: Cell::new(false) } };
+}
+/// Lists that threads gave to all others. The first piece of each also has the address of the next list.
+struct Shared(AtomicUsize, Mutex<()>);
+static SHARED: [Shared; SORTS] = [const { Shared::new() }; SORTS];
+impl Shared {
+    const fn new() -> Shared {
+        Shared(AtomicUsize::new(0), Mutex::new(()))
+    }
+    /// # Safety
+    /// Only the caller has the memory at `list`, and there is room for two addresses.
+    unsafe fn give(&self, list: usize) {
+        let _one = self.1.lock().unwrap();
+        *(list as *mut usize).add(1) = self.0.load(Relaxed);
+        self.0.store(list, Relaxed);
+    }
+    fn take(&self) -> usize {
+        // Mostly there is nothing, and then nobody has to wait.
+        if self.0.load(Relaxed) == 0 {
+            return 0;
+        }
+        let _one = self.1.lock().unwrap();
+        let list = self.0.load(Relaxed);
+        if list != 0 {
+            // SAFETY: `give` wrote it there, and only the one who has the lock takes it out.
+            self.0.store(unsafe { *(list as *const usize).add(1) }, Relaxed);
+        }
+        list
+    }
 }
 impl Heap {
-    const fn new() -> Heap {
-        Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(0) }; SORTS] }
+    /// Another list of this sort, if there is one.
+    fn more(&self, k: usize) -> usize {
+        let mine = self.full[k].replace(0);
+        let list = if mine != 0 { mine } else { SHARED[k].take() };
+        self.much[k].set(if list != 0 { LIST } else { 0 });
+        list
     }
-    fn swap(&self, o: &Heap) {
-        let swap = |a: &Cell<usize>, b: &Cell<usize>| a.set(b.replace(a.get()));
-        swap(&self.at, &o.at);
-        swap(&self.end, &o.end);
-        self.free.iter().zip(&o.free).for_each(|(a, b)| swap(a, b));
-    }
-}
-/// What threads that ended had left. Each step of the compiler has new threads, and without this none
-/// of them could use what those before gave back.
-static LEFT: Mutex<Vec<Heap>> = Mutex::new(vec![]);
-/// Whoever helps with some work has one of these meanwhile. It has to be the last thing there that goes.
-struct Hand;
-impl Hand {
-    fn new() -> Hand {
-        if let Some(h) = LEFT.lock().unwrap().pop() {
-            HEAP_.with(|mine| mine.swap(&h));
+    /// Something larger that was given back, to cut this from it.
+    fn larger(&self, k: usize) -> bool {
+        // What is smaller isn't worth it.
+        for i in (k + 1).max(7)..SORTS {
+            let i = SORTS + k.max(6) - i;
+            let mut p = self.free[i].get();
+            if p == 0 {
+                p = self.more(i);
+            }
+            if p != 0 {
+                // SAFETY: it's ours, and what is in our list begins with the next one.
+                self.free[i].set(unsafe { *(p as *const usize) });
+                self.much[i].set(self.much[i].get().saturating_sub(size(i)));
+                self.at.set(p);
+                self.end.set(p + size(i));
+                return true;
+            }
         }
-        Hand
+        false
+    }
+    /// What is left of what we cut from is as if it was given back.
+    fn leave(&self) {
+        let (mut at, end) = (self.at.replace(0), self.end.replace(0));
+        while end - at >= 16 {
+            let (k, n) = sort((end - at).min(LARGE));
+            let k = if n > end - at { k - 1 } else { k };
+            // SAFETY: nothing was cut from this yet.
+            unsafe { *(at as *mut usize) = self.free[k].replace(at) }
+            at += size(k);
+        }
+    }
+    /// All that this thread has goes to the others.
+    fn share(&self) {
+        self.leave();
+        for (k, to) in SHARED.iter().enumerate() {
+            self.much[k].set(0);
+            for list in [self.free[k].replace(0), self.full[k].replace(0)] {
+                if list != 0 {
+                    // SAFETY: it was only ours, and every piece has at least 16 bytes.
+                    unsafe { to.give(list) }
+                }
+            }
+        }
     }
 }
+/// Whoever helps with some work has this meanwhile. It has to be the last thing there that goes.
+struct Hand;
 impl Drop for Hand {
     fn drop(&mut self) {
-        let mut left = LEFT.lock().unwrap();
-        // The list can need more memory itself, so there is a place in it first.
-        left.push(Heap::new());
-        HEAP_.with(|mine| mine.swap(left.last().unwrap()));
+        HEAP_.with(|h| {
+            h.share();
+            h.over.set(true);
+        });
     }
+}
+/// Before others start to work, they get what this thread doesn't use.
+fn share() {
+    HEAP_.with(|h| h.share());
+}
+/// How large those of a sort are.
+fn size(k: usize) -> usize {
+    if k < 64 { (k + 1) * 16 } else { (4 + (k - 64) % 4 + 1) << (8 + (k - 64) / 4) }
 }
 /// Which sizes go together, and the largest of them.
 #[inline]
@@ -88,24 +164,33 @@ unsafe impl GlobalAlloc for Bump {
         }
         let (k, n) = sort(l.size());
         HEAP_.with(|h| {
-            let old = h.free[k].get();
+            let mut old = h.free[k].get();
+            if old == 0 {
+                old = h.more(k);
+                h.free[k].set(old);
+            }
             if old != 0 && l.align() <= 16 {
+                h.much[k].set(h.much[k].get().saturating_sub(n));
                 h.free[k].set(*(old as *const usize));
                 return old as *mut u8;
             }
             let align = l.align().max(16);
-            let p = (h.at.get() + align - 1) & !(align - 1);
-            if p + n <= h.end.get() {
-                h.at.set(p + n);
-                return p as *mut u8;
+            loop {
+                let p = (h.at.get() + align - 1) & !(align - 1);
+                if p + n <= h.end.get() {
+                    h.at.set(p + n);
+                    return p as *mut u8;
+                }
+                h.leave();
+                if align > 16 || !h.larger(k) {
+                    let base = System.alloc(Layout::from_size_align_unchecked(CHUNK, 4096)) as usize;
+                    if base == 0 {
+                        return std::ptr::null_mut();
+                    }
+                    h.at.set(base);
+                    h.end.set(base + CHUNK);
+                }
             }
-            let base = System.alloc(Layout::from_size_align_unchecked(CHUNK, 4096)) as usize;
-            if base == 0 {
-                return std::ptr::null_mut();
-            }
-            h.at.set(base + n);
-            h.end.set(base + CHUNK);
-            base as *mut u8
         })
     }
     #[inline]
@@ -113,11 +198,24 @@ unsafe impl GlobalAlloc for Bump {
         if l.size() > LARGE {
             return System.dealloc(p, l);
         }
-        let (k, _) = sort(l.size());
+        let (k, n) = sort(l.size());
         // At the end of a thread there may be no list any more.
         let _ = HEAP_.try_with(|h| {
-            *(p as *mut usize) = h.free[k].get();
+            let p = p as *mut usize;
+            if h.over.get() {
+                *p = 0;
+                return SHARED[k].give(p as usize);
+            }
+            if h.much[k].get() >= LIST {
+                let list = h.full[k].replace(h.free[k].replace(0));
+                h.much[k].set(0);
+                if list != 0 {
+                    SHARED[k].give(list);
+                }
+            }
+            *p = h.free[k].get();
             h.free[k].set(p as usize);
+            h.much[k].set(h.much[k].get() + n);
         });
     }
     #[inline]
@@ -195,7 +293,7 @@ pub fn keep<T>(v: T) -> &'static T {
     Box::leak(Box::new(v))
 }
 pub fn keep_all<T>(v: Vec<T>) -> &'static [T] {
-    if v.is_empty() { &[] } else { v.leak() }
+    if v.is_empty() { &[] } else { Box::leak(v.into_boxed_slice()) }
 }
 
 // ---- Names ----
@@ -450,11 +548,12 @@ pub fn each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     if n <= 1 {
         return all.iter().map(f).collect();
     }
+    share();
     let next = AtomicUsize::new(0);
     let step = (all.len() / (n * 16)).max(1);
     let mut parts: Vec<(usize, Vec<R>)> = std::thread::scope(|s| {
         let work = || {
-            let _hand = Hand::new();
+            let _hand = Hand;
             let mut out = vec![];
             loop {
                 let from = next.fetch_add(step, Relaxed);
@@ -473,23 +572,31 @@ pub fn each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
 
 /// What was worked out before, for all threads.
 pub struct Memo<K: 'static, V: 'static>([RwLock<Map<K, V>>; SHARDS]);
-impl<K: std::hash::Hash + Eq, V: Copy> Memo<K, V> {
+impl<K: std::hash::Hash + Eq, V: Clone> Memo<K, V> {
     pub const fn new() -> Memo<K, V> {
         Memo([const { RwLock::new(HashMap::with_hasher(BuildHasherDefault::new())) }; SHARDS])
     }
     pub fn get(&self, k: &K) -> Option<V> {
-        self.0[(hash_of(k) >> 17) as usize % SHARDS].read().unwrap().get(k).copied()
+        self.0[(hash_of(k) >> 17) as usize % SHARDS].read().unwrap().get(k).cloned()
     }
     /// The first one that is put there stays.
     pub fn put(&self, k: K, v: V) -> V {
-        *self.0[(hash_of(&k) >> 17) as usize % SHARDS].write().unwrap().entry(k).or_insert(v)
+        self.0[(hash_of(&k) >> 17) as usize % SHARDS].write().unwrap().entry(k).or_insert(v).clone()
+    }
+    /// It isn't here any more. Whoever has it already still does.
+    pub fn take(&self, k: &K) -> Option<V> {
+        self.0[(hash_of(k) >> 17) as usize % SHARDS].write().unwrap().remove(k)
+    }
+    /// Nobody needs any of these from here on.
+    pub fn clear(&self) {
+        self.0.iter().for_each(|m| *m.write().unwrap() = Map::default());
     }
     /// Makes it only if it isn't there, while others that want it wait.
     pub fn or(&self, k: K, f: impl FnOnce() -> V) -> V {
         if let Some(v) = self.get(&k) {
             return v;
         }
-        *self.0[(hash_of(&k) >> 17) as usize % SHARDS].write().unwrap().entry(k).or_insert_with(f)
+        self.0[(hash_of(&k) >> 17) as usize % SHARDS].write().unwrap().entry(k).or_insert_with(f).clone()
     }
 }
 
@@ -539,10 +646,11 @@ pub fn spread<T: Send>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
     if threads() <= 1 {
         return hand();
     }
+    share();
     std::thread::scope(|s| {
         for _ in 0..threads() {
             let work = || {
-                let _hand = Hand::new();
+                let _hand = Hand;
                 hand()
             };
             std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work).unwrap();

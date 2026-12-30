@@ -103,7 +103,7 @@ impl Facts for Told {
 }
 /// What has to be known about a program to begin with.
 pub struct Start<'a> {
-    pub all: &'a [(Gid, &'static Func)],
+    pub all: &'a [(Gid, &'a Func)],
     /// Those that anybody can call, with anything.
     pub open: &'a Set<Gid>,
     pub always: &'a (dyn Fn(Of) -> Option<Span> + Sync),

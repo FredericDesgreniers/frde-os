@@ -22,13 +22,13 @@ use whose::Whose;
 
 /// What a function is besides its code, for those who change others that call it.
 #[derive(Clone, Copy)]
-pub enum Means {
+pub enum Means<'a> {
     /// What it's asked is so. Nobody has to look.
     Assume,
     /// What something was before.
     Old,
     /// The outside of a function with a contract, as it was written.
-    Door(&'static Func),
+    Door(&'a Func),
     Other,
 }
 /// What a program has functions for when there is no instruction for it.
@@ -42,13 +42,13 @@ pub enum Help {
 pub trait World {
     /// What is at an address that never changes.
     fn data(&self, g: Gid) -> Option<&'static Blob>;
-    fn means(&self, g: Gid) -> Means;
+    fn means(&self, g: Gid) -> Means<'_>;
     /// The function that does this.
     fn helper(&self, h: Help) -> Gid;
     /// Whether this is only called once.
     fn once(&self, g: Gid) -> bool;
     /// How it became, if it was made before. Those that don't pass `could_go_in` can be left out.
-    fn done(&self, g: Gid) -> Option<&'static Func>;
+    fn done(&self, g: Gid) -> Option<&Func>;
     /// What calling it does, if it was made before.
     fn does(&self, g: Gid) -> Option<Does> {
         self.done(g).map(|f| f.does)

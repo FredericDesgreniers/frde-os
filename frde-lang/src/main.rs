@@ -230,11 +230,15 @@ fn run() {
     if clock.1 {
         clock.lap("said");
     }
+    let first_half = front.as_ref().and_then(|f| f.pack(&all));
+    if clock.1 && first_half.is_some() {
+        clock.lap("pack the first half");
+    }
+    globals::forget_bodies();
     let kept = keep::Kept::new(before);
     if clock.1 {
         clock.lap("names");
     }
-    let raw = all.clone();
     let left = whole::optimise(&all, &roots, &kept);
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&left)));
@@ -272,8 +276,8 @@ fn run() {
     let told = if clock.1 { kept.told() } else { String::new() };
     kept.save();
     clock.lap(&format!("keep: {told}"));
-    if let Some(f) = front.filter(|_| !failed()) {
-        f.save(&raw);
+    if let Some((f, bytes)) = front.zip(first_half).filter(|_| !failed()) {
+        f.save(bytes);
         clock.lap("keep the first half");
     }
     stop_if_failed();

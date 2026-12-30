@@ -2,7 +2,7 @@
 pub use crate::ir::Blob;
 use frde_lives::Whole;
 use crate::{ast, defs::*, ir::{Does, Func, Gid}, mir, mono::*, opt::{Help, Means}, ty::{Kind, mk}, util::*};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Global {
@@ -60,24 +60,37 @@ pub fn name(g: Gid) -> String {
 
 // ---- The steps of everything that has them ----
 
-static FNS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
-static CONSTS: Memo<u32, Option<&'static mir::Body>> = Memo::new();
-static CLOSED: Memo<u32, &'static mir::Body> = Memo::new();
-fn built(c: crate::tree::Checked, of: Whole) -> &'static mir::Body {
+static FNS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
+static CONSTS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
+static CLOSED: Memo<u32, Arc<mir::Body>> = Memo::new();
+/// Everything is lowered. If someone wants one of these after all, it's made again.
+pub fn forget_bodies() {
+    FNS.clear();
+    CONSTS.clear();
+    CLOSED.clear();
+}
+fn built(c: crate::tree::Checked, of: Whole) -> Arc<mir::Body> {
     let ids: Vec<u32> = c.closures.iter().map(|c| c.id).collect();
     let (b, inner) = crate::noted::closing(&ids, || crate::build::build(c, of));
+    // They stay until everything is lowered, and nothing is added to them any more.
+    let done = |mut b: mir::Body| {
+        b.blocks.shrink_to_fit();
+        b.vars.shrink_to_fit();
+        b.blocks.iter_mut().for_each(|b| b.steps.shrink_to_fit());
+        Arc::new(b)
+    };
     for (id, b) in inner {
-        CLOSED.put(id, keep(b));
+        CLOSED.put(id, done(b));
     }
-    keep(b)
+    done(b)
 }
-pub fn fn_body(f: u32) -> Option<&'static mir::Body> {
+pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
     FNS.get(&f).unwrap_or_else(|| {
         let b = crate::check::check_fn(f).map(|b| built(b, Whole::Fn(f)));
         FNS.put(f, b)
     })
 }
-pub fn const_body(c: u32) -> Option<&'static mir::Body> {
+pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
         let b = crate::check::check_const(c).map(|b| built(b, Whole::Const(c)));
         CONSTS.put(c, b)
@@ -99,7 +112,7 @@ pub fn finish(it: Whole, c: crate::tree::Checked) {
         _ => {}
     }
 }
-pub fn closure_body(c: u32) -> &'static mir::Body {
+pub fn closure_body(c: u32) -> Arc<mir::Body> {
     CLOSED.get(&c).unwrap_or_else(|| {
         // It's built with what is around it, which nobody may have needed until now.
         match crate::infer::closure(c).of {
@@ -140,24 +153,32 @@ pub fn lang_fn(n: &str) -> u32 {
 }
 
 /// What a function that is made hears of another one.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Near {
     pub once: bool,
-    pub means: Means,
+    pub means: Meaning,
     /// If it was made before.
     pub does: Option<Does>,
     /// The same, but only if what it's made of matters.
-    pub done: Option<&'static Func>,
+    pub done: Option<Arc<Func>>,
+}
+/// The same as `Means`, for as long as someone has it.
+#[derive(Clone)]
+pub enum Meaning {
+    Assume,
+    Old,
+    Door(Arc<Func>),
+    Other,
 }
 /// What this is besides its code.
-pub fn means(g: Gid) -> Means {
+pub fn means(g: Gid) -> Meaning {
     static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
     let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(lang_fn));
     match get(g) {
-        Global::Code(Inst::Fn(f, _)) if f == assume => Means::Assume,
-        Global::Code(Inst::Fn(f, _)) if f == old => Means::Old,
-        Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.role == ast::Role::Door => Means::Door(crate::lower::lowered(i)),
-        _ => Means::Other,
+        Global::Code(Inst::Fn(f, _)) if f == assume => Meaning::Assume,
+        Global::Code(Inst::Fn(f, _)) if f == old => Meaning::Old,
+        Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.role == ast::Role::Door => Meaning::Door(Arc::new(crate::lower::lowered(i).f())),
+        _ => Meaning::Other,
     }
 }
 /// What `fast` has to know of the program around a function: all of it is here, so that `keep` can look whether anything changed.
@@ -170,8 +191,13 @@ impl crate::opt::World for World<'_> {
     fn data(&self, g: Gid) -> Option<&'static Blob> {
         if let Global::Data(b) = get(g) { Some(b) } else { None }
     }
-    fn means(&self, g: Gid) -> Means {
-        self.near.get(&g).map_or(Means::Other, |n| n.means)
+    fn means(&self, g: Gid) -> Means<'_> {
+        match self.near.get(&g).map(|n| &n.means) {
+            Some(Meaning::Assume) => Means::Assume,
+            Some(Meaning::Old) => Means::Old,
+            Some(Meaning::Door(f)) => Means::Door(f),
+            Some(Meaning::Other) | None => Means::Other,
+        }
     }
     fn helper(&self, h: Help) -> Gid {
         code(Inst::Fn(lang_fn(match h { Help::Move => "mem_move", Help::Fill => "mem_fill", Help::Compare => "mem_compare" }), &[]))
@@ -179,8 +205,8 @@ impl crate::opt::World for World<'_> {
     fn once(&self, g: Gid) -> bool {
         self.near.get(&g).is_some_and(|n| n.once)
     }
-    fn done(&self, g: Gid) -> Option<&'static Func> {
-        self.near.get(&g).and_then(|n| n.done)
+    fn done(&self, g: Gid) -> Option<&Func> {
+        self.near.get(&g).and_then(|n| n.done.as_deref())
     }
     fn does(&self, g: Gid) -> Option<Does> {
         self.near.get(&g).and_then(|n| n.does)
