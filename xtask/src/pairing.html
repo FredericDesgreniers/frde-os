@@ -139,7 +139,7 @@ dialog.onclose = () => { link.value = at.value = ""; ask(); };
 // All of these come first here, on their way to the page.
 const inside = e => dialog.open && dialog.contains(e.target);
 // The sheet for approvals is in front, and what happens there isn't for us.
-const behind = () => !!document.querySelector("dialog[open]:not(#pairing)");
+const behind = () => !dialog.open && !!document.querySelector("dialog[open]:not(#pairing)");
 addEventListener("keydown", e => { if (dialog.open) e.stopImmediatePropagation(); }, true);
 addEventListener("paste", e => {
   if (behind()) return;

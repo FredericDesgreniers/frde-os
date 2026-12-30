@@ -1,10 +1,11 @@
 # The lock: a design
 
-**Nothing of this is built.** It continues [permissions](permissions.md), and uses the same passkeys for three more things:
+**Nothing of this is built, except for the sheet that asks for a passkey.** It continues [permissions](permissions.md), and uses the same passkeys for three more things:
 to set up a new machine, to get into one, and to read its disk.
 
-**It's one choice, and nobody has to make it.** A machine is either protected, and then all of it is behind a passkey, or it isn't.
-On a protected one, someone without a passkey can only erase it.
+**It's one choice, and nobody has to make it.** A machine is either protected, and then every way to see or use it is behind a passkey, or it isn't.
+On a protected one, someone without a passkey can only erase it. What that doesn't hold against is said below: someone who controls the
+computer that runs it, and a stolen computer that may [start by itself](#after-a-restart).
 
 ## What someone sees
 
@@ -17,8 +18,8 @@ On a protected one, someone without a passkey can only erase it.
 "Not now" skips all of it. The machine then works as today, and doesn't ask again: "Approvals" on Home is the way back to it.
 The page says once what skipping means: whoever has the address can get in, and can add the first passkey themselves.
 
-**Coming back.** A page that isn't let in shows the name of the machine and one button, "Unlock". It has nothing
-else from the machine. After that this browser is known for 30 days, and Home lists all that are, each with "Lock out".
+**Coming back.** A page that isn't let in shows the name of the machine and one button, "Unlock". Behind that it gets
+[what it takes to ask](#before-its-open), and nothing else from the machine. After that this browser is known for 30 days, and Home lists all that are, each with "Lock out".
 
 **Without a passkey.** The only way on is to erase the machine, from the computer that runs it. There is no recovery code, because that
 would be a second way in, for whoever finds it. A button on the page can't erase it either, or anyone who finds the address could.
@@ -47,10 +48,28 @@ agents in T3 Code, which stays open on purpose.
   device and when it came last, so an agent that reads all of the state still can't get in as someone.
 - `browser.end` locks one out at once, and anyone may do it, since it only takes something away.
 - **Every way in has to be behind it**, or it's worth nothing: also `/screen` with `/live`, which bring pictures of the machine's own screen
-  and pass keys on, `/pairing`, and `/picture`, which reads files. The machine's own screen, on a monitor, stays open: whoever sits there has the computer.
+  and pass keys on, `/pairing`, and `/picture`, which reads files.
+- **The machine's own screen, on a monitor, is behind it too.** It has no browser and so no passkey, so it shows the address of the machine, and someone who
+  is let in elsewhere opens it from there. It closes again with a command, and when the machine starts. Until then the keyboard there does nothing else.
 - **A passkey belongs to the name of a computer, not to one port.** So another service on the same name could ask for a signature that
-  opens the door. The answer says which address asked, with the port, and the door only takes its own.
+  opens the door. The answer says which address asked, with the port, and the door only takes its own. The machine can't
+  see its own address when something in front of it takes the connections, so the setup saves the one that the first passkey was made at, and
+  another one is added with a permission.
+- **Making the lock weaker needs a permission, signed with a passkey**, as removing a passkey does: turning it off, going from "Wait for me" to "Start by itself",
+  another address, and a longer time that a browser stays known. An agent may propose these and never do them. Making it stronger only takes the person. Turning it on
+  where there are passkeys already needs one of them, or someone who found the address could lock the owner out.
+- **Removing a passkey also locks out the browsers that it let in.** So the log keeps which one that was.
 - A machine that isn't protected has no door, as today, even if it has passkeys for permissions.
+
+### Before it's open
+
+A page that asks for a passkey needs to know which ones count. So anyone with the address can read this, and it's all that they can:
+
+- the name of the machine, and whether it's the door or the disk that is closed,
+- for each passkey its number and the name of the computer that it belongs to, and the salt for the disk,
+- the question.
+
+It's the same before the disk is open and after. Nobody gets in with any of it. The names of the devices aren't in it, but how many passkeys there are is.
 
 ## The disk
 
@@ -111,7 +130,7 @@ Each needs a real device, and comes before the code that depends on it.
 
 Each step lands by itself. **"Protect this machine" is only offered when the door and the disk are both there**, so that it never promises more than it does.
 
-1. **The sheet**, which `permissions.md` has as its next step: adding a passkey and approving, on the page around the screen.
+1. **The sheet**, for adding a passkey and approving, on the page around the screen. It's built.
 2. **Trying out the secret** on real devices, because the disk depends on it.
 3. **The door**, for every way in.
 4. **The encrypted disk** for new machines, and the choice for restarts.
@@ -120,7 +139,8 @@ Each step lands by itself. **"Protect this machine" is only offered when the doo
 
 Rules that need a test and an entry in `rules.toml`:
 
-- Before the door opens, a page gets nothing but the question and the name of the machine.
+- Before the door opens, a page gets nothing but what "Before it's open" lists, and a monitor shows nothing but the address and the name.
+- Nothing makes the lock weaker without a permission: not an agent, a script or an app.
 - An answer to the door never counts as a permission, and the other way around.
 - No secret of a browser, and no key is ever in the log, in a prompt, or in an error.
 - A changed or moved record is never read as a good one.
