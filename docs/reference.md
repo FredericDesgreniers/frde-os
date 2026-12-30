@@ -936,7 +936,8 @@ Work:
 test that guards it. `./os check` builds a copy of the code in `target/rules`, apart from the real one, in which every
 rule has a switch, and runs each test with its rule off. If it still passes, the
 rule could be lost without anyone noticing, so the check fails. The same goes for a test
-that fails with every rule in place, that is gone, or that takes over a minute.
+that fails with every rule in place, that is gone, or that takes over a minute. Of one that fails with every rule in
+place, the check shows what it said.
 
 - An event reported as saved is never lost, whenever the power fails.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.

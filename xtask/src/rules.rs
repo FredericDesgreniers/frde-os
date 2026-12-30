@@ -180,22 +180,25 @@ enum Ran {
 }
 
 /// With all of its rounds: whether a tenth notices that a rule is gone could be luck.
-fn test(program: &str, folder: &Path, file: &str, name: &str, off: Option<usize>, secs: u64, marks: Option<&Path>) -> Ran {
+/// Also what it said if it failed with every rule in place, because nobody expected that.
+fn test(program: &str, folder: &Path, file: &str, name: &str, off: Option<usize>, secs: u64, marks: Option<&Path>) -> (Ran, String) {
     let mut c = Command::new(program);
     // Where its file is one of several in a program, that is in front of its name. No program has both.
-    c.current_dir(folder).args(["--exact", name, &format!("{}::{name}", lang::module(file))]).env("FAR", lang::far()).env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(Stdio::null());
+    c.current_dir(folder).args(["--exact", name, &format!("{}::{name}", lang::module(file))]).env("FAR", lang::far()).env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(if off.is_none() { Stdio::piped() } else { Stdio::null() });
     c.args(marks.map(|m| format!("--marks={}", m.display())));
     if let Some(n) = off {
         c.env("RULE_OFF", n.to_string());
     }
     let mut child = c.spawn().expect("start a test program");
-    let mut out = child.stdout.take().unwrap();
     // Someone has to read this, or a test that says a lot would wait forever.
-    let said = thread::spawn(move || {
-        let mut all = vec![];
-        let _ = std::io::Read::read_to_end(&mut out, &mut all);
-        String::from_utf8_lossy(&all).to_string()
-    });
+    fn read(mut from: impl std::io::Read + Send + 'static) -> thread::JoinHandle<String> {
+        thread::spawn(move || {
+            let mut all = vec![];
+            let _ = from.read_to_end(&mut all);
+            String::from_utf8_lossy(&all).to_string()
+        })
+    }
+    let (said, errors) = (read(child.stdout.take().unwrap()), child.stderr.take().map(read));
     let end = Instant::now() + Duration::from_secs(secs);
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
@@ -204,15 +207,15 @@ fn test(program: &str, folder: &Path, file: &str, name: &str, off: Option<usize>
         if Instant::now() > end {
             let _ = child.kill();
             let _ = child.wait();
-            return Ran::TooSlow;
+            return (Ran::TooSlow, String::new());
         }
         thread::sleep(Duration::from_millis(20));
     };
-    match said.join().unwrap() {
-        _ if !status.success() => Ran::Failed,
-        said if said.contains("test result: ok. 1 passed") => Ran::Passed,
-        _ => Ran::Missing,
+    let said = said.join().unwrap();
+    if !status.success() {
+        return (Ran::Failed, errors.map_or(String::new(), |e| format!("{said}{}{status}", e.join().unwrap())));
     }
+    (if said.contains("test result: ok. 1 passed") { Ran::Passed } else { Ran::Missing }, String::new())
 }
 
 /// Every rule that no test guards, with what to do about it.
@@ -269,22 +272,26 @@ fn unguarded(root: &Path, own: &Path, build: &Build, passed: &Passed, text: &str
         let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
         let marks = rules.iter().any(|(_, r)| r.test == *which && marked(r).is_some()).then(|| folder_of(which, *off));
         marks.iter().for_each(|m| fs::create_dir(m).unwrap());
-        programs.get(file).map_or(Ran::Missing, |p| test(p, &folder, file, name, *off, secs, marks.as_deref()))
+        programs.get(file).map_or((Ran::Missing, String::new()), |p| test(p, &folder, file, name, *off, secs, marks.as_deref()))
     };
     // Some tests use several threads themselves.
     let many = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
-    let ran: BTreeMap<_, _> = runs.iter().copied().zip(each(&runs, many, None, work)).collect();
+    let mut ran: BTreeMap<_, _> = runs.iter().copied().zip(each(&runs, many, None, work)).collect();
     // Someone can have built another one while we waited or ran, so it's not known which one was fine.
     let same: BTreeSet<String> = built.iter().filter(|(f, b)| whole(f) == b.whole).map(|(f, _)| f.clone()).collect();
     let mut wrong = vec![];
     let mut fine: BTreeSet<String> = rules.iter().map(|(_, r)| program(r)).collect();
     for (n, r) in &rules {
         let (rule, test) = (&r.rule, &r.test);
-        let both = [ran[&(test.as_str(), None)], ran[&(test.as_str(), Some(*n))]];
+        let both = [None, Some(*n)].map(|off| ran[&(test.as_str(), off)].0);
         let problem = match (both[0], both[1]) {
             (Ran::Passed, Ran::Failed) => None,
             (Ran::Missing, _) => Some(format!("\"{rule}\" is guarded by \"{test}\", but no such test runs. If it moved, change it in rules.toml.")),
-            (Ran::Failed, _) => Some(format!("\"{test}\" fails in the copy of the code, with every rule in place. So it can't guard \"{rule}\".")),
+            (Ran::Failed, _) => {
+                // Once is enough if it guards several.
+                let said = ran.get_mut(&(test.as_str(), None)).map(|r| std::mem::take(&mut r.1)).filter(|s| !s.is_empty());
+                Some(format!("\"{test}\" fails in the copy of the code, with every rule in place. So it can't guard \"{rule}\".{}", said.map_or(String::new(), |s| format!(" It said:\n{s}"))))
+            }
             (_, Ran::TooSlow) | (Ran::TooSlow, _) => {
                 Some(format!("\"{test}\" takes more than {secs} seconds, with or without the rule \"{rule}\". Choose a quicker test."))
             }
@@ -406,6 +413,9 @@ mod tests {
             assert_eq!(found.len(), what.is_some() as usize, "{test}: {found:?}");
             assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
         }
+        // What a test said is there once, also if it guards several.
+        let found = look(&[rule("even", "x % 2 == 0", "false", "broken"), rule("small", "x < 10", "true", "broken")].concat(), TEST_SECS).unwrap();
+        assert_eq!(found.iter().map(|f| ["broken failed", "t.frde:4", "exit status: 1"].map(|w| f.contains(w))).collect::<Vec<_>>(), [[true; 3], [false; 3]], "{found:?}");
         // What was fine is remembered, but only with the same rules and the same tests.
         let good = rule("small", "x < 10", "true", "small");
         let tried = |rules: &str| {
@@ -449,7 +459,7 @@ mod tests {
             // Another process writes it, because a file that we have open can't be started.
             let text = format!("printf '#!/bin/sh\nfor a; do [ \"$a\" = {has} ] && echo \"test result: ok. 1 passed\"; done; true\n' > {0} && chmod +x {0}", program.display());
             assert!(Command::new("sh").args(["-c", &text]).status().unwrap().success());
-            assert_eq!(test(program.to_str().unwrap(), &std::env::temp_dir(), "a/tests/t.frde", "x", None, TEST_SECS, None), found, "{has}");
+            assert_eq!(test(program.to_str().unwrap(), &std::env::temp_dir(), "a/tests/t.frde", "x", None, TEST_SECS, None).0, found, "{has}");
         }
         fs::remove_file(&program).unwrap();
     }
