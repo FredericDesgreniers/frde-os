@@ -1,11 +1,12 @@
 //! URLs, HTTP messages, and turning web pages into text an agent can read.
+use crate::unpack::Content;
 use alloc::{
     format,
     string::{String, ToString},
     vec::Vec,
 };
 
-/// Most of a response to download, so that an endless one can't fill the memory. No machine has room to keep more.
+/// Most of a response to keep, unpacked, so that an endless one can't fill the memory. No machine has room to keep more.
 pub const MAX_BODY: usize = 8 << 20;
 const MAX_HEAD: usize = 64 << 10;
 
@@ -108,6 +109,10 @@ impl Request {
         if !given("accept") {
             h += "Accept: */*\r\n";
         }
+        // Part of a packed answer can't be unpacked.
+        if !given("accept-encoding") && !given("range") {
+            h += "Accept-Encoding: gzip\r\n";
+        }
         if own_headers {
             for (n, v) in &self.headers {
                 // These describe the message itself, which is ours to get right.
@@ -131,7 +136,7 @@ pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    /// There was more than we were willing to download.
+    /// There was more than we were willing to keep, or its end never came.
     pub truncated: bool,
 }
 
@@ -143,6 +148,7 @@ impl Response {
 
 enum Body {
     Head,
+    /// So much is still to come.
     Length(usize),
     Chunked,
     UntilEnd,
@@ -152,13 +158,14 @@ enum Body {
 pub struct Reader {
     buf: Vec<u8>,
     body: Body,
+    content: Content,
     response: Response,
     no_body: bool,
 }
 
 impl Reader {
     pub fn new(method: &str) -> Self {
-        Reader { buf: Vec::new(), body: Body::Head, response: Response::default(), no_body: method == "HEAD" }
+        Reader { buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD" }
     }
 
     /// Returns the response once it is complete. `ended` means nothing more will come.
@@ -176,21 +183,20 @@ impl Reader {
                     let head: Vec<u8> = self.buf.drain(..end + 4).collect();
                     self.head(&String::from_utf8_lossy(&head))?;
                 }
-                Body::Length(n) => {
-                    if self.buf.len() >= n.min(MAX_BODY) {
-                        self.buf.truncate(n.min(MAX_BODY));
-                        self.response.truncated = n > MAX_BODY;
-                        self.response.body = core::mem::take(&mut self.buf);
-                        return Ok(Some(core::mem::take(&mut self.response)));
+                Body::Length(left) => {
+                    let n = left.min(self.buf.len());
+                    self.content.add(&self.buf[..n])?;
+                    self.buf.drain(..n);
+                    self.body = Body::Length(left - n);
+                    if left == n || self.content.full {
+                        return Ok(Some(self.whole()));
                     }
                     return if ended { Err("the answer was cut off".into()) } else { Ok(None) };
                 }
                 Body::Chunked => {
                     let done = self.chunk()?;
-                    if done || self.response.body.len() >= MAX_BODY {
-                        self.response.truncated = !done;
-                        self.response.body.truncate(MAX_BODY);
-                        return Ok(Some(core::mem::take(&mut self.response)));
+                    if done || self.content.full {
+                        return Ok(Some(self.whole()));
                     }
                     if self.buf.len() > MAX_BODY {
                         return Err("the answer was too large".into());
@@ -198,16 +204,16 @@ impl Reader {
                     return if ended { Err("the answer was cut off".into()) } else { Ok(None) };
                 }
                 Body::UntilEnd => {
-                    if ended || self.buf.len() >= MAX_BODY {
-                        self.response.truncated = !ended;
-                        self.buf.truncate(MAX_BODY);
-                        self.response.body = core::mem::take(&mut self.buf);
-                        return Ok(Some(core::mem::take(&mut self.response)));
-                    }
-                    return Ok(None);
+                    self.content.add(&core::mem::take(&mut self.buf))?;
+                    return Ok((ended || self.content.full).then(|| self.whole()));
                 }
             }
         }
+    }
+
+    fn whole(&mut self) -> Response {
+        let (body, truncated) = core::mem::take(&mut self.content).finish();
+        Response { body, truncated, ..core::mem::take(&mut self.response) }
     }
 
     fn head(&mut self, text: &str) -> Result<(), String> {
@@ -226,6 +232,8 @@ impl Reader {
         if (100..200).contains(&status) {
             return Ok(()); // The real answer follows.
         }
+        let packed = |v: &str| ["gzip", "x-gzip"].iter().any(|x| v.eq_ignore_ascii_case(x));
+        self.content = Content::new(self.response.header("content-encoding").is_some_and(packed));
         self.body = if self.no_body || status == 204 || status == 304 {
             Body::Length(0)
         } else if self.response.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
@@ -251,13 +259,9 @@ impl Reader {
                 done = true;
                 break;
             }
-            let Some(data) = self.buf.get(start..start + size) else { break };
-            self.response.body.extend(data);
-            if self.buf.len() < start + size + 2 {
-                // Its line ending hasn't arrived, so take this chunk next time.
-                self.response.body.truncate(self.response.body.len() - size);
-                break;
-            }
+            // With its line ending.
+            let Some(data) = self.buf.get(start..start + size + 2) else { break };
+            self.content.add(&data[..size])?;
             at = start + size + 2;
         }
         self.buf.drain(..at);

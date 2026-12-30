@@ -854,6 +854,13 @@ test = "crates/sim/tests/net.frde chaos_a"
 # Limits
 
 [[rule]]
+rule = "A small packed answer can't fill the memory"
+file = "crates/net/src/unpack.frde"
+code = "MAX_BODY + 1"
+without = "MAX_BODY << 3"
+test = "crates/sim/tests/net.frde hostile_packed_answers"
+
+[[rule]]
 rule = "An app that gives too many commands by itself is stopped"
 file = "crates/harness/src/runtime.frde"
 code = "wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE"
