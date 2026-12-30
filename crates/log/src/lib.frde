@@ -56,6 +56,9 @@ const KIND_CARRIED_OVER: u32 = 4;
 const SCAN_BLOCKS: u64 = 64;
 const FIRST_GEN: u64 = 1;
 
+const NOTHING_LEFT_TO_TRY: bool = true;
+const MORE_TO_DO: bool = false;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoError;
 
@@ -524,7 +527,7 @@ impl<D: BlockDevice> Log<D> {
             return Err(AppendError::Failed);
         }
         if !self.mirrors_may_differ[self.area as usize] {
-            return Ok(true);
+            return Ok(NOTHING_LEFT_TO_TRY);
         }
         let mut at = self.mended_to.take().unwrap_or(Cursor::at_start(self.area, self.gen, 0));
         let start = at.offset;
@@ -537,17 +540,17 @@ impl<D: BlockDevice> Log<D> {
         } else {
             next_record(&mut self.dev, &self.layout, self.salt, &mut at)
         };
-        let Ok(Some(rec)) = found else { return Ok(true) };
+        let Ok(Some(rec)) = found else { return Ok(NOTHING_LEFT_TO_TRY) };
         if !make_mirrors_same(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default()) {
-            return Ok(true);
+            return Ok(NOTHING_LEFT_TO_TRY);
         }
         self.flush()?;
         if at.offset < self.used_blocks {
             self.mended_to = Some(at);
-            return Ok(false);
+            return Ok(MORE_TO_DO);
         }
         self.mirrors_may_differ[self.area as usize] = false;
-        Ok(true)
+        Ok(NOTHING_LEFT_TO_TRY)
     }
 
     fn write_to_both_mirrors(&mut self, block: u64, raw: &[u8]) -> Result<(), AppendError> {
@@ -754,7 +757,7 @@ impl<D: BlockDevice> Log<D> {
         self.dev.into_inner()
     }
     pub fn device(&mut self) -> &mut D {
-        self.dev.inner()
+        self.dev.device_that_may_change()
     }
 }
 
@@ -856,7 +859,8 @@ fn classify_unopenable<D: BlockDevice>(dev: &mut D, layout: &Layout) -> Result<O
         return Ok(OpenError::Old);
     }
     for area in 0..2 {
-        let lost = find_header(dev, layout, area, 0, |h| h.kind == KIND_BATCH || h.gen > FIRST_GEN)?;
+        let more_than_an_unfinished_format = |h: &Header| h.kind == KIND_BATCH || h.gen > FIRST_GEN;
+        let lost = find_header(dev, layout, area, 0, more_than_an_unfinished_format)?;
         if let Some(h) = lost {
             return Ok(OpenError::Corrupt { seq: h.seq_from_here });
         }

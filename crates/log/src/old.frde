@@ -236,7 +236,8 @@ pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
 
 fn classify<D: BlockDevice>(dev: &mut D, geo: &Geometry) -> Result<OpenError, OpenError> {
     for area in 0..2 {
-        let lost = find_header(dev, geo, area, 0, |h| h.kind == KIND_BATCH || h.gen > FIRST_GEN)?;
+        let more_than_an_unfinished_format = |h: &Header| h.kind == KIND_BATCH || h.gen > FIRST_GEN;
+        let lost = find_header(dev, geo, area, 0, more_than_an_unfinished_format)?;
         if let Some(h) = lost {
             return Ok(OpenError::Corrupt { seq: h.seq_from_here });
         }

@@ -720,12 +720,12 @@ rule = "Clearing old data isn't called done while some of it has to wait"
 file = "crates/log/src/history.frde"
 code = '''
 match self.commit_history() {
-            Err(AppendError::Full) => return Ok(false),
+            Err(AppendError::Full) => return Ok(crate::MORE_TO_DO),
             r => r?,
         }'''
 without = '''
 match self.commit_history() {
-            Err(AppendError::Full) => return Ok(true),
+            Err(AppendError::Full) => return Ok(crate::NOTHING_LEFT_TO_TRY),
             r => r?,
         }'''
 test = "crates/sim/tests/log_chaos.frde dropped_history_is_cleared_too"
