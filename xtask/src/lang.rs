@@ -50,7 +50,8 @@ pub fn compiler() -> Res<Command> {
 
 fn script(root: &Path, name: &str) -> Command {
     let mut c = nice("sh");
-    c.current_dir(root.join("frde-lang")).arg(name);
+    // The turn for it is ours to take, so it may not wait for one itself.
+    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken");
     c
 }
 
@@ -180,6 +181,12 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Otherwise `r.sh` would wait for the turn that we have while we wait for it.
+    #[test]
+    fn our_scripts_have_our_turn() {
+        assert!(script(&root(), "r.sh").get_envs().any(|(name, value)| name == "TURN" && value.is_some_and(|v| !v.is_empty())));
+    }
 
     #[test]
     fn another_compiler_of_the_same_source_is_looked_at_again() {
