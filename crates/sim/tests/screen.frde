@@ -722,6 +722,10 @@ fn instructions_match_the_system() {
             }
         }
     }
+    // The screens and apps in the examples work, and not only the command that saves them.
+    let all = examples.iter().flat_map(|e| e["commands"].as_array().map_or(std::slice::from_ref(e), |c| &c[..]));
+    let codes: Vec<&str> = all.filter(|c| c["do"] == "view.save").filter_map(|c| c["code"].as_str()).collect();
+    assert!(codes.len() > 2);
     let action = |a: &fos_json::Value| fos_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string());
     // A component starts at the start of a line, and goes on while the lines after it are further in or close it.
     let mut screens: Vec<String> = vec![];
@@ -730,6 +734,9 @@ fn instructions_match_the_system() {
             Some(s) if !s.is_empty() && (l.starts_with("  ") || l.starts_with("</")) => *s += &format!("\n{l}"),
             _ => screens.push(if l.starts_with('<') { l.into() } else { String::new() }),
         }
+    }
+    for code in codes {
+        fos_app::try_out(code, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(code);
     }
     for s in screens.iter().filter(|s| !s.is_empty()) {
         nodes.push(s[1..].split(|c: char| !c.is_alphanumeric()).next().unwrap());

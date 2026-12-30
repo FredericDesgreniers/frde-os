@@ -104,11 +104,18 @@ pub enum Node {
     #[json(rename = "box")]
     Frame(Box<Frame>),
     Icon(Icon),
-    Column { children: Vec<Node> },
-    Row { children: Vec<Node> },
+    Column {
+        #[json(default)]
+        children: Vec<Node>,
+    },
+    Row {
+        #[json(default)]
+        children: Vec<Node>,
+    },
     Card {
         #[json(default)]
         title: String,
+        #[json(default)]
         children: Vec<Node>,
     },
     Heading { text: String },
@@ -203,12 +210,16 @@ fn none(lines: &i32) -> bool {
 fn in_full(mut v: Value) -> Value {
     let Some(o) = v.as_object_mut() else { return v };
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+    // One that has its words already is from before there could be more in it, but a button can be called something else.
+    let more = o.contains_key("children") && (kind == "button" || !o.contains_key("text"));
+    if more && matches!(kind.as_str(), "text" | "heading" | "button") && !parts(&kind, o) {
+        return beside(&kind, core::mem::take(o));
+    }
     // Without anything else they are the older components of that name.
     let plain = o.keys().all(|k| matches!(k.as_str(), "type" | "children" | "title"));
     match kind.as_str() {
         "grid" | "wrap" | "layers" => {}
         "row" | "column" if !plain => {}
-        "text" | "heading" | "button" if o.contains_key("children") => return beside(&kind, core::mem::take(o)),
         "text" | "icon" if LOOK.iter().any(|k| o.contains_key(k)) => {
             let mut around = fos_json::Map::new();
             around.insert("type".into(), "box".into());
@@ -233,6 +244,37 @@ fn in_full(mut v: Value) -> Value {
     o.insert("flow".into(), kind.into());
     v
 }
+
+/// Whether what is in a text or button is only words. Then they become its words, or the parts of a text that look different.
+/// Otherwise every word in it becomes a component, to go next to the others.
+fn parts(kind: &str, o: &mut fos_json::Map) -> bool {
+    let Some(Value::Array(mut all)) = o.remove("children") else { return true };
+    let mut words = kind == "text";
+    for c in &mut all {
+        if c.is_string() {
+            *c = fos_json::json!({"type": "text", "text": core::mem::take(c)});
+        } else if c["type"] == "br" {
+            *c = fos_json::json!({"type": "text", "text": "\n"});
+        }
+        words &= c["type"] == "text" && c["text"].is_string();
+    }
+    if words {
+        all.iter_mut().filter_map(Value::as_object_mut).for_each(|c| drop(c.remove("type")));
+        o.insert("spans".into(), Value::Array(all));
+        return true;
+    }
+    // The room around bare words only kept them apart from what is next to them.
+    for c in all.iter_mut().filter_map(Value::as_object_mut).filter(|c| c.len() == 2) {
+        if let (Some("text"), Some(s)) = (c.get("type").and_then(Value::as_str), c.get("text").and_then(Value::as_str)) {
+            let s = s.trim().to_string();
+            c.insert("text".into(), s.into());
+        }
+    }
+    all.retain(|c| !(c["type"] == "text" && c["text"] == ""));
+    o.insert("children".into(), Value::Array(all));
+    false
+}
+
 /// A row of what is in a text or button, such as an icon and words. How words look goes to each text in it.
 fn beside(kind: &str, mut o: fos_json::Map) -> Value {
     let mut look: Vec<(&str, Value)> = ["size", "bold", "mono", "strike", "color", "lines"].iter().filter_map(|k| Some((*k, o.remove(*k)?))).collect();
@@ -295,6 +337,15 @@ pub enum At {
 }
 
 impl Node {
+    /// What holds the words of a component that is made of words.
+    pub fn words(kind: &str) -> Option<&'static str> {
+        match kind {
+            "text" | "heading" | "markdown" | "badge" => Some("text"),
+            "button" => Some("label"),
+            _ => None,
+        }
+    }
+
     pub fn text(text: impl Into<String>, tone: Tone) -> Node {
         Node::Text(Box::new(Text { text: text.into(), tone, ..Default::default() }))
     }
