@@ -429,6 +429,7 @@ struct X { b: usize }
 fn main() { let mut c = C { n: 0, x: X { b: 1 } }; put(&mut c, std::env::args().count() * 200); println!("{} {}", c.n, get(&[1, 2, 3, 4], &c.x)); }
 //# field_next_to_another_by_its_place stops index out of bounds
 struct C { n: usize, i: (u8, usize), b: usize }
-#[inline(never)] fn put(c: &mut C, x: usize) { unsafe { let p = &raw mut c.n; p.offset((std::mem::offset_of!(C, b) as isize - std::mem::offset_of!(C, n) as isize) / 8).write(x) } }
+#[inline(never)] fn far(c: &C) -> isize { (&c.b as *const usize as isize - &c.n as *const usize as isize) / 8 }
+#[inline(never)] fn put(c: &mut C, x: usize) { let d = far(c); unsafe { let p = &raw mut c.n; p.offset(d).write(x) } }
 #[inline(never)] fn get(v: &[u8; 4], s: &C) -> u8 { v[s.b] ^ v[s.i.1] }
 fn main() { let mut c = C { n: 0, i: (0, 1), b: 1 }; put(&mut c, std::env::args().count() * 200); println!("{} {}", c.n, get(&[1, 2, 3, 4], &c)); }
