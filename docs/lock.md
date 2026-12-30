@@ -44,21 +44,25 @@ agents in T3 Code, which stays open on purpose.
   name of a file, and nothing that it says is passed on.
 - The question has 32 random bytes, counts once, for one connection and for a minute. The passkey signs its hash.
   It is another kind of question than a permission, so neither can be passed off as the other.
-- A browser that was let in gets a random secret and shows that the next time. The log keeps only its hash, the name of the
-  device and when it came last, so an agent that reads all of the state still can't get in as someone.
+- A browser that was let in gets a random secret and shows that the next time. The page keeps it in its own storage
+  and not in a cookie, which every port on the same name would get. The log keeps only its hash, the name of the
+  device, which passkey let it in and when it came last, so an agent that reads all of the state still can't get in as someone.
 - `browser.end` locks one out at once, and anyone may do it, since it only takes something away.
 - **Every way in has to be behind it**, or it's worth nothing: also `/screen` with `/live`, which bring pictures of the machine's own screen
   and pass keys on, `/pairing`, and `/picture`, which reads files.
-- **The machine's own screen, on a monitor, is behind it too.** It has no browser and so no passkey, so it shows the address of the machine, and someone who
-  is let in elsewhere opens it from there. It closes again with a command, and when the machine starts. Until then the keyboard there does nothing else.
+- **The machine's own screen, on a monitor, is behind it too.** It has no browser and so no passkey, so it shows the address of the machine, and the person, once
+  let in elsewhere, opens it from there. An agent, a script or an app can't. It closes again with a command, and when the machine starts. Until then the keyboard there does nothing else.
 - **A passkey belongs to the name of a computer, not to one port.** So another service on the same name could ask for a signature that
   opens the door. The answer says which address asked, with the port, and the door only takes its own. The machine can't
   see its own address when something in front of it takes the connections, so the setup saves the one that the first passkey was made at, and
-  another one is added with a permission.
+  another one is added with a permission. If the address changes before that, the owner has to bring the old one back, so a protected machine never moves to another
+  port by itself, as one does today when its own is taken.
 - **Making the lock weaker needs a permission, signed with a passkey**, as removing a passkey does: turning it off, going from "Wait for me" to "Start by itself",
-  another address, and a longer time that a browser stays known. An agent may propose these and never do them. Making it stronger only takes the person. Turning it on
+  another address, and a longer time that a browser stays known. An agent may propose these and never do them. Making it stronger only takes the person. Today only requests to guarded places
+  and changes to the passkeys wait for approval (`AGENTS.md`, `permissions.md`), so **this adds a third kind, which the owner has to agree to**. `rewind` and `undo` leave
+  all of this as it is, as they leave passkeys. Turning it on
   where there are passkeys already needs one of them, or someone who found the address could lock the owner out.
-- **Removing a passkey also locks out the browsers that it let in.** So the log keeps which one that was.
+- **Removing a passkey also locks out the browsers that it let in.**
 - A machine that isn't protected has no door, as today, even if it has passkeys for permissions.
 
 ### Before it's open
@@ -86,7 +90,7 @@ It's the same before the disk is open and after. Nobody gets in with any of it. 
   its place and generation are part of what the tag covers. So a record that was changed or moved is noticed.
 - **Two things can't be noticed from the disk alone:** an older copy of all of it, and that the last records were cut off, because that
   looks like a power cut. So someone who can write to the disk can undo the last things, such as the removal of a passkey.
-- What stays readable, because a closed machine needs it to ask: that this is a disk of ours, how large it is, the name of the machine, and for each
+- What stays readable, because a closed machine needs it to ask: that this is a disk of ours, how large it is, the name of the machine, its address, and for each
   passkey its number, the name it belongs to and the salt, next to the wrapped keys. The names of the devices stay inside.
 - **It holds against a quantum computer** as far as it's ours: the records and the keys that wrap are symmetric, with 256 bits. What the chip seals is only as strong as the chip. On the way from the browser
   to the computer, it needs a connection that holds too, and a page that isn't encrypted never asks for the secret.
@@ -97,7 +101,9 @@ It's the same before the disk is open and after. Nobody gets in with any of it. 
 disk stays until the new one has started once and the owner says that it can go. What an SSD kept of
 the old one can't be erased for certain, so only a machine that was encrypted from the start has never been readable.
 
-**Losing all passkeys.** Then the data is gone, for everyone. Passkeys of
+**Losing all passkeys.** Then nobody can add a new one, and the machine has to be erased. With "Wait for me" the data is gone for everyone once it has stopped.
+With "Start by itself" the chip still opens the disk, so someone who controls the computer can get at the data. A browser that is still known goes on
+seeing everything until its time is over, in both cases. Passkeys of
 Apple and Google are on all devices of the same account, so losing a phone isn't losing the passkey.
 Deleting it by hand is, everywhere. A second passkey, such as a security key in a drawer, is the way to be safe from that.
 
@@ -151,5 +157,6 @@ Rules that need a test and an entry in `rules.toml`:
 1. **After a power cut:** start by itself, or wait? The proposal is to start by itself where the computer has a chip, and to let people choose. Only waiting protects a stolen computer.
 2. **How long a browser stays known.** The proposal is 30 days.
 3. **The contract of `link`:** it would hold back who hasn't answered, though it "never decides who may connect" today. `harness` would decide.
+4. **Whether making the lock weaker waits for a passkey.** `AGENTS.md` says that nothing but guarded places and the passkeys themselves does. The proposal is yes, or an agent that was fooled could turn it off.
 
 Decided already: protecting is a choice that people can skip, and whoever makes it has everything behind the passkey, with erasing as the only other way on.
