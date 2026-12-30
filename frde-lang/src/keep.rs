@@ -1,5 +1,5 @@
-//! What was made of functions the last time that this program was compiled, so that only those are made again for which
-//! something changed.
+//! What was made of functions the last time that this program was compiled, and the instructions for them, so that only those
+//! are made again for which something changed.
 //!
 //! Every function that is kept has a key: a sum of all that whoever made it could hear. That is its own steps, and what
 //! `whole::around` or `opt::Told` answered it, which is all that they were able to ask. So the key is the same exactly if it
@@ -7,11 +7,11 @@
 //!
 //! Numbers of functions, data and places are other ones each time, so in a key and in what is kept they have names. A name
 //! only has to be the only one like it in one program: what makes a function knows none of them, and has the same names
-//! before and after. That a name mostly stays what it is, also when lines or functions around it change, is what makes
+//! before and after. The only one that it can look behind is that of data, which is a sum of all that is in it. That a name mostly stays what it is, also when lines or functions around it change, is what makes
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{defs::*, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
+use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, Of, Out, Outside}, mono::Inst, opt::{self, Means}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -330,6 +330,22 @@ impl Kept {
         k.new.lock().unwrap().push((key, n, b));
         (keep(f), Some(n))
     }
+    /// The instructions for this one, or else those that `make` makes. All that goes into them is what it's made of, except in
+    /// one for interrupts, which leads to itself.
+    pub fn code(&self, f: &Func, make: impl FnOnce() -> Code) -> Code {
+        let Some(k) = self.0.as_ref().filter(|_| f.abi != Abi::Interrupt) else { return make() };
+        let Some(mut key) = ir::write(f, &k.names) else { return make() };
+        key.extend(b"code");
+        let key = sum(&key);
+        if let Some(c) = k.old(key, |b| k.read_code(b)) {
+            return c.0;
+        }
+        let c = make();
+        if let Some(b) = k.write_code(&c) {
+            k.new.lock().unwrap().push((key, sum(&b), b));
+        }
+        c
+    }
     /// How much was made, and how much came from before.
     pub fn told(&self) -> String {
         let Some(k) = &self.0 else { return "nothing".into() };
@@ -397,14 +413,108 @@ impl Kept {
     }
 }
 impl Keeper {
-    fn find(&self, key: u128) -> Option<(Func, u128)> {
+    /// What has this key, if `read` can make something of it, and the sum of it.
+    fn old<R>(&self, key: u128, read: impl FnOnce(In) -> Option<R>) -> Option<(R, u128)> {
         let (i, l) = self.old.find(key)?;
-        let b = self.old.of(&l).filter(|b| sum(b) == l.sum)?;
-        let mut from = In(b);
-        let out = Outside::read(&mut from, &self.names)?;
-        let f = ir::read(from, &out)?;
+        let r = read(In(self.old.of(&l).filter(|b| sum(b) == l.sum)?))?;
         self.needed[i].store(true, Relaxed);
-        Some((f, l.sum))
+        Some((r, l.sum))
+    }
+    fn find(&self, key: u128) -> Option<(Func, u128)> {
+        self.old(key, |mut from| {
+            let out = Outside::read(&mut from, &self.names)?;
+            ir::read(from, &out)
+        })
+    }
+    fn write_code(&self, c: &Code) -> Option<Vec<u8>> {
+        let Code { bytes, needs, sites } = c;
+        let mut out = Out(Vec::with_capacity(bytes.len() + needs.len() * 13 + sites.len() * 11 + 12));
+        out.n(bytes.len() as u64);
+        out.0.extend_from_slice(bytes);
+        out.n(needs.len() as u64);
+        for (at, n) in needs {
+            out.n(*at as u64);
+            match n {
+                Need::Near(g, off, after) => {
+                    // Numbers and tables that only the instructions need are made with them, after all others got a name.
+                    match (ir::Names::thing(&self.names, *g), get(*g)) {
+                        (Some(n), _) => {
+                            out.byte(0);
+                            out.whole(n);
+                        }
+                        (None, Global::Data(b)) => {
+                            out.byte(5);
+                            out.n(b.align as u64);
+                            out.n(b.bytes.len() as u64);
+                            out.0.extend_from_slice(&b.bytes);
+                            out.n(b.links.len() as u64);
+                            for (at, g, by) in &b.links {
+                                out.n(*at as u64);
+                                out.whole(ir::Names::thing(&self.names, *g)?);
+                                out.i(*by);
+                            }
+                        }
+                        _ => return None,
+                    }
+                    out.i(*off as i64);
+                    out.byte(*after);
+                }
+                Need::Site(n) => {
+                    out.byte(1);
+                    out.n(*n as u64);
+                }
+                Need::Fail(two) => out.byte(2 + *two as u8),
+                Need::Line => out.byte(4),
+                Need::Mark => return None,
+            }
+        }
+        out.n(sites.len() as u64);
+        for (what, s) in sites {
+            out.byte(*what);
+            let (near, by) = ir::Names::place(&self.names, *s);
+            out.whole(near);
+            out.n(by as u64);
+        }
+        Some(out.0)
+    }
+    fn read_code(&self, mut from: In) -> Option<Code> {
+        let u = |from: &mut In| u32::try_from(from.n()?).ok();
+        let list = |from: &mut In| {
+            let n = from.many()?;
+            let (bytes, rest) = from.0.split_at(n);
+            from.0 = rest;
+            Some(bytes.to_vec())
+        };
+        let bytes = list(&mut from)?;
+        let n = from.many()?;
+        let mut needs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let at = u(&mut from)?;
+            needs.push((at, match from.byte()? {
+                kind @ (0 | 5) => {
+                    let g = if kind == 0 {
+                        ir::Named::thing(&self.names, from.whole()?)?
+                    } else {
+                        let (align, bytes, n) = (u(&mut from)?, list(&mut from)?, from.many()?);
+                        let links = (0..n).map(|_| Some((u(&mut from)?, ir::Named::thing(&self.names, from.whole()?)?, from.i()?))).collect::<Option<_>>()?;
+                        data(Blob { bytes, links, align })
+                    };
+                    Need::Near(g, from.i()?.try_into().ok()?, from.byte()?)
+                }
+                1 => Need::Site(u(&mut from)?),
+                2 => Need::Fail(false),
+                3 => Need::Fail(true),
+                4 => Need::Line,
+                _ => return None,
+            }));
+        }
+        let n = from.many()?;
+        let mut sites = Vec::with_capacity(n);
+        for _ in 0..n {
+            let what = from.byte()?;
+            sites.push((what, Span(ir::Named::place(&self.names, from.whole()?)?.0.checked_add(u(&mut from)?)?)));
+        }
+        from.0.is_empty().then(|| Code { bytes, needs, sites })
     }
     /// For a function as it was written, with what it hears of others.
     pub fn first(&self, f: &Func, near: &Map<Gid, Near>) -> Option<u128> {

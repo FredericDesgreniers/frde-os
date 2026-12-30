@@ -86,9 +86,15 @@ impl Piece {
     }
 }
 
+/// How a function is right before it becomes instructions.
+pub fn settled(f: &crate::ir::Func) -> crate::ir::Func {
+    let mut f = f.clone();
+    crate::opt::settle(&mut f, &World::default());
+    f
+}
 /// Makes the code of every function that anything leads to, and says what there is, in the order in which it's found from
 /// the start. That's always the same.
-pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(crate::ir::Func, Gid) -> C + Sync, leads: impl std::ops::Fn(&C) -> Vec<Gid> + Sync) -> (Vec<Gid>, Map<Gid, C>) {
+pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(&crate::ir::Func, Gid) -> C + Sync, leads: impl std::ops::Fn(&C) -> Vec<Gid> + Sync) -> (Vec<Gid>, Map<Gid, C>) {
     let codes: std::sync::Mutex<Map<Gid, C>> = Default::default();
     let to: std::sync::Mutex<Map<Gid, Vec<Gid>>> = Default::default();
     let seen: std::sync::Mutex<Set<Gid>> = Default::default();
@@ -101,9 +107,7 @@ pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(c
     spread(start, |g, more| {
         let mut next = vec![];
         if let Global::Code(_) = get(g) {
-            let mut f = whole::made(g).unwrap_or_else(|| panic!("`{}` was never made", name(g))).clone();
-            crate::opt::settle(&mut f, &World::default());
-            let c = emit(f, g);
+            let c = emit(whole::made(g).unwrap_or_else(|| panic!("`{}` was never made", name(g))), g);
             next.extend(leads(&c));
             codes.lock().unwrap().insert(g, c);
         } else {
@@ -144,11 +148,11 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
     (table, text)
 }
 
-pub fn link(roots: &[Gid], target: Target, with: &[Piece]) -> Vec<u8> {
+pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::Kept) -> Vec<u8> {
     if target == Target::Web {
         return crate::wasm::link(roots);
     }
-    let (order, codes) = gather(roots, emit::emit, |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
+    let (order, codes) = gather(roots, |f, g| kept.code(f, || emit::emit(settled(f), g)), |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();
     let mut foreign: Vec<(Gid, usize, u64)> = vec![];
     for g in &order {

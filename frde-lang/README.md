@@ -32,8 +32,8 @@ target/frde run file.frde           # also: test, check, and build -o program
 ./web.sh                            # what runs in a web page, to target/run/web.wasm
 ```
 
-What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made in
-`~/.cache/frde-lang/kept`, which takes half of the time off the kernel after a small change. The program is the same as a full one, to the last
+What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
+`~/.cache/frde-lang/kept`, which takes more than half of the time off the kernel after a small change. The program is the same as a full one, to the last
 byte. `FRDE_KEEP=` makes everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
 
 `FRDE_TIMES=1` shows where the time goes. Without any words, `frde` tells what else it takes.
