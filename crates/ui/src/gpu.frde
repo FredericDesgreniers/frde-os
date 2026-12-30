@@ -267,7 +267,7 @@ impl Gpu {
         if seen.is_empty() {
             return;
         }
-        let mut draw = |sheet: usize, r: Rect, (x, y): (i32, i32)| {
+        let draw = |sheet: usize, r: Rect, (x, y): (i32, i32)| {
             self.quad(on, 0, r.intersect(&seen), r, [kind::MASK, (color & 0xff_ffff) as i32, solid as i32, sheet as i32, stronger as i32, x, y, 0]);
         };
         if let Some(spot) = spot.filter(|_| r.w <= SHEET && r.h <= SHEET) {
