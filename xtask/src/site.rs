@@ -204,7 +204,9 @@ fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>)
 #[test]
 fn a_browser_gets_the_smallest_that_it_takes() {
     let plain = b"the page, the page, the page".repeat(99);
-    let file = Packed::new(plain.clone()).unwrap();
+    let late = Packed { zstd_once_made: Arc::default(), ..Packed::new(plain.clone()).unwrap() };
+    let zstd = piped_through(Command::new("zstd").arg("-qc"), &plain).unwrap();
+    let file = Packed { zstd_once_made: Arc::new(zstd.into()), ..late.clone() };
     let asks = |file: &Packed, how: &str| {
         let asked = web::read(format!("GET / HTTP/1.1\r\nAccept-Encoding: {how}\r\n\r\n").as_bytes()).unwrap();
         let mut out = vec![];
@@ -213,12 +215,10 @@ fn a_browser_gets_the_smallest_that_it_takes() {
         let head = String::from_utf8(out[..end].to_vec()).unwrap();
         (head.split("Content-Encoding: ").nth(1).map(|h| h.lines().next().unwrap().to_string()), out[end..].to_vec())
     };
-    let late = Packed { zstd_once_made: Arc::default(), ..file.clone() };
     assert_eq!(asks(&late, "gzip, br, zstd").0.unwrap(), "gzip");
     assert_eq!(asks(&file, "br"), (None, plain.clone()));
     let packed = asks(&file, "gzip, deflate");
     assert_eq!((packed.0.as_deref(), piped_through(Command::new("gzip").arg("-dc"), &packed.1).unwrap()), (Some("gzip"), plain.clone()));
-    file.zstd_once_made.wait();
     let packed = asks(&file, "gzip, deflate, br, zstd");
     assert_eq!((packed.0.as_deref(), piped_through(Command::new("zstd").arg("-dqc"), &packed.1).unwrap()), (Some("zstd"), plain));
 }

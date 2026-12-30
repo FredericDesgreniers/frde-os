@@ -51,18 +51,18 @@ const MAGIC: &[u8; 8] = b"FRDELOG2";
 const LAYOUT_MAGIC: &[u8; 8] = b"FRDEDISK";
 const KIND_SNAPSHOT: u32 = 1;
 const KIND_BATCH: u32 = 2;
-/// Where the history rings begin and end from now on.
-const KIND_HISTORY: u32 = 3;
-/// Events that arrived while a snapshot was written. Also in the area before,
-/// so unlike a batch it proves nothing about this area.
-const KIND_CARRIED: u32 = 4;
+const KIND_HISTORY_HEADS: u32 = 3;
+const KIND_CARRIED_OVER: u32 = 4;
 const SCAN_BLOCKS: u64 = 64;
+const FIRST_GEN: u64 = 1;
+
+const NOTHING_LEFT_TO_TRY: bool = true;
+const MORE_TO_DO: bool = false;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoError;
 
-/// A device addressed in [`BLOCK`]-sized blocks. Writes may be cached and
-/// reordered by the device until `flush` returns.
+// WHY: a device may keep writes back, and do them in any order, until `flush` returns.
 pub trait BlockDevice {
     fn blocks(&self) -> u64;
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError>;
@@ -72,13 +72,9 @@ pub trait BlockDevice {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
-    /// Nothing here yet: safe to format.
     Blank,
-    /// The device holds something that isn't ours. Never format this silently.
     Foreign,
-    /// It is ours, from a version with another layout.
     Old,
-    /// Acknowledged data is damaged in both mirrors.
     Corrupt { seq: u64 },
     TooSmall,
     Io,
@@ -86,17 +82,13 @@ pub enum OpenError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppendError {
-    /// Doesn't fit in the live area. Make a checkpoint. The log is still usable.
     Full,
-    /// The device failed, so what reached it is unknown. Reopen the log.
     Failed,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Report {
-    /// Records whose bad copy was rewritten from the good one.
     pub repaired: u32,
-    /// An unacknowledged partial write was discarded.
     pub torn_tail: bool,
 }
 
@@ -108,22 +100,17 @@ pub struct Opened<D> {
     pub report: Report,
 }
 
-/// A checkpoint being written.
 #[derive(Debug)]
-struct Writing {
-    /// The sequence number of the first event that isn't in the snapshot.
-    seq: u64,
-    /// The first block, kept back until the end.
-    first: Vec<u8>,
-    /// Bytes for the next block.
-    rest: Vec<u8>,
-    /// Next block to write, relative to the area.
-    offset: u64,
+struct Checkpoint {
+    seq_after: u64,
+    first_block: Vec<u8>,
+    unwritten: Vec<u8>,
+    next_block: u64,
     len: usize,
     crc: u32,
-    carried: Vec<Vec<u8>>,
-    /// Where history is, according to this snapshot.
-    heads: Heads,
+    carried_over: Vec<Vec<u8>>,
+    history: Heads,
+only_in_snapshot: Vec<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -133,26 +120,18 @@ pub struct Log<D> {
     salt: u64,
     gen: u64,
     area: u64,
-    /// Next free block, relative to the live area.
-    tail: u64,
-    /// Records in the live area so far.
-    n: u32,
-    /// Sequence number after the live snapshot.
-    base: u64,
+    used_blocks: u64,
+    records: u32,
+    seq_after_snapshot: u64,
     next_seq: u64,
     chain: u32,
-    writing: Option<Writing>,
-    /// Events that went from memory straight into the live snapshot.
-    extra: Vec<Vec<u8>>,
+    writing: Option<Checkpoint>,
+    only_in_snapshot: Vec<Vec<u8>>,
     history: History,
-    /// The other area has been overwritten in part.
-    spoiled: bool,
+    other_area_overwritten: bool,
     failed: bool,
-    /// The areas that may have something in one mirror that the other has replaced, until
-    /// that is mended, or cleared once the area is spare.
-    one_sided: [bool; 2],
-    /// How far that has come.
-    mending: Option<Cursor>,
+    mirrors_may_differ: [bool; 2],
+    mended_to: Option<Cursor>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -160,14 +139,12 @@ struct Header {
     kind: u32,
     salt: u64,
     gen: u64,
-    /// Sequence number of the first event (batch) or the next event (others).
-    seq: u64,
+    seq_from_here: u64,
     count: u32,
     len: u32,
     chain: u32,
     payload_crc: u32,
-    /// Position among the records of this area.
-    n: u32,
+    index: u32,
     crc: u32,
 }
 
@@ -185,12 +162,12 @@ impl Header {
         b[8..12].copy_from_slice(&self.kind.to_le_bytes());
         b[12..20].copy_from_slice(&self.salt.to_le_bytes());
         b[20..28].copy_from_slice(&self.gen.to_le_bytes());
-        b[28..36].copy_from_slice(&self.seq.to_le_bytes());
+        b[28..36].copy_from_slice(&self.seq_from_here.to_le_bytes());
         b[36..40].copy_from_slice(&self.count.to_le_bytes());
         b[40..44].copy_from_slice(&self.len.to_le_bytes());
         b[44..48].copy_from_slice(&self.chain.to_le_bytes());
         b[48..52].copy_from_slice(&self.payload_crc.to_le_bytes());
-        b[52..56].copy_from_slice(&self.n.to_le_bytes());
+        b[52..56].copy_from_slice(&self.index.to_le_bytes());
         self.crc = crc32c(0, &b[..HEADER - 4]);
         b[HEADER - 4..].copy_from_slice(&self.crc.to_le_bytes());
         b
@@ -204,12 +181,12 @@ impl Header {
             kind: u32_at(b, 8),
             salt: u64_at(b, 12),
             gen: u64_at(b, 20),
-            seq: u64_at(b, 28),
+            seq_from_here: u64_at(b, 28),
             count: u32_at(b, 36),
             len: u32_at(b, 40),
             chain: u32_at(b, 44),
             payload_crc: u32_at(b, 48),
-            n: u32_at(b, 52),
+            index: u32_at(b, 52),
             crc: u32_at(b, 60),
         })
     }
@@ -223,7 +200,6 @@ fn blocks_for(payload: usize) -> u64 {
     (HEADER + payload).div_ceil(BLOCK) as u64
 }
 
-/// Where everything is. Chosen when a disk is set up, and kept from then on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Layout {
     mirror: u64,
@@ -232,10 +208,9 @@ struct Layout {
 }
 
 impl Layout {
-    /// The layout for a new disk of this size.
-    fn new(blocks: u64) -> Result<Layout, OpenError> {
+    fn for_new_disk(blocks: u64) -> Result<Layout, OpenError> {
         let mirror = blocks / 2;
-        // Big enough for the whole present, but no bigger: starting up reads all of it.
+        // WHY: starting up reads all of an area, so it has room for the whole present and no more.
         let area = if mirror < 16 << 10 { mirror.saturating_sub(1) / 4 } else { (mirror / 8).clamp(4 << 10, 8 << 10) };
         if area < 6 {
             return Err(OpenError::TooSmall);
@@ -244,18 +219,20 @@ impl Layout {
         Ok(Layout { mirror, area, tiers: [left / 2, left / 4, left / 4] })
     }
 
-    /// Blocks that only notes about history may use, so that an area can always be left.
-    fn reserve(&self) -> u64 {
+    fn reserved_for_history_heads(&self) -> u64 {
         (self.area / 64).clamp(2, 64)
     }
 
-    /// A block of an area.
-    fn at(&self, mirror: u64, area: u64, offset: u64) -> u64 {
+    fn block_of_area(&self, mirror: u64, area: u64, offset: u64) -> u64 {
         mirror * self.mirror + 1 + area * self.area + offset
     }
 
-    /// The first block of a history ring in the first mirror.
-    fn ring(&self, tier: usize) -> u64 {
+    fn area_of_block(&self, block: u64) -> Option<usize> {
+        let area = (block.saturating_sub(1) / self.area) as usize;
+        (area < 2).then_some(area)
+    }
+
+    fn ring_in_first_mirror(&self, tier: usize) -> u64 {
         1 + 2 * self.area + self.tiers[..tier].iter().sum::<u64>()
     }
 
@@ -294,10 +271,7 @@ impl Record {
     }
 }
 
-/// Read one record, taking whichever mirror holds a valid copy.
-/// `Ok(None)` means neither copy is valid; an I/O error is only reported when
-/// it could be hiding a valid copy.
-fn read_record<D: BlockDevice>(
+fn read_from_either_mirror<D: BlockDevice>(
     dev: &mut D,
     layout: &Layout,
     area: u64,
@@ -305,11 +279,11 @@ fn read_record<D: BlockDevice>(
     accept: impl Fn(&Header) -> bool,
 ) -> Result<Option<Record>, OpenError> {
     let mut found: Option<Record> = None;
-    let mut io_failed = false;
+    let mut unread_copy_may_be_valid = false;
     for mirror in 0..2u64 {
         let mut raw = vec![0u8; BLOCK];
-        if dev.read(layout.at(mirror, area, offset), &mut raw).is_err() {
-            io_failed = true;
+        if dev.read(layout.block_of_area(mirror, area, offset), &mut raw).is_err() {
+            unread_copy_may_be_valid = true;
             continue;
         }
         let Some(header) = Header::decode(&raw) else { continue };
@@ -319,15 +293,15 @@ fn read_record<D: BlockDevice>(
         let total = header.blocks() as usize * BLOCK;
         if total > BLOCK {
             raw.resize(total, 0);
-            if dev.read(layout.at(mirror, area, offset + 1), &mut raw[BLOCK..]).is_err() {
-                io_failed = true;
+            if dev.read(layout.block_of_area(mirror, area, offset + 1), &mut raw[BLOCK..]).is_err() {
+                unread_copy_may_be_valid = true;
                 continue;
             }
         }
         if crc32c(0, &raw[HEADER..HEADER + header.len as usize]) != header.payload_crc {
             continue;
         }
-        let clean = clear_rest(&mut raw, HEADER + header.len as usize);
+        let clean = clear_what_is_behind(&mut raw, HEADER + header.len as usize);
         match &mut found {
             None => {
                 let mut good = [false; 2];
@@ -337,28 +311,23 @@ fn read_record<D: BlockDevice>(
             Some(first) => first.good[1] = clean && first.header.crc == header.crc,
         }
     }
-    if found.is_none() && io_failed {
+    if found.is_none() && unread_copy_may_be_valid {
         return Err(OpenError::Io);
     }
     Ok(found)
 }
 
-/// Clear what comes after a record in its last block. When the power fails during
-/// a write, the record can be whole while older data is still behind it. False if
-/// there was any, so that the copy on disk must be written again.
-fn clear_rest(raw: &mut [u8], end: usize) -> bool {
-    // Eight bytes at a time as far as they are zeros, because it's most of a block after a short record.
-    let (from, mut end) = (end, end);
-    while raw[end..].first_chunk().is_some_and(|x: &[u8; 8]| u64::from_ne_bytes(*x) == 0) {
-        end += 8;
+fn clear_what_is_behind(raw: &mut [u8], record_end: usize) -> bool {
+    let mut zeros_to = record_end;
+    while raw[zeros_to..].first_chunk().is_some_and(|eight: &[u8; 8]| u64::from_ne_bytes(*eight) == 0) {
+        zeros_to += 8;
     }
-    let clean = raw[end..].iter().all(|x| *x == 0);
-    raw[from..].fill(0);
-    clean
+    let was_clean = raw[zeros_to..].iter().all(|x| *x == 0);
+    raw[record_end..].fill(0);
+    was_clean
 }
 
-/// Look for any intact record header matching `hit` from `offset` onwards.
-fn scan<D: BlockDevice>(
+fn find_header<D: BlockDevice>(
     dev: &mut D,
     layout: &Layout,
     area: u64,
@@ -371,7 +340,7 @@ fn scan<D: BlockDevice>(
         while at < layout.area {
             let n = SCAN_BLOCKS.min(layout.area - at) as usize;
             let chunk = &mut buf[..n * BLOCK];
-            dev.read(layout.at(mirror, area, at), chunk).map_err(|_| OpenError::Io)?;
+            dev.read(layout.block_of_area(mirror, area, at), chunk).map_err(|_| OpenError::Io)?;
             if let Some(h) = chunk.chunks(BLOCK).filter_map(Header::decode).find(|h| hit(h)) {
                 return Ok(Some(h));
             }
@@ -402,80 +371,88 @@ fn split(mut body: &[u8], count: u32) -> Option<Vec<Vec<u8>>> {
     Some(out)
 }
 
-/// A snapshot's payload starts with where history is, and events that were
-/// never in an area.
-fn prologue(history: &History, extra: &[Vec<u8>]) -> Vec<u8> {
+fn encode_before_state(history: &History, only_in_snapshot: &[Vec<u8>]) -> Vec<u8> {
     let mut out = history.encode().to_vec();
-    let events = join(extra);
-    out.extend_from_slice(&(extra.len() as u32).to_le_bytes());
+    let events = join(only_in_snapshot);
+    out.extend_from_slice(&(only_in_snapshot.len() as u32).to_le_bytes());
     out.extend_from_slice(&(events.len() as u32).to_le_bytes());
     out.extend_from_slice(&events);
     out
 }
-type Prologue<'a> = (History, Vec<Vec<u8>>, &'a [u8]);
-fn split_prologue(payload: &[u8]) -> Option<Prologue<'_>> {
-    let history = History::decode(payload.get(..history::HEADS)?);
-    let rest = &payload[history::HEADS..];
-    let (count, len) = (u32_at(rest, 0), u32_at(rest, 4) as usize);
-    let rest = rest.get(8..)?;
-    Some((history, split(rest.get(..len)?, count)?, &rest[len..]))
+
+struct SnapshotPayload<'a> {
+    history: History,
+    only_in_snapshot: Vec<Vec<u8>>,
+    state: &'a [u8],
+}
+impl SnapshotPayload<'_> {
+    fn decode(payload: &[u8]) -> Option<SnapshotPayload<'_>> {
+        let history = History::decode(payload.get(..history::HEADS_BYTES)?);
+        let rest = &payload[history::HEADS_BYTES..];
+        let (count, len) = (u32_at(rest, 0), u32_at(rest, 4) as usize);
+        let rest = rest.get(8..)?;
+        Some(SnapshotPayload { history, only_in_snapshot: split(rest.get(..len)?, count)?, state: &rest[len..] })
+    }
 }
 
-/// A place in an area while reading it from the start.
 #[derive(Clone, Debug)]
 pub struct Cursor {
     area: u64,
     gen: u64,
     offset: u64,
-    n: u32,
+    index: u32,
     chain: u32,
-    /// The next event's number.
     pub seq: u64,
-    /// Where to stop.
-    end: u64,
+    end_seq: u64,
 }
 
-/// What was found in an area.
+impl Cursor {
+    fn at_start(area: u64, gen: u64, end_seq: u64) -> Cursor {
+        Cursor { area, gen, offset: 0, index: 0, chain: 0, seq: 0, end_seq }
+    }
+    fn after_snapshot(self, snapshot: &Header) -> Cursor {
+        Cursor { offset: snapshot.blocks(), index: 1, chain: snapshot.crc, seq: snapshot.seq_from_here, ..self }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Piece {
-    /// The state before event `seq`.
     Snapshot { seq: u64, bytes: Vec<u8> },
     Events { first: u64, events: Vec<Vec<u8>> },
-    /// This part of the area can't be read.
     Damaged,
 }
 
 impl<D: BlockDevice> Log<D> {
-    /// Create an empty log. Only call this on a device reported as
-    /// [`OpenError::Blank`], or one the user has agreed to erase.
     pub fn format(dev: D, salt: u64, snapshot: &[u8]) -> Result<Self, AppendError> {
         Self::format_at(dev, salt, snapshot, 1)
     }
 
-    /// Like `format`, for a snapshot of what happened before event number `first`.
-    pub fn format_at(mut dev: D, salt: u64, snapshot: &[u8], first: u64) -> Result<Self, AppendError> {
-        let layout = Layout::new(dev.blocks()).map_err(|_| AppendError::Full)?;
-        // Clear old headers so data from a previous log can't look current.
-        let zero = vec![0u8; BLOCK];
-        for mirror in 0..2 {
-            dev.write(mirror * layout.mirror, &zero).map_err(|_| AppendError::Failed)?;
-            for area in 0..2 {
-                dev.write(layout.at(mirror, area, 0), &zero).map_err(|_| AppendError::Failed)?;
-            }
-        }
-        dev.flush().map_err(|_| AppendError::Failed)?;
+    pub fn format_at(mut dev: D, salt: u64, snapshot: &[u8], seq_after_snapshot: u64) -> Result<Self, AppendError> {
+        let layout = Layout::for_new_disk(dev.blocks()).map_err(|_| AppendError::Full)?;
+        Self::forget_earlier_log(&mut dev, &layout).map_err(|_| AppendError::Failed)?;
         let raw = layout.encode(salt);
         for mirror in 0..2 {
             dev.write(mirror * layout.mirror, &raw).map_err(|_| AppendError::Failed)?;
         }
-        let history = History::new(salt, first - 1);
+        let history = History::new(salt, seq_after_snapshot - 1);
         let dev = Ahead::new(dev);
         let mut log = Log {
-            dev, layout, salt, gen: 0, area: 1, tail: 0, n: 0, base: first, next_seq: first, chain: 0,
-            writing: None, extra: vec![], history, spoiled: false, failed: false, one_sided: [false; 2], mending: None,
+            dev, layout, salt, gen: FIRST_GEN - 1, area: 1, used_blocks: 0, records: 0, seq_after_snapshot, next_seq: seq_after_snapshot, chain: 0,
+            writing: None, only_in_snapshot: vec![], history, other_area_overwritten: false, failed: false, mirrors_may_differ: [false; 2], mended_to: None,
         };
         log.checkpoint(snapshot, &[])?;
         Ok(log)
+    }
+
+    fn forget_earlier_log(dev: &mut D, layout: &Layout) -> Result<(), IoError> {
+        let zero = vec![0u8; BLOCK];
+        for mirror in 0..2u64 {
+            dev.write(mirror * layout.mirror, &zero)?;
+            for area in 0..2 {
+                dev.write(layout.block_of_area(mirror, area, 0), &zero)?;
+            }
+        }
+        dev.flush()
     }
 
     pub fn open(dev: D) -> Result<Opened<D>, (OpenError, D)> {
@@ -484,8 +461,9 @@ impl<D: BlockDevice> Log<D> {
             Ok(r) => {
                 let history = r.history;
                 let log = Log {
-                    dev, layout: r.layout, salt: r.salt, gen: r.at.gen, area: r.at.area, tail: r.at.offset, n: r.at.n,
-                    base: r.base, next_seq: r.at.seq, chain: r.at.chain, writing: None, extra: r.extra, history, spoiled: false, failed: false, one_sided: r.one_sided, mending: None,
+                    dev, layout: r.layout, salt: r.salt, gen: r.at.gen, area: r.at.area, used_blocks: r.at.offset, records: r.at.index,
+                    seq_after_snapshot: r.seq_after_snapshot, next_seq: r.at.seq, chain: r.at.chain, writing: None, only_in_snapshot: r.only_in_snapshot,
+                    history, other_area_overwritten: false, failed: false, mirrors_may_differ: r.mirrors_differ, mended_to: None,
                 };
                 Ok(Opened { log, snapshot: r.snapshot, events: r.events, report: r.report })
             }
@@ -493,8 +471,6 @@ impl<D: BlockDevice> Log<D> {
         }
     }
 
-    /// Append events as one atomic batch. When this returns `Ok`, they are durable.
-    /// Returns the sequence number of the first one.
     pub fn append<E: AsRef<[u8]>>(&mut self, events: &[E]) -> Result<u64, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
@@ -504,34 +480,33 @@ impl<D: BlockDevice> Log<D> {
             return Ok(first);
         }
         let payload = join(events);
-        if blocks_for(payload.len()) + self.layout.reserve() > self.layout.area.saturating_sub(self.tail) {
+        if blocks_for(payload.len()) + self.layout.reserved_for_history_heads() > self.layout.area.saturating_sub(self.used_blocks) {
             return Err(AppendError::Full);
         }
-        self.add(KIND_BATCH, events.len() as u32, &payload)?;
+        self.add_to_live_area(KIND_BATCH, events.len() as u32, &payload)?;
         self.next_seq += events.len() as u64;
         if let Some(w) = &mut self.writing {
-            w.carried.extend(events.iter().map(|e| e.as_ref().to_vec()));
+            w.carried_over.extend(events.iter().map(|e| e.as_ref().to_vec()));
         }
         Ok(first)
     }
 
-    /// Write the next record of the live area.
-    fn add(&mut self, kind: u32, count: u32, payload: &[u8]) -> Result<(), AppendError> {
-        if blocks_for(payload.len()) > self.layout.area.saturating_sub(self.tail) {
+    fn add_to_live_area(&mut self, kind: u32, count: u32, payload: &[u8]) -> Result<(), AppendError> {
+        if blocks_for(payload.len()) > self.layout.area.saturating_sub(self.used_blocks) {
             return Err(AppendError::Full);
         }
-        let header = self.header(kind, self.gen, self.next_seq, count, payload, self.chain, self.n);
-        let (blocks, crc) = self.write_record(self.area, self.tail, header, payload)?;
+        let header = self.header(kind, self.gen, self.next_seq, count, payload, self.chain, self.records);
+        let (blocks, crc) = self.write_record(self.area, self.used_blocks, header, payload)?;
         self.flush()?;
-        self.tail += blocks;
-        self.n += 1;
+        self.used_blocks += blocks;
+        self.records += 1;
         self.chain = crc;
         Ok(())
     }
 
-    fn header(&self, kind: u32, gen: u64, seq: u64, count: u32, payload: &[u8], chain: u32, n: u32) -> Header {
+    fn header(&self, kind: u32, gen: u64, seq_from_here: u64, count: u32, payload: &[u8], chain: u32, index: u32) -> Header {
         let payload_crc = crc32c(0, payload);
-        Header { kind, salt: self.salt, gen, seq, count, len: payload.len() as u32, chain, payload_crc, n, crc: 0 }
+        Header { kind, salt: self.salt, gen, seq_from_here, count, len: payload.len() as u32, chain, payload_crc, index, crc: 0 }
     }
 
     fn write_record(&mut self, area: u64, offset: u64, mut header: Header, payload: &[u8]) -> Result<(u64, u32), AppendError> {
@@ -539,61 +514,54 @@ impl<D: BlockDevice> Log<D> {
         let mut raw = vec![0u8; blocks as usize * BLOCK];
         raw[..HEADER].copy_from_slice(&header.encode());
         raw[HEADER..HEADER + payload.len()].copy_from_slice(payload);
-        self.put(self.layout.at(0, area, offset), &raw)?;
+        self.write_to_both_mirrors(self.layout.block_of_area(0, area, offset), &raw)?;
         Ok((blocks, header.crc))
     }
 
-    /// Whether one mirror may still have what the other has replaced, outside of history.
     pub fn one_sided(&self) -> bool {
-        self.one_sided != [false; 2]
+        self.mirrors_may_differ != [false; 2]
     }
 
-    /// Make both mirrors of the live area the same again if a write has failed, a record at a
-    /// time. True when there's no more to do, also if a block is still broken.
     pub fn mend(&mut self) -> Result<bool, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
-        if !self.one_sided[self.area as usize] {
-            return Ok(true);
+        if !self.mirrors_may_differ[self.area as usize] {
+            return Ok(NOTHING_LEFT_TO_TRY);
         }
-        let mut at = self.mending.take().unwrap_or(Cursor { area: self.area, gen: self.gen, offset: 0, n: 0, chain: 0, seq: 0, end: 0 });
+        let mut at = self.mended_to.take().unwrap_or(Cursor::at_start(self.area, self.gen, 0));
         let start = at.offset;
-        let rec = if start == 0 {
-            let (salt, gen) = (self.salt, self.gen);
-            let rec = read_record(&mut self.dev, &self.layout, self.area, 0, |h| h.kind == KIND_SNAPSHOT && h.gen == gen && h.salt == salt);
-            if let Ok(Some(r)) = &rec {
-                (at.offset, at.n, at.chain, at.seq) = (r.header.blocks(), 1, r.header.crc, r.header.seq);
+        let found = if start == 0 {
+            let snapshot = read_snapshot(&mut self.dev, &self.layout, self.area, self.gen, self.salt);
+            if let Ok(Some(r)) = &snapshot {
+                at = at.after_snapshot(&r.header);
             }
-            rec
+            snapshot
         } else {
-            next(&mut self.dev, &self.layout, self.salt, &mut at)
+            next_record(&mut self.dev, &self.layout, self.salt, &mut at)
         };
-        // If neither copy can be read, that's for the next start to say.
-        let Ok(Some(rec)) = rec else { return Ok(true) };
-        if !repair(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default()) {
-            return Ok(true);
+        let Ok(Some(rec)) = found else { return Ok(NOTHING_LEFT_TO_TRY) };
+        if !make_mirrors_same(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default()) {
+            return Ok(NOTHING_LEFT_TO_TRY);
         }
         self.flush()?;
-        if at.offset < self.tail {
-            self.mending = Some(at);
-            return Ok(false);
+        if at.offset < self.used_blocks {
+            self.mended_to = Some(at);
+            return Ok(MORE_TO_DO);
         }
-        self.one_sided[self.area as usize] = false;
-        Ok(true)
+        self.mirrors_may_differ[self.area as usize] = false;
+        Ok(NOTHING_LEFT_TO_TRY)
     }
 
-    /// Write to both mirrors. One bad mirror is survivable and is repaired on the next open.
-    fn put(&mut self, block: u64, raw: &[u8]) -> Result<(), AppendError> {
+    fn write_to_both_mirrors(&mut self, block: u64, raw: &[u8]) -> Result<(), AppendError> {
         let mirror = self.layout.mirror;
-        let ok = (0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count();
-        self.failed |= ok == 0;
-        // After the areas comes history.
-        match self.one_sided.get_mut((block.saturating_sub(1) / self.layout.area) as usize) {
-            Some(area) => *area |= ok == 1,
-            None => self.history.missed += (ok == 1) as u64,
+        let written = (0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count();
+        self.failed |= written == 0;
+        match self.layout.area_of_block(block) {
+            Some(area) => self.mirrors_may_differ[area] |= written == 1,
+            None => self.history.writes_missed_by_a_mirror += (written == 1) as u64,
         }
-        if ok == 0 { Err(AppendError::Failed) } else { Ok(()) }
+        if written == 0 { Err(AppendError::Failed) } else { Ok(()) }
     }
 
     fn flush(&mut self) -> Result<(), AppendError> {
@@ -601,39 +569,34 @@ impl<D: BlockDevice> Log<D> {
         if self.failed { Err(AppendError::Failed) } else { Ok(()) }
     }
 
-    // Checkpoints.
 
-    /// Write a whole snapshot at once. `extra` are the events that it includes
-    /// but that didn't fit in the live area. If they don't fit here either, only history misses them.
-    pub fn checkpoint(&mut self, snapshot: &[u8], extra: &[Vec<u8>]) -> Result<(), AppendError> {
+    pub fn checkpoint(&mut self, snapshot: &[u8], unsaved: &[Vec<u8>]) -> Result<(), AppendError> {
         self.abandon_checkpoint();
-        let size = prologue(&self.history, extra).len() + snapshot.len();
-        let fits = blocks_for(size) + self.layout.reserve() <= self.layout.area;
-        self.start_checkpoint(if fits { extra } else { &[] })?;
-        self.writing.iter_mut().filter(|_| !fits).for_each(|w| w.seq += extra.len() as u64);
-        self.next_seq += if fits { 0 } else { extra.len() as u64 };
+        let size = encode_before_state(&self.history, unsaved).len() + snapshot.len();
+        let unsaved_fit = blocks_for(size) + self.layout.reserved_for_history_heads() <= self.layout.area;
+        let only_in_state = if unsaved_fit { 0 } else { unsaved.len() as u64 };
+        self.start_checkpoint(if unsaved_fit { unsaved } else { &[] })?;
+        self.writing.iter_mut().for_each(|w| w.seq_after += only_in_state);
+        self.next_seq += only_in_state;
         self.write_checkpoint(snapshot)?;
         self.finish_checkpoint()
     }
 
-    /// Start a snapshot of the state as it is now. Events may keep coming
-    /// while it is written.
     pub fn begin_checkpoint(&mut self) -> Result<(), AppendError> {
         self.start_checkpoint(&[])
     }
 
-    fn start_checkpoint(&mut self, extra: &[Vec<u8>]) -> Result<(), AppendError> {
+    fn start_checkpoint(&mut self, unsaved: &[Vec<u8>]) -> Result<(), AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
-        self.next_seq += extra.len() as u64;
-        self.writing = Some(Writing {
-            seq: self.next_seq, first: vec![], rest: vec![], offset: 0, len: 0, crc: 0, carried: vec![], heads: self.history.now,
+        self.next_seq += unsaved.len() as u64;
+        self.writing = Some(Checkpoint {
+            seq_after: self.next_seq, first_block: vec![], unwritten: vec![], next_block: 0, len: 0, crc: 0, carried_over: vec![], history: self.history.now,
+            only_in_snapshot: unsaved.to_vec(),
         });
-        // What is in the other area is in history by now, or given up.
-        self.spoiled = true;
-        self.history.extra = extra.to_vec();
-        let start = prologue(&self.history, extra);
+        self.other_area_overwritten = true;
+        let start = encode_before_state(&self.history, unsaved);
         self.write_checkpoint(&start)
     }
 
@@ -643,76 +606,76 @@ impl<D: BlockDevice> Log<D> {
         }
         let Some(mut w) = self.writing.take() else { return Err(AppendError::Full) };
         w.len += bytes.len();
-        if blocks_for(w.len) + self.layout.reserve() > self.layout.area {
-            // Too large ever to fit. The live area is as it was.
+        if blocks_for(w.len) + self.layout.reserved_for_history_heads() > self.layout.area {
             return Err(AppendError::Full);
         }
         w.crc = crc32c(w.crc, bytes);
         let mut bytes = bytes;
-        if w.first.len() < BLOCK - HEADER {
-            let n = bytes.len().min(BLOCK - HEADER - w.first.len());
-            w.first.extend_from_slice(&bytes[..n]);
+        if w.first_block.len() < BLOCK - HEADER {
+            let n = bytes.len().min(BLOCK - HEADER - w.first_block.len());
+            w.first_block.extend_from_slice(&bytes[..n]);
             bytes = &bytes[n..];
-            w.offset = 1;
+            w.next_block = 1;
         }
-        w.rest.extend_from_slice(bytes);
-        let whole = w.rest.len() / BLOCK * BLOCK;
+        w.unwritten.extend_from_slice(bytes);
+        let whole = w.unwritten.len() / BLOCK * BLOCK;
         if whole > 0 {
-            let place = self.layout.at(0, 1 - self.area, w.offset);
-            self.put(place, &w.rest[..whole])?;
-            w.offset += (whole / BLOCK) as u64;
-            w.rest.drain(..whole);
+            let place = self.layout.block_of_area(0, 1 - self.area, w.next_block);
+            self.write_to_both_mirrors(place, &w.unwritten[..whole])?;
+            w.next_block += (whole / BLOCK) as u64;
+            w.unwritten.drain(..whole);
         }
         self.writing = Some(w);
         Ok(())
     }
 
-    /// Make the snapshot count. From now on, its area is the live one.
     pub fn finish_checkpoint(&mut self) -> Result<(), AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
         let Some(mut w) = self.writing.take() else { return Err(AppendError::Full) };
-        let carried = join(&w.carried);
+        let carried_over = join(&w.carried_over);
         let blocks = blocks_for(w.len);
-        let more = if w.carried.is_empty() { 0 } else { blocks_for(carried.len()) };
-        if blocks + more + self.layout.reserve() > self.layout.area {
+        let more = if w.carried_over.is_empty() { 0 } else { blocks_for(carried_over.len()) };
+        if blocks + more + self.layout.reserved_for_history_heads() > self.layout.area {
             return Err(AppendError::Full);
         }
         let area = 1 - self.area;
-        if !w.rest.is_empty() {
-            w.rest.resize(BLOCK, 0);
-            self.put(self.layout.at(0, area, w.offset), &w.rest)?;
+        if !w.unwritten.is_empty() {
+            w.unwritten.resize(BLOCK, 0);
+            self.write_to_both_mirrors(self.layout.block_of_area(0, area, w.next_block), &w.unwritten)?;
         }
         let gen = self.gen + 1;
         let mut header = Header {
-            // How many events were carried over, so that losing them can't look like a torn write.
-            kind: KIND_SNAPSHOT, salt: self.salt, gen, seq: w.seq, count: w.carried.len() as u32, len: w.len as u32, chain: 0, payload_crc: w.crc, n: 0, crc: 0,
+            kind: KIND_SNAPSHOT, salt: self.salt, gen, seq_from_here: w.seq_after, count: w.carried_over.len() as u32, len: w.len as u32, chain: 0, payload_crc: w.crc,
+            index: 0, crc: 0,
         };
         let head = header.encode();
         let mut chain = header.crc;
-        let (mut tail, mut n) = (blocks, 1);
+        let (mut used_blocks, mut records) = (blocks, 1);
         if more > 0 {
-            let h = self.header(KIND_CARRIED, gen, w.seq, w.carried.len() as u32, &carried, chain, n);
-            (_, chain) = self.write_record(area, blocks, h, &carried)?;
-            tail += more;
-            n += 1;
+            let h = self.header(KIND_CARRIED_OVER, gen, w.seq_after, w.carried_over.len() as u32, &carried_over, chain, records);
+            (_, chain) = self.write_record(area, blocks, h, &carried_over)?;
+            used_blocks += more;
+            records += 1;
         }
-        // Everything it needs must be there before it counts.
         self.flush()?;
-        let mut first = vec![0u8; BLOCK];
-        first[..HEADER].copy_from_slice(&head);
-        first[HEADER..HEADER + w.first.len()].copy_from_slice(&w.first);
-        self.put(self.layout.at(0, area, 0), &first)?;
-        self.flush()?;
-        self.extra = core::mem::take(&mut self.history.extra);
-        self.history.done = w.heads;
-        (self.spoiled, self.mending) = (false, None);
-        (self.area, self.gen, self.tail, self.n, self.chain, self.base) = (area, gen, tail, n, chain, w.seq);
+        self.make_checkpoint_count(area, &head, &w.first_block)?;
+        self.only_in_snapshot = w.only_in_snapshot;
+        self.history.saved = w.history;
+        (self.other_area_overwritten, self.mended_to) = (false, None);
+        (self.area, self.gen, self.used_blocks, self.records, self.chain, self.seq_after_snapshot) = (area, gen, used_blocks, records, chain, w.seq_after);
         Ok(())
     }
 
-    /// Forget a checkpoint that isn't finished.
+    fn make_checkpoint_count(&mut self, area: u64, head: &[u8; HEADER], first_payload: &[u8]) -> Result<(), AppendError> {
+        let mut first = vec![0u8; BLOCK];
+        first[..HEADER].copy_from_slice(head);
+        first[HEADER..HEADER + first_payload.len()].copy_from_slice(first_payload);
+        self.write_to_both_mirrors(self.layout.block_of_area(0, area, 0), &first)?;
+        self.flush()
+    }
+
     pub fn abandon_checkpoint(&mut self) {
         self.writing = None;
     }
@@ -721,58 +684,50 @@ impl<D: BlockDevice> Log<D> {
         self.writing.is_some()
     }
 
-    // Reading areas.
 
-    /// Read the live area from its start.
     pub fn live(&self) -> Cursor {
-        Cursor { area: self.area, gen: self.gen, offset: 0, n: 0, chain: 0, seq: 0, end: self.next_seq }
+        Cursor::at_start(self.area, self.gen, self.next_seq)
     }
 
-    /// The area before the live one, if it still has to move to history.
     pub fn unarchived(&self) -> Option<Cursor> {
-        let waiting = self.gen > 1 && !self.spoiled && self.history.through() + 1 < self.base;
-        waiting.then_some(Cursor { area: 1 - self.area, gen: self.gen.saturating_sub(1), offset: 0, n: 0, chain: 0, seq: 0, end: self.base })
+        let waiting = self.gen > FIRST_GEN && !self.other_area_overwritten && self.history.through() + 1 < self.seq_after_snapshot;
+        waiting.then(|| Cursor::at_start(1 - self.area, self.gen - 1, self.seq_after_snapshot))
     }
 
-    /// The next piece of an area, or `None` at its end.
     pub fn read(&mut self, at: &mut Cursor) -> Result<Option<Piece>, AppendError> {
         if self.failed {
             return Err(AppendError::Failed);
         }
         let fail = |_| AppendError::Failed;
         if at.offset == 0 {
-            let gen = at.gen;
-            let salt = self.salt;
-            let rec = read_record(&mut self.dev, &self.layout, at.area, 0, |h| h.kind == KIND_SNAPSHOT && h.gen == gen && h.salt == salt).map_err(fail)?;
-            let Some((rec, state)) = rec.as_ref().and_then(|r| Some((r, split_prologue(r.payload())?.2))) else {
-                (at.offset, at.seq) = (self.layout.area, at.end);
+            let snapshot = read_snapshot(&mut self.dev, &self.layout, at.area, at.gen, self.salt).map_err(fail)?;
+            let Some((header, state)) = snapshot.as_ref().and_then(|r| Some((r.header, SnapshotPayload::decode(r.payload())?.state))) else {
+                (at.offset, at.seq) = (self.layout.area, at.end_seq);
                 return Ok(Some(Piece::Damaged));
             };
             let bytes = state.to_vec();
-            (at.offset, at.n, at.chain, at.seq) = (rec.header.blocks(), 1, rec.header.crc, rec.header.seq);
+            *at = at.clone().after_snapshot(&header);
             return Ok(Some(Piece::Snapshot { seq: at.seq, bytes }));
         }
         loop {
-            if at.seq >= at.end {
+            if at.seq >= at.end_seq {
                 return Ok(None);
             }
             let first = at.seq;
-            let rec = if at.offset < self.layout.area { next(&mut self.dev, &self.layout, self.salt, at).map_err(fail)? } else { None };
+            let rec = if at.offset < self.layout.area { next_record(&mut self.dev, &self.layout, self.salt, at).map_err(fail)? } else { None };
             let Some(rec) = rec else {
-                // What isn't in the area went into the snapshot after it.
-                let from = at.end - (self.extra.len() as u64).min(at.end);
-                if at.gen < self.gen && first == from {
-                    at.seq = at.end;
-                    return Ok(Some(Piece::Events { first, events: self.extra.clone() }));
+                let first_only_in_snapshot = at.end_seq - (self.only_in_snapshot.len() as u64).min(at.end_seq);
+                at.seq = at.end_seq;
+                if at.gen < self.gen && first == first_only_in_snapshot {
+                    return Ok(Some(Piece::Events { first, events: self.only_in_snapshot.clone() }));
                 }
-                at.seq = at.end;
                 return Ok(Some(Piece::Damaged));
             };
-            if rec.header.kind == KIND_HISTORY {
+            if rec.header.kind == KIND_HISTORY_HEADS {
                 continue;
             }
             let Some(mut events) = split(rec.payload(), rec.header.count) else { return Ok(Some(Piece::Damaged)) };
-            events.truncate((at.end - first) as usize);
+            events.truncate((at.end_seq - first) as usize);
             return Ok(Some(Piece::Events { first, events }));
         }
     }
@@ -780,25 +735,20 @@ impl<D: BlockDevice> Log<D> {
     pub fn next_seq(&self) -> u64 {
         self.next_seq
     }
-    /// The first event after the live snapshot.
-    pub fn base(&self) -> u64 {
-        self.base
+    pub fn seq_after_snapshot(&self) -> u64 {
+        self.seq_after_snapshot
     }
-    /// The first event that the live area still holds in full. It can be from
-    /// before the snapshot, when a batch didn't fit and went in along with it.
     pub fn live_from(&self) -> u64 {
-        self.base - self.extra.len() as u64
+        self.seq_after_snapshot - self.only_in_snapshot.len() as u64
     }
-    /// Bytes one area can hold.
     pub fn capacity_bytes(&self) -> u64 {
         self.layout.area * BLOCK as u64
     }
     pub fn generation(&self) -> u64 {
         self.gen
     }
-    /// How full the live area is, in percent.
     pub fn used_percent(&self) -> u64 {
-        self.tail * 100 / self.layout.area
+        self.used_blocks * 100 / self.layout.area
     }
     pub fn history(&self) -> &History {
         &self.history
@@ -807,42 +757,41 @@ impl<D: BlockDevice> Log<D> {
         self.dev.into_inner()
     }
     pub fn device(&mut self) -> &mut D {
-        self.dev.inner()
+        self.dev.device_that_may_change()
     }
 }
 
 struct Recovered {
     layout: Layout,
     salt: u64,
-    base: u64,
+    seq_after_snapshot: u64,
     at: Cursor,
     snapshot: Vec<u8>,
-    extra: Vec<Vec<u8>>,
+    only_in_snapshot: Vec<Vec<u8>>,
     events: Vec<Vec<u8>>,
     history: History,
-    one_sided: [bool; 2],
+    mirrors_differ: [bool; 2],
     report: Report,
 }
 
 fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
-    let guess = Layout::new(dev.blocks())?;
+    let layout_for_this_size = Layout::for_new_disk(dev.blocks())?;
     let mut report = Report::default();
-    // Without a readable layout, look where it would be on a disk of this size.
     let mut layout = None;
     let mut good = [false; 2];
     for mirror in 0..2 {
         let mut b = vec![0u8; BLOCK];
-        let place = mirror * layout.unwrap_or(guess).mirror;
+        let place = mirror * layout.unwrap_or(layout_for_this_size).mirror;
         dev.read(place, &mut b).map_err(|_| OpenError::Io)?;
         let found = Layout::decode(&b, dev.blocks());
         good[mirror as usize] = found.is_some();
         layout = layout.or(found);
     }
-    let layout = layout.unwrap_or(guess);
+    let layout = layout.unwrap_or(layout_for_this_size);
 
     let mut best: Option<(u64, Record)> = None;
     for area in 0..2 {
-        let rec = read_record(dev, &layout, area, 0, |h| h.kind == KIND_SNAPSHOT)?;
+        let rec = read_from_either_mirror(dev, &layout, area, 0, |h| h.kind == KIND_SNAPSHOT)?;
         if let Some(rec) = rec {
             if best.as_ref().is_none_or(|(_, b)| rec.header.gen > b.header.gen) {
                 best = Some((area, rec));
@@ -854,59 +803,53 @@ fn recover<D: BlockDevice>(dev: &mut D) -> Result<Recovered, OpenError> {
     };
     let (salt, gen) = (snap.header.salt, snap.header.gen);
 
-    // Batches from a newer generation mean its snapshot was acknowledged
-    // and has since been destroyed. Falling back would lose events.
-    let proof = |h: &Header| matches!(h.kind, KIND_BATCH | KIND_HISTORY) && h.salt == salt;
-    if let Some(h) = scan(dev, &layout, 1 - area, 0, |h| proof(h) && h.gen > gen)? {
-        return Err(OpenError::Corrupt { seq: h.seq });
+    let proves_its_snapshot_counted = |h: &Header| matches!(h.kind, KIND_BATCH | KIND_HISTORY_HEADS) && h.salt == salt;
+    if let Some(h) = find_header(dev, &layout, 1 - area, 0, |h| proves_its_snapshot_counted(h) && h.gen > gen)? {
+        return Err(OpenError::Corrupt { seq: h.seq_from_here });
     }
 
-    let corrupt = OpenError::Corrupt { seq: snap.header.seq };
-    let (mut history, extra, state) = split_prologue(snap.payload()).ok_or(corrupt)?;
+    let corrupt = OpenError::Corrupt { seq: snap.header.seq_from_here };
+    let SnapshotPayload { mut history, only_in_snapshot, state } = SnapshotPayload::decode(snap.payload()).ok_or(corrupt)?;
     let snapshot = state.to_vec();
-    let base = snap.header.seq;
     let mut events = Vec::new();
-    let mut at = Cursor { area, gen, offset: snap.header.blocks(), n: 1, chain: snap.header.crc, seq: base, end: u64::MAX };
+    let mut at = Cursor::at_start(area, gen, u64::MAX).after_snapshot(&snap.header);
     for mirror in 0..2u64 {
         if !good[mirror as usize] && dev.write(mirror * layout.mirror, &layout.encode(salt)).is_ok() {
             report.repaired += 1;
         }
     }
-    let mut same = repair(dev, &layout, area, 0, &snap, &mut report);
+    let mut same = make_mirrors_same(dev, &layout, area, 0, &snap, &mut report);
     while at.offset < layout.area {
         let start = at.offset;
-        let Some(rec) = next(dev, &layout, salt, &mut at)? else { break };
-        if rec.header.kind == KIND_HISTORY {
+        let Some(rec) = next_record(dev, &layout, salt, &mut at)? else { break };
+        if rec.header.kind == KIND_HISTORY_HEADS {
             history = History::decode(rec.payload());
         } else {
-            events.extend(split(rec.payload(), rec.header.count).ok_or(OpenError::Corrupt { seq: rec.header.seq })?);
+            events.extend(split(rec.payload(), rec.header.count).ok_or(OpenError::Corrupt { seq: rec.header.seq_from_here })?);
         }
-        same &= repair(dev, &layout, area, start, &rec, &mut report);
+        same &= make_mirrors_same(dev, &layout, area, start, &rec, &mut report);
     }
 
-    // What was carried over was there before the snapshot counted.
-    if snap.header.count > 0 && at.n == 1 {
+    let lost_what_was_carried_over = snap.header.count > 0 && at.index == 1;
+    if lost_what_was_carried_over {
         return Err(corrupt);
     }
     if at.offset < layout.area {
-        // A record is only written once the one before it was acknowledged,
-        // so anything later than the gap proves the gap is damage.
-        let later = scan(dev, &layout, area, at.offset + 1, |h| proof(h) && h.gen == gen && h.n > at.n)?;
-        if later.is_some() {
+        let written_after_the_gap = find_header(dev, &layout, area, at.offset + 1, |h| proves_its_snapshot_counted(h) && h.gen == gen && h.index > at.index)?;
+        if written_after_the_gap.is_some() {
             return Err(OpenError::Corrupt { seq: at.seq });
         }
         let mut b = vec![0u8; BLOCK];
         for mirror in 0..2 {
-            dev.read(layout.at(mirror, area, at.offset), &mut b).map_err(|_| OpenError::Io)?;
-            report.torn_tail |= Header::decode(&b).is_some_and(|h| h.salt == salt && h.gen == gen && h.n == at.n);
+            dev.read(layout.block_of_area(mirror, area, at.offset), &mut b).map_err(|_| OpenError::Io)?;
+            report.torn_tail |= Header::decode(&b).is_some_and(|h| h.salt == salt && h.gen == gen && h.index == at.index);
         }
     }
-    // The last batch may have reached the disk without being acknowledged.
-    // We're about to build on it, so make sure it is durable.
     dev.flush().map_err(|_| OpenError::Io)?;
     history.salt = salt;
-    let one_sided = [0, 1].map(|a| a == area && !same);
-    Ok(Recovered { layout, salt, base, at, snapshot, extra, events, history, one_sided, report })
+    let mirrors_differ = [0, 1].map(|a| a == area && !same);
+    let seq_after_snapshot = snap.header.seq_from_here;
+    Ok(Recovered { layout, salt, seq_after_snapshot, at, snapshot, only_in_snapshot, events, history, mirrors_differ, report })
 }
 
 fn classify_unopenable<D: BlockDevice>(dev: &mut D, layout: &Layout) -> Result<OpenError, OpenError> {
@@ -916,14 +859,14 @@ fn classify_unopenable<D: BlockDevice>(dev: &mut D, layout: &Layout) -> Result<O
         return Ok(OpenError::Old);
     }
     for area in 0..2 {
-        // Generation 1 is the empty log being formatted: a crash there loses nothing.
-        let lost = scan(dev, layout, area, 0, |h| h.kind == KIND_BATCH || h.gen > 1)?;
+        let more_than_an_unfinished_format = |h: &Header| h.kind == KIND_BATCH || h.gen > FIRST_GEN;
+        let lost = find_header(dev, layout, area, 0, more_than_an_unfinished_format)?;
         if let Some(h) = lost {
-            return Ok(OpenError::Corrupt { seq: h.seq });
+            return Ok(OpenError::Corrupt { seq: h.seq_from_here });
         }
     }
     for mirror in 0..2 {
-        let ours = [mirror * layout.mirror, layout.at(mirror, 0, 0), layout.at(mirror, 1, 0)];
+        let ours = [mirror * layout.mirror, layout.block_of_area(mirror, 0, 0), layout.block_of_area(mirror, 1, 0)];
         for place in ours {
             dev.read(place, &mut b).map_err(|_| OpenError::Io)?;
             if !b.starts_with(MAGIC) && !b.starts_with(LAYOUT_MAGIC) && b[..512].iter().any(|&x| x != 0) {
@@ -934,32 +877,32 @@ fn classify_unopenable<D: BlockDevice>(dev: &mut D, layout: &Layout) -> Result<O
     Ok(OpenError::Blank)
 }
 
-/// Read the record at a cursor and move past it.
-fn next<D: BlockDevice>(dev: &mut D, layout: &Layout, salt: u64, at: &mut Cursor) -> Result<Option<Record>, OpenError> {
+fn read_snapshot<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, gen: u64, salt: u64) -> Result<Option<Record>, OpenError> {
+    read_from_either_mirror(dev, layout, area, 0, |h| h.kind == KIND_SNAPSHOT && h.gen == gen && h.salt == salt)
+}
+
+fn next_record<D: BlockDevice>(dev: &mut D, layout: &Layout, salt: u64, at: &mut Cursor) -> Result<Option<Record>, OpenError> {
     let want = at.clone();
-    let rec = read_record(dev, layout, at.area, at.offset, |h| {
-        matches!(h.kind, KIND_BATCH | KIND_HISTORY | KIND_CARRIED)
+    let rec = read_from_either_mirror(dev, layout, at.area, at.offset, |h| {
+        matches!(h.kind, KIND_BATCH | KIND_HISTORY_HEADS | KIND_CARRIED_OVER)
             && h.salt == salt
-            && (h.gen, h.seq, h.chain, h.n) == (want.gen, want.seq, want.chain, want.n)
+            && (h.gen, h.seq_from_here, h.chain, h.index) == (want.gen, want.seq, want.chain, want.index)
     })?;
     if let Some(r) = &rec {
         at.offset += r.header.blocks();
         at.seq += r.header.count as u64;
         at.chain = r.header.crc;
-        at.n += 1;
+        at.index += 1;
     }
     Ok(rec)
 }
 
-/// Make both copies like the good one. False if a mirror can't be written: it stays bad, and
-/// the other copy still counts.
-fn repair<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, offset: u64, rec: &Record, report: &mut Report) -> bool {
+fn make_mirrors_same<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, offset: u64, rec: &Record, report: &mut Report) -> bool {
     let mut same = true;
     for mirror in (0..2).filter(|m| !rec.good[*m as usize]) {
-        if dev.write(layout.at(mirror, area, offset), &rec.raw).is_ok() {
+        if dev.write(layout.block_of_area(mirror, area, offset), &rec.raw).is_ok() {
             report.repaired += 1;
-            // Never both copies at once. The flush that matters for errors comes at the end.
-            let _ = dev.flush();
+            let _one_copy_at_a_time = dev.flush();
         } else {
             same = false;
         }
@@ -967,8 +910,7 @@ fn repair<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, offset: u64, 
     same
 }
 
-/// Tables for eight bytes at a time.
-static CRC_TABLES: [[u32; 256]; 8] = {
+static CRC_TABLES_FOR_EIGHT_BYTES: [[u32; 256]; 8] = {
     let mut t = [[0u32; 256]; 8];
     let mut i = 0;
     while i < 256 {
@@ -994,9 +936,8 @@ static CRC_TABLES: [[u32; 256]; 8] = {
     t
 };
 
-/// `crc32c(crc32c(0, a), b)` is that of `a` and `b` together.
 pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
-    let t = &CRC_TABLES;
+    let t = &CRC_TABLES_FOR_EIGHT_BYTES;
     let mut c = !seed;
     let (eights, rest) = data.as_chunks::<8>();
     for e in eights {
@@ -1018,15 +959,18 @@ mod tests {
     #[test]
     fn crc_matches_published_vector() {
         assert_eq!(crc32c(0, b"123456789"), 0xE306_9283);
+    }
+
+    #[test]
+    fn crc_goes_on_from_what_came_before() {
         let data: Vec<u8> = (0..100u8).collect();
         for cut in 0..100 {
             assert_eq!(crc32c(crc32c(0, &data[..cut]), &data[cut..]), crc32c(0, &data));
         }
     }
 
-    /// Wherever something old is behind a record, it's found and goes, and what is before it stays.
     #[test]
-    fn the_rest_of_a_block_is_cleared() {
+    fn whatever_is_behind_a_record_is_found_and_cleared() {
         for len in 0..40 {
             for end in 0..=len {
                 for dirt in (0..len).map(Some).chain([None]) {
@@ -1034,7 +978,7 @@ mod tests {
                     raw[..end].fill(7);
                     dirt.into_iter().for_each(|i| raw[i] = 0x80);
                     let before = raw[..end].to_vec();
-                    assert_eq!(clear_rest(&mut raw, end), dirt.is_none_or(|i| i < end), "{len} {end} {dirt:?}");
+                    assert_eq!(clear_what_is_behind(&mut raw, end), dirt.is_none_or(|i| i < end), "{len} {end} {dirt:?}");
                     assert!(raw[..end] == before && raw[end..] == vec![0; len - end]);
                 }
             }

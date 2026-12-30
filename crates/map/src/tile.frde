@@ -1,24 +1,21 @@
-//! Reading a tile: Mapbox's format, with OpenMapTiles' names for what is in it.
-//! What isn't understood is left out, and what is damaged is refused as a whole.
+// WHY: this is Mapbox's format for tiles, with OpenMapTiles' names for what is in them.
 use crate::view::long;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::ops::Range;
 
-/// How far it is across a tile, in the units of its points. They may be a little outside.
 pub const SIDE: i32 = 8192;
-/// No honest tile comes near these, and they bound what one can cost. The centre of Paris has 160 000 points.
+// WHY: the centre of Paris has 160 000 points. No honest tile comes near these, and they bound what one can cost.
 const MOST_POINTS: usize = 600_000;
 const MOST_FEATURES: usize = 200_000;
 const MOST_LABELS: usize = 6000;
 const LONGEST_NAME: usize = 80;
-/// In bytes. Thousands of things can share a value, and each looks at it again.
-const LONGEST_VALUE: usize = 256;
+const LONGEST_VALUE_BYTES: usize = 256;
+const _: () = assert!(LONGEST_NAME <= u8::MAX as usize, "`Words` has a byte for how long it is");
+pub type LeftTopRightBottom = [i16; 4];
 
-/// A tile that isn't one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Damaged;
 
-/// What covers the ground, in the order it's drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Area {
     Homes,
@@ -37,7 +34,6 @@ pub enum Area {
     Building,
 }
 
-/// What goes along a line, in the order it's drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Way {
     Stream,
@@ -59,7 +55,6 @@ pub enum Way {
     Country,
 }
 
-/// What a name is for, the most important first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mark {
     Country,
@@ -78,34 +73,28 @@ pub enum Mark {
     House,
 }
 
-/// Some lines or outlines of the same kind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part<K> {
     pub kind: K,
-    /// Whether it's below the ground.
     pub below: bool,
-    /// From left, top to right, bottom.
-    pub reach: [i16; 4],
+    pub reach: LeftTopRightBottom,
     lines: Range<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Label {
     pub mark: Mark,
-    /// The lower, the more important among its kind.
     pub rank: u8,
     pub at: [i16; 2],
     pub name: Words,
 }
 
-/// A name in a tile. `Tile::text` says what it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Words {
     from: u32,
     len: u8,
 }
 
-/// The name of a street, to write along it where it's straight for longest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Street {
     pub kind: Way,
@@ -117,10 +106,9 @@ pub struct Street {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tile {
     points: Vec<[i16; 2]>,
-    /// Where each line ends in `points`.
-    ends: Vec<u32>,
-    /// All names, one after the other. Each by itself would be thousands of little pieces of memory.
-    text: String,
+    ends_in_points: Vec<u32>,
+    // WHY: each name by itself would be thousands of little pieces of memory.
+    all_names: String,
     pub areas: Vec<Part<Area>>,
     pub ways: Vec<Part<Way>>,
     pub streets: Vec<Street>,
@@ -137,48 +125,44 @@ impl Tile {
                 tile.layer(layer, &mut features)?;
             }
         }
-        // Drawn in this order, and those of one kind together.
         tile.areas.sort_by_key(|a| a.kind);
         tile.ways.sort_by_key(|w| (w.kind, w.below));
         tile.labels.sort_by_key(|l| (l.mark, l.rank));
         tile.labels.truncate(MOST_LABELS);
         tile.streets.sort_by_key(|s| core::cmp::Reverse(s.kind));
         tile.streets.truncate(MOST_LABELS);
-        let all = core::mem::take(&mut tile.text);
+        let all = core::mem::take(&mut tile.all_names);
         for name in tile.labels.iter_mut().map(|l| &mut l.name).chain(tile.streets.iter_mut().map(|s| &mut s.name)) {
-            *name = add(&mut tile.text, words(&all, *name));
+            *name = add(&mut tile.all_names, words(&all, *name));
         }
-        // What was left out still has its place until then, and that can be most of it.
         tile.labels.shrink_to_fit();
         tile.streets.shrink_to_fit();
         tile.areas.shrink_to_fit();
         tile.ways.shrink_to_fit();
-        tile.ends.shrink_to_fit();
+        tile.ends_in_points.shrink_to_fit();
         tile.points.shrink_to_fit();
-        tile.text.shrink_to_fit();
+        tile.all_names.shrink_to_fit();
         Ok(tile)
     }
 
     pub fn text(&self, name: Words) -> &str {
-        words(&self.text, name)
+        words(&self.all_names, name)
     }
 
-    /// The lines or outlines of a part.
     pub fn lines<K>(&self, part: &Part<K>) -> impl Iterator<Item = &[[i16; 2]]> {
         part.lines.clone().map(|i| self.line(i))
     }
 
     fn line(&self, i: u32) -> &[[i16; 2]] {
-        let start = if i == 0 { 0 } else { self.ends[i as usize - 1] };
-        &self.points[start as usize..self.ends[i as usize] as usize]
+        let start = if i == 0 { 0 } else { self.ends_in_points[i as usize - 1] };
+        &self.points[start as usize..self.ends_in_points[i as usize] as usize]
     }
 
-    /// About how many bytes it takes to keep.
     pub fn weight(&self) -> usize {
         fn room<T>(list: &Vec<T>) -> usize {
             list.capacity() * size_of::<T>()
         }
-        room(&self.points) + room(&self.ends) + room(&self.areas) + room(&self.ways) + room(&self.streets) + room(&self.labels) + self.text.capacity() + size_of::<Tile>()
+        room(&self.points) + room(&self.ends_in_points) + room(&self.areas) + room(&self.ways) + room(&self.streets) + room(&self.labels) + self.all_names.capacity() + size_of::<Tile>()
     }
 
     fn layer(&mut self, data: &[u8], count: &mut usize) -> Result<(), Damaged> {
@@ -201,7 +185,7 @@ impl Tile {
             return Err(Damaged);
         }
         let key = |k: &str| keys.iter().position(|have| *have == k.as_bytes()).unwrap_or(usize::MAX);
-        let known = KEYS.map(key);
+        let known = KEYS_WE_ASK_ABOUT.map(key);
         for data in features {
             let (mut tags, mut kind, mut geometry) = (&b""[..], 0, &b""[..]);
             let mut fields = Fields(data);
@@ -213,11 +197,11 @@ impl Tile {
                     _ => {}
                 }
             }
-            let mut says = Says([None; KEYS.len()]);
+            let mut says = Says([None; KEYS_WE_ASK_ABOUT.len()]);
             while !tags.is_empty() {
                 let (k, v) = (varint(&mut tags)? as usize, varint(&mut tags)? as usize);
                 if let Some(i) = known.iter().position(|have| *have == k) {
-                    says.0[i] = values.get(v).copied().filter(|v| v.len() <= LONGEST_VALUE);
+                    says.0[i] = values.get(v).copied().filter(|v| v.len() <= LONGEST_VALUE_BYTES);
                 }
             }
             self.feature(layer, &says, kind, geometry, extent as i64)?;
@@ -276,15 +260,15 @@ impl Tile {
                 }
             }
             (Layer::RoadName, 2) => {
-                let (Some(kind), Some(name)) = (Way::road(class), says.name(false)) else { return Ok(()) };
-                let from = (self.points.len(), self.ends.len());
+                let (Some(kind), Some(name)) = (Way::road(class), says.name_on_the_sign()) else { return Ok(()) };
+                let from = (self.points.len(), self.ends_in_points.len());
                 let lines = self.shape(geometry, 2, extent)?.map_or(0..0, |s| s.0);
                 let far = |(a, b): &([i16; 2], [i16; 2])| long(b[0] as f64 - a[0] as f64, b[1] as f64 - a[1] as f64);
-                let longest = lines.map(|i| straight(self.line(i))).max_by(|a, b| far(a).total_cmp(&far(b)));
+                let longest = lines.map(|i| straightest_stretch(self.line(i))).max_by(|a, b| far(a).total_cmp(&far(b)));
                 self.points.truncate(from.0);
-                self.ends.truncate(from.1);
+                self.ends_in_points.truncate(from.1);
                 if let Some((from, to)) = longest {
-                    let name = add(&mut self.text, &name);
+                    let name = add(&mut self.all_names, &name);
                     self.streets.push(Street { kind, name, from, to });
                 }
             }
@@ -306,9 +290,9 @@ impl Tile {
                     (Layer::House, _) => Mark::House,
                     _ => Mark::Place,
                 };
-                let name = if layer == Layer::House { clean(says.text("housenumber")) } else { says.name(true) };
+                let name = if layer == Layer::House { one_short_line(says.text("housenumber")) } else { says.name_that_we_use() };
                 let Some(name) = name else { return Ok(()) };
-                let from = (self.points.len(), self.ends.len());
+                let from = (self.points.len(), self.ends_in_points.len());
                 let at = match self.shape(geometry, kind as u8, extent)? {
                     Some((lines, _)) => {
                         let line = self.line(lines.start);
@@ -317,10 +301,10 @@ impl Tile {
                     None => None,
                 };
                 self.points.truncate(from.0);
-                self.ends.truncate(from.1);
+                self.ends_in_points.truncate(from.1);
                 let rank = says.number("rank").unwrap_or(200).min(255) as u8;
                 if let Some(at) = at.filter(|p| p.iter().all(|v| (0..SIDE as i16).contains(v))) {
-                    let name = add(&mut self.text, &name);
+                    let name = add(&mut self.all_names, &name);
                     self.labels.push(Label { mark, rank, at, name });
                 }
             }
@@ -329,10 +313,10 @@ impl Tile {
         Ok(())
     }
 
-    /// Read the lines of something. Points have one each, lines need two, and outlines three.
     fn shape(&mut self, mut data: &[u8], kind: u8, extent: i64) -> Result<Option<Lines>, Damaged> {
-        let first = self.ends.len() as u32;
-        let mut reach = [i16::MAX, i16::MAX, i16::MIN, i16::MIN];
+        let points_needed = kind;
+        let first = self.ends_in_points.len() as u32;
+        let mut reach: LeftTopRightBottom = [i16::MAX, i16::MAX, i16::MIN, i16::MIN];
         let (mut x, mut y) = (0i64, 0i64);
         let mut start = self.points.len();
         let place = |v: i64| (v * SIDE as i64 / extent).clamp(-SIDE as i64, 2 * SIDE as i64) as i16;
@@ -340,16 +324,16 @@ impl Tile {
             let command = varint(&mut data)?;
             let (what, times) = (command & 7, command >> 3);
             match what {
-                1 | 2 => {
+                MOVE_TO | LINE_TO => {
                     for _ in 0..times {
-                        if what == 1 {
-                            self.end(&mut start, kind);
+                        if what == MOVE_TO {
+                            self.keep_line_with_enough_points(&mut start, points_needed);
                         }
                         let (dx, dy) = (signed(varint(&mut data)?), signed(varint(&mut data)?));
                         (x, y) = (x.saturating_add(dx).clamp(-1 << 40, 1 << 40), y.saturating_add(dy).clamp(-1 << 40, 1 << 40));
                         let p = [place(x), place(y)];
-                        // Small tiles have many points in the same place.
-                        if self.points.len() > start && self.points.last() == Some(&p) {
+                        let is_where_the_last_one_is = self.points.len() > start && self.points.last() == Some(&p);
+                        if is_where_the_last_one_is {
                             continue;
                         }
                         self.points.push(p);
@@ -359,20 +343,18 @@ impl Tile {
                         return Err(Damaged);
                     }
                 }
-                // An outline goes back to its start anyway.
-                7 => {}
+                BACK_TO_THE_START_AS_EVERY_OUTLINE => {}
                 _ => return Err(Damaged),
             }
         }
-        self.end(&mut start, kind);
-        let last = self.ends.len() as u32;
+        self.keep_line_with_enough_points(&mut start, points_needed);
+        let last = self.ends_in_points.len() as u32;
         Ok((last > first).then_some((first..last, reach)))
     }
 
-    /// Keep the line since `start`, if there is enough of it.
-    fn end(&mut self, start: &mut usize, needs: u8) {
-        if self.points.len() - *start >= needs as usize {
-            self.ends.push(self.points.len() as u32);
+    fn keep_line_with_enough_points(&mut self, start: &mut usize, needed: u8) {
+        if self.points.len() - *start >= needed as usize {
+            self.ends_in_points.push(self.points.len() as u32);
         } else {
             self.points.truncate(*start);
         }
@@ -398,7 +380,6 @@ impl Way {
         })
     }
 
-    /// Whether cars drive on it, so that it's drawn with an edge.
     pub fn is_road(self) -> bool {
         (Way::Service..=Way::Motorway).contains(&self) && self != Way::Rail
     }
@@ -444,18 +425,19 @@ impl Layer {
     }
 }
 
-/// Which lines something is made of, and how far those reach: to the left, up, right and down.
-type Lines = (Range<u32>, [i16; 4]);
+type Lines = (Range<u32>, LeftTopRightBottom);
 
-/// All that is ever asked about a thing.
-const KEYS: [&str; 10] = ["class", "brunnel", "maritime", "admin_level", "name_en", "name:latin", "name", "rank", "housenumber", "name:en"];
+const MOVE_TO: u64 = 1;
+const LINE_TO: u64 = 2;
+const BACK_TO_THE_START_AS_EVERY_OUTLINE: u64 = 7;
 
-/// What a tile says about one thing, by `KEYS`.
-struct Says<'a>([Option<&'a [u8]>; KEYS.len()]);
+const KEYS_WE_ASK_ABOUT: [&str; 10] = ["class", "brunnel", "maritime", "admin_level", "name_en", "name:latin", "name", "rank", "housenumber", "name:en"];
+
+struct Says<'a>([Option<&'a [u8]>; KEYS_WE_ASK_ABOUT.len()]);
 
 impl<'a> Says<'a> {
     fn of(&self, key: &str) -> Option<&'a [u8]> {
-        self.0[KEYS.iter().position(|k| *k == key)?]
+        self.0[KEYS_WE_ASK_ABOUT.iter().position(|k| *k == key)?]
     }
 
     fn text(&self, key: &str) -> &'a str {
@@ -477,23 +459,29 @@ impl<'a> Says<'a> {
         }
     }
 
-    /// Places are called what we call them, and streets what their signs say.
-    fn name(&self, ours: bool) -> Option<Box<str>> {
-        let first: &[&str] = if ours { &["name_en", "name:en", "name:latin", "name"] } else { &["name:latin", "name"] };
-        first.iter().find_map(|k| clean(self.text(k)))
+    fn name_that_we_use(&self) -> Option<Box<str>> {
+        self.first_name(&["name_en", "name:en", "name:latin", "name"])
+    }
+
+    fn name_on_the_sign(&self) -> Option<Box<str>> {
+        self.first_name(&["name:latin", "name"])
+    }
+
+    fn first_name(&self, keys: &[&str]) -> Option<Box<str>> {
+        keys.iter().find_map(|k| one_short_line(self.text(k)))
     }
 }
 
-/// From where to where this line is straight for longest.
-fn straight(line: &[[i16; 2]]) -> ([i16; 2], [i16; 2]) {
+fn straightest_stretch(line: &[[i16; 2]]) -> ([i16; 2], [i16; 2]) {
+    const COS_OF_TEN_DEGREES: f64 = 0.985;
     let way = |a: [i16; 2], b: [i16; 2]| (b[0] as f64 - a[0] as f64, b[1] as f64 - a[1] as f64);
     let (mut best, mut most) = ((line[0], line[0]), 0.0);
     let mut start = line[0];
     for pair in line.windows(2) {
         let (so_far, next) = (way(start, pair[0]), way(pair[0], pair[1]));
         let (a, b) = (long(so_far.0, so_far.1), long(next.0, next.1));
-        // Within about ten degrees, or too short to matter.
-        if a > 0.0 && b > a / 20.0 && so_far.0 * next.0 + so_far.1 * next.1 < 0.985 * a * b {
+        let is_long_enough_to_matter = b > a / 20.0;
+        if a > 0.0 && is_long_enough_to_matter && so_far.0 * next.0 + so_far.1 * next.1 < COS_OF_TEN_DEGREES * a * b {
             start = pair[0];
         }
         let all = way(start, pair[1]);
@@ -508,15 +496,13 @@ fn words(all: &str, name: Words) -> &str {
     all.get(name.from as usize..name.from as usize + name.len as usize).unwrap_or("")
 }
 
-/// Names are never longer than `LONGEST_NAME`.
 fn add(all: &mut String, name: &str) -> Words {
     let from = all.len() as u32;
     all.push_str(name);
     Words { from, len: name.len() as u8 }
 }
 
-/// A name that is safe to draw: one line, and not too long.
-fn clean(name: &str) -> Option<Box<str>> {
+fn one_short_line(name: &str) -> Option<Box<str>> {
     let mut out = String::new();
     for word in name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()) {
         if out.len() + word.len() > LONGEST_NAME {
@@ -551,7 +537,6 @@ enum Value<'a> {
     Other,
 }
 
-/// The fields of a message, one after the other.
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
@@ -585,15 +570,20 @@ impl<'a> Fields<'a> {
 mod tests {
     use super::*;
 
-    /// It's built in, so it has to be good.
     #[test]
     fn the_world_is_there() {
         let world = Tile::read(crate::WORLD).unwrap();
         assert!(world.areas.iter().all(|a| a.kind == Area::Water) && world.ways.iter().all(|w| w.kind == Way::Country));
         let names = |mark| world.labels.iter().filter(move |l| l.mark == mark).map(|l| world.text(l.name));
         assert!(names(Mark::Country).count() > 150 && names(Mark::City).any(|n| n == "Paris"));
-        // A place that is on land is in none of the outlines that fill in the sea.
         assert!(world.weight() < 200_000);
+    }
+
+    #[test]
+    fn kinds_are_in_the_order_in_which_they_are_drawn_or_matter() {
+        assert!(Area::Homes < Area::Grass && Area::Grass < Area::Water && Area::Water < Area::Paved && Area::Paved < Area::Building);
+        assert!(Way::Stream < Way::Path && Way::Path < Way::Minor && Way::Minor < Way::Motorway && Way::Motorway < Way::Country);
+        assert!(Mark::Country < Mark::City && Mark::City < Mark::Town && Mark::Town < Mark::House);
     }
 
     #[test]
@@ -608,14 +598,14 @@ mod tests {
     #[test]
     fn a_name_goes_where_the_street_is_straight() {
         let bent = [[0, 0], [100, 0], [100, 300], [102, 301], [110, 900], [500, 900]];
-        assert_eq!(straight(&bent), ([100, 0], [110, 900]));
-        assert_eq!(straight(&[[-8192, -8192], [16384, 16384]]), ([-8192, -8192], [16384, 16384]));
+        assert_eq!(straightest_stretch(&bent), ([100, 0], [110, 900]));
+        assert_eq!(straightest_stretch(&[[-8192, -8192], [16384, 16384]]), ([-8192, -8192], [16384, 16384]));
     }
 
     #[test]
     fn names_are_one_short_line() {
-        assert_eq!(clean(" New\n\u{0}York  "), Some("New York".into()));
-        assert_eq!(clean("\n"), None);
-        assert!(clean(&"very ".repeat(100)).unwrap().len() <= LONGEST_NAME);
+        assert_eq!(one_short_line(" New\n\u{0}York  "), Some("New York".into()));
+        assert_eq!(one_short_line("\n"), None);
+        assert!(one_short_line(&"very ".repeat(100)).unwrap().len() <= LONGEST_NAME);
     }
 }
