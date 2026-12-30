@@ -10,7 +10,7 @@ const MAX_NAME: usize = 200;
 pub const MAX_SHAPES: usize = 4000;
 pub const MAX_POINTS: usize = 20_000;
 const MAX_LOOK: usize = 40;
-const MAX_MAPS: usize = 4;
+const MAX_LARGE_PICTURES_OF_MAPS: usize = 4;
 const MAX_CANVAS_SIDE: i32 = 4000;
 const PAGE_WIDTH: i32 = 1080;
 const WIDEST_PAGE: i32 = 2000;
@@ -239,8 +239,8 @@ fn became_only_words(kind: &str, o: &mut fos_json::Map) -> bool {
 }
 
 fn row_of_parts(kind: &str, mut o: fos_json::Map) -> Value {
-    let few_to_copy_it_to = o.get("children").and_then(Value::as_array).is_some_and(|c| c.len() <= MAX_NODES);
-    let short = |v: &Value| few_to_copy_it_to && v.as_str().map_or(v.as_f64().or(v.as_bool().map(|_| 0.0)).is_some(), |s| s.len() <= MAX_LOOK);
+    let unchecked_but_few_to_copy_it_to = o.get("children").and_then(Value::as_array).is_some_and(|c| c.len() <= MAX_NODES);
+    let short = |v: &Value| unchecked_but_few_to_copy_it_to && v.as_str().map_or(v.as_f64().or(v.as_bool().map(|_| 0.0)).is_some(), |s| s.len() <= MAX_LOOK);
     let mut look: Vec<(&str, Value)> = vec![];
     for k in ["size", "bold", "mono", "strike", "color", "lines"] {
         if o.get(k).is_some_and(short) {
@@ -620,8 +620,8 @@ impl Node {
                     return err(format!("two maps are called \"{}\": give each a `name` of its own", m.id()));
                 }
                 count.maps.push(m.id().into());
-                if count.maps.len() > MAX_MAPS {
-                    return err(format!("a view can have at most {MAX_MAPS} maps"));
+                if count.maps.len() > MAX_LARGE_PICTURES_OF_MAPS {
+                    return err(format!("a view can have at most {MAX_LARGE_PICTURES_OF_MAPS} maps"));
                 }
                 m.markers.iter().for_each(|m| add(&m.label));
             }

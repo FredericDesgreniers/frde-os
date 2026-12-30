@@ -160,7 +160,7 @@ impl Graphics {
 /// Only a real one works it out by itself, from the numbers of the quad. Here they only have to be those of a theme.
 fn wall(q: &[i32; QUAD]) -> Vec<u32> {
     let its = |t: &&Theme| {
-        let ([a, b, c], [far, near]) = (t.sky, t.hills);
+        let ([a, b, c], [far, near]) = (t.sky_from_the_top_down, t.hills_farthest_first);
         [t.dawn.strength_of_256, t.dawn.color].map(|c| c as i32) == q[4..6] && [a, b, c, far.ridge, far.mist_at_its_foot, near.ridge, near.mist_at_its_foot].map(|c| c as i32) == q[9..]
     };
     let theme = [&Theme::DARK, &Theme::LIGHT].into_iter().find(its).expect("the colours of a theme");

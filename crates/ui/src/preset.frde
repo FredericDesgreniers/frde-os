@@ -14,6 +14,7 @@ const BETWEEN_CARDS: i32 = 16;
 const ABOVE_A_HEADING: i32 = 32;
 const ABOVE_THE_WORDS_OF_A_BUTTON: i32 = 9;
 
+// WHY: all of these are written only in what a model can write itself, so that it can take any of them apart and change it.
 fn frame<'a>(f: Frame, kids: Vec<Item<'a>>) -> Item<'a> {
     let place = f.place.clone();
     Item::new(Kind::Frame(Cow::Owned(f), kids), place)

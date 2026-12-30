@@ -1568,7 +1568,7 @@ mod tests {
         let s = show(json!({"type": "chart", "label": "Sum", "points": points}), 800);
         fn accents(ops: &[Op]) -> Vec<i32> {
             ops.iter().flat_map(|op| match op {
-                Op::Panel { rect, fill, .. } if *fill == Theme::DARK.fills[0] => vec![rect.w],
+                Op::Panel { rect, fill, .. } if *fill == Theme::DARK.fills.accent => vec![rect.w],
                 Op::Group { ops, .. } => accents(ops),
                 _ => vec![],
             }).collect()
@@ -1789,8 +1789,17 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let s = typing(input(), 200, typed, second.0);
-        let caret = s.ops.iter().find_map(|op| if let Op::Fill { rect, color } = op { (*color == Theme::DARK.fills[0]).then_some(*rect) } else { None }).unwrap();
+        let caret = s.ops.iter().find_map(|op| if let Op::Fill { rect, color } = op { (*color == Theme::DARK.fills.accent).then_some(*rect) } else { None }).unwrap();
         assert!((second.1..second.1 + 21).contains(&caret.y), "{caret:?} for {second:?}");
+    }
+
+    #[test]
+    fn spaces_at_the_end_of_a_line_dont_take_the_caret_out_of_the_field() {
+        let typed = format!("a{}", " ".repeat(200));
+        let s = typing(json!({"type": "input", "name": "a", "lines": 3}), 200, &typed, typed.len());
+        let crate::Target::Input { lines, .. } = &s.hits[0].target else { panic!("no input") };
+        let farthest = lines.iter().flat_map(|l| &l.stops).map(|s| s.x).max().unwrap();
+        assert_eq!(farthest, 200 - 12);
     }
 
     #[test]

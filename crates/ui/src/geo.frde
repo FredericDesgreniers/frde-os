@@ -101,8 +101,8 @@ impl Map {
     }
 
     pub fn says(&self) -> Spot {
-        const WHATEVER_THE_SCREEN: (i32, i32) = (640, 400);
-        self.home(WHATEVER_THE_SCREEN.0, WHATEVER_THE_SCREEN.1)
+        const SIZE_THAT_SAVED_PLACES_GO_BY: (i32, i32) = (640, 400);
+        self.home(SIZE_THAT_SAVED_PLACES_GO_BY.0, SIZE_THAT_SAVED_PLACES_GO_BY.1)
     }
 
     pub fn from(&self, at: Spot) -> Vec<(f64, &Marker)> {
@@ -271,7 +271,7 @@ impl Ctx<'_> {
     }
 
     fn draw_marker(&mut self, m: &Marker, (x, y): (i32, i32), t: &Theme, ops: &mut Vec<Op>) -> Rect {
-        let fill = t.fill_color(&m.color).unwrap_or(t.fills[0]) & 0xffffff;
+        let fill = t.fill_color(&m.color).unwrap_or(t.fills.accent) & 0xffffff;
         let icon = icon_names().find(|n| *n == m.icon);
         let half = if icon.is_some() { 13 } else { 8 };
         let (rect, white, shadow) = (Rect::new(x - half, y - half, 2 * half, 2 * half), 0xffffff, see_through(0, 78));
@@ -321,7 +321,7 @@ fn simplify_until_it_fits_or_is_one_line(lines: Vec<Vec<(f64, f64)>>, least_dist
 }
 
 fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<Op>) {
-    let color = t.fill_color(&s.color).unwrap_or(t.fills[0]);
+    let color = t.fill_color(&s.color).unwrap_or(t.fills.accent);
     let size = (view.w as f64, view.h as f64);
     let fine = |p: &(f64, f64)| ((p.0 * SUBPIXELS as f64) as i32, (p.1 * SUBPIXELS as f64) as i32);
     let mut push_if_it_fits = |outlines: Vec<Vec<(i32, i32)>>, color: u32, work: &mut f64| {
@@ -380,5 +380,30 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
             let all = lines(&edge, 2.0, work);
             push_if_it_fits(all, color & 0xffffff, work);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fos_json::json;
+
+    #[test]
+    fn a_map_moved_on_an_old_disk_is_still_there() {
+        let around_two_markers = json!({"markers": [{"at": [52.52, 13.4]}, {"at": [48.86, 2.35]}]});
+        let around_streets = json!({"markers": [{"at": [52.52, 13.4]}, {"at": [52.521, 13.401]}]});
+        let around_a_circle = json!({"shapes": [{"circle": [47.37, 8.54, 2000]}]});
+        let on_disk_as_its_home = [
+            (around_two_markers, (50.725722, 7.875, 6.11)),
+            (around_streets, (52.5205, 13.4005, 15.0)),
+            (around_a_circle, (47.370003, 8.54, 12.97)),
+            (json!({"center": [47.37, 8.54]}), (47.37, 8.54, 13.0)),
+            (json!({}), (20.0, 0.0, 1.0)),
+        ];
+        let now: Vec<_> = on_disk_as_its_home.iter().map(|(map, _)| {
+            let at = fos_json::from_value::<Map>(map.clone()).unwrap().says();
+            (at.lat, at.lon, at.zoom)
+        }).collect();
+        assert_eq!(now, on_disk_as_its_home.map(|(_, home)| home), "a map stays where someone moved it to only while its home is what was saved then");
     }
 }

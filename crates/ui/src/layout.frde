@@ -248,7 +248,7 @@ impl Scene {
     }
 
     pub fn show_caret(&mut self, shown: bool, t: &Theme) -> Rect {
-        let new = if shown { t.fills[0] } else { CLEAR };
+        let new = if shown { t.fills.accent } else { CLEAR };
         match self.caret.and_then(|i| self.ops.get_mut(i)) {
             Some(Op::Fill { rect, color }) if *color != new => {
                 *color = new;
@@ -283,7 +283,7 @@ impl Scene {
             let r = Rect { x: r.x + by.0, y: r.y + by.1, ..r };
             c.around(r, RADIUS, 0, t.working_light, light_of_256 * 90 / 256);
             c.rounded(r, RADIUS, see_through(t.working_light, 100 - light_of_256 * 9 / 256));
-            c.outline(r, RADIUS, t.fills[0] | (255 - (light_of_256 * 255 / 256)) << 24);
+            c.outline(r, RADIUS, t.fills.accent | (255 - (light_of_256 * 255 / 256)) << 24);
         }
     }
 
@@ -860,7 +860,7 @@ impl Ctx<'_> {
         }
         if let Some(rect) = caret {
             self.scene.caret = Some(self.scene.ops.len());
-            self.scene.ops.push(Op::Fill { rect, color: t.fills[0] });
+            self.scene.ops.push(Op::Fill { rect, color: t.fills.accent });
         }
     }
 

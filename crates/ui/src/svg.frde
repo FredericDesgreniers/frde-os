@@ -22,7 +22,7 @@ pub fn wallpaper_svg() -> String {
 }
 
 fn hills(name: &str, t: &Theme) -> String {
-    let [a, b, c] = t.sky;
+    let [a, b, c] = t.sky_from_the_top_down;
     let part = HORIZON as f32 / 32.0;
     let mut out = format!("<g class=\"{name}\"><linearGradient id=\"sky-{name}\" x2=\"0\" y2=\"1\"><stop stop-color=\"#{a:06x}\"/><stop offset=\"{part}\" stop-color=\"#{b:06x}\"/><stop offset=\"{}\" stop-color=\"#{c:06x}\"/></linearGradient>", part * 2.0);
     let [left, down, reach] = SUN.map(|v| SVG_HEIGHT * v / 32);
@@ -35,7 +35,7 @@ fn hills(name: &str, t: &Theme) -> String {
     out += "</radialGradient>";
     let all = format!("x=\"{}\" width=\"{}\" height=\"{SVG_HEIGHT}\"", -TO_EACH_SIDE, 2 * TO_EACH_SIDE);
     out += &format!("<rect {all} fill=\"url(#sky-{name})\"/><rect {all} fill=\"url(#sun-{name})\"/>");
-    let [far, near] = t.hills;
+    let [far, near] = t.hills_farthest_first;
     for i in 0..HILLS.len() as i32 {
         let last = HILLS.len() as i32 - 1;
         let (top, foot) = (between(far.ridge, near.ridge, i, last), between(far.mist_at_its_foot, near.mist_at_its_foot, i, last));
@@ -90,7 +90,7 @@ mod tests {
         for name in Theme::NAMES {
             let t = Theme::named(name);
             let own = svg.split(&format!("<g class=\"{name}\">")).nth(1).and_then(|s| s.split("</g>").next()).unwrap();
-            for c in t.sky.into_iter().chain([t.dawn.color, t.hills[0].ridge, t.hills[0].mist_at_its_foot, t.hills[1].ridge, t.hills[1].mist_at_its_foot]) {
+            for c in t.sky_from_the_top_down.into_iter().chain([t.dawn.color, t.hills_farthest_first[0].ridge, t.hills_farthest_first[0].mist_at_its_foot, t.hills_farthest_first[1].ridge, t.hills_farthest_first[1].mist_at_its_foot]) {
                 assert!(own.contains(&format!("#{c:06x}")), "{name} has no {c:06x}");
             }
             for i in 0..HILLS.len() {

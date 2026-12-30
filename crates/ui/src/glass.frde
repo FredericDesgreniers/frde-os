@@ -369,7 +369,7 @@ impl Canvas<'_> {
     /// opens, the f is pulled out into the ring, which turns amber and is lit
     /// from the direction `angle`. `open` goes up to 256.
     pub fn mark(&mut self, (x, y): (i32, i32), angle: i32, open: i32, t: &Theme) {
-        let color = mix(t.text, t.fills[0], open as u32);
+        let color = mix(t.text, t.fills.accent, open as u32);
         let light = (wave(angle + 0x4000), wave(angle));
         let letter = letter(open);
         let n = self.scale();
@@ -416,7 +416,7 @@ impl Canvas<'_> {
             return self.made(wallpaper(t, all.w, all.h));
         }
         let mut new = self.blank();
-        let ([a, b, c], [far, near]) = (t.sky.map(|c| c as i32), t.hills);
+        let ([a, b, c], [far, near]) = (t.sky_from_the_top_down.map(|c| c as i32), t.hills_farthest_first);
         let shape = Rect { x: t.dawn.strength_of_256 as i32, y: t.dawn.color as i32, ..all };
         self.onto(&mut new, |c2| {
             if let Some((gpu, on)) = c2.gpu {
@@ -575,14 +575,14 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         part(c[0]) << 16 | part(c[1]) << 8 | part(c[2])
     };
     let deepest = (h / 6).max(1);
-    let [far, near] = t.hills;
+    let [far, near] = t.hills_farthest_first;
     let mut shades: [Vec<Fine>; COUNT] = Default::default();
     for (i, shades) in shades.iter_mut().enumerate() {
         let part = |a: u32, b: u32| between(fine(a), fine(b), i as i64, COUNT as i64 - 1);
         let (top, below) = (part(far.ridge, near.ridge), part(far.mist_at_its_foot, near.mist_at_its_foot));
         shades.extend((0..=deepest).map(|d| between(top, below, d as i64, deepest as i64)));
     }
-    let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.color));
+    let (sky, dawn) = (t.sky_from_the_top_down.map(fine), fine(t.dawn.color));
     // The light of the sun, which is about to come up a little left of the middle.
     let sun = |v: i32, at: i32, reach: i32| ((v - at) as i64 * 256 / reach.max(1) as i64).pow(2);
     let (sun_x, sun_y, reach) = (w / 2 - h * SUN[0] / 32, h * SUN[1] / 32, h * SUN[2] / 32);
