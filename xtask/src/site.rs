@@ -79,7 +79,7 @@ fn page(name: &str) -> String {
 fn colours() -> String {
     let one = |name: &str| {
         let t = Theme::named(name);
-        format!(":root[data-theme={name}] {{ color-scheme: {name}; --text: #{:06x}; --behind: #{:06x}; }}\n  #sky .{name} {{ display: none; }} [data-theme={name}] #sky .{name} {{ display: inline; }}", t.text, t.sky[1])
+        format!(":root[data-theme={name}] {{ color-scheme: {name}; --text: #{:06x}; --behind: #{:06x}; }}\n  #sky .{name} {{ display: none; }} [data-theme={name}] #sky .{name} {{ display: inline; }}", t.text, t.sky_from_the_top_down[1])
     };
     Theme::NAMES.map(one).join("\n  ")
 }

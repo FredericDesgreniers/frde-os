@@ -1,18 +1,12 @@
 use crate::{canvas::mix, see_through};
 use alloc::format;
+use fos_map::{Area, Way};
 
-/// What WCAG asks of normal text.
-const READABLE: f32 = 4.5;
-/// Black, but softer, for text on light colours.
-const INK: u32 = 0x10110f;
+const WCAG_CONTRAST_OF_TEXT: f32 = 4.5;
+const SOFT_BLACK: u32 = 0x10110f;
 
-/// Design tokens. Components only ever use these, never raw colours.
-///
-/// Glass is for the agent alone. Everything else sits on tinted cards below it,
-/// so that it's always clear what is on top.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
-    // Solid colours, which apps can use by name.
     pub bg: u32,
     pub surface: u32,
     pub raised: u32,
@@ -24,32 +18,41 @@ pub struct Theme {
     pub good: u32,
     pub warn: u32,
     pub bad: u32,
-    /// What accent, good, warn and bad are where they fill something in. Words need
-    /// more contrast than a bar or a button, which would look muddy in those.
-    pub fills: [u32; 4],
-    // See-through ones, which let the wallpaper come through.
+    // WHY: words need more contrast than a bar or a button, which would look muddy in the colours of words.
+    pub fills: Fills,
     pub card: u32,
     pub edge: u32,
     pub control: u32,
-    /// What you type into.
-    pub well: u32,
-    /// The agent's glass, and the light on its rim.
+    pub behind_typing: u32,
     pub glass: u32,
-    pub rim: u32,
-    /// How bright glass may get, or how far from white in a light theme.
-    pub limit: u32,
+    pub glass_rim: u32,
+    pub farthest_glass_from_black_or_white: u32,
     pub light: bool,
-    /// The light the agent gives off while it works.
-    pub lamp: u32,
-    /// From the top down to the horizon.
-    pub sky: [u32; 3],
-    /// Where the sun is just below the horizon, and how strongly it shines, up to 256.
-    pub dawn: (u32, u32),
-    /// The farthest hill and the nearest one, with those between them mixed from both:
-    /// the colour of the ridge, and of the mist at its foot.
-    pub hills: [(u32, u32); 2],
-    /// How dark the shadow under a card is. On something dark, light at its edge says the same.
-    pub lift: u32,
+    pub working_light: u32,
+    pub sky_from_the_top_down: [u32; 3],
+    pub dawn: Sun,
+    pub hills_farthest_first: [Hill; 2],
+    pub card_shadow: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fills {
+    pub accent: u32,
+    pub good: u32,
+    pub warn: u32,
+    pub bad: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sun {
+    pub color: u32,
+    pub strength_of_256: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hill {
+    pub ridge: u32,
+    pub mist_at_its_foot: u32,
 }
 
 impl Theme {
@@ -67,20 +70,20 @@ impl Theme {
         good: 0x86dfa8,
         warn: 0xffbb8c,
         bad: 0xffb6ae,
-        fills: [0xf2b84b, 0x3fcf7f, 0xf07a2b, 0xff6b5f],
+        fills: Fills { accent: 0xf2b84b, good: 0x3fcf7f, warn: 0xf07a2b, bad: 0xff6b5f },
         card: see_through(0x283d47, 8),
         edge: see_through(0xffffff, 86),
         control: see_through(0xffffff, 88),
-        well: see_through(0x000000, 74),
+        behind_typing: see_through(0x000000, 74),
         glass: see_through(0x5a6e76, 60),
-        rim: see_through(0xffffff, 52),
-        limit: 52,
+        glass_rim: see_through(0xffffff, 52),
+        farthest_glass_from_black_or_white: 52,
         light: false,
-        lamp: 0xf2b84b,
-        sky: [0x0a1218, 0x10232b, 0x142e38],
-        dawn: (0x2f6a70, 20),
-        hills: [(0x122a34, 0x152f39), (0x0a151b, 0x060f14)],
-        lift: 0,
+        working_light: 0xf2b84b,
+        sky_from_the_top_down: [0x0a1218, 0x10232b, 0x142e38],
+        dawn: Sun { color: 0x2f6a70, strength_of_256: 20 },
+        hills_farthest_first: [Hill { ridge: 0x122a34, mist_at_its_foot: 0x152f39 }, Hill { ridge: 0x0a151b, mist_at_its_foot: 0x060f14 }],
+        card_shadow: 0,
     };
     pub const LIGHT: Theme = Theme {
         bg: 0xeef3f5,
@@ -94,44 +97,49 @@ impl Theme {
         good: 0x095c32,
         warn: 0x963300,
         bad: 0x9f2019,
-        fills: [0xf5a524, 0x2fbd6b, 0xf28a2e, 0xee5a4c],
+        fills: Fills { accent: 0xf5a524, good: 0x2fbd6b, warn: 0xf28a2e, bad: 0xee5a4c },
         card: see_through(0xffffff, 12),
         edge: see_through(0x0c2a34, 88),
         control: see_through(0x0c2a34, 90),
-        well: see_through(0xffffff, 30),
+        behind_typing: see_through(0xffffff, 30),
         glass: see_through(0xffffff, 50),
-        rim: see_through(0xffffff, 15),
-        limit: 34,
+        glass_rim: see_through(0xffffff, 15),
+        farthest_glass_from_black_or_white: 34,
         light: true,
-        lamp: 0xffd78c,
-        sky: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
-        dawn: (0xffe2bd, 170),
-        hills: [(0xd0e1ea, 0xdfeaee), (0xb0cdd9, 0xbfd8e0)],
-        lift: 13,
+        working_light: 0xffd78c,
+        sky_from_the_top_down: [0xbcd4e6, 0xd6e5ee, 0xf3ece2],
+        dawn: Sun { color: 0xffe2bd, strength_of_256: 170 },
+        hills_farthest_first: [Hill { ridge: 0xd0e1ea, mist_at_its_foot: 0xdfeaee }, Hill { ridge: 0xb0cdd9, mist_at_its_foot: 0xbfd8e0 }],
+        card_shadow: 13,
     };
 
-    /// A colour as an app writes it, for something that is filled in. Tones follow the theme.
-    pub fn fill(&self, name: &str) -> Option<u32> {
+    pub fn fill_color(&self, name: &str) -> Option<u32> {
         let (tone, part) = name.split_once('/').map_or((name, None), |(tone, part)| (tone, Some(part)));
-        let Some(i) = ["accent", "good", "warn", "bad"].iter().position(|t| *t == tone) else { return self.color(name) };
-        let same = format!("#{:06x}{}{}", self.fills[i], if part.is_some() { "/" } else { "" }, part.unwrap_or(""));
-        self.color(&same)
+        let fill = match tone {
+            "accent" => self.fills.accent,
+            "good" => self.fills.good,
+            "warn" => self.fills.warn,
+            "bad" => self.fills.bad,
+            _ => return self.word_color(name),
+        };
+        let same = format!("#{:06x}{}{}", fill, if part.is_some() { "/" } else { "" }, part.unwrap_or(""));
+        self.word_color(&same)
     }
 
-    /// The same for words.
-    pub fn color(&self, name: &str) -> Option<u32> {
-        // `blue/20` is 20% of it, over whatever is there.
+    pub fn word_color(&self, name: &str) -> Option<u32> {
         if let Some((name, part)) = name.split_once('/') {
             let part = part.trim_end_matches('%').parse::<u32>().ok().filter(|p| *p <= 100)?;
-            let color = self.color(name)?;
+            let color = self.word_color(name)?;
             let solid = 255 - (color >> 24);
             return Some((color & 0xffffff) | (255 - solid * part / 100) << 24);
         }
         if let Some(hex) = name.strip_prefix('#') {
             let n = u32::from_str_radix(hex, 16).ok()?;
             return match hex.len() {
-                // Each digit stands for two.
-                3 => Some((((n >> 8) & 15) * 17) << 16 | (((n >> 4) & 15) * 17) << 8 | ((n & 15) * 17)),
+                3 => {
+                    let twice = |digit: u32| (digit & 15) * 0x11;
+                    Some(twice(n >> 8) << 16 | twice(n >> 4) << 8 | twice(n))
+                }
                 6 => Some(n),
                 8 => Some(n >> 8),
                 _ => None,
@@ -170,33 +178,28 @@ impl Theme {
         })
     }
 
-    /// This colour where it can be read on `bg`, and otherwise the nearest that can:
-    /// darker or lighter, whichever contrasts more. Whoever picks two colours, the
-    /// words on them stay readable.
-    pub fn readable(&self, color: u32, bg: u32) -> u32 {
-        let (color, bg) = (color & 0xffffff, bg & 0xffffff);
-        if contrast(color, bg) >= READABLE {
+    pub fn readable(&self, wanted: u32, bg: u32) -> u32 {
+        let (color, bg) = (wanted & 0xffffff, bg & 0xffffff);
+        if contrast(color, bg) >= WCAG_CONTRAST_OF_TEXT {
             return color;
         }
         let end = match contrast(0, bg) > contrast(0xffffff, bg) {
-            true if contrast(INK, bg) >= READABLE => INK,
+            true if contrast(SOFT_BLACK, bg) >= WCAG_CONTRAST_OF_TEXT => SOFT_BLACK,
             true => 0,
             false => 0xffffff,
         };
-        // Our own text colour has no hue to keep.
-        if color == self.text || color == self.on_accent {
+        let has_no_hue_to_keep = color == self.text || color == self.on_accent;
+        if has_no_hue_to_keep {
             return end;
         }
-        (1..8).map(|i| mix(color, end, i * 32)).find(|c| contrast(*c, bg) >= READABLE).unwrap_or(end)
+        (1..8).map(|i| mix(color, end, i * 32)).find(|c| contrast(*c, bg) >= WCAG_CONTRAST_OF_TEXT).unwrap_or(end)
     }
 
-    /// How strongly the agent's light shines while it works.
-    pub const fn glow(&self) -> u32 {
+    pub const fn working_glow(&self) -> u32 {
         if self.light { 200 } else { 50 }
     }
 
-    /// Behind selected text.
-    pub fn marked(&self) -> u32 {
+    pub fn behind_selection(&self) -> u32 {
         see_through(self.text, 72)
     }
 
@@ -205,55 +208,103 @@ impl Theme {
     }
 }
 
-/// What a map is made of. Quiet, so that what someone puts on it stands out.
+pub(crate) struct Grades {
+    minor: u32,
+    main: u32,
+    motorway: u32,
+}
+
+impl Grades {
+    pub fn of(&self, way: Way) -> u32 {
+        match way {
+            Way::Motorway => self.motorway,
+            Way::Trunk | Way::Primary => self.main,
+            _ => self.minor,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NameOf {
+    Place,
+    Street,
+    Water,
+    Other,
+}
+
+pub(crate) struct NameColors {
+    place: u32,
+    street: u32,
+    water: u32,
+    other: u32,
+}
+
+impl NameColors {
+    pub fn of(&self, what: NameOf) -> u32 {
+        match what {
+            NameOf::Place => self.place,
+            NameOf::Street => self.street,
+            NameOf::Water => self.water,
+            NameOf::Other => self.other,
+        }
+    }
+}
+
+const AREAS: usize = 14;
+
+const fn by_area(all: [(Area, u32); AREAS]) -> [u32; AREAS] {
+    let mut out = [0; AREAS];
+    let mut i = 0;
+    while i < AREAS {
+        out[all[i].0 as usize] = all[i].1;
+        i += 1;
+    }
+    out
+}
+
+// WHY: all of these are quiet, so that what someone puts on the map stands out.
 pub(crate) struct MapLook {
-    /// By `fos_map::Area`, in its order.
-    pub areas: [u32; 14],
+    pub areas: [u32; AREAS],
     pub land: u32,
-    /// Around a building.
-    pub wall: u32,
-    /// Streets, those between places, and motorways, and then the edges of each.
-    pub roads: [u32; 3],
-    pub edges: [u32; 3],
+    pub building_edge: u32,
+    pub roads: Grades,
+    pub edges: Grades,
     pub rail: u32,
     pub path: u32,
     pub border: u32,
-    /// The names of places, streets, water, and everything else.
-    pub names: [u32; 4],
-    /// Around each name.
-    pub halo: u32,
+    pub names: NameColors,
+    pub name_halo: u32,
 }
 
 impl MapLook {
     pub const DARK: MapLook = MapLook {
-        areas: [0x1a2831, 0x1d2a34, 0x202b33, 0x1a2a26, 0x1b3029, 0x18332a, 0x2c2d27, 0x252e33, 0x2c3e49, 0x1e3a30, 0x0c2e43, 0x22303a, 0x1f2c35, 0x263640],
+        areas: by_area([(Area::Homes, 0x1a2831), (Area::Works, 0x1d2a34), (Area::Care, 0x202b33), (Area::Farm, 0x1a2a26), (Area::Grass, 0x1b3029), (Area::Wood, 0x18332a), (Area::Sand, 0x2c2d27), (Area::Rock, 0x252e33), (Area::Ice, 0x2c3e49), (Area::Pitch, 0x1e3a30), (Area::Water, 0x0c2e43), (Area::Paved, 0x22303a), (Area::Airfield, 0x1f2c35), (Area::Building, 0x263640)]),
         land: 0x16232b,
-        wall: 0x324550,
-        roads: [0x334651, 0x4a5b62, 0x71673f],
-        edges: [0x121c23, 0x121c23, 0x151b1c],
+        building_edge: 0x324550,
+        roads: Grades { minor: 0x334651, main: 0x4a5b62, motorway: 0x71673f },
+        edges: Grades { minor: 0x121c23, main: 0x121c23, motorway: 0x151b1c },
         rail: 0x43535d,
         path: 0x384a53,
         border: 0x7d8f9d,
-        names: [0xe3eaec, 0xb9c6cb, 0x86bcd6, 0xaebbc0],
-        halo: 0x111b21,
+        names: NameColors { place: 0xe3eaec, street: 0xb9c6cb, water: 0x86bcd6, other: 0xaebbc0 },
+        name_halo: 0x111b21,
     };
     pub const LIGHT: MapLook = MapLook {
-        areas: [0xecebe6, 0xe9e7ea, 0xf0e9e2, 0xeef0df, 0xd6e9ca, 0xc6e1b8, 0xf3e9ca, 0xe5e2dd, 0xf8fcfe, 0xbfe2ba, 0xabd4ea, 0xeae7e2, 0xe6e6ed, 0xdfdbd3],
+        areas: by_area([(Area::Homes, 0xecebe6), (Area::Works, 0xe9e7ea), (Area::Care, 0xf0e9e2), (Area::Farm, 0xeef0df), (Area::Grass, 0xd6e9ca), (Area::Wood, 0xc6e1b8), (Area::Sand, 0xf3e9ca), (Area::Rock, 0xe5e2dd), (Area::Ice, 0xf8fcfe), (Area::Pitch, 0xbfe2ba), (Area::Water, 0xabd4ea), (Area::Paved, 0xeae7e2), (Area::Airfield, 0xe6e6ed), (Area::Building, 0xdfdbd3)]),
         land: 0xf4f2ed,
-        wall: 0xcdc7bc,
-        roads: [0xffffff, 0xfdeebb, 0xf8cd7e],
-        edges: [0xd8d3c9, 0xdcc88c, 0xd9a552],
+        building_edge: 0xcdc7bc,
+        roads: Grades { minor: 0xffffff, main: 0xfdeebb, motorway: 0xf8cd7e },
+        edges: Grades { minor: 0xd8d3c9, main: 0xdcc88c, motorway: 0xd9a552 },
         rail: 0xbab5b0,
         path: 0xc6baa8,
         border: 0x8f859f,
-        names: [0x2c3236, 0x565249, 0x2f6d92, 0x665d52],
-        halo: 0xfaf9f6,
+        names: NameColors { place: 0x2c3236, street: 0x565249, water: 0x2f6d92, other: 0x665d52 },
+        name_halo: 0xfaf9f6,
     };
 }
 
-/// How much light each value of a channel gives. A table, because there is no
-/// `powf` without an operating system.
-const LIGHT: [f32; 256] = {
+// WHY: a table, because there is no `powf` without an operating system.
+const LIGHT_OF_A_CHANNEL: [f32; 256] = {
     let mut out = [0.0; 256];
     let mut i = 0;
     while i < 256 {
@@ -261,15 +312,15 @@ const LIGHT: [f32; 256] = {
         out[i] = if v <= 0.04045 {
             v / 12.92
         } else {
-            // v^2.4 is v^2 times the fifth root of v^2, which Newton finds.
             let v = (v + 0.055) / 1.055;
-            let square = v * v;
-            let (mut root, mut n) = (1.0, 0);
-            while n < 24 {
-                root = (4.0 * root + square / (root * root * root * root)) / 5.0;
+            let (square, newtons_steps) = (v * v, 24);
+            let (mut fifth_root, mut n) = (1.0, 0);
+            while n < newtons_steps {
+                fifth_root = (4.0 * fifth_root + square / (fifth_root * fifth_root * fifth_root * fifth_root)) / 5.0;
                 n += 1;
             }
-            square * root
+            let to_the_power_of_2_4 = square * fifth_root;
+            to_the_power_of_2_4
         };
         i += 1;
     }
@@ -277,12 +328,11 @@ const LIGHT: [f32; 256] = {
 };
 
 pub(crate) fn contrast(a: u32, b: u32) -> f32 {
-    let of = |c: u32| 0.2126 * LIGHT[(c >> 16 & 255) as usize] + 0.7152 * LIGHT[(c >> 8 & 255) as usize] + 0.0722 * LIGHT[(c & 255) as usize];
+    let of = |c: u32| 0.2126 * LIGHT_OF_A_CHANNEL[(c >> 16 & 255) as usize] + 0.7152 * LIGHT_OF_A_CHANNEL[(c >> 8 & 255) as usize] + 0.0722 * LIGHT_OF_A_CHANNEL[(c & 255) as usize];
     let (a, b) = (of(a), of(b));
     (if a > b { a } else { b } + 0.05) / (if a > b { b } else { a } + 0.05)
 }
 
-/// For small pictures of screens and the like. Deep enough for white on them, and as strong as each other, so that none stands out.
 pub const FACES: [(&str, &str); 7] = [
     ("#3f7cf0", "#2c62d2"),
     ("#178f7e", "#0f7466"),
@@ -299,7 +349,6 @@ mod tests {
     use crate::glass::wallpaper;
     extern crate std;
 
-    /// Any two colours that a model picks.
     #[test]
     fn text_is_readable_on_any_colour() {
         for t in [Theme::DARK, Theme::LIGHT] {
@@ -307,7 +356,7 @@ mod tests {
                 let of = |n: u32| ((n >> 8 & 15) * 0x110000) | ((n >> 4 & 15) * 0x1100) | ((n & 15) * 0x11);
                 for color in [t.text, t.muted, t.accent, of(i.wrapping_mul(1237) & 4095)] {
                     let (bg, text) = (of(i), t.readable(color, of(i)));
-                    assert!(super::contrast(text, bg) >= READABLE && contrast(text, bg) >= 4.49, "{text:06x} for {color:06x} on {bg:06x}");
+                    assert!(super::contrast(text, bg) >= WCAG_CONTRAST_OF_TEXT && contrast(text, bg) >= 4.49, "{text:06x} for {color:06x} on {bg:06x}");
                 }
             }
         }
@@ -335,36 +384,35 @@ mod tests {
     fn every_text_colour_is_readable_on_every_background() {
         for t in [Theme::DARK, Theme::LIGHT] {
             let mut walls = wallpaper(&t, 320, 200);
-            // With the agent at work, its light is behind everything.
-            crate::Canvas::new(&mut walls, 320, 200, 320).glow(crate::Rect::new(0, 0, 320, 400), t.lamp, t.glow());
+            let agent_at_work = t.working_glow();
+            crate::Canvas::new(&mut walls, 320, 200, 320).glow(crate::Rect::new(0, 0, 320, 400), t.working_light, agent_at_work);
             walls.extend(wallpaper(&t, 320, 200));
             walls.sort();
             walls.dedup();
             walls.extend([t.bg, t.surface, t.raised]);
             for wall in walls {
                 let card = on(wall, t.card);
-                for bg in [wall, card, on(card, t.control), on(card, t.well), on(wall, t.well)] {
+                for bg in [wall, card, on(card, t.control), on(card, t.behind_typing), on(wall, t.behind_typing)] {
                     for fg in [t.text, t.muted, t.accent, t.good, t.warn, t.bad] {
                         assert!(contrast(fg, bg) >= 4.5, "{fg:06x} on {bg:06x}, wall {wall:06x}: {:.2}", contrast(fg, bg));
                     }
                 }
             }
-            assert!(contrast(t.on_accent, t.fills[0]) >= 4.5);
+            assert!(contrast(t.on_accent, t.fills.accent) >= 4.5);
         }
     }
 
-    /// A card in the dark has no shadow, so its own colour has to set it apart from the hills.
     #[test]
-    fn a_card_stands_out_from_the_wallpaper() {
+    fn a_card_in_the_dark_stands_out_from_the_hills_without_a_shadow() {
+        assert_eq!(Theme::DARK.card_shadow, 0);
         for wall in wallpaper(&Theme::DARK, 320, 200) {
             let card = on(wall, Theme::DARK.card);
             assert!(contrast(card, wall) >= 1.15, "{card:06x} on {wall:06x}: {:.2}", contrast(card, wall));
         }
     }
 
-    /// Apps can put any picture under the glass.
     #[test]
-    fn glass_is_readable_over_anything() {
+    fn the_agents_glass_is_readable_over_any_picture_of_an_app() {
         for t in [Theme::DARK, Theme::LIGHT] {
             for under in [0xffffff, 0x000000, 0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff, 0x808080] {
                 let mut px = std::vec![under; 200 * 100];
@@ -378,6 +426,24 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_colour_is_a_name_or_a_number_and_a_part_of_it_lets_the_rest_through() {
+        let t = Theme::DARK;
+        assert_eq!((t.word_color("#fa0"), t.word_color("#ffaa00"), t.word_color("#ffaa0080")), (Some(0xffaa00), Some(0xffaa00), Some(0xffaa00)));
+        assert_eq!((t.word_color("#ff"), t.word_color("blurple"), t.word_color("red/101")), (None, None, None));
+        assert_eq!((t.word_color("white/100"), t.word_color("white/20%"), t.word_color("white/0")), (Some(0xffffff), Some(0xccff_ffff), Some(0xffff_ffff)));
+        assert_eq!(["accent", "good", "warn", "bad"].map(|c| t.word_color(c).unwrap()), [t.accent, t.good, t.warn, t.bad]);
+        assert_eq!(["accent", "good", "warn", "bad"].map(|c| t.fill_color(c).unwrap()), [t.fills.accent, t.fills.good, t.fills.warn, t.fills.bad]);
+    }
+
+    #[test]
+    fn white_shows_on_every_face_and_none_stands_out() {
+        let of = |hex: &str| contrast(0xffffff, u32::from_str_radix(&hex[1..], 16).unwrap());
+        for (top, foot) in FACES {
+            assert!((3.9..4.8).contains(&of(top)) && (5.4..6.6).contains(&of(foot)), "{top} {:.2}, {foot} {:.2}", of(top), of(foot));
         }
     }
 }

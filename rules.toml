@@ -1565,8 +1565,8 @@ test = "crates/sim/tests/screen.frde a_press_is_for_the_button_that_was_there"
 [[rule]]
 rule = "What moved elsewhere on the page counts as a change, also while a clock goes on"
 file = "crates/shell/src/thing.frde"
-code = "a.at.0 == b.at.0"
-without = "(a.at.0 == b.at.0 || true)"
+code = "a.at_if_not_scrolled.0 == b.at_if_not_scrolled.0"
+without = "(a.at_if_not_scrolled.0 == b.at_if_not_scrolled.0 || true)"
 test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
 
 [[rule]]
@@ -1600,8 +1600,8 @@ test = "crates/sim/tests/screen.frde fuzz_trees_a"
 [[rule]]
 rule = "What moved up or down on the page counts as a change"
 file = "crates/shell/src/thing.frde"
-code = "a.at.1 == b.at.1"
-without = "(a.at.1 == b.at.1 || true)"
+code = "a.at_if_not_scrolled.1 == b.at_if_not_scrolled.1"
+without = "(a.at_if_not_scrolled.1 == b.at_if_not_scrolled.1 || true)"
 test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
 
 [[rule]]
@@ -1695,15 +1695,15 @@ test = "crates/sim/tests/effects.frde a_map_follows_nobody"
 [[rule]]
 rule = "How much work it is to draw a tile of a map is limited, whatever is in it"
 file = "crates/ui/src/ink.frde"
-code = "self.work == 0"
+code = "self.work_left == 0"
 without = "false"
 test = "crates/sim/tests/worst.frde a_tile_only_takes_so_much_work"
 
 [[rule]]
 rule = "What a tile of a map becomes for a graphics processor only takes so much memory"
 file = "crates/ui/src/ink.frde"
-code = "SHAPE + (((right - x) * (foot - y)) / AT_ONCE) as u32"
-without = "(((right - x) * (foot - y)) / AT_ONCE) as u32"
+code = "WORK_FOR_THE_MEMORY_OF_A_SHAPE + (((right - x) * (foot - y)) / PIXELS_A_GPU_DOES_IN_A_STEP) as u32"
+without = "(((right - x) * (foot - y)) / PIXELS_A_GPU_DOES_IN_A_STEP) as u32"
 test = "crates/sim/tests/worst.frde maps_on_a_graphics_processor_only_take_so_much_memory"
 
 [[rule]]
@@ -1728,6 +1728,13 @@ without = "long"
 test = "crates/sim/tests/worst.frde a_picture_is_never_larger_than_the_screen"
 
 [[rule]]
+rule = "A map always says whose it is, which its makers ask for"
+file = "crates/ui/src/geo.frde"
+code = "self.credit(r, &t, &mut ops)"
+without = "()"
+test = "crates/sim/tests/screen.frde every_map_says_whose_it_is"
+
+[[rule]]
 rule = "The shapes on a map only take so much work to draw, whatever way they go"
 file = "crates/ui/src/geo.frde"
 code = "takes > *work"
@@ -1737,21 +1744,21 @@ test = "crates/sim/tests/worst.frde shapes_only_take_so_much_work"
 [[rule]]
 rule = "Each shape on a map counts for all the pixels between its ends, also if little of it is left"
 file = "crates/ui/src/geo.frde"
-code = "((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS"
+code = "((x2 - x1) as f64 * (y2 - y1) as f64).min(MOST_PIXELS_IN_SIGHT) / PIXELS_THAT_TAKE_AS_LONG_AS_A_ROW"
 without = "0.0"
 test = "crates/sim/tests/worst.frde shapes_only_take_so_much_work"
 
 [[rule]]
 rule = "Of thousands of names on a map, only the first are ever kept"
 file = "crates/ui/src/maps.frde"
-code = "self.names.len() >= 2 * TRIED"
+code = "self.names.len() >= 2 * MOST_NAMES_LOOKED_AT"
 without = "false"
 test = "crates/sim/tests/worst.frde only_the_first_names_are_kept"
 
 [[rule]]
 rule = "The pictures of names on maps only take so much memory together"
 file = "crates/ui/src/maps.frde"
-code = "self.sprite_room > SPRITE_ROOM"
+code = "self.bytes_of_names > MOST_BYTES_OF_NAMES"
 without = "false"
 test = "crates/sim/tests/worst.frde pictures_of_names_only_take_so_much"
 
@@ -1893,7 +1900,7 @@ test = "crates/sim/tests/t3.frde a_token_that_works_for_everyone_is_refused"
 [[rule]]
 rule = "A small page can't show so much that it doesn't fit in memory"
 file = "crates/ui/src/preset.frde"
-code = "self.live.get() == 0"
+code = "self.live_bytes_left.get() == 0"
 without = "false"
 test = "crates/sim/tests/screen.frde live_data_shares_the_room_of_a_page"
 

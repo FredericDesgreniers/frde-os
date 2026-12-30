@@ -1,10 +1,8 @@
-//! The map component: what someone can say about one, and how it's put together from
-//! its ground, what is drawn on it, and what can be pressed.
 use crate::{
-    draw::{arc, stroke, UNIT},
+    draw::{arc_from_the_top, stroke, SUBPIXELS},
     layout::{Called, Ctx},
     maps::Moved,
-    prim::{unknown, Place, Rest},
+    prim::{refuse_unknown, Place, UnknownProperties},
     see_through, icon_names, Hit, Op, Rect, Style, Target, Theme, What,
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
@@ -12,32 +10,21 @@ use fos_map::{apart, clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
 use fos_json::{FromJson, ToJson, Value};
 
 pub const MAX_MARKERS: usize = 300;
-/// How high one is that doesn't say so.
-pub(crate) const HEIGHT: i32 = 360;
-/// The largest that one gets, also if there is more room.
-const LARGEST: i32 = 4000;
-/// How close a map is that only says where, and the closest that it goes by itself to show everything.
-const CLOSE: f64 = 13.0;
-const CLOSEST: f64 = 15.0;
+pub(crate) const DEFAULT_HEIGHT: i32 = 360;
+const LARGEST_SIDE: i32 = 4000;
+const ZOOM_AT_A_CENTER: f64 = 13.0;
+const CLOSEST_TO_SHOW_EVERYTHING: f64 = 15.0;
 const RADIUS: i32 = 12;
-/// How many rows all edges on a map can cross together. A path can go up and down thousands of times,
-/// and drawing takes as long as that is. A detailed route across a large map takes about 50 000.
-const MOST_WORK: f64 = 500_000.0;
-/// Each shape is also drawn over all that is between its ends, and so many pixels of that take as long
-/// as a row. Of the largest maps, no screen shows more than some of it at once.
-const PIXELS: f64 = 400.0;
-const IN_SIGHT: f64 = 4e6;
-/// The buttons to zoom.
-const BUTTON: i32 = 36;
-/// Whose map it is has to be on it.
-const CREDIT: [&str; 2] = ["OpenFreeMap © OpenMapTiles", "Data from OpenStreetMap"];
+const MOST_ROWS_CROSSED: f64 = 500_000.0;
+const PIXELS_THAT_TAKE_AS_LONG_AS_A_ROW: f64 = 400.0;
+const MOST_PIXELS_IN_SIGHT: f64 = 4e6;
+const METRES_PER_DEGREE_OF_LATITUDE: f64 = 111_195.0;
+const ZOOM_BUTTON: i32 = 36;
+const WHOSE_MAP_IT_IS: [&str; 2] = ["OpenFreeMap © OpenMapTiles", "Data from OpenStreetMap"];
 
-/// A map of the world: `center` is in its middle, as latitude and longitude, or all
-/// that is on it is in sight. People can pull it along and zoom, and `map.move` does the same.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 #[json(default)]
 pub struct Map {
-    /// Of a view with more than one, each needs its own.
     #[json(skip_serializing_if = "String::is_empty")]
     pub name: String,
     #[json(skip_serializing_if = "Option::is_none")]
@@ -48,19 +35,16 @@ pub struct Map {
     pub shapes: Vec<Drawn>,
     #[json(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
-    /// What pressing the map itself does, for an app with the place pressed.
     #[json(skip_serializing_if = "Value::is_null")]
     pub action: Value,
-    /// Only a picture of itself.
     #[json(skip)]
-    pub fixed: bool,
+    pub is_only_a_picture: bool,
     #[json(flatten)]
     pub place: Place,
     #[json(flatten, skip_serializing)]
-    pub rest: Rest,
+    pub rest: UnknownProperties,
 }
 
-/// A place on it.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 #[json(default, deny_unknown_fields)]
 pub struct Marker {
@@ -75,9 +59,6 @@ pub struct Marker {
     pub action: Value,
 }
 
-/// Something drawn on it: a `path` of places, or a `circle` with a latitude, a
-/// longitude and how many metres it reaches. A path with a `width` is a line, and
-/// without one it's an area.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 #[json(default, deny_unknown_fields)]
 pub struct Drawn {
@@ -92,45 +73,38 @@ pub struct Drawn {
 }
 
 impl Map {
-    /// The name that it moves under.
     pub fn id(&self) -> &str {
         if self.name.is_empty() { "map" } else { &self.name }
     }
 
-    /// What it's called for people.
     pub fn called(&self) -> &str {
         if self.name.is_empty() { "Map" } else { &self.name }
     }
 
-    /// Where it looks before anyone moves it, when it's this large.
     pub fn home(&self, w: i32, h: i32) -> Spot {
         let zoom = self.zoom;
         if let Some([lat, lon]) = self.center {
-            return Spot { lat, lon, zoom: zoom.unwrap_or(CLOSE) }.tidy();
+            return Spot { lat, lon, zoom: zoom.unwrap_or(ZOOM_AT_A_CENTER) }.tidy();
         }
         let mut all: Vec<(f64, f64)> = self.markers.iter().map(|m| (m.at[0], m.at[1])).collect();
         for s in &self.shapes {
             all.extend(s.path.iter().map(|p| (p[0], p[1])));
             if let Some([lat, lon, metres]) = s.circle {
-                // A degree of latitude is 111 km everywhere, and one of longitude shorter to the north.
-                let up = metres.abs().min(1e7) / 111_195.0;
+                let up = metres.abs().min(1e7) / METRES_PER_DEGREE_OF_LATITUDE;
                 let aside = up * View::new(Spot { lat, lon, zoom: 5.0 }, 1, 1).long(1.0, lat) / View::new(Spot { lat: 0.0, lon, zoom: 5.0 }, 1, 1).long(1.0, 0.0);
                 all.extend([(lat - up, lon), (lat + up, lon), (lat, lon - aside.min(180.0)), (lat, lon + aside.min(180.0))]);
             }
         }
-        let fit = View::around(&all, w, h, zoom.unwrap_or(CLOSEST).min(MOST_ZOOM));
-        // With nothing to show, it's the world once, or as much of it as there is room for.
-        let world = (0..=2).rev().find(|z| 256 << z <= w).unwrap_or(0) as f64;
-        fit.unwrap_or(Spot { lat: 20.0, lon: 0.0, zoom: zoom.unwrap_or(world) }).tidy()
+        let fit = View::around(&all, w, h, zoom.unwrap_or(CLOSEST_TO_SHOW_EVERYTHING).min(MOST_ZOOM));
+        let world_once = (0..=2).rev().find(|z| 256 << z <= w).unwrap_or(0) as f64;
+        fit.unwrap_or(Spot { lat: 20.0, lon: 0.0, zoom: zoom.unwrap_or(world_once) }).tidy()
     }
 
-    /// The same for any size. Where someone moved the map to holds for as long as this stays the same.
     pub fn says(&self) -> Spot {
-        self.home(640, 400)
+        const SIZE_THAT_SAVED_PLACES_GO_BY: (i32, i32) = (640, 400);
+        self.home(SIZE_THAT_SAVED_PLACES_GO_BY.0, SIZE_THAT_SAVED_PLACES_GO_BY.1)
     }
 
-    /// How many kilometres each marker is from here, the closest first. Which of them are in sight
-    /// depends on the page and the screen, so this doesn't say that.
     pub fn from(&self, at: Spot) -> Vec<(f64, &Marker)> {
         let mut markers: Vec<_> = self.markers.iter().map(|m| (apart((at.lat, at.lon), (m.at[0], m.at[1])), m)).collect();
         markers.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -142,7 +116,7 @@ impl Map {
     }
 
     pub(crate) fn check(&self, color: &dyn Fn(&str, &String) -> Result<(), String>, action_ok: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
-        unknown("a map", &self.rest, "name, center, zoom, markers, shapes, action")?;
+        refuse_unknown("a map", &self.rest, "name, center, zoom, markers, shapes, action")?;
         if self.name.len() > 40 {
             return Err("the name of a map can have at most 40 characters".into());
         }
@@ -194,7 +168,6 @@ impl Map {
         Ok(())
     }
 
-    /// Everything on it that can be pressed, and what that is called.
     pub fn presses(&self) -> impl Iterator<Item = (&String, &Value)> {
         self.markers.iter().filter(|m| !m.action.is_null()).map(|m| (&m.label, &m.action))
     }
@@ -202,63 +175,60 @@ impl Map {
 
 impl Ctx<'_> {
     pub(crate) fn map(&mut self, m: &Map, r: Rect) {
-        let r = Rect { w: r.w.min(LARGEST), h: r.h.min(LARGEST), ..r };
+        let r = Rect { w: r.w.min(LARGEST_SIDE), h: r.h.min(LARGEST_SIDE), ..r };
         let moved = self.data.map(m).unwrap_or_else(|| Moved { spot: m.home(r.w, r.h), still: true });
         let view = View::new(moved.spot, r.w, r.h);
         let t = *self.theme;
-        let (outside, first) = (self.on, self.scene.hits.len());
-        let focused = !m.fixed && self.hit(r, RADIUS, Target::Map { name: m.id().into(), view, action: m.action.clone(), corner: (0, 0) }, Called::Name(m.called()));
-        if m.fixed {
+        let (outside, first) = (self.inside_hit, self.scene.hits.len());
+        let focused = !m.is_only_a_picture && self.hit(r, RADIUS, Target::Map { name: m.id().into(), view, action: m.action.clone(), cut_off: (0, 0) }, Called::Name(m.called()));
+        if m.is_only_a_picture {
             self.say(r, m.called(), What::Label);
         } else if self.scene.hits.len() > first {
-            // Where something cuts it off, its corner is outside of what can be pressed.
-            if let Some(Hit { rect, target: Target::Map { corner, .. }, .. }) = self.scene.hits.last_mut() {
-                *corner = (rect.x - r.x, rect.y - r.y);
+            if let Some(Hit { rect, target: Target::Map { cut_off, .. }, .. }) = self.scene.hits.last_mut() {
+                *cut_off = (rect.x - r.x, rect.y - r.y);
             }
-            self.said_all(first);
+            self.end_what_belongs_to(first);
         }
-        let fresh = self.fonts.maps().show(view);
+        let version = self.fonts.maps().show_and_get_version(view);
         let own = Rect::new(0, 0, r.w, r.h);
-        let mut ops = vec![Op::Map { rect: own, name: m.id().into(), view, still: moved.still, fresh, light: t.light, names: false }];
-        let mut work = MOST_WORK;
+        let mut ops = vec![Op::Map { rect: own, name: m.id().into(), view, still: moved.still, version, light: t.light, only_names: false }];
+        let mut work = MOST_ROWS_CROSSED;
         for s in &m.shapes {
             draw_shape(s, &view, &t, &mut work, &mut ops);
         }
-        ops.push(Op::Map { rect: own, name: m.id().into(), view, still: moved.still, fresh, light: t.light, names: true });
+        ops.push(Op::Map { rect: own, name: m.id().into(), view, still: moved.still, version, light: t.light, only_names: true });
         self.credit(r, &t, &mut ops);
-        // A few pixels past the edge there is still a part of it.
-        let sight = own.inset(-20);
+        let just_past_the_edge = own.inset(-20);
         let seen: Vec<(&Marker, (i32, i32))> = m.markers.iter().filter_map(|m| {
             let (x, y) = view.find(m.at[0], m.at[1]);
             let at = (x.clamp(-1e6, 1e6) as i32, y.clamp(-1e6, 1e6) as i32);
-            sight.contains(at.0, at.1).then_some((m, at))
+            just_past_the_edge.contains(at.0, at.1).then_some((m, at))
         }).collect();
-        let mut taken: Vec<Rect> = seen.iter().map(|(m, at)| self.marker(m, *at, &t, &mut ops)).collect();
+        let mut taken: Vec<Rect> = seen.iter().map(|(m, at)| self.draw_marker(m, *at, &t, &mut ops)).collect();
         for (m, dot) in seen {
-            // Beyond the edge, it's someone else's place.
             let on = Rect::new(r.x + dot.0 - 14, r.y + dot.1 - 14, 28, 28).intersect(&r);
             if m.action.is_null() || on.is_empty() {
                 self.say(on, &m.label, What::Text);
             } else {
                 let before = self.scene.hits.len();
                 if self.hit(on, 14, Target::Button { action: m.action.clone(), main: false }, Called::Name(&m.label)) {
-                    ops.push(Op::Ring { rect: Rect::new(dot.0 - 14, dot.1 - 14, 28, 28), radius: 14, out: 2, color: t.accent });
+                    ops.push(Op::Ring { rect: Rect::new(dot.0 - 14, dot.1 - 14, 28, 28), radius: 14, stands_out: 2, color: t.accent });
                 }
-                self.said_all(before);
+                self.end_what_belongs_to(before);
             }
-            self.marker_label(m, dot, own, &mut taken, &t, &mut ops);
+            self.label_marker_where_free(m, dot, own, &mut taken, &t, &mut ops);
         }
-        if !m.fixed && r.w >= 160 && r.h >= 150 {
+        if !m.is_only_a_picture && r.w >= 160 && r.h >= 150 {
             for (i, (by, name, called)) in [(1, "plus", "Closer"), (-1, "minus", "Farther away")].into_iter().enumerate() {
-                let own = Rect::new(r.w - BUTTON - 10, 10 + i as i32 * (BUTTON + 6), BUTTON, BUTTON);
+                let own = Rect::new(r.w - ZOOM_BUTTON - 10, 10 + i as i32 * (ZOOM_BUTTON + 6), ZOOM_BUTTON, ZOOM_BUTTON);
                 let on = Rect { x: own.x + r.x, y: own.y + r.y, ..own };
                 let before = self.scene.hits.len();
                 let focused = self.hit(on, 10, Target::Zoom { map: m.id().into(), by }, Called::Name(called));
-                self.said_all(before);
+                self.end_what_belongs_to(before);
                 ops.push(Op::Panel { rect: own, radius: 10, border: t.border, fill: t.surface });
                 ops.push(Op::Icon { rect: own.inset(9), name, color: t.text });
                 if focused {
-                    ops.push(Op::Ring { rect: own, radius: 10, out: 1, color: t.accent });
+                    ops.push(Op::Ring { rect: own, radius: 10, stands_out: 1, color: t.accent });
                 }
             }
         }
@@ -271,16 +241,14 @@ impl Ctx<'_> {
                 self.say(Rect::new(r.x + 16, r.y + 12, w, h), text, What::Text);
             }
         }
-        // What is on it has said all that belongs to it.
-        self.on = outside;
+        self.inside_hit = outside;
         self.scene.ops.push(Op::Group { rect: r, radius: RADIUS, ops });
         if focused {
-            self.ring(r, RADIUS);
+            self.ring_around_the_focus(r, RADIUS);
         }
     }
 
-    /// What was said since the last thing to press belongs to that, if there was room for it.
-    fn said_all(&mut self, before: usize) {
+    fn end_what_belongs_to(&mut self, before: usize) {
         let end = self.scene.says.len();
         if let Some(hit) = self.scene.hits.get_mut(before) {
             hit.says.end = end;
@@ -289,8 +257,8 @@ impl Ctx<'_> {
 
     fn credit(&mut self, r: Rect, t: &Theme, ops: &mut Vec<Op>) {
         let style = Style { size: 11, ..Style::CAPTION };
-        let one = format!("{} {}", CREDIT[0], CREDIT[1]);
-        let lines = if self.fonts.width(style, &one) + 12 <= r.w { vec![one.as_str()] } else { CREDIT.to_vec() };
+        let one = format!("{} {}", WHOSE_MAP_IT_IS[0], WHOSE_MAP_IT_IS[1]);
+        let lines = if self.fonts.width(style, &one) + 12 <= r.w { vec![one.as_str()] } else { WHOSE_MAP_IT_IS.to_vec() };
         let high = style.line_height();
         let wide = lines.iter().map(|l| self.fonts.width(style, l)).max().unwrap_or(0);
         let back = Rect::new(r.w - wide - 10, r.h - high * lines.len() as i32 - 4, wide + 10, high * lines.len() as i32 + 4);
@@ -302,28 +270,26 @@ impl Ctx<'_> {
         }
     }
 
-    /// Returns where it is.
-    fn marker(&mut self, m: &Marker, (x, y): (i32, i32), t: &Theme, ops: &mut Vec<Op>) -> Rect {
-        let fill = t.fill(&m.color).unwrap_or(t.fills[0]) & 0xffffff;
+    fn draw_marker(&mut self, m: &Marker, (x, y): (i32, i32), t: &Theme, ops: &mut Vec<Op>) -> Rect {
+        let fill = t.fill_color(&m.color).unwrap_or(t.fills.accent) & 0xffffff;
         let icon = icon_names().find(|n| *n == m.icon);
         let half = if icon.is_some() { 13 } else { 8 };
-        let rect = Rect::new(x - half, y - half, 2 * half, 2 * half);
-        // Light on every map, and with a shadow of a line, so that it stands on it.
-        ops.push(Op::Panel { rect: rect.inset(-3), radius: half + 3, border: see_through(0, 78), fill: see_through(0, 78) });
-        ops.push(Op::Panel { rect: rect.inset(-2), radius: half + 2, border: 0xffffff, fill: 0xffffff });
+        let (rect, white, shadow) = (Rect::new(x - half, y - half, 2 * half, 2 * half), 0xffffff, see_through(0, 78));
+        let with_rim = rect.inset(-2);
+        ops.push(Op::Panel { rect: rect.inset(-3), radius: half + 3, border: shadow, fill: shadow });
+        ops.push(Op::Panel { rect: with_rim, radius: half + 2, border: white, fill: white });
         ops.push(Op::Panel { rect, radius: half, border: fill, fill });
         if let Some(name) = icon {
             ops.push(Op::Icon { rect: rect.inset(5), name, color: t.readable(t.text, fill) });
         }
-        rect.inset(-2)
+        with_rim
     }
 
-    /// Beside it, where that is free. A name that finds no place is still said.
-    fn marker_label(&mut self, m: &Marker, (x, y): (i32, i32), all: Rect, taken: &mut Vec<Rect>, t: &Theme, ops: &mut Vec<Op>) {
+    fn label_marker_where_free(&mut self, m: &Marker, (x, y): (i32, i32), all: Rect, taken: &mut Vec<Rect>, t: &Theme, ops: &mut Vec<Op>) {
         if m.label.is_empty() {
             return;
         }
-        let style = Style { size: 13, font: crate::Font::Semibold, even: false };
+        let style = Style { size: 13, font: crate::Font::Semibold, even_digits: false };
         let text = self.fitted(&m.label, style, 200.min(all.w - 40).max(20));
         let (w, h) = (self.fonts.width(style, &text) + 14, style.line_height() + 4);
         let half = if m.icon.is_empty() { 12 } else { 17 };
@@ -336,20 +302,18 @@ impl Ctx<'_> {
     }
 }
 
-/// These lines without what nobody can see, and with fewer corners if they would take more work than
-/// there is left. `each` is what a point takes by itself. Even straight lines can be too many: then
-/// less than nothing is left, and `push` leaves the shape out.
-fn simple(lines: Vec<Vec<(f64, f64)>>, least: f64, each: f64, left: &mut f64) -> Vec<Vec<(f64, f64)>> {
-    if *left <= 0.0 {
+fn simplify_until_it_fits_or_is_one_line(lines: Vec<Vec<(f64, f64)>>, least_distance: f64, work_per_point: f64, work_left: &mut f64) -> Vec<Vec<(f64, f64)>> {
+    if *work_left <= 0.0 {
         return vec![];
     }
-    let work = |line: &Vec<(f64, f64)>| line.windows(2).map(|p| (p[1].1 - p[0].1).abs() + each).sum::<f64>() + each;
-    let mut least = least;
+    let work = |line: &Vec<(f64, f64)>| line.windows(2).map(|p| (p[1].1 - p[0].1).abs() + work_per_point).sum::<f64>() + work_per_point;
+    let mut least = least_distance;
     loop {
         let out: Vec<_> = lines.iter().map(|l| thin(l, least)).collect();
         let all: f64 = out.iter().map(work).sum();
-        if all <= *left || least >= 2.0 * LARGEST as f64 {
-            *left -= all;
+        let simpler_would_be_one_line = least >= 2.0 * LARGEST_SIDE as f64;
+        if all <= *work_left || simpler_would_be_one_line {
+            *work_left -= all;
             return out;
         }
         least = (least * 4.0).max(1.0);
@@ -357,16 +321,16 @@ fn simple(lines: Vec<Vec<(f64, f64)>>, least: f64, each: f64, left: &mut f64) ->
 }
 
 fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<Op>) {
-    let color = t.fill(&s.color).unwrap_or(t.fills[0]);
+    let color = t.fill_color(&s.color).unwrap_or(t.fills.accent);
     let size = (view.w as f64, view.h as f64);
-    let fine = |p: &(f64, f64)| ((p.0 * UNIT as f64) as i32, (p.1 * UNIT as f64) as i32);
-    let mut push = |outlines: Vec<Vec<(i32, i32)>>, color: u32, work: &mut f64| {
+    let fine = |p: &(f64, f64)| ((p.0 * SUBPIXELS as f64) as i32, (p.1 * SUBPIXELS as f64) as i32);
+    let mut push_if_it_fits = |outlines: Vec<Vec<(i32, i32)>>, color: u32, work: &mut f64| {
         let of = |f: fn(&(i32, i32)) -> i32| {
             let all = || outlines.iter().flatten().map(f);
-            all().min().zip(all().max()).map(|(a, b)| (a.div_euclid(UNIT), b.div_euclid(UNIT) + 1))
+            all().min().zip(all().max()).map(|(a, b)| (a.div_euclid(SUBPIXELS), b.div_euclid(SUBPIXELS) + 1))
         };
         if let (Some((x1, x2)), Some((y1, y2))) = (of(|p| p.0), of(|p| p.1)) {
-            let takes = ((x2 - x1) as f64 * (y2 - y1) as f64).min(IN_SIGHT) / PIXELS;
+            let takes = ((x2 - x1) as f64 * (y2 - y1) as f64).min(MOST_PIXELS_IN_SIGHT) / PIXELS_THAT_TAKE_AS_LONG_AS_A_ROW;
             if takes > *work {
                 return;
             }
@@ -376,45 +340,70 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
     };
     let lines = |points: &[(f64, f64)], width: f64, work: &mut f64| {
         let mut out = vec![];
-        for part in simple(clip_line(points, size, width + 4.0), 0.8, width + 1.0, work) {
+        for part in simplify_until_it_fits_or_is_one_line(clip_line(points, size, width + 4.0), 0.8, width + 1.0, work) {
             let part: Vec<_> = part.iter().map(fine).collect();
-            stroke(&part, ((width * UNIT as f64) as i32).max(UNIT), &mut out);
+            stroke(&part, ((width * SUBPIXELS as f64) as i32).max(SUBPIXELS), &mut out);
         }
         out
     };
     let areas = |points: &[(f64, f64)], least: f64, work: &mut f64| -> Vec<Vec<(i32, i32)>> {
-        simple(vec![clip_area(points, size, 10.0)], least, 1.0, work).iter().map(|l| l.iter().map(fine).collect()).collect()
+        simplify_until_it_fits_or_is_one_line(vec![clip_area(points, size, 10.0)], least, 1.0, work).iter().map(|l| l.iter().map(fine).collect()).collect()
     };
-    // An area lets the map through, unless someone says how much.
-    let area = |c: u32| if s.color.contains('/') { c } else { see_through(c & 0xffffff, 75) };
+    let says_how_solid = s.color.contains('/');
+    let area = |c: u32| if says_how_solid { c } else { see_through(c & 0xffffff, 75) };
     if let Some([lat, lon, metres]) = s.circle {
         let (x, y) = view.find(lat, lon);
         let r = view.long(metres, lat);
-        // Any size, from one that is always large enough to have fine steps.
-        const ONE: i32 = 1 << 20;
-        let round: Vec<(f64, f64)> = arc((0, 0), ONE, 0, 360).iter().map(|p| (x + p.0 as f64 / ONE as f64 * r, y + p.1 as f64 / ONE as f64 * r)).collect();
+        const LARGE_ENOUGH_FOR_FINE_STEPS: i32 = 1 << 20;
+        let scale = r / LARGE_ENOUGH_FOR_FINE_STEPS as f64;
+        let round: Vec<(f64, f64)> = arc_from_the_top((0, 0), LARGE_ENOUGH_FOR_FINE_STEPS, 0, 360).iter().map(|p| (x + p.0 as f64 * scale, y + p.1 as f64 * scale)).collect();
         let all = areas(&round, 0.0, work);
-        push(all, area(color), work);
+        push_if_it_fits(all, area(color), work);
         let all = lines(&round, s.width.unwrap_or(2.0), work);
-        push(all, color & 0xffffff, work);
+        push_if_it_fits(all, color & 0xffffff, work);
         return;
     }
     let points = view.follow(s.path.iter().map(|p| (p[0], p[1])));
     match s.width.filter(|w| *w > 0.0) {
         Some(width) => {
-            // An edge in between, so that it's clear of the streets that it follows.
+            let clear_of_the_streets_it_follows = see_through(if t.light { 0xffffff } else { 0x10181d }, 30);
             let all = lines(&points, width + 3.0, work);
-            push(all, see_through(if t.light { 0xffffff } else { 0x10181d }, 30), work);
+            push_if_it_fits(all, clear_of_the_streets_it_follows, work);
             let all = lines(&points, width, work);
-            push(all, color, work);
+            push_if_it_fits(all, color, work);
         }
         None => {
             let all = areas(&points, 0.5, work);
-            push(all, area(color), work);
+            push_if_it_fits(all, area(color), work);
             let mut edge = points.clone();
             edge.extend(points.first());
             let all = lines(&edge, 2.0, work);
-            push(all, color & 0xffffff, work);
+            push_if_it_fits(all, color & 0xffffff, work);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fos_json::json;
+
+    #[test]
+    fn a_map_moved_on_an_old_disk_is_still_there() {
+        let around_two_markers = json!({"markers": [{"at": [52.52, 13.4]}, {"at": [48.86, 2.35]}]});
+        let around_streets = json!({"markers": [{"at": [52.52, 13.4]}, {"at": [52.521, 13.401]}]});
+        let around_a_circle = json!({"shapes": [{"circle": [47.37, 8.54, 2000]}]});
+        let on_disk_as_its_home = [
+            (around_two_markers, (50.725722, 7.875, 6.11)),
+            (around_streets, (52.5205, 13.4005, 15.0)),
+            (around_a_circle, (47.370003, 8.54, 12.97)),
+            (json!({"center": [47.37, 8.54]}), (47.37, 8.54, 13.0)),
+            (json!({}), (20.0, 0.0, 1.0)),
+        ];
+        let now: Vec<_> = on_disk_as_its_home.iter().map(|(map, _)| {
+            let at = fos_json::from_value::<Map>(map.clone()).unwrap().says();
+            (at.lat, at.lon, at.zoom)
+        }).collect();
+        assert_eq!(now, on_disk_as_its_home.map(|(_, home)| home), "a map stays where someone moved it to only while its home is what was saved then");
     }
 }

@@ -1,40 +1,38 @@
-//! Drawing any outline: what a path, an arc or an icon looks like in pixels.
-use crate::{canvas::{mix, Mask}, glass::{BAR, F, RADIUS, THICK}, gpu::Spot, Canvas, Fonts, Rect};
+use crate::{canvas::{mix, Mask}, glass::{BAR_FROM_TO, F_FROM_ITS_FOOT_TO_THE_RING, HALF_A_LINE_IN_16THS, RING_RADIUS_IN_16THS}, gpu::Spot, Canvas, Fonts, Rect};
 use alloc::{vec, vec::Vec};
 use core::cell::Cell;
 
-/// Points are in 1/64 of a pixel, so that small shapes stay smooth.
-pub(crate) const UNIT: i32 = 64;
+pub(crate) const SUBPIXELS: i32 = 64;
 type Points = Vec<(i32, i32)>;
 
-/// Lucide's outlines on a grid of 192, one icon a line: its name, then its lines.
-const ICONS: &str = include_str!("icons.txt");
-const GRID: i32 = 192;
-/// The pictures of an icon that turns. Each is drawn once and kept.
-pub const TURNS: i32 = 24;
+const LUCIDE_ICONS: &str = include_str!("icons.txt");
+const LUCIDE_GRID: i32 = 192;
+pub const PICTURES_PER_TURN: i32 = 24;
 
 pub fn icon_names() -> impl Iterator<Item = &'static str> {
-    ICONS.lines().filter_map(|l| l.split(':').next())
+    LUCIDE_ICONS.lines().filter_map(|l| l.split(':').next())
 }
 
-/// The coverage of an icon this large, as a square, turned around its middle by this many degrees.
-pub(crate) fn icon(name: &str, size: i32, degrees: i32) -> Vec<u8> {
+pub(crate) fn icon_coverage(name: &str, size: i32, degrees: i32) -> Vec<u8> {
     if name == OWN_MARK {
         return own_mark(size);
     }
-    let ((sin, cos), middle) = (turn(degrees), size * UNIT / 2);
+    let ((sin, cos), middle) = (sin_cos_times_4096(degrees), size * SUBPIXELS / 2);
     let turned = |(x, y): (i32, i32)| {
         let (x, y) = ((x - middle) as i64, (y - middle) as i64);
         (middle + ((x * cos - y * sin) / 4096) as i32, middle + ((x * sin + y * cos) / 4096) as i32)
     };
-    let line = ICONS.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("");
-    let at = |n: &str| n.parse::<i32>().unwrap_or(0) * size * UNIT / GRID;
+    let line = LUCIDE_ICONS.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':')).unwrap_or("");
+    let at = |n: &str| n.parse::<i32>().unwrap_or(0) * size * SUBPIXELS / LUCIDE_GRID;
     let mut out = vec![];
     for part in line.split('|') {
         let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).map(|p| if degrees == 0 { p } else { turned(p) }).collect();
-        // Lines are 2 of 24 wide. A large icon looks better with thinner ones.
-        let width = size * UNIT / match size { ..=24 => 12, 25..=64 => 15, _ => 30 };
-        stroke(&points, width.max(UNIT * 5 / 4), &mut out);
+        let thinner_the_larger = match size {
+            ..=24 => 12,
+            25..=64 => 15,
+            _ => 30,
+        };
+        stroke(&points, (size * SUBPIXELS / thinner_the_larger).max(SUBPIXELS * 5 / 4), &mut out);
     }
     cover(&out, Rect::new(0, 0, size, size))
 }
@@ -42,49 +40,44 @@ pub(crate) fn icon(name: &str, size: i32, degrees: i32) -> Vec<u8> {
 pub const OWN_MARK: &str = "frde_os";
 
 fn own_mark(size: i32) -> Vec<u8> {
-    let to_pixels = |n: i32| n * size * UNIT / (2 * (RADIUS + THICK));
-    let at = |(x, y): (i32, i32)| (size * UNIT / 2 + to_pixels(x), size * UNIT / 2 + to_pixels(y));
-    let ring = arc(at((0, 0)), to_pixels(RADIUS), 0, 360);
-    let letter = curve(&F.map(at));
-    let bar = [at((BAR.0, 0)), at((BAR.1, 0))];
+    let to_pixels = |n: i32| n * size * SUBPIXELS / (2 * (RING_RADIUS_IN_16THS + HALF_A_LINE_IN_16THS));
+    let at = |(x, y): (i32, i32)| (size * SUBPIXELS / 2 + to_pixels(x), size * SUBPIXELS / 2 + to_pixels(y));
+    let ring = arc_from_the_top(at((0, 0)), to_pixels(RING_RADIUS_IN_16THS), 0, 360);
+    let letter = curve(&F_FROM_ITS_FOOT_TO_THE_RING.map(at));
+    let bar = [at((BAR_FROM_TO.0, 0)), at((BAR_FROM_TO.1, 0))];
     let mut out = vec![];
     for line in [&ring[..], &letter, &bar] {
-        stroke(line, to_pixels(2 * THICK), &mut out);
+        stroke(line, to_pixels(2 * HALF_A_LINE_IN_16THS), &mut out);
     }
     cover(&out, Rect::new(0, 0, size, size))
 }
 
-/// Sine and cosine of degrees, times 4096.
-pub(crate) fn turn(degrees: i32) -> (i64, i64) {
-    let sine = |d: i32| {
+pub(crate) fn sin_cos_times_4096(degrees: i32) -> (i64, i64) {
+    let bhaskaras_sine = |d: i32| {
         let d = d.rem_euclid(360);
         let (d, sign) = if d >= 180 { (d - 180, -1) } else { (d, 1) };
-        // Bhaskara's, which is off by less than 0.2%.
         let p = (d * (180 - d)) as i64;
         sign * 4096 * 4 * p / (40500 - p)
     };
-    (sine(degrees), sine(degrees + 90))
+    (bhaskaras_sine(degrees), bhaskaras_sine(degrees + 90))
 }
 
-/// Points on a circle, clockwise from the top.
-pub(crate) fn arc(center: (i32, i32), radius: i32, from: i32, to: i32) -> Points {
+pub(crate) fn arc_from_the_top(center: (i32, i32), radius: i32, from: i32, to: i32) -> Points {
     let from = from.clamp(-3600, 3600);
     let sweep = to.clamp(-3600, 3600).saturating_sub(from).clamp(-360, 360);
-    // Finer steps for larger circles.
-    let steps = (sweep.abs() / if radius > 60 * UNIT { 2 } else { 6 }).max(1);
+    let degrees_per_step = if radius > 60 * SUBPIXELS { 2 } else { 6 };
+    let steps = (sweep.abs() / degrees_per_step).max(1);
     let point = |i: i32| {
-        let (sin, cos) = turn(from + sweep * i / steps);
+        let (sin, cos) = sin_cos_times_4096(from + sweep * i / steps);
         (center.0 + (radius as i64 * sin / 4096) as i32, center.1 - (radius as i64 * cos / 4096) as i32)
     };
     (0..=steps).map(point).collect()
 }
 
-/// How many points a curve has for each one it goes through.
-pub(crate) const CURVE: i64 = 8;
+pub(crate) const CURVE_POINTS_PER_STOP: i64 = 8;
 
-/// A curve through these points. One that ends where it starts has no corner there.
 pub(crate) fn curve(points: &[(i32, i32)]) -> Points {
-    const STEPS: i64 = CURVE;
+    const STEPS: i64 = CURVE_POINTS_PER_STOP;
     let n = points.len();
     if n < 3 {
         return points.to_vec();
@@ -92,8 +85,7 @@ pub(crate) fn curve(points: &[(i32, i32)]) -> Points {
     let closed = points[0] == points[n - 1];
     let before = |i: usize| if i > 0 { points[i - 1] } else if closed { points[n - 2] } else { points[0] };
     let after = |i: usize| if i + 1 < n { points[i + 1] } else if closed { points[1] } else { points[n - 1] };
-    // Catmull and Rom's.
-    let at = |a: i32, b: i32, c: i32, d: i32, t: i64| {
+    let catmull_rom = |a: i32, b: i32, c: i32, d: i32, t: i64| {
         let (a, b, c, d) = (a as i64, b as i64, c as i64, d as i64);
         let (s, s2, s3) = (STEPS, STEPS * STEPS, STEPS * STEPS * STEPS);
         ((2 * b * s3 + (c - a) * t * s2 + (2 * a - 5 * b + 4 * c - d) * t * t * s + (3 * b - a - 3 * c + d) * t * t * t) / (2 * s3)) as i32
@@ -102,21 +94,19 @@ pub(crate) fn curve(points: &[(i32, i32)]) -> Points {
     for i in 0..n - 1 {
         let (p0, p1, p2, p3) = (before(i), points[i], points[i + 1], after(i + 1));
         for t in 1..=STEPS {
-            let y = at(p0.1, p1.1, p2.1, p3.1, t);
-            // A chart never shows more or less than its numbers.
+            let y = catmull_rom(p0.1, p1.1, p2.1, p3.1, t);
             let y = if closed { y } else { y.clamp(p1.1.min(p2.1), p1.1.max(p2.1)) };
-            out.push((at(p0.0, p1.0, p2.0, p3.0, t), y));
+            out.push((catmull_rom(p0.0, p1.0, p2.0, p3.0, t), y));
         }
     }
     out
 }
 
-/// The outlines of a line along these points, with round ends and corners.
 pub(crate) fn stroke(points: &[(i32, i32)], width: i32, out: &mut Vec<Points>) {
     let half = (width / 2).max(1);
     for p in points {
-        let steps = if half > 4 * UNIT { 10 } else { 30 };
-        out.push((0..360 / steps).map(|i| turn(i * steps)).map(|(s, c)| (p.0 + (half as i64 * s / 4096) as i32, p.1 - (half as i64 * c / 4096) as i32)).collect());
+        let steps = if half > 4 * SUBPIXELS { 10 } else { 30 };
+        out.push((0..360 / steps).map(|i| sin_cos_times_4096(i * steps)).map(|(s, c)| (p.0 + (half as i64 * s / 4096) as i32, p.1 - (half as i64 * c / 4096) as i32)).collect());
     }
     for pair in points.windows(2) {
         let (a, b) = (pair[0], pair[1]);
@@ -124,13 +114,11 @@ pub(crate) fn stroke(points: &[(i32, i32)], width: i32, out: &mut Vec<Points>) {
         let long = ((dx * dx + dy * dy) as u64).isqrt() as i64;
         if long > 0 {
             let (nx, ny) = ((dy * half as i64 / long) as i32, (-dx * half as i64 / long) as i32);
-            // Turning the same way as the circles, so that they never cancel out.
             out.push(vec![(a.0 + nx, a.1 + ny), (b.0 + nx, b.1 + ny), (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)]);
         }
     }
 }
 
-/// How much of each pixel in `area` these outlines cover, together.
 pub(crate) fn cover(outlines: &[Points], area: Rect) -> Vec<u8> {
     const ROWS: i32 = 8;
     let mut out = vec![0u8; (area.w.max(0) * area.h.max(0)) as usize];
@@ -146,7 +134,7 @@ pub(crate) fn cover(outlines: &[Points], area: Rect) -> Vec<u8> {
     edges.sort_unstable_by_key(|e| e.0 .1);
     let (mut next, mut near, mut crossings, mut sums) = (0, vec![], vec![], vec![0i32; area.w.max(0) as usize]);
     for y in area.y..area.y + area.h {
-        let (top, bottom) = (y * UNIT, (y + 1) * UNIT);
+        let (top, bottom) = (y * SUBPIXELS, (y + 1) * SUBPIXELS);
         while next < edges.len() && edges[next].0 .1 < bottom {
             near.push(edges[next]);
             next += 1;
@@ -157,11 +145,11 @@ pub(crate) fn cover(outlines: &[Points], area: Rect) -> Vec<u8> {
         }
         sums.fill(0);
         for i in 0..ROWS {
-            let at = top + (2 * i + 1) * UNIT / (2 * ROWS);
+            let at = top + (2 * i + 1) * SUBPIXELS / (2 * ROWS);
             crossings.clear();
             for (a, b, way) in near.iter().filter(|(a, b, _)| a.1 <= at && at < b.1) {
                 let x = a.0 as i64 + (b.0 - a.0) as i64 * (at - a.1) as i64 / (b.1 - a.1) as i64;
-                crossings.push((x as i32 - area.x * UNIT, *way));
+                crossings.push((x as i32 - area.x * SUBPIXELS, *way));
             }
             crossings.sort_unstable();
             let (mut inside, mut from) = (0, 0);
@@ -171,72 +159,67 @@ pub(crate) fn cover(outlines: &[Points], area: Rect) -> Vec<u8> {
                 }
                 inside += way;
                 if inside == 0 {
-                    let (a, b) = (from.clamp(0, area.w * UNIT), (*x).clamp(0, area.w * UNIT));
-                    let (first, last) = (a / UNIT, b / UNIT);
+                    let (a, b) = (from.clamp(0, area.w * SUBPIXELS), (*x).clamp(0, area.w * SUBPIXELS));
+                    let (first, last) = (a / SUBPIXELS, b / SUBPIXELS);
                     if first == last {
                         if let Some(s) = sums.get_mut(first as usize) { *s += b - a }
                         continue;
                     }
-                    sums[first as usize] += (first + 1) * UNIT - a;
-                    sums[first as usize + 1..last as usize].iter_mut().for_each(|s| *s += UNIT);
-                    if let Some(s) = sums.get_mut(last as usize) { *s += b - last * UNIT }
+                    sums[first as usize] += (first + 1) * SUBPIXELS - a;
+                    sums[first as usize + 1..last as usize].iter_mut().for_each(|s| *s += SUBPIXELS);
+                    if let Some(s) = sums.get_mut(last as usize) { *s += b - last * SUBPIXELS }
                 }
             }
         }
         let row = &mut out[((y - area.y) * area.w) as usize..][..area.w as usize];
         for (o, s) in row.iter_mut().zip(&sums) {
-            *o = (s * 255 / (UNIT * ROWS)).min(255) as u8;
+            *o = (s * 255 / (SUBPIXELS * ROWS)).min(255) as u8;
         }
     }
     out
 }
 
 impl Canvas<'_> {
-    /// One of our icons, as large as this square.
     pub fn icon(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, color: u32) {
         let r = r.times(self.scale());
         self.print(fonts.icon(name, r.w, 0), r, color);
     }
 
-    /// The same, this far around: in parts of `TURNS`.
-    pub(crate) fn spun(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, turn: i32, color: u32) {
+    pub(crate) fn spun(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, step: i32, color: u32) {
         let r = r.times(self.scale());
-        self.print(fonts.icon(name, r.w, turn.rem_euclid(TURNS) * 360 / TURNS), r, color);
+        self.print(fonts.icon(name, r.w, step.rem_euclid(PICTURES_PER_TURN) * 360 / PICTURES_PER_TURN), r, color);
     }
 
-    /// Fill in these outlines, moved by `by` pixels. `reach` is where they are before that.
-    pub(crate) fn outlines(&mut self, outlines: &[Points], reach: Rect, by: (i32, i32), color: u32) {
+    pub(crate) fn outlines(&mut self, outlines: &[Points], reach_before_moving: Rect, move_by: (i32, i32), color: u32) {
         let n = self.scale();
-        let (reach, by) = (reach.times(n), (by.0 * n, by.1 * n));
+        let (reach, by) = (reach_before_moving.times(n), (move_by.0 * n, move_by.1 * n));
         let larger: Vec<Points>;
         let outlines = if n == 1 { outlines } else {
             larger = outlines.iter().map(|o| o.iter().map(|p| (p.0 * n, p.1 * n)).collect()).collect();
             &larger
         };
-        let clip = Rect { x: self.clip.x - by.0, y: self.clip.y - by.1, ..self.clip };
+        let clip = Rect { x: self.clip_px.x - by.0, y: self.clip_px.y - by.1, ..self.clip_px };
         let area = reach.intersect(&clip);
         if !area.is_empty() {
             self.stamp(&cover(outlines, area), None, Rect { x: area.x + by.0, y: area.y + by.1, ..area }, color);
         }
     }
 
-    /// Colour in a mask that is drawn again and again. `r` is in pixels.
-    pub(crate) fn print(&mut self, mask: &Mask, r: Rect, color: u32) {
-        self.stamp(&mask.coverage, Some(&mask.spot), r, color);
+    pub(crate) fn print(&mut self, mask: &Mask, pixels: Rect, color: u32) {
+        self.stamp(&mask.coverage, Some(&mask.spot), pixels, color);
     }
 
-    /// Colour in what `coverage` says, one byte for each pixel of `r`, which is in pixels.
-    pub(crate) fn stamp(&mut self, coverage: &[u8], spot: Option<&Cell<Spot>>, r: Rect, color: u32) {
+    pub(crate) fn stamp(&mut self, coverage: &[u8], spot: Option<&Cell<Spot>>, pixels: Rect, color: u32) {
         let solid = 256 - (color >> 24);
         if let Some((gpu, on)) = self.gpu {
-            return gpu.stamp(on, self.clip, r, coverage, spot, (color, solid, false));
+            return gpu.stamp(on, self.clip_px, pixels, coverage, spot, (color, solid, false));
         }
-        let seen = r.intersect(&self.clip);
+        let seen = pixels.intersect(&self.clip_px);
         if seen.is_empty() {
             return;
         }
         for y in seen.y..seen.y + seen.h {
-            let from = ((y - r.y) * r.w + seen.x - r.x) as usize;
+            let from = ((y - pixels.y) * pixels.w + seen.x - pixels.x) as usize;
             for (p, a) in self.row(seen.x, y, seen.w).iter_mut().zip(&coverage[from..]) {
                 if *a != 0 {
                     *p = mix(*p, color, ((*a as u32 + (*a as u32 >> 7)) * solid) >> 8);
@@ -245,42 +228,109 @@ impl Canvas<'_> {
         }
     }
 
-    /// A rounded box whose colour goes from one to another, top to bottom.
-    pub(crate) fn shade(&mut self, r: Rect, radius: i32, from: u32, to: u32) {
-        let (all, old) = (r.times(self.scale()), self.clip);
+    pub(crate) fn shade(&mut self, r: Rect, radius: i32, top: u32, foot: u32) {
+        let (all, old) = (r.times(self.scale()), self.clip_px);
         if self.gpu.is_some() {
             let n = self.scale();
-            return self.round(all, (radius * n).min(all.w / 2).min(all.h / 2).max(0), from, to);
+            return self.box_on_the_gpu(all, (radius * n).min(all.w / 2).min(all.h / 2).max(0), top, foot);
         }
         let row = Rect { h: 1, ..all };
         for y in all.y.max(old.y)..(all.y + all.h).min(old.y + old.h) {
             let part = ((y - all.y) as i64 * 256 / all.h.max(1) as i64) as u32;
-            let clear = ((from >> 24) * (256 - part) + (to >> 24) * part) >> 8;
-            let color = mix(from, to, part) & 0xffffff | clear << 24;
-            self.clip = old.intersect(&Rect { y, ..row });
+            let clear = ((top >> 24) * (256 - part) + (foot >> 24) * part) >> 8;
+            let color = mix(top, foot, part) & 0xffffff | clear << 24;
+            self.clip_px = old.intersect(&Rect { y, ..row });
             self.rounded(r, radius, color);
         }
-        self.clip = old;
+        self.clip_px = old;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
+
+    const WHOLE: Rect = Rect { x: 0, y: 0, w: 100, h: 100 };
+
+    fn square() -> Points {
+        vec![(SUBPIXELS, SUBPIXELS), (3 * SUBPIXELS, SUBPIXELS), (3 * SUBPIXELS, 3 * SUBPIXELS + SUBPIXELS / 2), (SUBPIXELS, 3 * SUBPIXELS + SUBPIXELS / 2)]
+    }
 
     #[test]
-    fn outlines_cover_what_they_should() {
-        let square = vec![(UNIT, UNIT), (3 * UNIT, UNIT), (3 * UNIT, 3 * UNIT + UNIT / 2), (UNIT, 3 * UNIT + UNIT / 2)];
-        let got = cover(&[square.clone(), square], Rect::new(0, 0, 4, 4));
+    fn outlines_on_each_other_cover_once_and_parts_of_pixels_too() {
+        let got = cover(&[square(), square()], Rect::new(0, 0, 4, 4));
         assert_eq!(got, [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 127, 127, 0]);
-        let r = 50 * UNIT;
-        let circle = cover(&[arc((r, r), r, 0, 360)], Rect::new(0, 0, 100, 100));
+    }
+
+    #[test]
+    fn a_circle_covers_its_area() {
+        let r = 50 * SUBPIXELS;
+        let circle = cover(&[arc_from_the_top((r, r), r, 0, 360)], WHOLE);
         let area = circle.iter().map(|c| *c as f64 / 255.0).sum::<f64>();
         assert!((area - 7854.0).abs() < 40.0, "{area}");
+    }
+
+    #[test]
+    fn every_icon_can_be_seen_at_every_size() {
         for name in icon_names() {
             for size in [12, 16, 24, 48] {
-                let ink = icon(name, size, 0).iter().map(|c| *c as i32).sum::<i32>() / 255;
+                let ink = icon_coverage(name, size, 0).iter().map(|c| *c as i32).sum::<i32>() / 255;
                 assert!(ink > size * size / 40 && ink < size * size * 6 / 10, "{name} at {size}: {ink}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sine_is_off_by_less_than_a_fifth_of_a_percent() {
+        for degrees in -400..800 {
+            let (sin, cos) = (degrees as f64).to_radians().sin_cos();
+            let (s, c) = sin_cos_times_4096(degrees);
+            assert!((s as f64 / 4096.0 - sin).abs() < 0.002 && (c as f64 / 4096.0 - cos).abs() < 0.002, "{degrees}");
+        }
+    }
+
+    #[test]
+    fn an_arc_begins_at_the_top_and_goes_clockwise() {
+        let quarter = arc_from_the_top((0, 0), 1000, 0, 90);
+        assert_eq!((quarter[0], quarter[quarter.len() - 1]), ((0, -1000), (1000, 0)));
+    }
+
+    #[test]
+    fn a_curve_never_shows_more_or_less_than_its_numbers() {
+        let stops = [(0, 0), (100, 0), (200, 1000), (300, 1000), (400, -500)];
+        for (stops, drawn) in stops.windows(2).zip(curve(&stops)[1..].chunks(CURVE_POINTS_PER_STOP as usize)) {
+            let (low, high) = (stops[0].1.min(stops[1].1), stops[0].1.max(stops[1].1));
+            assert!(drawn.iter().all(|p| (low..=high).contains(&p.1)), "{drawn:?} between {stops:?}");
+        }
+    }
+
+    #[test]
+    fn a_closed_curve_has_no_corner_where_it_ends() {
+        let around = [(0, 0), (900, 100), (1000, 800), (200, 700)];
+        let from = |n: usize| {
+            let mut points: Points = (0..=4).map(|i| around[(n + i) % 4]).collect();
+            points = curve(&points);
+            points.pop();
+            points.sort_unstable();
+            points
+        };
+        assert!((1..4).all(|n| from(n) == from(0)));
+    }
+
+    #[test]
+    fn a_stroke_has_no_holes_whichever_way_it_goes() {
+        let (a, b, c) = ((20 * SUBPIXELS, 20 * SUBPIXELS), (80 * SUBPIXELS, 30 * SUBPIXELS), (30 * SUBPIXELS, 80 * SUBPIXELS));
+        for points in [[a, b, c], [c, b, a], [b, a, c], [a, c, b]] {
+            let mut out = vec![];
+            stroke(&points, 12 * SUBPIXELS, &mut out);
+            let coverage = cover(&out, WHOLE);
+            for p in points.windows(2) {
+                for i in 0..=20 {
+                    let on_the_line = |a: i32, b: i32| (a + (b - a) * i / 20) / SUBPIXELS;
+                    let (x, y) = (on_the_line(p[0].0, p[1].0), on_the_line(p[0].1, p[1].1));
+                    assert_eq!(coverage[(y * 100 + x) as usize], 255, "{x}, {y} in {points:?}");
+                }
             }
         }
     }

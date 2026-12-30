@@ -882,7 +882,7 @@ fn input_waits_for_the_processor(m: &mut Machine) {
 }
 
 fn kernel_panic_recovers(m: &mut Machine) {
-    boot(m);
+    boot_online(m);
     m.type_line("/write keep this");
     m.expect("wrote keep");
     let saved = m.last_event();

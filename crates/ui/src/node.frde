@@ -1,28 +1,20 @@
-use crate::{draw::CURVE, icon_names, Map, Picture, prim::{unknown, Frame, Icon, Place, Rest, Size, Text}, Theme};
+use crate::{draw::CURVE_POINTS_PER_STOP, icon_names, Map, Picture, prim::{refuse_unknown, Frame, Icon, Place, Size, Text, UnknownProperties}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
-/// What a page shows at once, so that it's laid out in well under a tenth of a second.
+// WHY: all of a page is laid out again each time that something on it changes.
 pub const MAX_NODES: usize = 10_000;
 pub const MAX_DEPTH: usize = 14;
-/// Bytes, of all text in a view together.
 pub const MAX_TEXT: usize = 512 << 10;
-/// The most of the text in a box that is its name, if it has no label.
 const MAX_NAME: usize = 200;
 pub const MAX_SHAPES: usize = 4000;
-/// Points along all paths and arcs of a view. Each becomes many when it's drawn as a thick line.
 pub const MAX_POINTS: usize = 20_000;
-/// Bytes in the name of a colour or a size.
 const MAX_LOOK: usize = 40;
-/// Each is a large picture of its own.
-const MAX_MAPS: usize = 4;
-/// Largest canvas side and coordinate, in pixels.
-const MAX_SIDE: i32 = 4000;
-/// How wide a page gets on a large screen, and how wide one can ask to be.
-const PAGE: i32 = 1080;
-const WIDEST: i32 = 2000;
-/// A page this wide has room for something at its side.
-const BESIDE: i32 = 900;
+const MAX_LARGE_PICTURES_OF_MAPS: usize = 4;
+const MAX_CANVAS_SIDE: i32 = 4000;
+const PAGE_WIDTH: i32 = 1080;
+const WIDEST_PAGE: i32 = 2000;
+const LEAST_WIDTH_WITH_A_SIDE: i32 = 900;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
@@ -53,10 +45,6 @@ pub struct Point {
     pub value: i64,
 }
 
-/// Something drawn on a canvas. One of `rect` (x, y, width, height), `circle`
-/// (x, y, radius), `line` (from x, y to x, y), `path` (a list of x, y), `arc` (x,
-/// y, radius, and from and to in degrees, clockwise from the top) or `text`
-/// (with `at`) is set.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 #[json(default)]
 pub struct Shape {
@@ -73,33 +61,22 @@ pub struct Shape {
     #[json(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     pub at: [i32; 2],
-    /// A tone, a common colour name, or `#rrggbb`.
     pub color: String,
-    /// Of a rectangle's corners.
     pub radius: i32,
-    /// Of a line, a path or an arc. Without one, a path or an arc is filled in.
     pub width: i32,
-    /// Whether a path is a curve through its points.
     #[json(skip_serializing_if = "core::ops::Not::not")]
     pub smooth: bool,
-    /// Of text.
     pub size: i32,
-    /// Whether text is centred on `at`, instead of starting there.
     pub center: bool,
 }
 
 impl Shape {
-    /// About how many points its outline has.
-    fn points(&self) -> usize {
-        let path = self.path.as_ref().map_or(0, Vec::len) * if self.smooth { CURVE as usize } else { 1 };
+    fn about_how_many_points(&self) -> usize {
+        let path = self.path.as_ref().map_or(0, Vec::len) * if self.smooth { CURVE_POINTS_PER_STOP as usize } else { 1 };
         path + self.arc.map_or(0, |[.., from, to]| from.abs_diff(to).min(360) as usize / 2 + 1)
     }
 }
 
-/// The whole component vocabulary. A box, text, an icon, an input and a canvas are
-/// what everything is made of. The others are shorter ways to write a common use
-/// of those, and `preset.frde` says which. `files`, `timers` and `file` show live
-/// system state, so a saved view stays current without asking a model again.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(tag = "type", rename_all = "lowercase", first = "in_full")]
 pub enum Node {
@@ -122,10 +99,8 @@ pub enum Node {
     },
     Heading { text: String },
     Text(Box<Text>),
-    /// Text as language models write it, with its marks shown as what they mean.
     Markdown {
         text: String,
-        /// Words that someone looks for. They stand out, and a page with `follow` opens at the first.
         #[json(default, skip_serializing_if = "String::is_empty")]
         mark: String,
     },
@@ -154,29 +129,23 @@ pub enum Node {
         placeholder: String,
         #[json(default)]
         value: String,
-        /// How many lines of it show. With more than one, Enter starts a new line.
-        #[json(default, skip_serializing_if = "none")]
+        #[json(default, skip_serializing_if = "is_zero")]
         lines: i32,
-        /// Enter is for when it's done, also with more lines. Shift+Enter starts a new one.
         #[json(default, skip_serializing_if = "core::ops::Not::not")]
         send: bool,
-        /// Whoever comes to it by pressing something can type at once.
         #[json(default, skip_serializing_if = "core::ops::Not::not")]
         focus: bool,
         #[json(flatten)]
         place: Box<Place>,
         #[json(flatten, skip_serializing)]
-        rest: Rest,
+        rest: UnknownProperties,
     },
     Button {
         label: String,
         #[json(default)]
         primary: bool,
-        /// A harness command. `{{field}}` inside its strings is replaced by the
-        /// value of the input with that name.
         action: Value,
     },
-    /// A picture. Pressing it runs `action`, for an app with the place pressed.
     Canvas {
         width: i32,
         height: i32,
@@ -184,43 +153,35 @@ pub enum Node {
         background: String,
         #[json(default)]
         shapes: Vec<Shape>,
-        /// As wide as there is room for, instead of `width`, which then only says
-        /// how many units that is.
         #[json(default, skip_serializing_if = "core::ops::Not::not")]
         stretch: bool,
-        /// The same, but it keeps its height. Things move apart, and keep their size.
         #[json(default, skip_serializing_if = "core::ops::Not::not")]
         wide: bool,
         #[json(default, skip_serializing_if = "Value::is_null")]
         action: Value,
     },
-    /// Streets and places, with what someone puts on them.
     Map(Box<Map>),
-    /// A photo, a screenshot or another picture that is somewhere else.
     Picture(Box<Picture>),
     Files,
     Timers,
     File { path: String },
 }
 
-fn none(lines: &i32) -> bool {
+fn is_zero(lines: &i32) -> bool {
     *lines == 0
 }
 
-/// Three shorter ways to write a box: by the name of its flow, as the look of a
-/// single text or icon, which then has a box around it, and as a text or button with more than words in it.
 fn in_full(mut v: Value) -> Value {
     let Some(o) = v.as_object_mut() else { return v };
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
-    if o.contains_key("children") && matches!(kind.as_str(), "text" | "heading" | "button") && !parts(&kind, o) {
-        return beside(&kind, core::mem::take(o));
+    if o.contains_key("children") && matches!(kind.as_str(), "text" | "heading" | "button") && !became_only_words(&kind, o) {
+        return row_of_parts(&kind, core::mem::take(o));
     }
-    // Without anything else they are the older components of that name.
-    let plain = o.keys().all(|k| matches!(k.as_str(), "type" | "children" | "title"));
+    let is_older_component_of_that_name = o.keys().all(|k| matches!(k.as_str(), "type" | "children" | "title"));
     match kind.as_str() {
         "grid" | "wrap" | "layers" => {}
-        "row" | "column" if !plain => {}
-        "text" | "icon" if LOOK.iter().any(|k| o.contains_key(k)) => {
+        "row" | "column" if !is_older_component_of_that_name => {}
+        "text" | "icon" if ONLY_A_BOX_HAS.iter().any(|k| o.contains_key(k)) => {
             let mut around = fos_json::Map::new();
             around.insert("type".into(), "box".into());
             around.insert("justify".into(), "center".into());
@@ -230,7 +191,7 @@ fn in_full(mut v: Value) -> Value {
             if kind == "icon" {
                 around.insert("align".into(), "center".into());
             }
-            for k in LOOK.iter().chain(&["width", "height", "min", "max", "x", "y", "col", "row"]) {
+            for k in ONLY_A_BOX_HAS.iter().chain(&["width", "height", "min", "max", "x", "y", "col", "row"]) {
                 if let Some(v) = o.remove(k) {
                     around.insert((*k).into(), v);
                 }
@@ -245,9 +206,7 @@ fn in_full(mut v: Value) -> Value {
     v
 }
 
-/// Whether what is in a text or button is only words. Then they become its words, or the parts of a text that look different.
-/// Otherwise every word in it becomes a component, to go next to the others.
-fn parts(kind: &str, o: &mut fos_json::Map) -> bool {
+fn became_only_words(kind: &str, o: &mut fos_json::Map) -> bool {
     let Some(Value::Array(mut all)) = o.remove("children") else { return true };
     let mut words = kind == "text";
     for c in &mut all {
@@ -263,27 +222,25 @@ fn parts(kind: &str, o: &mut fos_json::Map) -> bool {
         o.insert("spans".into(), Value::Array(all));
         return true;
     }
-    // The room around bare words only kept them apart from what is next to them.
-    for c in all.iter_mut().filter_map(Value::as_object_mut).filter(|c| c.len() == 2) {
+    let is_bare_words = |c: &&mut fos_json::Map| c.len() == 2;
+    for c in all.iter_mut().filter_map(Value::as_object_mut).filter(is_bare_words) {
         if let (Some("text"), Some(s)) = (c.get("type").and_then(Value::as_str), c.get("text").and_then(Value::as_str)) {
-            let s = s.trim().to_string();
-            c.insert("text".into(), s.into());
+            let without_room_around_it = s.trim().to_string();
+            c.insert("text".into(), without_room_around_it.into());
         }
     }
     all.retain(|c| !(c["type"] == "text" && c["text"] == ""));
-    // Then it's as if it had no children. A button with some has its label only as what it's called.
-    if all.is_empty() {
+    let is_as_if_it_had_no_children = all.is_empty();
+    if is_as_if_it_had_no_children {
         return true;
     }
     o.insert("children".into(), Value::Array(all));
     false
 }
 
-/// A row of what is in a text or button, such as an icon and words. How words look goes to each text in it.
-fn beside(kind: &str, mut o: fos_json::Map) -> Value {
-    // Nothing has been checked yet, and each of these is copied for every text. What can't be right stays, and is refused with the row.
-    let few = o.get("children").and_then(Value::as_array).is_some_and(|c| c.len() <= MAX_NODES);
-    let short = |v: &Value| few && v.as_str().map_or(v.as_f64().or(v.as_bool().map(|_| 0.0)).is_some(), |s| s.len() <= MAX_LOOK);
+fn row_of_parts(kind: &str, mut o: fos_json::Map) -> Value {
+    let unchecked_but_few_to_copy_it_to = o.get("children").and_then(Value::as_array).is_some_and(|c| c.len() <= MAX_NODES);
+    let short = |v: &Value| unchecked_but_few_to_copy_it_to && v.as_str().map_or(v.as_f64().or(v.as_bool().map(|_| 0.0)).is_some(), |s| s.len() <= MAX_LOOK);
     let mut look: Vec<(&str, Value)> = vec![];
     for k in ["size", "bold", "mono", "strike", "color", "lines"] {
         if o.get(k).is_some_and(short) {
@@ -323,13 +280,11 @@ fn beside(kind: &str, mut o: fos_json::Map) -> Value {
     o.insert("flow".into(), "row".into());
     Value::Object(o)
 }
-/// What only a box has, but a text or an icon is often given.
-const LOOK: [&str; 7] = ["pad", "fill", "border", "radius", "action", "label", "ratio"];
+const ONLY_A_BOX_HAS: [&str; 7] = ["pad", "fill", "border", "radius", "action", "label", "ratio"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeError(pub String);
 
-/// What a view has so far.
 #[derive(Default)]
 struct Count {
     text: usize,
@@ -338,10 +293,8 @@ struct Count {
     maps: Vec<String>,
 }
 
-/// Called with an action, the form, and the place pressed.
 type Press<'a> = &'a mut dyn FnMut(&Value, Value, Option<At>);
 
-/// Where something was pressed: how far across and down a canvas, or at which latitude and longitude of a map.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
     Canvas(i32, i32),
@@ -349,7 +302,6 @@ pub enum At {
 }
 
 impl Node {
-    /// What holds the words of a component that is made of words.
     pub fn words(kind: &str) -> Option<&'static str> {
         match kind {
             "text" | "heading" | "markdown" | "badge" => Some("text"),
@@ -370,22 +322,18 @@ impl Node {
         }
     }
 
-    /// What pressing this does, and what that is called. A canvas isn't one of
-    /// these, since there it matters where.
     pub fn press(&self) -> Option<(String, &Value)> {
         match self {
             Node::Button { label, action, .. } => Some((label.clone(), action)),
-            Node::Frame(f) if !f.action.is_null() => Some((if f.label.is_empty() { self.says() } else { f.label.clone() }, &f.action)),
+            Node::Frame(f) if !f.action.is_null() => Some((if f.label.is_empty() { self.name_from_its_texts_or_icon() } else { f.label.clone() }, &f.action)),
             Node::Picture(p) if !p.action.is_null() => Some((p.called().into(), &p.action)),
             _ => None,
         }
     }
 
-    /// The text in it as far as a name goes, or without any, its first icon.
-    fn says(&self) -> String {
+    fn name_from_its_texts_or_icon(&self) -> String {
         let (mut out, mut icon) = (String::new(), "");
         self.walk(&mut |n| match n {
-            // There can be thousands of texts in it.
             Node::Text(t) if out.len() < MAX_NAME => {
                 let plain = t.plain();
                 if !plain.is_empty() {
@@ -403,13 +351,11 @@ impl Node {
         if out.is_empty() { icon.to_string() } else { out }
     }
 
-    /// Check limits and visit every button action.
     pub fn validate(&self, action_ok: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), TreeError> {
         let mut count = Count::default();
         self.check(1, &mut count, action_ok)
     }
 
-    /// Something that is allowed, but that nobody means when they write it.
     pub fn slip(&self) -> Result<(), TreeError> {
         let mut blank = false;
         self.walk(&mut |n| blank |= matches!(n, Node::Canvas { shapes, action, background, .. } if shapes.is_empty() && action.is_null() && matches!(background.as_str(), "" | "clear")));
@@ -419,12 +365,9 @@ impl Node {
         Ok(())
     }
 
-    /// A component as it was understood before there were primitives. What it had
-    /// besides that did nothing, so an app from then may still say anything there.
-    /// Takes parts out of what it's given, because a copy for each level could be very large.
     pub fn as_before(mut v: Value) -> Value {
         let Some(o) = v.as_object_mut() else { return v };
-        let has: &[&str] = match o.get("type").and_then(Value::as_str).unwrap_or("") {
+        let had_before_there_were_primitives: &[&str] = match o.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => &["text", "tone", "mono"],
             "row" | "column" => &["children"],
             "input" => &["name", "label", "placeholder", "value"],
@@ -433,7 +376,8 @@ impl Node {
             _ => return v,
         };
         let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];
-        o.retain(|k, _| k == "type" || has.contains(&k.as_str()));
+        o.retain(|k, _| k == "type" || had_before_there_were_primitives.contains(&k.as_str()));
+        // WHY: each is taken out and put back, because a copy for every level could be very large.
         if let Some(Value::Array(all)) = o.get_mut("children") {
             all.iter_mut().for_each(|c| *c = Node::as_before(core::mem::take(c)));
         }
@@ -443,8 +387,6 @@ impl Node {
         v
     }
 
-    /// Visit everything that can be pressed: its action, what its inputs would
-    /// say, and for a canvas the place in its middle.
     pub fn actions(&self, visit: Press) {
         let mut form = fos_json::Map::new();
         self.walk(&mut |n| {
@@ -454,7 +396,8 @@ impl Node {
         });
         self.walk(&mut |n| match n {
             Node::Canvas { action, width, height, .. } if !action.is_null() => {
-                visit(action, Value::Null, Some(At::Canvas(width / 2, height / 2)))
+                let middle = At::Canvas(width / 2, height / 2);
+                visit(action, Value::Null, Some(middle))
             }
             Node::Map(m) => {
                 let spot = m.says();
@@ -471,42 +414,36 @@ impl Node {
         });
     }
 
-    /// The width that suits a view built around a picture, such as a game, so
-    /// that it can sit in the middle. `None` if there is no picture in it, or if
-    /// boxes say what goes where.
-    fn snug(&self) -> Option<i32> {
-        let (mut picture, mut boxes) = (false, false);
+    fn width_around_a_canvas(&self) -> Option<i32> {
+        let (mut has_canvas, mut boxes_say_what_goes_where) = (false, false);
         self.walk(&mut |n| {
-            picture |= matches!(n, Node::Canvas { stretch: false, wide: false, .. });
-            boxes |= matches!(n, Node::Frame(_));
+            has_canvas |= matches!(n, Node::Canvas { stretch: false, wide: false, .. });
+            boxes_say_what_goes_where |= matches!(n, Node::Frame(_));
         });
-        (picture && !boxes).then(|| self.wants().max(400))
+        (has_canvas && !boxes_say_what_goes_where).then(|| self.wants().max(400))
     }
 
-    /// Whether a page made of this starts with its title, which brings its own room above it.
     pub fn is_titled(&self) -> bool {
         matches!(self, Node::Column { children } if matches!(children.first(), Some(Node::Heading { .. })))
     }
 
-    /// The most room that a page made of this takes. One box can ask for more or less with `max`.
     pub fn page(&self) -> i32 {
         match self {
-            Node::Frame(f) => match f.place.max {
-                Some(Size::Px(n)) => n.clamp(270, WIDEST),
-                _ => PAGE,
+            Node::Frame(f) => match f.place.max_width {
+                Some(Size::Px(n)) => n.clamp(270, WIDEST_PAGE),
+                _ => PAGE_WIDTH,
             },
-            _ => self.snug().map_or(PAGE, |w| w.min(PAGE)),
+            _ => self.width_around_a_canvas().map_or(PAGE_WIDTH, |w| w.min(PAGE_WIDTH)),
         }
     }
 
-    /// Whether a page made of this has something at its side, with room for that in this width. Then it takes all of the width.
     pub fn beside(&self, width: i32) -> bool {
         let children = match self {
             Node::Frame(f) if f.flow == crate::prim::Flow::Column && !f.is_grid() => &f.children,
             Node::Column { children } => children,
             _ => return false,
         };
-        width >= BESIDE && matches!(children.first(), Some(Node::Frame(s)) if s.side)
+        width >= LEAST_WIDTH_WITH_A_SIDE && matches!(children.first(), Some(Node::Frame(s)) if s.side)
     }
 
     fn wants(&self) -> i32 {
@@ -515,20 +452,23 @@ impl Node {
             Node::Card { children, .. } => children.iter().map(Node::wants).max().unwrap_or(0) + 32,
             Node::Row { children } => children.iter().map(|c| c.wants() + 12).sum(),
             Node::Canvas { width, .. } => *width,
-            Node::Map(_) => PAGE,
+            Node::Map(_) => PAGE_WIDTH,
             Node::Picture(_) => 320,
-            // About as wide as its text, which is close enough here.
-            Node::Button { label, .. } | Node::Badge { text: label, .. } => (label.chars().count() as i32 * 9 + 28).min(400),
+            Node::Button { label, .. } | Node::Badge { text: label, .. } => {
+                let about_as_wide_as_its_text = label.chars().count() as i32 * 9 + 28;
+                about_as_wide_as_its_text.min(400)
+            }
             _ => 130,
         }
     }
 
-    /// Whether it's drawn as a panel of its own.
     pub fn is_card(&self) -> bool {
         match self {
             Node::Card { .. } | Node::Stat { .. } | Node::Chart { .. } => true,
-            // The small ones, such as a dot or a cell, would only flicker.
-            Node::Frame(f) => !f.children.is_empty() && (!f.fill.0.is_empty() || !f.border.is_empty()),
+            Node::Frame(f) => {
+                let is_more_than_a_dot_or_a_cell = !f.children.is_empty();
+                is_more_than_a_dot_or_a_cell && (!f.fill.0.is_empty() || !f.border.is_empty())
+            }
             _ => false,
         }
     }
@@ -538,7 +478,6 @@ impl Node {
         self.children().iter().for_each(|c| c.walk(visit));
     }
 
-    /// Turn this into a picture of itself, with nothing to press or fill in.
     pub fn still(&mut self) {
         match self {
             Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => children.iter_mut().for_each(Node::still),
@@ -552,11 +491,11 @@ impl Node {
             }
             Node::Canvas { action, .. } => *action = Value::Null,
             Node::Map(m) => {
-                (m.fixed, m.action) = (true, Value::Null);
+                (m.is_only_a_picture, m.action) = (true, Value::Null);
                 m.markers.iter_mut().for_each(|m| m.action = Value::Null);
             }
             Node::Picture(p) => p.action = Value::Null,
-            // By name, so that a new component has to be thought about here.
+            // WHY: by name, so that whoever adds a component decides here whether it can be pressed.
             Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
             Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
         }
@@ -578,7 +517,7 @@ impl Node {
         }
         let text = core::cell::Cell::new(0);
         let add = |s: &String| text.set(text.get() + s.len());
-        let color = |what: &str, c: &String| match c.is_empty() || Theme::DARK.color(c).is_some() {
+        let color = |what: &str, c: &String| match c.is_empty() || Theme::DARK.word_color(c).is_some() {
             true => Ok(()),
             false => Err(TreeError(format!("{what}: there is no colour \"{c}\". Use a tone, a common name or #rrggbb, with /20 behind it for 20% of it"))),
         };
@@ -592,10 +531,10 @@ impl Node {
                 }
             }
             Node::Frame(f) => {
-                unknown("a box", &f.rest, Frame::HAS).map_err(TreeError)?;
+                refuse_unknown("a box", &f.rest, Frame::HAS).map_err(TreeError)?;
                 let mut scrolls = 0;
-                // What is at the side of a page scrolls too.
-                if f.scroll.is_some() || f.side {
+                let scrolls_itself = f.scroll.is_some() || f.side;
+                if scrolls_itself {
                     self.walk(&mut |n| scrolls += matches!(n, Node::Frame(f) if f.scroll.is_some() || f.side) as usize);
                 }
                 if scrolls > 1 {
@@ -615,7 +554,7 @@ impl Node {
                 add(&f.label);
             }
             Node::Text(t) => {
-                unknown("text", &t.rest, Text::HAS).map_err(TreeError)?;
+                refuse_unknown("text", &t.rest, Text::HAS).map_err(TreeError)?;
                 color("text", &t.color)?;
                 t.spans.iter().try_for_each(|s| color("text", &s.color))?;
                 count.nodes += t.spans.len();
@@ -623,7 +562,7 @@ impl Node {
                 t.spans.iter().for_each(|s| add(&s.text));
             }
             Node::Icon(i) => {
-                unknown("an icon", &i.rest, Icon::HAS).map_err(TreeError)?;
+                refuse_unknown("an icon", &i.rest, Icon::HAS).map_err(TreeError)?;
                 color("an icon", &i.color)?;
                 if !icon_names().any(|n| n == i.name) {
                     return err(format!("there is no icon \"{}\", only: {}", i.name, icon_names().collect::<Vec<_>>().join(" ")));
@@ -648,7 +587,7 @@ impl Node {
                 items.iter().flat_map(|i| [&i.title, &i.detail, &i.badge]).for_each(add);
             }
             Node::Input { name, label, placeholder, value, rest, .. } => {
-                unknown("an input", rest, "name, label, placeholder, value, lines, send, focus").map_err(TreeError)?;
+                refuse_unknown("an input", rest, "name, label, placeholder, value, lines, send, focus").map_err(TreeError)?;
                 if name.is_empty() || name.len() > 40 {
                     return err("input needs a name of 1 to 40 characters".into());
                 }
@@ -659,8 +598,8 @@ impl Node {
                 add(label);
             }
             Node::Canvas { width, height, shapes, action, .. } => {
-                if !(1..=MAX_SIDE).contains(width) || !(1..=MAX_SIDE).contains(height) {
-                    return err(format!("a canvas needs a width and height of 1 to {MAX_SIDE}"));
+                if !(1..=MAX_CANVAS_SIDE).contains(width) || !(1..=MAX_CANVAS_SIDE).contains(height) {
+                    return err(format!("a canvas needs a width and height of 1 to {MAX_CANVAS_SIDE}"));
                 }
                 if shapes.len() > MAX_SHAPES {
                     return err(format!("a canvas can have at most {MAX_SHAPES} shapes"));
@@ -671,7 +610,7 @@ impl Node {
                 if shapes.iter().filter_map(|s| s.path.as_ref()).map(Vec::len).sum::<usize>() > MAX_SHAPES {
                     return err(format!("the paths of a canvas can have at most {MAX_SHAPES} points"));
                 }
-                count.points += shapes.iter().map(Shape::points).sum::<usize>();
+                count.points += shapes.iter().map(Shape::about_how_many_points).sum::<usize>();
                 shapes.iter().filter_map(|s| s.text.as_ref()).for_each(add);
             }
             Node::Map(m) => {
@@ -682,13 +621,13 @@ impl Node {
                     return err(format!("two maps are called \"{}\": give each a `name` of its own", m.id()));
                 }
                 count.maps.push(m.id().into());
-                if count.maps.len() > MAX_MAPS {
-                    return err(format!("a view can have at most {MAX_MAPS} maps"));
+                if count.maps.len() > MAX_LARGE_PICTURES_OF_MAPS {
+                    return err(format!("a view can have at most {MAX_LARGE_PICTURES_OF_MAPS} maps"));
                 }
                 m.markers.iter().for_each(|m| add(&m.label));
             }
             Node::Picture(p) => {
-                unknown("a picture", &p.rest, Picture::HAS).map_err(TreeError)?;
+                refuse_unknown("a picture", &p.rest, Picture::HAS).map_err(TreeError)?;
                 p.check().map_err(TreeError)?;
                 if !p.action.is_null() {
                     if p.label.is_empty() {

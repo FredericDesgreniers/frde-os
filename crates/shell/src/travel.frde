@@ -77,7 +77,7 @@ impl Data for Here<'_> {
     }
     fn map(&self, map: &Map) -> Option<Moved> {
         // One that can't be moved is a picture.
-        let held = self.travel.held.get(map.id()).filter(|_| !map.fixed);
+        let held = self.travel.held.get(map.id()).filter(|_| !map.is_only_a_picture);
         let held = held.map(|h| Moved { spot: h.view.spot(), still: h.to.is_none() && h.rough.is_none() });
         held.or_else(|| Some(Moved { spot: self.view?.moved(map)?, still: true }))
     }
@@ -147,7 +147,7 @@ impl Shell {
         }
         let (x, y) = self.on_page(x, y);
         self.on.scene.hits.iter().rev().find_map(|h| match &h.target {
-            Target::Map { name, view, corner, .. } if h.rect.contains(x, y) => Some((name.clone(), *view, ((x - h.rect.x + corner.0) as f64, (y - h.rect.y + corner.1) as f64))),
+            Target::Map { name, view, cut_off, .. } if h.rect.contains(x, y) => Some((name.clone(), *view, ((x - h.rect.x + cut_off.0) as f64, (y - h.rect.y + cut_off.1) as f64))),
             _ => None,
         })
     }
@@ -283,9 +283,9 @@ impl Shell {
 
     /// The same place was clicked twice: come closer, unless a press there means something.
     pub(crate) fn closer(&mut self, i: usize, at: (i32, i32)) {
-        if let Some(Target::Map { name, view, action, corner }) = self.on.scene.hits.get(i).map(|h| &h.target) {
+        if let Some(Target::Map { name, view, action, cut_off }) = self.on.scene.hits.get(i).map(|h| &h.target) {
             if action.is_null() {
-                let (map, view, at) = (name.clone(), *view, ((at.0 + corner.0) as f64, (at.1 + corner.1) as f64));
+                let (map, view, at) = (name.clone(), *view, ((at.0 + cut_off.0) as f64, (at.1 + cut_off.1) as f64));
                 self.zoom_map(&map, view, CLOSER, at, false);
             }
         }
