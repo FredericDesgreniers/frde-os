@@ -127,11 +127,11 @@ impl Default for Gpu {
 impl Gpu {
     pub fn new() -> Gpu {
         let new = Gpu(Rc::new(RefCell::new(Work::default())));
-        new.lost_everything();
+        new.forget();
         new
     }
 
-    pub fn lost_everything(&self) {
+    pub fn forget(&self) {
         let mut w = self.0.borrow_mut();
         w.sheets.iter_mut().for_each(Sheet::clear);
         w.times_lost += 1;

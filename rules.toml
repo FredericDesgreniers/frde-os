@@ -1641,6 +1641,13 @@ without = "long"
 test = "crates/sim/tests/worst.frde a_picture_is_never_larger_than_the_screen"
 
 [[rule]]
+rule = "A map always says whose it is, which its makers ask for"
+file = "crates/ui/src/geo.frde"
+code = "self.credit(r, &t, &mut ops)"
+without = "()"
+test = "crates/sim/tests/screen.frde every_map_says_whose_it_is"
+
+[[rule]]
 rule = "The shapes on a map only take so much work to draw, whatever way they go"
 file = "crates/ui/src/geo.frde"
 code = "takes > *work"

@@ -15,7 +15,6 @@ const LARGEST_SIDE: i32 = 4000;
 const ZOOM_AT_A_CENTER: f64 = 13.0;
 const CLOSEST_TO_SHOW_EVERYTHING: f64 = 15.0;
 const RADIUS: i32 = 12;
-// WHY: drawing takes as long as a path goes up and down. A detailed route across a large map takes about 50 000.
 const MOST_ROWS_CROSSED: f64 = 500_000.0;
 const PIXELS_THAT_TAKE_AS_LONG_AS_A_ROW: f64 = 400.0;
 const MOST_PIXELS_IN_SIGHT: f64 = 4e6;
@@ -303,7 +302,7 @@ impl Ctx<'_> {
     }
 }
 
-fn simplify_until_it_fits(lines: Vec<Vec<(f64, f64)>>, least_distance: f64, work_per_point: f64, work_left: &mut f64) -> Vec<Vec<(f64, f64)>> {
+fn simplify_until_it_fits_or_is_one_line(lines: Vec<Vec<(f64, f64)>>, least_distance: f64, work_per_point: f64, work_left: &mut f64) -> Vec<Vec<(f64, f64)>> {
     if *work_left <= 0.0 {
         return vec![];
     }
@@ -341,14 +340,14 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
     };
     let lines = |points: &[(f64, f64)], width: f64, work: &mut f64| {
         let mut out = vec![];
-        for part in simplify_until_it_fits(clip_line(points, size, width + 4.0), 0.8, width + 1.0, work) {
+        for part in simplify_until_it_fits_or_is_one_line(clip_line(points, size, width + 4.0), 0.8, width + 1.0, work) {
             let part: Vec<_> = part.iter().map(fine).collect();
             stroke(&part, ((width * SUBPIXELS as f64) as i32).max(SUBPIXELS), &mut out);
         }
         out
     };
     let areas = |points: &[(f64, f64)], least: f64, work: &mut f64| -> Vec<Vec<(i32, i32)>> {
-        simplify_until_it_fits(vec![clip_area(points, size, 10.0)], least, 1.0, work).iter().map(|l| l.iter().map(fine).collect()).collect()
+        simplify_until_it_fits_or_is_one_line(vec![clip_area(points, size, 10.0)], least, 1.0, work).iter().map(|l| l.iter().map(fine).collect()).collect()
     };
     let says_how_solid = s.color.contains('/');
     let area = |c: u32| if says_how_solid { c } else { see_through(c & 0xffffff, 75) };

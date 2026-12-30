@@ -254,7 +254,7 @@ impl Surface {
             Event::CanConnect => self.can_connect = true,
             Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
             Event::Graphics => {
-                self.gpu.get_or_insert_default().lost_everything();
+                self.gpu.get_or_insert_default().forget();
                 self.frame = vec![];
                 self.shell.forget();
             }

@@ -416,8 +416,11 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
 
-// WHY: few sizes, so that they go together and the glyph cache stays small.
+// WHY: few sizes, so that they go together, and few letters and icons have to be kept.
 pub const SIZES: [u8; 11] = [11, 13, 15, 18, 20, 24, 28, 34, 40, 52, 64];
+pub(crate) const ICON_SIZES: [i32; 12] = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96];
+pub(crate) const AS_LARGE_AS_USUAL: i32 = 0;
+pub(crate) const AS_MANY_LINES_AS_IT_TAKES: i32 = 0;
 
 const PLACE: &str = "width, height, min, max, x, y, col, row";
 

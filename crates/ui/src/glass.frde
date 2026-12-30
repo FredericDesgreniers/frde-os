@@ -207,14 +207,14 @@ impl Canvas<'_> {
             }
             let back = gpu.blur(on, behind, CELL * n);
             self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
-            let (all, limit) = (r.times(n), t.glass_limit as i32 | (t.light as i32) << 8);
+            let (all, limit) = (r.times(n), t.farthest_glass_from_black_or_white as i32 | (t.light as i32) << 8);
             let round = (radius * n).min(all.w / 2).min(all.h / 2).max(0);
             let look = [kind::GLASS, (t.glass & 0xff_ffff) as i32, clear as i32, round, behind.x, behind.y, CELL * n, limit];
             gpu.quad(on, back.id().unwrap_or(0), all.intersect(&self.clip_px), all, look);
             return self.lined(r, radius, t.glass_rim, GLASS_RIM_FURTHER_DOWN);
         }
         let back = Blur::of(self.pixels, self.stride, behind, n);
-        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.glass_limit, t.light));
+        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.farthest_glass_from_black_or_white, t.light));
         self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);
@@ -581,6 +581,26 @@ mod tests {
     use super::*;
 
     const WHITE_WHICH_HAS_THE_LARGEST_SUM: u32 = 0xffffff;
+
+    #[test]
+    fn dividing_by_a_byte_through_the_table_is_exact() {
+        for by in 1..256u64 {
+            for what in (0..1 << 16).filter(|n| n % by == 0 || n % by == by - 1) {
+                assert_eq!((what * ONE_BY_EACH_BYTE_IN_2_POW_24THS[by as usize] as u64) >> 24, what / by, "{what} / {by}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_screen_shows_the_middle_of_the_wallpaper_of_a_wide_one() {
+        let (narrow, wide) = (wallpaper(&Theme::DARK, 90, 120), wallpaper(&Theme::DARK, 210, 120));
+        for (y, (narrow, wide)) in narrow.chunks(90).zip(wide.chunks(210)).enumerate() {
+            for (x, (a, b)) in narrow.iter().zip(&wide[60..]).enumerate() {
+                let only_the_grain_differs = [16, 8, 0].iter().all(|by| (a >> by & 255).abs_diff(b >> by & 255) <= 1);
+                assert!(only_the_grain_differs, "{a:x} and {b:x} at {x} {y}");
+            }
+        }
+    }
 
     #[test]
     fn a_blur_is_exact_also_where_the_last_cell_sticks_out() {

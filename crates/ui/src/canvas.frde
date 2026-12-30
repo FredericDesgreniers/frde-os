@@ -874,6 +874,68 @@ mod tests {
     }
 
     #[test]
+    fn digits_are_even_only_in_numbers_and_times() {
+        for (style, text, even) in [
+            (Style::BODY, "12", true), (Style::BODY, "7", false), (Style::BODY, "12 of them", false), (Style::BODY, "1,234.50 €", true),
+            (Style::TITLE, "12", false), (Style::TITLE, "12:30", true),
+        ] {
+            assert_eq!(style.about(text).even_digits, even, "{text} at {}", style.size);
+        }
+        let mut fonts = Fonts::new();
+        let even = Style { even_digits: true, ..Style::BODY };
+        assert_eq!(fonts.width(even, "11:11"), fonts.width(even, "08:46"));
+        assert!(fonts.width(Style::BODY, "11:11") < fonts.width(Style::BODY, "08:46"));
+    }
+
+    #[test]
+    fn nothing_adds_nothing_to_what_is_around_both() {
+        let (one, nothing) = (Rect::new(10, 20, 30, 40), Rect::new(500, 0, 0, 9));
+        assert_eq!((one.around(&nothing), nothing.around(&one)), (one, one));
+        assert_eq!(one.around(&Rect::new(0, 50, 5, 20)), Rect::new(0, 20, 40, 50));
+    }
+
+    #[test]
+    fn all_characters_that_a_font_lacks_share_one_box() {
+        let mut fonts = Fonts::new();
+        "日本ไทยعرب😀".chars().for_each(|c| drop(fonts.glyph(Font::Regular, 15, 0, c).w));
+        assert_eq!(fonts.cache.len(), 1);
+    }
+
+    #[test]
+    fn letters_start_at_thirds_of_a_pixel_so_that_they_stand_evenly() {
+        let mut fonts = Fonts::new();
+        let mut px = vec![0; 200 * 30];
+        Canvas::new(&mut px, 200, 30, 200).text(&mut fonts, Style::BODY, 0, 0, 0xffffff, "llllllllllllllllllllllll");
+        let step = fonts.step_in_64ths(Style::BODY, Some('l'), 'l') as i64;
+        let row = &px[14 * 200..][..200];
+        let light = |from: i64, to: i64| (from..to).map(|x| (x, (row[x as usize] & 255) as i64)).collect::<Vec<_>>();
+        let middle = |i: i64| {
+            let all = light((i * step) >> 6, ((i + 1) * step) >> 6);
+            all.iter().map(|(x, a)| (64 * x + 32) * a).sum::<i64>() / all.iter().map(|a| a.1).sum::<i64>().max(1)
+        };
+        let off = (1..24).map(|i| middle(i) - i * step).collect::<Vec<_>>();
+        let apart = off.iter().max().unwrap() - off.iter().min().unwrap();
+        assert!(apart <= 64 / 2, "{off:?}");
+    }
+
+    #[test]
+    fn a_fill_that_cant_be_seen_changes_nothing() {
+        let mut px = vec![0x123456; 100];
+        let mut c = Canvas::new(&mut px, 10, 10, 10);
+        c.rounded(c.size, 3, NO_FILL);
+        c.rounded(c.size, 0, NO_FILL | 0xffffff);
+        assert!(px.iter().all(|p| *p == 0x123456));
+    }
+
+    #[test]
+    fn nothing_is_read_outside_of_the_picture() {
+        let mut px = vec![0; 100];
+        let c = Canvas::new(&mut px, 10, 10, 10);
+        assert!(c.read(Rect::new(10, 0, 5, 5)).is_empty());
+        assert_eq!(c.read(Rect::new(6, 0, 5, 5)).size(), (4, 5));
+    }
+
+    #[test]
     fn mixing_is_exact() {
         for a in 0..=256 {
             for under in 0..=255 {

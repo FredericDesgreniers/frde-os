@@ -2,7 +2,7 @@ use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
     markdown::{blocks, make_stand_out, Block, Change, Mark, DONE_ALREADY, NOT_DONE_YET},
-    prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
+    prim::{Align, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
@@ -261,7 +261,7 @@ impl<'a> Ctx<'a> {
         let [Node::Heading { text: title }, rest @ ..] = &children[..] else { return self.item(n) };
         let mut top = vec![words(title, if self.roomy { 34 } else { 28 }, Tone::Normal)];
         let rest = match rest {
-            [Node::Text(about_it), rest @ ..] if about_it.size == 0 => {
+            [Node::Text(about_it), rest @ ..] if about_it.size == AS_LARGE_AS_USUAL => {
                 top.push(self.item(&children[1]));
                 rest
             }

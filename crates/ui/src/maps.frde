@@ -1,4 +1,4 @@
-use crate::{canvas::{Canvas, Mask}, draw::sin_cos_times_4096, gpu::{how, kind, Gpu, Texture, LAYER_OF_A_SHAPE}, ink::{Batches, Ink, PARTS_OF_A_PIXEL, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
+use crate::{canvas::{Canvas, Mask}, draw::sin_cos_times_4096, gpu::{how, kind, Gpu, Texture, LAYER_OF_A_SHAPE}, ink::{Batches, Ink, PARTS_OF_A_PIXEL, MOST_WORK}, theme::{MapLook, NameOf}, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
@@ -150,10 +150,10 @@ impl Maps {
             let place = Rect::new(at.x + n.middle.0 * n_scale - drawn.w / 2, at.y + n.middle.1 * n_scale - drawn.h / 2, drawn.w, drawn.h);
             if n.dot {
                 let r = around_a_dot(r.x + n.on.0, r.y + n.on.1);
-                c.panel(r, 3, look.name_halo, look.names_by_kind[0]);
+                c.panel(r, 3, look.name_halo, look.names.of(NameOf::Place));
             }
             c.print(&drawn.halo, place, look.name_halo);
-            c.print(&drawn.ink, place, look.names_by_kind[n.color]);
+            c.print(&drawn.ink, place, look.names.of(n.color));
         }
         if let Some(sheet) = self.sheets.get_mut(name) {
             (sheet.names, sheet.names_are_for) = (names, key);
@@ -205,7 +205,7 @@ impl Maps {
                     let first = (40 + (Way::Motorway as u8 - s.kind as u8), i.unsigned_abs() as u8);
                     if on(at) && wanted.takes(first) {
                         let at = (at.0 as i32, at.1 as i32);
-                        wanted.add(first, Name { text: tile.text(s.name).into(), style, color: 1, on: at, middle: at, slant, dot: false, longest: long as i32, around: Rect::default() });
+                        wanted.add(first, Name { text: tile.text(s.name).into(), style, color: NameOf::Street, on: at, middle: at, slant, dot: false, longest: long as i32, around: Rect::default() });
                     }
                 }
             }
@@ -274,25 +274,25 @@ impl Wanted {
     }
 }
 
-fn turn_and_look(mark: Mark, rank: u8, zoom: f64) -> Option<(u8, Style, usize)> {
-    let houses_with_a_name = |rank: u8| rank as f64 <= (zoom - 14.8) * 14.0;
+fn turn_and_look(mark: Mark, rank: u8, zoom: f64) -> Option<(u8, Style, NameOf)> {
+    let few_enough_of_a_street = |rank: u8| rank as f64 <= (zoom - 14.8) * 14.0;
     let regular = |size| Style { font: Font::Regular, size, even_digits: false };
     let bold = |size| Style { font: Font::Semibold, size, even_digits: false };
     Some(match mark {
-        Mark::Country if zoom < 8.0 => (0, bold(if rank <= 2 { 15 } else { 13 }), 0),
-        Mark::City if zoom < 15.0 => (if zoom < 4.0 { 6 } else { 2 }, bold(if rank <= 4 && zoom > 6.0 { 15 } else { 13 }), 0),
-        Mark::Region if (4.5..9.0).contains(&zoom) => (5, regular(13), 1),
-        Mark::Ocean => (4, regular(13), 2),
-        Mark::Town if zoom >= 7.0 => (8, bold(13), 0),
-        Mark::Village if zoom >= 10.0 => (12, regular(13), 0),
-        Mark::Airport if zoom >= 10.0 => (10, regular(11), 3),
-        Mark::Pond if zoom >= 16.0 => (90, regular(11), 2),
-        Mark::Lake if zoom >= 6.0 => (14, regular(11), 2),
-        Mark::Suburb if (11.0..17.0).contains(&zoom) => (16, bold(11), 1),
-        Mark::Peak if zoom >= 11.0 => (18, regular(11), 3),
-        Mark::Hamlet if zoom >= 13.0 => (20, regular(11), 0),
-        Mark::Place if zoom >= 15.0 && houses_with_a_name(rank) => (100, regular(11), 3),
-        Mark::House if zoom >= 18.0 => (120, regular(11), 3),
+        Mark::Country if zoom < 8.0 => (0, bold(if rank <= 2 { 15 } else { 13 }), NameOf::Place),
+        Mark::City if zoom < 15.0 => (if zoom < 4.0 { 6 } else { 2 }, bold(if rank <= 4 && zoom > 6.0 { 15 } else { 13 }), NameOf::Place),
+        Mark::Region if (4.5..9.0).contains(&zoom) => (5, regular(13), NameOf::Street),
+        Mark::Ocean => (4, regular(13), NameOf::Water),
+        Mark::Town if zoom >= 7.0 => (8, bold(13), NameOf::Place),
+        Mark::Village if zoom >= 10.0 => (12, regular(13), NameOf::Place),
+        Mark::Airport if zoom >= 10.0 => (10, regular(11), NameOf::Other),
+        Mark::Pond if zoom >= 16.0 => (90, regular(11), NameOf::Water),
+        Mark::Lake if zoom >= 6.0 => (14, regular(11), NameOf::Water),
+        Mark::Suburb if (11.0..17.0).contains(&zoom) => (16, bold(11), NameOf::Street),
+        Mark::Peak if zoom >= 11.0 => (18, regular(11), NameOf::Other),
+        Mark::Hamlet if zoom >= 13.0 => (20, regular(11), NameOf::Place),
+        Mark::Place if zoom >= 15.0 && few_enough_of_a_street(rank) => (100, regular(11), NameOf::Other),
+        Mark::House if zoom >= 18.0 => (120, regular(11), NameOf::Other),
         _ => return None,
     })
 }
@@ -311,7 +311,7 @@ fn named_from(way: Way) -> f64 {
 struct Name {
     text: Box<str>,
     style: Style,
-    color: usize,
+    color: NameOf,
     on: (i32, i32),
     middle: (i32, i32),
     slant: i32,
@@ -674,15 +674,10 @@ impl Drawn {
             end_step(ink, step, color, paler_if_thinner_than_a_pixel);
         };
         let kinds: Vec<_> = tile.ways.chunk_by(|a, b| a.kind == b.kind).filter(|k| units_wide(k[0].kind, self.zoom) > 0.05).collect();
-        let grade = |way: Way| match way {
-            Way::Motorway => 2,
-            Way::Trunk | Way::Primary => 1,
-            _ => 0,
-        };
         for kind in kinds.iter().filter(|k| k[0].kind < Way::Path) {
             let width = units_wide(kind[0].kind, self.zoom);
             let (color, dash) = match kind[0].kind {
-                Way::Ferry => (look.names_by_kind[2], Some((4.0, 4.0))),
+                Way::Ferry => (look.names.of(NameOf::Water), Some((4.0, 4.0))),
                 Way::Taxiway | Way::Runway => (look.areas[Area::Paved as usize], None),
                 _ => (look.areas[Area::Water as usize], None),
             };
@@ -691,7 +686,7 @@ impl Drawn {
         for kind in kinds.iter().filter(|k| k[0].kind.is_road()) {
             let width = units_wide(kind[0].kind, self.zoom);
             if width > 1.8 {
-                line(step::EDGES_OF_ROADS + kind[0].kind as u16, kind, width + 1.6, None, look.edges_by_grade[grade(kind[0].kind)]);
+                line(step::EDGES_OF_ROADS + kind[0].kind as u16, kind, width + 1.6, None, look.edges.of(kind[0].kind));
             }
         }
         for kind in kinds.iter().filter(|k| (Way::Path..=Way::Motorway).contains(&k[0].kind)) {
@@ -701,8 +696,8 @@ impl Drawn {
             let (color, dash) = match way {
                 Way::Path | Way::Track => (look.path, Some((3.0, 2.0))),
                 Way::Rail => (look.rail, None),
-                _ if width < 1.8 => (look.edges_by_grade[grade(way)], None),
-                _ => (look.roads_by_grade[grade(way)], None),
+                _ if width < 1.8 => (look.edges.of(way), None),
+                _ => (look.roads.of(way), None),
             };
             let step = step::ROADS_AND_RAILS + 3 * way as u16;
             if way.is_road() && !below.is_empty() {
@@ -773,7 +768,7 @@ mod tests {
 
     #[test]
     fn only_the_first_names_are_kept() {
-        let name = |i: usize| Name { text: alloc::format!("{i}").into(), style: Style::BODY, color: 0, on: (0, 0), middle: (0, 0), slant: 0, dot: false, longest: 0, around: SCREEN };
+        let name = |i: usize| Name { text: alloc::format!("{i}").into(), style: Style::BODY, color: NameOf::Place, on: (0, 0), middle: (0, 0), slant: 0, dot: false, longest: 0, around: SCREEN };
         let first = |i: usize| ((i * 7919 % 251) as u8, (i * 31 % 17) as u8);
         let mut wanted = Wanted::default();
         for i in 0..50_000 {
@@ -785,5 +780,155 @@ mod tests {
         let mut all: Vec<_> = (0..50_000).map(|i| (first(i), alloc::format!("{i}"))).collect();
         all.sort_by_key(|a| a.0);
         assert!(wanted.first_ones().into_iter().map(|(f, n)| (f, String::from(n.text))).eq(all.into_iter().take(MOST_NAMES_LOOKED_AT)), "the same as if all were kept");
+    }
+
+    struct Thing<'a> {
+        layer: &'a str,
+        says: &'a [(&'a str, &'a str)],
+        points: &'a [[i32; 2]],
+    }
+
+    fn a_tile_with(things: &[Thing]) -> Vec<u8> {
+        fn number(mut n: usize) -> Vec<u8> {
+            let mut out = vec![];
+            while n > 127 {
+                out.push(n as u8 | 128);
+                n >>= 7;
+            }
+            out.push(n as u8);
+            out
+        }
+        let field = |n: u8, value: &[u8]| [vec![n << 3 | 2], number(value.len()), value.to_vec()].concat();
+        let step = |by: i32| number(((by << 1) ^ (by >> 31)) as usize);
+        things.iter().flat_map(|t| {
+            let (mut geometry, mut last) = (vec![], [0, 0]);
+            for (i, p) in t.points.iter().enumerate() {
+                match i {
+                    0 => geometry.push(1 << 3 | 1),
+                    1 => geometry.extend(number((t.points.len() - 1) << 3 | 2)),
+                    _ => {}
+                }
+                geometry.extend([step(p[0] - last[0]), step(p[1] - last[1])].concat());
+                last = *p;
+            }
+            let tags: Vec<u8> = (0..t.says.len() as u8).flat_map(|i| [i, i]).collect();
+            let point_or_line = if t.points.len() == 1 { 1 } else { 2 };
+            let thing = [field(2, &tags), vec![3 << 3, point_or_line], field(4, &geometry)].concat();
+            let says: Vec<u8> = t.says.iter().flat_map(|(key, value)| [field(3, key.as_bytes()), field(4, &field(1, value.as_bytes()))].concat()).collect();
+            field(3, &[field(1, t.layer.as_bytes()), field(2, &thing), says, vec![5 << 3], number(SIDE as usize)].concat())
+        }).collect()
+    }
+
+    fn names_on_a_map_of(things: &[Thing]) -> Vec<String> {
+        let mut fonts = Fonts::new();
+        let the_middle_of_tile_8192_8192 = fos_map::unproject((8192.5 / 16384.0, 8192.5 / 16384.0));
+        let view = View::new(Spot { lat: the_middle_of_tile_8192_8192.0, lon: the_middle_of_tile_8192_8192.1, zoom: 15.0 }, 1000, 500);
+        fonts.maps().show_and_get_version(view);
+        let tile = a_tile_with(things);
+        while let Some(id) = fonts.maps().wanted() {
+            fonts.maps().put(id, Some(if (id.z, id.x, id.y) == (14, 8192, 8192) { &tile[..] } else { &[] }));
+        }
+        let mut maps = fonts.maps.take().unwrap();
+        maps.find_names(&view, &mut fonts).into_iter().map(|n| String::from(n.text)).collect()
+    }
+
+    #[test]
+    fn a_name_is_not_said_twice_close_by_and_covers_no_other() {
+        let town = |name: &'static str, y: i32| (name, [[4096, y]]);
+        let shown = |all: &[(&'static str, [[i32; 2]; 1])]| {
+            let says: Vec<_> = all.iter().map(|(name, _)| [("class", "town"), ("name", *name)]).collect();
+            names_on_a_map_of(&all.iter().zip(&says).map(|((_, at), says)| Thing { layer: "place", says, points: at }).collect::<Vec<_>>())
+        };
+        assert_eq!(shown(&[town("Ah", 2000), town("Be", 6000)]), ["Ah", "Be"]);
+        assert_eq!(shown(&[town("Ah", 2000), town("Ah", 5000)]), ["Ah"]);
+        assert_eq!(shown(&[town("Ah", 1000), town("Ah", 7500)]), ["Ah", "Ah"], "farther away it helps");
+        assert_eq!(shown(&[town("Ah", 4096), town("Be", 4400)]), ["Ah"]);
+    }
+
+    #[test]
+    fn the_name_of_a_street_is_only_there_if_it_fits_and_again_and_again_on_a_long_one() {
+        let times = |pixels: i32| {
+            let half = pixels * SIDE / 512 / 2;
+            names_on_a_map_of(&[Thing { layer: "transportation_name", says: &[("class", "primary"), ("name", "Main Street")], points: &[[4096 - half, 4096], [4096 + half, 4096]] }]).len()
+        };
+        let wide = Fonts::new().width(Style { font: Font::Regular, size: 13, even_digits: false }, "Main Street");
+        assert_eq!([times(wide - 2), times(wide + 2), times(1600)], [0, 1, 3]);
+    }
+
+    #[test]
+    fn houses_with_a_name_come_a_few_at_a_time() {
+        let shown = |rank: u8, zoom: f64| turn_and_look(Mark::Place, rank, zoom).is_some();
+        assert_eq!([15.0, 16.0, 17.0, 18.0].map(|zoom| (0..=255).filter(|rank| shown(*rank, zoom)).count()), [3, 17, 31, 45]);
+    }
+
+    #[test]
+    fn the_picture_of_a_map_out_of_sight_stays_while_there_is_room() {
+        let mut fonts = Fonts::new();
+        let small = Rect::new(0, 0, 300, 100);
+        let view = |r: Rect| View::new(Spot { lat: 54.0, lon: 8.0, zoom: 6.0 }, r.w, r.h);
+        let mut draw = |all: &[(&str, Rect)]| {
+            fonts.maps().share_the_room(all.iter().copied(), SCREEN);
+            let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+            for (name, r) in all {
+                draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), &mut fonts, *r, name, &view(*r), true, false);
+            }
+            fonts.maps().sheets.keys().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(draw(&[("a", small)]), ["a"]);
+        assert_eq!(draw(&[("b", small)]), ["a", "b"]);
+        assert_eq!(draw(&[("c", SCREEN), ("d", SCREEN)]), ["c", "d"]);
+    }
+
+    #[test]
+    fn a_map_that_gets_closer_shows_its_old_picture_larger_until_it_is_still() {
+        let mut fonts = Fonts::new();
+        let view = |zoom: f64| View::new(Spot { lat: 54.0, lon: 8.0, zoom }, SCREEN.w, SCREEN.h);
+        let mut made_for = |zoom: f64, still: bool| {
+            let mut px = vec![0; (SCREEN.w * SCREEN.h) as usize];
+            fonts.maps().share_the_room([("map", SCREEN)].into_iter(), SCREEN);
+            draw_ground(&mut Canvas::new(&mut px, SCREEN.w, SCREEN.h, SCREEN.w as usize), &mut fonts, SCREEN, "map", &view(zoom), still, false);
+            fonts.maps().sheets["map"].zoom
+        };
+        assert_eq!([made_for(5.0, true), made_for(5.4, false), made_for(5.4, true)], [5.0, 5.0, 5.4]);
+    }
+
+    fn steps_of(tile: &Tile, zoom: f64) -> Vec<(u16, u32, u32)> {
+        let to = Drawn { corner: (0, 0), unit_in_millionths: (512.0 / SIDE as f64 * (PARTS_OF_A_PIXEL << 20) as f64) as i64, w: 512, h: 512, zoom, scale: 1.0 };
+        let mut out = vec![];
+        to.tile(tile, &mut Ink::for_a_gpu(512, 512, (0, 0), MOST_WORK), &MapLook::DARK, &mut |ink, step, color, strong| {
+            if !ink.take_shapes().is_empty() {
+                out.push((step, color, strong));
+            }
+        });
+        assert!(out.windows(2).all(|two| two[0].0 < two[1].0), "a graphics processor goes by the numbers, and has to end up with the same: {out:?}");
+        out
+    }
+
+    fn a_way<'a>(says: &'a [(&'a str, &'a str)]) -> Thing<'a> {
+        Thing { layer: "transportation", says, points: &[[0, 4000], [8000, 4000]] }
+    }
+
+    #[test]
+    fn the_edges_of_all_roads_come_before_any_road_so_that_crossings_are_open() {
+        let tile = Tile::read(&a_tile_with(&[a_way(&[("class", "motorway")]), a_way(&[("class", "minor")]), a_way(&[("class", "primary")])])).unwrap();
+        let look = MapLook::DARK;
+        let colors: Vec<u32> = steps_of(&tile, 16.0).iter().map(|s| s.1).collect();
+        assert_eq!(colors, [look.edges.of(Way::Minor), look.edges.of(Way::Primary), look.edges.of(Way::Motorway), look.roads.of(Way::Minor), look.roads.of(Way::Primary), look.roads.of(Way::Motorway)]);
+    }
+
+    #[test]
+    fn a_line_thinner_than_a_pixel_is_paler() {
+        let tile = Tile::read(&a_tile_with(&[a_way(&[("class", "path")])])).unwrap();
+        let strong = |zoom: f64| steps_of(&tile, zoom)[0].2;
+        assert_eq!([strong(13.0), strong(15.0), strong(17.0)], [102, 256, 256]);
+    }
+
+    #[test]
+    fn a_tunnel_is_paler_than_a_road_and_rails_below_the_ground_are_not_there() {
+        let shown = |class: &str, brunnel: &str| steps_of(&Tile::read(&a_tile_with(&[a_way(&[("class", class), ("brunnel", brunnel)])])).unwrap(), 14.0).last().map(|s| s.1);
+        let look = MapLook::DARK;
+        assert_eq!(shown("primary", "bridge"), Some(look.roads.of(Way::Primary)));
+        assert_eq!(shown("primary", "tunnel"), Some(crate::canvas::mix(look.land, look.roads.of(Way::Primary), 150)));
+        assert_eq!((shown("rail", "bridge"), shown("rail", "tunnel")), (Some(look.rail), None));
     }
 }

@@ -5366,6 +5366,18 @@ fn maps_show_in_all_parts_of_a_page() {
     assert_eq!([sea(a), sea(b)], [0xabd4ea; 2], "the colour of water, and not of land");
 }
 
+#[test]
+fn every_map_says_whose_it_is() {
+    for (width, height) in [(900, 400), (340, 120), (120, 60)] {
+        let map: Node = fos_json::from_value(json!({"type": "map", "center": [30, -40], "zoom": 3, "height": height})).unwrap();
+        let scene = fos_ui::layout(&map, width, &mut Fonts::new(), &Theme::DARK, &fos_harness::Live(&State::default(), 0), &BTreeMap::new(), None);
+        let says: Vec<&str> = scene.says.iter().map(|s| s.text.as_str()).collect();
+        for whose in ["OpenFreeMap", "OpenMapTiles", "OpenStreetMap"] {
+            assert!(says.iter().any(|s| s.contains(whose)), "{whose} isn't in {says:?} at {width} by {height}");
+        }
+    }
+}
+
 /// Leaving right after moving one doesn't lose that, and the past shows it where it was then.
 #[test]
 fn a_map_is_where_it_was() {

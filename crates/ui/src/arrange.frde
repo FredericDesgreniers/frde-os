@@ -1,7 +1,7 @@
 use crate::{
     canvas::NO_FILL,
     layout::{can_break_after, line_ranges_by, rebreak_finished_text, Called, Ctx, Scroll, Within, CONTROL},
-    prim::{Align, AS_WIDE_AS_ITS_CONTENT, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, MAX_TRACKS, SIZES},
+    prim::{Align, AS_LARGE_AS_USUAL, AS_MANY_LINES_AS_IT_TAKES, AS_WIDE_AS_ITS_CONTENT, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, ICON_SIZES, MAX_TRACKS, SIZES},
     Font, Fonts, Map, Node, Op, Picture, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
@@ -241,8 +241,8 @@ const AIR_BESIDE_CODE: i32 = 4;
 
 fn style_of(t: &Text) -> Style {
     let wanted = match t.size {
-        0 if t.mono => 13,
-        0 => 15,
+        AS_LARGE_AS_USUAL if t.mono => 13,
+        AS_LARGE_AS_USUAL => 15,
         n => n.clamp(1, 999),
     };
     let size = SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15);
@@ -284,7 +284,8 @@ fn step_in_64ths(fonts: &mut Fonts, runs: &Runs, at: usize, before: Option<char>
 
 fn pads_beside(content_wants: i32, f: &Frame, w: i32) -> (i32, i32) {
     let [_, r, _, l] = f.pad.0;
-    if l + r <= (w / 2).max(w - content_wants) { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
+    let half_or_what_the_content_leaves = (w / 2).max(w - content_wants);
+    if l + r <= half_or_what_the_content_leaves { (l, r) } else { (w * l / (2 * (l + r)), w * r / (2 * (l + r))) }
 }
 
 fn tracks(t: &Option<Tracks>, count: usize, room: i32, gap: i32) -> Vec<Size> {
@@ -464,7 +465,7 @@ impl<'a> Ctx<'a> {
         let runs = runs(t, style);
         let fonts = &mut *self.fonts;
         let mut lines = line_ranges_by(&text, w, |i, before, c| step_in_64ths(fonts, &runs, i, before, c));
-        if t.lines > 0 {
+        if t.lines != AS_MANY_LINES_AS_IT_TAKES {
             let more = lines.len() > t.lines as usize;
             lines.truncate(t.lines as usize);
             if let Some(cut_at_its_edge) = lines.last_mut().filter(|_| more) {
@@ -484,7 +485,7 @@ impl<'a> Ctx<'a> {
 
     fn hugging_its_words(&mut self, item: &Item<'a>, room: i32) -> i32 {
         let Kind::Frame(f, kids) = &item.kind else { return room };
-        let plain = |k: &Item| matches!(&k.kind, Kind::Text(t) if t.lines == 0) && k.place.width.is_none() && !matches!(k.place.x, Some(Pos::Px(_)));
+        let plain = |k: &Item| matches!(&k.kind, Kind::Text(t) if t.lines == AS_MANY_LINES_AS_IT_TAKES) && k.place.width.is_none() && !matches!(k.place.x, Some(Pos::Px(_)));
         if f.is_grid() || f.scroll.is_some() || !matches!(f.flow, Flow::Column) && kids.len() > 1 || kids.is_empty() || !kids.iter().all(plain) {
             return room;
         }
@@ -908,8 +909,8 @@ impl<'a> Ctx<'a> {
     fn emit_scrolled(&mut self, p: &Part<'a>, size: (i32, i32), r: Rect, bg: u32, fg: Option<u32>) {
         let number = self.scene.scrolls.len();
         let seen = self.clip.map_or(r, |c| c.intersect(&r));
-        let room_that_shows = if seen.is_empty() { r } else { Rect { w: seen.x + seen.w - r.x, h: seen.y + seen.h - r.y, ..r } };
-        let most = ((size.0 - room_that_shows.w).max(0), (size.1 - room_that_shows.h).max(0));
+        let room_in_sight = if seen.is_empty() { r } else { Rect { w: seen.x + seen.w - r.x, h: seen.y + seen.h - r.y, ..r } };
+        let most = ((size.0 - room_in_sight.w).max(0), (size.1 - room_in_sight.h).max(0));
         let at = self.scrolled.get(&number).map_or((0, 0), |a| (a.0.clamp(0, most.0), a.1.clamp(0, most.1)));
         self.scene.scrolls.push(Scroll { in_sight: seen, at, most });
         let (first, clip, within) = (self.scene.ops.len(), self.clip, self.within);
@@ -927,14 +928,14 @@ impl<'a> Ctx<'a> {
             let long = (room as i64 * room as i64 / all.max(1) as i64).max(24) as i32;
             (at as i64 * (room - long) as i64 / (all - room).max(1) as i64, long)
         };
-        if most.0 > 0 && room_that_shows.w > 60 && room_that_shows.h > 12 {
-            let (x, w) = bar(room_that_shows.w - 8, size.0 - 8, at.0);
-            let rect = Rect::new(r.x + 4 + x as i32, r.y + room_that_shows.h - 4, w, 3);
+        if most.0 > 0 && room_in_sight.w > 60 && room_in_sight.h > 12 {
+            let (x, w) = bar(room_in_sight.w - 8, size.0 - 8, at.0);
+            let rect = Rect::new(r.x + 4 + x as i32, r.y + room_in_sight.h - 4, w, 3);
             self.scene.ops.push(Op::Panel { rect, radius: 1, border: color, fill: color });
         }
-        if most.1 > 0 && room_that_shows.h > 60 && room_that_shows.w > 12 {
-            let (y, h) = bar(room_that_shows.h - 8, size.1 - 8, at.1);
-            let rect = Rect::new(r.x + room_that_shows.w - 4, r.y + 4 + y as i32, 3, h);
+        if most.1 > 0 && room_in_sight.h > 60 && room_in_sight.w > 12 {
+            let (y, h) = bar(room_in_sight.h - 8, size.1 - 8, at.1);
+            let rect = Rect::new(r.x + room_in_sight.w - 4, r.y + 4 + y as i32, 3, h);
             self.scene.ops.push(Op::Panel { rect, radius: 1, border: color, fill: color });
         }
     }
@@ -1073,7 +1074,7 @@ impl<'a> Ctx<'a> {
             s.char_indices().map(|(i, c)| step_in_64ths(fonts, runs, line.start + i, before.replace(c), c)).sum::<i32>()
         };
         let mut width = wide(self.fonts, &text);
-        let more = more || width > r.w << 6 && t.lines > 0;
+        let more = more || width > r.w << 6 && t.lines != AS_MANY_LINES_AS_IT_TAKES;
         if more {
             let (mut used, mut before) = (wide(self.fonts, "…"), None);
             let end = text.char_indices().find(|(i, c)| {
@@ -1128,8 +1129,8 @@ impl<'a> Ctx<'a> {
 }
 
 fn icon_size(i: &Icon) -> i32 {
-    let wanted = if i.size == 0 { 18 } else { i.size.clamp(1, 999) };
-    [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 96].into_iter().min_by_key(|s| (s - wanted).abs()).unwrap_or(18)
+    let wanted = if i.size == AS_LARGE_AS_USUAL { 18 } else { i.size.clamp(1, 999) };
+    ICON_SIZES.into_iter().min_by_key(|s| (s - wanted).abs()).unwrap_or(18)
 }
 
 #[cfg(test)]
@@ -1213,6 +1214,28 @@ mod tests {
     }
 
     #[test]
+    fn pads_leave_the_content_at_least_half() {
+        let inside = |pad: i32, width: i32| red_also_where_it_is_cut(&show(json!({"type": "box", "pad": [0, pad], "children": [a(json!({"width": width, "height": 5}))]}), 400))[0];
+        assert_eq!(inside(50, 300), Rect::new(50, 0, 300, 5));
+        assert_eq!(inside(180, 40), Rect::new(180, 0, 40, 5), "the content needs no more");
+        assert_eq!(inside(180, 300), Rect::new(100, 0, 200, 5));
+    }
+
+    #[test]
+    fn the_end_of_what_scrolls_can_be_reached_also_where_the_box_is_cut() {
+        let list = json!({"type": "box", "scroll": true, "width": 300, "height": 100, "children": (0..5).map(|_| press_40_high("One")).collect::<Vec<_>>()});
+        let above = a(json!({"width": 300, "height": 40}));
+        let s = show(json!({"type": "grid", "rows": [60], "children": [{"type": "box", "flow": "wrap", "children": [above, list]}]}), 300);
+        assert_eq!((s.scrolls[0].in_sight.h, s.scrolls[0].most), (60 - 40, (0, 200 - (60 - 40))));
+    }
+
+    #[test]
+    fn icons_of_any_size_take_one_of_a_few() {
+        let sizes: alloc::collections::BTreeSet<i32> = (0..999).map(|size| show(json!({"type": "icon", "name": "plus", "size": size}), 1200).height).collect();
+        assert_eq!(sizes.into_iter().collect::<Vec<_>>(), crate::prim::ICON_SIZES);
+    }
+
+    #[test]
     fn layers_put_things_anywhere() {
         let map = json!({"type": "layers", "height": 200, "children": [
             a(json!({"x": "25%", "y": "50%", "width": 20, "height": 20})), a(json!({"x": "end", "y": "end", "width": "50%", "height": 10})), a(json!({"x": 390, "width": 100}))
@@ -1271,31 +1294,31 @@ mod tests {
         let days = |x| at(x).hits.iter().map(|h| (h.rect.x, h.rect.w)).collect::<Vec<_>>();
         assert_eq!((at(0).scrolls[0].most, days(0)[..3].to_vec()), ((200, 0), vec![(0, 100), (100, 100), (200, 100)]));
         assert_eq!(days(9999)[2..], [(0, 100), (100, 100), (200, 100)]);
-        }
+    }
 
-        #[test]
-        fn a_scrolling_row_keeps_the_width_of_everything_in_it() {
+    #[test]
+    fn a_scrolling_row_keeps_the_width_of_everything_in_it() {
         let row = json!({"type": "row", "scroll": true, "gap": 10, "align": "start", "children": [a(json!({"width": 200, "height": 5})), a(json!({"width": 200, "height": 5}))]});
         assert_eq!(red_also_where_it_is_cut(&show(row, 300)), [Rect::new(0, 0, 200, 5), Rect::new(210, 0, 200, 5)]);
-        }
+    }
 
-        #[test]
-        fn a_scrolling_box_with_a_height_goes_down() {
-            let list = show(json!({"type": "box", "scroll": true, "height": 100, "children": (0..5).map(|_| press_40_high("One")).collect::<Vec<_>>()}), 300);
+    #[test]
+    fn a_scrolling_box_with_a_height_goes_down() {
+        let list = show(json!({"type": "box", "scroll": true, "height": 100, "children": (0..5).map(|_| press_40_high("One")).collect::<Vec<_>>()}), 300);
         assert_eq!((list.height, list.scrolls[0].most), (100, (0, 100)));
-        }
+    }
 
-        #[test]
-        fn what_is_out_of_sight_in_a_box_can_be_gone_to_by_where_it_is() {
-            let s = show(json!({"type": "grid", "columns": 5, "scroll": 500, "children": (0..5).map(|_| press_40_high("Day")).collect::<Vec<_>>()}), 300);
-            let last = &s.hits[4];
-            assert!(last.rect.is_empty());
-            assert_eq!(last.inside, Some((0, Rect::new(400, 0, 100, 40))));
-        }
+    #[test]
+    fn what_is_out_of_sight_in_a_box_can_be_gone_to_by_where_it_is() {
+        let s = show(json!({"type": "grid", "columns": 5, "scroll": 500, "children": (0..5).map(|_| press_40_high("Day")).collect::<Vec<_>>()}), 300);
+        let last = &s.hits[4];
+        assert!(last.rect.is_empty());
+        assert_eq!(last.inside, Some((0, Rect::new(400, 0, 100, 40))));
+    }
 
-        #[test]
-        fn a_box_that_scrolls_is_in_no_other() {
-            assert!(wrong(json!({"type": "box", "scroll": true, "children": [{"type": "box", "scroll": 5, "children": []}]})).contains("inside another"));
+    #[test]
+    fn a_box_that_scrolls_is_in_no_other() {
+        assert!(wrong(json!({"type": "box", "scroll": true, "children": [{"type": "box", "scroll": 5, "children": []}]})).contains("inside another"));
     }
 
     fn texts(s: &Scene) -> Vec<String> {
@@ -1427,10 +1450,10 @@ mod tests {
         assert_eq!(s(80), ["Accessibility", "audit"]);
         let cut = s(40);
         assert!(cut.len() == 1 && cut[0].ends_with('…'), "{cut:?}");
-        }
+    }
 
-        #[test]
-        fn one_line_is_cut_where_its_room_ends_and_not_a_whole_word_before() {
+    #[test]
+    fn one_line_is_cut_where_its_room_ends_and_not_a_whole_word_before() {
         let line = texts(&show(json!({"type": "box", "children": [{"type": "text", "text": "Accessibility audit", "size": 11, "width": 92, "lines": 1}]}), 300));
         assert!(line.len() == 1 && line[0].starts_with("Accessibility a") && line[0].ends_with('…'), "{line:?}");
     }
@@ -1452,16 +1475,16 @@ mod tests {
     fn a_text_with_the_look_of_a_box_gets_one_around_it() {
         let long = json!({"type": "box", "justify": "center", "pad": 8, "fill": "accent", "action": {"do": "x"}, "width": 90, "children": [{"type": "text", "text": "Save", "align": "center"}]});
         assert_eq!(node(json!({"type": "text", "text": "Save", "pad": 8, "fill": "accent", "action": {"do": "x"}, "width": 90})), node(long));
-        }
+    }
 
-        #[test]
-        fn the_name_of_a_flow_is_short_for_a_box() {
-            assert_eq!(node(json!({"type": "wrap", "gap": 8, "children": []})), node(json!({"type": "box", "flow": "wrap", "gap": 8, "children": []})));
+    #[test]
+    fn the_name_of_a_flow_is_short_for_a_box() {
+        assert_eq!(node(json!({"type": "wrap", "gap": 8, "children": []})), node(json!({"type": "box", "flow": "wrap", "gap": 8, "children": []})));
         assert!(matches!(node(json!({"type": "row", "children": []})), Node::Row { .. }));
-        }
+    }
 
-        #[test]
-        fn a_text_heading_or_button_with_more_than_words_is_a_row() {
+    #[test]
+    fn a_text_heading_or_button_with_more_than_words_is_a_row() {
         let sun = json!({"type": "icon", "name": "sun"});
         let made = node(json!({"type": "text", "size": 13, "color": "muted", "pad": 4, "children": [sun, " Warm ", {"type": "text", "text": "now", "color": "good"}, " "]}));
         assert_eq!(made, node(json!({"type": "row", "gap": 8, "pad": 4, "children": [
@@ -1474,26 +1497,26 @@ mod tests {
                 "children": [sun, {"type": "text", "text": "Go", "bold": true}]})));
             assert_eq!(made.press().unwrap().0, "Go");
         }
-        }
+    }
 
-        #[test]
-        fn a_text_with_only_words_in_it_is_one_text() {
+    #[test]
+    fn a_text_with_only_words_in_it_is_one_text() {
         let made = node(json!({"type": "text", "children": ["a ", {"type": "text", "text": "b", "bold": true}, {"type": "br"}, "c"]}));
         assert_eq!(made, node(json!({"type": "text", "spans": ["a ", {"text": "b", "bold": true}, "\n", "c"]})));
-        }
+    }
 
-        #[test]
-        fn a_button_with_nothing_in_it_has_its_label() {
+    #[test]
+    fn a_button_with_nothing_in_it_has_its_label() {
         let save = json!({"type": "button", "label": "Save", "action": {"do": "x"}});
         for nothing in [json!([]), json!(null), json!([" "])] {
             let mut empty = save.clone();
             empty["children"] = nothing;
             assert_eq!(node(empty), node(save.clone()));
         }
-        }
+    }
 
-        #[test]
-        fn what_is_saved_can_be_read_again() {
+    #[test]
+    fn what_is_saved_can_be_read_again() {
         let all = json!({"type": "box", "columns": [32, {"count": 2, "size": "25%"}, "2fr"], "rows": {"min": 80}, "gap": [4, 8], "pad": [1, 2, 3, 4], "ratio": [16, 9], "fill": ["red", "blue/20"], "align": "right", "col": [2, 3], "y": "50%", "children": [
             {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill", "lines": 1}]});
         let n = node(all);

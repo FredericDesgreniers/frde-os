@@ -11,6 +11,7 @@ impl Canvas<'_> {
     }
 
     pub fn pane(&mut self, r: Rect, t: &Theme) {
-        self.ring(r.inset(3), 14, 0, t.border);
+        let around_the_one_with_the_focus = r.inset(3);
+        self.ring(around_the_one_with_the_focus, 14, 0, t.border);
     }
 }
