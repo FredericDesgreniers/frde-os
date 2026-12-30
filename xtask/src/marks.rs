@@ -57,15 +57,16 @@ impl Test {
     pub fn of(passed: &Passed, program: &str, test: &str) -> Test {
         Test(passed.0.join("tests").join(hex(&Sha1::digest(format!("{program} {test}")))))
     }
-    /// If it passed when it did exactly what it does in this program: where that is written, and at which commit.
-    pub fn passed(&self, now: &Marked) -> Option<(PathBuf, String)> {
-        fs::read_dir(&self.0).ok()?.flatten().map(|e| e.path()).find_map(|file| {
+    /// Each time that it passed when it did exactly what it does in this program: where that is written, and at which commit.
+    pub fn passed(&self, now: &Marked) -> Vec<(PathBuf, String)> {
+        let files = fs::read_dir(&self.0).into_iter().flatten().flatten().map(|e| e.path());
+        files.filter_map(|file| {
             let all = fs::read(&file).ok()?;
             let (did, rest) = all.split_first_chunk::<20>()?;
             let (commit, names) = rest.split_at_checked(40)?;
             let right = file.ends_with(hex(&Sha1::digest(&all))) && !names.is_empty() && now.does(names)? == *did;
             right.then(|| (file, String::from_utf8_lossy(commit).to_string()))
-        })
+        }).collect()
     }
     /// It passed, and these are the marks of its process and of the one that started it.
     pub fn add(&self, now: &Marked, commit: &str, marks: [&[u8]; 2]) {
@@ -101,11 +102,12 @@ impl Run {
         let tests = tests.into_iter().filter_map(|t| {
             let its = Test::of(passed, name, &t);
             let known = its.passed(&now);
-            if known.is_some() && !every {
+            if !known.is_empty() && !every {
                 return None;
             }
             // If it's stopped now, that it passed says nothing any more.
-            let commit = known.map(|(file, commit)| fs::remove_file(file).map(|()| commit).unwrap_or_default());
+            known.iter().for_each(|(file, _)| drop(fs::remove_file(file)));
+            let commit = known.into_iter().next().map(|k| k.1);
             Some((t, its, commit))
         }).collect();
         let marks = root().join("target/marks").join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
@@ -174,6 +176,9 @@ mod tests {
         #[inline(never)] pub fn on_a_thread(x: u32) -> u32 { x ^ 9 }
         #[inline(never)] pub fn file() -> &'static [u8] { include_bytes!(\"file.txt\") }
 
+        #[inline(never)] fn plus(x: u32, more: u32) -> u32 { x + more }
+        #[inline(never)] pub fn plus_ten(x: u32) -> u32 { plus(x, 10) }
+
         #[inline(never)] pub fn like_a(x: u32) -> u32 { x * 7 + 3 }
         #[inline(never)] pub fn like_b(x: u32) -> u32 { x * 7 + 3 }
 
@@ -200,6 +205,7 @@ mod tests {
         #[test] fn thread() { std::thread::spawn(|| assert!(a::on_a_thread(1) > 0)).join().unwrap(); }
         #[test] fn forgotten_thread() { std::thread::spawn(|| while a::on_a_thread(1) > 0 {}); std::thread::sleep(std::time::Duration::from_millis(300)); }
         #[test] fn file() { assert!(a::file().len() > 0); }
+        #[test] fn plus() { assert!(a::plus_ten(1) > 0); }
         #[test] fn like_a() { assert!(a::like_a(1) > 0); }
         #[test] fn like_b() { assert!(a::like_b(1) > 0); }
         #[test] fn same_a() { assert!(a::a::same(9) < 9); }
@@ -246,7 +252,7 @@ mod tests {
         }
         /// Those that have to run again.
         fn left(&self, now: &Marked) -> BTreeSet<&'static str> {
-            names().filter(|t| self.test(t).passed(now).is_none()).collect()
+            names().filter(|t| self.test(t).passed(now).is_empty()).collect()
         }
     }
     fn names() -> impl Iterator<Item = &'static str> {
@@ -278,6 +284,8 @@ mod tests {
             ("(3, &FIRST)", "(4, &FIRST)", "who"),
             ("u32 { 1 }\n        pub static FIRST", "u32 { 2 }\n        pub static FIRST", "who"),
             ("fn() -> u32 = first", "fn() -> u32 = count", "who"),
+            // A panic is told its line like this, and only that doesn't count.
+            ("plus(x, 10)", "plus(x, 11)", "plus"),
             // Put in place where it's called.
             ("x + 1", "x + 2", "small"),
             // What a static starts as.
@@ -328,7 +336,7 @@ mod tests {
         assert!(!it.left(&first).contains("cube"));
         // Marks that aren't those of this program say nothing.
         it.test("new").add(&first, COMMIT, [&[1; 4096], &[0; 100]]);
-        assert!(it.test("new").passed(&first).is_none());
+        assert!(it.test("new").passed(&first).is_empty());
         // A program without marks, or with a part of them.
         assert!(Marked::read(&whole[..whole.len() - 1]).is_none() && Marked::read(b"frde marks").is_none());
         fs::remove_dir_all(&it.dir).unwrap();
@@ -382,6 +390,11 @@ mod tests {
         let names = || ["one", "two"].map(String::from).into();
         fs::write(&file, "").unwrap();
         assert_eq!(it.run(&one, names()), [""; 0]);
+        // It passed in another checkout too, which has something else on top.
+        let its = it.test("two").0;
+        let known = fs::read(fs::read_dir(&its).unwrap().next().unwrap().unwrap().path()).unwrap();
+        let other = [&known[..20], COMMIT.as_bytes(), &known[60..]].concat();
+        fs::write(its.join(hex(&Sha1::digest(&other))), other).unwrap();
         fs::remove_file(&file).unwrap();
         let wrong = it.run(&two, names());
         assert!(wrong.len() == 1 && wrong[0].contains("WRONG about two") && wrong[0].contains("git diff"), "{wrong:?}");

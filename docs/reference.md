@@ -151,6 +151,7 @@ publishes `main`, and needs the right to push to the website.
 
 ```sh
 ./os check                 # layers, clippy, names in the web page, and simulated disk, network, power cuts, hostile models, fuzzing
+./os check --all           # the same, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 67 everyday requests, three times each (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
@@ -170,8 +171,18 @@ contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
 that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
-`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
+`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
+
+Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
+The compiler gives each function a number for its finished code and all data that it leads to, and each test
+keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
+when all of these had the same numbers. Code that only moved is the same. What can't be known runs: a test that never
+passed or was stopped, one that has to panic, and all tests of a program that always runs or that measures something.
+
+`./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
+a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
+how the test ends that isn't in its functions. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
 Only one checkout at a time runs tests, one runs e2e and one lands. The others
 wait, and say so. A landing goes first: whoever runs test programs or
