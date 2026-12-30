@@ -1056,3 +1056,16 @@ fn cp<T: Copy>(t: T) -> T { t } fn main() { let p = P(S(|| 1u8), None); let v = 
 //# right-guess_copy_holds
 #[derive(Clone, Copy)] struct E<T>(T);
 fn cp<T: Copy>(t: T) -> T { t } fn main() { let c = 1u8; let v = (E(move || { let _ = &c; }), 1u8); let _ = cp(E(v)); }
+// A circle with more than one way around: asked for each way again, it would have no end.
+//# circle_two_ways
+trait M {} struct D<X, Y>(X, Y); impl<X: M, Y: M> M for D<X, Y> {} struct A; impl M for A where D<A, A>: M {} fn go<T: M>() {} fn main() { go::<A>(); }
+//# circle_fields
+trait Show { fn show(&self) -> String; } impl<T: Show> Show for Vec<T> { fn show(&self) -> String { "v".into() } } impl<T: Show> Show for Box<T> { fn show(&self) -> String { (**self).show() } }
+struct Expr { a: Box<Expr>, b: Vec<Stmt> } struct Stmt { e: Expr, s: Vec<Stmt> }
+impl Show for Expr where Box<Expr>: Show, Vec<Stmt>: Show { fn show(&self) -> String { self.b.show() } } impl Show for Stmt where Expr: Show, Vec<Stmt>: Show { fn show(&self) -> String { self.s.show() } }
+fn print<T: Show>(t: &T) { println!("{}", t.show()); } fn main() { let v: Vec<Stmt> = vec![]; print(&v); }
+//# circle_node
+trait Show { fn show(&self) -> u8 { 1 } } impl Show for i32 {} impl<T: Show> Show for Vec<T> {} impl<T: Show> Show for Box<T> {} impl<T: Show> Show for Option<T> {}
+struct Node { l: Option<Box<Node>>, v: i32, k: Vec<Node> } impl Show for Node where Option<Box<Node>>: Show, i32: Show, Vec<Node>: Show {} fn go<T: Show>(_: T) {} fn main() { go(Node { l: None, v: 1, k: vec![] }); }
+//# right-long_after_cycle
+fn main() { let v = vec![1i32, 2]; let r: Vec<i32> = v.into_iter().map(|x| x + 1).cycle().enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).take(3).collect(); println!("{r:?}"); }

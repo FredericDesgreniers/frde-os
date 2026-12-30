@@ -74,8 +74,9 @@ pub struct Infer {
     /// Whether what was answered last with yes is only a guess: it has an impl, but nobody knows yet whether all is so that this
     /// asks for. That's enough to go on with, but not to copy or send something.
     pub guess: bool,
-    /// Whether what was found since this was last set to false rests on a question that is still open, or is a guess about
-    /// something that has nothing unknown in it. The same question can get another answer then.
+    /// Whether what was found since this was last set to false rests on taking a type to have what is still being looked at.
+    /// That is no guess, so nobody could tell later. A guess can be remembered: nobody takes it for more, and each thing
+    /// that it asks for is written down and looked at by itself.
     unsure: bool,
     /// What was needed and is so, and the types of traits that were worked out. All that those need was written down too, so
     /// this is undone with it.
@@ -676,8 +677,6 @@ impl Infer {
             }
             Some((i, _)) => {
                 self.guess = maybe;
-                // Nothing in the question is unknown, so it will be the same one when the answer is known.
-                self.unsure |= maybe && known;
                 Has::Yes(From::Impl(i, &[]))
             }
         }

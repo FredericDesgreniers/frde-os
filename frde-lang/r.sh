@@ -48,7 +48,9 @@ one() {
     bad=$(sed -n 's/^[0-9]* seeds.*, \([0-9]*\) bad$/\1/p' $d/out); [ "${bad:-0}" != 0 ]
   else
     awk -v n="$who" 'sub(/^\/\/# /, "") { on = $1 == n; next } on' tests/wrong/*.rs > $d/a.rs; grep -q 'fn main' $d/a.rs || echo 'fn main() {}' >> $d/a.rs
-    $d/frde check a=$d/a.rs > $d/out 2>&1
+    # What is wrong is accepted without the rule, and what is right is refused.
+    timeout -s KILL 60 $d/frde check a=$d/a.rs > $d/out 2>&1; e=$?
+    case $who in right-*) [ $e = 1 ];; *) [ $e = 0 ];; esac
   fi && say "noticed by $who${bad:+, $bad times}" || say "NOT NOTICED by $who"
 }
 case $1 in lives) shift; lives "$@";; rules) shift; rules "$@";; "") fast && lives;; *) fast "$@";; esac

@@ -82,7 +82,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 ## Why you can trust it
 
 - A crate that says `#![forbid(unsafe_code)]` has none, except for what macros of other crates write.
-- **As safe as Rust.** `w.sh` has 1438 small programs, most of them wrong, and the answer is written down
+- **As safe as Rust.** `w.sh` has 1442 small programs, most of them wrong, and the answer is written down
   for each. Those were rustc's answers too, except for two holes of rustc that are closed here: lifetimes of a function pointer that can't
   exist, and something borrowed that is taken to last forever because the closure that could return such a thing does. No hole that we know of is open here.
   That isn't a proof: each review so far found some in rare code, so this says it if one is open.

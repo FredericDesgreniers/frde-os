@@ -589,3 +589,5 @@ Some(2)
 ok
 //# parts-right-guess_copy_inside
 //# parts-right-guess_copy_holds
+//# parts-right-long_after_cycle
+[2, 10, 16]
