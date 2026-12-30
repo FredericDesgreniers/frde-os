@@ -6,6 +6,7 @@ use crate::{Event, Machine, Tab};
 use fos_harness::Fatal;
 use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
+use fos_ui::quad::Programs;
 use std::cell::RefCell;
 
 const MEMORY_DISK: usize = 16 << 20;
@@ -23,6 +24,8 @@ extern "C" {
     fn show(pixels: *const u32, w: i32, h: i32, x: i32, y: i32, part_w: i32, part_h: i32);
     /// Let the graphics processor carry out this list, and show the picture, which is this large.
     fn paint(orders: *const i32, count: usize, quads: *const i32, many: usize, bytes: *const u8, len: usize, w: i32, h: i32);
+    /// What it needs before that, in JSON.
+    fn programs(json: *const u8, len: usize);
     /// Where the texts are that can be typed in, where the caret is, and whether the page is at its top and
     /// at its end, in JSON. A place is [x, y, w, h].
     fn texts(json: *const u8, len: usize);
@@ -228,6 +231,14 @@ extern "C" fn take(now: f64, salt: u32, bytes: f64, new: i32, old: i32) {
         }
         Ok(())
     });
+}
+
+/// The page has a graphics processor, and wants `programs`.
+#[no_mangle]
+extern "C" fn graphics() {
+    let json = fos_json::to_string(&Programs::new());
+    // SAFETY: JavaScript only reads it during the call.
+    unsafe { programs(json.as_ptr(), json.len()) }
 }
 
 /// Something happened. The inbox has `json` bytes that say what, and then a body.

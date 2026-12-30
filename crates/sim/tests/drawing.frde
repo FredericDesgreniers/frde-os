@@ -210,7 +210,7 @@ impl Eyes {
         let said = if new { self.shell.draw(self.rt.state(), 1000, Status { durable, saying, asks }, &mut c, &mut self.fonts) } else { self.shell.draw_moved(self.rt.state(), &mut c, &mut self.fonts) };
         if let Some((gpu, its)) = &mut self.gpu {
             gpu.work(|list| its.paint(list, w * n, h * n));
-            self.px = its.screen();
+            self.px = its.screen().to_vec();
         }
         said
     }

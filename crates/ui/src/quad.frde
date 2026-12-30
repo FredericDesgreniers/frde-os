@@ -1,0 +1,142 @@
+//! What a quad of `gpu` looks like, twice: in the programs that a graphics processor runs, which are in `gpu/`, and as
+//! `pixel`, for one that is only simulated. Both do the sums of `canvas` and `glass`, with their numbers.
+use crate::{
+    canvas::{corner_coverage, gently, inked, inside, lit, mix, passed, rim, sides},
+    glass::{behind_glass, bend, blurred, faded, off, open, sheen, smoothed, soft, GRAIN, HILLS, HORIZON, LENS, SHEEN, SUN},
+    gpu::{how, kind, LONGEST, QUAD, SHEET},
+    Rect,
+};
+use alloc::{format, string::String, vec::Vec};
+use fos_json::ToJson;
+
+/// What a graphics processor needs before the first list.
+#[derive(ToJson)]
+pub struct Programs {
+    /// The first of these puts quads in their places, and the second colours them in.
+    pub place: String,
+    pub colour: String,
+    /// The same for all of a picture, to blur it.
+    pub all: String,
+    pub smooth: String,
+    /// See `SHEET` and `LONGEST`.
+    pub sheet: i32,
+    pub longest: i32,
+}
+
+impl Programs {
+    pub fn new() -> Programs {
+        let head = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+        let mut numbers = String::new();
+        for (name, n) in [
+            ("ROUNDED", kind::ROUNDED), ("LINED", kind::LINED), ("MASK", kind::MASK), ("LINE", kind::LINE), ("HALO", kind::HALO), ("GLOW", kind::GLOW),
+            ("COPY", kind::COPY), ("PICTURE", kind::PICTURE), ("GROWN", kind::GROWN), ("GLASS", kind::GLASS), ("FAR", kind::FAR), ("WALL", kind::WALL),
+            ("DOWN", how::DOWN), ("ASIDE", how::ASIDE), ("CORNERS", how::CORNERS), ("LENS", LENS), ("HORIZON", HORIZON),
+        ] {
+            numbers += &format!("const int {name} = {n};\n");
+        }
+        let ([a, b, c, d], [left, down, reach], [x, y, z]) = (SHEEN, SUN, GRAIN);
+        numbers += &format!("const ivec4 SHEEN = ivec4({a}, {b}, {c}, {d});\nconst ivec3 SUN = ivec3({left}, {down}, {reach}), GRAIN = ivec3({x}, {y}, {z});\n");
+        let hills: Vec<String> = HILLS.iter().map(|(top, tall, many, from)| format!("ivec4({top}, {tall}, {many}, {from})")).collect();
+        let many = hills.len();
+        numbers += &format!("const ivec4 HILLS[{many}] = ivec4[{many}]({});\n", hills.join(", "));
+        Programs {
+            place: format!("{head}{}", include_str!("gpu/place.glsl")),
+            colour: format!("{head}{numbers}{}", include_str!("gpu/colour.glsl")),
+            all: format!("{head}{}", include_str!("gpu/all.glsl")),
+            smooth: format!("{head}{}", include_str!("gpu/smooth.glsl")),
+            sheet: SHEET,
+            longest: LONGEST,
+        }
+    }
+}
+
+impl Default for Programs {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A picture that a quad looks at. Its pixels are 0xttrrggbb, where `tt` is how much can be seen through it.
+pub struct Seen<'a> {
+    pub w: i32,
+    pub h: i32,
+    pub px: &'a [u32],
+}
+
+impl Seen<'_> {
+    fn at(&self, x: i32, y: i32) -> u32 {
+        assert!(x >= 0 && y >= 0 && x < self.w && y < self.h, "{x}, {y} isn't in a picture of {} by {}", self.w, self.h);
+        self.px[(y * self.w + x) as usize]
+    }
+}
+
+/// What a pixel looks like with this quad over the colour `under`. `mask` is what a sheet has at a place.
+/// Not for a wallpaper: `Canvas::wallpaper` makes all of it at once.
+pub fn pixel(q: &[i32; QUAD], at: (i32, i32), under: u32, look: Option<&Seen>, mask: impl Fn(usize, i32, i32) -> u8) -> u32 {
+    let (color, a) = color(q, at, look, mask);
+    assert!(a <= 256, "{q:?} is {a} of 256 strong at {at:?}");
+    mix(under, color, a)
+}
+
+/// Its own colour there, and how strong that is, of 256.
+fn color(q: &[i32; QUAD], (x, y): (i32, i32), look: Option<&Seen>, mask: impl Fn(usize, i32, i32) -> u8) -> (u32, u32) {
+    let [_, _, _, _, left, top, w, h, what, color, solid, n3, n4, n5, n6, n7] = *q;
+    let (color, solid) = (color as u32, solid as u32);
+    let look = || look.expect("this quad looks at a picture");
+    // How far it is from the nearest sides.
+    let (side, above) = ((x - left).min(left + w - 1 - x), (y - top).min(top + h - 1 - y));
+    let covered = |radius: i32| if side.max(above) >= radius { 256 } else { corner_coverage(radius, side, above) };
+    match what {
+        kind::ROUNDED => {
+            let part = ((y - top) * 256 / h.max(1)) as u32;
+            (mix(color, n4 as u32, part), (covered(n3) * ((solid * (256 - part) + n5 as u32 * part) >> 8)) >> 8)
+        }
+        kind::LINED => (color, (rim(n3, n4, side, above) * lit(solid, n5 as u32, (y - top) / n6)) >> 8),
+        kind::MASK => (color, (inked(mask(n3 as usize, x - left + n5, y - top + n6), n4 == 1) * solid) >> 8),
+        kind::LINE => {
+            let (along, across) = if n4 == 1 { (y, x) } else { (x, y) };
+            // The place of its shape is where it ends.
+            (color, (inside(sides((left, top), (w, h), n3 as i64, along), across) * solid) >> 8)
+        }
+        kind::HALO => {
+            let far = |v: i32, low: i32, long: i32| (low - v).max(v - low - long + 1).max(0);
+            let off = (far(x, left + n3, w - 2 * n3), far(y, top + n3 + n5, h - 2 * n3));
+            let fade = faded(off, n3, n4, solid);
+            // The panel covers all that is inside of it, except beside its round corners.
+            (color, if side.min(above) >= 0 && side.max(above) >= n3 { 0 } else { open(fade, n3, side, above) })
+        }
+        kind::GLOW => (color, soft(off(x - left, w) + off(y - top, h), 1024, solid)),
+        kind::COPY => (look().at(x - n6, y - n7), match n3 {
+            how::DOWN => gently(passed(y, n4, n5)),
+            how::ASIDE => passed(x, n4, n5),
+            how::CORNERS => 256 - covered(n4),
+            _ => solid,
+        }),
+        kind::PICTURE => {
+            let from = look();
+            let dot = from.at((x - left) * from.w / w, (y - top) * from.h / h);
+            (dot, (covered(n4) * if n3 == 1 { 256 } else { (255 - (dot >> 24)) * 256 / 255 }) >> 8)
+        }
+        kind::GROWN => {
+            let (from, at) = (look(), |start: i32, by: i32| ((start as i64 + by as i64 * n5 as i64) >> 16) as i32);
+            let (x, y) = (at(n3, x - left), at(n4, y - top));
+            (if x >= 0 && y >= 0 && x < from.w && y < from.h { from.at(x, y) } else { color }, solid)
+        }
+        kind::GLASS => {
+            let (from, n, above, below) = (look(), n6 / 4, y - top, top + h - 1 - y);
+            let f = |p: u32| behind_glass(p, (color, solid), n7 as u32 & 255, n7 > 255);
+            let under = blurred((from.px, from.w, from.h), (n4, n5), n6, (x, y - bend(above, n) + bend(below, n)), f);
+            (mix(under, 0xff_ffff, sheen(above, below, n)), covered(n3))
+        }
+        kind::FAR => {
+            let from = look();
+            (mix(blurred((from.px, from.w, from.h), (n4, n5), n6, (x, y), |p| p), color, solid), 256)
+        }
+        other => panic!("no quad of kind {other} is done pixel by pixel"),
+    }
+}
+
+/// What `order::BLUR` makes of part of a picture, whose width comes first.
+pub fn blur(w: i32, px: &[u32], area: Rect, cell: i32) -> (i32, i32, Vec<u32>) {
+    smoothed(px, w as usize, area, cell)
+}

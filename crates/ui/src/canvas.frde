@@ -640,9 +640,7 @@ impl<'a> Canvas<'a> {
         }
         let seen = of.intersect(&self.clip);
         for y in seen.y..seen.y + seen.h {
-            let part = ((y - whole * n) as i64 * 256 / ((gone - whole) * n) as i64).clamp(0, 256) as u32;
-            // Gently at both ends.
-            let part = (part * part * (768 - 2 * part)) >> 16;
+            let part = gently(passed(y, whole * n, gone * n));
             let from = &under.px()[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
             let row = self.row(seen.x, y, seen.w);
             match part {
@@ -665,7 +663,7 @@ impl<'a> Canvas<'a> {
         for y in seen.y..seen.y + seen.h {
             let from = &under.px()[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
             for (x, (p, u)) in (seen.x..).zip(self.row(seen.x, y, seen.w).iter_mut().zip(from)) {
-                *p = mix(*p, *u, ((x - whole * n) * 256 / ((gone - whole) * n)).clamp(0, 256) as u32);
+                *p = mix(*p, *u, passed(x, whole * n, gone * n));
             }
         }
     }
@@ -796,17 +794,15 @@ impl<'a> Canvas<'a> {
         }
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
-            let lit = if solid == 256 { 256 } else { (solid * (256 - ((y - r.y) / scale).min(16) as u32 * (256 - least) / 16)) >> 8 };
-            for i in 0..radius.max(thick).min(r.w) {
-                let covered = if from_edge >= radius {
-                    if i < thick || from_edge < thick { 256 } else { break }
-                } else {
-                    let inner = if i >= thick && from_edge >= thick { corner_coverage(radius - thick, i - thick, from_edge - thick) } else { 0 };
-                    let outer = corner_coverage(radius, i, from_edge);
-                    outer - inner.min(outer)
-                };
+            let lit = if solid == 256 { 256 } else { lit(solid, least, (y - r.y) / scale) };
+            // Something narrow has only one side in the middle.
+            for i in 0..radius.max(thick).min((r.w + 1) / 2) {
+                if from_edge >= radius && i >= thick && from_edge >= thick { break }
+                let covered = rim(radius, thick, i, from_edge);
                 self.blend(r.x + i, y, color, (covered * lit) >> 8);
-                self.blend(r.x + r.w - 1 - i, y, color, (covered * lit) >> 8);
+                if r.w - 1 - i > i {
+                    self.blend(r.x + r.w - 1 - i, y, color, (covered * lit) >> 8);
+                }
             }
             if from_edge < thick {
                 let side = radius.max(thick);
@@ -839,12 +835,10 @@ impl<'a> Canvas<'a> {
         let c = self.clip;
         let (low, high) = if steep { (c.y, c.y + c.h) } else { (c.x, c.x + c.w) };
         for p in a.max(low)..=a_end.min(high) {
-            let middle = ((b as i64) << 8) + 128 + (b_end - b) as i64 * 256 * (p - a) as i64 / long;
-            let (start, end) = (middle - across / 2, middle + across / 2);
+            let (start, end) = sides((a, b), (a_end, b_end), across, p);
             let (low, high) = if steep { (c.x, c.x + c.w) } else { (c.y, c.y + c.h) };
             for q in ((start >> 8) as i32).max(low)..=((end >> 8) as i32).min(high) {
-                let q0 = (q as i64) << 8;
-                let covered = (end.min(q0 + 256) - start.max(q0)).clamp(0, 256) as u32;
+                let covered = inside((start, end), q);
                 let (x, y) = if steep { (q, p) } else { (p, q) };
                 self.blend(x, y, color, (covered * (256 - (color >> 24))) >> 8);
             }
@@ -868,9 +862,7 @@ impl<'a> Canvas<'a> {
         let scale = self.scale;
         let size = style.size as i32 * scale;
         let baseline = (y + style.baseline()) * scale;
-        // Light letters on something dark look thinner than dark ones on something light.
         let light = color & 0xff00 > 0x9000;
-        let stronger = |a: u32| if light { a + ((a * (256 - a)) >> 10) } else { a };
         let mut pen = (x * scale) << 6;
         let mut before = None;
         for c in text.chars() {
@@ -891,7 +883,7 @@ impl<'a> Canvas<'a> {
                 let coverage = &g.coverage[((y - gy) * g.w) as usize..][..g.w as usize];
                 for (p, a) in self.row(gx, y, g.w).iter_mut().zip(coverage.iter().skip(skip)) {
                     if *a != 0 {
-                        *p = mix(*p, color, stronger(*a as u32 + (*a as u32 >> 7)));
+                        *p = mix(*p, color, inked(*a, light));
                     }
                 }
             }
@@ -899,6 +891,47 @@ impl<'a> Canvas<'a> {
         }
         ((pen - ((x * scale) << 6)) / scale + 63) >> 6
     }
+}
+
+/// How far `v` is on the way from one place to another, of 256.
+pub(crate) fn passed(v: i32, from: i32, to: i32) -> u32 {
+    ((v - from) as i64 * 256 / (to - from) as i64).clamp(0, 256) as u32
+}
+/// The same, but slowly at both ends.
+pub(crate) fn gently(part: u32) -> u32 {
+    (part * part * (768 - 2 * part)) >> 16
+}
+
+/// How much of a pixel this far inside of a round box the line around that covers, of 256.
+pub(crate) fn rim(radius: i32, thick: i32, side: i32, above: i32) -> u32 {
+    if above >= radius || side >= radius {
+        return if side < thick || above < thick { 256 } else { 0 };
+    }
+    let inner = if side >= thick && above >= thick { corner_coverage(radius - thick, side - thick, above - thick) } else { 0 };
+    let outer = corner_coverage(radius, side, above);
+    outer - inner.min(outer)
+}
+/// How strong it is so many units down.
+pub(crate) fn lit(solid: u32, least: u32, down: i32) -> u32 {
+    (solid * (256 - down.min(16) as u32 * (256 - least) / 16)) >> 8
+}
+
+/// Where the two sides of a line are that goes along from `a` to `a_end` and across from `b` to `b_end`, in 1/256 pixel.
+pub(crate) fn sides((a, b): (i32, i32), (a_end, b_end): (i32, i32), across: i64, at: i32) -> (i64, i64) {
+    let middle = ((b as i64) << 8) + 128 + (b_end - b) as i64 * 256 * (at - a) as i64 / (a_end - a).max(1) as i64;
+    (middle - across / 2, middle + across / 2)
+}
+/// How much of pixel `q` is between them, of 256.
+pub(crate) fn inside((start, end): (i64, i64), q: i32) -> u32 {
+    let q = (q as i64) << 8;
+    (end.min(q + 256) - start.max(q)).clamp(0, 256) as u32
+}
+
+/// How much of a letter's pixel is coloured in, of 256. Light letters on something dark look thinner than dark ones on
+/// something light, so those are `stronger`.
+pub(crate) fn inked(coverage: u8, stronger: bool) -> u32 {
+    let a = coverage as u32 + (coverage as u32 >> 7);
+    if stronger { a + ((a * (256 - a)) >> 10) } else { a }
 }
 
 /// How much of a corner pixel lies inside the circle, 0..=256.

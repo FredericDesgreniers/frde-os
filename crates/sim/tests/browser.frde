@@ -451,7 +451,7 @@ fn a_graphics_processor_draws_the_page() {
             p.run(12);
         }
         let [plain, gpu] = &mut both;
-        let (a, b) = (plain.m().frame().0.to_vec(), gpu.graphics.as_ref().unwrap().screen());
+        let (a, b) = (plain.m().frame().0.to_vec(), gpu.graphics.as_ref().unwrap().screen().to_vec());
         assert!(gpu.m().frame().0.is_empty(), "nothing is drawn twice");
         assert_eq!(a.len(), b.len(), "step {step}");
         let far = a.iter().zip(&b).flat_map(|(a, b)| [16, 8, 0].map(|by| (a >> by & 255).abs_diff(b >> by & 255))).max();

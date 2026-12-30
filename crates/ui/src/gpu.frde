@@ -3,7 +3,7 @@
 //!
 //! A list has orders, which are numbers that start with one of `order`, and quads, of which each
 //! colours in a part of a picture by itself. Whoever carries it out does the orders one after the
-//! other: that is `crates/web/page/worker.js`, and in tests `crates/sim/src/graphics.frde`.
+//! other: that is `crates/web/page/worker.js`, and in tests `crates/sim/src/graphics.frde`. What a quad looks like is in `quad`.
 use crate::Rect;
 use alloc::{rc::Rc, vec::Vec};
 use core::cell::{Cell, RefCell};

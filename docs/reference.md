@@ -149,8 +149,8 @@ publishes `main`, and needs the right to push to the website.
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. `./os check` only finds names in them that
   don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
-  The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`), but not the programs in `worker.js` that run
-  on a real one. Whoever changes those has to compare them with the pixels in a browser.
+  The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`), but not the programs that run
+  on a real one (`crates/ui/src/gpu/`). Whoever changes those has to compare them with the pixels in a browser.
 
 ## Test it
 

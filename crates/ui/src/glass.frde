@@ -10,7 +10,9 @@ use alloc::{vec, vec::Vec};
 /// Blurs are kept at a quarter of the size, since nobody can see the difference.
 const CELL: i32 = 4;
 /// How far from its edge glass bends the light.
-const LENS: i32 = 9;
+pub(crate) const LENS: i32 = 9;
+/// How far light gathers inside its upper edge, and how strong that is of 256. Then the same at the lower one.
+pub(crate) const SHEEN: [i32; 4] = [15, 26, 9, 10];
 /// How far the light or shade around a panel reaches.
 pub const REACH: i32 = 36;
 const SHADOW_DOWN: i32 = 8;
@@ -131,6 +133,22 @@ impl Blur {
     }
 }
 
+/// The colour at one place, as `row` has it. `corner` is where the blurred picture `px` begins, and `f` goes over its pixels.
+pub(crate) fn blurred((px, w, h): (&[u32], i32, i32), corner: (i32, i32), cell: i32, (x, y): (i32, i32), f: impl Fn(u32) -> u32) -> u32 {
+    let v = ((2 * (y - corner.1) + 1) * 128 / cell - 128).clamp(0, (h - 1) * 256);
+    let x = x - corner.0 - cell / 2;
+    let (from, step) = (x.div_euclid(cell), x.rem_euclid(cell));
+    let near = |x: i32, y: i32| f(px[(y.min(h - 1) * w + x.clamp(0, w - 1)) as usize]);
+    let down = |x: i32| mix(near(x, v >> 8), near(x, (v >> 8) + 1), (v & 255) as u32);
+    mix(down(from), down(from + 1), ((2 * step + 1) * 128 / cell) as u32)
+}
+
+/// Part of a picture that is `stride` wide, blurred: how wide and high that is, and its pixels.
+pub(crate) fn smoothed(px: &[u32], stride: usize, area: Rect, cell: i32) -> (i32, i32, Vec<u32>) {
+    let b = Blur::of(px, stride, area, cell / CELL);
+    (b.w, b.h, b.px)
+}
+
 fn average(five: [u32; 5]) -> u32 {
     const FIFTH: u32 = 65536 / 5 + 1;
     let rb: u32 = five.iter().map(|p| p & 0xff00ff).sum();
@@ -140,9 +158,15 @@ fn average(five: [u32; 5]) -> u32 {
 }
 
 /// Squared so that light falls off softly. `x` runs from 0 to `of`.
-fn soft(x: i32, of: i32, strength: u32) -> u32 {
+pub(crate) fn soft(x: i32, of: i32, strength: u32) -> u32 {
     let left = (of - x).clamp(0, of) * 256 / of.max(1);
     (((left * left) >> 8) as u32 * strength) >> 8
+}
+
+/// How far from the middle of a light this is, from 0 to 1024 at its rim.
+pub(crate) fn off(v: i32, size: i32) -> i32 {
+    let d = (v * 2 + 1 - size) as i64;
+    (d * d * 1024 / (size as i64 * size as i64).max(1)) as i32
 }
 
 /// How strong a light around a panel is, by how far a place is from the middle of its
@@ -162,16 +186,30 @@ impl Halo {
         if c.gpu.is_some() {
             return Halo { radius, side, strength, fades: Vec::new() };
         }
-        let at = |dx: i32, dy: i32| soft((((dx * dx + dy * dy) as u32).isqrt() as i32 - radius).max(0), reach, strength);
-        Halo { radius, side, strength, fades: (0..side).flat_map(|dy| (0..side).map(move |dx| at(dx, dy))).collect() }
+        Halo { radius, side, strength, fades: (0..side).flat_map(|dy| (0..side).map(move |dx| faded((dx, dy), radius, reach, strength))).collect() }
     }
     fn reach(&self) -> i32 {
         self.side - self.radius - 1
     }
 }
 
+/// How far glass bends the light this far from its edge, in pixels, of which `n` are a unit.
+pub(crate) fn bend(d: i32, n: i32) -> i32 {
+    (LENS * n - d).max(0).pow(2) / (5 * n)
+}
+/// How much light gathers on it there.
+pub(crate) fn sheen(above: i32, below: i32, n: i32) -> u32 {
+    let [a, strong, b, weak] = SHEEN;
+    soft(above, a * n, strong as u32) + soft(below, b * n, weak as u32)
+}
+
+/// How strong the light around a panel is this far from the middle of its round corner.
+pub(crate) fn faded((dx, dy): (i32, i32), radius: i32, reach: i32, strength: u32) -> u32 {
+    soft((((dx * dx + dy * dy) as u32).isqrt() as i32 - radius).max(0), reach, strength)
+}
+
 /// What is left of a light where the round corner of its panel covers some of it.
-fn open(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
+pub(crate) fn open(fade: u32, radius: i32, side: i32, above: i32) -> u32 {
     if side < 0 || above < 0 { fade } else { (fade * (256 - corner_coverage(radius, side, above))) >> 8 }
 }
 
@@ -197,7 +235,7 @@ impl Canvas<'_> {
             return self.lined(r, radius, t.rim, 60);
         }
         let back = Blur::of(self.pixels, self.stride, behind, n);
-        let back = back.map(|p| limited(mix(vivid(p), t.glass, clear), t));
+        let back = back.map(|p| behind_glass(p, (t.glass, clear), t.limit, t.light));
         self.around(r, radius, SHADOW_DOWN, 0x000000, shade);
         let (all, wide) = (r, radius);
         let (r, radius) = (r.times(n), radius * n);
@@ -205,10 +243,8 @@ impl Canvas<'_> {
         let (mut line, mut room) = (vec![0; r.w.max(0) as usize], Vec::new());
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let (above, below) = (y - r.y, r.y + r.h - 1 - y);
-            let bend = |d: i32| (LENS * n - d).max(0).pow(2) / (5 * n);
-            back.row(r.x, y - bend(above) + bend(below), &mut line, &mut room);
-            // Light gathers just inside the upper edge, and a little at the lower one.
-            let sheen = soft(above, 15 * n, 26) + soft(below, 9 * n, 10);
+            back.row(r.x, y - bend(above, n) + bend(below, n), &mut line, &mut room);
+            let sheen = sheen(above, below, n);
             if sheen > 0 {
                 line.iter_mut().for_each(|p| *p = mix(*p, 0xffffff, sheen));
             }
@@ -311,14 +347,9 @@ impl Canvas<'_> {
             return self.quad(r, r, kind::GLOW, (color, strength), [0; 5]);
         }
         let seen = r.intersect(&self.clip);
-        // How far out, from 0 in the middle to 1024 at the rim.
-        let out = |v: i32, start: i32, size: i32| {
-            let d = ((v - start) * 2 + 1 - size) as i64;
-            (d * d * 1024 / (size as i64 * size as i64).max(1)) as i32
-        };
-        let columns: Vec<i32> = (seen.x..seen.x + seen.w).map(|x| out(x, r.x, r.w)).collect();
+        let columns: Vec<i32> = (seen.x..seen.x + seen.w).map(|x| off(x - r.x, r.w)).collect();
         for y in seen.y..seen.y + seen.h {
-            let down = out(y, r.y, r.h);
+            let down = off(y - r.y, r.h);
             for (p, across) in self.row(seen.x, y, seen.w).iter_mut().zip(&columns) {
                 *p = mix(*p, color, soft(down + across, 1024, strength));
             }
@@ -479,21 +510,28 @@ fn vivid(p: u32) -> u32 {
     more(16) | more(8) | more(0)
 }
 
-/// Hold back a colour that text would be hard to read on.
-fn limited(p: u32, t: &Theme) -> u32 {
-    let p = if t.light { !p & 0xffffff } else { p & 0xffffff };
+/// A colour through glass that has one of its own, and is `clear` of 256. One that text would be hard to read on is held back.
+pub(crate) fn behind_glass(p: u32, (glass, clear): (u32, u32), limit: u32, light: bool) -> u32 {
+    let p = mix(vivid(p), glass, clear);
+    let p = if light { !p & 0xffffff } else { p & 0xffffff };
     let most = (p & 0xff).max(p >> 8 & 0xff).max(p >> 16);
-    let p = if most > t.limit { mix(0, p, t.limit * 256 / most) } else { p };
-    if t.light { !p & 0xffffff } else { p }
+    let p = if most > limit { mix(0, p, limit * 256 / most) } else { p };
+    if light { !p & 0xffffff } else { p }
 }
+
+/// The hills of the wallpaper. Each in 1/256 of the height: how far down it starts, how high its waves are,
+/// how many of them there are to a height, in 1/65536, and where they start.
+pub(crate) const HILLS: [(i32, i32, i32, i32); 5] = [(136, 9, 41000, 9000), (152, 12, 33000, 40000), (172, 12, 37000, 21000), (196, 13, 27000, 52000), (224, 12, 23000, 30000)];
+/// How far down the sky ends, in 1/32 of the height. Then how far left of the middle the sun is, how far down, and how far its light goes.
+pub(crate) const HORIZON: i32 = 9;
+pub(crate) const SUN: [i32; 3] = [8, 18, 24];
+/// What makes the grain that hides the steps between its colours.
+pub(crate) const GRAIN: [i32; 3] = [4398, 382, 53];
 
 /// Hills under a sky, as far as the eye can see, `w` by `h` pixels. Mist lies
 /// between them, so that each stands out from the one behind it.
 pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
-    const COUNT: usize = 5;
-    // Each hill, in 1/256 of the height: how far down it starts, how high its waves are,
-    // how many of them there are to a height, in 1/65536, and where they start.
-    const HILLS: [(i32, i32, i32, i32); COUNT] = [(136, 9, 41000, 9000), (152, 12, 33000, 40000), (172, 12, 37000, 21000), (196, 13, 27000, 52000), (224, 12, 23000, 30000)];
+    const COUNT: usize = HILLS.len();
     // A narrow screen shows the middle of a wide one, and not all of it squeezed.
     let line = |x: i32, (top, tall, many, from): (i32, i32, i32, i32)| {
         let at = |part: i32| wave((((x - w / 2) as i64 * part as i64 / h.max(1) as i64) as i32).wrapping_add(from));
@@ -508,7 +546,7 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
         core::array::from_fn(|i| (a[i] as i64 + (b[i] as i64 - a[i] as i64) * part.clamp(0, of) / of.max(1)) as u32)
     };
     let grain = |x: i32, y: i32, c: Fine| {
-        let n = ((((x * 4398 + y * 382) & 0xffff) * 53) >> 8 & 255) as u32;
+        let n = ((((x * GRAIN[0] + y * GRAIN[1]) & 0xffff) * GRAIN[2]) >> 8 & 255) as u32;
         let part = |v: u32| ((v + n) >> 8).min(255);
         part(c[0]) << 16 | part(c[1]) << 8 | part(c[2])
     };
@@ -523,7 +561,7 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
     let (sky, dawn) = (t.sky.map(fine), fine(t.dawn.0));
     // The light of the sun, which is about to come up a little left of the middle.
     let sun = |v: i32, at: i32, reach: i32| ((v - at) as i64 * 256 / reach.max(1) as i64).pow(2);
-    let (sun_x, sun_y, reach) = (w / 2 - h / 4, h * 9 / 16, h * 3 / 4);
+    let (sun_x, sun_y, reach) = (w / 2 - h * SUN[0] / 32, h * SUN[1] / 32, h * SUN[2] / 32);
     let across: Vec<i64> = (0..w).map(|x| sun(x, sun_x, reach)).collect();
     // The far ridges are out of focus.
     let soft = |i: usize| (256 * h / 800 * (5 - 2 * i as i32).max(1)).max(256);
@@ -531,7 +569,7 @@ pub(crate) fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
     let mut out = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
         // It ends where the first hills begin.
-        let (part, half) = (y as i64, h as i64 * 9 / 32);
+        let (part, half) = (y as i64, (h * HORIZON / 32) as i64);
         let sky = if part < half { between(sky[0], sky[1], part, half) } else { between(sky[1], sky[2], part - half, half) };
         let down = sun(y, sun_y, reach * 5 / 8);
         for (x, tops) in lines.iter().enumerate() {

@@ -24,6 +24,7 @@ mod panes;
 mod picture;
 mod preset;
 mod prim;
+pub mod quad;
 mod theme;
 
 pub use canvas::{see_through, Canvas, Font, Fonts, Layer, Rect, Style};

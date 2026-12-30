@@ -2,8 +2,8 @@
 use fos_harness::*;
 use fos_json::json;
 use fos_shell::*;
-use fos_sim::{disk::SimDisk, model, rounds::{all_rounds, least, rounds}, Rng};
-use fos_ui::*;
+use fos_sim::{disk::SimDisk, graphics::Graphics, model, rounds::{all_rounds, least, rounds}, Rng};
+use fos_ui::{gpu::Gpu, *};
 use std::collections::BTreeMap;
 
 const W: i32 = 1280;
@@ -25,6 +25,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
     let mut fonts = Fonts::new();
     let state = State::default();
     let area = Rect::new(37, 41, 0, 300);
+    let (gpu, mut graphics) = (Gpu::new(), Graphics::default());
     let (mut drawn, mut hidden) = (0, 0);
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
@@ -94,7 +95,18 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
         }
         let mut px = vec![0xdead_beefu32; 1000 * 400];
         let mut c = Canvas::new(&mut px, 1000, 400, 1000);
-        scene.draw(&mut c, &mut fonts, area, rng.below(500) as i32);
+        let scroll = rng.below(500) as i32;
+        scene.draw(&mut c, &mut fonts, area, scroll);
+        // Some of them on a graphics processor too, which refuses what makes no sense.
+        if seed % 5 == 0 {
+            let mut c = Canvas::on_gpu(&gpu, 1000, 400, 1);
+            c.fill(c.size, 0xad_beef);
+            scene.draw(&mut c, &mut fonts, area, scroll);
+            gpu.work(|list| graphics.paint(list, 1000, 400));
+            let off = |a: u32, b: u32| [16, 8, 0].into_iter().any(|by| (a >> by & 255).abs_diff(b >> by & 255) > 6);
+            let wrong = px.iter().zip(graphics.screen()).position(|(a, b)| off(*a, *b));
+            assert_eq!(wrong.map(|i| (i % 1000, i / 1000, px[i], graphics.screen()[i])), None, "seed {seed}: it looks different there");
+        }
         for (i, p) in px.iter().enumerate() {
             if !area.contains(i as i32 % 1000, i as i32 / 1000) {
                 assert_eq!(*p, 0xdead_beef, "seed {seed}: drew outside its area");
