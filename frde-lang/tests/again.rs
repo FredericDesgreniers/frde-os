@@ -27,6 +27,9 @@
 //= 24 half a body with something in it that is called through a table
 //= 25 wrong two types get the same number, and nobody else asked for one of them now
 //= 26 half and not any more
+//= 27 wrong a function more that can't be proven, which is found out when the first half is there already
+//= 28 wrong the same mistake after a change somewhere else
+//= 29 half and not any more
 use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug};
 
 macro_rules! bare {
@@ -199,6 +202,11 @@ fn uses(l: &[u32]) -> String {
 //16     let l: &str = l; //-17
     also(l.to_vec())
 }
+//27 #[inline(never)]
+//27 prove fn never_fails(l: &[u32], i: usize) -> u32 {
+//27     l[i] //-29
+//29     l.get(i).copied().unwrap_or(0)
+//27 }
 #[inline(never)]
 fn lots(l: &[u32]) {
 //18     let mut a: BTreeMap<String, HashMap<u16, Vec<Option<String>>>> = BTreeMap::new();
@@ -226,5 +234,7 @@ fn main() {
     show!(get(&p), std::any::type_name::<Place>(), std::any::TypeId::of::<Place>() == std::any::TypeId::of::<BTreeMap<u8, HashMap<u8, HashSet<u8>>>>());
     show!(bares(l[1] as u8), boxed(l[1]).iter().map(|f| f(3)).sum::<u32>(), twins(3));
     lots(&l);
+//27     show!(never_fails(&l, 2));
+//28     show!(l.first());
     show!(stops(&l, 1));
 }

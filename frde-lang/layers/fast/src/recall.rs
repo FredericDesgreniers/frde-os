@@ -1,5 +1,5 @@
 //! What was read or written before isn't read again, whichever way led here.
-use crate::{promote::Ssa, *};
+use crate::{promote::{Ends, Ssa}, *};
 
 type Key = (V, i32, T);
 /// As many places in memory as there are bits to keep track of them.
@@ -159,7 +159,7 @@ pub fn recall(f: &mut Func) -> bool {
     }
     let mut left = over.before.counts();
     let vars = keys.len();
-    let mut s = Ssa { f, now: vec![NONE; n * vars], vars, types: keys.iter().map(|k| k.2).collect(), before: &over.before, sealed: vec![false; n], waiting: vec![vec![]; n] };
+    let mut s = Ssa { f, now: Ends::new(n, vars), types: keys.iter().map(|k| k.2).collect(), before: &over.before, sealed: vec![false; n], waiting: vec![vec![]; n] };
     s.sealed[0] = left[0] == 0;
     let mut new: Map<V, V> = Map::default();
     for b in &over.order {

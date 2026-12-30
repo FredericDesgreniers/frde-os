@@ -1,11 +1,12 @@
-//! What every layer uses: memory that is never freed, names as numbers, places in the source, errors, and threads.
+//! What every layer uses: memory, names as numbers, places in the source, errors, and threads.
 //!
 //! Owns: how memory is handed out, numbers for names, where those that the language itself uses have the same one each time, files and places in them, the list of mistakes, and how work is shared among threads.
 //! Never: knows what a name, a place or a number means, or how a program is written.
 //! Instead: that is in the layer that made it.
 //! Distrusts: nothing. What is read from files is for `syntax` to look at.
 //!
-//! A compiler lives for a fraction of a second, so it takes memory in big pieces and gives nothing back.
+//! A compiler ends soon, so it takes memory in big pieces and keeps those until then. What is freed in them is used again, by any
+//! thread. What `keep` has is never freed, and what is in `Nodes` is freed all at once.
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::{Cell, RefCell},
@@ -26,7 +27,7 @@ const LARGE: usize = CHUNK / 4;
 const SORTS: usize = 64 + 33;
 /// How many bytes of one sort a thread has in one list. It has two, and gives others what is more than that. With only
 /// one, it could go back and forth between giving and taking.
-const LIST: usize = 1 << 15;
+const LIST: usize = 1 << 13;
 struct Heap {
     at: Cell<usize>,
     end: Cell<usize>,
@@ -202,7 +203,8 @@ unsafe impl GlobalAlloc for Bump {
         // At the end of a thread there may be no list any more.
         let _ = HEAP_.try_with(|h| {
             let p = p as *mut usize;
-            if h.over.get() {
+            // Of those that are large, every thread would soon have some of each size that nobody uses.
+            if n > LIST || h.over.get() {
                 *p = 0;
                 return SHARED[k].give(p as usize);
             }
@@ -332,7 +334,7 @@ impl Nodes {
         &self.all(&[v])[0]
     }
     pub fn all<T: Copy>(&self, l: &[T]) -> &[T] {
-        const { assert!(align_of::<T>() <= 16) }
+        const { assert!(align_of::<T>() <= 16 && size_of::<T>() > 0) }
         if l.is_empty() {
             return &[];
         }

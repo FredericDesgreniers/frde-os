@@ -20,11 +20,36 @@ struct Uses {
 }
 const MOST_PARTS: usize = 40;
 
+/// The value of each variable at the end of each block, as far as it's known. A long function has thousands of both and nearly
+/// all of them aren't, so there is only room for those that are near one that is.
+pub struct Ends {
+    /// Where the values of the next `NEAR` variables are, for each block, or 0.
+    at: Vec<u32>,
+    row: usize,
+    all: Vec<[V; NEAR]>,
+}
+const NEAR: usize = 16;
+impl Ends {
+    pub fn new(blocks: usize, vars: usize) -> Ends {
+        let row = vars.div_ceil(NEAR);
+        Ends { at: vec![0; blocks * row], row, all: vec![[NONE; NEAR]] }
+    }
+    fn get(&self, b: B, var: u32) -> V {
+        self.all[self.at[b as usize * self.row + var as usize / NEAR] as usize][var as usize % NEAR]
+    }
+    fn set(&mut self, b: B, var: u32, v: V) {
+        let at = &mut self.at[b as usize * self.row + var as usize / NEAR];
+        if *at == 0 {
+            *at = self.all.len() as u32;
+            self.all.push([NONE; NEAR]);
+        }
+        self.all[*at as usize][var as usize % NEAR] = v;
+    }
+}
+
 pub struct Ssa<'a> {
     pub f: &'a mut Func,
-    /// The value of each variable at the end of each block, as far as it's known.
-    pub now: Vec<V>,
-    pub vars: usize,
+    pub now: Ends,
     pub types: Vec<T>,
     pub before: &'a Before,
     /// All blocks before it are done.
@@ -33,7 +58,7 @@ pub struct Ssa<'a> {
 }
 impl Ssa<'_> {
     pub fn write(&mut self, var: u32, b: B, v: V) {
-        self.now[b as usize * self.vars + var as usize] = v;
+        self.now.set(b, var, v);
     }
     fn param(&mut self, var: u32, b: B) -> V {
         let n = self.f.blocks[b as usize].params.len() as u32;
@@ -42,7 +67,7 @@ impl Ssa<'_> {
         v
     }
     pub fn read(&mut self, var: u32, b: B) -> V {
-        let v = self.now[b as usize * self.vars + var as usize];
+        let v = self.now.get(b, var);
         if v != NONE {
             return v;
         }
@@ -50,7 +75,7 @@ impl Ssa<'_> {
         let mut at = b;
         let mut way = vec![];
         let v = loop {
-            let v = self.now[at as usize * self.vars + var as usize];
+            let v = self.now.get(at, var);
             if v != NONE {
                 break v;
             }
@@ -347,7 +372,7 @@ pub fn promote(f: &mut Func) -> bool {
     let before = Before::new(f, &order);
     let blocks = f.blocks.len();
     let mut left = before.counts();
-    let mut s = Ssa { f, now: vec![NONE; blocks * vars], vars, types, before: &before, sealed: vec![false; blocks], waiting: vec![vec![]; blocks] };
+    let mut s = Ssa { f, now: Ends::new(blocks, vars), types, before: &before, sealed: vec![false; blocks], waiting: vec![vec![]; blocks] };
     s.sealed[0] = left[0] == 0;
     for b in order {
         if left[b as usize] == 0 && !s.sealed[b as usize] {
