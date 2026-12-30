@@ -951,8 +951,8 @@ test = "crates/run/tests/language.frde an_app_takes_what_is_free_and_no_more"
 [[rule]]
 rule = "Asking an app for something that doesn't fit in memory doesn't stop the app"
 file = "crates/harness/src/runtime.frde"
-code = "(Fault::Long(why), Input::Run { .. }) => Fault::Refused(why),"
-without = ""
+code = "matches!(input, Input::Run { .. })"
+without = "false"
 test = "crates/sim/tests/long.frde an_action_that_needs_too_much_memory_only_fails_itself"
 
 [[rule]]

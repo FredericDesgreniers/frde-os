@@ -2306,10 +2306,11 @@ impl<D: BlockDevice> Runtime<D> {
             return self.again(id, "it changed meanwhile");
         }
         // Nobody waits for this one, so it only takes that long if it can't go on.
-        let ran = ran.map_err(|e| match (e, &input) {
-            (Fault::Long(why), Input::Run { .. }) => Fault::Refused(why),
-            (Fault::Long(why), _) => Fault::Broke(why),
-            (e, _) => e,
+        let only_asked = matches!(input, Input::Run { .. });
+        let ran = ran.map_err(|e| match e {
+            Fault::Long(why) if only_asked => Fault::Refused(why),
+            Fault::Long(why) => Fault::Broke(why),
+            e => e,
         });
         self.led_by(effect.cause, |rt| rt.answer(&effect, |rt| {
             let asked_on = effect.turn.and_then(|t| rt.state.turns.get(&t)).map(|t| rt.state.place(t.screen));
