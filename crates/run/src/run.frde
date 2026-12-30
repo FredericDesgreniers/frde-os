@@ -17,14 +17,11 @@ const ROOM: i64 = if cfg!(target_arch = "wasm32") { 400 << 10 } else { 1 << 20 }
 /// A step is what a built-in function does for a value or a few dozen letters. What the code of an app does by itself is much
 /// quicker than that, so each of its words and signs only counts as a part of one.
 const PARTS: i64 = 16;
-/// Bytes that an app may hold at once.
-const MAX_HELD: usize = 64 << 20;
 /// After so many new bytes, it's time to look for what can go.
 const CLEAN: usize = 16 << 20;
-/// Bytes that can be there before anyone had the chance to look: built-in functions don't stop for that.
-const MAX_ALLOC: usize = 192 << 20;
-pub const MAX_LIST: usize = 100_000;
-pub const MAX_STR: usize = 8 << 20;
+const TOO_LITTLE_TO_GO_ON: usize = 32 << 20;
+const MOST_THAT_A_COUNTED_BYTE_TAKES: usize = 4;
+pub const LONGEST_LIST: u32 = u32::MAX;
 
 pub enum Error {
     /// Something the app can catch.
@@ -33,6 +30,7 @@ pub enum Error {
     Stop(String, u32),
     /// Whoever waits for it had enough of that.
     Long(u32),
+    Full(u32),
 }
 pub type Res<T> = core::result::Result<T, Error>;
 
@@ -85,8 +83,8 @@ pub struct Machine<'h> {
     /// Bytes that are held, as far as that's known, and how many it can be until the next look.
     held: usize,
     clean_at: usize,
-    /// How many it can never be.
     most: usize,
+    within: usize,
     /// Bytes that were ever asked for.
     allocated: usize,
     pub random: u64,
@@ -102,15 +100,11 @@ pub struct Machine<'h> {
     pub touched: Vec<bool>,
 }
 
-/// A text that is being put together. It's paid for before it grows, and never
-/// gets longer than a text may be, so nothing can build a huge one by mistake.
+/// A text that is being put together. It's paid for before it grows, so nothing can build a huge one by mistake.
 #[derive(Default)]
 pub struct Text(String);
 impl Text {
     pub fn add(&mut self, m: &mut Machine, s: &str) -> Res<()> {
-        if self.0.len() + s.len() > MAX_STR {
-            return m.stop("that text is too long");
-        }
         m.charge(s.len())?;
         self.0.push_str(s);
         Ok(())
@@ -201,7 +195,8 @@ impl<'h> Machine<'h> {
             spent: 0,
             held: 0,
             clean_at: CLEAN,
-            most: MAX_ALLOC,
+            most: 0,
+            within: usize::MAX,
             allocated: 0,
             random,
             commands: vec![],
@@ -299,9 +294,8 @@ impl<'h> Machine<'h> {
         }
         if self.held > self.clean_at || cfg!(feature = "clean") {
             self.clean(top);
-            if self.held > MAX_HELD {
-                return self.stop("this used too much memory");
-            }
+            self.find_room(0)?;
+            self.clean_at = self.clean_at.min(self.most);
         }
         if cfg!(feature = "clean") {
             self.look_soon();
@@ -402,24 +396,39 @@ impl<'h> Machine<'h> {
 
     /// Count memory for which the work is paid elsewhere.
     pub fn hold(&mut self, bytes: usize) -> Res<()> {
-        self.allocated += bytes;
-        self.held += bytes;
-        if self.held > self.clean_at {
-            if self.held > self.most {
-                return self.stop("this used too much memory");
-            }
-            self.look_soon();
+        self.allocated = self.allocated.saturating_add(bytes);
+        self.held = self.held.saturating_add(bytes);
+        if self.held > self.clean_at { self.held_much(bytes) } else { Ok(()) }
+    }
+    #[cold]
+    #[inline(never)]
+    fn held_much(&mut self, the_last: usize) -> Res<()> {
+        if self.held > self.within {
+            return self.stop(crate::save::TOO_MUCH_TO_KEEP);
         }
+        if self.held > self.most {
+            self.find_room(the_last)?;
+        }
+        self.look_soon();
+        Ok(())
+    }
+    fn find_room(&mut self, for_the_last: usize) -> Res<()> {
+        let left = self.host.left(self.held - for_the_last).saturating_sub(for_the_last);
+        if left < TOO_LITTLE_TO_GO_ON {
+            self.host.has_too_little();
+            return Err(Error::Full(self.c.line));
+        }
+        self.most = self.held.saturating_add(left / MOST_THAT_A_COUNTED_BYTE_TAKES);
         Ok(())
     }
 
     /// Does something that can only take so much memory.
     pub fn within<T>(&mut self, bytes: usize, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        let (most, clean_at) = (self.most, self.clean_at);
-        self.most = most.min(self.held + bytes);
-        self.clean_at = clean_at.min(self.most);
+        let (within, clean_at) = (self.within, self.clean_at);
+        self.within = within.min(self.held + bytes);
+        self.clean_at = clean_at.min(self.within);
         let out = f(self);
-        (self.most, self.clean_at) = (most, clean_at);
+        (self.within, self.clean_at) = (within, clean_at);
         out
     }
 
@@ -467,15 +476,9 @@ impl<'h> Machine<'h> {
 
     pub fn string(&mut self, s: &str) -> Res<Value> {
         self.charge(s.len())?;
-        if s.len() > MAX_STR {
-            return self.stop("that text is too long");
-        }
         Ok(Value::Str(s.into()))
     }
     pub fn array(&mut self, a: Vec<Value>) -> Res<Value> {
-        if a.len() > MAX_LIST {
-            return self.stop("that list is too long");
-        }
         Ok(Value::Array(self.alloc(Cell::Array(a))?))
     }
     pub fn object(&mut self, props: Vec<(S, Value)>) -> Res<Value> {
@@ -805,20 +808,20 @@ impl<'h> Machine<'h> {
                 let n = match key {
                     Value::Num(n) => *n,
                     Value::Str(s) if **s == *"length" => {
-                        let len = self.num(&v)?.clamp(0.0, MAX_LIST as f64) as usize;
-                        self.charge(len * 32)?;
+                        let len = self.num(&v)?.clamp(0.0, LONGEST_LIST as f64) as usize;
+                        self.charge(len.saturating_mul(32))?;
                         self.list_mut(*i)?.resize(len, Value::Undefined);
                         return Ok(());
                     }
                     k => self.num(k)?,
                 };
-                if n < 0.0 || libm::floor(n) != n || n >= MAX_LIST as f64 {
+                if n < 0.0 || libm::floor(n) != n || n >= LONGEST_LIST as f64 {
                     let n = number(n);
                     return self.throw(&format!("a list has no place {n}"));
                 }
                 let (n, len) = (n as usize, self.list(*i).len());
                 if n >= len {
-                    self.charge((n + 1 - len) * 32)?;
+                    self.charge((n + 1 - len).saturating_mul(32))?;
                     self.list_mut(*i)?.resize(n + 1, Value::Undefined);
                 }
                 self.list_mut(*i)?[n] = v;

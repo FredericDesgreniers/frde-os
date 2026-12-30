@@ -1,5 +1,5 @@
 //! Apps as an agent sees them.
-use crate::{state::{cut, State, View, JOBS_AT_ONCE}, types::Look};
+use crate::{state::{cut, State, View}, types::Look};
 use alloc::{
     collections::BTreeMap,
     format,
@@ -51,8 +51,8 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most: usize) -> Valu
         out["error"] = e.as_str().into();
     }
     if let Some(since) = state.working(name) {
-        let (seconds, before) = (host.now().saturating_sub(since) / 1000, state.before(name).join(", "));
-        let what = if before.is_empty() { "on something that takes long".into() } else { format!("or rather waiting, because only {JOBS_AT_ONCE} apps can work on something long at once, and these do: {before}") };
+        let (seconds, others) = (host.now().saturating_sub(since) / 1000, state.has_the_memory_that_it_waits_for(name).join(", "));
+        let what = if others.is_empty() { "on something that takes long".into() } else { format!("or rather waiting for memory that these apps use: {others}") };
         out["working"] = format!("still, for {seconds} seconds, {what}. Its variables are from before that").into();
     }
     out

@@ -66,7 +66,7 @@ async function walls() {
   for (const [does, parts, why] of WRONG) {
     runs = program(parts);
     try {
-      space(runs, files).ask(what, 40);
+      space(runs, files, MOST_IN_THE_PAGE).ask(what, 40);
     } catch (e) {
       if (!why.test(String(e))) throw new Error(`a program ${does}, and was stopped because of something else: ${e}`);
       if (ask(2) !== -1 || spaces.has(2)) throw new Error(`a program ${does}, and is still there`);

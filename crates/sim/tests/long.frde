@@ -10,6 +10,7 @@ struct Held {
     all: fos_sim::Local,
     hold: Cell<bool>,
     begun: RefCell<Vec<u64>>,
+    waiting: RefCell<Vec<u64>>,
 }
 impl Space for Held {
     fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Option<String> {
@@ -28,6 +29,9 @@ impl Space for Held {
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
         self.begun.borrow_mut().retain(|j| wanted(*j));
         self.all.keep(wanted);
+    }
+    fn waiting(&self) -> Vec<u64> {
+        self.waiting.borrow().clone()
     }
 }
 
@@ -254,33 +258,53 @@ fn an_agent_isnt_kept_by_an_app_that_others_change() {
 }
 
 #[test]
-fn only_so_many_work_at_once_and_an_agent_hears_which() {
+fn any_number_work_at_once_and_an_agent_hears_who_has_the_memory() {
     let forever = |app: &str| json!({"do": "app.run", "name": app, "action": "forever"});
-    let names = ["A", "B", "C", "D", "E"];
+    let names = ["A", "B", "C", "D", "E", "F"];
     let mut t = Test::new(&names.map(|n| (n, SLOW)));
-    names[..4].iter().for_each(|n| t.user(forever(n)));
+    names[..5].iter().for_each(|n| t.user(forever(n)));
     t.steps = vec![
-        json!({"say": "", "commands": [{"do": "app.run", "name": "E", "action": "count"}]}),
-        json!({"say": "", "commands": [{"do": "view.read", "name": "E"}, {"do": "app.stop", "name": "B"}]}),
+        json!({"say": "", "commands": [{"do": "app.run", "name": "F", "action": "count"}]}),
+        json!({"say": "", "commands": [{"do": "view.read", "name": "F"}, {"do": "app.stop", "name": "B"}]}),
     ];
     t.live(2000);
     t.user(json!({"do": "prompt", "text": "go"}));
     t.live(500);
-    let beat = t.rt().beat();
-    t.live(29_500);
-    assert_eq!(t.rt().beat(), beat + 1, "the person sees that it waits");
-    let before = |t: &mut Test, app: &str| (t.rt().state().before(app).join(""), t.held.begun.borrow().len());
-    assert_eq!((before(&mut t, "D"), before(&mut t, "E")), ((String::new(), 4), ("ABCD".into(), 4)));
-    // Time while it was off doesn't count, because nothing could begin then.
-    t.restart();
-    t.live(59_000);
-    assert_eq!(t.seen.len(), 1);
-    t.live(3000);
-    assert!(t.seen[1].contains("only 4 apps can work on something long at once, and these do: A, B, C, D"), "{}", t.seen[1]);
-    assert!(t.seen[2].contains("or rather waiting, because only 4 apps"), "{}", t.seen[2]);
-    assert_eq!(before(&mut t, "E"), (String::new(), 4), "with one stopped, it has a place");
+    let last = |t: &Test| t.held.begun.borrow().last().copied();
+    let has_it = |t: &mut Test, app: &str| t.rt().state().has_the_memory_that_it_waits_for(app).join("");
+    assert_eq!(t.held.begun.borrow().len(), 6);
+    assert_eq!(has_it(&mut t, "F"), "");
+    t.held.waiting.borrow_mut().extend(last(&t));
+    assert_eq!((has_it(&mut t, "D"), has_it(&mut t, "F")), (String::new(), "ABCDE".into()));
+    t.live(62_000);
+    assert!(t.seen[1].contains("F hasn't got to that in 60 seconds, because it waits for memory that these apps use: A, B, C, D, E"), "{}", t.seen[1]);
+    assert!(t.seen[2].contains("or rather waiting for memory that these apps use: A, B, C, D, E"), "{}", t.seen[2]);
+    assert_eq!(has_it(&mut t, "F"), "ACDE", "one was stopped");
+    t.held.waiting.borrow_mut().clear();
+    assert_eq!(has_it(&mut t, "F"), "");
     t.release();
-    assert!(t.rt().state().working("E").is_none() && t.rt().state().working("A").is_some());
+    assert!(t.rt().state().working("F").is_none() && t.rt().state().working("A").is_some());
+}
+
+#[test]
+fn an_action_that_needs_too_much_memory_only_fails_itself() {
+    let code = "let state = {n: 0}
+function fill() { for (let i = 0; i < 3000000; i++) {} const l = []; for (;;) l.push('x'.repeat(1000000) + l.length) }
+let actions = {fill: {about: 'takes all there is', run: () => fill()}}
+function key(k) { if (k == 'f') fill(); state.n++ }
+function view() { return [{type: 'text', text: '' + state.n}] }";
+    let mut t = Test::new(&[("Hungry", code)]);
+    t.steps = vec![json!({"say": "", "commands": [{"do": "app.run", "name": "Hungry", "action": "fill"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(100);
+    assert!(t.rt().state().working("Hungry").is_some());
+    t.release();
+    assert!(t.seen[1].contains("this needs more memory than is free"), "{}", t.seen[1]);
+    t.user(json!({"do": "app.key", "name": "Hungry", "key": "a"}));
+    assert_eq!((t.var("Hungry", "n"), t.error("Hungry")), (json!(1), None));
+    t.user(json!({"do": "app.key", "name": "Hungry", "key": "f"}));
+    t.release();
+    assert!(t.error("Hungry").unwrap().contains("this needs more memory than is free"));
 }
 
 #[test]

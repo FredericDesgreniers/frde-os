@@ -22,9 +22,7 @@ pub type Sym = u32;
 const MAX_NESTING: u32 = 120;
 const MAX_DEPTH: u32 = 300;
 
-/// Memory that reading an app's code may take, and roughly what each word or sign takes for as
-/// long as the app is there. This is far more code than anyone writes, but the memory has to hold it.
-pub const MAX_MEMORY: usize = 64 << 20;
+/// Roughly the memory that each word or sign takes for as long as the app is there.
 pub const PER_TOKEN: usize = 250;
 
 pub type Result<T> = core::result::Result<T, (u32, String)>;
@@ -403,7 +401,7 @@ fn words(chars: &[char], i: &mut usize, line: &mut u32) -> String {
 
 fn tokens(src: &str, mut line: u32, room: &mut usize) -> Result<Vec<Token>> {
     let mut take = |bytes: usize, line: u32| {
-        *room = room.checked_sub(bytes).ok_or((line, "this is too much code for one app: keep data in files, and the rest in more apps".to_string()))?;
+        *room = room.checked_sub(bytes).ok_or((line, "this is too much code for the memory that is free: keep data in files, and the rest in more apps".to_string()))?;
         Ok::<(), (u32, String)>(())
     };
     // As characters, and once more in the tokens.
@@ -644,8 +642,8 @@ fn piece(chars: &[char], i: &mut usize, line: &mut u32) -> Result<(Rc<str>, bool
     }
 }
 
-pub fn parse(src: &str, names: &mut Names) -> Result<Vec<Stmt>> {
-    let toks = tokens(src, 1, &mut MAX_MEMORY.clone())?;
+pub fn parse(src: &str, names: &mut Names, mut room: usize) -> Result<Vec<Stmt>> {
+    let toks = tokens(src, 1, &mut room)?;
     names.size = toks.len();
     let mut p = Parser { ahead: Ahead::new(toks), names, nesting: 0, deepest: 0, functions: 0 };
     let mut out = vec![];

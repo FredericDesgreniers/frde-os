@@ -210,8 +210,6 @@ const WENT_DOWN_MOST: u32 = 3;
 pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
 /// From when on the person sees that an app is still working on something.
 pub const WORKING_MS: u64 = 1000;
-/// Apps that may work on something long at the same time. Each takes memory of its own.
-pub const JOBS_AT_ONCE: usize = 4;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -1960,14 +1958,12 @@ impl State {
         its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
     }
 
-    /// Those that this app waits for before it can begin, because no more can work on something long at once.
-    pub fn before(&self, app: &str) -> Vec<&str> {
-        let mut all: Vec<&str> = self.at_work().into_iter().map(|(_, name)| name).collect();
-        if !all.iter().skip(JOBS_AT_ONCE).any(|n| *n == app) {
+    pub fn has_the_memory_that_it_waits_for(&self, app: &str) -> Vec<&str> {
+        let wait = self.spaces.wait_for_memory();
+        if !wait.iter().any(|n| n == app) {
             return Vec::new();
         }
-        all.truncate(JOBS_AT_ONCE);
-        all
+        self.at_work().into_iter().map(|(_, name)| name).filter(|n| !wait.iter().any(|w| w == n)).collect()
     }
 
     /// As much of this as an app can read, and of the apps only that one.

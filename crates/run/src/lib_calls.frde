@@ -1,7 +1,7 @@
 //! The language's built-in functions and methods.
 use crate::save::Fields;
 use crate::heap::{Cell, Value, S};
-use crate::run::{number, Error, Machine, Res, Text, MAX_LIST, MAX_STR};
+use crate::run::{number, Error, Machine, Res, Text, LONGEST_LIST};
 use std::collections::BTreeMap;
 use fos_app::{base64, unbase64};
 use fos_json::{List as _, Object as _, Opened, Value as Json};
@@ -403,10 +403,10 @@ impl Machine<'_> {
     }
 
     fn blank(&mut self, len: f64) -> Res<Vec<Value>> {
-        if !(0.0..=MAX_LIST as f64).contains(&len) {
+        if !(0.0..=LONGEST_LIST as f64).contains(&len) {
             return self.throw("a list can't have that length");
         }
-        self.charge(len as usize * 32)?;
+        self.charge((len as usize).saturating_mul(32))?;
         Ok(vec![Value::Undefined; len as usize])
     }
 
@@ -557,9 +557,6 @@ impl Machine<'_> {
         match name {
             "push" => {
                 self.charge(args.len() * 32)?;
-                if len + args.len() > MAX_LIST {
-                    return self.stop("that list is too long");
-                }
                 self.list_mut(i)?.extend_from_slice(args);
                 return Ok(Some(Value::Num((len + args.len()) as f64)));
             }
@@ -579,9 +576,6 @@ impl Machine<'_> {
             "shift" => return Ok(Some(if len > 0 { self.list_mut(i)?.remove(0) } else { Value::Undefined })),
             "unshift" => {
                 self.charge(args.len() * 32)?;
-                if len + args.len() > MAX_LIST {
-                    return self.stop("that list is too long");
-                }
                 self.list_mut(i)?.splice(0..0, args.iter().cloned());
                 return Ok(Some(Value::Num((len + args.len()) as f64)));
             }
@@ -593,9 +587,6 @@ impl Machine<'_> {
                 };
                 let new: Vec<Value> = args.iter().skip(2).cloned().collect();
                 self.charge(new.len() * 32)?;
-                if len + new.len() > MAX_LIST {
-                    return self.stop("that list is too long");
-                }
                 let out = self.list_mut(i)?.splice(start..start + count, new).collect();
                 return self.array(out).map(Some);
             }
@@ -732,9 +723,6 @@ impl Machine<'_> {
                         Value::Array(_) => out.extend(self.items(&v)?),
                         v => out.push(v),
                     }
-                    if out.len() > MAX_LIST {
-                        return self.stop("that list is too long");
-                    }
                 }
                 self.array(out)?
             }
@@ -837,11 +825,8 @@ impl Machine<'_> {
                 return Ok(Some(out.done()));
             }
             "repeat" => {
-                let n = self.num(&arg(0))?.clamp(0.0, MAX_STR as f64 + 1.0) as usize;
-                if n * s.len() > MAX_STR {
-                    return self.stop("that text is too long");
-                }
-                self.charge(n * s.len())?;
+                let n = self.num(&arg(0))?.max(0.0) as usize;
+                self.charge(n.saturating_mul(s.len()))?;
                 s.repeat(n)
             }
             "padStart" | "padEnd" => {
@@ -874,15 +859,17 @@ impl Machine<'_> {
                 return Ok(Some(out.done()));
             }
             "split" => {
-                // One more than fits in a list says that it doesn't.
-                let most = args.get(1).map_or(Ok(usize::MAX), |v| self.num(v).map(|n| n as usize))?.min(MAX_LIST + 1);
-                let parts: Vec<&str> = match args.first() {
-                    None | Some(Value::Undefined) => [&**s].into_iter().take(most).collect(),
-                    _ if first.is_empty() => s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()]).take(most).collect(),
-                    _ => s.split(&*first).take(most).collect(),
+                let most = args.get(1).map_or(Ok(usize::MAX), |v| self.num(v).map(|n| n as usize))?;
+                let one = |m: &mut Self, part: &str| {
+                    m.work(1)?;
+                    m.hold(32)?;
+                    m.string(part)
                 };
-                self.work(parts.len())?;
-                let parts = parts.into_iter().map(|p| self.string(p)).collect::<Res<_>>()?;
+                let parts: Vec<Value> = match args.first() {
+                    None | Some(Value::Undefined) => [&**s].into_iter().take(most).map(|p| one(self, p)).collect::<Res<_>>()?,
+                    _ if first.is_empty() => s.char_indices().map(|(i, c)| &s[i..i + c.len_utf8()]).take(most).map(|p| one(self, p)).collect::<Res<_>>()?,
+                    _ => s.split(&*first).take(most).map(|p| one(self, p)).collect::<Res<_>>()?,
+                };
                 return self.array(parts).map(Some);
             }
             _ => return Ok(None),

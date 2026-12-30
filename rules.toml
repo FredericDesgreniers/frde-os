@@ -933,11 +933,27 @@ without = "{ let _ = v; 0 }"
 test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts"
 
 [[rule]]
-rule = "A text never grows larger than one may be"
+rule = "A text never grows larger than the memory that is free"
 file = "crates/run/src/run.frde"
-code = "self.0.len() + s.len() > MAX_STR"
-without = "false"
-test = "crates/run/tests/language.frde a_text_has_a_largest_size"
+code = """
+m.charge(s.len())?;
+        self.0.push_str(s);"""
+without = "self.0.push_str(s);"
+test = "crates/run/tests/language.frde a_text_is_paid_for_before_it_grows"
+
+[[rule]]
+rule = "An app stops before it has taken all memory that is free"
+file = "crates/run/src/run.frde"
+code = "left < TOO_LITTLE_TO_GO_ON"
+without = "left == 0"
+test = "crates/run/tests/language.frde an_app_takes_what_is_free_and_no_more"
+
+[[rule]]
+rule = "Asking an app for something that doesn't fit in memory doesn't stop the app"
+file = "crates/harness/src/runtime.frde"
+code = "(Fault::Long(why), Input::Run { .. }) => Fault::Refused(why),"
+without = ""
+test = "crates/sim/tests/long.frde an_action_that_needs_too_much_memory_only_fails_itself"
 
 [[rule]]
 rule = "Reading a number from a text pays for how long the text is"
@@ -1021,7 +1037,7 @@ test = "crates/run/tests/language.frde long_files_are_not_all_read"
 [[rule]]
 rule = "Text that is too large for code is never read as code"
 file = "crates/run/src/files.frde"
-code = "len * 5 + size * PER_TOKEN > MAX_MEMORY"
+code = "len * 5 + size * PER_TOKEN > host.left(0)"
 without = "false"
 test = "crates/run/tests/language.frde long_files_are_not_all_read"
 

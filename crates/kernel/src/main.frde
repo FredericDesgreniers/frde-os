@@ -140,8 +140,8 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, bool, Option<alloc::string
 extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
-    // The rest is for the system, whatever apps do.
-    let rooms = Rc::new(Rooms::new(boot.heap.len as usize / 2));
+    let for_the_system = fos_harness::MOST_TO_READ_WHAT_IS_SAID.min(boot.heap.len as usize / 2);
+    let rooms = Rc::new(Rooms::new(for_the_system));
     let (mut rt, durable, notice) = open(clock(), &Spaces::new(rooms.clone()));
     rt.check_with(fos_harness::Checks { hash: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     let mut network = Network::start();

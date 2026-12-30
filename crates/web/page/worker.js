@@ -158,12 +158,13 @@ const page = {
 const SPACES = 24;
 /** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
 const HELD = 1 << 30;
+const MOST_IN_THE_PAGE = 2 ** 28, MOST_ON_THE_SIDE = 2 ** 31;
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
  * @param {{ code: WebAssembly.Module, said: number, name: number }} runs The most that it may say, and that the name of a file can have, are from `crates/app`.
  * @param {{ now: number, read(path: string): Uint8Array | undefined, files(): Uint8Array }} host
  */
-function space(runs, host) {
+function space(runs, host, most) {
   let own, found, until = 0;
   const wrong = (what) => { throw new RangeError(what); };
   const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
@@ -174,6 +175,7 @@ function space(runs, host) {
     take: (at) => bytes(at, found.length).set(found),
     now: () => host.now,
     more: () => (performance.now() < until ? 1 : 0),
+    left: () => Math.max(0, most - own.memory.buffer.byteLength),
     make(at, n) {
       const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
       const place = own.table.grow(1);
@@ -217,7 +219,7 @@ const running = {
   ask(who, at, n, patience) {
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
-      const one = spaces.get(who) ?? space(runs, files);
+      const one = spaces.get(who) ?? space(runs, files, MOST_IN_THE_PAGE);
       spaces.delete(who);
       spaces.set(who, one);
       said = one.ask(what, patience);
@@ -278,7 +280,7 @@ function work({ all, now, files, names }) {
       listed = true;
       return encode(names);
     },
-  });
+  }, MOST_ON_THE_SIDE);
   let last;
   for (const what of all) last = one.ask(encode(what), Infinity);
   return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };

@@ -23,6 +23,7 @@ struct State {
     free: [*mut u8; CLASSES],
     /// By address, and never two that touch.
     spans: *mut Span,
+    in_spans: usize,
 }
 
 /// There is one core, and interrupt handlers never allocate, so no lock is needed.
@@ -30,7 +31,7 @@ pub struct Heap(Racy<State>);
 
 impl Heap {
     pub const fn new() -> Heap {
-        Heap(Racy::new(State { free: [ptr::null_mut(); CLASSES], spans: ptr::null_mut() }))
+        Heap(Racy::new(State { free: [ptr::null_mut(); CLASSES], spans: ptr::null_mut(), in_spans: 0 }))
     }
 
     /// # Safety
@@ -41,6 +42,11 @@ impl Heap {
         if len > 0 {
             (*self.0.get()).give(from as *mut u8, len);
         }
+    }
+
+    pub fn left(&self) -> usize {
+        // SAFETY: there is one core, and interrupt handlers never come here.
+        unsafe { (*self.0.get()).in_spans }
     }
 }
 
@@ -63,6 +69,7 @@ impl State {
                     rest.write(Span { len: has - len, next });
                     rest
                 };
+                self.in_spans = self.in_spans.wrapping_sub(len);
                 return span.cast();
             }
             link = &mut (*span).next;
@@ -73,6 +80,7 @@ impl State {
     /// This range is free again. It joins those that it touches. Both are memory that is there, so
     /// their lengths together are never too much.
     unsafe fn give(&mut self, p: *mut u8, len: usize) {
+        self.in_spans = self.in_spans.wrapping_add(len);
         let span = p.cast::<Span>();
         let (mut before, mut next) = (ptr::null_mut::<Span>(), self.spans);
         while !next.is_null() && next < span {

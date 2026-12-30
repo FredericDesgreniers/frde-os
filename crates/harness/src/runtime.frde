@@ -7,7 +7,7 @@ use crate::{
     system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
-        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, JOBS_AT_ONCE, WENT_DOWN, WORKING_MS,
+        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WENT_DOWN, WORKING_MS,
     },
     quoted::Quoted,
     tools::{self, Frozen},
@@ -2255,7 +2255,7 @@ impl<D: BlockDevice> Runtime<D> {
         let Some(EffectKind::App { name, input, .. }) = self.state.effects.get(&id).map(|e| &e.kind) else { return };
         let Some(v) = self.state.views.get(name) else { return };
         let host = Rc::new(Frozen { state: self.state.frozen(name), quoted: Quoted::default(), named: Quoted::default(), steps: Cell::new(0) });
-        let number = self.state.spaces.begin(&v.code, v.born, &v.vars, input, host.clone());
+        let number = self.state.spaces.begin(name, &v.code, v.born, &v.vars, input, host.clone());
         self.jobs.insert(id, Job { number, saw: host });
     }
 
@@ -2284,11 +2284,11 @@ impl<D: BlockDevice> Runtime<D> {
             self.emit(&Actor::System, Body::EffectLeft { id });
             if self.state.turns.contains_key(&turn) {
                 let seconds = LEFT_MS / 1000;
-                let before = self.state.before(name).join(", ");
+                let others = self.state.has_the_memory_that_it_waits_for(name).join(", ");
                 let why = match e.state {
+                    _ if !others.is_empty() => format!("{name} hasn't got to that in {seconds} seconds, because it waits for memory that these apps use: {others}"),
                     EffectState::Running { .. } => format!("{name} has been working on that for {seconds} seconds"),
-                    _ if before.is_empty() => format!("{name} hasn't begun with that in {seconds} seconds, because it's still working on what came before"),
-                    _ => format!("{name} hasn't begun with that in {seconds} seconds, because only {JOBS_AT_ONCE} apps can work on something long at once, and these do: {before}"),
+                    _ => format!("{name} hasn't begun with that in {seconds} seconds, because it's still working on what came before"),
                 };
                 let what = format!("{why}. So go on without it. It may be an endless loop, or just much work. view.read shows whether an app is still working, and app.stop stops it.");
                 self.remark(&e.by, turn, what);
@@ -2306,7 +2306,11 @@ impl<D: BlockDevice> Runtime<D> {
             return self.again(id, "it changed meanwhile");
         }
         // Nobody waits for this one, so it only takes that long if it can't go on.
-        let ran = ran.map_err(|e| if let Fault::Long(why) = e { Fault::Broke(why) } else { e });
+        let ran = ran.map_err(|e| match (e, &input) {
+            (Fault::Long(why), Input::Run { .. }) => Fault::Refused(why),
+            (Fault::Long(why), _) => Fault::Broke(why),
+            (e, _) => e,
+        });
         self.led_by(effect.cause, |rt| rt.answer(&effect, |rt| {
             let asked_on = effect.turn.and_then(|t| rt.state.turns.get(&t)).map(|t| rt.state.place(t.screen));
             rt.screen = asked_on.unwrap_or_else(|| rt.home_of(&name));
@@ -2383,7 +2387,7 @@ impl<D: BlockDevice> Runtime<D> {
         let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. }) && !matches!(e.kind, EffectKind::App { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         let mut news = Vec::new();
-        let first = self.state.at_work().into_iter().take(JOBS_AT_ONCE).map(|(id, _)| id);
+        let first = self.state.at_work().into_iter().map(|(id, _)| id);
         ready.extend(first.filter(|id| matches!(self.state.effects[id].state, EffectState::Waiting { .. })));
         for (id, e) in &self.state.effects {
             if matches!(e.kind, EffectKind::App { .. }) {

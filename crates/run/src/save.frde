@@ -16,6 +16,7 @@ const MAX_DEPTH: u32 = 60;
 const MAX_SAVED: usize = 48 << 20;
 /// And as text, in which some letters are written as six.
 const MAX_TEXT: usize = 32 << 20;
+pub const TOO_MUCH_TO_KEEP: &str = "this keeps too much in its variables: put what is large in files";
 
 /// An object as JSON. Even one with a single value takes hundreds of bytes, far more
 /// than its text, so there is no other way to make one from what an app has.
@@ -106,7 +107,7 @@ impl Machine<'_> {
         let length = fos_app::length(&out, MAX_TEXT);
         self.work(length.unwrap_or(MAX_TEXT) / 64)?;
         if length.is_none() {
-            return self.stop("this keeps too much in its variables: put what is large in files");
+            return self.stop(TOO_MUCH_TO_KEEP);
         }
         Ok(out)
     }

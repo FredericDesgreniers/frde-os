@@ -185,10 +185,40 @@ fn mistakes_are_explained_with_their_line() {
     fails("const a = {}; a.a = a; out = a", "contains itself");
 }
 
-/// However it gets longer. Whether that also ends soon is in `nothing_runs_away`.
 #[test]
-fn a_text_has_a_largest_size() {
-    fails("let s = 'x'; for (let i = 0; i < 25; i++) s += s; out = s.length", "too long");
+fn a_text_is_paid_for_before_it_grows() {
+    fails("const s = 'x'.repeat(1000000), l = Array(10000).fill(s); out = `${l}`.length", "more memory than is free");
+}
+
+struct WithMemory(usize, Cell<bool>);
+impl Host for WithMemory {
+    fn now(&self) -> u64 { 0 }
+    fn read(&self, _: &str) -> Option<String> { None }
+    fn files(&self) -> Vec<String> { vec![] }
+    fn spent(&self, _: u64) {}
+    fn more(&self, _: u64) -> bool { true }
+    fn left(&self, held: usize) -> usize { (self.0 << 20).saturating_sub(held) }
+    fn has_too_little(&self) { self.1.set(true) }
+}
+
+#[test]
+fn an_app_takes_what_is_free_and_no_more() {
+    let texts = |free: usize, mb: usize| {
+        let host = WithMemory(free, Cell::new(false));
+        let ran = fos_run::script(&format!("const l = []; for (let i = 0; i < {mb}; i++) l.push('x'.repeat(1048575) + i % 10); print(l.length)"), &host);
+        assert_eq!(ran.error.as_ref().is_some_and(|e| e.contains("more memory than is free")), host.1.get());
+        ran.error.is_none()
+    };
+    assert!(texts(400, 150) && !texts(400, 380));
+    assert!(texts(128, 80) && !texts(128, 110));
+    let garbage = "for (let i = 0; i < 500; i++) 'x'.repeat(1048575) + i % 10";
+    assert_eq!(fos_run::script(garbage, &WithMemory(128, Cell::new(false))).error, None);
+    let code = format!("function f() {{ return\n{} }} function view() {{ return ['x'] }}", ";".repeat(1_000_000));
+    let opens = |free: usize| fos_run::Program::new(&code, 0, &WithMemory(free, Cell::new(false))).is_ok();
+    assert!(opens(400) && !opens(200));
+    let long = "const l = Array(300000).fill(1); l.push(2); print(l.length + 'ab'.repeat(5000000).split('a').length)";
+    let ran = fos_run::script(long, &WithMemory(1000, Cell::new(false)));
+    assert_eq!((ran.error, ran.printed.trim()), (None, "5300002"));
 }
 
 /// Also those that don't look at it. Whether it's enough for each is in `nothing_runs_away`.
@@ -214,12 +244,13 @@ fn nothing_runs_away() {
         fails("for (;;) try { while (true) {} } catch (e) {}", "too long");
         fails("const f = () => f(); f()", "too deeply");
         fails("const f = x => [x].map(y => f([...[y]].concat([(() => ({a: f(y)}))()]))); f(1)", "too deeply");
-        fails("let s = 'x'; for (;;) s += s", "too long");
+        fails("let s = 'x'; for (;;) s += s", "more memory than is free");
         fails("let a = [1]; for (;;) a = a.concat(a)", "");
         fails("const a = []; for (;;) a.push([1, 2, 3])", "");
-        fails("out = 'x'.repeat(1e9)", "too long");
-        fails("Array(1e9)", "length");
-        fails("const a = []; a[1e9] = 1", "no place");
+        fails("out = 'x'.repeat(1e9)", "more memory than is free");
+        fails("Array(1e10)", "length");
+        fails("Array(1e9)", "more memory than is free");
+        fails("const a = []; a[1e10] = 1", "no place");
         fails("[3, 2, 1].sort(() => { for (;;) {} })", "too long");
         fails("for (;;) os({do: 'theme.set', name: 'dark'})", "too many commands");
         fails(&format!("out = {}1{}", "(".repeat(5000), ")".repeat(5000)), "nested too deeply");
@@ -487,8 +518,8 @@ fn only_so_much_comes_out() {
     // Nor does an error say all of what is wrong.
     let (app, _) = App::start("function view() { return [{type: 'x'.repeat(1000000)}] }", &Value::Null, &Nothing).unwrap();
     assert!(app.view(&Nothing).unwrap_err().len() < 1000);
-    limited("function key() { state.l = Array(60).fill(odd) }", key(), "too much memory");
-    limited("state.l = Array(60).fill(odd)", None, "too much memory");
+    limited("function key() { state.l = Array(60).fill(odd) }", key(), "keeps too much in its variables");
+    limited("state.l = Array(60).fill(odd)", None, "keeps too much in its variables");
     limited("const f = () => 1, actions = {}; for (let i = 0; i < 2000; i++) actions['a' + i] = {about: k, run: f}", None, "take more than 64 KiB");
     limited("const actions = {}, n = k.slice(0, 10000); for (let i = 0; i < 40; i++) actions[n + i] = {about: '', run() {}}", None, "take more than 64 KiB");
 }
@@ -924,7 +955,7 @@ fn nothing_fills_the_memory() {
         fn more(&self, _: u64) -> bool { true }
     }
     let host = Patient(Outside(format!("[{}0]", "{\"a\":0},".repeat((8 << 20) / 8 - 1))));
-    let most = used(|| assert!(App::start("function make() { JSON.parse(read('x')); return 1 } let a = make(); function view() { return [] }", &Value::Null, &host).is_err_and(|e| e.contains("too much memory"))));
+    let most = used(|| assert!(App::start("function make() { JSON.parse(read('x')); return 1 } let a = make(); function view() { return [] }", &Value::Null, &host).is_err_and(|e| e.contains("more memory than is free"))));
     assert!(most < 230, "{most} MB");
     let nested = format!("let a = {}1{}; function view() {{ return [] }}", "`${".repeat(100), "}`".repeat(100));
     for code in [of(";"), of("a,"), of("a=1;"), of("`${1}`;"), of("a.b;")] {
@@ -937,7 +968,7 @@ fn nothing_fills_the_memory() {
     assert!(at_once < 230, "{at_once}");
     // What is kept of an app takes more than its text, most of all what is there many times.
     let same = "let o = {}, l = [1, 2, 3, 4, 5].map(() => Array(40000).fill(o)); function view() { return [] }";
-    let most = used(|| assert!(App::start(same, &Value::Null, &Nothing).is_err_and(|e| e.contains("too much memory"))));
+    let most = used(|| assert!(App::start(same, &Value::Null, &Nothing).is_err_and(|e| e.contains("keeps too much in its variables"))));
     assert!(most < 160, "{most} MB");
     // A long article is no problem, nor is a long list, and it's what it was.
     let rows: Vec<Value> = (0..5_000).map(|n| json!({"n": n, "name": format!("row \"{n}\""), "of": [n, -1.5, null, true]})).collect();

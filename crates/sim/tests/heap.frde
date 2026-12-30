@@ -29,6 +29,22 @@ fn machine() -> (heap::Heap, Vec<u8>) {
     (heap, memory)
 }
 
+#[test]
+fn it_says_how_much_is_left() {
+    let (heap, _memory) = machine();
+    let all_of_it = heap.left();
+    assert!(all_of_it >= MEMORY);
+    let l = Layout::from_size_align(3 << 20, 4096).unwrap();
+    // SAFETY: the size isn't zero, and it's given back as it was taken.
+    unsafe {
+        let all: Vec<*mut u8> = (0..5).map(|_| heap.alloc(l)).collect();
+        assert!(all.iter().all(|p| !p.is_null()) && heap.alloc(l).is_null());
+        assert_eq!(heap.left(), all_of_it - 5 * l.size());
+        all.into_iter().for_each(|p| heap.dealloc(p, l));
+    }
+    assert_eq!(heap.left(), all_of_it);
+}
+
 /// Blocks of all sizes come and go, and nobody ever writes into what someone else has.
 #[test]
 fn blocks_never_overlap() {

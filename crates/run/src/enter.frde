@@ -235,9 +235,8 @@ pub extern "C" fn array(m: M, to: P, from: P, count: i64) -> i64 {
 fn add(m: &mut Machine, list: P, more: &[Value]) -> Res<()> {
     let Value::Array(i) = at(list) else { unreachable!() };
     m.charge(more.len() * 32)?;
-    let all = m.list_mut(i)?;
-    all.extend_from_slice(more);
-    if all.len() > crate::run::MAX_LIST { m.stop("that list is too long") } else { Ok(()) }
+    m.list_mut(i)?.extend_from_slice(more);
+    Ok(())
 }
 pub extern "C" fn push(m: M, list: P, from: P, count: i64) -> i64 {
     tried(m, |m| add(m, list, some_at(from, count)))

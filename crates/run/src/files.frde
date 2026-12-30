@@ -1,6 +1,6 @@
 //! Code in more than one file. Before it runs, what a file imports is put in
 //! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names, MAX_MEMORY, PER_TOKEN}, Host, MAX_WHY};
+use crate::{parse::{parse, Import, Names, PER_TOKEN}, Host, MAX_WHY};
 use fos_app::start;
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
@@ -24,7 +24,7 @@ pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String>
 }
 
 fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
-    fits(code.len(), 0)?;
+    fits(code.len(), 0, host)?;
     // It has been put together before, and may have been changed since.
     if code.starts_with(MARK) {
         return again(code, host);
@@ -39,7 +39,7 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
     }
     let mut names = Names::default();
     host.spent(PARSING * b.out.len() as u64);
-    let whole = parse(&b.out, &mut names);
+    let whole = parse(&b.out, &mut names, host.left(0));
     // Each file was fine by itself, so only this can go wrong between them.
     if whole.is_err() || names.declares.len() != b.done.values().map(|(count, _)| count).sum::<usize>() {
         return Err("a /* comment is missing its */ in one of the files".into());
@@ -49,9 +49,10 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
 
 /// Reading code takes hundreds of times the memory of its text, so nothing may be read before this.
 /// `size` is how many words and signs there are, as far as that's known.
-pub fn fits(len: usize, size: usize) -> Result<(), String> {
-    if len * 5 + size * PER_TOKEN > MAX_MEMORY {
-        return Err("this is too much code for one app, with everything it imports: keep data in files, and the rest in more apps".into());
+pub fn fits(len: usize, size: usize, host: &dyn Host) -> Result<(), String> {
+    if len * 5 + size * PER_TOKEN > host.left(0) {
+        host.has_too_little();
+        return Err("this is too much code for the memory that is free, with everything it imports: keep data in files, and the rest in more apps".into());
     }
     Ok(())
 }
@@ -71,7 +72,7 @@ fn again(code: &str, host: &dyn Host) -> Result<String, String> {
         resolve(importer, &i.from).is_ok_and(|p| there.contains(&*p) || there.contains(&*format!("{p}.js")))
     };
     let mut names = Names::default();
-    parse(code, &mut names).map_err(|(line, why)| format!("{}: {why}", place(&marks, line)))?;
+    parse(code, &mut names, host.left(0)).map_err(|(line, why)| format!("{}: {why}", place(&marks, line)))?;
     match names.imports.iter().find(|i| !known(i)) {
         Some(i) => Err(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line))),
         None => Ok(code.into()),
@@ -102,16 +103,16 @@ impl Bundle<'_> {
         };
         // Before it's read and what it imports is too, because all of that is held at once.
         self.size.0 += MARK.len() + called.len() + code.len() + 2;
-        fits(self.size.0, self.size.1)?;
+        fits(self.size.0, self.size.1, self.host)?;
         let mut names = Names::default();
         self.host.spent(PARSING * code.len() as u64);
-        parse(code, &mut names).map_err(|(line, why)| match loose {
+        parse(code, &mut names, self.host.left(0)).map_err(|(line, why)| match loose {
             true => format!("line {line}: {why}"),
             false => format!("{path} line {line}: {why}"),
         })?;
         // Every name in it is held until all are read.
         self.size.1 += names.size;
-        fits(self.size.0, self.size.1)?;
+        fits(self.size.0, self.size.1, self.host)?;
         for (name, _) in &names.declares {
             if let Some(other) = self.taken.insert(name.clone(), called.clone()).filter(|o| o != called) {
                 return Err(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one"));

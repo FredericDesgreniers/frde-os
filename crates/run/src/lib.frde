@@ -13,6 +13,8 @@
 //! Instead: both go in `harness`; what the others see of an app is in `app`, and components go in `ui`.
 //! Distrusts: the code of every app, and the values it's given.
 mod compile;
+#[cfg(any(feature = "alone", target_arch = "wasm32"))]
+mod counted;
 mod enter;
 mod files;
 mod heap;
@@ -60,6 +62,8 @@ const PER_STEP: u64 = 8;
 /// Steps after which an app that is tried out before it's saved has shown enough.
 const TRIAL_STEPS: u64 = 10_000_000;
 
+const LEFT_BY_WHO_DOESNT_SAY: usize = 96 << 20;
+
 /// What the language gets from whoever runs it.
 pub trait Host {
     fn now(&self) -> u64;
@@ -71,6 +75,10 @@ pub trait Host {
     fn more(&self, steps: u64) -> bool {
         steps < 1_000_000
     }
+    fn left(&self, held: usize) -> usize {
+        LEFT_BY_WHO_DOESNT_SAY.saturating_sub(held)
+    }
+    fn has_too_little(&self) {}
 }
 
 /// An app's code, ready to run on any state of it.
@@ -111,13 +119,19 @@ impl Host for AtBirth<'_> {
     fn more(&self, steps: u64) -> bool {
         self.0.more(steps)
     }
+    fn left(&self, held: usize) -> usize {
+        self.0.left(held)
+    }
+    fn has_too_little(&self) {
+        self.0.has_too_little();
+    }
 }
 
 impl Program {
     pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
         host.spent(files::PARSING * code.len() as u64);
         let code_len = code.len();
-        let (code, tree) = read(code)?;
+        let (code, tree) = read(code, host)?;
         let code = Rc::new(code);
         let start = STATEMENT * code.source.parts as u64;
         let room = tree + code.size() + code_len;
@@ -280,11 +294,11 @@ impl Program {
 /// Bytes that a word or sign in the code may take once it's read.
 const TREE: usize = 200;
 /// Reads code, which may be made of several files, and makes it ready to run. Also says about how much memory that takes.
-fn read(code: &str) -> Result<(Code, usize), String> {
-    files::fits(code.len(), 0)?;
+fn read(code: &str, host: &dyn Host) -> Result<(Code, usize), String> {
+    files::fits(code.len(), 0, host)?;
     let mut names = parse::Names::default();
     names.files = files::marks(code);
-    let tree = parse::parse(code, &mut names).map_err(|(line, why)| at(&names.files, line, &why))?;
+    let tree = parse::parse(code, &mut names, host.left(0)).map_err(|(line, why)| at(&names.files, line, &why))?;
     let (files, room) = (core::mem::take(&mut names.files), names.size * TREE);
     Ok((Code::new(compile::Source::new(tree, names), files), room))
 }
@@ -292,7 +306,7 @@ fn read(code: &str) -> Result<(Code, usize), String> {
 /// Run code from the top, once.
 pub fn script(code: &str, host: &dyn Host) -> Ran {
     host.spent(files::PARSING * code.len() as u64);
-    let (code, _) = match read(code) {
+    let (code, _) = match read(code, host) {
         Ok(it) => it,
         Err(e) => return Ran { error: Some(e), ..Default::default() },
     };
@@ -488,6 +502,7 @@ fn explain(m: &mut Machine, e: Error) -> Fault {
     Fault::Broke(match e {
         Error::Stop(why, line) => at(&m.code.files, line, &why),
         Error::Long(line) => return Fault::Long(at(&m.code.files, line, "this took too long: do less work at once, or check for an endless loop")),
+        Error::Full(line) => return Fault::Long(at(&m.code.files, line, "this needs more memory than is free: hold less of it at once")),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
@@ -624,6 +639,12 @@ impl Host for Counting<'_> {
     }
     fn more(&self, steps: u64) -> bool {
         self.host.more(steps)
+    }
+    fn left(&self, held: usize) -> usize {
+        self.host.left(held)
+    }
+    fn has_too_little(&self) {
+        self.host.has_too_little();
     }
 }
 

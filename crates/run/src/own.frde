@@ -13,6 +13,8 @@ const FILES: usize = 1003;
 const NOW: usize = 1004;
 /// 1 if whoever waits for this has the time for more.
 const MORE: usize = 1005;
+const LEFT: usize = 1006;
+const TOO_LITTLE: usize = 1007;
 
 fn call(what: usize, about: &[u8]) -> isize {
     // SAFETY: the system only reads the bytes during the call.
@@ -40,6 +42,12 @@ impl Host for Border {
     fn spent(&self, _: u64) {}
     fn more(&self, _: u64) -> bool {
         call(MORE, &[]) == 1
+    }
+    fn left(&self, _: usize) -> usize {
+        crate::counted::left(call(LEFT, &[]) as usize)
+    }
+    fn has_too_little(&self) {
+        call(TOO_LITTLE, &[]);
     }
 }
 

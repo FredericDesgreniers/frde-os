@@ -64,8 +64,8 @@ impl Shown {
             return tree;
         }
         let stop = crate::pages::button("Stop", json!({"do": "app.stop", "name": self.name}));
-        let before = live.0.before(&self.name).join(", ");
-        let says = if before.is_empty() { "Still working on it.".into() } else { format!("Waiting for other apps that take long: {before}.") };
+        let others = live.0.has_the_memory_that_it_waits_for(&self.name).join(", ");
+        let says = if others.is_empty() { "Still working on it.".into() } else { format!("Waiting for memory that other apps use: {others}.") };
         let row = Node::Row { children: vec![crate::pages::small(&says, Tone::Muted), stop] };
         Node::Column { children: vec![row, tree] }
     }

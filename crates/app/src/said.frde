@@ -8,6 +8,7 @@ use fos_ui::Node;
 pub const MAX_SAID: usize = 64 << 20;
 /// Memory that reading it may take.
 const MAX_READ: usize = 128 << 20;
+pub const MOST_TO_READ_WHAT_IS_SAID: usize = MAX_SAID + MAX_READ;
 /// Bytes that say what went wrong.
 const MAX_WHY: usize = 1100;
 /// Milliseconds between ticks.

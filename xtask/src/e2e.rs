@@ -900,6 +900,7 @@ fn nothing_leaves_its_space(m: &mut Machine) {
     m.start();
     m.expect("SPACES held");
     m.expect("SPACES work");
+    m.expect("SPACES share the memory");
     m.expect("READY");
 }
 

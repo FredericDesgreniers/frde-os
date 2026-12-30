@@ -40,7 +40,7 @@ use fos_ui::Node;
 pub use base64::{base64, unbase64};
 pub use keep::{apply, diff, fits, Change};
 pub use size::{length, size, start, Start, VALUE};
-pub use said::MAX_SAID;
+pub use said::{MAX_SAID, MOST_TO_READ_WHAT_IS_SAID};
 pub use space::{bundle, names, script, try_out, App, Program, Ran, Space, Spaces, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
 
 /// The action of a button that calls a function of its app.
