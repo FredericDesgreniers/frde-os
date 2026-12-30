@@ -2253,7 +2253,7 @@ test = "crates/sim/tests/asking.frde hostile_questions_end_soon"
 [[rule]]
 rule = "What is being erased is gone from the events that a script gets"
 file = "crates/harness/src/past.frde"
-code = "erasing.redact(n, &mut ev)"
+code = "erasing.redact(n, &mut redacted)"
 without = "false"
 test = "crates/sim/tests/asking.frde what_was_erased_can_not_be_asked_for"
 
