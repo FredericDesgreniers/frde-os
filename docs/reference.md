@@ -149,6 +149,8 @@ publishes `main`, and needs the right to push to the website.
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - The page and `worker.js` have no automatic test. `./os check` only finds names in them that
   don't exist, with TypeScript through `bunx`. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+  The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`), but not the programs in `worker.js` that run
+  on a real one. Whoever changes those has to compare them with the pixels in a browser.
 
 ## Test it
 
@@ -406,8 +408,13 @@ The page fills the screen, and the agent is a layer on top of it.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
 
-Everything is drawn by the processor. While only the agent moves, only its part
-of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
+On our own kernel, everything is drawn by the processor. In a browser with WebGL 2, the graphics processor does it:
+the machine sends it a list of what to colour in (`crates/ui/src/gpu.frde`), and `worker.js` carries that out. Colours may
+differ a little, at most 6 of 255 in the tests. The ground of a map is still drawn by the processor, so moving one costs nearly as much as before.
+A browser that has no WebGL 2, or only a slow one, gets pixels as our kernel does. When the graphics processor loses what
+it had, all of it is drawn again, and if it isn't back in 5 seconds, the page starts the machine again without it.
+
+While only the agent moves, only its part of the screen is drawn again. A display with more pixels gets a sharper picture: up to three
 times in a browser, where a computer that can't keep up gets fewer while things move, and twice on our own
 kernel from 1600 lines on, if the firmware starts the screen that way. Everything is laid out in the same pixels, so sizes don't change.
 

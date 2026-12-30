@@ -96,6 +96,9 @@ function stop(why, canStart) {
   on.hidden = over.hidden = !canStart;
 }
 
+/** Whether the graphics processor turned out to be of no use here, so the worker shouldn't try it again. */
+let plain = false;
+
 async function start() {
   isOff = false;
   // A canvas can only be handed to one worker, so each start gets a new one.
@@ -140,13 +143,17 @@ async function start() {
       isOff = true;
     }
     else if (data.power) again("Restarting…");
+    else if (data.plain) {
+      plain = true;
+      again("Starting…");
+    }
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
   // It has things to do before the program is here.
   // A page that is loaded again goes on with the screen it had.
   const link = LINKED && new URL(`link?v=${BUILD}`, location.href).href.replace(/^http/, "ws");
-  worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
+  worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, plain, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled;
   try {
     compiled = await code;

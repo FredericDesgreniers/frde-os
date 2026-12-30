@@ -2,7 +2,7 @@
 //! along, only the strip that comes into sight is drawn, and no more is kept of it than
 //! fits on the screen, however large a view makes its map. Names go on top of what is put
 //! on the map, and each looks for a place where it covers no other.
-use crate::{canvas::Canvas, draw::turn, ink::{Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
+use crate::{canvas::{Canvas, Mask}, draw::turn, gpu::{kind, Gpu, Texture}, ink::{Ink, FINE, MOST_WORK}, theme::MapLook, Font, Fonts, Rect, Style};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_map::{Area, Atlas, Mark, Spot, Tile, TileId, View, Way, SIDE};
 
@@ -136,6 +136,10 @@ impl Maps {
             return;
         }
         sheet.follow(view, part, scale, &mut self.atlas, look, PICTURE_WORK / self.pictured.len() as u32);
+        if let Some((gpu, on)) = c.gpu {
+            let shape = Rect { x: at.x + part.x, y: at.y + part.y, ..part };
+            return gpu.quad(on, sheet.loaded(gpu), shape.intersect(&c.clip), shape, [kind::PICTURE, 0, 256, 1, 0, 0, 0, 0]);
+        }
         for y in 0..sheet.h {
             c.copy(at.x + part.x, at.y + part.y + y, &sheet.px[(y * sheet.w) as usize..][..sheet.w as usize]);
         }
@@ -160,7 +164,7 @@ impl Maps {
             }
             let sprite = self.sprites.entry((n.text.clone(), n.style, n_scale, n.slant)).or_insert_with(|| {
                 let new = Sprite::new(&n.text, n.style, n.slant, n_scale, fonts);
-                self.sprite_room += new.ink.len() + new.halo.len();
+                self.sprite_room += new.ink.coverage.len() + new.halo.coverage.len();
                 new
             });
             let at = r.times(n_scale);
@@ -169,8 +173,8 @@ impl Maps {
                 let r = Rect::new(r.x + n.on.0 - 3, r.y + n.on.1 - 3, 6, 6);
                 c.panel(r, 3, look.halo, look.names[0]);
             }
-            c.stamp(&sprite.halo, place, look.halo);
-            c.stamp(&sprite.ink, place, look.names[n.color]);
+            c.print(&sprite.halo, place, look.halo);
+            c.print(&sprite.ink, place, look.names[n.color]);
         }
         if let Some(sheet) = self.sheets.get_mut(name) {
             (sheet.names, sheet.named) = (names, key);
@@ -349,8 +353,8 @@ struct Name {
 struct Sprite {
     w: i32,
     h: i32,
-    ink: Box<[u8]>,
-    halo: Box<[u8]>,
+    ink: Mask,
+    halo: Mask,
 }
 
 impl Sprite {
@@ -381,7 +385,7 @@ impl Sprite {
                 }
             }
         }
-        Sprite { w, h, ink: ink.into(), halo: halo.into() }
+        Sprite { w, h, ink: Mask::new(ink), halo: Mask::new(halo) }
     }
 }
 
@@ -434,9 +438,37 @@ struct Sheet {
     from: Vec<((TileId, i32), Option<TileId>)>,
     names: Vec<Name>,
     named: Option<(View, u64, i32)>,
+    /// The same on a graphics processor, how far all of it moved since then, and which parts are new.
+    texture: Option<Texture>,
+    moved: (i32, i32),
+    fresh: Vec<Rect>,
 }
 
 impl Sheet {
+    /// Bring the one on the graphics processor up to date. Returns its number.
+    fn loaded(&mut self, gpu: &Gpu) -> i32 {
+        let all = Rect::new(0, 0, self.w, self.h);
+        let (moved, fresh) = (core::mem::take(&mut self.moved), core::mem::take(&mut self.fresh));
+        let old = self.texture.take().filter(|t| (t.w, t.h) == (self.w, self.h)).and_then(|t| Some((t.id()?, t)));
+        // Another one starts as only new.
+        let fresh = if old.is_some() { fresh } else { vec![all] };
+        let texture = match old {
+            Some((id, _)) if moved != (0, 0) => {
+                // Only what came into sight has to go there. The rest just moves.
+                let new = gpu.blank(self.w, self.h);
+                let there = Rect { x: -moved.0, y: -moved.1, ..all };
+                gpu.quad(new.id().unwrap_or(0), id, there.intersect(&all), there, [kind::COPY, 0, 256, 0, 0, 0, there.x, there.y]);
+                new
+            }
+            Some((_, t)) => t,
+            None => gpu.blank(self.w, self.h),
+        };
+        fresh.iter().for_each(|r| texture.load(*r, &self.px));
+        let id = texture.id().unwrap_or(0);
+        self.texture = Some(texture);
+        id
+    }
+
     /// Show this now, with as little work as possible.
     fn follow(&mut self, view: &View, part: Rect, scale: i32, atlas: &mut Atlas, look: &MapLook, mut work: u32) {
         let world = view.world() * scale as f64;
@@ -455,9 +487,14 @@ impl Sheet {
                 self.px = vec![look.land; long].into();
             }
             stale.push(all);
+            self.moved = (0, 0);
+            self.fresh.clear();
         } else {
             let (dx, dy) = ((at.0 - self.at.0) as i32, (at.1 - self.at.1) as i32);
             self.pull(dx, dy);
+            // What is new and wasn't on the graphics processor yet moves too.
+            self.fresh.iter_mut().for_each(|r| *r = Rect { x: r.x - dx, y: r.y - dy, ..*r }.intersect(&all));
+            self.moved = (self.moved.0 + dx, self.moved.1 + dy);
             let across = if dx > 0 { Rect::new(w - dx, 0, dx, h) } else { Rect::new(0, 0, -dx, h) };
             let down = if dy > 0 { Rect::new(0, h - dy, w, dy) } else { Rect::new(0, 0, w, -dy) };
             stale.extend([across, down]);
@@ -473,6 +510,8 @@ impl Sheet {
         self.from = from;
         for r in stale.into_iter().filter(|r| !r.is_empty()) {
             self.render(r, view.depth(), scale, atlas, look, &mut work);
+            // Without one, nobody asks for these.
+            if self.fresh.len() < 64 { self.fresh.push(r) } else { self.fresh = vec![all] }
         }
     }
 
@@ -540,7 +579,7 @@ impl Sheet {
     }
 
     /// The picture as it was, closer or farther away than when it was made.
-    fn grown(&self, view: &View, c: &mut Canvas, r: Rect, look: &MapLook) {
+    fn grown(&mut self, view: &View, c: &mut Canvas, r: Rect, look: &MapLook) {
         let scale = c.scale();
         let r = r.times(scale);
         let world = view.world() * scale as f64;
@@ -550,6 +589,11 @@ impl Sheet {
         let left = fixed(((view.x * world - r.w as f64 / 2.0) * part) - self.at.0 as f64);
         let top = fixed(((view.y * world - r.h as f64 / 2.0) * part) - self.at.1 as f64);
         let step = fixed(part);
+        if let Some((gpu, on)) = c.gpu {
+            // Farther away than this, there is only land.
+            let [left, top, step] = [left, top, step].map(|v| v.clamp(-1 << 30, 1 << 30) as i32);
+            return gpu.quad(on, self.loaded(gpu), r.intersect(&c.clip), r, [kind::GROWN, look.land as i32, 256, left, top, step, 0, 0]);
+        }
         let mut line = vec![look.land; r.w as usize];
         for y in 0..r.h {
             if !c.clip.intersect(&Rect::new(r.x, r.y + y, r.w, 1)).is_empty() {

@@ -18,7 +18,7 @@ use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
-use fos_ui::Rect;
+use fos_ui::{gpu::Gpu, Rect};
 use fos_json::FromJson;
 use sites::Fetches;
 use surface::Surface;
@@ -63,6 +63,8 @@ pub enum Event {
     Size(i32, i32),
     /// How many pixels of the display there are to a unit, across and down.
     Sharp(i32),
+    /// The page draws with a graphics processor, or lost what that had. It wants lists instead of pixels from now on.
+    Graphics,
     /// The pointer is here, with no button down. Outside the page, it's nowhere.
     Hover(i32, i32),
     /// Whether this person asked for less motion.
@@ -233,6 +235,15 @@ impl<D: BlockDevice> Machine<D> {
     /// The picture, and its width.
     pub fn frame(&self) -> (&[u32], i32) {
         self.surface.frame()
+    }
+
+    /// What a graphics processor has to do for it, if the page has one.
+    pub fn gpu(&self) -> Option<&Gpu> {
+        self.surface.gpu()
+    }
+    /// How many pixels the picture has, across and down.
+    pub fn pixels(&self) -> (i32, i32) {
+        self.surface.pixels()
     }
 
     /// Go on as the screen that this tab had before, if it's still there.

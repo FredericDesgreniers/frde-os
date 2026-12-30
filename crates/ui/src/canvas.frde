@@ -1,7 +1,7 @@
-use crate::maps::Maps;
+use crate::{gpu::{how, kind, Gpu, LONGEST, Spot, Texture}, maps::Maps};
 use fos_picture::{Album, Picture};
-use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
-use core::ops::Range;
+use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
+use core::{cell::Cell, ops::Range};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -108,6 +108,52 @@ struct Glyph {
     left: i32,
     top: i32,
     coverage: Vec<u8>,
+    spot: Cell<Spot>,
+}
+
+/// How much of each pixel something covers, and where a graphics processor has that.
+pub(crate) struct Mask {
+    pub coverage: Box<[u8]>,
+    pub spot: Cell<Spot>,
+}
+impl Mask {
+    pub fn new(coverage: Vec<u8>) -> Mask {
+        Mask { coverage: coverage.into(), spot: Cell::default() }
+    }
+}
+
+/// A picture of a part of the screen, for `Canvas::put` and what else takes one. It's empty before there
+/// is any, and again when the graphics processor that had it lost everything.
+#[derive(Default)]
+pub struct Layer(Kept);
+
+#[derive(Default)]
+enum Kept {
+    #[default]
+    Nothing,
+    /// Its pixels, and how many each row has.
+    Pixels(Vec<u32>, i32),
+    Gpu(Texture),
+}
+
+impl Layer {
+    pub fn is_empty(&self) -> bool {
+        self.size() == (0, 0)
+    }
+    /// In pixels.
+    pub fn size(&self) -> (i32, i32) {
+        match &self.0 {
+            Kept::Pixels(px, w) if *w > 0 => (*w, px.len() as i32 / w),
+            Kept::Gpu(t) if t.id().is_some() => (t.w, t.h),
+            _ => (0, 0),
+        }
+    }
+    pub(crate) fn px(&self) -> &[u32] {
+        if let Kept::Pixels(px, _) = &self.0 { px } else { &[] }
+    }
+    pub(crate) fn id(&self) -> Option<i32> {
+        if let Kept::Gpu(t) = &self.0 { t.id() } else { None }
+    }
 }
 
 /// Letters can start at any third of a pixel, or they would stand unevenly.
@@ -122,13 +168,28 @@ pub struct Fonts {
     /// The same for each two characters of plain English after each other, by style. A page asks
     /// for tens of thousands, so these are only looked up.
     pairs: Vec<(Style, Vec<i16>)>,
-    icons: BTreeMap<(&'static str, i32, i32), Vec<u8>>,
+    icons: BTreeMap<(&'static str, i32, i32), Mask>,
     /// How many styles `warm` has prepared.
     warmed: usize,
     /// What maps are drawn from. Only gone while that happens.
     pub(crate) maps: Option<Box<Maps>>,
     pictures: Album,
+    /// Those that a graphics processor has.
+    shown: Vec<Shown>,
 }
+
+/// A picture from elsewhere on a graphics processor.
+struct Shown {
+    from: String,
+    /// Which one of that name.
+    version: u64,
+    /// For a place this large.
+    size: (i32, i32),
+    texture: Texture,
+}
+
+/// So many pixels of them stay for the next time: a few large screens.
+const SHOWN: i64 = 24 << 20;
 
 /// From a space to `~`, and none at all.
 const PLAIN: usize = 96;
@@ -142,7 +203,7 @@ const NOTHING: char = '\u{200b}';
 fn lacking(size: i32) -> Glyph {
     let (w, h, line) = ((size * 11 / 20).max(3), (size * 7 / 10).max(3), (size / 14).max(1));
     let edge = |i: i32| i % w < line || i % w >= w - line || i / w < line || i / w >= h - line;
-    Glyph { w, h, left: size / 20, top: h, coverage: (0..w * h).map(|i| if edge(i) { 200 } else { 0 }).collect() }
+    Glyph { w, h, left: size / 20, top: h, coverage: (0..w * h).map(|i| if edge(i) { 200 } else { 0 }).collect(), spot: Cell::default() }
 }
 
 impl Default for Fonts {
@@ -170,6 +231,7 @@ impl Fonts {
             warmed: 0,
             maps: None,
             pictures: Album::default(),
+            shown: Vec::new(),
         }
     }
 
@@ -181,6 +243,38 @@ impl Fonts {
     /// The pictures from elsewhere that pages show.
     pub fn pictures(&mut self) -> &mut Album {
         &mut self.pictures
+    }
+
+    /// A picture from elsewhere on a graphics processor, for a place this large: its number there, and whether
+    /// nothing can be seen through it.
+    pub(crate) fn shown(&mut self, gpu: &Gpu, from: &str, size: (i32, i32)) -> Option<(i32, bool)> {
+        let version = self.pictures.version(from);
+        let p = self.pictures.look(from, size)?;
+        let is = |s: &Shown| s.from == from && s.version == version && s.size == size && s.texture.id().is_some();
+        // The last one is the one that was used last.
+        let one = match self.shown.iter().position(is) {
+            Some(i) => self.shown.remove(i),
+            None => {
+                self.shown.retain(|s| s.from != from);
+                // One that is longer than any screen loses some of its dots.
+                let each = ((p.w.max(p.h) + LONGEST - 1) / LONGEST).max(1);
+                let (w, h) = ((p.w / each).max(1), (p.h / each).max(1));
+                let texture = gpu.blank(w, h);
+                if each == 1 {
+                    texture.load(Rect::new(0, 0, w, h), &p.px);
+                } else {
+                    let row = |y: i32| (0..w).map(move |x| (y * each * p.w + x * each) as usize);
+                    texture.load(Rect::new(0, 0, w, h), &(0..h).flat_map(row).map(|i| p.px[i]).collect::<Vec<_>>());
+                }
+                Shown { from: from.into(), version, size, texture }
+            }
+        };
+        let id = one.texture.id()?;
+        self.shown.push(one);
+        let mut room = SHOWN;
+        let fits = self.shown.iter().rev().take_while(|s| { room -= s.texture.w as i64 * s.texture.h as i64; room >= 0 }).count();
+        self.shown.drain(..self.shown.len() - fits.max(1));
+        Some((id, p.solid))
     }
 
     /// Everything the font lacks shares one placeholder, which also bounds the caches.
@@ -208,13 +302,13 @@ impl Fonts {
                 return lacking(size);
             }
             if c == NOTHING {
-                return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new() };
+                return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new(), spot: Cell::default() };
             }
             // Three times as large, and then each pixel is the average of nine.
             let (m, fine) = face.rasterize(c, (size * THIRDS) as f32);
             let (fw, fh) = (m.width as i32, m.height as i32);
             if fw == 0 || fh == 0 {
-                return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new() };
+                return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new(), spot: Cell::default() };
             }
             let (x, top) = (m.xmin + third, fh + m.ymin);
             let (left, high) = (x.div_euclid(THIRDS), -(-top).div_euclid(THIRDS));
@@ -227,13 +321,13 @@ impl Fonts {
                     sums[(start + (x as i32 + dx) / THIRDS) as usize] += *a as u32;
                 }
             }
-            Glyph { w, h, left, top: high, coverage: sums.iter().map(|s| (s / 9) as u8).collect() }
+            Glyph { w, h, left, top: high, coverage: sums.iter().map(|s| (s / 9) as u8).collect(), spot: Cell::default() }
         })
     }
 
     /// The coverage of an icon, as a square. There are only so many sizes.
-    pub(crate) fn icon(&mut self, name: &'static str, size: i32, degrees: i32) -> &[u8] {
-        self.icons.entry((name, size, degrees)).or_insert_with(|| crate::draw::icon(name, size, degrees))
+    pub(crate) fn icon(&mut self, name: &'static str, size: i32, degrees: i32) -> &Mask {
+        self.icons.entry((name, size, degrees)).or_insert_with(|| Mask::new(crate::draw::icon(name, size, degrees)))
     }
 
     /// Prepare the common characters of one more style, so that nothing
@@ -307,12 +401,16 @@ impl Fonts {
     }
 }
 
-/// A clipped view onto a 32-bit XRGB framebuffer.
+/// A clipped view onto a 32-bit XRGB framebuffer, or onto a picture that a graphics processor has. There,
+/// it only notes what to do. Each colour can be off by a few from what the pixels would get.
 ///
 /// Everything outside this crate counts in units that are as large on every
 /// screen. On a sharp one, each is `scale` pixels wide and high.
 pub struct Canvas<'a> {
+    /// None on a graphics processor.
     pub(crate) pixels: &'a mut [u32],
+    /// The processor, and which of its pictures this is.
+    pub(crate) gpu: Option<(&'a Gpu, i32)>,
     pub(crate) stride: usize,
     /// In units.
     pub size: Rect,
@@ -350,7 +448,63 @@ impl<'a> Canvas<'a> {
         assert!(width >= 0 && height >= 0 && scale > 0 && (width * scale) as usize <= stride);
         assert!(pixels.len() >= stride * (height * scale) as usize);
         let size = Rect::new(0, 0, width, height);
-        Canvas { pixels, stride, size, scale, clip: size.times(scale) }
+        Canvas { pixels, gpu: None, stride, size, scale, clip: size.times(scale) }
+    }
+
+    /// The whole screen on a graphics processor, `width` and `height` units large.
+    pub fn on_gpu(gpu: &'a Gpu, width: i32, height: i32, scale: i32) -> Self {
+        assert!(width >= 0 && height >= 0 && scale > 0);
+        let size = Rect::new(0, 0, width, height);
+        Canvas { pixels: &mut [], gpu: Some((gpu, 0)), stride: 0, size, scale, clip: size.times(scale) }
+    }
+
+    /// A quad of one colour of our own, of all kinds that don't look at another picture.
+    pub(crate) fn quad(&self, seen: Rect, shape: Rect, kind: i32, (color, solid): (u32, u32), more: [i32; 5]) {
+        if let Some((gpu, on)) = self.gpu {
+            let [a, b, c, d, e] = more;
+            gpu.quad(on, 0, seen.intersect(&self.clip), shape, [kind, (color & 0xff_ffff) as i32, solid as i32, a, b, c, d, e]);
+        }
+    }
+
+    /// Another picture on this one: `part` of 256 of it, or less as `how` says. `corner` is where its corner is on here.
+    fn lay(&self, from: &Layer, seen: Rect, shape: Rect, corner: (i32, i32), part: u32, [how, a, b]: [i32; 3]) {
+        if let (Some((gpu, on)), Some(id)) = (self.gpu, from.id()) {
+            gpu.quad(on, id, seen.intersect(&self.clip), shape, [kind::COPY, 0, part as i32, how, a, b, corner.0, corner.1]);
+        }
+    }
+
+    /// An empty picture as large as this one.
+    pub fn blank(&self) -> Layer {
+        let all = self.size.times(self.scale);
+        Layer(match self.gpu {
+            Some((gpu, _)) => Kept::Gpu(gpu.blank(all.w, all.h)),
+            None => Kept::Pixels(vec![0; (all.w * all.h) as usize], all.w),
+        })
+    }
+
+    /// A picture as large as this one with these pixels.
+    pub(crate) fn made(&self, px: Vec<u32>) -> Layer {
+        Layer(Kept::Pixels(px, self.size.w * self.scale))
+    }
+
+    /// Draw on `to`, which has to be as large as this. Otherwise it's an empty one first.
+    pub fn onto<R>(&self, to: &mut Layer, f: impl FnOnce(&mut Canvas) -> R) -> R {
+        let all = self.size.times(self.scale);
+        if to.size() != (all.w, all.h) {
+            *to = self.blank();
+        }
+        let on = to.id();
+        let stride = all.w as usize;
+        let (pixels, gpu): (&mut [u32], _) = match &mut to.0 {
+            Kept::Pixels(px, _) => (&mut px[..], None),
+            _ => (&mut [], self.gpu.map(|(gpu, _)| (gpu, on.unwrap_or(0)))),
+        };
+        f(&mut Canvas { pixels, gpu, stride, size: self.size, scale: self.scale, clip: all })
+    }
+
+    /// A copy of this picture, which is as large as the canvas.
+    pub fn copy_of(&self, of: &mut Layer) -> Layer {
+        self.onto(of, |c| c.read(c.size))
     }
 
     pub fn scale(&self) -> i32 {
@@ -410,39 +564,56 @@ impl<'a> Canvas<'a> {
     }
 
     /// The pixels in this part of the picture, for `put`, `fade` and `appear`.
-    pub fn read(&self, r: Rect) -> Vec<u32> {
+    pub fn read(&self, r: Rect) -> Layer {
         let r = r.intersect(&self.size).times(self.scale);
-        let mut out = Vec::with_capacity((r.w * r.h) as usize);
         // Nothing can be anywhere, also where there are no pixels.
-        if r.w == 0 {
-            return out;
+        if r.is_empty() {
+            return Layer::default();
         }
+        if let Some((gpu, on)) = self.gpu {
+            return Layer(Kept::Gpu(gpu.part(on, r)));
+        }
+        let mut out = Vec::with_capacity((r.w * r.h) as usize);
         for y in r.y..r.y + r.h {
             out.extend_from_slice(&self.pixels[y as usize * self.stride + r.x as usize..][..r.w as usize]);
         }
-        out
+        Layer(Kept::Pixels(out, r.w))
     }
 
     /// Put back the part `r` of what `read(of)` gave, or of a whole picture where `of` is all of it.
-    pub fn put(&mut self, r: Rect, of: Rect, from: &[u32]) {
-        self.rows(r, of, |row, at| row.copy_from_slice(&from[at]));
+    pub fn put(&mut self, r: Rect, of: Rect, from: &Layer) {
+        if self.gpu.is_some() {
+            return self.lay_part(r, of, from, 256);
+        }
+        self.rows(r, of, |row, at| row.copy_from_slice(&from.px()[at]));
+    }
+
+    /// The same, but only `part` of 256 of it, over what is there. Only on a graphics processor.
+    fn lay_part(&mut self, r: Rect, of: Rect, from: &Layer, part: u32) {
+        let of = of.intersect(&self.size).times(self.scale);
+        self.lay(from, r.times(self.scale).intersect(&of), of, (of.x, of.y), part, [how::EVEN, 0, 0]);
     }
 
     /// The same, but `part` of the way from `a` to `b`, in 1/256.
-    pub fn fade(&mut self, r: Rect, of: Rect, a: &[u32], b: &[u32], part: u32) {
+    pub fn fade(&mut self, r: Rect, of: Rect, a: &Layer, b: &Layer, part: u32) {
         match part {
             0 => self.put(r, of, a),
             256 => self.put(r, of, b),
-            _ => self.rows(r, of, |row, at| row.iter_mut().zip(a[at.clone()].iter().zip(&b[at])).for_each(|(p, (a, b))| *p = mix(*a, *b, part))),
+            _ if self.gpu.is_some() => {
+                self.put(r, of, a);
+                self.lay_part(r, of, b, part);
+            }
+            _ => self.rows(r, of, |row, at| row.iter_mut().zip(a.px()[at.clone()].iter().zip(&b.px()[at])).for_each(|(p, (a, b))| *p = mix(*a, *b, part))),
         }
     }
 
     /// Let what is in `r` come only `part` of the way, in 1/256, from what `read(of)` gave before it was drawn.
-    pub fn appear(&mut self, r: Rect, of: Rect, before: &[u32], part: u32) {
+    pub fn appear(&mut self, r: Rect, of: Rect, before: &Layer, part: u32) {
         match part {
             0 => self.put(r, of, before),
             256 => {}
-            _ => self.rows(r, of, |row, at| row.iter_mut().zip(&before[at]).for_each(|(p, old)| *p = mix(*old, *p, part))),
+            _ if self.gpu.is_some() => self.lay_part(r, of, before, 256 - part),
+            _ => self.rows(r, of, |row, at| row.iter_mut().zip(&before.px()[at]).for_each(|(p, old)| *p = mix(*old, *p, part))),
         }
     }
 
@@ -461,15 +632,18 @@ impl<'a> Canvas<'a> {
 
     /// Let what was drawn in `r` fade into `under`, which `read(r)` gave before that. It's
     /// all there at `whole` and gone at `gone`, which are heights on the screen.
-    pub fn melt(&mut self, r: Rect, under: &[u32], (whole, gone): (i32, i32)) {
+    pub fn melt(&mut self, r: Rect, under: &Layer, (whole, gone): (i32, i32)) {
         let n = self.scale;
         let of = r.intersect(&self.size).times(n);
+        if self.gpu.is_some() {
+            return self.lay(under, of, of, (of.x, of.y), 256, [how::DOWN, whole * n, gone * n]);
+        }
         let seen = of.intersect(&self.clip);
         for y in seen.y..seen.y + seen.h {
             let part = ((y - whole * n) as i64 * 256 / ((gone - whole) * n) as i64).clamp(0, 256) as u32;
             // Gently at both ends.
             let part = (part * part * (768 - 2 * part)) >> 16;
-            let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
+            let from = &under.px()[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
             let row = self.row(seen.x, y, seen.w);
             match part {
                 0 => {}
@@ -481,12 +655,15 @@ impl<'a> Canvas<'a> {
     }
 
     /// The same across: it's all there at `whole` and gone at `gone`, from the left.
-    pub fn melt_aside(&mut self, r: Rect, under: &[u32], (whole, gone): (i32, i32)) {
+    pub fn melt_aside(&mut self, r: Rect, under: &Layer, (whole, gone): (i32, i32)) {
         let n = self.scale;
         let of = r.intersect(&self.size).times(n);
+        if self.gpu.is_some() {
+            return self.lay(under, of, of, (of.x, of.y), 256, [how::ASIDE, whole * n, gone * n]);
+        }
         let seen = of.intersect(&self.clip);
         for y in seen.y..seen.y + seen.h {
-            let from = &under[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
+            let from = &under.px()[((y - of.y) * of.w + seen.x - of.x) as usize..][..seen.w as usize];
             for (x, (p, u)) in (seen.x..).zip(self.row(seen.x, y, seen.w).iter_mut().zip(from)) {
                 *p = mix(*p, *u, ((x - whole * n) * 256 / ((gone - whole) * n)).clamp(0, 256) as u32);
             }
@@ -502,7 +679,11 @@ impl<'a> Canvas<'a> {
         let (n, all) = (self.scale, r.times(self.scale));
         for (c, before) in &corners {
             let c = c.intersect(&self.size).times(n);
-            for (i, old) in before.iter().enumerate() {
+            if self.gpu.is_some() {
+                self.lay(before, c, all, (c.x, c.y), 256, [how::CORNERS, radius * n, 0]);
+                continue;
+            }
+            for (i, old) in before.px().iter().enumerate() {
                 let (x, y) = (c.x + i as i32 % c.w, c.y + i as i32 / c.w);
                 let side = (x - all.x).min(all.x + all.w - 1 - x);
                 let above = (y - all.y).min(all.y + all.h - 1 - y);
@@ -519,8 +700,22 @@ impl<'a> Canvas<'a> {
 
     pub fn fill(&mut self, r: Rect, color: u32) {
         let r = r.times(self.scale);
+        if self.gpu.is_some() {
+            return self.round(r, 0, color, color);
+        }
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             self.span(r.x, y, r.w, color);
+        }
+    }
+
+    /// A box in pixels, whose colour goes from one to another. Only on a graphics processor.
+    pub(crate) fn round(&self, r: Rect, radius: i32, from: u32, to: u32) {
+        let solid = |color: u32| match 256 - (color >> 24) {
+            1 => 0,
+            solid => solid,
+        };
+        if solid(from) + solid(to) > 0 {
+            self.quad(r, r, kind::ROUNDED, (from, solid(from)), [radius, (to & 0xff_ffff) as i32, solid(to) as i32, 0, 0]);
         }
     }
 
@@ -543,6 +738,9 @@ impl<'a> Canvas<'a> {
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         if color >> 24 == 255 {
             return;
+        }
+        if self.gpu.is_some() {
+            return self.round(r, radius, color, color);
         }
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
@@ -581,6 +779,21 @@ impl<'a> Canvas<'a> {
         let thick = if solid == 256 { scale } else { 1 };
         let (r, radius) = (r.times(scale), radius.saturating_mul(scale));
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+        if self.gpu.is_some() {
+            let least = if solid == 256 { 256 } else { least };
+            // Nothing is drawn inside of it, so nothing has to look at that.
+            let side = radius.max(thick);
+            let (inner, foot) = (r.h - 2 * side, r.y + r.h - side.min(r.h));
+            let parts = if inner > 0 && r.w > 2 * side {
+                [Rect { h: side, ..r }, Rect { y: foot, h: side, ..r }, Rect::new(r.x, r.y + side, thick, inner), Rect::new(r.x + r.w - thick, r.y + side, thick, inner)]
+            } else {
+                [r, Rect::default(), Rect::default(), Rect::default()]
+            };
+            for part in parts {
+                self.quad(part, r, kind::LINED, (color, solid), [radius, thick, least as i32, scale, 0]);
+            }
+            return;
+        }
         for y in r.y.max(self.clip.y)..(r.y + r.h).min(self.clip.y + self.clip.h) {
             let from_edge = (y - r.y).min(r.y + r.h - 1 - y);
             let lit = if solid == 256 { 256 } else { (solid * (256 - ((y - r.y) / scale).min(16) as u32 * (256 - least) / 16)) >> 8 };
@@ -617,6 +830,12 @@ impl<'a> Canvas<'a> {
         let length = ((dx * dx + dy * dy) as u128 * 65536).isqrt() as i64;
         // Thickness measured across, in 1/256 pixel.
         let across = (width.max(1) as i64 * length / long).max(256);
+        if self.gpu.is_some() {
+            let far = (across / 512) as i32 + 1;
+            let (low, wide) = (b.min(b_end) - far, (b_end - b).abs() + 2 * far + 1);
+            let seen = if steep { Rect::new(low, a, wide, a_end - a + 1) } else { Rect::new(a, low, a_end - a + 1, wide) };
+            return self.quad(seen, Rect::new(a, b, a_end, b_end), kind::LINE, (color, 256 - (color >> 24)), [across as i32, steep as i32, 0, 0, 0]);
+        }
         let c = self.clip;
         let (low, high) = if steep { (c.y, c.y + c.h) } else { (c.x, c.x + c.w) };
         for p in a.max(low)..=a_end.min(high) {
@@ -662,6 +881,11 @@ impl<'a> Canvas<'a> {
             let at = ((pen + (kern + fonts.inset(style, c)) * scale) * THIRDS + 32) >> 6;
             let g = fonts.glyph(style.font, size, at.rem_euclid(THIRDS), c);
             let (gx, gy) = (at.div_euclid(THIRDS) + g.left, baseline - g.top);
+            if let Some((gpu, on)) = self.gpu {
+                gpu.stamp(on, self.clip, Rect::new(gx, gy, g.w, g.h), &g.coverage, Some(&g.spot), (color, 256, light));
+                pen += step * scale;
+                continue;
+            }
             let skip = (self.clip.x - gx).max(0) as usize;
             for y in gy.max(self.clip.y)..(gy + g.h).min(self.clip.y + self.clip.h) {
                 let coverage = &g.coverage[((y - gy) * g.w) as usize..][..g.w as usize];
@@ -734,7 +958,7 @@ mod tests {
                     let (mut a, mut b) = (new.clone(), new.clone());
                     let mut c = Canvas::sharp(&mut a, 12, 8, wide as usize, scale);
                     let now = c.read(of);
-                    let before: Vec<u32> = now.iter().map(|p| !p & 0xffffff).collect();
+                    let before = Layer(Kept::Pixels(now.px().iter().map(|p| !p & 0xffffff).collect(), now.size().0));
                     c.clipped(clip, |c| c.appear(r, of, &before, part));
                     Canvas::sharp(&mut b, 12, 8, wide as usize, scale).clipped(clip, |c| c.fade(r, of, &before, &now, part));
                     assert!(a == b, "{scale} {part} {r:?} {of:?}");

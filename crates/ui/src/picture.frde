@@ -2,6 +2,7 @@
 //! there from the start, and what is in the file comes later, once it's in sight or close to that.
 use crate::{
     canvas::Canvas,
+    gpu::kind,
     layout::{Called, Ctx},
     prim::{Place, Rest},
     Fonts, Op, Rect, Style, Target, What,
@@ -103,7 +104,12 @@ pub(crate) fn draw(c: &mut Canvas, fonts: &mut Fonts, r: Rect, op: &Op) {
         return;
     }
     let at = r.times(c.scale());
-    if let Some(p) = fonts.pictures().look(from, (at.w, at.h)) {
+    if let Some((gpu, on)) = c.gpu {
+        if let Some((id, solid)) = fonts.shown(gpu, from, (at.w, at.h)) {
+            let radius = (radius * c.scale()).min(at.w / 2).min(at.h / 2);
+            return gpu.quad(on, id, at.intersect(&c.clip), at, [kind::PICTURE, 0, 256, solid as i32, radius, 0, 0, 0]);
+        }
+    } else if let Some(p) = fonts.pictures().look(from, (at.w, at.h)) {
         return c.rounded_off(r, *radius, |c| c.picture(at, p));
     }
     c.panel(r, *radius, *fill, *fill);

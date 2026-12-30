@@ -6,8 +6,8 @@
 use fos_harness::*;
 use fos_json::{from_value, json, Value};
 use fos_shell::*;
-use fos_sim::{disk::SimDisk, model, rounds::all_rounds, Rng};
-use fos_ui::*;
+use fos_sim::{disk::SimDisk, graphics::Graphics, model, rounds::all_rounds, Rng};
+use fos_ui::{gpu::Gpu, *};
 
 /// A page with all that is drawn in a way of its own: a side, a foot, boxes that scroll, cards, and what turns in each of them.
 /// Wherever it is scrolled to, there is something to press and a field in a box. What there is more of has a number.
@@ -59,6 +59,8 @@ struct Eyes {
     /// Width, height and scale.
     size: (i32, i32, i32),
     px: Vec<u32>,
+    /// Only where a graphics processor draws, and `px` is what it shows.
+    gpu: Option<(Gpu, Graphics)>,
     status: (bool, Option<&'static str>, bool),
     /// Which change this is, and which of them came an odd number of times.
     change: usize,
@@ -68,6 +70,9 @@ struct Eyes {
 impl Eyes {
     /// On this page, when it stands still. With a number after its name, something random is in it.
     fn new(page: &str, size: (i32, i32, i32), fonts: Fonts) -> Eyes {
+        Eyes::with(page, size, fonts, None)
+    }
+    fn with(page: &str, size: (i32, i32, i32), fonts: Fonts, gpu: Option<(Gpu, Graphics)>) -> Eyes {
         let (page, seed) = page.split_once(' ').map_or((page, None), |(page, n)| (page, n.parse().ok()));
         let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
         let mut rt = Runtime::open(disk, 1000, &[]).ok().unwrap().0;
@@ -92,7 +97,7 @@ impl Eyes {
         }
         let shell = Shell::new(rt.state());
         let px = vec![0; (size.0 * size.1 * size.2 * size.2) as usize];
-        let mut e = Eyes { page: page.into(), known: std::env::var("SEARCH").is_err(), rt, shell, fonts, size, px, status: (true, None, false), change: 0, turned: 0 };
+        let mut e = Eyes { page: page.into(), known: std::env::var("SEARCH").is_err(), rt, shell, fonts, size, px, gpu, status: (true, None, false), change: 0, turned: 0 };
         match page {
             "Panes" | "Stacked" => { e.page = "All".into(); e.does(json!({"do": "layout.set", "layout": {(if page == "Panes" { "row" } else { "column" }): ["All", "Long"]}})) }
             _ => e.does(json!({"do": "view.open", "name": page})),
@@ -197,9 +202,17 @@ impl Eyes {
     /// Draw what changed: after something `new`, or only after `glide`.
     fn draw(&mut self, new: bool) -> [Rect; 2] {
         let (w, h, n) = self.size;
-        let c = &mut Canvas::sharp(&mut self.px, w, h, (w * n) as usize, n);
+        let mut c = match &self.gpu {
+            Some((gpu, _)) => Canvas::on_gpu(gpu, w, h, n),
+            None => Canvas::sharp(&mut self.px, w, h, (w * n) as usize, n),
+        };
         let (durable, saying, asks) = self.status;
-        if new { self.shell.draw(self.rt.state(), 1000, Status { durable, saying, asks }, c, &mut self.fonts) } else { self.shell.draw_moved(self.rt.state(), c, &mut self.fonts) }
+        let said = if new { self.shell.draw(self.rt.state(), 1000, Status { durable, saying, asks }, &mut c, &mut self.fonts) } else { self.shell.draw_moved(self.rt.state(), &mut c, &mut self.fonts) };
+        if let Some((gpu, its)) = &mut self.gpu {
+            gpu.work(|list| its.paint(list, w * n, h * n));
+            self.px = its.screen();
+        }
+        said
     }
     /// The same, and compare it with drawing all of it. Says what is wrong.
     fn look(&mut self, new: bool, what: &str) -> Result<(), String> {
@@ -440,6 +453,113 @@ fn what_once_went_wrong() {
         }
     }
 }
+
+/// A graphics processor shows the same as the pixels that we draw, also after it lost all that it had. Every change comes
+/// here, one after the other while the one before may still be moving, and then once more.
+fn on_a_graphics_processor(page: &str, size: (i32, i32, i32)) {
+    let mut its = used(CHANGES, &[page]);
+    its.extend(its.clone());
+    let parts: Vec<&[usize]> = its.chunks(its.len().div_ceil(8)).collect();
+    at_once(&parts, |part| {
+        let mut both = [None, Some(Default::default())].map(|gpu| Eyes::with(page, size, Fonts::new(), gpu));
+        let mut had = 0;
+        for (step, i) in part.iter().enumerate() {
+            let name = CHANGES[*i].0;
+            both.iter_mut().for_each(|e| { e.change(*i); });
+            for ms in [0, 40, 90] {
+                both.iter_mut().for_each(|e| { let moves = e.shell.glide(ms); if ms == 0 || moves { e.draw(ms == 0); } });
+                same(&both, &format!("{page}: {name}, step {step}, {ms} ms on"))?;
+            }
+            let (gpu, graphics) = both[1].gpu.as_mut().unwrap();
+            had = had.max(graphics.has());
+            if step % 3 == 1 {
+                gpu.forget();
+                *graphics = Graphics::default();
+                both.iter_mut().for_each(|e| { e.shell.forget(); e.draw(true); });
+                same(&both, &format!("{page}: all was lost after {name}, step {step}"))?;
+            }
+        }
+        // The wallpaper, the page in two ways, the conversation and its bubble, and what is under them.
+        if had > 12 { return Err(format!("{page}: it had {had} pictures at once")); }
+        Ok(())
+    });
+}
+
+/// Maps and pictures from elsewhere, which it has copies of.
+#[test]
+fn a_graphics_processor_with_what_is_from_elsewhere() {
+    // Red on the left, and nothing on the right.
+    let half = |w: usize, h: usize| {
+        let row: Vec<u8> = std::iter::once(0).chain((0..w).flat_map(|x| [0xff, 0, 0, if x < w / 2 { 255 } else { 0 }])).collect();
+        fos_sim::photo::png(w as i32, h as i32, (8, 6, false), &row.repeat(h))
+    };
+    let photo = include_bytes!("../../picture/tests/files/photo.jpg");
+    // The last one is longer than what a graphics processor has to take.
+    let files: [(&str, Vec<u8>); 3] = [("https://a.test/half", half(60, 40)), ("https://a.test/photo", photo.to_vec()), ("https://a.test/long", half(40, 9000))];
+    let steps: [(&str, fn(&mut Eyes)); 8] = [
+        ("nothing", |_| {}),
+        ("the map is moved", |e| e.shell.pan(100, 130, 37, 21)),
+        ("and back", |e| e.shell.pan(100, 130, -60, -9)),
+        ("closer", |e| drop(e.shell.zoom(100, 130, 300))),
+        ("farther", |e| drop(e.shell.zoom(120, 150, -400))),
+        ("it goes elsewhere", |e| { e.asks(None); e.does(json!({"do": "map.move", "name": "Trip", "map": "map", "center": [30, 20], "zoom": 6})) }),
+        ("the page scrolls", |e| e.shell.pan(100, e.size.1 - 110, 0, 160)),
+        ("another theme", |e| e.does(json!({"do": "theme.set", "name": "light"}))),
+    ];
+    let pictures: Vec<_> = files.iter().map(|(src, _)| json!({"type": "picture", "src": src, "label": "x"})).collect();
+    let page = json!({"type": "column", "children": [{"type": "map", "height": 180, "center": [48, 8], "zoom": 4}, {"type": "row", "children": pictures}]});
+    at_once(&[SHARP, PHONE], |size| {
+        let mut both = [None, Some(Default::default())].map(|gpu| Eyes::with("Small", *size, Fonts::new(), gpu));
+        let mut came = 0;
+        let mut see = |both: &mut [Eyes; 2], what: &str| {
+            for ms in [0, 60, 900] {
+                for e in both.iter_mut() {
+                    e.shell.glide(ms);
+                    e.draw(true);
+                    while let Some(id) = e.fonts.maps().wanted() {
+                        e.fonts.maps().put(id, Some(include_bytes!("../../../assets/map/world.pbf")));
+                        came += 1;
+                    }
+                    while let Some(from) = e.fonts.pictures().wanted() {
+                        e.fonts.pictures().put(&from, files.iter().find(|f| f.0 == from).map(|f| &f.1[..]));
+                        came += 1;
+                    }
+                }
+                same(both, &format!("{what}, {ms} ms on"))?;
+            }
+            Ok::<_, String>(both[0].px.clone())
+        };
+        both.iter_mut().for_each(|e| {
+            e.does(json!({"do": "view.save", "name": "Trip", "tree": page}));
+            e.does(json!({"do": "view.open", "name": "Trip"}));
+        });
+        let mut before = see(&mut both, "it opens")?;
+        for (what, does) in steps {
+            both.iter_mut().for_each(does);
+            let now = see(&mut both, what)?;
+            if what != "nothing" && !differs(&now, &before) { return Err(format!("{what} does nothing")); }
+            before = now;
+        }
+        if came < 8 { return Err(format!("only {came} came")); }
+        Ok(())
+    });
+}
+
+/// Colours may be a little off, as the two don't mix them in the same order.
+fn same([a, b]: &[Eyes; 2], what: &str) -> Result<(), String> {
+    let off = |a: u32, b: u32| [16, 8, 0].map(|by| (a >> by & 255).abs_diff(b >> by & 255)).into_iter().max().unwrap();
+    let wide = (a.size.0 * a.size.2) as usize;
+    assert_eq!(a.px.len(), b.px.len());
+    let most = (0..a.px.len()).max_by_key(|i| off(a.px[*i], b.px[*i])).unwrap();
+    match off(a.px[most], b.px[most]) {
+        0..=6 => Ok(()),
+        n => Err(format!("{what}: {n} of 255 off at {:?}, {:06x} and {:06x}", (most % wide, most / wide), a.px[most], b.px[most])),
+    }
+}
+#[test] fn a_graphics_processor_on_a_small_page() { on_a_graphics_processor("Small", SHARP) }
+#[test] fn a_graphics_processor_on_a_long_page() { on_a_graphics_processor("Long", PHONE) }
+#[test] fn a_graphics_processor_on_a_page_with_everything() { on_a_graphics_processor("All", PHONE) }
+#[test] fn a_graphics_processor_in_panes() { on_a_graphics_processor("Panes", PANES) }
 
 /// Drawing all of it would do this too, so it has to be looked for: if what has the focus goes, all is as if it never had it.
 #[test]

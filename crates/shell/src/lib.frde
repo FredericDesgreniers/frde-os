@@ -39,7 +39,7 @@ pub use demo::{Demo, Outside};
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, Past, State, Tour, Web, When, THE_SYSTEM, system_app, FILES, HELP, HISTORY, SYSTEM};
-use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, wallpaper, TURNS, Canvas, Fonts, Hit, InputLine, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
+use fos_ui::{fill_action, At, layout, layout_scrolled, to_end, TURNS, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use history::{History, Look};
 use pages::built_in_page;
@@ -292,10 +292,10 @@ pub struct Shell {
     calm: bool,
     /// For someone who wants no motion: the picture from before the conversation came or went, and
     /// how much of the new one there is.
-    fades: Option<(Vec<u32>, Ease)>,
+    fades: Option<(Layer, Ease)>,
     was_open: bool,
     /// What the page before this one looked like, while this one comes in, and from where it comes.
-    before: Vec<u32>,
+    before: Layer,
     /// It was just swapped, so keep what is there before that is painted over.
     swapped: bool,
     /// The way back, in the status line.
@@ -333,10 +333,10 @@ pub struct Shell {
     /// How strongly the agent's light shines, up to 256.
     glow: Ease,
     /// The wallpaper with its theme, size and scale.
-    wall: (String, (Rect, i32), Vec<u32>),
+    wall: (String, (Rect, i32), Layer),
     /// The page drawn on it, only while the screen shows it changed. Otherwise that is empty, and the page is
     /// painted straight on the canvas, because copying all of it took much of the time while it moves.
-    drawn: Vec<u32>,
+    drawn: Layer,
     /// How far what turns is, for how long it does, and where that has to be drawn again.
     turn: i32,
     turned_ms: u64,
@@ -388,7 +388,7 @@ impl Shell {
             calm: false,
             fades: None,
             was_open: false,
-            before: Vec::new(),
+            before: Layer::default(),
             swapped: false,
             back: Rect::default(),
             sky: Rect::default(),
@@ -411,7 +411,7 @@ impl Shell {
             agent: Agent::new(state),
             glow: Ease::default(),
             wall: Default::default(),
-            drawn: Vec::new(),
+            drawn: Layer::default(),
             turn: 0,
             turned_ms: 0,
             spots: Vec::new(),
@@ -1796,13 +1796,13 @@ impl Shell {
         let t = Theme::named(&state.theme);
         // Nobody saw another theme before, so the sun or moon is just there.
         let first = self.wall.0.is_empty();
-        if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) {
+        if self.wall.0 != state.theme || self.wall.1 != (c.size, c.scale()) || self.wall.2.is_empty() {
             if self.wall.1 != (c.size, c.scale()) {
                 self.agent.forget();
                 // What it would fade from has the old size.
                 self.fades = None;
             }
-            self.wall = (state.theme.clone(), (c.size, c.scale()), wallpaper(&t, c.size.w * c.scale(), c.size.h * c.scale()));
+            self.wall = (state.theme.clone(), (c.size, c.scale()), c.wallpaper(&t));
             self.stale = c.size;
         }
         self.agent.hear(status.saying);
@@ -1912,14 +1912,12 @@ impl Shell {
             drawn = self.agent.page(c);
         }
         if core::mem::take(&mut self.swapped) {
-            self.before = if apart { drawn.clone() } else { self.agent.page(c) };
+            self.before = if apart { c.copy_of(&mut drawn) } else { self.agent.page(c) };
         }
         let parts: Vec<Rect> = spots.iter().map(|r| r.intersect(&c.size)).chain([stale, beside]).filter(|r| !r.is_empty()).collect();
         if apart {
-            drawn.resize(self.wall.2.len(), 0);
-            let n = c.scale();
             for r in parts {
-                Canvas::sharp(&mut drawn, c.size.w, c.size.h, (c.size.w * n) as usize, n).clipped(r, |c| self.paint(r, c, fonts, &t));
+                c.onto(&mut drawn, |c| c.clipped(r, |c| self.paint(r, c, fonts, &t)));
             }
             spots.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &drawn));
         } else {
@@ -1951,11 +1949,11 @@ impl Shell {
             foot,
         };
         let drawn = self.agent.draw(state, &talk, (&self.drawn, stale), c, fonts, &t);
-        self.fades = self.fades.take().filter(|(old, there)| there.get() < 256 && old.len() == self.wall.2.len());
+        self.fades = self.fades.take().filter(|(old, there)| there.get() < 256 && old.size() == self.wall.2.size());
         if let Some((old, there)) = &self.fades {
             c.appear(c.size, c.size, old, there.get() as u32);
         } else if !self.agent.is_over_all() {
-            self.drawn = Vec::new();
+            self.drawn = Layer::default();
         }
         [spots.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size))), beside]
     }
@@ -2251,7 +2249,7 @@ impl Shell {
             self.on.scene.draw_bar(c, side, (scroll, self.on.content.h - covered, self.on.scene.height + room), bar as u32, t);
         }
         // The old page is gone halfway, or two could be read at once.
-        if arrived < 256 && self.before.len() == self.wall.2.len() {
+        if arrived < 256 && self.before.size() == self.wall.2.size() {
             c.clipped(slot, |c| c.appear(r, c.size, &self.before, (2 * arrived).min(256) as u32));
         }
     }

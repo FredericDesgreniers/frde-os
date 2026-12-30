@@ -1,6 +1,7 @@
 //! Drawing any outline: what a path, an arc or an icon looks like in pixels.
-use crate::{canvas::mix, Canvas, Fonts, Rect};
+use crate::{canvas::{mix, Mask}, gpu::Spot, Canvas, Fonts, Rect};
 use alloc::{vec, vec::Vec};
+use core::cell::Cell;
 
 /// Points are in 1/64 of a pixel, so that small shapes stay smooth.
 pub(crate) const UNIT: i32 = 64;
@@ -176,13 +177,13 @@ impl Canvas<'_> {
     /// One of our icons, as large as this square.
     pub fn icon(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, color: u32) {
         let r = r.times(self.scale());
-        self.stamp(fonts.icon(name, r.w, 0), r, color);
+        self.print(fonts.icon(name, r.w, 0), r, color);
     }
 
     /// The same, this far around: in parts of `TURNS`.
     pub(crate) fn spun(&mut self, fonts: &mut Fonts, name: &'static str, r: Rect, turn: i32, color: u32) {
         let r = r.times(self.scale());
-        self.stamp(fonts.icon(name, r.w, turn.rem_euclid(TURNS) * 360 / TURNS), r, color);
+        self.print(fonts.icon(name, r.w, turn.rem_euclid(TURNS) * 360 / TURNS), r, color);
     }
 
     /// Fill in these outlines, moved by `by` pixels. `reach` is where they are before that.
@@ -197,13 +198,21 @@ impl Canvas<'_> {
         let clip = Rect { x: self.clip.x - by.0, y: self.clip.y - by.1, ..self.clip };
         let area = reach.intersect(&clip);
         if !area.is_empty() {
-            self.stamp(&cover(outlines, area), Rect { x: area.x + by.0, y: area.y + by.1, ..area }, color);
+            self.stamp(&cover(outlines, area), None, Rect { x: area.x + by.0, y: area.y + by.1, ..area }, color);
         }
     }
 
+    /// Colour in a mask that is drawn again and again. `r` is in pixels.
+    pub(crate) fn print(&mut self, mask: &Mask, r: Rect, color: u32) {
+        self.stamp(&mask.coverage, Some(&mask.spot), r, color);
+    }
+
     /// Colour in what `coverage` says, one byte for each pixel of `r`, which is in pixels.
-    pub(crate) fn stamp(&mut self, coverage: &[u8], r: Rect, color: u32) {
+    pub(crate) fn stamp(&mut self, coverage: &[u8], spot: Option<&Cell<Spot>>, r: Rect, color: u32) {
         let solid = 256 - (color >> 24);
+        if let Some((gpu, on)) = self.gpu {
+            return gpu.stamp(on, self.clip, r, coverage, spot, (color, solid, false));
+        }
         let seen = r.intersect(&self.clip);
         if seen.is_empty() {
             return;
@@ -221,6 +230,10 @@ impl Canvas<'_> {
     /// A rounded box whose colour goes from one to another, top to bottom.
     pub(crate) fn shade(&mut self, r: Rect, radius: i32, from: u32, to: u32) {
         let (all, old) = (r.times(self.scale()), self.clip);
+        if self.gpu.is_some() {
+            let n = self.scale();
+            return self.round(all, (radius * n).min(all.w / 2).min(all.h / 2).max(0), from, to);
+        }
         let row = Rect { h: 1, ..all };
         for y in all.y.max(old.y)..(all.y + all.h).min(old.y + old.h) {
             let part = ((y - all.y) as i64 * 256 / all.h.max(1) as i64) as u32;
