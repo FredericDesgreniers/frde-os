@@ -155,8 +155,7 @@ impl Front {
             }
         }
     }
-    /// Writes down all of these for the next time, unless little changed since it was written.
-    /// What to write down for the next time, if that's worth it. It's from before anything is made fast, as what was lowered is gone then.
+    /// What to write down of all of these for the next time, unless little changed since it was written. It's from before anything is made fast, as what was lowered is gone then.
     pub fn pack(&self, all: &[Gid]) -> Option<Vec<u8>> {
         if LOADED.get().is_some_and(|l| l.anew.load(std::sync::atomic::Ordering::Relaxed) < MANY) {
             return None;
@@ -165,6 +164,7 @@ impl Front {
         // test shows this without luck: whoever looks for one and isn't checked again is checked at the same time as who declares it.
         Some(self.old.as_ref()).filter(|_| only_named()).and_then(Saver::new).and_then(|s| s.save(self.who, all))
     }
+    /// Writes down what `pack` made.
     pub fn save(&self, bytes: Vec<u8>) {
         self.file.write(bytes);
     }

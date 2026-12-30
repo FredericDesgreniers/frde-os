@@ -67,5 +67,12 @@ fn main() {
     });
     let inside = small.iter().flatten().filter(|p| large[..large.partition_point(|l| l.0 <= p.as_ptr() as usize)].last().is_some_and(|l| (p.as_ptr() as usize) < l.0 + l.1)).count();
     eprintln!("{inside} of {}", n * 20_000);
+    // And what shrinks gives back the rest.
+    let mut one = Vec::with_capacity(200_000);
+    one.push(1u8);
+    let was = one.as_ptr() as usize;
+    one.shrink_to_fit();
+    let next = Vec::<u8>::with_capacity(200_000);
+    println!("what shrank: {}", if next.as_ptr() as usize == was && one == [1] { "its place is free" } else { "its place is lost" });
     println!("small ones: {}", if inside * 2 > n * 20_000 { "in what was large" } else { "in new memory" });
 }

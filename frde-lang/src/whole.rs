@@ -299,8 +299,9 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         let ready = |h: Gid| Some(first(h)).and_then(|h| at.get(h as usize).filter(|x| **x < at[g as usize]).and_then(|_| optimised(h)));
         let mut f = raw(g).f();
         // Others only ask how the outside of a contract was written.
-        if let (Global::Code(i), false) = (get(g), matches!(means(g), Meaning::Door(_))) {
-            lower::forget(i);
+        match get(g) {
+            Global::Code(i) if !is_door(i) => lower::forget(i),
+            _ => {}
         }
         for c in &mut f.calls {
             if let Callee::Global(h) = &mut c.to {

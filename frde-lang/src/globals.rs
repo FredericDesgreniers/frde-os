@@ -170,6 +170,10 @@ pub enum Meaning {
     Door(Arc<Func>),
     Other,
 }
+/// Whether this is the outside of a function with a contract.
+pub fn is_door(i: Inst) -> bool {
+    matches!(i, Inst::Fn(f, _) if func(f).ast.role == ast::Role::Door)
+}
 /// What this is besides its code.
 pub fn means(g: Gid) -> Meaning {
     static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
@@ -177,7 +181,7 @@ pub fn means(g: Gid) -> Meaning {
     match get(g) {
         Global::Code(Inst::Fn(f, _)) if f == assume => Meaning::Assume,
         Global::Code(Inst::Fn(f, _)) if f == old => Meaning::Old,
-        Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.role == ast::Role::Door => Meaning::Door(Arc::new(crate::lower::lowered(i).f())),
+        Global::Code(i) if is_door(i) => Meaning::Door(Arc::new(crate::lower::lowered(i).f())),
         _ => Meaning::Other,
     }
 }

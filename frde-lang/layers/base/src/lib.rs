@@ -32,7 +32,7 @@ struct Heap {
     end: Cell<usize>,
     /// Those that were given back, by size, each with the address of the next one in it.
     free: [Cell<usize>; SORTS],
-    /// How many bytes are in that list, or it's less.
+    /// How many bytes are in that list, at most.
     much: [Cell<usize>; SORTS],
     /// The other list of this sort.
     full: [Cell<usize>; SORTS],
@@ -225,15 +225,15 @@ unsafe impl GlobalAlloc for Bump {
         }
         if l.size() <= LARGE && new <= LARGE {
             let (n, m) = (sort(l.size()).1, sort(new).1);
-            // The last piece can grow where it is.
-            let grown = m <= n || HEAP_.with(|h| {
+            // The last piece can grow where it is. One that shrinks moves, or what is left of it would be lost.
+            let stays = m == n || m > n && HEAP_.with(|h| {
                 let fits = p as usize + n == h.at.get() && p as usize + m <= h.end.get();
                 if fits {
                     h.at.set(p as usize + m);
                 }
                 fits
             });
-            if grown {
+            if stays {
                 return p;
             }
         }
