@@ -129,6 +129,7 @@ async function sheetOfTheMacApp(offers) {
 await sheetOfTheMacApp("Open in the browser");
 await chromes("Page.addScriptToEvaluateOnNewDocument", { source: "window.ownPasskeys = true" });
 await sheetOfTheMacApp("Add this device");
+await until(`${sheet}.querySelector("input").value === "Mac app"`);
 await press("Close", sheet);
 await press("Answer");
 await shows("Laptop");

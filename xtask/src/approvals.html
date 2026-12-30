@@ -148,7 +148,7 @@ function overview() {
 addEventListener("approvals", e => {
   all = e.detail;
   document.activeElement?.blur();
-  name.value = /iPhone/.test(browser) ? "iPhone" : /iPad/.test(browser) ? "iPad" : /Android/.test(browser) ? "Android phone" : /Mac/.test(browser) ? "Mac" : "This device";
+  name.value = appKeepsItsOwnPasskeys ? "Mac app" : /iPhone/.test(browser) ? "iPhone" : /iPad/.test(browser) ? "iPad" : /Android/.test(browser) ? "Android phone" : /Mac/.test(browser) ? "Mac" : "This device";
   const about = all.waiting.find(w => JSON.parse(w).id === all.about);
   if (about) show(about); else overview();
   if (!dialog.open) dialog.showModal();
