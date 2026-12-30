@@ -33,7 +33,7 @@ impl Locking {
         let more = match self {
             Locking::Offered => "",
             Locking::AsksForPasskey => "Follow your browser.",
-            Locking::AsksAgain => "Once more, to make sure it works.",
+            Locking::AsksAgain => "Once more, to lock it.",
             Locking::Failed => "That didn't work. Try again?",
             Locking::NeedsAnotherPasskey => "This passkey can't do that. Try another one?",
             Locking::Unsure => "Load this page again to see if that worked.",

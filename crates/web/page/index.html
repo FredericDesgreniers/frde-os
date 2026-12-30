@@ -507,30 +507,26 @@ function lockWith(made, secret) {
   // The tab with the machine can be gone.
   late = setTimeout(lockedUp, 30_000, { n: attempt, slow: true });
 }
-let inPlace = false, unproven;
-// WHY: A passkey that was made stays for another try, so that nobody gets two.
+let inPlace = false, ours;
+// WHY: A passkey that was made stays for another try, so that nobody gets two. It isn't tried before it locks, as "/lock" does, because a machine this new has nothing to lose yet.
 async function lockInPlace(has) {
   const shows = (locking) => send({ locking });
   if (has) return shows("done");
   shows("asks_for_passkey");
-  if (!unproven) {
+  if (!ours) {
     const salt = some(32), got = await newPasskey(salt);
     if (!got?.found) return shows("failed");
-    unproven = madeBy(got.found, salt);
-    if (!unproven) return shows("needs_another_passkey");
+    ours = madeBy(got.found, salt);
+    if (!ours) return shows("needs_another_passkey");
   }
-  for (;;) {
+  if (!ours.first) {
     shows("asks_again");
-    const made = unproven, got = await ask((signal) => secretOf(made, signal));
+    const got = await ask((signal) => secretOf(ours, signal));
     if (!got?.found) return shows("failed");
-    if (made.first) {
-      unproven = undefined;
-      if (!same(made.first, got.found)) return shows("needs_another_passkey");
-      inPlace = true;
-      return lockWith(made, got.found);
-    }
-    made.first = got.found;
+    ours.first = got.found;
   }
+  inPlace = true;
+  lockWith(ours, ours.first);
 }
 let late, attempt;
 function lockedUp({ n, done = false, already = false, unsure = false, slow = false }) {

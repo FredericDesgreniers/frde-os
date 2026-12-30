@@ -559,25 +559,44 @@ async function asks_first() {
     await t.until(`shown().includes(${JSON.stringify(title)})`);
     if (await t.run(`shown().includes(${JSON.stringify(not)})`)) await fail(`it shows ${title} and ${not}`);
   };
-  await t.go("/os");
-  await t.run(`(() => {
+  const watches = (tells) => t.run(`(() => {
     const own = navigator.credentials, [create, get] = [own.create.bind(own), own.get.bind(own)];
-    [window.made, window.refuses] = [0, true];
+    const real = PublicKeyCredential.prototype.getClientExtensionResults;
+    [window.made, window.used, window.refuses] = [0, 0, true];
     own.create = (...all) => (window.made++, create(...all));
-    own.get = (...all) => window.refuses ? Promise.reject(new Error("no")) : get(...all);
+    own.get = (...all) => (window.used++, window.refuses ? Promise.reject(new Error("no")) : get(...all));
+    PublicKeyCredential.prototype.getClientExtensionResults = function () {
+      const said = real.call(this);
+      if (!this.response.attestationObject) return said;
+      if (${tells} && !said.prf.results?.first) throw new Error("this Chrome says no secret while it makes a passkey");
+      return ${tells} ? said : { prf: { enabled: true } };
+    };
   })()`);
+  const locks = async (made, used) => {
+    await t.until(`shown().includes("Only your passkey opens it now.")`);
+    const touches = await t.run(`JSON.stringify([made, used, sheet()])`);
+    if (touches !== JSON.stringify([made, used, ""])) await fail(`it made, used and showed ${touches}`);
+    await shows(NEXT, LOCK);
+    await has(t, locked(2));
+    await starts();
+    await t.press("Unlock");
+    await shows(NEXT, LOCK);
+  };
   await t.device();
+  part = "a browser that gives the secret while it makes the passkey";
+  await t.go("/os");
+  await watches(true);
+  await t.answers("Set up passkey");
+  await locks(1, 0);
+  part = "a browser that only gives it once the passkey is used";
+  await without_a_disk(t);
+  await watches(false);
   await t.answers("Set up passkey");
   await t.until(`shown().includes("That didn't work.")`);
   await t.run(`(window.refuses = false, 0)`);
   await t.answers("Set up passkey");
-  await t.until(`shown().includes("Only your passkey opens it now.")`);
-  if (await t.run(`made`) !== 1 || await t.run(`sheet()`)) await fail("it made two passkeys, or a sheet came up");
-  await shows(NEXT, LOCK);
-  await has(t, locked(2));
-  await starts();
-  await t.press("Unlock");
-  await shows(NEXT, LOCK);
+  await locks(1, 2);
+  part = "not now";
   await without_a_disk(t);
   await t.answers("Not now");
   await shows(NEXT, LOCK);

@@ -100,7 +100,10 @@ publishes `main`, and needs the right to push to the website.
   That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. There the page itself says how it goes, without the sheet, and a passkey that was made stays for another try. The passkey makes a secret, the
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
-  - Before anything is locked, the passkey has to give the same secret twice. Then the whole disk is copied to a file with a new key and compared. The start of
+  - Before anything is locked, the passkey has to give the same secret twice, because a few browsers made another one each time. Only the first question
+    to someone new trusts the first secret, on a machine with nothing on it yet. That takes one touch, or two where a browser only gives the secret once the passkey is used.
+    In a browser with that mistake, the next visit can't open the machine, and all that's left is to start over.
+  - Then the whole disk is copied to a file with a new key and compared. The start of
     that file is written last, which makes it count, and then the old one is deleted. Stopped at any moment, the machine is whole in one of
     the two, and the next start deletes the other. Only if the power goes in the seconds after it's done, that
     depends on how soon the browser wrote down which files there are.
