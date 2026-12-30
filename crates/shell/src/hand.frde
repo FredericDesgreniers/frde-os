@@ -259,6 +259,10 @@ impl Shell {
     }
 
     pub(crate) fn split_shape(&self) -> Rect {
+        // Without room for panes there is none, and so no ring around it.
+        if self.split.w == 0 {
+            return Rect::default();
+        }
         if self.others.is_empty() { Rect::new(self.split.x + (self.split.w - 32) / 2, 8, 32, 32) } else { Rect { y: 8, h: 32, ..self.split } }
     }
 

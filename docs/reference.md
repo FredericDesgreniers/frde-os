@@ -110,7 +110,7 @@ publishes `main`, and needs the right to push to the website.
   `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table by itself, and every
   two of them in turn. By itself, on a page or from a start that its row doesn't exclude, a change also has to look different
   from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
-  A new way to change the screen needs a line there. `random_input` compares it for input that is left to luck.
+  A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: someone new first reads which model gets their words, and that
   they go through OpenRouter. The page "About this demo" has the rest, the credits and
@@ -188,6 +188,14 @@ a tenth is skipped by the next check, but never by a landing. A seed that once f
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
 asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
 Of `drawing.frde`, which leaves nothing to luck, a check only does the first tests, which find most, and a landing all.
+
+Whether the screen is drawn right after more than two changes, or on a page with something random in it, isn't part of a landing.
+`xtask/search.sh on`, once in the main folder, makes a systemd timer of the user that searches for that every night
+from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
+is in `main` by then. It takes no turn that a check or a landing waits for. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
+still go wrong, and `systemctl --user status frde-os-search` says that it failed. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
+number follows the name of its page, something random was on it, and what it takes of that goes into the page itself.
+`systemctl --user disable --now frde-os-search.timer` ends it. A landing neither turns it on nor waits for it.
 
 Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test

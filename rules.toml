@@ -1526,7 +1526,7 @@ rule = "Drawing a page twice looks the same, also while something is said above 
 file = "crates/shell/src/lib.frde"
 code = "[self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_was]"
 without = "[self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_page()]"
-test = "crates/sim/tests/screen.frde random_input_b"
+test = "crates/sim/tests/drawing.frde alone_on_a_small_page"
 
 # Panes
 
