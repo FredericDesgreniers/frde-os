@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Memory for a program that ends soon: cut from large chunks, and what is given back is used again
-/// by the same thread for something as large.
+/// for something as large, by the same thread or one that comes after it.
 pub struct Bump;
 const CHUNK: usize = 1 << 20;
 const LARGE: usize = CHUNK / 4;
@@ -31,7 +31,39 @@ struct Heap {
     free: [Cell<usize>; SORTS],
 }
 thread_local! {
-    static HEAP_: Heap = const { Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(0) }; SORTS] } };
+    static HEAP_: Heap = const { Heap::new() };
+}
+impl Heap {
+    const fn new() -> Heap {
+        Heap { at: Cell::new(0), end: Cell::new(0), free: [const { Cell::new(0) }; SORTS] }
+    }
+    fn swap(&self, o: &Heap) {
+        let swap = |a: &Cell<usize>, b: &Cell<usize>| a.set(b.replace(a.get()));
+        swap(&self.at, &o.at);
+        swap(&self.end, &o.end);
+        self.free.iter().zip(&o.free).for_each(|(a, b)| swap(a, b));
+    }
+}
+/// What threads that ended had left. Each step of the compiler has new threads, and without this none
+/// of them could use what those before gave back.
+static LEFT: Mutex<Vec<Heap>> = Mutex::new(vec![]);
+/// Whoever helps with some work has one of these meanwhile. It has to be the last thing there that goes.
+struct Hand;
+impl Hand {
+    fn new() -> Hand {
+        if let Some(h) = LEFT.lock().unwrap().pop() {
+            HEAP_.with(|mine| mine.swap(&h));
+        }
+        Hand
+    }
+}
+impl Drop for Hand {
+    fn drop(&mut self) {
+        let mut left = LEFT.lock().unwrap();
+        // The list can need more memory itself, so there is a place in it first.
+        left.push(Heap::new());
+        HEAP_.with(|mine| mine.swap(left.last().unwrap()));
+    }
 }
 /// Which sizes go together, and the largest of them.
 #[inline]
@@ -422,6 +454,7 @@ pub fn each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let step = (all.len() / (n * 16)).max(1);
     let mut parts: Vec<(usize, Vec<R>)> = std::thread::scope(|s| {
         let work = || {
+            let _hand = Hand::new();
             let mut out = vec![];
             loop {
                 let from = next.fetch_add(step, Relaxed);
@@ -508,7 +541,11 @@ pub fn spread<T: Send>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
     }
     std::thread::scope(|s| {
         for _ in 0..threads() {
-            std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, hand).unwrap();
+            let work = || {
+                let _hand = Hand::new();
+                hand()
+            };
+            std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, work).unwrap();
         }
     });
 }
