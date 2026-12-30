@@ -135,7 +135,12 @@ pub fn system(every: bool) -> Res<()> {
 /// With `quick`, functions that didn't change come from the last time. That's for whoever tries something: what is checked
 /// and what others get is made in full.
 pub fn kernel(edition: &Path, tested: bool, quick: bool) -> Res<PathBuf> {
-    let to = root().join("target").join(if tested { "kernel-registers.efi" } else { "kernel.efi" });
+    let to = root().join("target").join(match (tested, quick) {
+        (true, _) => "kernel-registers.efi",
+        // By another name, so that nobody can take it for the one that was made in full.
+        (_, true) => "kernel-quick.efi",
+        _ => "kernel.efi",
+    });
     let features = if tested { "registers" } else { "" };
     compiler()?;
     done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition).env("FEATURES", features).env("FRDE_KEEP", if quick { kept() } else { PathBuf::new() }))?;

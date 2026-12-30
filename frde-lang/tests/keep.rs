@@ -57,6 +57,18 @@ static TABLE: [u32; 4] = [2, 3, 5, 7]; //-6
 //6 static TABLE: [u32; 4] = [2, 3, 6, 7];
 const WORDS: [&str; 2] = ["one", "two"]; //-6
 //6 const WORDS: [&str; 2] = ["one", "three"];
+/// The numbers that `sum` in `keep.rs` multiplies with, where they make 0 of that. What is before them counts all the same.
+const ODD: [u64; 6] = [1, 7, 0xa0761d6478bd642f, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3]; //-10
+//10 const ODD: [u64; 6] = [2, 7, 0xa0761d6478bd642f, 0xe7037ed1a0b428db, 0x8ebc6af09c88c6e3, 0x589965cc75374cc3];
+#[inline(never)]
+fn first_odd() -> u64 {
+    let l = &ODD;
+    l[0]
+}
+#[inline(never)]
+fn some_odd(i: usize) -> u64 {
+    ODD[i % 6]
+}
 /// Who calls it can count on what it leaves alone.
 #[inline(never)]
 fn touches(a: &mut [u32; 4], b: &mut [u32; 4]) {
@@ -105,5 +117,6 @@ fn main() {
 //4     println!("{}", other(&l));
     let all: [Box<dyn Say>; 2] = [Box::new(l), Box::new(vec!["a", "b"])]; //-9
 //9     let all: [Box<dyn Say>; 2] = [Box::new(l), Box::new(HashMap::from([(1, 2)]))];
+    println!("{} {}", first_odd(), some_odd(all.len() - 2));
     all.iter().for_each(|s| println!("{}", s.say()));
 }

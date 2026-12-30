@@ -49,6 +49,6 @@ export CARGO_MANIFEST_DIR=$(realpath $C/$want)
 # Someone who tries things gets functions that didn't change from the last time. The checks make everything.
 if [ -z "$TURN" ]; then
   export FRDE_KEEP=${FRDE_KEEP-$HOME/.cache/frde-lang/kept}
-  find "$FRDE_KEEP" -type f -mtime +14 -delete 2> /dev/null
+  find ~/.cache/frde-lang/kept -maxdepth 1 -type f -mtime +14 -delete 2> /dev/null
 fi
 exec ./t.sh $a "$@"

@@ -273,6 +273,8 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, and runs what goes into the web page once in Node. That takes `node`. rustc
   has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
+- `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
+  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.

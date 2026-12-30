@@ -26,8 +26,10 @@ fn mul(a: u64, b: u64) -> u64 {
 fn sum(b: &[u8]) -> u128 {
     let (mut p, mut q) = (ODD[0], ODD[1] ^ b.len() as u64);
     let mut two = |x: u64, y: u64| {
-        p = mul(p ^ x, ODD[1] ^ y);
-        q = mul(q ^ y.rotate_left(32), ODD[2] ^ x);
+        // One of these can be 0 times something, for a number that is in a program on purpose. So what was there before stays
+        // in too. Then only one half can miss a number, and never both.
+        p = mul(p ^ x, ODD[1] ^ y) ^ p.rotate_left(23);
+        q = mul(q ^ y.rotate_left(32), ODD[2] ^ x) ^ q.rotate_left(41);
     };
     let (all, rest) = b.as_chunks::<16>();
     for c in all {

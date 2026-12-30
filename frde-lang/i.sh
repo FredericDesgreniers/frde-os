@@ -2,7 +2,7 @@
 # The compiler that made itself has to make the same one again, to the last byte.
 cd "$(dirname "$0")"; mkdir -p target/run; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
 rm -f target/run/by-itself
-frde=$(realpath ${FRDE:-./target/frde})
+frde=$(realpath "$(which "${FRDE:-./target/frde}")"); unset FRDE_KEEP
 $frde $(./own.sh) -o target/run/by-itself && cmp target/run/by-itself target/frde || exit 1
 
 # And with what it kept from the last time, it has to make the same as without. In `tests/keep.rs`, a line that starts with
