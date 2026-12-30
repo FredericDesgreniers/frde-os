@@ -964,24 +964,13 @@ function view() { return [
   {type: "row", gap: "large", style: {margin: 4}, children: [{type: "text", text: "Hello", size: "large", color: "blurple", weight: 700}]},
   {type: "input", name: "who", required: true, width: "wide"},
   {type: "canvas", width: 100, height: 50, stretch: "yes please", id: 7, shapes: [{rect: [0, 0, 5, 5], path: "none"}]},
-  {type: "button", label: "Save", action: () => { state.n = 9 }, children: [{type: "span", text: "Save"}]},
-  {type: "button", label: "Send", action: () => { state.n = 9 }, style: {margin: 4}, children: ["Send it"]},
   {type: "button", label: "Add", action: () => { state.n++ }}] }
 "##;
     let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
     let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
     assert_eq!(children[0], fos_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
-    for (i, label) in [(3, "Save"), (4, "Send")] {
-        assert!(matches!(&children[i], Node::Button { label: l, .. } if l == label), "{:?}", children[i]);
-    }
     press(&mut app, "Add", json!({}));
     assert_eq!(app.vars["state"]["n"], 1);
-    // Each of those buttons alone, too.
-    for more in ["children: [{type: 'span', text: 'Save'}]", "style: {margin: 4}, children: ['Save']", "children: []"] {
-        let one = format!("function view() {{ return {{type: 'button', label: 'Save', action: {{do: 'view.close'}}, {more}}} }}");
-        let (app, _) = App::start(&one, &Value::Null, &Nothing).unwrap();
-        assert!(matches!(app.view(&Nothing), Ok(Node::Button { label, .. }) if label == "Save"), "{more}");
-    }
     // Who writes one now hears about it.
     let why = try_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap_err();
     assert!(why.contains("isn't a gap"), "{why}");

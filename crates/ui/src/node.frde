@@ -212,9 +212,7 @@ fn none(lines: &i32) -> bool {
 fn in_full(mut v: Value) -> Value {
     let Some(o) = v.as_object_mut() else { return v };
     let kind = o.get("type").and_then(Value::as_str).unwrap_or("").to_string();
-    // One that has its words already is from before there could be more in it, but a button can be called something else.
-    let more = o.contains_key("children") && (kind == "button" || !o.contains_key("text"));
-    if more && matches!(kind.as_str(), "text" | "heading" | "button") && !parts(&kind, o) {
+    if o.contains_key("children") && matches!(kind.as_str(), "text" | "heading" | "button") && !parts(&kind, o) {
         return beside(&kind, core::mem::take(o));
     }
     // Without anything else they are the older components of that name.
@@ -273,7 +271,7 @@ fn parts(kind: &str, o: &mut fos_json::Map) -> bool {
         }
     }
     all.retain(|c| !(c["type"] == "text" && c["text"] == ""));
-    // An older button may say that there is nothing in it. If there is something, its label is only what it's called.
+    // Then it's as if it had no children. A button with some has its label only as what it's called.
     if all.is_empty() {
         return true;
     }
@@ -432,7 +430,6 @@ impl Node {
             "input" => &["name", "label", "placeholder", "value"],
             "canvas" => &["width", "height", "background", "shapes", "action"],
             "card" => &["title", "children"],
-            "button" => &["label", "primary", "action"],
             _ => return v,
         };
         let shape = ["rect", "circle", "line", "text", "at", "color", "radius", "width", "size", "center"];

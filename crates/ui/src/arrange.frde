@@ -1527,15 +1527,13 @@ mod tests {
         // With only words, it's one text.
         let made = node(json!({"type": "text", "children": ["a ", {"type": "text", "text": "b", "bold": true}, {"type": "br"}, "c"]}));
         assert_eq!(made, node(json!({"type": "text", "spans": ["a ", {"text": "b", "bold": true}, "\n", "c"]})));
-        // From before there could be more in one.
+        // With nothing in it, a button has its label.
         let save = json!({"type": "button", "label": "Save", "action": {"do": "x"}});
-        for nothing in [json!([]), json!(null), json!("?"), json!([" "])] {
-            let mut old = save.clone();
-            old["children"] = nothing;
-            assert_eq!(node(old), node(save.clone()));
+        for nothing in [json!([]), json!(null), json!([" "])] {
+            let mut empty = save.clone();
+            empty["children"] = nothing;
+            assert_eq!(node(empty), node(save.clone()));
         }
-        assert_eq!(node(json!({"type": "heading", "text": "A", "children": [sun]})), node(json!({"type": "heading", "text": "A"})));
-        assert!(wrong(json!({"type": "text", "text": "A", "children": [sun]})).contains("children"));
         // What is saved can be read again.
         let all = json!({"type": "box", "columns": [32, {"count": 2, "size": "25%"}, "2fr"], "rows": {"min": 80}, "gap": [4, 8], "pad": [1, 2, 3, 4], "ratio": [16, 9], "fill": ["red", "blue/20"], "align": "right", "col": [2, 3], "y": "50%", "children": [
             {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill", "lines": 1}]});
