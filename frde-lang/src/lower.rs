@@ -1827,8 +1827,10 @@ impl Build {
             Rv::Cast(v, from, to) => {
                 let v = self.val(vars, v, false);
                 let (from, to) = (self.ty(*from), self.ty(*to));
-                if let (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) = (&*from, &*to) {
-                    said::looks_like(*a, *b);
+                match (&*from, &*to) {
+                    (Kind::Ptr(_, a) | Kind::Ref(_, a), Kind::Ptr(_, b)) => said::looks_like(*a, *b, self.at),
+                    (_, Kind::Ptr(_, b)) if !matches!(v, Vl::One(x) if self.f.as_int(x).is_some()) => said::is_a(*b, self.at),
+                    _ => {}
                 }
                 self.cast(v, from, to)
             }

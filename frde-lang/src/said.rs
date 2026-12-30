@@ -5,9 +5,9 @@
 //!
 //! What else could write it is looked for: whoever has the address of just this number, whoever makes something of one
 //! type look like another, and types with a form that others know too, such as devices. Such a field can be anything.
-//! Bytes that are written over something by their number aren't seen. That's a mistake in `unsafe` code anyway, as nobody
+//! Memory can be zero at first, so everything can be that. Bytes that are written over something by their number aren't seen. That's a mistake in `unsafe` code anyway, as nobody
 //! can know where in such a type its fields are.
-use crate::{defs::*, ir::{Of, T}, layout::*, opt::Span, ty::*, util::*};
+use crate::{defs::*, ir::{Of, T}, opt::Span as Reach, layout::*, ty::*, util::*};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -21,7 +21,7 @@ static IDS: Memo<Said, u32> = Memo::new();
 /// Those that can be anything.
 static OPEN: Mutex<Option<Set<u32>>> = Mutex::new(None);
 /// What was put there by what ran while compiling.
-static RAN: Mutex<Option<Map<u32, Span>>> = Mutex::new(None);
+static RAN: Mutex<Option<Map<u32, Reach>>> = Mutex::new(None);
 
 fn of(s: Said) -> Of {
     // 0 says nothing.
@@ -111,18 +111,35 @@ fn names(t: Ty, seen: &mut Vec<Ty>, to: &mut Set<u32>) {
         _ => {}
     }
 }
-/// The same memory is looked at as two types from here on. What only one of them has a name for can be anything. A
-/// single byte, or nothing, stands for memory of which nobody says what it is.
-pub fn looks_like(a: Ty, b: Ty) {
-    let bytes = |t: Ty| matches!(*t, Kind::Dyn(_) | Kind::Str | Kind::Fn(..)) || matches!(*t, Kind::Slice(e) if layout(e).size <= 1) || !matches!(*t, Kind::Slice(_)) && layout(t).size <= 1;
-    if a == b || bytes(a) || bytes(b) {
+/// Whether nobody says what memory of this type is: a single byte, or nothing.
+fn bytes(t: Ty) -> bool {
+    match *t {
+        Kind::Dyn(_) | Kind::Str | Kind::Fn(..) => true,
+        Kind::Slice(e) => layout(e).size <= 1,
+        _ => layout(t).size <= 1,
+    }
+}
+/// The same memory is looked at as two types from here on. What only one of them has a name for can be anything.
+pub fn looks_like(a: Ty, b: Ty, at: Span) {
+    if a == b || bytes(b) {
         return;
+    }
+    if bytes(a) {
+        return is_a(b, at);
     }
     let (mut p, mut q) = (Set::default(), Set::default());
     names(a, &mut vec![], &mut p);
     names(b, &mut vec![], &mut q);
     if p != q {
         OPEN.lock().unwrap().get_or_insert_default().extend(p.iter().filter(|x| !q.contains(x)).chain(q.iter().filter(|x| !p.contains(x))));
+    }
+}
+/// Bytes, or an address that was a number, are taken for this type. Whoever does that knows what is there, and we don't.
+/// Only the standard library is believed that it's a place for a new one, except for `cast`, which others call.
+pub fn is_a(t: Ty, at: Span) {
+    let std = LIBRARY.get().and_then(|l| l.parent());
+    if !file_of(at).is_some_and(|f| std.is_some_and(|s| std::path::Path::new(&f.path).starts_with(s)) && !f.path.ends_with("/ptr.frde")) {
+        any(t)
     }
 }
 /// The bytes of this type come from somewhere else.
@@ -133,21 +150,23 @@ pub fn any(t: Ty) {
 }
 /// Something that ran while compiling put this there.
 pub fn ran(o: Of, n: i64, t: T) {
-    let s = Span::one(n, t);
+    let s = Reach::one(n, t);
     RAN.lock().unwrap().get_or_insert_default().entry(o.n()).and_modify(|x| *x = x.join(s)).or_insert(s);
 }
-pub fn always(o: Of) -> Option<Span> {
+pub fn always(o: Of) -> Option<Reach> {
     match *ALL.get(o.n() - 1) {
-        Said::Between(lo, hi) => Some(Span { u: (lo as u64, hi as u64), s: (lo, hi) }),
+        Said::Between(lo, hi) => Some(Reach { u: (lo as u64, hi as u64), s: (lo, hi) }),
         Said::Field(..) => None,
     }
 }
 /// What was there before the program starts, or `None` if it can be anything.
-pub fn before(o: Of) -> Option<Span> {
+pub fn before(o: Of) -> Option<Reach> {
     if OPEN.lock().unwrap().as_ref().is_some_and(|l| l.contains(&o.n())) {
         return None;
     }
-    Some(RAN.lock().unwrap().as_ref().and_then(|l| l.get(&o.n()).copied()).unwrap_or(Span::NONE))
+    // Memory that nobody has written yet is often zero.
+    let zero = Reach { u: (0, 0), s: (0, 0) };
+    Some(RAN.lock().unwrap().as_ref().and_then(|l| l.get(&o.n()).copied()).map_or(zero, |s| s.join(zero)))
 }
 pub fn name(o: Of) -> String {
     match *ALL.get(o.n() - 1) {

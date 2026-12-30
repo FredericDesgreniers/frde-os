@@ -140,7 +140,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 error(b.at, format!("`{t}` and `{}` aren't as large", args[1]));
                 return b.nothing(to);
             }
-            crate::said::looks_like(t, args[1]);
+            crate::said::looks_like(t, args[1], b.at);
             if from.shape == to.shape && from.shape != Shape_::Memory {
                 return vals[0];
             }

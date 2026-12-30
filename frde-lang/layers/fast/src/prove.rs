@@ -845,6 +845,46 @@ pub fn prove(f: &mut Func, outside: Option<&dyn Facts>) -> bool {
     more
 }
 
+/// The same for how far each number goes, with what is said of the rest of the program: it's looked at where it's made.
+pub fn doubt_spans(f: &mut Func, k: &dyn Facts) {
+    let known = spans(f, &Over::new(f), k, &mut |_| {});
+    // Numbers don't know where they are from, so it's said near what.
+    let mut at = Span(0);
+    for b in 0..f.blocks.len() {
+        let old = std::mem::take(&mut f.blocks[b].all);
+        let (mut new, mut todo) = (vec![], f.blocks[b].params.clone());
+        for i in old {
+            at = match f.op(i) {
+                Op::Check(_, _, at) | Op::Bound(_, _, at) | Op::Over(_, _, _, _, at) if at != Span(0) => at,
+                Op::Call(c) => f.calls[c as usize].at,
+                _ => at,
+            };
+            // Both results of a call come right after it.
+            if !matches!(f.op(i), Op::Second(_)) {
+                todo.drain(..).for_each(|v| doubt_span(f, v, known[v as usize], at, &mut new));
+            }
+            new.push(i);
+            todo.push(i);
+        }
+        todo.drain(..).for_each(|v| doubt_span(f, v, known[v as usize], at, &mut new));
+        f.blocks[b].all = new;
+    }
+}
+fn doubt_span(f: &mut Func, v: V, s: Span, at: frde_base::Span, new: &mut Vec<V>) {
+    let t = f.t(v);
+    if t.is_float() || t == T::No {
+        return;
+    }
+    let all = Span::all(t);
+    for (c, n, any) in [(Cc::LtU, s.u.0 as i64, all.u.0 as i64), (Cc::GtU, s.u.1 as i64, all.u.1 as i64), (Cc::LtS, s.s.0, all.s.0), (Cc::GtS, s.s.1, all.s.1)] {
+        if n != any {
+            let n = f.int(t, n);
+            let c = f.add(Op::Cmp(c, v, n), T::I8);
+            let k = f.add(Op::Check(c, 12, at), T::No);
+            new.extend([c, k]);
+        }
+    }
+}
 /// Instead of believing what was shown, the program looks for itself, and stops if it isn't so.
 fn doubt(f: &mut Func, found: &[(V, Op)], ends: &[(B, V, bool)]) {
     let found: Map<V, Op> = found.iter().copied().collect();

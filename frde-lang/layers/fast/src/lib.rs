@@ -16,7 +16,7 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Whole}};
+pub use {prove::doubt_spans, same::{mark, same}, spans::{Facts, Span}, whole::{From, Start, Whole}};
 use whose::Whose;
 
 /// What a function is besides its code, for those who change others that call it.
@@ -1109,6 +1109,9 @@ pub fn again(f: &Func, w: &dyn World) -> Func {
         let mut all = std::mem::take(&mut f.blocks[b].all);
         all.retain(|i| !matches!(f.op(*i), Op::Note(..)));
         f.blocks[b].all = all;
+    }
+    if let (true, Some(k)) = (cfg!(feature = "doubt"), w.facts()) {
+        prove::doubt_spans(&mut f, k);
     }
     prove::prove(&mut f, w.facts());
     work(f, w)

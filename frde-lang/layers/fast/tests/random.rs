@@ -1,8 +1,8 @@
 //! Random functions have to do the same before and after they are made fast: random [how many] [first seed].
 //! Each is made in a way that it can't do anything that no function may do, whatever it's given.
 //! `tests/web/random.rs` of the compiler takes the same ones, for what makes instructions of them.
-use frde_base::Span;
-use frde_fast::*;
+use frde_base::{Set, Span};
+use frde_fast::{Span as Reach, *};
 use frde_ir::*;
 
 pub struct Dice(pub u64);
@@ -54,7 +54,12 @@ struct Make<'a> {
     look: bool,
     /// Numbers that are in it already. Next to those is where things change.
     numbers: Vec<i64>,
+    /// Whether there are fields that all functions know. Whoever writes one says so.
+    fields: bool,
 }
+/// How many fields there are, and where they are.
+const FIELDS: usize = 8;
+const FIELDS_AT: i64 = 3 * AREA;
 impl Make<'_> {
     fn put(&mut self, op: Op, t: T) -> V {
         let v = self.f.add(op, t);
@@ -271,7 +276,39 @@ impl Make<'_> {
             self.put(Op::Store(sum, 0, now), T::No);
         }
     }
+    /// Reads a field, or writes it.
+    fn field(&mut self) {
+        let k = self.d.below(FIELDS);
+        let (p, o, t) = (self.f.int(T::I64, FIELDS_AT), k as i32 * 8, INTS[k % 4]);
+        let name = Of::new(k as u32 + 1);
+        if self.d.chance(60) {
+            let v = self.put(Op::Load(p, o), t);
+            self.f.all[v as usize].of = name;
+            return;
+        }
+        // Mostly a small number, or what was there before with a little more.
+        let few = self.d.number() & 63;
+        let few = self.f.int(t, few);
+        let x = match self.d.below(4) {
+            0 => self.any(t),
+            1 => {
+                let was = self.put(Op::Load(p, o), t);
+                self.f.all[was as usize].of = name;
+                self.put(Op::Bin(Bin::Add, was, few), t)
+            }
+            2 => few,
+            _ => {
+                let x = self.any(t);
+                self.put(Op::Bin(Bin::And, x, few), t)
+            }
+        };
+        self.put(Op::Note(name, x), T::No);
+        self.put(Op::Store(p, o, x), T::No);
+    }
     fn step(&mut self) {
+        if self.fields && self.d.chance(25) {
+            return self.field();
+        }
         if self.more && self.d.chance(20) {
             return self.other();
         }
@@ -518,9 +555,12 @@ impl Make<'_> {
 /// The second result of those with `more`.
 pub const SECOND: T = T::I16;
 pub fn make(d: &mut Dice, others: u32, more: bool) -> Func {
+    make_with(d, others, more, false)
+}
+fn make_with(d: &mut Dice, others: u32, more: bool, fields: bool) -> Func {
     // In a short one, what a single step does to memory is all that whoever calls it gets to know.
     let left = if d.chance(30) { 1 + d.below(3) } else { 10 + d.below(60) };
-    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left, more, places: vec![], kept: NONE, look: false, numbers: vec![], d };
+    let mut m = Make { f: Func::new(), b: 0, has: vec![], at: vec![], others, left, more, places: vec![], kept: NONE, look: false, numbers: vec![], fields, d };
     m.block();
     for t in [T::I64, T::I32] {
         let v = m.param(0, t);
@@ -702,6 +742,90 @@ fn rare() {
     assert_eq!(check(&f, 5), Ok([0, 0]));
 }
 
+/// With what the whole program says about its fields, its parameters and its results.
+struct Knows<'a>(Others<'a>, From<'a>);
+impl World for Knows<'_> {
+    fn data(&self, g: Gid) -> Option<&'static Blob> { self.0.data(g) }
+    fn means(&self, g: Gid) -> Means { self.0.means(g) }
+    fn helper(&self, h: Help) -> Gid { self.0.helper(h) }
+    fn once(&self, _: Gid) -> bool { false }
+    fn done(&self, g: Gid) -> Option<&'static Func> { self.0.done(g) }
+    fn facts(&self) -> Option<&dyn Facts> { Some(&self.1) }
+}
+/// Whole programs: nobody calls the others but the last one. How many checks were left out because of the others.
+fn whole(seed: u64) -> (usize, usize, usize) {
+    let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    (0..4).for_each(|_| { d.next(); });
+    let (n, more) = (2 + d.below(3) as u32, d.chance(50));
+    let (mut raw, mut fast): (Vec<&'static Func>, Vec<&'static Func>) = (vec![], vec![]);
+    for k in 0..n {
+        let mut f = make_with(&mut d, k, more, true);
+        // Otherwise there is little to know from elsewhere.
+        if d.chance(70) {
+            f.inline = Inline::Never;
+        }
+        sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
+        let g = optimise(f.clone(), &Others(&fast, 0));
+        raw.push(Box::leak(Box::new(f)));
+        fast.push(Box::leak(Box::new(g)));
+    }
+    let all: Vec<(Gid, &'static Func)> = fast.iter().enumerate().map(|(i, f)| (i as Gid, *f)).collect();
+    let open: Set<Gid> = [n - 1].into_iter().collect();
+    // Some have something in them already, and of some nothing can be said.
+    let first: Vec<Option<i64>> = (0..FIELDS).map(|k| match d.below(6) { 0 => None, 1 | 2 => Some(sign(d.number(), INTS[k % 4])), _ => Some(0) }).collect();
+    let start = |o: Of| first[o.n() as usize - 1].map(|n| Reach::one(n, INTS[(o.n() as usize - 1) % 4]));
+    let known = Whole::new(&Start { all: &all, open: &open, always: &|_| None, before: &start });
+    let last: Vec<&'static Func> = all.iter().map(|(g, f)| {
+        let w = Knows(Others(&fast, 0), From { whole: &known, me: *g, always: &|_| None });
+        let mut h = again(f, &w);
+        settle(&mut h, &w);
+        sound(&h).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{h}"));
+        &*Box::leak(Box::new(h))
+    }).collect();
+    // The same as at first, but each number is looked at.
+    let looks: Vec<&'static Func> = all.iter().map(|(g, f)| {
+        let mut h = (*f).clone();
+        doubt_spans(&mut h, &From { whole: &known, me: *g, always: &|_| None });
+        &*Box::leak(Box::new(h))
+    }).collect();
+    let mut out = (0, 0, 0);
+    for _ in 0..6 {
+        let (args, same, other) = ([d.number(), d.number()], d.chance(30), d.next() as i64);
+        let run = |all: &[&'static Func]| {
+            let mut areas = before(args[0]);
+            areas.push(first.iter().flat_map(|n| n.unwrap_or(other).to_le_bytes()).collect());
+            let code = |g: Gid| all[g as usize];
+            let mut e = Eval { code: &code, areas, steps: 200_000 };
+            let r = e.run(all[n as usize - 1], &[args[0], sign(args[1], T::I32), AREA, if same { AREA } else { 2 * AREA }]);
+            e.areas.truncate(3);
+            (r, e.areas)
+        };
+        let (want, is, looked) = (run(&raw), run(&last), run(&looks));
+        let right = looked.0 == want.0 || matches!(want.0, Err(Stop::Long)) || looked.0 == Err(Stop::Long);
+        let right = right && match &want.0 {
+            Err(Stop::Long) => true,
+            Err(Stop::Wrong(why)) => panic!("seed {seed}: the test itself made something wrong: {why}"),
+            Err(_) => is.0 == Err(Stop::Check),
+            Ok(_) => { out.0 += 1; want == is }
+        };
+        if !right {
+            for k in 0..n as usize {
+                eprintln!("{k}: {}\nbecame\n{}\nand to look at each number\n{}", fast[k], last[k], looks[k]);
+            }
+            eprintln!("seed {seed}, a whole program with {args:?}: {:?} became {:?}, and {:?} when looking at each number", want.0, is.0, looked.0);
+            std::process::exit(1);
+        }
+    }
+    let steps = |l: &[&'static Func]| l.iter().map(|f| f.steps()).sum::<usize>();
+    // Without what the others say, to compare with.
+    let alone: Vec<&'static Func> = fast.iter().map(|f| {
+        let mut h = again(f, &Others(&fast, 0));
+        settle(&mut h, &Others(&fast, 0));
+        &*Box::leak(Box::new(h))
+    }).collect();
+    (out.1, out.2) = (steps(&alone), steps(&last));
+    out
+}
 fn main() {
     rare();
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u64>().unwrap());
@@ -755,6 +879,13 @@ fn main() {
             }
         }
     }
+    let (mut right, mut alone, mut known) = (0, 0, 0);
+    for seed in first..first + n / 2 {
+        let x = whole(seed);
+        (right, alone, known) = (right + x.0, alone + x.1, known + x.2);
+    }
+    println!("{} whole programs: {right} returned. {alone} steps became {known} with what the others say.", n / 2);
+    assert!(right > n as usize && known * 100 < alone * 99 || n < 100);
     println!("{n} seeds: {returned} returned, {stopped} stopped and {long} took too long. {before} steps became {after}, with {calls} calls.");
     // Otherwise it looks at nothing.
     assert!(returned > stopped && stopped > 0 && after * 10 < before * 9 && calls * 4 > n as usize || n < 100);
