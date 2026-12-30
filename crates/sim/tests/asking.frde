@@ -127,6 +127,29 @@ fn hostile_apps_can_not_ask() {
 }
 
 #[test]
+fn what_a_script_heard_goes_with_the_file() {
+    for ask in ["events()", "system()", "read('diary', {ago: 1})", "read('diary', {ago: 0})"] {
+        let mut m = Machine::new();
+        m.write("diary", "dear xyzzy");
+        m.does(json!({"do": "view.save", "name": "Reads", "code": "let state = {t: ''}; function key() { state.t = read('diary') } function view() { return ['x'] }"}));
+        let kept = m.does(json!({"do": "app.key", "name": "Reads", "key": "a"}));
+        assert!(m.rt.state().views["Reads"].vars.to_string().contains("dear"), "{kept}");
+        for n in 0..35 {
+            m.write(&format!("{n}"), "-");
+        }
+        m.does(json!({"do": "prompt", "text": "look"}));
+        let model = m.rt.pump(m.now).unwrap().pop().unwrap();
+        assert!(!model.request.to_string().contains("xyzzy"), "the model sees it without asking");
+        let code = format!("print(JSON.stringify({ask}).split('dear')[1].slice(0, 9))");
+        m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+        let turns = |m: &Machine| fos_json::to_string(&m.rt.state().turns);
+        assert!(turns(&m).contains("xyzzy"), "{ask}: {}", turns(&m));
+        m.does(json!({"do": "file.erase", "path": "diary"}));
+        assert!(!turns(&m).contains("xyzzy"), "{ask}: {}", turns(&m));
+    }
+}
+
+#[test]
 fn what_was_erased_can_not_be_asked_for() {
     let mut m = Machine::new();
     m.write("diary", "dear xyzzy");

@@ -2246,15 +2246,15 @@ test = "crates/app/tests/hostile.frde a_space_that_lies"
 [[rule]]
 rule = "What a script asks about the past only takes so long"
 file = "crates/harness/src/query.frde"
-code = "self.steps_left.set(self.steps_left.get().saturating_sub(steps))"
-without = "let _ = steps"
+code = "self.steps_left.get().saturating_sub(steps)"
+without = "self.steps_left.get()"
 test = "crates/sim/tests/asking.frde hostile_questions_end_soon"
 
 [[rule]]
 rule = "What is being erased is gone from the events that a script gets"
 file = "crates/harness/src/past.frde"
-code = "erasing.redact(n, &mut ev);"
-without = ""
+code = "erasing.redact(n, &mut ev)"
+without = "false"
 test = "crates/sim/tests/asking.frde what_was_erased_can_not_be_asked_for"
 
 [[rule]]
@@ -2262,4 +2262,11 @@ rule = "What a script heard of the past goes when a file that it may quote is er
 file = "crates/harness/src/query.frde"
 code = "rt.host().quoted.list(&[ANY.into()])"
 without = "()"
-test = "crates/sim/tests/asking.frde what_was_erased_can_not_be_asked_for"
+test = "crates/sim/tests/asking.frde what_a_script_heard_goes_with_the_file"
+
+[[rule]]
+rule = "What a script heard of the whole system goes when a file that an app read is erased"
+file = "crates/harness/src/query.frde"
+code = "rt.host().quoted.any()"
+without = "()"
+test = "crates/sim/tests/asking.frde what_a_script_heard_goes_with_the_file"
