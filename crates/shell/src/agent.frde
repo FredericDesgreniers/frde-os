@@ -45,6 +45,7 @@ pub struct Agent {
     w: Ease,
     h: Ease,
     lift: Ease,
+    is_away: bool,
     wants: i32,
     pub scroll: Ease,
     /// How far it's pulled past an end, and how far it can scroll.
@@ -343,6 +344,7 @@ impl Agent {
             w: Ease::rest(PILL_W),
             h: Ease::rest(PILL),
             lift: Ease::default(),
+            is_away: false,
             wants: PILL,
             scroll: Ease::default(),
             pull: Ease::default(),
@@ -761,6 +763,19 @@ impl Agent {
     }
 
     /// Put the page back where the glass was.
+    pub fn is_away(&self) -> bool {
+        self.is_away
+    }
+
+    pub fn goes_away(&mut self, away: bool, c: &mut Canvas) -> bool {
+        if away && !self.is_away {
+            self.uncover(c);
+            self.forget();
+            self.panel = Rect::default();
+        }
+        core::mem::replace(&mut self.is_away, away) != away
+    }
+
     fn uncover(&mut self, c: &mut Canvas) {
         if !self.under.is_empty() {
             c.put(self.glass.covers, self.glass.covers, &self.under);
@@ -770,6 +785,9 @@ impl Agent {
 
     /// All of the page without the glass, or nothing before the first picture.
     pub fn page(&self, c: &Canvas) -> Layer {
+        if self.is_away {
+            return c.read(c.size);
+        }
         if self.under.is_empty() {
             return Layer::default();
         }
@@ -1323,7 +1341,7 @@ impl Agent {
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
                     _ if talk.asks => "Waiting for you",
-                    _ => "Ask for anything",
+                    _ => "Type what you need",
                 };
                 c.text(fonts, body, x, y, t.muted, hint);
             }

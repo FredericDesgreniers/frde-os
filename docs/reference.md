@@ -45,7 +45,7 @@ this computer can open it. Let something else pass it on to your own devices, su
 address is in `run/<name>/viewer-key`: remove that file to get another one.
 
 Put an [OpenRouter](https://openrouter.ai) key in `~/.config/frde-os/openrouter-key`
-and a real model drives it. Ask for anything: `make a morning dashboard`, `what's
+and a real model drives it. Ask in your own words: `make a morning dashboard`, `what's
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did

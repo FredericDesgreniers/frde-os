@@ -130,7 +130,7 @@ fn the_lock_is_the_first_question() {
         let mut p = page_that_can_lock(w, h);
         let (title, lock, later) = (p.at(LOCK), p.at("Set up passkey").rect, p.at("Not now").rect);
         assert!(title.role == Role::Heading && title.rect.y + title.rect.h < lock.y && lock.y + lock.h < h && later.y == lock.y);
-        assert!(p.find("What should we make first?").is_none() && p.find("Connect Four").is_none());
+        assert!(p.find("What should we do first?").is_none() && p.find("Connect Four").is_none());
         p.press("Set up passkey");
         assert_eq!((std::mem::take(&mut p.outside), p.tour()), (vec![Outside::Lock { in_place: true }], Some(Tour::Lock)));
         for (locking, says, can_go_on) in [
@@ -147,7 +147,7 @@ fn the_lock_is_the_first_question() {
         p.event(Event::LockQuestion { open: false });
         p.wait(120);
         assert_eq!(p.tour(), Some(Tour::Ask));
-        assert!(p.find("What should we make first?").is_some() && p.find(LOCK).is_none());
+        assert!(p.find("What should we do first?").is_some() && p.find(LOCK).is_none());
     }
 }
 
@@ -192,7 +192,7 @@ fn the_agent_knows_about_the_lock_question() {
 
 fn whole_way(w: i32, h: i32, finger: bool) {
     let mut p = Page::new(w, h);
-    let (title, pill, idea) = (p.at("What should we make first?"), p.at("Ask for anything").rect, p.at("Connect Four").rect);
+    let (title, pill, idea) = (p.at("What should we do first?"), p.at("Type what you need").rect, p.at("Connect Four").rect);
     let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
     assert_eq!(title.role, Role::Heading);
     assert!(title.rect.y + title.rect.h < prompt.y && prompt.y + prompt.h < idea.y, "{:?} {prompt:?} {idea:?} {pill:?}", title.rect);
@@ -253,7 +253,7 @@ fn a_low_screen_keeps_the_pill_at_the_bottom() {
         assert!(prompt.y > h - 90, "{prompt:?}");
         p.event(Event::Pan(w / 2, 100, 0, 3000));
         p.wait(60);
-        let last = p.at("About this demo").rect;
+        let last = p.at("This is a demo").rect;
         assert!(last.y + last.h <= prompt.y, "{last:?} is behind {prompt:?}");
     }
 }
@@ -271,7 +271,7 @@ fn a_first_try_that_fails_can_be_asked_again() {
     }
     p.wait(120);
     assert!(p.m.state().turns.is_empty() && p.tour() == Some(Tour::Ask));
-    let (title, idea) = (p.at("What should we make first?").rect, p.at("Connect Four").rect);
+    let (title, idea) = (p.at("What should we do first?").rect, p.at("Connect Four").rect);
     let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
     let said = p.m.words().iter().find(|w| w.role == Role::Said).unwrap().rect;
     assert!(title.y + title.h < said.y && said.y + said.h <= prompt.y && prompt.y + prompt.h < idea.y, "{title:?} {said:?} {prompt:?} {idea:?}");
@@ -355,7 +355,7 @@ fn the_agent_knows_what_the_tour_shows() {
     let sees = |p: &Page| model_request(p.m.state(), &[], 0, None, Value::Null);
     let mut p = Page::new(1280, 800);
     let told = sees(&p);
-    assert_eq!(told["tour"]["says"], "What should we make first? Ask for anything, and I'll make it.");
+    assert_eq!(told["tour"]["says"], "What should we do first? Type it, or start with one of these.");
     let ideas = told["ideas"].as_array().unwrap().clone();
     assert_eq!(ideas.len(), 3);
     for idea in &ideas {

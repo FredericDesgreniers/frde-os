@@ -91,7 +91,7 @@ impl Tour {
         });
         let (title, more, ask) = match self {
             Tour::Lock => ("Keep this just for you", "", None),
-            Tour::Ask => ("What should we make first?", "Ask for anything, and I'll make it.", None),
+            Tour::Ask => ("What should we do first?", "Type it, or start with one of these.", None),
             Tour::Use if open.is_none() => ("It's yours now.", "What you make stays here. Open it, and try it out.", None),
             Tour::Use if map => ("It's yours now.", "Drag it to look around. I can add anything to it.", Some(change)),
             Tour::Use if !useful => ("It's yours now.", "I can change anything I make, as often as you like.", Some("Let me tick things off here")),

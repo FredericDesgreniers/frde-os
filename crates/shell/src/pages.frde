@@ -249,7 +249,7 @@ fn asks(light: bool, roomy: bool) -> Node {
 fn help(light: bool, roomy: bool) -> Vec<Node> {
     vec![
         heading("Help"),
-        text("Ask for anything in your own words, such as one of these.", Tone::Muted),
+        text("Ask in your own words, such as one of these.", Tone::Muted),
         asks(light, roomy),
         heading("Getting around"),
         rows([
@@ -360,7 +360,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
         Page::Home | Page::View(_) => {
             let new = s.views.is_empty();
             let tiles = tiles(width);
-            children.push(heading(if new { "What should we make first?" } else { "Home" }));
+            children.push(heading(if new { "What should we do first?" } else { "Home" }));
             for (id, e) in &s.effects {
                 if e.state != EffectState::Unknown {
                     continue;

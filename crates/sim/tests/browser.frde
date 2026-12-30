@@ -177,7 +177,6 @@ fn any_window_and_any_key_works() {
     }
 }
 
-/// The first thing someone new reads is where their words go, with a link.
 #[test]
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
@@ -188,7 +187,7 @@ fn a_demo_says_so_first() {
         p.run(80);
     };
     assert!(p.m().words().iter().any(|w| w.text.contains("This is a demo")), "nobody is told");
-    press(&mut p, "About this demo");
+    p.ask("/about");
     press(&mut p, "OpenRouter");
     assert_eq!(p.outside, [Outside::Open("https://openrouter.ai".into())]);
 }
@@ -219,7 +218,7 @@ fn a_tile_leads_to_whose_website_it_is() {
         let mut p = Page::new(5);
         p.event(Event::Size(size.0, size.1), b"").unwrap();
         p.introduced();
-        assert!(p.shows("What should we make first?") && p.shows("openrouter.ai"), "{size:?}");
+        assert!(p.shows("What should we do first?") && p.shows("openrouter.ai"), "{size:?}");
         p.press(&tile);
         p.run(80);
         assert!(p.shows(ABOUT) && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
@@ -241,7 +240,7 @@ fn a_tile_leads_to_whose_website_it_is() {
     p.ask(&format!("/rm {ABOUT}"));
     p.ask("/home");
     p.run(80);
-    assert!(p.shows("What should we make first?") && !p.shows(&tile));
+    assert!(p.shows("What should we do first?") && !p.shows(&tile));
 }
 
 /// The model can write in that file too, and must not lead anyone elsewhere with it.
@@ -329,7 +328,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         {type: "button", label: "l", action: {lock: true}},
         {type: "button", label: "c", action: {connect: true}},
         {type: "canvas", width: 100, height: 40, shapes: [], action: {see: "line", width: 100}},
-        {type: "input", name: "x", label: "Ask for anything"},
+        {type: "input", name: "x", label: "Type what you need"},
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
     let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
@@ -350,7 +349,7 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     let words = p.m().words();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
     assert!(!words.iter().any(|w| matches!(w.role, Role::Timeline(_))));
-    assert_eq!(words.iter().filter(|w| w.text == "Ask for anything").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
+    assert_eq!(words.iter().filter(|w| w.text == "Type what you need").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
 /// Without a page that can connect Google, nobody is asked to. Connecting only counts with proof.

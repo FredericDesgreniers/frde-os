@@ -56,7 +56,7 @@ pub(crate) enum Greeted {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Moment {
-    greets: bool,
+    pub greets: bool,
     pub tour: Tour,
     works: bool,
     locking: Locking,
@@ -139,11 +139,10 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, wel
     let more = if room.open { "Finish this, and send it." } else if room.filled { "Send me this, or change it first." } else { says.more };
     let mut all = vec![above, words(says.title, size, Tone::Normal), space(8), words(more, 15, Tone::Muted), space(room.pill), if roomy { ideas_upright() } else { ideas(1) }];
     if let Some(demo) = demo {
-        let about = boxed(Frame { flow: Flow::Row, justify: Some(Align::Center), place: wide(), children: vec![button("About this demo", json!({"about": true}))], ..Default::default() });
         // WHY: Two even lines are easier to read than a long one and a word.
         let side = ((width - 480) / 2).max(0);
         let hello = boxed(Frame { pad: Pad([0, side, 0, side]), place: wide(), children: vec![words(&demo.hello(), 13, Tone::Muted)], ..Default::default() });
-        all.extend([space(AIR), hello, space(12), about]);
+        all.extend([space(AIR), hello]);
     }
     column(all)
 }
@@ -258,6 +257,11 @@ impl Shell {
             self.welcome.arrived = Ease::rest(0);
             self.welcome.arrived.aim(256);
         }
+    }
+
+    pub(crate) fn does_without_pill(&self, state: &State) -> bool {
+        let steps = self.welcomes(state) && state.turns.is_empty() && (self.welcome.greets() || state.tour == Some(Tour::Lock));
+        steps && self.prompt.is_empty() && self.notice.is_none() && !self.agent.is_open()
     }
 
     pub fn locking(&mut self, locking: Locking) {

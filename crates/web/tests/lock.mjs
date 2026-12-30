@@ -549,7 +549,7 @@ async function moves() {
   }
 }
 async function asks_first() {
-  const LOCK = "Keep this just for you", NEXT = "What should we make first?";
+  const LOCK = "Keep this just for you", NEXT = "What should we do first?";
   const t = await Tab.open("/blank");
   const starts = async () => {
     await t.go("/blank");

@@ -3448,7 +3448,7 @@ fn a_draft_is_only_sent_from_the_prompt() {
 fn an_old_key_leaves_nothing_with_the_focus() {
     let code = "let state = {rows: ['a', 'b', 'c'], gone: []}; const actions = {add: {about: 'add one', run() { state.rows = ['new', ...state.rows] }}};
         function view() { return state.rows.map(r => ({type: 'row', children: [{type: 'text', text: r}, {type: 'button', label: 'Remove', action: () => { state.gone.push(r) }}]})) }";
-    for to in ["Remove", "Ask for anything: not yet"] {
+    for to in ["Remove", "Type what you need: not yet"] {
         for choose in [false, true] {
             let mut d = Desk::new("Rows", code);
             "not yet".chars().for_each(|c| d.key(Key::Char(c)));
@@ -4058,7 +4058,7 @@ fn no_letter_is_lost() {
     d.key(Key::Char(' '));
     d.key(Key::Char('o'));
     d.draw();
-    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Ask for anything: h o"), "{:?}", d.shell.read());
+    assert!(d.shell.read().iter().any(|r| r.role == Role::Prompt && r.text == "Type what you need: h o"), "{:?}", d.shell.read());
     assert_eq!(d.data("Count")["n"], 1);
 }
 
@@ -4536,7 +4536,7 @@ fn a_conversation_is_heard_where_it_is() {
     }
     let all = d.shell.read();
     let of = |text: &str| all.iter().find(|r| r.text.contains(text)).unwrap_or_else(|| panic!("no {text} in {all:?}")).rect;
-    let places = [of("one"), of("two"), of("three"), of("Ask for anything")];
+    let places = [of("one"), of("two"), of("three"), of("Type what you need")];
     assert!(places.windows(2).all(|w| w[0].h > 0 && w[0].y + w[0].h <= w[1].y), "{places:?}");
 }
 
