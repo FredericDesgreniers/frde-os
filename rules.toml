@@ -1023,7 +1023,7 @@ rule = "Code from files is counted before all of it is read"
 file = "crates/run/src/files.frde"
 code = '''
 self.size.1 += names.size;
-        fits(self.size.0, self.size.1)?;'''
+        fits(self.size.0, self.size.1, self.host)?;'''
 without = ""
 test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
