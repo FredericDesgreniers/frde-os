@@ -19,6 +19,7 @@ crates/ui/
 crates/vault/
 crates/web/
 extensions/
+frde-lang/layers/code/
 frde-lang/layers/fast/
 frde-lang/layers/ir/
 frde-lang/layers/lives/
