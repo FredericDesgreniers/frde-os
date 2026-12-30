@@ -493,3 +493,23 @@ true
 //# parts-right-x_drop_manual
 //# parts-right-call_pointer
 here
+//# parts-right-asks_for_any
+//# parts-right-asks_for_any_pred
+//# parts-right-asks_for_any_map
+[3, 5]
+//# parts-right-asks_for_any_pass_on
+[1, 2]
+[1, 2]
+//# parts-right-asks_for_any_used
+8
+//# parts-right-asks_for_any_pointer
+hi
+//# parts-right-asks_for_any_static
+//# parts-right-asks_for_any_struct
+//# parts-right-asks_for_any_ret
+2
+//# parts-right-asks_in_signature
+//# parts-right-asks_super_dyn_short
+//# parts-right-asks_super_type_short
+//# parts-right-asks_dyn_less
+//# parts-right-asks_dyn_less_box

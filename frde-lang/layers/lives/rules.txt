@@ -54,3 +54,11 @@ layers/form/src/mir.rs | never(n < from || len.is_some_and(|l| n + to >= l)), | 
 layers/form/src/mir.rs | never(n <= to), | never(true), | random | The same, counted from the end
 layers/form/src/mir.rs | never(len.is_some_and(|l| a + y >= l || b + x >= l)) | never(true) | sl_cut_cut | Two parts of a list can have the same in them
 src/check.rs | ex(EK::RawRef(false, ex(EK::Deref(x), a, at)), to, at)), | ex(EK::Cast(x), to, at)), | random | A pointer that can't change anything any more is still to the same
+relate.rs | self.show_when(&l[n..]); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
+relate.rs | self.show_when(&l[2..]); | (); | asks_worked_out_call | What is called with any lifetimes is only called with those that it was shown for
+relate.rs | self.follows(p, s); | (); | asks_super | What a trait needs is known for the same lifetimes as the trait
+relate.rs | self.follows(out[i], s); | (); | asks_super_type | The same for what is said of a type
+relate.rs | if matches!(*t, Kind::Proj(..)) && is_in(t, &l) { | if !t.has(ERROR) { | asks_worked_out_pointer | What a type of a trait asks for isn't forgotten when that's worked out
+relate.rs | && t.loose()).then(Ty::unit)); | && false).then(Ty::unit)); | asks_known_of_dyn | That something for any lifetimes lasts says nothing of what it's worked out from
+relate.rs | self.lasts(a.put(args, types), l.put(args, types)); | let _ = (a, l); | asks_static | Whoever puts a lifetime in a type of a trait shows what that asks for
+relate.rs | from.iter().take(exist).for_each(|t| s.exists(*t)); | (); | asks_super_dyn | A `dyn` for any lifetimes is only used as one for those with which what it says can exist
