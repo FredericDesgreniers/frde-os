@@ -226,6 +226,7 @@ impl Whose {
                         c.args.iter().enumerate().filter(|a| c.does.changes & bit(a.0) != 0 && !matches!(f.op(*a.1), Op::Int(_))).for_each(|a| write(*a.1));
                         d.wild |= c.does.wild;
                     }
+                    // WHY: others see this happen, so it's more than a write behind an address that only this was given.
                     Op::Atomic(_, p, ..) | Op::Put(p, _) => {
                         write(p);
                         d.wild = true;

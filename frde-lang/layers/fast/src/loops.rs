@@ -170,6 +170,7 @@ pub fn thread_jumps(f: &mut Func) -> bool {
         for k in 0..count {
             let t = f.blocks[*b as usize].end.targets().nth(k).unwrap();
             let n = t.b;
+            // WHY: a way into a loop that goes past its head would make it something else than a loop.
             if n == *b || head_of_loop[n as usize] || twins.all.len() >= most {
                 continue;
             }
