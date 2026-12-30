@@ -172,8 +172,9 @@ fixed, so the same code does the same. Checkouts whose checks differ, as in a br
 that changes them, don't count on each other. Always run are test programs that
 contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
-everything when `CHAOS_RUNS` or `SEED` is set. The rules in `rules.toml` are tried again when the program of their test or
-that list changed, under the same exceptions. `./os e2e` skips a case that passed with the same kernel, the same
+everything when `CHAOS_RUNS` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
+test enters in the copy, with the rule or without it. Where the test program has no marks, or in a landing, all rules
+of the program are tried again when it or that list changed. The exceptions are the same. `./os e2e` skips a case that passed with the same kernel, the same
 `./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
 
@@ -195,18 +196,22 @@ Most files in `crates/sim/tests` are compiled as one program, because they share
 the same every time, and one for those that encrypt. `TOGETHER` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
 file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
-and a check try all of their rules. `frde-lang/tests.sh` still compiles each file by itself.
+and a check compile all of them. `frde-lang/tests.sh` still compiles each file by itself.
 
 `./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
 a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
 other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 
+`./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
+same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
+looks at. The rules' copy is compiled with the `std` that is in it. `made_from` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
+the same although a check would have skipped it. The list of known holes is always asked for.
+
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
 side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing
-changed since a whole `./os check` was fine doesn't wait for that one: it only compiles
-the system and the test programs again, to see that they're the same. A landing goes first: whoever runs test programs or
+changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
 for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and

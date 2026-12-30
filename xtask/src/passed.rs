@@ -126,8 +126,7 @@ fn fine() -> PathBuf {
 }
 
 /// The right to use the whole computer for building. What builds side by side in one checkout has it together, until the
-/// last of it is done. There is none, and nothing to wait for, if nothing changed since all was fine: then only the
-/// system and the test programs are compiled again, to see that they're the same.
+/// last of it is done. There is none, and nothing to wait for, if nothing changed since all was fine.
 ///
 /// Nobody may ask for this who has a turn that others wait for while they have this one, such as the one for tests.
 #[must_use]

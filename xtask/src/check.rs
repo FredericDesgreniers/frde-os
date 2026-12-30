@@ -148,7 +148,7 @@ impl Program {
 const RUST: [&str; 8] = ["-p", "xtask", "-p", "fos-vault", "-p", "fos-far", "-p", "fos-json-derive"];
 
 /// Build every test program: those of the layers with frde-lang, and those of what stays Rust with cargo.
-fn programs() -> Result<Vec<Program>, String> {
+fn programs(landing: bool) -> Result<Vec<Program>, String> {
     let out = cargo()
         .args(["test", "--no-run", "--quiet", "--message-format=json-render-diagnostics", "--lib", "--bins", "--tests"])
         .args(RUST)
@@ -175,7 +175,7 @@ fn programs() -> Result<Vec<Program>, String> {
     if !far.success() {
         return Err("fos-far didn't build".into());
     }
-    let layers = lang::tests(&root(), &root().join("target/tests"), None)?;
+    let layers = lang::tests(&root(), &root().join("target/tests"), None, landing)?;
     Ok(layers.into_iter().chain(rust).collect())
 }
 
@@ -241,7 +241,7 @@ pub fn usual() -> bool {
 }
 
 /// Test programs running at once. Most use all cores for a while, and then wait for one
-/// slow test. More would need too much memory: `world_chaos` takes 4 GB, and others up to 2 GB.
+/// slow test. More would need too much memory: the 32 tests of `lang::SAME` that run at once take 5 GB, and others up to 2 GB.
 const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.
@@ -254,7 +254,8 @@ pub fn measures(file: &str) -> bool {
     measures_time(file) || has(file, &["mod cost"])
 }
 fn has(file: &str, words: &[&str]) -> bool {
-    // The tests in `src` are one program, and each file in `tests` is one.
+    // The tests in `src` are one program. One that is made of several files has none that it could find here: `grouped` in
+    // lang.rs has asked for each of them.
     let own = match file.rsplit_once("/src/") {
         Some((its, _)) => code(&root().join(its).join("src")),
         None => fs::read_to_string(root().join(file)).unwrap_or_default(),
@@ -512,8 +513,8 @@ pub fn run(landing: bool) {
         let its = part();
         let built = s.spawn(move || {
             let _turn = its;
-            match lang::kernel(&root().join("extensions/computer.frde"), false).and_then(|_| lang::tried_page()) {
-                Ok(_) => {
+            match lang::system(landing) {
+                Ok(()) => {
                     println!("ok     the kernel builds, and the web page runs");
                     true
                 }
@@ -523,7 +524,7 @@ pub fn run(landing: bool) {
                 }
             }
         });
-        let programs = programs();
+        let programs = programs(landing);
         drop(turn_to_build);
         let tests = match &programs {
             Ok(all) => test(all, &Passed::shared(), landing, &|| Some(turn("tests", landing))),
