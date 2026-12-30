@@ -128,7 +128,8 @@ pub fn system(every: bool) -> Res<()> {
     let from = |layer: &str| made_from(&root(), &[], &said(script(&root(), "l.sh").arg(layer).env("V", "1"))?);
     once(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false, false).map(drop))?;
     once(&passed, &root().join("target/page.wasm"), every, &|| from("web"), &|| page().map(drop))?;
-    try_page(&root().join("target/page.wasm"))
+    try_page(&root().join("target/page.wasm"))?;
+    try_graphics(&root().join("target/page.wasm"))
 }
 
 /// The kernel with the extensions in this list. With `tested`, one that looks after its own registers and says how that went.
@@ -173,6 +174,17 @@ fn try_page(page: &Path) -> Res<()> {
     if !passed.has("page", &program) {
         done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page))?;
         passed.add("page", &program);
+    }
+    Ok(())
+}
+
+/// Its programs for the graphics processor, which only a browser can run. Only who tests needs Chrome.
+fn try_graphics(page: &Path) -> Res<()> {
+    let (passed, [test, worker]) = (Passed::shared(), ["tests/draws.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
+    let all = hash(&[page, &test, &worker]);
+    if !passed.has("graphics", &all) {
+        done(nice("node").arg(&test).arg(page))?;
+        passed.add("graphics", &all);
     }
     Ok(())
 }

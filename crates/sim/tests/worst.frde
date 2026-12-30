@@ -1,9 +1,9 @@
 //! The most memory and work that maps and pictures can take, whatever a view, a tile or a file says. It has a program of
 //! its own, because all of it runs on the kernel's own heap, as in a machine.
 use fos_harness::{Live, State};
-use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Op, Rect, Theme};
+use fos_ui::{gpu::{Gpu, QUAD}, layout_scrolled, Canvas, Fonts, Node, Op, Rect, Theme};
 use fos_json::{json, Value};
-use fos_sim::{photo::png, tiles::{drawn, field, hog, page, tile}};
+use fos_sim::{photo::png, tiles::{drawn, field, hog, hogs, page, tile}};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
@@ -168,6 +168,24 @@ fn maps_only_take_so_much_memory() {
     }
     let most = MACHINE.most.load(Relaxed) >> 20;
     println!("{most} MB");
+    assert!(most < 200, "{most} MB");
+}
+
+/// A graphics processor gets every edge of a tile, and there can be millions of them.
+#[test]
+fn maps_on_a_graphics_processor_only_take_so_much_memory() {
+    let _alone = alone();
+    MACHINE.most.store(0, Relaxed);
+    let mut shapes = 0;
+    for (zoom, tile) in hogs() {
+        let (mut fonts, gpu) = (Fonts::new(), Gpu::new());
+        let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": zoom, "height": 1000}), 1900, &mut fonts, Some(&tile));
+        scene.draw(&mut Canvas::on_gpu(&gpu, 1900, 1000, 2), &mut fonts, Rect::new(0, 0, 1900, 1000), 0);
+        gpu.work(|list| shapes = shapes.max(list.quads.len() / QUAD));
+    }
+    let most = MACHINE.most.load(Relaxed) >> 20;
+    println!("{most} MB, for {shapes} shapes");
+    assert!(shapes > 500_000, "only {shapes} shapes");
     assert!(most < 200, "{most} MB");
 }
 
