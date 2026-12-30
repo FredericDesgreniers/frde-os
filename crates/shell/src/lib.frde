@@ -449,11 +449,8 @@ impl Shell {
         }
     }
 
-    /// This machine is a demo, and says so. Where nothing else is open, it begins with the file about whose website it is.
-    pub fn demo(mut self, demo: Demo, state: &State) -> Self {
-        if self.on.page == Page::Home && state.files.contains_key(demo.about.0) {
-            self.on.page = Page::Show(demo.about.0.into());
-        }
+    /// This machine is a demo, and says so.
+    pub fn demo(self, demo: Demo) -> Self {
         Shell { demo: Some(demo), welcomed: false, ..self }
     }
 
@@ -2039,12 +2036,11 @@ impl Shell {
             Page::View(name) => Some(name.as_str()).filter(|n| !SYSTEM.contains(n)),
             _ => None,
         };
-        let hello = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed);
-        // On a low screen, such as a phone's on its side, a page would be hidden behind it. Where words go has to be known before any are sent.
-        if (hello.is_none() || self.prompt.is_empty()) && self.on.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
+        // On a low screen, such as a phone's on its side, a page would be hidden behind it.
+        if self.on.page != Page::Home && self.wall.1 .0.h - self.covered.target() < 440 {
             return None;
         }
-        if let Some(demo) = hello {
+        if let Some(demo) = self.demo.as_ref().filter(|_| tour == Tour::Ask && !self.welcomed) {
             return Some((demo.hello(), Demo::offers()));
         }
         // Its ideas are on Home.

@@ -1,7 +1,7 @@
 //! What someone should know when the machine runs in a web page of ours: where
 //! their words go, what answers them, and whose data it shows. The page around
 //! it shows nothing of its own, so all of that is said here.
-use crate::{agent::Offer, pages::{button, card, text}};
+use crate::{agent::Offer, pages::{button, card, face, text, tile}};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::State;
 use fos_ui::{Node, Tone};
@@ -74,6 +74,13 @@ impl Demo {
         let words: Vec<&str> = now.lines().filter(|l| !links().any(|c| c == *l)).collect();
         let buttons = links().filter(|c| now.lines().any(|l| l == *c)).filter_map(address).map(|(label, url)| link(label, url)).collect();
         Some(card("", vec![Node::Markdown { text: words.join("\n"), mark: String::new() }, Node::Row { children: buttons }]))
+    }
+
+    /// What leads there from Home, as long as there is that file.
+    pub(crate) fn tile(&self, state: &State) -> Option<Node> {
+        let (name, came) = self.about;
+        let whose = came.lines().next()?.trim_start_matches(['#', ' ']);
+        state.files.contains_key(name).then(|| tile(face("user", 3, 48), name, whose, json!({"show": name})))
     }
 
     /// For Home, where people find it later.

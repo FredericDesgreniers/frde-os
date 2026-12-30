@@ -193,30 +193,45 @@ impl Page {
         self.m().introduce(now).unwrap();
         self.run(80);
     }
+    /// With the file about whose website it is open.
+    fn reads_about(&mut self) {
+        self.introduced();
+        self.ask(&format!("/show {ABOUT}"));
+        self.run(80);
+    }
 }
 
-/// The website begins with who made it, in a file like any other, and still says where words go, also on a low screen.
+/// Home has a tile for the file about who made the website, and its links lead out. It goes with the file.
 #[test]
-fn a_visitor_first_sees_whose_website_it_is() {
-    for size in [(1280, 800), (390, 700), (800, 360)] {
+fn a_tile_leads_to_whose_website_it_is() {
+    let tile = format!("{ABOUT} Frederic Desgreniers");
+    for size in [(1280, 800), (390, 700)] {
         let mut p = Page::new(5);
         p.event(Event::Size(size.0, size.1), b"").unwrap();
         p.introduced();
-        assert!(p.m().words().iter().any(|w| w.text.contains("Frederic Desgreniers")), "{size:?}: {:?}", p.m().words());
-        // It would hide the page on a low screen, so there it comes with the first letter.
-        assert_eq!(p.shows("openrouter.ai"), size.1 > 400, "{size:?}");
-        p.event(Event::Key("a".into()), b"").unwrap();
+        assert!(p.shows("What should we make first?") && p.shows("openrouter.ai"), "{size:?}");
+        p.press(&tile);
         p.run(80);
-        assert!(p.shows("openrouter.ai"), "{size:?}");
-        assert!(p.m().state().files.contains_key(ABOUT));
+        assert!(p.shows(ABOUT) && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
     }
     let mut p = Page::new(5);
     p.introduced();
+    p.press(&tile);
+    p.run(80);
     for (label, url) in LINKS {
         p.press(label);
         p.run(1);
         assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())]);
     }
+    // On a low screen the file gets the room, not the text about the demo.
+    p.event(Event::Size(800, 360), b"").unwrap();
+    p.run(80);
+    assert!(p.shows(LINKS[0].0) && !p.shows("openrouter.ai"));
+    p.event(Event::Size(1280, 800), b"").unwrap();
+    p.ask(&format!("/rm {ABOUT}"));
+    p.ask("/home");
+    p.run(80);
+    assert!(p.shows("What should we make first?") && !p.shows(&tile));
 }
 
 /// The model can write in that file too, and must not lead anyone elsewhere with it.
@@ -230,7 +245,7 @@ fn only_links_that_came_with_the_website_can_be_pressed() {
         assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: path.into(), content: content.into() }).unwrap(), Outcome::Done(_)));
     }
     p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
-    p.introduced();
+    p.reads_about();
     let buttons = |p: &mut Page| p.m().words().iter().filter(|w| w.role == Role::Button && (w.text == "Evil" || LINKS.iter().any(|l| l.0 == w.text))).map(|w| w.text.clone()).collect::<Vec<_>>();
     assert_eq!(buttons(&mut p), ["frde_os on GitHub"]);
     p.ask("/show Other.md");
@@ -609,7 +624,7 @@ fn a_hostile_page_changes_nothing() {
     rounds(0..20).for_each(hostile_file);
 }
 
-/// Whatever is in the file that the website begins with, only what came with it leads out, and it's never much to draw.
+/// Whatever is in the file about whose website it is, only what came with it leads out, and it's never much to draw.
 fn hostile_file(seed: u64) {
     let mut rng = Rng::new(seed);
     let ours: Vec<String> = LINKS.iter().map(|(label, url)| format!("[{label}]({url})")).collect();
@@ -623,7 +638,8 @@ fn hostile_file(seed: u64) {
     let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: ABOUT.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
     p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
-    p.introduced();
+    p.reads_about();
+    assert!(p.shows(ABOUT), "{seed}");
     let buttons: Vec<_> = p.m().words().iter().filter(|w| w.role == Role::Button && LINKS.iter().any(|l| l.0 == w.text)).cloned().collect();
     assert!(buttons.len() <= LINKS.len(), "{seed}: {buttons:?}");
     assert!(!p.m().words().iter().any(|w| w.role == Role::Button && w.text == "Evil"), "{seed}");
@@ -1423,7 +1439,7 @@ fn chaos() {
     assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
-/// However much is written in it, the page that the website begins with is quick to draw: a long one shows like any other file.
+/// However much is written in it, the page about whose website it is is quick to draw: a long one shows like any other file.
 #[test]
 fn a_long_file_about_the_website_is_only_text() {
     // Empty lines take no room as Markdown, so the button would still be in sight.
@@ -1433,7 +1449,7 @@ fn a_long_file_about_the_website_is_only_text() {
         let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         assert!(matches!(rt.submit(NOW, Actor::User, Command::FileWrite { path: ABOUT.into(), content }).unwrap(), Outcome::Done(_)));
         p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
-        p.introduced();
+        p.reads_about();
         assert!(p.shows(ABOUT));
         p.m().words().iter().filter(|w| w.role == Role::Button && w.text == LINKS[0].0).count()
     };

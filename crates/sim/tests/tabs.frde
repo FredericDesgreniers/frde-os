@@ -280,24 +280,6 @@ fn every_page_hears_of_the_theme() {
     assert_eq!(both(&b), ["dark", "dark"]);
 }
 
-/// Also a tab that only follows the machine begins with the file about whose website it is, and leaves it by itself.
-#[test]
-fn every_tab_begins_with_whose_website_it_is() {
-    let mut b = Browser::new(1);
-    let mut m = Machine::open(Sparse::open(b.disk.take().unwrap(), true).ok().unwrap(), NOW, 1, true).ok().unwrap();
-    m.introduce(NOW).unwrap();
-    (b.disk, b.new) = (Some(m.into_device().into_device()), false);
-    b.open("a", None);
-    b.open("b", None);
-    b.run(60);
-    let shows = |b: &Browser, tab: &str| b.words[tab].iter().any(|w| w.text.contains("Frederic Desgreniers"));
-    assert_eq!(b.host.as_deref(), Some("a"));
-    assert!(shows(&b, "a") && shows(&b, "b"));
-    b.event("b", Event::Key("F1".into()));
-    b.run(60);
-    assert!(shows(&b, "a") && !shows(&b, "b"));
-}
-
 #[test]
 fn each_tab_has_its_own_screen() {
     let mut b = two();
