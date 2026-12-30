@@ -159,6 +159,9 @@ CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the networ
 (cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
 ```
 
+`tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
+which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
+
 A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
 repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 
@@ -173,12 +176,20 @@ that list changed, under the same exceptions. `./os e2e` skips a case that passe
 `./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat everything, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
 
-Only one checkout at a time runs tests, one runs e2e and one lands. The others
-wait, and say so. A landing goes first: whoever runs test programs or
+Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
+wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
+side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing
+changed since a whole `./os check` was fine doesn't wait for that one: it only compiles
+the system and the test programs again, to see that they're the same. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
-the rest. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules, which have a time limit. Three test programs run at a time, and
+the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
+for the tests of the rules. Three test programs run at a time, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
+
+What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
+The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
+ones copy (`crates/app/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
+`/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
 
 ## Layers
 

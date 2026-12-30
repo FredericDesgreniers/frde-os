@@ -6,7 +6,7 @@
 use crate::{
     check::{from_toml, repeats, usual},
     lang,
-    passed::{built, each, hash, hash_with, turn, Passed, Turn},
+    passed::{built, each, hash, hash_with, to_build, turn, Passed, Turn},
 };
 use fos_json::FromJson;
 use std::{
@@ -18,8 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A test that takes longer is too slow to guard a rule.
-const TEST_SECS: u64 = 60;
+/// A test that takes longer is too slow to guard a rule, or hangs without it. Just less than the five minutes after which a
+/// test ends itself, because that would look as if it had noticed something.
+const TEST_SECS: u64 = 290;
 
 #[derive(Clone, PartialEq, FromJson)]
 #[json(deny_unknown_fields)]
@@ -279,6 +280,10 @@ fn unguarded(root: &Path, own: &Path, build: &Build, passed: &Passed, text: &str
 
 pub fn problems(root: &Path, landing: bool) -> Vec<String> {
     let text = fs::read_to_string(root.join("rules.toml")).unwrap_or_default();
+    let build = |copy: &Path, target: &Path, wanted: &BTreeSet<&str>| {
+        let _turn = to_build(landing);
+        build(copy, target, wanted)
+    };
     unguarded(root, &root.join("target/rules"), &build, &Passed::shared(), &text, TEST_SECS, &|file, program| usual() && repeats(file, program), &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
 }
 
@@ -345,12 +350,13 @@ mod tests {
             compile(copy, &program)?;
             Ok([("a/tests/t.frde".to_string(), program.to_str().unwrap().to_string())].into())
         };
-        let look = |rules: &str| unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| None);
+        let look = |rules: &str, secs: u64| unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), rules, secs, &|_, _| true, &|| None);
         for (test, what) in [("small", None), ("weak", Some("Nothing guards")), ("broken", Some("with every rule in place")),
             ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
             // The second rule is on during the first, or `small` would fail for another reason.
             let list = [rule("even", "x % 2 == 0", "false", "weak"), rule("small", "x < 10", "true", test)].concat();
-            let found = look(&list).unwrap();
+            // Only one of them ever takes that long, unless the computer has much else to do.
+            let found = look(&list, if test == "slow" { 3 } else { TEST_SECS }).unwrap();
             assert_eq!(found.len(), what.is_some() as usize, "{test}: {found:?}");
             assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
         }
@@ -358,7 +364,7 @@ mod tests {
         let good = rule("small", "x < 10", "true", "small");
         let tried = |rules: &str| {
             let turns = std::cell::Cell::new(0);
-            let found = unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), rules, 3, &|_, _| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
+            let found = unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), rules, TEST_SECS, &|_, _| true, &|| { turns.set(turns.get() + 1); None }).unwrap();
             (found.len(), turns.get())
         };
         assert_eq!([tried(&good), tried(&good)], [(0, 1), (0, 0)]);
@@ -375,17 +381,17 @@ mod tests {
             assert!(Command::new("sh").args(["-c", all]).arg(dir.join("target/rules/build")).status().unwrap().success());
             None
         };
-        let found = unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), &good, 3, &|_, _| false, &exchange).unwrap();
+        let found = unguarded(&dir, &dir.join("target/rules"), &build, &Passed::at(dir.join("passed")), &good, TEST_SECS, &|_, _| false, &exchange).unwrap();
         assert!(found.len() == 1 && found[0].contains("built again"), "{found:?}");
         // The real code still builds and runs without any of this.
         let real = dir.join("real");
         compile(&dir, &real).unwrap();
         assert!(!fs::read(&real).unwrap().windows(8).any(|w| w == b"RULE_OFF"));
         assert!(Command::new(&real).env("RULE_OFF", "0").args(["--exact", "weak"]).status().unwrap().success());
-        assert!(look(&rule("small", "x < 10", "nonsense", "small")).unwrap_err().contains("doesn't build"));
+        assert!(look(&rule("small", "x < 10", "nonsense", "small"), TEST_SECS).unwrap_err().contains("doesn't build"));
         // A test that was deleted isn't found in the copy either.
         fs::remove_file(dir.join("a/tests/t.frde")).unwrap();
-        assert!(look(&rule("small", "x < 10", "true", "small")).is_err());
+        assert!(look(&rule("small", "x < 10", "true", "small"), TEST_SECS).is_err());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

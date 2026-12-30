@@ -1,7 +1,7 @@
 //! Checks that every layer is where it belongs, and then that everything works.
 use crate::{
     e2e, lang, names,
-    passed::{built, each, hash, turn, Passed, Turn},
+    passed::{built, each, hash, here, is_fine, to_build, turn, Passed, Turn},
     rules,
     vm::root,
 };
@@ -234,13 +234,14 @@ pub fn usual() -> bool {
 const PROGRAMS: usize = 3;
 /// Whether a test program measures how long something takes. It runs alone, because
 /// others on the same cores make everything slower, and then it fails for nothing.
+/// Those that count what was done, as in `crates/app/tests/cost`, don't care about others.
 fn measures_time(file: &str) -> bool {
     // The tests in `src` are one program, and each file in `tests` is one.
     let own = match file.rsplit_once("/src/") {
         Some((its, _)) => code(&root().join(its).join("src")),
         None => fs::read_to_string(root().join(file)).unwrap_or_default(),
     };
-    ["mod cost", "worked()", "Instant::now", "elapsed()", "schedstat"].iter().any(|word| own.contains(word))
+    ["Instant::now", "elapsed()", "clock_gettime", "schedstat"].iter().any(|word| own.contains(word))
 }
 
 /// The cores for those, where a processor has fast and slow ones: the same work takes a slow
@@ -411,7 +412,9 @@ fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
 
 /// `landing` goes before the checks of others.
 pub fn run(landing: bool) {
+    let files = here();
     stop_if("layers", &problems(&layers(), &crates()));
+    let turn_to_build = to_build(landing);
     // Side by side, because each spends much of its time waiting.
     let strict = ["--", "-D", "warnings"];
     let clippy = ["clippy", "--quiet", "--no-deps", "--all-targets"];
@@ -421,7 +424,15 @@ pub fn run(landing: bool) {
         ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
     ];
     let (ok, programs) = thread::scope(|s| {
-        let running = steps.each_ref().map(|(name, args)| s.spawn(move || step(name, args)));
+        let part = || turn_to_build.clone();
+        let running = steps.each_ref().map(|(name, args)| {
+            // This one builds nothing, and waits for the internet.
+            let its = part().filter(|_| *name != "dependencies");
+            s.spawn(move || {
+                let _turn = its;
+                step(name, args)
+            })
+        });
         let page = s.spawn(|| {
             let wrong = names::check();
             match wrong.is_empty() {
@@ -431,24 +442,29 @@ pub fn run(landing: bool) {
             wrong.is_empty()
         });
         let language = s.spawn(|| {
-            let wrong = lang::problems(&Passed::shared());
+            let wrong = lang::problems(&Passed::shared(), &|| turn("build", landing));
             match wrong.is_empty() {
                 true => println!("ok     the compiler's own tests"),
                 false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
             }
             wrong.is_empty()
         });
-        let built = s.spawn(|| match lang::kernel(&root().join("extensions/computer.frde"), false).and_then(|_| lang::tried_page()) {
-            Ok(_) => {
-                println!("ok     the kernel builds, and the web page runs");
-                true
-            }
-            Err(why) => {
-                println!("FAILED to build the system\n{why}");
-                false
+        let its = part();
+        let built = s.spawn(move || {
+            let _turn = its;
+            match lang::kernel(&root().join("extensions/computer.frde"), false).and_then(|_| lang::tried_page()) {
+                Ok(_) => {
+                    println!("ok     the kernel builds, and the web page runs");
+                    true
+                }
+                Err(why) => {
+                    println!("FAILED to build the system\n{why}");
+                    false
+                }
             }
         });
         let programs = programs();
+        drop(turn_to_build);
         let tests = match &programs {
             Ok(all) => test(all, &Passed::shared(), &|| Some(turn("tests", landing))),
             Err(why) => {
@@ -462,6 +478,7 @@ pub fn run(landing: bool) {
     stop_if("tests that encrypt", &unseen(&programs));
     stop_if("attacks", &missing(&layers(), &running(&programs)));
     rules_only(landing);
+    is_fine(&files);
 }
 
 /// Only the last part, for whoever works on a rule or its test.
@@ -600,7 +617,7 @@ mod tests {
 
     #[test]
     fn what_measures_time_runs_alone() {
-        for (file, alone) in [("xtask/src/main", true), ("crates/sim/tests/tools", true), ("crates/app/tests/language", true), ("crates/json/tests/hostile", true),
+        for (file, alone) in [("xtask/src/main", true), ("crates/sim/examples/scale", true), ("crates/sim/tests/tools", false), ("crates/app/tests/language", false), ("crates/json/tests/hostile", false),
             ("crates/sim/tests/history", false), ("crates/sim/tests/screen", false), ("crates/ui/src/lib", false)] {
             let ending = if file.starts_with("xtask") { "rs" } else { "frde" };
             assert_eq!(measures_time(&format!("{file}.{ending}")), alone, "{file}");

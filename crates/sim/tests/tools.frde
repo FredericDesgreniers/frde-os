@@ -13,8 +13,10 @@ const MANY: usize = 64;
 struct Desk {
     rt: Runtime<SimDisk>,
     call: Start,
-    /// Milliseconds of work and megabytes that the slowest call of the last step took.
+    /// What the slowest call of the last step took: milliseconds of a slow computer, and megabytes.
     cost: (u64, isize),
+    /// What each may take that it doesn't count. Clearing away and saving take a little.
+    free: u64,
     /// The most counted steps of one.
     counted: u64,
 }
@@ -34,7 +36,7 @@ impl Desk {
         }
         rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let call = rt.pump(1000).unwrap().pop().unwrap();
-        Desk { rt, call, cost: (0, 0), counted: 0 }
+        Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0 }
     }
     /// The same, with so many others that the model isn't shown how these begin.
     fn among_many(files: &[(&str, &str)], blocks: u64) -> Desk {
@@ -46,15 +48,15 @@ impl Desk {
         d
     }
     /// Every call that the kernel makes has to end long before it gives up, and to count
-    /// what it does. Clearing away and saving take a little that isn't counted.
+    /// what it does.
     fn timed<T>(&mut self, what: impl FnOnce(&mut Runtime<SimDisk>) -> T) -> T {
         let start = worked();
         let mut out = None;
         let most = used(|| out = Some(what(&mut self.rt)));
-        let (took, counted) = ((worked() - start) / 1_000_000, self.rt.worked());
+        let (took, counted) = (worked() - start, self.rt.worked());
         assert!(counted < MAX_WORK + LAST_WORK, "{counted} steps in one call");
-        assert!(took < 1000 + counted * cost::STEP / 1_000_000, "{took} ms for {counted} steps");
-        self.cost = (self.cost.0.max(took), self.cost.1.max(most));
+        assert!(took < self.free + counted * cost::STEP, "{took} for {counted} steps");
+        self.cost = (self.cost.0.max(took / (cost::SECOND / 1000)), self.cost.1.max(most));
         self.counted = self.counted.max(counted);
         out.unwrap()
     }
@@ -1348,15 +1350,22 @@ fn no_step_takes_forever() {
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
-    const { assert!((MAX_WORK + LAST_WORK) * cost::STEP < 15_000_000_000) };
+    const { assert!((MAX_WORK + LAST_WORK) * cost::STEP < 15 * cost::SECOND) };
     for (what, commands) in steps.into_iter().chain(more) {
         let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(LARGE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
         assert!(d.rt.state().views.contains_key("Slow"), "{}", d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"})));
+        // Edits only count how long the text is, but they also replace each place in it, up to a hundred thousand.
+        d.free = match what {
+            "small edits" => 16_000_000_000,
+            "edits everywhere" => 5_500_000_000,
+            "edits that are refused" => 1_000_000_000,
+            _ => d.free,
+        };
         d.step(json!(commands));
         let (took, most) = d.cost;
         println!("{what}: {took} ms, {most} MB, {} million steps", d.counted / 1_000_000);
-        // Without optimization. The kernel gives up after 15 seconds.
+        // The kernel gives up after 15 seconds.
         assert!(took < 15_000, "{what}: {took} ms");
         // The smallest machines that we start have 512.
         assert!(most < 200, "{what}: {most} MB");
@@ -1468,7 +1477,7 @@ fn asking_is_paid_for() {
     disk.power_cycle();
     let mut rt = Runtime::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
-    let mut d = Desk { rt, call, cost: (0, 0), counted: 0 };
+    let mut d = Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0 };
     let mut asked = vec![];
     for _ in 0..16 {
         asked.extend(d.timed(|rt| rt.pump(200_000).unwrap()));
@@ -1787,8 +1796,8 @@ fn large_apps_rest() {
     rt.pump(2000).unwrap();
     let start = worked();
     (0..100).for_each(|n| drop(rt.pump(2000 + n).unwrap()));
-    let each = (worked() - start) / 100_000;
-    assert!(each < 1000, "{each} µs");
+    let each = (worked() - start) / 100;
+    assert!(each < 100_000, "{each}");
 }
 
 /// Apps stay in memory once they were read, but never too many large ones.

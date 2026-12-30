@@ -16,6 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// After this, something is stuck. Until then, the computer can have much else to do.
+pub const STUCK: Duration = Duration::from_secs(300);
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 
@@ -318,7 +320,8 @@ impl Machine {
     }
 
     fn connect(&mut self) -> Option<UnixStream> {
-        for _ in 0..500 {
+        let end = Instant::now() + STUCK;
+        while Instant::now() < end {
             if self.child.as_mut()?.try_wait().ok()?.is_some() {
                 return None;
             }
@@ -346,7 +349,7 @@ impl Machine {
 
     /// Same, but ignore the first `from` lines.
     pub fn expect_after(&mut self, from: usize, what: &str) -> String {
-        let end = Instant::now() + Duration::from_secs(15);
+        let end = Instant::now() + STUCK;
         let mut i = from;
         loop {
             while i < self.seen.len() {
@@ -450,7 +453,7 @@ impl Machine {
         self.qmp = None;
         self.wire = None;
         // Everything it printed before dying.
-        while let Ok(l) = self.lines.as_ref().unwrap().recv_timeout(Duration::from_secs(2)) {
+        while let Ok(l) = self.lines.as_ref().unwrap().recv_timeout(STUCK) {
             self.seen.push(l);
         }
     }
