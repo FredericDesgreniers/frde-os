@@ -684,7 +684,15 @@ impl<'a> Look<'a> {
             }
             _ => return vec![],
         };
-        lasts.iter().map(|l| l.put(args, n)).filter(|l| !l.has(FOR)).map(|l| self.rules.life(l)).collect()
+        let mut all: Vec<Ty> = lasts.iter().map(|l| l.put(args, n)).collect();
+        // A trait that it has can say it too: `trait Plugin: 'static`. Shown by who wrote the impl of that.
+        for f in self.said_of(t) {
+            if let Pred::Trait(u, args) = f.is {
+                let b = &self.names.trait_(u).contract.bounds;
+                all.extend(b.outlives.iter().filter(|o| o.0.put(args, b.types) == t).map(|o| o.1.put(args, b.types)));
+            }
+        }
+        all.into_iter().filter(|l| !l.has(FOR)).map(|l| self.rules.life(l)).collect()
     }
 
     // ---- Lifetimes ----
@@ -1707,11 +1715,31 @@ impl<'a> Look<'a> {
         self.exists(t);
         t
     }
-    /// Whether something in a type can be called, so that it matters if that is for any lifetime.
+    /// This type, with each `dyn` in it that is for any lifetimes as in the other one, if that is the same without them.
+    pub fn as_said(&mut self, t: Ty, said: Ty) -> Ty {
+        if !said.has(FOR) {
+            return t;
+        }
+        match (*t, *said) {
+            (Kind::Dyn(_), Kind::Dyn(_)) => if self.erased(t) == self.erased(said) && !said.loose() && !own_life(said) { said } else { t },
+            _ => {
+                let (x, y) = (t.parts(), said.parts());
+                if x.len() != y.len() || said.with_parts(&x) != t {
+                    return t;
+                }
+                let l: Vec<Ty> = x.iter().zip(y).map(|(t, s)| self.as_said(*t, s)).collect();
+                t.with_parts(&l)
+            }
+        }
+    }
+    /// Whether something in a type can be called or is a `dyn` with a lifetime in it, so that it matters if that is for any.
     pub fn can_call(&self, t: Ty) -> bool {
         match *t {
             Kind::Fn(..) | Kind::Closure(..) => true,
-            Kind::Dyn(b) => b.iter().any(|b| matches!(self.names.trait_(b.of).is, Known::Call(_))),
+            Kind::Dyn(b) => b.iter().any(|b| {
+                let tr = self.names.trait_(b.of);
+                matches!(tr.is, Known::Call(_)) || !tr.contract.bounds.lives.is_empty() || b.args.iter().any(|t| !self.plain(*t))
+            }),
             _ => t.parts().iter().any(|t| self.can_call(*t)),
         }
     }
@@ -1802,6 +1830,12 @@ fn own_lives(names: &dyn Names, t: Ty) -> usize {
         Kind::Opaque(f, n, _) => names.func(f).hides[n as usize].holds.len(),
         _ => 0,
     }
+}
+/// Whether there is a lifetime in a type that isn't for any.
+fn own_life(t: Ty) -> bool {
+    let mut own = false;
+    t.walk(&mut |t| own |= t.is_life() && !t.has(FOR));
+    own
 }
 /// What can be told from these: of all that is said, that of which it's told what it's about, and then what that tells too.
 pub fn told(from: &mut Vec<Ty>, mut said: Vec<(&[Ty], Ty)>) -> Vec<Ty> {

@@ -559,6 +559,23 @@ a
 Some("some") some
 //# parts-right-same_question
 Mat([2, 4]) Mat([Mat([3.0])])
+//# parts-right-listeners
+1 1
+6
+Some(">1") None
+4
+//# parts-right-generic_iter
+["1", "2"] 12 [1, 2, 3]
+//# parts-right-dyn_in_box
+1 2
 //# parts-right-told
 1 2 3
 ab ">ab cd"
+//# parts-right-long_chain
+13643
+[(1, 2), (3, 3), (5, 3), (7, 3), (9, 3)]
+//# parts-right-plugins
+["door 1!", "door 2!"]
+some
+//# parts-right-many_callables
+ok

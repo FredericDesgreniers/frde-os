@@ -43,6 +43,8 @@ pub struct Pending {
     pub pred: Pred,
     pub at: Span,
     pub depth: u32,
+    /// What needs it.
+    pub from: u32,
 }
 
 #[derive(Default)]
@@ -64,6 +66,17 @@ pub struct Infer {
     autos: Map<(u32, Ty), Has>,
     /// The questions that are being answered, of those with something unknown in them.
     asking: Vec<(u32, Tys)>,
+    /// The impls that were found. Each thing around an iterator asks more than once about all that is in it, so without this
+    /// a longer chain takes twice as long for each. Whether all fits that the impl asks for is looked at anyway where it's used.
+    found: Map<(u32, Tys), u32>,
+    /// What was needed and is so, and the types of traits that were worked out. All that those need was written down too, so
+    /// this is undone with it.
+    done: Map<(u32, Option<Sym>, Tys), (Ty, u32)>,
+    kept: Vec<(u32, Option<Sym>, Tys)>,
+    /// Which of those each of them needs, by number, and the one that is looked at now. Nothing is so only because of itself.
+    needs_too: Vec<Vec<u32>>,
+    led: Vec<u32>,
+    on: u32,
     /// Look behind `impl Trait`, which only code that is made for a machine may do.
     pub reveal: bool,
 }
@@ -125,6 +138,8 @@ impl Infer {
             return;
         }
         self.env.push(p);
+        self.found.clear();
+        self.done.clear();
         if let Pred::Trait(t, args) = p {
             for s in supers(t) {
                 self.assume(s.subst(args));
@@ -191,14 +206,20 @@ impl Infer {
     }
     /// Do something, and undo what it found out about types.
     pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let (at, n, p, c) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len());
+        let (at, n, p, c, k) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len(), (self.kept.len(), self.led.len()));
         self.trying += 1;
         let r = f(self);
         self.trying -= 1;
-        self.undo(at, n, p, c);
+        self.undo(at, n, p, c, k);
         r
     }
-    fn undo(&mut self, at: usize, n: usize, p: usize, c: usize) {
+    fn undo(&mut self, at: usize, n: usize, p: usize, c: usize, k: (usize, usize)) {
+        for q in self.kept.split_off(k.0) {
+            self.done.remove(&q);
+        }
+        for n in self.led.split_off(k.1).into_iter().rev() {
+            self.needs_too[n as usize].pop();
+        }
         for (i, v) in self.trail.split_off(at).into_iter().rev() {
             self.vars[i as usize] = v;
         }
@@ -208,13 +229,15 @@ impl Infer {
     }
     /// Do something, and undo it only if it fails.
     pub fn commit<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
-        let (at, n, p, c) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len());
+        let (at, n, p, c, k) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len(), (self.kept.len(), self.led.len()));
         self.trying += 1;
         let r = f(self);
         self.trying -= 1;
         if r.is_none() {
-            self.undo(at, n, p, c);
+            self.undo(at, n, p, c, k);
         } else if self.trying == 0 {
+            self.kept.clear();
+            self.led.clear();
             self.trail.clear();
         }
         r
@@ -280,7 +303,49 @@ impl Infer {
 
     pub fn need(&mut self, pred: Pred, at: Span) {
         let depth = self.depth;
-        self.pending.push(Pending { pred, at, depth });
+        self.pending.push(Pending { pred, at, depth, from: self.on });
+    }
+    fn keep(&mut self, q: (u32, Option<Sym>, Tys), ty: Ty, n: u32) {
+        if self.done.insert(q, (ty, n)).is_none() && self.trying > 0 {
+            self.kept.push(q);
+        }
+    }
+    /// Something new that is needed by what is looked at now, and which that was.
+    fn begin(&mut self) -> (u32, u32) {
+        if self.needs_too.is_empty() {
+            self.needs_too.push(vec![]);
+        }
+        let n = self.needs_too.len() as u32;
+        self.needs_too.push(vec![]);
+        self.needs_too[self.on as usize].push(n);
+        if self.trying > 0 {
+            self.led.push(self.on);
+        }
+        (n, std::mem::replace(&mut self.on, n))
+    }
+    /// What is looked at now needs this one, that was asked for before.
+    fn leads_to(&mut self, n: u32, pred: Pred, at: Span) {
+        // Nothing needs what is written in a body.
+        if self.on == 0 {
+            return;
+        }
+        let mut all = vec![n];
+        let mut i = 0;
+        while i < all.len() {
+            if all[i] == self.on {
+                return self.pending.push(Pending { pred, at, depth: DEEPEST + 1, from: 0 });
+            }
+            for m in &self.needs_too[all[i] as usize] {
+                if !all.contains(m) {
+                    all.push(*m);
+                }
+            }
+            i += 1;
+        }
+        self.needs_too[self.on as usize].push(n);
+        if self.trying > 0 {
+            self.led.push(self.on);
+        }
     }
     fn unify_pred(&mut self, args: Tys, with: Tys) -> bool {
         self.unify_all(args, with)
@@ -338,7 +403,8 @@ impl Infer {
                     return Some((params, *ret));
                 }
                 let (params, ret) = CLOSURES.get(c).sig.get()?;
-                Some((subst_all(params, args), ret.subst(args)))
+                let params: Vec<Ty> = params.iter().map(|t| self.normal(t.subst(args), Span(0))).collect();
+                Some((list(&params), self.normal(ret.subst(args), Span(0))))
             }
             Kind::Ref(_, f) => {
                 let f = self.look(f);
@@ -353,19 +419,24 @@ impl Infer {
             return Has::Maybe;
         }
         self.depth += 1;
+        // The same question can come back while it's answered, and then it would have no end.
+        // What is unknown can be made of something unknown again, so there it only has to look the same.
         let open = args.iter().any(|a| a.has(INFER));
-        if open {
-            // What is unknown can be made of something unknown again, and then the same question comes back without an end.
-            let q = (t, self.alike(args));
-            if self.asking.contains(&q) {
-                self.depth -= 1;
-                return Has::Maybe;
-            }
-            self.asking.push(q);
+        let q = (t, if open { self.alike(args) } else { args });
+        // A type that has itself in it can be sent if all else in it can, and `auto` sees to that.
+        if (open || !is_marker(t)) && self.asking.contains(&q) {
+            self.depth -= 1;
+            return Has::Maybe;
         }
+        if let Some(i) = self.found.get(&q) {
+            self.depth -= 1;
+            return Has::Yes(From::Impl(*i, &[]));
+        }
+        self.asking.push(q);
         let h = self.has_inner(t, args);
-        if open {
-            self.asking.pop();
+        self.asking.pop();
+        if let Has::Yes(From::Impl(i, _)) = h {
+            self.found.insert(q, i);
         }
         self.depth -= 1;
         h
@@ -685,9 +756,19 @@ impl Infer {
         if self.depth > DEEPEST {
             return None;
         }
+        let q = (t, Some(name), self.full_all(args));
+        if let Some((ty, n)) = self.done.get(&q).copied() {
+            self.leads_to(n, Pred::Proj(t, name, args, ty), at);
+            return Some(self.full(ty));
+        }
         self.depth += 1;
+        let (n, was) = self.begin();
         let r = self.project_inner(t, name, args, at);
+        self.on = was;
         self.depth -= 1;
+        if let Some(ty) = r {
+            self.keep(q, ty, n);
+        }
         r
     }
     fn project_inner(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {
@@ -808,14 +889,24 @@ impl Infer {
                     continue;
                 }
                 let was = std::mem::replace(&mut self.depth, p.depth + 1);
+                self.on = p.from;
                 match p.pred {
                     Pred::Trait(t, args) => {
                         let args = if args.iter().any(|a| a.has(PROJ)) { list(&args.iter().map(|t| self.normal(*t, p.at)).collect::<Vec<_>>()) } else { args };
+                        let q = (t, None, self.full_all(args));
+                        if let Some((_, n)) = self.done.get(&q).copied() {
+                            self.leads_to(n, p.pred, p.at);
+                            self.depth = was;
+                            continue;
+                        }
                         match self.has(t, args) {
                             Has::Yes(f) => {
                                 progress = true;
+                                let (n, _) = self.begin();
                                 if self.confirm(t, args, f, p.at).is_none() {
                                     wrong.push((p.pred, p.at));
+                                } else {
+                                    self.keep(q, args[0], n);
                                 }
                             }
                             Has::No => wrong.push((p.pred, p.at)),
@@ -838,6 +929,7 @@ impl Infer {
                 }
                 self.depth = was;
             }
+            self.on = 0;
             if !progress {
                 return wrong;
             }

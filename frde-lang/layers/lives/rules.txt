@@ -58,7 +58,7 @@ relate.rs | self.asks(tr, name, args).into_iter().for_each(|(a, l)| lasts(a, l, 
 relate.rs | pairs(&l[n..]).for_each(|(a, l)| self.lasts(a, l)); | let _ = n; | asks_super_asks | What is known for any lifetimes is only used with those that it was shown for
 relate.rs | pairs(&l[2..]).for_each(|(a, l)| self.lasts(a, l)); | (); | asks_worked_out_call | What is called with any lifetimes is only called with those that it was shown for
 relate.rs | if s.loose() { new.when.clone() } | if s.has(ERROR) { new.when.clone() } | asks_super | What a trait needs is known for the same lifetimes as the trait
-relate.rs | self.show_named(&l, exist); | let _ = exist; | named_dyn | What is in a type for any lifetimes is only used with those with which that can exist
+relate.rs | self.show_named(&l, exist); | let _ = exist; | named_fn_given | What is in a type for any lifetimes is only used with those with which that can exist
 relate.rs | self.needed(&p.parts(), exist_of(self.names, p)).into_iter().for_each(|(a, l)| self.lasts(a, l)); | (); | named_where | Whoever uses something shows that what its bounds name can exist
 relate.rs | if !p.loose() {\n                self.needed | if !p.has(FOR) {\n                self.needed | own_for | A `for<..>` in a type that someone gives doesn't change what is shown for it
 relate.rs | self.show(&tr.asked(), args); | (); | dyn_super_names | Whoever uses a `dyn` shows what its trait asks for, because nobody wrote an impl
@@ -76,3 +76,4 @@ relate.rs | given || b.preds.iter() | given && b.preds.iter() | gives_field | Wh
 relate.rs | |t| self.names_in(*t, true)).collect()) | |t| self.names_in(*t, false)).collect()) | gives_opaque | What an `impl Trait` or a type of a trait is worked out from is also what its types give
 relate.rs | named.iter().flat_map(|(_, t)| self.names_in(*t, true)).chain([value]) | [value].into_iter() | gives_known_only_of_the_call | Of what is only known to be called, nobody has shown how long what it returns lasts
 relate.rs | (&w[1..], *t)).collect()) | (&w[..0], *t)).collect()) | told_add | What a trait gives that is also about something else says nothing of how long that lasts
+relate.rs | .filter(|o| o.0.put(args, b.types) == t) | .filter(|_| true) | plugin_of_other | What a trait asks to last says that only of the type that it asks it of

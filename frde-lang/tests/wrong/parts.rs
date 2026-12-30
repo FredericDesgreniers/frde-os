@@ -571,6 +571,10 @@ trait Tr<'a> { fn n(&self) -> &'a u8; } fn g<'b>(f: Box<dyn for<'a> Tr<'a>>) -> 
 // shows it. The first two were accepted by the check that was here before.
 //# named_call
 trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } } fn f<'s, C: Get>(c: C, f: for<'a> fn(Option<<&'a C as IntoIterator>::Item>, C) -> Box<dyn Get + 'a>) -> Box<dyn Get + 's> where for<'x> &'x C: IntoIterator { f(None, c) } fn main() { let r: Box<dyn Get>; { let b = 5u8; r = f(vec![&b], |_, c| Box::new(c)); } println!("{}", r.get()); }
+//# named_fn_given
+trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } }
+fn mk<'a, C: Get + 'a>(_: Option<&'a C>, c: C) -> Box<dyn Get + 'a> { Box::new(c) } fn h<C: Get>() -> for<'a> fn(Option<&'a C>, C) -> Box<dyn Get + 'a> { mk::<C> } fn u<'a, X, C>(f: fn(Option<X>, C) -> Box<dyn Get + 'a>, c: C) -> Box<dyn Get + 'a> { f(None, c) }
+fn main() { let r: Box<dyn Get>; { let b = 5u8; r = u(h::<Vec<&u8>>(), vec![&b]); } println!("{}", r.get()); }
 //# named_dyn
 trait Get { fn get(&self) -> u8; } impl Get for u8 { fn get(&self) -> u8 { *self } } impl<T: Get> Get for &T { fn get(&self) -> u8 { (**self).get() } } impl<T: Get> Get for Vec<T> { fn get(&self) -> u8 { self[0].get() } } trait Sup<'a, C> { fn mk(&self, c: C) -> Box<dyn Get + 'a>; } trait Tr<'a, X, C>: Sup<'a, C> {} struct K; impl<'a, C: Get + 'a> Sup<'a, C> for K { fn mk(&self, c: C) -> Box<dyn Get + 'a> { Box::new(c) } } impl<'a, C: Get + 'a, X> Tr<'a, X, C> for K {}
 fn h<C: Get>() -> Box<dyn for<'a> Tr<'a, &'a C, C>> { Box::new(K) } fn main() { let r: Box<dyn Get>; { let b = 5u8; r = h::<Vec<&u8>>().mk(vec![&b]); } println!("{}", r.get()); }
@@ -871,6 +875,51 @@ use std::ops::Add;
 impl<'a, T> Add<&'a Mat<T>> for &'a Mat<T> where for<'x> &'x T: Add<&'x T, Output = T> { type Output = Mat<T>; fn add(self, o: &'a Mat<T>) -> Mat<T> { Mat(self.0.iter().zip(&o.0).map(|(a, b)| a + b).collect()) } }
 fn twice<T>(a: &Mat<T>) -> Mat<T> where for<'x> &'x T: Add<&'x T, Output = T> { a + a }
 fn main() { println!("{:?} {:?}", twice(&Mat(vec![1, 2])), twice(&Mat(vec![Mat(vec![1.5])]))); }
+//# right-listeners
+use std::collections::BTreeMap; use std::fmt::{Debug, Display};
+trait Ev { fn name(&self) -> &str; } struct Key(u8); impl Ev for Key { fn name(&self) -> &str { "key" } }
+struct Bus<'h> { on: BTreeMap<String, Vec<Box<dyn FnMut(&dyn Ev) -> bool + 'h>>> }
+impl<'h> Bus<'h> {
+    fn on(&mut self, n: &str, f: impl FnMut(&dyn Ev) -> bool + 'h) { self.on.entry(n.into()).or_default().push(Box::new(f)); }
+    fn emit(&mut self, e: &dyn Ev) -> usize { self.on.get_mut(e.name()).map_or(0, |l| l.iter_mut().filter_map(|f| f(e).then_some(())).count()) }
+}
+struct Named<'a> { p: Vec<(&'a str, Box<dyn Fn(&dyn Display) -> String + 'a>)> }
+impl<'a> Named<'a> { fn go(&self, n: &str, x: &dyn Display) -> Option<String> { self.p.iter().find(|p| p.0 == n).map(|p| (p.1)(x)) } }
+trait Sink<T> { fn put(&mut self, t: T) -> usize; } struct Count(usize); impl<'x> Sink<&'x str> for Count { fn put(&mut self, t: &'x str) -> usize { self.0 += t.len(); self.0 } }
+fn each(k: &mut dyn for<'x> Sink<&'x str>) -> usize { let s = String::from("ab"); k.put(&s); k.put("c") }
+fn main() {
+    let mut n = 0; { let mut b = Bus { on: BTreeMap::new() }; b.on("key", |e| { n += e.name().len(); true }); b.on("key", |_| false); println!("{} {}", b.emit(&Key(1)), b.emit(&Key(2))); } println!("{n}");
+    let c = String::from(">"); let b = Named { p: vec![("a", Box::new(|x| format!("{c}{x}")))] }; println!("{:?} {:?}", b.go("a", &1), b.go("b", &"x"));
+    println!("{}", each(&mut Count(1)));
+}
+//# listener_keeps
+fn go<'a>(o: Option<&Box<dyn Fn(&'a str) + 'a>>) { let s = String::from("some text here"); o.map(|p| p(&s)); }
+//# sink_keeps
+trait Sink<T> { fn put(&mut self, t: T); } struct Keep<'k>(Vec<&'k str>); impl<'k> Sink<&'k str> for Keep<'k> { fn put(&mut self, t: &'k str) { self.0.push(t); } }
+fn each(k: &mut dyn for<'x> Sink<&'x str>) { let s = String::from("some text here"); k.put(&s); }
+fn main() { let mut k = Keep(vec![]); each(&mut k); println!("{:?}", k.0); }
+//# sink_keeps_one
+trait Sink<T> { fn put(&mut self, t: T); } struct Keep<'k>(Vec<&'k str>); impl<'k> Sink<&'k str> for Keep<'k> { fn put(&mut self, t: &'k str) { self.0.push(t); } }
+fn each<'k>(k: &mut dyn Sink<&'k str>) { let s = String::from("some text here"); k.put(&s); }
+fn main() { let mut k = Keep(vec![]); each(&mut k); println!("{:?}", k.0); }
+//# right-generic_iter
+use std::fmt::Debug;
+fn show<I: IntoIterator>(v: I) -> Vec<String> where I::Item: Debug { v.into_iter().map(|x| format!("{x:?}")).collect() }
+fn lent<'v, I>(v: &'v I) -> String where &'v I: IntoIterator, <&'v I as IntoIterator>::Item: Debug { v.into_iter().map(|x| format!("{x:?}")).collect() }
+fn dedup<I: Iterator>(i: I) -> impl Iterator<Item = I::Item> where I::Item: PartialEq + Clone { let mut last = None; i.filter(move |x| { let k = last.as_ref() != Some(x); last = Some(x.clone()); k }) }
+fn main() { println!("{:?} {} {:?}", show(&vec![1, 2]), lent(&vec![1, 2]), dedup([1, 1, 2, 3, 3].iter()).collect::<Vec<_>>()); }
+//# right-dyn_in_box
+trait Shape { fn area(&self) -> u8; } struct Sq(u8); impl Shape for Sq { fn area(&self) -> u8 { self.0 } }
+fn inner(b: &Box<dyn Shape>) -> &dyn Shape { &**b } fn big(l: &[Box<dyn Shape>]) -> Option<&dyn Shape> { l.iter().map(|b| &**b).max_by_key(|b| b.area()) }
+fn main() { let l: Vec<Box<dyn Shape>> = vec![Box::new(Sq(1)), Box::new(Sq(2))]; println!("{} {}", inner(&l[0]).area(), big(&l).unwrap().area()); }
+//# dyn_in_box_gone
+trait Shape { fn area(&self) -> u8; } struct Sq(u8); impl Shape for Sq { fn area(&self) -> u8 { self.0 } }
+fn inner(b: &Box<dyn Shape>) -> &dyn Shape { &**b }
+fn main() { let r; { let b: Box<dyn Shape> = Box::new(Sq(1)); r = inner(&b); } println!("{}", r.area()); }
+//# trait_needs_itself
+trait A: B {} trait B: A {} fn f(_: &dyn A) {} fn main() {}
+//# impl_asks_itself
+trait A: 'static { type X; } impl<'a> A for &'a str where &'a str: A<X = u8> { type X = u8; } fn g<T: A>(_: T) {} fn main() { g("a"); }
 //# told_parser
 trait Parser<'i> { type Out; fn parse(&self, i: &'i str) -> Self::Out; } struct Word;
 impl<'i> Parser<'i> for Word { type Out = &'i str; fn parse(&self, i: &'i str) -> &'i str { i.split(' ').next().unwrap() } }
@@ -901,3 +950,24 @@ trait Parser<'i> { type Out; fn parse(&self, i: &'i str) -> Self::Out; } struct 
 fn keep<T: 'static>(t: T) -> Box<T> { Box::new(t) } fn both<'i, P: Parser<'i, Out = &'i str> + 'static>(p: P, i: &'i str) -> (&'i str, Box<P>) { (p.parse(i), keep(p)) }
 fn plus<'r, F: Add<&'r str, Output = String> + 'static>(f: F, p: &'r str) -> Box<dyn Debug> { Box::new(*keep(f) + p) }
 fn main() { let s = String::from("ab cd"); println!("{} {} {}", first(&vec![1u8]), behind(&Box::new(2u8)), make(|| 3)); println!("{} {:?}", both(Word, &s).0, plus(String::from(">"), &s)); }
+//# right-long_chain
+fn main() { let v: i32 = (0..90).map(|x| x + 1).map(|x| x + 2).filter(|x| x % 8 != 1).map(|x| x + 4).map(|x| x + 5).filter(|x| x % 11 != 1).map(|x| x + 7).map(|x| x + 8).filter(|x| x % 14 != 1).map(|x| x + 10).map(|x| x + 11).filter(|x| x % 17 != 1).map(|x| x + 13).map(|x| x + 14).filter(|x| x % 20 != 1).map(|x| x + 16).map(|x| x + 17).filter(|x| x % 23 != 1).map(|x| x + 19).map(|x| x + 20).filter(|x| x % 26 != 1).map(|x| x + 22).map(|x| x + 23).filter(|x| x % 29 != 1).sum(); println!("{v}"); let w: Vec<_> = [1u8, 2].iter().map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).map(|x| x).chain([3u8].iter()).enumerate().skip(1).step_by(2).collect(); println!("{w:?}"); }
+//# right-plugins
+use std::fmt::Display;
+trait Sys: 'static { fn name(&self) -> String; } trait Loud: Sys { fn loud(&self) -> String { self.name() + "!" } } trait To { type S: Loud; fn make(&self) -> Self::S; }
+struct Door(u8); impl Sys for Door { fn name(&self) -> String { format!("door {}", self.0) } } impl Loud for Door {} impl To for u8 { type S = Door; fn make(&self) -> Door { Door(*self) } }
+fn add<S: To>(l: &mut Vec<Box<dyn Loud>>, s: &S) { l.push(Box::new(s.make())); } trait Of<'a>: 'a { fn get(&self) -> &'a str; } struct Str<'a>(&'a str); impl<'a> Of<'a> for Str<'a> { fn get(&self) -> &'a str { self.0 } }
+trait Gives<'a> { type O: Of<'a>; fn give(self) -> Self::O; } impl<'a> Gives<'a> for &'a String { type O = Str<'a>; fn give(self) -> Str<'a> { Str(self) } } fn boxed<'a, G: Gives<'a>>(g: G) -> Box<dyn Of<'a> + 'a> { Box::new(g.give()) }
+fn main() { let mut l = vec![]; add(&mut l, &1); add(&mut l, &2); println!("{:?}", l.iter().map(|x| x.loud()).collect::<Vec<_>>()); let s = String::from("some"); println!("{}", boxed(&s).get()); }
+//# plugin_borrows
+trait Sys { fn n(&self) -> u8; } trait To { type S: Sys; } fn add<S: To>(s: S::S) -> Box<dyn Sys> { Box::new(s) }
+//# plugin_of_other
+trait Sys<T: 'static> {} trait To { type S: Sys<u8>; } fn add<S: To>(s: S::S) -> Box<dyn Sys<u8>> { Box::new(s) }
+//# plugin_impl
+trait Sys: 'static {} trait To { type S: Sys; } struct A<'a>(&'a u8); impl<'a> Sys for A<'a> {} impl<'a> To for &'a u8 { type S = A<'a>; }
+//# plugin_shorter
+trait Sys<'a>: 'a {} trait To<'a> { type S: Sys<'a>; } fn add<'a, S: To<'a>>(s: S::S) -> Box<dyn Sys<'a>> { Box::new(s) }
+//# right-many_callables
+fn st<T: 'static>(_: T) {}
+fn f<A0: Fn() -> (A1, B1) + 'static, B0: Fn() -> (A1, B1) + 'static, A1: Fn() -> (A2, B2) + 'static, B1: Fn() -> (A2, B2) + 'static, A2: Fn() -> (A3, B3) + 'static, B2: Fn() -> (A3, B3) + 'static, A3: Fn() -> (A4, B4) + 'static, B3: Fn() -> (A4, B4) + 'static, A4: Fn() -> (A5, B5) + 'static, B4: Fn() -> (A5, B5) + 'static, A5: Fn() -> (A6, B6) + 'static, B5: Fn() -> (A6, B6) + 'static, A6: Fn() -> (A7, B7) + 'static, B6: Fn() -> (A7, B7) + 'static, A7: Fn() -> (A8, B8) + 'static, B7: Fn() -> (A8, B8) + 'static, A8: Fn() -> (A9, B9) + 'static, B8: Fn() -> (A9, B9) + 'static, A9: Fn() -> (A10, B10) + 'static, B9: Fn() -> (A10, B10) + 'static, A10: Fn() -> (A11, B11) + 'static, B10: Fn() -> (A11, B11) + 'static, A11: Fn() -> (A12, B12) + 'static, B11: Fn() -> (A12, B12) + 'static, A12: Fn() -> (A13, B13) + 'static, B12: Fn() -> (A13, B13) + 'static, A13: Fn() -> (A14, B14) + 'static, B13: Fn() -> (A14, B14) + 'static, A14: Fn() -> (A15, B15) + 'static, B14: Fn() -> (A15, B15) + 'static, A15: Fn() -> (A16, B16) + 'static, B15: Fn() -> (A16, B16) + 'static, A16: Fn() -> (A17, B17) + 'static, B16: Fn() -> (A17, B17) + 'static, A17: Fn() -> (A18, B18) + 'static, B17: Fn() -> (A18, B18) + 'static, A18: Fn() -> (A19, B19) + 'static, B18: Fn() -> (A19, B19) + 'static, A19: Fn() -> (A20, B20) + 'static, B19: Fn() -> (A20, B20) + 'static, A20: Fn() -> (A21, B21) + 'static, B20: Fn() -> (A21, B21) + 'static, A21: Fn() -> u8 + 'static, B21: Fn() -> u8 + 'static>(a: A0, b: B0) { let (x, y) = a(); st(x); st(y); st(b); }
+fn main() { println!("ok"); }
