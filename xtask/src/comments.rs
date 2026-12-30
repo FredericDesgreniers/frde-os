@@ -1,13 +1,7 @@
 use crate::{land::git, vm::root};
-use std::{collections::BTreeSet, fs};
+use std::{collections::BTreeSet, fs, path::Path};
 
-const NOT_YET_CLEANED: &[&str] = &[
-    "crates/app/", "crates/effects/", "crates/far/", "crates/harness/", "crates/json-derive/", "crates/json/", "crates/kernel/",
-    "crates/layout/", "crates/link/", "crates/log/", "crates/map/", "crates/net/", "crates/picture/", "crates/shell/", "crates/sim/",
-    "crates/t3/", "crates/ui/", "crates/vault/", "crates/web/", "extensions/",
-    "frde-lang/bench/", "frde-lang/examples/", "frde-lang/layers/", "frde-lang/node.mjs", "frde-lang/page.mjs", "frde-lang/src/", "frde-lang/std/",
-    "xtask/",
-];
+const NOT_YET_CLEANED: &str = "xtask/not_yet_cleaned.txt";
 const PROGRAMS_FOR_THE_COMPILER_TO_JUDGE: &str = "frde-lang/tests/";
 const BRANCHES_FROM_BEFORE_THE_RULE: &[&str] = &["compiled-apps"];
 
@@ -168,16 +162,21 @@ fn is_only_tested_examples(comment: &[Comment]) -> bool {
     })
 }
 
-fn may_stay(file: &str, comment: &[Comment]) -> bool {
+fn is_directly_above_unsafe_code(comment: &[Comment], code: &str) -> bool {
+    let after = code.lines().skip(comment.last().unwrap().line).find(|l| !l.trim_start().starts_with("#["));
+    comment[0].alone && after.is_some_and(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == "unsafe"))
+}
+
+fn may_stay(file: &str, code: &str, comment: &[Comment]) -> bool {
     let first = &comment[0];
-    let gives_reason = ["// SAFETY: ", "// WHY: "].iter().any(|kind| first.text.starts_with(kind));
+    let gives_reason = first.text.starts_with("// WHY: ") || first.text.starts_with("// SAFETY: ") && is_directly_above_unsafe_code(comment, code);
     let is_layer_contract = || first.line == 1 && first.text.starts_with("//!") && ["src/lib.rs", "src/lib.frde", "src/main.rs", "src/main.frde"].iter().any(|top| file.ends_with(top));
     let describes_extension = || file.starts_with("extensions/") && first.line == 1;
     gives_reason || is_layer_contract() || describes_extension() || is_only_tested_examples(comment)
 }
 
 fn refused(file: &str, code: &str) -> Vec<Vec<Comment>> {
-    joined_when_on_consecutive_lines(comments(file, code)).into_iter().filter(|c| !may_stay(file, c)).collect()
+    joined_when_on_consecutive_lines(comments(file, code)).into_iter().filter(|c| !may_stay(file, code, c)).collect()
 }
 
 #[derive(Clone)]
@@ -199,13 +198,18 @@ fn judge(files: &[File], before_the_change: &[File], not_yet_cleaned: &[&str]) -
             still.extend(part);
             if part.is_none() || comment.iter().any(|c| !old.contains(&c.text)) {
                 let line = comment[0].line;
-                out.push(format!("{name}:{line} has a comment. Say it with a type, a name or a test. If none of them can, start it with \"// WHY: \", or \"// SAFETY: \" for unsafe code."));
+                out.push(format!("{name}:{line} has a comment. Say it with a type, a name or a test. If none of them can, start it with \"// WHY: \", or \"// SAFETY: \" directly above unsafe code."));
             }
         }
     }
     let done = not_yet_cleaned.iter().filter(|part| !still.contains(*part));
-    out.extend(done.map(|part| format!("{part} has no such comments left. Remove it from NOT_YET_CLEANED in xtask/src/comments.rs.")));
+    out.extend(done.map(|part| format!("{part} has no such comments left. Remove it from {NOT_YET_CLEANED}.")));
     out
+}
+
+fn added(now: &[&str], before: &[&str]) -> Vec<String> {
+    let is_new = |part: &&&str| !before.iter().any(|b| part.starts_with(b));
+    now.iter().filter(is_new).map(|part| format!("{NOT_YET_CLEANED} has {part}, which was clean before. Clean it, and remove it there.")).collect()
 }
 
 fn is_checked(file: &str) -> bool {
@@ -213,21 +217,31 @@ fn is_checked(file: &str) -> bool {
 }
 
 pub fn problems() -> Vec<String> {
-    let git = |args: &[&str]| git(&root(), args).unwrap_or_else(|why| panic!("{why}"));
-    if BRANCHES_FROM_BEFORE_THE_RULE.contains(&&git(&["branch", "--show-current"])[..]) {
+    problems_in(&root())
+}
+
+fn problems_in(dir: &Path) -> Vec<String> {
+    let git_here = |args: &[&str]| git(dir, args).unwrap_or_else(|why| panic!("{why}"));
+    if BRANCHES_FROM_BEFORE_THE_RULE.contains(&&git_here(&["branch", "--show-current"])[..]) {
         return vec![];
     }
-    let base = git(&["merge-base", "main", "HEAD"]);
-    let list = |args: &[&str]| -> Vec<String> { git(args).split_terminator('\0').filter(|f| is_checked(f)).map(String::from).collect() };
+    let base = git_here(&["merge-base", "main", "HEAD"]);
+    let list = |args: &[&str]| -> Vec<String> { git_here(args).split_terminator('\0').filter(|f| is_checked(f)).map(String::from).collect() };
     let now = list(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).into_iter();
-    let now: Vec<File> = now.filter_map(|name| Some(File { code: fs::read_to_string(root().join(&name)).ok()?, name })).collect();
+    let now: Vec<File> = now.filter_map(|name| Some(File { code: fs::read_to_string(dir.join(&name)).ok()?, name })).collect();
     let changed_or_gone = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", &base]).into_iter();
-    let before: Vec<File> = changed_or_gone.map(|name| File { code: git(&["show", &format!("{base}:{name}")]), name }).collect();
+    let before: Vec<File> = changed_or_gone.map(|name| File { code: git_here(&["show", &format!("{base}:{name}")]), name }).collect();
     let new = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", &base]);
     let untracked = list(&["ls-files", "-z", "--others", "--exclude-standard"]);
     let is_as_before = |f: &&File| !before.iter().any(|b| b.name == f.name) && !new.contains(&f.name) && !untracked.contains(&f.name);
     let as_before: Vec<File> = now.iter().filter(is_as_before).cloned().collect();
-    judge(&now, &[before, as_before].concat(), NOT_YET_CLEANED)
+    let not_yet_cleaned = fs::read_to_string(dir.join(NOT_YET_CLEANED)).unwrap_or_default();
+    let not_yet_cleaned: Vec<&str> = not_yet_cleaned.lines().collect();
+    let mut out = judge(&now, &[before, as_before].concat(), &not_yet_cleaned);
+    if let Ok(list_before) = git(dir, &["show", &format!("{base}:{NOT_YET_CLEANED}")]) {
+        out.extend(added(&not_yet_cleaned, &list_before.lines().collect::<Vec<_>>()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -268,7 +282,7 @@ mod tests {
     #[test]
     fn only_reasons_contracts_and_tested_examples_may_stay() {
         let refused_in = |file: &str, code: &str| refused(file, code).len();
-        for code in ["// WHY: it's slower\n// the other way.\nlet a = 1;", "// SAFETY: it's ours.\nunsafe {}", "/// ```\n/// f();\n/// ```\nfn f() {}"] {
+        for code in ["// WHY: it's slower\n// the other way.\nlet a = 1;", "// SAFETY: it's ours.\nunsafe {}", "// SAFETY: it's ours,\n// all of it.\n#[inline]\nlet a = unsafe { b() };", "/// ```\n/// f();\n/// ```\nfn f() {}"] {
             assert_eq!(refused_in("crates/a/src/b.frde", code), 0, "{code}");
         }
         for code in [
@@ -281,6 +295,9 @@ mod tests {
             "// WHY:\n",
             "// WHY: it's slower\n/// Adds one.\nfn f() {}",
             "/// Adds one.\n/// ```\n/// f();\n/// ```\nfn f() {}",
+            "// SAFETY: it adds one.\na += 1;",
+            "// SAFETY: it's ours.\na += 1;\nunsafe {}",
+            "// SAFETY: it's ours.\nlet unsafely = 1;",
             "/// ```text\n/// Adds one.\n/// ```\nfn f() {}",
         ] {
             assert_eq!(refused_in("crates/a/src/b.frde", code), 1, "{code}");
@@ -310,5 +327,43 @@ mod tests {
         assert_eq!(now("crates/a/src/moved.rs", "// one"), [""; 0]);
         assert!(now("crates/a/src/b.rs", "// one\nlet a;\n// two")[0].starts_with("crates/a/src/b.rs:3 has a comment."));
         assert!(now("crates/a/src/b.rs", "// one\n// and more")[0].starts_with("crates/a/src/b.rs:1 has a comment."));
+    }
+
+    #[test]
+    fn the_list_of_what_is_not_cleaned_yet_only_shrinks() {
+        assert_eq!(added(&["crates/a/src/", "crates/a/tests/"], &["crates/a/", "crates/b/"]), [""; 0]);
+        assert_eq!(added(&["crates/c/"], &["crates/a/"]).len(), 1);
+    }
+
+    #[test]
+    fn a_branch_is_compared_with_where_it_left_main() {
+        let dir = std::env::temp_dir().join(format!("fos-comments-{}", std::process::id()));
+        let run = |args: &[&str]| git(&dir, &[&["-c", "user.name=a", "-c", "user.email=a@a"], args].concat()).unwrap();
+        let write = |file: &str, code: &str| fs::write(dir.join(file), code).unwrap();
+        for folder in ["xtask", "a"] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        run(&["init", "-q", "-b", "main"]);
+        write(NOT_YET_CLEANED, "a/\n");
+        write("a/changed.rs", "// one");
+        write("a/same.rs", "// two");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "a"]);
+        run(&["checkout", "-qb", "topic"]);
+        write("a/changed.rs", "// one\nlet a;");
+        assert_eq!(problems_in(&dir), [""; 0]);
+        write("a/changed.rs", "// three");
+        write("a/untracked.rs", "// four");
+        write(NOT_YET_CLEANED, "a/\nb/\n");
+        let found = problems_in(&dir);
+        for start in ["a/changed.rs:1 ", "a/untracked.rs:1 ", "b/ has no such comments", "xtask/not_yet_cleaned.txt has b/"] {
+            assert!(found.iter().any(|f| f.starts_with(start)), "{start}: {found:?}");
+        }
+        run(&["add", "."]);
+        run(&["commit", "-qm", "b"]);
+        let sorted = |found: Vec<String>| found.into_iter().collect::<BTreeSet<_>>();
+        assert_eq!(sorted(problems_in(&dir)), sorted(found.clone()));
+        assert_eq!(found.len(), 4);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

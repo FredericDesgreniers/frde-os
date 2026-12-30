@@ -18,7 +18,7 @@ Look for:
 - A contract that was made weaker so that the change fits.
 - A test, an e2e case or the code that runs them, removed or made weaker without a
   good reason. Quote "New behaviour needs a test" from AGENTS.md for this one.
-- A new entry in `NOT_YET_CLEANED`, a new or changed `// WHY: ` that a type, a name or a test could say, or a comment that was
+- A new or changed `// WHY: ` or `// SAFETY: ` that a type, a name or a test could say, or a comment that was
   removed although it held a promise or a reason that nothing says or tests now. Quote
   "A comment is the last resort" from AGENTS.md for this one.
 
