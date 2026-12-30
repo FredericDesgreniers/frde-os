@@ -173,3 +173,65 @@ pub fn forward(f: &mut Func) -> bool {
     }
     true
 }
+
+/// A table that never changes is read right where it is, also at a place that only shows when the program runs. For that
+/// nothing else may be written to the copy, and its address may not go anywhere but to what reads there.
+pub fn tables(f: &mut Func, w: &dyn World) -> bool {
+    let order = f.order();
+    // Which slot is a copy of what, or can't be one.
+    let mut from: Map<u32, Option<(Gid, i32)>> = Map::default();
+    for i in order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
+        if let Op::Copy(p, q, n) = f.op(*i) {
+            if let (Op::Slot(s, 0), Op::Global(g, o)) = (f.op(p), f.op(q)) {
+                let all = f.slots[s as usize].size == n && w.data(g).is_some();
+                from.entry(s).and_modify(|x| *x = None).or_insert(all.then_some((g, o)));
+            }
+        }
+    }
+    from.retain(|_, x| x.is_some());
+    if from.is_empty() {
+        return false;
+    }
+    // What leads to each slot, also after something was added.
+    let mut leads: Map<V, u32> = Map::default();
+    let of = |leads: &Map<V, u32>, v: V| if let Op::Slot(s, _) = f.op(v) { Some(s) } else { leads.get(&v).copied() };
+    for b in &order {
+        let x = &f.blocks[*b as usize];
+        for i in &x.all {
+            let reads = match f.op(*i) {
+                Op::Load(p, _) => p,
+                Op::Copy(_, q, _) => q,
+                Op::Bin(Bin::Add, p, y) if of(&leads, y).is_none() => {
+                    if let Some(s) = of(&leads, p) {
+                        leads.insert(*i, s);
+                    }
+                    p
+                }
+                _ => NONE,
+            };
+            let made = matches!(f.op(*i), Op::Copy(p, q, _) if matches!((f.op(p), f.op(q)), (Op::Slot(_, 0), Op::Global(..))));
+            f.uses(*i, &mut |v| if let (Some(s), false) = (of(&leads, v), v == reads || made) { from.remove(&s); });
+        }
+        x.end.uses(&mut |v| if let Some(s) = of(&leads, v) { from.remove(&s); });
+    }
+    if from.is_empty() {
+        return false;
+    }
+    let slot = |f: &Func, v: V| if let Op::Slot(s, o) = f.op(v) { from.get(&s).map(|x| (x.unwrap(), o)) } else { None };
+    for b in order {
+        let mut all = std::mem::take(&mut f.blocks[b as usize].all);
+        all.retain(|i| match f.op(*i) {
+            Op::Done(s) => !from.contains_key(&s),
+            Op::Copy(p, ..) => slot(f, p).is_none(),
+            _ => true,
+        });
+        for i in &all {
+            let mut l = vec![];
+            f.uses(*i, &mut |v| if let Some(((g, at), o)) = slot(f, v) { l.push((v, Op::Global(g, at + o))) });
+            let l: Vec<(V, V)> = l.into_iter().map(|(v, op)| (v, f.add(op, T::I64))).collect();
+            f.change(*i, &mut |v| if let Some(n) = l.iter().find(|x| x.0 == *v) { *v = n.1 });
+        }
+        f.blocks[b as usize].all = all;
+    }
+    true
+}
