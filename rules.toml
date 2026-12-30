@@ -833,7 +833,7 @@ test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 [[rule]]
 rule = "Headers for one site aren't sent to another"
 file = "crates/net/src/lib.frde"
-code = "Url::parse(&self.request.url).is_ok_and(|u| u.origin() == self.url.origin())"
+code = "Url::parse(&request.url).is_ok_and(|u| u.origin() == url.origin())"
 without = "true"
 test = "crates/sim/tests/net.frde redirects_do_not_leak_headers"
 
@@ -843,6 +843,13 @@ file = "crates/net/src/lib.frde"
 code = "self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308)"
 without = "matches!(r.status, 301..=303 | 307 | 308)"
 test = "crates/sim/tests/net.frde what_is_sent_does_not_follow_a_redirect"
+
+[[rule]]
+rule = "What may change something never goes out on a connection that was used before"
+file = "crates/net/src/lib.frde"
+code = "self.request.repeatable().then(|| kept.take(&self.url.origin())).flatten()"
+without = "kept.take(&self.url.origin())"
+test = "crates/sim/tests/net.frde what_may_change_something_has_its_own_connection"
 
 [[rule]]
 rule = "Altered data from the network isn't used"

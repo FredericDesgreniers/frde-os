@@ -124,6 +124,10 @@ impl Tcp {
         }
         got
     }
+    /// Everything given to `send` has arrived.
+    pub fn delivered(&self) -> bool {
+        self.unacked.is_empty()
+    }
     /// The other side has sent everything it will.
     pub fn ended(&self) -> bool {
         self.peer_done && self.received.is_empty()

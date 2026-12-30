@@ -1,0 +1,62 @@
+//! Connections that stay open after an answer, for the next question to the same site. That
+//! saves finding it, connecting and agreeing on keys.
+//!
+//! A site can hang up at any moment, also while we're asking, and then nobody knows whether it
+//! heard us. So only requests that can be repeated may use one.
+use crate::stack::Stack;
+use alloc::{boxed::Box, string::String, vec::Vec};
+use fos_vault::Tls;
+
+/// Sites hang up by themselves after a while, and what is in between forgets about it.
+const KEEP_MS: u64 = 60_000;
+const MOST: usize = 6;
+
+struct One {
+    /// It's only for this.
+    origin: String,
+    port: u16,
+    tls: Option<Box<Tls>>,
+    until: u64,
+}
+
+/// The one that was used last is at the end.
+#[derive(Default)]
+pub struct Kept(Vec<One>);
+
+impl Kept {
+    pub fn put(&mut self, now: u64, stack: &mut Stack, origin: String, port: u16, tls: Option<Box<Tls>>) {
+        if self.0.len() == MOST {
+            stack.release(now, self.0.remove(0).port, false);
+        }
+        self.0.push(One { origin, port, tls, until: now + KEEP_MS });
+    }
+
+    pub fn take(&mut self, origin: &str) -> Option<(u16, Option<Box<Tls>>)> {
+        let i = self.0.iter().rposition(|c| c.origin == origin)?;
+        let c = self.0.remove(i);
+        Some((c.port, c.tls))
+    }
+
+    /// One to this site was dead, so the others probably are too.
+    pub fn forget(&mut self, now: u64, stack: &mut Stack, origin: &str) {
+        self.0.extract_if(.., |c| c.origin == origin).for_each(|c| stack.release(now, c.port, true));
+    }
+
+    /// Let go of those that are old, that the site has closed, or on which it says something that nobody asked for:
+    /// that could be taken for the next answer.
+    pub fn tend(&mut self, now: u64, stack: &mut Stack) {
+        self.0.extract_if(.., |c| now >= c.until || !quiet(c, stack)).for_each(|c| stack.release(now, c.port, false));
+    }
+}
+
+fn quiet(c: &mut One, stack: &mut Stack) -> bool {
+    let Some(tcp) = stack.tcp(c.port) else { return false };
+    let bytes = tcp.receive();
+    let open = !tcp.ended() && tcp.error.is_none();
+    let Some(tls) = c.tls.as_mut().filter(|_| !bytes.is_empty()) else { return open && bytes.is_empty() };
+    // Encryption has messages of its own.
+    let (mut wire, mut plain) = (Vec::new(), Vec::new());
+    let fine = tls.advance(&bytes, &mut wire, &mut plain).is_ok();
+    tcp.send(&wire);
+    open && fine && plain.is_empty() && !tls.ended
+}

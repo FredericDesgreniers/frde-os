@@ -101,7 +101,11 @@ impl Request {
     pub fn encode(&self, url: &Url, own_headers: bool) -> Vec<u8> {
         let default_port = if url.secure { 443 } else { 80 };
         let port = if url.port == default_port { String::new() } else { format!(":{}", url.port) };
-        let mut h = format!("{} {} HTTP/1.1\r\nHost: {}{port}\r\nConnection: close\r\n", self.method, url.path, url.host);
+        let mut h = format!("{} {} HTTP/1.1\r\nHost: {}{port}\r\n", self.method, url.path, url.host);
+        // The others aren't used again.
+        if !self.repeatable() {
+            h += "Connection: close\r\n";
+        }
         let given = |name: &str| own_headers && self.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
         if !given("user-agent") {
             h += "User-Agent: os-agent/0.1\r\n";
@@ -161,11 +165,22 @@ pub struct Reader {
     content: Content,
     response: Response,
     no_body: bool,
+    /// The site leaves the connection open, and it's clear where this answer ends.
+    stays: bool,
 }
 
 impl Reader {
     pub fn new(method: &str) -> Self {
-        Reader { buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD" }
+        Reader { buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD", stays: false }
+    }
+
+    /// Nothing has come yet.
+    pub fn untouched(&self) -> bool {
+        matches!(self.body, Body::Head) && self.buf.is_empty() && self.response.status == 0
+    }
+    /// After the answer: whether the connection can be used for another one. What comes after an answer was never asked for.
+    pub fn reusable(&self) -> bool {
+        self.stays && self.buf.is_empty()
     }
 
     /// Returns the response once it is complete. `ended` means nothing more will come.
@@ -243,6 +258,10 @@ impl Reader {
         } else {
             Body::UntilEnd
         };
+        let has = |name: &str| self.response.header(name).is_some();
+        let closes = self.response.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("connection") && v.to_ascii_lowercase().contains("close"));
+        // With both lengths, someone on the way may see another end than we do.
+        self.stays = first.starts_with("HTTP/1.1") && !closes && !self.no_body && has("transfer-encoding") != has("content-length");
         Ok(())
     }
 
@@ -257,6 +276,7 @@ impl Reader {
             let start = at + line + 2;
             if size == 0 {
                 done = true;
+                at = start;
                 break;
             }
             // With its line ending.
@@ -265,6 +285,12 @@ impl Reader {
             at = start + size + 2;
         }
         self.buf.drain(..at);
+        if done && self.buf.starts_with(b"\r\n") {
+            self.buf.drain(..2);
+        } else if done {
+            // There's more, or it hasn't come yet. It's not worth waiting for.
+            self.stays = false;
+        }
         Ok(done)
     }
 }

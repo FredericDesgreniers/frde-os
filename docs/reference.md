@@ -334,6 +334,10 @@ implementations (ring and AWS-LC).
 It asks sites to pack their answers with gzip, unless a request has a `Range` or `Accept-Encoding` of its own, and
 unpacks them as they arrive. If a packed answer stops early, what came is kept, and marked as not all of it.
 
+After an answer the connection stays open for a minute, at most 6 of them, and the next GET or HEAD to the same site
+uses it. If it turns out to be dead, which takes 2 seconds if nobody says so, it asks again on a new one. Every other request
+has a connection of its own, because nobody could tell whether it had arrived on one that was just being closed.
+
 ## The screen
 
 The page fills the screen, and the agent is a layer on top of it.

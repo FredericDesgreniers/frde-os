@@ -29,7 +29,7 @@ use std::{
     thread,
 };
 
-const SOCKETS: usize = 12;
+const SOCKETS: usize = 16;
 /// Sites that answer over TLS, and what is special about them.
 const SITES: &[&str] = &["good.test", "old.test", "expired.test", "wrong.test", "untrusted.test", "quantum.test", "both.test", "tiles.openfreemap.org"];
 
@@ -133,6 +133,12 @@ struct Visitor {
     request: Vec<u8>,
     answer: VecDeque<u8>,
     answered: bool,
+    /// It stays open after this answer, until then.
+    stays: Option<u64>,
+    /// It hangs up on the next question instead of answering.
+    tired: bool,
+    /// It says something then that nobody asked for.
+    later: Option<u64>,
 }
 
 /// The bodies that arrived.
@@ -194,6 +200,9 @@ impl Far {
                     request: vec![],
                     answer: VecDeque::new(),
                     answered: false,
+                    stays: None,
+                    tired: false,
+                    later: None,
                 }
             })
             .collect();
@@ -206,12 +215,12 @@ impl Far {
         self.card.incoming.extend(frames);
         let time = Instant::from_millis(now as i64);
         self.iface.poll(time, &mut self.card, &mut self.sockets);
-        self.serve(leases);
+        self.serve(now, leases);
         self.iface.poll(time, &mut self.card, &mut self.sockets);
         (self.card.outgoing.drain(..).collect(), std::mem::take(&mut self.posted.new))
     }
 
-    fn serve(&mut self, leases: Option<u32>) {
+    fn serve(&mut self, now: u64, leases: Option<u32>) {
         let s = self.sockets.get_mut::<udp::Socket>(self.dhcp);
         while let Ok((m, _)) = s.recv() {
             if let Some(a) = leases.and_then(|secs| dhcp_answer(m, secs)) {
@@ -230,18 +239,18 @@ impl Far {
         for v in &mut self.visitors {
             let s = self.sockets.get_mut::<tcp::Socket>(v.socket);
             if !s.is_open() {
-                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, ..*v };
+                *v = Visitor { tls: None, hello: vec![], favourite: None, request: vec![], answer: VecDeque::new(), answered: false, stays: None, tired: false, later: None, ..*v };
                 s.listen(v.port).unwrap();
                 s.set_timeout(Some(smoltcp::time::Duration::from_secs(20)));
                 continue;
             }
-            v.serve(s, &mut self.posted, &mut self.rng);
+            v.serve(now, s, &mut self.posted, &mut self.rng);
         }
     }
 }
 
 impl Visitor {
-    fn serve(&mut self, s: &mut tcp::Socket, posted: &mut Posted, rng: &mut Rng) {
+    fn serve(&mut self, now: u64, s: &mut tcp::Socket, posted: &mut Posted, rng: &mut Rng) {
         let mut bytes = vec![];
         while s.can_recv() {
             let _ = s.recv(|b| {
@@ -276,14 +285,34 @@ impl Visitor {
             }
         }
         self.request.extend(bytes);
+        let idle = self.request.is_empty() && self.answer.is_empty();
+        if self.tired && !self.request.is_empty() || idle && self.stays.is_some_and(|t| now >= t) {
+            return s.close();
+        }
+        if self.later.take_if(|t| now >= *t).is_some() {
+            let more = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nnever asked";
+            match &mut self.tls {
+                Some(t) => t.writer().write_all(more).unwrap(),
+                None => self.answer.extend(more),
+            }
+        }
         if !self.answered {
             if let Some(mut a) = answer(&self.request, self.tls.as_ref().map(|t| (t, self.favourite)), posted, rng) {
-                self.answered = true;
+                self.answered = !stays_open(&self.request, &a);
+                if !self.answered {
+                    self.tired = self.request.starts_with(b"GET /tired ");
+                    self.later = self.request.starts_with(b"GET /later ").then_some(now + 200);
+                    self.request.clear();
+                    // Some sites hang up soon, also just when the next question is on its way.
+                    self.stays = Some(now + if rng.below(3) == 0 { rng.below(1500) } else { 30_000 });
+                }
                 match &mut self.tls {
                     Some(t) => {
                         t.set_buffer_limit(None);
                         t.writer().write_all(&a).unwrap();
-                        t.send_close_notify();
+                        if self.answered {
+                            t.send_close_notify();
+                        }
                     }
                     None => self.answer.extend(a.drain(..)),
                 }
@@ -305,6 +334,14 @@ impl Visitor {
             s.close();
         }
     }
+}
+
+/// Whether another question can follow. Only if ours doesn't end it, and the answer says where it ends.
+fn stays_open(request: &[u8], answer: &[u8]) -> bool {
+    let head = |m: &[u8]| String::from_utf8_lossy(m.split(|b| *b == b'\n').take_while(|l| *l != b"\r").collect::<Vec<_>>().join(&b'\n').as_slice()).into_owned();
+    let (asked, said) = (head(request), head(answer));
+    let ends = said.contains("Content-Length: ") || said.contains("Transfer-Encoding: chunked");
+    ends && !asked.contains("Connection: close") && !asked.contains("Host: evil.test") && !asked.starts_with("GET /short ") && !said.contains("Connection: close")
 }
 
 fn favourite(hello: &[u8]) -> Option<NamedGroup> {
@@ -398,6 +435,15 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         format!("HTTP/1.1 301 Moved\r\nLocation: https://{TOKEN}/\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/headers" {
         plain("200 OK", head)
+    } else if path == "/tired" {
+        plain("200 OK", "one more?")
+    } else if path == "/more" {
+        // What comes after it would look like the next answer.
+        plain("200 OK", "asked") + &plain("200 OK", "never asked")
+    } else if path == "/later" {
+        plain("200 OK", "asked")
+    } else if path == "/last" {
+        plain("200 OK", "bye").replacen("\r\n", "\r\nConnection: close\r\n", 1)
     } else if path == "/early" {
         format!("HTTP/1.1 103 Early Hints\r\nLink: x\r\n\r\n{}", plain("200 OK", "late"))
     } else if path == "/short" {
