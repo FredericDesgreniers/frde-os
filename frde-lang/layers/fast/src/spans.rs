@@ -112,12 +112,12 @@ impl Span {
 }
 
 pub trait Facts {
-    fn of(&self, o: Of, t: T) -> Span;
+    fn of(&self, o: SaidOfNumber, t: T) -> Span;
     fn param(&self, i: usize, t: T) -> Span;
     fn ret(&self, c: &Call, second: bool, t: T) -> Span;
 }
 pub enum See<'a> {
-    Note(Of, Span, T),
+    Note(SaidOfNumber, Span, T),
     Call(&'a Call, Vec<Span>),
     Return(Vec<Span>),
     Sure(V),
@@ -131,7 +131,7 @@ struct Way {
 }
 struct Go<'a> {
     f: &'a Func,
-    over: &'a Over,
+    over: &'a Dominators,
     k: &'a dyn Facts,
     now: Vec<Span>,
     before_tests: Vec<(V, Span)>,
@@ -147,7 +147,7 @@ struct BlockAbove {
 }
 const ROUNDS_DOWN: u32 = 2;
 const ALL_BELOW_IS_DONE: B = NONE;
-pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> Vec<Span> {
+pub fn spans(f: &Func, over: &Dominators, k: &dyn Facts, see: &mut dyn FnMut(See)) -> Vec<Span> {
     let n = f.blocks.len();
     let (mut ways, mut first_way_out, mut many) = (vec![], Vec::with_capacity(n), 0);
     for b in &f.blocks {
@@ -159,13 +159,13 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
     }
     let now = f.all.iter().map(|i| match i.op {
         Op::Int(n) if !i.t.is_float() => Span::one(n, i.t),
-        _ if i.op.floats() => Span::all(i.t),
+        _ if i.op.has_no_block() => Span::all(i.t),
         _ => Span::NONE,
     });
     let mut g = Go { f, over, k, now: now.collect(), before_tests: vec![], ways, along: vec![Span::NONE; many as usize], first_way_out, changed_since_looked_at: vec![true; n] };
     let (mut last_below, mut one_before) = (vec![NONE; n], vec![NONE; n]);
     for b in over.order.iter().skip(1) {
-        one_before[*b as usize] = std::mem::replace(&mut last_below[over.parent[*b as usize] as usize], *b);
+        one_before[*b as usize] = std::mem::replace(&mut last_below[over.nearest[*b as usize] as usize], *b);
     }
     for (i, p) in f.blocks[0].params.iter().enumerate() {
         g.now[*p as usize] = k.param(i, f.t(*p)).meet(k.of(f.all[*p as usize].of, f.t(*p)), f.t(*p));
@@ -178,7 +178,7 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
     // is right however often it's done.
     let (mut round, mut rounds_down) = (0, 0);
     loop {
-        let last = !over.around || rounds_down == ROUNDS_DOWN;
+        let last = !over.has_loop || rounds_down == ROUNDS_DOWN;
         let mut more = false;
         todo.push(0);
         while let Some(b) = todo.pop() {
@@ -238,14 +238,14 @@ pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> 
                     }
                     if s.b != b {
                         for i in &f.blocks[s.b as usize].all {
-                            if matches!(f.op(*i), Op::Bound(..) | Op::Check(..)) {
+                            if matches!(f.op(*i), Op::StopUnlessLess(..) | Op::StopIf(..)) {
                                 g.step(*i, None);
                             }
                         }
                     }
                 }
                 for i in &x.all {
-                    if news || matches!(f.op(*i), Op::Bound(..) | Op::Check(..) | Op::Over(..) | Op::Call(_) | Op::Note(..)) {
+                    if news || matches!(f.op(*i), Op::StopUnlessLess(..) | Op::StopIf(..) | Op::CheckedBin(..) | Op::Call(_) | Op::Note(..)) {
                         g.now[*i as usize] = g.step(*i, if last { Some(&mut *see) } else { None });
                     }
                 }
@@ -293,7 +293,7 @@ impl Go<'_> {
         }
         let old = self.at(v);
         let new = old.meet(s, t);
-        if new == old || self.f.op(v).floats() {
+        if new == old || self.f.op(v).has_no_block() {
             return;
         }
         self.before_tests.push((v, old));
@@ -306,9 +306,9 @@ impl Go<'_> {
     fn learn_of_what_it_is_made_of(&mut self, v: V, new: Span, deep: u32) {
         let t = self.f.t(v);
         match self.f.op(v) {
-            Op::Conv(Conv::Zero, x) if !self.f.t(x).is_float() => self.learn(x, Span::from(new.u.0 as i128, new.u.1 as i128, false, self.f.t(x)), deep),
-            Op::Conv(Conv::Sign, x) => self.learn(x, Span::from(new.s.0 as i128, new.s.1 as i128, true, self.f.t(x)), deep),
-            Op::Over(b @ (Bin::Add | Bin::Sub), signed, x, y, _) => {
+            Op::Conv(Conv::ZeroExtend, x) if !self.f.t(x).is_float() => self.learn(x, Span::from(new.u.0 as i128, new.u.1 as i128, false, self.f.t(x)), deep),
+            Op::Conv(Conv::SignExtend, x) => self.learn(x, Span::from(new.s.0 as i128, new.s.1 as i128, true, self.f.t(x)), deep),
+            Op::CheckedBin(b @ (Bin::Add | Bin::Sub), signed, x, y, _) => {
                 if let Some(n) = self.at(y).just() {
                     let n = if signed { n as i128 } else { cut(n, t) as i128 };
                     let n = if b == Bin::Add { n } else { -n };
@@ -323,7 +323,7 @@ impl Go<'_> {
     }
     fn learn_that_test_came_out(&mut self, c: V, yes: bool, deep: u32) {
         self.learn(c, Span::one(yes as i64, self.f.t(c)), 0);
-        let truth = |g: &Self, v: V| g.f.is_truth(v);
+        let truth = |g: &Self, v: V| g.f.is_0_or_1(v);
         match self.f.op(c) {
             Op::Cmp(cc, x, y) if !self.f.t(x).is_float() => self.learn_that_it_compares(if yes { cc } else { cc.not() }, x, y),
             Op::Bin(Bin::And, x, y) if yes && deep > 0 && truth(self, x) && truth(self, y) => {
@@ -451,7 +451,7 @@ impl Go<'_> {
             more |= news;
             self.forget_tests_after(without_the_choice);
         }
-        let may_go_back_to_a_block_that_was_done = self.over.around;
+        let may_go_back_to_a_block_that_was_done = self.over.has_loop;
         more && may_go_back_to_a_block_that_was_done
     }
     fn step(&mut self, i: V, see: Seen) -> Span {
@@ -468,7 +468,7 @@ impl Go<'_> {
                 }
                 if t == T::No { Span::NONE } else { self.k.ret(c, false, t).meet(self.k.of(f.all[i as usize].of, t), t) }
             }
-            Op::Second(c) => {
+            Op::SecondResult(c) => {
                 let Op::Call(n) = f.op(c) else { return Span::all(t) };
                 self.k.ret(&f.calls[n as usize], true, t).meet(self.k.of(f.all[i as usize].of, t), t)
             }
@@ -476,7 +476,7 @@ impl Go<'_> {
                 tell(See::Note(o, self.at(v), f.t(v)));
                 Span::NONE
             }
-            Op::Bound(x, y, _) => {
+            Op::StopUnlessLess(x, y, _) => {
                 let (a, b) = (self.at(x), self.at(y));
                 if !a.is_none() && !b.is_none() && a.ends(false).1 < b.ends(false).0 {
                     tell(See::Sure(i));
@@ -484,14 +484,14 @@ impl Go<'_> {
                 self.learn_that_it_compares(Cc::LtU, x, y);
                 Span::NONE
             }
-            Op::Check(c, what, _) => {
-                if what != SURE && self.at(c).just() == Some(0) && f.as_int(c).is_none() {
+            Op::StopIf(c, what, _) => {
+                if what != CANNOT_FAIL && self.at(c).just() == Some(0) && f.as_int(c).is_none() {
                     tell(See::Sure(i));
                 }
                 self.learn_that_test_came_out(c, false, 4);
                 Span::NONE
             }
-            Op::Over(b, signed, x, y, _) => {
+            Op::CheckedBin(b, signed, x, y, _) => {
                 let (p, q) = (self.at(x), self.at(y));
                 if p.is_none() || q.is_none() {
                     return Span::NONE;
@@ -549,7 +549,7 @@ impl Go<'_> {
                 Some(b) => Span::one(b as i64, t),
                 None => no(0, 1),
             },
-            Op::Cmp(..) | Op::Spills(..) => no(0, 1),
+            Op::Cmp(..) | Op::Overflows(..) => no(0, 1),
             Op::Bin(b @ (Bin::Add | Bin::Sub | Bin::Mul), x, y) => {
                 let (p, q) = (self.at(x), self.at(y));
                 let one = |signed: bool| {
@@ -629,8 +629,8 @@ impl Go<'_> {
                 let s = self.at(x).ends(true);
                 Span::from(-s.1 - 1, -s.0 - 1, true, t)
             }
-            Op::Conv(Conv::Zero, x) => no(u(x).0, u(x).1),
-            Op::Conv(Conv::Sign, x) => {
+            Op::Conv(Conv::ZeroExtend, x) => no(u(x).0, u(x).1),
+            Op::Conv(Conv::SignExtend, x) => {
                 let s = self.at(x).ends(true);
                 Span::from(s.0, s.1, true, t)
             }
@@ -667,7 +667,7 @@ impl Go<'_> {
                 }
                 p.join(q)
             }
-            Op::Hide(x) => self.at(x),
+            Op::HideWhatIsKnown(x) => self.at(x),
             _ => Span::all(t),
         }
     }

@@ -10,7 +10,7 @@ impl<K, V> Part<K, V> { #[inline] fn new(list: Vec<(K, V)>) -> Self { let mut p 
 impl<K, V> IntoIterator for Part<K, V> { type Item = (K, V); type IntoIter = vec::IntoIter<(K, V)>; #[inline] fn into_iter(self) -> vec::IntoIter<(K, V)> { self.list.into_iter() } }
 impl<K, V> IntoIterator for &Part<K, V> { type Item = &(K, V); type IntoIter = slice::Iter<(K, V)>; #[inline] fn into_iter(self) -> slice::Iter<(K, V)> { self.list.iter() } }
 impl<K, V> IntoIterator for &mut Part<K, V> { type Item = &mut (K, V); type IntoIter = slice::IterMut<(K, V)>; #[inline] fn into_iter(self) -> slice::IterMut<(K, V)> { self.list.iter_mut() } }
-#[inline] fn is_number_with_a_place<K>() -> bool { unsafe { i::is_number::<K>() && mem::size_of::<K>() <= 8 } }
+#[inline] fn is_number_with_a_place<K>() -> bool { unsafe { i::is_int_char_or_bool::<K>() && mem::size_of::<K>() <= 8 } }
 #[inline]
 fn place_among_numbers<K>(k: &K) -> u64 {
     let id = unsafe { i::type_id::<K>() };

@@ -16,7 +16,7 @@ pub struct Whose {
     fixed: u64,
 }
 fn uses_what_is_there_or_makes_an_address_that_is_followed(op: Op) -> bool {
-    matches!(op, Op::Load(..) | Op::Look(_) | Op::Copy(..) | Op::Cmp(..) | Op::Spills(..) | Op::Bound(..) | Op::Check(..) | Op::Note(..) | Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Select(..))
+    matches!(op, Op::Load(..) | Op::VolatileLoad(_) | Op::CopyApartOrSame(..) | Op::Cmp(..) | Op::Overflows(..) | Op::StopUnlessLess(..) | Op::StopIf(..) | Op::Note(..) | Op::Bin(Bin::Add | Bin::Sub, ..) | Op::Select(..))
 }
 impl Whose {
     pub fn if_nobody_asks() -> Whose {
@@ -24,7 +24,7 @@ impl Whose {
     }
     pub fn new(f: &Func, order: &[B]) -> Whose {
         let slots = f.slots.len() as u32;
-        let mut w = Whose { slot_or_param: vec![NO_ADDRESS_SO_FAR; f.all.len()], others_may_know: vec![false; f.slots.len() + f.blocks[0].params.len()], first_param: slots, only: f.only, fixed: f.fixed };
+        let mut w = Whose { slot_or_param: vec![NO_ADDRESS_SO_FAR; f.all.len()], others_may_know: vec![false; f.slots.len() + f.blocks[0].params.len()], first_param: slots, only: f.params_nobody_else_uses, fixed: f.params_nobody_writes };
         for (i, x) in f.all.iter().enumerate() {
             match x.op {
                 Op::Slot(s, _) => w.slot_or_param[i] = s,
@@ -42,7 +42,7 @@ impl Whose {
                 already_passed[*b as usize] = true;
                 if *b == 0 {
                     for (i, p) in x.params.iter().enumerate() {
-                        let r = if i < 63 && f.points >> i & 1 != 0 { slots + i as u32 } else { FROM_ELSEWHERE };
+                        let r = if i < 63 && f.address_params >> i & 1 != 0 { slots + i as u32 } else { FROM_ELSEWHERE };
                         let r = w.either(r, w.slot_or_param[*p as usize]);
                         w.set(*p, r);
                     }
@@ -65,15 +65,15 @@ impl Whose {
             for i in &x.all {
                 match f.op(*i) {
                     op if uses_what_is_there_or_makes_an_address_that_is_followed(op) => {}
-                    Op::Store(_, _, v) | Op::Put(_, v) | Op::Fill(_, v, _) => w.keep(f, v),
-                    Op::Move(_, _, n) | Op::Compare(_, _, n) => w.keep(f, n),
+                    Op::Store(_, _, v) | Op::VolatileStore(_, v) | Op::Fill(_, v, _) => w.keep(f, v),
+                    Op::CopyOverlapping(_, _, n) | Op::Compare(_, _, n) => w.keep(f, n),
                     Op::Atomic(_, _, a, b) => [a, b].into_iter().filter(|v| *v != NONE).for_each(|v| w.keep(f, v)),
                     Op::Call(c) => {
                         let c = &f.calls[c as usize];
                         if let Callee::Ptr(p) = c.to {
                             w.keep(f, p)
                         }
-                        c.args.iter().enumerate().filter(|a| c.does.keeps & bit(a.0) != 0).for_each(|a| w.keep(f, *a.1))
+                        c.args.iter().enumerate().filter(|a| c.effect.keeps_args & bit(a.0) != 0).for_each(|a| w.keep(f, *a.1))
                     }
                     _ => f.uses(*i, &mut |v| w.keep(f, v)),
                 }
@@ -161,7 +161,7 @@ impl Whose {
         }
         let slot = |r: u32| r < self.first_param;
         let global = |v: V, r: u32| match r {
-            FROM_ELSEWHERE => match f.op(base(f, v)) {
+            FROM_ELSEWHERE => match f.op(start_of_address(f, v)) {
                 Op::Global(g, _) => Some(g),
                 _ => None,
             },
@@ -186,23 +186,23 @@ impl Whose {
         if self.never_changes(r) {
             return false;
         }
-        if let Op::Done(s) = f.op(i) {
+        if let Op::SlotDone(s) = f.op(i) {
             let others_may_know = self.others_may_know.get(s as usize) != Some(&false);
-            return r == s || others_may_know && r >= ANYTHING && !matches!(f.op(base(f, q)), Op::Global(..));
+            return r == s || others_may_know && r >= ANYTHING && !matches!(f.op(start_of_address(f, q)), Op::Global(..));
         }
         let Op::Call(c) = f.op(i) else {
-            let is_about_it = matches!(f.op(i), Op::Atomic(_, p, ..) | Op::Put(p, _) if !self.never_lead_to_the_same(f, p, q));
+            let is_about_it = matches!(f.op(i), Op::Atomic(_, p, ..) | Op::VolatileStore(p, _) if !self.never_lead_to_the_same(f, p, q));
             return !self.only_this_function_can_use(r) || is_about_it;
         };
         let c = &f.calls[c as usize];
-        c.does.wild && !self.only_this_function_can_use(r) || c.args.iter().enumerate().any(|(k, a)| c.does.changes & bit(k) != 0 && !matches!(f.op(*a), Op::Int(_)) && !self.never_lead_to_the_same(f, *a, q))
+        c.effect.writes_elsewhere && !self.only_this_function_can_use(r) || c.args.iter().enumerate().any(|(k, a)| c.effect.writes_behind_args & bit(k) != 0 && !matches!(f.op(*a), Op::Int(_)) && !self.never_lead_to_the_same(f, *a, q))
     }
-    pub fn effects(&self, f: &Func, order: &[B]) -> Does {
-        let mut d = Does { keeps: 0, changes: 0, wild: false, rare: f.does.rare };
+    pub fn effects(&self, f: &Func, order: &[B]) -> EffectOnMemory {
+        let mut d = EffectOnMemory { keeps_args: 0, writes_behind_args: 0, writes_elsewhere: false, said_to_be_rare: f.effect.said_to_be_rare };
         for (i, k) in self.others_may_know[self.first_param as usize..].iter().enumerate() {
-            let was_not_looked_at_as_it_is_a_number = i < 63 && f.points >> i & 1 == 0;
+            let was_not_looked_at_as_it_is_a_number = i < 63 && f.address_params >> i & 1 == 0;
             if *k || was_not_looked_at_as_it_is_a_number {
-                d.keeps |= bit(i)
+                d.keeps_args |= bit(i)
             }
         }
         for b in order {
@@ -215,35 +215,35 @@ impl Whose {
                 let mut write = |v: V| match self.root(f, v) {
                     r if r < self.first_param => {}
                     r => match self.param(r) {
-                        Some(p) => d.changes |= bit(p),
-                        None => d.wild = true,
+                        Some(p) => d.writes_behind_args |= bit(p),
+                        None => d.writes_elsewhere = true,
                     },
                 };
                 match f.op(*i) {
-                    Op::Store(p, ..) | Op::Copy(p, ..) | Op::Move(p, ..) | Op::Fill(p, ..) => write(p),
+                    Op::Store(p, ..) | Op::CopyApartOrSame(p, ..) | Op::CopyOverlapping(p, ..) | Op::Fill(p, ..) => write(p),
                     Op::Call(c) => {
                         let c = &f.calls[c as usize];
-                        c.args.iter().enumerate().filter(|a| c.does.changes & bit(a.0) != 0 && !matches!(f.op(*a.1), Op::Int(_))).for_each(|a| write(*a.1));
-                        d.wild |= c.does.wild;
+                        c.args.iter().enumerate().filter(|a| c.effect.writes_behind_args & bit(a.0) != 0 && !matches!(f.op(*a.1), Op::Int(_))).for_each(|a| write(*a.1));
+                        d.writes_elsewhere |= c.effect.writes_elsewhere;
                     }
                     // WHY: others see this happen, so it's more than a write behind an address that only this was given.
-                    Op::Atomic(_, p, ..) | Op::Put(p, _) => {
+                    Op::Atomic(_, p, ..) | Op::VolatileStore(p, _) => {
                         write(p);
-                        d.wild = true;
+                        d.writes_elsewhere = true;
                     }
-                    Op::Fence | Op::Special(..) => d.wild = true,
+                    Op::Fence | Op::Special(..) => d.writes_elsewhere = true,
                     _ => {}
                 }
             }
         }
-        let whoever_kept_it_may_write_it = d.wild;
+        let whoever_kept_it_may_write_it = d.writes_elsewhere;
         if whoever_kept_it_may_write_it {
-            d.changes |= d.keeps
+            d.writes_behind_args |= d.keeps_args
         }
         d
     }
 }
-pub fn effects(f: &Func) -> Does {
-    let order = f.order();
+pub fn effects(f: &Func) -> EffectOnMemory {
+    let order = f.reachable_in_order();
     Whose::new(f, &order).effects(f, &order)
 }

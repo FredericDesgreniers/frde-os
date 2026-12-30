@@ -1,4 +1,4 @@
-use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_fs, x86_syscall}, cell::UnsafeCell, intrinsics, marker::PhantomData, mem, rc::Rc, sync::{Arc, atomic::{AtomicU32, AtomicUsize, Ordering::*}}, time::Duration};
+use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::UnsafeCell, intrinsics, marker::PhantomData, mem, rc::Rc, sync::{Arc, atomic::{AtomicU32, AtomicUsize, Ordering::*}}, time::Duration};
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
@@ -31,7 +31,7 @@ pub(crate) unsafe fn first() {
 // SAFETY: only the allocator asks for it, and never twice at once.
 pub(crate) unsafe fn pool() -> &mut crate::rt::Pool { &mut (*own()).pool }
 #[inline]
-fn own() -> *mut Own { unsafe { x86_fs() as usize as *mut Own } }
+fn own() -> *mut Own { unsafe { x86_first_word_of_this_thread() as usize as *mut Own } }
 
 pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize }
 unsafe impl<T> Sync for LocalKey<T> {}

@@ -54,8 +54,8 @@ macro_rules! ints {
             #[inline] pub const fn leading_ones(self) -> u32 { (!self).leading_zeros() }
             #[inline] pub const fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
             #[inline] pub const fn swap_bytes(self) -> $t { unsafe { i::swap_bytes(self) } }
-            #[inline] pub const fn rotate_left(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate(self, n) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) << n | (self as $u) >> ($bits - n)) as $t } }
-            #[inline] pub const fn rotate_right(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate(self, i::sub_wrap(0, n)) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) >> n | (self as $u) << ($bits - n)) as $t } }
+            #[inline] pub const fn rotate_left(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate_left_32_or_64(self, n) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) << n | (self as $u) >> ($bits - n)) as $t } }
+            #[inline] pub const fn rotate_right(self, n: u32) -> $t { if $bits == 32 || $bits == 64 { return unsafe { i::rotate_left_32_or_64(self, i::sub_wrap(0, n)) } } let n = n % $bits; if n == 0 { self } else { ((self as $u) >> n | (self as $u) << ($bits - n)) as $t } }
             pub const fn reverse_bits(self) -> $t { let (mut v, mut r, mut k) = (self as $u, 0 as $u, 0); while k < $bits { r = r << 1 | v & 1; v >>= 1; k += 1; } r as $t }
             #[inline] pub const fn to_le(self) -> $t { self }
             #[inline] pub const fn to_be(self) -> $t { self.swap_bytes() }

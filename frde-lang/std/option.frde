@@ -36,7 +36,7 @@ impl<T> Option<T> {
     #[inline]
     pub fn unwrap_or_default(self) -> T where T: Default { match self { Some(v) => v, None => T::default() } }
     #[inline]
-    pub unsafe fn unwrap_unchecked(self) -> T { match self { Some(v) => v, None => crate::intrinsics::unreachable() } }
+    pub unsafe fn unwrap_unchecked(self) -> T { match self { Some(v) => v, None => crate::intrinsics::unreachable_unchecked() } }
     #[inline]
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Option<U> { match self { Some(v) => Some(f(v)), None => None } }
     #[inline]

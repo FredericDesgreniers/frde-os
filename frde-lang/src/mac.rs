@@ -989,7 +989,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                 out!("match self {{");
                 for (path, v) in &variants {
                     let sure = |f: &Field| matches!(f.ty.kind, TyKind::Ref(false, ..) | TyKind::Ptr(..) | TyKind::Fn(..)) || matches!(f.ty.kind, TyKind::Path(p) if matches!(p.segs, [s] if s.args.is_none() && matches!(s.name.sym.str(), "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "bool" | "char")));
-                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(Node::Ty(f.ty)); format!("!::core::intrinsics::is_plain::<{t}>()") }).collect();
+                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(Node::Ty(f.ty)); format!("!::core::intrinsics::is_cloned_by_copying::<{t}>()") }).collect();
                     if ask.is_empty() {
                         continue;
                     }
@@ -1034,7 +1034,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     let mut each: Vec<String> = all.iter().map(|f| format!("*a_{0} == *b_{0}", plain(f.name.sym))).collect();
                     if (2..=6).contains(&all.len()) {
                         // Numbers all at once: to find out one by one takes longer, when nobody can guess which one differs.
-                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(Node::Ty(f.ty)); format!("unsafe {{ ::core::intrinsics::is_easy::<{t}>() }}") }).collect();
+                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(Node::Ty(f.ty)); format!("unsafe {{ ::core::intrinsics::is_the_same_if_its_number_is::<{t}>() }}") }).collect();
                         let now: Vec<String> = each.iter().zip(&easy).map(|(e, k)| format!("(!{k} || {e})")).collect();
                         each = std::iter::once(format!("({})", now.join(" & "))).chain(each.iter().zip(&easy).map(|(e, k)| format!("({k} || {e})"))).collect();
                     }

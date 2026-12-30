@@ -32,9 +32,9 @@ impl Known<'_> {
         let mut wrote = |w: (V, i32, u64)| drop(&|c| !self.whose.write_leaves_alone(f, w, (c.to, 0, c.size as u64)) || !self.whose.write_leaves_alone(f, w, (c.from, 0, c.size as u64)));
         match f.op(i) {
             Op::Store(p, o, v) => wrote((p, o, f.t(v).size())),
-            Op::Copy(p, _, n) => wrote((p, 0, n as u64)),
-            Op::Fill(p, _, n) | Op::Move(p, _, n) => wrote((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
-            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::Put(..) | Op::Done(_) => drop(&|c| self.whose.may_be_changed_by(f, i, c.to) || self.whose.may_be_changed_by(f, i, c.from)),
+            Op::CopyApartOrSame(p, _, n) => wrote((p, 0, n as u64)),
+            Op::Fill(p, _, n) | Op::CopyOverlapping(p, _, n) => wrote((p, 0, f.as_int(n).map_or(1 << 40, |n| n as u64))),
+            Op::Call(_) | Op::Atomic(..) | Op::Fence | Op::Special(..) | Op::VolatileStore(..) | Op::SlotDone(_) => drop(&|c| self.whose.may_be_changed_by(f, i, c.to) || self.whose.may_be_changed_by(f, i, c.from)),
             _ => {}
         }
         gone
@@ -46,20 +46,20 @@ impl Known<'_> {
 fn start_and_distance(f: &Func, v: V) -> (Op, i64) {
     match f.op(v) {
         Op::Slot(s, o) => (Op::Slot(s, 0), o as i64),
-        Op::Bin(Bin::Add, a, n) if f.as_int(n).is_some() && !f.op(a).floats() => (Op::Hide(a), f.as_int(n).unwrap()),
-        _ => (Op::Hide(v), 0),
+        Op::Bin(Bin::Add, a, n) if f.as_int(n).is_some() && !f.op(a).has_no_block() => (Op::HideWhatIsKnown(a), f.as_int(n).unwrap()),
+        _ => (Op::HideWhatIsKnown(v), 0),
     }
 }
 
 pub fn read_from_the_original(f: &mut Func) -> bool {
     let copy = |f: &Func, i: V| match f.op(i) {
-        Op::Copy(to, from, size) if size > 8 && to != from => Some(Copied { to, from, size }),
+        Op::CopyApartOrSame(to, from, size) if size > 8 && to != from => Some(Copied { to, from, size }),
         _ => None,
     };
     if !f.blocks.iter().flat_map(|b| &b.all).any(|i| copy(f, *i).is_some()) {
         return false;
     }
-    let over = Over::new(f);
+    let over = Dominators::new(f);
     let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], bit_of_step: vec![0; f.all.len()] };
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let (Some(c), true) = (copy(f, *i), k.all.len() < ONE_FOR_EACH_BIT) {
@@ -97,7 +97,7 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
         for i in &f.blocks[*b as usize].all {
             let read = match f.op(*i) {
                 Op::Load(p, o) => Some((p, o as i64, f.t(*i).size() as i64)),
-                Op::Copy(_, q, n) => Some((q, 0, n as i64)),
+                Op::CopyApartOrSame(_, q, n) => Some((q, 0, n as i64)),
                 _ => None,
             };
             if let (Some((p, o, size)), true) = (read, now != 0) {
@@ -145,8 +145,8 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
                 let from = match root {
                     Op::Slot(s, _) => f.add(Op::Slot(s, near(at)), T::I64),
                     Op::Global(g, _) => f.add(Op::Global(g, near(at)), T::I64),
-                    Op::Hide(v) if at == 0 => v,
-                    Op::Hide(v) => {
+                    Op::HideWhatIsKnown(v) if at == 0 => v,
+                    Op::HideWhatIsKnown(v) => {
                         let n = f.int(T::I64, at);
                         let v = f.add(Op::Bin(Bin::Add, v, n), T::I64);
                         f.blocks[*b as usize].all.push(v);
@@ -156,11 +156,11 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
                 };
                 f.all[i as usize].op = match f.op(i) {
                     Op::Load(..) => Op::Load(from, 0),
-                    Op::Copy(p, _, n) => Op::Copy(p, from, n),
+                    Op::CopyApartOrSame(p, _, n) => Op::CopyApartOrSame(p, from, n),
                     o => o,
                 };
-                if let Op::Copy(p, q, _) = f.op(i) {
-                    if f.op(p).floats() && f.op(p) == f.op(q) || p == q {
+                if let Op::CopyApartOrSame(p, q, _) = f.op(i) {
+                    if f.op(p).has_no_block() && f.op(p) == f.op(q) || p == q {
                         continue;
                     }
                 }
@@ -172,10 +172,10 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
 }
 
 pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
-    let order = f.order();
+    let order = f.reachable_in_order();
     let mut copy_of: Map<u32, Option<(Gid, i32)>> = Map::default();
     for i in order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
-        if let Op::Copy(p, q, n) = f.op(*i) {
+        if let Op::CopyApartOrSame(p, q, n) = f.op(*i) {
             if let (Op::Slot(s, 0), Op::Global(g, o)) = (f.op(p), f.op(q)) {
                 let all = f.slots[s as usize].size == n && w.constant_data(g).is_some();
                 copy_of.entry(s).and_modify(|x| *x = None).or_insert(all.then_some((g, o)));
@@ -193,7 +193,7 @@ pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
         for i in &x.all {
             let only_reads_there = match f.op(*i) {
                 Op::Load(p, _) => p,
-                Op::Copy(_, q, _) => q,
+                Op::CopyApartOrSame(_, q, _) => q,
                 Op::Bin(Bin::Add, p, y) if of(&slot_of_sum, y).is_none() => {
                     if let Some(s) = of(&slot_of_sum, p) {
                         slot_of_sum.insert(*i, s);
@@ -202,7 +202,7 @@ pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
                 }
                 _ => NONE,
             };
-            let makes_the_copy = matches!(f.op(*i), Op::Copy(p, q, _) if matches!((f.op(p), f.op(q)), (Op::Slot(_, 0), Op::Global(..))));
+            let makes_the_copy = matches!(f.op(*i), Op::CopyApartOrSame(p, q, _) if matches!((f.op(p), f.op(q)), (Op::Slot(_, 0), Op::Global(..))));
             f.uses(*i, &mut |v| if let (Some(s), false) = (of(&slot_of_sum, v), v == only_reads_there || makes_the_copy) { copy_of.remove(&s); });
         }
         x.end.uses(&mut |v| if let Some(s) = of(&slot_of_sum, v) { copy_of.remove(&s); });
@@ -214,8 +214,8 @@ pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
     for b in order {
         let mut all = std::mem::take(&mut f.blocks[b as usize].all);
         all.retain(|i| match f.op(*i) {
-            Op::Done(s) => !copy_of.contains_key(&s),
-            Op::Copy(p, ..) => slot(f, p).is_none(),
+            Op::SlotDone(s) => !copy_of.contains_key(&s),
+            Op::CopyApartOrSame(p, ..) => slot(f, p).is_none(),
             _ => true,
         });
         for i in &all {

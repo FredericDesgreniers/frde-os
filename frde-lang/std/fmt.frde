@@ -129,7 +129,7 @@ pub(crate) fn whole_of_at_most_64_bits<T: ?Sized>(v: &T) -> Option<(NotBelowZero
     unsafe {
         let id = i::type_id::<T>();
         macro_rules! ask { ($($t:ident)*) => { $(if id == i::type_id::<$t>() { let v = *(v as *const T as *const $t); return Some((v >= 0, v.unsigned_abs() as u64)) })* } }
-        if i::is_number::<T>() { ask!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize); }
+        if i::is_int_char_or_bool::<T>() { ask!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize); }
     }
     None
 }

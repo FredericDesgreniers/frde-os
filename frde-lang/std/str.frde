@@ -88,7 +88,7 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
         let two = [all, all];
         while n.wrapping_sub(i) >= 16 {
             // SAFETY: there are 16 more.
-            let hit = unsafe { crate::intrinsics::x86_same(s.as_ptr().add(i), &raw const two as *const u8) };
+            let hit = unsafe { crate::intrinsics::x86_bit_for_each_same_of_16(s.as_ptr().add(i), &raw const two as *const u8) };
             if hit != 0 { return Some(i.wrapping_add(hit.trailing_zeros() as usize)) }
             i = i.wrapping_add(16);
         }
@@ -128,7 +128,7 @@ pub(crate) fn ascii_at_start(b: &[u8]) -> AsciiAtStart {
     let (n, mut i) = (b.len(), 0usize);
     // SAFETY: there are as many more.
     let word = |i: usize| unsafe { crate::intrinsics::read(b.as_ptr().add(i) as *const u64) };
-    while n.wrapping_sub(i) >= 64 && !unsafe { crate::intrinsics::x86_high(b.as_ptr().add(i)) } { i = i.wrapping_add(64); }
+    while n.wrapping_sub(i) >= 64 && !unsafe { crate::intrinsics::x86_not_ascii_in_64(b.as_ptr().add(i)) } { i = i.wrapping_add(64); }
     while n.wrapping_sub(i) >= 8 && word(i) & 0x8080808080808080 == 0 { i = i.wrapping_add(8); }
     while i < n && b[i] < 128 { i += 1; }
     i

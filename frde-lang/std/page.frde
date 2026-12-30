@@ -84,7 +84,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, _: u64, _: u64
 }
 pub unsafe fn x86_clone(_: u64, _: u64, _: u64, _: *mut u32, _: *mut u32, _: u64) -> i64 { -38 }
 #[inline]
-pub fn x86_fs() -> u64 { crate::thread::only() }
+pub fn x86_first_word_of_this_thread() -> u64 { crate::thread::only() }
 #[cfg(target_os = "node")]
 pub(crate) unsafe fn run_test(all: &[crate::rt::Test]) {
     let Some(t) = all.get(turn() as usize) else { stop(-1); return };

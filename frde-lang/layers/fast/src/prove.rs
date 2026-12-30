@@ -105,7 +105,7 @@ fn bits_of_what_it_comes_from(f: &Func, v: V, deep: u32) -> u64 {
     let mut all = 1 << (v & 63);
     if deep > 0 {
         match f.op(v) {
-            Op::Bin(_, x, y) | Op::Over(_, _, x, y, _) => all |= bits_of_what_it_comes_from(f, x, deep - 1) | bits_of_what_it_comes_from(f, y, deep - 1),
+            Op::Bin(_, x, y) | Op::CheckedBin(_, _, x, y, _) => all |= bits_of_what_it_comes_from(f, x, deep - 1) | bits_of_what_it_comes_from(f, y, deep - 1),
             Op::Conv(_, x) => all |= bits_of_what_it_comes_from(f, x, deep - 1),
             _ => {}
         }
@@ -120,7 +120,7 @@ fn bits_of_fact(f: &Func, w: What) -> u64 {
         },
         What::FirstIsLess(x, y) => bits_of_what_it_comes_from(f, x, STEPS_TO_LOOK_BACK) | bits_of_what_it_comes_from(f, y, STEPS_TO_LOOK_BACK),
         What::Fits(v) => match f.op(v) {
-            Op::Over(_, _, x, y, _) => bits_of_what_it_comes_from(f, x, STEPS_TO_LOOK_BACK) | bits_of_what_it_comes_from(f, y, STEPS_TO_LOOK_BACK),
+            Op::CheckedBin(_, _, x, y, _) => bits_of_what_it_comes_from(f, x, STEPS_TO_LOOK_BACK) | bits_of_what_it_comes_from(f, y, STEPS_TO_LOOK_BACK),
             _ => 0,
         },
     }
@@ -131,7 +131,7 @@ const BEING_ASKED: B = NONE - 1;
 // Whatever isn't found in a few steps counts as unknown, which is never wrong.
 struct Prover<'a> {
     f: &'a Func,
-    over: &'a Over,
+    over: &'a Dominators,
     home: Vec<B>,
     facts: &'a [Vec<Fact>],
     steps_left: u32,
@@ -164,12 +164,12 @@ impl Prover<'_> {
         }
         match self.f.op(v) {
             Op::Int(n) => Sum::int(if signed { sign(n, t) as i128 } else { cut(n, t) as i128 }),
-            Op::Over(b, s, x, y, _) if s == signed => {
+            Op::CheckedBin(b, s, x, y, _) if s == signed => {
                 let (x, y) = (self.sum(x, s, at, most_lookups - 1), self.sum(y, s, at, most_lookups - 1));
                 sum_of_step(b, &x, &y).unwrap_or(me)
             }
-            Op::Conv(Conv::Zero, x) if t != self.f.t(x) => self.sum(x, false, at, most_lookups - 1),
-            Op::Conv(Conv::Sign, x) if signed => self.sum(x, true, at, most_lookups - 1),
+            Op::Conv(Conv::ZeroExtend, x) if t != self.f.t(x) => self.sum(x, false, at, most_lookups - 1),
+            Op::Conv(Conv::SignExtend, x) if signed => self.sum(x, true, at, most_lookups - 1),
             Op::Bin(Bin::Add | Bin::Sub | Bin::Shl | Bin::Mul | Bin::And, ..) | Op::Conv(Conv::Cut, _) => {
                 if let Some(r) = self.sum_if_never_cut(v, signed) {
                     return r;
@@ -243,7 +243,7 @@ impl Prover<'_> {
                 let n = if signed { sign(n, t) as i128 } else { cut(n, t) as i128 };
                 (n, n)
             }
-            _ if self.f.is_truth(v) => (0, 1),
+            _ if self.f.is_0_or_1(v) => (0, 1),
             Op::Bin(Bin::And, x, y) => {
                 let (x, y) = (self.range_from_how_it_is_made(x, false, at, deep - 1), self.range_from_how_it_is_made(y, false, at, deep - 1));
                 (0, x.1.min(y.1))
@@ -263,13 +263,13 @@ impl Prover<'_> {
                 let r = ends_of_result(b, x, y);
                 if r.0 >= all.0 && r.1 <= all.1 { r } else { all }
             }
-            Op::Over(b, s, x, y, _) if s == signed => {
+            Op::CheckedBin(b, s, x, y, _) if s == signed => {
                 let (x, y) = (self.range_from_how_it_is_made(x, signed, at, deep - 1), self.range_from_how_it_is_made(y, signed, at, deep - 1));
                 let r = ends_of_result(b, x, y);
                 (r.0.max(all.0), r.1.min(all.1))
             }
-            Op::Conv(Conv::Zero, x) if self.f.t(x) != t => self.range_from_how_it_is_made(x, false, at, deep - 1),
-            Op::Conv(Conv::Sign, x) => self.range_from_how_it_is_made(x, true, at, deep - 1),
+            Op::Conv(Conv::ZeroExtend, x) if self.f.t(x) != t => self.range_from_how_it_is_made(x, false, at, deep - 1),
+            Op::Conv(Conv::SignExtend, x) => self.range_from_how_it_is_made(x, true, at, deep - 1),
             Op::Conv(Conv::Cut, x) if self.whole(x) => self.range_from_how_it_is_made(x, signed, at, deep - 1),
             Op::Un(Un::Leading, x) => {
                 let zeros = |n: i128| self.f.t(x).size() as i128 * 8 - (128 - n.leading_zeros() as i128);
@@ -391,7 +391,7 @@ impl Prover<'_> {
                 }
             }
             What::Fits(v) => {
-                let Op::Over(b, s, x, y, _) = self.f.op(v) else { return false };
+                let Op::CheckedBin(b, s, x, y, _) = self.f.op(v) else { return false };
                 if b == Bin::Mul && self.f.as_int(y).is_none() || !(touches(self, x) || touches(self, y)) {
                     return false;
                 }
@@ -444,7 +444,7 @@ impl Prover<'_> {
             if b == 0 || seen > 60 {
                 break;
             }
-            b = self.over.parent[b as usize];
+            b = self.over.nearest[b as usize];
             to = u32::MAX;
         }
         None
@@ -542,7 +542,7 @@ impl Prover<'_> {
         goal.all().iter().any(|a| a.0.v == v)
             || deep > 0
                 && match self.f.op(v) {
-                    Op::Bin(_, x, y) | Op::Over(_, _, x, y, _) => self.comes_from(goal, x, deep - 1) || self.comes_from(goal, y, deep - 1),
+                    Op::Bin(_, x, y) | Op::CheckedBin(_, _, x, y, _) => self.comes_from(goal, x, deep - 1) || self.comes_from(goal, y, deep - 1),
                     Op::Conv(_, x) => self.comes_from(goal, x, deep - 1),
                     _ => false,
                 }
@@ -570,7 +570,7 @@ impl Prover<'_> {
             if h == NONE || h == 0 {
                 continue;
             }
-            if last_that_gives_a_value == NONE || self.over.over(last_that_gives_a_value, h) {
+            if last_that_gives_a_value == NONE || self.over.dominates(last_that_gives_a_value, h) {
                 last_that_gives_a_value = h;
             }
         }
@@ -690,10 +690,10 @@ fn sum_of_step(b: Bin, x: &Sum, y: &Sum) -> Option<Sum> {
     }
 }
 pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> bool {
-    if !f.careful && outside.is_none() && !f.blocks.iter().flat_map(|b| &b.all).any(|i| matches!(f.op(*i), Op::Check(..) | Op::Bound(..) | Op::Over(..))) {
+    if !f.has_contract_or_proof && outside.is_none() && !f.blocks.iter().flat_map(|b| &b.all).any(|i| matches!(f.op(*i), Op::StopIf(..) | Op::StopUnlessLess(..) | Op::CheckedBin(..))) {
         return false;
     }
-    let over = Over::new(f);
+    let over = Dominators::new(f);
     let mut home = vec![NONE; f.all.len()];
     let known = |after_steps: u32, what: What| Fact { after_steps, what, bits: bits_of_fact(f, what) };
     let mut facts: Vec<Vec<Fact>> = (0..f.blocks.len()).map(|_| vec![]).collect();
@@ -711,9 +711,9 @@ pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> 
         for (k, i) in x.all.iter().enumerate() {
             let at = k as u32 + 1;
             match f.op(*i) {
-                Op::Check(c, ..) => l.push(known(at, What::CameOut(c, false))),
-                Op::Bound(x, y, _) => l.push(known(at, What::FirstIsLess(x, y))),
-                Op::Over(..) => l.push(known(at, What::Fits(*i))),
+                Op::StopIf(c, ..) => l.push(known(at, What::CameOut(c, false))),
+                Op::StopUnlessLess(x, y, _) => l.push(known(at, What::FirstIsLess(x, y))),
+                Op::CheckedBin(..) => l.push(known(at, What::Fits(*i))),
                 _ => {}
             }
         }
@@ -736,23 +736,23 @@ pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> 
         for (k, i) in x.all.iter().enumerate() {
             let at = Here { block: b, after_steps: k as u32 };
             if cannot_fail.contains(i) {
-                found.push((*i, if let Op::Over(b, _, x, y, _) = f.op(*i) { Op::Bin(b, x, y) } else { Op::Gone }));
+                found.push((*i, if let Op::CheckedBin(b, _, x, y, _) = f.op(*i) { Op::Bin(b, x, y) } else { Op::Gone }));
                 continue;
             }
             match f.op(*i) {
-                Op::Bound(x, y, _) => {
+                Op::StopUnlessLess(x, y, _) => {
                     if p.always_comes_out(Cc::LtU, x, y, at) == Some(true) {
                         found.push((*i, Op::Gone));
                     }
                 }
-                Op::Check(c, what, _) if what != SURE => {
+                Op::StopIf(c, what, _) if what != CANNOT_FAIL => {
                     if let Op::Cmp(cc, x, y) = f.op(c) {
                         if p.always_comes_out(cc, x, y, at) == Some(false) {
                             found.push((*i, Op::Gone));
                         }
                     }
                 }
-                Op::Over(b, s, x, y, _) => {
+                Op::CheckedBin(b, s, x, y, _) => {
                     if p.always_fits(b, s, *i, x, y, at) {
                         found.push((*i, Op::Bin(b, x, y)));
                     }
@@ -767,7 +767,7 @@ pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> 
             }
             if let Op::Cmp(cc, x, y) = f.op(*c) {
                 let is_nearly_never_found = matches!(cc, Cc::Eq | Cc::Ne) && f.as_int(y).is_none();
-                if !f.careful && is_nearly_never_found {
+                if !f.has_contract_or_proof && is_nearly_never_found {
                     continue;
                 }
                 if let Some(r) = p.always_comes_out(cc, x, y, Here { block: b, after_steps: u32::MAX }) {
@@ -781,7 +781,7 @@ pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> 
         check_when_it_runs(f, &found, &ends);
         return false;
     }
-    if f.careful {
+    if f.has_contract_or_proof {
         keep_as_sure_to_show_the_rest(f, &mut found, &ends);
     }
     for (v, op) in found {
@@ -809,29 +809,29 @@ fn keep_as_sure_to_show_the_rest(f: &mut Func, found: &mut [(V, Op)], ends: &[(B
         } else {
             *c
         };
-        let k = f.add(Op::Check(c, SURE, Span(0)), T::No);
+        let k = f.add(Op::StopIf(c, CANNOT_FAIL, Span(0)), T::No);
         f.blocks[*b as usize].all.push(k);
     }
     for (v, op) in found {
-        if let Op::Check(c, _, at) = f.op(*v) {
-            *op = Op::Check(c, SURE, at);
+        if let Op::StopIf(c, _, at) = f.op(*v) {
+            *op = Op::StopIf(c, CANNOT_FAIL, at);
         }
     }
 }
 
 pub fn check_spans_when_it_runs(f: &mut Func, k: &dyn Facts) {
-    let known = spans(f, &Over::new(f), k, &mut |_| {});
+    let known = spans(f, &Dominators::new(f), k, &mut |_| {});
     let mut place_in_source_nearby = Span(0);
     for b in 0..f.blocks.len() {
         let old = std::mem::take(&mut f.blocks[b].all);
         let (mut new, mut todo) = (vec![], f.blocks[b].params.clone());
         for i in old {
             place_in_source_nearby = match f.op(i) {
-                Op::Check(_, _, at) | Op::Bound(_, _, at) | Op::Over(_, _, _, _, at) if at != Span(0) => at,
+                Op::StopIf(_, _, at) | Op::StopUnlessLess(_, _, at) | Op::CheckedBin(_, _, _, _, at) if at != Span(0) => at,
                 Op::Call(c) => f.calls[c as usize].at,
                 _ => place_in_source_nearby,
             };
-            let has_to_come_right_after_the_call = matches!(f.op(i), Op::Second(_));
+            let has_to_come_right_after_the_call = matches!(f.op(i), Op::SecondResult(_));
             if !has_to_come_right_after_the_call {
                 todo.drain(..).for_each(|v| check_span_when_it_runs(f, v, known[v as usize], place_in_source_nearby, &mut new));
             }
@@ -852,7 +852,7 @@ fn check_span_when_it_runs(f: &mut Func, v: V, s: Span, at: frde_base::Span, new
         if n != any {
             let n = f.int(t, n);
             let c = f.add(Op::Cmp(c, v, n), T::I8);
-            let k = f.add(Op::Check(c, 12, at), T::No);
+            let k = f.add(Op::StopIf(c, 12, at), T::No);
             new.extend([c, k]);
         }
     }
@@ -865,17 +865,17 @@ fn check_when_it_runs(f: &mut Func, found: &[(V, Op)], ends: &[(B, V, bool)]) {
         for i in old {
             if found.contains_key(&i) {
                 let (c, at) = match f.op(i) {
-                    Op::Over(b, s, x, y, at) => (Some(Op::Spills(b, s, x, y)), at),
-                    Op::Bound(x, y, at) => (Some(Op::Cmp(Cc::GeU, x, y)), at),
-                    Op::Check(c, _, at) => {
-                        f.all[i as usize].op = Op::Check(c, 12, at);
+                    Op::CheckedBin(b, s, x, y, at) => (Some(Op::Overflows(b, s, x, y)), at),
+                    Op::StopUnlessLess(x, y, at) => (Some(Op::Cmp(Cc::GeU, x, y)), at),
+                    Op::StopIf(c, _, at) => {
+                        f.all[i as usize].op = Op::StopIf(c, 12, at);
                         (None, at)
                     }
                     _ => unreachable!(),
                 };
                 if let Some(c) = c {
                     let c = f.add(c, T::I8);
-                    let k = f.add(Op::Check(c, 12, at), T::No);
+                    let k = f.add(Op::StopIf(c, 12, at), T::No);
                     new.extend([c, k]);
                 }
             }
@@ -892,7 +892,7 @@ fn check_when_it_runs(f: &mut Func, found: &[(V, Op)], ends: &[(B, V, bool)]) {
         } else {
             *c
         };
-        let k = f.add(Op::Check(c, 12, Span(0)), T::No);
+        let k = f.add(Op::StopIf(c, 12, Span(0)), T::No);
         f.blocks[*b as usize].all.push(k);
     }
 }

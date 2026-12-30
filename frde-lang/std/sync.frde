@@ -12,7 +12,7 @@ pub mod atomic {
             #[inline] pub fn load(&self, _: Ordering) -> $t { unsafe { i::atomic_load(self.v.get() as *const $t) } }
             #[inline] pub fn store(&self, v: $t, o: Ordering) { unsafe { if let Ordering::SeqCst = o { i::atomic_swap(self.v.get(), v); } else { i::atomic_store(self.v.get(), v) } } }
             #[inline] pub fn swap(&self, v: $t, _: Ordering) -> $t { unsafe { i::atomic_swap(self.v.get(), v) } }
-            #[inline] pub fn compare_exchange(&self, old: $t, new: $t, _: Ordering, _: Ordering) -> Result<$t, $t> { let was = unsafe { i::atomic_cas(self.v.get(), old, new) }; if was == old { Ok(was) } else { Err(was) } }
+            #[inline] pub fn compare_exchange(&self, old: $t, new: $t, _: Ordering, _: Ordering) -> Result<$t, $t> { let was = unsafe { i::atomic_swap_if(self.v.get(), old, new) }; if was == old { Ok(was) } else { Err(was) } }
             #[inline] pub fn compare_exchange_weak(&self, old: $t, new: $t, a: Ordering, b: Ordering) -> Result<$t, $t> { self.compare_exchange(old, new, a, b) }
             pub fn fetch_update(&self, _: Ordering, _: Ordering, mut f: impl FnMut($t) -> Option<$t>) -> Result<$t, $t> { let mut v = self.load(Ordering::SeqCst); while let Some(n) = f(v) { match self.compare_exchange(v, n, Ordering::SeqCst, Ordering::SeqCst) { Ok(v) => return Ok(v), Err(now) => v = now } } Err(v) }
             #[inline] pub fn get_mut(&mut self) -> &mut $t { self.v.get_mut() }
