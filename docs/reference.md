@@ -23,6 +23,9 @@ don't wait for the network. What changes something does: it's done once the mach
 - The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a port of a virtual console
   into the machine (`kernel/src/wire.frde`). The machine's network doesn't lead there.
   When the relay is slow, the machine waits, so nothing is lost on the way.
+- The page and its program go out packed with zstd, or gzip for browsers that don't know it and in the first seconds, while
+  the other is still being made. Without the `zstd` program it's always gzip. Browsers only take zstd over HTTPS or from this computer.
+  The notes are packed too, if the browser can (`permessage-deflate`), and each only says what is new compared to those before.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
