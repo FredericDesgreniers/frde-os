@@ -4,7 +4,7 @@
 //! Owns: the form of this code, its text, how it's kept as bytes, what each step means when all that goes into it is known, and what is wrong in a function.
 //! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
 //! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
-//! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read` makes a function of them or nothing.
+//! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read_after_outside` makes a function of them or nothing.
 mod bytes;
 mod eval;
 mod graph;
@@ -283,6 +283,7 @@ pub struct Block {
 pub enum Inline {
     May,
     Want,
+    // WHY: however long it is, for the parts of a function with a contract, each of which is there for one place.
     Always,
     Never,
 }
@@ -407,7 +408,7 @@ impl Func {
             b.all.shrink_to_fit();
         }
     }
-    pub fn drop_unreachable(&mut self) {
+    pub fn renumber_without_what_is_gone(&mut self) {
         let order = self.reachable_in_order();
         let mut new = vec![NONE; self.all.len()];
         let mut all = Vec::new();

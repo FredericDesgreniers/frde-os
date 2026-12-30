@@ -73,6 +73,7 @@ macro_rules! one_end {
         }
     )* };
 }
+// WHY: apart from those with two ends, because here there is only one place to look at.
 one_end! {
     RangeTo<usize>: self s at self.end => 0..self.end;
     RangeFrom<usize>: self s at self.start => self.start..s.len();

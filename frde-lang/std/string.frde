@@ -1,5 +1,6 @@
 use crate::{intrinsics as i, fmt, ops::*, slice::SliceIndex, str::{self, FromStr, Pattern}, cmp::Ordering, hash::{Hash, Hasher}, borrow::Cow, mem};
 #[lang = "string"]
+// WHY: these are always whole UTF-8, and unsafe code counts on that.
 pub struct String { b: Vec<u8> }
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FromUtf8Error { b: Vec<u8>, e: str::Utf8Error }
@@ -92,6 +93,7 @@ macro_rules! from { ($($t:ty: $v:ident $s:ident => $e:expr;)*) => { $(
 from! { char: c s => s.push(c); &char: c s => s.push(*c); &str: t s => s.push_str(t); String: t s => s.push_str(&t); &String: t s => s.push_str(t); Cow<str>: t s => s.push_str(&t); Box<str>: t s => s.push_str(&t); }
 pub trait ToString { fn to_string(&self) -> String; }
 impl<T: fmt::Display + ?Sized> ToString for T { fn to_string(&self) -> String {
+    // WHY: quicker, as there is no choice of how these are written.
     if unsafe { i::type_id::<T>() == i::type_id::<str>() } { return String::from(unsafe { *(&raw const self as *const &str) }) }
     if unsafe { i::type_id::<T>() == i::type_id::<String>() } { return unsafe { *(&raw const self as *const &String) }.clone() }
     if let Some((up, n)) = fmt::whole_of_at_most_64_bits(self) { return fmt::decimal(up, n) }

@@ -91,6 +91,7 @@ impl Dominators {
                 }
                 if parent[*b as usize] != p {
                     parent[*b as usize] = p;
+                    // WHY: without a loop, each block comes after all that lead to it, so one round is enough.
                     more = has_loop;
                 }
             }

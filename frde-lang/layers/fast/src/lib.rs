@@ -1091,7 +1091,7 @@ fn work(mut f: Func, w: &dyn World) -> Func {
         // WHY: most tables have a place for each value, also for those that are gone.
         let most_values_are_gone = f.all.len() > 2 * f.steps();
         if most_values_are_gone {
-            f.drop_unreachable();
+            f.renumber_without_what_is_gone();
         }
         trace("swept", &f);
         let more = more | loops::thread_jumps(&mut f);
@@ -1199,7 +1199,7 @@ fn work(mut f: Func, w: &dyn World) -> Func {
     }
     f.effect = whose::effects(&f);
     mark_cold(&mut f, false);
-    f.drop_unreachable();
+    f.renumber_without_what_is_gone();
     f
 }
 fn gives_the_same_if_asked_twice(f: &Func) -> bool {

@@ -930,7 +930,7 @@ impl<'a> Gen<'a> {
         }
         // Also what nothing leads to took a while.
         let work = self.f.all.len();
-        self.f.drop_unreachable();
+        self.f.renumber_without_what_is_gone();
         (self.f, work)
     }
     /// One that isn't quick is made again when it turns out to be used a lot.

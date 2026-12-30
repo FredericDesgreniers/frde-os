@@ -42,6 +42,7 @@ macro_rules! counted_pointer {
             #[inline] pub fn weak_count(me: &$Rc<T>) -> usize { me.inner().n.weak() - 1 }
             #[inline] pub fn ptr_eq(a: &$Rc<T>, b: &$Rc<T>) -> bool { ptr::eq(a.p.as_ptr() as *const $Inner<T>, b.p.as_ptr() as *const $Inner<T>) }
             #[inline] pub fn as_ptr(me: &$Rc<T>) -> *const T { &me.inner().v }
+            // WHY: this is never given back, because there is no `from_raw`.
             pub fn into_raw(me: $Rc<T>) -> *const T { let p = $Rc::as_ptr(&me); mem::forget(me); p }
             pub fn downgrade(me: &$Rc<T>) -> $Weak<T> { me.inner().n.weak_up(); $Weak { p: me.p } }
             pub fn get_mut(me: &mut $Rc<T>) -> Option<&mut T> { let n = &me.inner().n; if n.strong() == 1 && n.weak() == 1 { Some(unsafe { &mut (*me.p.as_ptr()).v }) } else { None } }

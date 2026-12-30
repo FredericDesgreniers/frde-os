@@ -1,0 +1,27 @@
+map: 253
+map from behind: 445
+filter: 116
+filter from behind: 852
+filter_map: 179
+enumerate: 208
+enumerate, one: Some((4, 4))
+rev: 727
+rev from behind: 631
+rev, one: Some(6)
+rev, one from behind: Some(3)
+copied: 631
+copied from behind: 727
+copied, one: Some(4)
+copied, one from behind: Some(5)
+cloned: 631
+chain: 198
+skip: 795
+skip, one: Some(5)
+take, one: Some(2)
+flat_map: 90
+flatten: 90
+step_by: [0, 4, 8]
+sum: 45
+count: 10
+last: Some(10)
+exit 0

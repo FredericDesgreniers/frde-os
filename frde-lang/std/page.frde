@@ -1,6 +1,7 @@
 extern "frde" { fn wasm_grow(pages: u64) -> i64; }
 #[repr(C)]
 struct Free { next: *mut Free, size: usize }
+// WHY: without a lock, because there is one thread.
 static mut FREE_BY_ADDRESS: Free = Free { next: 0 as *mut Free, size: 0 };
 
 unsafe fn give(at: usize, size: usize) {

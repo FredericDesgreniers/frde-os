@@ -116,31 +116,31 @@ impl Condvar {
 impl Default for Condvar { fn default() -> Self { Condvar::new() } }
 
 const ONE_CHANGES_IT: u32 = 1 << 30;
-pub struct RwLock<T: ?Sized> { readers: AtomicU32, asleep: AtomicU32, v: UnsafeCell<T> }
+pub struct RwLock<T: ?Sized> { readers_or_one_who_changes_it: AtomicU32, asleep: AtomicU32, v: UnsafeCell<T> }
 unsafe impl<T: Send + Sync + ?Sized> Sync for RwLock<T> {}
 unsafe impl<T: Send + ?Sized> Send for RwLock<T> {}
 pub struct RwLockReadGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
 pub struct RwLockWriteGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
-impl<T> RwLock<T> { pub const fn new(v: T) -> Self { RwLock { readers: AtomicU32::new(0), asleep: AtomicU32::new(0), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
+impl<T> RwLock<T> { pub const fn new(v: T) -> Self { RwLock { readers_or_one_who_changes_it: AtomicU32::new(0), asleep: AtomicU32::new(0), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> RwLock<T> {
-    #[inline] fn try_look(&self) -> bool { let n = self.readers.load(Relaxed); n < ONE_CHANGES_IT - 1 && self.readers.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok() }
-    #[inline] fn try_change(&self) -> bool { self.readers.compare_exchange(0, ONE_CHANGES_IT, SeqCst, Relaxed).is_ok() }
+    #[inline] fn try_look(&self) -> bool { let n = self.readers_or_one_who_changes_it.load(Relaxed); n < ONE_CHANGES_IT - 1 && self.readers_or_one_who_changes_it.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok() }
+    #[inline] fn try_change(&self) -> bool { self.readers_or_one_who_changes_it.compare_exchange(0, ONE_CHANGES_IT, SeqCst, Relaxed).is_ok() }
     #[cold]
     #[inline(never)]
     fn wait(&self, get: fn(&Self) -> bool) {
         for _ in 0..100 { crate::hint::spin_loop(); if get(self) { return } }
-        // WHY: whoever leaves looks at this after it has changed `readers`, and we look at `readers` after this, so one of us sees the other.
+        // WHY: whoever leaves looks at this after it has changed `readers_or_one_who_changes_it`, and we look at `readers_or_one_who_changes_it` after this, so one of us sees the other.
         self.asleep.fetch_add(1, SeqCst);
-        loop { let was = self.readers.load(SeqCst); if get(self) { break } if was != 0 { sleep_for_now_while(&self.readers, was) } }
+        loop { let was = self.readers_or_one_who_changes_it.load(SeqCst); if get(self) { break } if was != 0 { sleep_for_now_while(&self.readers_or_one_who_changes_it, was) } }
         self.asleep.fetch_sub(1, SeqCst);
     }
-    #[inline] fn left(&self) { if self.asleep.load(SeqCst) != 0 { wake(&self.readers, EVERYONE) } }
+    #[inline] fn left(&self) { if self.asleep.load(SeqCst) != 0 { wake(&self.readers_or_one_who_changes_it, EVERYONE) } }
     #[inline] pub fn read(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> { if !self.try_look() { self.wait(Self::try_look) } Ok(RwLockReadGuard { l: self, of: PhantomData }) }
     #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { if !self.try_change() { self.wait(Self::try_change) } Ok(RwLockWriteGuard { l: self, of: PhantomData }) }
 }
 impl<T: Default> Default for RwLock<T> { fn default() -> Self { RwLock::new(T::default()) } }
-impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { self.l.readers.fetch_sub(1, SeqCst); self.l.left() } }
-impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { self.l.readers.store(0, SeqCst); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { self.l.readers_or_one_who_changes_it.fetch_sub(1, SeqCst); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { self.l.readers_or_one_who_changes_it.store(0, SeqCst); self.l.left() } }
 impl<T: ?Sized> Deref for RwLockReadGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
 impl<T: ?Sized> Deref for RwLockWriteGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
 impl<T: ?Sized> DerefMut for RwLockWriteGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.l.v.get() } } }
