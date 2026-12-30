@@ -759,7 +759,7 @@ pub fn prove(f: &mut Func, outside: Option<&dyn Facts>) -> bool {
     let mut always: Map<B, bool> = Map::default();
     let known = outside.map_or(vec![], |k| spans(f, &over, k, &mut |x| match x {
         See::Sure(v) => drop(sure.insert(v)),
-        See::Always(b, _, r) => drop(always.insert(b, r)),
+        See::Always(b, r) => drop(always.insert(b, r)),
         _ => {}
     }));
     let mut p = Prover { f, over: &over, home, facts: &facts, left: 0, taken: vec![], extra: vec![], cut: Map::default(), spans: vec![NONE; f.all.len() * 2], found: vec![], known, told: TRACE.get() };

@@ -130,7 +130,7 @@ pub struct Assoc {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Known {
     No,
-    Call(Fns),
+    Call(FnTrait),
     /// `Copy`, `Drop`, `Send` and `Sync`: nobody asks for them with lifetimes when it matters.
     Blind,
 }

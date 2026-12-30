@@ -115,7 +115,7 @@ fn written() {
     ops.extend(
         [
             X86::Trap, X86::Pause, X86::Rdtsc, X86::In(T::I8), X86::Out(T::I32), X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::ReadCr(3), X86::WriteCr(4), X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg,
-            X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Syscall, X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::Same, X86::Same64, X86::High, X86::Grow,
+            X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall, X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::Same, X86::Same64, X86::High, X86::Grow,
         ]
         .map(|x| Op::Special(x, 1)),
     );

@@ -1,0 +1,257 @@
+//! Where apps run: each program in a space of its own, which nothing in the system can be reached from. What
+//! goes in and out is text, so what comes out is read as carefully as anything else from outside.
+use crate::{said::Said, Did, Fault, Host, Input};
+use alloc::{
+    format,
+    rc::Rc,
+    string::String,
+    vec,
+    vec::Vec,
+};
+use core::cell::Cell;
+use fos_json::{json, Value as Json};
+use fos_ui::Node;
+
+/// Bytes that the names and descriptions of an app's actions may take together. An agent sees all of them in every step.
+pub const MAX_ACTIONS: usize = 64 * 1024;
+/// Bytes in the name of a file that a space asks for. None has more.
+pub const MAX_NAME: usize = 4096;
+/// Milliseconds that the machine waits for a run, which can go on later, and for anything else.
+const RUN: u64 = 40;
+const ONCE: u64 = 400;
+/// What an app does in a millisecond, counted as the steps that the system plans with.
+pub const STEPS_PER_MS: u64 = 75_000;
+/// Bytes of memory that a space takes before anything is in it.
+const EMPTY: usize = 2 << 20;
+
+/// What runs programs away from the system.
+pub trait Space {
+    /// Gives this to space `who`, which is there from the first time on, and waits for what it says. That is `None` if it did
+    /// something that it can't or said more than `MAX_SAID`, and then the space is gone. It may ask `host` for things until then, and it's told to stop after
+    /// so many milliseconds.
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Option<String>;
+    /// Nobody needs that space any more.
+    fn close(&self, who: u64);
+    /// Does the same as `ask` in a new space, while everyone else goes on. `job` is a number that nobody else uses.
+    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>);
+    /// What came of those that are done, and `None` for one that did what it can't.
+    fn done(&self) -> Vec<(u64, Option<String>)>;
+    /// Ends all others.
+    fn keep(&self, wanted: &dyn Fn(u64) -> bool);
+}
+
+/// The way there, with the number of the next one. Copies lead to the same place.
+#[derive(Clone, Default)]
+pub struct Spaces(Option<(Rc<dyn Space>, Rc<Cell<u64>>)>);
+impl Spaces {
+    pub fn new(space: Rc<dyn Space>) -> Spaces {
+        Spaces(Some((space, Rc::new(Cell::new(1)))))
+    }
+    fn number(&self) -> u64 {
+        self.0.as_ref().map_or(0, |(_, next)| next.replace(next.get() + 1))
+    }
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<Option<Said>, Fault> {
+        Said::read(self.0.as_ref().and_then(|(space, _)| space.ask(who, what, patience, host)))
+    }
+    /// Asks a space that is only there for this.
+    fn once(&self, what: &str, host: &dyn Host) -> Result<Said, Fault> {
+        let who = self.number();
+        let said = self.ask(who, what, ONCE, host);
+        self.close(who);
+        said?.ok_or_else(nothing)
+    }
+    fn close(&self, who: u64) {
+        if let Some((space, _)) = &self.0 {
+            space.close(who);
+        }
+    }
+    /// Runs one input as `Program::run` does, for as long as it takes. What comes of it is in `done` later, under the number that this returns.
+    pub fn begin(&self, code: &str, born: u64, vars: &Json, input: &Input, host: Rc<dyn Host>) -> u64 {
+        let job = self.number();
+        if let Some((space, _)) = &self.0 {
+            space.begin(job, vec![open(code, born), run(vars, input)], host);
+        }
+        job
+    }
+    pub fn done(&self) -> Vec<(u64, Result<Did, Fault>)> {
+        let all = self.0.as_ref().map_or(vec![], |(space, _)| space.done());
+        all.into_iter().map(|(job, said)| (job, Said::read(said).and_then(|s| s.ok_or_else(nothing)?.did()))).collect()
+    }
+    pub fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+        if let Some((space, _)) = &self.0 {
+            space.keep(wanted);
+        }
+    }
+}
+/// It's a way to somewhere, and says nothing about what is known there.
+impl PartialEq for Spaces {
+    fn eq(&self, _: &Spaces) -> bool {
+        true
+    }
+}
+impl core::fmt::Debug for Spaces {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Spaces")
+    }
+}
+
+fn text(s: &str) -> String {
+    fos_json::to_string(s)
+}
+fn open(code: &str, born: u64) -> String {
+    format!("[\"open\",{},{born}]", text(code))
+}
+fn run(vars: &Json, input: &Input) -> String {
+    format!("[\"run\",{vars},{}]", fos_json::to_string(input))
+}
+
+/// A space that has nothing to run, though it was just told what.
+fn nothing() -> Fault {
+    Fault::Broke("it lost its code".into())
+}
+/// The names of all files, as a space is told.
+pub fn names(host: &dyn Host) -> String {
+    fos_json::to_string(&host.files())
+}
+
+impl Did {
+    /// For whoever is outside of the space.
+    pub fn say(self) -> Json {
+        json!({"vars": self.vars, "commands": self.commands, "answer": self.answer, "every": self.every, "printed": self.printed})
+    }
+}
+
+/// An app's code, ready to run on any state of it.
+pub struct Program {
+    spaces: Spaces,
+    who: u64,
+    /// To open it again if its space is gone.
+    open: String,
+    room: usize,
+    pub ticks: bool,
+    pub keys: bool,
+    pub hears: bool,
+    /// What others can ask of it, and what each is about.
+    pub actions: Vec<(String, String)>,
+}
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.spaces.close(self.who);
+    }
+}
+impl Program {
+    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
+        let spaces = host.spaces().clone();
+        let who = spaces.number();
+        // From here on, its space goes when it does.
+        let mut p = Program { spaces, who, open: open(code, born), room: 0, ticks: false, keys: false, hears: false, actions: vec![] };
+        let about = p.spaces.ask(who, &p.open, ONCE, host)?.ok_or_else(nothing)?;
+        (p.ticks, p.keys, p.hears) = (about.has("ticks"), about.has("keys"), about.has("hears"));
+        p.room = about.room().saturating_add(EMPTY + p.open.len());
+        p.actions = about.about()?;
+        Ok(p)
+    }
+
+    /// About how much memory it takes to keep this, at most. A single letter of
+    /// code can take hundreds of bytes.
+    pub fn room(&self) -> usize {
+        self.room
+    }
+
+    fn ask(&self, what: &str, patience: u64, host: &dyn Host) -> Result<Said, Fault> {
+        if let Some(said) = self.spaces.ask(self.who, what, patience, host)? {
+            return Ok(said);
+        }
+        // Something that it did ended its space, or that made way for others.
+        self.spaces.ask(self.who, &self.open, ONCE, host)?;
+        self.spaces.ask(self.who, what, patience, host)?.ok_or_else(nothing)
+    }
+
+    /// The variables a new app starts with, and the commands it gives at once.
+    /// Values in `state` replace those the code starts with, if they are of the
+    /// same kind.
+    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
+        let mut did = self.ask(&format!("[\"begin\",{state}]"), ONCE, host)?.did()?;
+        let vars = did.vars.take().ok_or("it has no variables")?;
+        Ok((vars, did))
+    }
+
+    /// Milliseconds between ticks, if the app has any.
+    pub fn every(&self, vars: &Json, host: &dyn Host) -> Option<u64> {
+        if !self.ticks {
+            return None;
+        }
+        self.ask(&format!("[\"every\",{vars}]"), ONCE, host).ok()?.every()
+    }
+
+    /// Reduce: one input on top of `vars`.
+    pub fn run(&self, vars: &Json, input: &Input, host: &dyn Host) -> Result<Did, Fault> {
+        self.ask(&run(vars, input), RUN, host).and_then(Said::did)
+    }
+
+    /// The components to show for `vars`. Changes nothing.
+    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
+        self.ask(&format!("[\"view\",{vars}]"), ONCE, host)?.shown()
+    }
+}
+
+/// The code with everything it imports. Without imports it's returned as it is.
+/// `path` is the file it's from, which decides what `./` means. For code that
+/// isn't in a file it's empty, or a folder with a `/` at the end.
+pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+    let said = host.spaces().once(&format!("[\"bundle\",{},{}]", text(path), text(code)), host)?;
+    said.text().ok_or("it can't be put together".into())
+}
+
+/// What a script did.
+#[derive(Debug, Default)]
+pub struct Ran {
+    pub printed: String,
+    /// None if it failed, because half of its work may be worse than nothing.
+    pub commands: Vec<Json>,
+    pub error: Option<String>,
+}
+
+/// Run code from the top, once.
+pub fn script(code: &str, host: &dyn Host) -> Ran {
+    match host.spaces().once(&format!("[\"script\",{}]", text(code)), host) {
+        Ok(mut said) => {
+            let (error, did) = (said.error(), said.part("did").did().unwrap_or_default());
+            Ran { printed: did.printed, commands: if error.is_none() { did.commands } else { vec![] }, error }
+        }
+        Err(e) => Ran { error: Some(e.into()), ..Default::default() },
+    }
+}
+
+/// Try an app out before anyone sees it: start it, let time pass, press every
+/// key and button once. Its commands are checked but not carried out.
+pub fn try_out(code: &str, saved: &Json, host: &dyn Host, valid: &dyn Fn(&Json) -> Result<(), String>) -> Result<(), String> {
+    let said = host.spaces().once(&format!("[\"try\",{},{saved}]", text(code)), host)?;
+    said.all("commands", valid).map_err(|e| format!("os() was given a command that isn't right: {e}"))?;
+    said.all("actions", valid).map_err(|e| format!("a button has a command that isn't right: {e}"))?;
+    said.error().map_or(Ok(()), Err)
+}
+
+/// An app with its variables, for trying one out away from the system.
+pub struct App {
+    pub program: Program,
+    pub vars: Json,
+}
+impl App {
+    /// `saved` is an earlier `state` to continue from.
+    pub fn start(code: &str, saved: &Json, host: &dyn Host) -> Result<(App, Did), String> {
+        let program = Program::new(code, host.now(), host)?;
+        let (vars, did) = program.begin(saved, host)?;
+        Ok((App { program, vars }, did))
+    }
+    pub fn input(&mut self, host: &dyn Host, input: Input) -> Result<Did, Fault> {
+        let did = self.program.run(&self.vars, &input, host)?;
+        if let Some(v) = &did.vars {
+            self.vars = v.clone();
+        }
+        Ok(did)
+    }
+    pub fn view(&self, host: &dyn Host) -> Result<Node, String> {
+        self.program.view(&self.vars, host)
+    }
+}

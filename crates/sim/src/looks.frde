@@ -10,7 +10,7 @@ use std::thread;
 pub fn machine(theme: &str) -> (Runtime<SimDisk>, u64) {
     let now = 1_798_365_600_000;
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, now, crate::EXTENSIONS).ok().unwrap().0;
+    let mut rt = crate::open(disk, now, crate::EXTENSIONS).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     rt.submit(now, Actor::User, Command::Tour { on: false }).unwrap();
     rt.submit(now, Actor::User, Command::ThemeSet { name: theme.into() }).unwrap();

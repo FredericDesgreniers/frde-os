@@ -357,9 +357,30 @@ test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 [[rule]]
 rule = "What comes of a request or a message says nothing of a file that was erased"
 file = "crates/harness/src/state.frde"
-code = "self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);"
+code = "e.hidden = true;"
 without = ""
 test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
+
+[[rule]]
+rule = "A turn isn't kept by what waits for an app that never ends"
+file = "crates/harness/src/runtime.frde"
+code = "e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+without = "matches!(e.state, EffectState::Running { .. }) && e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
+
+[[rule]]
+rule = "What takes the system down each time doesn't begin again forever"
+file = "crates/harness/src/state.frde"
+code = "e.went_down >= WENT_DOWN_MOST"
+without = "false"
+test = "crates/sim/tests/long.frde what_takes_the_system_down_doesnt_begin_again_forever"
+
+[[rule]]
+rule = "What an app that is still working was given goes with a file that it may quote"
+file = "crates/harness/src/types.frde"
+code = "core::mem::replace(input, Input::Tick) != Input::Tick"
+without = "false"
+test = "crates/sim/tests/long.frde what_it_was_given_is_erased_too"
 
 [[rule]]
 rule = "A turn remembers what was erased while the model was asked"
@@ -941,73 +962,80 @@ test = "crates/sim/tests/screen.frde going_back_stops_when_storage_is_full"
 
 [[rule]]
 rule = "Long code pays for its length each time it runs"
-file = "crates/app/src/parse.frde"
-code = "if self.0.len() > 8 { self.0.len() / 2 } else { 0 }"
-without = "0"
-test = "crates/app/tests/language.frde long_code_is_paid_for"
+file = "crates/run/src/compile.frde"
+code = "1 + self.steps + self.vars as i64 / 2"
+without = "1 + self.vars as i64 / 2"
+test = "crates/run/tests/language.frde a_call_pays_for_what_is_in_it"
+
+[[rule]]
+rule = "Each round of a loop pays for all that is in it"
+file = "crates/run/src/compile.frde"
+code = "Op::Int(1 + self.steps)"
+without = "Op::Int(1)"
+test = "crates/run/tests/language.frde long_code_is_paid_for"
 
 [[rule]]
 rule = "Everything built in pays for the long texts it's given"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "if let Value::Str(s) = v { s.len() / 16 } else { 0 }"
 without = "{ let _ = v; 0 }"
-test = "crates/app/tests/language.frde built_ins_are_paid_for_long_texts"
+test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts"
 
 [[rule]]
 rule = "A text never grows larger than one may be"
-file = "crates/app/src/run.frde"
+file = "crates/run/src/run.frde"
 code = "self.0.len() + s.len() > MAX_STR"
 without = "false"
-test = "crates/app/tests/language.frde a_text_has_a_largest_size"
+test = "crates/run/tests/language.frde a_text_has_a_largest_size"
 
 [[rule]]
 rule = "Reading a number from a text pays for how long the text is"
-file = "crates/app/src/run.frde"
+file = "crates/run/src/run.frde"
 code = "self.work(s.len() / 8)?;"
 without = ""
-test = "crates/app/tests/language.frde long_numbers_are_paid_for"
+test = "crates/run/tests/language.frde long_numbers_are_paid_for"
 
 [[rule]]
 rule = "Data for the system pays for the room it takes, not only for its text"
-file = "crates/app/src/keep.frde"
+file = "crates/run/src/save.frde"
 code = "m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;"
 without = ""
-test = "crates/app/tests/language.frde nothing_fills_the_memory"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "What an app gives to others can only be so large"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.held() - before > room || length.is_none()"
 without = "false"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "What is typed into a command counts for each place it goes to"
 file = "crates/ui/src/layout.frde"
 code = "*left = left.checked_sub(part.len())?;"
 without = ""
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "Only a short look is copied to each word in a text or button"
 file = "crates/ui/src/node.frde"
 code = "s.len() <= MAX_LOOK"
 without = "s.len() < usize::MAX"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "A command with what was typed in it leaves an app like any other"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "m.value_of(&filled).and_then(|v| m.leaving(&v, GIVEN, None))"
 without = "Ok::<_, Error>(filled.clone())"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "All commands that an app gives at once can only be so large"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.given += self.held() - before;"
 without = "let _ = before;"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "What is wrong with a command is said in few words"
@@ -1025,40 +1053,40 @@ test = "crates/sim/tests/tools.frde an_error_is_short"
 
 [[rule]]
 rule = "Code from files is counted before all of it is read"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = '''
 self.size.1 += names.size;
         fits(self.size.0, self.size.1)?;'''
 without = ""
-test = "crates/app/tests/language.frde long_files_are_not_all_read"
+test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
 [[rule]]
 rule = "The names of files that each import is looked for in are short"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = "marks.iter().any(|(_, file)| file.len() > MAX_NAME)"
 without = "false"
-test = "crates/app/tests/language.frde long_files_are_not_all_read"
+test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
 [[rule]]
 rule = "Text that is too large for code is never read as code"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = "len * 5 + size * PER_TOKEN > MAX_MEMORY"
 without = "false"
-test = "crates/app/tests/language.frde long_files_are_not_all_read"
+test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
 [[rule]]
 rule = "What an app keeps in memory counts its constants"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "p.room += m.held() - before;"
 without = "let _ = before;"
-test = "crates/app/tests/language.frde room_is_enough"
+test = "crates/run/tests/language.frde room_is_enough"
 
 [[rule]]
 rule = "Measuring what leaves an app is paid for"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.work(length.unwrap_or(long) / 64)?;"
 without = ""
-test = "crates/app/tests/language.frde measuring_is_paid_for"
+test = "crates/run/tests/language.frde measuring_is_paid_for"
 
 [[rule]]
 rule = "Apps that hear the same thing don't do all of their work at once"
@@ -1069,10 +1097,10 @@ test = "crates/sim/tests/tools.frde apps_take_turns"
 
 [[rule]]
 rule = "What isn't a text yet is paid for like one once it's made"
-file = "crates/app/src/run.frde"
+file = "crates/run/src/run.frde"
 code = "self.work(out.0.len() / 16)?;"
 without = ""
-test = "crates/app/tests/language.frde made_texts_are_paid_for"
+test = "crates/run/tests/language.frde made_texts_are_paid_for"
 
 [[rule]]
 rule = "An answer with too many parts is refused before it's read"
@@ -1114,10 +1142,10 @@ test = "crates/sim/tests/tools.frde erased_words_leave_what_apps_can_do"
 
 [[rule]]
 rule = "Changing the case of a text pays for looking up its letters"
-file = "crates/app/src/lib_calls.frde"
+file = "crates/run/src/lib_calls.frde"
 code = "self.work((s.len() + first.len()) / 4)?;"
 without = ""
-test = "crates/app/tests/language.frde made_texts_are_paid_for"
+test = "crates/run/tests/language.frde made_texts_are_paid_for"
 
 [[rule]]
 rule = "What had to wait for apps goes before them the next time"
@@ -1170,17 +1198,17 @@ test = "crates/sim/tests/tools.frde large_boxes_have_short_names"
 
 [[rule]]
 rule = "Whatever is wrong with an app is said in few words"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "start(&name, 100)"
 without = "name.to_string()"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "Whatever is wrong with files that go together is said in few words"
-file = "crates/app/src/files.frde"
+file = "crates/run/src/files.frde"
 code = "start(&e, MAX_WHY)"
 without = "e"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "The screen looks at an app again when files changed"
@@ -1191,10 +1219,10 @@ test = "crates/sim/tests/screen.frde a_file_mends_an_app"
 
 [[rule]]
 rule = "What an app says about its actions can only be so long"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "left.checked_sub(name.len() + about.len())"
 without = "Some(left)"
-test = "crates/app/tests/language.frde only_so_much_comes_out"
+test = "crates/run/tests/language.frde only_so_much_comes_out"
 
 [[rule]]
 rule = "Apps that were read already only take so much memory"
@@ -1219,24 +1247,24 @@ test = "crates/sim/tests/tools.frde code_that_fails_is_kept_as_a_draft"
 
 [[rule]]
 rule = "Saving an app pays for every path that it writes"
-file = "crates/app/src/keep.frde"
+file = "crates/run/src/save.frde"
 code = "m.charge(64 + if let Step::Key(k) = step { k.len() } else { 0 })?;"
 without = "let _ = step; m.charge(0)?;"
-test = "crates/app/tests/language.frde large_apps_are_paid_for"
+test = "crates/run/tests/language.frde large_apps_are_paid_for"
 
 [[rule]]
 rule = "Saying what changed in an app never takes much more than all of it"
 file = "crates/app/src/keep.frde"
 code = "named > 1000 && crate::length(v, named - 1).is_some()"
 without = "false"
-test = "crates/app/tests/language.frde large_apps_are_paid_for"
+test = "crates/run/tests/language.frde large_apps_are_paid_for"
 
 [[rule]]
 rule = "Trying an app out stops when it took enough"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }"
 without = "Ok(())"
-test = "crates/app/tests/language.frde trying_out_stops"
+test = "crates/run/tests/language.frde trying_out_stops"
 
 [[rule]]
 rule = "What one step writes fits in memory"
@@ -1435,10 +1463,10 @@ test = "crates/sim/tests/screen.frde a_box_that_scrolls_can_be_moved_by_everythi
 
 [[rule]]
 rule = "An app from before there were primitives still opens"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "read(&Node::as_before(tree)).map_err(|_: String| why)"
 without = "Err(why)"
-test = "crates/app/tests/language.frde an_old_app_still_opens"
+test = "crates/run/tests/language.frde an_old_app_still_opens"
 
 [[rule]]
 rule = "A box that can't scroll any further leaves the wheel to the page"
@@ -1477,7 +1505,7 @@ test = "crates/sim/tests/screen.frde a_press_counts_where_it_ends"
 
 [[rule]]
 rule = "A press is for what its app named, never for another one that is called the same"
-file = "crates/app/src/lib.frde"
+file = "crates/run/src/lib.frde"
 code = "action[\"key\"] == key.as_str()"
 without = "(action[\"key\"] == key.as_str() || true)"
 test = "crates/sim/tests/screen.frde a_press_counts_when_the_clocks_differ"
@@ -1861,17 +1889,17 @@ test = "crates/sim/tests/screen.frde live_data_shares_the_room_of_a_page"
 
 [[rule]]
 rule = "JSON from outside is counted while it's read, not after"
-file = "crates/app/src/run.frde"
-code = "self.charge(size)?;"
-without = ""
-test = "crates/app/tests/language.frde nothing_fills_the_memory"
+file = "crates/run/src/lib_calls.frde"
+code = "self.to.charge(100 + name.len())"
+without = "self.to.charge(0)"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "Code of an app can't take more memory than there is"
-file = "crates/app/src/parse.frde"
+file = "crates/run/src/parse.frde"
 code = "take(PER_TOKEN, line)"
 without = "take(0, line)"
-test = "crates/app/tests/language.frde nothing_fills_the_memory"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "Very many tiny files count for what they take"
@@ -2160,3 +2188,54 @@ file = "crates/harness/src/permits.frde"
 code = "now < p.until"
 without = "true"
 test = "crates/sim/tests/permissions.frde an_approval_works_once"
+
+# What comes from a space
+
+[[rule]]
+rule = "What a space says that an app shows is looked over like anything from outside"
+file = "crates/app/src/said.frde"
+code = "node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;"
+without = ""
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "Whatever a space gives as an app's variables is an object"
+file = "crates/app/src/said.frde"
+code = "vars.as_ref().is_some_and(|v| !v.is_object())"
+without = "false"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says about an app's actions can only be so long"
+file = "crates/app/src/said.frde"
+code = "left.checked_sub(name.len() + about.len())"
+without = "Some(left)"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says is wrong is said in few words"
+file = "crates/app/src/said.frde"
+code = "said.get(k).and_then(Json::as_str).map(|why| start(&why, MAX_WHY))"
+without = "said.get(k).and_then(Json::as_str).map(String::from)"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a space says is refused before it's read if that would take too much memory"
+file = "crates/app/src/said.frde"
+code = "weight(s) <= MAX_READ"
+without = "true"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "A space can only say so much at once"
+file = "crates/app/src/said.frde"
+code = "s.len() <= MAX_SAID"
+without = "true"
+test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "However often a space says that an app ticks, the machine has time for others"
+file = "crates/app/src/said.frde"
+code = "n.clamp(PACE.0, PACE.1)"
+without = "n"
+test = "crates/app/tests/hostile.frde a_space_that_lies"

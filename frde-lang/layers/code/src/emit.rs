@@ -1,5 +1,7 @@
 //! Writes the instructions for a function, once it's known where every value is.
-use crate::{asm::*, globals::*, ir::*, layout::T, regs::*, ty::Abi, util::*};
+use crate::{asm::*, outer, regs::*};
+use frde_base::*;
+use frde_ir::*;
 
 /// A function as bytes, with what has to be filled in when everything has its place.
 pub struct Code {
@@ -7,6 +9,8 @@ pub struct Code {
     pub needs: Vec<(u32, Need)>,
     /// What can go wrong in it: which check, and where that is in the source.
     pub sites: Vec<(u8, Span)>,
+    /// How much of the stack it takes while it runs, with where it goes back to.
+    pub stack: u32,
 }
 struct Emit<'a> {
     a: Asm,
@@ -74,11 +78,11 @@ fn straighten(f: &mut Func, p: &mut Plan) {
 }
 
 pub fn emit(mut f: Func, me: Gid) -> Code {
-    crate::opt::four(&mut f);
+    frde_fast::four(&mut f);
     let mut p = plan(&mut f);
     #[cfg(feature = "sound")]
     if let Err(e) = crate::placed::check(&f, &p) {
-        panic!("{}: {e}\n{f}", name(me));
+        panic!("{}: {e}\n{f}", called(me));
     }
     straighten(&mut f, &mut p);
     let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (FREE >> r & 1 == 0 || f.abi == Abi::Efi && FREE_EFI >> r & 1 == 0)).collect();
@@ -107,7 +111,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     frame = ((frame + pushed + 15) & !15) - pushed;
     let mut e = Emit { a: Asm::default(), f: &f, p: &p, spill_at, unit, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false };
     e.a.labels = vec![0; f.blocks.len()];
-    if crate::marks::ON.load(std::sync::atomic::Ordering::Relaxed) {
+    if crate::MARKS.load(std::sync::atomic::Ordering::Relaxed) {
         // One byte is set to 1. That changes no register and no flag, so all that follows stays as it is.
         e.a.code.extend([0xc6, 5, 0, 0, 0, 0, 1]);
         e.a.needs.push((2, Need::Mark));
@@ -193,7 +197,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
             }
         }
     }
-    Code { bytes: e.a.code, needs: e.a.needs, sites: e.sites }
+    Code { bytes: e.a.code, needs: e.a.needs, sites: e.sites, stack: (frame + pushed) as u32 }
 }
 
 impl Emit<'_> {
@@ -349,7 +353,7 @@ impl Emit<'_> {
     }
     /// A number that is kept with the program.
     fn pool(&mut self, n: i64, size: u64) -> M {
-        let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
+        let g = (outer().expect("someone keeps the constants").data)(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
         M { base: Base::G(g), index: None, off: 0 }
     }
     /// An address, where `s` can be used to work it out.
@@ -1193,7 +1197,7 @@ impl Emit<'_> {
     }
     /// The same number over and over, in 16 bytes.
     fn sixteen(&mut self, n: i64, size: u64) -> M {
-        let g = data(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
+        let g = (outer().expect("someone keeps the constants").data)(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
         M { base: Base::G(g), index: None, off: 0 }
     }
     fn un(&mut self, v: V, u: Un, x: V) {
@@ -1509,7 +1513,7 @@ impl Emit<'_> {
             let m = self.spill(self.p.spills + k as u32);
             if *r >= X { self.a.sse_mem(0x11, 8, *r, m) } else { self.a.store(8, m, *r) }
         }
-        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if crate::marks::panics(g)));
+        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if outer().is_some_and(|o| (o.panics)(g))));
         // First what goes on the stack, while everything is still where it was.
         for (k, (a, l)) in c.args.iter().zip(&places).enumerate() {
             if let Loc::S(s) = l {
@@ -1681,6 +1685,34 @@ impl Emit<'_> {
                 self.a.set(RBP, 0);
                 self.a.rr(0, false, &[0xff], 2, S2, false);
                 raw(self, &[0x0f, 0x0b]);
+            }
+            X86::Switch => {
+                self.into(S1, l[0]);
+                self.into(S2, l[1]);
+                // What a function has to give back as it was, and how fractions are rounded: push rbx, rbp and r12 to r15; sub rsp, 8; stmxcsr [rsp].
+                raw(self, &[0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 8, 0x0f, 0xae, 0x1c, 0x24]);
+                // Where it goes on is what the call puts on the stack, and that is a jump over the rest.
+                raw(self, &[0xe8, 2, 0, 0, 0, 0xeb, 0]);
+                let from = self.a.code.len();
+                self.a.store(8, M::at(S1, 0), RSP);
+                self.a.mov(8, RSP, S2);
+                raw(self, &[0xc3]);
+                self.a.code[from - 1] = (self.a.code.len() - from) as u8;
+                raw(self, &[0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 8, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b]);
+            }
+            X86::Outer => {
+                let all = [RDI, RSI, RDX, RCX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
+                self.moves(all);
+                // As if it had been interrupted there: push rcx, rsi, the flags, rdx and rdi.
+                raw(self, &[0x51, 0x56, 0x68, 2, 2, 0, 0, 0x52, 0x57]);
+                // Nothing of ours stays in a register.
+                for r in (0..16).filter(|r| *r != RSP) {
+                    self.a.set(r, 0);
+                }
+                for i in 0..16 {
+                    self.a.rr(0, false, &[0x0f, 0x57], i, i, false);
+                }
+                raw(self, &[0x48, 0xcf]);
             }
             X86::RepMovs | X86::RepStos => {
                 let second = if x == X86::RepMovs { RSI } else { RAX };
@@ -1870,6 +1902,8 @@ impl Emit<'_> {
         self.search(r, size, &l[mid + 1..], other);
     }
     /// What comes before a function that the processor calls by itself: everything has to be as it was afterwards.
+    /// The words right below what it's given are rax, rcx, rdx, rsi, rdi and r8 to r11, down from there, unless there's a number in between.
+    /// Whoever changes them there changes what the interrupted code finds.
     fn interrupt(&mut self, me: Gid) -> Option<u32> {
         let numbered = self.f.numbered;
         const ALL: [R; 9] = [RAX, RCX, RDX, RSI, RDI, 8, 9, 10, 11];

@@ -1,0 +1,79 @@
+//! The border of a space in a web page: a program with memory of its own, which only has these ways out. The page writes what it asks to
+//! `inbox`, and calls `serve`. A program that does what it can't is stopped by the browser, and the page starts another one.
+use crate::{Host, Room};
+use std::cell::RefCell;
+
+#[link(wasm_import_module = "space")]
+extern "C" {
+    /// Looks for a file, and says how long it is, or less than 0 if there is none.
+    fn read(path: *const u8, len: usize) -> i32;
+    /// The names of all files, in JSON. Says how long that is.
+    fn files() -> i32;
+    /// Puts what was found last here.
+    fn take(to: *mut u8);
+    fn now() -> f64;
+    /// 1 if whoever waits for this has the time for more.
+    fn more() -> i32;
+    /// Makes this function part of the program, and says which one it is now.
+    fn make(code: *const u8, len: usize) -> i32;
+}
+
+struct Border;
+fn found(len: i32) -> Option<String> {
+    let mut bytes = vec![0; usize::try_from(len).ok()?];
+    // SAFETY: the page writes exactly as much as it said, during the call.
+    unsafe { take(bytes.as_mut_ptr()) }
+    String::from_utf8(bytes).ok()
+}
+impl Host for Border {
+    fn now(&self) -> u64 {
+        // SAFETY: it takes nothing and gives a number.
+        unsafe { now() as u64 }
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        // SAFETY: the page only reads the text during the call.
+        found(unsafe { read(path.as_ptr(), path.len()) })
+    }
+    fn files(&self) -> Vec<String> {
+        // SAFETY: it takes nothing and gives a number.
+        found(unsafe { files() }).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
+    }
+    /// The page has a clock for that.
+    fn spent(&self, _: u64) {}
+    fn more(&self, _: u64) -> bool {
+        // SAFETY: it takes nothing and gives a number.
+        unsafe { more() == 1 }
+    }
+}
+
+pub fn add(code: &[u8]) -> usize {
+    // SAFETY: the page only reads it during the call.
+    unsafe { make(code.as_ptr(), code.len()) as usize }
+}
+
+std::thread_local! {
+    static BOX: RefCell<Vec<u8>> = const { RefCell::new(vec![]) };
+    static ROOM: RefCell<Room> = RefCell::new(Room::default());
+}
+/// Makes room for `len` bytes from the page, and says where.
+#[no_mangle]
+extern "C" fn inbox(len: usize) -> *mut u8 {
+    BOX.with_borrow_mut(|b| {
+        *b = vec![0; len];
+        b.as_mut_ptr()
+    })
+}
+/// Does what is in the inbox, and says how long the answer is. That is in the inbox then.
+#[no_mangle]
+extern "C" fn serve() -> usize {
+    let what = String::from_utf8(BOX.take()).unwrap_or_default();
+    let said = ROOM.with_borrow_mut(|r| r.serve(&what, &Border)).into_bytes();
+    let len = said.len();
+    BOX.set(said);
+    len
+}
+/// Where the answer is.
+#[no_mangle]
+extern "C" fn said() -> *const u8 {
+    BOX.with_borrow(|b| b.as_ptr())
+}

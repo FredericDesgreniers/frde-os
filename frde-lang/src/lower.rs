@@ -4,7 +4,7 @@ use crate::{
     ast::{self, BinOp},
     defs::*,
     globals::*,
-    infer::{Fns, closure},
+    infer::{FnTrait, closure},
     ir::{self, *},
     layout::*,
     mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
@@ -162,7 +162,7 @@ impl Build {
     fn field_at(&self, vars: &Locals, p: Place) -> Of {
         let [before @ .., (Pj::Field(i), t)] = p.path else { return Of::NO };
         let (v, before) = match before {
-            [before @ .., (Pj::Variant(v), _)] => (*v, before),
+            [before @ .., (Pj::AsVariant(v), _)] => (*v, before),
             _ => (0, before),
         };
         let parent = before.last().map_or(vars.at[p.local as usize].1, |l| self.ty(l.1));
@@ -307,7 +307,7 @@ impl Build {
         v
     }
     /// Calls something that has one of the `Fn` traits, with its arguments one by one.
-    fn call_by(&mut self, k: Fns, t: Ty, me: Vl, args: &[(Ty, Vl)], ret: Ty, dest: Option<(V, i32)>) -> Vl {
+    fn call_by(&mut self, k: FnTrait, t: Ty, me: Vl, args: &[(Ty, Vl)], ret: Ty, dest: Option<(V, i32)>) -> Vl {
         let vals = |first: Option<Vl>| first.into_iter().chain(args.iter().map(|a| a.1)).collect::<Vec<_>>();
         match *t {
             Kind::FnDef(f, a) => {
@@ -319,7 +319,7 @@ impl Build {
                     self.heard.foreign(all, ret);
                 }
                 let p = match (k, me) {
-                    (Fns::Once, Vl::One(p)) => p,
+                    (FnTrait::FnOnce, Vl::One(p)) => p,
                     (_, Vl::One(at)) => self.load(at, 0, T::I64),
                     _ => unreachable!(),
                 };
@@ -328,12 +328,12 @@ impl Build {
             Kind::Ref(_, u) => {
                 let l = layout(t);
                 let inner = match (k, me) {
-                    (Fns::Once, v) => v,
+                    (FnTrait::FnOnce, v) => v,
                     (_, Vl::One(at)) => self.load_as(at, 0, l),
                     _ => unreachable!(),
                 };
                 // The reference can be given to whatever asks for one.
-                let how = if let Kind::Ref(true, _) = *t { Fns::Mut } else { Fns::Ref };
+                let how = if let Kind::Ref(true, _) = *t { FnTrait::FnMut } else { FnTrait::Fn };
                 self.call_by(how, u, inner, args, ret, dest)
             }
             Kind::Closure(c, a) => {
@@ -341,8 +341,8 @@ impl Build {
                 let l = layout(t);
                 let i = Inst::Closure(c, a);
                 match (k, own) {
-                    (Fns::Once, Fns::Once) => self.call_inst(i, &vals(Some(me)), ret, dest),
-                    (Fns::Once, _) => {
+                    (FnTrait::FnOnce, FnTrait::FnOnce) => self.call_inst(i, &vals(Some(me)), ret, dest),
+                    (FnTrait::FnOnce, _) => {
                         let at = match me {
                             Vl::Mem(at, off, _) => self.addr(at, off),
                             v => {
@@ -355,7 +355,7 @@ impl Build {
                         self.drop_at(at, NONE, t);
                         v
                     }
-                    (_, Fns::Once) => unreachable!("{t} can only be called once"),
+                    (_, FnTrait::FnOnce) => unreachable!("{t} can only be called once"),
                     _ => self.call_inst(i, &vals(Some(me)), ret, dest),
                 }
             }
@@ -365,9 +365,9 @@ impl Build {
                     _ => unreachable!(),
                 };
                 let tr = match k {
-                    Fns::Ref => t_fn(),
-                    Fns::Mut => t_fn_mut(),
-                    Fns::Once => t_fn_once(),
+                    FnTrait::Fn => t_fn(),
+                    FnTrait::FnMut => t_fn_mut(),
+                    FnTrait::FnOnce => t_fn_once(),
                 };
                 let n = methods(t).iter().position(|m| m.0 == trait_(tr).fns[0].1).unwrap();
                 let p = self.load(table, 24 + n as i32 * 8, T::I64);
@@ -382,9 +382,9 @@ impl Build {
                 self.make(r, 0, all, 0, &fields);
                 let v = self.load_as(r, 0, l);
                 let tr = match k {
-                    Fns::Ref => t_fn(),
-                    Fns::Mut => t_fn_mut(),
-                    Fns::Once => t_fn_once(),
+                    FnTrait::Fn => t_fn(),
+                    FnTrait::FnMut => t_fn_mut(),
+                    FnTrait::FnOnce => t_fn_once(),
                 };
                 match reach(trait_(tr).fns[0].1, list(&[t, all])) {
                     Reach::Inst(i) => self.call_inst(i, &[me, v], ret, dest),
@@ -1091,7 +1091,7 @@ pub fn table(t: Ty, d: Ty) -> Gid {
                 let all = args[1];
                 match *t {
                     // What's behind the pointer is just what the closure wants.
-                    Kind::Closure(c, a) if k != Fns::Once && *closure(c).kind.get().unwrap() != Fns::Once => Inst::Closure(c, a),
+                    Kind::Closure(c, a) if k != FnTrait::FnOnce && *closure(c).kind.get().unwrap() != FnTrait::FnOnce => Inst::Closure(c, a),
                     _ => Inst::Call(k, t, all),
                 }
             }
@@ -1100,7 +1100,7 @@ pub fn table(t: Ty, d: Ty) -> Gid {
         // An `FnOnce` gets a pointer here, and so does what gets its arguments in one.
         let i = match (i, func(*f).owner) {
             (Inst::Fn(..), Owner::Trait(tr)) if [t_fn(), t_fn_mut(), t_fn_once()].contains(&tr) => {
-                let k = if tr == t_fn() { Fns::Ref } else if tr == t_fn_mut() { Fns::Mut } else { Fns::Once };
+                let k = if tr == t_fn() { FnTrait::Fn } else if tr == t_fn_mut() { FnTrait::FnMut } else { FnTrait::FnOnce };
                 Inst::Call(k, t, args[1])
             }
             _ => i,
@@ -1122,8 +1122,8 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
             let it = closure(c);
             let me = mk(Kind::Closure(c, args));
             let me = match it.kind.get().unwrap() {
-                Fns::Once => me,
-                k => me.refer(*k == Fns::Mut),
+                FnTrait::FnOnce => me,
+                k => me.refer(*k == FnTrait::FnMut),
             };
             let (p, r) = it.sig.get().unwrap();
             (std::iter::once(me).chain(p.iter().map(|t| put(*t, args))).collect(), put(*r, args))
@@ -1144,7 +1144,7 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
         }
         Inst::Clone(t) => (vec![t.refer(false)], t),
         Inst::Const(c, args) => (vec![], put(const_ty(c), args)),
-        Inst::Kept(b, args) => (vec![], put(b.0.vars[0].ty, args)),
+        Inst::Kept(b, args) => (vec![], put(b.0.vars[mir::Body::RETURNED as usize].ty, args)),
     }
 }
 
@@ -1286,7 +1286,7 @@ fn lower(i: Inst) -> Lowered {
         }
         Inst::Call(k, t, _) => {
             let me = match (k, vals[0]) {
-                (Fns::Once, Vl::One(p)) => b.load_as(p, 0, layout(t)),
+                (FnTrait::FnOnce, Vl::One(p)) => b.load_as(p, 0, layout(t)),
                 (_, v) => v,
             };
             let args: Vec<(Ty, Vl)> = params[1..].iter().copied().zip(vals[1..].iter().copied()).collect();
@@ -1296,7 +1296,7 @@ fn lower(i: Inst) -> Lowered {
         Inst::Plain(c, a) => {
             let t = mk(Kind::Closure(c, a));
             let me = match closure(c).kind.get().unwrap() {
-                Fns::Once => Vl::No,
+                FnTrait::FnOnce => Vl::No,
                 _ => Vl::One(b.room(layout(t))),
             };
             let all: Vec<Vl> = std::iter::once(me).chain(vals).collect();
@@ -1614,7 +1614,7 @@ impl Build {
                     }
                     pl.off = 0;
                 }
-                Pj::Variant(v) => {
+                Pj::AsVariant(v) => {
                     variant = v;
                     continue;
                 }
@@ -1633,7 +1633,7 @@ impl Build {
                         pl.meta = NONE;
                     }
                 }
-                Pj::Index(i) => {
+                Pj::CheckedIndex(i) => {
                     let (x, _) = vars.at[i as usize];
                     let i = self.load(x, 0, T::I64);
                     let s = self.word(layout(ty).size);
@@ -1641,11 +1641,11 @@ impl Build {
                     pl.at = self.bin(Bin::Add, pl.at, o);
                     pl.meta = NONE;
                 }
-                Pj::Nth(n, _) => {
+                Pj::Nth { at: n, .. } => {
                     pl.off += (n * layout(ty).size) as i32;
                     pl.meta = NONE;
                 }
-                Pj::Last(n, _) => {
+                Pj::NthLastOfSlice { at_from_1: n, .. } => {
                     let size = layout(ty).size;
                     if let Kind::Array(_, k) = *pl.ty {
                         let Kind::Const(k) = *k else { unreachable!() };
@@ -1658,7 +1658,7 @@ impl Build {
                     }
                     pl.meta = NONE;
                 }
-                Pj::Cut(a, b) => {
+                Pj::Rest { without_first: a, without_last: b } => {
                     let e = match *pl.ty {
                         Kind::Array(e, _) | Kind::Slice(e) => e,
                         _ => unreachable!(),
@@ -1721,12 +1721,12 @@ impl Build {
                     _ => self.load_as(at, 0, l),
                 }
             }
-            Con::Param(p) => {
+            Con::ConstParam(p) => {
                 let Kind::Const(n) = *self.ty(p) else { unreachable!() };
                 self.con(&Con::int(n), t, l)
             }
-            Con::Nothing | Con::Fn(_) => Vl::No,
-            Con::Named(k, (args, _)) => {
+            Con::AllInItsType | Con::FnWithWritten(_) => Vl::No,
+            Con::NamedConst(k, (args, _)) => {
                 let i = match named(k, put_all(args, self.args)) {
                     Some(i) => i,
                     None => {
@@ -1739,7 +1739,7 @@ impl Build {
                     None => self.nothing(l),
                 }
             }
-            Con::Kept(b) => {
+            Con::AddressOfUnnamedConst(b) => {
                 let i = Inst::Kept(BodyRef(b), self.args);
                 match self.value(i) {
                     Some(b) => {
@@ -1754,7 +1754,7 @@ impl Build {
                     None => self.nothing(l),
                 }
             }
-            Con::Static(s) => {
+            Con::AddressOfStatic(s) => {
                 let g = if konst(s).foreign {
                     let t = self.ty(const_ty(s));
                     self.heard.foreign(&[], t);
@@ -1806,7 +1806,7 @@ impl Build {
                         }
                         self.call(Callee::Ptr(p), &vals, ret, dest, abi.abi, r.is_never())
                     }
-                    mir::Callee::By(k, t) => {
+                    mir::Callee::ByTraitOfFirstArg(k, t) => {
                         let t = self.ty(*t);
                         let args: Vec<(Ty, Vl)> = tys[1..].iter().copied().zip(vals[1..].iter().copied()).collect();
                         self.call_by(*k, t, vals[0], &args, ret, dest)
@@ -1827,7 +1827,7 @@ impl Build {
                     self.drop_at(at, pl.meta, pl.ty);
                 }
             }
-            Step::Free(p) => {
+            Step::FreeEmptiedBox(p) => {
                 let pl = self.place(vars, *p);
                 let Kind::Adt(_, args) = *pl.ty else { unreachable!() };
                 let at = self.load(pl.at, pl.off, T::I64);
@@ -1839,12 +1839,12 @@ impl Build {
                     self.put(Op::Done(s), T::No);
                 }
             }
-            Step::Bound(i, p) => {
+            Step::CheckIndex { index: i, list: p } => {
                 let i = self.load(vars.at[*i as usize].0, 0, T::I64);
                 let n = self.len(vars, *p);
                 self.put(Op::Bound(i, n, self.at), T::No);
             }
-            Step::Hold(..) => {}
+            Step::KeepFixed { .. } => {}
         }
     }
     fn val_ty(&mut self, vars: &Locals, v: &Val) -> Ty {
@@ -1957,7 +1957,7 @@ impl Build {
                 Vl::One(self.fn_ptr(t))
             }
             Rv::Len(q) => Vl::One(self.len(vars, *q)),
-            Rv::Discr(q) => {
+            Rv::VariantIndex(q) => {
                 let q = self.place(vars, *q);
                 let l = layout(q.ty);
                 Vl::One(self.variant(q.ty, l, |b, o, t| b.load(q.at, q.off + o as i32, t)))

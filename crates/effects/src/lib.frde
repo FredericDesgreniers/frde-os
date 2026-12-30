@@ -140,7 +140,8 @@ impl Carrier {
                 Some(account) => (service("/sign-in", json!({"account": account}).to_string()), Kind::SignIn { then: w.clone() }),
                 None => (plain(w), Kind::Web { raw: w.raw, signed_in_with: None }),
             },
-            EffectKind::Power { .. } => return false,
+            // The system runs those by itself.
+            EffectKind::Power { .. } | EffectKind::App { .. } => return false,
         };
         self.pending.retain(|(id, _)| *id != s.id);
         let to = match kind {

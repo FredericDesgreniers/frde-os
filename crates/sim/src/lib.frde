@@ -13,10 +13,32 @@ pub mod net;
 pub mod passkey;
 pub mod photo;
 pub mod rounds;
+mod spaces;
 pub mod t3;
 pub mod tiles;
 pub mod world;
 pub use fos_far::Rng;
+pub use spaces::Local;
+
+use fos_harness::{Extension, Fatal, OpenReport, Runtime, Spaces, State};
+use fos_log::BlockDevice;
+
+/// Its apps run right here.
+pub fn spaces() -> Spaces {
+    Spaces::new(std::rc::Rc::new(Local::default()))
+}
+
+/// The state of a machine on which nothing has happened.
+pub fn state() -> State {
+    let mut s = State::default();
+    s.spaces = spaces();
+    s
+}
+
+/// Turns a machine on.
+pub fn open<D: BlockDevice>(dev: D, now: u64, library: &'static [Extension]) -> Result<(Runtime<D>, OpenReport), (Fatal, Option<D>)> {
+    Runtime::open(dev, now, library, spaces())
+}
 
 /// What a computer offers to install.
 pub const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/computer.frde");

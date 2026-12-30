@@ -564,7 +564,7 @@ impl<'t> Parser<'t> {
                 self.expect(P::Colon)?;
                 n
             } else {
-                Name { sym: number(out.len()), ctx: 0, span: self.span() }
+                Name { sym: unnamed_field(out.len()), ctx: 0, span: self.span() }
             };
             let ty = self.ty()?;
             if there {

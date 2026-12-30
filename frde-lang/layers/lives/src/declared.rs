@@ -44,7 +44,7 @@ pub fn check_impl(i: u32, names: &dyn Names, whys: Whys) {
     let said: Vec<(Vec<Ty>, Ty)> = b.preds.iter().filter_map(|p| if let Pred::Proj(_, _, w, t) = p { Some((put_all(w, &all, b.types), t.put(&all, b.types))) } else { None }).collect();
     told(&mut from, said.iter().map(|(w, t)| (&w[..], *t)).collect());
     // Its own lifetimes are for whoever names it to say.
-    let own = |name: Sym| vec![mk(Kind::At(Life::Forever)); tr.types.iter().find(|a| a.name == name).map_or(0, |a| a.lives)];
+    let own = |name: Sym| vec![mk(Kind::At(Life::Static)); tr.types.iter().find(|a| a.name == name).map_or(0, |a| a.lives)];
     if it.types.iter().any(|(n, t)| !is_told(t.put(&[&all[..], &own(*n)].concat(), b.types), &from)) {
         look.never("nothing says which lifetime this is in one of its types".into());
     }

@@ -15,7 +15,7 @@ fn runtime() -> Runtime<SimDisk> {
 }
 fn runtime_on(blocks: u64) -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
-    let mut rt = Runtime::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     rt
 }
@@ -426,7 +426,7 @@ fn a_turn_waits_for_the_web() {
 
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 3000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 3000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert!(rt.pump(3000).unwrap().is_empty(), "there is no network yet");
     rt.network(3000, Some("10.0.0.7".into())).unwrap();
     let web = start(&mut rt, 3000);
@@ -476,7 +476,7 @@ fn an_interrupted_post_is_not_repeated() {
     let id = start(&mut rt, 1000).id;
     let mut disk = rt.into_device();
     disk.power_cycle();
-    let mut rt = Runtime::open(disk, 2000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, 2000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     assert!(rt.pump(900_000).unwrap().is_empty());
     rt.submit(900_000, Actor::User, Command::Resolve { id, again: true }).unwrap();
@@ -724,22 +724,22 @@ fn instructions_match_the_system() {
         }
     }
     for code in codes {
-        fos_app::try_out(code, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(code);
+        fos_app::try_out(code, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(code);
     }
     for s in screens.iter().filter(|s| !s.is_empty()) {
         nodes.push(s[1..].split(|c: char| !c.is_alphanumeric()).next().unwrap());
-        fos_app::try_out(s, &fos_json::Value::Null, &Live(&State::default(), 0), &action).expect(s);
+        fos_app::try_out(s, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(s);
     }
     // The parts of an app work too.
     for app in INSTRUCTIONS.split("```").skip(1).step_by(2) {
         let shown = if app.contains("function view()") { "" } else { "function view() { return <Chip on>Today</Chip> }" };
-        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     let reference = include_str!("../../../docs/reference.md");
     let apps: Vec<&str> = reference.split("```js\n").skip(1).map(|a| a.split("```").next().unwrap()).collect();
     assert!(apps.len() > 1);
     for app in apps {
-        fos_app::try_out(app, &fos_json::Value::Null, &Live(&State::default(), 0), &|_| Ok(())).unwrap();
+        fos_app::try_out(app, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     // Only a page has an account to ask for, so this one is only in its part.
     let skip = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
@@ -834,7 +834,7 @@ impl Desk {
     fn restart(self) -> Desk {
         let mut disk = self.rt.into_device();
         disk.power_cycle();
-        let rt = Runtime::open(disk, self.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+        let rt = fos_sim::open(disk, self.now, fos_sim::EXTENSIONS).ok().unwrap().0;
         let shell = Shell::new(rt.state());
         let mut d = Desk { rt, shell, ..self };
         d.pass(0);
@@ -1193,7 +1193,7 @@ fn the_agent_knows_what_was_done_by_hand() {
 
     // It survives a restart, and doesn't grow without end.
     let acts = d.rt.state().acts.clone();
-    let mut rt = Runtime::open(d.rt.into_device(), d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(d.rt.into_device(), d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().acts, acts);
     for i in 0..100 {
         rt.submit(d.now, Actor::User, press("Add", 0, fos_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
@@ -1312,7 +1312,7 @@ fn an_answer_belongs_to_what_asked_for_it() {
     assert_eq!(run(&mut d).len(), 1);
     let mut disk = d.rt.into_device();
     disk.power_cycle();
-    d.rt = Runtime::open(disk, d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    d.rt = fos_sim::open(disk, d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     d.rt.network(d.now, Some("10.0.0.7".into())).unwrap();
     d.rt.submit(d.now, Actor::User, press("Other")).unwrap();
     let again = run(&mut d);
@@ -1439,7 +1439,7 @@ fn old_logs_still_open() {
         fos_json::json!({"at": 7, "by": "user", "event": "view_saved", "name": "Two", "tree": {"type": "divider"}, "code": WALKER, "data": {"x": 9}}),
     ];
     log.append(&old.map(|e| e.to_string())).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     // What was kept as lines stays as it was, and what comes after it is told by who did it.
     let old = Told { who: None, what: "user      view Walk saved".into() };
     assert_eq!(rt.state().diary.iter().filter(|t| **t == old).count(), 1);
@@ -1461,7 +1461,7 @@ fn an_old_snapshot_keeps_its_open_view() {
     state["opened_at"] = 3.into();
     state.as_object_mut().unwrap().retain(|k, _| k != "screens" && k != "last_screen");
     let log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
-    let rt = Runtime::open(log.into_device(), 1000, &[]).ok().unwrap().0;
+    let rt = fos_sim::open(log.into_device(), 1000, &[]).ok().unwrap().0;
     assert_eq!(rt.state().open_on(0), Some("V"));
     assert!(fos_json::to_value(rt.state()).get("open_view").is_none());
 }
@@ -1505,7 +1505,7 @@ fn old_disks_without_causes_still_open() {
     state.as_object_mut().unwrap().remove("typing");
     let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
     log.append(&[fos_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
-    let mut rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
     rt.effect_done(1000, 7, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
@@ -1521,7 +1521,7 @@ fn only_new_machines_are_light() {
     let mut state = fos_json::to_value(State::default());
     state["theme"] = "dark".into();
     let log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
-    let rt = Runtime::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().theme, "dark");
 }
 

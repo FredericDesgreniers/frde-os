@@ -16,7 +16,7 @@ pub enum Global {
 static ALL: Table<Global> = Table::new();
 static IDS: Memo<Global, Gid> = Memo::new();
 pub fn global(g: Global) -> Gid {
-    IDS.or(g, || ALL.add(g))
+    IDS.get_or_make(g, || ALL.add(g))
 }
 pub fn get(g: Gid) -> Global {
     *ALL.get(g)

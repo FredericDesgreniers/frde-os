@@ -33,11 +33,16 @@
 const dialog = document.querySelector("#approvals"), $ = q => dialog.querySelector(q);
 const title = $("h2"), what = $("b"), note = $("p"), list = $("ul"), label = $("label"), name = $("input"), wrong = $("output"), row = $(".row");
 const HERE = location.hostname, browser = navigator.userAgent;
-// The windows of apps that someone made from a web page on a Mac say that they can, and then can't. They don't call themselves Safari.
-const isMacApp = /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
+// WHY: The windows of apps that someone made from a web page on a Mac say that they can, and then can't. They don't call themselves Safari.
+const appKeepsItsOwnPasskeys = !!window.ownPasskeys;
+const isMacApp = !appKeepsItsOwnPasskeys && /Macintosh/.test(browser) && /AppleWebKit\//.test(browser) && !/Safari\//.test(browser);
 const can = !isMacApp && isSecureContext && !!window.PublicKeyCredential;
 const encode = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const decode = s => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const PROBLEMS = {
+  InvalidStateError: "This device has a passkey here already.",
+  NotFoundError: "This device has no passkey here yet. Add it under Approvals first.",
+};
 let all;
 
 function button(text, act, main) {
@@ -66,7 +71,7 @@ async function ask(how) {
     command = await how(signal);
   } catch (e) {
     if (!signal.aborted) console.error(e);
-    problem = e.name === "InvalidStateError" ? "This device has a passkey here already." : "That didn't work. Try again.";
+    problem = PROBLEMS[e.name] ?? "That didn't work. Try again.";
   }
   if (signal.aborted) return;
   if (command) return tell(command);
@@ -127,23 +132,23 @@ function show(whole) {
   });
 }
 function overview() {
-  const first = !all.passkeys.length;
+  const first = !all.passkeys.length, onlyLater = first && appKeepsItsOwnPasskeys, here = can && !onlyLater;
   fill({
     head: "Approvals",
-    about: can ? first ? "Some things should only happen when you say so. You confirm them with Face ID, Touch ID or a security key, which no agent can do for you."
+    about: onlyLater ? "Set up your phone or a browser first. After that, this app can have a passkey too." : can ? first ? "Some things should only happen when you say so. You confirm them with Face ID, Touch ID or a security key, which no agent can do for you."
       : "These can approve requests. Adding or removing one needs an approval too." : elsewhere(),
-    names: can,
+    names: here,
     rows: [
       ...all.waiting.map(w => [JSON.parse(w).text, "Answer", () => show(w)]),
       ...all.passkeys.map(p => [p.name, "Remove", () => tell({ do: "passkey.remove", id: p.id })]).slice(all.passkeys.length > 1 ? 0 : all.passkeys.length),
       ],
-    buttons: [button("Close", () => dialog.close()), ...inBrowser(), ...(can ? [button(first ? "Set up this device" : "Add this device", add, true)] : [])],
+    buttons: [button("Close", () => dialog.close()), ...inBrowser(), ...(here ? [button(first ? "Set up this device" : "Add this device", add, true)] : [])],
   });
 }
 addEventListener("approvals", e => {
   all = e.detail;
   document.activeElement?.blur();
-  name.value = /iPhone/.test(browser) ? "iPhone" : /iPad/.test(browser) ? "iPad" : /Android/.test(browser) ? "Android phone" : /Mac/.test(browser) ? "Mac" : "This device";
+  name.value = appKeepsItsOwnPasskeys ? "Mac app" : /iPhone/.test(browser) ? "iPhone" : /iPad/.test(browser) ? "iPad" : /Android/.test(browser) ? "Android phone" : /Mac/.test(browser) ? "Mac" : "This device";
   const about = all.waiting.find(w => JSON.parse(w).id === all.about);
   if (about) show(about); else overview();
   if (!dialog.open) dialog.showModal();

@@ -1,4 +1,3 @@
-//! A quicksort of ten million numbers, written out by hand: loops, branches and indexes.
 fn sort(a: &mut [u32]) {
     if a.len() <= 16 {
         for i in 1..a.len() {

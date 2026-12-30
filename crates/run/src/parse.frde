@@ -1,25 +1,12 @@
 //! Reads the app language, a subset of JavaScript, into a tree.
-use crate::run::{Machine, Res};
-use alloc::{
-    boxed::Box,
-    collections::BTreeMap,
-    format,
-    rc::Rc,
-    string::{String, ToString},
-    vec,
-    vec::Vec,
-};
+use std::{collections::BTreeMap, rc::Rc};
 
-/// Several parts of the code. It may be very many, and this runs again and again,
-/// so whoever goes over them has to pay for how many there are: there is no other
-/// way to get at them. Every list in the tree below is one of these.
+/// Several parts of the code.
 #[derive(Debug)]
 pub struct Many<T>(Box<[T]>);
 impl<T> Many<T> {
-    pub fn paid(&self, m: &mut Machine) -> Res<&[T]> {
-        // A few cost next to nothing, so that everyday code stays as cheap as it was.
-        m.work(if self.0.len() > 8 { self.0.len() / 2 } else { 0 })?;
-        Ok(&self.0)
+    pub fn all(&self) -> &[T] {
+        &self.0
     }
 }
 
@@ -177,8 +164,6 @@ pub struct Stmt {
 #[derive(Debug)]
 pub struct Block {
     pub body: Many<Stmt>,
-    /// It declares names, so it needs a scope.
-    pub scoped: bool,
 }
 
 #[derive(Debug)]
@@ -233,9 +218,6 @@ pub struct Import {
 }
 
 impl Names {
-    pub fn find(&self, name: &str) -> Option<Sym> {
-        self.index.get(name).copied()
-    }
     pub fn get(&mut self, name: &str) -> Sym {
         if let Some(s) = self.index.get(name) {
             return *s;
@@ -276,7 +258,6 @@ struct Token {
 
 mod ahead {
     use super::{Tok, Token};
-    use alloc::vec::Vec;
 
     /// The code that hasn't been read yet. It can only go forward: reading a part
     /// again, with parts in it that are read again, takes twice as long for each
@@ -882,8 +863,7 @@ impl Parser<'_> {
             }
             body.push(self.statement()?);
         }
-        let scoped = body.iter().any(|s| matches!(s.kind, StmtKind::Declare { .. } | StmtKind::Function(..)));
-        Ok(Block { body: many(body), scoped })
+        Ok(Block { body: many(body) })
     }
 
     fn statement(&mut self) -> Result<Stmt> {

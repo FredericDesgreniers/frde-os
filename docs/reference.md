@@ -274,14 +274,14 @@ those that measure time run alone after them, on the fast cores if the processor
 
 What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
 The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
-ones copy (`crates/app/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
+ones copy (`crates/run/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
 `/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
 
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
 `main.frde` says what the layer owns. The compiler has its own list, `frde-lang/layers.toml`,
-and neither can use what is in the other. `./os check` enforces the first. For the
+and neither can use what is in the other, except for `run`, which compiles apps with the back half of it. `./os check` enforces the first. For the
 second, `./os review` prints a brief for an agent that didn't write the change.
 
 `./os check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
@@ -321,6 +321,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
+- What runs the apps is a program of its own. `k.sh` and `web.sh` build it first, and it's a part of what they make.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
 - [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
 
@@ -335,8 +336,14 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - **Encryption.** HTTPS uses X25519MLKEM768 wherever the site can, so that what is
   recorded today stays closed to a quantum computer. Other sites get a classic exchange.
   Certificates still use classic signatures, as everywhere on the web.
-- **Memory.** Only the kernel has unsafe code. Only code can execute, and code
+- **Memory.** Of the system, only the kernel and what connects the web page to the browser have unsafe code. Only code can execute, and code
   can't be written.
+- **Apps.** What runs an app, with its compiler, has unsafe code too, but it's not trusted: it runs in the outer ring of the processor, with page
+  tables of its own, where only its own memory can be reached. It has six calls: what to do next, read a file, list them, take what was found, the time, and whether to
+  go on, and those that its library needs: for memory, for where its thread is, and for a line in the kernel's log before it gives up. Anything else ends it, and the app shows an error. It has 256 MB, and what the kernel remembers for it counts too. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
+  never gives it more than 256 MB. The
+  e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
+  that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
 
 What it doesn't do yet:
 
@@ -348,6 +355,10 @@ What it doesn't do yet:
   rest of the request.
 - `http://` addresses work, and `./os run --web` uses one. Neither is private.
 - Nothing checks that the system itself wasn't changed before it starts.
+- A web page can neither stop a program that it waits for, nor learn how much memory the browser takes for its instructions. The compiler puts a look at the time in every loop
+  and call, but an app that got around it could make its own tab wait forever, or end it. It can't reach anything else, and what was saved stays. The real machine stops such an app after 5 seconds.
+- On processors from before about 2019, a program can find out what is in memory that it can't read, by how long things take. The system's memory is in
+  the tables of an app's space, out of its reach, so it would be of use there. But an app first has to get around the compiler to run such instructions.
 
 ## JSON
 
@@ -516,6 +527,9 @@ press every button, but it can't sign. So far that is only which passkeys can ap
   that belongs to the page around the screen, since an app could draw one that looks the same. What it shows is read from the text that is signed.
 - Browsers only have passkeys on a page with `https://`, or on the computer itself, and a passkey only works at the address it was made at. The machine's
   own screen, `/screen` and the windows of home-made Mac apps have none. The first two can still refuse, and the last leads to the browser.
+  A Mac app that keeps a passkey itself, behind Touch ID, says so to the page with `ownPasskeys` and answers for `navigator.credentials`. Its passkey is
+  added and checked like any other. It's a bit weaker, since another program of the same person could copy it and ask for their finger. So the sheet
+  doesn't offer it as the first one. That is only advice to the person: the machine can't tell such a passkey from another.
 
 - The first passkey counts at once. `passkey.add` only takes it from the person at a screen: not from the agent, an app or any script.
 - Another one, or removing one with `passkey.remove`, is a question that waits until a passkey that is there approves it. The last one can't be removed.
@@ -637,7 +651,7 @@ What is missing: turning or tilting a map, live traffic, directions for each cor
 ## Apps
 
 A view is either a fixed tree of components or code that returns one. The code
-is a subset of JavaScript, run by our own interpreter:
+is a subset of JavaScript, which the machine compiles by itself, also in a browser:
 
 ```js
 let state = {count: 0};                  // also survives new versions of the code
@@ -655,7 +669,7 @@ function view() {
 }
 ```
 
-Tags are JSX, read by the interpreter itself, and stand for plain data: `<text bold>Hi</text>` is
+Tags are JSX, and stand for plain data: `<text bold>Hi</text>` is
 `{type: "text", bold: true, text: "Hi"}`, which works too. A `text`, `heading` or `button` can also hold others, such as
 an icon, in `children`. A button shows those instead of its `label`, which is then only its name. In an app from before
 there were tags, these did nothing there, so it can look different now. A name with a capital is a function of the app,
@@ -677,7 +691,13 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
   the line, and the old version stays.
-- Each call has a limit on steps and memory, so a stuck app shows an error
+- What an app does for longer than about 40 ms goes on in the background. The app says that it's still working on it, with a button that
+  stops it, and everything else goes on. There is no limit on how long that takes. What waits for the app comes after it, in
+  order. Four apps can do that at once, because each takes memory of its own, and a fifth says which it waits for. After a restart it begins again, because nothing of it was saved,
+  but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
+  An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
+  later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
+- An app can have 64 MB of values, so one that needs more shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
   a megabyte of it is too much for the memory, so data belongs in files.
 - A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240, with 200 for each map on it that was moved. There can be as many as fit.
@@ -970,8 +990,7 @@ Work:
 - However much apps do, a request to the model waits for them at most twice. What an app can
   do is then left out if it isn't known yet, and the model is told so.
 - An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
-  Keeping more of it than there is room for stops the app with "storage is full", and reading more than half a
-  million values from it in one run takes too long.
+  Keeping more of it than there is room for stops the app with "storage is full", and it can only have as many values at once as fit in 64 MB.
 - A request has no limit on steps, but on what it costs: 1 dollar, until someone changes it with `/budget 2`, or an
   agent with `budget.set`. That also counts for those that are running, and the agent sees how far it is. At the end the
   request stops, and asking to go on gives it as much again. The computer or website that asks the model says what each step cost, in a last
@@ -1033,8 +1052,7 @@ place, the check shows what it said.
   an answer is kept, counted after unpacking.
 - **Large storage.** All files and apps are in memory and in each snapshot, so together
   they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
-- **Isolation.** Everything runs in one address space on one core. There are no
-  separate processes. Apps are held in by their interpreter.
+- **Isolation.** The system itself runs in one address space on one core. Only apps are apart from it.
 - **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
   in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.
 - **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as

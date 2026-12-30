@@ -1,4 +1,4 @@
-#[path = "../../app/tests/cost/mod.frde"]
+#[path = "../../run/tests/cost/mod.frde"]
 mod cost;
 use cost::worked;
 use fos_json::*;

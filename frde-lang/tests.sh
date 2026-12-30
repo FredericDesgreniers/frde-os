@@ -16,7 +16,7 @@ one() {
   ok=$?; turn_over; return $ok
 }
 [ -n "$2" ] && { one "$@"; exit; }
-for l in ${1:-json log map picture ui app layout harness effects link t3 shell sim web vault}; do
+for l in ${1:-json log map picture ui app layout harness effects link t3 shell run sim web vault}; do
   grep -rq '#\[test\]' ../crates/$l/src && { one $l 1 || bad=1; }
   for f in ../crates/$l/tests/*.frde; do [ -f $f ] && { one $l $(basename $f .frde) || bad=1; }; done
 done

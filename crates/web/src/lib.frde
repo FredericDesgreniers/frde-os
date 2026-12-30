@@ -1,10 +1,10 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk.
 //! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
 //! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, the cipher of the lock is in `vault`, and what costs money on the website's server.
-//! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, and answers from the internet.
+//! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, answers from the internet, and every program in a space, as if whoever made it had taken it over. It never gets at anything else, but a browser neither stops a program that the page waits for, nor says how much its instructions take. So such a program could end its own tab, with nothing saved lost.
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod distant;
@@ -13,7 +13,7 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Command, EffectKind, EffectResult, EffectState, Fatal, Runtime, State};
+use fos_harness::{Command, EffectKind, EffectResult, EffectState, Fatal, Runtime, Spaces, State};
 use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
@@ -201,11 +201,11 @@ pub struct Machine<D> {
 
 impl<D: BlockDevice> Machine<D> {
     /// Start from what is on the disk, setting it up if it's blank. `durable`
-    /// is false for a disk that is gone when the page closes.
-    pub fn open(mut dev: D, now: u64, salt: u64, durable: bool) -> Result<Self, Fatal> {
+    /// is false for a disk that is gone when the page closes. Apps run in `spaces`.
+    pub fn open(mut dev: D, now: u64, salt: u64, durable: bool, spaces: Spaces) -> Result<Self, Fatal> {
         let mut formatted = false;
         let rt = loop {
-            match Runtime::open(dev, now, EXTENSIONS) {
+            match Runtime::open(dev, now, EXTENSIONS, spaces.clone()) {
                 Ok((rt, _)) => break rt,
                 Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
                     dev = Runtime::format(d, salt | 1)?;

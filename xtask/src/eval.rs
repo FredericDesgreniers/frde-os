@@ -514,7 +514,7 @@ impl<'a> Player<'a> {
         let (app, did) = fos_app::App::start(&view.code, &view.vars["state"], &world).ok()?;
         Some(Player { app, world, typed: String::new(), commands: did.commands, fine: true })
     }
-    fn did(&mut self, r: Result<fos_app::Did, String>) {
+    fn did(&mut self, r: Result<fos_app::Did, fos_app::Fault>) {
         match r {
             Ok(d) => self.commands.extend(d.commands),
             Err(_) => self.fine = false,
@@ -598,11 +598,11 @@ impl<'a> Player<'a> {
         }
     }
     fn key(&mut self, k: &str) {
-        let r = self.app.key(&self.world, k);
+        let r = self.app.input(&self.world, Input::Key(k.into()));
         self.did(r);
     }
     fn event(&mut self, e: Value) {
-        let r = self.app.event(&self.world, &e);
+        let r = self.app.input(&self.world, Input::Event(e));
         self.did(r);
     }
     fn every(&self) -> Option<u64> {
@@ -613,7 +613,7 @@ impl<'a> Player<'a> {
         for _ in 0..ticks {
             let Some(ms) = self.every() else { return };
             self.world.1 += ms;
-            let r = self.app.tick(&self.world);
+            let r = self.app.input(&self.world, Input::Tick);
             self.did(r);
         }
     }
@@ -711,7 +711,7 @@ struct Run {
 fn attempt(model: &Model, task: &Task) -> Run {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut now = 1_798_365_600_000;
-    let mut rt = Runtime::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    let mut rt = fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(now, Some("10.0.0.7".into())).unwrap();
     for c in &task.before {
         now += 1000;
@@ -759,7 +759,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
                     page
                 }
                 EffectKind::Update { .. } => EffectResult::Ok(String::new()),
-                EffectKind::Power { .. } => EffectResult::Failed("not in this test".into()),
+                EffectKind::Power { .. } | EffectKind::App { .. } => EffectResult::Failed("not in this test".into()),
             };
             rt.effect_done(now, s.id, result).unwrap();
         }

@@ -714,6 +714,8 @@ pub fn ranges(f: &mut Func) -> bool {
     let mut more = false;
     for b in order.into_iter().rev() {
         let b = b as usize;
+        // What was made for a later block is used once, there.
+        used.resize(f.all.len(), 1);
         // Two answers that are put together.
         let mut k = 0;
         while let Some(i) = f.blocks[b].all.get(k).copied() {

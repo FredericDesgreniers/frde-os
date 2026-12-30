@@ -2,7 +2,6 @@
 //! them to the check of lifetimes, which is a layer of its own (`layers/lives`).
 //!
 //! A reference is `In(life, Ref(..))` and a `dyn` is `In(life, Dyn(..))`. What is generic over lifetimes has them behind its types.
-//! In a declaration, a lifetime is a parameter with a number from `LIVES` on.
 use crate::{
     ast::{self, TyKind},
     defs::*,
@@ -12,7 +11,7 @@ use crate::{
 use std::cell::RefCell;
 
 pub fn fixed() -> Ty {
-    mk(Kind::At(Life::Forever))
+    mk(Kind::At(Life::Static))
 }
 
 pub use frde_lives::Bounds;
@@ -95,7 +94,7 @@ fn adt_scope(a: u32) -> Lives {
 }
 pub fn adt_me(a: u32) -> Ty {
     let g = &adt(a).generics;
-    let lives = (0..adt_lives(a)).map(|i| mk(Kind::Param(LIVES + i as u32, g.lives.get(i).copied().unwrap_or(kw::Under))));
+    let lives = (0..adt_lives(a)).map(|i| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, g.lives.get(i).copied().unwrap_or(kw::Under))));
     mk(Kind::Adt(a, list(&g.identity().iter().copied().chain(lives).collect::<Vec<_>>())))
 }
 pub fn field_types(a: u32) -> &'static Vec<Vec<Ty>> {
@@ -244,7 +243,7 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
         if let Some(a) = it.types.iter().find(|a| a.name == name) {
             let mut s = Scope::of(it.module, &it.generics, Owner::Trait(t));
             s.lives = Some(&l);
-            let lives = l.names.borrow().iter().enumerate().map(|(i, n)| mk(Kind::Param(LIVES + i as u32, *n))).collect::<Vec<_>>();
+            let lives = l.names.borrow().iter().enumerate().map(|(i, n)| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, *n))).collect::<Vec<_>>();
             let me = mk(Kind::Proj(t, name, list(&[it.generics.identity(), &lives[..]].concat())));
             a.ast.bounds.iter().for_each(|b| s.bound(b, me, &mut out));
             a.ast.lasts.iter().for_each(|n| l.outlives.borrow_mut().push((me, l.life(Some(*n), it.name.span))));
@@ -317,7 +316,7 @@ pub fn owner_lives(owner: Owner) -> &'static [Sym] {
 }
 /// If there's only one lifetime around something, it's what is meant.
 fn only(n: usize) -> Unnamed {
-    if n == 1 { Unnamed::Is(mk(Kind::Param(LIVES, kw::Under))) } else { Unnamed::No }
+    if n == 1 { Unnamed::Is(mk(Kind::Param(FIRST_LIFE_PARAM, kw::Under))) } else { Unnamed::No }
 }
 pub fn impl_type(i: u32, name: Sym) -> Option<Ty> {
     static ALL: Memo<(u32, Sym), Ty> = Memo::new();
@@ -465,12 +464,12 @@ fn as_said(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty>
     for (a, b) in said.params.iter().zip(params) {
         if let (Kind::In(x, _), Kind::In(y, _)) = (**a, **b) {
             if let Kind::Param(i, _) = *x {
-                lives[(i - LIVES) as usize] = Some(y);
+                lives[(i - FIRST_LIFE_PARAM) as usize] = Some(y);
             }
         }
     }
     let mut sure = true;
-    said.ret.walk(&mut |t| if let Kind::Param(i, _) = *t { sure &= i < LIVES || lives[(i - LIVES) as usize].is_some() });
+    said.ret.walk(&mut |t| if let Kind::Param(i, _) = *t { sure &= i < FIRST_LIFE_PARAM || lives[(i - FIRST_LIFE_PARAM) as usize].is_some() });
     if !sure {
         return None;
     }

@@ -619,7 +619,6 @@ version = "0.1.0"
 dependencies = [
  "fos-json",
  "fos-ui",
- "libm",
 ]
 
 [[package]]
@@ -725,6 +724,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fos-run"
+version = "0.1.0"
+dependencies = [
+ "fos-app",
+ "fos-json",
+ "fos-ui",
+ "frde-base",
+ "frde-code",
+ "frde-fast",
+ "frde-ir",
+ "libm",
+]
+
+[[package]]
 name = "fos-shell"
 version = "0.1.0"
 dependencies = [
@@ -747,6 +760,7 @@ dependencies = [
  "fos-link",
  "fos-log",
  "fos-net",
+ "fos-run",
  "fos-shell",
  "fos-t3",
  "fos-ui",
@@ -796,6 +810,34 @@ dependencies = [
  "fos-net",
  "fos-shell",
  "fos-ui",
+]
+
+[[package]]
+name = "frde-base"
+version = "0.1.0"
+
+[[package]]
+name = "frde-code"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
+ "frde-fast",
+ "frde-ir",
+]
+
+[[package]]
+name = "frde-fast"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
+ "frde-ir",
+]
+
+[[package]]
+name = "frde-ir"
+version = "0.1.0"
+dependencies = [
+ "frde-base",
 ]
 
 [[package]]

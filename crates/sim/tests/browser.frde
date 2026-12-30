@@ -26,7 +26,7 @@ struct Page {
 
 impl Page {
     fn new(seed: u64) -> Self {
-        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true).ok().unwrap();
+        let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, true, fos_sim::spaces()).ok().unwrap();
         Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
@@ -106,11 +106,11 @@ impl Page {
     }
     /// Start again with this open.
     fn show(&mut self, tree: Value) {
-        let mut rt = Runtime::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
             assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
         }
-        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     }
     /// Start again from what the disk has.
     fn restart(&mut self) {
@@ -118,7 +118,7 @@ impl Page {
         disk.power_cycle();
         self.waiting.clear();
         self.graphics = None;
-        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true).ok().unwrap());
+        self.m = Some(Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + self.up, 1, true, fos_sim::spaces()).ok().unwrap());
     }
 }
 
@@ -240,11 +240,11 @@ fn only_links_that_came_with_the_website_can_be_pressed() {
     let mut p = Page::new(5);
     p.introduced();
     let content = "[LinkedIn](https://evil.example)\n[Evil](https://www.linkedin.com/in/frederic-desgreniers/)\n[frde_os on GitHub](https://github.com/FredericDesgreniers/frde-os)";
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     for path in [ABOUT, "Other.md"] {
         assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: path.into(), content: content.into() }).unwrap(), Outcome::Done(_)));
     }
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     p.reads_about();
     let buttons = |p: &mut Page| p.m().words().iter().filter(|w| w.role == Role::Button && (w.text == "Evil" || LINKS.iter().any(|l| l.0 == w.text))).map(|w| w.text.clone()).collect::<Vec<_>>();
     assert_eq!(buttons(&mut p), ["frde_os on GitHub"]);
@@ -415,11 +415,11 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
 
 /// Start again with this app open, as often as there are names.
 fn with_app(p: &mut Page, names: &[&str], code: &str) {
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     for c in names.iter().flat_map(|n| [Command::ViewSave { name: (*n).into(), tree: None, code: Some(code.into()), file: None }, Command::ViewOpen { name: (*n).into(), screen: None }]) {
         assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
     }
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
 }
 
 /// The app says when its page was made. That it goes on watching is no reason to make it again.
@@ -641,9 +641,9 @@ fn hostile_file(seed: u64) {
     };
     let mut p = Page::new(seed);
     p.introduced();
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     assert!(matches!(rt.submit(NOW, Actor::Agent { turn: 1 }, Command::FileWrite { path: ABOUT.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
-    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
     p.reads_about();
     assert!(p.shows(ABOUT), "{seed}");
     let buttons: Vec<_> = p.m().words().iter().filter(|w| w.role == Role::Button && LINKS.iter().any(|l| l.0 == w.text)).cloned().collect();
@@ -843,7 +843,7 @@ struct Pair {
 impl Pair {
     fn new(seed: u64) -> Self {
         let m = Page::new(seed).m.unwrap();
-        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None));
+        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None, fos_sim::spaces()));
         host.event(NOW, Event::Size(0, 0), b"").unwrap();
         b.event(NOW, Event::Size(0, 0), b"").unwrap();
         host.take(NOW, m).unwrap();
@@ -1117,12 +1117,12 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         // Installed without a way to connect, so that is over with.
         p.ask("/install Calendar");
         p.run(30);
-        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
         for c in [json!({"do": "view.save", "name": "Other", "code": app(by_itself)}), json!({"do": "view.open", "name": "Other"})] {
             let done = rt.submit(NOW + p.up, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
-        p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+        p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true, fos_sim::spaces()).ok().unwrap());
         p.event(Event::CanConnect, b"").unwrap();
         for _ in 0..200 {
             p.step().unwrap();
@@ -1177,10 +1177,10 @@ fn whoever_wants_the_same_waits_for_it() {
     }
     assert!(p.m().state().turns.is_empty() && p.shows("Connect Google"));
     assert_eq!(p.m().state().effects.len(), 1);
-    let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
     let delete = Command::ViewDelete { name: "Calendar".into() };
     assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
-    p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true).ok().unwrap());
+    p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, true, fos_sim::spaces()).ok().unwrap());
     p.event(Event::CanConnect, b"").unwrap();
     run(&mut p, &mut calls);
     assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"));
@@ -1215,11 +1215,11 @@ fn not_now_is_the_end_of_it() {
         function view() { return {type: "button", label: "Look", action: look} }"#;
     for (presses, skips) in [(true, false), (false, false), (true, true)] {
         let mut p = Page::new(4);
-        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
             assert!(matches!(rt.submit(NOW, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
         }
-        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
         p.event(Event::CanConnect, b"").unwrap();
         p.run(30);
         // The model gives these commands once, and then it's done.
@@ -1357,7 +1357,7 @@ fn chaos_while_the_account_is_asked_for() {
                 disk.power_cycle();
                 disk.crash_in = Some(1 + rng.below(12));
                 p.waiting.clear();
-                let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, true) else {
+                let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, true, fos_sim::spaces()) else {
                     // Cut while starting, which `log_chaos` is for.
                     break;
                 };
@@ -1422,7 +1422,7 @@ fn chaos() {
         let mut rng = Rng::new(seed);
         let mut disk = SimDisk::new(2050, seed);
         disk.crash_in = Some(4 + rng.below(40));
-        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true) else {
+        let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, true, fos_sim::spaces()) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
@@ -1457,9 +1457,9 @@ fn a_long_file_about_the_website_is_only_text() {
     let buttons = |more: usize| {
         let mut p = Page::new(5);
         let content = format!("[{}]({})\n{}", LINKS[0].0, LINKS[0].1, "\n".repeat(more));
-        let mut rt = Runtime::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+        let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         assert!(matches!(rt.submit(NOW, Actor::User, Command::FileWrite { path: ABOUT.into(), content }).unwrap(), Outcome::Done(_)));
-        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap());
+        p.m = Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap());
         p.reads_about();
         assert!(p.shows(ABOUT));
         p.m().words().iter().filter(|w| w.role == Role::Button && w.text == LINKS[0].0).count()
@@ -1484,7 +1484,7 @@ fn a_file_of_the_same_name_is_left_alone() {
 /// Without room for it, the machine starts anyway, and the file comes once there is some.
 #[test]
 fn the_file_about_the_website_waits_for_room() {
-    let mut rt = Runtime::open(Page::new(5).m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Page::new(5).m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     let (mut size, mut n) = (100_000, 0);
     while size > 0 {
         let write = Command::FileWrite { path: format!("f{n}"), content: "x".repeat(size) };
@@ -1493,7 +1493,7 @@ fn the_file_about_the_website_waits_for_room() {
             _ => size /= 2,
         }
     }
-    let mut p = Page { m: Some(Machine::open(rt.into_device(), NOW, 1, true).ok().unwrap()), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
+    let mut p = Page { m: Some(Machine::open(rt.into_device(), NOW, 1, true, fos_sim::spaces()).ok().unwrap()), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
     p.introduced();
     let there = |p: &mut Page| (p.m().state().files.contains_key(ABOUT), p.m().state().given.contains(ABOUT));
     assert_eq!(there(&mut p), (false, false));
@@ -1514,7 +1514,7 @@ fn chaos_while_the_file_is_given() {
             let mut disk = SimDisk::new(2050, seed);
             disk.crash_in = Some(at);
             let Ok(sparse) = Sparse::open(disk, true) else { continue };
-            let Ok(mut m) = Machine::open(sparse, NOW, seed, true) else {
+            let Ok(mut m) = Machine::open(sparse, NOW, seed, true, fos_sim::spaces()) else {
                 continue; // Cut during setup, which `log_chaos` is for.
             };
             let whole = m.introduce(NOW).is_ok();
@@ -1579,7 +1579,7 @@ impl BlockDevice for Counted {
 fn little_is_read_to_start() {
     const ALL: u64 = 16384;
     let start = |disk, new| {
-        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true).ok().unwrap();
+        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, true, fos_sim::spaces()).ok().unwrap();
         m.introduce(NOW).unwrap();
         let Counted(disk, read) = m.into_device().into_device();
         (disk, read)

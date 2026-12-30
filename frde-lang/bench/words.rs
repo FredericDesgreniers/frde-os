@@ -1,4 +1,3 @@
-//! Counts words in a long text: strings, a hash map and a sort.
 use std::collections::HashMap;
 fn main() {
     let mut seed = 7u32;

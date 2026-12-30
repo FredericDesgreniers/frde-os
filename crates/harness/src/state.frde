@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt;
-use fos_app::Input;
+use fos_app::{Input, Spaces};
 use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
 use fos_json::{json, FromJson, Sink, Source, ToJson, Value};
 use fos_layout::Layout;
@@ -201,6 +201,17 @@ const WAITING_TURN: usize = 1024 + 2 * MAX_PROMPT;
 const AROUND_TIMER: usize = 80;
 /// How much of a timer's label apps hear when it goes off.
 const LABEL_TOLD: usize = 2000;
+/// What it says of an app that someone stopped, which didn't fail.
+pub const STOPPED_BY_YOU: &str = "you stopped it";
+pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
+/// What an app was working on each of so many times that the system went down doesn't begin again by itself. Whatever it does, the system stays there then.
+/// Nobody has to find out why it went down: all of that work was lost each time anyway.
+const WENT_DOWN_MOST: u32 = 3;
+pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
+/// From when on the person sees that an app is still working on something.
+pub const WORKING_MS: u64 = 1000;
+/// Apps that may work on something long at the same time. Each takes memory of its own.
+pub const JOBS_AT_ONCE: usize = 4;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -427,7 +438,7 @@ pub enum EffectState {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Effect {
     #[json(default = "system")]
     pub by: Actor,
@@ -436,6 +447,11 @@ pub struct Effect {
     pub cause: u64,
     pub kind: EffectKind,
     pub state: EffectState,
+    #[json(default)]
+    pub requested_at: u64,
+    /// How often the system went down while an app worked on this, for whatever reason.
+    #[json(default)]
+    pub went_down: u32,
     pub attempts: u32,
     /// The turn that waits for it, though an app asked for it.
     #[json(default)]
@@ -466,11 +482,22 @@ impl Effect {
             EffectKind::Model { .. } => "A question to the model".into(),
             EffectKind::Power { .. } => "Turning off".into(),
             EffectKind::Update { .. } => "Asking for an update".into(),
+            EffectKind::App { name, .. } => format!("What {name} was working on"),
         }
     }
 }
 
 impl Effect {
+    /// Takes out what may repeat a file.
+    pub(crate) fn forget(&mut self) -> bool {
+        self.kind.forget()
+    }
+
+    /// Since when someone waits for an app to do this, however often it had to begin again.
+    pub(crate) fn app_since(&self) -> Option<u64> {
+        matches!(self.kind, EffectKind::App { .. }).then_some(self.requested_at)
+    }
+
     /// The turn that waits for it.
     fn waiter(&self) -> Option<u64> {
         match self.by {
@@ -677,6 +704,9 @@ pub struct State {
     /// Of the first, what can make way.
     #[json(skip)]
     fetched_bytes: usize,
+    /// Where its apps run.
+    #[json(skip)]
+    pub spaces: Spaces,
 }
 
 impl Default for State {
@@ -717,6 +747,7 @@ impl Default for State {
             typing: None,
             bytes: 0,
             timer_bytes: 0,
+            spaces: Spaces::default(),
             fetched_bytes: 0,
         }
     }
@@ -1059,7 +1090,7 @@ impl State {
                 format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
             }
             Body::EffectRequested { effect, of, .. } => format!("asked to {}", wanted(effect, of)),
-            Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => {
+            Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } | Body::EffectLeft { id } => {
                 format!("{}: {}", describe(body, Some(self)), self.effects.get(id).map_or(String::new(), |e| wanted(&e.kind, &e.of)))
             }
             body => describe(body, Some(self)),
@@ -1428,7 +1459,7 @@ impl State {
                 self.updating |= matches!(effect, EffectKind::Update { .. });
                 let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
                 let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
+                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, went_down: 0, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
                 // A script can read a file, erase it, and then use what it read.
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
@@ -1456,6 +1487,11 @@ impl State {
                         e.attempts = 1;
                     }
                     e.state = EffectState::Waiting { not_before: *not_before };
+                }
+            }
+            Body::EffectLeft { id } => {
+                if let Some(e) = self.effects.get_mut(id) {
+                    e.turn = None;
                 }
             }
             Body::EffectFinished { id, result, .. } => self.finish(*id, result),
@@ -1495,7 +1531,10 @@ impl State {
                     self.set_file(&made, None);
                     self.asked().for_each(|t| t.forget(&made));
                 }
-                self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| e.hidden = true);
+                self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| {
+                    e.hidden = true;
+                    e.forget();
+                });
             }
             Body::Erased { path } => {
                 self.erasing.remove(path);
@@ -1735,7 +1774,13 @@ impl State {
     fn recover_effects(&mut self) {
         let mut lost = Vec::new();
         let mut restarted = Vec::new();
+        let now = self.now;
         self.effects.retain(|id, e| {
+            // Nobody could work on it while the machine was off.
+            if matches!(e.kind, EffectKind::App { .. }) {
+                e.requested_at = now;
+                e.went_down += matches!(e.state, EffectState::Running { .. }) as u32;
+            }
             if matches!(e.state, EffectState::Running { .. }) {
                 // The restart is the proof that it happened.
                 if matches!(e.kind, EffectKind::Power { .. }) {
@@ -1763,6 +1808,11 @@ impl State {
     fn finish(&mut self, id: u64, result: &EffectResult) {
         let Some(e) = self.effects.get_mut(&id) else { return };
         let what = match &e.kind {
+            // What the app did has an event of its own.
+            EffectKind::App { .. } => {
+                self.effects.remove(&id);
+                return;
+            }
             EffectKind::Send { .. } | EffectKind::Web(_) => e.what(),
             EffectKind::Update { .. } => {
                 let by = e.by.clone();
@@ -1885,10 +1935,52 @@ impl State {
         self.effects.iter().filter(move |(_, e)| wanted(e) && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 
+    /// Since when an app is working on something that takes long, or has that before it.
+    pub fn working(&self, app: &str) -> Option<u64> {
+        let its = self.effects.values().filter(|e| matches!(&e.kind, EffectKind::App { name, .. } if name == app));
+        its.filter_map(Effect::app_since).min()
+    }
+
+    /// The apps that have something long to do, in the order in which they get to it, each with what it does first.
+    pub(crate) fn at_work(&self) -> Vec<(u64, &str)> {
+        let mut all: Vec<(u64, &str)> = Vec::new();
+        for (id, e) in &self.effects {
+            if let EffectKind::App { name, .. } = &e.kind {
+                if all.iter().all(|(_, n)| n != name) {
+                    all.push((*id, name));
+                }
+            }
+        }
+        all
+    }
+
+    /// Apps that worked on the same thing so many times.
+    pub(crate) fn interrupted(&self) -> Vec<String> {
+        let its = self.effects.values().filter(|e| e.went_down >= WENT_DOWN_MOST);
+        its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
+    }
+
+    /// Those that this app waits for before it can begin, because no more can work on something long at once.
+    pub fn before(&self, app: &str) -> Vec<&str> {
+        let mut all: Vec<&str> = self.at_work().into_iter().map(|(_, name)| name).collect();
+        if !all.iter().skip(JOBS_AT_ONCE).any(|n| *n == app) {
+            return Vec::new();
+        }
+        all.truncate(JOBS_AT_ONCE);
+        all
+    }
+
+    /// As much of this as an app can read, and of the apps only that one.
+    pub(crate) fn frozen(&self, app: &str) -> State {
+        let views = self.views.get_key_value(app).map(|(name, v)| (name.clone(), v.clone()));
+        State { files: self.files.clone(), turns: self.turns.clone(), views: views.into_iter().collect(), now: self.now, ..State::default() }
+    }
+
     /// Whether a turn is still waiting for something it started.
     pub fn busy(&self, id: u64) -> bool {
         self.effects.values().any(|e| match &e.kind {
             EffectKind::Model { turn } => *turn == id,
+            EffectKind::App { .. } => e.turn == Some(id),
             _ => (e.by == Actor::Agent { turn: id } || e.turn == Some(id)) && e.state != EffectState::Unknown,
         })
     }
@@ -1940,6 +2032,7 @@ fn wanted(effect: &EffectKind, of: &[String]) -> String {
         EffectKind::Web(w) => clip(&w.describe()),
         EffectKind::Power { reboot } => if *reboot { "restart" } else { "shut down" }.to_string(),
         EffectKind::Update { .. } => "update the system".to_string(),
+        EffectKind::App { name, .. } => format!("go on in {name}"),
     }
 }
 
@@ -2017,6 +2110,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
                 EffectKind::Web(_) => wanted(effect, of),
                 EffectKind::Power { .. } => "power".to_string(),
                 EffectKind::Update { .. } => "update".to_string(),
+                EffectKind::App { .. } => wanted(effect, of),
             };
             format!("effect {id} requested: {kind}")
         }
@@ -2038,6 +2132,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::EraseStarted { path } => format!("erasing {path} from history"),
         Body::FileGiven { path } => format!("the system won't bring {path} again"),
         Body::Erased { path } => format!("erased {path} from history"),
+        Body::EffectLeft { .. } => "went on without it".to_string(),
         Body::EffectResolved { id, again } => {
             format!("effect {id} {}", if *again { "repeated" } else { "dropped" })
         }
@@ -2173,6 +2268,9 @@ pub const FILES_LISTED: usize = 200;
 /// Live data for views, as of a moment.
 pub struct Live<'a>(pub &'a State, pub u64);
 impl fos_app::Host for Live<'_> {
+    fn spaces(&self) -> &Spaces {
+        &self.0.spaces
+    }
     fn now(&self) -> u64 {
         self.1
     }

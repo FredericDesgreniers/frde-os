@@ -48,7 +48,7 @@ pub enum Touch {
     Def,
 }
 fn indexes(p: Place, f: &mut dyn FnMut(Loc, Touch)) {
-    p.path.iter().for_each(|x| if let Pj::Index(l) = x.0 { f(l, Touch::Use) });
+    p.path.iter().for_each(|x| if let Pj::CheckedIndex(l) = x.0 { f(l, Touch::Use) });
 }
 fn used(v: &Val, f: &mut dyn FnMut(Loc, Touch)) {
     if let Val::Copy(p) | Val::Move(p) = v {
@@ -58,11 +58,11 @@ fn used(v: &Val, f: &mut dyn FnMut(Loc, Touch)) {
 }
 /// For each local that a step uses, needs only to drop, or gives a value.
 pub fn touches(s: &Step, f: &mut dyn FnMut(Loc, Touch)) {
-    uses(s, &mut |v| used(v, f));
+    each_value_used(s, &mut |v| used(v, f));
     match s {
-        Step::Set(_, Rv::Ref(_, q) | Rv::Raw(_, q) | Rv::Len(q) | Rv::Discr(q)) => used(&Val::Copy(*q), f),
-        Step::Bound(_, p) => used(&Val::Copy(*p), f),
-        Step::Hold(l, p) => {
+        Step::Set(_, Rv::Ref(_, q) | Rv::Raw(_, q) | Rv::Len(q) | Rv::VariantIndex(q)) => used(&Val::Copy(*q), f),
+        Step::CheckIndex { list: p, .. } => used(&Val::Copy(*p), f),
+        Step::KeepFixed { place: p, while_used: l } => {
             f(*l, Touch::Use);
             used(&Val::Copy(*p), f)
         }
@@ -179,7 +179,7 @@ impl Loans<'_, '_, '_> {
                 gone[w] = if is { gone[w] | m } else { gone[w] & !m };
             }
         };
-        uses(s, &mut |v| if let Val::Move(p) = v { if p.path.is_empty() { put(p.local, true) } });
+        each_value_used(s, &mut |v| if let Val::Move(p) = v { if p.path.is_empty() { put(p.local, true) } });
         match s {
             Step::Set(p, _) | Step::Call(p, ..) => put(p.local, false),
             Step::Dead(l) => put(*l, true),
@@ -346,7 +346,7 @@ impl Loans<'_, '_, '_> {
                     }
                 }
                 End::Return => {
-                    if l.place.path.iter().all(|x| x.0 != Pj::Deref) && !b.stay.contains(&l.place.local) {
+                    if l.place.path.iter().all(|x| x.0 != Pj::Deref) && !b.outlive_the_const.contains(&l.place.local) {
                         return self.say(l, Does::End, l.span);
                     }
                 }
@@ -367,7 +367,7 @@ impl Loans<'_, '_, '_> {
                 f(Place { local: list.local, path: &list.path[..i] }, Reach::Shallow, Does::Read);
             }
         }
-        uses(s, &mut |v| match v {
+        each_value_used(s, &mut |v| match v {
             Val::Copy(p) => f(*p, Reach::Deep, Does::Read),
             Val::Move(p) => f(*p, Reach::Deep, Does::Move),
             _ => {}
@@ -379,7 +379,7 @@ impl Loans<'_, '_, '_> {
                         f(*q, Reach::Deep, Does::Borrow(*m && !self.c.waits(*p, *m)));
                     }
                     Rv::Raw(m, q) => f(*q, Reach::Deep, Does::Borrow(*m)),
-                    Rv::Discr(q) => f(*q, Reach::Shallow, Does::Read),
+                    Rv::VariantIndex(q) => f(*q, Reach::Shallow, Does::Read),
                     Rv::Len(q) => count(*q, f),
                     _ => {}
                 }
@@ -388,10 +388,10 @@ impl Loans<'_, '_, '_> {
             Step::Call(p, ..) => f(*p, Reach::Shallow, Does::Assign),
             Step::Drop(p) => f(*p, Reach::Drop, Does::Drop),
             // What is still in the box goes with it.
-            Step::Free(p) => f(*p, Reach::Drop, Does::End),
+            Step::FreeEmptiedBox(p) => f(*p, Reach::Drop, Does::End),
             Step::Dead(l) => f(Place::of(*l), Reach::Shallow, Does::End),
-            Step::Bound(_, p) => count(*p, f),
-            Step::Hold(..) => {}
+            Step::CheckIndex { list: p, .. } => count(*p, f),
+            Step::KeepFixed { .. } => {}
         }
     }
     fn clash(&self, l: &Loan, waits: bool, p: Place, reach: Reach, does: Does) -> bool {
@@ -422,23 +422,23 @@ impl Loans<'_, '_, '_> {
                 }
             };
             match (*a, *b) {
-                (Pj::Index(_) | Pj::Nth(..) | Pj::Last(..) | Pj::Cut(..), _) => match a.meets(*b, length(ty(i))) {
-                    Meets::Never => return false,
+                (Pj::CheckedIndex(_) | Pj::Nth { .. } | Pj::NthLastOfSlice { .. } | Pj::Rest { .. }, _) => match a.overlap_in_one_list(*b, array_len(ty(i))) {
+                    Overlap::Never => return false,
                     // From here on they aren't counted in the same way.
-                    Meets::Maybe if matches!(a, Pj::Cut(..)) || matches!(b, Pj::Cut(..)) => return true,
-                    Meets::Always | Meets::Maybe => {}
+                    Overlap::Maybe if matches!(a, Pj::Rest { .. }) || matches!(b, Pj::Rest { .. }) => return true,
+                    Overlap::Same | Overlap::Maybe => {}
                 },
                 (a, b) if a == b => {}
                 (Pj::Field(_), Pj::Field(_)) => {
-                    let t = if let Some((Pj::Variant(_), _)) = i.checked_sub(1).map(|i| lent.path[i]) { return false } else { ty(i) };
+                    let t = if let Some((Pj::AsVariant(_), _)) = i.checked_sub(1).map(|i| lent.path[i]) { return false } else { ty(i) };
                     if !matches!(*t, Kind::Adt(a, _) if self.c.look.names.adt(a).union) {
                         return false;
                     }
                     return true;
                 }
-                (Pj::Variant(_), Pj::Variant(_)) => return false,
+                (Pj::AsVariant(_), Pj::AsVariant(_)) => return false,
                 // Of the same place these can only be the same, so nobody knows what this is.
-                (Pj::Deref | Pj::Field(_) | Pj::Variant(_), _) => return true,
+                (Pj::Deref | Pj::Field(_) | Pj::AsVariant(_), _) => return true,
             }
         }
         reach != Reach::Known || !matches!(*ty(lent.path.len()), Kind::Slice(_))
