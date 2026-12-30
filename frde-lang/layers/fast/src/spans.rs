@@ -154,93 +154,140 @@ struct Go<'a> {
     /// What each value is where we are now, and what it was before a test said more, to go back to.
     now: Vec<Span>,
     was: Vec<(V, Span)>,
-    /// What comes along on each way out of each block, or nothing if it's never taken.
-    ways: Vec<Vec<Option<Vec<Span>>>>,
+    /// Every way out of every block: whether it's ever taken, and where what comes along on it starts in `along`.
+    ways: Vec<(bool, u32)>,
+    along: Vec<Span>,
+    /// Where the ways of each block start.
+    first: Vec<u32>,
+}
+/// A block on the way to the one where we are.
+struct Step {
+    b: B,
+    /// Whether anything in it is different from the round before.
+    news: bool,
+    /// How much was in `was` before its tests, or `NONE` if they weren't looked at in this round.
+    back: u32,
 }
 /// Between which numbers each value is, where it's made.
 pub fn spans(f: &Func, over: &Over, k: &dyn Facts, see: &mut dyn FnMut(See)) -> Vec<Span> {
     let n = f.blocks.len();
-    let mut g = Go { f, over, k, now: vec![Span::NONE; f.all.len()], was: vec![], ways: f.blocks.iter().map(|b| vec![None; b.end.targets().count()]).collect() };
-    for (v, i) in f.all.iter().enumerate() {
-        g.now[v] = match i.op {
-            Op::Int(n) if !i.t.is_float() => Span::one(n, i.t),
-            _ if i.op.floats() => Span::all(i.t),
-            _ => Span::NONE,
-        };
+    let (mut ways, mut first, mut many) = (vec![], Vec::with_capacity(n), 0);
+    for b in &f.blocks {
+        first.push(ways.len() as u32);
+        for t in b.end.targets() {
+            ways.push((false, many));
+            many += t.args.len() as u32;
+        }
     }
-    let mut below: Vec<Vec<B>> = vec![vec![]; n];
-    for b in over.order.iter().skip(1).rev() {
-        below[over.parent[*b as usize] as usize].push(*b);
+    let now = f.all.iter().map(|i| match i.op {
+        Op::Int(n) if !i.t.is_float() => Span::one(n, i.t),
+        _ if i.op.floats() => Span::all(i.t),
+        _ => Span::NONE,
+    });
+    let mut g = Go { f, over, k, now: now.collect(), was: vec![], ways, along: vec![Span::NONE; many as usize], first };
+    // Those right below each: the last one, and for each the one before it.
+    let (mut below, mut beside) = (vec![NONE; n], vec![NONE; n]);
+    for b in over.order.iter().skip(1) {
+        beside[*b as usize] = std::mem::replace(&mut below[over.parent[*b as usize] as usize], *b);
     }
-    let mut params: Vec<Vec<Span>> = f.blocks.iter().map(|b| vec![Span::NONE; b.params.len()]).collect();
+    for p in &f.blocks[0].params {
+        g.now[*p as usize] = Span::NONE;
+    }
     for (i, p) in f.blocks[0].params.iter().enumerate() {
-        params[0][i] = k.param(i, f.t(*p)).meet(k.of(f.all[*p as usize].of, f.t(*p)), f.t(*p));
+        g.now[*p as usize] = k.param(i, f.t(*p)).meet(k.of(f.all[*p as usize].of, f.t(*p)), f.t(*p));
     }
-    let mut out = g.now.clone();
+    // Whether each was gone through the last time that we came by. If nothing came in that's new and all above it is
+    // what it was, then so is all in it, and only its tests are looked at, once something below it needs them.
+    let mut done = vec![false; n];
+    let (mut todo, mut path, mut new): (Vec<B>, Vec<Step>, Vec<Span>) = Default::default();
     // Up until nothing changes, then twice down again, and the last one is for whoever wants to see it.
     let (mut round, mut down) = (0, 0);
     loop {
         let last = !over.around || down == 2;
         let mut more = false;
-        // A block, or how far to go back when all below it is done.
-        let mut todo: Vec<(B, Option<usize>)> = vec![(0, None)];
-        while let Some((b, back)) = todo.pop() {
-            if let Some(to) = back {
-                while g.was.len() > to {
-                    let (v, s) = g.was.pop().unwrap();
-                    g.now[v as usize] = s;
+        // A block, or `NONE` to go back when all below it is done.
+        todo.push(0);
+        while let Some(b) = todo.pop() {
+            if b == NONE {
+                let s = path.pop().unwrap();
+                if s.back != NONE {
+                    g.back(s.back as usize);
                 }
                 continue;
             }
             let x = &f.blocks[b as usize];
-            let mut here = b == 0;
+            let mut news = !done[b as usize] || path.last().is_some_and(|s: &Step| s.news);
             if b != 0 {
                 // What comes in on all ways.
-                let mut new: Vec<Span> = vec![Span::NONE; x.params.len()];
-                let mut before = NONE;
+                new.clear();
+                new.resize(x.params.len(), Span::NONE);
+                let (mut here, mut before) = (false, NONE);
                 for q in over.before[b as usize].iter().filter(|q| std::mem::replace(&mut before, **q) != **q) {
-                    for (t, w) in f.blocks[*q as usize].end.targets().zip(&g.ways[*q as usize]) {
-                        if let (true, Some(w)) = (t.b == b, w) {
+                    let from = g.first[*q as usize] as usize;
+                    for (t, w) in f.blocks[*q as usize].end.targets().zip(&g.ways[from..]) {
+                        if t.b == b && w.0 {
                             here = true;
-                            new.iter_mut().zip(w).for_each(|(n, w)| *n = n.join(*w));
+                            new.iter_mut().zip(&g.along[w.1 as usize..]).for_each(|(n, w)| *n = n.join(*w));
                         }
                     }
                 }
-                for (i, p) in x.params.iter().enumerate() {
-                    let old = params[b as usize][i];
+                for (n, p) in new.iter_mut().zip(&x.params) {
+                    let old = g.now[*p as usize];
                     let t = f.t(*p);
                     if down == 0 {
-                        new[i] = new[i].join(old);
+                        *n = n.join(old);
                         if round > 2 {
-                            new[i] = if round > 40 && new[i] != old { Span::all(t) } else { new[i].grow(old, t) };
+                            *n = if round > 40 && *n != old { Span::all(t) } else { n.grow(old, t) };
                         }
                     }
-                    more |= new[i] != old;
+                    if *n != old {
+                        g.now[*p as usize] = *n;
+                        (more, news) = (true, true);
+                    }
                 }
-                params[b as usize] = new;
+                done[b as usize] = here;
+                if !here {
+                    continue;
+                }
             }
-            if !here {
-                continue;
+            done[b as usize] = true;
+            path.push(Step { b, news, back: NONE });
+            todo.push(NONE);
+            if news || last {
+                let from = path.iter().rposition(|s| s.back != NONE).map_or(0, |i| i + 1);
+                for s in &mut path[from..] {
+                    s.back = g.was.len() as u32;
+                    if let [q] = over.before[s.b as usize][..] {
+                        g.came(q, s.b);
+                    }
+                    if s.b != b {
+                        for i in &f.blocks[s.b as usize].all {
+                            if matches!(f.op(*i), Op::Bound(..) | Op::Check(..)) {
+                                g.step(*i, None);
+                            }
+                        }
+                    }
+                }
+                for i in &x.all {
+                    if news || matches!(f.op(*i), Op::Bound(..) | Op::Check(..) | Op::Over(..) | Op::Call(_) | Op::Note(..)) {
+                        g.now[*i as usize] = g.step(*i, if last { Some(&mut *see) } else { None });
+                    }
+                }
+                if last {
+                    g.tell(b, see);
+                }
+                if news {
+                    more |= g.leave(b);
+                }
             }
-            for (p, s) in x.params.iter().zip(&params[b as usize]) {
-                g.now[*p as usize] = *s;
-                out[*p as usize] = *s;
+            let mut c = below[b as usize];
+            while c != NONE {
+                todo.push(c);
+                c = beside[c as usize];
             }
-            let back = g.was.len();
-            todo.push((b, Some(back)));
-            if let [q] = over.before[b as usize][..] {
-                g.came(q, b);
-            }
-            for i in &x.all {
-                let s = g.step(*i, if last { Some(&mut *see) } else { None });
-                g.now[*i as usize] = s;
-                out[*i as usize] = s;
-            }
-            more |= g.leave(b, if last { Some(&mut *see) } else { None });
-            todo.extend(below[b as usize].iter().map(|b| (*b, None)));
         }
         if last {
-            return out;
+            return g.now;
         }
         round += 1;
         if down > 0 || !more {
@@ -252,6 +299,13 @@ type Seen<'a> = Option<&'a mut dyn FnMut(See)>;
 impl Go<'_> {
     fn at(&self, v: V) -> Span {
         self.now[v as usize]
+    }
+    /// Forgets what was learned after this.
+    fn back(&mut self, to: usize) {
+        while self.was.len() > to {
+            let (v, s) = self.was.pop().unwrap();
+            self.now[v as usize] = s;
+        }
     }
     /// From here on it's also between these.
     fn learn(&mut self, v: V, s: Span, deep: u32) {
@@ -370,57 +424,55 @@ impl Go<'_> {
             _ => {}
         }
     }
-    /// Says on every way out what comes along. Whether that's news.
-    fn leave(&mut self, b: B, see: Seen) -> bool {
-        let f = self.f;
-        let end = &f.blocks[b as usize].end;
-        let mut open = vec![true; self.ways[b as usize].len()];
-        match end {
+    /// What there is to see at the end of a block.
+    fn tell(&self, b: B, see: &mut dyn FnMut(See)) {
+        match &self.f.blocks[b as usize].end {
             End::If(c, ..) => {
-                let s = self.at(*c);
-                (open[0], open[1]) = (!s.is_none() && s.u.1 != 0, !s.is_none() && s.u.0 == 0);
-                if let (Some(see), Some(n)) = (see, s.just()) {
-                    if f.as_int(*c).is_none() {
-                        see(See::Always(b, *c, n != 0));
-                    }
+                if let (Some(n), None) = (self.at(*c).just(), self.f.as_int(*c)) {
+                    see(See::Always(b, *c, n != 0));
                 }
             }
-            End::Switch(c, l, _) => {
-                let (s, t) = (self.at(*c), f.t(*c));
-                let can = |n: i64| !s.meet(Span::one(n, t), t).is_none();
-                l.iter().zip(&mut open).for_each(|(x, o)| *o = can(x.0));
-                *open.last_mut().unwrap() = !s.is_none() && !s.just().is_some_and(|n| l.iter().any(|x| sign(x.0, t) == n));
-            }
-            End::Return(l) => {
-                if let Some(see) = see {
-                    see(See::Return(l.iter().map(|v| self.at(*v)).collect()));
-                }
-            }
+            End::Return(l) => see(See::Return(l.iter().map(|v| self.at(*v)).collect())),
             _ => {}
         }
+    }
+    /// Says on every way out what comes along. Whether that's news.
+    fn leave(&mut self, b: B) -> bool {
+        let f = self.f;
+        let end = &f.blocks[b as usize].end;
+        // Nothing changes that until all ways are done.
+        let s = match end {
+            End::If(c, ..) | End::Switch(c, ..) => self.at(*c),
+            _ => Span::NONE,
+        };
         let mut more = false;
         for (k, t) in end.targets().enumerate() {
-            let mut new = None;
-            if open[k] {
-                // What a choice says is known on the way too.
-                let back = self.was.len();
-                match end {
-                    End::If(c, x, y) if x.b != y.b => self.tested(*c, k == 0, 4),
-                    End::Switch(c, l, _) if k < l.len() => self.learn(*c, Span::one(l[k].0, f.t(*c)), 2),
-                    _ => {}
-                }
-                let args: Vec<Span> = t.args.iter().map(|v| self.at(*v)).collect();
-                while self.was.len() > back {
-                    let (v, s) = self.was.pop().unwrap();
-                    self.now[v as usize] = s;
-                }
-                new = Some(args);
+            let open = match end {
+                End::If(..) => !s.is_none() && if k == 0 { s.u.1 != 0 } else { s.u.0 == 0 },
+                End::Switch(c, l, _) => match l.get(k) {
+                    Some(x) => !s.meet(Span::one(x.0, f.t(*c)), f.t(*c)).is_none(),
+                    None => !s.is_none() && !s.just().is_some_and(|n| l.iter().any(|x| sign(x.0, f.t(*c)) == n)),
+                },
+                _ => true,
+            };
+            let way = &mut self.ways[self.first[b as usize] as usize + k];
+            let from = way.1 as usize;
+            more |= std::mem::replace(&mut way.0, open) != open;
+            if !open || t.args.is_empty() {
+                continue;
             }
-            let old = &mut self.ways[b as usize][k];
-            if *old != new {
-                *old = new;
-                more = true;
+            // What a choice says is known on the way too.
+            let back = self.was.len();
+            match end {
+                End::If(c, x, y) if x.b != y.b => self.tested(*c, k == 0, 4),
+                End::Switch(c, l, _) if k < l.len() => self.learn(*c, Span::one(l[k].0, f.t(*c)), 2),
+                _ => {}
             }
+            for (i, v) in t.args.iter().enumerate() {
+                let s = self.at(*v);
+                more |= std::mem::replace(&mut self.along[from + i], s) != s;
+            }
+            self.back(back);
         }
         // Only what goes back to a block that was done matters for another round.
         more && self.over.around
@@ -428,12 +480,15 @@ impl Go<'_> {
     fn step(&mut self, i: V, see: Seen) -> Span {
         let f = self.f;
         let t = f.t(i);
+        let seen = see.is_some();
         let mut tell = |s: See| if let Some(see) = see { see(s) };
         match f.op(i) {
             Op::Load(..) => self.k.of(f.all[i as usize].of, t),
             Op::Call(c) => {
                 let c = &f.calls[c as usize];
-                tell(See::Call(c, c.args.iter().map(|v| self.at(*v)).collect()));
+                if seen {
+                    tell(See::Call(c, c.args.iter().map(|v| self.at(*v)).collect()));
+                }
                 if t == T::No { Span::NONE } else { self.k.ret(c, false, t).meet(self.k.of(f.all[i as usize].of, t), t) }
             }
             Op::Second(c) => {
@@ -473,7 +528,7 @@ impl Go<'_> {
             }
             _ if t == T::No => Span::NONE,
             _ if t.is_float() => Span::all(t),
-            op => self.made(op, t),
+            op => self.made(i, op, t),
         }
     }
     /// A number that grows a little stays one that grows slowly, and one that gets smaller does too.
@@ -490,14 +545,21 @@ impl Go<'_> {
         };
         if slow { r.meet(Span::SLOWLY, t) } else { r }
     }
-    fn made(&self, op: Op, t: T) -> Span {
+    fn made(&self, i: V, op: Op, t: T) -> Span {
         let f = self.f;
         let whole = |v: V| !f.t(v).is_float();
         // Something that was never made leads to nothing.
-        let mut none = false;
-        if !matches!(op, Op::Atomic(..) | Op::Special(..)) {
-            crate::each_use(&mut op.clone(), &mut [], &mut [], &mut |v| none |= whole(*v) && self.at(*v).is_none() && f.t(*v) != T::No);
-        }
+        let never = |v: V| self.at(v).is_none() && whole(v) && f.t(v) != T::No;
+        let none = match op {
+            Op::Atomic(..) | Op::Special(..) => false,
+            Op::Bin(_, x, y) | Op::Cmp(_, x, y) => never(x) || never(y),
+            Op::Conv(_, x) | Op::Un(_, x) => never(x),
+            _ => {
+                let mut none = false;
+                f.uses(i, &mut |v| none |= never(v));
+                none
+            }
+        };
         if none {
             return Span::NONE;
         }
