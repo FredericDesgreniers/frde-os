@@ -56,9 +56,9 @@ all_fast() {
 
 # The first half. The program says what has to be kept of it in each step.
 half() {
-  d=$o/$2; mkdir -p $d; step $1 again > $d/again.rs
+  d=$o/$2; mkdir -p $d; step $1 $prog > $d/$prog.rs
   { echo "some words"; [ $1 -lt 10 ] || echo "and more"; } > $d/words.txt
-  was=$(cat $o/kept/*.front 2> /dev/null | cksum); both again $d FRDE_WORDS=$(($1 < 11 ? 1 : 11))
+  was=$(cat $o/kept/*.front 2> /dev/null | cksum); both $prog $d FRDE_WORDS=$(($1 < 11 ? 1 : 11))
   if [ $3 = wrong ]; then
     # Which number a closure has in a mistake is luck.
     for f in full again; do sed '/ ms  /d; s/closure#[0-9]*/closure/g' $d/$f.txt > $d/$f.said; done
@@ -69,22 +69,28 @@ half() {
   [ $got = half ] && [ "$was" != "$(cat $o/kept/*.front | cksum)" ] && got=much
   [ $got = $3 ] || { echo "keep: $d should be $3, but it's $got"; exit 1; }
 }
-all_half() {
-  o=target/run/keep/half; mkdir -p $o/may
-  # Which libraries it may name counts too.
-  (cd $o/may; echo 'pub fn x() -> u32 { 5 }' > lib.rs; echo 'fn b() -> u32 { lib::x() } fn main() { println!("{}", b()) }' > prog.rs
-    FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs -o out && ! FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs::std -o out 2> /dev/null) || { echo "keep: a library is named that it may not name"; exit 1; }
-  half 0 0 anew; half 0 same half
-  sed -n 's,^//= \([0-9]* [a-z]*\) .*,\1,p' tests/again.rs > $o/steps
+all_steps() {
+  prog=$1; o=target/run/keep/$prog; mkdir -p $o; half 0 0 anew; half 0 same half
+  sed -n 's,^//= \([0-9]* [a-z]*\) .*,\1,p' tests/$prog.rs > $o/steps
   while read -r last how; do half $last $last $how; done < $o/steps
+}
+all_half() {
+  all_steps again
   # Damaged in who wrote it, in the list, in a function, or without its end.
-  last=$(grep -v wrong $o/steps | tail -1 | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
+  last=$(tail -1 $o/steps | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
   damage 5; half $last who anew; damage 400; half $last list anew
   damage $(seq $((size / 2)) $((size / 100)) $((size - 1))); half $last damaged half
   head -c $((size * 9 / 10)) $o/right > $kept; half $last short half
 }
+# Which libraries it may name counts too.
+libraries() {
+  o=target/run/keep/may; mkdir -p $o; cd $o
+  echo 'pub fn x() -> u32 { 5 }' > lib.rs; echo 'fn b() -> u32 { lib::x() } fn main() { println!("{}", b()) }' > prog.rs
+  FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs -o out && ! FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs::std -o out 2> /dev/null && return
+  echo "keep: a library is named that it may not name"; exit 1
+}
 
 # None of these needs another one.
-itself & a=$!; (all_fast) & b=$!; (all_half) & c=$!
-bad=0; for p in $a $b $c; do wait $p || bad=1; done
+all=; for part in itself all_fast all_half "all_steps found" libraries; do ($part) & all="$all $!"; done
+bad=0; for p in $all; do wait $p || bad=1; done
 [ $bad = 0 ] && echo "the same with what was kept"

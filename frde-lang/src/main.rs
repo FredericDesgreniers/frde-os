@@ -69,20 +69,31 @@ impl Clock {
 
 /// Everything in the program.
 fn look(clock: &mut Clock) {
-    each(&(0..defs::adts()).collect::<Vec<_>>(), |a| fits::check_adt(*a));
-    each(&(0..defs::funcs()).collect::<Vec<_>>(), |f| fits::check_sig(*f));
-    each(&(0..defs::impls()).collect::<Vec<_>>(), |i| fits::check_impl(*i));
-    each(&(0..defs::traits()).collect::<Vec<_>>(), |t| fits::check_trait(*t));
+    declarations(([0; 4], 0), (defs::early(), defs::early_impls()));
     each(&defs::all_inherent(), |(h, n)| fits::check_inherent(*h, *n));
-    each(&(0..defs::konsts()).collect::<Vec<_>>(), |c| fits::check_static(*c));
-    if !failed() {
-        each(&tables::declared(), tables::check);
-    }
     clock.lap("declarations");
     let n = check(&|_| true);
     each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
     stop_if_failed();
     clock.lap(&format!("check and build {n} functions"));
+}
+/// What was declared between these: how many functions, constants, types, traits and impls there were.
+fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
+    let all = |k: usize| (from.0[k]..to.0[k]).collect::<Vec<_>>();
+    let impls: Vec<u32> = (from.1..to.1).collect();
+    // An impl can be in the way of others for the same trait.
+    let mut traits = all(3);
+    traits.extend(impls.iter().filter_map(|i| Some(defs::impl_trait(*i)?.0)).filter(|t| *t < from.0[3]));
+    traits.sort_unstable();
+    traits.dedup();
+    each(&all(2), |a| fits::check_adt(*a));
+    each(&all(0), |f| fits::check_sig(*f));
+    each(&impls, |i| fits::check_impl(*i));
+    each(&traits, |t| fits::check_trait(*t));
+    each(&all(1), |c| fits::check_static(*c));
+    if !failed() {
+        each(&tables::declared(from.0[2]..to.0[2], from.1..to.1), tables::check);
+    }
 }
 /// The bodies of those that `needs` wants, with all that is declared in them.
 fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
@@ -94,6 +105,7 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
         (f, k) = (defs::funcs(), defs::konsts());
         bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w).map(|c| std::sync::Mutex::new(Some(c))))).filter_map(|(w, c)| Some((w, c?))));
     }
+    declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());
     each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
     stop_if_failed();

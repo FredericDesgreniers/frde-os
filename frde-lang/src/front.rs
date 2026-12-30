@@ -2,9 +2,12 @@
 //! before any of them was made fast. If only the bodies of some functions changed since then, only those are looked at again.
 //!
 //! What is outside of bodies has to be the same to the last byte, also in the libraries, and so has everything that a body can
-//! change for others: one that ran while compiling, that returns something that only its body names, or in which a macro
-//! declares an impl. Otherwise nothing counts. Then all that a body can ask is as it was, so what was right is still right,
-//! and the same comes out. Functions that ask in which line they are count as changed when that is another one.
+//! change for others: one that ran while compiling, or that returns something that only its body names. Otherwise nothing
+//! counts. Then all that a body can ask is as it was, so what was right is still right, and the same comes out. Functions that
+//! ask in which line they are count as changed when that is another one.
+//!
+//! What macros declare in bodies is only known once those are checked. So if anyone could find any of that without its name, such
+//! as an impl, nothing is kept of the whole program.
 //!
 //! Numbers of functions and types are the same as long as nothing outside of bodies changed, which is looked at too. What
 //! macros declare in bodies, and closures, are told by whose they are. Places are told by their piece of the source.
@@ -65,16 +68,12 @@ fn outside(p: &Pieces, sums: &[u128]) -> u128 {
     early().into_iter().for_each(|n| out.n(n as u64));
     sum(&out.0)
 }
-/// The files that only came with the bodies: those that something includes, by their names, and what `derive` wrote.
-fn later() -> (Vec<&'static util::File>, Vec<&'static util::File>) {
+/// The files that only came with the bodies, because something includes them, by their names.
+fn included() -> Vec<&'static util::File> {
     let read = noted::READ.lock().unwrap();
-    let mut all: Vec<_> = files().into_iter().filter(|f| !is_source(f)).collect();
+    let mut all: Vec<_> = files().into_iter().filter(|f| !is_source(f) && read.get(&f.path).is_some_and(|r| r.1)).collect();
     all.sort_by_key(|f| (&f.path, f.text));
-    all.into_iter().partition(|f| read.get(&f.path).is_some_and(|r| r.1))
-}
-/// What tells what `derive` wrote from other such.
-fn text_of(f: &util::File) -> u128 {
-    sum(f.text.as_bytes())
+    all
 }
 /// The function or constant in which this one was declared, if that was in a body.
 fn outermost(mut w: Whole, lates: &[noted::Late]) -> Option<Whole> {
@@ -86,9 +85,17 @@ fn outermost(mut w: Whole, lates: &[noted::Late]) -> Option<Whole> {
         w = lates.iter().find(|l| (l.from[k as usize]..l.to[k as usize]).contains(&n))?.by?.0;
     }
 }
-/// In which bodies macros declare something that everyone finds. `None` if one of them can't be told.
-fn known(lates: &[noted::Late]) -> Option<Vec<Whole>> {
-    lates.iter().filter(|l| l.known).map(|l| outermost(l.by?.0, lates)).collect::<Option<_>>().map(in_order)
+/// Whether all that macros declared in bodies until now can only be found by its name, and so only in the same body: no impls and
+/// traits, no types that a function hides, and nothing with attributes that could mean more than how it's compiled.
+fn only_named() -> bool {
+    let plain = |attrs: crate::ast::Attrs| attrs.iter().all(|a| ["inline", "cold", "doc", "allow", "expect", "must_use", "repr"].contains(&a.name.str()));
+    let [fns, consts, adts, traits] = early();
+    let to = counts();
+    impls() == early_impls()
+        && to[3] == traits
+        && (fns..to[0]).all(|f| plain(func(f).ast.attrs) && !func(f).foreign && sig(f).opaque.is_empty())
+        && (consts..to[1]).all(|c| plain(konst(c).attrs) && !konst(c).foreign)
+        && (adts..to[2]).all(|a| plain(adt(a).attrs))
 }
 fn whole(out: &mut Out, w: Whole) {
     match w {
@@ -140,9 +147,7 @@ impl Front {
     /// Once all that has to be is checked: everything that is known of the others. If it can't be read, nothing was kept.
     pub fn load(&mut self) -> bool {
         let Some(old) = &self.old else { return false };
-        // What declares an impl now didn't do so before: with that, others can come out different.
-        let new = known(&noted::lates()).is_none_or(|l| l.iter().any(|w| old.changed.contains(w)));
-        match Loaded::new(old).filter(|_| !new) {
+        match Some(old).filter(|_| only_named()).and_then(Loaded::new) {
             Some(l) => LOADED.set(l).is_ok(),
             None => {
                 self.old = None;
@@ -155,7 +160,9 @@ impl Front {
         if LOADED.get().is_some_and(|l| l.anew.load(std::sync::atomic::Ordering::Relaxed) < MANY) {
             return;
         }
-        let Some(bytes) = Saver::new(self.old.as_ref()).and_then(|s| s.save(self.who, all)) else { return };
+        // What only needed an impl to be right leaves no trace of that in its steps, so nobody could tell later that it's gone. No
+        // test shows this without luck: whoever looks for one and isn't checked again is checked at the same time as who declares it.
+        let Some(bytes) = Some(self.old.as_ref()).filter(|_| only_named()).and_then(Saver::new).and_then(|s| s.save(self.who, all)) else { return };
         self.file.write(bytes);
     }
 }
@@ -215,8 +222,8 @@ impl Old {
             }
         }
         // More rests on these than what was kept says.
-        let (ran, hides, known) = (many(from, read_whole)?, many(from, read_whole)?, many(from, read_whole)?);
-        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).chain(&known).any(|w| changed.contains(w)) {
+        let (ran, hides) = (many(from, read_whole)?, many(from, read_whole)?);
+        if changed.iter().any(|w| matches!(w, Whole::Const(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
             return None;
         }
         let always = many(from, read_whole)?.into_iter().chain(hides).collect();
@@ -233,7 +240,7 @@ struct Loaded {
     by: Map<Gid, u32>,
     types: Vec<Option<Ty>>,
     saids: Vec<Option<Of>>,
-    pieces: Vec<Option<Span>>,
+    pieces: Vec<Span>,
     /// Where each function or value is, how long it is, and a sum of it.
     lines: Vec<(usize, usize, u128)>,
     changed: Set<Whole>,
@@ -258,7 +265,7 @@ pub fn value(i: Inst) -> Option<Value> {
     let Inst::Const(c, []) = i else { return None };
     let l = LOADED.get()?;
     let mut from = l.find(global(Global::Static(c)))?;
-    Some(Value { heard: l.heard(&mut from)?, blob: l.blob(&mut from)? })
+    Some(Value { heard: l.heard(&mut from)?, blob: l.blob(&mut from)?? })
 }
 impl ir::Named for Loaded {
     fn thing(&self, n: u64) -> Option<Gid> {
@@ -268,7 +275,7 @@ impl ir::Named for Loaded {
         *self.saids.get(n as usize)?
     }
     fn place(&self, n: u64) -> Option<Span> {
-        *self.pieces.get(n as usize)?
+        self.pieces.get(n as usize).copied()
     }
 }
 /// What was declared in bodies, by what it's called in the file. Each has the first of its numbers.
@@ -315,13 +322,10 @@ impl Loaded {
             });
         }
         let gone = |w: Whole| outermost(w, &lates).is_none_or(|w| old.changed.contains(&w));
-        let mut pieces: Vec<Option<Span>> = old.pieces.all.iter().map(|p| Some(Span(p.at))).collect();
-        // What `derive` wrote in a body that changed can be gone.
-        let now: Map<u128, Span> = later().1.into_iter().map(|f| (text_of(f), Span(f.start))).collect();
-        pieces.extend(many(from, long)?.into_iter().map(|n| now.get(&n).copied()));
+        let pieces: Vec<Span> = old.pieces.all.iter().map(|p| Span(p.at)).collect();
         let closures = many(from, |from| {
             let (by, nth, near, off) = (numbers.whole(from)?, u(from)?, *pieces.get(from.n()? as usize)?, u(from)?);
-            Some(by.filter(|w| !gone(*w)).zip(near).map(|(w, near)| noted::closure_of(w, nth, Span(near.0 + off))))
+            Some(by.filter(|w| !gone(*w)).map(|w| noted::closure_of(w, nth, Span(near.0 + off))))
         })?;
         let n = from.many()?;
         let mut types: Vec<Option<Ty>> = Vec::with_capacity(n);
@@ -416,14 +420,7 @@ impl Loaded {
                 6 => t(from)?.map(Inst::Clone).map(Global::Code),
                 7 => Some(Global::Foreign(name(from)?)),
                 8 => numbers.read(from, N::Const)?.map(Global::Static),
-                9 => match it.blob(from) {
-                    Some(b) => {
-                        it.things.push(Some(global(Global::Data(keep(b)))));
-                        continue;
-                    }
-                    // Something in it is gone, or it's broken, and nobody can tell where the next one begins.
-                    None => return None,
-                },
+                9 => it.blob(from)?.map(|b| Global::Data(keep(b))),
                 _ => return None,
             };
             it.things.push(g.map(global));
@@ -442,12 +439,14 @@ impl Loaded {
         let b = self.bytes.get(at..at.checked_add(n)?)?;
         (n > 0 && sum(b) == was).then_some(In(b))
     }
-    fn blob(&self, from: &mut In) -> Option<Blob> {
+    /// Something that it leads to can be gone, and then so is this.
+    fn blob(&self, from: &mut In) -> Option<Option<Blob>> {
         let (align, n) = (u(from)?, from.many()?);
         let (bytes, rest) = from.0.split_at(n);
         from.0 = rest;
-        let links = many(from, |from| Some((u(from)?, (*self.things.get(from.n()? as usize)?)?, from.i()?)))?;
-        Some(Blob { bytes: bytes.to_vec(), links, align })
+        let links = many(from, |from| Some((u(from)?, *self.things.get(from.n()? as usize)?, from.i()?)))?;
+        let links: Option<Vec<_>> = links.into_iter().map(|(at, to, by)| Some((at, to?, by))).collect();
+        Some(links.map(|links| Blob { bytes: bytes.to_vec(), links, align }))
     }
     fn heard(&self, from: &mut In) -> Option<Heard> {
         let mut h = Heard::default();
@@ -471,8 +470,6 @@ impl Loaded {
 
 struct Saver {
     pieces: Pieces,
-    /// How many of the last files are what `derive` wrote.
-    made: usize,
     lates: Vec<noted::Late>,
     placed: Vec<Placed>,
     ran: Vec<Whole>,
@@ -502,8 +499,7 @@ impl Saver {
     fn new(old: Option<&Old>) -> Option<Saver> {
         let lates = noted::lates();
         let own = sources();
-        let (included, made) = later();
-        let pieces = Pieces::with(own, &[&included[..], &made].concat());
+        let pieces = Pieces::with(own, &included());
         let mut placed: Vec<Placed> = vec![];
         let mut ran: Set<Whole> = Set::default();
         if let Some(o) = old {
@@ -512,10 +508,6 @@ impl Saver {
         }
         for (w, at) in noted::PLACED.lock().unwrap().iter() {
             let (p, _) = pieces.place(*at)?;
-            // What `derive` wrote in a body is always in the same line of its own.
-            if made.iter().any(|f| f.text.as_ptr() == pieces.all[p].text.as_ptr()) {
-                continue;
-            }
             let (_, line, column) = Span(pieces.all[p].at).place();
             placed.push((outermost((*w)?, &lates)?, p as u32, line, column));
         }
@@ -525,9 +517,8 @@ impl Saver {
         placed.sort_unstable_by_key(|p| (p.1, p.2, p.3, key(p.0)));
         placed.dedup();
         let ran = in_order(ran.into_iter().collect());
-        let made = pieces.files.len() - own.files.len() - included.iter().map(|f| (&f.path, f.text)).collect::<Set<_>>().len();
         Some(Saver {
-            pieces, made, lates, placed, ran, names: vec![], called: Map::default(), types: Out::default(), ty: Map::default(), closures: vec![], closure: Map::default(), things: vec![u32::MAX; globals() as usize],
+            pieces, lates, placed, ran, names: vec![], called: Map::default(), types: Out::default(), ty: Map::default(), closures: vec![], closure: Map::default(), things: vec![u32::MAX; globals() as usize],
         })
     }
     fn number(&self, out: &mut Out, k: N, n: u32) -> Option<()> {
@@ -878,9 +869,6 @@ impl Saver {
         let hides: Vec<u32> = (0..early()[0]).filter(|f| !sig(*f).opaque.is_empty()).collect();
         out.n(hides.len() as u64);
         hides.into_iter().for_each(|f| whole(&mut out, Whole::Fn(f)));
-        let known = known(&self.lates)?;
-        out.n(known.len() as u64);
-        known.into_iter().for_each(|w| whole(&mut out, w));
         let always = in_order(self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?);
         out.n(always.len() as u64);
         always.into_iter().for_each(|w| whole(&mut out, w));
@@ -893,8 +881,6 @@ impl Saver {
             out.n(nth as u64);
             (0..4).for_each(|k| out.n((l.to[k] - l.from[k]) as u64))
         }
-        out.n(self.made as u64);
-        self.pieces.files[self.pieces.files.len() - self.made..].iter().for_each(|f| out.0.extend(text_of(f.0).to_le_bytes()));
         out.n(self.closures.len() as u64);
         for c in &self.closures {
             let it = closure(*c);

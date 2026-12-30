@@ -73,8 +73,6 @@ pub struct Late {
     pub by: Option<(Whole, u32)>,
     pub from: [u32; 4],
     pub to: [u32; 4],
-    /// Whether everyone can find something of it without its name: an impl or a trait.
-    pub known: bool,
     module: u32,
 }
 static LATES: Mutex<Vec<Late>> = Mutex::new(vec![]);
@@ -86,10 +84,9 @@ pub fn late(make: impl FnOnce() -> u32) -> u32 {
     if let Some(l) = all.iter().find(|l| by.is_some() && l.by == by) {
         return l.module;
     }
-    let (from, impls) = (defs::counts(), defs::impls());
+    let from = defs::counts();
     let module = make();
-    let to = defs::counts();
-    all.push(Late { by, from, to, known: to[3] > from[3] || defs::impls() > impls, module });
+    all.push(Late { by, from, to: defs::counts(), module });
     module
 }
 pub fn lates() -> Vec<Late> {

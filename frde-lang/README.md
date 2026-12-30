@@ -34,8 +34,9 @@ target/frde run file.frde           # also: test, check, and build -o program
 
 What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
 `~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
-checked. Anything else that changes, such as a new function, an import or a comment between functions, has all of it checked again, but still makes only
-those functions fast that came out different. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes
+checked. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
+import, a comment between functions, or the inside of a function that runs while compiling, returns an `impl Trait` or declares something. The same goes for
+every change to a program in which a macro declares an impl inside a function. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes
 everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
 
 `FRDE_TIMES=1` shows where the time goes. Without any words, `frde` tells what else it takes.
