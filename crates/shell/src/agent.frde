@@ -992,10 +992,10 @@ impl Agent {
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let closed = !self.open;
         let lit = |in_bubble: bool| -> Vec<Glow> {
-            let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::Round) && l.much > 0);
+            let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::RoundButton) && l.much > 0);
             let ours = ours.filter(|l| in_bubble == (closed && l.on == On::Agent && b.contains(l.rect.x, l.rect.y)));
             // Its light goes along with the button.
-            ours.map(|l| if l.on == On::Round { Glow { rect: round, ..*l } } else { *l }).collect()
+            ours.map(|l| if l.on == On::RoundButton { Glow { rect: round, ..*l } } else { *l }).collect()
         };
         // It's drawn where the finger has it, while its place stays where it was.
         let lower = |r: Rect| Rect { y: r.y + sunk, ..r };

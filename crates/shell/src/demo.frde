@@ -1,6 +1,3 @@
-//! What someone should know when the machine runs in a web page of ours: where
-//! their words go, what answers them, and whose data it shows. The page around
-//! it shows nothing of its own, so all of that is said here.
 use crate::{agent::Offer, pages::{button, card, face, text, tile}};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{Passkey, Permission, State};
@@ -9,41 +6,31 @@ use fos_json::{json, Value};
 
 const OPENROUTER: &str = "https://openrouter.ai";
 const SOURCE: &str = "https://github.com/FredericDesgreniers/frde-os";
+const FIT_NEXT_TO_EACH_OTHER: usize = 3;
 
-/// A longer file about whose website this is shows like any other.
-const LONGEST: usize = 4 << 10;
+const LONGEST_FILE_WITH_BUTTONS: usize = 4 << 10;
 
 pub struct Demo {
-    /// The model, who made it, and its name at OpenRouter.
     pub model: String,
     pub maker: String,
     pub id: String,
-    /// The services it can read from, as many of them ask: a text and a link.
     pub credits: Vec<(String, String)>,
-    /// The file about whose website this is, as it came: its name, and what it says.
     pub about: (&'static str, &'static str),
 }
 
-/// Something that only the web page around the machine can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outside {
-    /// Open this address in a new tab.
     Open(String),
-    /// Connect a Google account. The page warns what that means first.
     Connect,
-    /// Erase the disk, if the person is sure.
     StartOver,
-    /// Put the disk behind the person's passkey. The page asks for that, and says what it means.
     Lock,
-    /// Show what waits for the person's approval, and what they approve with, in JSON.
     Approvals(String),
 }
 
-/// What the page's sheet needs. `about` is the question that someone wants to answer, or nothing for all of them.
-pub(crate) fn approvals(state: &State, now: u64, about: &str) -> Outside {
+pub(crate) fn approvals(state: &State, now: u64, one_or_all_if_empty: &str) -> Outside {
     let one = |p: &Passkey| json!({"id": p.id, "name": p.name, "site": p.site});
     let all = json!({
-        "about": about,
+        "about": one_or_all_if_empty,
         "passkeys": state.permits.passkeys.iter().map(one).collect::<Vec<_>>(),
         "waiting": state.permits.open(now).map(Permission::whole).collect::<Vec<_>>(),
     });
@@ -51,7 +38,6 @@ pub(crate) fn approvals(state: &State, now: u64, about: &str) -> Outside {
 }
 
 impl Outside {
-    /// What a button below means.
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
@@ -65,14 +51,12 @@ fn link(label: &str, url: &str) -> Node {
     button(label, json!({"open": url}))
 }
 
-/// What a line that is only a link says, and where it leads.
-fn address(line: &str) -> Option<(&str, &str)> {
+fn label_and_url(line: &str) -> Option<(&str, &str)> {
     line.strip_prefix('[')?.strip_suffix(')')?.split_once("](")
 }
 
 impl Demo {
-    /// The first thing that someone new reads.
-    pub(crate) fn hello(&self) -> String {
+    pub(crate) fn first_words_to_someone_new(&self) -> String {
         let Demo { model, maker, .. } = self;
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")
     }
@@ -81,26 +65,23 @@ impl Demo {
         vec![Offer::Start, Offer::Link("openrouter.ai", OPENROUTER), Offer::About]
     }
 
-    /// The file about whose website this is, if this is its name. Anyone can change it, also the
-    /// model, so the buttons are the links that came with it, as long as it still has them.
     pub(crate) fn file(&self, path: &str, state: &State) -> Option<Node> {
-        let (name, came) = self.about;
-        let now = &state.files.get(path).filter(|f| path == name && f.content.len() <= LONGEST)?.content;
-        let links = || came.lines().filter(|c| address(c).is_some());
-        let words: Vec<&str> = now.lines().filter(|l| !links().any(|c| c == *l)).collect();
-        let buttons = links().filter(|c| now.lines().any(|l| l == *c)).filter_map(address).map(|(label, url)| link(label, url)).collect();
+        let (name, as_it_came) = self.about;
+        let now = &state.files.get(path).filter(|f| path == name && f.content.len() <= LONGEST_FILE_WITH_BUTTONS)?.content;
+        let links_that_came_with_it = || as_it_came.lines().filter(|line| label_and_url(line).is_some());
+        let words: Vec<&str> = now.lines().filter(|l| !links_that_came_with_it().any(|c| c == *l)).collect();
+        let still_there = |link: &&str| now.lines().any(|l| l == *link);
+        let buttons = links_that_came_with_it().filter(still_there).filter_map(label_and_url).map(|(label, url)| link(label, url)).collect();
         Some(card("", vec![Node::Markdown { text: words.join("\n"), mark: String::new() }, Node::Row { children: buttons }]))
     }
 
-    /// What leads there from Home, as long as there is that file.
     pub(crate) fn tile(&self, state: &State) -> Option<Node> {
-        let (name, came) = self.about;
-        let whose = came.lines().next()?.trim_start_matches(['#', ' ']);
+        let (name, as_it_came) = self.about;
+        let whose = as_it_came.lines().next()?.trim_start_matches(['#', ' ']);
         state.files.contains_key(name).then(|| tile(face("user", 3, 48), name, whose, json!({"show": name})))
     }
 
-    /// For Home, where people find it later.
-    pub(crate) fn section(&self) -> [Node; 2] {
+    pub(crate) fn section_of_home(&self) -> [Node; 2] {
         let note = format!("What you ask goes to {}, through OpenRouter. Don't type secrets.", self.model);
         let buttons = vec![button("About this demo", json!({"about": true}))];
         [Node::Heading { text: "This is a demo".into() }, card("", vec![text(note, Tone::Muted), Node::Row { children: buttons }])]
@@ -125,10 +106,9 @@ impl Demo {
                 row(vec![link("Source code", SOURCE), button("Lock it", json!({"lock": true})), button("Start over", json!({"start_over": true}))]),
             ]),
             card("What it can reach", {
-                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),
+                let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its label_and_url. Messages aren't delivered."),
                     say("Before the model answers, your browser also asks Cloudflare, which carries this website, to check that you're not a bot.")];
-                // More than this don't fit next to each other.
-                all.extend(credits.chunks(3).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
+                all.extend(credits.chunks(FIT_NEXT_TO_EACH_OTHER).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
                 all
             }),
             button("Go to Home", json!({"home": true})),

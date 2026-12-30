@@ -1,4 +1,3 @@
-//! The system's own pages, made of the same components as generated ones.
 use crate::{demo::Demo, Page};
 use alloc::{
     boxed::Box,
@@ -32,15 +31,13 @@ pub fn boxed(f: Frame) -> Node {
 fn icon(name: &str, size: i32, color: &str) -> Node {
     Node::Icon(Icon { name: name.into(), size, color: color.into(), ..Default::default() })
 }
-/// As wide as there is room for.
-fn wide() -> Place {
+fn as_wide_as_there_is_room() -> Place {
     Place { width: Some(Size::Share(1)), ..Default::default() }
 }
 fn line() -> Node {
-    boxed(Frame { fill: Fill(vec!["edge".into()]), place: Place { height: Some(Size::Px(1)), ..wide() }, ..Default::default() })
+    boxed(Frame { fill: Fill(vec!["edge".into()]), place: Place { height: Some(Size::Px(1)), ..as_wide_as_there_is_room() }, ..Default::default() })
 }
 
-/// A small picture for a screen, a file or an idea.
 pub fn face(name: &str, color: usize, size: i32) -> Node {
     let (from, to) = FACES[color % FACES.len()];
     let place = Place { width: Some(Size::Px(size)), height: Some(Size::Px(size)), ..Default::default() };
@@ -49,8 +46,7 @@ pub fn face(name: &str, color: usize, size: i32) -> Node {
     boxed(Frame { flow: Flow::Layers, fill: Fill(vec![from.into(), to.into()]), radius: size / 4, place, children: vec![Node::Icon(sign)], ..Default::default() })
 }
 
-/// What a word in the name of a screen looks like.
-const SIGNS: &[(&str, &str)] = &[
+const ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH: &[(&str, &str)] = &[
     ("budget money spend expense saving finance", "wallet"),
     ("trip travel holiday flight", "plane"),
     ("read book library", "book-open"),
@@ -78,16 +74,14 @@ const SIGNS: &[(&str, &str)] = &[
     ("setting option", "settings"),
 ];
 
-/// The icon of a screen: what its name is about.
-fn sign(name: &str, app: bool) -> &'static str {
+fn icon_by_its_name(name: &str, app: bool) -> &'static str {
     let name = name.to_lowercase();
     let about = |words: &str| words.split(' ').any(|w| name.split(|c: char| !c.is_alphanumeric()).any(|n| n.starts_with(w)));
-    let known = SIGNS.iter().find(|(words, _)| about(words)).map(|(_, icon)| *icon);
+    let known = ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH.iter().find(|(words, _)| about(words)).map(|(_, icon)| *icon);
     known.unwrap_or(if app { "sparkles" } else { "layout-dashboard" })
 }
 
-/// The same for a name on every start.
-fn color_of(name: &str) -> usize {
+fn same_color_on_every_start(name: &str) -> usize {
     name.bytes().fold(7, |n: usize, b| (n * 31 + b as usize) % 9973)
 }
 
@@ -95,45 +89,39 @@ fn panel(flow: Flow, pad: i32, children: Vec<Node>) -> Frame {
     Frame { flow, gap: Gap::same(12), pad: Pad([pad; 4]), children, ..fos_ui::card(false) }
 }
 
-/// A title and what it is about, below each other.
 fn named(title: &str, about: &str) -> Node {
     let mut words = vec![strong(title)];
     if !about.is_empty() {
         words.push(Node::Text(Box::new(Text { text: about.into(), size: 13, tone: Tone::Muted, ..Default::default() })));
     }
-    boxed(Frame { gap: Gap::same(2), place: wide(), children: words, ..Default::default() })
+    boxed(Frame { gap: Gap::same(2), place: as_wide_as_there_is_room(), children: words, ..Default::default() })
 }
 
-/// A screen, as a large face with its name.
 fn app(face: Node, name: &str, action: Value) -> Node {
     boxed(Frame { action, ..panel(Flow::Column, 16, vec![face, named(name, "")]) })
 }
 
-/// Something with a face to press, that opens what it's called.
 pub fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
     boxed(Frame { action, align: Some(Align::Center), ..panel(Flow::Row, 16, vec![face, named(title, about)]) })
 }
 
-/// As many beside each other as fit, and as wide as if there were enough to fill a line.
 fn grid(columns: i32, children: Vec<Node>) -> Node {
-    boxed(Frame { flow: Flow::Grid, columns: Some(Tracks::Same(columns, Size::Share(1))), gap: Gap::same(16), children, ..Default::default() })
+    boxed(Frame { flow: Flow::Grid, columns: Some(Tracks::Same(columns, Size::Share(1))), gap: Gap::same(BETWEEN_TILES), children, ..Default::default() })
 }
-/// The least width of a screen on Home. What says more is twice as wide, so their edges line up.
-const APP: i32 = 150;
+const LEAST_WIDTH_OF_A_SCREEN: i32 = 150;
+const BETWEEN_TILES: i32 = 16;
 
-/// Timers on Home. Of more, those that go off first.
-const TIMERS_LISTED: usize = 40;
+const TIMERS_LISTED_THE_SOONEST_FIRST: usize = 40;
 
-/// The timers as they count down.
 fn timers(live: &Live, columns: i32) -> Node {
     let one = |t: fos_ui::TimerRow| {
         let left = Text { text: clock(t.secs_left), size: 28, lines: 1, ..Default::default() };
-        let label = Text { text: t.label, lines: 1, place: wide(), ..Default::default() };
+        let label = Text { text: t.label, lines: 1, place: as_wide_as_there_is_room(), ..Default::default() };
         boxed(Frame { align: Some(Align::Center), ..panel(Flow::Row, 16, vec![icon("timer", 20, "muted"), Node::Text(Box::new(label)), Node::Text(Box::new(left))]) })
     };
     let mut all = live.timers();
-    let more = all.len().saturating_sub(TIMERS_LISTED);
-    all.truncate(TIMERS_LISTED);
+    let more = all.len().saturating_sub(TIMERS_LISTED_THE_SOONEST_FIRST);
+    all.truncate(TIMERS_LISTED_THE_SOONEST_FIRST);
     let mut shown: Vec<Node> = all.into_iter().map(one).collect();
     if more > 0 {
         shown.push(small(format!("And {more} that go off later. Ask for one by its name."), Tone::Muted));
@@ -141,32 +129,29 @@ fn timers(live: &Live, columns: i32) -> Node {
     grid(columns, shown)
 }
 
-/// Rows go almost to the edge of their card, so that what lights up has air around its words.
-const ROW_EDGE: i32 = 8;
+const FROM_WHAT_LIGHTS_UP_TO_THE_EDGE_OF_ITS_CARD: i32 = 8;
+const AIR_OF_THE_ARROW_ITSELF: i32 = 5;
 
-/// So that words in them begin where those in other cards do.
-fn row_pad(roomy: bool) -> i32 {
+fn pad_in_line_with_other_cards(roomy: bool) -> i32 {
     if roomy { 12 } else { 8 }
 }
 
-/// Rows with a line between them, in one card.
-fn rows(all: Vec<Node>, roomy: bool) -> Node {
+fn card_of_rows(all: Vec<Node>, roomy: bool) -> Node {
     let mut children = vec![];
     for row in all {
         if !children.is_empty() {
-            children.push(boxed(Frame { pad: Pad([0, row_pad(roomy), 0, row_pad(roomy)]), children: vec![line()], ..Default::default() }));
+            children.push(boxed(Frame { pad: Pad([0, pad_in_line_with_other_cards(roomy), 0, pad_in_line_with_other_cards(roomy)]), children: vec![line()], ..Default::default() }));
         }
         children.push(row);
     }
-    boxed(Frame { pad: Pad([4, ROW_EDGE, 4, ROW_EDGE]), children, ..fos_ui::card(roomy) })
+    boxed(Frame { pad: Pad([4, FROM_WHAT_LIGHTS_UP_TO_THE_EDGE_OF_ITS_CARD, 4, FROM_WHAT_LIGHTS_UP_TO_THE_EDGE_OF_ITS_CARD]), children, ..fos_ui::card(roomy) })
 }
 
 fn heading(text: &str) -> Node {
     Node::Heading { text: text.into() }
 }
 
-/// What a new machine suggests to make: a title, what it is, how to ask for it, and its icon.
-const IDEAS: [(&str, &str, &str, &str, usize); 3] = [
+const IDEAS_FOR_A_NEW_MACHINE: [(&str, &str, &str, &str, usize); 3] = [
     ("Grocery list", "Tick things off as you shop.", "Make a grocery list I can tick off, with milk, eggs and bread", "shopping-cart", 5),
     ("Habits", "Small things to do every day.", "Make a habit tracker I can tick off, with reading and a walk", "circle-check", 2),
     ("Your day", "A plan, and a timer to focus.", "Plan my day", "calendar", 0),
@@ -176,14 +161,13 @@ fn files(live: &Live, roomy: bool) -> Vec<Node> {
     let all = Data::files(live);
     let row = |FileRow { path, bytes }: FileRow| {
         let mut name = Text { text: path.clone(), lines: 1, ..Default::default() };
-        name.place = wide();
+        name.place = as_wide_as_there_is_room();
         let both = vec![Node::Text(Box::new(name)), small(amount(bytes), Tone::Muted)];
-        let both = boxed(Frame { flow: Flow::Row, gap: Gap::same(12), align: Some(Align::Baseline), pad: Pad([0, 0, 0, 6]), place: wide(), children: both, ..Default::default() });
+        let both = boxed(Frame { flow: Flow::Row, gap: Gap::same(12), align: Some(Align::Baseline), pad: Pad([0, 0, 0, 6]), place: as_wide_as_there_is_room(), children: both, ..Default::default() });
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap::same(6),
-            // The arrow has air of its own.
-            pad: Pad([11, row_pad(roomy) - 5, 11, row_pad(roomy)]),
+            pad: Pad([11, pad_in_line_with_other_cards(roomy) - AIR_OF_THE_ARROW_ITSELF, 11, pad_in_line_with_other_cards(roomy)]),
             radius: 10,
             align: Some(Align::Center),
             action: json!({"show": path}),
@@ -194,10 +178,9 @@ fn files(live: &Live, roomy: bool) -> Vec<Node> {
     if all.is_empty() {
         return vec![text("No files yet. What you or the agent write is listed here.", Tone::Muted)];
     }
-    vec![rows(all.into_iter().map(row).collect(), roomy)]
+    vec![card_of_rows(all.into_iter().map(row).collect(), roomy)]
 }
 
-/// Two columns that read as one line: what to type or press, and what it does.
 fn keys(all: &[(&str, &str)], roomy: bool) -> Node {
     let row = |(what, does): &(&str, &str)| {
         let key = Text { text: (*what).into(), size: 13, lines: 1, ..Default::default() };
@@ -206,28 +189,26 @@ fn keys(all: &[(&str, &str)], roomy: bool) -> Node {
             flow: Flow::Grid,
             columns: Some(if roomy { Tracks::Each(vec![Size::Px(230), Size::Share(1)]) } else { Tracks::AsManyAsFit { least: 230 } }),
             gap: Gap { between_rows: 6, between_columns: 16 },
-            pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]),
+            pad: Pad([10, pad_in_line_with_other_cards(roomy), 10, pad_in_line_with_other_cards(roomy)]),
             align: Some(Align::Center),
             children: vec![key, text(*does, Tone::Normal)],
             ..Default::default()
         })
     };
-    rows(all.iter().map(row).collect(), roomy)
+    card_of_rows(all.iter().map(row).collect(), roomy)
 }
 
-/// What someone who is stuck can ask for.
-const ASKS: [(&str, &str); 3] = [("Plan my day", "calendar"), ("Set a timer for 10 minutes", "timer"), ("Undo what you just did", "undo-2")];
+const ASKS_FOR_SOMEONE_STUCK: [(&str, &str); 3] = [("Plan my day", "calendar"), ("Set a timer for 10 minutes", "timer"), ("Undo what you just did", "undo-2")];
 
 fn asks(light: bool, roomy: bool) -> Node {
     let other = if light { ("Use the dark theme", "moon") } else { ("Use the light theme", "sun") };
     let row = |(ask, sign): (&str, &str)| {
         let mut words = Text { text: ask.into(), ..Default::default() };
-        words.place = wide();
+        words.place = as_wide_as_there_is_room();
         boxed(Frame {
             flow: Flow::Row,
             gap: Gap::same(12),
-            // The arrow has air of its own.
-            pad: Pad([11, row_pad(roomy) - 5, 11, row_pad(roomy)]),
+            pad: Pad([11, pad_in_line_with_other_cards(roomy) - AIR_OF_THE_ARROW_ITSELF, 11, pad_in_line_with_other_cards(roomy)]),
             radius: 10,
             align: Some(Align::Center),
             action: json!({"suggest": ask}),
@@ -235,7 +216,7 @@ fn asks(light: bool, roomy: bool) -> Node {
             ..Default::default()
         })
     };
-    rows(ASKS.into_iter().chain([other]).map(row).collect(), roomy)
+    card_of_rows(ASKS_FOR_SOMEONE_STUCK.into_iter().chain([other]).map(row).collect(), roomy)
 }
 
 fn help(light: bool, roomy: bool) -> Vec<Node> {
@@ -244,13 +225,13 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
         text("Ask for anything in your own words, such as one of these.", Tone::Muted),
         asks(light, roomy),
         heading("Getting around"),
-        rows([
+        card_of_rows([
             ("Home", "All your screens. Go back there with the arrow at the top left."),
             ("The conversation", "Press the button at the right of the field at the bottom."),
             ("Light and dark", "Press the sun or the moon at the top left."),
             ("Undo", "Press it next to what the agent said, or in the conversation."),
             ("History", "See how everything was at any moment, and bring it back."),
-        ].map(|(title, about)| boxed(Frame { pad: Pad([10, row_pad(roomy), 10, row_pad(roomy)]), children: vec![named(title, about)], ..Default::default() })).into(), roomy),
+        ].map(|(title, about)| boxed(Frame { pad: Pad([10, pad_in_line_with_other_cards(roomy), 10, pad_in_line_with_other_cards(roomy)]), children: vec![named(title, about)], ..Default::default() })).into(), roomy),
         heading("Keyboard"),
         keys(&[
             ("Ctrl+K", "Talk to the agent. Again shows the conversation"),
@@ -289,7 +270,6 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
     ]
 }
 
-/// What there is to say about a newer version of the system.
 fn update(s: &State) -> Option<Node> {
     if s.updating {
         let about = "The system restarts once the newest version is there and tested. That can take from a few seconds to several minutes. Everything stays.";
@@ -307,11 +287,10 @@ fn update(s: &State) -> Option<Node> {
     Some(card("An update is ready", inside))
 }
 
-/// A question that waits for the person. Only the page around this can ask for a passkey, so without one they go elsewhere.
-fn question(p: &Permission, approves: bool) -> Node {
+fn question(p: &Permission, the_page_around_can_ask_for_a_passkey: bool) -> Node {
     let mut inside = vec![text(p.text.clone(), Tone::Normal), text(format!("Asked by {}.", p.asker), Tone::Muted)];
     let refuse = button("Refuse", json!({"do": "permission.end", "id": p.id}));
-    let both = if approves {
+    let both = if the_page_around_can_ask_for_a_passkey {
         vec![button("Answer", json!({"approvals": p.id})), refuse]
     } else {
         inside.push(text("To approve it, open this machine in a browser on your phone or computer.", Tone::Muted));
@@ -321,8 +300,7 @@ fn question(p: &Permission, approves: bool) -> Node {
     card("This waits for you", inside)
 }
 
-/// `width` is how much room there is, and `approves` whether the page around this can ask for a passkey.
-pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bool, width: i32) -> Node {
+pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, the_page_around_can_ask_for_a_passkey: bool, width: i32) -> Node {
     let s = live.0;
     let mut children = Vec::new();
     match page {
@@ -351,7 +329,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
         }
         Page::Home | Page::View(_) => {
             let new = s.views.is_empty();
-            let tiles = ((width + 16) / (2 * APP + 32)).max(1);
+            let tiles_in_a_row = ((width + BETWEEN_TILES) / (2 * LEAST_WIDTH_OF_A_SCREEN + 2 * BETWEEN_TILES)).max(1);
             children.push(heading(if new { "What should we make first?" } else { "Home" }));
             for (id, e) in &s.effects {
                 if e.state != EffectState::Unknown {
@@ -377,7 +355,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
                     ],
                 ));
             }
-            children.extend(s.permits.open(live.1).map(|p| question(p, approves)));
+            children.extend(s.permits.open(live.1).map(|p| question(p, the_page_around_can_ask_for_a_passkey)));
             children.extend(update(s));
             for (name, _) in s.views.iter().filter(|(_, v)| v.newer) {
                 children.push(card(
@@ -389,19 +367,20 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
                 ));
             }
             if !new {
-                let one = |(name, view): (&String, &alloc::rc::Rc<View>)| app(face(sign(name, view.is_app()), color_of(name), 56), name, json!({"do": "view.open", "name": name}));
-                children.push(grid(2 * tiles, s.views.iter().map(one).collect()));
+                let one = |(name, view): (&String, &alloc::rc::Rc<View>)| app(face(icon_by_its_name(name, view.is_app()), same_color_on_every_start(name), 56), name, json!({"do": "view.open", "name": name}));
+                let screens_in_a_row_so_that_edges_line_up = 2 * tiles_in_a_row;
+                children.push(grid(screens_in_a_row_so_that_edges_line_up, s.views.iter().map(one).collect()));
             }
             let mut first: Vec<Node> = demo.and_then(|d| d.tile(s)).into_iter().collect();
             if new || s.tour == Some(Tour::Ask) {
                 let idea = |(title, what, ask, icon, color): (&str, &str, &str, &str, usize)| tile(face(icon, color, 48), title, what, json!({"suggest": ask}));
-                first.extend(IDEAS.map(idea));
+                first.extend(IDEAS_FOR_A_NEW_MACHINE.map(idea));
             }
             if !first.is_empty() {
-                children.push(grid(tiles, first));
+                children.push(grid(tiles_in_a_row, first));
             }
             if !s.timers.is_empty() {
-                children.extend([heading("Timers"), timers(live, tiles)]);
+                children.extend([heading("Timers"), timers(live, tiles_in_a_row)]);
             }
             let count = match s.files.len() {
                 0 => "What you and the agent write".to_string(),
@@ -414,7 +393,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
                 tile(face("clock", 6, 40), "History", "Go back in time", json!({"do": "view.open", "name": HISTORY})),
                 tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
             ];
-            if approves {
+            if the_page_around_can_ask_for_a_passkey {
                 let about = match s.permits.passkeys.len() {
                     0 => "Set up Face ID or Touch ID".to_string(),
                     1 => "1 passkey".to_string(),
@@ -422,8 +401,8 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
                 };
                 all.push(tile(face("lock", 6, 40), "Approvals", &about, json!({"approvals": ""})));
             }
-            children.push(grid(tiles, all));
-            children.extend(demo.into_iter().flat_map(Demo::section));
+            children.push(grid(tiles_in_a_row, all));
+            children.extend(demo.into_iter().flat_map(Demo::section_of_home));
         }
     }
     Node::Column { children }
@@ -435,27 +414,25 @@ mod tests {
 
     #[test]
     fn every_sign_is_an_icon() {
-        for icon in SIGNS.iter().map(|s| s.1).chain(IDEAS.iter().map(|i| i.3)).chain(ASKS.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user", "lock"]) {
+        for icon in ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH.iter().map(|s| s.1).chain(IDEAS_FOR_A_NEW_MACHINE.iter().map(|i| i.3)).chain(ASKS_FOR_SOMEONE_STUCK.iter().map(|a| a.1)).chain(["sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user", "lock"]) {
             assert!(fos_ui::icon_names().any(|n| n == icon), "{icon}");
         }
     }
 
-    /// A picture on a colour it can't be read on turns black, unlike the others.
     #[test]
     fn every_face_has_a_white_sign() {
         use fos_ui::Theme;
         for (from, to) in FACES {
             let [from, to] = [from, to].map(|c| Theme::DARK.word_color(c).unwrap());
             let middle = (0..3).map(|i| ((((from >> (8 * i)) & 255) + ((to >> (8 * i)) & 255)) / 2) << (8 * i)).sum();
-            assert_eq!(Theme::DARK.readable(0xffffff, middle), 0xffffff, "{middle:06x}");
+            assert_eq!(Theme::DARK.readable(0xffffff, middle), 0xffffff, "a picture turns black on {middle:06x}, unlike the others");
         }
     }
 
-    /// The first letters of a word are enough, so that one word stands for several.
     #[test]
-    fn a_screen_looks_like_what_its_name_is_about() {
+    fn a_screen_looks_like_what_the_first_letters_of_a_word_in_its_name_are_about() {
         for (name, icon) in [("Kyoto trip", "plane"), ("Grocery list", "shopping-cart"), ("BUDGET 2027", "wallet"), ("Abc", "layout-dashboard")] {
-            assert_eq!(sign(name, false), icon, "{name}");
+            assert_eq!(icon_by_its_name(name, false), icon, "{name}");
         }
     }
 }

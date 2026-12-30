@@ -1,4 +1,3 @@
-//! The History page: any moment that is kept, as it was, and a way to bring it back.
 use crate::pages::{boxed, button, card, small, text};
 use alloc::{
     format,
@@ -12,20 +11,15 @@ use fos_ui::{Flow, Frame, Gap, Node, Pad, Shape, Size, Tone, Tracks};
 use fos_json::{json, Value};
 
 pub const SEARCH: &str = "history search";
-/// Buttons for files that were different then.
-const OFFERED: usize = 6;
+const MOST_FILES_OFFERED: usize = 6;
 const BAR: i32 = 44;
-/// Later than anything that happens, and a number that a browser can hold.
-const END: u64 = 1 << 53;
-/// How large the knob on the timeline is.
-const KNOB: i32 = 9;
+const LATER_THAN_ANYTHING_AND_EXACT_IN_A_BROWSER: u64 = 1 << 53;
+const RADIUS_OF_THE_KNOB: i32 = 9;
 
-/// What someone wants to see.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
     Now,
     At(Moment),
-    /// The next thing that happened, or the one before.
     Later,
     Earlier,
     Find(String),
@@ -34,28 +28,25 @@ pub enum Look {
 #[derive(Default)]
 pub struct History {
     want: Option<Look>,
-    /// The moment on the page. `None` is now.
-    past: Option<Then>,
+    in_the_past: Option<Then>,
     oldest: u64,
-    /// When that was.
-    since: u64,
-    /// How much has happened by now, as it was last drawn.
+    oldest_was_at: u64,
     pub now: u64,
-    /// Where the hand holds the knob, from the left of the line, and how wide that is. There are
-    /// fewer moments than pixels, or more, so only this follows the hand exactly. It goes on beyond
-    /// the ends, so that the knob waits there until the hand is back.
-    held: Option<(i32, i32)>,
+    held: Option<Hand>,
     found: Option<Vec<Hit>>,
-    /// What was looked for.
-    sought: String,
+    looked_for: String,
 }
 
 struct Then {
     state: State,
-    /// The view that was open.
-    view: Option<String>,
-    /// The screen as it was, with nothing to press.
-    screen: Option<Node>,
+    open_view: Option<String>,
+    screen_with_nothing_to_press: Option<Node>,
+}
+
+#[derive(Clone, Copy)]
+struct Hand {
+    on_the_line_or_beyond_its_ends: i32,
+    width_of_the_line: i32,
 }
 
 impl History {
@@ -63,33 +54,30 @@ impl History {
         self.want = Some(look);
     }
 
-    /// The view that is on the page as it was, which knows where its maps were.
     pub fn view(&self) -> Option<&fos_harness::View> {
-        let then = self.past.as_ref()?;
-        then.state.views.get(then.view.as_ref()?).map(|v| &**v)
+        let then = self.in_the_past.as_ref()?;
+        then.state.views.get(then.open_view.as_ref()?).map(|v| &**v)
     }
-    /// The state that the page is about, if it's in the past.
     pub fn state(&self) -> Option<&State> {
-        self.past.as_ref().map(|p| &p.state)
+        self.in_the_past.as_ref().map(|p| &p.state)
     }
 
-    /// Get what was asked for, as seen on a screen. True if the page has changed.
     pub fn recall(&mut self, all: &mut dyn Past, on: u64) -> bool {
         let Some(look) = self.want.clone() else { return false };
-        let (oldest, since) = all.oldest().unwrap_or((0, 0));
+        let (oldest, oldest_was_at) = all.oldest().unwrap_or((0, 0));
         let here = self.state().map_or(all.present().events, |s| s.events);
         let when = match look {
             Look::Now => {
                 if !all.waiting() {
-                    (self.want, self.oldest, self.since, self.past, self.found) = (None, oldest, since, None, None);
+                    (self.want, self.oldest, self.oldest_was_at, self.in_the_past, self.found) = (None, oldest, oldest_was_at, None, None);
                 }
                 return self.want.is_none();
             }
             Look::Find(text) => {
                 let found = (!text.trim().is_empty()).then(|| all.find(&text, None, 12).0);
-                self.sought = text;
+                self.looked_for = text;
                 if !all.waiting() {
-                    (self.want, self.oldest, self.since, self.found) = (None, oldest, since, found);
+                    (self.want, self.oldest, self.oldest_was_at, self.found) = (None, oldest, oldest_was_at, found);
                 }
                 return self.want.is_none();
             }
@@ -101,10 +89,10 @@ impl History {
         if all.waiting() {
             return false;
         }
-        (self.want, self.oldest, self.since) = (None, oldest, since);
-        self.past = state.map(|state| {
+        (self.want, self.oldest, self.oldest_was_at) = (None, oldest, oldest_was_at);
+        self.in_the_past = state.map(|state| {
             let view = state.open_on(state.place(on)).map(String::from);
-            Then { screen: view.as_ref().and_then(|v| screen(&state, v)), view, state }
+            Then { screen_with_nothing_to_press: view.as_ref().and_then(|v| the_open_view_then(&state, v)), open_view: view, state }
         });
         true
     }
@@ -116,7 +104,6 @@ impl History {
                 "earlier" => Look::Earlier,
                 "later" => Look::Later,
                 "find" => Look::Find(field(SEARCH)),
-                // `grab` has seen to it.
                 "line" => return true,
                 _ => Look::Now,
             },
@@ -126,62 +113,53 @@ impl History {
         true
     }
 
-    /// A hand comes down on the line, which is this wide. On the knob it takes hold of that, and
-    /// elsewhere the knob comes to it.
     pub fn grab(&mut self, x: i32, width: i32) {
-        let knob = self.knob(self.at(self.now), width);
-        if (x - knob).abs() <= KNOB + 1 {
-            self.held = Some((knob, width));
+        let middle = self.middle_of_the_knob(self.at(self.now), width);
+        if (x - middle).abs() <= RADIUS_OF_THE_KNOB + 1 {
+            self.held = Some(Hand { on_the_line_or_beyond_its_ends: middle, width_of_the_line: width });
         } else {
-            self.held = Some((x, width));
+            self.held = Some(Hand { on_the_line_or_beyond_its_ends: x, width_of_the_line: width });
             self.pull(0);
         }
     }
 
-    /// The hand that holds the knob moved by this many pixels.
     pub fn pull(&mut self, by: i32) {
-        let Some((x, width)) = &mut self.held else { return };
+        let Some(Hand { on_the_line_or_beyond_its_ends: x, width_of_the_line: width }) = &mut self.held else { return };
         *x = x.saturating_add(by);
-        let run = (*width - 2 * KNOB).max(1);
-        let along = x.saturating_sub(KNOB).clamp(0, run) as u128;
+        let run = (*width - 2 * RADIUS_OF_THE_KNOB).max(1);
+        let along = x.saturating_sub(RADIUS_OF_THE_KNOB).clamp(0, run) as u128;
         let whole = self.now.saturating_sub(self.oldest) as u128;
-        // The nearest one, so that both ends can be reached.
         let to = self.oldest + ((along * whole + run as u128 / 2) / run as u128) as u64;
-        // The end is now, also if more has happened since it was drawn.
-        let to = if to >= self.now { END } else { to };
+        let the_end_is_now_whatever_happened_since = to >= self.now;
+        let to = if the_end_is_now_whatever_happened_since { LATER_THAN_ANYTHING_AND_EXACT_IN_A_BROWSER } else { to };
         if self.want.is_some() || to.min(self.now) != self.at(self.now) {
             self.see(Look::At(Moment::Event(to)));
         }
     }
 
-    /// The hand lets go, and the knob goes to the moment that it chose.
     pub fn let_go(&mut self) {
         self.held = None;
     }
 
-    /// Where the middle of the knob is for this event.
-    fn knob(&self, at: u64, width: i32) -> i32 {
-        let run = (width - 2 * KNOB).max(1) as u128;
+    fn middle_of_the_knob(&self, at: u64, width: i32) -> i32 {
+        let run = (width - 2 * RADIUS_OF_THE_KNOB).max(1) as u128;
         let whole = self.now.saturating_sub(self.oldest).max(1) as u128;
         let along = at.saturating_sub(self.oldest) as u128;
-        KNOB + ((along * run + whole / 2) / whole).min(run) as i32
+        RADIUS_OF_THE_KNOB + ((along * run + whole / 2) / whole).min(run) as i32
     }
 
-    /// Where the timeline stands, for someone who can't see it.
     pub fn place(&self) -> String {
         format!("Timeline, {}", self.when())
     }
     pub fn when(&self) -> String {
-        self.past.as_ref().map_or("now".into(), |p| date(p.state.now))
+        self.in_the_past.as_ref().map_or("now".into(), |p| date(p.state.now))
     }
 
-    /// How far along the timeline this is, from 0 to 100.
-    pub fn part(&self) -> u8 {
+    pub fn percent_along_the_timeline(&self) -> u8 {
         let whole = self.now.saturating_sub(self.oldest).max(1);
         (self.at(self.now).saturating_sub(self.oldest).saturating_mul(100) / whole).min(100) as u8
     }
 
-    /// The knob is where the hand is, also while that moment is still being fetched.
     fn at(&self, now: u64) -> u64 {
         match self.want {
             Some(Look::At(Moment::Event(n))) => n.min(now),
@@ -189,12 +167,11 @@ impl History {
         }
     }
 
-    /// What someone who can't see it should hear when it changes: which moment this is, and what was found.
     pub fn news(&self) -> Vec<String> {
-        let moment = self.past.as_ref().map(|p| how_it_was(&p.state));
+        let moment = self.in_the_past.as_ref().map(|p| how_it_was(&p.state));
         let found = self.found.as_ref().map(|all| match all.len() {
-            0 => format!("Nothing found for {}", self.sought),
-            n => format!("{n} found for {}", self.sought),
+            0 => format!("Nothing found for {}", self.looked_for),
+            n => format!("{n} found for {}", self.looked_for),
         });
         moment.into_iter().chain(found).collect()
     }
@@ -202,26 +179,25 @@ impl History {
     pub fn page(&self, now: &State, width: i32) -> Node {
         let shown = self.state().unwrap_or(now);
         let mut children = vec![Node::Heading { text: "History".into() }];
-        let place = match &self.past {
+        let place = match &self.in_the_past {
             None => "Drag to go back in time.".to_string(),
             Some(p) => how_it_was(&p.state),
         };
         let look = fos_ui::card(fos_ui::roomy(width));
         let pad = look.pad.0[1];
         let width = width - 2 * pad;
-        let x = self.held.map_or_else(|| self.knob(self.at(self.now), width), |(x, _)| x.clamp(KNOB, (width - KNOB).max(KNOB)));
+        let x = self.held.map_or_else(|| self.middle_of_the_knob(self.at(self.now), width), |hand| hand.on_the_line_or_beyond_its_ends.clamp(RADIUS_OF_THE_KNOB, (width - RADIUS_OF_THE_KNOB).max(RADIUS_OF_THE_KNOB)));
         let bar = |x: i32, w: i32, color: &str| Shape { rect: Some([x, BAR / 2 - 2, w, 4]), color: color.into(), radius: 2, ..Default::default() };
         let knob = |r: i32, color: &str| Shape { circle: Some([x, BAR / 2, r]), color: color.into(), ..Default::default() };
         let line = Node::Canvas {
             width,
             height: BAR,
             background: "clear".into(),
-            shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), Shape { circle: Some([x, BAR / 2 + 1, KNOB + 1]), color: "black/10".into(), ..Default::default() }, knob(KNOB, "accent"), knob(KNOB - 2, "white")],
+            shapes: vec![bar(0, width, "control"), bar(0, x, "accent"), Shape { circle: Some([x, BAR / 2 + 1, RADIUS_OF_THE_KNOB + 1]), color: "black/10".into(), ..Default::default() }, knob(RADIUS_OF_THE_KNOB, "accent"), knob(RADIUS_OF_THE_KNOB - 2, "white")],
             wide: false, stretch: false,
             action: json!({"see": "line"}),
         };
-        // What its two ends are.
-        let mut start = small(if self.since == 0 { "The start".into() } else { date(self.since) }, Tone::Muted);
+        let mut start = small(if self.oldest_was_at == 0 { "The start".into() } else { date(self.oldest_was_at) }, Tone::Muted);
         if let Node::Text(t) = &mut start {
             t.place.width = Some(Size::Share(1));
         }
@@ -232,18 +208,18 @@ impl History {
         }
         let earlier = button("Earlier", json!({"see": "earlier"}));
         let ends = |children| boxed(Frame { flow: Flow::Row, align: Some(fos_ui::Align::Center), children, ..Default::default() });
-        // There is nothing later than now, so its one button fits between the ends.
-        let time = if self.past.is_none() {
+        let nothing_is_later = self.in_the_past.is_none();
+        let time = if nothing_is_later {
             vec![line, ends(vec![start, earlier, end])]
         } else {
             let steps = vec![earlier, button("Later", json!({"see": "later"})), button("Back to now", json!({"see": "now"}))];
             vec![line, ends(vec![start, end]), boxed(Frame { pad: Pad([6, 0, 0, 0]), children: vec![Node::Row { children: steps }], ..Default::default() })]
         };
-        children.push(boxed(Frame { gap: Gap { between_rows: 6, between_columns: 0 }, pad: Pad([8, pad, pad, pad]), children: time, ..look }));
-        // Below the line, because it can take more lines or fewer, and what a hand holds has to stay there.
-        children.push(text(place, if self.past.is_some() { Tone::Accent } else { Tone::Muted }));
+        let takes_more_lines_or_fewer = text(place, if self.in_the_past.is_some() { Tone::Accent } else { Tone::Muted });
+        let stays_under_a_hand = boxed(Frame { gap: Gap { between_rows: 6, between_columns: 0 }, pad: Pad([8, pad, pad, pad]), children: time, ..look });
+        children.extend([stays_under_a_hand, takes_more_lines_or_fewer]);
 
-        if let Some(p) = &self.past {
+        if let Some(p) = &self.in_the_past {
             children.extend(self.offers(&p.state, now));
         }
         let input = Node::Input { name: SEARCH.into(), label: String::new(), placeholder: "Search what happened".into(), value: String::new(), send: false, focus: false, lines: 1, place: Default::default(), rest: Default::default() };
@@ -258,27 +234,26 @@ impl History {
         if !search.is_empty() {
             children.push(card("", search));
         }
-        children.push(Node::Heading { text: if self.past.is_some() { "Just before this" } else { "What just happened" }.into() });
-        children.push(card("", happened(shown)));
+        children.push(Node::Heading { text: if self.in_the_past.is_some() { "Just before this" } else { "What just happened" }.into() });
+        children.push(card("", last_events_newest_first(shown)));
         Node::Column { children }
     }
 
-    /// What was different then, and buttons to bring it back.
     fn offers(&self, then: &State, now: &State) -> Vec<Node> {
         let event = then.events;
         let mut out = vec![];
         let mut back = vec![];
-        if let Some((p, name)) = self.past.as_ref().and_then(|p| Some((p, p.view.as_ref().filter(|v| then.views.contains_key(*v))?))) {
-            out.extend(p.screen.clone().map(|s| card(&format!("{name}, as it was"), vec![s])));
+        if let Some((p, name)) = self.in_the_past.as_ref().and_then(|p| Some((p, p.open_view.as_ref().filter(|v| then.views.contains_key(*v))?))) {
+            out.extend(p.screen_with_nothing_to_press.clone().map(|s| card(&format!("{name}, as it was"), vec![s])));
             back.push(button(format!("Bring {name} back like this"), json!({"do": "rewind", "event": event, "view": name})));
         }
         let (mut changed, _) = then.differs(now);
         changed.retain(|p| then.files.contains_key(p));
-        for path in changed.iter().take(OFFERED) {
+        for path in changed.iter().take(MOST_FILES_OFFERED) {
             let label = if now.files.contains_key(path) { format!("Bring back the old {path}") } else { format!("Bring back {path}") };
             back.push(button(label, json!({"do": "rewind", "event": event, "file": path})));
         }
-        if changed.len() > OFFERED {
+        if changed.len() > MOST_FILES_OFFERED {
             out.push(text(format!("{} files were different then.", changed.len()), Tone::Muted));
         }
         back.push(button("Bring everything back", json!({"do": "rewind", "event": event})));
@@ -288,12 +263,10 @@ impl History {
 }
 
 fn how_it_was(then: &State) -> String {
-    // Many things can happen within a minute.
-    let last = then.diary.back().map_or(String::new(), |t| format!(", just after: {}", t.what));
-    format!("How it was on {}{last}.", date(then.now))
+    let which_of_all_in_that_minute = then.diary.back().map_or(String::new(), |t| format!(", just after: {}", t.what));
+    format!("How it was on {}{which_of_all_in_that_minute}.", date(then.now))
 }
 
-/// Something that was found, to go to.
 fn found(what: &str, when: &str, action: Value) -> Node {
     let mut words = fos_ui::Text { text: what.into(), lines: 1, ..Default::default() };
     words.place.width = Some(Size::Share(1));
@@ -301,14 +274,12 @@ fn found(what: &str, when: &str, action: Value) -> Node {
     boxed(Frame { flow: Flow::Row, gap: Gap::same(12), pad: Pad([11, 0, 11, 0]), align: Some(fos_ui::Align::Baseline), action, children, ..Default::default() })
 }
 
-/// What happened last, newest first, with who did it.
-fn happened(s: &State) -> Vec<Node> {
+fn last_events_newest_first(s: &State) -> Vec<Node> {
     let mut out: Vec<Node> = vec![];
     let mut last = None;
     for Told { who: by, what } in s.diary.iter().rev() {
-        // Said once for all that it did in a row.
-        let who = by.filter(|_| core::mem::replace(&mut last, *by) != *by).map_or("", Who::name);
-        let who = Node::Text(alloc::boxed::Box::new(fos_ui::Text { text: who.into(), bold: Some(true), lines: 1, ..Default::default() }));
+        let who_if_not_the_same_as_before = by.filter(|_| core::mem::replace(&mut last, *by) != *by).map_or("", Who::name);
+        let who = Node::Text(alloc::boxed::Box::new(fos_ui::Text { text: who_if_not_the_same_as_before.into(), bold: Some(true), lines: 1, ..Default::default() }));
         out.extend([who, text(what.as_str(), Tone::Normal)]);
     }
     if out.is_empty() {
@@ -318,8 +289,7 @@ fn happened(s: &State) -> Vec<Node> {
     vec![boxed(Frame { flow: Flow::Grid, columns, gap: Gap { between_rows: 8, between_columns: 12 }, children: out, ..Default::default() })]
 }
 
-/// The view that was open, drawn from the state then.
-fn screen(s: &State, view: &str) -> Option<Node> {
+fn the_open_view_then(s: &State, view: &str) -> Option<Node> {
     let v = s.views.get(view)?;
     let live = Live(s, s.now);
     let mut tree = if v.is_app() {
