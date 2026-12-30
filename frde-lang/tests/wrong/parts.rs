@@ -1069,3 +1069,6 @@ trait Show { fn show(&self) -> u8 { 1 } } impl Show for i32 {} impl<T: Show> Sho
 struct Node { l: Option<Box<Node>>, v: i32, k: Vec<Node> } impl Show for Node where Option<Box<Node>>: Show, i32: Show, Vec<Node>: Show {} fn go<T: Show>(_: T) {} fn main() { go(Node { l: None, v: 1, k: vec![] }); }
 //# right-long_after_cycle
 fn main() { let v = vec![1i32, 2]; let r: Vec<i32> = v.into_iter().map(|x| x + 1).cycle().enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).enumerate().map(|(i, x)| x + i as i32).take(3).collect(); println!("{r:?}"); }
+//# more_after_a_stray_brace
+fn main() {} }
+fn nobody_reads_this() {}
