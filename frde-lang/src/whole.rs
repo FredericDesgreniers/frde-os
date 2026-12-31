@@ -39,12 +39,18 @@ pub fn known(all: &[Gid]) -> said::Known {
 }
 // WHY: the program is put together in this order, so it has to be the same each time, whoever found something first.
 fn with_all_they_lead_to(roots: &[Gid], leads: impl std::ops::Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
-    let mut seen: Set<Gid> = Set::default();
-    let mut out: Vec<Gid> = roots.iter().copied().filter(|g| seen.insert(*g)).collect();
+    let mut seen = vec![false; globals() as usize];
+    let mut is_new = |g: Gid| {
+        if g as usize >= seen.len() {
+            seen.resize(g as usize + 1, false);
+        }
+        !std::mem::replace(&mut seen[g as usize], true)
+    };
+    let mut out: Vec<Gid> = roots.iter().copied().filter(|g| is_new(*g)).collect();
     let mut i = 0;
     while i < out.len() {
         leads(out[i], &mut |h| {
-            if seen.insert(h) {
+            if is_new(h) {
                 out.push(h)
             }
         });

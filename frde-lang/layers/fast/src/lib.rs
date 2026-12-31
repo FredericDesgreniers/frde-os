@@ -1470,34 +1470,25 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
 }
 
 pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
-    let mut seen: Set<Gid> = Set::default();
-    let inside: Set<Gid> = all.iter().copied().collect();
-    let mut out = vec![];
-    let next = |g: Gid| {
-        let mut l = vec![];
-        leads(g, &mut |h| {
-            if inside.contains(&h) {
-                l.push(h)
-            }
-        });
-        l
-    };
+    let mut to_come = vec![false; all.iter().max().map_or(0, |g| *g as usize + 1)];
+    all.iter().for_each(|g| to_come[*g as usize] = true);
+    let mut comes_now = |g: Gid| to_come.get_mut(g as usize).is_some_and(std::mem::take);
+    let mut out = Vec::with_capacity(all.len());
+    let mut called: Vec<Gid> = vec![];
+    let mut todo: Vec<(Gid, usize)> = vec![];
     for g in all {
-        if !seen.insert(*g) {
+        if !comes_now(*g) {
             continue;
         }
-        let mut todo = vec![(*g, next(*g))];
-        while let Some((g, l)) = todo.last_mut() {
-            match l.pop() {
-                Some(h) => {
-                    if seen.insert(h) {
-                        todo.push((h, next(h)));
-                    }
-                }
-                None => {
-                    out.push(*g);
-                    todo.pop();
-                }
+        todo.push((*g, called.len()));
+        leads(*g, &mut |h| called.push(h));
+        while let Some((g, from)) = todo.last().copied() {
+            if called.len() == from {
+                out.push(g);
+                todo.pop();
+            } else if let Some(h) = called.pop().filter(|h| comes_now(*h)) {
+                todo.push((h, called.len()));
+                leads(h, &mut |h| called.push(h));
             }
         }
     }
