@@ -149,14 +149,19 @@ unused() {
   # Where our language doesn't take one, it says so.
   with='macro_rules! ty { ($t:ty) => { let _: $t; } } macro_rules! item { ($t:item) => { $t } } macro_rules! path { ($t:path) => { let _: $t; } } macro_rules! expr { ($t:expr) => { let _ = $t; } }
     macro_rules! length { ($t:expr) => { let _ = [0u8; $t]; } } macro_rules! arg { ($t:expr) => { g::<$t>() } } macro_rules! block { ($t:block) => { let _ = [0u8; if true { 3 } else $t]; } }
-    macro_rules! words { ($($t:tt)*) => { let _ = [0u8; $($t)*]; } } pub struct G<const N: usize>; fn g<const N: usize>() {}'
-  for number in "{ $two 3 }" "if true { 3 } else { $two 4 }" "if true { 3 } else { m!() }"; do
+    macro_rules! call { ($t:path) => { let _: [u8; if true { 3 } else { $t!() }]; } } macro_rules! words { ($($t:tt)*) => { let _ = [0u8; $($t)*]; } } pub struct G<const N: usize>; fn g<const N: usize>() {}'
+  all=; for number in "{ $two 3 }" "if true { 3 } else { $two 4 }" "if true { 3 } else { m!() }" "if true { 3 } else { let _x: Option<usize>= None; $two 4 }" "if true { 3 } else { size_of::<<u32 as Tr>::A>(); $two 4 }" \
+      "if true { 3 } else { use m as n; n!() }" "if true { 3 } else { macro_rules! n { (\$a:tt) => { m!\$a } } n!(()) }" "if true { 3 } else { #[path = \"im.rs\"] mod f; 4 }"; do
+   n=$((${n:-0} + 1)); (mkdir -p number$n; cd number$n; echo "use crate::Is; $two" > im.rs; cp ../prog.rs .
     for in in "enum E { A = $number }" "let _: [u8; $number];" "let _ = g::<{ $number }>();" "fn f(_: [u8; $number]) {}" "let _ = [0u8; $number];" "assert!([0u8; $number].len() == 3);" \
-        "ty!([u8; $number]);" "item!(enum E { A = $number });" "path!(G<{ $number }>);" "expr!(g::<{ $number }>());" "length!($number);" "arg!($number);" "block!({ $number });" "words!($number);" "made!();"; do
+        "ty!([u8; $number]);" "item!(enum E { A = $number });" "path!(G<{ $number }>);" "expr!(g::<{ $number }>());" "length!($number);" "arg!($number);" "block!({ $number });" "words!($number);" "made!();" "call!(m);"; do
       lib "$is macro_rules! m { () => { { $two 4 } } } $with macro_rules! made { () => { let _ = [0u8; $number]; } } pub fn unused() { $in }"
       ! $frde lib=lib.rs prog=prog.rs -o out 2> say && grep -q "nothing can be declared in a number" say || { echo "unused: an impl in a number is lost: $in"; head -4 say; exit 1; }
-    done
+    done) & all="$all $!"
   done
+  for one in $all; do wait $one || exit 1; done
+  lib 'pub trait Tr { type A; } impl Tr for u32 { type A = u8; } pub fn w() -> usize { let a: [u8; if true { 3 } else { let _x: Option<usize>= None; size_of::<<u32 as Tr>::A>() }] = [0; 3]; a.len() }'; main 'lib::w()'; says yes 3
+  lib "$is" 'macro_rules! file { () => { #[path = "im.rs"] mod f; } } pub fn unused() { file!(); }'; echo "use crate::Is; $two" > im.rs; says no "a file that a macro in a function brings in"
   lib 'pub enum E { A = if true { 3 } else { panic!() } } pub fn w() -> isize { let _: [u8; if true { 3 } else { panic!("no {}", 1) }] = [0; if true { 3 } else { unreachable!() }]; E::A as isize }'; main 'lib::w()'; says yes 3
   for in in 'fn f() {}' 'struct S;' 'enum E { A }' 'trait T {}' 'const C: u8 = 1;' 'static S: u8 = 1;' 'type T = u8;' 'use std::fmt;' 'mod m {}' 'extern "C" { fn g(); }' 'macro_rules! m { () => {} }' 'unsafe fn f() {}' 'const fn f() {}' 'extern "C" fn f() {}' '#[derive(Clone)] struct S;'; do
     lib "pub fn unused() { $in }"; $frde --all lib=lib.rs prog=five.rs -o out > say 2>&1 || { echo "unused: $in"; head -3 say; exit 1; }

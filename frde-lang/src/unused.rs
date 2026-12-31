@@ -3,8 +3,9 @@ use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock};
 
 pub static ALSO_LOOK_AT_WHAT_NOTHING_USES: AtomicBool = AtomicBool::new(false);
 
-const FOUND_WITHOUT_ITS_NAME: [Sym; 3] = [kw::impl_, kw::trait_, kw::derive];
+const FOUND_WITHOUT_ITS_NAME: [Sym; 4] = [kw::impl_, kw::trait_, kw::derive, kw::mod_];
 const FOUND_BY_ITS_NAME: [Sym; 9] = [kw::fn_, kw::struct_, kw::enum_, kw::union_, kw::static_, kw::const_, kw::type_, kw::extern_, kw::macro_rules];
+const GIVES_A_MACRO_ANOTHER_NAME: [Sym; 2] = [kw::use_, kw::macro_rules];
 const COULD_BE_ANYTHING: Sym = kw::impl_;
 
 // WHY: what a macro declares in a body can matter to others who don't name it, such as an impl. Only checking the body tells what that is,
@@ -107,9 +108,12 @@ impl LeadsTo {
 static NUMBERS_THAT_COULD_DECLARE: Mutex<Vec<(Span, Vec<NameInAMacro>)>> = Mutex::new(vec![]);
 fn declares_or_calls(toks: &[Token]) -> Vec<NameInAMacro> {
     let mut all = calls_of_macros_in(toks);
-    all.extend(toks.iter().filter(|t| t.t == T::Ident && FOUND_WITHOUT_ITS_NAME.contains(&t.sym)).map(|t| called(t.sym)));
-    for (_, written) in toks.iter().filter(|t| t.t == T::AlreadyParsed).map(given) {
-        all.extend(if written.is_empty() { in_what_was_already_parsed(toks) } else { declares_or_calls(written) });
+    let declares = |t: &&Token| t.t == T::Ident && (FOUND_WITHOUT_ITS_NAME.contains(&t.sym) || GIVES_A_MACRO_ANOTHER_NAME.contains(&t.sym));
+    all.extend(toks.iter().filter(declares).map(|_| called(COULD_BE_ANYTHING)));
+    for (i, t) in toks.iter().enumerate().filter(|(_, t)| t.t == T::AlreadyParsed) {
+        let written = given(t).1;
+        let is_the_name_of_a_macro = toks.get(i + 1).is_some_and(|t| t.t == T::P(P::Not));
+        all.extend(if written.is_empty() || is_the_name_of_a_macro { in_what_was_already_parsed(&toks[i..=i]) } else { declares_or_calls(written) });
     }
     all
 }

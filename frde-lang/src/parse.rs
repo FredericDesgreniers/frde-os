@@ -165,11 +165,10 @@ impl<'t> Parser<'t> {
         if !self.is(whole) {
             return false;
         }
-        let mut t = self.toks[self.at..].to_vec();
-        t[0].t = T::P(rest);
-        t[0].span.0 += 1;
-        self.toks = keep_all(t);
-        self.at = 0;
+        let mut same_places = self.toks.to_vec();
+        same_places[self.at].t = T::P(rest);
+        same_places[self.at].span.0 += 1;
+        self.toks = keep_all(same_places);
         true
     }
     fn close(&mut self) -> R<()> {
@@ -740,7 +739,7 @@ impl<'t> Parser<'t> {
         let in_an_impl = std::mem::replace(&mut self.in_an_impl, false);
         let (toks, from) = (self.toks, self.at);
         let expr = f(self);
-        self.names_in_calls_of_macros.extend(in_what_was_already_parsed(&toks[from.min(self.at)..self.at]));
+        self.names_in_calls_of_macros.extend(in_what_was_already_parsed(&toks[from..self.at]));
         self.in_an_impl = in_an_impl;
         self.brace_after_a_path_is_a_block = brace_after_a_path_is_a_block;
         let blocks = std::mem::replace(&mut self.blocks_of_this_body, outer.0);
