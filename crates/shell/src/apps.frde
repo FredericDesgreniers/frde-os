@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{Fault, Press, Program};
-use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, SAYS_THAT_IT_WORKS_AFTER_MS};
+use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, MAY_FIT_AFTER_MS, SAYS_THAT_IT_WORKS_AFTER_MS};
 use fos_ui::{At, Node, Tone};
 use fos_json::{json, Value};
 
@@ -47,7 +47,7 @@ impl Shown {
 
     pub fn sync(&mut self, view: &View, state: &State) {
         let what_it_read_as_it_started_changed = !files_and_their_last_events(state).eq(self.files_when_it_started.iter().map(|(path, event)| (path, *event)));
-        let might_fit_now = matches!(self.program, Err(Fault::Full(_))) && state.now >= self.tried + SAYS_THAT_IT_WORKS_AFTER_MS;
+        let might_fit_now = matches!(self.program, Err(Fault::Full(_))) && state.now >= self.tried + MAY_FIT_AFTER_MS;
         if might_fit_now || what_it_read_as_it_started_changed {
             *self = Shown::new(&self.name, view, state);
         }

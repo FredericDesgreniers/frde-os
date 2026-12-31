@@ -118,7 +118,7 @@ impl Eyes {
     fn asks(&mut self, i: Option<Intent>) {
         match i {
             Some(Intent::User(c)) => drop(self.rt.submit(1000, Actor::User, c).unwrap()),
-            Some(Intent::View { name, action }) => drop(self.rt.submit_raw(0, 1000, &name, &action).unwrap()),
+            Some(Intent::View { name, action }) => drop(self.rt.submit_what_a_button_says(0, 1000, &name, &action).unwrap()),
             None => {}
         }
         while let Some(i) = self.shell.left(self.rt.state()) { self.asks(Some(i)); }

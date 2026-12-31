@@ -233,8 +233,8 @@ test = "crates/sim/tests/history.frde the_past_is_what_happened_b"
 [[rule]]
 rule = "What an agent did earlier in its reply is part of the past"
 file = "crates/harness/src/runtime.frde"
-code = "(self.log.next_seq()..).zip(&self.batch)"
-without = "(self.log.next_seq()..).zip(&self.batch[..0])"
+code = "(self.log.next_seq()..).zip(&self.not_durable_yet)"
+without = "(self.log.next_seq()..).zip(&self.not_durable_yet[..0])"
 test = "crates/sim/tests/screen.frde an_agent_goes_back_within_its_own_reply"
 
 [[rule]]
@@ -271,7 +271,7 @@ test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
 [[rule]]
 rule = "An answer that someone else asked for too isn't the agent's alone"
 file = "crates/harness/src/runtime.frde"
-code = "matches!(by, Actor::View { .. }) && !self.shared"
+code = "matches!(by, Actor::View { .. }) && !self.someone_else_asked_too"
 without = "matches!(by, Actor::View { .. })"
 test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
 
@@ -364,8 +364,8 @@ test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
 [[rule]]
 rule = "A turn isn't kept by what waits for an app that never ends"
 file = "crates/harness/src/runtime.frde"
-code = "e.waits_for_an_app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
-without = "matches!(e.state, EffectState::Running { .. }) && e.waits_for_an_app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+code = "e.waits_for_an_app_since().is_some_and(|since| self.now >= since + A_TURN_WAITS_FOR_AN_APP_FOR_MS)"
+without = "matches!(e.state, EffectState::Running { .. }) && e.waits_for_an_app_since().is_some_and(|since| self.now >= since + A_TURN_WAITS_FOR_AN_APP_FOR_MS)"
 test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
 
 [[rule]]
@@ -462,14 +462,14 @@ test = "crates/sim/tests/tools.frde what_was_made_from_a_file_is_known_after_it_
 [[rule]]
 rule = "What an app said of itself before still quotes what it was from then"
 file = "crates/harness/src/runtime.frde"
-code = "self.quoted.add(&known.of);"
-without = "known.read.iter().flatten().for_each(|p| self.quoted.file_and_its_sources(&self.state, p));"
+code = "self.quoted.add(&known.what_it_says_may_quote);"
+without = "known.files_read_at_its_start_unless_too_many.iter().flatten().for_each(|p| self.quoted.file_and_its_sources(&self.state, p));"
 test = "crates/sim/tests/tools.frde what_an_app_said_before_leaves_with_the_file"
 
 [[rule]]
 rule = "A long text of an agent can be from any file that it has seen"
 file = "crates/harness/src/runtime.frde"
-code = "of.extend(self.quotes(true));"
+code = "of.extend(self.what_this_may_quote(true));"
 without = ""
 test = "crates/sim/tests/tools.frde long_words_leave_with_the_file"
 
@@ -574,7 +574,7 @@ test = "crates/sim/tests/tools.frde long_answers_leave_with_the_file"
 [[rule]]
 rule = "What an agent's code says may be from any file that it has seen"
 file = "crates/harness/src/runtime.frde"
-code = 'self.state.turns.get(&turn).filter(|_| !plain)'
+code = 'self.state.turns.get(&turn).filter(|_| !no_code_said_it)'
 without = 'None::<&crate::Turn>'
 test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
@@ -843,7 +843,7 @@ test = "crates/sim/tests/effects.frde signing_in"
 [[rule]]
 rule = "What needs an account doesn't start while someone is asked for it"
 file = "crates/harness/src/runtime.frde"
-code = "!held.contains(id)"
+code = "!waits_for_the_person.contains(id)"
 without = "true"
 test = "crates/sim/tests/browser.frde chaos_while_the_account_is_asked_for"
 
@@ -864,7 +864,7 @@ test = "crates/sim/tests/browser.frde what_a_finished_turn_wanted_still_waits"
 [[rule]]
 rule = "What an app started by itself asks for no account when it's done"
 file = "crates/harness/src/state.frde"
-code = "t.wanted_by_the_person && error.is_none()"
+code = "t.acts_for_the_person && error.is_none()"
 without = "error.is_none()"
 test = "crates/sim/tests/browser.frde only_a_person_makes_an_app_ask_for_the_account"
 
@@ -885,7 +885,7 @@ test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 [[rule]]
 rule = "Nor can it when a turn of the agent waits for it"
 file = "crates/harness/src/state.frde"
-code = "t.wanted_by_the_person = false;"
+code = "t.acts_for_the_person = false;"
 without = ""
 test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
@@ -943,7 +943,7 @@ test = "crates/sim/tests/screen.frde apps_that_break"
 [[rule]]
 rule = "Files can't grow past the storage"
 file = "crates/harness/src/runtime.frde"
-code = "(self.state.bytes_that_stay() - was).saturating_add(size) <= self.budget"
+code = "(self.state.bytes_that_stay() - was).saturating_add(size) <= self.most_bytes_to_keep"
 without = "true"
 test = "crates/sim/tests/extensions.frde nothing_grows_past_the_storage"
 
@@ -1143,8 +1143,8 @@ test = "crates/run/tests/language.frde measuring_is_paid_for"
 [[rule]]
 rule = "Apps that hear the same thing don't do all of their work at once"
 file = "crates/harness/src/runtime.frde"
-code = "self.runs >= MAX_RUNS || self.steps.get() > MAX_WORK"
-without = "self.runs >= MAX_RUNS"
+code = "self.inputs_of_apps_in_a_row >= MOST_INPUTS_OF_APPS_IN_A_ROW || self.steps_of_code.get() > MAX_WORK"
+without = "self.inputs_of_apps_in_a_row >= MOST_INPUTS_OF_APPS_IN_A_ROW"
 test = "crates/sim/tests/tools.frde apps_take_turns"
 
 [[rule]]
@@ -1164,14 +1164,14 @@ test = "crates/sim/tests/tools.frde crowded_answers_are_small"
 [[rule]]
 rule = "A command pays for its size before it's read"
 file = "crates/harness/src/runtime.frde"
-code = "self.steps.set(self.steps.get() + fos_app::length(command, usize::MAX).unwrap_or(0) as u64 / 4);"
+code = "self.steps_of_code.set(self.steps_of_code.get() + fos_app::length(command, usize::MAX).unwrap_or(0) as u64 / 4);"
 without = ""
 test = "crates/sim/tests/tools.frde large_commands_are_paid_for"
 
 [[rule]]
 rule = "The path to a variable is only so long"
 file = "crates/harness/src/runtime.frde"
-code = "path.len() > MAX_PLACE"
+code = "path.len() > LONGEST_PATH_TO_A_VARIABLE"
 without = "false"
 test = "crates/sim/tests/tools.frde crowded_answers_are_small"
 
@@ -1179,7 +1179,7 @@ test = "crates/sim/tests/tools.frde crowded_answers_are_small"
 rule = "Finding out what apps can do waits when it's too much at once"
 file = "crates/harness/src/runtime.frde"
 code = '''
-if self.busy() {
+if self.apps_did_enough_for_now() {
                 return None;
             }'''
 without = ""
@@ -1188,7 +1188,7 @@ test = "crates/sim/tests/tools.frde asking_is_paid_for"
 [[rule]]
 rule = "What apps say of themselves is asked for again after words were erased"
 file = "crates/harness/src/runtime.frde"
-code = "self.learned.retain(|_, l| !l.old && !gone.iter().chain([path]).any(|p| l.has_read(p)));"
+code = "self.learned.retain(|_, l| !l.a_file_changed_since && !others_that_go_too.iter().chain([path]).any(|p| l.has_read(p)));"
 without = ""
 test = "crates/sim/tests/tools.frde erased_words_leave_what_apps_can_do"
 
@@ -1202,21 +1202,21 @@ test = "crates/run/tests/language.frde made_texts_are_paid_for"
 [[rule]]
 rule = "What had to wait for apps goes before them the next time"
 file = "crates/harness/src/runtime.frde"
-code = "waited == 0"
+code = "waited_in_a_row == 0"
 without = "true"
 test = "crates/sim/tests/tools.frde busy_apps_hold_nobody_up"
 
 [[rule]]
 rule = "Each kind of work of apps gets its turn"
 file = "crates/harness/src/runtime.frde"
-code = "self.first = (self.first + 1) % 3;"
+code = "self.work_of_apps_that_goes_first = (self.work_of_apps_that_goes_first + 1) % 3;"
 without = ""
 test = "crates/sim/tests/tools.frde busy_apps_hold_nobody_up"
 
 [[rule]]
 rule = "What an app can do is found out again when files changed"
 file = "crates/harness/src/runtime.frde"
-code = "l.old = l.has_read(path)"
+code = "l.a_file_changed_since = l.has_read(path)"
 without = "()"
 test = "crates/sim/tests/tools.frde files_change_what_apps_can_do"
 
@@ -1224,20 +1224,20 @@ test = "crates/sim/tests/tools.frde files_change_what_apps_can_do"
 rule = "What was known of an app is good enough for a request that would have to wait"
 file = "crates/harness/src/runtime.frde"
 code = "self.learned.get(&name)"
-without = "self.learned.get(&name).filter(|l| !l.old)"
+without = "self.learned.get(&name).filter(|l| !l.a_file_changed_since)"
 test = "crates/sim/tests/tools.frde changing_files_hold_nobody_up"
 
 [[rule]]
 rule = "A request waits for apps twice at most, whatever happens to them"
 file = "crates/harness/src/runtime.frde"
-code = "self.look(asking.values().flatten(), waited == 2)"
-without = "self.look(asking.values().flatten(), false)"
+code = "self.look_at_apps_unless_busy(open_app_by_request.values().flatten(), waited_in_a_row == 2)"
+without = "self.look_at_apps_unless_busy(open_app_by_request.values().flatten(), false)"
 test = "crates/sim/tests/tools.frde apps_that_come_back_hold_nobody_up"
 
 [[rule]]
 rule = "What an app read from a file at its start is read again when that changed"
 file = "crates/harness/src/runtime.frde"
-code = "!self.old"
+code = "!self.a_file_changed_since"
 without = "true"
 test = "crates/sim/tests/tools.frde constants_follow_a_file"
 
@@ -1279,7 +1279,7 @@ test = "crates/run/tests/language.frde only_so_much_comes_out"
 [[rule]]
 rule = "Apps that were read already only take so much memory"
 file = "crates/harness/src/runtime.frde"
-code = "room > MAX_PROGRAMS"
+code = "room > MEMORY_FOR_PROGRAMS_THAT_WERE_READ"
 without = "false"
 test = "crates/sim/tests/tools.frde large_apps_leave_room"
 
@@ -1293,7 +1293,7 @@ test = "crates/sim/tests/tools.frde large_apps_rest"
 [[rule]]
 rule = "A draft of code that failed never replaces someone's file"
 file = "crates/harness/src/runtime.frde"
-code = "!self.state.files.contains_key(p) || *n > 0 && its(p)"
+code = "!self.state.files.contains_key(p) || *n > 0 && is_an_earlier_draft_of_this_request(p)"
 without = "!self.state.files.contains_key(p) || *n > 0"
 test = "crates/sim/tests/tools.frde code_that_fails_is_kept_as_a_draft"
 
@@ -1321,21 +1321,21 @@ test = "crates/run/tests/language.frde trying_out_stops"
 [[rule]]
 rule = "What one step writes fits in memory"
 file = "crates/harness/src/runtime.frde"
-code = "written > MAX_BATCH"
+code = "written > MOST_BYTES_THAT_A_STEP_WRITES"
 without = "written == usize::MAX"
 test = "crates/sim/tests/tools.frde no_step_writes_too_much"
 
 [[rule]]
 rule = "What apps give each other in a row fits in memory"
 file = "crates/harness/src/runtime.frde"
-code = "self.given > MAX_GIVEN"
-without = "self.given == usize::MAX"
+code = "self.bytes_of_commands_that_wait > MEMORY_FOR_COMMANDS_THAT_WAIT"
+without = "self.bytes_of_commands_that_wait == usize::MAX"
 test = "crates/sim/tests/tools.frde apps_in_a_row_fit_in_memory"
 
 [[rule]]
 rule = "A step of an agent can only do so much work"
 file = "crates/harness/src/runtime.frde"
-code = "self.steps.get() >= MAX_WORK"
+code = "self.steps_of_code.get() >= MAX_WORK"
 without = "false"
 test = "crates/sim/tests/tools.frde scripts_in_one_step_are_limited"
 
@@ -1429,7 +1429,7 @@ test = "crates/sim/tests/tabs.frde there_is_a_limit_to_tabs"
 rule = "A command happens on the screen that it came from"
 file = "crates/harness/src/runtime.frde"
 code = "self.run(&actor, command)"
-without = "self.screen = 0; self.run(&actor, command)"
+without = "self.from_screen = 0; self.run(&actor, command)"
 test = "crates/sim/tests/tabs.frde each_tab_has_its_own_screen"
 
 # Screens elsewhere
@@ -1995,7 +1995,7 @@ test = "crates/sim/tests/extensions.frde an_agent_sees_what_its_app_shows"
 [[rule]]
 rule = "An answer too long to show at once is kept whole"
 file = "crates/harness/src/runtime.frde"
-code = "asked && body.chars().nth(SHOWN_UNLESS_IT_ASKS_FOR_MORE).is_some()"
+code = "its_turn_goes_on && body.chars().nth(SHOWN_UNLESS_IT_ASKS_FOR_MORE).is_some()"
 without = "false"
 test = "crates/sim/tests/extensions.frde a_long_answer_is_kept_whole"
 
@@ -2058,7 +2058,7 @@ test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
 [[rule]]
 rule = "An app that always asks for more doesn't keep a request going forever"
 file = "crates/harness/src/runtime.frde"
-code = "t.asked_by_apps_in_this_step < MAX_AWAITED"
+code = "t.asked_by_apps_in_this_step < REQUESTS_OF_APPS_IN_A_STEP_THAT_THE_TURN_WAITS_FOR"
 without = "true"
 test = "crates/sim/tests/extensions.frde a_request_doesnt_wait_forever"
 

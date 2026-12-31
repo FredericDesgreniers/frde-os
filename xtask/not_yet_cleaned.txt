@@ -1,5 +1,4 @@
 crates/app/
-crates/harness/src/runtime.frde
 crates/kernel/
 crates/run/
 crates/sim/

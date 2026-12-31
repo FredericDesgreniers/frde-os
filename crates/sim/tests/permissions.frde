@@ -154,7 +154,7 @@ fn all_who_ask_together_can_not_fill_the_screen_with_questions() {
         }
     }
     for (n, name) in names.iter().enumerate() {
-        m.0.submit_raw(0, NOW, &format!("App {}", n / 2), &json!({"do": "passkey.remove", "id": format!("id-{name}")})).unwrap();
+        m.0.submit_what_a_button_says(0, NOW, &format!("App {}", n / 2), &json!({"do": "passkey.remove", "id": format!("id-{name}")})).unwrap();
     }
     assert_eq!(m.waiting().len(), 19);
     m.add("the-twentieth").unwrap();
@@ -241,16 +241,16 @@ fn hostile_passkeys_and_questions() {
 
     // An app can't put words around its question with its name.
     m.run(Actor::Agent { turn: 1 }, Command::PermissionEnd { id: m.waiting()[0].id.clone() }).unwrap();
-    m.0.submit_raw(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
+    m.0.submit_what_a_button_says(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
     assert_eq!(m.waiting().len(), 4, "it's the only one");
 
     // Nobody says yes without a proof.
-    m.0.submit_raw(0, NOW, "Mail", &json!({"do": "permission.give", "id": m.waiting()[0].id})).unwrap();
+    m.0.submit_what_a_button_says(0, NOW, "Mail", &json!({"do": "permission.give", "id": m.waiting()[0].id})).unwrap();
     assert_eq!((m.names(), m.waiting().len()), (vec!["phone"], 4));
 
     let (mut m, p) = Machine::asking();
     m.give(&p, yes(&p, "phone")).unwrap();
-    m.0.submit_raw(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
+    m.0.submit_what_a_button_says(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
     assert_eq!(m.waiting()[0].asker, "the app Mail??You");
 }
 
@@ -264,7 +264,7 @@ fn only_the_person_brings_a_passkey() {
         assert!(m.run(by.clone(), command()).unwrap_err().contains("only the person"), "{by:?}");
     }
     // A button that says something else, an app that they use, and a script that they start.
-    m.0.submit_raw(0, NOW, "Mail", &mine).unwrap();
+    m.0.submit_what_a_button_says(0, NOW, "Mail", &mine).unwrap();
     let app = format!("function key() {{ os({mine}) }} function view() {{ return {{type: 'button', label: 'Hi', action: () => os({mine})}} }}");
     m.run(Actor::User, Command::ViewSave { name: "Trap".into(), tree: None, code: Some(app), file: None }).unwrap();
     m.run(Actor::User, Command::ViewOpen { name: "Trap".into(), screen: None }).unwrap();

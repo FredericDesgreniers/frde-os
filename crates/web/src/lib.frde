@@ -332,14 +332,14 @@ impl<D: BlockDevice> Machine<D> {
     /// While Google isn't connected, what someone wants from there waits.
     fn look_for_account(&mut self, up: u64) {
         let ask = self.surface.can_connect && !self.fetches.knows_visitor(up);
-        self.rt.missing(ask.then_some(GOOGLE));
+        self.rt.person_can_be_asked_for(ask.then_some(GOOGLE));
     }
 
     /// Who should have the machine instead. A browser slows down a tab that
     /// nobody sees, and may put it to sleep. Work in progress would be cut off, so that goes first.
     fn heir(&self) -> Option<String> {
         let busy = self.rt.state().effects.values().any(|e| matches!(e.state, EffectState::Running { .. }));
-        if self.seen || busy || !self.rt.state().is_saved() || !self.rt.settled() {
+        if self.seen || busy || !self.rt.state().is_saved() || !self.rt.is_all_durable() {
             return None;
         }
         self.host.seen().map(String::from)
@@ -378,7 +378,7 @@ impl<D: BlockDevice> Machine<D> {
         out.give = self.heir();
         out.drawn = {
             let status = Status { saying: self.rt.saying(), asks: self.surface.asks(self.rt.state(), self.fetches.knows_visitor(up)) };
-            self.surface.draw(self.rt.state(), now, up, self.rt.beat(), status)
+            self.surface.draw(self.rt.state(), now, up, self.rt.times_only_a_picture_changed(), status)
         };
         (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
         (out.words, out.depth) = self.surface.take_words(up);
