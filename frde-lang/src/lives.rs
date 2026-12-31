@@ -1,4 +1,5 @@
 // WHY: the rest of the compiler does without lifetimes. Only `tables` asks for these, and gives them to the layer `lives`.
+// WHY: a reference is `In(life, Ref(..))` and a `dyn` is `In(life, Dyn(..))`. What is generic over lifetimes has them behind its types.
 use crate::{
     ast::{self, TyKind},
     defs::*,

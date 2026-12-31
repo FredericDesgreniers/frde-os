@@ -65,6 +65,7 @@ struct Build<'a> {
 
 pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     let mut cx = std::mem::take(&mut c.cx);
+    // WHY: what a closure takes depends on those in it, and on those that were made before it.
     let mut order = vec![];
     fn after(c: &Checked, around: u32, order: &mut Vec<usize>) {
         for (n, _) in c.closures.iter().enumerate().filter(|x| x.1.closure_around_or_0 == around) {
@@ -650,7 +651,7 @@ impl<'a> Build<'a> {
             self.extend(e, false);
             self.how_many_stay_forever = self.temps_as_long_as_the_variable.len();
         }
-        self.fill(Place::of(Body::RETURNED), e);
+        self.fill_empty(Place::of(Body::RETURNED), e);
         self.pop();
         self.pop();
         self.end(End::Return);
@@ -682,7 +683,7 @@ impl<'a> Build<'a> {
     // WHY: it goes away before what it was made with, which was there first.
     fn temp(&mut self, e: E<'a>, ty: Ty) -> Loc {
         let l = self.local(ty, e.span);
-        self.fill(Place::of(l), e);
+        self.fill_empty(Place::of(l), e);
         let long = self.temps_as_long_as_the_variable.iter().position(|x| std::ptr::eq(*x, e));
         if long.is_some_and(|n| n < self.how_many_stay_forever) {
             if self.has_something_that_can_change_while_shared(e) {
@@ -890,7 +891,7 @@ impl<'a> Build<'a> {
             return self.take(p, ty);
         }
         let l = self.local(ty, e.span);
-        self.fill(Place::of(l), e);
+        self.fill_empty(Place::of(l), e);
         self.take(Place::of(l), ty)
     }
     // WHY: what comes later can change what the earlier ones were made from, or leave before all of them are used.
@@ -949,7 +950,7 @@ impl<'a> Build<'a> {
             }
         }
     }
-    fn fill(&mut self, to: Place, e: E<'a>) {
+    fn fill_empty(&mut self, to: Place, e: E<'a>) {
         let at = e.span;
         let ty = self.ty(e.ty);
         if let Some(c) = self.con(e) {
@@ -1147,14 +1148,14 @@ impl<'a> Build<'a> {
                 self.finish(ends, at);
                 let else_ = self.at;
                 self.at = yes;
-                self.with_temps_of_its_own(|s| s.fill(to, a));
+                self.with_temps_of_its_own(|s| s.fill_empty(to, a));
                 self.pop();
                 debug_assert_eq!(self.scopes.len(), depth - 1);
                 self.goto(on);
                 self.var_scope = vars;
                 self.at = else_;
                 match b {
-                    Some(b) => self.with_temps_of_its_own(|s| s.fill(to, b)),
+                    Some(b) => self.with_temps_of_its_own(|s| s.fill_empty(to, b)),
                     None => self.unit(to, at),
                 }
                 self.goto(on);
@@ -1177,7 +1178,7 @@ impl<'a> Build<'a> {
                 self.at = again;
                 self.exits.push(Exit { id, depth: self.scopes.len(), to, out, again: Some(again) });
                 let l = self.local(Ty::unit(), at);
-                self.with_temps_of_its_own(|s| s.fill(Place::of(l), a));
+                self.with_temps_of_its_own(|s| s.fill_empty(Place::of(l), a));
                 self.goto(again);
                 self.exits.pop();
                 self.at = out;
@@ -1185,7 +1186,7 @@ impl<'a> Build<'a> {
             EK::LabeledBlock(id, a) => {
                 let out = self.block();
                 self.exits.push(Exit { id, depth: self.scopes.len(), to, out, again: None });
-                self.with_temps_of_its_own(|s| s.fill(to, a));
+                self.with_temps_of_its_own(|s| s.fill_empty(to, a));
                 self.goto(out);
                 self.exits.pop();
                 self.at = out;
@@ -1194,7 +1195,7 @@ impl<'a> Build<'a> {
                 let Some(x) = self.exits.iter().rfind(|x| x.id == id) else { return };
                 let (depth, dest, out) = (x.depth, x.to, x.out);
                 match v {
-                    Some(v) => self.fill(dest, v),
+                    Some(v) => self.fill_empty(dest, v),
                     None => self.unit(dest, at),
                 }
                 self.end_all_down_to(depth, at);
@@ -1210,7 +1211,7 @@ impl<'a> Build<'a> {
             }
             EK::Return(v) => {
                 match v {
-                    Some(v) => self.fill(Place::of(Body::RETURNED), v),
+                    Some(v) => self.fill_empty(Place::of(Body::RETURNED), v),
                     None => self.unit(Place::of(Body::RETURNED), at),
                 }
                 self.end_all_down_to(0, at);
@@ -1241,7 +1242,7 @@ impl<'a> Build<'a> {
                 let id = self.env.checked.closures[n as usize].id;
                 self.set(to, Rv::Agg(Agg::Closure(id), ty, keep_all(v)), at);
             }
-            EK::Cast(a) if self.ty(a.ty) == ty && !matches!(*ty, Kind::Ptr(..)) => self.fill(to, a),
+            EK::Cast(a) if self.ty(a.ty) == ty && !matches!(*ty, Kind::Ptr(..)) => self.fill_empty(to, a),
             EK::Cast(a) => {
                 let t = self.ty(a.ty);
                 let v = self.value(a);
@@ -1250,7 +1251,7 @@ impl<'a> Build<'a> {
             EK::OfWrittenType(a, said) => {
                 let l = self.local(ty, at);
                 self.written_types_with_lives.push((l, said));
-                self.fill(Place::of(l), a);
+                self.fill_empty(Place::of(l), a);
                 let v = self.take(Place::of(l), ty);
                 self.set(to, Rv::Use(v), at);
             }
@@ -1343,7 +1344,7 @@ impl<'a> Build<'a> {
         self.scopes.push(Scope { ends: vec![] });
         self.var_scope = self.scopes.len() - 1;
         for s in all {
-            let temps_as_long_as_the_variable = self.temps_as_long_as_the_variable.len();
+            let how_many_before = self.temps_as_long_as_the_variable.len();
             self.scopes.push(Scope { ends: vec![] });
             self.temp_scope = self.scopes.len() - 1;
             match *s {
@@ -1352,18 +1353,18 @@ impl<'a> Build<'a> {
             }
             self.pop();
             self.temp_scope = temps;
-            self.temps_as_long_as_the_variable.truncate(temps_as_long_as_the_variable);
+            self.temps_as_long_as_the_variable.truncate(how_many_before);
         }
         match last {
             Some(e) => {
                 // WHY: in Rust before 2024, what the last expression works with outlives the variables here.
                 if module(self.env.checked.module).rust {
-                    self.fill(to, e);
+                    self.fill_empty(to, e);
                 } else {
                     let v = self.var_scope;
                     self.scopes.push(Scope { ends: vec![] });
                     self.temp_scope = self.scopes.len() - 1;
-                    self.fill(to, e);
+                    self.fill_empty(to, e);
                     self.pop();
                     self.var_scope = v;
                 }
@@ -1390,7 +1391,7 @@ impl<'a> Build<'a> {
             let l = self.declare(n);
             self.var_of_local[n as usize] = None;
             self.written_types_with_lives.extend(said.map(|t| (l, t)));
-            self.fill(Place::of(l), e);
+            self.fill_empty(Place::of(l), e);
             self.var_of_local[n as usize] = Some(l);
             return self.ends(self.var_scope, l);
         }
@@ -1418,7 +1419,7 @@ impl<'a> Build<'a> {
                 // WHY: what was only needed for the value is gone before the other way begins.
                 let temps = std::mem::take(&mut self.scopes[self.temp_scope].ends);
                 self.finish(temps.clone(), span);
-                self.with_temps_of_its_own(|s| s.fill(Place::of(l), x));
+                self.with_temps_of_its_own(|s| s.fill_empty(Place::of(l), x));
                 self.end(End::Never);
                 self.scopes[self.temp_scope].ends = temps;
                 self.scopes[self.var_scope].ends = was;
@@ -1540,7 +1541,7 @@ impl<'a> Build<'a> {
                 let l = self.var_of_local[n as usize].unwrap();
                 self.ends(self.var_scope, l);
             }
-            self.with_temps_of_its_own(|s| s.fill(to, a.body));
+            self.with_temps_of_its_own(|s| s.fill_empty(to, a.body));
             self.pop();
             self.var_scope = vars;
             self.goto(on);
