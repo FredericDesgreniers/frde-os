@@ -395,8 +395,7 @@ impl Kept {
         }
         c
     }
-    /// What it puts where and calls if it hears just these answers.
-    pub fn what_one_does(&self, g: Gid, answers: &dyn std::ops::Fn() -> Vec<Option<opt::Span>>, make: &dyn std::ops::Fn() -> opt::WhatOneDoes) -> opt::WhatOneDoes {
+    pub fn what_it_does_if_told(&self, g: Gid, answers: &dyn std::ops::Fn() -> Vec<Option<opt::Span>>, make: &dyn std::ops::Fn() -> opt::WhatOneDoes) -> opt::WhatOneDoes {
         let Some((k, key)) = self.0.as_ref().and_then(|k| Some((k, k.key(g, &answers(), 3)?))) else { return make() };
         if let Some((d, _)) = k.old(key, |b| k.read_what_one_does(b)) {
             return d;

@@ -1167,8 +1167,8 @@ pub struct Packed {
     pub calls: Box<[Gid]>,
     pub steps: usize,
 }
-/// In one run of the compiler, the number of something is a name for it. Places are counted from their piece of the source, so
-/// that all but these names is the same the next time.
+// WHY: in one run of the compiler, the number of something is a name for it. Places are counted from their piece of the source, so that
+// all but these names is the same the next time.
 struct Itself(&'static Pieces);
 const FIRST_NAME_OF_A_PLACE_IN_NO_PIECE: u64 = 1 << 32;
 impl ir::LastingNames for Itself {
