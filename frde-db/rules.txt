@@ -116,13 +116,6 @@ r.may_still_be_somewhere |= !right;
 ---
 r.may_still_be_somewhere |= false && !right;
 >>>
-== The past goes only as far as it's said | runs/tests/chaos.frde a_full_disk_forgets_the_oldest_and_nothing_else
-runs/src/merge.frde
-<<<
-} else if since > horizon {
----
-} else if since > horizon + 100 {
->>>
 == What no record in the ring has is in both roots | runs/tests/chaos.frde a_lost_root
 runs/src/store.frde
 <<<
@@ -306,10 +299,23 @@ if self.files.space.free() < self.chunks_to_keep_free() {
 ---
 if self.files.space.free() < self.files.space.chunks() / 6 {
 >>>
-== What was covered at another time is in another file | runs/tests/chaos.frde a_full_disk_works_forever
-runs/src/merge.frde
+== What is over stays in a file of its own until all of it may go | runs/tests/chaos.frde a_full_disk_works_forever
+runs/src/store.frde
 <<<
-let many = bytes.div_ceil(most_bytes_of_one).clamp(1, MOST_FILES_OF_WHAT_IS_BURIED);
+b.file.bytes() < most_bytes_of_one / 2))
+    }
+    pub fn runs_to_join_mut(&mut self, most_bytes_of_one: u64) -> impl Iterator<Item = &mut Run> + '_ {
+        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| b.file.bytes() < most_bytes_of_one / 2))
 ---
-let many = 1u64;
+b.file.bytes() < most_bytes_of_one * 100))
+    }
+    pub fn runs_to_join_mut(&mut self, most_bytes_of_one: u64) -> impl Iterator<Item = &mut Run> + '_ {
+        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| b.file.bytes() < most_bytes_of_one * 100))
+>>>
+== What nobody may ask about goes, and nothing after it | runs/tests/chaos.frde a_full_disk_forgets_the_oldest_and_nothing_else
+runs/src/store.frde
+<<<
+|b| b.seen_before <= self.horizon)
+---
+|b| b.seen_before <= self.horizon + 100)
 >>>

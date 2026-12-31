@@ -463,8 +463,8 @@ fn a_full_disk_forgets_the_oldest_and_nothing_else() {
             now = facts;
             all.extend(now.clone());
             (0..3).for_each(|_| _ = s.step().unwrap());
-            let has_forgotten_a_lot = tx >= 8000 && s.horizon() > 1000;
-            if tx % 4000 == 0 || has_forgotten_a_lot {
+            let has_forgotten_a_lot = tx >= 20_000 && s.horizon() > 1000;
+            if tx % 1000 == 0 || has_forgotten_a_lot {
                 is_right(&mut s, &all, &mut rng, &format!("seed {seed} tx {tx}"));
             }
             if has_forgotten_a_lot {

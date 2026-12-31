@@ -326,8 +326,8 @@ impl<D: BlockDevice> Store<D> {
             }
         };
         let (first_tx, until) = (mem.first_tx, mem.until);
-        if live.is_some() || !buried.is_empty() {
-            self.levels.push(Level { id: self.next_level, tier: 0, first_tx, last_tx: self.frozen_at.0, live, buried });
+        if live.is_some() || buried.is_some() {
+            self.levels.push(Level { id: self.next_level, tier: 0, first_tx, last_tx: self.frozen_at.0, live, buried: buried.into_iter().collect() });
             self.next_level += 1;
         }
         self.journal.extend(journal.map(|s| (s, 0)));
@@ -551,7 +551,7 @@ impl<D: BlockDevice> Store<D> {
             if self.has_room_beside_a_flush(self.chunks_to_merge(&r)) {
                 let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
                 let most = self.most_bytes_of_one();
-                self.merge = Some(Merge::new(&mut self.files, &mut self.levels[r], tier, self.horizon, most, self.layout.settings.packs_facts)?);
+                self.merge = Some(Merge::new(&mut self.files, &mut self.levels[r], tier, most, self.layout.settings.packs_facts)?);
                 return Ok(true);
             }
             if self.forget_the_oldest()? {
