@@ -1,4 +1,5 @@
 use crate::{whose::start_and_distance, *};
+use std::rc::Rc;
 
 const ONE_FOR_EACH_BIT: usize = u128::BITS as usize;
 #[derive(Clone, Copy)]
@@ -10,7 +11,7 @@ struct Copied {
 
 struct Known<'a> {
     f: &'a Func,
-    whose: Whose,
+    whose: Rc<Whose>,
     all: Vec<Copied>,
     bit_of_step: Vec<u128>,
 }
@@ -44,7 +45,7 @@ impl Known<'_> {
     }
 }
 
-pub fn read_from_the_original(f: &mut Func) -> bool {
+pub fn read_from_the_original(f: &mut Watched) -> bool {
     let copy = |f: &Func, i: V| match f.op(i) {
         Op::CopyApartOrSame(to, from, size) if !matches!(size, 1 | 2 | 4 | 8) && to != from => Some(Copied { to, from, size }),
         _ => None,
@@ -52,8 +53,8 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
     if !f.blocks.iter().flat_map(|b| &b.all).any(|i| copy(f, *i).is_some()) {
         return false;
     }
-    let over = Dominators::new(f);
-    let mut k = Known { f, whose: Whose::new(f, &over.order), all: vec![], bit_of_step: vec![0; f.all.len()] };
+    let (over, whose) = (f.over(), f.whose());
+    let mut k = Known { f, whose, all: vec![], bit_of_step: vec![0; f.all.len()] };
     for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let (Some(c), true) = (copy(f, *i), k.all.len() < ONE_FOR_EACH_BIT) {
             k.bit_of_step[*i as usize] = 1 << k.all.len();
@@ -128,6 +129,7 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
     if address_from_now_on.is_empty() {
         return false;
     }
+    let f = f.to_change();
     for b in &over.order {
         if !f.blocks[*b as usize].all.iter().any(|i| address_from_now_on.contains_key(i)) {
             continue;
@@ -164,10 +166,10 @@ pub fn read_from_the_original(f: &mut Func) -> bool {
     true
 }
 
-pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
-    let order = f.reachable_in_order();
+pub fn read_constant_tables_in_place(f: &mut Watched, w: &dyn World) -> bool {
+    let over = f.over();
     let mut copy_of: Map<u32, Option<(Gid, i32)>> = Map::default();
-    for i in order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
+    for i in over.order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let Op::CopyApartOrSame(p, q, n) = f.op(*i) {
             if let (Op::Slot(s, 0), Op::Global(g, o)) = (f.op(p), f.op(q)) {
                 let all = f.slots[s as usize].size == n && w.constant_data(g).is_some();
@@ -181,7 +183,7 @@ pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
     }
     let mut slot_of_sum: Map<V, u32> = Map::default();
     let of = |slot_of_sum: &Map<V, u32>, v: V| if let Op::Slot(s, _) = f.op(v) { Some(s) } else { slot_of_sum.get(&v).copied() };
-    for b in &order {
+    for b in &over.order {
         let x = &f.blocks[*b as usize];
         for i in &x.all {
             let only_reads_there = match f.op(*i) {
@@ -204,7 +206,8 @@ pub fn read_constant_tables_in_place(f: &mut Func, w: &dyn World) -> bool {
         return false;
     }
     let slot = |f: &Func, v: V| if let Op::Slot(s, o) = f.op(v) { copy_of.get(&s).map(|x| (x.unwrap(), o)) } else { None };
-    for b in order {
+    let f = f.to_change();
+    for b in over.order.iter().copied() {
         let mut all = std::mem::take(&mut f.blocks[b as usize].all);
         all.retain(|i| match f.op(*i) {
             Op::SlotDone(s) => !copy_of.contains_key(&s),
