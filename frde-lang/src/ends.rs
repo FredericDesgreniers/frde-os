@@ -1,5 +1,5 @@
-use crate::{defs::*, infer::{as_ctor, closure}, mono::put, ty::*, util::*};
-use std::cell::{Cell, RefCell};
+use crate::{defs::*, infer::{as_ctor, closure}, mono::{put, Inst}, ty::*, util::*};
+use std::{cell::{Cell, RefCell}, sync::Mutex};
 
 #[derive(Clone, Copy)]
 pub enum Step {
@@ -102,4 +102,36 @@ pub fn fields(t: Ty) -> &'static [Vec<Ty>] {
         });
         keep_all(l)
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MadeForManyTypes {
+    Fn(u32),
+    Const(u32),
+    Drop(u32),
+}
+const MOST_TYPES_FOR_ONE: usize = 10_000;
+pub fn count_the_types_it_is_made_for(i: Inst) {
+    static ALL: Mutex<Option<Map<MadeForManyTypes, Set<Tys>>>> = Mutex::new(None);
+    let (what, types, module, name) = match i {
+        Inst::Fn(f, l) => (MadeForManyTypes::Fn(f), l, func(f).module, func(f).name),
+        Inst::ConstOrStartOfStatic(c, l) => (MadeForManyTypes::Const(c), l, konst(c).module, konst(c).name),
+        Inst::DropInPlace(t) => {
+            let Kind::Adt(a, l) = *t else { return };
+            (MadeForManyTypes::Drop(a), l, adt(a).module, adt(a).name)
+        }
+        _ => return,
+    };
+    if types.is_empty() || is_from_std(module) {
+        return;
+    }
+    let how_many = {
+        let mut all = ALL.lock().unwrap();
+        let of_this = all.get_or_insert_with(Map::default).entry(what).or_default();
+        of_this.insert(types);
+        of_this.len()
+    };
+    if how_many > MOST_TYPES_FOR_ONE {
+        stop_with_error(name.span, format!("`{}` never ends: it leads to itself with another type each time", name.sym));
+    }
 }
