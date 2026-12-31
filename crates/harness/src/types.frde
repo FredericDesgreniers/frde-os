@@ -664,6 +664,7 @@ pub enum Body {
     ScreenOpened,
     ScreenClosed,
     ScreenChanged { to: Display },
+    FirstPicture { done: bool },
     ViewDeleted { name: String },
     MapMoved {
         name: String,
