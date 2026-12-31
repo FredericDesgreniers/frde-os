@@ -258,7 +258,7 @@ code = '''
 if someone_used_it {
                         v.event = events;
                     }'''
-without = "if used && ev.for_turn().is_some() { v.event = events; }"
+without = "if someone_used_it && ev.for_turn().is_some() { v.event = events; }"
 test = "crates/sim/tests/screen.frde undo_is_offered_when_it_works"
 
 [[rule]]
