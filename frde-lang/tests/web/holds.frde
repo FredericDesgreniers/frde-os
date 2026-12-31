@@ -1,0 +1,74 @@
+//! Who has something while others run, and who no longer has it after a panic. `holds.mjs` uses it.
+use std::cell::{Cell, RefCell, Ref, RefMut};
+use web::{action, after, ask, land, memo, on_gone, signal, start, Failed, Html, Live, Loading};
+
+type Shared = &'static RefCell<Vec<u32>>;
+fn always<T>(v: T) -> &'static T { Box::leak(Box::new(v)) }
+fn first_of(v: &[u32], stops: bool) -> u32 { v[if stops { 100 } else { 0 }] }
+async fn borrowed_later(all: Shared) -> RefMut<'static, Vec<u32>> { after(5).await; all.borrow_mut() }
+
+fn Answers(all: Shared, stops: bool) -> Html {
+    let answer = ask(|| (), async |_| { let mine = all.borrow_mut(); after(40).await; Ok::<_, String>(first_of(&mine, stops)) });
+    <Failed instead={|_| <b>"failed"</b>}><Loading instead="..."><b>{answer}</b></Loading></Failed>
+}
+fn Waits(all: Shared) -> Html {
+    let slow = ask(|| (), async |_| { after(40).await; Ok::<_, String>(1) });
+    let sum = memo(|| { let mine = all.borrow_mut(); mine[0] + slow.get() });
+    <Loading instead="..."><b>{sum}</b></Loading>
+}
+fn Stops(all: Shared) -> Html {
+    let sum = memo(|| { let mine = all.borrow_mut(); first_of(&mine, true) });
+    <Failed instead={|_| <b>"failed"</b>}><b>{sum}</b></Failed>
+}
+fn Keeps(all: Shared) -> Html {
+    let mine = all.borrow();
+    on_gone(move || drop(mine));
+    <b>"keeps"</b>
+}
+fn App() -> Html {
+    let all: Shared = always(RefCell::new(vec![7]));
+    let put_away: &'static Cell<Option<Ref<'static, Vec<u32>>>> = always(Cell::new(None));
+    let (shown, set_shown) = signal("");
+    let (is, set_is) = signal("");
+    let (done, set_done) = signal(0);
+    let acts = action(async |_, stops: bool| {
+        let mine = all.borrow_mut();
+        after(40).await;
+        first_of(&mine, stops);
+        set_done.update(|n| *n += 1);
+    });
+    let is_given = action(async |_, stops: bool| {
+        let mine = borrowed_later(all).await;
+        first_of(&mine, stops);
+        after(40).await;
+        set_done.update(|n| *n += 1);
+    });
+    let show = |what: &'static str| { set_shown.set(what); land(); };
+    <main>
+        <button id="see" on:click={|| { set_is.set(if all.try_borrow_mut().is_ok() { "free" } else if all.try_borrow().is_ok() { "looked at" } else { "taken" }); land(); }}>"see"</button>
+        <p id="is">{is}</p> <p id="done">{done}</p>
+        <button id="nothing" on:click={|| show("")}>"nothing"</button>
+        <button id="answers" on:click={|| show("answers")}>"answers"</button>
+        <button id="answers-stops" on:click={|| show("answers, stops")}>"answers"</button>
+        <button id="waits" on:click={|| show("waits")}>"waits"</button>
+        <button id="stops" on:click={|| show("stops")}>"stops"</button>
+        <button id="keeps-stops" on:click={|| { show("keeps"); first_of(&[], true); }}>"keeps"</button>
+        <button id="acts" on:click={|| acts.run(false)}>"acts"</button>
+        <button id="acts-stops" on:click={|| acts.run(true)}>"acts"</button>
+        <button id="begins-stops" on:click={|| { acts.run(false); first_of(&[], true); }}>"begins"</button>
+        <button id="given" on:click={|| is_given.run(false)}>"is given"</button>
+        <button id="given-stops" on:click={|| is_given.run(true)}>"is given"</button>
+        <button id="handler-stops" on:click={|| { let mine = all.borrow_mut(); first_of(&mine, true); }}>"handler"</button>
+        <button id="puts-away-stops" on:click={|| { put_away.set(Some(all.borrow())); first_of(&[], true); }}>"puts away"</button>
+        <button id="takes-out" on:click={|| drop(put_away.take())}>"takes out"</button>
+        <div id="shown">{match shown.get() {
+            "answers" => <Answers all={all} stops={false} />,
+            "answers, stops" => <Answers all={all} stops={true} />,
+            "waits" => <Waits all={all} />,
+            "stops" => <Stops all={all} />,
+            "keeps" => <Keeps all={all} />,
+            _ => <i>"nothing"</i>,
+        }}</div>
+    </main>
+}
+fn main() { start(|| <App />) }

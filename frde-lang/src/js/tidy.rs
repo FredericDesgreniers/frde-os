@@ -2020,7 +2020,7 @@ impl Print {
         }
         out
     }
-    // WHY: `$mine` is what `await` tells of when others run, see `leaves` in run.js.
+    // WHY: `$mine` is what `await` tells of when others run, see `begins` in run.js.
     fn function(&mut self, i: &Inner) -> String {
         let written = self.function_as_it_is(i);
         if !i.is_async || !self.knows_what_is_held {
@@ -2028,7 +2028,7 @@ impl Print {
         }
         let (params, body) = written.split_once(") => ").unwrap();
         let body = body.strip_prefix('{').and_then(|b| b.strip_suffix('}')).map_or_else(|| format!("return {body};"), String::from);
-        format!("{params}) => {{ const $mine = {{ since_: held_so_far }}; try {{ {body} }} catch ($why) {{ let_go($mine.since_); throw $why; }} }}")
+        format!("{params}) => {{ const $mine = begins(); try {{ {body} }} catch ($why) {{ let_go($mine.me_); throw $why; }} finally {{ ends($mine); }} }}")
     }
     fn function_as_it_is(&mut self, i: &Inner) -> String {
         let how = if i.is_async { "async " } else { "" };

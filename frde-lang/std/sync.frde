@@ -1,4 +1,4 @@
-use crate::{cell::UnsafeCell, ops::*, fmt};
+use crate::{cell::{Held, UnsafeCell}, ops::*, fmt};
 pub mod atomic {
     use crate::{intrinsics as i, cell::UnsafeCell, fmt};
     // WHY: all of them are as strong as `SeqCst` here. On x86 that costs a store something, and a load nothing.
@@ -70,11 +70,11 @@ unsafe impl<T: Send + Sync + ?Sized> Sync for Arc<T> {}
 fn sleep_for_now_while(at: &AtomicU32, v: u32) { unsafe { crate::arch::x86_syscall(202, at as *const _ as usize as u64, 128, v as u64, 0, 0, 0); } }
 fn wake(at: &AtomicU32, most: u32) { unsafe { crate::arch::x86_syscall(202, at as *const _ as usize as u64, 129, most as u64, 0, 0, 0); } }
 #[cfg(target_arch = "js")]
-use crate::script::{locked, unlocked, nobody_lets_go};
+use crate::script::nobody_lets_go;
+#[cfg(target_arch = "js")]
+fn unlocked(_: &AtomicU32, held: Held, _: u32) { held.give_back() }
 #[cfg(not(target_arch = "js"))]
-#[inline] fn locked(_: &AtomicU32, _: u32) {}
-#[cfg(not(target_arch = "js"))]
-#[inline] fn unlocked(at: &AtomicU32, n: u32) { if n == 1 { at.fetch_sub(1, SeqCst); } else { at.store(0, SeqCst) } }
+#[inline] fn unlocked(at: &AtomicU32, _: Held, n: u32) { if n == 1 { at.fetch_sub(1, SeqCst); } else { at.store(0, SeqCst) } }
 const EVERYONE: u32 = 1 << 30;
 const FREE: u32 = 0;
 const TAKEN: u32 = 1;
@@ -82,28 +82,29 @@ const TAKEN_AND_WAITED_FOR: u32 = 2;
 pub(crate) struct Gate(AtomicU32);
 impl Gate {
     pub(crate) const fn new() -> Gate { Gate(AtomicU32::new(FREE)) }
-    #[inline] pub(crate) fn enter(&self) { if !self.try_enter() { self.wait() } }
-    #[inline] pub(crate) fn try_enter(&self) -> bool { let is_ours = self.0.compare_exchange(FREE, TAKEN, SeqCst, Relaxed).is_ok(); if is_ours { locked(&self.0, TAKEN) } is_ours }
+    #[inline] pub(crate) fn enter(&self) -> Held { match self.try_enter() { Some(held) => held, None => self.wait() } }
+    #[inline] pub(crate) fn try_enter(&self) -> Option<Held> { if self.0.compare_exchange(FREE, TAKEN, SeqCst, Relaxed).is_ok() { Some(Held::of_lock(&self.0, TAKEN)) } else { None } }
     // WHY: mostly it's free in a moment. But Linux can put whoever has it aside, and then looking again and again would only take its time.
     #[cold]
     #[inline(never)]
     #[cfg(not(target_arch = "js"))]
-    fn wait(&self) {
-        for _ in 0..100 { crate::hint::spin_loop(); if self.0.load(Relaxed) == FREE && self.try_enter() { return } }
+    fn wait(&self) -> Held {
+        for _ in 0..100 { crate::hint::spin_loop(); if self.0.load(Relaxed) == FREE && let Some(held) = self.try_enter() { return held } }
         while self.0.swap(TAKEN_AND_WAITED_FOR, SeqCst) != FREE { sleep_for_now_while(&self.0, TAKEN_AND_WAITED_FOR) }
+        Held::of_lock(&self.0, TAKEN_AND_WAITED_FOR)
     }
     #[cfg(target_arch = "js")]
-    fn wait(&self) { nobody_lets_go() }
+    fn wait(&self) -> Held { nobody_lets_go() }
     #[cfg(target_arch = "js")]
-    pub(crate) fn leave(&self) { unlocked(&self.0, TAKEN) }
+    pub(crate) fn leave(&self, held: Held) { held.give_back() }
     #[cfg(not(target_arch = "js"))]
-    #[inline] pub(crate) fn leave(&self) { if self.0.swap(FREE, SeqCst) == TAKEN_AND_WAITED_FOR { wake(&self.0, 1) } }
+    #[inline] pub(crate) fn leave(&self, _: Held) { if self.0.swap(FREE, SeqCst) == TAKEN_AND_WAITED_FOR { wake(&self.0, 1) } }
 }
 
 pub struct Mutex<T: ?Sized> { gate: Gate, v: UnsafeCell<T> }
 unsafe impl<T: Send + ?Sized> Sync for Mutex<T> {}
 unsafe impl<T: Send + ?Sized> Send for Mutex<T> {}
-pub struct MutexGuard<T: ?Sized> { m: &Mutex<T>, of: PhantomData<*const u8> }
+pub struct MutexGuard<T: ?Sized> { m: &Mutex<T>, held: Held, of: PhantomData<*const u8> }
 // WHY: nobody ever gets one, because a panic with the lock held ends the program. In a script it lets go of the lock.
 pub struct PoisonError<G> { of: G }
 impl<G> PoisonError<G> { pub fn into_inner(self) -> G { self.of } }
@@ -112,10 +113,10 @@ impl<G> fmt::Debug for PoisonError<G> { fn fmt(&self, f: &mut fmt::Formatter) ->
 pub enum TryLockError { WouldBlock }
 impl<T> Mutex<T> { pub const fn new(v: T) -> Self { Mutex { gate: Gate::new(), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> Mutex<T> {
-    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { self.gate.enter(); Ok(MutexGuard { m: self, of: PhantomData }) }
-    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { if self.gate.try_enter() { Ok(MutexGuard { m: self, of: PhantomData }) } else { Err(TryLockError::WouldBlock) } }
+    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { let held = self.gate.enter(); Ok(MutexGuard { m: self, held, of: PhantomData }) }
+    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { match self.gate.try_enter() { Some(held) => Ok(MutexGuard { m: self, held, of: PhantomData }), None => Err(TryLockError::WouldBlock) } }
 }
-impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.gate.leave() } }
+impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.gate.leave(self.held) } }
 impl<T: ?Sized> Deref for MutexGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.m.v.get() } } }
 impl<T: ?Sized> DerefMut for MutexGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.m.v.get() } } }
 pub struct Condvar(AtomicU32);
@@ -131,31 +132,32 @@ const ONE_CHANGES_IT: u32 = 1 << 30;
 pub struct RwLock<T: ?Sized> { readers_or_one_who_changes_it: AtomicU32, asleep: AtomicU32, v: UnsafeCell<T> }
 unsafe impl<T: Send + Sync + ?Sized> Sync for RwLock<T> {}
 unsafe impl<T: Send + ?Sized> Send for RwLock<T> {}
-pub struct RwLockReadGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
-pub struct RwLockWriteGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
+pub struct RwLockReadGuard<T: ?Sized> { l: &RwLock<T>, held: Held, of: PhantomData<*const u8> }
+pub struct RwLockWriteGuard<T: ?Sized> { l: &RwLock<T>, held: Held, of: PhantomData<*const u8> }
 impl<T> RwLock<T> { pub const fn new(v: T) -> Self { RwLock { readers_or_one_who_changes_it: AtomicU32::new(0), asleep: AtomicU32::new(0), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> RwLock<T> {
-    #[inline] fn try_look(&self) -> bool { let n = self.readers_or_one_who_changes_it.load(Relaxed); let is_ours = n < ONE_CHANGES_IT - 1 && self.readers_or_one_who_changes_it.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok(); if is_ours { locked(&self.readers_or_one_who_changes_it, 1) } is_ours }
-    #[inline] fn try_change(&self) -> bool { let is_ours = self.readers_or_one_who_changes_it.compare_exchange(0, ONE_CHANGES_IT, SeqCst, Relaxed).is_ok(); if is_ours { locked(&self.readers_or_one_who_changes_it, ONE_CHANGES_IT) } is_ours }
+    #[inline] fn try_look(&self) -> Option<Held> { let n = self.readers_or_one_who_changes_it.load(Relaxed); let is_ours = n < ONE_CHANGES_IT - 1 && self.readers_or_one_who_changes_it.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok(); if is_ours { Some(Held::of_lock(&self.readers_or_one_who_changes_it, 1)) } else { None } }
+    #[inline] fn try_change(&self) -> Option<Held> { let is_ours = self.readers_or_one_who_changes_it.compare_exchange(0, ONE_CHANGES_IT, SeqCst, Relaxed).is_ok(); if is_ours { Some(Held::of_lock(&self.readers_or_one_who_changes_it, ONE_CHANGES_IT)) } else { None } }
     #[cfg(target_arch = "js")]
-    fn wait(&self, _: fn(&Self) -> bool) { nobody_lets_go() }
+    fn wait(&self, _: fn(&Self) -> Option<Held>) -> Held { nobody_lets_go() }
     #[cold]
     #[inline(never)]
     #[cfg(not(target_arch = "js"))]
-    fn wait(&self, get: fn(&Self) -> bool) {
-        for _ in 0..100 { crate::hint::spin_loop(); if get(self) { return } }
+    fn wait(&self, get: fn(&Self) -> Option<Held>) -> Held {
+        for _ in 0..100 { crate::hint::spin_loop(); if let Some(held) = get(self) { return held } }
         // WHY: whoever leaves looks at this after it has changed `readers_or_one_who_changes_it`, and we look at `readers_or_one_who_changes_it` after this, so one of us sees the other.
         self.asleep.fetch_add(1, SeqCst);
-        loop { let was = self.readers_or_one_who_changes_it.load(SeqCst); if get(self) { break } if was != 0 { sleep_for_now_while(&self.readers_or_one_who_changes_it, was) } }
+        let held = loop { let was = self.readers_or_one_who_changes_it.load(SeqCst); if let Some(held) = get(self) { break held } if was != 0 { sleep_for_now_while(&self.readers_or_one_who_changes_it, was) } };
         self.asleep.fetch_sub(1, SeqCst);
+        held
     }
     #[inline] fn left(&self) { if self.asleep.load(SeqCst) != 0 { wake(&self.readers_or_one_who_changes_it, EVERYONE) } }
-    #[inline] pub fn read(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> { if !self.try_look() { self.wait(Self::try_look) } Ok(RwLockReadGuard { l: self, of: PhantomData }) }
-    #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { if !self.try_change() { self.wait(Self::try_change) } Ok(RwLockWriteGuard { l: self, of: PhantomData }) }
+    #[inline] pub fn read(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> { let held = match self.try_look() { Some(held) => held, None => self.wait(Self::try_look) }; Ok(RwLockReadGuard { l: self, held, of: PhantomData }) }
+    #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { let held = match self.try_change() { Some(held) => held, None => self.wait(Self::try_change) }; Ok(RwLockWriteGuard { l: self, held, of: PhantomData }) }
 }
 impl<T: Default> Default for RwLock<T> { fn default() -> Self { RwLock::new(T::default()) } }
-impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, 1); self.l.left() } }
-impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, ONE_CHANGES_IT); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, self.held, 1); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, self.held, ONE_CHANGES_IT); self.l.left() } }
 impl<T: ?Sized> Deref for RwLockReadGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
 impl<T: ?Sized> Deref for RwLockWriteGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
 impl<T: ?Sized> DerefMut for RwLockWriteGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.l.v.get() } } }

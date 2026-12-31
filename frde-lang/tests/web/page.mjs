@@ -15,7 +15,7 @@ const start = `import test from "/${path.basename(test)}";
 const is_taken_over = async () => { while (globalThis.$f && !$f.over) await new Promise((f) => setTimeout(f, 1)); };
 const said = await Promise.race([wrong, (test.at_once ? test() : is_taken_over().then(test))]).then(() => "well", (e) => String(e?.stack ?? e));
 fetch("/said", { method: "POST", body: said });`;
-const listen = `<script>var wrong = new Promise((_, no) => { addEventListener("error", (e) => no(e.error ?? e.message)); console.error = no; })</script>`;
+const listen = `<script>var wrong = new Promise((_, no) => { const say = (e) => globalThis.may_panic || no(e); addEventListener("error", (e) => say(e.error ?? e.message)); console.error = say; })</script>`;
 let chrome;
 const own_files = (q, a) => {
   if (q.url === "/said") {

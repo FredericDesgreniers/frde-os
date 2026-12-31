@@ -1,5 +1,5 @@
 //! A page that begins on a server: sent in parts, taken over in the browser, and with calls back. `served.mjs` uses it.
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::{cell::RefCell, sync::{Mutex, OnceLock, RwLock}};
 use web::{action, after, ask, context, effect, hear, signal, start, Context, Crosses, Elsewhere, Event, Failed, Html, Live, Loading, Wrong};
 
 #[derive(Clone, PartialEq, Crosses)]
@@ -64,6 +64,13 @@ async fn one_looked_at(i: usize) -> Result<u32, String> { let _also = MORE.read(
 async fn only_once(i: usize) -> Result<u32, String> { Ok(*FIRST.get_or_init(|| [7][i])) }
 #[server]
 async fn twice(i: usize) -> Result<u32, String> { let _a = ONES.lock().unwrap(); if i > 0 { let _b = ONES.lock().unwrap(); } Ok(8) }
+thread_local! { static LEFT: &'static RefCell<u32> = Box::leak(Box::new(RefCell::new(10))); }
+async fn take_one(left: &'static RefCell<u32>) -> u32 { let mut n = left.borrow_mut(); let had = *n; after(30).await; *n = had - 1; *n }
+// Who began it can stop before it's done.
+#[server]
+async fn buy(i: usize) -> Result<u32, String> { let one = take_one(LEFT.with(|l| *l)); let price = [3][i]; Ok(one.await * 0 + price) }
+#[server]
+async fn left(_i: usize) -> Result<u32, String> { LEFT.with(|l| l.try_borrow().map(|n| *n)).map_err(|_| "taken".to_string()) }
 #[server]
 async fn let_go_in_time(i: usize) -> Result<u32, String> {
     let n = { let a = ONES.lock().unwrap(); a.len() };

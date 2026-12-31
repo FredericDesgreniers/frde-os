@@ -24,43 +24,61 @@ function start(main) {
 }
 let all_held = [];
 let held_so_far = 0;
+let holder = 0;
+let holders = 0;
 function holds(at, n) {
-  all_held.push({ o: at.o, k: at.k, n: n, nth_: ++held_so_far });
+  all_held.push({ o: at.o, k: at.k, n: n, nth_: ++held_so_far, by_: holder });
+  return held_so_far;
 }
-function holds_no_more(at) {
+function holds_no_more(nth) {
   let i = all_held.length - 1;
-  while (i >= 0 && (all_held[i].o !== at.o || all_held[i].k !== at.k)) i--;
+  while (i >= 0 && all_held[i].nth_ !== nth) i--;
   if (i < 0) return;
-  at.o[at.k] -= all_held[i].n;
+  const h = all_held[i];
+  h.o[h.k] -= h.n;
   if (i === all_held.length - 1) all_held.pop();
   else all_held.splice(i, 1);
 }
 // WHY: nothing is dropped of what ends in the middle, so whoever stops it lets go of the locks and borrows that it took.
-function let_go(since) {
-  if (held_so_far === since) return;
+function let_go(who) {
+  if (all_held.length === 0) return;
   all_held = all_held.filter((h) => {
-    if (h.nth_ <= since) return true;
+    if (h.by_ !== who) return true;
     h.o[h.k] -= h.n;
     return false;
   });
 }
 function or_lets_go(f, v) {
-  const since = held_so_far;
+  const before = holder, me = ++holders;
+  holder = me;
   try {
     return f(v);
   } catch (e) {
-    let_go(since);
+    let_go(me);
     throw e;
+  } finally {
+    holder = before;
   }
 }
-// WHY: while something `async` waits, others take what isn't its own.
+// WHY: something `async` goes on when who began it is long done, so what it takes is its own, and while it waits, others run.
+function begins() {
+  const mine = { me_: ++holders, began_it_: holder, before_: holder };
+  holder = mine.me_;
+  return mine;
+}
 function leaves(mine, x) {
-  mine.since_ = Infinity;
+  holder = mine.before_;
+  mine.before_ = 0;
   return x;
 }
 function went_on(mine, x) {
-  mine.since_ = held_so_far;
+  mine.before_ = holder;
+  holder = mine.me_;
   return x;
+}
+function ends(mine) {
+  for (const h of all_held) if (h.by_ === mine.me_) h.by_ = mine.began_it_;
+  holder = mine.before_;
 }
 function stop(code) {
   throw new Stop(code);

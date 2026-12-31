@@ -3,8 +3,8 @@ extern "C" {
     fn milliseconds() -> f64;
     fn stop(code: i32) -> !;
     fn random_word() -> u64;
-    fn holds(at: *mut isize, n: isize);
-    fn holds_no_more(at: *mut isize);
+    fn holds(at: *mut isize, n: isize) -> f64;
+    fn holds_no_more(nth: f64);
 }
 const NOBODY_ANSWERS: i64 = -38;
 const SLEEP_UNTIL_WOKEN: u64 = 128;
@@ -17,9 +17,12 @@ pub fn x86_first_word_of_this_thread() -> u64 { 0 }
 pub fn cycles() -> u64 { 0 }
 pub(crate) fn nobody_lets_go() -> ! { panic!("this waits for what somebody else has, and nobody else can run until it stops waiting") }
 // WHY: a script goes on after a panic, and only drops what it had if nothing panics. So it has to know all that is held, to let go of it.
-pub(crate) fn borrowed(out: &crate::cell::Cell<isize>, n: isize) { unsafe { holds(out.as_ptr(), n) } }
-pub(crate) fn given_back(out: &crate::cell::Cell<isize>, _: isize) { unsafe { holds_no_more(out.as_ptr()) } }
-pub(crate) fn locked(at: &crate::sync::atomic::AtomicU32, n: u32) { unsafe { holds(at.as_ptr() as *mut isize, n as isize) } }
-pub(crate) fn unlocked(at: &crate::sync::atomic::AtomicU32, _: u32) { unsafe { holds_no_more(at.as_ptr() as *mut isize) } }
+#[derive(Clone, Copy)]
+pub(crate) struct Held { nth: f64 }
+impl Held {
+    pub(crate) fn of(out: &crate::cell::Cell<isize>, n: isize) -> Held { Held { nth: unsafe { holds(out.as_ptr(), n) } } }
+    pub(crate) fn of_lock(at: &crate::sync::atomic::AtomicU32, n: u32) -> Held { Held { nth: unsafe { holds(at.as_ptr() as *mut isize, n as isize) } } }
+    pub(crate) fn give_back(self) { unsafe { holds_no_more(self.nth) } }
+}
 pub(crate) fn since_the_start() -> crate::time::Duration { let ms = unsafe { milliseconds() }; crate::time::Duration::new((ms / 1000.0) as u64, (ms % 1000.0 * 1e6) as u32) }
 pub(crate) fn two_random_words() -> [u64; 2] { unsafe { [random_word(), random_word()] } }

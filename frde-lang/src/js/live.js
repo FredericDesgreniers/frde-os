@@ -177,15 +177,17 @@ function run(n, r) {
   n.last_read_ = null;
   r.state_ = FRESH;
   let v, x = null;
-  const since = held_so_far;
+  const was_holder = holder, me = ++holders;
+  holder = me;
   try {
     const guesses = n.guesses_ && see(n.guesses_);
     v = n.f_(r.v, r);
     guesses?.forEach((g) => (v = g(v)));
   } catch (e) {
-    let_go(since);
+    let_go(me);
     x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
   }
+  holder = was_holder;
   running = was_running;
   owner = was_owner;
   owner_now = was_now;

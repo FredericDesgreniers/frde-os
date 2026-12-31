@@ -116,6 +116,11 @@ async function test() {
   for (const f of ["one_locked", "one_changed", "one_looked_at", "only_once", "twice", "let_go_in_time"]) {
     for (const [i, status] of [[1, 500], [0, 200], [1, f === "only_once" ? 200 : 500], [0, 200]]) is(`${f} with ${i}`, await call(`served.${f}`, `[${i}]`), status);
   }
+  const left = async () => (await fetch("/_call/served.left", { method: "POST", headers: { "content-type": "application/json" }, body: "[0]" })).text();
+  is("who stops after it began something", await call("served.buy", "[1]"), 500);
+  is("and that goes on, with what it has", await left(), '[1,"taken"]');
+  await new Promise((f) => setTimeout(f, 60));
+  is("until it's done", await left(), "[0,9]");
   is("two at the same time", (await Promise.all([0, 0, 0].map((i) => call("served.let_go_in_time", `[${i}]`)))).join(), "200,200,200");
   is("and the page is still there", (await fetch("/")).status, 200);
   is("too much", await call("served.rename", `[1,"${"x".repeat(2e6)}"]`), 413);

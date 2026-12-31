@@ -48,21 +48,21 @@ impl Pool {
         self.lists[c] = (*last).next;
         self.counts[c] = self.counts[c].wrapping_sub(had);
         (*last).next = 0 as *mut Free;
-        LOCK.enter();
+        let held = LOCK.enter();
         (*first).next_batch = BATCHES_FOR_ALL[c];
         BATCHES_FOR_ALL[c] = first;
-        LOCK.leave();
+        LOCK.leave(held);
     }
     pub(crate) unsafe fn end(&mut self) { for c in 0..SMALL_SIZES { let n = self.counts[c]; self.give_to_all(c, n); } }
     #[cold]
     unsafe fn take_and_keep_some(&mut self, c: usize) -> *mut u8 requires c < SMALL_SIZES {
         let n = small_size(c);
         // WHY: others wait while we have the lock, so everything that takes longer comes after it.
-        LOCK.enter();
+        let held = LOCK.enter();
         let first = BATCHES_FOR_ALL[c];
         if !first.is_null() {
             BATCHES_FOR_ALL[c] = (*first).next_batch;
-            LOCK.leave();
+            LOCK.leave(held);
             self.lists[c] = (*first).next;
             let mut p = self.lists[c];
             while !p.is_null() { self.counts[c] = self.counts[c].wrapping_add(1); p = (*p).next; }
@@ -73,13 +73,13 @@ impl Pool {
         let mut at = aligned(AT);
         if at.wrapping_add(n) > END {
             let m = map_as(1 << 22, ONLY_FOR_US | MAY_BE_DIRTY);
-            if m.is_null() { LOCK.leave(); return m }
+            if m.is_null() { LOCK.leave(held); return m }
             at = aligned(m as usize);
             END = (m as usize).wrapping_add(1 << 22);
         }
         let many = (65536 / n).clamp(1, 32).min(END.wrapping_sub(at) / n);
         AT = at.wrapping_add(n.wrapping_mul(many));
-        LOCK.leave();
+        LOCK.leave(held);
         // WHY: in the order in which they are in memory, because what is made together is mostly read together.
         for k in (1..many).rev() {
             let p = at.wrapping_add(n.wrapping_mul(k)) as *mut Free;
@@ -120,10 +120,10 @@ fn list_and_size(n: usize) -> (usize, usize) { let n = asked_of_linux(n); let to
 unsafe fn kept(n: usize) -> *mut u8 {
     let (k, n) = list_and_size(n);
     if k >= KEPT_SIZES { return 0 as *mut u8 }
-    LOCK.enter();
+    let held = LOCK.enter();
     let p = KEPT[k];
     if !p.is_null() { KEPT[k] = (*p).next; HOLDS = HOLDS.wrapping_sub(n); }
-    LOCK.leave();
+    LOCK.leave(held);
     p as *mut u8
 }
 #[cold]
@@ -149,7 +149,7 @@ unsafe fn take_large_aligned(n: usize, align: usize) -> *mut u8 {
 unsafe fn give_large(p: *mut u8, l: Layout) {
     let (k, n) = list_and_size(at_least_its_alignment(l));
     if k < KEPT_SIZES {
-        LOCK.enter();
+        let held = LOCK.enter();
         // WHY: what was used last is what is needed next, so when there is no room, others make place. They take turns.
         while HOLDS.wrapping_add(n) > MOST_KEPT {
             NEXT = if NEXT >= KEPT_SIZES - 1 { 0 } else { NEXT + 1 };
@@ -159,7 +159,7 @@ unsafe fn give_large(p: *mut u8, l: Layout) {
         (*(p as *mut Free)).next = KEPT[k];
         KEPT[k] = p as *mut Free;
         HOLDS = HOLDS.wrapping_add(n);
-        LOCK.leave();
+        LOCK.leave(held);
         return
     }
     x86_syscall(11, p as usize as u64, n as u64, 0, 0, 0, 0);
