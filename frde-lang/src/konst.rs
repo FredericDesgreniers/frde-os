@@ -10,16 +10,8 @@ fn read(c: u32) -> &'static Const {
     }
     konst(c)
 }
-pub fn check_all_that_were_read() {
-    let mut from = 0;
-    loop {
-        let new = READ_BUT_MAYBE_NOT_CHECKED.lock().unwrap()[from..].to_vec();
-        if new.is_empty() {
-            return;
-        }
-        from += new.len();
-        each(&new, |c| crate::globals::const_body(*c));
-    }
+pub fn read_but_not_checked() -> Vec<u32> {
+    READ_BUT_MAYBE_NOT_CHECKED.lock().unwrap().iter().copied().filter(|c| !crate::globals::was_const_checked(*c)).collect()
 }
 
 pub type TooHard = Span;

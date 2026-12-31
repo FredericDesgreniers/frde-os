@@ -107,12 +107,21 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         }
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
-    check_written_dyns();
-    konst::check_all_that_were_read();
+    check_what_was_put_off();
     stop_if_failed();
     let finished = each_given_away(bodies, |(w, c)| globals::finish(w, *c));
     stop_if_failed();
     finished.len()
+}
+fn is_anything_put_off() -> bool {
+    !defs::WRITTEN_DYNS.lock().unwrap().is_empty() || !konst::read_but_not_checked().is_empty()
+}
+// WHY: each of these can put off more of both.
+fn check_what_was_put_off() {
+    while is_anything_put_off() {
+        each(&konst::read_but_not_checked(), |c| globals::const_body(*c));
+        check_written_dyns();
+    }
 }
 fn check_written_dyns() {
     let dyns = std::mem::take(&mut *defs::WRITTEN_DYNS.lock().unwrap());
@@ -253,10 +262,10 @@ fn run() {
     if clock.1 {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
-    check_written_dyns();
-    konst::check_all_that_were_read();
+    check_what_was_put_off();
     stop_if_failed();
     let said = whole::known(&all);
+    check_what_was_put_off();
     stop_if_failed();
     if clock.1 {
         clock.lap("said");

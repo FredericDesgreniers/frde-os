@@ -36,7 +36,8 @@ everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns i
 
 Only those functions, constants and statics of a library, also of `std`, are looked at that the program uses, and what is in another function isn't
 even parsed, except for its brackets. So a mistake in one only shows once something uses it, or with `--all`, which also checks what `std` declares. A
-function that is only named, and never called, isn't used. The program itself is always looked at in full, and so is what a library asserts, and each
+function that is only named, and never called, isn't used, and neither is one that only an element of a
+list needs of which just the length is asked. The program itself is always looked at in full, and so is what a library asserts, and each
 function that others can't do without: one that returns an `impl Trait`, or in which a macro could declare something. A macro could if it has or is
 given a name that leads there, also if it doesn't call it. `--used <file>` writes down which functions a program uses, with a line for each (`unused.rs`).
 

@@ -99,6 +99,9 @@ pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
 pub fn was_checked(f: u32) -> bool {
     FNS.get(&f).is_some()
 }
+pub fn was_const_checked(c: u32) -> bool {
+    CONSTS.get(&c).is_some()
+}
 pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
         let nodes = Nodes::new();
