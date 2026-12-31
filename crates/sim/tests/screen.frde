@@ -1479,6 +1479,18 @@ fn apps_tick_on_every_screen() {
 }
 
 #[test]
+fn an_agent_can_give_apps_more_in_one_step_than_they_can_give_each_other() {
+    let mut rt = runtime();
+    let app = "let n = 0; function key() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
+    rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: None, code: Some(app.into()), file: None }).unwrap();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = rt.pump(1000).unwrap().remove(0);
+    let keys = vec![fos_json::json!({"do": "app.key", "name": "a", "key": "x"}); 40];
+    rt.effect_done(1000, model.id, EffectResult::Ok(fos_json::json!({"commands": keys}).to_string())).unwrap();
+    assert_eq!(rt.state().views["a"].vars["n"], 40);
+}
+
+#[test]
 fn an_app_does_not_catch_up_on_ticks_that_it_missed() {
     let mut rt = runtime();
     let app = "let n = 0; let every = 100; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";

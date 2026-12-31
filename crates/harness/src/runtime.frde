@@ -432,7 +432,6 @@ impl<D: BlockDevice> Runtime<D> {
         self.keeper.idle() && self.log.unarchived().is_none()
     }
 
-
     fn moment(&self, p: When) -> Result<Moment, String> {
         match (p.event, p.seconds_ago, p.time) {
             (Some(n), ..) => Ok(Moment::Event(n)),
@@ -835,7 +834,6 @@ impl<D: BlockDevice> Runtime<D> {
         Outcome::Rejected(reason)
     }
 
-
     fn program(&mut self, name: &str) -> Result<Rc<Program>, Fault> {
         let v = self.state.views.get(name).ok_or_else(|| Fault::Broke("that app is gone".into()))?;
         self.uses += 1;
@@ -1101,7 +1099,7 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 let asked = if let Input::Run { action, .. } = &input { Some(format!("{name} answered to {action}")) } else { None };
                 let done = match (&asked, &did.vars) {
-                    _ if by_itself => what,
+                    _nobody_reads_it if by_itself => what,
                     (_, Some(new)) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
                     _ => format!("{what}. Nothing changed."),
                 };
@@ -1469,6 +1467,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
+    // WHY: whatever an agent or an app came up with is kept through here, or words of an erased file could stay in it.
     fn keep_in_a_file_unless_it_may_quote_what_was_erased(&mut self, name: &str, text: &str, a_person_wrote_it: bool, turn: Option<TurnId>) -> Option<KeptInAFile> {
         let mut of = vec![];
         if !a_person_wrote_it {
@@ -1959,6 +1958,7 @@ impl<D: BlockDevice> Runtime<D> {
         of.noted()
     }
 
+    // WHY: whatever a turn is told goes through here, or it would have no limit, or stay when a file that it quotes is erased.
     fn tell_turn_what_came_of_it(&mut self, by: &Actor, turn: TurnId, mut did: String, text: String, no_code_said_it: bool) {
         if let Some(t) = self.state.turns.get(&turn).filter(|_| !no_code_said_it) {
             self.named_but_not_read.list(&t.seen);
