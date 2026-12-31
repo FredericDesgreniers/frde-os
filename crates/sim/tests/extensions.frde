@@ -2,7 +2,8 @@ use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::{Google, Mail}, Rng, EXTENSIONS};
 use fos_json::{json, Value};
 
-const NOW: u64 = 1_798_380_000_000;
+const DECEMBER_27_2026_AT_14_UTC: u64 = 1_798_380_000_000;
+const NOW: u64 = DECEMBER_27_2026_AT_14_UTC;
 
 fn runtime() -> Runtime<SimDisk> {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
@@ -375,7 +376,6 @@ fn an_app_that_asks_without_end_stops() {
     live(&mut rt, &mut now, 5000, &mut agent, &mut |_| EffectResult::Failed("no".into()));
     assert!(rt.state().views["E"].error.as_ref().unwrap().contains("too many commands"));
     assert!(rt.state().turns.is_empty() && agent.seen[1]["results"].to_string().contains("E stopped"), "{:?}", agent.seen);
-
 }
 
 #[test]
@@ -917,7 +917,7 @@ fn an_area_of(rt: Runtime<SimDisk>) -> usize {
 }
 
 #[test]
-fn many_apps_that_stopped_for_a_long_reason_can_be_saved() {
+fn what_requests_hear_can_be_saved_on_top_of_a_full_storage() {
     let area = an_area_of(on_a_disk_as_large_as_in_a_browser());
     let mut rt = on_a_disk_as_large_as_in_a_browser();
     let code = "let bad = false; function view() { return [] } function key() { if (bad) throw new Error(String.fromCharCode(1, 34).repeat(3000)) }";
@@ -928,15 +928,9 @@ fn many_apps_that_stopped_for_a_long_reason_can_be_saved() {
         user(&mut rt, NOW, json!({"do": "app.set", "name": name, "values": {"bad": true}}));
         user(&mut rt, NOW, json!({"do": "app.key", "name": name, "key": "a"}));
     }
-    let stopped = rt.state().views.values().filter(|v| v.error.is_some()).count();
+    let stopped_until_it_was_full = rt.state().views.values().filter(|v| v.error.is_some()).count();
     let size = fos_json::to_vec(rt.state()).len();
-    assert!((1000..2500).contains(&stopped) && size < area * 3 / 4, "{stopped} take {size}");
-}
-
-#[test]
-fn what_a_request_hears_can_be_saved_whatever_is_in_it() {
-    let area = an_area_of(on_a_disk_as_large_as_in_a_browser());
-    let mut rt = on_a_disk_as_large_as_in_a_browser();
+    assert!((1000..2500).contains(&stopped_until_it_was_full) && size < area * 3 / 4, "{stopped_until_it_was_full} take {size}");
     for _ in 0..8 {
         user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
     }

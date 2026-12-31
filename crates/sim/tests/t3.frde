@@ -851,7 +851,6 @@ fn a_file_only_goes_to_where_t3_code_takes_files() {
     }
 }
 
-#[test]
 fn a_page_can_say_anything_about_a_file() {
     let mut b = Bridge::new("w", &["laptop".into()]);
     assert!(b.offer(0, "a", "b", 0).is_err() && b.offer(0, "a", "b", u64::MAX).is_err());
@@ -864,6 +863,7 @@ fn a_page_can_say_anything_about_a_file() {
 
 #[test]
 fn hostile_answers() {
+    a_page_can_say_anything_about_a_file();
     let mut rng = Rng::new(6);
     let huge = "é".repeat(200_000);
     let project = World::new().good(&get("t3://threads"))["about"]["projects"][0]["id"].as_str().unwrap().to_string();
@@ -2413,7 +2413,7 @@ fn nobody_waits_forever_for_a_file_without_t3_code() {
     assert_eq!(d.state()["files"][THREAD][0]["state"], "failed", "{}", d.state()["files"]);
 }
 
-// WHY: first are those that wait for someone, then what is settled as one line, and last what goes on by itself.
+// WHY: a thread that waits needs the person, so it's at the top, and what goes on by itself can be last.
 #[test]
 fn the_others_are_beside_a_thread_in_the_order_of_need() {
     let mut d = with_threads_in_every_state();
