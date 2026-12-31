@@ -66,7 +66,7 @@ fn an_old_disk_becomes_a_new_one() {
     // As the old version left it: a snapshot without files kept apart, and some events.
     let mut state = State::default();
     let event = |n: u64| {
-        let body = Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), fetched: false, of: vec![] };
+        let body = Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), is_an_answer_that_nobody_asked_to_keep: false, of: vec![] };
         Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body }
     };
     (1..=50).for_each(|n| state.apply(&event(n)));
