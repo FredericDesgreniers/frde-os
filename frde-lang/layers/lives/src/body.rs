@@ -282,6 +282,7 @@ impl Check<'_, '_> {
             _ => "a lifetime".to_string(),
         };
         match (self.look.rules.is(w.what), self.look.rules.is(w.should_outlive)) {
+            (Is::NamedType, Is::Forever) => format!("what is in `{}` may not last forever, but it has to here: say `+ 'static` where it's declared", self.look.rules.ty(w.what).without_lives()),
             (Is::NamedType, _) => format!("what is in `{}` may not last as long as it has to here", self.look.rules.ty(w.what).without_lives()),
             (_, Is::Forever) => "this has to last forever, but it's only borrowed".into(),
             _ => format!("this may not last as long as it has to here: nothing says that {} lasts longer than {}", name(w.what), name(w.should_outlive)),

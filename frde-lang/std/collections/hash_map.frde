@@ -1,10 +1,10 @@
 use crate::{fmt, ops::Index, borrow::Borrow, hash::{Hash, BuildHasher}, mem, slice, vec};
 pub use crate::hash::DefaultHasher;
 pub use super::State as RandomState;
-struct Slot<K, V> { hash: u64, k: K, v: V }
+struct Slot<K, V> { #[beside] hash: u64, k: K, v: V }
 // WHY: each holds the number of an entry and, in the bits that this doesn't need, some of the hash, so that others are mostly
 // left out without a look at them. At least half are `NONE`, so that a search is mostly over at the first one.
-pub struct HashMap<K, V, S = RandomState> { all: Vec<Slot<K, V>>, table: Vec<u32>, s: S }
+pub struct HashMap<K, V, S = RandomState> { all: Vec<Slot<K, V>>, #[beside] table: Vec<u32>, #[beside] s: S }
 const NONE: u32 = u32::MAX;
 type InTable = usize;
 type InAll = usize;

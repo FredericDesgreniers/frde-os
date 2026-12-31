@@ -14,7 +14,7 @@ macro_rules! counted_pointer {
     ($lang:literal $Rc:ident $Weak:ident $Inner:ident $Counts:ident) => {
         // WHY: the counts come first, so that they are found without knowing how large the value is.
         #[repr(C)]
-        struct $Inner<T: ?Sized> { n: $Counts, v: T }
+        struct $Inner<T: ?Sized> { #[beside] n: $Counts, v: T }
         #[lang = $lang]
         pub struct $Rc<T: ?Sized> { p: NonNull<$Inner<T>>, of: PhantomData<T> }
         pub struct $Weak<T: ?Sized> { p: NonNull<$Inner<T>> }

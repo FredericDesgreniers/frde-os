@@ -43,6 +43,8 @@ pub mod process;
 pub mod arch;
 #[cfg(target_arch = "wasm32")]
 mod page;
+#[cfg(target_arch = "js")]
+mod script;
 pub mod time;
 pub mod thread;
 mod unicode;

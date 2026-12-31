@@ -264,14 +264,18 @@ impl Loans<'_, '_, '_> {
     fn loan(&mut self, l: &Loan, bits_by_life: &[Vec<u32>], all: &[Loan]) {
         let mut needs = vec![0u64; self.words];
         let mut forever = false;
+        let mut forever_as_static = false;
         let mut on = |b: u32| needs[b as usize / 64] |= 1 << (b % 64);
         match l.until {
             Until::LastUseOf(u) => on(self.bits[u as usize]),
             Until::LifeEnds(life) => for (n, _) in self.c.look.rules.all_to_outlive(life) {
                 forever |= self.c.look.rules.is(n) != Is::ToFind;
+                forever_as_static |= self.c.look.rules.is(n) == Is::Forever;
                 bits_by_life.get(n as usize).into_iter().flatten().for_each(|b| on(*b));
             },
         }
+        let names = self.c.look.names;
+        let outlives_its_function = forever_as_static && names.memory_stays_while_someone_can_reach_it();
         // WHY: what was found out is used by a step before that changes anything.
         let one_step_later = matches!(l.until, Until::LastUseOf(_)) as usize;
         let b = self.c.b;
@@ -287,8 +291,14 @@ impl Loans<'_, '_, '_> {
                 }
                 let Some((s, at)) = steps.get(k) else { break };
                 let mut bad = None;
+                let only_ends = match s {
+                    _ if !outlives_its_function => false,
+                    Step::Dead(_) => true,
+                    Step::Drop(p) => !names.drop_can_be_seen(p.path.last().map_or(self.c.b.vars[p.local as usize].ty, |x| x.1)),
+                    _ => false,
+                };
                 self.does(s, &mut |p, reach, does| {
-                    if bad.is_none() && self.clash(l, waits, p, reach, does) {
+                    if !only_ends && bad.is_none() && self.clash(l, waits, p, reach, does) {
                         bad = Some(does);
                     }
                 });
@@ -323,7 +333,7 @@ impl Loans<'_, '_, '_> {
                     }
                 }
                 End::Return => {
-                    if l.place.path.iter().all(|x| x.0 != Pj::Deref) && !b.outlive_the_const.contains(&l.place.local) {
+                    if !outlives_its_function && l.place.path.iter().all(|x| x.0 != Pj::Deref) && !b.outlive_the_const.contains(&l.place.local) {
                         return self.say(l, Does::Gone, l.span);
                     }
                 }

@@ -45,6 +45,17 @@ static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
 pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
     let _ = CONFIG.set(Config { flags: flags.iter().map(|f| sym(f)).collect(), values: values.iter().map(|(a, b)| (sym(a), sym(b))).collect() });
 }
+pub fn is_configured(flag: &str) -> bool {
+    CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
+}
+const ATTRIBUTES: [&str; 46] = [
+    "allow", "automatically_derived", "beside", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
+    "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
+    "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
+];
+pub fn is_for_scripts() -> bool {
+    CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
+}
 thread_local! {
     static FEATURES_OF_THE_CRATE_BEING_READ: std::cell::Cell<&'static [Sym]> = const { std::cell::Cell::new(&[]) };
 }
@@ -62,6 +73,7 @@ pub struct Parser<'t> {
     brace_after_a_path_is_a_block: bool,
     in_an_impl: bool,
     is_a_file_as_written: bool,
+    pub(crate) tags_so_far: u32,
     bodies_can_wait: bool,
 }
 
@@ -94,7 +106,7 @@ impl<'t> Parser<'t> {
         Parser { bodies_can_wait: true, ..self }
     }
     pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, bodies_can_wait: false }
+        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, tags_so_far: 0, bodies_can_wait: false }
     }
     pub fn in_an_impl(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { in_an_impl: true, ..Parser::new(toks, rust) }
@@ -102,7 +114,7 @@ impl<'t> Parser<'t> {
     pub fn tok(&self) -> Token {
         self.toks.get(self.at).copied().unwrap_or(Token { span: self.span(), ..END })
     }
-    fn ahead(&self, n: usize) -> Token {
+    pub fn ahead(&self, n: usize) -> Token {
         self.toks.get(self.at + n).copied().unwrap_or(END)
     }
     pub fn span(&self) -> Span {
@@ -229,7 +241,27 @@ impl<'t> Parser<'t> {
             let inside = self.inside_brackets()?;
             self.attr(inside, &mut out, &mut there)?;
         }
-        Ok((keep_all(out), there))
+        let out = keep_all(out);
+        if attr(out, sym("server")).is_some() {
+            self.what_runs_on_a_server_is_written_right();
+        }
+        Ok((out, there))
+    }
+    // WHY: whatever isn't replaced by a call to the server is in the browser's script, with all that the server knows.
+    fn what_runs_on_a_server_is_written_right(&self) {
+        if self.tok().t == T::AlreadyParsed {
+            return error(self.span(), "`#[server]` has to be right at the function, where nothing is put in by a macro");
+        }
+        let mut p = Parser { at: self.at, ..Parser::new(self.toks, self.rust) };
+        let is_async = p.visibility().is_ok() && p.tok().sym.str() == "async" && p.is_kw_ahead(1, kw::fn_);
+        while !is_async && p.tok().t == T::Ident && is_keyword(p.tok().sym) && p.tok().sym != kw::fn_ || p.tok().t == T::Str {
+            p.at += 1;
+        }
+        if self.in_an_impl {
+            error(self.span(), "a `#[server]` has to be a function of its own, outside of an `impl`");
+        } else if !is_async {
+            error(self.span(), if p.tok().sym == kw::fn_ { "a `#[server]` has to be `async`, because whoever calls it waits for another computer" } else { "only a function can be `#[server]`" });
+        }
     }
     fn attr(&self, toks: &[Token], out: &mut Vec<Attr>, there: &mut bool) -> R<()> {
         let mut p = Parser::new(toks, self.rust);
@@ -245,12 +277,22 @@ impl<'t> Parser<'t> {
         };
         if name == kw::cfg {
             *there &= Parser::new(rest, self.rust).condition()?;
+        } else if name == kw::unsafe_ {
+            self.attr(rest, out, there)?;
         } else if name == kw::cfg_attr {
             let mut p = Parser::new(rest, self.rust);
-            if p.condition()? && p.eat(P::Comma) {
+            let is_so = p.condition()?;
+            if rest[p.at..].iter().any(|t| t.t == T::Ident && t.sym.str() == "server") {
+                error(rest[0].span, "`#[server]` can't depend on anything, because the browser's side would get the function itself");
+            }
+            if is_so && p.eat(P::Comma) {
                 self.attr(&rest[p.at..], out, there)?;
             }
         } else {
+            // WHY: with one wrong letter in `#[server]`, the browser would get what only a server may know.
+            if is_for_scripts() && !ATTRIBUTES.contains(&name.str()) {
+                error(toks[0].span, format!("nobody knows what `#[{name}]` means here"));
+            }
             out.push(Attr { name, toks: keep_toks(rest) });
         }
         Ok(())
@@ -358,6 +400,11 @@ impl<'t> Parser<'t> {
             } else {
                 break;
             }
+        }
+        if self.tok().sym.str() == "async" && self.is_kw_ahead(1, kw::fn_) {
+            self.at += 1;
+            let f = self.function(attrs)?;
+            return Ok(Some(Item { attrs, visibility, name: f.name, kind: ItemKind::Fn(crate::tag::async_fn(f)?) }));
         }
         if self.is_kw_ahead(words_before_fn, kw::fn_) {
             return self.function(attrs).map(|f| Some(Item { attrs, visibility, name: f.name, kind: ItemKind::Fn(f) }));
@@ -1365,7 +1412,7 @@ impl<'t> Parser<'t> {
             let t = self.tok();
             let calls_a_macro = t.t == T::Ident && self.is_ahead(1, P::Not) && t.sym != kw::macro_rules;
             let begins_a_block = t.t == T::Ident && matches!(t.sym, kw::unsafe_ | kw::const_) && self.is_ahead(1, P::LBrace);
-            if t.t == T::Ident && !calls_a_macro && !begins_a_block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules) || matches!(t.t, T::AlreadyParsed) {
+            if t.t == T::Ident && !calls_a_macro && !begins_a_block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules || t.sym.str() == "async" && self.is_kw_ahead(1, kw::fn_)) || matches!(t.t, T::AlreadyParsed) {
                 if let Some(i) = self.item_with_its_tokens_for_json(from, attrs)? {
                     if there {
                         items.push(i);
@@ -1440,7 +1487,7 @@ impl<'t> Parser<'t> {
         self.brace_after_a_path_is_a_block = was;
         e
     }
-    fn free<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+    pub fn free<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
         let was = std::mem::replace(&mut self.brace_after_a_path_is_a_block, false);
         let e = f(self);
         self.brace_after_a_path_is_a_block = was;
@@ -1581,6 +1628,7 @@ impl<'t> Parser<'t> {
                 if twice { ExprKind::Ref(false, keep(Expr { kind: inner, span })) } else { inner }
             }
             T::P(P::Or | P::OrOr) => return self.closure(),
+            T::Ident if self.tok().sym.str() == "async" && (self.is_ahead(1, P::Or) || self.is_ahead(1, P::OrOr) || self.is_ahead(1, P::LBrace) || self.is_kw_ahead(1, kw::move_)) => return self.async_expr(),
             T::Ident if self.tok().sym == kw::move_ || self.is_kw(kw::static_) => return self.closure(),
             T::Ident => match self.tok().sym {
                 kw::return_ => {
@@ -1682,6 +1730,11 @@ impl<'t> Parser<'t> {
                         continue;
                     }
                     let s = self.seg(true)?;
+                    if s.name.sym.str() == "await" {
+                        let waits = crate::mac::SourceWithNodes { text: "::web::wait_for($0)".into(), nodes: vec![ParsedNode::Expr(keep(e))] };
+                        e = waits.parser(s.name.span, self.rust).expr()?;
+                        continue;
+                    }
                     if self.eat(P::LParen) {
                         let args = self.free(|p| p.comma_until(P::RParen, |p| p.expr()))?;
                         e = Expr { kind: ExprKind::Method(keep(e), keep(s), keep_all(args)), span: s.name.span };
@@ -1846,6 +1899,7 @@ impl<'t> Parser<'t> {
                 kw::move_ | kw::return_ | kw::break_ | kw::continue_ => return self.unary(),
                 _ => return self.path_expr(),
             },
+            T::P(P::Lt) if self.is_a_tag() => return self.tag(),
             T::P(P::Lt | P::Shl | P::PathSep) => return self.path_expr(),
             T::P(P::Or | P::OrOr) => return self.closure(),
             _ => return self.fail("an expression"),
@@ -1979,7 +2033,7 @@ pub fn needs_no_semicolon(e: &Expr) -> bool {
     }
 }
 
-fn has_let(e: &Expr) -> bool {
+pub fn has_let(e: &Expr) -> bool {
     match e.kind {
         ExprKind::Let(..) => true,
         ExprKind::And(a, b) => has_let(a) || has_let(b),

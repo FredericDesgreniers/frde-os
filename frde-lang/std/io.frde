@@ -80,8 +80,12 @@ pub(crate) fn words(b: Vec<u8>) -> Result<String> { String::from_utf8(b).map_err
 impl Write for Vec<u8> { fn write(&mut self, b: &[u8]) -> Result<usize> { self.extend_from_slice(b); Ok(b.len()) } fn flush(&mut self) -> Result<()> { Ok(()) } }
 impl Read for &[u8] { fn read(&mut self, to: &mut [u8]) -> Result<usize> { let n = self.len().min(to.len()); to[..n].copy_from_slice(&self[..n]); *self = &self[n..]; Ok(n) } }
 
-pub(crate) fn read_from(fd: i32, to: &mut [u8]) -> Result<usize> { asked(unsafe { x86_syscall(0, fd as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, 0, 0) }) }
-pub(crate) fn write_to(fd: i32, b: &[u8]) -> Result<usize> { asked(unsafe { x86_syscall(1, fd as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, 0, 0) }) }
+pub(crate) fn read_from(fd: i32, to: &mut [u8]) -> Result<usize> { asked(read_in(fd, to)) }
+pub(crate) fn write_to(fd: i32, b: &[u8]) -> Result<usize> { asked(write_out(fd, b)) }
+#[js = "read_in"]
+fn read_in(fd: i32, to: &mut [u8]) -> i64 { unsafe { x86_syscall(0, fd as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, 0, 0) } }
+#[js = "write_out"]
+fn write_out(fd: i32, b: &[u8]) -> i64 { unsafe { x86_syscall(1, fd as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, 0, 0) } }
 
 pub struct Stdin;
 pub struct Stdout { fd: i32 }

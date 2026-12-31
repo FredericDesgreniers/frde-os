@@ -8,6 +8,7 @@ unsafe fn box_free<T: ?Sized>(p: *mut T) { alloc::free(p as *mut u8, Layout::fro
 unsafe impl<T: Send + ?Sized> Send for Box<T> {}
 unsafe impl<T: Sync + ?Sized> Sync for Box<T> {}
 impl<T> Box<T> {
+    #[js = "boxed"]
     #[inline] pub fn new(v: T) -> Box<T> { unsafe { let p = alloc::alloc_or_stop(Layout::new::<T>()) as *mut T; p.write(v); Box::from_raw(p) } }
     #[inline] pub fn pin(v: T) -> Box<T> { Box::new(v) }
 }
