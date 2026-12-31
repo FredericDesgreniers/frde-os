@@ -40,11 +40,11 @@ impl Places<'_> {
     }
 }
 
-pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
+pub fn reuse_what_was_read_or_written(f: &mut Watched) -> bool {
     if f.blocks.len() < 3 {
         return false;
     }
-    let over = Dominators::new(f);
+    let over = f.over();
     if over.order.len() < 3 {
         return false;
     }
@@ -71,7 +71,7 @@ pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
     keys.sort_by_key(|(n, k)| (std::cmp::Reverse(*n), k.0, k.1, k.2 as u8));
     keys.truncate(ONE_FOR_EACH_BIT);
     let keys: Vec<Key> = keys.into_iter().map(|k| k.1).collect();
-    let whose = Whose::new(f, &over.order);
+    let whose = f.whose();
     let mut places = Places { whose: &whose, keys: &keys, of_step: vec![NOWHERE; f.all.len()] };
     let which: Map<Key, u8> = keys.iter().enumerate().map(|(n, k)| (*k, n as u8)).collect();
     let mut home = vec![NONE; f.all.len()];
@@ -138,6 +138,7 @@ pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
             let leads_nowhere_else = |q: B| matches!(f.blocks[q as usize].end, End::Goto(_));
             if missing.len() < before.len() && missing.iter().all(|q| there(*q) && leads_nowhere_else(*q)) {
                 for q in missing {
+                    let f = f.to_change();
                     let v = f.add(Op::Load(key.0, key.1), key.2);
                     f.blocks[q as usize].all.push(v);
                     places.of_step.resize(f.all.len(), NOWHERE);
@@ -154,6 +155,7 @@ pub fn reuse_what_was_read_or_written(f: &mut Func) -> bool {
     if !over.order.iter().any(|b| known_into[b] & reads_before_it_forgets[*b as usize] != 0) {
         return added;
     }
+    let f = f.to_change();
     let mut left = over.before.counts();
     let vars = keys.len();
     let mut s = Ssa { f, now: Ends::new(n, vars), types: keys.iter().map(|k| k.2).collect(), before: &over.before, all_before_are_done: vec![false; n], waiting: vec![vec![]; n] };

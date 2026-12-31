@@ -1,6 +1,6 @@
 use crate::*;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct LeadingTo {
     start_for_each: Vec<u32>,
     sorted_with_one_for_each_way: Vec<B>,
@@ -43,6 +43,7 @@ impl std::ops::Index<usize> for LeadingTo {
     }
 }
 
+#[derive(PartialEq)]
 pub struct Dominators {
     pub order: Vec<B>,
     pub nearest: Vec<B>,

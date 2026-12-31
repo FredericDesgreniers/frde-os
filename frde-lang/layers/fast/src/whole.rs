@@ -144,26 +144,26 @@ impl Whole {
         let mut reached: Vec<bool> = s.all.iter().map(|x| s.called_by_anybody.contains(&x.0)).collect();
         let mut todo: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
         while !todo.is_empty() {
-            let news = each(&todo, |i| w.puts_and_calls(s, *i, &overs[*i as usize]));
+            let news = each(&todo, |i| {
+                let (got, called) = w.puts_and_calls(s, *i, &overs[*i as usize]);
+                let grows: Vec<(PutIn, Span, T)> = got.iter().copied().filter(|(x, n, _)| w.at(*x).join(*n) != w.at(*x)).collect();
+                let called_for_the_first_time: Vec<u32> = called.iter().filter_map(|h| ids.get(h).copied()).filter(|i| !reached[*i as usize]).collect();
+                (got, grows, called_for_the_first_time)
+            });
             let mut next: Set<u32> = Set::default();
             // WHY: What grew only takes a step after all of the round. So it never matters who is first, and a program is always
             // the same one.
             let mut grown: Map<PutIn, Span> = Map::default();
-            for (i, (got, called)) in todo.iter().zip(news) {
-                for &(x, n, t) in &got {
+            for (i, (got, grows, called_for_the_first_time)) in todo.iter().zip(news) {
+                for (x, n, t) in grows {
                     let old = w.all.entry(x).or_insert((Span::NONE, t)).0;
-                    if old.join(n) != old {
-                        let g = grown.entry(x).or_insert(old);
-                        *g = g.join(n);
-                    }
+                    let g = grown.entry(x).or_insert(old);
+                    *g = g.join(n);
                 }
                 puts_when_last_gone_through[*i as usize] = got;
-                for h in called {
-                    if let Some(i) = ids.get(&h) {
-                        if !std::mem::replace(&mut reached[*i as usize], true) {
-                            next.insert(*i);
-                        }
-                    }
+                for i in called_for_the_first_time {
+                    reached[i as usize] = true;
+                    next.insert(i);
                 }
             }
             for (x, new) in grown {

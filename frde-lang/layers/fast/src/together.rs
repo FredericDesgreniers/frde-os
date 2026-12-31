@@ -8,11 +8,11 @@ struct Uses {
     of: Vec<u32>,
 }
 impl Uses {
-    fn new(f: &Func) -> Uses {
+    fn new(f: &Func, order: &[B]) -> Uses {
         let mut of = vec![0; f.all.len()];
-        for b in f.reachable_in_order() {
-            f.blocks[b as usize].all.iter().for_each(|i| f.uses(*i, &mut |v| of[v as usize] += 1));
-            f.blocks[b as usize].end.uses(&mut |v| of[v as usize] += 1);
+        for b in order {
+            f.blocks[*b as usize].all.iter().for_each(|i| f.uses(*i, &mut |v| of[v as usize] += 1));
+            f.blocks[*b as usize].end.uses(&mut |v| of[v as usize] += 1);
         }
         Uses { of }
     }
@@ -105,10 +105,16 @@ fn choose_with_fewer_steps(f: &mut Func, uses: &Uses, i: V) -> Option<Vec<V>> {
     None
 }
 
-pub fn fewer_steps_for_the_same(f: &mut Func) -> bool {
-    let uses = Uses::new(f);
+pub fn fewer_steps_for_the_same(f: &mut Watched) -> bool {
+    let may_take_fewer = |i: &V| matches!(f.op(*i), Op::Bin(Bin::Or | Bin::Xor, ..));
+    if !f.blocks.iter().any(|b| b.all.iter().any(may_take_fewer)) {
+        return false;
+    }
+    let over = f.over();
+    let uses = Uses::new(f, &over.order);
+    let f = f.to_change();
     let mut more = false;
-    for b in f.reachable_in_order() {
+    for b in over.order.iter().copied() {
         let mut new: Vec<(usize, V)> = vec![];
         for k in (0..f.blocks[b as usize].all.len()).rev() {
             let i = f.blocks[b as usize].all[k];

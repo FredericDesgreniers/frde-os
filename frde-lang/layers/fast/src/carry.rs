@@ -56,13 +56,13 @@ struct Access {
     value: V,
     is_first: bool,
 }
-pub fn keep_in_a_register_for_the_next_time_around(f: &mut Func) -> bool {
-    let over = Dominators::new(f);
+pub fn keep_in_a_register_for_the_next_time_around(f: &mut Watched) -> bool {
+    let over = f.over();
     let loops = loops_inner_first(f, &over);
     if loops.is_empty() {
         return false;
     }
-    let whose = Whose::new(f, &over.order);
+    let whose = f.whose();
     let mut home = vec![NONE; f.all.len()];
     for b in &over.order {
         let x = &f.blocks[*b as usize];
@@ -136,7 +136,8 @@ pub fn keep_in_a_register_for_the_next_time_around(f: &mut Func) -> bool {
                 None if r.is_first && matches!(f.blocks[from as usize].end, End::Goto(_)) => {
                     let mut new = vec![];
                     let is_made_inside = |v: V| home.get(v as usize).is_some_and(|b| *b != NONE && l.inside[*b as usize]);
-                    let Some(p) = made_before(f, p, &|v| params.iter().position(|p| *p == v).map(|k| first[k]), &is_made_inside, &mut new, 6) else { continue };
+                    let Some(p) = made_before(f.to_change(), p, &|v| params.iter().position(|p| *p == v).map(|k| first[k]), &is_made_inside, &mut new, 6) else { continue };
+                    let f = f.to_change();
                     let v = f.add(Op::Load(p, o), r.t);
                     new.push(v);
                     f.blocks[from as usize].all.extend(new);
@@ -144,6 +145,7 @@ pub fn keep_in_a_register_for_the_next_time_around(f: &mut Func) -> bool {
                 }
                 None => continue,
             };
+            let f = f.to_change();
             let p = f.add(Op::Param(f.blocks[h as usize].params.len() as u32), r.t);
             f.blocks[h as usize].params.push(p);
             for (b, v) in [(from, first_value), (*back, k.value)] {
@@ -156,6 +158,7 @@ pub fn keep_in_a_register_for_the_next_time_around(f: &mut Func) -> bool {
         }
     }
     if some {
+        let f = f.to_change();
         for b in &over.order {
             replace_values(f, *b, &mut |v| *v = look(&instead, *v));
         }

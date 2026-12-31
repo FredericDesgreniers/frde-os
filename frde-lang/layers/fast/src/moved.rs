@@ -25,7 +25,7 @@ struct Touches {
 }
 struct Moves<'a> {
     f: &'a Func,
-    whose: Whose,
+    whose: std::rc::Rc<Whose>,
     all: Vec<Move>,
 }
 fn slot_of(k: usize) -> Places {
@@ -199,13 +199,13 @@ impl Moves<'_> {
     }
 }
 
-fn one_place_for_each_move(f: &mut Func) -> bool {
+fn one_place_for_each_move(f: &mut Watched) -> bool {
     let is_a_move = |f: &Func, i: V| matches!(f.op(i), Op::CopyApartOrSame(p, q, _) if [p, q].iter().any(|v| matches!(f.op(*v), Op::Slot(_, 0))));
     if !f.blocks.iter().flat_map(|b| &b.all).any(|i| is_a_move(f, *i)) {
         return false;
     }
-    let over = Dominators::new(f);
-    let mut all = Moves { f, whose: Whose::new(f, &over.order), all: vec![] };
+    let (over, whose) = (f.over(), f.whose());
+    let mut all = Moves { f, whose, all: vec![] };
     all.find(&over.order);
     if all.all.is_empty() {
         return false;
@@ -218,6 +218,7 @@ fn one_place_for_each_move(f: &mut Func) -> bool {
         Op::SlotDone(s) => moves.iter().any(|m| m.to == s && still_needed.contains(i) || m.slot == s && (still_needed.contains(i) || f.slots.get(m.to as usize).is_none_or(|t| t.size as i64 != m.size))),
         _ => moves.iter().any(|m| all.is_the_move(*i, m)),
     }).collect();
+    let f = f.to_change();
     let params = f.slots.len() as u32;
     for m in &moves {
         let gone = f.slots[m.slot as usize];
@@ -226,7 +227,7 @@ fn one_place_for_each_move(f: &mut Func) -> bool {
             s.used_bytes = !0;
         }
     }
-    for b in over.order {
+    for b in over.order.iter().copied() {
         let old = std::mem::take(&mut f.blocks[b as usize].all);
         let mut new = Vec::with_capacity(old.len());
         let mut end = std::mem::replace(&mut f.blocks[b as usize].end, End::Never);
@@ -268,7 +269,7 @@ fn one_place_for_each_move(f: &mut Func) -> bool {
     }
     true
 }
-pub fn build_in_place(f: &mut Func) -> bool {
+pub fn build_in_place(f: &mut Watched) -> bool {
     let mut more = false;
     while one_place_for_each_move(f) {
         more = true;

@@ -41,5 +41,5 @@ pub fn stay_in_registers_for_fractions(f: &mut Func) {
         replace_values(f, b, &mut |v| while let Some(n) = instead.get(v) { *v = *n });
         f.blocks[b as usize].all.retain(|i| !instead.contains_key(i));
     }
-    drop_unused(f);
+    drop_unused_once(f);
 }

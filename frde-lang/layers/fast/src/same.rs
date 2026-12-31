@@ -3,12 +3,15 @@ use std::hash::{Hash, Hasher};
 
 pub fn hash_without_whom_it_calls(f: &Func) -> u64 {
     let mut h = frde_base::Fx::default();
-    f.all.iter().for_each(|i| i.op.hash(&mut h));
+    (f.rets, f.address_params, f.params_nobody_else_uses, f.params_nobody_writes).hash(&mut h);
+    f.all.iter().for_each(|i| (i.op, i.t, i.of).hash(&mut h));
+    f.slots.iter().for_each(|s| (s.size, s.align, s.used_bytes).hash(&mut h));
     for b in &f.blocks {
-        b.all.len().hash(&mut h);
+        (b.all.len(), b.cold).hash(&mut h);
+        b.end.targets().for_each(|t| t.b.hash(&mut h));
         b.end.uses(&mut |v| v.hash(&mut h));
     }
-    f.calls.iter().for_each(|c| c.args.hash(&mut h));
+    f.calls.iter().for_each(|c| (&c.args, c.rets, c.at).hash(&mut h));
     h.finish()
 }
 

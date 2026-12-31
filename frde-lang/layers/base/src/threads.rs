@@ -1,4 +1,5 @@
 use super::memory::{give_unused_memory_to_others, GivesMemoryBackAtItsEnd};
+use std::collections::BinaryHeap;
 use std::sync::{
     atomic::{AtomicUsize, Ordering::*},
     Mutex,
@@ -43,13 +44,21 @@ pub fn each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     parts.sort_by_key(|p| p.0);
     parts.into_iter().flat_map(|p| p.1).collect()
 }
+pub fn each_given_away<T: Send, R: Send>(all: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let all: Vec<Mutex<Option<T>>> = all.into_iter().map(|t| Mutex::new(Some(t))).collect();
+    each(&all, |t| f(t.lock().unwrap().take().unwrap()))
+}
 
-pub fn spread<T: Send>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
+pub fn spread<T: Send + Ord>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
+    spread_highest_first(start, |_| 0, f)
+}
+pub fn spread_highest_first<T: Send + Ord>(start: Vec<T>, rank: impl Fn(&T) -> u64 + Sync, f: impl Fn(T, &mut Vec<T>) + Sync) {
     struct Work<T> {
-        all: Vec<T>,
+        all: BinaryHeap<(u64, T)>,
         busy: usize,
     }
-    let work = Mutex::new(Work { all: start, busy: 0 });
+    let ranked = |t: T| (rank(&t), t);
+    let work = Mutex::new(Work { all: start.into_iter().map(ranked).collect(), busy: 0 });
     let wake = std::sync::Condvar::new();
     let hand = || {
         let mut mine: Vec<T> = vec![];
@@ -69,8 +78,8 @@ pub fn spread<T: Send>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
                     w = wake.wait(w).unwrap();
                 }
                 let fair_share = (w.all.len() / (threads() * 2)).clamp(1, 64);
-                let from = w.all.len() - fair_share;
-                mine.extend(w.all.drain(from..));
+                mine.extend((0..fair_share).map_while(|_| w.all.pop()).map(|x| x.1));
+                mine.reverse();
                 w.busy += 1;
                 busy = true;
             }
@@ -78,7 +87,7 @@ pub fn spread<T: Send>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
             f(t, &mut more);
             if !more.is_empty() {
                 let mut w = work.lock().unwrap();
-                w.all.append(&mut more);
+                w.all.extend(more.drain(..).map(ranked));
                 drop(w);
                 wake.notify_all();
             }

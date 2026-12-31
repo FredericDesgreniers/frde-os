@@ -167,7 +167,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     let fns: Vec<(Gid, GoodOnItsOwn)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
     // WHY: this gives back the memory of those that aren't in `every`: they became a part of others or are never called.
     OPTIMISED.clear();
-    let fns: Vec<(Gid, Arc<Func>)> = fns.into_iter().map(|(g, f)| (g, f.f())).collect();
+    let fns: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| (g, f.f()));
     // WHY: what has an address can be called by anyone, and so can what the last steps put in.
     let mut called_by_anybody: Set<Gid> = roots.iter().chain(right_whoever_calls_them).copied().filter(code).collect();
     let w = World::default();
@@ -188,15 +188,13 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         l.iter().for_each(|l| eprintln!("{l}"));
     }
     // WHY: the old one of each is dropped as soon as the new one is made, so that there are never two of all of them in memory.
-    let fns: Vec<(Gid, Mutex<Option<Arc<Func>>>)> = fns.into_iter().map(|(g, f)| (g, Mutex::new(Some(f)))).collect();
-    let new = each(&fns, |(g, f)| {
-        let f = &f.lock().unwrap().take().unwrap();
-        let facts = opt::Told::new(f, &opt::WholeSeenFrom { whole: &known, me: *g, always: &said::always });
-        kept.or(|k| k.again(*g, &facts.every_answer), || opt::optimise_again_with_facts(f, &World { facts: Some(&facts), ..World::default() })).0
+    let new: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| {
+        let facts = opt::Told::new(&f, &opt::WholeSeenFrom { whole: &known, me: g, always: &said::always });
+        (g, Arc::new(kept.or(|k| k.again(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
     });
     // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
-    let ids: Vec<Gid> = fns.into_iter().map(|x| x.0).collect();
-    let new: Map<Gid, Arc<Func>> = ids.iter().copied().zip(new.into_iter().map(Arc::new)).collect();
+    let ids: Vec<Gid> = new.iter().map(|x| x.0).collect();
+    let new: Map<Gid, Arc<Func>> = new.into_iter().collect();
     let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| new[&g].clone());
     for (g, f) in new {
         let mut f = Arc::unwrap_or_clone(f);
@@ -223,24 +221,42 @@ fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
 }
 // WHY: what a function calls has to come before it in `order`.
 fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
-    let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
-    let mut found: Map<u64, Vec<Gid>> = Map::default();
-    for (g, m) in order.iter().zip(each(order, |g| opt::hash_without_whom_it_calls(&how(*g)))) {
-        // WHY: the compiler looks for just these, by their name or as a part of a contract, so none is replaced by another that does the
-        // same.
-        if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
-            continue;
+    let hashes: Vec<(u64, Vec<Gid>)> = each(order, |g| {
+        let f = how(*g);
+        let mut calls = vec![];
+        all_calls(&f, &mut |h| calls.push(h));
+        (opt::hash_without_whom_it_calls(&f), calls)
+    });
+    let mut only_have_the_same_hash: Set<(Gid, Gid)> = Set::default();
+    loop {
+        let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
+        let mut found: Map<u64, Vec<Gid>> = Map::default();
+        let mut seem_the_same: Vec<(Gid, Gid)> = vec![];
+        for (g, (m, calls)) in order.iter().zip(&hashes) {
+            // WHY: the compiler looks for just these, by their name or as a part of a contract, so none is replaced by another that does the
+            // same.
+            if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
+                continue;
+            }
+            let m = calls.iter().fold(*m, |m, h| hash_of(&(m, firsts.get(*h as usize).copied().unwrap_or(*h))));
+            let like = found.entry(m).or_default();
+            match like.iter().find(|h| !only_have_the_same_hash.contains(&(*g, **h))) {
+                Some(h) => {
+                    firsts[*g as usize] = *h;
+                    seem_the_same.push((*g, *h));
+                }
+                None => like.push(*g),
+            }
         }
-        let mut m = m;
-        all_calls(&how(*g), &mut |h| m = hash_of(&(m, firsts.get(h as usize).copied().unwrap_or(h))));
         let call = |a: Gid, b: Gid| a == b || firsts.get(a as usize).is_some_and(|a| firsts.get(b as usize) == Some(a));
-        let like = found.entry(m).or_default();
-        match like.iter().find(|h| opt::same(&how(*g), &how(**h), &call)) {
-            Some(h) => firsts[*g as usize] = *h,
-            None => like.push(*g),
+        let are = each(&seem_the_same, |(g, h)| opt::same(&how(*g), &how(*h), &call));
+        let differ = seem_the_same.into_iter().zip(are).filter(|(_, are)| !are).map(|x| x.0);
+        let had = only_have_the_same_hash.len();
+        only_have_the_same_hash.extend(differ);
+        if only_have_the_same_hash.len() == had {
+            return firsts;
         }
     }
-    firsts
 }
 // WHY: what those that it calls call can become a part of it too. `ready` has those that it waited for. Of the rest nobody knows whether
 // they are done, which is only luck, so what one of those calls is heard of only if it knew that one itself: `knew` has which those are.
@@ -318,7 +334,12 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     roots.iter().for_each(|g| times_called[*g as usize] += 2);
     let done_before_it: Vec<std::sync::OnceLock<Vec<Gid>>> = (0..most).map(|_| std::sync::OnceLock::new()).collect();
     let start = order.iter().copied().filter(|g| calls_not_done_yet[*g as usize].load(Relaxed) == 0).collect();
-    spread(start, |g, more| {
+    let mut steps_until_all_who_wait_are_done = vec![0u64; most];
+    for g in order.iter().rev() {
+        let longest = callers[*g as usize].iter().map(|h| steps_until_all_who_wait_are_done[*h as usize]).max();
+        steps_until_all_who_wait_are_done[*g as usize] = longest.unwrap_or(0) + raw(*g).steps as u64;
+    }
+    spread_highest_first(start, |g| steps_until_all_who_wait_are_done[*g as usize], |g, more| {
         if let Ok(n) = std::env::var("FRDE_STEPS") {
             opt::SHOW_EVERY_STEP.set(name(g).strip_prefix(&n).is_some_and(|r| r.is_empty() || r.starts_with('<')));
         }
