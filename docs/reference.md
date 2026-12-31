@@ -220,7 +220,7 @@ that changes that, don't count on each other: `Results` in `xtask/src/passed.rs`
 rules and which about e2e. So a change to `e2e.rs` leaves alone what is known of the tests. Always run are test programs that
 contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
-everything when `CHAOS_RUNS` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
+everything when `CHAOS_RUNS`, `SEARCH` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
 test enters in the copy, with the rule or without it. Where the test program has no marks, all rules
 of the program are tried again when it or that list changed. The exceptions are the same. `./os e2e` skips a case that passed with the same kernel, the same
 `./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
@@ -258,7 +258,7 @@ file, wherever it's in. A change to one of these files makes a check and a landi
 
 `./os land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./os check --all` runs
 every one, and `xtask/night.sh on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
-is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails, every landing says where its text is until a later run is
+is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails or is stopped, every landing says where its text is until a later run is
 fine, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the

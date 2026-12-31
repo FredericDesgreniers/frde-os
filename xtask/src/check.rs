@@ -216,7 +216,7 @@ fn sees_nothing_else(file: &str) -> bool {
 }
 
 pub fn usual() -> bool {
-    let ask_for_other_runs = ["CHAOS_RUNS", "SEED"];
+    let ask_for_other_runs = ["CHAOS_RUNS", "SEARCH", "SEED"];
     ask_for_other_runs.iter().all(|v| std::env::var_os(v).is_none())
 }
 
@@ -264,13 +264,13 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
     let one = |(p, (before, code)): &(&Program, (String, String))| {
         let name = p.file.replace('/', "-");
         let remember = usual() && repeats(&p.file, p.path.as_ref());
-        let with_a_tenth_of_its_rounds = format!("{name}-in-part");
+        let with_some_tests_or_rounds_left_out = format!("{name}-in-part");
         // WHY: only now, because it can fail for someone else while we wait for our turn.
-        if remember && !every && (passed.has(&name, code) || !whole && passed.has(&with_a_tenth_of_its_rounds, code)) {
+        if remember && !every && (passed.has(&name, code) || !whole && passed.has(&with_some_tests_or_rounds_left_out, code)) {
             return None;
         }
         // WHY: before it runs, so that nothing is believed if someone stops us.
-        [&name, &with_a_tenth_of_its_rounds].iter().for_each(|n| passed.forget_as_it_runs_again(n, code));
+        [&name, &with_some_tests_or_rounds_left_out].iter().for_each(|n| passed.forget_as_it_runs_again(n, code));
         let (tests, content) = (tests_it_does_not_skip(&p.path), fs::read(&p.path).unwrap_or_default());
         let files: BTreeSet<String> = tests.iter().map(|t| p.file_and_name_as_in_our_lists(t).0.to_string()).collect();
         let all = tests.len();
@@ -315,7 +315,7 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
             return Some(false);
         }
         if remember {
-            passed.add(if tenth.is_none() { &name } else { &with_a_tenth_of_its_rounds }, code);
+            passed.add(if some == all && tenth.is_none() { &name } else { &with_some_tests_or_rounds_left_out }, code);
         }
         Some(true)
     };

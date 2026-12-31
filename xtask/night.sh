@@ -10,10 +10,12 @@ if [ "$1" = on ]; then
   systemctl --user daemon-reload && systemctl --user enable --now frde-os-night.timer
   exit
 fi
-# `./os land` says so while this file is there.
+# `./os land` says so while this file is there, unless a run holds the lock. It's there from the start, so also after one that was stopped.
 failed=$(git rev-parse --path-format=absolute --git-common-dir)/frde-os-night-failed; mkdir -p $to
+exec 9> "$failed.lock"; flock -n 9 || { echo "it already runs"; exit 1; }
+echo "It began on $(date) and was stopped before its end. What it did until then: $to/last" > "$failed"
 {
-  if [ -e $to/repo ]; then git -C $to/repo checkout -q --detach ${1:-main}; else git worktree add -qf --detach $to/repo ${1:-main}; fi &&
+  if [ -e $to/repo ]; then git -C $to/repo checkout -q --detach main; else git worktree add -qf --detach $to/repo main; fi &&
   git -C $to/repo log -1 --format='%h, %cd' && timeout 6600 $to/repo/os check --all
-} > $to/last 2>&1 && rm -f "$failed" && exit
+} > $to/last 2>&1 9>&- && rm "$failed" && exit
 cp $to/last "$failed"; exit 1
