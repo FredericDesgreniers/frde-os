@@ -1,9 +1,10 @@
 #!/bin/sh
 # Like n.sh, but each program is in two files, and the second is only there once something needs it. Any parts of any functions can be in the
-# first: none, all functions with only their start, and parts that are chosen by chance.
+# first: none, all functions with only their start, and parts that are chosen by chance. Each function that is taken apart is looked over.
 cd "$(dirname "$0")"; mkdir -p target/run
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs)
-frde=${FRDE:-./target/frde}
+frde=${FRDE:-./target/frde-sound}
+[ "$FRDE" ] || [ "$ONE" ] || CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde ./target/frde $(./own.sh sound) -o $frde || exit 1
 one() {
   f=$1; o=target/run/split-$(basename $f .rs); rm -f $o.*
   $frde a=$f:told --node --tells -o $o.wasm > $o.err 2>&1 || { echo "$f: doesn't compile"; head -6 $o.err; return 1; }

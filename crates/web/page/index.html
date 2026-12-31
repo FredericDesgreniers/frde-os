@@ -15,7 +15,7 @@ try {
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
 const HOME = "/os/", LINKED = false;
 const PROGRAM = { name: "OS_NAME", bytes: Number("OS_BYTES") };
-const onItsWay = { [PROGRAM.name]: fetch(HOME + PROGRAM.name) }; // The rest of this page comes meanwhile.
+const onItsWay = { [PROGRAM.name]: fetch(HOME + PROGRAM.name) };
 </script>
 <style>
   :root { font: 14px/1.4 system-ui, sans-serif; }
@@ -49,7 +49,7 @@ const onItsWay = { [PROGRAM.name]: fetch(HOME + PROGRAM.name) }; // The rest of 
   #wait { width: 160px; height: 4px; margin-top: 12px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); animation: appear 0.4s 0.8s both; }
   #wait::before { content: ""; display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--text); animation: along 1.6s ease-in-out infinite; }
   .counts#wait::before, #rest i::before { width: 100%; animation: none; transform: scaleX(var(--here, 0)); transform-origin: left; transition: transform 0.3s ease-out; }
-  /* The machine stands still meanwhile, so a press would land on what is no longer there. What is typed still arrives. */
+  /* WHY: the machine stands still meanwhile, so a press would land on what is no longer there. What is typed still arrives. */
   #rest { position: absolute; inset: 0; z-index: 1; display: grid; place-content: center; cursor: progress; background: color-mix(in srgb, var(--behind) 78%, transparent); animation: appear 0.4s 0.3s both; }
   #rest[hidden], #off:not([hidden]) ~ #rest { display: none; }
   #rest p { margin: 0; padding: 10px 18px; display: flex; align-items: center; gap: 14px; border-radius: 999px; background: var(--behind); color: var(--text); box-shadow: 0 8px 32px #0003; font-size: 15px; }
@@ -134,7 +134,7 @@ const code = load(PROGRAM, (part) => {
 });
 const arrived = {};
 let isMissingSome = false;
-/** What the first picture doesn't need. One after the other, because all share the way here. */
+// WHY: one after the other, because all share the way here.
 async function loadLater() {
   const all = LATER.reduce((n, l) => n + l.bytes, 0);
   let before = 0;
@@ -144,7 +144,7 @@ async function loadLater() {
         arrived[one.is] = await load(one, (part) => $("#rest").style.setProperty("--here", (before + part * one.bytes) / all));
       } catch (e) {
         console.warn("A part of the machine didn't arrive", e);
-        if (e.isGone) return updated();
+        if (e.isGone) return getTheVersionThatIsOnlineNow();
         await new Promise((r) => setTimeout(r, ms));
       }
     }
@@ -155,7 +155,7 @@ async function loadLater() {
 }
 code.then(loadLater, () => {});
 
-/** A browser only keeps what it compiled if nobody else reads along, so that only happens the first time. */
+// WHY: a browser only keeps what it compiled if nobody else reads along, so that only happens the first time.
 async function load({ name, bytes }, tell) {
   const got = await (onItsWay[name] ?? fetch(HOME + name));
   if (!got.ok) throw Object.assign(new Error(`${name} is ${got.status}`), { isGone: got.status === 404 });
@@ -163,7 +163,7 @@ async function load({ name, bytes }, tell) {
   let isHereAlready = false;
   try {
     isHereAlready = localStorage.getItem(had) === name;
-  } catch {} // Then it counts every time.
+  } catch {}
   if (isHereAlready) return WebAssembly.compileStreaming(got);
   let here = 0;
   const counts = new TransformStream({ transform(part, to) {
@@ -391,7 +391,7 @@ async function start(why = "") {
   try {
     [compiled, canLock] = await Promise.all([code, mayLock]);
   } catch (e) {
-    if (e.isGone) updated();
+    if (e.isGone) getTheVersionThatIsOnlineNow();
     return stop(MISSING, false);
   }
   mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden, canLock } });
@@ -464,11 +464,11 @@ tabs.onmessage = ({ data }) => {
     google = data.google;
     signIn();
   } else if (data.version && data.version !== BUILD) {
-    updated();
+    getTheVersionThatIsOnlineNow();
   }
 };
-/** Gets the version that is online now, because this one can't go on. Not in circles, if that's still another. */
-function updated() {
+// WHY: not in circles, if the version that is online now can't go on either.
+function getTheVersionThatIsOnlineNow() {
   setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
 }
 // Google may have been connected in a tab from before this one.

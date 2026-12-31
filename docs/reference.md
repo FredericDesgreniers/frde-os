@@ -97,7 +97,7 @@ publishes `main`, and needs the right to push to the website.
   "Almost ready…", but not over what opens a locked machine. What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
   and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
 - What the first screen starts to use makes the first file larger. Whatever is large and rarely needed at once is only read when it is, such as the world
-  behind a map (`Atlas::have_the_world`), and the whole fonts: `assets/fonts/common.sh` makes small ones with the letters of most first screens, and
+  behind a map (`map/src/atlas.frde`), and the whole fonts: `assets/fonts/common.sh` makes small ones with the letters of most first screens, and
   the whole one is read for any other letter.
 - Each program has a name made from what is in it. So a browser only downloads what changed, and never mixes two versions. A page whose programs
   are gone loads the new version, at most every 30 seconds.

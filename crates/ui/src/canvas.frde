@@ -886,6 +886,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_common_letters_look_the_same_as_in_the_whole_font() {
+        for face in [Font::Regular, Font::Semibold].map(Face::new) {
+            let (small, whole) = (face.common_letters.as_ref().unwrap(), face.whole());
+            let common: Vec<char> = (' '..='\u{2100}').filter(|c| small.lookup_glyph_index(*c) != 0).collect();
+            assert!((' '..='~').all(|c| common.contains(&c)));
+            for px in [15.0, 44.0] {
+                assert_eq!(small.horizontal_line_metrics(px), whole.horizontal_line_metrics(px));
+                for a in &common {
+                    assert!(small.rasterize(*a, px) == whole.rasterize(*a, px), "{a} at {px}: run assets/fonts/common.sh");
+                    for b in &common {
+                        assert_eq!(small.horizontal_kern(*a, *b, px), whole.horizontal_kern(*a, *b, px), "{a}{b} at {px}: run assets/fonts/common.sh");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_character_that_the_font_lacks_has_a_box_and_one_that_is_never_seen_has_nothing() {
         let mut fonts = Fonts::new();
         for font in [Font::Regular, Font::Semibold, Font::Mono] {

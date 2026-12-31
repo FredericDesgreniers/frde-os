@@ -37,7 +37,7 @@ impl Default for Atlas {
 }
 
 impl Atlas {
-    pub fn have_the_world(&mut self) {
+    fn read_the_world_unless_it_is_kept(&mut self) {
         if self.kept.contains_key(&TileId::WORLD) {
             return;
         }
@@ -48,17 +48,24 @@ impl Atlas {
 
     pub fn best(&mut self, id: TileId) -> Option<(TileId, &Tile)> {
         let found = self.source(id)?;
+        if found == TileId::WORLD {
+            self.read_the_world_unless_it_is_kept();
+        }
         self.uses += 1;
         let kept = self.kept.get_mut(&found)?;
         kept.last_use = self.uses;
         Some((found, &kept.tile))
     }
 
+    fn is_here(&self, id: TileId) -> bool {
+        id == TileId::WORLD || self.kept.contains_key(&id)
+    }
+
     pub fn source(&self, id: TileId) -> Option<TileId> {
         let mut at = Some(id);
         for _ in 0..=LEVELS_UP_THAT_STILL_SAY_SOMETHING {
             let id = at?;
-            if self.kept.contains_key(&id) {
+            if self.is_here(id) {
                 return Some(id);
             }
             at = id.above();
@@ -78,7 +85,7 @@ impl Atlas {
         }
         let id = self.on_the_screen.iter().copied().find(|id| {
             let wait = self.failed.get(id).is_some_and(|f| f.again_at > self.now_ms);
-            id.exists() && !wait && !self.kept.contains_key(id) && !self.asked.contains(id)
+            id.exists() && !wait && !self.is_here(*id) && !self.asked.contains(id)
         })?;
         self.asked.push(id);
         Some(id)
@@ -146,7 +153,6 @@ mod tests {
     #[test]
     fn a_tile_is_asked_for_once_and_again_after_it_failed() {
         let mut a = Atlas::default();
-        a.have_the_world();
         let want = [id(3, 1, 1), id(3, 2, 1), id(3, 99, 1)];
         let next = |a: &mut Atlas| a.next(want.into_iter());
         assert_eq!([next(&mut a), next(&mut a), next(&mut a)], [Some(want[0]), Some(want[1]), None]);
@@ -176,7 +182,6 @@ mod tests {
     #[test]
     fn each_wait_for_a_tile_that_failed_is_longer_but_never_too_long() {
         let mut a = Atlas::default();
-        a.have_the_world();
         let tile = id(3, 1, 1);
         let waits = [1000, 2000, 4000, 8000, 16_000, LONGEST_WAIT_MS, LONGEST_WAIT_MS];
         assert_eq!(a.next([tile].into_iter()), Some(tile));
@@ -190,9 +195,17 @@ mod tests {
     }
 
     #[test]
+    fn the_world_is_only_read_once_it_is_drawn() {
+        let mut a = Atlas::default();
+        assert_eq!(a.next([TileId::WORLD].into_iter()), None, "nobody has to fetch it");
+        assert_eq!((a.source(id(1, 0, 0)), a.kept.len()), (Some(TileId::WORLD), 0));
+        assert!(a.best(id(1, 0, 0)).is_some_and(|(from, world)| from == TileId::WORLD && !world.areas.is_empty()));
+        assert_eq!(a.kept.len(), 1);
+    }
+
+    #[test]
     fn only_so_much_is_kept_and_the_world_always() {
         let mut a = Atlas::default();
-        a.have_the_world();
         for i in 0..100 {
             let weight = MOST_BYTES_KEPT / 10;
             a.keep_if_there_is_room(id(9, i, 0), Tile::default());
@@ -202,6 +215,6 @@ mod tests {
             a.best(id(9, 0, 0));
         }
         assert!(a.kept.len() <= 12 && a.weight <= MOST_BYTES_KEPT + MOST_BYTES_KEPT / 10);
-        assert!(a.source(TileId::WORLD).is_some() && a.source(id(9, 0, 0)).is_some() && a.source(id(9, 50, 0)).is_none());
+        assert!(a.best(TileId::WORLD).is_some() && a.source(id(9, 0, 0)).is_some() && a.source(id(9, 50, 0)).is_none());
     }
 }

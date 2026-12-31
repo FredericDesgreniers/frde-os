@@ -74,7 +74,6 @@ fn what_many_things_share_is_short() {
 #[test]
 fn what_is_on_the_screen_does_not_push_itself_out() {
     let mut a = Atlas::default();
-    a.have_the_world();
     let large = zigzag(590_000);
     let id = |x: u32| TileId { z: 9, x, y: 0 };
     let (mut asked, mut kept) = (0, 0);

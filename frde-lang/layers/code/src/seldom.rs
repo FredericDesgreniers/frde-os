@@ -194,6 +194,15 @@ fn param_for_each_type(f: &Func, b: B, types: &[T]) -> Vec<Option<V>> {
     types.iter().map(|t| left.iter().position(|v| f.t(*v) == *t).map(|i| left.remove(i))).collect()
 }
 
+fn looked_over(what: &str, f: Func) -> Func {
+    if cfg!(feature = "sound") {
+        if let Err(e) = sound(&f) {
+            panic!("{what}: {e}\n{f}");
+        }
+    }
+    f
+}
+
 pub fn without_parts(f: &Func, parts: &[Part], numbers: &[Gid], memory: Gid) -> Func {
     let (at, room) = slots_without_registers(f, &f.reachable_in_order());
     let mut g = f.clone();
@@ -249,7 +258,7 @@ pub fn without_parts(f: &Func, parts: &[Part], numbers: &[Gid], memory: Gid) -> 
             (x.all, x.end) = (vec![where_to], end);
         }
     }
-    g
+    looked_over("without its parts", g)
 }
 
 pub fn as_a_function_of_its_own(f: &Func, part: &Part, memory: Gid) -> Func {
@@ -309,7 +318,7 @@ pub fn as_a_function_of_its_own(f: &Func, part: &Part, memory: Gid) -> Func {
     }
     let done: Set<V> = (0..f.all.len() as V).filter(|v| matches!(f.op(*v), Op::SlotDone(_))).collect();
     g.blocks.iter_mut().for_each(|b| b.all.retain(|v| !done.contains(v)));
-    g
+    looked_over("a part of a function", g)
 }
 fn use_the_stack_of_the_caller(f: &Func, g: &mut Func, b: B, stack: V, at: &[u32]) {
     let x = std::mem::replace(&mut g.blocks[b as usize], Block { params: vec![], all: vec![], end: End::Never, cold: false });

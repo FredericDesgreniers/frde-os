@@ -123,6 +123,9 @@ const playsAround = ([w, h]) => (event, steps, { press, pressAt, whatCanBePresse
   event({ covered: h >> 2 }), steps(0.5), event({ covered: 0 }), steps(0.5);
   event({ online: false }), steps(0.5), event({ online: true }), steps(0.5);
 };
+const WHAT_NEEDS_THE_APPS = ["ask", "begin"];
+const isBlamedOnAnAppIfTheRestDoesNotArrive = !tells && WebAssembly.Module.imports(code).some(({ name }) => WHAT_NEEDS_THE_APPS.includes(name));
+if (isBlamedOnAnAppIfTheRestDoesNotArrive) throw new Error("the first file runs apps, which may still need the rest meanwhile");
 const files = new Uint8Array(BYTES), visits = [];
 const comes = (size, sharp, how) => visits.push({ size, sharp, graphics: true, files, theDiskIsNew: true, does: pointsAndTypes(size), ...how });
 const SCREENS = !others ? [[[1280, 720], 1], [[1512, 860], 2], [[1920, 970], 1], [[2560, 1300], 1], [[1536, 730], 1], [[820, 1180], 2], [[390, 844], 3], [[430, 932], 3], [[360, 780], 3]]
