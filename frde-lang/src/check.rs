@@ -2628,10 +2628,16 @@ impl<'a> Check<'a> {
                     return make(PK::Wild, ty);
                 };
                 self.same(at, mk(Kind::Adt(a, args)), ty);
+                let it = &adt(a).variants[v as usize];
+                if it.fields.first().is_some_and(|f| f.name != unnamed_field(0)) {
+                    error(at, format!("the fields of `{}` have names, so it's `{} {{ .. }}`", it.name.sym, it.name.sym));
+                    all.iter().for_each(|p| { self.pat(p, Ty::error(), mode); });
+                    return make(PK::Wild, ty);
+                }
                 let rest = all.iter().position(|p| matches!(p.kind, PatKind::Rest));
                 let l: Vec<Ty> = field_types(a)[v as usize].iter().map(|t| self.cx.normal(t.subst(args), at)).collect();
                 if rest.is_none() && l.len() != all.len() || rest.is_some() && l.len() + 1 < all.len() {
-                    error(at, format!("`{}` has {} fields", adt(a).variants[v as usize].name.sym, l.len()));
+                    error(at, format!("`{}` has {} fields", it.name.sym, l.len()));
                     return make(PK::Wild, ty);
                 }
                 let f = self.pat_list(all, rest, list(&l), mode);

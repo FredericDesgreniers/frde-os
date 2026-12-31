@@ -6,6 +6,8 @@ fn f(a: u32, b: u64) -> u64 { a + b }
 fn f(b: bool) -> i32 { if b { 1 } }
 //# arms_differ
 fn f(b: bool) { let _ = match b { true => 1, false => "a" }; }
+//# pattern_without_the_names_of_fields
+enum E { A { n: u8 } } fn f(e: E) -> u8 { match e { E::A(n) => n } }
 //# match_open
 fn f(o: Option<i32>) -> i32 { match o { Some(x) => x } }
 //# match_open_int
