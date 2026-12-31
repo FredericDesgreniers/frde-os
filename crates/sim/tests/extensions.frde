@@ -1081,12 +1081,11 @@ fn what_is_too_much_at_once_waits() {
         assert!(now < NOW + 10_000, "something waits forever");
     }
     assert_eq!((asked, sent, rt.state().timers.len()), ((0..30).map(|n| n.to_string()).collect(), 300, 300));
-    // WHY: the agent sees some of the timers, and can find the others.
     user(&mut rt, now, json!({"do": "prompt", "text": "eggs"}));
     let seen = step_of_an_agent_that_thinks_it_is_done(&mut rt, now, json!([{"do": "timer.find", "text": "egg 299"}, {"do": "nothing"}]));
-    assert_eq!((seen["timers"].as_array().unwrap().len(), &seen["timers"][0]["label"], &seen["timers_in_total"]), (30, &json!("Egg 0"), &json!(300)));
+    assert_eq!((seen["timers"].as_array().unwrap().len(), &seen["timers"][0]["label"], &seen["timers_in_total"]), (30, &json!("Egg 0"), &json!(300)), "the agent sees some of the timers");
     let found = step_of_an_agent_that_thinks_it_is_done(&mut rt, now, json!([]))["results"][0].to_string();
-    assert!(found.contains("Egg 299 in 9") && !found.contains("Egg 298"), "{found}");
+    assert!(found.contains("Egg 299 in 9") && !found.contains("Egg 298"), "it can find the others: {found}");
 }
 
 #[test]

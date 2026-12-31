@@ -1840,10 +1840,9 @@ fn an_agent_goes_back_within_its_own_reply() {
         rt
     };
     let a = |s: &State| s.files.get("a").map(|f| f.content.to_string());
-    // WHY: events have the same numbers each time, so this one says where the first write is.
     let mut rt = reply(None);
-    let n = (1..rt.state().events).find(|n| rt.past(Moment::Event(*n)).is_some_and(|s| a(&s).as_deref() == Some("one"))).unwrap();
-    let rt = reply(Some(fos_json::json!({"do": "rewind", "event": n, "file": "a"})));
+    let first_write_each_time = (1..rt.state().events).find(|n| rt.past(Moment::Event(*n)).is_some_and(|s| a(&s).as_deref() == Some("one"))).unwrap();
+    let rt = reply(Some(fos_json::json!({"do": "rewind", "event": first_write_each_time, "file": "a"})));
     assert_eq!(a(rt.state()).as_deref(), Some("one"));
 }
 

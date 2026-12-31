@@ -76,8 +76,8 @@ impl Page {
     }
     fn focus_prompt_and_close_the_conversation(&mut self) {
         self.step().unwrap();
-        // WHY: the first time gets to the prompt, and the next ones open and close the conversation.
-        for _ in 0..3 {
+        let to_the_prompt_then_open_then_close = 0..3;
+        for _ in to_the_prompt_then_open_then_close {
             let was = self.steps_back;
             self.event(Event::KeyOrEdit("Agent".into()), b"").unwrap();
             self.step().unwrap();
@@ -392,23 +392,22 @@ fn watching_costs_no_drawing() {
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    // WHY: the clock on the screen is drawn with the next second, so this begins at the start of one.
-    while p.up % 1000 > 16 {
+    let the_clock_was_only_just_drawn = |p: &Page| p.up % 1000 <= 16;
+    while !the_clock_was_only_just_drawn(&p) {
         p.step().unwrap();
     }
-    // WHY: the page's words are only read now and then, so what is drawn is in them a little later.
-    let read = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
+    let go_on_until_the_page_reads_its_words_again = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
     let before = made(&mut p);
     let (id, r) = p.waiting.pop().unwrap();
     assert!(r.url.ends_with("/t3"));
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
-    read(&mut p);
+    go_on_until_the_page_reads_its_words_again(&mut p);
     let news = made(&mut p);
     assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn soon");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    read(&mut p);
+    go_on_until_the_page_reads_its_words_again(&mut p);
     assert!(p.up % 1000 > 600, "another second began, so that draws it too");
     assert_eq!(made(&mut p), news, "watching on made the page again");
 }
@@ -662,15 +661,14 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                         p.event(larger_than_what_the_agent_says, b"").unwrap();
                     }
                     p.step().unwrap();
-                    // WHY: only the box itself can move its inputs by something else than the width of a column.
-                    const COLUMN: i32 = 162;
-                    let across = |p: &mut Page| p.m().texts_to_type_in().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(COLUMN));
+                    const WIDTH_OF_A_COLUMN: i32 = 162;
+                    let across_but_for_whole_columns_that_move_too = |p: &mut Page| p.m().texts_to_type_in().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(WIDTH_OF_A_COLUMN));
                     let place = |rng: &mut Rng| if rng.below(2) == 0 { 300 } else { any(rng) };
                     for _ in 0..12 {
-                        let before = across(&mut p);
+                        let before = across_but_for_whole_columns_that_move_too(&mut p);
                         p.event(Event::MovedByTouchpadOrFinger(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
                         p.step().unwrap();
-                        moved += before.zip(across(&mut p)).is_some_and(|(a, b)| a != b) as u32;
+                        moved += before.zip(across_but_for_whole_columns_that_move_too(&mut p)).is_some_and(|(a, b)| a != b) as u32;
                     }
                     let [x, y, dx, dy] = [0; 4].map(|_| any(&mut rng));
                     match rng.below(3) {
@@ -682,10 +680,10 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                 2 => Event::PageSize(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
-                    // WHY: a drag only counts after a click in a text, such as the prompt.
                     let (w, h) = p.m().pixels_across_and_down();
                     p.event(Event::KeyOrEdit("é".into()), b"").unwrap();
-                    p.event(Event::Click(w / 2, h - 47), b"").unwrap();
+                    let in_a_text_or_no_drag_counts = Event::Click(w / 2, h - 47);
+                    p.event(in_a_text_or_no_drag_counts, b"").unwrap();
                     Event::Drag(any(&mut rng), any(&mut rng))
                 }
                 6 => {

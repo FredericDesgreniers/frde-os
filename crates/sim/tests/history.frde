@@ -559,8 +559,9 @@ fn erasing_a_large_file_survives_anything() {
     let mut rng = Rng::new(1);
     let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, text_that_hardly_packs(&mut rng, 55_000))).to_vec();
     let diary = text_that_hardly_packs(&mut rng, 60_000);
-    files.push(("diary", diary.clone())); // WHY: with the others before it, it's in two parts of a state.
-    let (mut rt, seen) = with_files_and_many_changes_to_other(8192, &files, 700, &mut rng);
+    files.push(("diary", diary.clone()));
+    let the_diary_is_in_two_parts_of_a_state = files;
+    let (mut rt, seen) = with_files_and_many_changes_to_other(8192, &the_diary_is_in_two_parts_of_a_state, 700, &mut rng);
     let before = moments_still_seen(&mut rt, &seen);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let disk = rt.into_device();
@@ -659,10 +660,10 @@ enum Wrong {
 
 fn what_is_said_to_be_erased_is_in_no_block(goes_wrong: Wrong, part: u64, one_place_of: usize) {
     let mut rng = Rng::new(1);
-    // WHY: this makes a state of three parts, and the file is in the last two.
     let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, text_that_hardly_packs(&mut rng, 55_000))).to_vec();
     let diary = text_that_hardly_packs(&mut rng, 60_000);
     files.extend([("diary", diary.clone()), ("e", text_that_hardly_packs(&mut rng, 55_000)), ("f", text_that_hardly_packs(&mut rng, 55_000))]);
+    let the_diary_is_in_the_last_two_of_three_parts = files;
     let pieces: Vec<&str> = (0..59).map(|n| &diary[n * 1000..n * 1000 + 20]).collect();
     // WHY: looking at whole disks takes too long without it.
     let mut by_how_each_starts = vec![vec![]; 1 << 16];
@@ -673,7 +674,7 @@ fn what_is_said_to_be_erased_is_in_no_block(goes_wrong: Wrong, part: u64, one_pl
         disk.read(0, &mut all).unwrap();
         all
     };
-    let (mut rt, _) = with_files_and_many_changes_to_other(8192, &files, 700, &mut rng);
+    let (mut rt, _) = with_files_and_many_changes_to_other(8192, &the_diary_is_in_the_last_two_of_three_parts, 700, &mut rng);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let mut before = rt.into_device();
     let live: Vec<usize> = all(&mut before).chunks(BLOCK).enumerate().filter(|(_, b)| has(b)).map(|(at, _)| at).collect();

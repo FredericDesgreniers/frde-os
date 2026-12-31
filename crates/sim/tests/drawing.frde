@@ -82,8 +82,7 @@ impl Eyes {
                 let done = save(code.clone());
                 assert!(matches!(done, Outcome::Done(_)), "{done:?}");
                 if let Some(seed) = seed {
-                    // WHY: not all that is random can be on a page. If this is refused, the page stays as it was.
-                    save(code.replace("const more = [];", &format!("const more = [{}];", model::random_tree(&mut Rng::new(seed), 0))));
+                    let _the_page_stays_as_it_was_if_this_is_refused = save(code.replace("const more = [];", &format!("const more = [{}];", model::random_tree(&mut Rng::new(seed), 0))));
                 }
             }
         }

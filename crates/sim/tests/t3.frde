@@ -729,11 +729,13 @@ fn typed_once() {
                     w.bridge = Bridge::new(&format!("w{step}"), &["laptop".into()]);
                     (w.cable_to_t3_is_in, watch) = (false, None);
                 }
-                // WHY: this is what a machine does when it starts again.
-                7 => waiting.iter_mut().for_each(|(t, ask, _)| {
-                    w.bridge.forget(*t);
-                    *t = w.bridge.ask(w.now, ask);
-                }),
+                7 => {
+                    let mut as_a_machine_that_starts_again = |t: &mut u64, ask: &Ask| {
+                        w.bridge.forget(*t);
+                        *t = w.bridge.ask(w.now, ask);
+                    };
+                    waiting.iter_mut().for_each(|(t, ask, _)| as_a_machine_that_starts_again(t, ask));
+                }
                 8 => w.t3.prints(THREAD, "term-1", rng.pick(&["\u{1b}[H\u{1b}[2J", "a\r\nb\r\nc\r\nd\r\n", "\u{1b}[?1049h", "\u{1b}[?1049l", "\u{1b}[31mx"])),
                 _ => {}
             }
@@ -1386,9 +1388,9 @@ fn everyone_gets_a_turn_to_watch() {
     rt.effect_done(now, *id, EffectResult::Failed("the cable is out".into())).unwrap();
     let fos_harness::EffectState::Waiting { not_before } = rt.state().effects[id].state else { panic!("it waits") };
     assert!(not_before - now <= 8000, "to have made way counts as a failure: {}", not_before - now);
-    // WHY: these are more ordinary requests than there are places, and none is answered.
     let before = watching(&rt);
-    for from in [100, 120, 140, 160, 180] {
+    let more_unanswered_requests_than_there_are_places = [100, 120, 140, 160, 180];
+    for from in more_unanswered_requests_than_there_are_places {
         ask(&mut rt, now, from, false);
     }
     for _ in 0..1200 {

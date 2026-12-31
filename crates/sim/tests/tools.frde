@@ -128,9 +128,8 @@ fn a_long_file_is_read_in_parts() {
     }
     assert_eq!(d.give(json!({"do": "file.read", "path": "short"})), "short contains:\na\nb\nc");
     assert_eq!(d.give(json!({"do": "file.read", "path": "empty"})), "empty contains:\n");
-    // WHY: errors name lines, so a part can start at one.
     let line = d.give(json!({"do": "file.read", "path": "long", "line": 4321, "length": 12}));
-    assert!(line.starts_with("long contains characters ") && line.ends_with(":\nline 4321 é\n"), "{line}");
+    assert!(line.starts_with("long contains characters ") && line.ends_with(":\nline 4321 é\n"), "errors name lines, so a part can start at one: {line}");
     assert_eq!(d.give(json!({"do": "file.read", "path": "short", "line": 1, "length": 1})), "short contains characters 0 to 1 of 5:\na");
     for past in [json!({"do": "file.read", "path": "short", "from": 9}), json!({"do": "file.read", "path": "short", "line": 9})] {
         assert!(d.give(past).ends_with(" of 5:\n"));
@@ -237,13 +236,12 @@ fn code_that_fails_is_kept_as_a_draft() {
     let said = d.give(json!({"do": "view.save", "name": "Hi", "code": code}));
     assert!(said.contains("nme isn't defined") && said.contains("apps/Hi.js"), "{said}");
     assert_eq!(d.file("apps/Hi.js"), code);
-    // WHY: only an earlier draft of the same request makes way.
     for code in ["nope", "neither"] {
         assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": code})).contains("apps/Hi (draft).js"));
         assert_eq!(d.file("apps/Hi (draft).js"), code);
     }
     d.rt.submit(1000, Actor::User, Command::FileWrite { path: "apps/Hi (draft).js".into(), content: "mine".into() }).unwrap();
-    assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": "nope"})).contains("apps/Hi (draft 2).js"));
+    assert!(d.give(json!({"do": "view.save", "name": "Hi", "code": "nope"})).contains("apps/Hi (draft 2).js"), "only an earlier draft of the same request makes way");
     assert_eq!(d.file("apps/Hi (draft).js"), "mine");
     assert_eq!(d.file("apps/Hi.js"), code);
     d.give_and_see_the_results(json!([{"do": "file.edit", "path": "apps/Hi.js", "old": "nme", "new": "\"me\""}, {"do": "view.save", "name": "Hi", "file": "apps/Hi.js"}]));
@@ -359,8 +357,7 @@ fn the_web_keeps_no_words_of_a_file() {
             d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
         }
         for mut left in [d.call.request.clone(), fos_json::to_value(d.rt.state())] {
-            // WHY: the chat keeps whom a message was for.
-            left["chat"] = json!(null);
+            let _the_chat_keeps_whom_a_message_was_for = left["chat"].take();
             assert!(!left.to_string().contains("xyzzy"), "{code}: {left}");
         }
     }
@@ -546,10 +543,9 @@ fn after_an_erase(only_those_with: &[&str], names: &[&str]) {
                     if name != "diary" && commands.to_string().contains("'dia'") {
                         continue;
                     }
-                    // WHY: nobody has to write the ending, or where the folder is.
-                    let whole = name.trim_matches('/').trim_end_matches(".js");
+                    let without_what_nobody_has_to_write = name.trim_matches('/').trim_end_matches(".js");
                     let quoted = |n: &str| n.replace('\'', "\\\\'");
-                    let given = rename(commands, name).replace("SHORT", &quoted(whole.rsplit('/').next().unwrap())).replace("WHOLE", &quoted(whole));
+                    let given = rename(commands, name).replace("SHORT", &quoted(without_what_nobody_has_to_write.rsplit('/').next().unwrap())).replace("WHOLE", &quoted(without_what_nobody_has_to_write));
                     for when in [BeforeTheModel, LongBeforeTheModel, BeforeTheAnswer, LongBeforeTheAnswer, After] {
                         // WHY: a name is found or not, whenever it was erased.
                         if name != "diary" && !matches!(when, LongBeforeTheModel | After) {
@@ -673,8 +669,7 @@ fn code_may_have_words_of_files_that_were_shown() {
         assert!(d.give(command.clone()).contains("xyzzy") || command["do"] != "run", "{command}");
         d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
         let mut state = fos_json::to_value(d.rt.state());
-        // WHY: an app keeps what it stopped with.
-        state["views"].take();
+        let _an_app_keeps_what_it_stopped_with = state["views"].take();
         for l in [d.call.request["results"].to_string(), state["turns"].to_string()] {
             assert!(!l.contains("xyzzy"), "{command}: {l}");
         }
@@ -1688,9 +1683,8 @@ fn changing_files_hold_nobody_up() {
             let starts = d.timed(|rt| rt.pump(2000).unwrap());
             busy += (d.rt.steps_of_code_in_the_last_call() > MAX_WORK) as u32;
             if let Some(s) = starts.first() {
-                // WHY: what it says may be old, but it isn't missing.
                 let actions = s.request["actions"].as_object().unwrap();
-                assert!(actions.len() == 28 && actions.values().all(|a| a["a"] == "does it"), "{actions:?}");
+                assert!(actions.len() == 28 && actions.values().all(|a| a["a"] == "does it"), "what it says may be old, but not missing: {actions:?}");
                 d.rt.effect_done(2000, s.id, ended()).unwrap();
                 asked += 1;
                 break;
@@ -1746,10 +1740,9 @@ fn apps_that_come_back_hold_nobody_up() {
                 assert!(matches!(done, Outcome::Done(_)), "{done:?}");
             }
             assert!(d.rt.state().views.len() > 28);
-            // WHY: going back undid its ticks too.
-            let before = ticks(&d);
+            let left_after_going_back = ticks(&d);
             let starts = d.timed(|rt| rt.pump(now).unwrap());
-            ticked += (ticks(&d) > before) as u32;
+            ticked += (ticks(&d) > left_after_going_back) as u32;
             for s in starts {
                 let actions = s.request["actions"].as_object().unwrap();
                 assert_eq!(actions.len(), 28);
@@ -1824,9 +1817,9 @@ fn large_apps_rest() {
     let start = worked();
     for n in 0..100 {
         drop(rt.pump(2000 + n).unwrap());
-        // WHY: this is for all 100 of them, and looked at each time because the test takes long if it's too much.
-        let all = worked() - start;
-        assert!(all < 100 * 100_000, "{all} after {n}");
+        let most_for_all_of_them = 100 * 100_000;
+        let so_far = worked() - start;
+        assert!(so_far < most_for_all_of_them, "{so_far} after {n}");
     }
 }
 
