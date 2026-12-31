@@ -1418,6 +1418,10 @@ fn mk<'a>(s: &'a str) -> impl Fn() -> usize { move || s.len() } fn main() { let 
 trait T { fn i(&self) -> impl Iterator<Item = u8>; } struct S(Vec<u8>); impl T for S { fn i(&self) -> impl Iterator<Item = u8> { self.0.iter().copied() } } fn main() { let i; { let s = S(vec![1]); i = s.i(); } for x in i { println!("{x}"); } }
 //# opaque3
 fn mk<T: std::fmt::Debug>(t: T) -> impl std::fmt::Debug { t } fn main() { let f: Box<dyn std::fmt::Debug>; { let s = String::from("gone"); f = Box::new(mk(&s)); } println!("{f:?}"); }
+//# impl_hides_a_borrow_that_the_trait_forbids
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say + 'static; } struct X(u32); struct R<'a>(&'a u32); impl Say for R<'_> { fn say(&self) -> u32 { *self.0 } } impl P for X { fn p(&self) -> impl Say { R(&self.0) } } fn main() {}
+//# hidden_by_an_impl_and_gone
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X(u32); struct R<'a>(&'a u32); impl Say for R<'_> { fn say(&self) -> u32 { *self.0 } } impl P for X { fn p(&self) -> impl Say { R(&self.0) } } fn main() { let s; { let x = X(1); s = x.p(); } println!("{}", s.say()); }
 //# right-opaque4
 fn mk<T>(t: T) -> impl Sized + 'static { 5 } fn main() { }
 //# static_mut_ref

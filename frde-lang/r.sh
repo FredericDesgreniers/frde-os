@@ -23,6 +23,16 @@ lives() {
   for i in $(seq 0 $((k-1))); do target/run/lives $frde target/run/lives.$i $((n/k)) $((from+i*n/k)) > target/run/lives.$i.txt 2>&1 & done; wait
   cat target/run/lives.?.txt; [ "$(cat target/run/lives.?.txt | grep -c ' 0 bad$')" = $k ]
 }
+each_rule_is_there_once() {
+  perl -e '
+    open R, "layers/lives/rules.txt"; my @rules = grep !/^#/, <R>; local $/;
+    for (@rules) {
+      my ($file, $old) = split / \| /; $old =~ s/\\n/\n/g; $file = "layers/lives/src/$file" if $file !~ m|/|;
+      open F, $file; my $s = <F>; my $n = () = $s =~ /\Q$old\E/g;
+      if ($n != 1) { print "layers/lives/rules.txt: this is there $n times in $file: $old\n"; $bad = 1 }
+    }
+    exit($bad || !@rules)'
+}
 # Without one of the rules in `layers/lives/rules.txt`, some of these have to be bad.
 rules() {
   n=${1:-1000}; from=${2:-1}; all=target/run/rules; rm -rf $all; mkdir -p $all; ln -sfn "$(realpath ../crates)" $all/crates
@@ -54,4 +64,4 @@ one() {
     case $who in right-*) [ $e = 1 ];; *) [ $e = 0 ];; esac
   fi && say "noticed by $who${bad:+, $bad times}" || say "NOT NOTICED by $who"
 }
-case $1 in lives) shift; lives "$@";; rules) shift; rules "$@";; "") fast && lives;; *) fast "$@";; esac
+case $1 in lives) shift; lives "$@";; rules) shift; rules "$@";; "") each_rule_is_there_once && fast && lives;; *) fast "$@";; esac

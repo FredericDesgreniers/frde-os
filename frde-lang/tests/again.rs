@@ -34,6 +34,7 @@
 //= 31 anew and not any more
 //= 32 wrong a check that a macro makes in a body
 //= 33 half and not any more
+//= 34 anew the type that a function of an impl hides
 use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug};
 
 macro_rules! bare {
@@ -136,6 +137,23 @@ fn hides(n: u32) -> impl Fn(u32) -> u32 {
 #[inline(never)]
 fn asks() -> u32 {
     let f = hides(4);
+    f(2) + std::mem::size_of_val(&f) as u32
+}
+trait Hides {
+    fn hides(&self) -> impl Fn(u32) -> u32 { |x| x }
+}
+impl Hides for u32 {
+    fn hides(&self) -> impl Fn(u32) -> u32 {
+        let n = *self;
+        move |x| x + n //-34
+//34         let m = 3u64;
+//34         move |x| x + n * m as u32
+    }
+}
+impl Hides for u8 {}
+#[inline(never)]
+fn asks_what_an_impl_hides(h: impl Hides) -> u32 {
+    let f = h.hides();
     f(2) + std::mem::size_of_val(&f) as u32
 }
 
@@ -248,7 +266,7 @@ fn checks() -> u32 {
 fn main() {
     let l: Vec<u32> = std::env::args().map(|a| a.len() as u32).chain(1..9).collect();
     show!(plain(l[0]), closures(&l, 2), holds(&l, 3, "x".into()), long(l[1]), above(l[2]));
-    show!(HERE, knows(0), made(&l, 3), asks(), inside(l[2]), included(), uses(&l));
+    show!(HERE, knows(0), made(&l, 3), asks(), inside(l[2]), included(), uses(&l), asks_what_an_impl_hides(5u32), asks_what_an_impl_hides(5u8));
     let mut p = Place { at: 1, all: [l[1], 2, 3, 4] };
     change(&mut p, l.len());
     show!(get(&p), std::any::type_name::<Place>(), std::any::TypeId::of::<Place>() == std::any::TypeId::of::<BTreeMap<u8, HashMap<u8, HashSet<u8>>>>());
