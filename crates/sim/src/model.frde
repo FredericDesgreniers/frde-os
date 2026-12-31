@@ -463,7 +463,7 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
             let text: String = (0..rng.below(20)).map(|_| if rng.below(3) == 0 { w(rng) } else { rng.pick(&PIECES_OF_MARKDOWN).to_string() }).collect();
             json!({"type": "markdown", "text": text, "mark": (*rng.pick(&["", "a", "piece of", "漢"]))})
         }
-        0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
+        0 | 1 => json!({"type": "text", "text": w(rng), "size": if rng.below(4) == 0 { json!("fill") } else { json!(rng.below(80)) }, "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
         3 => match rng.below(5) {
             4 => {
@@ -487,7 +487,7 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
                 if far_too_many {
                     shapes.resize(rng.below(3000) as usize, json!({"arc": [400, 400, 4000, 0, 360], "width": 400}));
                 }
-                json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": shapes})
+                json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "size": if rng.below(3) == 0 { json!("fill") } else { json!(null) }, "shapes": shapes})
             }
         },
         5 if rng.below(3) == 0 => {

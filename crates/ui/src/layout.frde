@@ -627,7 +627,6 @@ pub(crate) struct Ctx<'a> {
     pub(crate) inside_hit: Option<usize>,
     pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
     pub(crate) roomy: bool,
-    pub(crate) in_sight: InSight,
     pub(crate) live_bytes_left: core::cell::Cell<usize>,
 }
 
@@ -670,7 +669,7 @@ pub fn layout_scrolled(
 ) -> Scene {
     let InSight { width, height: seen_height, height_above_the_pill } = in_sight;
     fonts.maps().begin_a_page();
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), in_sight, live_bytes_left: crate::MAX_TEXT.into() };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), live_bytes_left: crate::MAX_TEXT.into() };
     let mut item = cx.page(node);
     let has_a_side_on_a_wide_screen = node.beside(i32::MAX);
     let side = if has_a_side_on_a_wide_screen { item.take_side() } else { None };
@@ -679,20 +678,6 @@ pub fn layout_scrolled(
     let main = if across.is_some() { (width - from).min(node.page()) } else { width };
     cx.roomy = crate::roomy(main);
     let mut page = cx.solve(item, main.max(1));
-    // WHY: words on a board don't shrink as it does, so the first try can be a little too high.
-    for _ in 0..3 {
-        let Some((path, narrower)) = page.board_that_fits_if_it_is_narrower(height_above_the_pill) else { break };
-        let mut item = cx.page(node);
-        if has_a_side_on_a_wide_screen {
-            item.take_side();
-        }
-        item.make_narrower(&path, narrower);
-        let with_a_smaller_board = cx.solve(item, main.max(1));
-        if with_a_smaller_board.least_height() >= page.least_height() {
-            break;
-        }
-        page = with_a_smaller_board;
-    }
     let h = page.height_on_a_screen_that_shows(height_above_the_pill);
     cx.settle(&mut page, h);
     match (side, across) {
@@ -918,7 +903,8 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn draw_canvas(&mut self, n: &Node, x: i32, y: i32, w: i32) {
-        let Node::Canvas { width, height, background, shapes, action, stretch, wide } = n else { return };
+        let Node::Canvas { width, height, background, shapes, action, stretch, wide, size } = n else { return };
+        let stretch = &(*stretch || size.is_some());
         let t = *self.theme;
         let across = if *width > w || *stretch || *wide { (w, *width) } else { (1, 1) };
         let down = if *wide { (1, 1) } else { across };

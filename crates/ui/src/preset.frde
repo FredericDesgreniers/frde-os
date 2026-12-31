@@ -2,7 +2,7 @@ use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
     markdown::{blocks, make_stand_out, Block, Change, Mark, DONE_ALREADY, NOT_DONE_YET},
-    prim::{Align, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
+    prim::{Align, AsLargeAsFits, AS_LARGE_AS_FITS, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
@@ -10,7 +10,6 @@ use fos_json::Value;
 
 const LEAST_WIDTH_OF_A_BUTTON: i32 = 44;
 const PRESSABLE_WITHOUT_A_COMMAND: Value = Value::Bool(false);
-const LEAST_HEIGHT_OF_A_DRAWING_THAT_STRETCHES: i64 = 160;
 const BETWEEN_CARDS: i32 = 16;
 const ABOVE_A_HEADING: i32 = 32;
 const ABOVE_THE_WORDS_OF_A_BUTTON: i32 = 9;
@@ -286,6 +285,10 @@ impl<'a> Ctx<'a> {
         let all = |children: &'a [Node]| -> Vec<Item<'a>> { children.iter().map(|c| self.item(c)).collect() };
         match n {
             Node::Frame(f) => Item { card: n.is_card(), ..Item::new(Kind::Frame(Cow::Borrowed(f), all(&f.children)), f.place.clone()) },
+            Node::Text(t) if t.size == AS_LARGE_AS_FITS => {
+                let place = Place { width: t.place.width.or(Some(Size::Share(1))), height: t.place.height.or(Some(Size::Share(1))), ..t.place.clone() };
+                Item::new(Kind::Text(Cow::Owned(Text { align: t.align.or(Some(Align::Center)), ..(**t).clone() })), place)
+            }
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
             Node::Markdown { text, mark: words } => {
                 let mut all = blocks(text);
@@ -294,11 +297,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
-            Node::Canvas { width, height, stretch: true, .. } if self.in_sight.height_above_the_pill > 0 && *height <= *width * 2 => {
-                let highest = (self.in_sight.height_above_the_pill as i64 * 3 / 4).max(LEAST_HEIGHT_OF_A_DRAWING_THAT_STRETCHES);
-                let widest = (highest * *width as i64 / *height as i64).clamp(1, i32::MAX as i64) as i32;
-                Item::new(Kind::Canvas(n), Place { width: Some(Size::Share(1)), max_width: Some(Size::Px(widest)), x: Some(Pos::Center), ..Place::default() })
-            }
+            Node::Canvas { size: Some(AsLargeAsFits), .. } => Item::new(Kind::Canvas(n), Place { width: Some(Size::Share(1)), height: Some(Size::Share(1)), ..Place::default() }),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
             Node::Map(m) => Item::new(Kind::Map(m), m.place.clone()),
             Node::Picture(p) => {

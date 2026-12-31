@@ -602,9 +602,10 @@ will be familiar.
   With a fixed `height` it scrolls down too. One can't be inside another.
 - **`height="fill"` on a page is what is left of the screen**, above the pill, worked out on each screen by itself. If all else on the page
   takes more than there is, a map keeps 240 pixels, a box with a `scroll` 160 and anything else what is in it, and the page scrolls. Columns and cards pass it on by themselves,
-  while a row or a grid needs it too. A canvas that has `stretch` is at most three quarters as high as what shows.
-- **A board makes room for what is around it.** If a page is too high for the screen, its highest canvas or grid of squares gets smaller until all of it shows, but not below a third of the
-  screen: then the page scrolls. Something more than twice as high as wide keeps its size, and so does a `wide` canvas.
+  while a row or a grid needs it too.
+- **What has a shape can get as large as fits, in both directions**: a `canvas` with `"size": "fill"`, a box with a `ratio` and `height="fill"`, and a grid
+  with `height="fill"`, equal columns and the same `ratio` on every cell. It's in the middle of what is left, and not lower than 160 pixels: then the page scrolls.
+- **A `text` with `"size": "fill"` is as large as its box allows**, in the largest of the 11 sizes in which all of it fits. It never makes its box larger.
 - **A word that has no room is cut**, and ends in an ellipsis.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
 - An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the

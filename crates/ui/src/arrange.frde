@@ -1,12 +1,13 @@
 use crate::{
     canvas::NO_FILL,
     layout::{can_break_after, line_ranges_by, rebreak_finished_text, Called, Ctx, Scroll, Within, CONTROL},
-    prim::{Align, AS_LARGE_AS_USUAL, AS_MANY_LINES_AS_IT_TAKES, AS_WIDE_AS_ITS_CONTENT, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, ICON_SIZES, MAX_TRACKS, SIZES},
+    prim::{Align, AS_LARGE_AS_FITS, AS_LARGE_AS_USUAL, AS_MANY_LINES_AS_IT_TAKES, AS_WIDE_AS_ITS_CONTENT, Cell, Flow, Frame, Icon, Place, Pos, Size, Text, Tracks, ICON_SIZES, MAX_TRACKS, SIZES},
     Font, Fonts, Map, Node, Op, Picture, Rect, Style, Target, Tone, What,
 };
 use alloc::{borrow::Cow, format, string::{String, ToString}, vec, vec::Vec};
 use core::ops::Range;
 
+const MOST_IN_A_SHAPE: i32 = 10_000;
 const WIDEST_WISH: i32 = 100_000;
 
 pub(crate) enum Kind<'a> {
@@ -78,9 +79,7 @@ const TOO_NARROW_TO_GO_ON_BELOW: i32 = 120;
 const ROOM_FOR_A_SCROLL_BAR: i32 = 10;
 const LEAST_HEIGHT_OF_A_MAP: i32 = 240;
 const LEAST_HEIGHT_OF_WHAT_SCROLLS: i32 = 160;
-const LEAST_HEIGHT_OF_A_BOARD: i32 = 160;
-const ROUNDED_OFF_IN_THE_ROWS_OF_A_BOARD: i32 = 8;
-const FEWEST_SQUARES_OF_A_BOARD: usize = 9;
+const LEAST_HEIGHT_OF_WHAT_KEEPS_ITS_SHAPE: i32 = 160;
 
 fn divide(room: i32, needs: &[Need]) -> Vec<i32> {
     let room = room.max(0) as i64;
@@ -177,48 +176,47 @@ impl Part<'_> {
         }
     }
 
-    pub fn board_that_fits_if_it_is_narrower(&self, seen: i32) -> Option<(Vec<usize>, i32)> {
-        let too_much = self.least_height() - seen;
-        if seen <= 0 || too_much <= 0 {
+    fn most_height(&self) -> i32 {
+        let more = |k: &Part| if k.share_of_what_is_left().is_some() { k.most_height() - k.h } else { 0 };
+        match self.item.place.height {
+            Some(_) if self.keeps_its_shape_and_fills() => self.h,
+            None => self.kids.iter().map(more).fold(self.h, i32::saturating_add),
+            _ => i32::MAX,
+        }
+    }
+
+    fn keeps_its_shape_and_fills(&self) -> bool {
+        self.width_in_its_shape_for(self.h).is_some()
+    }
+
+    fn width_in_its_shape_for(&self, h: i32) -> Option<i32> {
+        if !matches!(self.item.place.height, Some(Size::Share(_))) || matches!(self.item.place.width, Some(Size::Px(_))) {
             return None;
         }
-        let (path, (w, h)) = self.highest_board()?;
-        let height = h - too_much - ROUNDED_OFF_IN_THE_ROWS_OF_A_BOARD;
-        let can_still_be_used = height >= (seen / 3).max(LEAST_HEIGHT_OF_A_BOARD);
-        can_still_be_used.then(|| (path, (w as i64 * height as i64 / h as i64) as i32))
-    }
-
-    fn highest_board(&self) -> Option<(Vec<usize>, (i32, i32))> {
-        if self.is_a_board() {
-            let without_the_room_that_it_leaves_free = match &self.item.kind {
-                Kind::Canvas(Node::Canvas { width, height, .. }) => (self.h as i64 * *width as i64 / *height as i64) as i32,
-                _ => self.kids.iter().map(|k| k.x + k.w).max().unwrap_or(self.w),
-            };
-            return Some((vec![], (without_the_room_that_it_leaves_free, self.h)));
-        }
-        if self.content_size.is_some() {
-            return None;
-        }
-        let of_each = self.kids.iter().enumerate().filter_map(|(i, k)| k.highest_board().map(|(mut path, size)| {
-            path.insert(0, i);
-            (path, size)
-        }));
-        of_each.max_by_key(|(_, (_, h))| *h)
-    }
-
-    fn is_a_board(&self) -> bool {
-        let has_a_shape = |k: &Part| matches!(&k.item.kind, Kind::Frame(f, _) if f.width_to_height.is_some());
-        let is_no_strip_to_scroll_along = self.h <= self.w * 2;
-        is_no_strip_to_scroll_along && match &self.item.kind {
-            Kind::Canvas(n) => matches!(n, Node::Canvas { wide: false, .. }),
-            Kind::Frame(f, _) if f.is_grid() => !matches!(f.columns, Some(Tracks::AsManyAsFit { .. })) && self.kids.len() >= FEWEST_SQUARES_OF_A_BOARD && self.kids.iter().all(has_a_shape),
-            _ => false,
+        let across = |h: i32, [a, b]: [i32; 2]| (h.max(0) as i64 * a.clamp(1, MOST_IN_A_SHAPE) as i64 / b.clamp(1, MOST_IN_A_SHAPE) as i64) as i32;
+        let shape_of = |k: &Part| if let Kind::Frame(f, _) = &k.item.kind { f.width_to_height } else { None };
+        match (&self.item.kind, &self.how) {
+            (Kind::Canvas(Node::Canvas { width, height, size: Some(_), .. }), _) => Some(across(h, [*width, *height])),
+            (Kind::Frame(f, _), _) if f.width_to_height.is_some() => f.width_to_height.map(|shape| across(h, shape)),
+            (Kind::Frame(f, _), How::Grid { areas, rows }) if !rows.is_empty() => {
+                let shape = shape_of(self.kids.first()?)?;
+                let is_of_squares_alike = self.kids.iter().all(|k| shape_of(k) == Some(shape)) && areas.iter().all(|a| (a.cols, a.rows) == (1, 1));
+                let columns = tracks(&f.columns, self.kids.len(), self.w, f.gap.between_columns);
+                if !is_of_squares_alike || !columns.iter().all(|c| *c == Size::Share(1)) {
+                    return None;
+                }
+                let [top, right, bottom, left] = f.pad.0;
+                let high = (h - top - bottom - f.gap.between_rows * (rows.len() as i32 - 1)) / rows.len() as i32;
+                Some(across(high, shape) * columns.len() as i32 + f.gap.between_columns * (columns.len() as i32 - 1) + left + right)
+            }
+            _ => None,
         }
     }
 
-    pub fn least_height(&self) -> i32 {
+    fn least_height(&self) -> i32 {
         let less = |k: &Part| if k.share_of_what_is_left().is_some() { k.h - k.least_height() } else { 0 };
         match (&self.item.kind, &self.how) {
+            _ if self.keeps_its_shape_and_fills() => self.h.min(LEAST_HEIGHT_OF_WHAT_KEEPS_ITS_SHAPE),
             (Kind::Map(_), _) => self.h.min(LEAST_HEIGHT_OF_A_MAP),
             (Kind::Frame(..), _) if self.content_size.is_some() => self.h.min(LEAST_HEIGHT_OF_WHAT_SCROLLS),
             (Kind::Frame(f, _), How::Plain) if f.flow == Flow::Column && f.width_to_height.is_none() => self.h - self.kids.iter().map(less).sum::<i32>(),
@@ -244,6 +242,17 @@ impl Part<'_> {
     }
 }
 
+impl<'a> Part<'a> {
+    fn into_item(self) -> Item<'a> {
+        let Item { kind, place, card, needs } = self.item;
+        let kind = match kind {
+            Kind::Frame(f, _) => Kind::Frame(f, self.kids.into_iter().map(Part::into_item).collect()),
+            other => other,
+        };
+        Item { kind, place, card, needs }
+    }
+}
+
 impl<'a> Item<'a> {
     pub fn new(kind: Kind<'a>, place: Place) -> Item<'a> {
         Item { kind, place, card: false, needs: None }
@@ -263,35 +272,13 @@ impl<'a> Item<'a> {
         self.place.height = Some(Size::Px(h));
         self
     }
-    pub fn make_narrower(&mut self, path: &[usize], width: i32) {
-        let Some((first, rest)) = path.split_first() else {
-            self.place.max_width = Some(Size::Px(width));
-            if let Kind::Frame(f, _) = &mut self.kind {
-                let in_proportion = |s: &Size| if let Size::Px(n) = s { Size::Share((*n).max(1)) } else { *s };
-                match &mut f.to_mut().columns {
-                    Some(Tracks::Each(all)) => all.iter_mut().for_each(|s| *s = in_proportion(s)),
-                    Some(Tracks::Same(_, size)) => *size = in_proportion(size),
-                    _ => {}
-                }
-            }
-            return;
-        };
-        let Kind::Frame(f, kids) = &mut self.kind else { return };
-        let is_beside_others = !f.is_grid() && matches!(f.flow, Flow::Row | Flow::Wrap);
-        let Some(k) = kids.get_mut(*first) else { return };
-        let would_take_all_the_width = k.place.width.is_none() && (k.takes_all_width_by_itself() || matches!(k.kind, Kind::Frame(..)));
-        if rest.is_empty() && !is_beside_others && would_take_all_the_width {
-            (k.place.width, k.place.x) = (Some(Size::Share(1)), k.place.x.or(Some(Pos::Center)));
-        }
-        k.make_narrower(rest, width);
-    }
     pub fn is_empty_box(&self) -> bool {
         matches!(&self.kind, Kind::Frame(_, kids) if kids.is_empty())
     }
     fn takes_all_width_by_itself(&self) -> bool {
         match &self.kind {
             Kind::Input(_) | Kind::Map(_) => true,
-            Kind::Canvas(n) => matches!(n, Node::Canvas { stretch: true, .. } | Node::Canvas { wide: true, .. }),
+            Kind::Canvas(n) => matches!(n, Node::Canvas { stretch: true, .. } | Node::Canvas { wide: true, .. } | Node::Canvas { size: Some(_), .. }),
             _ => false,
         }
     }
@@ -331,10 +318,13 @@ const LARGEST_ICON_IN_TEXT: i32 = 64;
 fn style_of(t: &Text) -> Style {
     let wanted = match t.size {
         AS_LARGE_AS_USUAL if t.mono => 13,
-        AS_LARGE_AS_USUAL => 15,
+        AS_LARGE_AS_USUAL | AS_LARGE_AS_FITS => 15,
         n => n.clamp(1, 999),
     };
-    let size = SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15);
+    style_in_size(t, SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15))
+}
+
+fn style_in_size(t: &Text, size: u8) -> Style {
     let bold = t.bold.unwrap_or(size >= 20);
     Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size, even_digits: false }.about(&t.plain())
 }
@@ -470,7 +460,7 @@ impl<'a> Ctx<'a> {
                 let best = p.sized(self.fonts, None, px(p.place.height)).0;
                 (best.min(40), best)
             }
-            Kind::Canvas(Node::Canvas { width, stretch, wide, .. }) => (if *stretch || *wide { 120 } else { *width }.min(*width).min(160), *width),
+            Kind::Canvas(Node::Canvas { width, stretch, wide, size, .. }) => (if *stretch || *wide || size.is_some() { 120 } else { *width }.min(*width).min(160), *width),
             Kind::Canvas(_) => (0, 0),
             Kind::Frame(f, kids) => {
                 let inner = self.inner(f, kids);
@@ -544,9 +534,20 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn broken_into_lines(&mut self, t: &Text, w: i32) -> (String, Style, Vec<Range<usize>>) {
+    fn as_large_as_fits(&mut self, t: &Text, (w, h): (i32, i32)) -> (Style, Vec<Range<usize>>) {
+        let mut size = SIZES[SIZES.len() - 1];
+        loop {
+            let (text, style, lines) = self.broken_into_lines(t, w, style_in_size(t, size));
+            let is_all_there = lines.last().is_none_or(|l| text[l.end..].trim().is_empty()) && lines.len() as i32 * style.line_height() <= h;
+            match SIZES.into_iter().rev().find(|s| *s < style.size) {
+                Some(smaller) if !is_all_there => size = smaller,
+                _ => return (style, lines),
+            }
+        }
+    }
+
+    fn broken_into_lines(&mut self, t: &Text, w: i32, mut style: Style) -> (String, Style, Vec<Range<usize>>) {
         let text = t.plain();
-        let mut style = style_of(t);
         let would_break_a_word = |cx: &mut Self, style: Style| cx.longest(&text, &runs(t, style), |c| c.is_whitespace() || can_break_after(c)) > w;
         while style.size > SIZES[0] && would_break_a_word(self, style) {
             style.size = SIZES.into_iter().rev().find(|s| *s < style.size).unwrap_or(SIZES[0]);
@@ -582,7 +583,7 @@ impl<'a> Ctx<'a> {
         let mut widest = 0;
         for k in kids {
             let Kind::Text(t) = &k.kind else { continue };
-            let (text, style, lines) = self.broken_into_lines(t, room - left - right);
+            let (text, style, lines) = self.broken_into_lines(t, room - left - right, style_of(t));
             let runs = runs(t, style);
             for l in lines {
                 let mut before = None;
@@ -595,7 +596,7 @@ impl<'a> Ctx<'a> {
 
     fn width(&mut self, item: &mut Item<'a>, percent_of: i32, room: i32, stretch: bool) -> i32 {
         let (_, best) = self.needs(item);
-        let fixed = matches!(item.kind, Kind::Icon(_) | Kind::Picture(_) | Kind::Canvas(Node::Canvas { stretch: false, wide: false, .. }));
+        let fixed = matches!(item.kind, Kind::Icon(_) | Kind::Picture(_) | Kind::Canvas(Node::Canvas { stretch: false, wide: false, size: None, .. }));
         let w = match item.place.width {
             Some(Size::Px(n)) => n,
             Some(Size::BasisPoints(n)) => part(percent_of, n),
@@ -616,7 +617,7 @@ impl<'a> Ctx<'a> {
         let mut content_size = None;
         item.kind = match kind {
             Kind::Text(t) => {
-                let (_, style, lines) = self.broken_into_lines(&t, w);
+                let (_, style, lines) = self.broken_into_lines(&t, w, style_of(&t));
                 h = lines.len() as i32 * style.line_height();
                 first_baseline = style.baseline();
                 how = How::Lines(lines, style);
@@ -635,7 +636,7 @@ impl<'a> Ctx<'a> {
             Kind::Canvas(n) => {
                 h = match n {
                     Node::Canvas { height, wide: true, .. } => *height,
-                    Node::Canvas { width, height, stretch, .. } if *width > w || *stretch => (*height as i64 * w as i64 / *width as i64) as i32,
+                    Node::Canvas { width, height, stretch, size, .. } if *width > w || *stretch || size.is_some() => (*height as i64 * w as i64 / *width as i64) as i32,
                     Node::Canvas { height, .. } => *height,
                     _ => 0,
                 }
@@ -858,11 +859,32 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn keep_its_shape_in(&mut self, p: &mut Part<'a>, h: i32) -> i32 {
+        let Some(narrower) = p.width_in_its_shape_for(h) else { return h };
+        if h >= p.h {
+            p.y += (h - p.h) / 2;
+            return p.h;
+        }
+        let (x, y, room, w) = (p.x, p.y, p.w, narrower.clamp(1, p.w.max(1)));
+        let nothing = Part { item: Item::new(Kind::Frame(Cow::Owned(Frame::default()), vec![]), Place::default()), x: 0, y: 0, w: 0, h: 0, height_of_all: 0, first_baseline: 0, kids: vec![], how: How::Plain, content_size: None };
+        *p = self.solve(core::mem::replace(p, nothing).into_item(), w);
+        (p.x, p.y) = (x + offset(p.item.place.x.unwrap_or(Pos::Center), room, w), y);
+        h
+    }
+
     pub(crate) fn settle(&mut self, p: &mut Part<'a>, h: i32) {
+        let h = self.keep_its_shape_in(p, h);
         if p.share_of_what_is_left().is_some() && p.content_size.is_none() {
             p.height_of_all = p.height_of_all.min(p.least_height().max(h));
         }
         p.h = h.max(0);
+        if let Kind::Text(t) = &p.item.kind {
+            if t.size == AS_LARGE_AS_FITS {
+                let (style, lines) = self.as_large_as_fits(t, (p.w, p.h));
+                p.height_of_all = p.height_of_all.min(p.h);
+                p.how = How::Lines(lines, style);
+            }
+        }
         let Kind::Frame(f, _) = &p.item.kind else { return };
         let [mut top, _, mut bottom, _] = f.pad.0;
         let h = if let Some(size) = &mut p.content_size {
@@ -944,7 +966,7 @@ impl<'a> Ctx<'a> {
                 let gaps = gap * (p.kids.len() as i32 - 1).max(0);
                 let all_fit = p.kids.iter().map(|k| k.h).sum::<i32>() + gaps <= room;
                 let needs: Vec<Need> = p.kids.iter().map(|k| match (k.share_of_what_is_left(), k.item.place.height) {
-                    (Some(n), _) => Need { want: k.h, least: if all_fit { k.h } else { k.least_height() }, most: i32::MAX, share_of_the_rest: n },
+                    (Some(n), _) => Need { want: k.h, least: if all_fit { k.h } else { k.least_height() }, most: k.most_height(), share_of_the_rest: n },
                     (_, Some(Size::BasisPoints(n))) => Need { want: part(room, n).max(k.height_of_all.min(HIGHEST)), least: k.height_of_all.min(HIGHEST), most: i32::MAX, share_of_the_rest: 0 },
                     _ => Need::exactly(k.h),
                 }).collect();
@@ -1139,6 +1161,7 @@ impl<'a> Ctx<'a> {
                 let color = self.readable_color(name, bg, fg);
                 let high = style.line_height();
                 let shown = lines.len().min((r.h / high).max(1) as usize);
+                let r = if text.size == AS_LARGE_AS_FITS { Rect { y: r.y + (r.h - shown as i32 * high).max(0) / 2, ..r } } else { r };
                 for (n, line) in lines.iter().take(shown).enumerate() {
                     let is_last_but_not_all = n + 1 == shown && !plain[line.end..].trim().is_empty();
                     self.text_line(&plain, line.clone(), &runs, is_last_but_not_all, Rect::new(r.x, r.y + n as i32 * high, r.w, high), text, (*style, bg, color));
@@ -1785,33 +1808,39 @@ mod tests {
     }
 
     #[test]
-    fn a_drawing_that_stretches_is_never_higher_than_the_screen() {
-        let page = json!({"type": "column", "children": [{"type": "canvas", "width": 100, "height": 100, "stretch": true, "background": "red", "shapes": []}]});
-        assert_eq!([400, 2000].map(|h| on_a_screen(page.clone(), 800, h).height), [300, 800]);
+    fn what_has_a_shape_gets_as_large_as_fits_in_both_directions() {
+        let square = json!({"type": "box", "ratio": [1, 1], "fill": "red"});
+        let drawing = json!({"type": "canvas", "width": 100, "height": 100, "size": "fill", "background": "red", "shapes": [{"rect": [0, 0, 100, 100], "color": "red"}]});
+        let of_squares = json!({"type": "grid", "columns": 8, "gap": 0, "height": "fill", "children": vec![square; 64]});
+        let with_a_ratio = json!({"type": "box", "ratio": [1, 1], "height": "fill", "fill": "red"});
+        for board in [drawing, of_squares, with_a_ratio] {
+            let page = json!({"type": "box", "gap": 0, "children": [{"type": "box", "height": 90}, board, {"type": "box", "height": 90}]});
+            let on = |h: i32| {
+                let s = on_a_screen(page.clone(), 600, h);
+                let all = red_also_where_it_is_cut(&s).into_iter().reduce(|a, b| a.around(&b)).unwrap();
+                (s.height, all)
+            };
+            let is_about = |r: Rect, wanted: Rect| [(r.x, wanted.x), (r.y, wanted.y), (r.w, wanted.w), (r.h, wanted.h)].iter().all(|(a, b)| (a - b).abs() <= 8);
+            for (screen, high, wanted) in [(500, 500, Rect::new(140, 90, 320, 320)), (1000, 1000, Rect::new(0, 90, 600, 600)), (200, 340, Rect::new(220, 90, 160, 160))] {
+                let (height, r) = on(screen);
+                assert!(height == high && is_about(r, wanted), "{height} {r:?} on {screen}: {}", &fos_json::to_string(&page)[..160]);
+            }
+        }
     }
 
     #[test]
-    fn a_board_makes_room_for_what_is_around_it() {
-        let drawing = |more: Value| {
-            let mut c = json!({"type": "canvas", "width": 400, "height": 400, "shapes": []});
-            more.as_object().unwrap().iter().for_each(|(k, v)| c[k.as_str()] = v.clone());
-            c
+    fn a_text_gets_as_large_as_its_box() {
+        let size = |text: &str, side: i32, more: i32| {
+            let s = show(json!({"type": "box", "children": [{"type": "box", "width": side, "height": side, "pad": more, "children": [{"type": "text", "text": text, "size": "fill"}]}]}), 600);
+            s.ops.iter().find_map(|op| if let Op::Text { style, .. } = op { Some(style.size) } else { None }).unwrap()
         };
-        let square = json!({"type": "box", "ratio": [1, 1], "fill": "red"});
-        let of_squares = json!({"type": "grid", "columns": 8, "gap": 0, "children": vec![square; 64]});
-        let around = |board: Value| json!({"type": "column", "children": [{"type": "box", "height": 90}, {"type": "row", "children": [board, {"type": "box", "width": 90, "height": 20}]}, {"type": "box", "height": 90}]});
-        let below = |board: Value| json!({"type": "column", "children": [{"type": "box", "height": 90}, board, {"type": "box", "height": 90}]});
-        let mut of_a_fixed_size = of_squares.clone();
-        of_a_fixed_size["columns"] = json!({"count": 8, "size": 50});
-        for board in [drawing(json!({})), drawing(json!({"stretch": true})), of_squares, of_a_fixed_size] {
-            for page in [below(board.clone()), around(board)] {
-                let on = |h: i32| on_a_screen(page.clone(), 600, h).height;
-                assert!((450..=500).contains(&on(500)), "{} for {}", on(500), &fos_json::to_string(&page)[..200]);
-                assert!(on(300) > 300, "too little would be left of it, so the page scrolls");
-            }
-        }
-        let long = drawing(json!({"height": 2000}));
-        assert!(on_a_screen(below(long), 600, 1000).height > 2000, "what is made to scroll along keeps its size");
+        assert_eq!([20, 50, 100, 400].map(|side| size("8", side, 0)), [15, 40, 64, 64]);
+        assert_eq!((size("8", 100, 30), size("Wonderful", 100, 0)), (34, 20));
+        let cell = |side: i32| show(json!({"type": "box", "children": [{"type": "box", "width": side, "ratio": [1, 1], "children": [{"type": "text", "text": "8", "size": "fill"}]}]}), 600).height;
+        assert_eq!([30, 90].map(cell), [30, 90], "it never makes its box larger");
+        let written = json!({"type": "text", "text": "8", "size": "fill"});
+        assert_eq!(fos_json::to_value(&node(written.clone())), written);
+        assert!(wrong(json!({"type": "text", "text": "8", "size": "huge"})).contains("or \"fill\""));
     }
 
     #[test]

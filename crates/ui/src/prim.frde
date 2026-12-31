@@ -363,7 +363,7 @@ pub struct Text {
     pub text: String,
     #[json(skip_serializing_if = "is_default")]
     pub spans: Vec<Span>,
-    #[json(skip_serializing_if = "is_default")]
+    #[json(skip_serializing_if = "is_default", deserialize_with = "size_of_text", serialize_with = "size_of_text_in_words")]
     pub size: i32,
     #[json(skip_serializing_if = "Option::is_none")]
     pub bold: Option<bool>,
@@ -401,6 +401,21 @@ pub struct Icon {
     pub rest: UnknownProperties,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AsLargeAsFits;
+explain_when_it_cant_be_read!(AsLargeAsFits, |v: &Value| (v == "fill").then_some(AsLargeAsFits), |_: &AsLargeAsFits| Value::from("fill"), "the size of a canvas: use \"fill\", or leave it out and give it a width and height");
+
+fn size_of_text(from: impl Source) -> fos_json::Result<i32> {
+    let v = from.value()?;
+    if v == "fill" {
+        return Ok(AS_LARGE_AS_FITS);
+    }
+    v.as_f64().map(|n| (n as i32).max(AS_LARGE_AS_USUAL)).ok_or_else(|| Error::new(format!("{v} isn't the size of a text: use a number of pixels, or \"fill\"")))
+}
+fn size_of_text_in_words(size: &i32) -> Value {
+    if *size == AS_LARGE_AS_FITS { "fill".into() } else { (*size).into() }
+}
+
 fn scroll(from: impl Source) -> fos_json::Result<Option<i32>> {
     match from.value()? {
         Value::Null | Value::Bool(false) => Ok(None),
@@ -420,6 +435,7 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 pub const SIZES: [u8; 11] = [11, 13, 15, 18, 20, 24, 28, 34, 40, 52, 64];
 pub(crate) const ICON_SIZES: [i32; 13] = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48, 64, 80, 96];
 pub(crate) const AS_LARGE_AS_USUAL: i32 = 0;
+pub(crate) const AS_LARGE_AS_FITS: i32 = -1;
 pub(crate) const AS_MANY_LINES_AS_IT_TAKES: i32 = 0;
 
 const PLACE: &str = "width, height, min, max, x, y, col, row";
