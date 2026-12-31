@@ -6,6 +6,11 @@ pub fn body(open: Span, close: Span, b: L<Body>) {
     BODIES.lock().unwrap().push((open, close, b));
 }
 
+pub fn end_of(b: L<Body>) -> Option<Span> {
+    static ENDS: OnceLock<Map<usize, Span>> = OnceLock::new();
+    ENDS.get_or_init(|| BODIES.lock().unwrap().iter().map(|(_, close, b)| (*b as *const _ as usize, *close)).collect()).get(&(b as *const _ as usize)).copied()
+}
+
 // WHY: what someone changes is mostly in one body, and all that others know of a function is outside of it. A place
 // that is told by its piece and how far into it stays the same if only other pieces change.
 pub struct Piece {

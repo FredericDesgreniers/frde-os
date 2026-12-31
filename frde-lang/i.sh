@@ -91,7 +91,72 @@ libraries() {
   echo "keep: a library is named that it may not name"; exit 1
 }
 
+# What a library has wrong only counts for who uses it, or with `--all`. It's the same with what was kept, and what comes before a change.
+says() { # yes or no, whether it's right, and with yes also what the program prints
+  for keep in "" kept; do
+    FRDE_KEEP=$keep $frde lib=lib.rs prog=prog.rs -o out > say 2>&1; e=$?
+    [ $e = $([ $1 = yes ] && echo 0 || echo 1) ] || { echo "unused: ${3:-$2} (kept: ${keep:-nothing}) should be $1"; head -4 say; exit 1; }
+    [ $1 = yes ] || ! $frde --all lib=lib.rs prog=prog.rs -o all > /dev/null 2>&1 || { echo "unused: ${3:-$2} is right with --all"; exit 1; }
+    [ $1 = no ] || [ "$(./out)" = "$2" ] || { echo "unused: ${3:-$2} (kept: ${keep:-nothing}) prints something else"; exit 1; }
+  done
+}
+unused() {
+  o=target/run/keep/unused; mkdir -p $o; cd $o
+  main() { echo "fn main() { println!(\"{}\", $1) }" > prog.rs; }
+  lib() { printf '%s\n' 'pub fn five() -> u32 { 5 }' "$@" > lib.rs; }
+  wrong='pub fn wrong() -> u32 { "five" }'; right='pub fn wrong() -> u32 { 6 }'
+  lib "$right"; main 'lib::five()'; says yes 5
+  lib "$wrong"; says yes 5
+  $frde --all lib=lib.rs prog=prog.rs -o out 2> /dev/null && { echo "unused: --all doesn't find it"; exit 1; }
+  main 'lib::five() + 0 * lib::wrong()'; says no "a wrong one that is used"
+  lib "$right"; says yes 5; main 'lib::wrong()'; says yes 6; lib "$wrong"; says no "one that was right"
+  # Who gives something away twice is found later than who has the wrong type.
+  lib 'pub fn twice(s: String) -> u32 { drop(s); drop(s); 1 }'; main 'lib::five()'; says yes 5; main 'lib::twice(String::new())'; says no "one that uses what is gone"
+  lib 'const HOW_MANY: usize = "5"; pub fn many() -> usize { [0u8; 3].len() + HOW_MANY }'; main 'lib::five()'; says yes 5; main 'lib::many()'; says no "a constant that a used one needs"
+  lib 'const _: () = assert!(five_too() == 6); const fn five_too() -> u32 { 5 }'; main 'lib::five()'; says no "a check of the library"
+  # What is only read as a number, for a type or a pattern.
+  number() { lib "$1"; main 'lib::five()'; says yes 5; main "$2"; says no "a constant that is only read as a number: $1, $2"; }
+  number 'pub const W: usize = 3u32;' '[0u8; lib::W].len()'
+  number 'const W: usize = 3u32; pub fn w() -> usize { [0u8; W].len() }' 'lib::w()'
+  number 'pub const W: u8 = 256;' '[0u8; lib::W as usize].len()'
+  number 'const V: usize = 3u8; pub const W: usize = V + 1;' '[0u8; lib::W].len()'
+  number 'pub const W: char = 4294967295; pub fn w<const N: char>() -> char { N }' 'lib::w::<{ lib::W }>()'
+  number 'pub const W: u32 = 3usize;' 'match 3u32 { lib::W => 1, _ => 2 }'
+  number 'pub const W: u32 = 3usize;' 'match 3u32 { 0..=lib::W => 1, _ => 2 }'
+  number 'pub const W: [u32; 3] = "x";' '[0u8; lib::W.len()].len()'
+  number 'pub const W: &[u32] = &["x", "y"];' '[0u8; lib::W.len()].len()'
+  number 'pub trait Bad { fn new() -> Self; } const L: [usize; 1] = [size_of::<&dyn Bad>()]; pub fn w() -> usize { [0u8; L.len()].len() }' 'lib::w()'
+  number 'const W: isize = 3u32; pub mod m { macro_rules! e { () => { #[repr(isize)] pub enum E { A = super::W } } } pub fn w() -> isize { e!(); E::A as isize } }' 'lib::m::w()'
+  # These change what others mean, so they are always looked at.
+  is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {} macro_rules! is { ($t:ty) => { impl Is for $t { fn is(&self) -> u32 { 2 } } } } macro_rules! more { ($($t:tt)*) => { is!($($t)*); } }'
+  main '{ use lib::Is; (&5u32).is() }'
+  lib "$is"; says yes 1; lib "$is pub fn unused() { more!(u32); }"; says yes 2; lib "$is"; says yes 1
+  lib "$is pub fn unused() { fn inside() { more!(u32); } }"; says yes 2
+  lib "$is mod m { pub(crate) use is as other; } use m::other; pub fn unused() { other!(u32); }" 'pub fn hides() -> impl Fn() -> u32 { || 3 }'; says yes 2; main 'lib::hides()()'; says yes 3
+  main '{ use lib::Is; (&5u32).is() }'; lib "$is" 'macro_rules! does { ($e:expr) => { pub fn unused() { $e } } } does!({ impl Is for u32 { fn is(&self) -> u32 { 4 } } });'; says yes 4
+  # A macro can put a call together from pieces.
+  is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {} macro_rules! c { () => { impl Is for u32 { fn is(&self) -> u32 { 2 } } } }'
+  lib "$is" 'macro_rules! call { ($($m:ident)::+) => { $($m)::+!(); } } pub fn unused() { call!(c); }'; says yes 2
+  lib "$is" 'macro_rules! call { ($a:tt $b:tt $c:tt) => { $a $c $b } } pub fn unused() { call!(c () !); }'; says yes 2
+  lib "$is" 'macro_rules! call { ($a:tt $($b:tt)*) => { c $a () } } pub fn unused() { call!(!); }'; says yes 2
+  lib 'pub struct A; macro_rules! c { () => { impl Drop for A { fn drop(&mut self) { println!("dropped") } } } } macro_rules! call { ($($m:ident)::+) => { $($m)::+!(); } }' 'pub fn unused() -> u32 { call!(c); 5 }'
+  dropped="dropped
+5"; main '{ let _a = lib::A; 5 }'; says yes "$dropped"; main '{ let _a = lib::A; lib::unused() }'; says yes "$dropped"
+  # One in which a macro only gave something another name, that nothing uses any more.
+  names='pub mod q { pub fn seven() -> u32 { 7 } } macro_rules! u { () => {{ use crate::q::seven as s; s() }} }'
+  main 'lib::f()'; lib "$names" 'pub fn f() -> u32 { u!() }'; says yes 7
+  main 'lib::five()'; lib "$names" 'pub fn f() -> u32 { "x" }'; says yes 5; main 'lib::f()'; says no "one that was right, and that nothing used in between"
+  # Whoever needs an impl only to be right doesn't say so in what is kept.
+  is='pub trait Is {} macro_rules! c { () => { impl Is for u32 {} } } pub fn is<T: Is>(_: T) -> u32 { 5 }'
+  main 'lib::is(1u32)'; lib "$is" 'pub fn unused() { c!() }'; says yes 5; lib "$is" 'pub fn unused() {}'; says no "an impl that is gone"
+  # All mistakes are said each time, whoever finds one first.
+  main '(lib::a(), lib::b(String::new()), lib::c(), lib::d()).0'
+  lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO }'
+  for _ in 1 2 3 4 5 6 7 8 9 10; do says no "four mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "4 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
+  main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
+}
+
 # None of these needs another one.
-all=; for part in itself all_fast all_half "all_steps found" libraries; do ($part) & all="$all $!"; done
+all=; for part in itself all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
 bad=0; for p in $all; do wait $p || bad=1; done
 [ $bad = 0 ] && echo "the same with what was kept"

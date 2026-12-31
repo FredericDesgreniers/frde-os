@@ -1,4 +1,18 @@
 use crate::{ast::{BinOp, Expr, ExprKind, GArg, Lit, Path, L}, defs::*, ty::*, util::*};
+use std::sync::Mutex;
+
+// WHY: a number is read from the words of a constant while nothing can be checked yet, so whether they are right has to be asked later.
+static READ_BUT_MAYBE_NOT_CHECKED: Mutex<Vec<u32>> = Mutex::new(vec![]);
+fn read(c: u32) -> &'static Const {
+    let mut all = READ_BUT_MAYBE_NOT_CHECKED.lock().unwrap();
+    if !all.contains(&c) {
+        all.push(c);
+    }
+    konst(c)
+}
+pub fn read_but_not_checked() -> Vec<u32> {
+    READ_BUT_MAYBE_NOT_CHECKED.lock().unwrap().iter().copied().filter(|c| !crate::globals::was_const_checked(*c)).collect()
+}
 
 pub type TooHard = Span;
 pub fn number(s: &Scope, e: L<Expr>) -> Result<i128, TooHard> {
@@ -126,12 +140,13 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
         ExprKind::Method(a, m, []) if m.name.sym == kw::len => {
             if let ExprKind::Path(p) = a.kind {
                 if let Some(c) = item(s, p) {
+                    let it = read(c);
                     if let Kind::Array(_, n) = strip(const_ty(c)) {
                         if let Kind::Const(n) = *n {
                             return Ok(n);
                         }
                     }
-                    if let Some(n) = konst(c).ast.value.and_then(|b| length(b.expr)) {
+                    if let Some(n) = it.ast.value.and_then(|b| length(b.expr)) {
                         return Ok(n);
                     }
                 }
@@ -212,7 +227,7 @@ fn item(s: &Scope, p: &Path) -> Option<u32> {
     }
 }
 pub fn of_const(c: u32) -> Result<i128, TooHard> {
-    let it = konst(c);
+    let it = read(c);
     let Some(b) = it.ast.value else { return Err(it.name.span) };
     let known_kind = match *const_ty(c) {
         Kind::Int(i) => Some(i),

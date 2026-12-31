@@ -12,7 +12,7 @@ use crate::{
     ty::*,
     util::*,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Vl {
@@ -1209,10 +1209,19 @@ impl Packed {
     }
 }
 static LOWERED: Memo<Inst, Arc<Packed>> = Memo::new();
+static WRONG: Mutex<Vec<Inst>> = Mutex::new(vec![]);
+pub fn is_wrong(i: Inst) -> bool {
+    failed() && WRONG.lock().unwrap().contains(&i)
+}
 pub fn lowered(i: Inst) -> Arc<Packed> {
     LOWERED.get(&i).unwrap_or_else(|| {
         let was = LOWERED_NOW.replace(Some(i));
-        let f = LOWERED.put(i, Arc::new(crate::front::lowered(i).unwrap_or_else(|| Packed::new(lower(i)))));
+        let before = mistakes_of_this_thread();
+        let f = crate::front::lowered(i).unwrap_or_else(|| Packed::new(lower(i)));
+        if mistakes_of_this_thread() > before {
+            WRONG.lock().unwrap().push(i);
+        }
+        let f = LOWERED.put(i, Arc::new(f));
         LOWERED_NOW.set(was);
         f
     })
@@ -1268,7 +1277,10 @@ fn lower(i: Inst) -> Lowered {
                 b.f.inline = Inline::Always;
             }
             let Some(body) = fn_body(f) else {
-                error(it.name.span, format!("`{}` has no body", inst_name(i)));
+                if it.ast.body.is_none() {
+                    error(it.name.span, format!("`{}` has no body", inst_name(i)));
+                }
+                what_this_thread_makes_is_wrong();
                 return b.done();
             };
             b.body(&body, vals, to, l);
@@ -1279,7 +1291,8 @@ fn lower(i: Inst) -> Lowered {
         }
         Inst::ConstOrStartOfStatic(c, _) => match const_body(c) {
             Some(body) => b.body(&body, vals, to, l),
-            None => error(konst(c).name.span, "this constant has no value"),
+            None if konst(c).ast.value.is_none() => error(konst(c).name.span, "this constant has no value"),
+            None => what_this_thread_makes_is_wrong(),
         },
         Inst::ConstWithoutAName(body, _) => b.body(body.0, vals, to, l),
         Inst::DropInPlace(t) => {

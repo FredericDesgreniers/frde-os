@@ -39,6 +39,7 @@ mod said;
 mod tables;
 mod tag;
 mod tree;
+mod unused;
 pub mod wasm;
 mod whole;
 use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
@@ -63,10 +64,10 @@ impl Clock {
     }
 }
 
-fn check_everything(clock: &mut Clock) {
+fn check_all_that_has_to_be_right(clock: &mut Clock) {
     declarations(([0; 4], 0), (defs::early(), defs::early_impls()));
     clock.lap("declarations");
-    let n = check_bodies_and_what_they_declare(&|_| true);
+    let n = check_bodies_and_what_they_declare(&unused::has_to_be_right_even_if_nothing_uses_it);
     each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).returned_impl_traits.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
     stop_if_failed();
     clock.lap(&format!("check and build {n} functions"));
@@ -97,17 +98,34 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let nodes = util::Nodes::new();
     let mut bodies = vec![];
     while f < defs::funcs() || k < defs::konsts() {
-        let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w)).collect();
+        let all = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w));
+        let mut turns = [const { vec![] }; unused::TURNS];
+        all.for_each(|w| turns[unused::in_which_turn_it_is_checked(w)].push(w));
         (f, k) = (defs::funcs(), defs::konsts());
-        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))));
+        for some in turns {
+            bodies.extend(some.iter().copied().zip(each(&some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))));
+        }
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
-    let dyns = std::mem::take(&mut *defs::WRITTEN_DYNS.lock().unwrap());
-    each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
+    check_what_was_put_off();
     stop_if_failed();
     let finished = each_given_away(bodies, |(w, c)| globals::finish(w, *c));
     stop_if_failed();
     finished.len()
+}
+fn is_anything_put_off() -> bool {
+    !defs::WRITTEN_DYNS.lock().unwrap().is_empty() || !konst::read_but_not_checked().is_empty()
+}
+// WHY: each of these can put off more of both.
+fn check_what_was_put_off() {
+    while is_anything_put_off() {
+        each(&konst::read_but_not_checked(), |c| globals::const_body(*c));
+        check_written_dyns();
+    }
+}
+fn check_written_dyns() {
+    let dyns = std::mem::take(&mut *defs::WRITTEN_DYNS.lock().unwrap());
+    each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
 }
 
 fn run() {
@@ -137,6 +155,7 @@ fn run() {
     let mut out = None;
     let mut with = vec![];
     let mut sure = false;
+    let mut list_what_is_used = None;
     let mut proven = String::new();
     let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
@@ -157,6 +176,11 @@ fn run() {
             proven = names;
         } else if a == "--marks" {
             marks::ON.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else if a == "--all" {
+            unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.store(true, std::sync::atomic::Ordering::Relaxed);
+        } else if a == "--used" {
+            let Some(to) = rest.next() else { return wrong("--used needs a file") };
+            list_what_is_used = Some(to.clone());
         } else if a == "--sure" {
             sure = true;
         } else if a == "--at" {
@@ -213,8 +237,8 @@ fn run() {
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
     // WHY: it says which program this is, wherever it's compiled.
     let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
-    // WHY: in doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
-    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
+    // WHY: in doubt, when someone wants to see how it goes or all of it, and with marks, which only the instructions have, nothing comes from before.
+    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
     // WHY: there is time for it while the sources are read.
     let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
@@ -228,10 +252,10 @@ fn run() {
         let there = front.as_mut().unwrap().load();
         clock.lap(&format!("check {n} functions"));
         if !there {
-            check_everything(&mut clock);
+            check_all_that_has_to_be_right(&mut clock);
         }
     } else {
-        check_everything(&mut clock);
+        check_all_that_has_to_be_right(&mut clock);
     }
     whole::stop_if_a_check_fails(|w| front.as_ref().is_none_or(|f| f.needs(w)));
     clock.lap("checks while compiling");
@@ -249,8 +273,10 @@ fn run() {
     if clock.1 {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
+    check_what_was_put_off();
     stop_if_failed();
     let said = whole::known(&all);
+    check_what_was_put_off();
     stop_if_failed();
     if clock.1 {
         clock.lap("said");
@@ -259,6 +285,7 @@ fn run() {
         f.save(&all);
         clock.lap("keep the first half");
     }
+    let used = list_what_is_used.map(|to| (to, unused::list(&unused::used(&all))));
     globals::forget_bodies();
     let kept = keep::Kept::new(before);
     if clock.1 {
@@ -310,6 +337,11 @@ fn run() {
     kept.save();
     clock.lap(&format!("keep: {told}"));
     stop_if_failed();
+    if let Some((to, list)) = used {
+        if let Err(e) = std::fs::write(&to, list) {
+            return wrong(&format!("{to} can't be written: {e}"));
+        }
+    }
     if let (Some(p), Some(bytes)) = (out, bytes) {
         if let Err(e) = std::fs::write(&p, bytes) {
             return wrong(&format!("{p} can't be written: {e}"));
@@ -395,6 +427,8 @@ Options:
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory
+  --all            look for mistakes also in what nothing uses in the libraries
+  --used <file>    write there which functions are used
   --sure           list which functions can never fail
   --proven <file>  refuse the program unless the functions named in this file can never fail
   --with <file>    link a finished piece of machine code into it

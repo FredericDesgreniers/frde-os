@@ -1,7 +1,7 @@
 use crate::{
     comments, e2e, lang, marks, names,
     passed::{built, each, hash, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
-    rules,
+    rules, unused,
     vm::root,
 };
 use fos_json::{json, FromJson, Value};
@@ -499,6 +499,7 @@ pub fn run(landing: bool) {
         (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() & language.join().unwrap() & built.join().unwrap() && tests, programs)
     });
     let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
+    stop_if("functions that nothing uses", &unused::problems(&root(), &lang::all_programs_of_a_check(&programs), &lang::files_that_nothing_made(&root()).expect("a git repo")));
     stop_if("tests that encrypt", &whether_encryption_is_found_where_it_is_and_only_there(&programs));
     stop_if("attacks", &attacks_that_do_not_happen(&layers_of_the_system_and_the_compiler(), &tests_that_really_run(&programs)));
     rules_only(landing);

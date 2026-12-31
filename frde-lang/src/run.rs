@@ -88,6 +88,9 @@ pub struct Value {
 static VALUES: Memo<Inst, Option<&'static Value>> = Memo::new();
 pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     if let Some(v) = VALUES.get(&i) {
+        if v.is_none() {
+            what_this_thread_makes_is_wrong();
+        }
         return v;
     }
     if BUSY.with(|b| b.borrow().contains(&i)) {
@@ -99,13 +102,17 @@ pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     }
     BUSY.with(|b| b.borrow_mut().push(i));
     let f = lower::lowered(i);
-    let v = if failed() { None } else {
+    let v = if lower::is_wrong(i) { None } else {
         let (_, t) = lower::sig_of(i);
         run(&f, t, at).map(|v| &*keep(v))
     };
     BUSY.with(|b| b.borrow_mut().pop());
+    if v.is_none() {
+        what_this_thread_makes_is_wrong();
+    }
     VALUES.put(i, v)
 }
+const ALREADY_SAID: &str = "";
 fn run(f: &lower::Packed, t: Ty, at: Span) -> Option<Value> {
     let l = layout(t);
     let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0, heard: f.heard.clone(), called: Map::default() };
@@ -114,6 +121,7 @@ fn run(f: &lower::Packed, t: Ty, at: Span) -> Option<Value> {
     let args: Vec<i64> = if l.shape == Shape_::Memory { vec![to as i64] } else { vec![] };
     let r = match m.call(&f.f(), &args, true) {
         Ok(r) => r,
+        Err(why) if why == ALREADY_SAID => return None,
         Err(why) => {
             error(m.at, why);
             return None;
@@ -347,8 +355,8 @@ impl Machine {
                         self.called.insert(i, f.clone());
                         f
                     });
-                    if failed() {
-                        return Err(format!("`{}` has a mistake", inst_name(i)));
+                    if lower::is_wrong(i) {
+                        return Err(ALREADY_SAID.into());
                     }
                     let got = self.call(&to, &args, false)?;
                     self.second = got[1];

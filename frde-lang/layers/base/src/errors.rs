@@ -12,6 +12,7 @@ pub static ERROR_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static QUIET: Cell<bool> = const { Cell::new(false) };
+    static MISTAKES: Cell<usize> = const { Cell::new(0) };
 }
 pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
     let was = QUIET.replace(true);
@@ -24,6 +25,7 @@ pub fn error(at: Span, what: impl Into<String>) {
         return;
     }
     ERROR_COUNT.fetch_add(1, Relaxed);
+    MISTAKES.set(MISTAKES.get() + 1);
     ERRORS.lock().unwrap().push((at, what.into()));
 }
 pub fn stop_with_error(at: Span, what: String) -> ! {
@@ -31,6 +33,17 @@ pub fn stop_with_error(at: Span, what: String) -> ! {
     error(at, what);
     stop_if_failed();
     unreachable!()
+}
+// WHY: what it needs is wrong, which was already said where that is.
+pub fn what_this_thread_makes_is_wrong() {
+    if QUIET.get() {
+        return;
+    }
+    assert!(failed(), "something is wrong that nobody was told");
+    MISTAKES.set(MISTAKES.get() + 1);
+}
+pub fn mistakes_of_this_thread() -> usize {
+    MISTAKES.get()
 }
 pub fn failed() -> bool {
     ERROR_COUNT.load(Relaxed) > 0

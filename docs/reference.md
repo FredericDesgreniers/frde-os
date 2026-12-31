@@ -309,6 +309,12 @@ at the top of an extension, examples that are tested, and what starts with `// W
 `frde-lang/tests` are left alone, because comments are part of what they test. `xtask/not_yet_cleaned.txt` lists what still has older ones:
 those may stay or move, others are refused, an entry has to go once its part is done, and none can be added.
 
+It refuses a function of ours that no program and no test uses, and says where it is. What a trait wants can be unused, and what
+`xtask` or another program that Rust builds names counts as used, with all that has its name in such a function. The compiler writes
+next to each program which functions it uses (`--used`), and `xtask/src/unused.rs` puts these together.
+A build only looks at the bodies of the program itself and of what that uses in its libraries. So the kernel, the web page, the compiler and one of the
+test programs are built with `--all`, and the check fails if a function, also of `std` or a library from elsewhere, was in none that looked at it.
+
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.

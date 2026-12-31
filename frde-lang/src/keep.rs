@@ -14,9 +14,10 @@ fn text(s: &str) -> u64 {
     sum(s.as_bytes()) as u64
 }
 
-// WHY: every function that is kept has a key: a sum of all that whoever made it could hear. That is its own steps, and what
-// `whole::heard_of_others` or `opt::Told` answered it, which is all that they were able to ask. So the key is the same exactly if it
-// would come out the same, and there is nothing that says which functions depend on what, and that could be wrong.
+// WHY: every function that is kept has a key: a sum of all that whoever made it could hear. That is its own steps, what
+// `whole::heard_of_others` or `opt::Told` answered it, which is all that they were able to ask, and each name that is in what is kept, also its
+// own. So the key is the same exactly if it would come out the same, and there is nothing that says which functions depend on what, and
+// that could be wrong.
 // WHY: numbers of functions, data and places are other ones each time, so in a key and in what is kept they have names. A name only has
 // to be the only one like it in one program: what makes a function knows none of them, and has the same names before and after. The
 // only one that it can look behind is that of data, which is a sum of all that is in it. That a name mostly stays what it is, also when
