@@ -140,6 +140,7 @@ fn run() {
     let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
     let mut script = false;
+    let mut files = wasm::Files::default();
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
@@ -172,6 +173,14 @@ fn run() {
         } else if a == "--room" {
             let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
             target = link::Target::Web(Some(room));
+        } else if a == "--tells" {
+            files = wasm::Files::OneThatNotesWhichBlocksRan;
+        } else if a == "--first" {
+            let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--first needs a file with what ran") };
+            files = wasm::Files::SplitWithTheseBlocksFirst(names.lines().filter_map(|l| {
+                let mut words = l.split(' ');
+                Some((words.next()?.parse().ok()?, words.next()?.split(',').filter_map(|b| b.parse().ok()).collect()))
+            }).collect());
         } else if let Some((name, path)) = a.split_once('=') {
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
             let (features, uses) = features.split_once(':').map_or((features, None), |(f, u)| (f, Some(u.split(',').map(String::from).collect())));
@@ -286,7 +295,15 @@ fn run() {
         kept.save();
     }
     stop_if_failed();
-    let bytes = out.is_some().then(|| link::link(&roots, target, &with, &kept));
+    let mut rest_of_it = None;
+    let bytes = out.is_some().then(|| match target {
+        link::Target::Web(room) => {
+            let made = wasm::link(&roots, room, &files);
+            rest_of_it = made.rest;
+            made.first
+        }
+        _ => link::link(&roots, target, &with, &kept),
+    });
     clock.lap(&format!("link {} kB", bytes.as_ref().map_or(0, |b| b.len()) / 1024));
     let told = if clock.1 { kept.how_many_kept_and_new() } else { String::new() };
     kept.save();
@@ -295,6 +312,12 @@ fn run() {
     if let (Some(p), Some(bytes)) = (out, bytes) {
         if let Err(e) = std::fs::write(&p, bytes) {
             return wrong(&format!("{p} can't be written: {e}"));
+        }
+        if let Some(bytes) = rest_of_it {
+            let p = format!("{p}.rest");
+            if let Err(e) = std::fs::write(&p, bytes) {
+                return wrong(&format!("{p} can't be written: {e}"));
+            }
         }
         #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -321,6 +344,8 @@ fn make_both_sides(mut all: Vec<String>) {
     let both = [begin("--js=server", format!("{stem}.server.js")), begin("--js=from-a-server", format!("{stem}.js"))];
     let are_made = both.map(|c| c.and_then(|mut c| c.wait()).is_ok_and(|s| s.success()));
     if are_made != [true, true] {
+        // WHY: whoever only looks whether the files are there would put one side of an older program next to the other.
+        [format!("{stem}.server.js"), format!("{stem}.js")].iter().for_each(|f| drop(std::fs::remove_file(f)));
         std::process::exit(1);
     }
 }
@@ -363,6 +388,9 @@ Options:
   --room <MB>      after --web: never let it have more memory than this
   --js             make JavaScript, and a page if the program has tags
   --server         make JavaScript for a page that begins on a server, and for that server
+  --tells          after --web: note in memory which parts of each function ran (see REFERENCE.md)
+  --first <file>   after --web: only put what ran into the program, by lines with the number of a function
+                   and those of its parts, and all else into another file next to it, which ends with .rest
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory

@@ -84,6 +84,17 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 A program that makes a `RandomState`, as a `HashMap` or `HashSet` without a hasher of its own does, imports `page.fill_with_random`, or `node.fill_with_random` with `--node`, which gets an address and a number of bytes: `(at, n) => void crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))`.
 It's asked once. No other program has that import.
 
+A page can show something before all of its program is there:
+
+- `--tells` makes a program that notes each block of each function that runs. The section `blocks` has a line for each function, with how many
+  blocks it has and its name, and from the address in the exported `ran` on there is a byte for each block of each function in this order.
+- `--first list` makes two files, the second with `.rest` behind its name. The list has a line for each function that belongs in the first:
+  its number, a space, and its blocks with commas in between. What those blocks can reach in the data is there too. Everything else is in the second.
+- When the first needs the second, it calls `rest.wait`, as often as it takes. The page then makes an instance of the second, once, with the
+  exports of the first as `first` and the page's own functions as in the first. After that there is no difference, and both are about as
+  fast as one. A list that leaves out something is no mistake: only the page waits earlier.
+- `crates/web/tests/first.mjs` makes such a list from visits that it plays, and `web.sh` puts all of this together.
+
 ## As JavaScript, and tags
 
 `--js` makes a script instead. It's made of the same steps as the other programs, right before they become instructions, in `src/js.rs`. What a value
@@ -108,23 +119,24 @@ program comes along.
   its two tags is its `children`.
 - `web` has `signal`, `memo`, `effect`, `ask`, `hear`, `action`, `Loading`, `Failed`, `Together`, `Context` and `Elsewhere`. `WEB.md` says how they work together.
 - A calculation can only read. If it holds a `Set` or an `Action`, it doesn't compile.
-- What a tag uses of a function is still there after the function returned, also without `move`. But something with a `drop` of its own, as an `Rc`, is
-  dropped when the function returns, so move or clone that into what uses it.
+- What a tag uses of a function is still there after the function returned, also without `move`. But it's lent forever, so nobody can change it, give it
+  away or drop it any more. What handlers change goes into a `Cell`, and something with a `drop` of its own, as an `Rc`, is moved or cloned into what uses it.
 - What is put on a page is only ever text there, so nobody can write tags into it.
 
 `--server` makes a page that begins on a server: `<name>.server.js` for the server, and `<name>.js` and `.css` for the browser. `node serve.mjs <name>.server.js 8000` serves
-it at this computer only. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and
+it at this computer only, and only as `127.0.0.1` or `localhost`. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and
 what it takes and gives derives `Crosses`. Anyone can send it anything of those types, so it has to decide itself what is allowed.
 
 `j.sh` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
 
 ## How it's tested
 
-`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `j.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `s.sh`, `j.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
 
 | script | what it does |
 |---|---|
 | `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
+| `s.sh` | the same as `n.sh`, with each program in two files. What is in the first is chosen by chance, also inside functions |
 | `d.sh` | also installs `frde`, and runs the examples with it |
 | `j.sh` | the same programs as JavaScript, and web pages in Chrome, also begun on a server. `SEED=<n>` tries other random programs of values that wait |
 | `p.sh` | contracts and proofs |

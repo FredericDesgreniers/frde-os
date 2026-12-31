@@ -10,7 +10,7 @@ async function appsRunAsInThePage() {
     request: (at, n) => asked.push(JSON.parse(text(at, n))),
     words: (at, n) => (words = JSON.parse(text(at, n))),
   };
-  wasm = new WebAssembly.Instance(code, { page: new Proxy(own, { get: (o, k) => o[k] ?? (() => 0) }) }).exports;
+  wasm = machineOf(code, new Proxy(own, { get: (o, k) => o[k] ?? (() => 0) })).first;
   const does = (event, body = "") => {
     const j = new TextEncoder().encode(JSON.stringify(event)), b = new TextEncoder().encode(body), at = wasm.inbox(j.length + b.length);
     bytes(at, j.length).set(j);
@@ -29,6 +29,8 @@ async function appsRunAsInThePage() {
   wasm.take(now, 7, 0, 1, 0);
   does({ size: [800, 600] });
   does({ online: true });
+  if (runs.code) throw new Error("the first page needs what runs the apps, so it can't be there before that");
+  waitForWhatRunsApps();
   const theOneThatWallsPlaysTheEnemyOf = new WebAssembly.Instance(runs.code, { space: Object.fromEntries(WebAssembly.Module.imports(runs.code).map((i) => [i.name, () => 0])) }).exports;
   for (const [what, most] of [[theOneThatWallsPlaysTheEnemyOf.memory, 32768], [theOneThatWallsPlaysTheEnemyOf.table, 1 << 20]]) {
     let grew = true;
@@ -158,4 +160,4 @@ async function appsRunAsInThePage() {
   return `apps run, and the machine never waited longer than ${longest.toFixed()} ms`;
 }
 
-inWorker(appsRunAsInThePage, process.argv[2]);
+inWorker(appsRunAsInThePage, ...process.argv.slice(2));
