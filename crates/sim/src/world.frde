@@ -262,8 +262,8 @@ impl World {
                                 }
                                 // Nor without what this build offers instead of what is there. It's only said once.
                                 for (name, v) in &got.views {
-                                    if s.views.get(name).is_some_and(|b| (b.offered, b.newer) != (v.offered, v.newer)) {
-                                        s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::AppOffered { name: name.clone(), version: v.offered, newer: v.newer } });
+                                    if s.views.get(name).is_some_and(|b| (b.offered_last_by_the_build, b.newer_one_is_offered) != (v.offered_last_by_the_build, v.newer_one_is_offered)) {
+                                        s.apply(&Event { at, by: Actor::System, cause: None, asker: None, screen: 0, body: Body::AppOffered { name: name.clone(), version: v.offered_last_by_the_build, newer: v.newer_one_is_offered } });
                                     }
                                 }
                             }
@@ -353,7 +353,7 @@ impl World {
                         return Some(v);
                     }
                     let state = self.rt().state().clone();
-                    let long = |s: &State| s.files.values().filter(|f| f.fetched).count();
+                    let long = |s: &State| s.files.values().filter(|f| f.makes_way_when_room_is_needed).count();
                     self.stats.filed += (long(&state) > long(&self.acked)) as u64;
                     self.stats.evicted += (long(&state) < long(&self.acked)) as u64;
                     self.acknowledge(state);
@@ -445,7 +445,7 @@ impl World {
                     if all {
                         // What is being erased doesn't come back.
                         let files = |s: &State| -> Vec<_> {
-                            let kept = s.files.iter().filter(|(p, f)| !p.starts_with("secret") && !f.fetched);
+                            let kept = s.files.iter().filter(|(p, f)| !p.starts_with("secret") && !f.makes_way_when_room_is_needed);
                             kept.map(|(p, f)| (p.clone(), f.content.clone())).collect()
                         };
                         assert_eq!(files(&was), files(is), "seed {}: files", self.seed);
@@ -722,7 +722,7 @@ impl World {
             }
             let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
             let twice = self.rng.below(20) == 0;
-            self.stats.told += self.rt().state().listener(w.start.id).is_some() as u64;
+            self.stats.told += self.rt().state().app_that_hears_of(w.start.id).is_some() as u64;
             for _ in 0..1 + twice as u32 {
                 let r = self.rt().effect_done(now, w.start.id, result.clone());
                 if self.settle(r).is_none() {

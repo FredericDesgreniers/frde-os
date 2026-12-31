@@ -128,11 +128,11 @@ fn everything_else_goes_on() {
     t.user(json!({"do": "app.key", "name": "Slow", "key": "c"}));
     t.live(3000);
     assert_eq!(t.var("Slow", "said"), "", "it isn't done");
-    assert!(t.rt().state().working("Slow").is_some());
+    assert!(t.rt().state().working_since("Slow").is_some());
     assert!(t.var("Clock", "n").as_u64() > Some(20));
     t.release();
     assert_eq!((t.var("Slow", "said"), t.var("Slow", "n")), (json!("fbc"), json!(20000000)));
-    assert_eq!((t.rt().state().working("Slow"), t.error("Slow")), (None, None));
+    assert_eq!((t.rt().state().working_since("Slow"), t.error("Slow")), (None, None));
     t.user(json!({"do": "app.key", "name": "Slow", "key": "d"}));
     assert_eq!(t.var("Slow", "said"), "fbcd", "what is quick is done at once again");
 }
@@ -303,7 +303,7 @@ fn any_number_work_at_once_and_an_agent_hears_who_has_the_memory() {
     assert!(!t.run(what_the_system_says).contains("F"));
     assert_eq!(t.held.begun.borrow().iter().filter(|j| Some(**j) == last(&t)).count(), 1, "it's still the same work");
     t.release();
-    assert!(t.rt().state().working("F").is_none() && t.rt().state().working("A").is_some());
+    assert!(t.rt().state().working_since("F").is_none() && t.rt().state().working_since("A").is_some());
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn an_app_that_only_waits_for_memory_isnt_stopped_because_the_system_went_down()
     }
     t.live(100);
     assert!(t.error("A").is_some_and(|e| e.contains("went down")), "{:?}", t.error("A"));
-    assert_eq!((t.error("B"), t.rt().state().working("B").is_some()), (None, true));
+    assert_eq!((t.error("B"), t.rt().state().working_since("B").is_some()), (None, true));
 }
 
 #[test]
@@ -441,7 +441,7 @@ function view() { return [{type: 'text', text: '' + state.n}] }";
     t.steps = vec![json!({"say": "", "commands": [{"do": "app.run", "name": "Hungry", "action": "fill"}]})];
     t.user(json!({"do": "prompt", "text": "go"}));
     t.live(100);
-    assert!(t.rt().state().working("Hungry").is_some());
+    assert!(t.rt().state().working_since("Hungry").is_some());
     t.release();
     assert!(t.seen[1].contains("this needs more memory than is free"), "{}", t.seen[1]);
     t.user(json!({"do": "app.key", "name": "Hungry", "key": "a"}));
@@ -478,7 +478,7 @@ function view() { return [{type: 'text', text: '' + state.got}] }";
     let now = t.now;
     let asked = t.rt().pump(now).unwrap().pop().unwrap();
     t.rt().effect_done(now, asked.id, EffectResult::Answer { status: 200, body: "you wrote xyzzy".into(), truncated: false }).unwrap();
-    assert!(t.rt().state().working("Post").is_some());
+    assert!(t.rt().state().working_since("Post").is_some());
     // Until it's in what is kept of the whole state too.
     for n in 0..60 {
         t.user(json!({"do": "file.write", "path": "other", "content": format!("{n}").repeat(20_000)}));
@@ -489,7 +489,7 @@ function view() { return [{type: 'text', text: '' + state.got}] }";
     t.user(json!({"do": "file.erase", "path": "diary"}));
     assert!(!knows(&mut t).0);
     t.live(20_000);
-    assert!(t.rt().state().erasing.is_empty() && t.rt().state().working("Post").is_some());
+    assert!(t.rt().state().erasing.is_empty() && t.rt().state().working_since("Post").is_some());
     assert_eq!(knows(&mut t), (false, false));
     t.restart();
     t.release();

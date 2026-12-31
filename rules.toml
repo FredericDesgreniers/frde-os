@@ -255,7 +255,7 @@ test = "crates/sim/tests/screen.frde undo_keeps_a_view_that_changed_since"
 rule = "What someone does in an app is theirs, so undo leaves it alone"
 file = "crates/harness/src/state.frde"
 code = '''
-if used {
+if someone_used_it {
                         v.event = events;
                     }'''
 without = "if used && ev.for_turn().is_some() { v.event = events; }"
@@ -264,8 +264,8 @@ test = "crates/sim/tests/screen.frde undo_is_offered_when_it_works"
 [[rule]]
 rule = "An answer that someone else asked an app for is never lost in an undo"
 file = "crates/harness/src/state.frde"
-code = "self.asked_before(name, ev.cause)"
-without = "{ self.asked_before(name, ev.cause); false }"
+code = "self.was_asked_for_before_a_turn_changed_it(name, ev.cause)"
+without = "{ self.was_asked_for_before_a_turn_changed_it(name, ev.cause); false }"
 test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
 
 [[rule]]
@@ -285,8 +285,8 @@ test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
 [[rule]]
 rule = "A request that did nothing in an app gives back only what it had itself"
 file = "crates/harness/src/state.frde"
-code = "c.event == Some(now) && !c.over"
-without = "!c.over"
+code = "c.event == Some(now) && !c.was_undone"
+without = "!c.was_undone"
 test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
 
 [[rule]]
@@ -306,7 +306,7 @@ test = "crates/sim/tests/history.frde undo_never_guesses_from_a_damaged_past"
 [[rule]]
 rule = "What was brought back belongs to whoever had made it so"
 file = "crates/harness/src/state.frde"
-code = "self.bring_back(ev.for_turn(), *view, name, *is_again_as_after_event);"
+code = "self.belongs_again_to_whoever_made_it(ev.for_turn(), *view, name, *is_again_as_after_event);"
 without = "let _ = (view, name, is_again_as_after_event);"
 test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 
@@ -357,21 +357,21 @@ test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 [[rule]]
 rule = "What comes of a request or a message says nothing of a file that was erased"
 file = "crates/harness/src/state.frde"
-code = "e.hidden = true;"
+code = "e.may_quote_what_was_erased = true;"
 without = ""
 test = "crates/sim/tests/tools.frde the_web_keeps_no_words_of_a_file"
 
 [[rule]]
 rule = "A turn isn't kept by what waits for an app that never ends"
 file = "crates/harness/src/runtime.frde"
-code = "e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
-without = "matches!(e.state, EffectState::Running { .. }) && e.app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+code = "e.waits_for_an_app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
+without = "matches!(e.state, EffectState::Running { .. }) && e.waits_for_an_app_since().is_some_and(|since| self.now >= since + LEFT_MS)"
 test = "crates/sim/tests/long.frde an_agent_isnt_kept_by_what_waits_for_that"
 
 [[rule]]
 rule = "What takes the system down each time doesn't begin again forever"
 file = "crates/harness/src/state.frde"
-code = "e.went_down >= WENT_DOWN_MOST"
+code = "e.times_the_system_went_down_on_it >= TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK"
 without = "false"
 test = "crates/sim/tests/long.frde what_takes_the_system_down_doesnt_begin_again_forever"
 
@@ -385,14 +385,14 @@ test = "crates/sim/tests/long.frde what_it_was_given_is_erased_too"
 [[rule]]
 rule = "A turn remembers what was erased while the model was asked"
 file = "crates/harness/src/state.frde"
-code = 'remember(&mut self.forgot, path);'
+code = 'remember(&mut self.erased_since_the_model_was_asked, path);'
 without = ''
 test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
 [[rule]]
 rule = "What comes after an erase doesn't quote the file, also for a turn that was stopped"
 file = "crates/harness/src/runtime.frde"
-code = 'self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.stale(&of))'
+code = 'self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.may_quote_what_was_erased(&of))'
 without = 'false'
 test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_nothing_back"
 
@@ -448,7 +448,7 @@ test = "crates/sim/tests/tools.frde what_is_said_of_a_long_answer_leaves_with_th
 [[rule]]
 rule = "What comes late doesn't quote what went with an erased file"
 file = "crates/harness/src/state.frde"
-code = "self.asked().for_each(|t| t.forget(&made));"
+code = "self.turns_that_have_seen_something().for_each(|t| t.forget(&made));"
 without = ""
 test = "crates/sim/tests/tools.frde what_is_said_with_the_name_of_an_answer_leaves_with_the_file"
 
@@ -476,7 +476,7 @@ test = "crates/sim/tests/tools.frde long_words_leave_with_the_file"
 [[rule]]
 rule = "A long text that may repeat an erased file isn't kept"
 file = "crates/harness/src/runtime.frde"
-code = "its.flatten().is_some_and(|t| t.stale(&of))"
+code = "its.flatten().is_some_and(|t| t.may_quote_what_was_erased(&of))"
 without = "false"
 test = "crates/sim/tests/tools.frde long_words_leave_with_the_file"
 
@@ -511,7 +511,7 @@ test = "crates/sim/tests/tools.frde long_words_leave_with_the_answer_that_they_r
 [[rule]]
 rule = "Nor is one of an app that erased the file itself"
 file = "crates/harness/src/runtime.frde"
-code = "self.state.erasing.keys().any(|p| about(&of, p))"
+code = "self.state.erasing.keys().any(|p| may_quote(&of, p))"
 without = "false"
 test = "crates/sim/tests/tools.frde long_words_of_an_app_leave_with_the_file"
 
@@ -525,7 +525,7 @@ test = "crates/sim/tests/tools.frde a_script_that_stops_its_request_is_over"
 [[rule]]
 rule = "What something was made from counts for what it takes"
 file = "crates/harness/src/state.frde"
-code = "of.iter().map(|p| written(p) + 3).sum()"
+code = "of.iter().map(|p| size_in_json(p) + 3).sum()"
 without = "{ _ = of; 0 }"
 test = "crates/sim/tests/tools.frde what_waits_counts_what_it_was_made_from"
 
@@ -546,7 +546,7 @@ test = "crates/sim/tests/tools.frde what_was_made_from_a_file_is_known_after_it_
 [[rule]]
 rule = "Apps that read a file which goes with an erased one are asked again"
 file = "crates/harness/src/runtime.frde"
-code = "if let Body::EraseStarted { path } = &ev.body { self.state.made_from(path) } else { vec![] }"
+code = "if let Body::EraseStarted { path } = &ev.body { self.state.files_that_may_quote(path) } else { vec![] }"
 without = "Vec::<String>::new()"
 test = "crates/sim/tests/tools.frde what_is_said_of_a_long_answer_leaves_with_the_file"
 
@@ -581,7 +581,7 @@ test = "crates/sim/tests/tools.frde what_the_model_says_after_an_erase_brings_no
 [[rule]]
 rule = "A turn remembers which files were deleted while it runs"
 file = "crates/harness/src/state.frde"
-code = 'self.asked().for_each(|t| remember(&mut t.seen, path));'
+code = 'self.turns_that_have_seen_something().for_each(|t| remember(&mut t.seen, path));'
 without = ''
 test = "crates/sim/tests/tools.frde code_may_have_words_of_deleted_files"
 
@@ -669,7 +669,7 @@ test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back
 [[rule]]
 rule = "What the model's service says is cleaned if a file was erased meanwhile"
 file = "crates/harness/src/runtime.frde"
-code = '!t.forgot.is_empty()'
+code = '!t.erased_since_the_model_was_asked.is_empty()'
 without = '{ let _ = t; false }'
 test = "crates/sim/tests/tools.frde errors_of_the_service_leave_with_the_file"
 
@@ -857,14 +857,14 @@ test = "crates/sim/tests/browser.frde a_visitor_connects_their_calendar"
 [[rule]]
 rule = "What the agent asked for last is still wanted when it's done"
 file = "crates/harness/src/state.frde"
-code = "e.wanted = true"
+code = "e.wanted_by_the_person = true"
 without = "()"
 test = "crates/sim/tests/browser.frde what_a_finished_turn_wanted_still_waits"
 
 [[rule]]
 rule = "What an app started by itself asks for no account when it's done"
 file = "crates/harness/src/state.frde"
-code = "t.wanted && error.is_none()"
+code = "t.wanted_by_the_person && error.is_none()"
 without = "error.is_none()"
 test = "crates/sim/tests/browser.frde only_a_person_makes_an_app_ask_for_the_account"
 
@@ -885,14 +885,14 @@ test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 [[rule]]
 rule = "Nor can it when a turn of the agent waits for it"
 file = "crates/harness/src/state.frde"
-code = "t.wanted = false;"
+code = "t.wanted_by_the_person = false;"
 without = ""
 test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
 [[rule]]
 rule = "Nor can it when the agent gives that answer"
 file = "crates/harness/src/state.frde"
-code = "self.pressed == e.cause"
+code = "self.last_done_by_hand_in == e.cause"
 without = "false"
 test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
@@ -936,14 +936,14 @@ test = "crates/sim/tests/net.frde hostile_packed_answers"
 [[rule]]
 rule = "An app that gives too many commands by itself is stopped"
 file = "crates/harness/src/runtime.frde"
-code = "wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE"
+code = "wait > self.now + REGAINS_A_COMMAND_IN_MS * COMMANDS_AN_APP_GIVES_IN_A_ROW"
 without = "false"
 test = "crates/sim/tests/screen.frde apps_that_break"
 
 [[rule]]
 rule = "Files can't grow past the storage"
 file = "crates/harness/src/runtime.frde"
-code = "(self.state.kept_bytes() - was).saturating_add(size) <= self.budget"
+code = "(self.state.bytes_that_stay() - was).saturating_add(size) <= self.budget"
 without = "true"
 test = "crates/sim/tests/extensions.frde nothing_grows_past_the_storage"
 
@@ -1714,7 +1714,7 @@ test = "crates/sim/tests/panes.frde the_systems_apps_are_like_any_other"
 [[rule]]
 rule = "Going back in time brings no view back with the name of an app of the system"
 file = "crates/harness/src/runtime.frde"
-code = "then.in_our_place(now)"
+code = "then.views_with_a_name_of_the_system_and_what_to_call_them(now)"
 without = "Vec::<(String, String)>::new()"
 test = "crates/sim/tests/history.frde a_view_makes_room_for_the_systems"
 
@@ -1914,7 +1914,7 @@ test = "crates/sim/tests/t3.frde everyone_gets_a_turn_to_watch"
 [[rule]]
 rule = "A page isn't drawn again when an app only goes on watching"
 file = "crates/web/src/surface.frde"
-code = "(state.showed, beat) != self.seen"
+code = "(state.last_event_that_may_change_a_screen, beat) != self.seen"
 without = "(state.events, beat) != self.seen"
 test = "crates/sim/tests/browser.frde watching_costs_no_drawing"
 
@@ -1988,7 +1988,7 @@ test = "crates/sim/tests/extensions.frde whatever_is_accepted_can_be_saved"
 [[rule]]
 rule = "A request isn't over while an app still waits for an answer"
 file = "crates/harness/src/runtime.frde"
-code = "!self.state.unseen(turn)"
+code = "!self.state.apps_still_wait_for_something_to_show(turn)"
 without = "true"
 test = "crates/sim/tests/extensions.frde an_agent_sees_what_its_app_shows"
 
@@ -2002,7 +2002,7 @@ test = "crates/sim/tests/extensions.frde a_long_answer_is_kept_whole"
 [[rule]]
 rule = "Only what nobody asked to keep makes way for something else"
 file = "crates/harness/src/state.frde"
-code = "matches!(f, File { fetched: true, .. })"
+code = "matches!(f, File { makes_way_when_room_is_needed: true, .. })"
 without = "true"
 test = "crates/sim/tests/extensions.frde a_long_answer_is_kept_whole"
 
@@ -2058,14 +2058,14 @@ test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
 [[rule]]
 rule = "An app that always asks for more doesn't keep a request going forever"
 file = "crates/harness/src/runtime.frde"
-code = "t.asked < MAX_AWAITED"
+code = "t.asked_by_apps_in_this_step < MAX_AWAITED"
 without = "true"
 test = "crates/sim/tests/extensions.frde a_request_doesnt_wait_forever"
 
 [[rule]]
 rule = "All that a request of the agent waits for counts, also what was on its way already"
 file = "crates/harness/src/state.frde"
-code = "t.asked = t.asked.saturating_add(1)"
+code = "t.asked_by_apps_in_this_step = t.asked_by_apps_in_this_step.saturating_add(1)"
 without = "()"
 test = "crates/sim/tests/extensions.frde a_request_doesnt_wait_forever_for_what_it_shares"
 

@@ -1,5 +1,5 @@
 use crate::{
-    state::{about, forget_answer, forget_result, gone, summary, File, State, View},
+    state::{may_quote, forget_answer, forget_result, gone, summary, File, State, View},
     types::*,
 };
 use alloc::{
@@ -90,7 +90,7 @@ pub(crate) fn read_state(bytes: &[u8]) -> Option<State> {
             LineAfterTheFirst::View(name, view) => drop(state.views.insert(name, Rc::new(view))),
         }
     }
-    state.modernize();
+    state.bring_up_to_date_and_check();
     Some(state)
 }
 
@@ -428,7 +428,7 @@ impl Erasing {
         self.0.iter().any(|(p, last)| p == path && n <= *last)
     }
     fn may_be_quoted(&self, by_what_was_made_from: &[String], n: u64) -> bool {
-        self.0.iter().any(|(p, last)| n <= *last && about(by_what_was_made_from, p))
+        self.0.iter().any(|(p, last)| n <= *last && may_quote(by_what_was_made_from, p))
     }
 
     pub fn redact(&self, n: u64, ev: &mut Event) -> bool {
@@ -456,12 +456,12 @@ impl Erasing {
     pub fn redact_state(&self, s: &mut State, next_event: u64) -> bool {
         let mut found = false;
         for (path, _) in self.0.iter().filter(|(_, last)| next_event <= last + 1) {
-            for f in s.files.iter_mut().filter(|(p, f)| (*p == path || about(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f) {
+            for f in s.files.iter_mut().filter(|(p, f)| (*p == path || may_quote(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f) {
                 f.content = "".into();
                 found = true;
             }
-            for e in s.effects.values_mut().filter(|e| about(&e.of, path)) {
-                found |= e.forget();
+            for e in s.effects.values_mut().filter(|e| may_quote(&e.of, path)) {
+                found |= e.forget_what_an_app_was_given();
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
                 found |= t.forget(path);

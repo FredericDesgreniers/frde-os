@@ -6,8 +6,8 @@ use crate::{
     permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM_APPS},
     state::{
-        about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
-        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WENT_DOWN, WORKING_MS,
+        may_quote, clip, cut, date, file_size, filed, forget_answer, gone, printable_start, map_size, part, printable, timer_size, view_size, whole_or_start_that_says_so, size_in_json, Changed, Code, Effect, EffectState,
+        Live, State, ANY, COMMANDS_AN_APP_GIVES_IN_A_ROW, REGAINS_A_COMMAND_IN_MS, SLOW_ENOUGH_TO_TICK_UNSEEN_MS, LONGEST_ERROR, STOPPED_BY_AGENT, STOPPED_BY_YOU, LONGEST_REASON_IT_STOPPED, WENT_DOWN, SAYS_THAT_IT_WORKS_AFTER_MS,
     },
     quoted::Quoted,
     query::Asking,
@@ -223,7 +223,7 @@ const MAX_AWAITED: u32 = 80;
 struct Before(State, Vec<(String, String)>);
 impl Before {
     fn new(mut then: State, now: &State) -> Before {
-        let renamed = then.in_our_place(now);
+        let renamed = then.views_with_a_name_of_the_system_and_what_to_call_them(now);
         for (name, to) in &renamed {
             then.rename_view(name, to);
         }
@@ -291,7 +291,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Someone may have named a view like an app of the system before that had a name.
     fn make_room_for_ours(&mut self) {
-        for (name, to) in self.state.in_our_place(&self.state) {
+        for (name, to) in self.state.views_with_a_name_of_the_system_and_what_to_call_them(&self.state) {
             self.emit(&Actor::System, Body::ViewRenamed { name, to });
         }
     }
@@ -310,12 +310,12 @@ impl<D: BlockDevice> Runtime<D> {
             let Some(v) = self.state.views.get(app.name).filter(|v| app.was_installed_as(v)) else { continue };
             let (version, newer) = (app.version(), v.code != app.code);
             // Also when it's the same code, because one that is changed here later isn't older because of that.
-            if v.offered != version {
+            if v.offered_last_by_the_build != version {
                 self.emit(&Actor::System, Body::AppOffered { name: app.name.into(), version, newer });
             }
         }
         // This build can't give it.
-        let gone: Vec<_> = self.state.views.iter().filter(|(n, v)| v.newer && !self.library.iter().any(|a| a.name == **n)).map(|(n, _)| n.clone()).collect();
+        let gone: Vec<_> = self.state.views.iter().filter(|(n, v)| v.newer_one_is_offered && !self.library.iter().any(|a| a.name == **n)).map(|(n, _)| n.clone()).collect();
         for name in gone {
             self.emit(&Actor::System, Body::AppOffered { name, version: 0, newer: false });
         }
@@ -383,7 +383,7 @@ impl<D: BlockDevice> Runtime<D> {
         let asker = self.asker.filter(|_| matches!(by, Actor::View { .. }) && !self.shared);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.screen, body };
         // These go too, and afterwards nobody can tell which they were.
-        let gone = if let Body::EraseStarted { path } = &ev.body { self.state.made_from(path) } else { vec![] };
+        let gone = if let Body::EraseStarted { path } = &ev.body { self.state.files_that_may_quote(path) } else { vec![] };
         self.state.apply(&ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.learned.remove(name);
@@ -442,7 +442,7 @@ impl<D: BlockDevice> Runtime<D> {
         for (id, e) in left {
             self.jobs.remove(&id);
             self.finished(id, EffectResult::Failed("it didn't get to that".into()));
-            if let Some(turn) = e.turn.filter(|t| self.state.turns.contains_key(t)) {
+            if let Some(turn) = e.turn_that_waits.filter(|t| self.state.turns.contains_key(t)) {
                 self.remark(&e.by, turn, format!("{app} won't finish that: it was stopped or changed before."));
             }
         }
@@ -460,7 +460,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// Where an app that acts by itself does so: where it can be seen, if anywhere.
     fn home_of(&self, name: &str) -> u64 {
         let shows = self.state.screens.iter().find(|(_, s)| s.shows(name)).map(|(n, _)| *n);
-        self.state.place(shows.unwrap_or(self.state.last_screen))
+        self.state.place(shows.unwrap_or(self.state.screen_last_used))
     }
 
     /// Make this step's events durable, all or nothing.
@@ -482,7 +482,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// Long answers from the web that nobody asked to keep make way for what someone did, the oldest first.
     fn make_room(&mut self) {
         while self.state.stored_bytes() > self.budget {
-            let oldest = self.state.fetched().min_by_key(|(_, f)| f.event).map(|(path, _)| path.clone());
+            let oldest = self.state.answers_that_nobody_asked_to_keep().min_by_key(|(_, f)| f.event).map(|(path, _)| path.clone());
             let Some(path) = oldest else { return };
             self.emit(&Actor::System, Body::FileDeleted { path });
         }
@@ -567,10 +567,10 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Make files and views as they were in another state. `None` is all of them.
     fn restore(&mut self, by: &Actor, Before(then, _): &Before, wanted_files: Option<&[String]>, wanted_views: Option<&[String]>) -> Result<(Vec<String>, Vec<Back>), String> {
-        let (mut files, mut views) = then.differs(&self.state);
+        let (mut files, mut views) = then.what_would_change_by_going_back_here_from(&self.state);
         files.retain(|p| wanted_files.is_none_or(|w| w.contains(p)));
         views.retain(|n| wanted_views.is_none_or(|w| w.contains(n)));
-        let size = |s: &State| files.iter().map(|p| s.kept_file(p)).sum::<usize>() + views.iter().map(|n| s.kept_view(n)).sum::<usize>();
+        let size = |s: &State| files.iter().map(|p| s.bytes_of_a_file_that_stay(p)).sum::<usize>() + views.iter().map(|n| s.bytes_that_a_new_version_of_a_view_replaces(n)).sum::<usize>();
         // Timers only come back with everything else.
         let timers = |s: &State| if wanted_files.is_none() && wanted_views.is_none() { s.timer_bytes } else { 0 };
         self.room(size(&self.state) + timers(&self.state), size(then) + timers(then)).map_err(|_| "storage is too full for that")?;
@@ -578,7 +578,7 @@ impl<D: BlockDevice> Runtime<D> {
         let back = files.iter().filter_map(known(false)).chain(views.iter().filter_map(known(true))).collect();
         for path in &files {
             match then.files.get(path) {
-                Some(f) if f.fetched => {
+                Some(f) if f.makes_way_when_room_is_needed => {
                     self.emit(by, Body::FileWritten { path: path.clone(), content: f.content.to_string(), is_an_answer_that_nobody_asked_to_keep: true, of: f.of.clone() })
                 }
                 Some(f) => self.write_file(by, path.clone(), &f.content),
@@ -588,7 +588,7 @@ impl<D: BlockDevice> Runtime<D> {
         for name in &views {
             match then.views.get(name) {
                 Some(v) => {
-                    let (tree, code, vars, source, was) = (v.tree.clone(), v.code.to_string(), v.vars.clone(), v.source.clone(), v.was.clone());
+                    let (tree, code, vars, source, was) = (v.tree.clone(), v.code.to_string(), v.vars.clone(), v.source.clone(), v.name_until_the_system_had_it.clone());
                     self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, state_in_old_logs: Value::Null, source, was })
                 }
                 None => self.emit(by, Body::ViewDeleted { name: name.clone() }),
@@ -671,7 +671,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let (turn, first) = turns.into_iter().rfind(|(id, _)| s.undoable(*id)).ok_or("there's nothing left to undo in what was asked for")?;
         let did = s.did(turn).cloned().unwrap_or_default();
-        let (its, newer): (Vec<_>, Vec<_>) = did.changed.into_iter().partition(|c| s.as_left(c));
+        let (its, newer): (Vec<_>, Vec<_>) = did.changed.into_iter().partition(|c| s.can_be_undone(c));
         let to = first.saturating_sub(1);
         let asked = s.chat.iter().find(|c| c.turn == Some(turn)).map_or(s.now, |c| c.at);
         let time = self.exactly(to).map_or(asked, |s| s.now);
@@ -681,11 +681,11 @@ impl<D: BlockDevice> Runtime<D> {
         for c in &its {
             if c.view { then.set_view(&c.name, None) } else { then.set_file(&c.name, None) }
         }
-        let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.before).collect();
+        let moments: BTreeSet<u64> = its.iter().filter(|c| c.was.is_some()).map(|c| c.last_event_as_the_turn_found_it).collect();
         let mut gone = Vec::new();
         for at in moments {
             let old = self.exactly(at);
-            for Changed { name, view, was, .. } in its.iter().filter(|c| c.before == at && c.was.is_some()) {
+            for Changed { name, view, was, .. } in its.iter().filter(|c| c.last_event_as_the_turn_found_it == at && c.was.is_some()) {
                 let Some(old) = &old else {
                     gone.push(Back { name: name.clone(), view: *view, is_again_as_after_event: was.unwrap_or(0) });
                     continue;
@@ -712,7 +712,7 @@ impl<D: BlockDevice> Runtime<D> {
         if !newer.is_empty() {
             done += &format!(" Left alone, because it changed since: {}.", clip(&names(&newer)));
         }
-        if did.more {
+        if did.too_many_to_know_all {
             done += " It changed more than could be remembered, so look at the rest.";
         }
         Ok(done)
@@ -814,7 +814,7 @@ impl<D: BlockDevice> Runtime<D> {
                 // So that it can fix one line, and doesn't have to send all of it again.
                 // A file that is there may be something else, and nobody asked to replace it.
                 // Only an earlier draft of this request can go.
-                let its = |p: &String| self.state.did(*turn).is_some_and(|d| d.changed.iter().any(|c| !c.view && c.name == *p && self.state.as_left(c)));
+                let its = |p: &String| self.state.did(*turn).is_some_and(|d| d.changed.iter().any(|c| !c.view && c.name == *p && self.state.can_be_undone(c)));
                 let mut names = [format!("apps/{name}.js"), format!("apps/{name} (draft).js")].into_iter().enumerate().chain((2..100).map(|n| (n, format!("apps/{name} (draft {n}).js"))));
                 let free = names.find(|(n, p)| !self.state.files.contains_key(p) || *n > 0 && its(p));
                 let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
@@ -879,8 +879,8 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&kept, &host));
         let (vars, did) = begun.map_err(|e| Outcome::Rejected(e.into()))?;
-        let before = self.state.kept_view(&name);
-        self.room(before, view_size(written(&code), fos_app::size(&vars))).map_err(|why| self.reject(by, done, why))?;
+        let before = self.state.bytes_that_a_new_version_of_a_view_replaces(&name);
+        self.room(before, view_size(size_in_json(&code), fos_app::size(&vars))).map_err(|why| self.reject(by, done, why))?;
         let tree = fos_ui::Node::Column { children: Vec::new() };
         self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, state_in_old_logs: Value::Null, source: file, was });
         self.obey(&name, did);
@@ -939,7 +939,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn reject(&mut self, actor: &Actor, what: &str, reason: String) -> Outcome {
         let quotes = matches!(actor, Actor::Agent { .. }) || !self.quoted.is_empty();
         let command = if quotes { "a command".into() } else { clip(what) };
-        let known = if quotes && !LIMITS.contains(&&*reason) { "that couldn't be done".into() } else { kept(&reason, ERROR_KEPT) };
+        let known = if quotes && !LIMITS.contains(&&*reason) { "that couldn't be done".into() } else { printable_start(&reason, LONGEST_ERROR) };
         self.emit(actor, Body::CommandRejected { command: Value::String(command), reason: known });
         Outcome::Rejected(reason)
     }
@@ -1099,10 +1099,10 @@ impl<D: BlockDevice> Runtime<D> {
     /// Do something with the answer to a request. What an app makes of it is part of the turn
     /// that asked for it, also when that is over.
     fn answer<T>(&mut self, to: &Effect, what: impl FnOnce(&mut Self) -> T) -> T {
-        self.asker = to.asker.or(to.turn);
-        self.loose = to.turn.is_none();
+        self.asker = to.asker.or(to.turn_that_waits);
+        self.loose = to.turn_that_waits.is_none();
         self.shared = match (to.asker, &to.by, &to.kind) {
-            (Some(turn), Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. }) | EffectKind::App { .. }) => self.state.used_since(name, turn, to.cause),
+            (Some(turn), Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. }) | EffectKind::App { .. }) => self.state.someone_else_used_it_since(name, turn, to.cause),
             (asker, ..) => asker.is_none(),
         };
         let out = what(self);
@@ -1113,7 +1113,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// Tell an app how a request of its own ended. A turn that waited for it
     /// gets what the app makes of the answer.
     fn tell(&mut self, name: &str, w: &Web, result: EffectResult, effect: &Effect) {
-        let turn = effect.turn;
+        let turn = effect.turn_that_waits;
         let mut event = fos_json::json!({"type": "web", "tag": w.tag, "status": 0, "body": ""});
         if effect.kind.watches() {
             event["watch"] = true.into();
@@ -1156,7 +1156,7 @@ impl<D: BlockDevice> Runtime<D> {
         };
         // Something the app did may have ended the turn.
         if let (Some(turn), Some(mut text)) = (turn.filter(|t| self.state.turns.contains_key(t)), text) {
-            if self.state.turns[&turn].asked >= MAX_AWAITED {
+            if self.state.turns[&turn].asked_by_apps_in_this_step >= MAX_AWAITED {
                 text += " Apps asked for so much in this step that what they ask for from now on goes on without you.";
             }
             self.result(&app, turn, String::new(), text, false);
@@ -1178,7 +1178,7 @@ impl<D: BlockDevice> Runtime<D> {
         // What it reads now isn't in what it was given.
         let given = if logged.is_some() { self.quotes(false) } else { vec![] };
         // It does one thing after the other.
-        if self.state.working(name).is_some() {
+        if self.state.working_since(name).is_some() {
             return self.later(by, name, input, logged, heard, given);
         }
         let program = self.program(name);
@@ -1193,7 +1193,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn later(&mut self, by: &Actor, name: &str, input: Input, logged: Option<Input>, heard: Option<u64>, of: Vec<String>) -> (Outcome, Option<Value>) {
         let what = format!("{name}: {}", input.describe());
         let effect = EffectKind::App { name: name.into(), input, logged, heard };
-        if let Err(why) = self.room(0, self.state.effect_size(&effect, &of)) {
+        if let Err(why) = self.room(0, self.state.bytes_that_an_effect_adds(&effect, &of)) {
             return (self.reject(by, &what, why), None);
         }
         let id = self.state.next_id();
@@ -1208,9 +1208,9 @@ impl<D: BlockDevice> Runtime<D> {
     /// What an app did with an input, or why it didn't.
     fn settle(&mut self, by: &Actor, name: &str, input: Input, logged: Option<Input>, heard: Option<u64>, ran: Result<Did, Fault>) -> (Outcome, Option<Value>) {
         let what = format!("{name}: {}", input.describe());
-        let waited_for = !self.loose && self.asker.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.asked < MAX_ASKED);
+        let waited_for = !self.loose && self.asker.and_then(|t| self.state.turns.get(&t)).is_some_and(|t| t.asked_by_apps_in_this_step < MAX_ASKED);
         let alone = matches!(input, Input::Tick | Input::Event(_)) && !waited_for;
-        let background = input == Input::Tick && self.every(name) >= BACKGROUND_MS;
+        let background = input == Input::Tick && self.every(name) >= SLOW_ENOUGH_TO_TICK_UNSEEN_MS;
         // To go on watching after an answer is free, since that comes only when there's something new.
         let watched = match &input {
             Input::Event(e) if e["type"] == "web" => e["tag"].clone(),
@@ -1220,11 +1220,11 @@ impl<D: BlockDevice> Runtime<D> {
         let v = &self.state.views[name];
         let ran = ran.and_then(|did: Did| {
             let gave = did.commands.iter().filter(counts).count() as u64;
-            let wait = v.busy_until.max(self.now) + APP_REGAIN_MS * gave;
-            if alone && gave > 0 && wait > self.now + APP_REGAIN_MS * APP_ALLOWANCE {
+            let wait = v.has_regained_all_commands_at.max(self.now) + REGAINS_A_COMMAND_IN_MS * gave;
+            if alone && gave > 0 && wait > self.now + REGAINS_A_COMMAND_IN_MS * COMMANDS_AN_APP_GIVES_IN_A_ROW {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| view_size(v.code.size(), fos_app::size(n))).saturating_sub(self.state.kept_view(name));
+            let grown = did.vars.as_ref().map_or(0, |n| view_size(v.code.size(), fos_app::size(n))).saturating_sub(self.state.bytes_that_a_new_version_of_a_view_replaces(name));
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -1263,7 +1263,7 @@ impl<D: BlockDevice> Runtime<D> {
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
             Err(Fault::Broke(error) | Fault::Long(error) | Fault::Full(error)) => {
                 let input = logged.unwrap_or(input);
-                self.emit(by, Body::AppFailed { name: name.into(), input, error: kept(&error, STOPPED_KEPT) });
+                self.emit(by, Body::AppFailed { name: name.into(), input, error: printable_start(&error, LONGEST_REASON_IT_STOPPED) });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
             }
         }
@@ -1326,12 +1326,12 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run_hearing(&mut self) {
         let last = self.state.signals.back().map_or(0, |s| s.n);
-        let behind = |n: &str, v: &crate::View| v.is_app() && v.error.is_none() && v.heard < last && self.state.working(n).is_none();
+        let behind = |n: &str, v: &crate::View| v.is_app() && v.error.is_none() && v.last_heard < last && self.state.working_since(n).is_none();
         // Whoever has waited longest goes first. After them those that didn't hear anything
         // when they were looked at, though a file may have changed that.
         let order = |n: &String, v: &crate::View| match self.learned.get(n) {
             Some(l) if !l.hears => (true, l.at),
-            _ => (false, v.heard),
+            _ => (false, v.last_heard),
         };
         let mut names: Vec<((bool, u64), String)> = self.state.views.iter().filter(|(n, v)| behind(n, v)).map(|(n, v)| (order(n, v), n.clone())).collect();
         names.sort();
@@ -1340,11 +1340,11 @@ impl<D: BlockDevice> Runtime<D> {
             if !known.hears {
                 continue;
             }
-            let heard = self.state.views[&name].heard;
+            let heard = self.state.views[&name].last_heard;
             let news: Vec<_> = self.state.signals.iter().filter(|s| s.n > heard && s.n <= last).cloned().collect();
             for s in news {
                 // An earlier one may have stopped or deleted it.
-                if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.heard < s.n) && !self.busy() && self.state.working(&name).is_none() {
+                if self.state.views.get(&name).is_some_and(|v| v.is_app() && v.error.is_none() && v.last_heard < s.n) && !self.busy() && self.state.working_since(&name).is_none() {
                     self.screen = self.home_of(&name);
                     self.drive(&Actor::View { name: name.clone() }, &name, Input::Event(s.event), Some(s.n));
                 }
@@ -1354,7 +1354,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run_slow(&mut self) {
         let runs = |v: &crate::View| v.is_app() && v.error.is_none();
-        let mut slow: Vec<(u64, String)> = self.state.views.iter().filter(|(_, v)| runs(v) && self.now >= v.ticked + BACKGROUND_MS).map(|(n, v)| (v.ticked, n.clone())).collect();
+        let mut slow: Vec<(u64, String)> = self.state.views.iter().filter(|(_, v)| runs(v) && self.now >= v.ticked + SLOW_ENOUGH_TO_TICK_UNSEEN_MS).map(|(n, v)| (v.ticked, n.clone())).collect();
         slow.sort();
         for (_, name) in slow {
             if self.busy() {
@@ -1362,8 +1362,8 @@ impl<D: BlockDevice> Runtime<D> {
             }
             let every = self.every(&name);
             // An earlier one may have stopped or deleted it.
-            let due = self.state.views.get(&name).is_some_and(|v| runs(v) && self.now >= v.ticked.saturating_add(every)) && self.state.working(&name).is_none();
-            if every >= BACKGROUND_MS && due {
+            let due = self.state.views.get(&name).is_some_and(|v| runs(v) && self.now >= v.ticked.saturating_add(every)) && self.state.working_since(&name).is_none();
+            if every >= SLOW_ENOUGH_TO_TICK_UNSEEN_MS && due {
                 self.screen = self.home_of(&name);
                 self.drive(&Actor::View { name: name.clone() }, &name, Input::Tick, None);
             }
@@ -1385,7 +1385,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             let every = self.every(&name);
             let last = *self.ticking.entry(name.clone()).or_insert(self.now);
-            if every < BACKGROUND_MS && self.now >= last + every && self.state.working(&name).is_none() {
+            if every < SLOW_ENOUGH_TO_TICK_UNSEEN_MS && self.now >= last + every && self.state.working_since(&name).is_none() {
                 // Don't try to catch up on ticks that were missed.
                 self.ticking.insert(name.clone(), self.now);
                 self.screen = self.home_of(&name);
@@ -1413,7 +1413,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn check_app(&self, name: &str, code: &Option<String>, file: &Option<String>) -> Result<Trial, String> {
         self.check_name_to_save(name)?;
         let code = &self.code(&beside(name), code, file)?;
-        self.room(self.state.kept_view(name), view_size(written(code), 0))?;
+        self.room(self.state.bytes_that_a_new_version_of_a_view_replaces(name), view_size(size_in_json(code), 0))?;
         let command = |c: &Value| parse_command(c).map(|_| ());
         fos_app::try_out(code, &Value::Null, &self.host(), &command).map_err(|e| format!("the app was tried out and doesn't work yet: {e}"))
     }
@@ -1433,13 +1433,13 @@ impl<D: BlockDevice> Runtime<D> {
             Command::Prompt { text } => {
                 need(!text.trim().is_empty(), "nothing to ask")?;
                 let long = if text.len() > LONGEST_IN_THE_CHAT { file_size(MAX_PATH, text.len(), &[]) } else { 0 };
-                self.room(0, s.turn_size() + long)
+                self.room(0, s.bytes_that_a_turn_adds() + long)
             }
             Command::CancelTurn { turn } => need(s.turns.contains_key(turn), "that request isn't running"),
             Command::FileWrite { path, content } => {
                 check_name(path)?;
                 need(clean(content), "files can only hold text")?;
-                self.room(s.kept_file(path), file_size(path.len(), content.len(), &[]))
+                self.room(s.bytes_of_a_file_that_stay(path), file_size(path.len(), content.len(), &[]))
             }
             Command::FileEdit { path, old, new, all } => {
                 let (content, _) = self.edited(path, old, new, *all).map_err(|e| format!("{}: {e}", clip(path)))?;
@@ -1466,7 +1466,7 @@ impl<D: BlockDevice> Runtime<D> {
                 check_name(to)?;
                 need(!s.files.contains_key(to), &format!("{} already exists", clip(to)))?;
                 let size = s.files.get(path).map_or(0, |f| file_size(to.len(), f.content.len(), &f.of));
-                self.room(s.kept_file(path), size)
+                self.room(s.bytes_of_a_file_that_stay(path), size)
             }
             Command::FileFind { text, .. } | Command::HistoryFind { text, .. } | Command::TimerFind { text } => {
                 need(!text.trim().is_empty() && text.len() <= 200, "say what to look for")
@@ -1474,7 +1474,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::FileErase { path } => {
                 check_name(path)?;
                 need(!s.erasing.contains_key(path), "that is being erased already")?;
-                self.room(s.kept_file(path), s.erase_size())
+                self.room(s.bytes_of_a_file_that_stay(path), s.bytes_that_an_erase_adds())
             }
             Command::HistoryRead { file, view, .. } | Command::Rewind { file, view, .. } => {
                 need(file.is_none() || view.is_none(), "give a file or a view, not both")
@@ -1490,7 +1490,7 @@ impl<D: BlockDevice> Runtime<D> {
                 self.check_name_to_save(name)?;
                 let tree = tree.as_ref().filter(|_| code.is_none() && file.is_none()).ok_or("a view needs either a tree or code")?;
                 let size = fos_json::to_string(tree).len();
-                self.room(s.kept_view(name), view_size(0, size))?;
+                self.room(s.bytes_that_a_new_version_of_a_view_replaces(name), view_size(0, size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -1545,7 +1545,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(!to.trim().is_empty() && to.len() <= 200 && clean(to), "who is it to?")?;
                 need(!to.contains('\n'), "who is it to?")?;
                 need(!body.is_empty() && clean(body), "that message can't be sent")?;
-                self.room(0, s.effect_size(&EffectKind::Send { to: to.clone(), body: body.clone() }, &self.quotes(false)))
+                self.room(0, s.bytes_that_an_effect_adds(&EffectKind::Send { to: to.clone(), body: body.clone() }, &self.quotes(false)))
             }
             Command::Web(w) => {
                 let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
@@ -1554,7 +1554,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(w.headers.len() <= 50, "too many headers")?;
                 need(w.headers.iter().all(|(n, v)| token(n) && v.len() <= 8000 && !v.chars().any(char::is_control)), "those headers can't be sent")?;
                 // What is on its way is kept too, until it's gone.
-                self.room(0, s.effect_size(&EffectKind::Web(w.clone()), &self.quotes(false)))?;
+                self.room(0, s.bytes_that_an_effect_adds(&EffectKind::Web(w.clone()), &self.quotes(false)))?;
                 w.save.as_deref().map_or(Ok(()), check_name)?;
                 need(w.save.is_none() || w.tag.is_none(), "give `save` or `tag`, not both")?;
                 need(w.tag.as_ref().is_none_or(|t| t.len() <= MAX_PATH), "that tag is too long")?;
@@ -1574,7 +1574,7 @@ impl<D: BlockDevice> Runtime<D> {
                 s.effects.get(id).is_some_and(|e| e.state == EffectState::Unknown),
                 "there's nothing to settle",
             ),
-            Command::AccountSkip { account } => need(s.wants(account).next().is_some(), "nothing waits for that account"),
+            Command::AccountSkip { account } => need(s.what_the_person_wants_from_an_account(account).next().is_some(), "nothing waits for that account"),
             Command::PermissionGive { id, proof } => {
                 let checks = self.checks()?;
                 match &s.permits.approved(id, proof, self.now, &checks)?.what {
@@ -1592,7 +1592,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// Whether there is room for `size` bytes in the place of `was` bytes that are kept now.
     /// All that grows asks this, because what doesn't fit in a snapshot can't be saved.
     fn room(&self, was: usize, size: usize) -> Result<(), String> {
-        let fits = (self.state.kept_bytes() - was).saturating_add(size) <= self.budget;
+        let fits = (self.state.bytes_that_stay() - was).saturating_add(size) <= self.budget;
         // Less than before is always fine, or nobody could make room by shortening something.
         if fits || size <= was { Ok(()) } else { Err(FULL.into()) }
     }
@@ -1647,12 +1647,12 @@ impl<D: BlockDevice> Runtime<D> {
             };
             self.named_but_not_read.list(&saw);
             of.extend(self.quotes(true));
-            let erased = its.flatten().is_some_and(|t| t.stale(&of)) || self.state.erasing.keys().any(|p| about(&of, p));
+            let erased = its.flatten().is_some_and(|t| t.may_quote_what_was_erased(&of)) || self.state.erasing.keys().any(|p| may_quote(&of, p));
             if erased {
                 return None;
             }
         }
-        let room = self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &of));
+        let room = self.budget.saturating_sub(self.state.bytes_that_stay() + file_size(MAX_PATH, 0, &of));
         let content = &text[..text.floor_char_boundary(room)];
         let path = format!("{name}{}", self.state.events);
         self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: content.into(), is_an_answer_that_nobody_asked_to_keep: !personal, of });
@@ -1690,7 +1690,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::BudgetSet { dollars } => self.emit(by, Body::BudgetChanged { millionths: millionths(dollars) }),
             Command::CancelTurn { turn } => {
                 // What an app asked for by itself or for someone else goes on, also if this turn waited for it too.
-                let its = |e: &Effect| e.by == Actor::Agent { turn } || (e.turn, e.asker) == (Some(turn), Some(turn));
+                let its = |e: &Effect| e.by == Actor::Agent { turn } || (e.turn_that_waits, e.asker) == (Some(turn), Some(turn));
                 let mine = |e: &Effect| its(e) && matches!(e.state, EffectState::Waiting { .. });
                 let waiting: Vec<u64> = self.state.effects.iter().filter(|(_, e)| mine(e)).map(|(id, _)| *id).collect();
                 for id in waiting {
@@ -1779,7 +1779,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::TimerCancel { id } => self.emit(by, Body::TimerCancelled { id }),
             Command::ViewSave { name, tree, code, file } => {
                 // It's still the same view.
-                let before = self.state.views.get(&name).map_or(String::new(), |v| v.was.clone());
+                let before = self.state.views.get(&name).map_or(String::new(), |v| v.name_until_the_system_had_it.clone());
                 if let Some(tree) = tree {
                     self.emit(by, Body::ViewSaved { name, tree, code: String::new(), vars: Value::Null, state_in_old_logs: Value::Null, source: None, was: before });
                     return Outcome::Done(done);
@@ -1804,7 +1804,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppRun { name, action, with } => return self.drive(by, &name, Input::Run { action, with }, None),
             Command::AppInstall { name } => {
                 let Some(app) = self.offered(&name) else { return self.reject(by, &done, "that can't be installed".into()) };
-                let before = self.state.views.get(app.name).map_or(String::new(), |v| v.was.clone());
+                let before = self.state.views.get(app.name).map_or(String::new(), |v| v.name_until_the_system_had_it.clone());
                 let saved = self.save_app(by, &done, app.name.into(), Some(app.code.into()), None, before, trial);
                 let trial = match saved {
                     Ok(trial) => trial,
@@ -1831,7 +1831,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = self.host();
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)).map_err(String::from) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(self.state.kept_view(&name), view_size(v.code.size(), fos_app::size(&vars))) {
+                        if let Err(why) = self.room(self.state.bytes_that_a_new_version_of_a_view_replaces(&name), view_size(v.code.size(), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });
@@ -1897,14 +1897,14 @@ impl<D: BlockDevice> Runtime<D> {
                 // No turn waits for what someone watches: it only ends when there is news.
                 let turn = self.awaits(by).filter(|_| !w.watch);
                 // Only one turn can wait for an effect.
-                let taken = |e: &Effect| turn.is_some() && e.turn != turn && e.turn.as_ref().is_some_and(live);
+                let taken = |e: &Effect| turn.is_some() && e.turn_that_waits != turn && e.turn_that_waits.as_ref().is_some_and(live);
                 let same = |e: &Effect| e.by == *by && e.kind == kind && e.state != EffectState::Unknown && !taken(e);
                 let sent = self.state.effects.iter().find(|(_, e)| same(e)).map(|(id, e)| (*id, e.clone()));
                 if let Some((id, e)) = sent.filter(|_| w.tag.is_some() && w.repeatable()) {
                     // A turn that wants the same waits for it too, instead of asking again and again.
-                    let turn = turn.filter(|_| e.turn != turn);
+                    let turn = turn.filter(|_| e.turn_that_waits != turn);
                     let others = e.asker.is_some() && e.asker != self.asker.filter(|_| !self.shared);
-                    let wanted = !e.wanted && self.state.personal(turn.or(self.asker), self.cause.unwrap_or(0));
+                    let wanted = !e.wanted_by_the_person && self.state.comes_from_what_was_done_by_hand(turn.or(self.asker), self.cause.unwrap_or(0));
                     if !w.watch && (turn.is_some() || others || wanted) {
                         self.emit(by, Body::EffectShared { id, turn_that_waits_too: turn });
                     }
@@ -1961,7 +1961,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// The turn that waits for what is asked for now, whether that is new or on its way already.
     /// What an app asks for when the turn is over is its own.
     fn awaits(&self, by: &Actor) -> Option<u64> {
-        let waits = |t: &u64| self.state.turns.get(t).is_some_and(|t| t.asked < MAX_AWAITED);
+        let waits = |t: &u64| self.state.turns.get(t).is_some_and(|t| t.asked_by_apps_in_this_step < MAX_AWAITED);
         self.asker.filter(|t| matches!(by, Actor::View { .. }) && !self.loose && waits(t))
     }
 
@@ -1980,14 +1980,14 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Nothing waits for this account any longer. Who wanted something from it hears that.
     fn go_without(&mut self, by: &Actor, account: &str) {
-        let waiting: Vec<u64> = self.state.wants(account).collect();
+        let waiting: Vec<u64> = self.state.what_the_person_wants_from_an_account(account).collect();
         let screen = self.screen;
         // Those who hear of it may quote something else than whoever says so.
         let (quoted, named) = (self.quoted.take(), self.named_but_not_read.take());
         for id in waiting {
             // Hearing of one can end others.
             let Some(effect) = self.state.effects.get(&id).cloned() else { continue };
-            let listener = self.state.listener(id).map(String::from);
+            let listener = self.state.app_that_hears_of(id).map(String::from);
             self.emit(by, Body::EffectResolved { id, again: false });
             let why = format!("asked to connect {account}, the answer was: not now. Go on without it, and only try again if the person wants to");
             let EffectKind::Web(w) = &effect.kind else { continue };
@@ -2060,7 +2060,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             result = EffectResult::Failed(reason);
         }
-        let listener = self.state.listener(id).map(String::from);
+        let listener = self.state.app_that_hears_of(id).map(String::from);
         // It was told already.
         let known = effect.state == EffectState::Unknown && result == EffectResult::Unknown;
         match (effect.kind.clone(), result) {
@@ -2074,10 +2074,10 @@ impl<D: BlockDevice> Runtime<D> {
                 let mut body: String = body.chars().filter(|c| printable(*c)).collect();
                 // Only what the computer can't hold is left out, and then whoever asked hears so.
                 let whole = body.len();
-                let room = self.budget.saturating_sub(self.state.kept_bytes() + file_size(MAX_PATH, 0, &effect.of));
+                let room = self.budget.saturating_sub(self.state.bytes_that_stay() + file_size(MAX_PATH, 0, &effect.of));
                 let room = match (&listener, &w.save) {
                     (Some(_), _) => self.budget,
-                    (_, Some(path)) => room + self.state.kept_file(path),
+                    (_, Some(path)) => room + self.state.bytes_of_a_file_that_stay(path),
                     // What is only shown needs no room in storage.
                     _ => room.max(SHOWN_UNLESS_IT_ASKS_FOR_MORE),
                 };
@@ -2128,8 +2128,8 @@ impl<D: BlockDevice> Runtime<D> {
     /// Whether what comes of this may repeat a file that was erased while it was on its way.
     fn hidden(&self, e: &Effect) -> bool {
         match e.kind {
-            EffectKind::Model { turn } => self.state.turns.get(&turn).is_none_or(|t| !t.forgot.is_empty()),
-            _ => e.hidden,
+            EffectKind::Model { turn } => self.state.turns.get(&turn).is_none_or(|t| !t.erased_since_the_model_was_asked.is_empty()),
+            _ => e.may_quote_what_was_erased,
         }
     }
 
@@ -2171,11 +2171,11 @@ impl<D: BlockDevice> Runtime<D> {
         let of = self.quotes(true);
         self.quoted.clear();
         self.named_but_not_read.clear();
-        let mut text = whole_or_start(text);
+        let mut text = whole_or_start_that_says_so(text);
         // A file can be erased while the model still thinks about it, or by the script
         // that read it. Erasing only takes out what came before, so this can't have it.
         // Of a turn that was stopped, nobody knows any more what that was.
-        if self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.stale(&of)) {
+        if self.state.turns.get(&turn).map_or(!of.is_empty(), |t| t.may_quote_what_was_erased(&of)) {
             gone(&mut did);
             gone(&mut text);
         }
@@ -2226,7 +2226,7 @@ impl<D: BlockDevice> Runtime<D> {
         // An agent may also have stopped itself. Otherwise `pump` asks for the next step.
         // While an app is still getting something, nobody knows whether it will work, so then the
         // agent gets to see what came of it.
-        if done && self.state.turns.contains_key(&turn) && !self.state.unseen(turn) {
+        if done && self.state.turns.contains_key(&turn) && !self.state.apps_still_wait_for_something_to_show(turn) {
             self.emit(&by, Body::TurnEnded { turn, error: None });
         }
     }
@@ -2310,14 +2310,14 @@ impl<D: BlockDevice> Runtime<D> {
     fn start_job(&mut self, id: u64) {
         let Some(EffectKind::App { name, input, .. }) = self.state.effects.get(&id).map(|e| &e.kind) else { return };
         let Some(v) = self.state.views.get(name) else { return };
-        let host = Rc::new(Frozen { state: self.state.frozen(name), quoted: Quoted::default(), named_but_not_read: Quoted::default(), steps: Cell::new(0) });
+        let host = Rc::new(Frozen { state: self.state.only_what_it_can_read_for_the_app(name), quoted: Quoted::default(), named_but_not_read: Quoted::default(), steps: Cell::new(0) });
         let number = self.state.spaces.begin(&v.code, v.born, &v.vars, input, host.clone());
         self.jobs.insert(id, Job { number, saw: host });
     }
 
     /// Hears what came of what apps were working on.
     fn take_jobs(&mut self) {
-        for name in self.state.interrupted() {
+        for name in self.state.apps_that_worked_on_it_each_time_the_system_went_down() {
             self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
         }
         let effects = &self.state.effects;
@@ -2330,14 +2330,14 @@ impl<D: BlockDevice> Runtime<D> {
             let Some(id) = self.jobs.iter().find(|(_, j)| j.number == job).map(|(id, _)| *id) else { continue };
             self.job_done(id, ran);
         }
-        let shown = self.state.effects.values().filter(|e| e.app_since().is_some_and(|since| self.now >= since + WORKING_MS)).count();
+        let shown = self.state.effects.values().filter(|e| e.waits_for_an_app_since().is_some_and(|since| self.now >= since + SAYS_THAT_IT_WORKS_AFTER_MS)).count();
         self.beat += (shown > self.shown) as u64;
         self.shown = shown;
         // Whoever asked for it may have something else to do, or find that it never ends.
-        let late = |e: &Effect| e.app_since().is_some_and(|since| self.now >= since + LEFT_MS);
-        let late: Vec<(u64, Effect)> = self.state.effects.iter().filter(|(_, e)| e.turn.is_some() && late(e)).map(|(id, e)| (*id, e.clone())).collect();
+        let late = |e: &Effect| e.waits_for_an_app_since().is_some_and(|since| self.now >= since + LEFT_MS);
+        let late: Vec<(u64, Effect)> = self.state.effects.iter().filter(|(_, e)| e.turn_that_waits.is_some() && late(e)).map(|(id, e)| (*id, e.clone())).collect();
         for (id, e) in late {
-            let (Some(turn), EffectKind::App { name, .. }) = (e.turn, &e.kind) else { continue };
+            let (Some(turn), EffectKind::App { name, .. }) = (e.turn_that_waits, &e.kind) else { continue };
             self.emit(&Actor::System, Body::EffectLeft { id });
             if self.state.turns.contains_key(&turn) {
                 let seconds = LEFT_MS / 1000;
@@ -2382,7 +2382,7 @@ impl<D: BlockDevice> Runtime<D> {
             e => e,
         });
         self.led_by(effect.cause, |rt| rt.answer(&effect, |rt| {
-            let asked_on = effect.turn.and_then(|t| rt.state.turns.get(&t)).map(|t| rt.state.place(t.screen));
+            let asked_on = effect.turn_that_waits.and_then(|t| rt.state.turns.get(&t)).map(|t| rt.state.place(t.screen));
             rt.screen = asked_on.unwrap_or_else(|| rt.home_of(&name));
             rt.finished(id, EffectResult::Ok(String::new()));
             rt.quoted.clear();
@@ -2392,7 +2392,7 @@ impl<D: BlockDevice> Runtime<D> {
             rt.named_but_not_read.add(&saw.named_but_not_read);
             rt.steps.set(rt.steps.get() + saw.steps.get().min(MAX_WORK / 8));
             let (out, answer) = rt.settle(&effect.by, &name, input, logged, heard, ran);
-            let Some(turn) = effect.turn.filter(|t| rt.state.turns.contains_key(t)) else { return };
+            let Some(turn) = effect.turn_that_waits.filter(|t| rt.state.turns.contains_key(t)) else { return };
             let text = match (out, answer) {
                 (Outcome::Done(did), None) => did,
                 (Outcome::Done(_), Some(answer)) => rt.quote(format!("{name} answered"), &answer),
@@ -2453,11 +2453,11 @@ impl<D: BlockDevice> Runtime<D> {
         }
         // Without a network, whatever needs one waits for it.
         let online = self.state.network.is_some();
-        let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.wants(a)).collect();
+        let held: Vec<u64> = self.missing.iter().flat_map(|a| self.state.what_the_person_wants_from_an_account(a)).collect();
         let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. }) && !matches!(e.kind, EffectKind::App { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         let mut news = Vec::new();
-        let first = self.state.at_work().into_iter().map(|(id, _)| id);
+        let first = self.state.first_work_of_each_app_in_order().into_iter().map(|(id, _)| id);
         ready.extend(first.filter(|id| !self.jobs.contains_key(id)));
         for (id, e) in &self.state.effects {
             if matches!(e.kind, EffectKind::App { .. }) {

@@ -99,7 +99,7 @@ impl Surface {
 
     /// Whether to ask for the Google account, because something waits for it. Without a network it couldn't be connected.
     pub fn asks(&self, state: &State, connected: bool) -> bool {
-        self.can_connect && !connected && state.network.is_some() && state.wants(GOOGLE).next().is_some()
+        self.can_connect && !connected && state.network.is_some() && state.what_the_person_wants_from_an_account(GOOGLE).next().is_some()
     }
 
     /// Someone tried to connect Google. The page may say that it worked, but only proof counts.
@@ -266,9 +266,9 @@ impl Surface {
     }
 
     pub fn draw(&mut self, state: &State, now: u64, up: u64, beat: u64, status: Status) -> Vec<Rect> {
-        self.dirty |= (state.showed, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
+        self.dirty |= (state.last_event_that_may_change_a_screen, beat) != self.seen || status.saying != self.said.as_deref() || status.asks != self.asked;
         if self.dirty {
-            (self.seen, self.said, self.asked) = ((state.showed, beat), status.saying.map(String::from), status.asks);
+            (self.seen, self.said, self.asked) = ((state.last_event_that_may_change_a_screen, beat), status.saying.map(String::from), status.asks);
         }
         // At least the smallest screen stays free. The page moves the picture up when that isn't enough.
         self.shell.cover(self.covered.clamp(0, self.size.1 - HEIGHTS.0));

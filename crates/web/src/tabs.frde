@@ -126,7 +126,7 @@ impl Follower {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
             Note::Welcome { tab, screen, mut state, saying } if tab == me && !self.joined && self.asked.is_some() => {
-                state.modernize();
+                state.bring_up_to_date_and_check();
                 state.spaces = self.spaces.clone();
                 self.saying = saying;
                 if self.state.is_none() {

@@ -1863,7 +1863,7 @@ fn an_agent_looks_back() {
     // What is being erased isn't offered, and doesn't come back.
     let then = rt.state().clone();
     user(&mut rt, Command::FileErase { path: "todo".into() });
-    assert!(then.differs(rt.state()).0.is_empty());
+    assert!(then.what_would_change_by_going_back_here_from(rt.state()).0.is_empty());
     let point = When { event: Some(then.events), ..Default::default() };
     let back = rt.submit(2000, Actor::User, Command::Rewind { point, file: Some("todo".into()), view: None }).unwrap();
     assert!(matches!(&back, Outcome::Rejected(why) if why.contains("being erased")), "{back:?}");
@@ -2085,7 +2085,7 @@ fn only_so_much_is_remembered_to_undo() {
         assert!(rt.state().turns.is_empty());
         rt.state().clone()
     };
-    let known = |s: &State| s.finished.iter().map(|f| (f.did.changed.len(), f.did.more)).collect::<Vec<_>>();
+    let known = |s: &State| s.finished.iter().map(|f| (f.did.changed.len(), f.did.too_many_to_know_all)).collect::<Vec<_>>();
     assert_eq!(known(&ask(510)), [(500, true)]);
     assert_eq!(known(&ask(400)), [(500, true), (400, false)]);
     assert_eq!(known(&ask(300)), [(0, true), (400, false), (300, false)]);
@@ -2581,7 +2581,7 @@ fn long_lists_of_files_end() {
     }
     let name = |n: usize| format!("{n:03}");
     let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();
-    assert_eq!(listed, (0..FILES_LISTED).map(name).collect::<Vec<_>>());
+    assert_eq!(listed, (0..LATEST_FILES_LISTED).map(name).collect::<Vec<_>>());
     let request = model_request(&s, &[], 1, None, fos_json::Value::Null);
     let told = request["files"].as_array().unwrap();
     assert_eq!(told.len(), 60);
@@ -4235,7 +4235,7 @@ fn news_of_apps_is_one_line_each() {
     let mut s: State = fos_json::from_value(old).unwrap();
     assert_eq!(s.chat.len(), 20);
     s.apply(&Event { at: s.now, by: Actor::View { name: "Busy".into() }, cause: None, asker: None, screen: 0, body: Body::Noticed { text: "new".into() } });
-    assert_eq!(s.chat.iter().map(|c| (c.text.as_str(), c.earlier)).collect::<Vec<_>>(), [("Busy: new", 20)]);
+    assert_eq!(s.chat.iter().map(|c| (c.text.as_str(), c.earlier_news_it_replaced)).collect::<Vec<_>>(), [("Busy: new", 20)]);
 
     // Without the app, its news leads nowhere, and what was said before isn't said again.
     let hush = |d: &mut Desk| {

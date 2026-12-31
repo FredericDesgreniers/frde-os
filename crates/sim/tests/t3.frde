@@ -1276,7 +1276,7 @@ fn watching() {
     assert_eq!(first.len(), 1);
     // That it began is nothing to draw the screen again for. That something is new is.
     let state = rt.state();
-    assert!(state.showed < state.events, "{} of {}", state.showed, state.events);
+    assert!(state.last_event_that_may_change_a_screen < state.events, "{} of {}", state.last_event_that_may_change_a_screen, state.events);
     // Hours go by.
     assert_eq!(begun(&mut rt, &mut now, 3 * 3_600_000), []);
     // The connection breaks, again and again. It's tried again, ever slower, and the app hears nothing of it.
@@ -1297,10 +1297,10 @@ fn watching() {
     let began = now;
     for n in 0..200 {
         rt.effect_done(now, id, EffectResult::Answer { status: 200, body: n.to_string(), truncated: false }).unwrap();
-        let news = rt.state().showed;
+        let news = rt.state().last_event_that_may_change_a_screen;
         assert_eq!(news, rt.state().events);
         let next = begun(&mut rt, &mut now, 300);
-        assert_eq!((next.len(), rt.state().showed), (1, news), "after {n}");
+        assert_eq!((next.len(), rt.state().last_event_that_may_change_a_screen), (1, news), "after {n}");
         id = next[0].0;
     }
     assert_eq!((heard(&rt).as_array().unwrap().len(), rt.state().views["W"].error.clone()), (200, None));

@@ -2070,7 +2070,7 @@ impl Shell {
         let seen = core::mem::replace(&mut self.on.looked_for_changes_at_event, state.events);
         let Page::View(name) = &self.on.page else { return };
         let Some(view) = state.views.get(name) else { return };
-        if view.touched <= seen {
+        if view.last_changed_by_an_agent_in <= seen {
             return;
         }
         let mut before = Vec::new();

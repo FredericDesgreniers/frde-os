@@ -530,7 +530,7 @@ pub enum Heard {
 
 impl Versions {
     pub(crate) fn as_much_as_we_keep_and_show(self) -> Option<Versions> {
-        let line = |s: &str, most| crate::state::kept(&s.split_whitespace().collect::<Vec<_>>().join(" "), most);
+        let line = |s: &str, most| crate::state::printable_start(&s.split_whitespace().collect::<Vec<_>>().join(" "), most);
         let release = |r: Release| {
             let more_news_than_these = r.more_news_than_these.saturating_add(r.news_latest_first.len().saturating_sub(MOST_NEWS_OF_A_VERSION) as u64);
             let news_latest_first = r.news_latest_first.iter().take(MOST_NEWS_OF_A_VERSION).map(|n| line(n, 200)).collect();

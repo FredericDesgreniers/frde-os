@@ -26,8 +26,8 @@ const MOST_TICKS_AT_ONCE: u32 = 2000;
 const STEPS_FOR_A_WHOLE_TRIAL: u64 = 40_000_000;
 
 pub fn read_result(t: &crate::Turn, quoted: &Quoted, n: u64, text: Option<&str>, which: Part) -> Result<String, String> {
-    let have = || format!("there are results {} to {}", t.gone + 1, t.gone + t.feedback.len() as u64);
-    let i = n.checked_sub(t.gone + 1).ok_or_else(have)? as usize;
+    let have = || format!("there are results {} to {}", t.oldest_that_had_to_go + 1, t.oldest_that_had_to_go + t.feedback.len() as u64);
+    let i = n.checked_sub(t.oldest_that_had_to_go + 1).ok_or_else(have)? as usize;
     let from = t.feedback.get(i).ok_or_else(have)?;
     quoted.list(&from.of);
     let all = &from.text;
@@ -326,7 +326,7 @@ impl Names<'_> {
 pub fn note_its_files_and_shorten(command: &Value, host: &Noting) -> String {
     let quotes_nothing_of_its_file = command["do"] == "file.erase";
     if !quotes_nothing_of_its_file {
-        let erased_but_maybe_in_mind: BTreeSet<&str> = host.live.0.turns.values().flat_map(|t| &t.forgot).map(String::as_str).collect();
+        let erased_but_maybe_in_mind: BTreeSet<&str> = host.live.0.turns.values().flat_map(|t| &t.erased_since_the_model_was_asked).map(String::as_str).collect();
         host.spent(erased_but_maybe_in_mind.len() as u64);
         let looks_for_words = matches!(command["do"].as_str(), Some("file.find" | "history.find"));
         let only_in_a_file_that_is_noted = [&command["path"], &command["in"]].into_iter().filter_map(Value::as_str).any(|f| host.live.0.files.contains_key(f) || erased_but_maybe_in_mind.contains(f));
