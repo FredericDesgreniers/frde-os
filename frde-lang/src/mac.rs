@@ -289,6 +289,8 @@ fn write_out(of: &[Tree], binds: &[&Binds], words: &mut WordsOfOneExpansion, spa
     let find = |name: Sym| binds.iter().rev().find_map(|b| b.iter().find(|(k, _)| *k == name).map(|(_, v)| v));
     for t in of {
         match t {
+            // WHY: its expansion is half of the address of what was parsed.
+            Tree::Tok(t) if t.t == T::AlreadyParsed => out.push(*t),
             Tree::Tok(t) => out.push(Token { expansion: words.now(t.expansion), span, ..*t }),
             Tree::Group(open, inside, _) => {
                 out.push(Token { t: T::P(*open), sym: Sym::default(), expansion: 0, span });
