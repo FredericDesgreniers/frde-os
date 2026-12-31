@@ -323,6 +323,11 @@ impl Shell {
         if (now.step_of_the_tour, now.is_a_question) != (was.step_of_the_tour, was.is_a_question) || now.words != was.words && !is_an_answer_that_got_longer {
             return;
         }
+        self.put_away_what_is_above_the_pill();
+    }
+
+    pub(crate) fn put_away_what_is_above_the_pill(&mut self) {
+        let Some(now) = self.told() else { return };
         self.tour_swiped_away = now.step_of_the_tour.or(self.tour_swiped_away);
         let putting_it_away_is_an_answer = now.is_a_question;
         self.swiped_away_the_question = putting_it_away_is_an_answer;
