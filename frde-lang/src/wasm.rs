@@ -4,8 +4,8 @@ pub use frde_code::web::*;
 // WHY: the stack is the first thing in memory, so going too deep ends below 0 and stops the program, and writes over nothing.
 const BYTES_FOR_THE_STACK: u64 = 2 << 20;
 
-// WHY: a number smaller than 32 bits can have anything above its own bits here, and the page would read that too. `Help::Outside` checks a
-// `usize`.
+// WHY: in both directions, a whole number has to fit in the 32 bits that the page has for one. A smaller one can have anything above its
+// own bits here, and the page would read that too. `Help::Outside` checks a `usize`.
 fn check_border(f: u32) {
     let s = sig(f);
     for t in s.params.iter().chain([&s.ret]) {

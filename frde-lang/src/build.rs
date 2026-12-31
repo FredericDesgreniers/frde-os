@@ -678,7 +678,7 @@ impl<'a> Build<'a> {
         self.vars.push(Var { ty, name: None, mutable: true, span });
         self.vars.len() as Loc - 1
     }
-    // WHY: it only gets its place among what has to be dropped after what it was made with, so that it's dropped before that.
+    // WHY: it's dropped before what it was made with, so it's only added to what has to be dropped once that is in there.
     fn temp(&mut self, e: E<'a>, ty: Ty) -> Loc {
         let l = self.local(ty, e.span);
         self.fill_empty(Place::of(l), e);

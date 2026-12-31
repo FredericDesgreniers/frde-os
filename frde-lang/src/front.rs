@@ -479,9 +479,9 @@ impl Saver {
             ran.extend(&o.ran);
         }
         for (w, at) in noted::ASKED_IN_WHICH_LINE_IT_IS.lock().unwrap().iter() {
-            // WHY: if it wasn't asked in a body, anyone can know the line by now, so nothing can be kept.
             let (p, _) = pieces.piece_and_offset(*at)?;
             let (_, line, column) = Span(pieces.all[p].at).place();
+            // WHY: if it wasn't asked in a body, anyone can know the line by now, so nothing can be kept.
             placed.push((outermost((*w)?, &lates)?, p as u32, line, column));
         }
         for w in noted::RAN_WHILE_COMPILING.lock().unwrap().iter().flatten() {

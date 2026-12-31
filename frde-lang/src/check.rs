@@ -1535,7 +1535,7 @@ impl<'a> Check<'a> {
                 self.same(y.span, u, t);
                 return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
-            // WHY: nobody knows yet what `x` is in `1 + &x`, but the `1` is of the same type.
+            // WHY: if nobody knows yet what `x` is in `1 + &x`, the `1` is still of the same type.
             if let (Kind::Ref(_, v), Some(Var::Int | Var::Float)) = (*u, self.cx.var_of(t)) {
                 self.cx.unify(t, v);
             }

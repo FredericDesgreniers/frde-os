@@ -84,8 +84,7 @@ pub struct Infer {
     needs_by_number: Vec<Vec<u32>>,
     needing_in_this_attempt: Vec<u32>,
     looked_at_now: u32,
-    // WHY: what is behind an `impl Trait` mustn't matter to whoever checks a caller, only when machine code is made. As in Rust, markers
-    // such as `Send` are found behind it anyway, by `all_in_it_have`.
+    // WHY: what is behind an `impl Trait` mustn't matter to whoever checks a caller, only when machine code is made.
     pub looks_behind_impl_trait: bool,
 }
 

@@ -190,8 +190,8 @@ pub fn check(it: &Declared) {
         Declared::Impl(i) => (impl_preds(i).clone(), Thing::Impl(i)),
         Declared::Adt(a) => (adt_preds(a).clone(), Thing::Adt(a)),
         Declared::Does(i, f) => {
-            // WHY: whoever calls it through the trait only shows what the trait asks for, so it can't count on what the impl asks for
-            // beyond that.
+            // WHY: whoever calls this through the trait only shows what the impl asks for and what the trait's function does. What this
+            // function asks for beyond that can't be counted on.
             let mut env = impl_preds(i).clone();
             let Some((t, args)) = impl_trait(i) else { return };
             let Some((_, g)) = trait_(t).fns.iter().find(|x| x.0 == func(f).name.sym) else { return };
