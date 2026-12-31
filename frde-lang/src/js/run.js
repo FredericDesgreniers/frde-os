@@ -120,6 +120,10 @@ function copy(from, to, n, again) {
   else if (a === b && i < j) for (let k = n - 1; k >= 0; k--) b[j + k] = again ? again(a[i + k]) : a[i + k];
   else for (let k = 0; k < n; k++) b[j + k] = again ? again(a[i + k]) : a[i + k];
 }
+function copied(p) {
+  const all = Array.isArray(p.o) ? p.o.slice(p.k, p.k + p.w) : Array.from({ length: p.w }, (_, i) => p.o[p.k + i]);
+  return { p: new P(all, 0), cap: 4503599627370496, len: p.w };
+}
 function fill(p, v, n) {
   if (n === 1) p.o[p.k] = v;
   else for (let i = 0; i < n; i++) p.o[p.k + i] = v;

@@ -67,7 +67,7 @@ impl Lines {
                 "on" if g.takes_the_event => format!("::web::on_event({me}, {named}, {e});"),
                 "on" => format!("::web::on({me}, {named}, {e});"),
                 "set" if name == "with_node" => format!("::web::with_node({me}, {e});"),
-                _ if g.is_live => format!("::web::live_attribute(|| {e}, |v| ::web::{what}({me}, {named}, v));"),
+                _ if g.is_live => format!("::web::live_{what}({me}, {named}, || {e});"),
                 _ => format!("::web::{what}({me}, {named}, &{e});"),
             };
             self.does.push_str(&line);
@@ -132,14 +132,16 @@ impl Lines {
                 write!(which, "{{ {n} }}").unwrap();
                 self.expr(e)
             };
-            write!(makes, "{n} => ::web::made({b}),").unwrap();
+            let is_last = next.is_none() && !matches!(e.kind, ExprKind::If(..));
+            write!(makes, "{} => ::web::made({b}),", if is_last { "_".to_string() } else { n.to_string() }).unwrap();
             n += 1;
         }
         if which.ends_with("else ") {
             write!(which, "{{ {n} }}").unwrap();
+            makes.push_str("_ => ::web::made(()),");
         }
         let (pat, way) = self.name();
-        format!("::web::one_of({it}, || {which}, |{pat}: usize| match {way} {{ {makes} _ => ::web::made(()) }});")
+        format!("::web::one_of({it}, || {which}, |{pat}: usize| match {way} {{ {makes} }});")
     }
 }
 impl Tag {
@@ -225,8 +227,19 @@ impl Parser<'_> {
         let toks = self.rest();
         let e = self.free(|p| p.expr())?;
         let is_live = calls_something(&toks[..toks.len() - self.rest().len()]);
+        let e = self.as_told(e)?;
         self.expect(P::RBrace)?;
         Ok((e, is_live))
+    }
+    // WHY: the page only needs what it says, and not a `String` of its own.
+    fn as_told(&mut self, e: Expr) -> R<Expr> {
+        let ExprKind::Macro(Path { segs: [s], .. }, toks) = e.kind else { return Ok(e) };
+        if s.name.sym.str() != "format" {
+            return Ok(e);
+        }
+        let segs = keep_all(vec![Seg { name: Name { sym: sym("format_args"), ..s.name }, args: None }]);
+        let path = keep(Path { segs, of: None, global: false, span: e.span });
+        self.around("::web::told($0)", Expr { kind: ExprKind::Macro(path, toks), span: e.span }, e.span)
     }
     pub fn tag(&mut self) -> R<Expr> {
         let at = self.span();

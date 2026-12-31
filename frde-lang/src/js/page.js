@@ -24,6 +24,20 @@ function put_text(at, v) {
   at.data = v;
   return at;
 }
+function show_text(at, read) {
+  effect(read, (v) => {
+    at = put_text(at, v);
+  }, SHOWS);
+}
+function show_set(node, name, read) {
+  effect(read, (v) => set_to(node, name, v), SHOWS);
+}
+function show_class(node, name, read) {
+  effect(read, (v) => set_class(node, name, v), SHOWS);
+}
+function show_style(node, name, read) {
+  effect(read, (v) => set_style(node, name, v), SHOWS);
+}
 function put_nothing(at) {
   return at.nodeType === 8 ? at : replace(at, new_nothing());
 }

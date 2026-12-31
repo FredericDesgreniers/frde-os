@@ -143,7 +143,7 @@ impl<T> [T] {
     pub fn copy_within(&mut self, r: impl RangeBounds<usize>, to: usize) where T: Copy { let r = limits(r, self.len()); let n = r.end - r.start; assert!(to <= self.len() - n, "dest is out of bounds"); let p = self.as_mut_ptr(); unsafe { i::copy(p.add(r.start) as *const T, p.add(to), n) } }
     pub fn rotate_left(&mut self, k: usize) { assert!(k <= self.len()); self[..k].reverse(); self[k..].reverse(); self.reverse(); }
     pub fn rotate_right(&mut self, k: usize) { let n = self.len(); assert!(k <= n); self.rotate_left(n - k); }
-    pub fn to_vec(&self) -> Vec<T> where T: Clone { let mut v = Vec::with_capacity(self.len()); v.extend_from_slice(self); v }
+    pub fn to_vec(&self) -> Vec<T> where T: Clone { if cfg!(target_arch = "js") && unsafe { crate::intrinsics::is_int_char_or_bool::<T>() } { return copied(self) } let mut v = Vec::with_capacity(self.len()); v.extend_from_slice(self); v }
     pub fn into_vec(self: Box<[T]>) -> Vec<T> { let n = self.len(); let p = Box::into_raw(self) as *mut T; unsafe { Vec::from_raw_parts(p, n, n) } }
     pub fn repeat(&self, n: usize) -> Vec<T> where T: Copy {
         let all = self.len() * n;
@@ -454,3 +454,5 @@ impl<U: Clone> Join<&[U]> for [Vec<U>] {
     type Output = Vec<U>;
     fn join(me: &[Vec<U>], by: &[U]) -> Vec<U> { let mut s = Vec::new(); for (i, x) in me.iter().enumerate() { if i > 0 { s.extend_from_slice(by); } s.extend_from_slice(x); } s }
 }
+#[js = "copied"]
+fn copied<T: Clone>(s: &[T]) -> Vec<T> { s.iter().cloned().collect() }

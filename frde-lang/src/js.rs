@@ -1499,12 +1499,12 @@ impl Writer<'_> {
                 }
             }
         }
-        for l in 0..self.tys.len() {
-            let is_param = (1..=params).contains(&l);
-            if self.is_cell[l] && (is_param || self.is_set_twice[l]) {
-                self.out.push(St::Set(l as Var, Ex::cell(if is_param { Ex::var(l as Var) } else { plain("undefined") })));
+        for l in params + 1..self.tys.len() {
+            if self.is_cell[l] && self.is_set_twice[l] {
+                self.out.push(St::Set(l as Var, Ex::cell(plain("undefined"))));
             }
         }
+        let cells_of_params: Vec<usize> = (1..=params).filter(|l| self.is_cell[*l]).collect();
         for b in &body.blocks {
             for (s, at) in &b.steps {
                 self.at = *at;
@@ -1547,9 +1547,9 @@ impl Writer<'_> {
         if !is_empty(ret) && !ret.is_never() {
             flow.returns = Some(self.local(0));
         }
-        self.finish(flow, params)
+        self.finish(flow, params, &cells_of_params)
     }
-    fn finish(self, flow: Flow, params: usize) -> Function {
+    fn finish(self, flow: Flow, params: usize, cells: &[usize]) -> Function {
         let mut order: Vec<usize> = (0..self.vars.len()).collect();
         // WHY: what a function is given comes first, whatever its number was in the steps.
         let given: Vec<usize> = (1..=params).filter(|l| !is_empty(self.tys[*l])).collect();
@@ -1558,8 +1558,16 @@ impl Writer<'_> {
         let mut to = vec![0; order.len()];
         order.iter().enumerate().for_each(|(i, v)| to[*v] = i as Var);
         let mut vars: Vec<Option<Called>> = self.vars.into_iter().map(Some).collect();
-        let vars = order.iter().enumerate().map(|(i, v)| Called { is_param: i < given.len(), ..vars[*v].take().unwrap() }).collect();
-        Function { params: given.len(), vars, steps: renumbered(in_order(flow), &to), does: Does::Changes, labels: 1 << 31, is_only_made_once: false }
+        let mut vars: Vec<Called> = order.iter().enumerate().map(|(i, v)| Called { is_param: i < given.len(), ..vars[*v].take().unwrap() }).collect();
+        let mut steps = vec![];
+        for l in cells {
+            let cell = vars.len() as Var;
+            vars.push(Called::new(vars[to[*l] as usize].name.clone()));
+            steps.push(St::Set(cell, Ex::cell(Ex::var(to[*l]))));
+            to[*l] = cell;
+        }
+        steps.extend(renumbered(in_order(flow), &to));
+        Function { params: given.len(), vars, steps, does: Does::Changes, labels: 1 << 31, is_used_once: false }
     }
 }
 fn core_with_variants(mut t: Ty) -> Ty {
@@ -1674,7 +1682,7 @@ impl Program {
             w.out.push(St::Set(0, x));
         }
         let flow = Flow { steps: vec![std::mem::take(&mut w.out)], goes: vec![Goes::Return], returns: if nothing { None } else { Some(Ex::var(0)) } };
-        Some(w.finish(flow, params.len()))
+        Some(w.finish(flow, params.len(), &[]))
     }
 }
 impl Writer<'_> {
@@ -1824,9 +1832,14 @@ pub fn make(main: u32) -> Made {
         order.push(n.clone());
         waiting.insert(n, f);
     }
-    let mut made: Map<String, u32> = Map::default();
-    waiting.values().for_each(|f| f.makes(&mut |n| *made.entry(n.to_string()).or_insert(0) += 1));
-    made.iter().filter(|m| *m.1 == 1).for_each(|(n, _)| if let Some(f) = waiting.get_mut(n) { f.is_only_made_once = true });
+    let mut uses: Map<String, u32> = Map::default();
+    let mut is_used = |n: &str| *uses.entry(n.to_string()).or_insert(0) += 1;
+    waiting.values().for_each(|f| {
+        f.calls(&mut is_used);
+        f.texts(&mut |t| each_name(t, &mut is_used));
+    });
+    p.lines.iter().for_each(|l| each_name(l, &mut is_used));
+    uses.iter().filter(|m| *m.1 == 1).for_each(|(n, _)| if let Some(f) = waiting.get_mut(n) { f.is_used_once = true });
     let mut done: Map<String, Function> = Map::default();
     // WHY: what a function calls is made short first, so that it can be put into the function if it's small.
     let mut todo: Vec<(String, bool)> = vec![(start.clone(), false)];

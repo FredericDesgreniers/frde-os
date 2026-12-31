@@ -264,8 +264,25 @@ impl Ex {
             }
             i += 1;
         }
+        for i in 1..self.bits.len() {
+            if let [Bit::Var(_, u), Bit::Text(t)] = &mut self.bits[i - 1..i + 1] {
+                if let (Use::Value(_), Some((name, n))) = (*u, part_at_the_start(t)) {
+                    *u = Use::Part(name);
+                    t.drain(..n);
+                }
+            }
+        }
         self.bits.retain(|b| !matches!(b, Bit::Text(t) if t.is_empty()));
     }
+}
+fn part_at_the_start(t: &str) -> Option<(Sym, usize)> {
+    if let Some(r) = t.strip_prefix('[') {
+        let n = r.find(']').filter(|n| *n > 0 && r[..*n].bytes().all(|c| c.is_ascii_digit()))?;
+        return Some((sym(&r[..n]), n + 2));
+    }
+    let r = t.strip_prefix('.')?;
+    let n = r.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$')).unwrap_or(r.len());
+    if n == 0 || r[n..].starts_with('(') { None } else { Some((sym(&r[..n]), n + 1)) }
 }
 fn is_name(t: &str) -> bool {
     !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') && !t.starts_with(|c: char| c.is_ascii_digit())
@@ -605,12 +622,24 @@ fn not(x: Ex) -> Ex {
     }
     if x.strength == EQUAL {
         let mut x = x;
+        let (mut deep, mut is_in_text) = (0, false);
         for b in &mut x.bits {
-            if let Bit::Text(t) = b {
-                if t.contains(" === ") || t.contains(" !== ") {
-                    *t = if t.contains(" === ") { t.replacen(" === ", " !== ", 1) } else { t.replacen(" !== ", " === ", 1) };
-                    return x;
+            let Bit::Text(t) = b else { continue };
+            let mut at = None;
+            for (i, c) in t.char_indices() {
+                match c {
+                    '"' if !t[..i].ends_with('\\') => is_in_text = !is_in_text,
+                    _ if is_in_text => {}
+                    '(' | '[' | '{' => deep += 1,
+                    ')' | ']' | '}' => deep -= 1,
+                    '=' | '!' if deep == 0 && (t[i..].starts_with("=== ") || t[i..].starts_with("!== ")) => at = Some(i),
+                    _ => {}
                 }
+            }
+            if let Some(i) = at {
+                let new = if t[i..].starts_with('=') { "!" } else { "=" };
+                t.replace_range(i..i + 1, new);
+                return x;
             }
         }
         return Ex::of("!{}", PREFIX, vec![(x, PREFIX)]);
@@ -631,21 +660,13 @@ const CHOICE: Strength = 2;
 
 // WHY: `a && b` becomes blocks before it gets here, and this makes one value of it again.
 fn joined(l: Vec<St>) -> Vec<St> {
-    l.into_iter().map(|s| match s {
+    let mut out = l.into_iter().map(|s| match s {
         St::If(x, a, b) => {
             let (a, b) = (joined(a), joined(b));
             if let ([St::Set(v, p)], [St::Set(w, q)]) = (&a[..], &b[..]) {
                 if v == w {
                     let (p, q) = (p.clone(), q.clone());
-                    let value = match (p.is_text(), q.is_text()) {
-                        (Some("true"), Some("false")) => x,
-                        (_, Some("false")) => Ex::of("{} && {}", AND, vec![(x, AND), (p, AND)]),
-                        (Some("true"), _) => Ex::of("{} || {}", OR, vec![(x, OR), (q, OR)]),
-                        (Some("false"), Some("true")) => not(x),
-                        (Some("false"), _) => Ex::of("{} && {}", AND, vec![(not(x), AND), (q, AND)]),
-                        _ => Ex::of("{} ? {} : {}", CHOICE, vec![(x, CHOICE + 1), (p, 1), (q, 1)]),
-                    };
-                    return St::Set(*v, value);
+                    return St::Set(*v, chosen(x, p, q));
                 }
             }
             St::If(x, a, b)
@@ -654,7 +675,31 @@ fn joined(l: Vec<St>) -> Vec<St> {
         St::Block(n, l) => St::Block(n, joined(l)),
         St::Choose(n, x, l, d) => St::Choose(n, x, l.into_iter().map(|(n, l)| (n, joined(l))).collect(), joined(d)),
         s => s,
-    }).collect()
+    }).collect::<Vec<_>>();
+    match &mut out[..] {
+        [.., St::If(_, a, b), St::Return(Some(_))] if b.is_empty() && matches!(a[..], [St::Return(Some(_))]) => {
+            let (Some(St::Return(Some(q))), Some(St::If(x, mut a, _))) = (out.pop(), out.pop()) else { unreachable!() };
+            let Some(St::Return(Some(p))) = a.pop() else { unreachable!() };
+            out.push(St::Return(Some(chosen(x, p, q))));
+        }
+        [.., St::If(_, a, b)] if matches!((&a[..], &b[..]), ([St::Return(Some(_))], [St::Return(Some(_))])) => {
+            let Some(St::If(x, mut a, mut b)) = out.pop() else { unreachable!() };
+            let (Some(St::Return(Some(p))), Some(St::Return(Some(q)))) = (a.pop(), b.pop()) else { unreachable!() };
+            out.push(St::Return(Some(chosen(x, p, q))));
+        }
+        _ => {}
+    }
+    out
+}
+fn chosen(x: Ex, p: Ex, q: Ex) -> Ex {
+    match (p.is_text(), q.is_text()) {
+        (Some("true"), Some("false")) => x,
+        (_, Some("false")) => Ex::of("{} && {}", AND, vec![(x, AND), (p, AND)]),
+        (Some("true"), _) => Ex::of("{} || {}", OR, vec![(x, OR), (q, OR)]),
+        (Some("false"), Some("true")) => not(x),
+        (Some("false"), _) => Ex::of("{} && {}", AND, vec![(not(x), AND), (q, AND)]),
+        _ => Ex::of("{} ? {} : {}", CHOICE, vec![(x, CHOICE + 1), (p, 1), (q, 1)]),
+    }
 }
 
 // WHY: a function inside runs later, and any number of times. So what it does with a variable that isn't its own counts as often.
@@ -736,6 +781,9 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std
     if let [Bit::Var(v, Use::Value(s))] = x.bits[..] {
         return f(v, Use::Value(s)).map_or_else(|| x.clone(), |w| w.wrapped(s).does(x.does));
     }
+    if let [Bit::Var(v, u)] = x.bits[..] {
+        return f(v, u).map_or_else(|| x.clone(), |w| w.does(x.does));
+    }
     if let (Is::CopyOfItsOnlyVar, [_, Bit::Var(v, u), _]) = (&x.is, &x.bits[..]) {
         if let Some(w) = f(*v, *u).filter(|w| !matches!(w.is, Is::Other)) {
             return w;
@@ -749,7 +797,7 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std
     let mut without_copying = false;
     for (i, b) in x.bits.iter().enumerate() {
         let new = match b {
-            Bit::Var(v, u) => f(*v, *u).map(|w| if let Use::Value(s) = u { w.wrapped(*s) } else { w }),
+            Bit::Var(v, u) => f(*v, *u).map(|w| w.wrapped(if let Use::Value(s) = u { *s } else { MEMBER })),
             Bit::Text(t) if std::mem::take(&mut without_copying) => Some(Ex::text(&t[1..], WHOLE)),
             Bit::Text(_) => None,
             Bit::Function(i) => Some(Ex::bit(Bit::Function(Box::new(Inner { steps: inside(i.steps.clone()), params: i.params.clone(), ..**i })), Does::Nothing)),
@@ -763,9 +811,6 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std
             }
         }
         e.add(new);
-    }
-    if let [Bit::Var(..)] = x.bits[..] {
-        e.strength = WHOLE;
     }
     e.look_behind_vars();
     for b in &mut e.bits {
@@ -788,7 +833,7 @@ fn replaced(x: &Ex, with: &[(Var, Ex)]) -> Ex {
     mapped(x, &|v, u| with.iter().find(|w| w.0 == v).map(|w| used(&w.1, u)), &|l| each_ex(l, &|x| replaced(&x, with)))
 }
 // WHY: a value that is used once moves to where it's used, unless something that it needs could be another by then.
-fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>) -> Vec<Ex> {
+fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>, count: &Count) -> Vec<Ex> {
     let mut taken: Vec<(usize, Does)> = vec![];
     let to_place = xs.len() == 2;
     let bits: Vec<(&Bit, bool)> = xs.iter().enumerate().flat_map(|(n, x)| x.bits.iter().map(move |b| (b, to_place && n == 0 && x.bits.len() == 1))).collect();
@@ -798,8 +843,8 @@ fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>) -> Vec<Ex> {
         let e = &waiting[k].1;
         let before = &bits[..i];
         let reads_before = before.iter().any(|(b, all_of_a_place)| !all_of_a_place && match b {
-            Bit::Text(t) => t.contains(['.', '[']),
-            Bit::Var(_, u) => !matches!(u, Use::Value(_)),
+            Bit::Text(t) => reads(t),
+            Bit::Var(v, u) => !matches!(u, Use::Value(_)) || count.sets[*v as usize] > 1,
             Bit::Function(_) => false,
         });
         let maybe_not_at_all = before.iter().any(|b| matches!(b.0, Bit::Text(t) if [" && ", " || ", " ? "].iter().any(|s| t.contains(s))));
@@ -827,8 +872,21 @@ fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>) -> Vec<Ex> {
     }).collect();
     xs.iter().map(|x| replaced(x, &with)).collect()
 }
-fn put_in_one(x: Ex, waiting: &mut Vec<Waiting>) -> Ex {
-    put_in(vec![x], waiting).pop().unwrap()
+fn reads(t: &str) -> bool {
+    let mut is_in_text = false;
+    let mut before = 'v';
+    for c in t.chars() {
+        if c == '"' && before != '\\' {
+            is_in_text = !is_in_text;
+        } else if !is_in_text && (c == '.' || c == '[' && (before.is_ascii_alphanumeric() || "_$)]".contains(before))) {
+            return true;
+        }
+        before = c;
+    }
+    false
+}
+fn put_in_one(x: Ex, waiting: &mut Vec<Waiting>, count: &Count) -> Ex {
+    put_in(vec![x], waiting, count).pop().unwrap()
 }
 fn all_out(waiting: &mut Vec<Waiting>, out: &mut Vec<St>) {
     out.extend(waiting.drain(..).map(|w| St::Set(w.0, w.1)));
@@ -840,7 +898,7 @@ fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
     for s in l {
         match s {
             St::Set(v, x) => {
-                let x = put_in_one(x, &mut waiting);
+                let x = put_in_one(x, &mut waiting, count);
                 let at = v as usize;
                 if x.is_var() == Some(v) {
                     continue;
@@ -858,30 +916,30 @@ fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
                 }
             }
             St::Do(x) => {
-                let x = put_in_one(x, &mut waiting);
+                let x = put_in_one(x, &mut waiting, count);
                 all_out(&mut waiting, &mut out);
                 if x.does >= Does::MayStop {
                     out.push(St::Do(x));
                 }
             }
             St::Put(p, x) => {
-                let mut both = put_in(vec![p, x], &mut waiting);
+                let mut both = put_in(vec![p, x], &mut waiting, count);
                 all_out(&mut waiting, &mut out);
                 let x = both.pop().unwrap();
                 out.push(St::Put(both.pop().unwrap(), x));
             }
             St::Return(x) => {
-                let x = x.map(|x| put_in_one(x, &mut waiting));
+                let x = x.map(|x| put_in_one(x, &mut waiting, count));
                 all_out(&mut waiting, &mut out);
                 out.push(St::Return(x));
             }
             St::If(x, a, b) => {
-                let x = put_in_one(x, &mut waiting);
+                let x = put_in_one(x, &mut waiting, count);
                 all_out(&mut waiting, &mut out);
                 out.push(St::If(x, put_together(a, count, stays), put_together(b, count, stays)));
             }
             St::Choose(n, x, l, d) => {
-                let x = put_in_one(x, &mut waiting);
+                let x = put_in_one(x, &mut waiting, count);
                 all_out(&mut waiting, &mut out);
                 out.push(St::Choose(n, x, l.into_iter().map(|(n, l)| (n, put_together(l, count, stays))).collect(), put_together(d, count, stays)));
             }
@@ -919,9 +977,9 @@ fn literal_or_other_name(l: &[St], count: &Count, vars: &[Called], out: &mut Vec
     for s in l {
         each_ex_of(s, &mut |x| x.functions().for_each(|i| literal_or_other_name(&i.steps, count, vars, out)));
         match s {
-            St::Set(v, x) if set_once(*v) && x.does == Does::Nothing => {
+            St::Set(v, x) if set_once(*v) && x.does < Does::MayStop => {
                 let is_same = match &x.bits[..] {
-                    [Bit::Text(t)] => x.strength == WHOLE && (t.len() < 24 || count.uses[*v as usize] == 1) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '"'),
+                    [Bit::Text(t)] => x.does == Does::Nothing && x.strength == WHOLE && (t.len() < 24 || count.uses[*v as usize] == 1) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '"'),
                     [Bit::Var(w, Use::Value(_))] => set_once(*w) && w != v,
                     _ => false,
                 };
@@ -1220,23 +1278,72 @@ fn only_needed(l: Vec<St>, vars: usize) -> Vec<St> {
     also_inside(l, &|l| n.only(l))
 }
 
+// WHY: a variable that is given something else in the same steps is another variable from there on, and then each of them is only set once.
+fn others_in_time(l: Vec<St>, is_shared: &[bool], vars: &mut Vec<Called>) -> Vec<St> {
+    let mut l: Vec<St> = l.into_iter().map(|s| match s {
+        St::If(x, a, b) => St::If(x, others_in_time(a, is_shared, vars), others_in_time(b, is_shared, vars)),
+        St::Loop(n, l) => St::Loop(n, others_in_time(l, is_shared, vars)),
+        St::Block(n, l) => St::Block(n, others_in_time(l, is_shared, vars)),
+        St::Choose(n, x, l, d) => St::Choose(n, x, l.into_iter().map(|(n, l)| (n, others_in_time(l, is_shared, vars))).collect(), others_in_time(d, is_shared, vars)),
+        s => s,
+    }).collect();
+    for i in 0..l.len() {
+        let St::Set(v, _) = l[i] else { continue };
+        if is_shared.get(v as usize) != Some(&false) {
+            continue;
+        }
+        let goes_straight = l[i + 1..].iter().take_while(|s| matches!(s, St::Set(..) | St::Do(_) | St::Put(..))).count();
+        let Some(j) = l[i + 1..=i + goes_straight].iter().position(|s| matches!(s, St::Set(w, _) if *w == v)).map(|j| i + 1 + j) else { continue };
+        let new = vars.len() as Var;
+        vars.push(Called { owner: vars[v as usize].owner, ..Called::new(vars[v as usize].name.clone()) });
+        let with = [(v, Ex::var(new))];
+        if let St::Set(w, _) = &mut l[i] {
+            *w = new;
+        }
+        for s in &mut l[i + 1..=j] {
+            let now = each_ex(vec![std::mem::replace(s, St::Never)], &|x| replaced(&x, &with)).pop().unwrap();
+            *s = now;
+        }
+    }
+    l
+}
+fn mark_shared(l: &[St], inside: Owner, vars: &[Called], out: &mut [bool]) {
+    for s in l {
+        if let St::Set(v, _) = s {
+            out[*v as usize] |= vars[*v as usize].owner != inside;
+        }
+        each_ex_of(s, &mut |x| for b in &x.bits {
+            match b {
+                Bit::Var(v, _) => out[*v as usize] |= vars[*v as usize].owner != inside,
+                Bit::Function(i) => mark_shared(&i.steps, i.owner, vars, out),
+                Bit::Text(_) => {}
+            }
+        });
+        match s {
+            St::If(_, a, b) => { mark_shared(a, inside, vars, out); mark_shared(b, inside, vars, out); }
+            St::Loop(_, l) | St::Block(_, l) => mark_shared(l, inside, vars, out),
+            St::Choose(_, _, l, d) => { l.iter().for_each(|l| mark_shared(&l.1, inside, vars, out)); mark_shared(d, inside, vars, out); }
+            _ => {}
+        }
+    }
+}
+
 pub struct Function {
     pub params: usize,
     pub vars: Vec<Called>,
     pub steps: Vec<St>,
     pub does: Does,
     pub labels: Label,
-    pub is_only_made_once: bool,
+    pub is_used_once: bool,
 }
 pub const FUNCTION: &str = "function ";
 pub const ASYNC_FUNCTION: &str = "async function ";
 impl Function {
-
-    pub fn makes(&self, f: &mut dyn FnMut(&str)) {
-        self.each_call(&mut |n| if let Some(n) = n.strip_prefix(ASYNC_FUNCTION).or(n.strip_prefix(FUNCTION)) { f(n.rsplit(' ').next().unwrap()) });
-    }
     pub fn calls(&self, f: &mut dyn FnMut(&str)) {
         self.each_call(&mut |n| f(n.rsplit(' ').next().unwrap()));
+    }
+    pub fn texts(&self, f: &mut dyn FnMut(&str)) {
+        see_each_ex(&self.steps, &mut |x| for b in &x.bits { if let Bit::Text(t) = b { f(t) } });
     }
     fn each_call(&self, f: &mut dyn FnMut(&str)) {
         fn all(l: &[St], f: &mut dyn FnMut(&str)) {
@@ -1255,7 +1362,8 @@ impl Function {
     // WHY: what is this small is shorter than a call of it, once its parts have gone to where they're used.
     fn is_small(&self) -> bool {
         const MOST: usize = 5;
-        self.steps.iter().map(size).sum::<usize>() <= MOST && !matches!(self.steps.last(), Some(St::Never))
+        const MOST_OF_WHAT_IS_USED_ONCE: usize = 150;
+        self.steps.iter().map(size).sum::<usize>() <= if self.is_used_once { MOST_OF_WHAT_IS_USED_ONCE } else { MOST } && !matches!(self.steps.last(), Some(St::Never))
     }
     pub fn settle(&mut self, others: &Map<String, Function>) {
         let l = std::mem::take(&mut self.steps);
@@ -1269,9 +1377,15 @@ impl Function {
         });
         let mut l = short(l);
         let mut stays: Vec<bool> = self.vars.iter().map(|v| v.is_param).collect();
-        for _ in 0..12 {
+        for _ in 0..40 {
             let before = l.iter().map(size).sum::<usize>();
             l = only_needed(also_inside(l, &|l| joined(each_ex(l, &known))), self.vars.len());
+            let mut is_shared = vec![false; self.vars.len()];
+            mark_shared(&l, THE_FUNCTION_ITSELF, &self.vars, &mut is_shared);
+            let vars = std::cell::RefCell::new(std::mem::take(&mut self.vars));
+            l = also_inside(l, &|l| others_in_time(l, &is_shared, &mut vars.borrow_mut()));
+            self.vars = vars.into_inner();
+            stays.resize(self.vars.len(), false);
             stays.iter_mut().zip(&self.vars).for_each(|(s, v)| *s = v.is_param);
             let (new, is_apart) = self.taken_apart(l);
             l = new;
@@ -1346,7 +1460,7 @@ impl Function {
                     let is_async = n.starts_with(ASYNC_FUNCTION);
                     let name = n.rsplit(' ').next().unwrap();
                     let own = args.len();
-                    let written_here = others.get(name).filter(|f| is_async || f.is_only_made_once || f.is_small());
+                    let written_here = others.get(name).filter(|f| is_async || f.is_used_once || f.is_small());
                     let first = self.vars.len() as Var;
                     let owner = first;
                     let Some(f) = written_here else {
@@ -1359,19 +1473,10 @@ impl Function {
                     };
                     let itself = |o: Owner| if o == THE_FUNCTION_ITSELF { owner } else { o + first };
                     self.vars.extend(f.vars.iter().enumerate().map(|(i, v)| if i < own { Called::new(v.name.clone()) } else { Called { owner: itself(v.owner), is_param: v.is_param, name: v.name.clone() } }));
-                    let mut steps = f.steps.clone();
-                    while let Some(St::Set(v, x)) = steps.first() {
-                        let is_itself = matches!(&x.is, Is::Parts(p) if p.len() == 1 && p[0].1.is_var() == Some(*v)) && (*v as usize) < own;
-                        if !is_itself {
-                            break;
-                        }
-                        args[*v as usize] = Ex::cell(args[*v as usize].clone());
-                        steps.remove(0);
-                    }
                     out.extend(args.into_iter().enumerate().map(|(i, a)| St::Set(first + i as Var, a)));
                     let to: Vec<Var> = (0..f.vars.len() as Var).map(|v| v + first).collect();
                     let params = (own..f.params).map(|i| i as Var + first).collect();
-                    let inner = Inner { owner, params, steps: renumbered(steps, &to), is_async };
+                    let inner = Inner { owner, params, steps: renumbered(f.steps.clone(), &to), is_async };
                     out.push(St::Set(v.unwrap(), Ex::bit(Bit::Function(Box::new(inner)), Does::Nothing).mine()));
                 }
                 St::Call(v, n, args) => {
@@ -1390,21 +1495,11 @@ impl Function {
                         THE_FUNCTION_ITSELF => Called::new(v.name.clone()),
                         o => Called { owner: o + first, is_param: v.is_param, name: v.name.clone() },
                     }));
-                    let mut steps = f.steps.clone();
-                    let mut is_cell = vec![false; args.len()];
-                    while let Some(St::Set(v, x)) = steps.first() {
-                        let is_itself = matches!(&x.is, Is::Parts(p) if p.len() == 1 && p[0].1.is_var() == Some(*v)) && (*v as usize) < args.len();
-                        if !is_itself {
-                            break;
-                        }
-                        is_cell[*v as usize] = true;
-                        steps.remove(0);
-                    }
-                    out.extend(args.into_iter().zip(is_cell).enumerate().map(|(i, (a, cell))| St::Set(first + i as Var, if cell { Ex::cell(a) } else { a })));
+                    out.extend(args.into_iter().enumerate().map(|(i, a)| St::Set(first + i as Var, a)));
                     let label = self.labels;
                     self.labels += 1;
                     let to: Vec<Var> = (0..f.vars.len() as Var).map(|v| v + first).collect();
-                    let l = each_ex(steps, &|mut x| { x.renumber(&to); x });
+                    let l = each_ex(f.steps.clone(), &|mut x| { x.renumber(&to); x });
                     let l = Moved { first, result: v, label, labels: vec![], next: &mut self.labels }.all(l);
                     out.push(St::Block(label, l));
                 }
