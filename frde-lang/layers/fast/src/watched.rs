@@ -1,7 +1,6 @@
 use crate::*;
 use std::{ops::Deref, rc::Rc};
 
-/// A function together with what was found out about it, which is forgotten as soon as anyone gets it to change it.
 pub struct Watched {
     f: Func,
     changed: bool,
