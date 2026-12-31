@@ -556,7 +556,7 @@ will be familiar.
 |---|---|
 | `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
 | `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
-| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
+| `icon` | One of 185, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |

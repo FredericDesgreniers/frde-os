@@ -1500,6 +1500,19 @@ fn old_disks_without_causes_still_open() {
     assert_eq!(acts, [("Old: pressed Go", 1), ("Old: pressed a button: theme light", 0)]);
 }
 
+#[test]
+fn an_old_disk_that_was_brought_a_file_by_the_website_still_opens() {
+    let mut state = fos_json::to_value(State::default());
+    state["given"] = fos_json::json!(["fred.md"]);
+    let mut log = fos_log::Log::format(SimDisk::new(256, 5), 5, state.to_string().as_bytes()).unwrap();
+    log.append(&[
+        fos_json::json!({"at": 5, "by": "system", "event": "file_written", "path": "fred.md", "content": "hello"}).to_string(),
+        fos_json::json!({"at": 5, "by": "system", "event": "file_given", "path": "fred.md"}).to_string(),
+    ]).unwrap();
+    let rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
+    assert_eq!(&*rt.state().files["fred.md"].content, "hello");
+}
+
 /// A new machine is light. One from when they were dark stays as its person knows it.
 #[test]
 fn only_new_machines_are_light() {

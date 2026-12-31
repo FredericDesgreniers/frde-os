@@ -42,11 +42,20 @@ fn line() -> Node {
 
 /// A small picture for a screen, a file or an idea.
 pub fn face(name: &str, color: usize, size: i32) -> Node {
-    let (from, to) = FACES[color % FACES.len()];
+    face_in(FACES[color % FACES.len()], name, size)
+}
+
+pub(crate) fn face_in(colors: (&str, &str), name: &str, size: i32) -> Node {
+    on_a_face(Node::Icon(Icon { name: name.into(), size: size * 9 / 16, color: "white".into(), place: in_the_middle(), ..Default::default() }), colors, size)
+}
+
+pub(crate) fn on_a_face(sign: Node, (from, to): (&str, &str), size: i32) -> Node {
     let place = Place { width: Some(Size::Px(size)), height: Some(Size::Px(size)), ..Default::default() };
-    let mut sign = Icon { name: name.into(), size: size * 9 / 16, color: "white".into(), ..Default::default() };
-    (sign.place.x, sign.place.y) = (Some(Pos::Center), Some(Pos::Center));
-    boxed(Frame { flow: Flow::Layers, fill: Fill(vec![from.into(), to.into()]), radius: size / 4, place, children: vec![Node::Icon(sign)], ..Default::default() })
+    boxed(Frame { flow: Flow::Layers, fill: Fill(vec![from.into(), to.into()]), radius: size / 4, place, children: vec![sign], ..Default::default() })
+}
+
+pub(crate) fn in_the_middle() -> Place {
+    Place { x: Some(Pos::Center), y: Some(Pos::Center), ..Default::default() }
 }
 
 /// What a word in the name of a screen looks like.
