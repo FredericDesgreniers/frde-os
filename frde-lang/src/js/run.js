@@ -409,3 +409,6 @@ function each_in_group(all, f) {
 function milliseconds() {
   return performance.now();
 }
+function random_word() {
+  return near(crypto.getRandomValues(new BigUint64Array(1))[0]);
+}

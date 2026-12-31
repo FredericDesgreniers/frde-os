@@ -2,6 +2,7 @@
 extern "C" {
     fn milliseconds() -> f64;
     fn stop(code: i32) -> !;
+    fn random_word() -> u64;
 }
 const NOBODY_ANSWERS: i64 = -38;
 pub unsafe fn x86_syscall(n: u64, a: u64, _: u64, _: u64, _: u64, _: u64, _: u64) -> i64 {
@@ -11,3 +12,4 @@ pub unsafe fn x86_clone(_: u64, _: u64, _: u64, _: *mut u32, _: *mut u32, _: u64
 pub fn x86_first_word_of_this_thread() -> u64 { 0 }
 pub fn cycles() -> u64 { 0 }
 pub(crate) fn since_the_start() -> crate::time::Duration { let ms = unsafe { milliseconds() }; crate::time::Duration::new((ms / 1000.0) as u64, (ms % 1000.0 * 1e6) as u32) }
+pub(crate) fn two_random_words() -> [u64; 2] { unsafe { [random_word(), random_word()] } }

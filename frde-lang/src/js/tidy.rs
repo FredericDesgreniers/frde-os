@@ -21,11 +21,22 @@ enum Use {
     Behind,
     BehindToChange,
 }
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, Debug)]
 enum Bit {
     Text(String),
     Var(Var, Use),
+    Function(Box<Inner>),
 }
+// WHY: its variables are numbered together with those around it, so that what it uses of them is simply that variable.
+#[derive(Clone, Debug)]
+struct Inner {
+    owner: Owner,
+    params: Vec<Var>,
+    steps: Vec<St>,
+    is_async: bool,
+}
+type Owner = u32;
+const THE_FUNCTION_ITSELF: Owner = u32::MAX;
 #[derive(Clone, Debug)]
 enum Is {
     Other,
@@ -103,10 +114,11 @@ impl Ex {
     fn add(&mut self, o: Ex) {
         self.does = self.does.or(o.does);
         for b in o.bits {
-            match (self.bits.last_mut(), b) {
-                (Some(Bit::Text(t)), Bit::Text(u)) => t.push_str(&u),
-                (_, b) => self.bits.push(b),
+            if let (Some(Bit::Text(t)), Bit::Text(u)) = (self.bits.last_mut(), &b) {
+                t.push_str(u);
+                continue;
             }
+            self.bits.push(b);
         }
     }
     // WHY: each `{}` is one of the parts, with how strongly it has to hold together there.
@@ -207,12 +219,34 @@ impl Ex {
             None => Ex::call("at", vec![self], Does::Reads),
         }
     }
-    fn each_var(&self, f: &mut impl FnMut(Var)) {
+    fn each_var(&self, f: &mut dyn FnMut(Var)) {
         for b in &self.bits {
-            if let Bit::Var(v, _) = b {
-                f(*v)
+            match b {
+                Bit::Var(v, _) => f(*v),
+                Bit::Function(i) => see_each_ex(&i.steps, &mut |x| x.each_var(f)),
+                Bit::Text(_) => {}
             }
         }
+    }
+    fn functions(&self) -> impl Iterator<Item = &Inner> {
+        self.bits.iter().filter_map(|b| if let Bit::Function(i) = b { Some(&**i) } else { None })
+    }
+    fn has_a_function(&self) -> bool {
+        self.functions().next().is_some()
+    }
+    fn with_functions(mut self, f: &dyn std::ops::Fn(Vec<St>) -> Vec<St>) -> Ex {
+        if !self.has_a_function() {
+            return self;
+        }
+        for b in &mut self.bits {
+            if let Bit::Function(i) = b {
+                i.steps = f(std::mem::take(&mut i.steps));
+            }
+        }
+        if let Is::Parts(all) = self.is {
+            self.is = Is::Parts(all.into_iter().map(|(n, p)| (n, p.with_functions(f))).collect());
+        }
+        self
     }
     // WHY: what was more than a variable when someone looked behind it can be just one by now.
     fn look_behind_vars(&mut self) {
@@ -231,19 +265,6 @@ impl Ex {
             i += 1;
         }
         self.bits.retain(|b| !matches!(b, Bit::Text(t) if t.is_empty()));
-    }
-    fn show(&self, names: &[String]) -> String {
-        self.bits.iter().map(|b| match b {
-            Bit::Text(t) => t.clone(),
-            Bit::Var(v, u) => {
-                let n = &names[*v as usize];
-                match u {
-                    Use::Value(_) => n.clone(),
-                    Use::Part(p) => named(*p).replace("{}", n),
-                    _ => format!("{n}.o[{n}.k]"),
-                }
-            }
-        }).collect()
     }
 }
 fn is_name(t: &str) -> bool {
@@ -636,22 +657,47 @@ fn joined(l: Vec<St>) -> Vec<St> {
     }).collect()
 }
 
-#[derive(Default)]
+// WHY: a function inside runs later, and any number of times. So what it does with a variable that isn't its own counts as often.
+const OFTEN: u32 = 2;
 struct Count {
     sets: Vec<u32>,
     uses: Vec<u32>,
+    owners: Vec<Owner>,
+    inside: Owner,
 }
 impl Count {
-    fn new(vars: usize) -> Count {
-        Count { sets: vec![0; vars], uses: vec![0; vars] }
+    fn new(vars: &[Called]) -> Count {
+        Count::inside(vars.iter().map(|v| v.owner).collect(), THE_FUNCTION_ITSELF)
+    }
+    fn inside(owners: Vec<Owner>, inside: Owner) -> Count {
+        Count { sets: vec![0; owners.len()], uses: vec![0; owners.len()], owners, inside }
+    }
+    fn times(&self, v: Var) -> u32 {
+        if self.owners[v as usize] == self.inside { 1 } else { OFTEN }
+    }
+    fn is_set(&mut self, v: Var) {
+        self.sets[v as usize] += self.times(v);
+    }
+    fn ex(&mut self, x: &Ex) {
+        for b in &x.bits {
+            match b {
+                Bit::Var(v, _) => self.uses[*v as usize] += self.times(*v),
+                Bit::Function(i) => {
+                    let around = std::mem::replace(&mut self.inside, i.owner);
+                    self.all(&i.steps);
+                    self.inside = around;
+                }
+                Bit::Text(_) => {}
+            }
+        }
     }
     fn all(&mut self, l: &[St]) {
         for s in l {
-            let mut x = |x: &Ex| x.each_var(&mut |v| self.uses[v as usize] += 1);
+            let mut x = |x: &Ex| self.ex(x);
             match s {
                 St::Set(v, e) => {
                     x(e);
-                    self.sets[*v as usize] += 1;
+                    self.is_set(*v);
                 }
                 St::Do(e) => x(e),
                 St::Put(p, e) => {
@@ -661,7 +707,7 @@ impl Count {
                 St::Call(v, _, args) => {
                     args.iter().for_each(x);
                     if let Some(v) = v {
-                        self.sets[*v as usize] += 1;
+                        self.is_set(*v);
                     }
                 }
                 St::Return(e) => e.iter().for_each(x),
@@ -686,7 +732,7 @@ fn may_swap(a: Does, b: Does) -> bool {
     a == Does::Nothing || b == Does::Nothing || a != Does::Changes && b != Does::Changes
 }
 // WHY: gives each variable something else, also inside of what a pointer or an object is made of.
-fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>) -> Ex {
+fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std::ops::Fn(Vec<St>) -> Vec<St>) -> Ex {
     if let [Bit::Var(v, Use::Value(s))] = x.bits[..] {
         return f(v, Use::Value(s)).map_or_else(|| x.clone(), |w| w.wrapped(s).does(x.does));
     }
@@ -696,7 +742,7 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>) -> Ex {
         }
     }
     let is = match &x.is {
-        Is::Parts(all) => Is::Parts(all.iter().map(|(n, p)| (*n, mapped(p, f))).collect()),
+        Is::Parts(all) => Is::Parts(all.iter().map(|(n, p)| (*n, mapped(p, f, inside))).collect()),
         i => i.clone(),
     };
     let mut e = Ex { bits: vec![], strength: x.strength, does: x.does, is };
@@ -706,6 +752,7 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>) -> Ex {
             Bit::Var(v, u) => f(*v, *u).map(|w| if let Use::Value(s) = u { w.wrapped(*s) } else { w }),
             Bit::Text(t) if std::mem::take(&mut without_copying) => Some(Ex::text(&t[1..], WHOLE)),
             Bit::Text(_) => None,
+            Bit::Function(i) => Some(Ex::bit(Bit::Function(Box::new(Inner { steps: inside(i.steps.clone()), params: i.params.clone(), ..**i })), Does::Nothing)),
         };
         let new = new.unwrap_or_else(|| Ex::bit(b.clone(), Does::Nothing));
         if let (false, Some(Bit::Text(before)), Some(Bit::Text(after))) = (matches!(new.is, Is::Other), e.bits.last_mut(), x.bits.get(i + 1)) {
@@ -738,7 +785,7 @@ fn used(w: &Ex, u: Use) -> Ex {
     }
 }
 fn replaced(x: &Ex, with: &[(Var, Ex)]) -> Ex {
-    mapped(x, &|v, u| with.iter().find(|w| w.0 == v).map(|w| used(&w.1, u)))
+    mapped(x, &|v, u| with.iter().find(|w| w.0 == v).map(|w| used(&w.1, u)), &|l| each_ex(l, &|x| replaced(&x, with)))
 }
 // WHY: a value that is used once moves to where it's used, unless something that it needs could be another by then.
 fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>) -> Vec<Ex> {
@@ -753,6 +800,7 @@ fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>) -> Vec<Ex> {
         let reads_before = before.iter().any(|(b, all_of_a_place)| !all_of_a_place && match b {
             Bit::Text(t) => t.contains(['.', '[']),
             Bit::Var(_, u) => !matches!(u, Use::Value(_)),
+            Bit::Function(_) => false,
         });
         let maybe_not_at_all = before.iter().any(|b| matches!(b.0, Bit::Text(t) if [" && ", " || ", " ? "].iter().any(|s| t.contains(s))));
         let fits = match u {
@@ -786,6 +834,7 @@ fn all_out(waiting: &mut Vec<Waiting>, out: &mut Vec<St>) {
     out.extend(waiting.drain(..).map(|w| St::Set(w.0, w.1)));
 }
 fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
+    let l = each_ex(l, &|x| x.with_functions(&|l| put_together(l, count, stays)));
     let mut out = vec![];
     let mut waiting: Vec<Waiting> = vec![];
     for s in l {
@@ -858,10 +907,17 @@ fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
 pub struct Called {
     pub name: String,
     pub is_param: bool,
+    pub owner: Owner,
+}
+impl Called {
+    pub fn new(name: impl Into<String>) -> Called {
+        Called { name: name.into(), is_param: false, owner: THE_FUNCTION_ITSELF }
+    }
 }
 fn literal_or_other_name(l: &[St], count: &Count, vars: &[Called], out: &mut Vec<(Var, Ex)>) {
     let set_once = |v: Var| count.sets[v as usize] == !vars[v as usize].is_param as u32;
     for s in l {
+        each_ex_of(s, &mut |x| x.functions().for_each(|i| literal_or_other_name(&i.steps, count, vars, out)));
         match s {
             St::Set(v, x) if set_once(*v) && x.does == Does::Nothing => {
                 let is_same = match &x.bits[..] {
@@ -989,6 +1045,7 @@ struct Apart {
 impl Apart {
     fn look_at(&mut self, l: &[St], vars: &[Called]) {
         for s in l {
+            each_ex_of(s, &mut |x| x.functions().for_each(|i| self.look_at(&i.steps, vars)));
             let mut see = |x: &Ex, itself: Option<Var>| {
                 for b in &x.bits {
                     match b {
@@ -1027,6 +1084,7 @@ impl Apart {
         self.into.get(&v)?.iter().find(|p| p.0 == n).map(|p| p.1.clone())
     }
     fn uses_fit(&mut self, x: &Ex) {
+        x.functions().for_each(|i| see_each_ex(&i.steps, &mut |x| self.uses_fit(x)));
         for b in &x.bits {
             let Bit::Var(v, u) = b else { continue };
             let Some(names) = self.names.get(v) else { continue };
@@ -1044,7 +1102,7 @@ impl Apart {
                 Use::Value(_) => return None,
                 u => Ex::in_object(self.part(v, "o").unwrap(), self.part(v, "k").unwrap(), u == Use::BehindToChange),
             })
-        })
+        }, &|l| self.all(l))
     }
     fn all(&self, l: Vec<St>) -> Vec<St> {
         let mut out = vec![];
@@ -1076,6 +1134,7 @@ impl Apart {
 }
 fn each_set(l: &[St], f: &mut dyn FnMut(Var, &Ex)) {
     for s in l {
+        each_ex_of(s, &mut |x| x.functions().for_each(|i| each_set(&i.steps, f)));
         match s {
             St::Set(v, x) => f(*v, x),
             St::If(_, a, b) => { each_set(a, f); each_set(b, f); }
@@ -1085,18 +1144,27 @@ fn each_set(l: &[St], f: &mut dyn FnMut(Var, &Ex)) {
         }
     }
 }
+fn each_ex_of(s: &St, f: &mut dyn FnMut(&Ex)) {
+    match s {
+        St::Set(_, x) | St::Do(x) | St::Return(Some(x)) | St::If(x, ..) | St::Choose(_, x, ..) => f(x),
+        St::Put(p, x) => { f(p); f(x); }
+        St::Call(_, _, args) => args.iter().for_each(&mut *f),
+        St::Loop(..) | St::Block(..) | St::Return(None) | St::Break(_) | St::Continue(_) | St::Never => {}
+    }
+}
 fn see_each_ex(l: &[St], f: &mut dyn FnMut(&Ex)) {
     for s in l {
+        each_ex_of(s, f);
         match s {
-            St::Set(_, x) | St::Do(x) | St::Return(Some(x)) => f(x),
-            St::Put(p, x) => { f(p); f(x); }
-            St::Call(_, _, args) => args.iter().for_each(&mut *f),
-            St::If(x, a, b) => { f(x); see_each_ex(a, f); see_each_ex(b, f); }
+            St::If(_, a, b) => { see_each_ex(a, f); see_each_ex(b, f); }
             St::Loop(_, l) | St::Block(_, l) => see_each_ex(l, f),
-            St::Choose(_, x, l, d) => { f(x); l.iter().for_each(|l| see_each_ex(&l.1, f)); see_each_ex(d, f); }
-            St::Return(None) | St::Break(_) | St::Continue(_) | St::Never => {}
+            St::Choose(_, _, l, d) => { l.iter().for_each(|l| see_each_ex(&l.1, f)); see_each_ex(d, f); }
+            _ => {}
         }
     }
+}
+fn also_inside(l: Vec<St>, f: &dyn std::ops::Fn(Vec<St>) -> Vec<St>) -> Vec<St> {
+    f(each_ex(l, &|x| x.with_functions(&|l| also_inside(l, f))))
 }
 
 // WHY: what is only there to decide whether something would be dropped, or for a value nobody asks for, goes.
@@ -1117,15 +1185,18 @@ impl Needed {
             if !self.does_matter(s) {
                 continue;
             }
-            let mut x = |x: &Ex| x.each_var(&mut |v| *more |= !std::mem::replace(&mut self.0[v as usize], true));
+            each_ex_of(s, &mut |x| for b in &x.bits {
+                match b {
+                    Bit::Var(v, _) => *more |= !std::mem::replace(&mut self.0[*v as usize], true),
+                    Bit::Function(i) => self.mark(&i.steps, more),
+                    Bit::Text(_) => {}
+                }
+            });
             match s {
-                St::Set(_, e) | St::Do(e) | St::Return(Some(e)) => x(e),
-                St::Put(p, e) => { x(p); x(e); }
-                St::Call(_, _, args) => args.iter().for_each(x),
-                St::If(e, a, b) => { x(e); self.mark(a, more); self.mark(b, more); }
-                St::Choose(_, e, l, d) => { x(e); l.iter().for_each(|l| self.mark(&l.1, more)); self.mark(d, more); }
+                St::If(_, a, b) => { self.mark(a, more); self.mark(b, more); }
+                St::Choose(_, _, l, d) => { l.iter().for_each(|l| self.mark(&l.1, more)); self.mark(d, more); }
                 St::Loop(_, l) | St::Block(_, l) => self.mark(l, more),
-                St::Return(None) | St::Break(_) | St::Continue(_) | St::Never => {}
+                _ => {}
             }
         }
     }
@@ -1146,7 +1217,7 @@ fn only_needed(l: Vec<St>, vars: usize) -> Vec<St> {
     while std::mem::replace(&mut more, false) {
         n.mark(&l, &mut more);
     }
-    n.only(l)
+    also_inside(l, &|l| n.only(l))
 }
 
 pub struct Function {
@@ -1155,9 +1226,19 @@ pub struct Function {
     pub steps: Vec<St>,
     pub does: Does,
     pub labels: Label,
+    pub is_only_made_once: bool,
 }
+pub const FUNCTION: &str = "function ";
+pub const ASYNC_FUNCTION: &str = "async function ";
 impl Function {
+
+    pub fn makes(&self, f: &mut dyn FnMut(&str)) {
+        self.each_call(&mut |n| if let Some(n) = n.strip_prefix(ASYNC_FUNCTION).or(n.strip_prefix(FUNCTION)) { f(n.rsplit(' ').next().unwrap()) });
+    }
     pub fn calls(&self, f: &mut dyn FnMut(&str)) {
+        self.each_call(&mut |n| f(n.rsplit(' ').next().unwrap()));
+    }
+    fn each_call(&self, f: &mut dyn FnMut(&str)) {
         fn all(l: &[St], f: &mut dyn FnMut(&str)) {
             for s in l {
                 match s {
@@ -1179,15 +1260,23 @@ impl Function {
     pub fn settle(&mut self, others: &Map<String, Function>) {
         let l = std::mem::take(&mut self.steps);
         let l = self.with_small_ones(l, others);
-        let mut l = shorter(l, &[]);
+        let short = |l: Vec<St>| also_inside(l, &|l| {
+            let mut l = shorter(l, &[]);
+            if let Some(St::Return(None)) = l.last() {
+                l.pop();
+            }
+            l
+        });
+        let mut l = short(l);
         let mut stays: Vec<bool> = self.vars.iter().map(|v| v.is_param).collect();
         for _ in 0..12 {
             let before = l.iter().map(size).sum::<usize>();
-            l = only_needed(joined(each_ex(l, &known)), self.vars.len());
+            l = only_needed(also_inside(l, &|l| joined(each_ex(l, &known))), self.vars.len());
+            stays.iter_mut().zip(&self.vars).for_each(|(s, v)| *s = v.is_param);
             let (new, is_apart) = self.taken_apart(l);
             l = new;
             stays.resize(self.vars.len(), false);
-            let mut count = Count::new(self.vars.len());
+            let mut count = Count::new(&self.vars);
             count.all(&l);
             let mut same = vec![];
             literal_or_other_name(&l, &count, &self.vars, &mut same);
@@ -1201,13 +1290,10 @@ impl Function {
                     let mine: Vec<(Var, Ex)> = same.iter().filter(|s| { let mut n = false; x.each_var(&mut |v| n |= v == s.0); n }).cloned().collect();
                     replaced(&x, &mine)
                 });
-                count = Count::new(self.vars.len());
+                count = Count::new(&self.vars);
                 count.all(&l);
             }
-            l = shorter(each_ex(put_together(l, &count, &stays), &known), &[]);
-            if let Some(St::Return(None)) = l.last() {
-                l.pop();
-            }
+            l = short(also_inside(put_together(l, &count, &stays), &|l| each_ex(l, &known)));
             if before == l.iter().map(size).sum::<usize>() && same.is_empty() && !is_apart {
                 break;
             }
@@ -1245,7 +1331,7 @@ impl Function {
                 }
                 let name = if self.vars[v as usize].name == "t" && !is_pointer { n.str().trim_start_matches('_').to_string() } else { format!("{}_{}", self.vars[v as usize].name, n.str().trim_start_matches('_')) };
                 let name = if name.starts_with(|c: char| c.is_ascii_digit()) { format!("t{name}") } else { name };
-                self.vars.push(Called { name, is_param: false });
+                self.vars.push(Called { owner: self.vars[v as usize].owner, ..Called::new(name) });
                 (*n, Ex::var(self.vars.len() as Var - 1))
             }).collect();
             a.into.insert(v, into);
@@ -1256,6 +1342,38 @@ impl Function {
         let mut out = vec![];
         for s in l {
             match s {
+                St::Call(v, n, mut args) if n.starts_with(FUNCTION) || n.starts_with(ASYNC_FUNCTION) => {
+                    let is_async = n.starts_with(ASYNC_FUNCTION);
+                    let name = n.rsplit(' ').next().unwrap();
+                    let own = args.len();
+                    let written_here = others.get(name).filter(|f| is_async || f.is_only_made_once || f.is_small());
+                    let first = self.vars.len() as Var;
+                    let owner = first;
+                    let Some(f) = written_here else {
+                        let params: Vec<Var> = (first..first + n.split(' ').rev().nth(1).unwrap().parse::<Var>().unwrap()).collect();
+                        self.vars.extend(params.iter().map(|_| Called { is_param: true, owner, ..Called::new("a") }));
+                        args.extend(params.iter().map(|v| Ex::var(*v)));
+                        let steps = vec![St::Return(Some(Ex::call(name, args, Does::Changes)))];
+                        out.push(St::Set(v.unwrap(), Ex::bit(Bit::Function(Box::new(Inner { owner, params, steps, is_async })), Does::Nothing).mine()));
+                        continue;
+                    };
+                    let itself = |o: Owner| if o == THE_FUNCTION_ITSELF { owner } else { o + first };
+                    self.vars.extend(f.vars.iter().enumerate().map(|(i, v)| if i < own { Called::new(v.name.clone()) } else { Called { owner: itself(v.owner), is_param: v.is_param, name: v.name.clone() } }));
+                    let mut steps = f.steps.clone();
+                    while let Some(St::Set(v, x)) = steps.first() {
+                        let is_itself = matches!(&x.is, Is::Parts(p) if p.len() == 1 && p[0].1.is_var() == Some(*v)) && (*v as usize) < own;
+                        if !is_itself {
+                            break;
+                        }
+                        args[*v as usize] = Ex::cell(args[*v as usize].clone());
+                        steps.remove(0);
+                    }
+                    out.extend(args.into_iter().enumerate().map(|(i, a)| St::Set(first + i as Var, a)));
+                    let to: Vec<Var> = (0..f.vars.len() as Var).map(|v| v + first).collect();
+                    let params = (own..f.params).map(|i| i as Var + first).collect();
+                    let inner = Inner { owner, params, steps: renumbered(steps, &to), is_async };
+                    out.push(St::Set(v.unwrap(), Ex::bit(Bit::Function(Box::new(inner)), Does::Nothing).mine()));
+                }
                 St::Call(v, n, args) => {
                     let Some(f) = others.get(&n) else {
                         let x = Ex::call(&n, args, Does::Changes).mine();
@@ -1268,7 +1386,10 @@ impl Function {
                         continue;
                     }
                     let first = self.vars.len() as Var;
-                    self.vars.extend(f.vars.iter().map(|v| Called { name: v.name.clone(), is_param: false }));
+                    self.vars.extend(f.vars.iter().map(|v| match v.owner {
+                        THE_FUNCTION_ITSELF => Called::new(v.name.clone()),
+                        o => Called { owner: o + first, is_param: v.is_param, name: v.name.clone() },
+                    }));
                     let mut steps = f.steps.clone();
                     let mut is_cell = vec![false; args.len()];
                     while let Some(St::Set(v, x)) = steps.first() {
@@ -1282,7 +1403,8 @@ impl Function {
                     out.extend(args.into_iter().zip(is_cell).enumerate().map(|(i, (a, cell))| St::Set(first + i as Var, if cell { Ex::cell(a) } else { a })));
                     let label = self.labels;
                     self.labels += 1;
-                    let l = each_ex(steps, &|x| x.with_vars_from(first));
+                    let to: Vec<Var> = (0..f.vars.len() as Var).map(|v| v + first).collect();
+                    let l = each_ex(steps, &|mut x| { x.renumber(&to); x });
                     let l = Moved { first, result: v, label, labels: vec![], next: &mut self.labels }.all(l);
                     out.push(St::Block(label, l));
                 }
@@ -1296,7 +1418,7 @@ impl Function {
         out
     }
     pub fn show(&self, name: &str, taken: &dyn std::ops::Fn(&str) -> bool) -> String {
-        let mut count = Count::new(self.vars.len());
+        let mut count = Count::new(&self.vars);
         count.all(&self.steps);
         let mut used: Set<String> = Set::default();
         let mut names = vec![];
@@ -1313,12 +1435,10 @@ impl Function {
             }
             names.push(n);
         }
-        let mut p = Print { out: String::new(), names, count, declared: self.vars.iter().map(|v| v.is_param).collect(), around: vec![], deep: 1 };
+        let mut p = Print { out: String::new(), names, count, declared: self.vars.iter().map(|v| v.is_param).collect(), around: vec![], deep: 1, inside: THE_FUNCTION_ITSELF };
         let mut first = vec![];
         p.list(&self.steps, &mut first);
-        first.sort_unstable();
-        let first: Vec<&str> = first.iter().map(|v| p.names[*v as usize].as_str()).collect();
-        let first = if first.is_empty() { String::new() } else { format!("  let {};\n", first.join(", ")) };
+        let first = p.told_first(first).map_or(String::new(), |f| format!("  {f}"));
         format!("function {name}({}) {{\n{first}{}}}\n", p.names[..self.params].join(", "), p.out)
     }
 }
@@ -1337,27 +1457,23 @@ fn set_renumbered(s: St, to: &[Var]) -> St {
         s => s,
     }
 }
+impl Inner {
+    fn renumbered(&self, to: &[Var]) -> Inner {
+        Inner { owner: to[self.owner as usize], params: self.params.iter().map(|v| to[*v as usize]).collect(), steps: renumbered(self.steps.clone(), to), is_async: self.is_async }
+    }
+}
 impl Ex {
     fn renumber(&mut self, to: &[Var]) {
         for b in &mut self.bits {
-            if let Bit::Var(v, _) = b {
-                *v = to[*v as usize];
+            match b {
+                Bit::Var(v, _) => *v = to[*v as usize],
+                Bit::Function(i) => **i = i.renumbered(to),
+                Bit::Text(_) => {}
             }
         }
         if let Is::Parts(all) = &mut self.is {
             all.iter_mut().for_each(|p| p.1.renumber(to));
         }
-    }
-    fn with_vars_from(mut self, first: Var) -> Ex {
-        for b in &mut self.bits {
-            if let Bit::Var(v, _) = b {
-                *v += first;
-            }
-        }
-        if let Is::Parts(all) = self.is {
-            self.is = Is::Parts(all.into_iter().map(|p| (p.0, p.1.with_vars_from(first))).collect());
-        }
-        self
     }
 }
 struct Moved<'a> {
@@ -1418,7 +1534,9 @@ fn does(l: &[St]) -> Does {
     most
 }
 fn size(s: &St) -> usize {
-    1 + match s {
+    let mut inside = 0;
+    each_ex_of(s, &mut |x| x.functions().for_each(|i| inside += i.steps.iter().map(size).sum::<usize>()));
+    1 + inside + match s {
         St::If(_, a, b) => a.iter().chain(b).map(size).sum::<usize>(),
         St::Loop(_, l) | St::Block(_, l) => l.iter().map(size).sum(),
         St::Choose(_, _, l, d) => l.iter().flat_map(|x| &x.1).chain(d).map(size).sum(),
@@ -1441,8 +1559,48 @@ struct Print {
     declared: Vec<bool>,
     around: Vec<Around>,
     deep: usize,
+    inside: Owner,
 }
 impl Print {
+    fn ex(&mut self, x: &Ex) -> String {
+        let mut out = String::new();
+        for b in &x.bits {
+            match b {
+                Bit::Text(t) => out.push_str(t),
+                Bit::Var(v, u) => {
+                    let n = &self.names[*v as usize];
+                    out.push_str(&match u {
+                        Use::Value(_) => n.clone(),
+                        Use::Part(p) => named(*p).replace("{}", n),
+                        _ => format!("{n}.o[{n}.k]"),
+                    });
+                }
+                Bit::Function(i) => out.push_str(&self.function(i)),
+            }
+        }
+        out
+    }
+    fn function(&mut self, i: &Inner) -> String {
+        let how = if i.is_async { "async " } else { "" };
+        let params = i.params.iter().map(|v| self.names[*v as usize].clone()).collect::<Vec<_>>().join(", ");
+        if let [St::Return(Some(x)) | St::Do(x)] = &i.steps[..] {
+            let x = self.ex(x);
+            return if x.starts_with('{') { format!("{how}({params}) => ({x})") } else { format!("{how}({params}) => {x}") };
+        }
+        let around = (std::mem::take(&mut self.out), std::mem::take(&mut self.around), std::mem::replace(&mut self.inside, i.owner));
+        let mut first = vec![];
+        self.inside(&i.steps, &mut first);
+        let first = self.told_first(first);
+        let inner = std::mem::take(&mut self.out);
+        (self.out, self.around, self.inside) = around;
+        if inner.is_empty() { return format!("{how}({params}) => {{}}") }
+        format!("{how}({params}) => {{\n{}{inner}{}}}", first.map_or(String::new(), |f| format!("{}{f}", "  ".repeat(self.deep + 1))), "  ".repeat(self.deep))
+    }
+    fn told_first(&self, mut vars: Vec<Var>) -> Option<String> {
+        vars.sort_unstable();
+        let all: Vec<&str> = vars.iter().map(|v| self.names[*v as usize].as_str()).collect();
+        if all.is_empty() { None } else { Some(format!("let {};\n", all.join(", "))) }
+    }
     fn label(&self, n: Label) -> String {
         const NAMES: [&str; 6] = ["out", "done", "end", "again", "next", "rest"];
         let i = self.around.iter().position(|a| a.label == n).expect("it's inside of what it leaves");
@@ -1465,7 +1623,7 @@ impl Print {
                     let at = *v as usize;
                     let mut how = "";
                     if !self.declared[at] {
-                        let mut here = Count::new(self.names.len());
+                        let mut here = Count::inside(self.count.owners.clone(), self.inside);
                         here.all(&l[i..]);
                         let itself = { let mut n = 0; x.each_var(&mut |w| n += (w == *v) as u32); n > 0 };
                         if !itself && here.uses[at] == self.count.uses[at] && here.sets[at] == self.count.sets[at] {
@@ -1475,27 +1633,28 @@ impl Print {
                         }
                         self.declared[at] = true;
                     }
-                    let line = format!("{how}{} = {};", self.names[at], x.show(&self.names));
+                    let x = self.ex(x);
+                    let line = format!("{how}{} = {x};", self.names[at]);
                     self.line(&line);
                 }
                 St::Put(p, x) => {
-                    let (p, x) = (p.show(&self.names), x.show(&self.names));
+                    let (p, x) = (self.ex(p), self.ex(x));
                     let line = match p.strip_prefix("at(").and_then(|p| p.strip_suffix(')')) { Some(p) => format!("put({p}, {x});"), None => format!("{p} = {x};") };
                     self.line(&line);
                 }
                 St::Do(x) => {
-                    let line = x.show(&self.names) + ";";
+                    let line = self.ex(x) + ";";
                     // WHY: at the start of a line this would be a block.
                     let line = if line.starts_with('{') { format!("({});", line.trim_end_matches(';')) } else { line };
                     self.line(&line);
                 }
                 St::Return(None) => self.line("return;"),
                 St::Return(Some(x)) => {
-                    let line = format!("return {};", x.show(&self.names));
+                    let line = format!("return {};", self.ex(x));
                     self.line(&line);
                 }
                 St::If(x, a, b) => {
-                    let x = x.show(&self.names);
+                    let x = self.ex(x);
                     if let ([one], []) = (&a[..], &b[..]) {
                         if matches!(one, St::Return(_) | St::Break(_) | St::Continue(_) | St::Do(_)) {
                             let at = self.out.len();
@@ -1511,10 +1670,22 @@ impl Print {
                 }
                 St::Loop(n, l) => {
                     let (start, l) = match &l[..] {
-                        [St::If(x, a, b), rest @ ..] if b.is_empty() && matches!(a[..], [St::Break(m)] if m == *n) => (format!("while ({}) {{", not(x.clone()).show(&self.names)), rest),
+                        [St::If(x, a, b), rest @ ..] if b.is_empty() && matches!(a[..], [St::Break(m)] if m == *n) => (format!("while ({}) {{", self.ex(&not(x.clone()))), rest),
                         l => ("for (;;) {".to_string(), l),
                     };
-                    self.with_label(*n, &start, true, false, |me| me.inside(l, first));
+                    // WHY: a function made in there keeps the variable of its own time around.
+                    let mut in_loop = vec![];
+                    self.with_label(*n, &start, true, false, |me| {
+                        let at = me.out.len();
+                        me.inside(l, &mut in_loop);
+                        let mut here = Count::inside(me.count.owners.clone(), me.inside);
+                        here.all(l);
+                        let (own, others): (Vec<Var>, Vec<Var>) = in_loop.iter().partition(|v| here.uses[**v as usize] == me.count.uses[**v as usize] && here.sets[**v as usize] == me.count.sets[**v as usize]);
+                        if let Some(line) = me.told_first(own) {
+                            me.out.insert_str(at, &format!("{}{line}", "  ".repeat(me.deep + 1)));
+                        }
+                        first.extend(others);
+                    });
                     self.line("}");
                 }
                 St::Block(n, l) => {
@@ -1533,7 +1704,7 @@ impl Print {
                             continue;
                         }
                     }
-                    let start = format!("switch ({}) {{", x.show(&self.names));
+                    let start = format!("switch ({}) {{", self.ex(x));
                     self.with_label(*n, &start, false, true, |me| {
                         for (k, l) in l {
                             let k: Vec<String> = k.iter().map(|k| format!("case {k}:")).collect();
@@ -1576,7 +1747,7 @@ impl Print {
         match b {
             [] => self.line("}"),
             [St::If(x, a, b)] => {
-                let line = format!("}} else if ({}) {{", x.show(&self.names));
+                let line = format!("}} else if ({}) {{", self.ex(x));
                 self.line(&line);
                 self.inside(a, first);
                 self.otherwise(b, first);

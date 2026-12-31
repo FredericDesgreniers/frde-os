@@ -376,7 +376,7 @@ impl Writer<'_> {
         put(t, self.args)
     }
     fn var(&mut self, name: &str) -> Var {
-        self.vars.push(Called { name: name.into(), is_param: false });
+        self.vars.push(Called::new(name));
         self.vars.len() as Var - 1
     }
     fn set(&mut self, name: &str, x: Ex) -> Ex {
@@ -465,6 +465,8 @@ impl Writer<'_> {
                 Pl::In(o, Key::Name(part_name(of, v, i as usize)))
             }
             Looks::PartOrNull { .. } => p,
+            // WHY: a variant that can't be is still taken apart, in steps that never run.
+            Looks::Empty => Pl::Empty,
             s => unreachable!("part {i} of {of}: {s:?}"),
         }
     }
@@ -925,6 +927,23 @@ impl Writer<'_> {
             if let (Some("boxed"), [(t, _)]) = (shared_instead(f), &args[..]) {
                 let v = args[0].1.clone();
                 return if is_empty(*t) { plain("nil") } else { Ex::pointer(Ex::cell(v), plain("0"), None) };
+            }
+            if let (Some(how @ ("function" | "async function")), [(t, x)]) = (shared_instead(f), &args[..]) {
+                let Kind::Closure(c, a) = **t else { return self.refuse("only a closure can be a function of JavaScript") };
+                let me = match *closure(c).kind.get().unwrap() {
+                    FnTrait::FnOnce if is_empty(*t) => vec![],
+                    FnTrait::FnOnce => vec![x.clone()],
+                    _ if is_empty(*t) => vec![plain("nil")],
+                    _ => vec![Ex::pointer(Ex::cell(x.clone()), plain("0"), None)],
+                };
+                let name = self.p.name(Inst::Closure(c, a));
+                let v = self.var("f");
+                let given = sig_of(Inst::Closure(c, a)).0.iter().skip(1).filter(|t| !is_empty(**t)).count();
+                self.out.push(St::Call(Some(v), format!("{how} {given} {name}"), me));
+                return Ex::var(v);
+            }
+            if let (Some("await"), [(_, x)]) = (shared_instead(f), &args[..]) {
+                return self.result(Ex::of("await {}", PREFIX, vec![(x.clone(), PREFIX)]).does(Does::Changes), ret);
             }
             if let Some(name) = shared_instead(f) {
                 let args = args.into_iter().filter(|a| !is_empty(a.0)).map(|a| a.1).collect();
@@ -1414,7 +1433,7 @@ impl Writer<'_> {
                 if has_to_be_copied(e) {
                     let c = self.p.copier(e);
                     let x = self.set("each", x);
-                    Ex::of(&format!("Array.from({{ length: {n} }}, () => {c}({{}}))"), WHOLE, vec![(x, 1)]).does(Does::Reads)
+                    Ex::of(&format!("Array.from({{ length: {n} }}, () => ({c}({{}})))"), WHOLE, vec![(x, 1)]).does(Does::Reads)
                 } else {
                     Ex::of(&format!("new Array({n}).fill({{}})"), WHOLE, vec![(x, 1)])
                 }
@@ -1527,7 +1546,7 @@ impl Writer<'_> {
         order.iter().enumerate().for_each(|(i, v)| to[*v] = i as Var);
         let mut vars: Vec<Option<Called>> = self.vars.into_iter().map(Some).collect();
         let vars = order.iter().enumerate().map(|(i, v)| Called { is_param: i < given.len(), ..vars[*v].take().unwrap() }).collect();
-        Function { params: given.len(), vars, steps: renumbered(in_order(flow), &to), does: Does::Changes, labels: 1 << 31 }
+        Function { params: given.len(), vars, steps: renumbered(in_order(flow), &to), does: Does::Changes, labels: 1 << 31, is_only_made_once: false }
     }
 }
 fn core_with_variants(mut t: Ty) -> Ty {
@@ -1603,10 +1622,10 @@ impl Program {
             w.named_as_in(&body);
             return Some(w.body(&body, params.len()));
         }
-        w.vars.push(Called { name: "r".into(), is_param: false });
+        w.vars.push(Called::new("r"));
         w.tys.push(ret);
         for t in &params {
-            w.vars.push(Called { name: "v".into(), is_param: false });
+            w.vars.push(Called::new("v"));
             w.tys.push(*t);
         }
         w.is_cell = vec![false; w.tys.len()];
@@ -1650,7 +1669,7 @@ impl Writer<'_> {
         for v in &body.vars {
             let t = self.ty(v.ty);
             self.tys.push(t);
-            self.vars.push(Called { name: v.name.map_or("t".into(), |n| word(n.str())), is_param: false });
+            self.vars.push(Called::new(v.name.map_or("t".into(), |n| word(n.str()))));
         }
         self.is_cell = vec![false; self.tys.len()];
         self.is_set_twice = self.is_cell.clone();
@@ -1792,6 +1811,9 @@ pub fn make(main: u32) -> Made {
         order.push(n.clone());
         waiting.insert(n, f);
     }
+    let mut made: Map<String, u32> = Map::default();
+    waiting.values().for_each(|f| f.makes(&mut |n| *made.entry(n.to_string()).or_insert(0) += 1));
+    made.iter().filter(|m| *m.1 == 1).for_each(|(n, _)| if let Some(f) = waiting.get_mut(n) { f.is_only_made_once = true });
     let mut done: Map<String, Function> = Map::default();
     // WHY: what a function calls is made short first, so that it can be put into the function if it's small.
     let mut todo: Vec<(String, bool)> = vec![(start.clone(), false)];
