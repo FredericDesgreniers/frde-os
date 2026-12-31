@@ -4,7 +4,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 
 #[path = "../../run/tests/cost/mod.frde"]
 mod cost;
-use cost::used;
+use cost::most_megabytes;
 
 #[derive(Default)]
 struct SaysWhatItIsToldTo {
@@ -135,7 +135,7 @@ fn what_takes_too_much_memory_to_read_is_never_read(lies: &TakenOver) {
         let as_text_it_is_small_enough = format!(r#"{{"ok":{{"vars":{{}},"answer":[{}0]}}}}"#, part.repeat((32 << 20) / part.len()));
         for in_the_background in [false, true] {
             lies.says(&as_text_it_is_small_enough);
-            let used = used(|| assert!(if in_the_background { lies.is_broken_in_the_background() } else { broken(lies.run()) }, "{part}"));
+            let used = most_megabytes(|| assert!(if in_the_background { lies.is_broken_in_the_background() } else { broken(lies.run()) }, "{part}"));
             assert!(used < 80, "{used} MB for {part}");
         }
     }

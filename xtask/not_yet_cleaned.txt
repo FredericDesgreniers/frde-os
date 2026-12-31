@@ -1,10 +1,4 @@
 crates/kernel/
-crates/run/src/compile.frde
-crates/run/src/compile/
-crates/run/src/lib_calls.frde
-crates/run/src/names.frde
-crates/run/src/parse.frde
-crates/run/tests/
 crates/sim/
 crates/web/
 frde-lang/layers/code/

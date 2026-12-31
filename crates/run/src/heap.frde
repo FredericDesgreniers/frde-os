@@ -109,8 +109,8 @@ impl S {
     }
     fn head(&self) -> &Head {
         // SAFETY: one that the machine counts is freed with it, or once `Machine::clean` doesn't find it: that looks at the stack, the globals, what went wrong,
-        // all cells that these lead to, and `still_needed_by_what_is_built_in`, where whatever is built in puts what it holds before it calls the app's code.
-        // Those of the code are freed with the code, which the machine shares, and simple letters never.
+        // the scope of the next function, the cells from before the input, all cells that these lead to, and `still_needed_by_what_is_built_in`, where
+        // whatever is built in puts what it holds before it calls the app's code. Those of the code are freed with the code, which the machine shares, and simple letters never.
         unsafe { &*self.0 }
     }
     pub fn mark(self) {

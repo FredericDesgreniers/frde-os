@@ -43,7 +43,7 @@ pub use serve::InsideASpace;
 use fos_json::{json, Map, Value as Json};
 use fos_ui::{At, Node};
 use heap::{Value, S};
-pub use lib_calls::built_in;
+pub use lib_calls::all_that_is_built_in_by_kind_and_name;
 use load::Code;
 use run::{Error, Machine, Res};
 use save::Saves;
@@ -134,7 +134,7 @@ impl Program {
         let code_len = code.len();
         let (code, tree) = read_with_its_memory(code, host)?;
         let code = Rc::new(code);
-        let steps_to_start = STEPS_TO_START_FOR_EACH_PART * code.source.parts as u64;
+        let steps_to_start = STEPS_TO_START_FOR_EACH_PART * code.source.functions_of_the_top_level as u64;
         let room = tree + code.size() + code_len;
         let mut p = Program {
             code, most_memory_it_takes: room, constants_that_the_code_makes_again: Map::new(), time_and_chance_at_the_top: born, steps_to_start,
@@ -213,7 +213,7 @@ impl Program {
 
     pub fn run(&self, vars: &Json, input: &Input, host: &dyn Host) -> Result<Did, Fault> {
         let birth = HostWhenItWasBorn { host, born: self.time_and_chance_at_the_top };
-        let (mut m, initial) = self.wake(vars, host, &birth)?;
+        let (mut m, initial_whose_texts_may_be_freed_by_now) = self.wake(vars, host, &birth)?;
         let (place, f, args) = match input {
             Input::Tick => ("tick()", m.global("tick"), vec![]),
             Input::Key(k) => ("key()", m.global("key"), vec![json!(k)]),
@@ -235,7 +235,7 @@ impl Program {
                 if is_a_command_as_plain_data {
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::InputDoesntFit("too much was typed for this button".into()))?;
-                    let command = m.value_of(&filled).and_then(|v| m.leaving(&v, MOST_TO_GIVE_AWAY, None));
+                    let command = m.value_of(&filled).and_then(|v| m.data_for_others(&v, MOST_TO_GIVE_AWAY, None));
                     let commands = vec![command.map_err(|e| Fault::InputDoesntFit(explain(&mut m, e).into()))?];
                     return Ok(Did { changed_vars: None, commands, memory_of_commands: m.allocated_so_far(), answer: None, ms_between_ticks: self.ms_between_ticks_in(&mut m), printed: String::new() });
                 }
@@ -255,7 +255,7 @@ impl Program {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args: Vec<Value>| m.call(&f, &args, None));
             let returned = done.map_err(|e| broke(&mut m, e))?;
             if (who_asked_may_be_wrong || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
-                match m.leaving(&returned, MOST_TO_GIVE_AWAY, None) {
+                match m.data_for_others(&returned, MOST_TO_GIVE_AWAY, None) {
                     Ok(v) => answer = Some(v),
                     Err(e) if who_asked_may_be_wrong => return Err(broke(&mut m, e)),
                     Err(_nobody_asked) => {}
@@ -266,7 +266,7 @@ impl Program {
         let mut new = None;
         if m.changed() {
             m.refill(STEPS_UNTIL_ASKED_WHETHER_TO_GO_ON);
-            let now = m.save(&initial, Saves::AllButThis(&self.constants_that_the_code_makes_again)).map_err(|e| broke(&mut m, e))?;
+            let now = m.save(&initial_whose_texts_may_be_freed_by_now, Saves::AllButThis(&self.constants_that_the_code_makes_again)).map_err(|e| broke(&mut m, e))?;
             new = Some(now);
         }
         m.refill(STEPS_UNTIL_ASKED_WHETHER_TO_GO_ON);
@@ -287,7 +287,7 @@ fn read_with_its_memory(code: &str, host: &dyn Host) -> Result<(Code, usize), Fa
     let mut names = parse::Names::default();
     let files = files::lines_where_files_start(code);
     let tree = files::tree(code, &mut names, host, |line| files::line_in_its_file(&files, line))?;
-    let room = names.size * MOST_MEMORY_FOR_A_WORD_ONCE_IT_IS_READ;
+    let room = names.words_and_signs * MOST_MEMORY_FOR_A_WORD_ONCE_IT_IS_READ;
     Ok((Code::new(compile::Source::new(tree, names), files), room))
 }
 
@@ -340,7 +340,7 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
 fn show(m: &mut Machine, actions: &mut Vec<Value>, every_mistake_counts: bool) -> Result<Node, Fault> {
     m.c.only_view_runs = 1;
     let shown = match m.global("view") {
-        Some(f) => m.call(&f, &[], None).and_then(|v| m.leaving(&v, MOST_ON_THE_SCREEN, Some(actions))).and_then(|v| {
+        Some(f) => m.call(&f, &[], None).and_then(|v| m.data_for_others(&v, MOST_ON_THE_SCREEN, Some(actions))).and_then(|v| {
             let steps_to_look_whether_it_is_right = fos_app::size_to_keep(&v) / 2 * 3;
             m.work(steps_to_look_whether_it_is_right)?;
             Ok(v)

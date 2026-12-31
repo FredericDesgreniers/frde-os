@@ -70,9 +70,9 @@ impl Code {
         }
         frde_fast::settle(&mut f, &NothingAroundAnApp);
         let (memory, stack) = place(f, n as Gid);
-        self.source.needs[n][quick as usize].set(stack as i64);
+        self.source.needs_of_the_processors_stack[n].one(quick).set(stack as i64);
         let at = memory.at;
-        self.source.entries[n].set(at);
+        self.source.entry_of_each[n].set(at);
         self.all_versions_that_may_still_run.borrow_mut().push(memory);
         at
     }
@@ -80,7 +80,7 @@ impl Code {
         self.all_versions_that_may_still_run.borrow().iter().map(|m| m.size).sum()
     }
     pub fn enter(&self, n: u32, m: &mut Machine, at: *mut Value, count: usize) -> i64 {
-        self.enter_at(self.source.entries[n as usize].get(), core::ptr::from_mut(m).cast(), at, count as i64 | (n as i64) << 32)
+        self.enter_at(self.source.entry_of_each[n as usize].get(), core::ptr::from_mut(m).cast(), at, count as i64 | (n as i64) << 32)
     }
     pub fn enter_at(&self, entry: usize, m: *mut Machine<'static>, at: *mut Value, count: i64) -> i64 {
         // SAFETY: that's what `compile` makes there: a function that takes these three.

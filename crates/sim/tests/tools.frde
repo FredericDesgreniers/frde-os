@@ -1,7 +1,7 @@
 //! How an agent works on things larger than what it can see at once.
 #[path = "../../run/tests/cost/mod.frde"]
 mod cost;
-use cost::{used, worked};
+use cost::{most_megabytes, worked};
 use fos_harness::*;
 use fos_sim::disk::SimDisk;
 use fos_json::{json, Value};
@@ -53,11 +53,11 @@ impl Desk {
     fn timed<T>(&mut self, what: impl FnOnce(&mut Runtime<SimDisk>) -> T) -> T {
         let start = worked();
         let mut out = None;
-        let most = used(|| out = Some(what(&mut self.rt)));
+        let most = most_megabytes(|| out = Some(what(&mut self.rt)));
         let (took, counted) = (worked() - start, self.rt.steps_of_code_in_the_last_call());
         assert!(counted < MAX_WORK + MOST_WORK_OF_THE_LAST_COMMAND, "{counted} steps in one call");
-        assert!(took < self.free + counted * cost::STEP, "{took} for {counted} steps");
-        self.cost = (self.cost.0.max(took / (cost::SECOND / 1000)), self.cost.1.max(most));
+        assert!(took < self.free + counted * cost::MOST_WORK_FOR_A_STEP, "{took} for {counted} steps");
+        self.cost = (self.cost.0.max(took / (cost::WORK_IN_A_SECOND_OF_A_SLOW_COMPUTER / 1000)), self.cost.1.max(most));
         self.counted = self.counted.max(counted);
         out.unwrap()
     }
@@ -1429,7 +1429,7 @@ fn no_step_takes_forever() {
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
-    const { assert!((MAX_WORK + MOST_WORK_OF_THE_LAST_COMMAND) * cost::STEP < 15 * cost::SECOND) };
+    const { assert!((MAX_WORK + MOST_WORK_OF_THE_LAST_COMMAND) * cost::MOST_WORK_FOR_A_STEP < 15 * cost::WORK_IN_A_SECOND_OF_A_SLOW_COMPUTER) };
     for (what, commands) in steps.into_iter().chain(more) {
         let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(LARGE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));
@@ -1460,7 +1460,7 @@ fn an_error_is_short() {
     assert!(said.contains("unknown variant") && said.len() < 3000, "{} bytes", said.len());
     let gives = "const k = 'x'.repeat(190000); function key() { for (let i = 0; i < 20; i++) os({do: k}) } function view() { return ['x'] }";
     let trial = |n: usize| fos_json::from_value(json!({"do": "app.try", "code": gives, "inputs": vec![json!({"key": "a"}); n]})).unwrap();
-    let most = used(|| {
+    let most = most_megabytes(|| {
         let Outcome::Rejected(why) = d.rt.submit(2000, Actor::User, trial(60)).unwrap() else { panic!("it told all of it") };
         assert!(why.contains("give fewer inputs") && why.len() < 400_000, "{} bytes", why.len());
     });
@@ -1909,7 +1909,7 @@ fn large_apps_leave_room() {
             }
         };
         // All of them hear of it.
-        let most = used(|| {
+        let most = most_megabytes(|| {
             rt.submit(2000, Actor::User, Command::FileWrite { path: "x".into(), content: "x".into() }).unwrap();
             rt.pump(2000).unwrap();
         });

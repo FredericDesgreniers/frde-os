@@ -1,24 +1,21 @@
-//! What code costs, for the tests that play the enemy. Also used by those in `sim` and `json`.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::arch::x86_syscall;
 use std::cell::Cell;
 use std::rt::COPIED;
 
-/// Counts what each thread has in use, to see that no code can take all of it.
-struct Counted;
+struct CountedForEachThread;
 thread_local! {
-    static USED: Cell<isize> = const { Cell::new(0) };
-    static MOST: Cell<isize> = const { Cell::new(0) };
+    static IN_USE_NOW: Cell<isize> = const { Cell::new(0) };
+    static MOST_IN_USE: Cell<isize> = const { Cell::new(0) };
 }
 fn count(bytes: isize) {
-    // At the end of a thread there is nothing left to count with.
-    let _ = USED.try_with(|used| {
-        used.set(used.get() + bytes);
-        let _ = MOST.try_with(|most| most.set(most.get().max(used.get())));
+    let _ended_if_there_is_nothing_to_count_with = IN_USE_NOW.try_with(|now| {
+        now.set(now.get() + bytes);
+        MOST_IN_USE.try_with(|most| most.set(most.get().max(now.get())))
     });
 }
 // SAFETY: everything is passed on to the system's as it is.
-unsafe impl GlobalAlloc for Counted {
+unsafe impl GlobalAlloc for CountedForEachThread {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         count(l.size() as isize);
         unsafe { System.alloc(l) }
@@ -29,19 +26,14 @@ unsafe impl GlobalAlloc for Counted {
     }
 }
 #[global_allocator]
-static MEMORY: Counted = Counted;
+static MEMORY: CountedForEachThread = CountedForEachThread;
 
-/// The most that a step of code may cost, whatever it does, in what `worked` counts.
-pub const STEP: u64 = 1500;
-/// The same for nearly all code. Only a few things cost more.
-pub const USUAL: u64 = 800;
-/// What even a slow computer does in a second, in the same.
-pub const SECOND: u64 = 7_500_000_000;
+pub const MOST_WORK_FOR_A_STEP: u64 = 1500;
+pub const MOST_WORK_FOR_NEARLY_ALL_STEPS: u64 = 800;
+pub const WORK_IN_A_SECOND_OF_A_SLOW_COMPUTER: u64 = 7_500_000_000;
 
-/// How much this thread has worked: the instructions of the processor, and three for each byte that single ones
-/// copied or filled. That's about what it takes from slow memory. Unlike time, it's the same however busy the computer
-/// is, and on fast and slow cores. What Linux does for us isn't in it.
 pub fn worked() -> u64 {
+    const INSTRUCTIONS_IN_THE_TIME_THAT_SLOW_MEMORY_COPIES_A_BYTE: u64 = 3;
     let read = |counter: &i64| {
         let mut n = 0u64;
         // SAFETY: it writes the eight bytes of `n`.
@@ -49,21 +41,21 @@ pub fn worked() -> u64 {
         assert_eq!(got, 8, "the processor stopped counting instructions, because something else uses its counters");
         n
     };
-    COUNTERS.with(|all| all.iter().map(read).sum::<u64>()) + 3 * COPIED.get()
+    COUNTERS.with(|all| all.iter().map(read).sum::<u64>()) + INSTRUCTIONS_IN_THE_TIME_THAT_SLOW_MEMORY_COPIES_A_BYTE * COPIED.get()
 }
 thread_local! {
-    static COUNTERS: Vec<i64> = counters();
+    static COUNTERS: Vec<i64> = one_for_each_kind_of_core_as_it_stands_still_on_others();
 }
 
-/// One that counts the instructions of this thread, for each kind of core: a counter stands still on the other kind.
-fn counters() -> Vec<i64> {
-    let kinds: Vec<u64> = ["/sys/devices/cpu_core/type\0", "/sys/devices/cpu_atom/type\0"].into_iter().filter_map(number).collect();
+fn one_for_each_kind_of_core_as_it_stands_still_on_others() -> Vec<i64> {
+    let kinds: Vec<u64> = ["/sys/devices/cpu_core/type\0", "/sys/devices/cpu_atom/type\0"].into_iter().filter_map(number_in_the_file_if_it_is_there).collect();
     let open = |kind: &u64| {
-        // `perf_event_attr`: its size, "instructions" of this kind, and that it always counts, but only the program itself.
-        let mut wanted = [0u64; 16];
-        (wanted[0], wanted[1], wanted[5]) = (128 << 32, kind << 32 | 1, 1 << 2 | 1 << 5 | 1 << 6);
-        // SAFETY: `perf_event_open` only reads `wanted`, which is as long as it says.
-        let counter = unsafe { x86_syscall(298, wanted.as_ptr() as usize as u64, 0, !0, !0, 0, 0) };
+        let mut perf_event_attr = [0u64; 16];
+        let (size, instructions) = ((size_of_val(&perf_event_attr) as u64) << 32, 1);
+        let (always, not_the_kernel, not_what_is_below_it) = (1 << 2, 1 << 5, 1 << 6);
+        (perf_event_attr[0], perf_event_attr[1], perf_event_attr[5]) = (size, kind << 32 | instructions, always | not_the_kernel | not_what_is_below_it);
+        // SAFETY: `perf_event_open` only reads `perf_event_attr`, which is as long as it says.
+        let counter = unsafe { x86_syscall(298, perf_event_attr.as_ptr() as usize as u64, 0, !0, !0, 0, 0) };
         assert!(counter >= 0, "this test counts instructions, and Linux doesn't let it (error {}). It needs a processor that can, \
             which many virtual machines don't have, and at most 2 in /proc/sys/kernel/perf_event_paranoid", -counter);
         counter
@@ -71,9 +63,8 @@ fn counters() -> Vec<i64> {
     if kinds.is_empty() { vec![open(&0)] } else { kinds.iter().map(open).collect() }
 }
 
-/// The number in this file, if it's there. Not with `std`'s files, because `./os check` runs whatever uses those
-/// every time, and which cores there are makes no difference to what passes.
-fn number(path: &str) -> Option<u64> {
+// WHY: `std` could read it, but `./os check` runs whatever uses its files every time, and which cores there are changes nothing.
+fn number_in_the_file_if_it_is_there(path: &str) -> Option<u64> {
     let mut text = [0u8; 8];
     // SAFETY: the path ends with a zero, and no more is read than there is room for.
     let n = unsafe {
@@ -86,16 +77,14 @@ fn number(path: &str) -> Option<u64> {
     Some(std::str::from_utf8(&text[..n as usize]).unwrap().trim().parse().unwrap())
 }
 
-/// Bytes that this thread has in use now.
 #[allow(dead_code, reason = "not all of those who include this need it")]
-pub fn held() -> isize {
-    USED.get()
+pub fn bytes_in_use() -> isize {
+    IN_USE_NOW.get()
 }
 
-/// The most megabytes this needs at any moment, apart from what there was before.
-pub fn used(run: impl FnOnce()) -> isize {
-    let before = USED.get();
-    MOST.set(before);
+pub fn most_megabytes(run: impl FnOnce()) -> isize {
+    let before = IN_USE_NOW.get();
+    MOST_IN_USE.set(before);
     run();
-    (MOST.get() - before) >> 20
+    (MOST_IN_USE.get() - before) >> 20
 }

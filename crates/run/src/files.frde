@@ -1,4 +1,4 @@
-use crate::{parse::{parse, Import, Names, Stmt, Unread, MEMORY_PER_TOKEN}, Host, MOST_BYTES_ABOUT_WHAT_WENT_WRONG};
+use crate::{parse::{parse, Declared, Import, Names, Stmt, Unread, MEMORY_PER_TOKEN}, Host, MOST_BYTES_ABOUT_WHAT_WENT_WRONG};
 use fos_app::{start, Fault};
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
@@ -31,7 +31,7 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
     if let Err(Fault::Full(why)) = whole {
         return Err(Fault::Full(why));
     }
-    let a_comment_goes_on_into_the_next_file = whole.is_err() || names.declares.len() != b.files_so_far.values().map(|f| f.names_at_its_top).sum::<usize>();
+    let a_comment_goes_on_into_the_next_file = whole.is_err() || names.declares_at_its_top.len() != b.files_so_far.values().map(|f| f.names_at_its_top).sum::<usize>();
     if a_comment_goes_on_into_the_next_file {
         return Err(Fault::Broke("a /* comment is missing its */ in one of the files".into()));
     }
@@ -110,15 +110,15 @@ impl Bundle<'_> {
             true => format!("line {line}"),
             false => format!("{path} line {line}"),
         })?;
-        self.words_of_the_whole += names.size;
+        self.words_of_the_whole += names.words_and_signs;
         fits_in_memory_once_it_is_read(self.bytes_of_the_whole, self.words_of_the_whole, self.host)?;
-        for (name, _) in &names.declares {
+        for Declared { name, .. } in &names.declares_at_its_top {
             if let Some(other) = self.file_that_has_the_name.insert(name.clone(), called.clone()).filter(|o| o != called) {
                 return Err(Fault::Broke(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one")));
             }
         }
-        let exports = names.declares.iter().filter(|(_, exported)| *exported).map(|(name, _)| name.clone()).collect();
-        self.files_so_far.insert(path.into(), Exports { names_at_its_top: names.declares.len(), names: exports });
+        let exports = names.declares_at_its_top.iter().filter(|d| d.exported).map(|d| d.name.clone()).collect();
+        self.files_so_far.insert(path.into(), Exports { names_at_its_top: names.declares_at_its_top.len(), names: exports });
         let imports = core::mem::take(&mut names.imports);
         drop(names);
         for i in &imports {

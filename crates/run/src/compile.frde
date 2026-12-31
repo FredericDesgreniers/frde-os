@@ -1,14 +1,7 @@
-//! Turns the code of an app into functions for the compiler of `frde-lang`, which makes instructions of them.
-//!
-//! Each function gets the machine, its own part of the stack of values, and how many arguments it was given. In that part comes
-//! first `this`, and later what it returns; then the arguments, its variables, and what it's still working on. Whatever
-//! may be a text, list or object is always there too, because that's where `Machine::clean` looks for what is still used. It
-//! runs only at the start of a function and in each round of a loop, and never moves anything.
-//! A function answers 0, or 1 if something went wrong, which is then in the machine.
 use crate::{
     enter::{self, place_in_the_machine},
     heap::{places_that_only_our_compiler_knows, PlacesInAList, Value, S},
-    names::{at, find, Found},
+    names::{at, body_without_braces, find, what_is_around, Found},
     parse::*,
 };
 use frde_base::{Map, Span};
@@ -16,45 +9,41 @@ use frde_ir::{self as ir, Bin, Call, Callee, Cc, Conv, EffectOnMemory, End, Func
 use std::{cell::RefCell, rc::Rc};
 mod exprs;
 
-/// The size of a value in memory.
-const VALUE: i32 = 16;
-/// Lists and objects that are written with more than this are made in parts, so that no function needs a large part of the stack.
-const MANY: usize = 24;
-/// So many statements of the app's top level are one function. All together they could be very many.
-const PART: usize = 40;
-/// Places for what is still being worked on get numbers from here until it's known how many variables there are before them.
-const LATER: u32 = 1 << 20;
+const BYTES_OF_A_VALUE: i32 = 16;
+const MOST_ITEMS_ON_THE_STACK_AT_ONCE: usize = 24;
+const STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL: usize = 40;
+const FIRST_PLACE_AFTER_ALL_VARIABLES: u32 = 1 << 20;
 
-/// Code that was read, from which its functions are made one by one, when they are first called. Most of a large app isn't
-/// needed most of the time.
 pub struct Source {
     tree: Vec<Stmt>,
     names: Names,
     found: Found,
     pub globals: Vec<Global>,
-    /// The number of each of those, by its variable.
-    global_of: Map<u32, u32>,
-    /// The top level comes first, in so many functions.
-    pub parts: usize,
-    /// Which functions are arrow functions, which have the `this` of where they were made.
-    pub arrows: Vec<bool>,
-    /// Where the address of each function is, which changes when a better one is made.
-    pub entries: Box<[core::cell::Cell<usize>]>,
-    /// How often each can still be called or go around in a loop until it's worth making a better one.
-    pub heat: Box<[core::cell::Cell<i64>]>,
-    /// What each takes of the processor's own stack: the plain one, and the quick one.
-    pub needs: Box<[[core::cell::Cell<i64>; 2]]>,
+    number_of_each_global_by_its_variable: Map<u32, u32>,
+    pub functions_of_the_top_level: usize,
+    pub takes_this_from_where_it_was_made: Vec<bool>,
+    pub entry_of_each: Box<[core::cell::Cell<usize>]>,
+    pub calls_and_rounds_until_a_quick_one: Box<[core::cell::Cell<i64>]>,
+    pub needs_of_the_processors_stack: Box<[NeedsOf]>,
     texts: RefCell<Texts>,
+}
+#[derive(Default)]
+pub struct NeedsOf {
+    pub plain: core::cell::Cell<i64>,
+    pub quick: core::cell::Cell<i64>,
+}
+impl NeedsOf {
+    pub fn one(&self, quick: bool) -> &core::cell::Cell<i64> {
+        if quick { &self.quick } else { &self.plain }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Global {
     pub name: Rc<str>,
     pub constant: bool,
 }
-/// Calls and rounds of loops after which a function is made again, with more care.
-const HOT: i64 = 1000;
-/// What calling a part of the machine counts for, next to the words and signs of the code.
-const ASKING: i64 = 6;
+const CALLS_AND_ROUNDS_UNTIL_IT_IS_WORTH_IT: i64 = 1000;
+const STEPS_FOR_CALLING_THE_MACHINE: i64 = 6;
 
 impl Source {
     pub fn new(tree: Vec<Stmt>, names: Names) -> Source {
@@ -63,47 +52,43 @@ impl Source {
             let b = &found.binds[*b as usize];
             Global { name: names.list[b.name as usize].clone(), constant: b.constant }
         }).collect();
-        let global_of = found.blocks[0].iter().enumerate().map(|(n, b)| (*b, n as u32)).collect();
-        let parts = tree.len().div_ceil(PART).max(1);
-        let mut all = Source { tree, names, found, globals, global_of, parts, arrows: vec![true; parts], entries: Box::new([]), heat: Box::new([]), needs: Box::new([]), texts: RefCell::default() };
-        all.arrows = (0..parts).map(|_| true).chain((0..all.found.funcs.len()).map(|n| all.code(n).arrow)).collect();
-        all.entries = all.arrows.iter().map(|_| core::cell::Cell::new(enter::make_and_run_it as *const () as usize)).collect();
-        all.heat = all.arrows.iter().map(|_| core::cell::Cell::new(HOT)).collect();
-        all.needs = all.arrows.iter().map(|_| Default::default()).collect();
+        let number_of_each_global_by_its_variable = found.blocks[0].iter().enumerate().map(|(n, b)| (*b, n as u32)).collect();
+        let functions_of_the_top_level = tree.len().div_ceil(STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL).max(1);
+        let mut all = Source { tree, names, found, globals, number_of_each_global_by_its_variable, functions_of_the_top_level, takes_this_from_where_it_was_made: vec![true; functions_of_the_top_level], entry_of_each: Box::new([]), calls_and_rounds_until_a_quick_one: Box::new([]), needs_of_the_processors_stack: Box::new([]), texts: RefCell::default() };
+        all.takes_this_from_where_it_was_made = (0..functions_of_the_top_level).map(|_| true).chain((0..all.found.functions.len()).map(|n| all.code(n).arrow)).collect();
+        all.entry_of_each = all.takes_this_from_where_it_was_made.iter().map(|_| core::cell::Cell::new(enter::make_and_run_it as *const () as usize)).collect();
+        all.calls_and_rounds_until_a_quick_one = all.takes_this_from_where_it_was_made.iter().map(|_| core::cell::Cell::new(CALLS_AND_ROUNDS_UNTIL_IT_IS_WORTH_IT)).collect();
+        all.needs_of_the_processors_stack = all.takes_this_from_where_it_was_made.iter().map(|_| Default::default()).collect();
         all
     }
     fn code(&self, n: usize) -> &Function {
         // SAFETY: `find` saw it there in `tree`, which stays as it is for as long as this.
-        unsafe { &*(self.found.funcs[n].0 as *const Function) }
+        unsafe { &*(self.found.functions[n].at as *const Function) }
     }
-    /// Makes the function with this number. One that is asked for often gets quick ways for what is usual, which take
-    /// longer to make. Also says how much work it was.
-    pub fn make(&self, n: usize, quick: bool) -> (Func, usize) {
+    pub fn make(&self, n: usize, quick: bool) -> (Func, WorkToMakeIt) {
         let mut texts = self.texts.borrow_mut();
         let s = Shared { all: self, found: &self.found, names: &self.names, texts: &mut texts };
-        if n < self.parts {
+        if n < self.functions_of_the_top_level {
             let mut g = Gen::new(s, vec![], 0, false, n, quick);
             if n == 0 {
-                g.functions(&self.tree);
+                g.functions_before_the_lines_that_define_them(&self.tree);
             }
-            self.tree.iter().skip(n * PART).take(PART).for_each(|s| g.statement(s));
-            return g.done(0, false);
+            self.tree.iter().skip(n * STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL).take(STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL).for_each(|s| g.statement(s));
+            return g.write_the_start_now_that_all_needs_are_known(0, false);
         }
-        let (f, block) = (self.code(n - self.parts), self.found.funcs[n - self.parts].1);
+        let (f, block) = (self.code(n - self.functions_of_the_top_level), self.found.functions[n - self.functions_of_the_top_level].block_around);
         let params = f.params.all().len() as u32;
-        let mut g = Gen::new(s, self.found.objects(block), params, f.rest.is_some(), n, quick);
+        let mut g = Gen::new(s, self.found.blocks_with_a_scope_around(block), params, f.rest.is_some(), n, quick);
         g.function(f);
-        g.done(params, f.rest.is_some())
+        g.write_the_start_now_that_all_needs_are_known(params, f.rest.is_some())
     }
 }
-/// The texts in the code, each only once, so that two of them are the same if they are in the same place.
+type WorkToMakeIt = usize;
 #[derive(Default)]
 pub struct Texts {
     all: Map<Rc<str>, S>,
-    /// The names in objects that are written out.
-    shapes: Vec<Box<[S]>>,
-    /// Where each place of the code found its property the last time.
-    hints: Vec<Box<u64>>,
+    names_of_each_object_that_is_written_out: Vec<Box<[S]>>,
+    where_each_property_was_the_last_time: Vec<Box<u64>>,
 }
 impl Texts {
     fn add(&mut self, s: &str) -> S {
@@ -117,7 +102,7 @@ impl Texts {
     fn hint(&mut self) -> i64 {
         let new = Box::new(0u64);
         let at = &raw const *new as usize as i64;
-        self.hints.push(new);
+        self.where_each_property_was_the_last_time.push(new);
         at
     }
 }
@@ -127,38 +112,28 @@ impl Drop for Texts {
         self.all.values().for_each(|s| unsafe { s.free_the_last_one() });
     }
 }
-/// What an expression gave, wherever that is now.
 #[derive(Clone, Copy)]
 enum X {
     Num(V),
     Bool(V),
     Undefined,
     Null,
-    /// Both halves of a value.
-    Two(V, V),
-    /// In this place of the stack of values, where it stays.
-    At(u32),
+    Halves(V, V),
+    StaysAt(u32),
 }
 
-/// Where a variable is.
 #[derive(Clone, Copy, Debug)]
 enum Home {
-    /// A number that nobody else needs, in a register if there is one.
     Number(u32),
-    /// On the stack of values.
     Stack(u32),
-    /// In an object for the variables of this block, because functions use it that may live longer.
-    Shared(u32, u32),
+    Shared { block: u32, n: u32 },
     Global(u32),
 }
 
-/// Where `break`, `continue`, `return` and mistakes lead from here, from the outside.
 enum Way {
     Loop { label: Option<Sym>, out: B, again: B },
     Switch { out: B },
-    /// Mistakes go here.
     Catch(B),
-    /// This has to run first, whatever the reason. It hears of the reason by a number.
     Finally { to: B, why: u32, value: u32, reasons: Vec<Reason> },
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -176,47 +151,40 @@ struct Shared<'s> {
     texts: &'s mut Texts,
 }
 impl Shared<'_> {
-    /// Where a text is, for the code.
-    fn text(&mut self, s: &str) -> i64 {
+    fn address_of_the_text(&mut self, s: &str) -> i64 {
         self.texts.add(s).at() as i64
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScopeOfABlock {
+    block: u32,
+    slot_with_its_number: u32,
+    place_that_keeps_it_from_being_freed: u32,
+}
+
 struct Gen<'a> {
     s: Shared<'a>,
-    /// Its number, and whether there is time to make it a quick one.
-    n: usize,
+    number: usize,
     quick: bool,
     f: Func,
-    /// The block that is being written.
-    b: B,
+    block_being_written: B,
     machine: V,
     base: V,
     count: V,
-    /// The variables, by their number.
     homes: Map<u32, Home>,
-    /// The blocks with an object for their variables: the number of the block, which slot has the object's, and which place on
-    /// the stack keeps it from being cleaned up.
-    objects: Vec<(u32, u32, u32)>,
+    scopes: Vec<ScopeOfABlock>,
     ways: Vec<Way>,
-    /// How many places variables have, with `this` and what the function was given. They are empty from the start, as
-    /// someone may look at them before they're filled.
-    vars: u32,
-    /// The next place for what is being worked on, and how far that went at most.
+    places_of_this_the_args_and_the_variables: u32,
     used: u32,
-    most: u32,
-    /// Numbers that depend on where those start.
-    later: Vec<V>,
-    /// Where a `?.` chain goes when it ends early.
-    cuts: Vec<B>,
-    /// The line that the machine knows.
-    line: u32,
-    /// The steps that the code since the last look at them takes.
-    steps: i64,
+    most_used: u32,
+    offsets_after_the_variables: Vec<V>,
+    ends_of_the_chains: Vec<B>,
+    line_that_the_machine_knows: u32,
+    steps_not_counted_yet: i64,
     start: B,
-    /// All ways out lead here, with what the function answers in this slot.
     exit: B,
-    went: u32,
+    slot_with_the_answer: u32,
     wrong: Option<B>,
     place: PlacesInAList,
 }
@@ -228,38 +196,35 @@ impl<'a> Gen<'a> {
         let own: Vec<V> = (0..3).map(|n| f.add(Op::Param(n), T::I64)).collect();
         f.blocks.push(ir::Block { params: own.clone(), all: vec![], end: End::Never, cold: false });
         let (machine, base) = (own[0], own[1]);
-        let mut g = Gen { s, n, quick, f, b: 0, machine, base, count: own[2], homes: Map::default(), objects: vec![], ways: vec![], vars: params + 1 + rest as u32, used: LATER, most: LATER, later: vec![], cuts: vec![], line: 0, steps: 0, start: 0, exit: 0, went: 0, wrong: None, place: places_that_only_our_compiler_knows() };
-        let without_the_number_of_the_function = g.int(u32::MAX as i64);
-        g.count = g.bin(Bin::And, own[2], without_the_number_of_the_function, T::I64);
+        let mut g = Gen { s, number: n, quick, f, block_being_written: 0, machine, base, count: own[2], homes: Map::default(), scopes: vec![], ways: vec![], places_of_this_the_args_and_the_variables: params + 1 + rest as u32, used: FIRST_PLACE_AFTER_ALL_VARIABLES, most_used: FIRST_PLACE_AFTER_ALL_VARIABLES, offsets_after_the_variables: vec![], ends_of_the_chains: vec![], line_that_the_machine_knows: 0, steps_not_counted_yet: 0, start: 0, exit: 0, slot_with_the_answer: 0, wrong: None, place: places_that_only_our_compiler_knows() };
+        let the_part_with_the_count = g.int(u32::MAX as i64);
+        g.count = g.bin(Bin::And, own[2], the_part_with_the_count, T::I64);
         g.start = g.block();
-        g.b = g.start;
-        (g.exit, g.went) = (g.block(), g.f.slot(8, 8));
-        // The blocks outside of this function: each leads to the one around it. The first is kept, and it keeps the others.
+        g.block_being_written = g.start;
+        (g.exit, g.slot_with_the_answer) = (g.block(), g.f.slot(8, 8));
         if !around.is_empty() {
-            let kept = g.room();
+            let keeps_it_and_so_those_around_it = g.place_that_is_empty_from_the_start();
             let mut scope = g.load(machine, place_in_the_machine::SCOPE_OF_THE_NEXT_FUNCTION, T::I64);
             let t = g.tag(&Value::Scope(0));
-            g.fill(kept, X::Two(t, scope));
+            g.fill(keeps_it_and_so_those_around_it, X::Halves(t, scope));
             for (n, b) in around.iter().enumerate().rev() {
                 let slot = g.f.slot(8, 8);
                 g.put_slot(slot, scope);
-                g.objects.push((*b, slot, kept));
+                g.scopes.push(ScopeOfABlock { block: *b, slot_with_its_number: slot, place_that_keeps_it_from_being_freed: keeps_it_and_so_those_around_it });
                 if n > 0 {
-                    let at = g.cell(scope);
+                    let at = g.address_of_the_cell(scope);
                     scope = g.load(at, enter::PLACE_OF_THE_PARENT_IN_A_SCOPE, T::I32);
                     scope = g.op(Op::Conv(Conv::ZeroExtend, scope), T::I64);
                 }
             }
-            g.objects.reverse();
+            g.scopes.reverse();
         }
         g
     }
 
-    // ---- Steps of the function ----
-
     fn op(&mut self, op: Op, t: T) -> V {
         let v = self.f.add(op, t);
-        self.f.blocks[self.b as usize].all.push(v);
+        self.f.blocks[self.block_being_written as usize].all.push(v);
         v
     }
     fn block(&mut self) -> B {
@@ -267,11 +232,10 @@ impl<'a> Gen<'a> {
         self.f.blocks.len() as B - 1
     }
     fn end(&mut self, e: End) {
-        self.f.blocks[self.b as usize].end = e;
+        self.f.blocks[self.block_being_written as usize].end = e;
     }
-    /// Goes on in this block.
-    fn at(&mut self, b: B) {
-        (self.b, self.line) = (b, 0);
+    fn go_on_in(&mut self, b: B) {
+        (self.block_being_written, self.line_that_the_machine_knows) = (b, 0);
     }
     fn go(&mut self, b: B) {
         self.end(End::Goto(To::new(b)));
@@ -307,7 +271,6 @@ impl<'a> Gen<'a> {
     fn store(&mut self, p: V, off: i32, v: V) {
         self.op(Op::Store(p, off, v), T::No);
     }
-    /// A number of this function that can change. The optimiser keeps it in a register if it can.
     fn get_slot(&mut self, s: u32, t: T) -> V {
         let p = self.f.add(Op::Slot(s, 0), T::I64);
         self.load(p, 0, t)
@@ -321,42 +284,38 @@ impl<'a> Gen<'a> {
         self.f.calls.push(Call { to, args, rets: (ret, T::No), abi: ir::Abi::C, never_returns: false, effect: EffectOnMemory::ALL, at: Span(0) });
         self.op(Op::Call(self.f.calls.len() as u32 - 1), ret)
     }
-    /// Calls a part of the machine that can go wrong.
-    fn ask(&mut self, to: usize, args: &[V]) {
-        if !self.f.blocks[self.b as usize].cold {
-            self.steps += ASKING;
+    fn ask_and_go_on_if_it_went_well(&mut self, to: usize, args: &[V]) {
+        if !self.f.blocks[self.block_being_written as usize].cold {
+            self.steps_not_counted_yet += STEPS_FOR_CALLING_THE_MACHINE;
         }
         let to = self.int(to as i64);
         let args = core::iter::once(self.machine).chain(args.iter().copied()).collect();
         let v = self.call(Callee::Ptr(to), args, T::I64);
-        self.fails(v);
+        self.go_on_only_if_zero(v);
     }
-    /// Goes on only if this is 0.
-    fn fails(&mut self, v: V) {
+    fn go_on_only_if_zero(&mut self, v: V) {
         let zero = self.int(0);
         let c = self.cmp(Cc::Ne, v, zero);
-        let (bad, on) = (self.mistake(), self.block());
+        let (bad, on) = (self.where_a_mistake_leads(), self.block());
         self.if_(c, bad, on);
-        // Nothing here changed the line.
-        let line = self.line;
-        self.at(on);
-        self.line = line;
+        let still_the_line = self.line_that_the_machine_knows;
+        self.go_on_in(on);
+        self.line_that_the_machine_knows = still_the_line;
     }
-    /// Where a mistake leads from here.
-    fn mistake(&mut self) -> B {
+    fn where_a_mistake_leads(&mut self) -> B {
         for n in (0..self.ways.len()).rev() {
             match &mut self.ways[n] {
                 Way::Catch(b) => return *b,
                 Way::Finally { to, why, reasons, .. } => {
                     let (to, why) = (*to, *why);
-                    let k = reason(reasons, Reason::Wrong);
-                    let (was, line) = (self.b, self.line);
+                    let k = number_of_the_reason_from_one(reasons, Reason::Wrong);
+                    let (was, line) = (self.block_being_written, self.line_that_the_machine_knows);
                     let b = self.block();
-                    self.at(b);
+                    self.go_on_in(b);
                     let k = self.int(k);
                     self.put_slot(why, k);
                     self.go(to);
-                    (self.b, self.line) = (was, line);
+                    (self.block_being_written, self.line_that_the_machine_knows) = (was, line);
                     return b;
                 }
                 _ => {}
@@ -365,66 +324,62 @@ impl<'a> Gen<'a> {
         if let Some(b) = self.wrong {
             return b;
         }
-        let was = self.b;
+        let was = self.block_being_written;
         let b = self.block();
-        self.b = b;
+        self.block_being_written = b;
         let one = self.int(1);
-        self.put_slot(self.went, one);
+        self.put_slot(self.slot_with_the_answer, one);
         self.go(self.exit);
         self.f.blocks[b as usize].cold = true;
-        self.b = was;
+        self.block_being_written = was;
         self.wrong = Some(b);
         b
     }
     fn at_line(&mut self, line: u32) {
-        if self.line != line {
-            self.line = line;
+        if self.line_that_the_machine_knows != line {
+            self.line_that_the_machine_knows = line;
             let n = self.f.int(T::I32, line as i64);
             self.store(self.machine, place_in_the_machine::LINE, n);
         }
     }
     fn throw(&mut self, why: &str) {
-        let n = self.s.text(why);
+        let n = self.s.address_of_the_text(why);
         let n = self.int(n);
-        self.ask(enter::wrong as *const () as usize, &[n]);
+        self.ask_and_go_on_if_it_went_well(enter::wrong as *const () as usize, &[n]);
     }
 
-    // ---- The stack of values ----
-
-    /// The next free place. It has to be filled before anything else is worked out.
-    fn take(&mut self) -> u32 {
+    fn take_a_place_to_fill_at_once(&mut self) -> u32 {
         self.used += 1;
-        self.most = self.most.max(self.used);
+        self.most_used = self.most_used.max(self.used);
         self.used - 1
     }
-    /// For a variable, which is empty from the start.
-    fn room(&mut self) -> u32 {
-        self.vars += 1;
-        self.vars - 1
+    fn place_that_is_empty_from_the_start(&mut self) -> u32 {
+        self.places_of_this_the_args_and_the_variables += 1;
+        self.places_of_this_the_args_and_the_variables - 1
     }
     fn addr(&mut self, n: u32) -> V {
-        if n < LATER {
-            return self.plus(self.base, n as i32 * VALUE);
+        if n < FIRST_PLACE_AFTER_ALL_VARIABLES {
+            return self.plus(self.base, n as i32 * BYTES_OF_A_VALUE);
         }
-        let off = self.f.add(Op::Int(n as i64 * VALUE as i64), T::I64);
-        self.later.push(off);
+        let off = self.f.add(Op::Int(n as i64 * BYTES_OF_A_VALUE as i64), T::I64);
+        self.offsets_after_the_variables.push(off);
         self.bin(Bin::Add, self.base, off, T::I64)
     }
     fn fill(&mut self, n: u32, x: X) {
-        let (base, off) = (self.base, n as i32 * VALUE);
+        let (base, off) = (self.base, n as i32 * BYTES_OF_A_VALUE);
         self.put(base, off, x);
     }
     fn put(&mut self, p: V, off: i32, x: X) {
         let (t, v) = self.two(x);
         self.store(p, off, t);
-        // What there is of nothing doesn't matter.
-        if !matches!(x, X::Undefined | X::Null) {
+        let is_said_by_its_tag_alone = matches!(x, X::Undefined | X::Null);
+        if !is_said_by_its_tag_alone {
             self.store(p, off + 8, v);
         }
     }
     fn get(&mut self, p: V, off: i32) -> X {
         let t = self.load(p, off, T::I64);
-        X::Two(t, self.load(p, off + 8, T::I64))
+        X::Halves(t, self.load(p, off + 8, T::I64))
     }
     fn tag(&mut self, v: &Value) -> V {
         self.int(v.tag() as i64)
@@ -432,69 +387,61 @@ impl<'a> Gen<'a> {
     fn two(&mut self, x: X) -> (V, V) {
         match x {
             X::Num(v) => (self.tag(&Value::Num(0.0)), self.op(Op::Conv(Conv::SameBits, v), T::I64)),
-            // What is above the first byte of one doesn't mean anything.
             X::Bool(v) => (self.tag(&Value::Bool(false)), self.op(Op::Conv(Conv::ZeroExtend, v), T::I64)),
             X::Undefined => (self.tag(&Value::Undefined), self.int(0)),
             X::Null => (self.tag(&Value::Null), self.int(0)),
-            X::Two(t, v) => (t, v),
-            X::At(n) => {
-                let (base, off) = (self.base, n as i32 * VALUE);
-                let X::Two(t, v) = self.get(base, off) else { unreachable!() };
+            X::Halves(t, v) => (t, v),
+            X::StaysAt(n) => {
+                let (base, off) = (self.base, n as i32 * BYTES_OF_A_VALUE);
+                let X::Halves(t, v) = self.get(base, off) else { unreachable!() };
                 (t, v)
             }
         }
     }
-    /// Where it is on the stack. If it isn't there yet, it's put there.
-    fn on_stack(&mut self, x: X) -> V {
+    fn address_once_it_is_on_the_stack(&mut self, x: X) -> V {
         let n = match x {
-            X::At(n) => n,
+            X::StaysAt(n) => n,
             x => {
-                let n = self.take();
+                let n = self.take_a_place_to_fill_at_once();
                 self.fill(n, x);
                 n
             }
         };
         self.addr(n)
     }
-    /// So that it's still there after other code has run.
-    fn hold(&mut self, x: X) -> X {
+    fn hold_while_other_code_runs(&mut self, x: X) -> X {
         match x {
-            X::Two(..) => {
-                let n = self.take();
+            X::Halves(..) => {
+                let n = self.take_a_place_to_fill_at_once();
                 self.fill(n, x);
-                X::At(n)
+                X::StaysAt(n)
             }
             x => x,
         }
     }
-    /// The same, if that other code can run anything at all.
-    fn hold_for(&mut self, x: X, next: &[&Expr]) -> X {
-        if next.iter().any(|e| runs(e)) { self.hold(x) } else { x }
+    fn hold_if_code_of_the_app_runs_in(&mut self, x: X, next: &[&Expr]) -> X {
+        if next.iter().any(|e| may_run_code_of_the_app(e)) { self.hold_while_other_code_runs(x) } else { x }
     }
-    /// Which kind of value it is, as a number.
-    fn kind(&mut self, x: X) -> V {
+    fn tag_in_a_byte(&mut self, x: X) -> V {
         let (t, _) = self.two(x);
         self.op(Op::Conv(Conv::Cut, t), T::I8)
     }
     fn is(&mut self, x: X, like: &Value) -> V {
-        let k = self.kind(x);
+        let k = self.tag_in_a_byte(x);
         let like = self.f.int(T::I8, like.tag() as i64);
         self.cmp(Cc::Eq, k, like)
     }
-    /// The cell of a list or object with this number.
-    fn cell(&mut self, n: V) -> V {
+    fn address_of_the_cell(&mut self, n: V) -> V {
         let all = self.load(self.machine, place_in_the_machine::ADDRESS_OF_THE_CELLS, T::I64);
         let size = self.int(size_of::<crate::heap::Cell>() as i64);
         let off = self.bin(Bin::Mul, n, size, T::I64);
         self.bin(Bin::Add, all, off, T::I64)
     }
-    fn cell_of(&mut self, x: X) -> V {
+    fn number_of_the_cell(&mut self, x: X) -> V {
         let (_, v) = self.two(x);
         let v = self.op(Op::Conv(Conv::Cut, v), T::I32);
         self.op(Op::Conv(Conv::ZeroExtend, v), T::I64)
     }
-
-    // ---- From one kind of value to another ----
 
     fn num(&mut self, x: X) -> V {
         match x {
@@ -507,10 +454,10 @@ impl<'a> Gen<'a> {
             X::Undefined => self.float(f64::NAN),
             x if !self.quick => {
                 let used = self.used;
-                let p = self.on_stack(x);
-                let to = self.take();
+                let p = self.address_once_it_is_on_the_stack(x);
+                let to = self.take_a_place_to_fill_at_once();
                 let to = self.addr(to);
-                self.ask(enter::num as *const () as usize, &[p, to]);
+                self.ask_and_go_on_if_it_went_well(enter::num as *const () as usize, &[p, to]);
                 self.used = used;
                 self.load(to, 8, T::F64)
             }
@@ -519,21 +466,21 @@ impl<'a> Gen<'a> {
                 let (_, bits) = self.two(x);
                 let c = self.is(x, &Value::Num(0.0));
                 self.if_(c, yes, no);
-                self.at(yes);
+                self.go_on_in(yes);
                 let v = self.op(Op::Conv(Conv::SameBits, bits), T::F64);
                 self.put_slot(out, v);
                 self.go(on);
-                self.at(no);
+                self.go_on_in(no);
                 let used = self.used;
-                let p = self.on_stack(x);
-                let to = self.take();
+                let p = self.address_once_it_is_on_the_stack(x);
+                let to = self.take_a_place_to_fill_at_once();
                 let to = self.addr(to);
-                self.ask(enter::num as *const () as usize, &[p, to]);
+                self.ask_and_go_on_if_it_went_well(enter::num as *const () as usize, &[p, to]);
                 let v = self.load(to, 8, T::F64);
                 self.put_slot(out, v);
                 self.used = used;
                 self.go(on);
-                self.at(on);
+                self.go_on_in(on);
                 self.get_slot(out, T::F64)
             }
         }
@@ -549,7 +496,7 @@ impl<'a> Gen<'a> {
             X::Undefined | X::Null => self.bit(false),
             x if !self.quick => {
                 let used = self.used;
-                let (p, to) = (self.on_stack(x), self.int(enter::truthy as *const () as usize as i64));
+                let (p, to) = (self.address_once_it_is_on_the_stack(x), self.int(enter::truthy as *const () as usize as i64));
                 self.used = used;
                 let v = self.call(Callee::Ptr(to), vec![p], T::I64);
                 self.op(Op::Conv(Conv::Cut, v), T::I8)
@@ -559,39 +506,37 @@ impl<'a> Gen<'a> {
                 let (_, bits) = self.two(x);
                 let c = self.is(x, &Value::Bool(false));
                 self.if_(c, yes, no);
-                self.at(yes);
+                self.go_on_in(yes);
                 let v = self.op(Op::Conv(Conv::Cut, bits), T::I8);
                 self.put_slot(out, v);
                 self.go(on);
-                self.at(no);
+                self.go_on_in(no);
                 let used = self.used;
-                let p = self.on_stack(x);
+                let p = self.address_once_it_is_on_the_stack(x);
                 let to = self.int(enter::truthy as *const () as usize as i64);
                 let v = self.call(Callee::Ptr(to), vec![p], T::I64);
                 let v = self.op(Op::Conv(Conv::Cut, v), T::I8);
                 self.put_slot(out, v);
                 self.used = used;
                 self.go(on);
-                self.at(on);
+                self.go_on_in(on);
                 self.get_slot(out, T::I8)
             }
         }
     }
-    /// Asks for a value with these, and says where it is.
-    fn made(&mut self, to: usize, args: &[V]) -> X {
-        let n = self.take();
+    fn ask_for_a_value(&mut self, to: usize, args: &[V]) -> X {
+        let n = self.take_a_place_to_fill_at_once();
         let out = self.addr(n);
         let mut args = args.to_vec();
         args.push(out);
-        self.ask(to, &args);
-        X::At(n)
+        self.ask_and_go_on_if_it_went_well(to, &args);
+        X::StaysAt(n)
     }
-    /// Takes a value from where it is only for now, so that the place can be used again.
-    fn lift(&mut self, x: X, used: u32) -> X {
+    fn take_off_the_places_from(&mut self, x: X, used: u32) -> X {
         let x = match x {
-            X::At(n) if n >= used => {
+            X::StaysAt(n) if n >= used => {
                 let (t, v) = self.two(x);
-                X::Two(t, v)
+                X::Halves(t, v)
             }
             x => x,
         };
@@ -599,50 +544,47 @@ impl<'a> Gen<'a> {
         x
     }
 
-    // ---- Variables ----
-
-    fn object(&mut self, block: u32) -> V {
-        let slot = self.objects.iter().rev().find(|o| o.0 == block).expect("the block is around this").1;
+    fn scope_of(&mut self, block: u32) -> V {
+        let slot = self.scopes.iter().rev().find(|s| s.block == block).expect("the block is around this").slot_with_its_number;
         self.get_slot(slot, T::I64)
     }
     fn home(&mut self, b: u32) -> Home {
         let it = &self.s.found.binds[b as usize];
         if it.block == 0 {
-            return Home::Global(self.s.all.global_of[&b]);
+            return Home::Global(self.s.all.number_of_each_global_by_its_variable[&b]);
         }
         if let Some(h) = self.homes.get(&b) {
             return *h;
         }
-        let (block, shared, number) = (it.block, it.shared, it.number);
+        let (block, shared, number) = (it.block, it.shared_with_a_function_inside, it.always_a_number);
         let h = if shared {
             let all = &self.s.found.blocks[block as usize];
-            let n = all.iter().filter(|x| self.s.found.binds[**x as usize].shared).position(|x| *x == b).expect("it's in its block");
-            Home::Shared(block, n as u32)
+            let n = all.iter().filter(|x| self.s.found.binds[**x as usize].shared_with_a_function_inside).position(|x| *x == b).expect("it's in its block");
+            Home::Shared { block, n: n as u32 }
         } else if number {
             Home::Number(self.f.slot(8, 8))
         } else {
-            Home::Stack(self.room())
+            Home::Stack(self.place_that_is_empty_from_the_start())
         };
         self.homes.insert(b, h);
         h
     }
-    /// Starts a block: its variables get their places.
-    fn open(&mut self, part: usize) {
+    fn open_the_block_of(&mut self, part: usize) {
         let block = self.s.found.block_of[&part];
         let all = self.s.found.blocks[block as usize].clone();
-        let shared = self.s.found.shared(block);
+        let shared = self.s.found.how_many_are_shared(block);
         if shared > 0 {
             let slot = self.f.slot(8, 8);
-            let around = match self.objects.last() {
-                Some(o) => self.get_slot(o.1, T::I64),
+            let around = match self.scopes.last() {
+                Some(s) => self.get_slot(s.slot_with_its_number, T::I64),
                 None => self.int(0),
             };
-            let kept = self.room();
+            let kept = self.place_that_is_empty_from_the_start();
             let (n, to) = (self.int(shared as i64), self.addr(kept));
-            self.ask(enter::new_scope as *const () as usize, &[around, n, to]);
-            let v = self.cell_of(X::At(kept));
+            self.ask_and_go_on_if_it_went_well(enter::new_scope as *const () as usize, &[around, n, to]);
+            let v = self.number_of_the_cell(X::StaysAt(kept));
             self.put_slot(slot, v);
-            self.objects.push((block, slot, kept));
+            self.scopes.push(ScopeOfABlock { block, slot_with_its_number: slot, place_that_keeps_it_from_being_freed: kept });
         }
         for b in all {
             if let Home::Number(s) = self.home(b) {
@@ -651,82 +593,79 @@ impl<'a> Gen<'a> {
             }
         }
     }
-    fn close(&mut self, part: usize) {
+    fn close_the_block_of(&mut self, part: usize) {
         let block = self.s.found.block_of[&part];
-        if self.objects.last().is_some_and(|o| o.0 == block) {
-            self.objects.pop();
+        if self.scopes.last().is_some_and(|s| s.block == block) {
+            self.scopes.pop();
         }
     }
-    /// Where a variable is that others use too.
-    fn shared(&mut self, block: u32, n: u32) -> V {
-        let o = self.object(block);
-        let cell = self.cell(o);
+    fn address_in_a_scope(&mut self, block: u32, n: u32) -> V {
+        let scope = self.scope_of(block);
+        let cell = self.address_of_the_cell(scope);
         let all = self.load(cell, self.place.ptr, T::I64);
-        self.plus(all, n as i32 * VALUE)
+        self.plus(all, n as i32 * BYTES_OF_A_VALUE)
     }
     fn read(&mut self, part: usize, name: Sym, line: u32) -> X {
         let Some(b) = self.s.found.means.get(&part).copied() else {
             let n = self.s.names.list[name as usize].clone();
             if &*n == "this" {
-                return X::At(0);
+                return X::StaysAt(0);
             }
             self.at_line(line);
-            let n = self.s.text(&n);
+            let n = self.s.address_of_the_text(&n);
             let n = self.int(n);
-            return self.made(enter::what_the_app_does_not_declare as *const () as usize, &[n]);
+            return self.ask_for_a_value(enter::what_the_app_does_not_declare as *const () as usize, &[n]);
         };
         if self.too_early(part, name) {
             return X::Undefined;
         }
         let it = &self.s.found.binds[b as usize];
-        if let Some(n) = it.fixed {
+        if let Some(n) = it.always_this_number {
             return X::Num(self.float(n));
         }
-        let (sure, constant) = (it.code.is_some() && !it.constant, it.constant || !it.changes);
+        let (exists_for_sure, constant) = (it.always_this_function.is_some() && !it.constant, it.constant || !it.changes_after_it_was_made);
         match self.home(b) {
             Home::Number(s) => X::Num(self.get_slot(s, T::F64)),
-            Home::Stack(n) if constant => X::At(n),
+            Home::Stack(n) if constant => X::StaysAt(n),
             Home::Stack(n) => {
-                let (t, v) = self.two(X::At(n));
-                X::Two(t, v)
+                let (t, v) = self.two(X::StaysAt(n));
+                X::Halves(t, v)
             }
-            Home::Shared(block, n) => {
-                let p = self.shared(block, n);
+            Home::Shared { block, n } => {
+                let p = self.address_in_a_scope(block, n);
                 let x = self.get(p, 0);
-                self.there(x, name, line, sure)
+                self.throw_if_it_does_not_exist_yet(x, name, line, exists_for_sure)
             }
             Home::Global(n) => {
                 let all = self.load(self.machine, place_in_the_machine::ADDRESS_OF_THE_GLOBALS, T::I64);
-                let x = self.get(all, n as i32 * VALUE);
-                self.there(x, name, line, sure)
+                let x = self.get(all, n as i32 * BYTES_OF_A_VALUE);
+                self.throw_if_it_does_not_exist_yet(x, name, line, exists_for_sure)
             }
         }
     }
     fn too_early(&mut self, part: usize, name: Sym) -> bool {
-        let early = self.s.found.early.contains(&part);
+        let early = self.s.found.used_before_they_are_made.contains(&part);
         if early {
             let why = format!("{} isn't defined", self.s.names.list[name as usize]);
             self.throw(&why);
         }
         early
     }
-    /// A function can run before a variable around it exists.
-    fn there(&mut self, x: X, name: Sym, line: u32, sure: bool) -> X {
-        if !sure {
+    fn throw_if_it_does_not_exist_yet(&mut self, x: X, name: Sym, line: u32, exists_for_sure: bool) -> X {
+        if !exists_for_sure {
             let none = self.is(x, &Value::Unset);
             let (bad, on) = (self.block(), self.block());
             self.if_(none, bad, on);
-            self.at(bad);
+            self.go_on_in(bad);
             self.f.blocks[bad as usize].cold = true;
             self.at_line(line);
             let why = format!("{} isn't defined", self.s.names.list[name as usize]);
             self.throw(&why);
             self.go(on);
-            self.at(on);
+            self.go_on_in(on);
         }
         x
     }
-    /// Puts it in a variable, which is a new one if `first`.
     fn write(&mut self, part: usize, name: Sym, x: X, first: bool) {
         let Some(b) = self.s.found.means.get(&part).copied() else {
             let why = format!("{} isn't defined", self.s.names.list[name as usize]);
@@ -745,59 +684,54 @@ impl<'a> Gen<'a> {
                 self.put_slot(s, v);
             }
             Home::Stack(n) => self.fill(n, x),
-            Home::Shared(block, n) if first => {
-                let p = self.shared(block, n);
+            Home::Shared { block, n } if first => {
+                let p = self.address_in_a_scope(block, n);
                 self.put(p, 0, x);
             }
-            Home::Shared(block, n) => {
-                // One from before this input is gone after it, so that would be forgotten.
-                let (o, old) = (self.object(block), self.load(self.machine, place_in_the_machine::SCOPES_GONE_AFTER_THE_INPUT, T::I64));
-                let c = self.cmp(Cc::LtU, o, old);
+            Home::Shared { block, n } => {
+                let (scope, first_that_stays) = (self.scope_of(block), self.load(self.machine, place_in_the_machine::SCOPES_GONE_AFTER_THE_INPUT, T::I64));
+                let gone_after_this_input = self.cmp(Cc::LtU, scope, first_that_stays);
                 let (bad, on) = (self.block(), self.block());
-                self.if_(c, bad, on);
-                self.at(bad);
+                self.if_(gone_after_this_input, bad, on);
+                self.go_on_in(bad);
                 self.f.blocks[bad as usize].cold = true;
                 let why = format!("{} is inside a function that is done, so it isn't kept. Declare it at the top level instead", self.s.names.list[name as usize]);
                 self.throw(&why);
                 self.go(on);
-                self.at(on);
-                let p = self.shared(block, n);
-                self.there_already(p, 0, name);
+                self.go_on_in(on);
+                let p = self.address_in_a_scope(block, n);
+                self.throw_unless_what_changes_exists(p, 0, name);
                 self.put(p, 0, x);
             }
             Home::Global(n) => {
                 if !first {
-                    // `view()` can't change anything. And whoever keeps the variables wants to know.
-                    let how = self.load(self.machine, place_in_the_machine::ONLY_VIEW_RUNS, T::I64);
+                    let only_view_runs = self.load(self.machine, place_in_the_machine::ONLY_VIEW_RUNS, T::I64);
                     let zero = self.int(0);
-                    let c = self.cmp(Cc::Ne, how, zero);
+                    let c = self.cmp(Cc::Ne, only_view_runs, zero);
                     let (bad, on) = (self.block(), self.block());
                     self.if_(c, bad, on);
-                    self.at(bad);
+                    self.go_on_in(bad);
                     self.f.blocks[bad as usize].cold = true;
-                    self.ask(enter::only_looks as *const () as usize, &[]);
+                    self.ask_and_go_on_if_it_went_well(enter::only_looks as *const () as usize, &[]);
                     self.go(on);
-                    self.at(on);
+                    self.go_on_in(on);
                     let one = self.int(1);
                     self.store(self.machine, place_in_the_machine::A_GLOBAL_CHANGED, one);
                 }
                 let all = self.load(self.machine, place_in_the_machine::ADDRESS_OF_THE_GLOBALS, T::I64);
                 if !first {
-                    self.there_already(all, n as i32 * VALUE, name);
+                    self.throw_unless_what_changes_exists(all, n as i32 * BYTES_OF_A_VALUE, name);
                 }
-                self.put(all, n as i32 * VALUE, x);
+                self.put(all, n as i32 * BYTES_OF_A_VALUE, x);
             }
         }
     }
-    fn there_already(&mut self, p: V, off: i32, name: Sym) {
-        let (now, line) = (self.get(p, off), self.line);
-        self.there(now, name, line, false);
+    fn throw_unless_what_changes_exists(&mut self, p: V, off: i32, name: Sym) {
+        let (now, line) = (self.get(p, off), self.line_that_the_machine_knows);
+        self.throw_if_it_does_not_exist_yet(now, name, line, false);
     }
 
-    // ---- Functions ----
-
-    /// Functions can be used before the line that defines them.
-    fn functions(&mut self, code: &'a [Stmt]) {
+    fn functions_before_the_lines_that_define_them(&mut self, code: &'a [Stmt]) {
         for s in code {
             if let StmtKind::Function(name, f) = &s.kind {
                 let used = self.used;
@@ -807,153 +741,143 @@ impl<'a> Gen<'a> {
             }
         }
     }
-    /// The number of the function that is at this place in the code.
-    fn number_of(&self, code: usize) -> usize {
-        self.s.all.parts + self.s.found.func_of[&code] as usize
+    fn number_of_the_function(&self, at_this_place: usize) -> usize {
+        self.s.all.functions_of_the_top_level + self.s.found.number_of_the_function_at[&at_this_place] as usize
     }
-    /// Calls the one with this number, which may have to be made first.
-    fn enter(&mut self, n: usize, base: V, count: V) {
-        let (entry, name) = (self.int(self.s.all.entries[n].as_ptr() as usize as i64), self.int((n as i64) << 32));
+    fn call_the_function(&mut self, n: usize, base: V, count: V) {
+        let (entry, name) = (self.int(self.s.all.entry_of_each[n].as_ptr() as usize as i64), self.int((n as i64) << 32));
         let to = self.load(entry, 0, T::I64);
         let count = self.bin(Bin::Or, count, name, T::I64);
         let v = self.call(Callee::Ptr(to), vec![self.machine, base, count], T::I64);
-        self.fails(v);
+        self.go_on_only_if_zero(v);
     }
     fn closure(&mut self, f: &'a Function) -> X {
-        let n = self.number_of(at(f));
-        let scope = match self.objects.last() {
-            Some(o) => self.get_slot(o.1, T::I64),
+        let n = self.number_of_the_function(at(f));
+        let scope = match self.scopes.last() {
+            Some(s) => self.get_slot(s.slot_with_its_number, T::I64),
             None => self.int(0),
         };
         let (n, this) = (self.int(n as i64), self.addr(0));
-        self.made(enter::function as *const () as usize, &[n, scope, this])
+        self.ask_for_a_value(enter::function as *const () as usize, &[n, scope, this])
     }
     fn function(&mut self, f: &'a Function) {
         let params = f.params.all();
-        // The rest is in the first place after the others, see `done`.
-        let rest = f.rest.as_ref().map(|r| (r, params.len() as u32 + 1));
-        {
-            // One that only has a name is already where it can stay.
-            for (n, p) in params.iter().enumerate() {
-                if let (Pattern::Name(_), Some((b, it))) = (&p.to, self.s.found.of(&p.to)) {
-                    if !it.shared && !it.number {
-                        self.homes.insert(b, Home::Stack(n as u32 + 1));
-                    }
+        let first_place_after_them = params.len() as u32 + 1;
+        for (n, p) in params.iter().enumerate() {
+            if let (Pattern::Name(_), Some((b, it))) = (&p.to, self.s.found.of(&p.to)) {
+                let can_stay_where_it_was_given = !it.shared_with_a_function_inside && !it.always_a_number;
+                if can_stay_where_it_was_given {
+                    self.homes.insert(b, Home::Stack(n as u32 + 1));
                 }
             }
-            self.open(at(f));
         }
+        self.open_the_block_of(at(f));
         for (n, p) in params.iter().enumerate() {
             let here = n as u32 + 1;
             let stays = matches!(&p.to, Pattern::Name(_)) && self.s.found.of(&p.to).is_some_and(|(b, _)| matches!(self.homes.get(&b), Some(Home::Stack(h)) if *h == here));
             if stays && p.default.is_none() {
                 continue;
             }
-            self.bind_slot(p, X::At(here), true);
+            self.bind_slot(p, X::StaysAt(here), true);
         }
-        if let Some((r, n)) = rest {
-            self.bind(r, X::At(n), true);
+        if let Some(r) = &f.rest {
+            self.bind(r, X::StaysAt(first_place_after_them), true);
         }
-        self.functions(f.body.all());
+        self.functions_before_the_lines_that_define_them(f.body.all());
         f.body.all().iter().for_each(|s| self.statement(s));
     }
-    /// The start of the function, now that it's known what it needs.
-    fn done(mut self, params: u32, rest: bool) -> (Func, usize) {
+    fn write_the_start_now_that_all_needs_are_known(mut self, params: u32, rest: bool) -> (Func, usize) {
         self.fill(0, X::Undefined);
         let zero = self.int(0);
-        self.put_slot(self.went, zero);
+        self.put_slot(self.slot_with_the_answer, zero);
         self.go(self.exit);
-        // What this takes of the processor's own stack isn't known before it's made.
-        let needs = self.s.all.needs[self.n][self.quick as usize].as_ptr() as usize as i64;
-        self.b = self.exit;
-        let needs_at = self.int(needs);
+        let where_its_needs_are_once_it_is_made = self.s.all.needs_of_the_processors_stack[self.number].one(self.quick).as_ptr() as usize as i64;
+        self.block_being_written = self.exit;
+        let needs_at = self.int(where_its_needs_are_once_it_is_made);
         let needed = self.load(needs_at, 0, T::I64);
         let room = self.load(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, T::I64);
         let room = self.bin(Bin::Add, room, needed, T::I64);
         self.store(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, room);
-        let went = self.get_slot(self.went, T::I64);
+        let went = self.get_slot(self.slot_with_the_answer, T::I64);
         self.end(End::Return(vec![went]));
-        self.b = 0;
-        let needs = self.int(needs);
+        self.block_being_written = 0;
+        let needs = self.int(where_its_needs_are_once_it_is_made);
         let needed = self.load(needs, 0, T::I64);
         let room = self.load(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, T::I64);
         let room = self.bin(Bin::Sub, room, needed, T::I64);
         self.store(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, room);
-        // Nothing here can be caught in this function, as none of it has run.
-        self.ways.clear();
+        assert!(self.ways.is_empty(), "a function that never began can't catch this itself");
         let end = self.load(self.machine, place_in_the_machine::END_OF_THE_STACK, T::I64);
-        let top = self.addr(self.most);
+        let top = self.addr(self.most_used);
         let (a, b) = (self.cmp(Cc::GtU, top, end), self.cmp(Cc::LtS, room, zero));
         let c = self.bin(Bin::Or, a, b, T::I8);
         let (deep, fits) = (self.block(), self.block());
         self.if_(c, deep, fits);
-        self.b = deep;
+        self.block_being_written = deep;
         self.f.blocks[deep as usize].cold = true;
-        self.ask(enter::too_deep as *const () as usize, &[]);
+        self.ask_and_go_on_if_it_went_well(enter::too_deep as *const () as usize, &[]);
         self.go(fits);
-        self.b = fits;
+        self.block_being_written = fits;
         for n in 1..=params {
             let k = self.int(n as i64);
             let c = self.cmp(Cc::LtU, self.count, k);
             let (none, on) = (self.block(), self.block());
             self.if_(c, none, on);
-            self.b = none;
+            self.block_being_written = none;
             self.fill(n, X::Undefined);
             self.go(on);
-            self.b = on;
+            self.block_being_written = on;
         }
-        // Before anything else is put where it still is.
         if rest {
-            let (n, args) = (self.int(params as i64), self.addr(1));
-            self.ask(enter::rest_of_the_args_after as *const () as usize, &[args, self.count, n]);
+            self.make_a_list_of_the_other_args_before_variables_go_where_they_are(params);
         }
-        for n in params + 1 + rest as u32..self.vars {
+        for n in params + 1 + rest as u32..self.places_of_this_the_args_and_the_variables {
             self.fill(n, X::Undefined);
         }
-        // Each variable is filled first.
-        let steps = 1 + self.steps + self.vars as i64 / 2;
-        self.look(steps, self.vars);
+        let steps_to_fill_them = self.places_of_this_the_args_and_the_variables as i64 / 2;
+        let steps = 1 + self.steps_not_counted_yet + steps_to_fill_them;
+        self.count_steps_and_pause_when_it_is_time(steps, self.places_of_this_the_args_and_the_variables);
         self.go(self.start);
-        // What is being worked on comes after the variables.
-        let less = (LATER - self.vars) as i32 * VALUE;
-        for v in self.later {
+        let places_that_are_not_needed = (FIRST_PLACE_AFTER_ALL_VARIABLES - self.places_of_this_the_args_and_the_variables) as i32 * BYTES_OF_A_VALUE;
+        for v in self.offsets_after_the_variables {
             let Op::Int(n) = &mut self.f.all[v as usize].op else { unreachable!() };
-            *n -= less as i64;
+            *n -= places_that_are_not_needed as i64;
         }
         for i in &mut self.f.all {
             if let Op::Load(p, off) | Op::Store(p, off, _) = &mut i.op {
-                if *p == self.base && *off >= LATER as i32 * VALUE {
-                    *off -= less;
+                if *p == self.base && *off >= FIRST_PLACE_AFTER_ALL_VARIABLES as i32 * BYTES_OF_A_VALUE {
+                    *off -= places_that_are_not_needed;
                 }
             }
         }
-        // Also what nothing leads to took a while.
-        let work = self.f.all.len();
+        let work_with_what_nothing_leads_to = self.f.all.len();
         self.f.renumber_without_what_is_gone();
-        (self.f, work)
+        (self.f, work_with_what_nothing_leads_to)
     }
-    /// One that isn't quick is made again when it turns out to be used a lot.
-    fn warmer(&mut self) {
+    fn make_a_list_of_the_other_args_before_variables_go_where_they_are(&mut self, params: u32) {
+        let (n, args) = (self.int(params as i64), self.addr(1));
+        self.ask_and_go_on_if_it_went_well(enter::rest_of_the_args_after as *const () as usize, &[args, self.count, n]);
+    }
+    fn make_a_quick_one_once_it_is_used_a_lot(&mut self) {
         if self.quick {
             return;
         }
-        let heat = self.int(self.s.all.heat[self.n].as_ptr() as usize as i64);
-        let (left, one, zero) = (self.load(heat, 0, T::I64), self.int(1), self.int(0));
+        let calls_and_rounds_until_a_quick_one = self.int(self.s.all.calls_and_rounds_until_a_quick_one[self.number].as_ptr() as usize as i64);
+        let (left, one, zero) = (self.load(calls_and_rounds_until_a_quick_one, 0, T::I64), self.int(1), self.int(0));
         let left = self.bin(Bin::Sub, left, one, T::I64);
-        self.store(heat, 0, left);
+        self.store(calls_and_rounds_until_a_quick_one, 0, left);
         let c = self.cmp(Cc::Eq, left, zero);
         let (hot, on) = (self.block(), self.block());
         self.if_(c, hot, on);
-        self.at(hot);
+        self.go_on_in(hot);
         self.f.blocks[hot as usize].cold = true;
-        let (n, to) = (self.int(self.n as i64), self.int(enter::make_it_quicker as *const () as usize as i64));
+        let (n, to) = (self.int(self.number as i64), self.int(enter::make_it_quicker as *const () as usize as i64));
         self.call(Callee::Ptr(to), vec![self.machine, n], T::I64);
         self.go(on);
-        self.at(on);
+        self.go_on_in(on);
     }
-    /// Counts steps, and lets others go first or cleans up if it's time for that. `used` is how much of the stack is in use.
-    fn look(&mut self, steps: i64, used: u32) {
-        self.warmer();
+    fn count_steps_and_pause_when_it_is_time(&mut self, steps: i64, used: u32) {
+        self.make_a_quick_one_once_it_is_used_a_lot();
         let left = self.load(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, T::I64);
         let n = self.int(steps);
         let left = self.bin(Bin::Sub, left, n, T::I64);
@@ -962,76 +886,72 @@ impl<'a> Gen<'a> {
         let c = self.cmp(Cc::LtS, left, zero);
         let (stop, on) = (self.block(), self.block());
         self.if_(c, stop, on);
-        self.at(stop);
+        self.go_on_in(stop);
         self.f.blocks[stop as usize].cold = true;
         let top = self.addr(used);
-        self.ask(enter::pause as *const () as usize, &[top]);
+        self.ask_and_go_on_if_it_went_well(enter::pause as *const () as usize, &[top]);
         self.go(on);
-        self.at(on);
+        self.go_on_in(on);
     }
-    /// The start of each round of a loop. What it costs is known once all of it is written, so it's filled in later.
-    fn round(&mut self) -> (V, i64) {
-        self.warmer();
-        let n = self.f.add(Op::Int(1), T::I64);
+    fn start_a_round(&mut self) -> RoundWithoutItsCost {
+        self.make_a_quick_one_once_it_is_used_a_lot();
+        let cost = self.f.add(Op::Int(1), T::I64);
         let left = self.load(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, T::I64);
-        let left = self.bin(Bin::Sub, left, n, T::I64);
+        let left = self.bin(Bin::Sub, left, cost, T::I64);
         self.store(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, left);
         let zero = self.int(0);
         let c = self.cmp(Cc::LtS, left, zero);
         let (stop, on) = (self.block(), self.block());
         self.if_(c, stop, on);
-        self.at(stop);
+        self.go_on_in(stop);
         self.f.blocks[stop as usize].cold = true;
         let top = self.addr(self.used);
-        self.ask(enter::pause as *const () as usize, &[top]);
+        self.ask_and_go_on_if_it_went_well(enter::pause as *const () as usize, &[top]);
         self.go(on);
-        self.at(on);
-        (n, core::mem::take(&mut self.steps))
+        self.go_on_in(on);
+        RoundWithoutItsCost { cost, steps_before: core::mem::take(&mut self.steps_not_counted_yet) }
     }
-    fn round_done(&mut self, (n, before): (V, i64)) {
-        self.f.all[n as usize].op = Op::Int(1 + self.steps);
-        self.steps = before;
+    fn fill_in_the_cost(&mut self, round: RoundWithoutItsCost) {
+        self.f.all[round.cost as usize].op = Op::Int(1 + self.steps_not_counted_yet);
+        self.steps_not_counted_yet = round.steps_before;
     }
-
-    // ---- Statements ----
 
     fn statement(&mut self, s: &'a Stmt) {
-        self.steps += 1;
+        self.steps_not_counted_yet += 1;
         self.at_line(s.line);
         let used = self.used;
         self.statement_inner(s);
         self.used = used;
     }
     fn alone(&mut self, s: &'a Stmt) {
-        self.open(at(s) | 1);
+        self.open_the_block_of(body_without_braces(s));
         if let StmtKind::Function(..) = s.kind {
-            self.functions(core::slice::from_ref(s));
+            self.functions_before_the_lines_that_define_them(core::slice::from_ref(s));
         }
         self.statement(s);
-        self.close(at(s) | 1);
+        self.close_the_block_of(body_without_braces(s));
     }
     fn body(&mut self, b: &'a Block) {
-        self.open(at(b));
-        self.functions(b.body.all());
+        self.open_the_block_of(at(b));
+        self.functions_before_the_lines_that_define_them(b.body.all());
         b.body.all().iter().for_each(|s| self.statement(s));
-        self.close(at(b));
+        self.close_the_block_of(at(b));
     }
-    /// Whether to go on, straight from the expression.
-    fn test(&mut self, e: &'a Expr, yes: B, no: B) {
+    fn go_to_either_by(&mut self, e: &'a Expr, yes: B, no: B) {
         let used = self.used;
         match &e.kind {
-            Kind::Unary("!", a) => return self.test(a, no, yes),
+            Kind::Unary("!", a) => return self.go_to_either_by(a, no, yes),
             Kind::Logic("&&", a, b) => {
                 let next = self.block();
-                self.test(a, next, no);
-                self.at(next);
-                return self.test(b, yes, no);
+                self.go_to_either_by(a, next, no);
+                self.go_on_in(next);
+                return self.go_to_either_by(b, yes, no);
             }
             Kind::Logic("||", a, b) => {
                 let next = self.block();
-                self.test(a, yes, next);
-                self.at(next);
-                return self.test(b, yes, no);
+                self.go_to_either_by(a, yes, next);
+                self.go_on_in(next);
+                return self.go_to_either_by(b, yes, no);
             }
             _ => {}
         }
@@ -1058,42 +978,41 @@ impl<'a> Gen<'a> {
             }
             StmtKind::If(test, yes, no) => {
                 let (a, b, on) = (self.block(), self.block(), self.block());
-                self.test(test, a, b);
-                self.at(a);
+                self.go_to_either_by(test, a, b);
+                self.go_on_in(a);
                 self.alone(yes);
                 self.go(on);
-                self.at(b);
+                self.go_on_in(b);
                 no.iter().for_each(|s| self.alone(s));
                 self.go(on);
-                self.at(on);
+                self.go_on_in(on);
             }
             StmtKind::Block(b) => self.body(b),
-            StmtKind::For { init, test, step, body, label, captures } => {
+            StmtKind::For { init, test, step, body, label, makes_functions_that_may_keep_its_variables } => {
                 let (head, inside, again, out) = (self.block(), self.block(), self.block(), self.block());
-                // Its own variables are new for each round, but only if functions keep them.
-                self.open(at(s));
+                self.open_the_block_of(at(s));
                 init.iter().for_each(|i| self.statement(i));
                 self.go(head);
-                self.at(head);
-                let round = self.round();
+                self.go_on_in(head);
+                let round = self.start_a_round();
                 match test {
-                    Some(t) => self.test(t, inside, out),
+                    Some(t) => self.go_to_either_by(t, inside, out),
                     None => self.go(inside),
                 }
-                self.at(inside);
+                self.go_on_in(inside);
                 self.ways.push(Way::Loop { label: *label, out, again });
                 self.alone(body);
                 self.ways.pop();
                 self.go(again);
-                self.at(again);
+                self.go_on_in(again);
                 let block = self.s.found.block_of[&at(s)];
-                if let (true, Some((_, slot, room))) = (*captures, self.objects.last().copied().filter(|o| o.0 == block)) {
+                if let (true, Some(ScopeOfABlock { slot_with_its_number: slot, place_that_keeps_it_from_being_freed: place, .. })) = (*makes_functions_that_may_keep_its_variables, self.scopes.last().copied().filter(|s| s.block == block)) {
                     let used = self.used;
                     let old = self.get_slot(slot, T::I64);
-                    let kept = self.made(enter::copy_scope_for_the_next_round as *const () as usize, &[old]);
-                    let v = self.cell_of(kept);
+                    let kept = self.ask_for_a_value(enter::copy_scope_for_the_next_round as *const () as usize, &[old]);
+                    let v = self.number_of_the_cell(kept);
                     self.put_slot(slot, v);
-                    self.fill(room, kept);
+                    self.fill(place, kept);
                     self.used = used;
                 }
                 if let Some(e) = step {
@@ -1101,85 +1020,80 @@ impl<'a> Gen<'a> {
                     self.expr(e);
                     self.used = used;
                 }
-                self.round_done(round);
+                self.fill_in_the_cost(round);
                 self.go(head);
-                self.at(out);
-                self.close(at(s));
+                self.go_on_in(out);
+                self.close_the_block_of(at(s));
             }
             StmtKind::ForEach { to, keys, list, body, label, .. } => {
-                let all = self.room();
+                let all = self.place_that_is_empty_from_the_start();
                 let x = self.expr(list);
-                let (p, to_list) = (self.on_stack(x), self.addr(all));
+                let (p, to_list) = (self.address_once_it_is_on_the_stack(x), self.addr(all));
                 let how = self.int(*keys as i64);
                 self.at_line(s.line);
-                self.ask(enter::list_of_items_or_keys as *const () as usize, &[p, how, to_list]);
+                self.ask_and_go_on_if_it_went_well(enter::list_of_items_or_keys as *const () as usize, &[p, how, to_list]);
                 let (head, inside, again, out, n) = (self.block(), self.block(), self.block(), self.block(), self.f.slot(8, 8));
                 let zero = self.int(0);
                 self.put_slot(n, zero);
                 self.go(head);
-                self.at(head);
-                let round = self.round();
+                self.go_on_in(head);
+                let round = self.start_a_round();
                 let i = self.get_slot(n, T::I64);
-                let (items, len) = self.list(X::At(all));
+                let (items, len) = self.address_of_the_items_and_how_many(X::StaysAt(all));
                 let c = self.cmp(Cc::LtU, i, len);
                 self.if_(c, inside, out);
-                self.at(inside);
+                self.go_on_in(inside);
                 self.ways.push(Way::Loop { label: *label, out, again });
-                self.open(at(s));
-                let size = self.int(VALUE as i64);
+                self.open_the_block_of(at(s));
+                let size = self.int(BYTES_OF_A_VALUE as i64);
                 let off = self.bin(Bin::Mul, i, size, T::I64);
                 let p = self.bin(Bin::Add, items, off, T::I64);
                 let x = self.get(p, 0);
-                let x = if let Pattern::Name(_) = to { x } else { self.hold(x) };
+                let x = if let Pattern::Name(_) = to { x } else { self.hold_while_other_code_runs(x) };
                 self.bind(to, x, true);
                 self.alone(body);
-                self.close(at(s));
+                self.close_the_block_of(at(s));
                 self.ways.pop();
                 self.go(again);
-                self.at(again);
+                self.go_on_in(again);
                 let i = self.get_slot(n, T::I64);
                 let i = self.plus(i, 1);
                 self.put_slot(n, i);
-                self.round_done(round);
+                self.fill_in_the_cost(round);
                 self.go(head);
-                self.at(out);
+                self.go_on_in(out);
             }
             StmtKind::While { test, body, first, label } => {
-                let (head, again, inside, out) = (self.block(), self.block(), self.block(), self.block());
+                let (head, at_the_test, inside, out) = (self.block(), self.block(), self.block(), self.block());
                 self.go(head);
-                self.at(head);
-                let round = self.round();
-                self.go(if *first { inside } else { again });
-                // Where `continue` goes: to the test, which leads to the next round.
-                self.ways.push(Way::Loop { label: *label, out, again });
+                self.go_on_in(head);
+                let round = self.start_a_round();
+                self.go(if *first { inside } else { at_the_test });
+                self.ways.push(Way::Loop { label: *label, out, again: if *first { at_the_test } else { head } });
                 if *first {
-                    self.at(inside);
+                    self.go_on_in(inside);
                     self.alone(body);
-                    self.go(again);
-                    self.at(again);
-                    self.test(test, head, out);
+                    self.go(at_the_test);
+                    self.go_on_in(at_the_test);
+                    self.go_to_either_by(test, head, out);
                 } else {
-                    self.at(again);
-                    self.test(test, inside, out);
-                    self.at(inside);
-                    // The next round starts with looking at the steps.
-                    if let Some(Way::Loop { again, .. }) = self.ways.last_mut() {
-                        *again = head;
-                    }
+                    self.go_on_in(at_the_test);
+                    self.go_to_either_by(test, inside, out);
+                    self.go_on_in(inside);
                     self.alone(body);
                     self.go(head);
                 }
                 self.ways.pop();
-                self.round_done(round);
-                self.at(out);
+                self.fill_in_the_cost(round);
+                self.go_on_in(out);
             }
             StmtKind::Break(l) => self.leave(Reason::Break(*l), None),
             StmtKind::Continue(l) => self.leave(Reason::Continue(*l), None),
             StmtKind::Switch(value, cases) => {
                 let x = self.expr(value);
-                let x = self.hold(x);
-                // It goes through all of them, if nothing leads out.
-                self.steps += cases.all().len() as i64;
+                let x = self.hold_while_other_code_runs(x);
+                let most_cases_that_it_goes_through = cases.all().len();
+                self.steps_not_counted_yet += most_cases_that_it_goes_through as i64;
                 let (first, out, which) = (self.block(), self.block(), self.f.slot(8, 8));
                 let other = cases.all().iter().position(|c| c.0.is_none()).unwrap_or(cases.all().len());
                 let n = self.int(other as i64);
@@ -1192,43 +1106,43 @@ impl<'a> Gen<'a> {
                         self.used = used;
                         let (hit, next) = (self.block(), self.block());
                         self.if_(c, hit, next);
-                        self.at(hit);
+                        self.go_on_in(hit);
                         let n = self.int(n as i64);
                         self.put_slot(which, n);
                         self.go(first);
-                        self.at(next);
+                        self.go_on_in(next);
                     }
                 }
                 self.go(first);
-                self.at(first);
-                self.open(at(s));
+                self.go_on_in(first);
+                self.open_the_block_of(at(s));
                 let to: Vec<B> = cases.all().iter().map(|_| self.block()).collect();
                 let n = self.get_slot(which, T::I64);
                 self.end(End::Switch(n, to.iter().enumerate().map(|(n, b)| (n as i64, To::new(*b))).collect(), To::new(out)));
                 self.ways.push(Way::Switch { out });
                 for (n, (_, code)) in cases.all().iter().enumerate() {
-                    self.at(to[n]);
-                    self.functions(code.all());
+                    self.go_on_in(to[n]);
+                    self.functions_before_the_lines_that_define_them(code.all());
                     code.all().iter().for_each(|s| self.statement(s));
                     self.go(to.get(n + 1).copied().unwrap_or(out));
                 }
                 self.ways.pop();
-                self.close(at(s));
-                self.at(out);
+                self.close_the_block_of(at(s));
+                self.go_on_in(out);
             }
             StmtKind::Try { body, catch, finally } => self.attempt(body, catch, finally),
             StmtKind::Throw(e) => {
                 let x = self.expr(e);
-                let p = self.on_stack(x);
+                let p = self.address_once_it_is_on_the_stack(x);
                 self.at_line(s.line);
                 let here = self.int(0);
-                self.ask(enter::throw as *const () as usize, &[p, here]);
+                self.ask_and_go_on_if_it_went_well(enter::throw as *const () as usize, &[p, here]);
             }
         }
     }
     fn attempt(&mut self, body: &'a Block, catch: &'a Option<(Option<Pattern>, Block)>, finally: &'a Option<Block>) {
         let on = self.block();
-        let last = finally.as_ref().map(|_| (self.block(), self.f.slot(8, 8), self.room()));
+        let last = finally.as_ref().map(|_| (self.block(), self.f.slot(8, 8), self.place_that_is_empty_from_the_start()));
         if let Some((to, why, value)) = last {
             self.ways.push(Way::Finally { to, why, value, reasons: vec![] });
         }
@@ -1236,68 +1150,66 @@ impl<'a> Gen<'a> {
         if catch.is_some() {
             self.ways.push(Way::Catch(bad));
         }
-        let objects = self.objects.len();
+        let scopes = self.scopes.len();
         self.body(body);
-        self.objects.truncate(objects);
+        self.scopes.truncate(scopes);
         let after = self.block();
         self.go(after);
         if let Some((name, code)) = catch {
             self.ways.pop();
-            self.at(bad);
+            self.go_on_in(bad);
             let used = self.used;
-            let (n, l) = (self.take(), self.int(0));
+            let (n, l) = (self.take_a_place_to_fill_at_once(), self.int(0));
             let p = self.addr(n);
-            self.ask(enter::take_what_was_thrown as *const () as usize, &[p, l]);
-            let e = X::At(n);
-            self.open(at(catch) | 2);
+            self.ask_and_go_on_if_it_went_well(enter::take_what_was_thrown as *const () as usize, &[p, l]);
+            let e = X::StaysAt(n);
+            self.open_the_block_of(what_is_around(catch));
             if let Some(p) = name {
                 self.bind(p, e, true);
             }
             self.body(code);
-            self.close(at(catch) | 2);
+            self.close_the_block_of(what_is_around(catch));
             self.used = used;
             self.go(after);
         }
-        self.at(after);
+        self.go_on_in(after);
         let (Some(code), Some((to, why, value))) = (finally, last) else { return };
         let none = self.int(0);
         self.put_slot(why, none);
         self.go(to);
         let Some(Way::Finally { reasons, .. }) = self.ways.pop() else { unreachable!() };
-        self.at(to);
-        // What went wrong waits until this is done.
-        let (kept, line) = (self.room(), self.room());
+        self.go_on_in(to);
+        let (what_went_wrong, its_line) = (self.place_that_is_empty_from_the_start(), self.place_that_is_empty_from_the_start());
         let wrong = reasons.iter().position(|r| *r == Reason::Wrong).map(|n| n as i64 + 1);
         if let Some(n) = wrong {
             let (k, n) = (self.get_slot(why, T::I64), self.int(n));
             let c = self.cmp(Cc::Eq, k, n);
-            let (hold, go) = (self.block(), self.block());
-            self.if_(c, hold, go);
-            self.at(hold);
-            let (p, l) = (self.addr(kept), self.addr(line));
-            self.ask(enter::take_what_was_thrown as *const () as usize, &[p, l]);
-            self.go(go);
-            self.at(go);
+            let (keep_it_until_the_code_is_done, on) = (self.block(), self.block());
+            self.if_(c, keep_it_until_the_code_is_done, on);
+            self.go_on_in(keep_it_until_the_code_is_done);
+            let (p, l) = (self.addr(what_went_wrong), self.addr(its_line));
+            self.ask_and_go_on_if_it_went_well(enter::take_what_was_thrown as *const () as usize, &[p, l]);
+            self.go(on);
+            self.go_on_in(on);
         }
         self.body(code);
         let k = self.get_slot(why, T::I64);
         let to: Vec<B> = reasons.iter().map(|_| self.block()).collect();
         self.end(End::Switch(k, to.iter().enumerate().map(|(n, b)| (n as i64 + 1, To::new(*b))).collect(), To::new(on)));
         for (r, b) in reasons.into_iter().zip(to) {
-            self.at(b);
+            self.go_on_in(b);
             match r {
                 Reason::Wrong => {
-                    let (p, l) = (self.addr(kept), self.addr(line));
-                    self.ask(enter::throw as *const () as usize, &[p, l]);
+                    let (p, l) = (self.addr(what_went_wrong), self.addr(its_line));
+                    self.ask_and_go_on_if_it_went_well(enter::throw as *const () as usize, &[p, l]);
                     self.go(on);
                 }
-                Reason::Return => self.leave(r, Some(X::At(value))),
+                Reason::Return => self.leave(r, Some(X::StaysAt(value))),
                 r => self.leave(r, None),
             }
         }
-        self.at(on);
+        self.go_on_in(on);
     }
-    /// Leaves for somewhere else. What is written after it is never reached.
     fn leave(&mut self, r: Reason, x: Option<X>) {
         for n in (0..self.ways.len()).rev() {
             let to = match (&mut self.ways[n], r) {
@@ -1306,7 +1218,7 @@ impl<'a> Gen<'a> {
                 (Way::Switch { out }, Reason::Break(None)) => Some(*out),
                 (Way::Finally { to, why, value, reasons }, r) => {
                     let (to, why, value) = (*to, *why, *value);
-                    let k = reason(reasons, r);
+                    let k = number_of_the_reason_from_one(reasons, r);
                     if let Some(x) = x {
                         self.fill(value, x);
                     }
@@ -1318,22 +1230,28 @@ impl<'a> Gen<'a> {
             };
             if let Some(to) = to {
                 self.go(to);
-                let next = self.block();
-                return self.at(next);
+                let never_reached = self.block();
+                return self.go_on_in(never_reached);
             }
         }
-        // Outside of any loop, `break` ends the function, as `return` does.
+        self.return_even_for_a_break_outside_of_a_loop(x);
+    }
+    fn return_even_for_a_break_outside_of_a_loop(&mut self, x: Option<X>) {
         self.fill(0, x.unwrap_or(X::Undefined));
         let zero = self.int(0);
-        self.put_slot(self.went, zero);
+        self.put_slot(self.slot_with_the_answer, zero);
         self.go(self.exit);
-        let next = self.block();
-        self.at(next);
+        let never_reached = self.block();
+        self.go_on_in(never_reached);
     }
 }
 
-/// The number of this reason to run a `finally`, from 1.
-fn reason(all: &mut Vec<Reason>, r: Reason) -> i64 {
+struct RoundWithoutItsCost {
+    cost: V,
+    steps_before: i64,
+}
+
+fn number_of_the_reason_from_one(all: &mut Vec<Reason>, r: Reason) -> i64 {
     let n = all.iter().position(|x| *x == r).unwrap_or_else(|| {
         all.push(r);
         all.len() - 1
@@ -1341,13 +1259,12 @@ fn reason(all: &mut Vec<Reason>, r: Reason) -> i64 {
     n as i64 + 1
 }
 
-/// Whether other code of the app can run in this, and clean up what nobody holds, or change a variable.
-fn runs(e: &Expr) -> bool {
+fn may_run_code_of_the_app(e: &Expr) -> bool {
     match &e.kind {
         Kind::Undefined | Kind::Null | Kind::Bool(_) | Kind::Num(_) | Kind::Str(_) | Kind::Var(_) | Kind::Function(_) => false,
-        Kind::Unary(_, a) | Kind::Member(a, ..) | Kind::Chain(a) => runs(a),
-        Kind::Binary(_, a, b) | Kind::Logic(_, a, b) | Kind::Index(a, b, _) => runs(a) || runs(b),
-        Kind::Cond(a, b, c) => runs(a) || runs(b) || runs(c),
+        Kind::Unary(_, a) | Kind::Member(a, ..) | Kind::ChainThatMayEndEarly(a) => may_run_code_of_the_app(a),
+        Kind::Binary(_, a, b) | Kind::Logic(_, a, b) | Kind::Index(a, b, _) => may_run_code_of_the_app(a) || may_run_code_of_the_app(b),
+        Kind::Cond(a, b, c) => may_run_code_of_the_app(a) || may_run_code_of_the_app(b) || may_run_code_of_the_app(c),
         _ => true,
     }
 }

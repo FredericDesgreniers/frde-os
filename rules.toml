@@ -959,14 +959,14 @@ test = "crates/sim/tests/screen.frde going_back_stops_when_storage_is_full"
 [[rule]]
 rule = "Long code pays for its length each time it runs"
 file = "crates/run/src/compile.frde"
-code = "1 + self.steps + self.vars as i64 / 2"
-without = "1 + self.vars as i64 / 2"
+code = "1 + self.steps_not_counted_yet + steps_to_fill_them"
+without = "1 + steps_to_fill_them"
 test = "crates/run/tests/language.frde a_call_pays_for_what_is_in_it"
 
 [[rule]]
 rule = "Each round of a loop pays for all that is in it"
 file = "crates/run/src/compile.frde"
-code = "Op::Int(1 + self.steps)"
+code = "Op::Int(1 + self.steps_not_counted_yet)"
 without = "Op::Int(1)"
 test = "crates/run/tests/language.frde long_code_is_paid_for"
 
@@ -975,7 +975,7 @@ rule = "Everything built in pays for the long texts it's given"
 file = "crates/run/src/lib_calls.frde"
 code = "if let Value::Str(s) = v { s.len() / 16 } else { 0 }"
 without = "{ let _ = v; 0 }"
-test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts"
+test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts_also_if_they_do_not_look_at_them"
 
 [[rule]]
 rule = "A text never grows larger than the memory that is free"
@@ -1045,7 +1045,7 @@ rule = "Reading a number from a text pays for how long the text is"
 file = "crates/run/src/run.frde"
 code = "self.work(s.len() / 8)?;"
 without = ""
-test = "crates/run/tests/language.frde long_numbers_are_paid_for"
+test = "crates/run/tests/language.frde long_numbers_are_paid_for_both_in_each_step"
 
 [[rule]]
 rule = "Data for the system pays for the room it takes, not only for its text"
@@ -1078,7 +1078,7 @@ test = "crates/run/tests/language.frde only_so_much_comes_out"
 [[rule]]
 rule = "A command with what was typed in it leaves an app like any other"
 file = "crates/run/src/lib.frde"
-code = "m.value_of(&filled).and_then(|v| m.leaving(&v, MOST_TO_GIVE_AWAY, None))"
+code = "m.value_of(&filled).and_then(|v| m.data_for_others(&v, MOST_TO_GIVE_AWAY, None))"
 without = "Ok::<_, Error>(filled.clone())"
 test = "crates/run/tests/language.frde only_so_much_comes_out"
 
@@ -1107,7 +1107,7 @@ test = "crates/sim/tests/tools.frde an_error_is_short"
 rule = "Code from files is counted before all of it is read"
 file = "crates/run/src/files.frde"
 code = '''
-self.words_of_the_whole += names.size;
+self.words_of_the_whole += names.words_and_signs;
         fits_in_memory_once_it_is_read(self.bytes_of_the_whole, self.words_of_the_whole, self.host)?;'''
 without = ""
 test = "crates/run/tests/language.frde long_files_are_not_all_read"
@@ -1316,7 +1316,7 @@ rule = "Trying an app out stops when it took enough"
 file = "crates/run/src/lib.frde"
 code = "if host.steps.get() < STEPS_THAT_SHOW_ENOUGH_OF_AN_APP { Ok(()) } else { Err(EndsEarly::ShowedEnough) }"
 without = "Ok(())"
-test = "crates/run/tests/language.frde trying_out_stops"
+test = "crates/run/tests/language.frde trying_out_stops_whichever_way_to_use_it_is_slow"
 
 [[rule]]
 rule = "What one step writes fits in memory"
@@ -1518,7 +1518,7 @@ rule = "An app from before there were primitives still opens"
 file = "crates/run/src/lib.frde"
 code = "read(&Node::as_before(tree)).map_err(|_: String| why)"
 without = "Err(why)"
-test = "crates/run/tests/language.frde an_old_app_still_opens"
+test = "crates/run/tests/language.frde an_old_app_with_what_would_be_a_mistake_now_still_opens"
 
 [[rule]]
 rule = "A box that can't scroll any further leaves the wheel to the page"

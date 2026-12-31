@@ -1,6 +1,6 @@
 use crate::{
     heap::{Cell, Value, S},
-    lib_calls::{fixed, is_native, NATIVES},
+    lib_calls::{number_with_a_name, is_native, NATIVES},
     run::{end_the_text, number, Error, Machine, Res, Text},
 };
 
@@ -98,7 +98,7 @@ pub extern "C" fn take_what_was_thrown(m: M, to: P, line: P) -> OneIfItWentWrong
 pub extern "C" fn what_the_app_does_not_declare(m: M, name: i64, to: P) -> OneIfItWentWrong {
     tried(m, |m| {
         let n = text_at(name);
-        if let Some(v) = fixed("", &n) {
+        if let Some(v) = number_with_a_name("", &n) {
             put(to, Value::Num(v));
             return Ok(());
         }
@@ -345,7 +345,7 @@ pub extern "C" fn list_to_go_over(m: M, p: P, to: P) -> OneIfItWentWrong {
         Ok(())
     })
 }
-pub extern "C" fn list_of_items_or_keys(m: M, p: P, keys: i64, to: P) -> i64 {
+pub extern "C" fn list_of_items_or_keys(m: M, p: P, keys: i64, to: P) -> OneIfItWentWrong {
     if keys == 0 {
         return list_to_go_over(m, p, to);
     }
@@ -475,7 +475,7 @@ pub extern "C" fn method(m: M, name: i64, this: P, count: i64) -> OneIfItWentWro
         match own {
             Some(f @ (Value::Function(_) | Value::Native(_))) => m.call_in_place_of_this(&f, this, count as usize),
             Some(_) => m.throw(&format!("{} isn't a function", &*name)),
-            None => m.run_built_in(this, count as usize, |m, of, args| m.method(&of, &name, args)),
+            None => m.run_built_in(this, count as usize, |m, of, args| m.built_in_method(&of, &name, args)),
         }
     })
 }
