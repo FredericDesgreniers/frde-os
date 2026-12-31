@@ -9,6 +9,7 @@ use crate::{
     layout::*,
     mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
     mono::*,
+    pieces::{sources, Pieces},
     said,
     ty::*,
     util::*,
@@ -1159,15 +1160,17 @@ pub struct Lowered {
 }
 /// The same while it waits for its turn, in a tenth of the room. There are many times more of these than the program has in the end.
 pub struct Packed {
-    bytes: Box<[u8]>,
+    pub bytes: Box<[u8]>,
     pub heard: said::Heard,
     /// What has its address in it, and what it calls, as often as it does.
     pub names: Box<[Gid]>,
     pub calls: Box<[Gid]>,
     pub steps: usize,
 }
-/// In one run of the compiler, the number of something is a name for it.
-struct Itself;
+/// In one run of the compiler, the number of something is a name for it. Places are counted from their piece of the source, so
+/// that all but these names is the same the next time.
+struct Itself(&'static Pieces);
+const FIRST_NAME_OF_A_PLACE_IN_NO_PIECE: u64 = 1 << 32;
 impl ir::LastingNames for Itself {
     fn thing(&self, g: Gid) -> Option<u64> {
         Some(g as u64)
@@ -1176,7 +1179,7 @@ impl ir::LastingNames for Itself {
         Some(o.n() as u64)
     }
     fn place_near(&self, s: Span) -> (u64, u32) {
-        (s.0 as u64 >> 12, s.0 & 4095)
+        self.0.piece_and_offset(s).map_or((FIRST_NAME_OF_A_PLACE_IN_NO_PIECE | s.0 as u64, 0), |(p, by)| (p as u64, by))
     }
 }
 impl ir::NumbersOfNow for Itself {
@@ -1187,13 +1190,16 @@ impl ir::NumbersOfNow for Itself {
         Some(SaidOfNumber::new(n as u32))
     }
     fn place(&self, n: u64) -> Option<Span> {
-        Some(Span((n as u32) << 12))
+        Some(if n < FIRST_NAME_OF_A_PLACE_IN_NO_PIECE { Span(self.0.all[n as usize].at) } else { Span(n as u32) })
     }
+}
+pub fn bytes_as_if_lowered_again(written: &[u8], was: &dyn ir::NumbersOfNow) -> Option<Box<[u8]>> {
+    Some(ir::with_other_names(written, was, &Itself(sources()))?.if_places_have_names_themselves()?.into())
 }
 impl Packed {
     pub fn new(Lowered { f, heard }: Lowered) -> Packed {
         Packed {
-            bytes: ir::write(&f, &Itself).expect("everything has a number").into(),
+            bytes: ir::write(&f, &Itself(sources())).expect("everything has a number").into(),
             heard,
             names: f.all.iter().filter_map(|i| if let Op::Global(g, _) = i.op { Some(g) } else { None }).collect(),
             calls: f.calls.iter().filter_map(|c| if let Callee::Global(g) = c.to { Some(g) } else { None }).collect(),
@@ -1204,16 +1210,19 @@ impl Packed {
     pub fn hash_without_whom_it_calls(&self) -> u64 {
         hash_of(&(ir::after_the_things_it_leads_to(&self.bytes), &self.names))
     }
+    pub fn with_other_names(&self, by: &dyn ir::LastingNames) -> Option<ir::WithOtherNames> {
+        ir::with_other_names(&self.bytes, &Itself(sources()), by)
+    }
     pub fn f(&self) -> Func {
         let mut from = In(&self.bytes);
-        Outside::read_before_the_function(&mut from, &Itself).and_then(|out| ir::read_after_outside(from, &out)).expect("it's as it was written")
+        Outside::read_before_the_function(&mut from, &Itself(sources())).and_then(|out| ir::read_after_outside(from, &out)).expect("it's as it was written")
     }
 }
 static LOWERED: Memo<Inst, Arc<Packed>> = Memo::new();
 pub fn lowered(i: Inst) -> Arc<Packed> {
     LOWERED.get(&i).unwrap_or_else(|| {
         let was = NOW.replace(Some(i));
-        let f = LOWERED.put(i, Arc::new(Packed::new(crate::front::lowered(i).unwrap_or_else(|| lower(i)))));
+        let f = LOWERED.put(i, Arc::new(crate::front::lowered(i).unwrap_or_else(|| Packed::new(lower(i)))));
         NOW.set(was);
         f
     })

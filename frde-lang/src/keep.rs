@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside}, mono::Inst, noted, opt::{self, PutIn}, said, ty::*, util::*};
+use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside, WithOtherNames}, mono::Inst, lower, noted, opt::{self, PutIn}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -368,16 +368,12 @@ impl Kept {
     }
     /// What has this key, or else what `make` makes, and the sum of it.
     pub fn or<F: std::ops::Fn(&Keeper) -> Option<u128>>(&self, key: F, make: impl FnOnce() -> Func) -> (Func, Option<u128>) {
-        self.one((), |k, _| key(k), |_| make())
-    }
-    /// The same if both are about `it`, which `make` changes.
-    pub fn one<X>(&self, it: X, key: impl FnOnce(&Keeper, &X) -> Option<u128>, make: impl FnOnce(X) -> Func) -> (Func, Option<u128>) {
-        let Some(k) = &self.0 else { return (make(it), None) };
-        let Some(key) = key(k, &it) else { return (make(it), None) };
+        let Some(k) = &self.0 else { return (make(), None) };
+        let Some(key) = key(k) else { return (make(), None) };
         if let Some((f, sum)) = k.find(key) {
             return (f, Some(sum));
         }
-        let f = make(it);
+        let f = make();
         let Some(b) = ir::write(&f, &k.names) else { return (f, None) };
         let n = sum(&b);
         k.new.lock().unwrap().push((key, n, b));
@@ -580,8 +576,16 @@ impl Keeper {
         from.0.is_empty().then(|| Code { bytes, needs, sites, stack })
     }
     /// For a function as it was written, with what it hears of others.
-    pub fn first(&self, f: &Func, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
-        let mut out = Out(ir::write(f, &self.names)?);
+    pub fn first(&self, f: &lower::Packed, first_that_is_the_same: &dyn std::ops::Fn(Gid) -> Gid, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
+        let WithOtherNames { written, from_there_to_each_place } = f.with_other_names(&self.names)?;
+        let mut out = Out(written);
+        from_there_to_each_place.into_iter().for_each(|by| out.n(by as u64));
+        let others: Vec<(usize, Gid)> = f.calls.iter().map(|g| first_that_is_the_same(*g)).enumerate().filter(|(i, g)| f.calls[*i] != *g).collect();
+        out.n(others.len() as u64);
+        for (i, g) in others {
+            out.n(i as u64);
+            out.whole(ir::LastingNames::thing(&self.names, g)?);
+        }
         // Whoever makes it asks by the name, so the order doesn't matter.
         let mut all = near.iter().map(|(g, n)| Some((ir::LastingNames::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
         all.sort_unstable_by_key(|x| x.0);

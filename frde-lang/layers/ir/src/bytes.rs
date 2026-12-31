@@ -454,6 +454,36 @@ impl Outside {
         })
     }
 }
+pub struct WithOtherNames {
+    pub written: Vec<u8>,
+    pub from_there_to_each_place: Vec<BytesFromThere>,
+}
+impl WithOtherNames {
+    pub fn if_places_have_names_themselves(self) -> Option<Vec<u8>> {
+        self.from_there_to_each_place.iter().all(|by| *by == 0).then_some(self.written)
+    }
+}
+pub fn with_other_names(written: &[u8], was: &dyn NumbersOfNow, by: &dyn LastingNames) -> Option<WithOtherNames> {
+    let mut from = In(written);
+    let Outside { things, saids, places } = Outside::read_before_the_function(&mut from, was)?;
+    let mut out = Out(Vec::with_capacity(written.len()));
+    out.n(things.len() as u64);
+    for g in things {
+        out.whole(by.thing(g)?);
+    }
+    out.n(saids.len() as u64);
+    for o in saids {
+        out.whole(by.said(o)?);
+    }
+    out.n(places.len() as u64);
+    let from_there_to_each_place = places.into_iter().map(|s| {
+        let (near, more) = by.place_near(s);
+        out.whole(near);
+        more
+    }).collect();
+    out.0.extend_from_slice(from.0);
+    Some(WithOtherNames { written: out.0, from_there_to_each_place })
+}
 struct Reader<'a> {
     from: In<'a>,
     out: &'a Outside,

@@ -1,4 +1,4 @@
-use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
+use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered, Packed}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
 use crate::mir::FnTrait;
 use std::{path::Path, sync::OnceLock};
 
@@ -229,12 +229,17 @@ struct KeptWithNumbersOfNow {
     made_again: std::sync::atomic::AtomicU32,
 }
 static KEPT_WITH_NUMBERS_OF_NOW: OnceLock<KeptWithNumbersOfNow> = OnceLock::new();
-pub fn lowered(i: Inst) -> Option<Lowered> {
+pub fn lowered(i: Inst) -> Option<Packed> {
     let l = KEPT_WITH_NUMBERS_OF_NOW.get()?;
     let it = l.find(code(i)).filter(|_| i.whole().is_none_or(|w| !l.changed.contains(&w))).and_then(|mut from| {
         let heard = l.heard(&mut from)?;
+        let things = |from: &mut In| many(from, |from| ir::NumbersOfNow::thing(l, from.n()?)).map(Vec::into_boxed_slice);
+        let (names, calls, steps) = (things(&mut from)?, things(&mut from)?, from.n()? as usize);
+        if let Some(bytes) = lower::bytes_as_if_lowered_again(from.0, &OnlyInOwnPieces(l)) {
+            return Some(Packed { bytes, heard, names, calls, steps });
+        }
         let out = Outside::read_before_the_function(&mut from, l)?;
-        Some(Lowered { f: ir::read_after_outside(from, &out)?, heard })
+        Some(Packed::new(Lowered { f: ir::read_after_outside(from, &out)?, heard }))
     });
     if it.is_none() {
         l.made_again.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -256,6 +261,19 @@ impl ir::NumbersOfNow for KeptWithNumbersOfNow {
     }
     fn place(&self, n: u64) -> Option<Span> {
         self.pieces.get(n as usize).copied()
+    }
+}
+// WHY: what isn't in a piece that is there each time has another name when it's lowered again.
+struct OnlyInOwnPieces<'a>(&'a KeptWithNumbersOfNow);
+impl ir::NumbersOfNow for OnlyInOwnPieces<'_> {
+    fn thing(&self, n: u64) -> Option<Gid> {
+        self.0.thing(n)
+    }
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
+        self.0.said(n)
+    }
+    fn place(&self, n: u64) -> Option<Span> {
+        self.0.place(n).filter(|_| (n as usize) < sources().all.len())
     }
 }
 struct FirstNumbersOfWhatBodiesDeclared(Vec<Option<[u32; 4]>>);
@@ -801,7 +819,19 @@ impl Saver {
             if let Some((f, heard, blob)) = w {
                 self.heard(&mut out, heard)?;
                 match (f, blob) {
-                    (Some(f), _) => out.0.extend(ir::write(&f.f(), &self)?),
+                    (Some(f), _) => {
+                        for l in [&f.names, &f.calls] {
+                            out.n(l.len() as u64);
+                            for g in l.iter() {
+                                out.n(ir::LastingNames::thing(&self, *g)?);
+                            }
+                        }
+                        out.n(f.steps as u64);
+                        match f.with_other_names(&self)?.if_places_have_names_themselves() {
+                            Some(b) => out.0.extend(b),
+                            None => out.0.extend(ir::write(&f.f(), &self)?),
+                        }
+                    }
                     (_, Some(b)) => self.blob(&mut out, b)?,
                     _ => {}
                 }
