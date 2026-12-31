@@ -141,9 +141,15 @@ impl Socket {
         Ok(SocketAddr::from_linux(&b))
     }
     fn listen(&self) -> io::Result<()> { asked(unsafe { x86_syscall(50, self.0 as u64, 4096, 0, 0, 0, 0) }).map(|_| ()) }
-    fn accept(&self) -> io::Result<Socket> {
+    // WHY: whoever is gone again already can't be asked for an address any more, so it comes together with them.
+    fn accept(&self) -> io::Result<(Socket, [u8; 28])> {
         const CHILDREN_DONT_GET_IT: u64 = 0o2000000;
-        again_after_a_signal(|| asked(unsafe { x86_syscall(288, self.0 as u64, 0, 0, CHILDREN_DONT_GET_IT, 0, 0) })).map(|n| Socket(n as i32))
+        let mut from = [0u8; 28];
+        let s = again_after_a_signal(|| {
+            let mut n = 28u32;
+            asked(unsafe { x86_syscall(288, self.0 as u64, from.as_mut_ptr() as usize as u64, &raw mut n as usize as u64, CHILDREN_DONT_GET_IT, 0, 0) })
+        })?;
+        Ok((Socket(s as i32), from))
     }
     fn read(&self, to: &mut [u8]) -> io::Result<usize> { asked(unsafe { x86_syscall(45, self.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, 0, 0) }) }
     // WHY: without this, writing to someone who is gone would end the program.
@@ -220,7 +226,7 @@ impl TcpListener {
         s.listen()?;
         Ok(TcpListener(s))
     }
-    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { let s = TcpStream(self.0.accept()?); let from = s.peer_addr()?; Ok((s, from)) }
+    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { let (s, from) = self.0.accept()?; Ok((TcpStream(s), SocketAddr::from_linux(&from))) }
     pub fn local_addr(&self) -> io::Result<SocketAddr> { self.0.address(51) }
 }
 pub mod unix {
@@ -243,7 +249,7 @@ pub mod unix {
     pub struct UnixListener(Socket);
     impl UnixListener {
         pub fn bind(at: impl AsRef<Path>) -> io::Result<UnixListener> { let s = Socket::new(UNIX)?; s.with_address(49, &named(at.as_ref())?)?; s.listen()?; Ok(UnixListener(s)) }
-        pub fn accept(&self) -> io::Result<(UnixStream, ())> { Ok((UnixStream(self.0.accept()?), ())) }
+        pub fn accept(&self) -> io::Result<(UnixStream, ())> { Ok((UnixStream(self.0.accept()?.0), ())) }
     }
     fn named(p: &Path) -> io::Result<Vec<u8>> {
         let name = p.as_os_str().as_bytes();
