@@ -22,25 +22,19 @@ pub enum Role {
     /// Where to ask the agent.
     Prompt,
     Picture,
-    /// Where in time History is, from 0 to 100. The arrow keys move it.
-    Timeline(u8),
     /// What the agent just said, or asks.
     Said,
     /// The same, while more of it is still coming.
     Saying,
-    /// What changed on the page and is worth saying. It's also on the page itself.
-    News,
     /// The name of the whole page. It comes last.
-    Page,
+    Page { stood: usize },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     pub role: Role,
     pub text: String,
-    /// What is in it, if `text` ends with that after its name: what was typed, or a moment. For
-    /// the page, how often someone said where they are, so that they know if this is from before.
-    pub value: String,
+    pub typed: String,
     /// What tells it from others that say the same. Who chooses it has to know this.
     pub key: String,
     /// Where it is on the screen, also if it first has to be scrolled there.
@@ -64,8 +58,7 @@ impl Shell {
     fn chooses(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
         self.stand(n, key, state);
         match self.keys.clone() {
-            // Pressed in its middle, the timeline would go to a time that nobody chose. The arrow keys move it.
-            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) || self.is_timeline(&self.on.scene.hits[i].target) => None,
+            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) => None,
             Keys::Page(i) => {
                 let does = self.press(i, None, state);
                 // Whoever hears the screen stays on what they pressed, also where the keys are for the app.
@@ -196,15 +189,13 @@ impl Shell {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
                     Target::Input { called, value, .. } if value.is_empty() => called.clone(),
-                    line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
                     Target::Button { .. } if label.is_empty() => self.on.scene.says[hit.says.clone()].iter().find(|s| s.what == What::Icon).map_or("Button".into(), |s| signed(&s.text)),
                     _ => label,
                 };
-                let value = match &hit.target {
+                let typed = match &hit.target {
                     Target::Input { value, .. } => value.clone(),
-                    line if self.is_timeline(line) => self.history.when(),
                     _ => String::new(),
                 };
                 // Of more than anyone listens to, nobody can choose one.
@@ -213,11 +204,10 @@ impl Shell {
                     // Those that were put in before it moved it on.
                     Some(n) => {
                         let read = &mut out[inserted.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n })].0;
-                        (read.text, read.value, read.key) = (label, value, key);
+                        (read.text, read.typed, read.key) = (label, typed, key);
                     }
                     None => {
                         let role = match hit.target {
-                            _ if self.is_timeline(&hit.target) => Role::Timeline(self.history.part()),
                             Target::Input { .. } => Role::Input,
                             Target::Button { .. } | Target::Zoom { .. } => Role::Button,
                             Target::Canvas { .. } | Target::Map { .. } => Role::Picture,
@@ -231,14 +221,14 @@ impl Shell {
                         let after = |(o, _): &(Read, Option<Keys>)| o.rect.y > middle || o.rect.y + o.rect.h > middle && o.rect.x > rect.x;
                         let at = out[low..high].iter().position(after).map_or(high, |at| low + at);
                         inserted.push(at);
-                        out.insert(at, (Read { role, text: label, value, key, rect, here: self.keys == Keys::Page(i) }, Some(Keys::Page(i))));
+                        out.insert(at, (Read { role, text: label, typed, key, rect, here: self.keys == Keys::Page(i) }, Some(Keys::Page(i))));
                     }
                 }
             }
         }
         out.truncate(MOST);
         let prompt = if self.prompt.is_empty() { "Type what you need".to_string() } else { format!("Type what you need: {}", self.prompt) };
-        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(Keys::Prompt)));
+        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, typed: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(Keys::Prompt)));
         for (role, text, rect) in self.agent.words() {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }
@@ -246,12 +236,7 @@ impl Shell {
             let name = touch.name(self.agent.is_open());
             out.push(own(Own::Agent(touch), name, rect));
         }
-        if self.on.page.is(fos_harness::HISTORY) && !self.agent.is_open() {
-            for text in self.history.news() {
-                out.push((Read { role: Role::News, text, ..Default::default() }, None));
-            }
-        }
-        out.push((Read { role: Role::Page, text: self.on.page.name().into(), value: self.stood.to_string(), ..Default::default() }, None));
+        out.push((Read { role: Role::Page { stood: self.stood }, text: self.on.page.name().into(), ..Default::default() }, None));
         out
     }
 }

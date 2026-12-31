@@ -61,7 +61,7 @@ struct Eyes {
     px: Vec<u32>,
     /// Only where a graphics processor draws, and `px` is what it shows.
     gpu: Option<(Gpu, Graphics)>,
-    status: (bool, Option<&'static str>, bool),
+    status: (Option<&'static str>, bool),
     /// Which change this is, and which of them came an odd number of times.
     change: usize,
     turned: u64,
@@ -97,7 +97,7 @@ impl Eyes {
         }
         let shell = Shell::new(rt.state());
         let px = vec![0; (size.0 * size.1 * size.2 * size.2) as usize];
-        let mut e = Eyes { page: page.into(), known: std::env::var("SEARCH").is_err(), rt, shell, fonts, size, px, gpu, status: (true, None, false), change: 0, turned: 0 };
+        let mut e = Eyes { page: page.into(), known: std::env::var("SEARCH").is_err(), rt, shell, fonts, size, px, gpu, status: (None, false), change: 0, turned: 0 };
         match page {
             "Panes" | "Stacked" => { e.page = "All".into(); e.does(json!({"do": "layout.set", "layout": {(if page == "Panes" { "row" } else { "column" }): ["All", "Long"]}})) }
             _ => e.does(json!({"do": "view.open", "name": page})),
@@ -150,9 +150,6 @@ impl Eyes {
         let all = self.shell.read();
         let first = all.iter().find(|w| words.iter().any(|its| w.text.starts_with(its)) && !w.rect.is_empty());
         first.map_or_else(|| self.misses(&format!("{words:?}")), |w| w.rect)
-    }
-    fn line(&self) -> Rect {
-        self.shell.read().into_iter().find(|w| w.role == Role::Button && w.text == "Take it back").map_or_else(|| self.misses("line"), |w| w.rect)
     }
     fn misses(&self, what: &str) -> Rect {
         if !self.known { return Rect::new(0, 0, self.size.0, self.size.1); }
@@ -215,8 +212,8 @@ impl Eyes {
             Some((gpu, _)) => Canvas::on_gpu(gpu, w, h, n),
             None => Canvas::sharp(&mut self.px, w, h, (w * n) as usize, n),
         };
-        let (durable, saying, asks) = self.status;
-        let said = if new { self.shell.draw(self.rt.state(), 1000, Status { durable, saying, asks }, &mut c, &mut self.fonts) } else { self.shell.draw_moved(self.rt.state(), &mut c, &mut self.fonts) };
+        let (saying, asks) = self.status;
+        let said = if new { self.shell.draw(self.rt.state(), 1000, Status { saying, asks }, &mut c, &mut self.fonts) } else { self.shell.draw_moved(self.rt.state(), &mut c, &mut self.fonts) };
         if let Some((gpu, its)) = &mut self.gpu {
             gpu.work(|list| its.paint(list, w * n, h * n));
             self.px = its.screen().to_vec();
@@ -294,8 +291,8 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
     ("the agent changes cards", &["All", "Small"], |e| { let word = if e.turn() { "Line " } else { "Row " }; let code = LONG.replace("Row ", word);
         if e.rt.state().turns.is_empty() { e.does(json!({"do": "prompt", "text": "Do it"})) }
         says(&mut e.rt, json!({"say": "ok", "commands": [{"do": "view.save", "name": "Long", "code": code}], "done": true})) }),
-    ("an answer is on its way", &[], |e| e.status.1 = match e.status.1 { None => Some("It begins"), Some("It begins") => Some("It begins, and goes on for more than one line, as answers often do, until it's all there."), _ => None }),
-    ("something needs an answer", &[], |e| e.status.2 = !e.status.2),
+    ("an answer is on its way", &[], |e| e.status.0 = match e.status.0 { None => Some("It begins"), Some("It begins") => Some("It begins, and goes on for more than one line, as answers often do, until it's all there."), _ => None }),
+    ("something needs an answer", &[], |e| e.status.1 = !e.status.1),
     ("nobody knows how something went", &[], |e| match e.rt.state().effects.iter().find(|(_, f)| f.state == EffectState::Unknown).map(|(id, _)| *id) {
         Some(id) => e.does(json!({"do": "effect.resolve", "id": id, "again": false})),
         None => {
@@ -306,7 +303,10 @@ const CHANGES: &[(&str, &[&str], fn(&mut Eyes))] = &[
             }
         }
     }),
-    ("nothing is saved", &[], |e| e.status.0 = !e.status.0),
+    ("nothing is saved", &[], |e| {
+        let disk = if e.rt.state().is_saved() { Disk::NONE } else { Disk::OPEN };
+        e.rt.disk(1000, disk).unwrap();
+    }),
     ("panes", &[], |e| { let l = if e.splits() { json!(e.page) } else { json!({"row": [e.page, if e.page == "Long" { "All" } else { "Long" }]}) }; e.does(json!({"do": "layout.set", "layout": l})) }),
     ("the next pane", &["All", "Long", "Small", "in conversation"], |e| e.key(Key::F(6))),
     ("an edge is pulled", &["All", "Long", "Small", "in conversation"], |e| if e.shows("Edge") {
@@ -407,7 +407,7 @@ fn row_without(out: Option<usize>, page: &str, size: (i32, i32, i32), changes: &
     let mut before = "";
     for (step, i) in changes.iter().enumerate() {
         // WHY: An answer that two of them left on its way would lie over what the next ones press.
-        if step % 4 == 0 { e.status.1 = None; }
+        if step % 4 == 0 { e.status.0 = None; }
         let what = if out == Some(step) { "nothing" } else { e.change(*i) };
         // The first of four has come when the others follow, and two of them before anything else has moved.
         e.shell.glide([250, 0, 16, 0][step % 4]);
@@ -482,13 +482,10 @@ fn the_tour_leaves_nothing_behind() {
         ("the conversation opens", |e| e.key(Key::Agent)),
         ("it closes", |e| e.key(Key::Esc)),
         ("the agent works", |e| e.does(json!({"do": "prompt", "text": "A list"}))),
-        ("it says something", |e| e.status.1 = Some("Here it comes")),
-        ("it's made", |e| { e.status.1 = None; says(&mut e.rt, json!({"say": "Here it is.", "commands": [{"do": "view.save", "name": "List", "code": LIST}, {"do": "view.open", "name": "List"}], "done": true})) }),
+        ("it says something", |e| e.status.0 = Some("Here it comes")),
+        ("it's made", |e| { e.status.0 = None; says(&mut e.rt, json!({"say": "Here it is.", "commands": [{"do": "view.save", "name": "List", "code": LIST}, {"do": "view.open", "name": "List"}], "done": true})) }),
         ("it's used", |e| { let (x, y) = e.at(&["Press"]); let i = e.shell.click(x, y, e.rt.state()); e.asks(i) }),
         ("the agent changes it", |e| { e.does(json!({"do": "prompt", "text": "More"})); says(&mut e.rt, json!({"say": "", "commands": [{"do": "app.set", "name": "List", "values": {"state.n": 7}}], "done": true})) }),
-        ("a hand pulls the line", |e| { let r = e.line(); let i = e.shell.down(r.x + r.w - 56, r.y + r.h / 2, e.rt.state()); e.asks(i); e.shell.drag(r.x + r.w / 2, r.y + r.h / 2) }),
-        ("to its start", |e| { let r = e.line(); e.shell.drag(r.x + 52, r.y + r.h / 2) }),
-        ("it lets go", |e| { let r = e.line(); let i = e.shell.up(r.x + 52, r.y + r.h / 2, e.rt.state()); e.asks(i) }),
         ("home", |e| e.does(json!({"do": "view.close"}))),
         ("it ends", |e| e.does(json!({"do": "tour", "on": false}))),
     ];
@@ -497,12 +494,10 @@ fn the_tour_leaves_nothing_behind() {
         for (name, step) in STEPS {
             let was = e.px.clone();
             step(&mut e);
-            e.shell.recall(&mut e.rt);
             // WHY: The page makes room for what stands on the pill one picture after that has come. What is left behind is still there then.
             e.draw(true);
             e.look(false, name)?;
             for ms in [10, 40, 90, 600, 5000] {
-                e.shell.recall(&mut e.rt);
                 if e.shell.glide(ms) {
                     e.draw(false);
                     e.look(false, &format!("{name}, {ms} ms on"))?;

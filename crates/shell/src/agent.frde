@@ -1,9 +1,9 @@
 //! The agent's own layer, always on top: the pill you talk to, what it just
 //! said, and the conversation that the pill grows into. Only this is glass.
-use crate::{ease::Ease, hand::{Glow, On}, history::{History, KNOB}, words::Role, Page};
+use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
-use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, HISTORY, THE_SYSTEM};
+use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, THE_SYSTEM};
 use fos_ui::{line_ranges, CaretStop, span, stops, wrap, wrap_well, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
 
 pub const PILL: i32 = 54;
@@ -153,7 +153,6 @@ struct Bubble {
     /// Where its words begin, how well they can be seen, and which button has the focus.
     from: (i32, i32),
     shown: u32,
-    knob: i32,
     pick: Option<Rect>,
     lit: Vec<Glow>,
 }
@@ -182,7 +181,6 @@ impl Words {
 pub enum Offer {
     /// Put this in the prompt.
     Try(String),
-    Line,
     Home,
     /// Let it read a Google account, or go on without.
     Connect,
@@ -193,7 +191,6 @@ impl Offer {
     fn label(&self) -> &str {
         match self {
             Offer::Try(text) => text,
-            Offer::Line => "Take it back",
             Offer::Home => "Go to Home",
             Offer::Connect => "Connect Google",
             Offer::NotNow => "Not now",
@@ -201,7 +198,7 @@ impl Offer {
     }
     /// The one that leads on stands out.
     fn stands_out(&self) -> bool {
-        matches!(self, Offer::Try(_) | Offer::Line | Offer::Home | Offer::Connect)
+        matches!(self, Offer::Try(_) | Offer::Home | Offer::Connect)
     }
 }
 
@@ -332,7 +329,6 @@ pub struct Talk<'a> {
     pub hint: Option<(String, Vec<Offer>)>,
     /// That is a question, and work waits for the answer.
     pub asks: bool,
-    pub line: Option<&'a History>,
     pub raised: Option<i32>,
 }
 
@@ -399,12 +395,6 @@ impl Agent {
 
     pub fn wants(&self) -> i32 {
         self.wants
-    }
-
-    pub fn line_at(&self, x: i32, y: i32) -> Option<Rect> {
-        let on = |r: &Rect| crate::large(*r).contains(x, y);
-        let shown = self.offers.iter().filter(|_| self.bubble.target() > 0 && !self.open);
-        shown.filter(|(r, o)| *o == Offer::Line && on(r)).map(|(r, _)| track(*r)).next()
     }
 
     pub fn is_open(&self) -> bool {
@@ -966,7 +956,6 @@ impl Agent {
             if x > 0 && x + w > most {
                 (x, y) = (0, y + CHIP + 8);
             }
-            let w = if *offer == Offer::Line { most } else { w };
             *r = Rect::new(x, y, w, CHIP);
             x += w + 6;
             wide = wide.max(x - 6);
@@ -1043,7 +1032,6 @@ impl Agent {
         let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
             at: lower(at), visible, words, offers: self.offers.iter().map(|(r, o)| (lower(*r), o.clone())).collect(),
             undo: undo.map(lower), from: (b.x, b.y + sunk), shown: self.swap.get() as u32,
-            knob: talk.line.zip(self.offers.iter().find(|(_, o)| *o == Offer::Line)).map_or(0, |(line, (r, _))| line.stands(track(*r).w)),
             pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)).map(lower),
             lit: lit(true).into_iter().map(|l| Glow { rect: lower(l.rect), ..l }).collect(),
         });
@@ -1374,7 +1362,7 @@ impl Agent {
         let mut views: Vec<_> = state.views.iter().collect();
         views.sort_by_key(|(_, v)| core::cmp::Reverse(v.touched));
         let views = views.into_iter().take(NAMED).map(|(name, _)| Page::View(name.clone()));
-        for p in core::iter::once(page.clone()).chain(views).chain([FILES, HISTORY, HELP].map(|n| Page::View(n.into()))) {
+        for p in core::iter::once(page.clone()).chain(views).chain([FILES, HELP].map(|n| Page::View(n.into()))) {
             if !pages.contains(&p) {
                 pages.push(p);
             }
@@ -1449,7 +1437,6 @@ fn sentence(item: &ChatItem) -> Cow<'_, str> {
     text.into()
 }
 
-/// The first of what it did, and how much more there was. History has all of it.
 fn in_short(did: &Did) -> String {
     const NAMED: usize = 3;
     let mut words = did.what.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
@@ -1526,24 +1513,6 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     }
 }
 
-const ENDS: [&str; 2] = ["Before", "Now"];
-const END: i32 = 52;
-
-fn track(r: Rect) -> Rect {
-    Rect { x: r.x + END, w: r.w - 2 * END, ..r }
-}
-
-fn draw_line(r: Rect, knob: i32, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
-    let (on, y) = (track(r), r.y + r.h / 2);
-    let small = Style::CAPTION;
-    let wide = fonts.width(small, ENDS[1]);
-    c.text(fonts, small, r.x, y - small.line_height() / 2, t.muted, ENDS[0]);
-    c.text(fonts, small, r.x + r.w - wide, y - small.line_height() / 2, t.muted, ENDS[1]);
-    c.rounded(Rect::new(on.x, y - 2, on.w, 4), 2, t.muted | 0x90 << 24);
-    c.rounded(Rect::new(on.x, y - 2, knob, 4), 2, t.text);
-    c.rounded(Rect::new(on.x + knob - KNOB, y - KNOB, 2 * KNOB, 2 * KNOB), KNOB, t.text);
-}
-
 fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let line_h = Style::BODY.line_height();
     let Words { said, color, hint, problem, .. } = &b.words;
@@ -1557,10 +1526,6 @@ fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     }
     for (r, offer) in &b.offers {
         let ask = offer.stands_out();
-        if *offer == Offer::Line {
-            draw_line(*r, b.knob, c, fonts, t);
-            continue;
-        }
         if ask {
             c.rounded(*r, CHIP / 2, t.control);
         }

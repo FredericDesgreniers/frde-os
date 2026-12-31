@@ -61,7 +61,7 @@ connected, that includes the events and mails that it looks up, or that are on s
 Without a key, or with `--model=simulated`, a free script answers instead. It knows
 `plan my day`, `look at example.com`, `send a message`, `set a 5 minute timer`,
 `write a note`, `delete a file` and `make a game`. The network is real: `/get news.ycombinator.com` downloads a
-page. `/help` lists the commands that work without a model, `/undo` and `/back 60`
+page. `/help` lists the commands that work without a model, `/undo`
 among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
@@ -136,8 +136,7 @@ publishes `main`, and needs the right to push to the website.
   half typed there is lost, and a new tab may have its screen by then. If one was stopped without hearing it, the others say so.
 - A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
   shows what it did. There can be 16 at once.
-- The past is only on the disk, so a tab asks the machine for what its History page shows.
-  Two apps that tick at the same time take more room in old history than one after
+- Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so a new tab says which one it has, and an older one loads itself again.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
@@ -204,7 +203,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 72 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 91 requests, three times each (--about-itself only asks how the system is and was), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -473,11 +472,9 @@ The page fills the screen, and the agent is a layer on top of it.
   person brings Home back before that. News of updates can wait until the tour goes on. After that, a headline
   above the page says what to try next, and the agent suggests a request for it. Each step goes on once
   that has happened, in whatever way (`harness/src/tour.frde`): ask for something, use it by hand, let the agent go
-  on from there, take that back, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
+  on from there, and find it at Home. How far it is, is in the log. "Skip" at the top right ends it, and
   so does going on with something else at the end. Typing `tour` starts it again.
-- To take something back in the tour, drag the line above the pill: the page shows how it was at each moment, and can't be
-  used until the line is let go, which brings that moment back. With the keyboard, the arrows move along it and
-  Enter brings it back. On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
+- On a low screen, and with pages side by side, the tour leaves the page its room and says nothing.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
@@ -512,9 +509,9 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
   because an app has only one set of variables.
-- Home, Files, History and Help come with the system. They have names like any other view, for `view.open`, `view.close`
+- Home, Files and Help come with the system. They have names like any other view, for `view.open`, `view.close`
   and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
-  names, or delete them. A view that had one before is called "Files 2" since.
+  names, or delete them. A view that had one before is called "Files 2" since. There was a History page, and what still showed it on an old disk shows Home.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
   goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.
 - `view.open` takes the place of what has the focus, or goes there if it's on the screen already. What an app opens
@@ -637,7 +634,7 @@ drag, a finger, two fingers, a wheel, the buttons on it, the arrow keys, + and -
 - **Where a map is, is in the log.** While a hand moves one, only the screen knows. Once it lies still for 0.3
   seconds, the shell sends `map.move`, the same command that an agent uses. It then holds on every screen and
   after a restart, until the view itself says something else about where the map is. `open_view_maps`, or `maps` in
-  `open_app`, tells the agent where the maps on the screen are and how far the markers are from there: the closest 20, and how many more there are, which `view.read` lists. The history shows a map where it was, and an app hears the event `{type: "map"}`.
+  `open_app`, tells the agent where the maps on the screen are and how far the markers are from there: the closest 20, and how many more there are, which `view.read` lists. The past has a map where it was, and an app hears the event `{type: "map"}`.
 - **The streets are not in the log.** They come as vector tiles from [OpenFreeMap](https://openfreemap.org),
   which needs no key, and are only kept in memory, at most 48 MB. Without them a map only shows less: a small map of
   the world is built in, a tile that isn't there yet is drawn from the one around it, and the map says so when it
@@ -770,7 +767,7 @@ const actions = {
   the app hearing of it, and news comes at most 4 times a second.
 - **`os({do: "notice", text})`** tells you something above the pill, wherever you are. A press on it
   opens the app. The conversation has only the latest notice of each app, as one small line
-  that also leads there, so an app should show by itself what it has to say. History has all of them.
+  that also leads there, so an app should show by itself what it has to say. The log has all of them.
 - **What an agent sees of it.** A request isn't over while an app still waits for an answer
   that it asked for, also if the agent said it was done. Then the agent is told how that went and what changed,
   and sees what the page says, so that it notices an error that the app only shows.
@@ -827,17 +824,16 @@ does the same without it. Both only read: Google itself refuses anything else.
 ## History
 
 When the log is compacted, old events move to history, and
-any moment in it can be looked at and brought back:
+any moment in it can be looked at and brought back. People have Undo for that, and the agent has the rest:
 
-- The **History** page (F3) has a line to drag, whose knob stays under the hand and goes to the nearest
-  moment when it lets go, arrow keys to step through time,
-  the app that was open as it looked then, search, and buttons that bring back a
-  file, an app or everything. It says who did what: you, the agent, an app or the system,
-  and never takes an app's own name for who it was.
 - `/undo` takes back what the agent changed in its last request, and again the one
-  before. `/back 60` puts everything back as it was a minute ago. An agent has `undo`, `rewind`,
-  `history.read` and `history.find`.
-- Going back is a new event, so History can take that back too. It doesn't unsend messages.
+  before. An agent has `undo`, `rewind`, `history.read` and `history.find`, and its scripts can ask for anything else, so ask it for anything earlier.
+- A script can ask the log. `system()` is all that the system knows, now or at a moment such as `{ago: 3600}`, `events({kind, text, ago, since, before, most})`
+  is what happened, and `read("a.txt", {ago: 3600})` is a file as it was. Counting, comparing and adding up is up to the script, so nobody has to build a
+  command for each question. `print(Object.keys(system()))` says what there is, and a wrong kind of event names all of them. One script gets 5000 events
+  or 4 MB of them at most, with texts cut to 2000 bytes, and hears where to go on. Apps can't ask, because what they do has to come out the same when it's done again.
+- What only the page or the kernel can know, such as whether the disk is locked, they tell the machine, and it's an event like any other.
+- Going back is a new event, so that can be taken back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
   files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model, a site or a person.

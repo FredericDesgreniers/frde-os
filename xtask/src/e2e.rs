@@ -1,7 +1,7 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
 use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
-use fos_harness::{Moment, Past};
+use fos_harness::Moment;
 use fos_sim::{net::fix_checksums, Rng};
 use std::{
     collections::VecDeque,
@@ -532,21 +532,16 @@ fn goes_back_in_time(m: &mut Machine) {
     m.kill();
     boot(m);
     m.type_line("/write secret hunter2");
-    m.expect("wrote secret");
-    thread::sleep(Duration::from_secs(4));
+    let line = m.expect("wrote secret");
+    let secret = line.split_whitespace().skip_while(|w| *w != "EV").nth(1).expect("each event has its number");
     m.type_line("/write todo second try");
     m.expect("wrote todo (10 B)");
-    m.type_line("/back 3");
+    m.type_line(&format!("go back to event {secret}"));
     m.expect("everything went back to event");
     m.kill();
     boot(m);
     m.type_line("/erase secret");
     m.expect("erased secret from history");
-    m.keys(&["f3"]);
-    thread::sleep(Duration::from_millis(300));
-    m.keys(&["left"]);
-    thread::sleep(Duration::from_millis(500));
-    m.screenshot("10-history");
     m.kill();
 
     // Look at what is really on the disk.
@@ -933,6 +928,6 @@ fn failed_flush_recovers(m: &mut Machine) {
     m.expect("trying again");
     let open = m.expect("OPEN events=");
     // WHY: the failed flush was for the boot record, which had in fact reached the disk, and the retry must keep it.
-    let a_boot_the_tour_the_network_the_file_and_two_more_boots = "events=6 ";
-    assert!(open.contains("boots=3") && open.contains(a_boot_the_tour_the_network_the_file_and_two_more_boots), "{open}");
+    let a_boot_the_tour_the_disk_the_network_the_file_and_two_more_boots = "events=7 ";
+    assert!(open.contains("boots=3") && open.contains(a_boot_the_tour_the_disk_the_network_the_file_and_two_more_boots), "{open}");
 }

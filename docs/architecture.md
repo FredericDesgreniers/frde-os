@@ -17,7 +17,7 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
   inside apps. A restart loads the last snapshot, replays the events after it, and
   continues where it was.
 - **The past is kept.** Older events move to a compressed history on the same
-  disk. You and the agent can look at any past moment, search it, and bring a file,
+  disk. You have Undo, and the agent can look at any past moment, search it, and bring a file,
   an app or everything back as it was. When the disk is full, the oldest goes first.
 - **Durable first.** An event is flushed to disk before anything goes out into the
   world. The log is checksummed and kept in two mirrors, and a damaged one is

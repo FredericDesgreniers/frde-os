@@ -17,7 +17,8 @@
 //! extensions that a build offers are only code to start from, which an agent may change.
 //!
 //! Events are kept after the state has moved on, so the past can be looked at,
-//! searched and brought back. Old ticks are merged to save space.
+//! searched and brought back. Old ticks are merged to save space. A script can ask for all of it, and make its own
+//! reductions: see `query`. What only whoever runs this can know, such as what the disk is, they say, and it's an event too.
 //!
 //! Owns: commands, events, state, effects, agent turns, what the model is shown, what the person has approved, and what is retried.
 //! Never: talks to a device or the network, draws, or changes state except by applying an event, reading an older snapshot, or erasing a file for good.
@@ -30,11 +31,11 @@ extern crate alloc;
 mod apps;
 mod archive;
 mod convert;
-mod diary;
 mod library;
 mod model;
 mod past;
 mod permits;
+mod query;
 mod quoted;
 mod runtime;
 mod state;
@@ -44,15 +45,14 @@ mod tour;
 mod types;
 
 pub use convert::convert;
-pub use diary::{Told, Who};
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
-pub use past::{Hit, Past};
+pub use past::Hit;
 pub use fos_log::history::Moment;
 pub use permits::{Checks, Passkey, Permission, Permits, Proof, What};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Changed, Chat, ChatItem, Code, Did, Effect, EffectState, Feedback, File, Finished, Live, Screen, Signal, ANY, State, Timer, Turn, View, FILES_LISTED, STOPPED_BY_AGENT, STOPPED_BY_YOU, WENT_DOWN, WORKING_MS};
 pub use fos_app::{names, Gone, Host, Input, Press, Space, Spaces, MAX_NAME, MAX_SAID, MOST_TO_READ_WHAT_IS_SAID, STEPS_PER_MS};
-pub use system::{system_app, FILES, HELP, HISTORY, HOME, SYSTEM};
-pub use tour::{way_back, Says, Tour, Idea, IDEAS};
+pub use system::{system_app, FILES, HELP, HOME, SYSTEM};
+pub use tour::{Says, Tour, Idea, IDEAS};
 pub use types::*;

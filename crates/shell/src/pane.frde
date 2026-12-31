@@ -356,7 +356,6 @@ impl Shell {
 
     /// The focus goes to this one. What a hand was doing on the other is over.
     fn swap(&mut self, i: usize) {
-        self.let_go();
         self.lets_go_of_page();
         (self.held, self.clicked, self.on.came) = (None, None, false);
         self.on.pressed.much.aim(0);

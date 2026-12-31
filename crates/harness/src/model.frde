@@ -2,7 +2,7 @@ use crate::{
     state::{cut, dollars, EffectState, State, Turn, PREVIEWED},
     types::*,
 };
-use crate::{library::Extension, system::HOME, tour::{way_back, Tour, IDEAS}};
+use crate::{library::Extension, system::HOME, tour::{Tour, IDEAS}};
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
@@ -136,14 +136,13 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         "tour": state.tour.filter(|_| !state.layout_on(here).is_split()).map(|t| {
             let says = t.says(state, open_view);
             let mut tour = json!({"says": format!("{} {}", says.title, says.more).trim_end()});
-            if t == Tour::Undo && open_view.is_some_and(|v| way_back(state, v).is_some()) {
-                tour["line"] = "at the prompt, to drag back to before your last change here".into();
-            } else if let Some(ask) = says.ask {
+            if let Some(ask) = says.ask {
                 tour["suggests"] = ask.into();
             }
             tour
         }),
         "online": state.network.is_some(),
+        "disk": state.disk,
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
             .map(|(id, e)| {

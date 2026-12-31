@@ -10,6 +10,7 @@ the limits and the rules that the tests enforce.
 - **Everything goes through the harness.** All state is a reduction of the event
   log, also inside apps. Nothing may live only in memory, unless it's fine to
   lose, such as half-typed text. An agent must be able to read and change all of it.
+  So what only the page or the kernel knows is told to the harness, which makes an event of it.
 - **Agents are unrestricted inside the machine.** What they do there can be undone. A
   request to a place outside that the person guards waits until they approve it with a passkey,
   and nothing else does, but a change to the passkeys themselves, and only the person adds one:

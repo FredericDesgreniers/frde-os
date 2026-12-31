@@ -3,13 +3,13 @@ use crate::save::Fields;
 use crate::heap::{Cell, Value, S};
 use crate::run::{number, Error, Machine, Res, Text, LONGEST_LIST};
 use std::collections::BTreeMap;
-use fos_app::{base64, unbase64};
+use fos_app::{base64, unbase64, Answer, Question, Topic};
 use fos_json::{List as _, Object as _, Opened, Value as Json};
 
 /// Full names. The part before the dot is the group.
 pub static NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
-    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone",
+    "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "events", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone", "system",
     "Array.from", "Array.isArray", "Array.of", "Date.UTC", "Date.now", "JSON.parse", "JSON.stringify", "Math.abs", "Math.acos",
     "Math.asin", "Math.atan", "Math.atan2", "Math.cbrt", "Math.ceil", "Math.cos", "Math.exp", "Math.floor", "Math.hypot",
     "Math.log", "Math.log10", "Math.log2", "Math.max", "Math.min", "Math.pow", "Math.random", "Math.round", "Math.sign",
@@ -157,6 +157,26 @@ impl Machine<'_> {
         self.work(1 + args.len() + texts.sum::<usize>())
     }
 
+    fn question(&mut self, topic: Topic, about: &Value, path: String) -> Res<Value> {
+        self.work(fos_app::MAX_NAME / 8)?;
+        let about = self.json_of(about, 0, None)?;
+        let Some(asked) = (Question { topic, about, path }).as_name_to_read() else {
+            return self.throw(&format!("{}() was asked too much at once", topic.name()));
+        };
+        let Some(said) = self.host.read(&asked) else {
+            let what = if topic == Topic::Read { " with a time" } else { "" };
+            return self.throw(&format!("{}(){what} only works in a script that `run` runs, and not in an app", topic.name()));
+        };
+        self.charge(said.len())?;
+        match Answer::found_as_json(&said) {
+            Ok(found) => {
+                let found = self.string(found)?;
+                self.native("JSON.parse", &[found])
+            }
+            Err(why) => self.throw(why),
+        }
+    }
+
     pub fn native(&mut self, name: &str, args: &[Value]) -> Res<Value> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undefined);
         let n = |m: &mut Self, i: usize| args.get(i).map_or(Ok(f64::NAN), |v| m.num(v));
@@ -203,8 +223,13 @@ impl Machine<'_> {
                 self.commands.push(command);
                 Value::Undefined
             }
+            "system" => return self.question(Topic::System, &arg(0), String::new()),
+            "events" => return self.question(Topic::Events, &arg(0), String::new()),
             "read" => {
                 let path = self.text(&arg(0))?;
+                if !matches!(arg(1), Value::Undefined | Value::Null) {
+                    return self.question(Topic::Read, &arg(1), path.to_string());
+                }
                 // Whoever keeps the files hears of no name that none can have.
                 let path = Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME);
                 self.find_room_for(path.and_then(|p| self.host.length_of(p)).unwrap_or(0).saturating_mul(3))?;

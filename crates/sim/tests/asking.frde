@@ -1,0 +1,278 @@
+#[path = "../../run/tests/cost/mod.frde"]
+mod cost;
+use fos_harness::*;
+use fos_json::{json, Value};
+use fos_sim::disk::SimDisk;
+
+const START: u64 = 1_798_365_600_000;
+
+struct Machine {
+    rt: Runtime<SimDisk>,
+    now: u64,
+}
+impl Machine {
+    fn new() -> Machine {
+        let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
+        let mut rt = fos_sim::open(disk, START, fos_sim::EXTENSIONS).ok().unwrap().0;
+        rt.network(START, Some("10.0.0.7".into())).unwrap();
+        Machine { rt, now: START }
+    }
+    fn does(&mut self, command: Value) -> String {
+        self.now += 60_000;
+        match self.rt.submit(self.now, Actor::User, fos_json::from_value(command).unwrap()).unwrap() {
+            Outcome::Done(said) => said,
+            Outcome::Rejected(why) => format!("REJECTED {why}"),
+        }
+    }
+    fn write(&mut self, path: &str, content: &str) {
+        self.does(json!({"do": "file.write", "path": path, "content": content}));
+    }
+    fn run(&mut self, code: &str) -> String {
+        let said = self.does(json!({"do": "run", "code": code}));
+        said.strip_prefix("The script is done. It printed:\n").map_or(said.clone(), String::from)
+    }
+    #[track_caller]
+    fn says(&mut self, code: &str, what: &str) {
+        let said = self.run(code);
+        assert_eq!(said.trim_end(), what, "{code}");
+    }
+}
+
+#[test]
+fn everyone_knows_what_the_disk_is() {
+    let mut m = Machine::new();
+    m.says("print(system().disk)", "null");
+    for disk in [Disk::OPEN, Disk::LOCKED, Disk::LOCKED] {
+        m.now += 1000;
+        m.rt.disk(m.now, disk).unwrap();
+        assert_eq!(m.rt.state().disk, Some(disk));
+    }
+    m.says("print(system().disk.locked, events({kind: 'disk_changed'}).map(e => e.disk.locked))", "true [true,false]");
+    m.does(json!({"do": "prompt", "text": "is it locked?"}));
+    let asked = m.rt.pump(m.now).unwrap().pop().unwrap();
+    assert_eq!(asked.request["disk"], json!({"saved": true, "locked": true}));
+    let rt = fos_sim::open(m.rt.into_device(), m.now, fos_sim::EXTENSIONS).ok().unwrap().0;
+    assert_eq!(rt.state().disk, Some(Disk::LOCKED));
+}
+
+#[test]
+fn a_script_sees_how_it_is_and_was() {
+    let mut m = Machine::new();
+    m.write("a", "one");
+    m.write("a", "two");
+    m.does(json!({"do": "theme.set", "name": "dark"}));
+    m.does(json!({"do": "theme.set", "name": "light"}));
+    m.does(json!({"do": "file.delete", "path": "a"}));
+    m.says("const s = system(); print(s.theme, s.files.a, s.now === now())", "light undefined true");
+    // WHY: each of these is a minute after the last.
+    m.says("print(system({ago: 200}).theme, system({ago: 200}).files.a.bytes)", "dark 3");
+    m.says("print(read('a', {ago: 400}), read('a', {ago: 9e5}), read('a'))", "one null null");
+    m.says("const [e] = events({kind: 'file_deleted'}); print(read(e.path, {event: e.event - 1}), read(e.path, {event: e.event}))", "two null");
+}
+
+#[test]
+fn a_script_adds_up_what_happened() {
+    let mut m = Machine::new();
+    for n in 0..5 {
+        m.write("a", &format!("the {n}"));
+        m.write("b c", "x");
+    }
+    m.does(json!({"do": "file.edit", "path": "a", "old": "the", "new": "a"}));
+    m.does(json!({"do": "timer.set", "secs": 5, "label": "tea"}));
+    m.does(json!({"do": "file.delete", "path": "nope"}));
+    m.says("const by = {}; for (const e of events({kind: 'file_written'})) by[e.path] = (by[e.path] || 0) + 1; print(by)", r#"{"a":6,"b c":5}"#);
+    m.says("print(events({kind: ['timer_set', 'rejected']}).map(e => e.kind + ' ' + e.by))", r#"["rejected person","timer_set person"]"#);
+    m.says("print(events({kind: 'timer_set'})[0].label)", "tea");
+    m.says("const [e] = events({kind: 'file_written', most: 1}); print(e.path, new Date(e.at).getTime() === e.at)", "a true");
+    m.says("const all = events(); print(all.every((e, i) => !i || e.event < all[i - 1].event && e.at <= all[i - 1].at))", "true");
+    m.says("const all = events({kind: 'file_written'}); print(events({kind: 'file_written', before: all[3].event}).length, events({kind: 'file_written', since: all[3].at}).length)", "7 4");
+    m.says("print(events({text: 'tea'}).length > 0, events({text: 'coffee'}).length)", "true 0");
+    let end = m.run("os({do: 'theme.set', name: 'light'}); print(events({most: 1})[0].at <= now())");
+    assert!(end.starts_with("true"), "{end}");
+}
+
+#[test]
+fn a_wrong_question_says_what_is_right() {
+    let mut m = Machine::new();
+    for (code, says) in [
+        ("events({kind: 'locked'})", &["\"locked\"", "disk_changed", "file_written"][..]),
+        ("events({type: 'file_written'})", &["\"type\"", "kind"]),
+        ("events('file_written')", &["{"]),
+        ("system({ago: 'a while'})", &["number"]),
+        ("system({kind: 'x'})", &["\"kind\"", "ago"]),
+        ("read('a', {days: 1})", &["\"days\"", "ago"]),
+        ("events({kind: 'x'.repeat(5000)})", &["too much"]),
+    ] {
+        let said = m.run(code);
+        assert!(said.starts_with("REJECTED") && says.iter().all(|s| said.contains(s)), "{code}: {said}");
+    }
+}
+
+// WHY: apps do the same again after a restart, so they can't ask what may have another answer then.
+#[test]
+fn hostile_apps_can_not_ask() {
+    let mut m = Machine::new();
+    m.write("secret", "xyzzy");
+    m.does(json!({"do": "file.erase", "path": "secret"}));
+    m.write("other", "xyzzy");
+    for ask in ["system()", "events()", "read('other', {ago: 1})", r#"read('\u0000{"topic":"events","about":null,"path":""}')"#, r#"read('\u0000{"topic":"system","about":null,"path":""}')"#] {
+        let app = format!("let heard = 'none'; function start() {{ try {{ heard = JSON.stringify({ask}) }} catch (e) {{ heard = 'no' }} }} function view() {{ return {{type: 'text', text: heard}} }}");
+        let said = m.does(json!({"do": "view.save", "name": "Spy", "code": app}));
+        assert!(!said.starts_with("REJECTED"), "{said}");
+        let vars = m.rt.state().views["Spy"].vars.to_string();
+        assert!(!vars.contains("xyzzy") && !vars.contains("file_written"), "{ask}: {vars}");
+        let tried = m.does(json!({"do": "app.try", "code": format!("print({ask}); function view() {{ return 'x' }}")}));
+        assert!(!tried.contains("xyzzy") && !tried.contains("file_written"), "{ask}: {tried}");
+    }
+}
+
+#[test]
+fn what_a_script_heard_goes_with_the_file() {
+    for ask in ["events()", "system()", "read('diary', {ago: 1})", "read('diary', {ago: 0})"] {
+        let mut m = Machine::new();
+        m.write("diary", "dear xyzzy");
+        m.does(json!({"do": "view.save", "name": "Reads", "code": "let state = {t: ''}; function key() { state.t = read('diary') } function view() { return ['x'] }"}));
+        let kept = m.does(json!({"do": "app.key", "name": "Reads", "key": "a"}));
+        assert!(m.rt.state().views["Reads"].vars.to_string().contains("dear"), "{kept}");
+        for n in 0..35 {
+            m.write(&format!("{n}"), "-");
+        }
+        m.does(json!({"do": "prompt", "text": "look"}));
+        let model = m.rt.pump(m.now).unwrap().pop().unwrap();
+        assert!(!model.request.to_string().contains("xyzzy"), "the model sees it without asking");
+        let code = format!("print(JSON.stringify({ask}).split('dear')[1].slice(0, 9))");
+        m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+        let turns = |m: &Machine| fos_json::to_string(&m.rt.state().turns);
+        assert!(turns(&m).contains("xyzzy"), "{ask}: {}", turns(&m));
+        m.does(json!({"do": "file.erase", "path": "diary"}));
+        assert!(!turns(&m).contains("xyzzy"), "{ask}: {}", turns(&m));
+    }
+}
+
+#[test]
+fn what_was_erased_can_not_be_asked_for() {
+    let mut m = Machine::new();
+    m.write("diary", "dear xyzzy");
+    m.write("other", "1");
+    m.does(json!({"do": "prompt", "text": "look"}));
+    let model = m.rt.pump(m.now).unwrap().pop().unwrap();
+    let ways = ["print(events())", "print(system())", "print(read('diary', {ago: 1}))", "print(read('diary', {ago: 0}))"];
+    let commands: Vec<Value> = ways.iter().map(|c| json!({"do": "run", "code": c})).collect();
+    m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": commands}).to_string())).unwrap();
+    assert!(fos_json::to_string(m.rt.state()).matches("xyzzy").count() > 2);
+    m.does(json!({"do": "file.erase", "path": "diary"}));
+    assert!(!fos_json::to_string(m.rt.state()).contains("xyzzy"));
+    let ask = "print(events(), system(), system({ago: 65}), read('diary', {ago: 200}), events({text: 'xyzzy'}).length)";
+    for _ in 0..2 {
+        let said = m.run(ask);
+        assert!(!said.contains("dear"), "{said}");
+        for _ in 0..4000 {
+            m.now += 100;
+            m.rt.pump(m.now).unwrap();
+        }
+    }
+    assert!(m.rt.state().erasing.is_empty() && !m.rt.into_device().holds("dear xyzzy"));
+}
+
+#[test]
+fn looking_for_a_file_that_was_not_there_goes_with_it_too() {
+    for (when, deleted) in [("ago: 0", true), ("ago: 1", true), ("event: 1", true), ("event: 1", false)] {
+        let mut m = Machine::new();
+        m.write("diary", "dear xyzzy");
+        if deleted {
+            m.does(json!({"do": "file.delete", "path": "diary"}));
+        }
+        for n in 0..35 {
+            m.write(&format!("{n}"), "-");
+        }
+        m.does(json!({"do": "prompt", "text": "look"}));
+        let model = m.rt.pump(m.now).unwrap().pop().unwrap();
+        let code = format!("print('xyzzy', read(['di', 'ary'].join(''), {{{when}}}))");
+        m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
+        let printed = |m: &Machine| fos_json::to_string(&m.rt.state().turns).contains("xyzzy null");
+        assert!(printed(&m), "{when}");
+        m.does(json!({"do": "file.erase", "path": "diary"}));
+        assert!(!printed(&m), "{when}, deleted before: {deleted}");
+    }
+}
+
+#[test]
+fn a_search_does_not_tell_what_was_in_an_erased_file() {
+    let mut m = Machine::new();
+    m.write("diary", "dear xyzzy");
+    let ask = "print(events({text: 'diary 10'}).length)";
+    m.says(ask, "1");
+    m.does(json!({"do": "file.erase", "path": "diary"}));
+    assert!(!m.rt.state().erasing.is_empty());
+    m.says(ask, "0");
+}
+
+#[test]
+fn a_question_that_is_not_one_gets_no_answer() {
+    let mut m = Machine::new();
+    m.write("a", "xyzzy");
+    let deep = "[".repeat(3000);
+    for asked in ["", "x", "{}", "[]", r#"{"topic":"nonsense","about":{"ago":0},"path":"a"}"#, r#"{"topic":"read","about":[],"path":"a"}"#, r#"{"topic":"read","about":{"ago":-1},"path":"a"}"#, &deep] {
+        let said = m.run(&format!("print(read({}))", json!(format!("\0{asked}"))));
+        assert!(!said.contains("xyzzy"), "{asked}: {said}");
+    }
+}
+
+#[test]
+fn a_long_history_ends_somewhere() {
+    let mut m = Machine::new();
+    for n in 0..12_000u32 {
+        m.now += 1000;
+        let command = json!({"do": "file.write", "path": format!("{}", n % 50), "content": format!("{n}")});
+        m.rt.submit(m.now, Actor::User, fos_json::from_value(command).unwrap()).unwrap();
+    }
+    let said = m.run("const all = events({kind: 'file_written'}); print(all.length, all[0].event - all[all.length - 1].event)");
+    assert!(said.starts_with("5000 4999") && said.contains("stopped early"), "{said}");
+    let said = m.run("print(events({kind: 'file_written', ago: 600}).length)");
+    assert!(!said.contains("stopped early"), "{said}");
+    let said = m.run("const [e] = events({kind: 'file_written', most: 1}); print(events({kind: 'file_written', before: e.event - 6000, most: 3}).map(e => e.path).length)");
+    assert!(said.starts_with('3') && !said.contains("stopped early"), "{said}");
+}
+
+#[test]
+fn hostile_questions_end_soon() {
+    for (size, many) in [(5, 6000), (2000, 3000), (100_000, 300)] {
+        let mut m = Machine::new();
+        let mut rng = fos_sim::Rng::new(size as u64);
+        for n in 0..many {
+            m.now += 1000;
+            // WHY: the disk packs what repeats, and then little of this would be left to read.
+            let content: String = (0..size).map(|_| (b'a' + rng.below(20) as u8) as char).collect();
+            m.rt.submit(m.now, Actor::User, Command::FileWrite { path: format!("{}", n % 50), content }).unwrap();
+            if n % 50 == 0 {
+                m.rt.pump(m.now).unwrap();
+            }
+        }
+        for code in [
+            "events()", "events({text: 'nowhere'})", "for (;;) events({text: 'nowhere'})", "for (;;) events({most: 1})", "for (;;) system()", "for (let i = 0;; i++) system({ago: i * 7919 % 6000})",
+            "for (let i = 0;; i++) read('1', {ago: i * 7919 % 6000})", "for (;;) try { events({kind: 'no'}) } catch (e) {}", "for (;;) try { system({ago: 1e12}) } catch (e) {}",
+        ] {
+            let start = cost::worked();
+            let most = cost::used(|| m.run(code).truncate(0));
+            let (took, steps) = (cost::worked() - start, m.rt.worked());
+            assert!(took < 500_000_000 + steps * cost::STEP && steps < MAX_WORK, "{size}: {code}: {took} for {steps} steps");
+            assert!(most < 120, "{size}: {code}: {most} MB");
+        }
+    }
+}
+
+#[test]
+fn the_instructions_name_what_there_is() {
+    let mut m = Machine::new();
+    let kinds = INSTRUCTIONS.split("- Kinds are ").nth(1).unwrap().split(" and others").next().unwrap();
+    let kinds: Vec<&str> = kinds.split('`').skip(1).step_by(2).filter(|k| *k != "prompt").collect();
+    assert!(kinds.len() > 15);
+    for k in kinds {
+        let said = m.run(&format!("events({{kind: '{k}'}})"));
+        assert!(!said.starts_with("REJECTED"), "{said}");
+    }
+    let parts = INSTRUCTIONS.split("- `system()` is all").nth(1).unwrap().split(" and more").next().unwrap();
+    for part in parts.split('`').skip(1).step_by(2).filter(|p| *p != "variables") {
+        m.says(&format!("print('{part}' in system())"), "true");
+    }
+}

@@ -478,29 +478,6 @@ impl Node {
         self.children().iter().for_each(|c| c.walk(visit));
     }
 
-    pub fn still(&mut self) {
-        match self {
-            Node::Column { children } | Node::Row { children } | Node::Card { children, .. } => children.iter_mut().for_each(Node::still),
-            Node::Frame(f) => {
-                f.action = Value::Null;
-                f.children.iter_mut().for_each(Node::still)
-            }
-            Node::Button { label, .. } => *self = Node::Badge { text: core::mem::take(label), tone: Tone::Muted },
-            Node::Input { label, value, .. } => {
-                *self = Node::text(format!("{label} {value}"), Tone::Muted)
-            }
-            Node::Canvas { action, .. } => *action = Value::Null,
-            Node::Map(m) => {
-                (m.is_only_a_picture, m.action) = (true, Value::Null);
-                m.markers.iter_mut().for_each(|m| m.action = Value::Null);
-            }
-            Node::Picture(p) => p.action = Value::Null,
-            // WHY: by name, so that whoever adds a component decides here whether it can be pressed.
-            Node::Heading { .. } | Node::Text(_) | Node::Markdown { .. } | Node::Icon(_) | Node::Stat { .. } | Node::Badge { .. } | Node::Progress { .. } | Node::Chart { .. } => {}
-            Node::List { .. } | Node::Divider | Node::Files | Node::Timers | Node::File { .. } => {}
-        }
-    }
-
     fn check(
         &self,
         depth: usize,

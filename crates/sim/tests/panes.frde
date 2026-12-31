@@ -5,7 +5,7 @@ use fos_shell::*;
 use fos_sim::{disk::SimDisk, rounds::{all_rounds, rounds}, Rng};
 use fos_ui::*;
 
-const STATUS: Status = Status { durable: true, saying: None, asks: false };
+const STATUS: Status = Status { saying: None, asks: false };
 
 /// A list that is longer than any screen, with a button and an input at its top.
 const LONG: &str = r##"
@@ -466,12 +466,12 @@ fn random_a() {
 /// The apps of the system are opened and laid out like any other, by anyone.
 #[test]
 fn the_systems_apps_are_like_any_other() {
-    let mut d = Desk::with(BIG, json!({"row": ["A", "History"]}));
+    let mut d = Desk::with(BIG, json!({"row": ["A", "Help"]}));
     let beside = |d: &Desk, name: &str| d.shell.read().iter().any(|w| w.text == format!("Go to {name}, which is beside this"));
-    assert!(beside(&d, "History"));
-    d.does(json!({"do": "layout.set", "layout": {"column": ["A", "History"]}}));
-    assert!(beside(&d, "History"));
-    assert_eq!(d.layout(), json!({"column": ["A", "History"]}));
+    assert!(beside(&d, "Help"));
+    d.does(json!({"do": "layout.set", "layout": {"column": ["A", "Help"]}}));
+    assert!(beside(&d, "Help"));
+    assert_eq!(d.layout(), json!({"column": ["A", "Help"]}));
     // Each keeps to its own pane, also when several of them are there.
     d.does(json!({"do": "layout.set", "layout": {"row": ["A", "Files", "Help"]}, "focus": "Files"}));
     d.does(json!({"do": "file.write", "path": "a.md", "content": "x"}));
@@ -486,7 +486,7 @@ fn the_systems_apps_are_like_any_other() {
     d.does(json!({"do": "view.open", "name": "Home"}));
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Home", "Help"]}), None));
     // They can't be mistaken for something that someone made, or lost.
-    for wrong in [json!({"do": "view.save", "name": "files", "tree": {"type": "divider"}}), json!({"do": "view.delete", "name": "History"}), json!({"do": "view.open", "name": "Nope"})] {
+    for wrong in [json!({"do": "view.save", "name": "files", "tree": {"type": "divider"}}), json!({"do": "view.delete", "name": "Help"}), json!({"do": "view.open", "name": "Nope"})] {
         assert!(matches!(d.tries(wrong.clone()), Outcome::Rejected(_)), "{wrong}");
     }
 }

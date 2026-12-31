@@ -1032,9 +1032,9 @@ fn a_damaged_old_disk_is_never_trusted() {
 fn a_view_makes_room_for_the_systems() {
     let layout = |s: &str| fos_json::from_str::<Layout>(s).unwrap();
     for kept in ["events", "snapshot"] {
-        let mut events: Vec<String> = ["Files", "Files 2", "history", "Home"].iter()
+        let mut events: Vec<String> = ["Files", "Files 2", "help", "Home"].iter()
             .map(|name| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{name}"}}}}"#)).collect();
-        events.push(r#"{"at": 1000, "by": "user", "event": "laid_out", "layout": {"row": ["Files", {"column": ["history", "Home", null]}]}, "open": "Files"}"#.into());
+        events.push(r#"{"at": 1000, "by": "user", "event": "laid_out", "layout": {"row": ["Files", {"column": ["help", "Home", null]}]}, "open": "Files"}"#.into());
         let mut old = State::default();
         if kept == "snapshot" {
             events.iter().for_each(|ev| old.apply(&fos_json::from_str(ev).unwrap()));
@@ -1049,9 +1049,9 @@ fn a_view_makes_room_for_the_systems() {
             let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
             let ours = |rt: &Runtime<Mem>| {
                 let s = rt.state();
-                assert_eq!(s.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
+                assert_eq!(s.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "help 2"], "{kept}");
                 assert_eq!(s.views["Files 3"].tree, fos_ui::Node::text("Files", fos_ui::Tone::Normal));
-                assert_eq!((s.open_on(0), s.layout_on(0)), (Some("Files 3"), layout(r#"{"row": ["Files 3", {"column": ["history 2", "Home 2", null]}]}"#)));
+                assert_eq!((s.open_on(0), s.layout_on(0)), (Some("Files 3"), layout(r#"{"row": ["Files 3", {"column": ["help 2", "Home 2", null]}]}"#)));
             };
             ours(&rt);
             // Nobody gets one of those names by going back to when it was free.
@@ -1066,10 +1066,37 @@ fn a_view_makes_room_for_the_systems() {
             rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
             let done = rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: Some("Files".into()) }).unwrap();
             assert!(matches!(&done, Outcome::Done(s) if s.contains("Files 3")), "{done:?}");
-            assert_eq!(rt.state().views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "history 2"], "{kept}");
+            assert_eq!(rt.state().views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "help 2"], "{kept}");
             assert!(matches!(back(&mut rt), Outcome::Done(_)));
             ours(&rt);
             disk = rt.into_device();
+        }
+    }
+}
+
+#[test]
+fn a_page_that_is_gone_makes_room_for_home() {
+    let layout = |s: &str| fos_json::from_str::<Layout>(s).unwrap();
+    for (was, is, open) in [
+        (r#"{"at": 1000, "by": "user", "event": "view_opened", "name": "History"}"#, r#"null"#, None),
+        (r#"{"at": 1000, "by": "user", "event": "laid_out", "layout": {"row": ["Files", "History"]}, "open": "History"}"#, r#""Files""#, Some("Files")),
+    ] {
+        for kept in ["events", "snapshot"] {
+            let mut old = State::default();
+            if kept == "snapshot" {
+                old.apply(&fos_json::from_str(was).unwrap());
+            }
+            let mut log = Log::open(Log::format(Mem::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap()).ok().unwrap().log;
+            if kept == "events" {
+                log.append(&[was]).unwrap();
+            }
+            let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+            assert_eq!((rt.state().open_on(0), rt.state().layout_on(0)), (open, layout(is)), "{kept}");
+            let point = When { event: Some(1), ..Default::default() };
+            assert_eq!(rt.past(Moment::Event(1)).unwrap().open_on(0), Some("History"), "{kept}");
+            rt.submit(2000, Actor::User, Command::ViewOpen { name: "Help".into(), screen: None }).unwrap();
+            rt.submit(2000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
+            assert_eq!((rt.state().open_on(0), rt.state().layout_on(0)), (open, layout(is)), "{kept}");
         }
     }
 }

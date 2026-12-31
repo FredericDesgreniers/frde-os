@@ -1192,19 +1192,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_only_to_look_at_looks_the_same() {
-        let all = json!({"type": "column", "children": [
-            {"type": "button", "label": "Go", "action": {"do": "power", "reboot": true}},
-            {"type": "input", "name": "a", "label": "A"},
-            {"type": "map", "height": 200, "center": [48.86, 2.35], "zoom": 9},
-        ]});
-        let (usual, mut looks) = (show(all.clone(), 600), show(all, 600));
-        assert!(usual.hits.len() > 2);
-        looks.only_to_look_at();
-        assert!(looks.hits.is_empty() && looks.ops == usual.ops);
-    }
-
-    #[test]
     fn what_is_in_a_schedule_cant_move_its_hours() {
         let long = json!({"type": "text", "text": "Words that need far more room than half an hour has, whatever the size of the screen is"});
         let day = json!({"type": "grid", "columns": [50, "fill", "fill"], "rows": {"count": 48, "size": 20}, "gap": [0, 10], "children": [

@@ -4,7 +4,7 @@
 //! A screen starts from the machine's state and applies the events that follow, so it
 //! can draw by itself. What a person does there goes to the machine as a command.
 //!
-//! Owns: the notes that go both ways, who has joined and on which screen, which past a screen may ask for, and how notes share one wire.
+//! Owns: the notes that go both ways, who has joined and on which screen, and how notes share one wire.
 //! Never: changes the state in another way than by giving the harness a command, draws, moves bytes by itself, or decides who may connect.
 //! Instead: rules go in `harness`, pictures in `shell`, a screen's own side in `web`, the wire in `kernel`, and whoever passes it on to browsers decides who gets in.
 //! Distrusts: everything that a screen says: its notes, its name, the screen it wants, and how much it sends.
@@ -13,11 +13,9 @@
 extern crate alloc;
 
 mod host;
-mod past;
 mod wire;
 
 pub use host::{carry_out, Host};
-pub use past::{About, Answer};
 pub use wire::{close, is_one_line, say, Door, Line, Lines, LONGEST_NOTE, START};
 
 use alloc::{boxed::Box, string::String, vec::Vec};
@@ -29,7 +27,7 @@ use fos_json::{FromJson, ToJson, Value};
 pub enum Note {
     Here { tab: Option<String> },
     Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, durable: bool },
+    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String> },
     Full { tab: String },
     Events { after: u64, events: Vec<Event>, beat: u64, saying: Option<String> },
     Seen { tab: String, seen: bool },
@@ -38,22 +36,20 @@ pub enum Note {
     Heard { tab: String },
     Do { tab: String, n: u64, wanted: Wanted },
     Did { tab: String, n: u64, refused: Option<String> },
-    Ask { tab: String, about: About },
-    Told { tab: String, about: About, answer: Answer },
 }
 
 impl Note {
     fn said_by_a_screen(&self) -> Option<&str> {
         match self {
-            Note::Hello { tab, .. } | Note::Seen { tab, .. } | Note::Do { tab, .. } | Note::Ask { tab, .. } => Some(tab),
-            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } | Note::Told { .. } => None,
+            Note::Hello { tab, .. } | Note::Seen { tab, .. } | Note::Do { tab, .. } => Some(tab),
+            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => None,
         }
     }
     fn only_for(&self) -> Option<&str> {
         match self {
             Note::Here { tab } => tab.as_deref(),
-            Note::Welcome { tab, .. } | Note::Full { tab } | Note::Heard { tab } | Note::Did { tab, .. } | Note::Told { tab, .. } => Some(tab),
-            Note::Events { .. } | Note::Hello { .. } | Note::Seen { .. } | Note::Do { .. } | Note::Ask { .. } => None,
+            Note::Welcome { tab, .. } | Note::Full { tab } | Note::Heard { tab } | Note::Did { tab, .. } => Some(tab),
+            Note::Events { .. } | Note::Hello { .. } | Note::Seen { .. } | Note::Do { .. } => None,
         }
     }
 }

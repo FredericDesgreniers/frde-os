@@ -37,10 +37,8 @@ for your approval. The prompt is on every screen, and turns amber while the agen
 each app are all computed from that log, and each event says whether you, the agent or an
 app caused it. After a power cut, the system reads the log and carries on.
 
-**You can go back.** Drag the line in History to see an app as it was,
-then restore that app or the whole system.
-
-<p align="center"><img src="docs/pictures/history.webp" width="720" alt="History, with a line to drag and the game of Connect Four as it was a few moves earlier"></p>
+**You can go back.** Undo takes back what the agent did. For anything earlier, ask it to
+bring back a file, an app or the whole system as it was.
 
 **The agent's code is tested before it's used.** A new version of an app first runs on a
 copy. If it fails, the agent gets the error and you keep the version you had.

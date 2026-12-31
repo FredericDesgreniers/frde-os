@@ -76,8 +76,7 @@ impl Data for Here<'_> {
         self.live.file(path)
     }
     fn map(&self, map: &Map) -> Option<Moved> {
-        // One that can't be moved is a picture.
-        let held = self.travel.held.get(map.id()).filter(|_| !map.is_only_a_picture);
+        let held = self.travel.held.get(map.id());
         let held = held.map(|h| Moved { spot: h.view.spot(), still: h.to.is_none() && h.rough.is_none() });
         held.or_else(|| Some(Moved { spot: self.view?.moved(map)?, still: true }))
     }

@@ -593,13 +593,6 @@ without = 'false'
 test = "crates/sim/tests/tools.frde code_may_have_words_of_deleted_files"
 
 [[rule]]
-rule = "The diary doesn't say why a turn failed, because that may repeat a file"
-file = "crates/harness/src/diary.frde"
-code = """"Couldn't finish".into()"""
-without = '''match &ev.body { Body::TurnEnded { error: Some(why), .. } => why.clone(), _ => String::new() }'''
-test = "crates/sim/tests/tools.frde errors_of_the_service_leave_with_the_file"
-
-[[rule]]
 rule = "What apps show the model of files counts as seen too"
 file = "crates/harness/src/state.frde"
 code = 'saw.iter().for_each(|p| remember(&mut t.seen, p));'
@@ -1414,16 +1407,16 @@ test = "crates/sim/tests/tabs.frde the_machine_moves_to_where_you_look"
 [[rule]]
 rule = "The machine doesn't leave a disk that won't last"
 file = "crates/web/src/lib.frde"
-code = "!self.durable"
+code = "!self.rt.state().is_saved()"
 without = "false"
 test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
 
 [[rule]]
-rule = "What another tab may ask of the past is limited"
-file = "crates/link/src/past.frde"
-code = "(*most).min(100)"
-without = "*most"
-test = "crates/sim/tests/tabs.frde a_search_from_a_tab_is_limited"
+rule = "A lock doesn't make a machine that runs from memory a saved one"
+file = "crates/web/src/lib.frde"
+code = "if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? }"
+without = "self.rt.disk(now, Disk::LOCKED)?"
+test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
 
 [[rule]]
 rule = "There is a limit to screens"
@@ -2316,15 +2309,43 @@ without = "n"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 
 [[rule]]
+rule = "What a script asks about the past only takes so long"
+file = "crates/harness/src/query.frde"
+code = "self.steps_left.get().saturating_sub(steps)"
+without = "self.steps_left.get()"
+test = "crates/sim/tests/asking.frde hostile_questions_end_soon"
+
+[[rule]]
+rule = "What is being erased is gone from the events that a script gets"
+file = "crates/harness/src/past.frde"
+code = "erasing.redact(n, &mut redacted)"
+without = "false"
+test = "crates/sim/tests/asking.frde what_was_erased_can_not_be_asked_for"
+
+[[rule]]
+rule = "What a script heard of the past goes when a file that it may quote is erased"
+file = "crates/harness/src/query.frde"
+code = "rt.host().quoted.any()"
+without = "()"
+test = "crates/sim/tests/asking.frde what_a_script_heard_goes_with_the_file"
+
+[[rule]]
+rule = "What a file was made from is known when a script reads it as it was"
+file = "crates/harness/src/query.frde"
+code = "rt.host_at(s, s.now).read(&path)"
+without = "s.files.get(&path).map(|f| f.content.to_string())"
+test = "crates/sim/tests/tools.frde what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "What a file is made from now is known when a script asks for a time before it"
+file = "crates/harness/src/query.frde"
+code = "rt.host().read(&path)"
+without = "None"
+test = "crates/sim/tests/tools.frde what_is_said_with_the_name_of_an_answer_that_came_later_leaves_with_the_file"
+
+[[rule]]
 rule = "Once anything is on a machine, a passkey has to show twice that it makes the same secret"
 file = "crates/harness/src/tour.frde"
 code = "ev.by != Actor::System && !only_looks(body)"
 without = "matches!(body, Body::TurnStarted { .. })"
 test = "crates/sim/tests/welcome.frde only_an_empty_machine_trusts_a_passkey_at_once"
-
-[[rule]]
-rule = "What the tour's line shows of the past can't be used, not even a map"
-file = "crates/ui/src/layout.frde"
-code = "self.hits.clear();"
-without = ""
-test = "crates/sim/tests/welcome.frde what_the_line_shows_is_only_to_look_at"

@@ -857,6 +857,7 @@ const locks = (lock) => locking = locking.then(async () => {
   // It can also get one while it tries, in another tab.
   const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
+  if (said.done) send({ locked: null });
   if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
   // Only a new start finds out which one counts.
   if (said.unsure) off({ crashed: true });
@@ -868,7 +869,7 @@ async function take(opening) {
   file = found?.file;
   if (!timer) return close();
   postMessage({ disk: !!file, greets: !!found?.isNew });
-  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0));
+  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, known?.locked ? 1 : 0));
   if (known?.locked) send({ lock_question: { open: false } });
   else if (file && found.isNew && (await program).canLock) send({ lock_question: { open: true } });
 }

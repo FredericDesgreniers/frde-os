@@ -2,7 +2,7 @@ use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
     library::Extension,
     model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
-    past::{self, Hit, Loaded, Past},
+    past::{self, Hit, Loaded, Reads},
     permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM},
     state::{
@@ -10,6 +10,7 @@ use crate::{
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WENT_DOWN, WORKING_MS,
     },
     quoted::Quoted,
+    query::Asking,
     tools::{self, Frozen},
     types::*,
 };
@@ -112,6 +113,7 @@ pub struct Runtime<D> {
     erased: Vec<String>,
     /// The part of the past that was looked at last, and when.
     loaded: Option<Loaded>,
+    pub(crate) times_unpacked: u64,
     looked: u64,
     /// The first moment that is kept, and what the log was like when we found it.
     oldest: Option<((u64, u64), (u64, u64))>,
@@ -225,6 +227,7 @@ impl Before {
         for (name, to) in &renamed {
             then.rename_view(name, to);
         }
+        then.close_what_is_gone();
         Before(then, renamed)
     }
 
@@ -257,7 +260,7 @@ impl<D: BlockDevice> Runtime<D> {
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
             log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
-            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None, jobs: BTreeMap::new(), shown: 0,
+            urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, times_unpacked: 0, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None, jobs: BTreeMap::new(), shown: 0,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -266,6 +269,7 @@ impl<D: BlockDevice> Runtime<D> {
             rt.emit(&Actor::System, Body::Tour { on: true, lock: false });
         }
         rt.make_room_for_ours();
+        rt.close_what_is_gone();
         rt.look_for_newer();
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
@@ -303,6 +307,12 @@ impl<D: BlockDevice> Runtime<D> {
     fn make_room_for_ours(&mut self) {
         for (name, to) in self.state.in_our_place(&self.state) {
             self.emit(&Actor::System, Body::ViewRenamed { name, to });
+        }
+    }
+
+    fn close_what_is_gone(&mut self) {
+        for name in self.state.shown_but_gone() {
+            self.emit(&Actor::System, Body::ViewDeleted { name });
         }
     }
 
@@ -521,7 +531,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    fn state_at(&mut self, p: When) -> Result<State, String> {
+    pub(crate) fn state_at(&mut self, p: When) -> Result<State, String> {
         let when = self.moment(p)?;
         self.past(when).ok_or_else(|| match self.oldest() {
             Some((n, at)) => format!("history starts at event {n}, on {}", date(at)),
@@ -550,6 +560,11 @@ impl<D: BlockDevice> Runtime<D> {
             out += &format!("\n{n} {line}");
         }
         Ok(out)
+    }
+
+    pub(crate) fn events<T>(&mut self, text: &str, before: u64, since: u64, reads: &mut Reads, wanted: &dyn Fn(u64, &Event) -> Option<T>, enough: &dyn Fn(usize) -> bool) -> (Vec<T>, Option<u64>) {
+        self.looked = self.now;
+        past::events(&mut self.log, &self.batch, &Erasing::of(&self.state), text, before, since, reads, wanted, enough)
     }
 
     fn search_history(&mut self, text: &str, before: Option<u64>) -> String {
@@ -838,11 +853,11 @@ impl<D: BlockDevice> Runtime<D> {
         out
     }
 
-    fn host(&self) -> tools::Noting<'_> {
+    pub(crate) fn host(&self) -> tools::Noting<'_> {
         self.host_at(&self.state, self.now)
     }
 
-    fn host_at<'a>(&'a self, state: &'a State, now: u64) -> tools::Noting<'a> {
+    pub(crate) fn host_at<'a>(&'a self, state: &'a State, now: u64) -> tools::Noting<'a> {
         tools::Noting { live: Live(state, now), quoted: &self.quoted, named: &self.named, steps: &self.steps }
     }
 
@@ -894,10 +909,14 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Run a script, and then the commands it gave, as if whoever ran it had given them.
     fn script(&mut self, by: &Actor, what: &str, code: &str) -> Outcome {
-        let (mut text, commands) = match tools::script(&self.host(), code) {
+        let asking = Asking::new(self);
+        let ran = tools::script(&asking, code);
+        let notes: String = asking.notes_for_the_author.take().iter().map(|n| format!("\n({n})")).collect();
+        let (mut text, commands) = match ran {
             Ok(ran) => ran,
-            Err(e) => return self.failed(by, what, e),
+            Err(e) => return self.failed(by, what, e + &notes),
         };
+        text += &notes;
         let mut rejected = 0;
         if !commands.is_empty() {
             text += &format!("\nIts {} commands:", commands.len());
@@ -2222,6 +2241,14 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
+    pub fn disk(&mut self, now: u64, disk: Disk) -> Result<(), Fatal> {
+        self.tick(now);
+        if self.state.disk != Some(disk) {
+            self.emit(&Actor::System, Body::DiskChanged { disk });
+        }
+        self.commit()
+    }
+
     /// The network came up with an address, or went away.
     pub fn network(&mut self, now: u64, address: Option<String>) -> Result<(), Fatal> {
         if self.state.network != address {
@@ -2551,12 +2578,10 @@ fn check_name(name: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err("names must be 1 to 120 visible characters".into()) }
 }
 
-impl<D: BlockDevice> Past for Runtime<D> {
-    fn present(&self) -> &State {
-        &self.state
-    }
-
-    fn past(&mut self, when: Moment) -> Option<State> {
+impl<D: BlockDevice> Runtime<D> {
+    /// The state right after an event, or at a time. `None` if that isn't kept.
+    /// If something there is damaged, it's the closest moment before.
+    pub fn past(&mut self, when: Moment) -> Option<State> {
         self.looked = self.now;
         if match when {
             Moment::Event(n) => n >= self.state.events,
@@ -2564,6 +2589,7 @@ impl<D: BlockDevice> Past for Runtime<D> {
         } {
             return Some(self.state.clone());
         }
+        self.times_unpacked += !self.loaded.as_ref().is_some_and(|l| l.has(when)) as u64;
         let mut s = past::load(&mut self.log, &mut self.loaded, when)?.state(when);
         // Some may not be in the log yet.
         for (n, (ev, _)) in (self.log.next_seq()..).zip(&self.batch) {
@@ -2582,16 +2608,8 @@ impl<D: BlockDevice> Past for Runtime<D> {
         Some(s)
     }
 
-    fn after(&mut self, n: u64) -> Option<u64> {
-        if n >= self.state.events {
-            return None;
-        }
-        // Starting one later finds the next stretch when this one ends here.
-        let l = past::load(&mut self.log, &mut self.loaded, Moment::Event(n + 1))?;
-        l.after(n)
-    }
-
-    fn oldest(&mut self) -> Option<(u64, u64)> {
+    /// The first moment that can be looked at: its event number and its time.
+    pub fn oldest(&mut self) -> Option<(u64, u64)> {
         let key = (self.log.generation(), self.keeper.moved);
         if self.oldest.is_none_or(|(k, _)| k != key) {
             self.oldest = Some((key, past::oldest(&mut self.log)?));
@@ -2599,7 +2617,9 @@ impl<D: BlockDevice> Past for Runtime<D> {
         self.oldest.map(|(_, o)| o)
     }
 
-    fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
+    /// What happened, by the words in its summary, newest first. The second part
+    /// is where to go on looking, if there may be more.
+    pub fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
         past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
     }
 }
