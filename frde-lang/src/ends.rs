@@ -14,10 +14,10 @@ thread_local! {
 
 // WHY: an answer says how many steps it took, because another thread may have remembered it. So whether there are too many never
 // depends on who was first.
-pub struct Steps<K: 'static, V: 'static>(Memo<K, (V, u32)>);
+pub struct Steps<K: 'static, V: 'static>(MemoOfNow<K, (V, u32)>);
 impl<K: std::hash::Hash + Eq, V: Clone> Steps<K, V> {
     pub const fn new() -> Steps<K, V> {
-        Steps(Memo::new())
+        Steps(MemoOfNow::new())
     }
     pub fn get(&self, k: &K) -> Option<V> {
         let (v, steps) = self.0.get(k)?;

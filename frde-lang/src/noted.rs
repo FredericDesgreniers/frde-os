@@ -65,8 +65,18 @@ pub struct DeclaredInABody {
     pub from: [u32; 4],
     pub to: [u32; 4],
     module: u32,
+    in_how_many_others: u32,
 }
+const MOST_IN_EACH_OTHER: u32 = 500;
+const MOST_IN_ANOTHER: usize = 10_000;
 static DECLARED_IN_BODIES: Mutex<Vec<DeclaredInABody>> = Mutex::new(vec![]);
+fn kind_and_number(w: Whole) -> (usize, u32) {
+    match w { Whole::Fn(f) => (0, f), Whole::ConstOrStatic(c) => (1, c) }
+}
+fn made_in(w: Whole, all: &[DeclaredInABody]) -> Option<DeclaredInABody> {
+    let (k, n) = kind_and_number(w);
+    all.iter().find(|l| (l.from[k]..l.to[k]).contains(&n)).copied()
+}
 // WHY: nobody else declares anything in the meantime, so the numbers of all that this declares are next to each other.
 pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     let by = whose_and_the_how_manieth(|n| &mut n.lates);
@@ -74,11 +84,17 @@ pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     if let Some(l) = all.iter().find(|l| by.is_some() && l.by == by) {
         return l.module;
     }
+    let made_this = by.and_then(|(w, _)| made_in(w, &all));
+    let in_how_many_others = made_this.map_or(0, |l| l.in_how_many_others + 1);
+    if let (Some((w, _)), true) = (by, in_how_many_others > MOST_IN_EACH_OTHER || in_how_many_others > 0 && all.iter().filter(|l| l.in_how_many_others > 0).count() > MOST_IN_ANOTHER) {
+        let name = match w { Whole::Fn(f) => defs::func(f).name, Whole::ConstOrStatic(c) => defs::konst(c).name };
+        stop_with_error(name.span, format!("a macro makes `{}`, which calls a macro that makes another, over and over", name.sym));
+    }
     let (from, impls) = (defs::counts(), defs::impls());
     let module = make();
     let only_names = (from, impls) == (defs::counts(), defs::impls());
     assert!(only_names || by.is_none_or(|(w, _)| crate::unused::a_macro_in_it_could_declare_something(w)), "nobody would check what a macro declares here if nothing used it");
-    all.push(DeclaredInABody { by, from, to: defs::counts(), module });
+    all.push(DeclaredInABody { by, from, to: defs::counts(), module, in_how_many_others });
     module
 }
 pub fn declared_in_bodies() -> Vec<DeclaredInABody> {
@@ -87,11 +103,11 @@ pub fn declared_in_bodies() -> Vec<DeclaredInABody> {
 
 // WHY: which number something got that a macro declared in a body is luck, so its words are made of whose body that was.
 pub fn words(w: Whole) -> String {
-    let (k, n) = match w { Whole::Fn(f) => (0, f), Whole::ConstOrStatic(c) => (1, c) };
+    let (k, n) = kind_and_number(w);
     if n < defs::early()[k] {
         return format!("{k} {n}");
     }
-    let l = DECLARED_IN_BODIES.lock().unwrap().iter().find(|l| (l.from[k]..l.to[k]).contains(&n)).copied();
+    let l = made_in(w, &DECLARED_IN_BODIES.lock().unwrap());
     l.and_then(|l| l.by.map(|(by, nth)| format!("{} {nth} {k} {}", words(by), n - l.from[k]))).unwrap_or_default()
 }
 

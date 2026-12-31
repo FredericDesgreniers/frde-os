@@ -49,7 +49,7 @@ pub type La = &'static Layout;
 fn up(n: u64, a: u64) -> u64 {
     n.next_multiple_of(a.max(1))
 }
-static ALL: Memo<Ty, La> = Memo::new();
+static ALL: MemoOfNow<Ty, La> = MemoOfNow::new();
 pub fn layout(t: Ty) -> La {
     if let Some(l) = ALL.get(&t) {
         return l;

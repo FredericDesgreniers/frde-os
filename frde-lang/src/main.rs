@@ -101,23 +101,46 @@ fn declarations(from: HowManyThereWere, to: HowManyThereWere) {
     }
 }
 fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
-    // WHY: checking can declare more, in blocks that macros make.
-    let (mut f, mut k) = (0, 0);
     let nodes = util::Nodes::new();
-    let mut bodies = vec![];
-    while f < defs::funcs() || k < defs::konsts() {
+    let check = |some: &[Whole]| some.iter().copied().zip(each(some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))).collect::<Vec<_>>();
+    let (mut f, mut k) = (0, 0);
+    let mut turns = [const { vec![] }; unused::TURNS];
+    let mut could_declare = vec![];
+    let answers_changed_before = util::how_often_answers_changed();
+    let (mut declaring, mut bodies) = (vec![], vec![]);
+    // WHY: checking can declare more, in blocks that macros make, and an impl in there matters to others. So whatever could declare one is
+    // checked one after another, and what that makes comes right after it. In more threads, it would be luck who finds an impl.
+    loop {
         let all = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w));
-        let mut turns = [const { vec![] }; unused::TURNS];
-        all.for_each(|w| turns[unused::in_which_turn_it_is_checked(w)].push(w));
+        let mut new = [const { vec![] }; unused::TURNS];
+        all.for_each(|w| new[unused::in_which_turn_it_is_checked(w)].push(w));
+        turns.iter_mut().zip(new).for_each(|(t, new)| drop(t.splice(0..0, new)));
         (f, k) = (defs::funcs(), defs::konsts());
-        for some in turns {
-            bodies.extend(some.iter().copied().zip(each(&some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))));
+        let [declares @ .., only_look] = &mut turns;
+        if let Some(turn) = declares.iter_mut().find(|t| !t.is_empty()) {
+            let one = turn.remove(0);
+            declaring.extend(check(&[one]));
+            could_declare.push(one);
+            continue;
         }
+        if util::how_often_answers_changed() > answers_changed_before && !could_declare.is_empty() && !util::failed() {
+            // WHY: the first of them chose before the last one declared something that may fit better.
+            util::answers_can_be_others_from_now_on();
+            declaring = check(&std::mem::take(&mut could_declare));
+        }
+        if only_look.is_empty() {
+            break;
+        }
+        let answers_changed = util::how_often_answers_changed();
+        bodies.extend(check(&std::mem::take(only_look)));
+        assert!(util::how_often_answers_changed() == answers_changed, "an impl or a trait was declared after others had looked for one");
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     check_what_was_put_off();
     stop_if_failed();
-    let finished = each_given_away(bodies, |(w, c)| globals::finish(w, *c));
+    let is_known = |w: &Whole| if let Whole::Fn(f) = w { check::HIDDEN.get(f).is_some() || defs::sig(*f).returned_impl_traits.is_empty() } else { true };
+    assert!(declaring.iter().chain(&bodies).all(|b| is_known(&b.0)), "the type behind an `impl Trait` was forgotten");
+    let finished = each_given_away(declaring.into_iter().chain(bodies).collect(), |(w, c)| globals::finish(w, *c));
     stop_if_failed();
     finished.len()
 }

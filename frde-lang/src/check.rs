@@ -108,11 +108,7 @@ fn ex<'a>(nodes: &'a Nodes, kind: EK<'a>, ty: Ty, span: Span) -> E<'a> {
     nodes.keep(Ex { kind, ty, span })
 }
 
-pub static HIDDEN: Table<Hidden> = Table::new();
-pub struct Hidden {
-    pub f: u32,
-    pub types: Vec<Ty>,
-}
+pub static HIDDEN: MemoOfNow<u32, &'static [Ty]> = MemoOfNow::new();
 
 pub fn check_fn(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     noted::while_checking(Whole::Fn(f), || check_fn_(f, nodes))
@@ -141,7 +137,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
         if !failed() && hidden.iter().any(|t| c.cx.full(*t).has(INFER)) {
             error(at, "nothing says yet what type is behind the `impl Trait` that this returns");
         }
-        HIDDEN.add(Hidden { f, types: hidden.iter().map(|t| c.cx.full(*t)).collect() });
+        HIDDEN.put(f, keep_all(hidden.iter().map(|t| c.cx.full(*t)).collect()));
     }
     Some(c.done(params, ret, body))
 }
