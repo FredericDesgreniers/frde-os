@@ -325,3 +325,19 @@ struct A29(A28);
 struct A30(A29);
 fn send<T: Send>(_: T) {}
 fn main() { send(A30(A29(A28(A27(A26(A25(A24(A23(A22(A21(A20(A19(A18(A17(A16(A15(A14(A13(A12(A11(A10(A9(A8(A7(A6(A5(A4(A3(A2(A1(A0(Rc::new(1))))))))))))))))))))))))))))))))); }
+
+// A constant that nobody can use, or that has no value to use, is there to stop a wrong build.
+//# check_that_nobody_uses
+const _: () = assert!(size_of::<u8>() == 2, "a byte is {} long", 1);
+//# check_with_a_name
+const TWO_LONG: () = assert!(size_of::<u8>() == 2);
+//# check_in_a_body
+fn never_called() { const _: () = assert!(size_of::<u8>() == 2); }
+//# check_from_a_macro_in_a_body
+macro_rules! is_long { ($n:literal) => { const _: () = assert!(size_of::<u8>() == $n); } } fn never_called() { is_long!(2); }
+//# check_of_a_number
+const _: usize = size_of::<u8>() - 2;
+//# right-checks_that_hold
+fn twice(n: usize) -> usize { n * 2 }
+const _: () = assert!(size_of::<u16>() == twice(1)); const A: () = assert!(size_of::<u8>() == 1); const _: usize = 1; const _: &str = "a";
+fn main() { const _: () = { let mut i = 0; while i < 5 { assert!(twice(i) < 9); i += 1; } }; println!("held"); }

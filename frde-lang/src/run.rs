@@ -343,6 +343,9 @@ impl Machine {
                         Callee::Ptr(p) => named(r(p) as usize).ok_or("this calls something that isn't there")?.0,
                     };
                     let Global::Code(i) = get(g) else { return Err("a constant can't use what is written elsewhere".into()) };
+                    if i == Inst::Fn(panic_fn(), &[]) {
+                        return Err("this constant panics".into());
+                    }
                     let to = self.called.get(&i).cloned().unwrap_or_else(|| {
                         let to = lower::lowered(i);
                         crate::noted::ran(i);

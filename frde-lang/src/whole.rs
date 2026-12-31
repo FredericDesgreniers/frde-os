@@ -1,5 +1,5 @@
 //! From the bodies of functions to a program: finds what is needed, makes it fast, and puts it together.
-use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, lower, mono::*, run, util::*};
+use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, lower, mono::*, noted::Whole, run, ty::Ty, util::*};
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Arc, Mutex};
 
 /// What this is that something leads to.
@@ -20,6 +20,16 @@ pub fn leads(g: Gid, f: &mut dyn FnMut(Gid)) {
 }
 pub fn static_value(s: u32) -> Option<&'static Blob> {
     run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.blob)
+}
+fn is_only_a_check(c: u32) -> bool {
+    let it = konst(c);
+    !it.is_static && matches!(it.owner, Owner::None) && (it.name.sym == kw::Empty || const_ty(c) == Ty::unit())
+}
+pub fn stop_if_a_check_fails(is_new: impl std::ops::Fn(Whole) -> bool) {
+    for c in (0..konsts()).filter(|c| is_new(Whole::ConstOrStatic(*c)) && is_only_a_check(*c)) {
+        run::value(Inst::Const(c, &[]), konst(c).name.span);
+        stop_if_failed();
+    }
 }
 /// What is known of numbers with a name in a program of these.
 pub fn known(all: &[Gid]) -> said::Known {

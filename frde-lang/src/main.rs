@@ -216,6 +216,8 @@ fn run() {
     } else {
         look(&mut clock);
     }
+    whole::stop_if_a_check_fails(|w| front.as_ref().is_none_or(|f| f.needs(w)));
+    clock.lap("checks while compiling");
     let show = std::env::var("FRDE_SHOW").unwrap_or_default();
     if !show.is_empty() {
         (0..defs::funcs()).filter(|f| defs::fn_name(*f) == show).filter_map(globals::fn_body).for_each(|b| eprintln!("{show}\n{b}"));
