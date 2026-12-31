@@ -901,15 +901,22 @@ impl<'t> Parser<'t> {
         }
         Ok((keep_all(out), keep_all(outlived)))
     }
+    fn number_in_a_type(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Expr>> {
+        let b = self.body(f)?;
+        let declares = b.blocks.iter().find(|b| !b.0.items.is_empty());
+        if let Some((block, _)) = declares {
+            error(block.span, "nothing can be declared in a number that is part of a type");
+        }
+        b.expr()
+    }
     fn garg(&mut self) -> R<GArg> {
         let t = self.tok();
         let literal = matches!(t.t, T::Int | T::Char | T::Byte) || t.t == T::Ident && matches!(t.sym, kw::true_ | kw::false_) || self.is(P::Minus);
         if self.is(P::LBrace) {
-            let b = self.body(|p| {
+            return Ok(GArg::Const(self.number_in_a_type(|p| {
                 let span = p.span();
                 Ok(Expr { kind: ExprKind::Block(p.block()?, None), span })
-            })?;
-            return Ok(GArg::Const(b.expr()?));
+            })?));
         }
         if literal {
             return Ok(GArg::Const(keep(self.unary()?)));
@@ -1064,7 +1071,7 @@ impl<'t> Parser<'t> {
                 self.at += 1;
                 let of = self.ty()?;
                 if self.eat(P::Semi) {
-                    let n = self.body(|p| p.expr())?.expr()?;
+                    let n = self.number_in_a_type(|p| p.expr())?;
                     self.expect(P::RBrack)?;
                     TyKind::Array(of, n)
                 } else {

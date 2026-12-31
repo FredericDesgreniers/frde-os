@@ -56,6 +56,7 @@ pub fn check_adt(a: u32) {
             }
         }
     }
+    number_of_each_variant(a);
     no_name_twice(&it.generics);
     if it.lang.is_some_and(|l| l.str() == "phantom") {
         return;

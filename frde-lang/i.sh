@@ -127,7 +127,7 @@ unused() {
   number 'pub const W: [u32; 3] = "x";' '[0u8; lib::W.len()].len()'
   number 'pub const W: &[u32] = &["x", "y"];' '[0u8; lib::W.len()].len()'
   number 'pub trait Bad { fn new() -> Self; } const L: [usize; 1] = [size_of::<&dyn Bad>()]; pub fn w() -> usize { [0u8; L.len()].len() }' 'lib::w()'
-  number 'const W: isize = 3u32; pub mod m { macro_rules! e { () => { #[repr(isize)] pub enum E { A = super::W } } } pub fn w() -> isize { e!(); E::A as isize } }' 'lib::m::w()'
+  lib 'const W: isize = 3u32; #[repr(isize)] pub enum E { A = W }'; main 'lib::five()'; says no "a wrong constant in what the library declares"
   # These change what others mean, so they are always looked at.
   is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {} macro_rules! is { ($t:ty) => { impl Is for $t { fn is(&self) -> u32 { 2 } } } } macro_rules! more { ($($t:tt)*) => { is!($($t)*); } }'
   main '{ use lib::Is; (&5u32).is() }'
@@ -146,6 +146,8 @@ unused() {
   # Each kind of item in a body that nothing uses, also in a block in the middle of something.
   main '{ use lib::Is; (&5u32).is() }'; is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {}'; two='impl Is for u32 { fn is(&self) -> u32 { 2 } }'
   for in in "$two" "let _ = 2 * const { $two 3 };" "let _ = 2 * { $two 3 };" "unsafe { $two }" "let _ = || { $two };" "mod m { use crate::Is; $two }"; do lib "$is pub fn unused() { $in }"; says yes 2; done
+  # Where our language doesn't take one, it says so.
+  for in in "enum E { A = { $two 3 } }" "let _: [u8; { $two 3 }];" "let _ = g::<{ $two 3 }>();"; do lib "$is fn g<const N: usize>() {} pub fn unused() { $in }"; says no "an impl in a number: $in"; done
   for in in 'fn f() {}' 'struct S;' 'enum E { A }' 'trait T {}' 'const C: u8 = 1;' 'static S: u8 = 1;' 'type T = u8;' 'use std::fmt;' 'mod m {}' 'extern "C" { fn g(); }' 'macro_rules! m { () => {} }' 'unsafe fn f() {}' 'const fn f() {}' 'extern "C" fn f() {}' '#[derive(Clone)] struct S;'; do
     lib "pub fn unused() { $in }"; $frde --all lib=lib.rs prog=five.rs -o out > say 2>&1 || { echo "unused: $in"; head -3 say; exit 1; }
   done

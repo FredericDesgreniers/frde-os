@@ -7,6 +7,8 @@ fn main() {
     println!("{x} {y} {}", one(6u32));
     let all = [const { const N: usize = 3; N * 2 }; 2];
     println!("{all:?}");
+    let more = [0u8; const { 1 + 2 }];
+    println!("{more:?}");
     if const { const YES: bool = true; YES } { println!("yes") }
 }
 const fn x_() -> u32 { 7 }
