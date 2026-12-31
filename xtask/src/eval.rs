@@ -265,6 +265,17 @@ fn tasks() -> Vec<Task> {
             p.press_the_board(0.5, 0.5);
             empty != one && one != two && p.nothing_failed
         }),
+        task("make tic-tac-toe where I play against you, the AI itself", vec![], |a| {
+            let Some(mut p) = AppInUse::new(a) else { return false };
+            let asked = |p: &AppInUse| p.commands.iter().filter(|c| c["do"] == "prompt").count();
+            let before = asked(&p);
+            let more_than_it_tried_itself = [(0.17, 0.17), (0.5, 0.17), (0.83, 0.17), (0.17, 0.5), (0.5, 0.5), (0.83, 0.5)];
+            more_than_it_tried_itself.into_iter().any(|(x, y)| {
+                p.press_the_board(x, y);
+                p.wait_ticks(1);
+                asked(&p) > before
+            }) && p.nothing_failed
+        }),
         task("make an app that writes the label of every timer that finishes to log.txt", vec![], |a| {
             let Some(mut p) = AppInUse::new(a) else { return false };
             p.event(json!({"type": "timer", "label": "Pasta"}));
