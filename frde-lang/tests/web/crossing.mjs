@@ -106,7 +106,7 @@ fn main() {
   let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
   let port = at.local_addr().unwrap().port();
   println!("{port}");
-  web::Server::new([format!("127.0.0.1:{port}")]).run(at)
+  web::Server::run(&std::sync::Arc::new(web::Server::new([format!("127.0.0.1:{port}")])), at)
 }
 `);
   const made = spawnSync(frde, ["build", "--serve", file, "-o", out], { encoding: "utf8", timeout: 60000 });

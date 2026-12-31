@@ -31,7 +31,7 @@ fn six() {
     let Ok(l) = TcpListener::bind("[::1]:0") else { return println!("true") };
     let at = l.local_addr().unwrap();
     let c = TcpStream::connect(at).unwrap();
-    println!("{}", c.peer_addr().unwrap() == at);
+    println!("{}", c.peer_addr().unwrap() == at && l.accept().unwrap().1 == c.local_addr().unwrap());
 }
 fn nobody_there() {
     let at = { TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap() };
