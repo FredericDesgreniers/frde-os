@@ -367,7 +367,7 @@ pub enum ExprKind {
     Struct(L<Path>, Ls<(Name, L<Expr>)>, Option<L<Expr>>),
     Block(L<Block>, Option<Name>),
     Unsafe(L<Block>),
-    Const(L<Body>),
+    Const(L<Block>),
     If(L<Expr>, L<Block>, Option<L<Expr>>),
     Let(L<Pat>, L<Expr>),
     Match(L<Expr>, Ls<Arm>),
