@@ -776,13 +776,12 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
         assert!(d.call.request["files"].to_string().contains(&path), "it doesn't know the name");
         let seen = d.rt.state().turns.values().next().unwrap().seen.clone();
         assert!(seen.contains(&"diary".into()) && !seen.contains(&path), "{seen:?}");
-        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
         if late {
-            erase(&mut d);
+            erase_the_diary(&mut d);
         }
         d.give_and_see_the_results(json!([{"do": "file.edit", "path": path, "old": "dear xyzzy", "new": "b"}]));
         if !late {
-            erase(&mut d);
+            erase_the_diary(&mut d);
             d.give_and_see_the_results(json!([{"do": "plan", "text": "x"}]));
         }
         assert!(!d.call.request["results"].to_string().contains("xyzzy"), "late: {late}");
@@ -797,7 +796,7 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
     }
 }
 
-// WHY: the model is only shown how the newest files begin.
+// WHY: the model is only shown how the newest files begin, and of those that are equally new the first by name.
 fn hide_the_answer_from_the_next_request(d: &mut Desk) {
     for n in 0..20 {
         d.rt.submit(1000, Actor::User, Command::FileWrite { path: format!("0{n:02}"), content: "new".into() }).unwrap();
@@ -806,7 +805,6 @@ fn hide_the_answer_from_the_next_request(d: &mut Desk) {
 
 #[test]
 fn what_is_said_of_a_long_answer_leaves_with_the_file() {
-    let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
     for late in [false, true] {
         for way in ["read", "find", "folder", "edit", "script", "past", "past in a script"] {
             let AskedASiteAboutTheDiary { mut d, file_with_the_long_answer: path } = asked_a_site_about_the_diary();
@@ -831,12 +829,12 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
                 }
             };
             if late {
-                erase(&mut d);
+                erase_the_diary(&mut d);
             }
             let said = d.give(command);
             if !late {
                 assert!(said.contains("xyzzy") || way == "edit", "{way}: {said:.300}");
-                erase(&mut d);
+                erase_the_diary(&mut d);
             }
             let mut now = 1000;
             while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
@@ -921,7 +919,6 @@ fn what_an_app_said_before_leaves_with_the_file() {
 fn leaves_with_the_file(cases: &[&str]) {
     for &case in cases {
         let AskedASiteAboutTheDiary { mut d, file_with_the_long_answer: path } = asked_beside_an_older_request(case.starts_with("beside"));
-        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
         if case.starts_with("app") {
             let waits = case == "app that waits";
             if waits {
@@ -948,15 +945,15 @@ fn leaves_with_the_file(cases: &[&str]) {
             d.call = (0..4).find_map(|_| d.rt.pump(1000).unwrap().pop()).unwrap();
             assert_eq!(d.call.request["actions"]["R"]["look"], "has xyzzy");
             d.give(json!({"do": "run", "code": "print('it says xyzzy')"}));
-            erase(&mut d);
+            erase_the_diary(&mut d);
         } else {
             d.rt.submit(1000, Actor::User, Command::FileDelete { path: path.clone() }).unwrap();
             let edit = json!({"do": "file.edit", "path": path, "old": "xyzzy here. xyzzy", "new": "b"});
             if case.ends_with("deleted, then said") {
                 d.give(edit);
-                erase(&mut d);
+                erase_the_diary(&mut d);
             } else {
-                erase(&mut d);
+                erase_the_diary(&mut d);
                 d.give(edit);
             }
         }
@@ -984,9 +981,8 @@ fn long_words_leave_with_the_file() {
                 "ask" => json!({"commands": [{"do": "prompt", "text": text}]}),
                 _ => json!({"commands": [{"do": "run", "code": "os({do: 'prompt', text: 'well '.repeat(3000) + read('diary') + 'xyzzy'})"}]}),
             };
-            let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
             if late {
-                erase(&mut d);
+                erase_the_diary(&mut d);
                 // WHY: it can be gone before the agent answers, which still has it in mind.
                 let mut now = 1000;
                 while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
@@ -1001,7 +997,7 @@ fn long_words_leave_with_the_file() {
             let chat = &d.rt.state().chat.back().unwrap().text;
             assert!(chat.contains("well well") && chat.contains(if late { "may repeat a file that was erased" } else { "characters are in" }), "{chat}");
             if !late {
-                erase(&mut d);
+                erase_the_diary(&mut d);
             }
             let mut now = 1000;
             while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
@@ -1072,15 +1068,14 @@ fn what_an_app_was_told_leaves_with_the_file() {
         let mut d = Desk::with_files_that_the_model_is_not_shown(&[("diary", "dear xyzzy")], 131_072);
         d.give_and_see_the_results(json!([{"do": "view.save", "name": "R", "code": app}, {"do": "file.read", "path": "diary"}]));
         let tell = json!({"do": "app.run", "name": "R", "action": "tell", "with": {"word": "xyzzy", "turn": d.call.request["turn"]}});
-        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
         if late {
-            erase(&mut d);
+            erase_the_diary(&mut d);
         }
         d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [tell]}).to_string())).unwrap();
         assert!(d.rt.state().chat.back().unwrap().text.starts_with("well well"));
         assert_eq!(d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), !late);
         if !late {
-            erase(&mut d);
+            erase_the_diary(&mut d);
         }
         assert!(!d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), "late: {late}");
     }
@@ -1277,9 +1272,8 @@ fn errors_of_the_service_leave_with_the_file() {
     for (before, gives_up) in [(true, true), (true, false), (false, true), (false, false)] {
         let mut d = Desk::new(&[("diary", "dear xyzzy")]);
         d.give(json!({"do": "file.read", "path": "diary"}));
-        let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
         if before {
-            erase(&mut d);
+            erase_the_diary(&mut d);
         }
         let mut now = 1000;
         while !d.rt.state().turns.is_empty() {
@@ -1296,7 +1290,7 @@ fn errors_of_the_service_leave_with_the_file() {
         assert_eq!(state["chat"].take().to_string().contains("xyzzy"), !before && gives_up);
         assert!(!gives_up || state["signals"].to_string().contains("A request to the agent failed."), "apps only hear that it gave up: {state}");
         if !before {
-            erase(&mut d);
+            erase_the_diary(&mut d);
         }
         while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
             now += 10;
@@ -1476,6 +1470,7 @@ fn large_commands_are_paid_for() {
 }
 
 // WHY: code is searched for the names of files, and each text in it can be one.
+// WHY: `timed` is what fails if it isn't, at every step.
 #[test]
 fn finding_names_in_code_is_paid_for() {
     let mut d = Desk::new(&[]);
@@ -1838,14 +1833,15 @@ fn large_apps_rest() {
 // WHY: apps stay in memory once they were read.
 #[test]
 fn large_apps_leave_room() {
-    for (n, dense) in [";", "{let [,,,,,,,,,,,,,,,,,,,,a] = [];}", "0,", "a => a;", "({a});", "f(f);", "`${0}`;", "{;}", "{}"].iter().enumerate() {
+    const TAKES_THE_MOST_ROOM_ONCE_READ: &str = ";";
+    for dense in [TAKES_THE_MOST_ROOM_ONCE_READ, "{let [,,,,,,,,,,,,,,,,,,,,a] = [];}", "0,", "a => a;", "({a});", "f(f);", "`${0}`;", "{;}", "{}"] {
         let many = dense.repeat(200_000 / dense.len());
-        let many = if *dense == "0," { format!("({many}0)") } else { many };
+        let many = if dense == "0," { format!("({many}0)") } else { many };
         let code = format!("function f() {{ return\n{many} }} function event() {{}} function view() {{ return ['x'] }}");
         let mut d = Desk::new(&[("big.js", &code)]);
         let save = |n: usize| json!({"do": "view.save", "name": format!("v{n}"), "file": "big.js"});
-        let mut rt = match n {
-            0 => {
+        let mut rt = match dense {
+            TAKES_THE_MOST_ROOM_ONCE_READ => {
                 d.give_and_see_the_results(json!([save(1), save(2), save(3), save(4)]));
                 d.give_and_see_the_results(json!([save(5), save(6), save(7), save(8)]));
                 d.restart()
