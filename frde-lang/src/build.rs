@@ -1804,6 +1804,7 @@ impl<'a> Build<'a> {
         self.lent_to_the_guard.truncate(lent);
         for b in [no, yes] {
             self.at = b;
+            // WHY: this comes after the guard, so they stay fixed for as long as it runs.
             for p in &on {
                 self.step(Step::KeepFixed { place: *p, while_used: held.local }, g.span);
             }

@@ -1329,8 +1329,8 @@ impl<'a> Check<'a> {
             ExprKind::For(p, of, b, label) => {
                 let of = self.expr(of, Nothing);
                 let all = self.for_loop(p, of, b, label, at);
-                // WHY: what `for` goes through is dropped when it ends. As the last expression of a block it would last longer without this
-                // one.
+                // WHY: in Rust, what `for` goes through is dropped when it ends, but the last expression of a block would keep it for
+                // longer. So it's no last expression.
                 ex(self.nodes, EK::Block(self.nodes.all(&vec![St::Expr(all)]), None), all.ty, at)
             }
             ExprKind::Break(label, value) => {
@@ -1535,7 +1535,7 @@ impl<'a> Check<'a> {
                 self.same(y.span, u, t);
                 return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
-            // WHY: in `1 + &x`, `x` says which kind of number the `1` is.
+            // WHY: nobody knows yet what `x` is in `1 + &x`, but the `1` is of the same type.
             if let (Kind::Ref(_, v), Some(Var::Int | Var::Float)) = (*u, self.cx.var_of(t)) {
                 self.cx.unify(t, v);
             }
@@ -2084,7 +2084,7 @@ impl<'a> Check<'a> {
                     return ex(self.nodes, EK::Index(place, y), e, at);
                 }
                 Kind::Array(e, _) => {
-                    // WHY: only slices have impls of `Index`.
+                    // WHY: an array has no impl of `Index` itself, so it's seen as a slice.
                     let r = ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(false, place), t.refer(false), at)), e.slice().refer(false), at);
                     let s = ex(self.nodes, EK::Deref(r), e.slice(), at);
                     let args = list(&[e.slice(), it]);

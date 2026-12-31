@@ -142,11 +142,11 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
             let last = p.segs.last().unwrap();
             match (last.name.sym.str(), last.args.map(|a| a.args)) {
                 ("size_of" | "align_of", Some([GArg::Ty(t)])) => match (*s.ty(t), last.name.sym.str()) {
-                    (Kind::Array(e, n), "size_of") => match (size_and_align_that_rust_promises(e), *n) {
+                    (Kind::Array(e, n), "size_of") => match (size_and_align_if_not_our_choice(e), *n) {
                         (Some(e), Kind::Const(n)) => n.checked_mul(e).ok_or(f.span),
                         _ => bad,
                     },
-                    (t, _) => size_and_align_that_rust_promises(mk(t)).ok_or(e.span),
+                    (t, _) => size_and_align_if_not_our_choice(mk(t)).ok_or(e.span),
                 },
                 _ => bad,
             }
@@ -158,7 +158,7 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
         _ => bad,
     }
 }
-fn size_and_align_that_rust_promises(t: Ty) -> Option<i128> {
+fn size_and_align_if_not_our_choice(t: Ty) -> Option<i128> {
     match *t {
         Kind::Int(i) => Some(i.size() as i128),
         Kind::Float(n) => Some(n as i128 / 8),

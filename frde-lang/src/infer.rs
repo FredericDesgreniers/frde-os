@@ -84,7 +84,8 @@ pub struct Infer {
     needs_by_number: Vec<Vec<u32>>,
     needing_in_this_attempt: Vec<u32>,
     looked_at_now: u32,
-    // WHY: what is behind an `impl Trait` mustn't matter to whoever checks a caller, only when machine code is made.
+    // WHY: what is behind an `impl Trait` mustn't matter to whoever checks a caller, only when machine code is made. As in Rust, markers
+    // such as `Send` are found behind it anyway, by `all_in_it_have`.
     pub looks_behind_impl_trait: bool,
 }
 
@@ -128,7 +129,7 @@ impl Infer {
             Kind::Adt(a, args) if adt(a).shape == Shape::Struct && adt(a).lang.is_none_or(|l| l.str() != "phantom") => match adt(a).variants[0].fields.last().map(|_| field_types(a)[0].last().unwrap()) {
                 None => true,
                 Some(t) => match **t {
-                    // WHY: this only saves the `subst` below, which would say the same.
+                    // WHY: a parameter that stands for `str` has no size, and all that isn't named here counts as having one.
                     Kind::Param(i, _) => self.is_sized(args[i as usize]),
                     Kind::Adt(b, _) if b == a => true,
                     Kind::Adt(..) | Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => self.is_sized(t.subst(args)),

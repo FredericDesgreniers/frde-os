@@ -175,7 +175,7 @@ impl Heard {
             self.all.insert(Word::AddressLosesSize(a, b));
         }
     }
-    // WHY: unlike with a cast, what is behind the addresses in it gets another type too.
+    // WHY: everything behind the addresses in it is taken for the other type too.
     pub fn becomes(&mut self, a: Ty, b: Ty) {
         if a != b {
             self.comes_from_somewhere_else(a);

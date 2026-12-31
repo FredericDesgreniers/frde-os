@@ -524,8 +524,8 @@ pub fn read_all(sources: &[Source]) {
             let plain = name.sym.str().trim_start_matches("r#");
             let tries = match path {
                 Some(p) => {
-                    // WHY: `#[path]` starts in the folder that the module would have. That doesn't have to be there, so `..` is taken off
-                    // by name.
+                    // WHY: `#[path]` in an inline `mod x { .. }` starts in the folder that `x` would have. That doesn't have to be there,
+                    // so `..` is taken off by name.
                     let mut to = dir.clone();
                     for part in std::path::Path::new(&*p.str()).components() {
                         match part { std::path::Component::ParentDir if to.file_name().is_some() => drop(to.pop()), part => to.push(part) }

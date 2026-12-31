@@ -128,7 +128,7 @@ pub fn sorts(all: &[Gid]) -> String {
 
 #[derive(Clone)]
 enum GoodOnItsOwn {
-    // WHY: whoever calls it looks at it to be made fast, and to unpack it each time would take long.
+    // WHY: it's looked at each time that a caller is made fast, and to unpack it each time would take long.
     CanBeInlined(Arc<Func>),
     IsOnlyCalled(Arc<lower::Packed>, EffectOnMemory),
 }
@@ -226,7 +226,8 @@ fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Fun
     let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
     let mut found: Map<u64, Vec<Gid>> = Map::default();
     for (g, m) in order.iter().zip(each(order, |g| opt::hash_without_whom_it_calls(&how(*g)))) {
-        // WHY: the compiler finds these by their name, so none is replaced by another that does the same.
+        // WHY: the compiler looks for just these, by their name or as a part of a contract, so none is replaced by another that does the
+        // same.
         if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
             continue;
         }
