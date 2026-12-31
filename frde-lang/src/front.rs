@@ -233,10 +233,10 @@ pub fn lowered(i: Inst) -> Option<Packed> {
     let l = KEPT_WITH_NUMBERS_OF_NOW.get()?;
     let it = l.find(code(i)).filter(|_| i.whole().is_none_or(|w| !l.changed.contains(&w))).and_then(|mut from| {
         let heard = l.heard(&mut from)?;
-        let things = |from: &mut In| many(from, |from| ir::NumbersOfNow::thing(l, from.n()?)).map(Vec::into_boxed_slice);
+        let things = |from: &mut In| many(from, |from| ir::NumbersOfNow::thing(l, from.n()?));
         let (names, calls, steps) = (things(&mut from)?, things(&mut from)?, from.n()? as usize);
-        if let Some(bytes) = lower::bytes_as_if_lowered_again(from.0, &OnlyInOwnPieces(l)) {
-            return Some(Packed { bytes, heard, names, calls, steps });
+        if let Some(p) = Packed::as_if_lowered_again(from.0, &OnlyInOwnPieces(l), &heard, &names, &calls, steps) {
+            return Some(p);
         }
         let out = Outside::read_before_the_function(&mut from, l)?;
         Some(Packed::new(Lowered { f: ir::read_after_outside(from, &out)?, heard }))

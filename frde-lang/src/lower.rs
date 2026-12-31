@@ -1160,7 +1160,7 @@ pub struct Lowered {
 }
 /// The same while it waits for its turn, in a tenth of the room. There are many times more of these than the program has in the end.
 pub struct Packed {
-    pub bytes: Box<[u8]>,
+    bytes: Box<[u8]>,
     pub heard: said::Heard,
     /// What has its address in it, and what it calls, as often as it does.
     pub names: Box<[Gid]>,
@@ -1193,10 +1193,11 @@ impl ir::NumbersOfNow for Itself {
         Some(if n < FIRST_NAME_OF_A_PLACE_IN_NO_PIECE { Span(self.0.all[n as usize].at) } else { Span(n as u32) })
     }
 }
-pub fn bytes_as_if_lowered_again(written: &[u8], was: &dyn ir::NumbersOfNow) -> Option<Box<[u8]>> {
-    Some(ir::with_other_names(written, was, &Itself(sources()))?.if_places_have_names_themselves()?.into())
-}
 impl Packed {
+    pub fn as_if_lowered_again(written: &[u8], was: &dyn ir::NumbersOfNow, heard: &said::Heard, names: &[Gid], calls: &[Gid], steps: usize) -> Option<Packed> {
+        let bytes = ir::with_other_names(written, was, &Itself(sources()))?.if_places_have_names_themselves()?.into();
+        Some(Packed { bytes, heard: heard.clone(), names: names.into(), calls: calls.into(), steps })
+    }
     pub fn new(Lowered { f, heard }: Lowered) -> Packed {
         Packed {
             bytes: ir::write(&f, &Itself(sources())).expect("everything has a number").into(),
@@ -1206,7 +1207,8 @@ impl Packed {
             steps: f.steps(),
         }
     }
-    // WHY: two that only call others have the same bytes after the list of whom they lead to.
+    // WHY: two that differ only in whom they call have the same bytes after the list of whom they lead to, but for one that calls the
+    // same twice where the other doesn't. Those only stay two functions.
     pub fn hash_without_whom_it_calls(&self) -> u64 {
         hash_of(&(ir::after_the_things_it_leads_to(&self.bytes), &self.names))
     }

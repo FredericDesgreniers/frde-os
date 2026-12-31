@@ -396,7 +396,7 @@ impl Kept {
         c
     }
     pub fn what_it_does_if_told(&self, g: Gid, answers: &dyn std::ops::Fn() -> Vec<Option<opt::Span>>, make: &dyn std::ops::Fn() -> opt::WhatOneDoes) -> opt::WhatOneDoes {
-        let Some((k, key)) = self.0.as_ref().and_then(|k| Some((k, k.key(g, &answers(), 3)?))) else { return make() };
+        let Some((k, key)) = self.0.as_ref().and_then(|k| Some((k, k.key_of_what_it_does(g, &answers())?))) else { return make() };
         if let Some((d, _)) = k.old(key, |b| k.read_what_one_does(b)) {
             return d;
         }
@@ -611,9 +611,18 @@ impl Keeper {
     }
     /// For one that was made already, with what is known of the numbers in the program.
     pub fn again(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
-        self.key(g, told, 2)
+        let mut out = self.what_it_is_and_is_told(g, told)?;
+        out.byte(2);
+        Some(sum(&out.0))
     }
-    fn key(&self, g: Gid, told: &[Option<opt::Span>], what_for: u8) -> Option<u128> {
+    fn key_of_what_it_does(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
+        let mut out = self.what_it_is_and_is_told(g, told)?;
+        let who_gives_back_what_it_does = ir::LastingNames::thing(&self.names, g)?;
+        out.whole(who_gives_back_what_it_does);
+        out.byte(3);
+        Some(sum(&out.0))
+    }
+    fn what_it_is_and_is_told(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<Out> {
         let mut out = Out(self.sums[g as usize].get()?.to_le_bytes().to_vec());
         for s in told {
             match s {
@@ -621,8 +630,7 @@ impl Keeper {
                 Some(s) => write_span(&mut out, s),
             }
         }
-        out.byte(what_for);
-        Some(sum(&out.0))
+        Some(out)
     }
     fn write_what_one_does(&self, d: &opt::WhatOneDoes) -> Option<Vec<u8>> {
         let mut out = Out::default();
