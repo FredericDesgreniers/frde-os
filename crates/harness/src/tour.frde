@@ -40,7 +40,7 @@ pub struct Says {
 fn only_looks(body: &Body) -> bool {
     matches!(
         body,
-        Body::ViewOpened { .. } | Body::ViewClosed | Body::LaidOut { .. } | Body::ScreenOpened | Body::ScreenClosed | Body::ScreenChanged { .. } | Body::ThemeChanged { .. } | Body::CommandRejected { .. } | Body::Tour { .. }
+        Body::ViewOpened { .. } | Body::ViewClosed | Body::LaidOut { .. } | Body::ScreenOpened | Body::ScreenClosed | Body::ScreenChanged { .. } | Body::FirstPicture { .. } | Body::ThemeChanged { .. } | Body::CommandRejected { .. } | Body::Tour { .. }
     )
 }
 

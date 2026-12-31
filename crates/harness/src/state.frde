@@ -175,6 +175,8 @@ pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
 // WHY: whatever the app does, the system stays there then, and nobody had to find out why it went down.
 const TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK: u32 = 3;
 pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
+const TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_PICTURE: u32 = 2;
+pub const WENT_DOWN_DRAWING_IT: &str = "the system went down more than once while it drew this";
 pub const SAYS_THAT_IT_WORKS_AFTER_MS: u64 = 1000;
 pub const MAY_FIT_AFTER_MS: u64 = 1000;
 pub(crate) const LONGEST_REASON_IT_STOPPED: usize = 300;
@@ -489,6 +491,12 @@ pub struct Screen {
     layout: Option<Layout>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<Display>,
+    #[json(rename = "unfinished", default, skip_serializing_if = "is_none_yet")]
+    first_pictures_begun_and_not_finished_in_a_row: u32,
+}
+
+fn is_none_yet(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Screen {
@@ -500,6 +508,10 @@ impl Screen {
         self.open.as_deref() == Some(name) || self.layout.as_ref().is_some_and(|l| l.has(Some(name)))
     }
 
+    pub(crate) fn takes_the_system_down_each_time_it_is_drawn(&self) -> bool {
+        self.first_pictures_begun_and_not_finished_in_a_row >= TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_PICTURE
+    }
+
     pub fn views(&self) -> Vec<String> {
         self.layout().views().map(String::from).collect()
     }
@@ -507,6 +519,7 @@ impl Screen {
     fn lay_out(&mut self, layout: Layout, open: Option<String>, events: u64) {
         if self.open != open {
             self.opened_at = events;
+            self.first_pictures_begun_and_not_finished_in_a_row = 0;
         }
         self.layout = Some(layout).filter(|l| l.is_split() && l.has(open.as_deref()));
         self.open = open;
@@ -895,7 +908,7 @@ impl State {
             Body::EffectRequested { effect, .. } => effect.watches(),
             Body::EffectStarted { id, .. } | Body::EffectRetry { id, .. } | Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => watches(id),
             Body::AppRan { input: Input::Event(e), .. } => e["watch"] == true,
-            Body::ScreenChanged { .. } => true,
+            Body::ScreenChanged { .. } | Body::FirstPicture { .. } => true,
             _ => false,
         };
         if would_leave_room_for_nothing_else {
@@ -1108,7 +1121,7 @@ impl State {
         let watches = |id: &u64| self.effects.get(id).is_some_and(|e| e.kind.watches());
         let changes_no_picture = match &ev.body {
             Body::EffectStarted { id, .. } | Body::EffectRetry { id, .. } => watches(id),
-            Body::ScreenChanged { .. } => true,
+            Body::ScreenChanged { .. } | Body::FirstPicture { .. } => true,
             _ => false,
         };
         if !changes_no_picture {
@@ -1312,6 +1325,12 @@ impl State {
             Body::ScreenChanged { to } => {
                 if let Some(s) = self.screens.get_mut(&ev.screen) {
                     s.display = Some(*to);
+                }
+            }
+            Body::FirstPicture { done } => {
+                if let Some(s) = self.screens.get_mut(&ev.screen) {
+                    let n = &mut s.first_pictures_begun_and_not_finished_in_a_row;
+                    *n = if *done { 0 } else { n.saturating_add(1) };
                 }
             }
             Body::ScreenClosed => {
@@ -1949,6 +1968,8 @@ pub(crate) fn describe(body: &Body, state_before: Option<&State>) -> String {
         Body::ScreenOpened => "screen opened".to_string(),
         Body::ScreenClosed => "screen closed".to_string(),
         Body::ScreenChanged { to: d } => format!("screen of {} by {}{}, {}", d.width, d.height, if d.touch { " for fingers" } else { "" }, if d.visible { "in sight" } else { "out of sight" }),
+        Body::FirstPicture { done: false } => "began to draw what is open, for the first time since the start".to_string(),
+        Body::FirstPicture { done: true } => "drew what is open".to_string(),
         Body::ViewOpened { name } => format!("view {name} opened"),
         Body::LaidOut { layout, .. } => format!("laid out as {}", clip(&layout.said().to_string())),
         Body::ViewDeleted { name } => format!("view {name} deleted"),

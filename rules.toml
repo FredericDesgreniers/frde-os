@@ -2363,3 +2363,10 @@ file = "crates/web/src/lib.frde"
 code = "matches!(why, OpenError::Blank)"
 without = "true"
 test = "crates/sim/tests/browser.frde a_disk_that_we_do_not_understand_is_never_written_to"
+
+[[rule]]
+rule = "What takes the system down each time it's drawn isn't drawn at every start"
+file = "crates/harness/src/runtime.frde"
+code = "s.takes_the_system_down_each_time_it_is_drawn()"
+without = "false"
+test = "crates/sim/tests/long.frde an_app_that_takes_the_system_down_when_it_is_drawn_is_stopped_and_can_be_started_again"
