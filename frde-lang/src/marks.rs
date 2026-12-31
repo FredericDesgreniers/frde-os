@@ -1,7 +1,7 @@
 use crate::{asm::*, defs::*, emit::Code, globals::{get, Global}, ir::Gid, layout::layout, link::MadeByOthers, mono::Inst, util::*, whole};
 use std::sync::OnceLock;
 
-pub use frde_code::MARKS as ON;
+pub use frde_code::EVERY_FUNCTION_MARKS_THAT_IT_WAS_ENTERED as ON;
 // WHY: one byte for each function, in pages that nothing else is in.
 pub const MARKS_ARE_AT: u64 = 0x1000_0000;
 // WHY: it's another one with every new test, and each test has only to do with itself, so it's in no number.
@@ -104,10 +104,10 @@ impl Look {
                 // WHY: this is the list of checks, in the few steps that no function is.
                 Need::Near(u32::MAX, off, _) => h.n(*off as i64),
                 Need::Near(g, off, after) => h.n(place(*g, &mut found)).n(*off as i64).n(after.to_byte() as i64),
-                Need::Site(n) => h.n(sites[*n as usize].0 as i64),
-                Need::Fail(two) => h.n(*two as i64),
-                Need::Mark => &mut *h,
-                Need::Line => {
+                Need::NumberOfACheck(n) => h.n(sites[*n as usize].0 as i64),
+                Need::WhereChecksFail { with_two_numbers } => h.n(*with_two_numbers as i64),
+                Need::MarkOfThisFunction => &mut *h,
+                Need::LineOfAPanic => {
                     bytes[*at as usize..*at as usize + 4].fill(0);
                     &mut *h
                 }

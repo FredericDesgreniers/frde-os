@@ -39,7 +39,7 @@ fn way_through_the_door() -> (Vec<u8>, usize) {
     a.store(8, field(STACK), RSP);
     KEPT_BY_WHOEVER_IS_CALLED.iter().for_each(|r| a.set(*r, *r as i64 * 1_000_003));
     (X..X + 16).for_each(|r| a.rr(0x66, false, &[0x0f, 0x76], r - X, r - X, false));
-    [RDI, RSI, RDX, RCX].iter().zip(0..).for_each(|(r, n)| a.load(8, *r, field(ARGS + n)));
+    [RDI, RSI, RDX, RCX].iter().zip(0..).for_each(|(r, n)| a.load_with_zeros_above(8, *r, field(ARGS + n)));
     let call_what_is_in = |a: &mut Asm, m: M| a.rm(0, false, &[0xff], 2, m, false, 0);
     call_what_is_in(&mut a, field(TO));
     a.set(door, DOOR);
@@ -49,7 +49,7 @@ fn way_through_the_door() -> (Vec<u8>, usize) {
     KEPT_BY_WHOEVER_IS_CALLED.iter().zip(0..).for_each(|(r, n)| a.store(8, field(KEPT + n), *r));
     let failed = a.code.len();
     a.set(door, DOOR);
-    a.load(8, RSP, field(STACK));
+    a.load_with_zeros_above(8, RSP, field(STACK));
     a.pop(RAX);
     KEPT_BY_WHOEVER_IS_CALLED.iter().rev().for_each(|r| a.pop(*r));
     a.b(0xc3);
@@ -62,7 +62,7 @@ pub struct Processor { code: usize, failed: usize }
 pub struct Placed(usize);
 impl Processor {
     pub fn new() -> Processor {
-        let _ = OUTER.set(Outer { foreign: |_| false, panics: |_| false, data: constant });
+        let _ = OUTER.set(Outer { is_outside_of_the_program: |_| false, tells_the_line_that_it_is_given_last: |_| false, number_for_bytes_that_never_change: constant });
         [start_of_area(0), start_of_area(1), DOOR].iter().for_each(|at| map(*at, 4096));
         let code = 4 << 32;
         map(code, ROOM_FOR_CODE);
@@ -99,8 +99,8 @@ impl Processor {
                         let to = g.checked_sub(FIRST_NUMBER_FOR_CONSTANTS).map_or_else(|| at[*g as usize], |n| constants[n as usize]);
                         (to as i64 + *off as i64 - (place as i64 + 4 + *after as i64)) as i32
                     }
-                    Need::Fail(_) => (self.failed as i64 - (place as i64 + 4)) as i32,
-                    Need::Site(n) => *n as i32,
+                    Need::WhereChecksFail { .. } => (self.failed as i64 - (place as i64 + 4)) as i32,
+                    Need::NumberOfACheck(n) => *n as i32,
                     _ => unreachable!("nobody asked for {need:?}"),
                 };
                 self.write(place, &four.to_le_bytes());

@@ -474,13 +474,13 @@ impl Keeper {
                     out.i(*off as i64);
                     out.byte(after.to_byte());
                 }
-                Need::Site(n) => {
+                Need::NumberOfACheck(n) => {
                     out.byte(1);
                     out.n(*n as u64);
                 }
-                Need::Fail(two) => out.byte(2 + *two as u8),
-                Need::Line => out.byte(4),
-                Need::Mark => return None,
+                Need::WhereChecksFail { with_two_numbers } => out.byte(2 + *with_two_numbers as u8),
+                Need::LineOfAPanic => out.byte(4),
+                Need::MarkOfThisFunction => return None,
             }
         }
         out.n(sites.len() as u64);
@@ -517,10 +517,10 @@ impl Keeper {
                     };
                     Need::Near(g, from.i()?.try_into().ok()?, CountedFrom::from_byte(from.byte()?))
                 }
-                1 => Need::Site(u(&mut from)?),
-                2 => Need::Fail(false),
-                3 => Need::Fail(true),
-                4 => Need::Line,
+                1 => Need::NumberOfACheck(u(&mut from)?),
+                2 => Need::WhereChecksFail { with_two_numbers: false },
+                3 => Need::WhereChecksFail { with_two_numbers: true },
+                4 => Need::LineOfAPanic,
                 _ => return None,
             }));
         }

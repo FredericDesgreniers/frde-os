@@ -271,10 +271,10 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
                     let to = i32::try_from((base + at[*g as usize]) as i64 + *off as i64).expect("the program is where all addresses fit in 31 bits");
                     image[o as usize..o as usize + 4].copy_from_slice(&to.to_le_bytes());
                 }
-                Need::Site(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
-                Need::Fail(two) => near(&mut image, o, PAGE + if *two { own.fail_index } else { own.fail } as u64, 0),
-                Need::Mark => near(&mut image, o, marks::MARKS_ARE_AT - base + i as u64, 1),
-                Need::Line => {}
+                Need::NumberOfACheck(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
+                Need::WhereChecksFail { with_two_numbers } => near(&mut image, o, PAGE + if *with_two_numbers { own.fail_index } else { own.fail } as u64, 0),
+                Need::MarkOfThisFunction => near(&mut image, o, marks::MARKS_ARE_AT - base + i as u64, 1),
+                Need::LineOfAPanic => {}
             }
         }
         site += c.sites.len() as u32;
@@ -353,15 +353,15 @@ fn start_and_end_of_failed_checks(a: &mut Asm, target: Target, check: Gid) -> Ow
     let rest = |a: &mut Asm| {
         // WHY: these are what it was, a, b, the name of the file, how long that is, and the line.
         a.pop(RAX);
-        a.shift_int(4, 8, RAX, 4);
-        a.lea(RCX, M { base: Base::G(u32::MAX), index: None, off: 0 });
+        a.shift_int(shifts::LEFT, 8, RAX, 4);
+        a.lea(RCX, M { base: Base::ThingOfTheProgram(u32::MAX), index: None, off: 0 });
         a.alu(Alu::Add, 8, RAX, RCX);
-        a.load(4, RDI, M::at(RAX, 0));
-        a.lea(RCX, M { base: Base::G(u32::MAX), index: None, off: 1 });
-        a.load(4, 8, M::at(RAX, 4));
+        a.load_with_zeros_above(4, RDI, M::at(RAX, 0));
+        a.lea(RCX, M { base: Base::ThingOfTheProgram(u32::MAX), index: None, off: 1 });
+        a.load_with_zeros_above(4, 8, M::at(RAX, 4));
         a.alu(Alu::Add, 8, RCX, 8);
-        a.load(4, 8, M::at(RAX, 8));
-        a.load(4, 9, M::at(RAX, 12));
+        a.load_with_zeros_above(4, 8, M::at(RAX, 8));
+        a.load_with_zeros_above(4, 9, M::at(RAX, 12));
     };
     let fail = a.code.len() as u32;
     rest(a);

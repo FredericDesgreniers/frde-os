@@ -335,7 +335,7 @@ fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
     let foreign = |g| matches!(globals::get(g), globals::Global::Foreign(_));
-    let _ = frde_code::OUTER.set(frde_code::Outer { foreign, panics: marks::tells_the_line_that_it_is_given_last, data: globals::data });
+    let _ = frde_code::OUTER.set(frde_code::Outer { is_outside_of_the_program: foreign, tells_the_line_that_it_is_given_last: marks::tells_the_line_that_it_is_given_last, number_for_bytes_that_never_change: globals::data });
     let _ = ir::NAME_OF_GLOBAL.set(globals::name);
     let _ = ty::NAMES.set(defs::called);
     let _ = ty::ENDLESS.set(defs::endless);

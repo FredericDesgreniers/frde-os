@@ -58,7 +58,7 @@ impl World for NothingAroundAnApp {
 
 impl Code {
     pub fn new(source: Source, lines_where_files_start: Vec<(u32, Rc<str>)>) -> Code {
-        frde_code::OUTER.get_or_init(|| frde_code::Outer { foreign: |_| false, panics: |_| false, data });
+        frde_code::OUTER.get_or_init(|| frde_code::Outer { is_outside_of_the_program: |_| false, tells_the_line_that_it_is_given_last: |_| false, number_for_bytes_that_never_change: data });
         let places = source.globals.iter().enumerate().map(|(n, g)| (g.name.clone(), n as u32)).collect();
         Code { source, places, lines_where_files_start, all_versions_that_may_still_run: RefCell::default() }
     }
@@ -117,8 +117,8 @@ fn place(f: Func, _: Gid) -> (Memory, u32) {
     let c = web::emit(f);
     let kept_as_long_as_this_program_as_its_functions_are = |b: Blob| Vec::leak(b.bytes.to_vec()).as_ptr() as i64;
     let constants: Vec<i64> = CONSTANTS.with_borrow_mut(|all| core::mem::take(all).into_iter().map(kept_as_long_as_this_program_as_its_functions_are).collect());
-    let bytes = web::joins(&c, |g| constants[(g - FIRST_NUMBER_FOR_CONSTANTS) as usize]);
-    (Memory { at: crate::web::add_to_this_program(&bytes), size: bytes.len() }, c.stack())
+    let bytes = web::one_function_for_a_program_that_runs_already(&c, |g| constants[(g - FIRST_NUMBER_FOR_CONSTANTS) as usize]);
+    (Memory { at: crate::web::add_to_this_program(&bytes), size: bytes.len() }, c.guess_how_much_of_the_browsers_stack_it_takes())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
