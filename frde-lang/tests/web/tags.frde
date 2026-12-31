@@ -1,45 +1,58 @@
 //! All that tags can do, once. `tags.mjs` uses the page.
-use web::{effect, memo, mount, signal, Event, Html, Signal};
+use web::{effect, memo, on_gone, quietly, signal, start, Children, Event, Html, Live, Node, Set};
 
 #[derive(Clone, PartialEq)]
-struct Task { id: u32, name: String }
+struct Task { #[key] id: u32, name: String }
 
-fn Row(task: Task, chosen: Signal<Option<u32>>, mut on_gone: impl FnMut(u32)) -> Html {
-    let id = task.id;
-    <li class="row" class:chosen={chosen.get() == Some(id)} data-id={id}>
-        <span on:click={|| chosen.set(Some(id))}>{task.name}</span>
+fn Row(task: Live<Task>, chosen: Live<Option<u32>>, set_chosen: Set<Option<u32>>, gone: Live<u32>, set_gone: Set<u32>, mut on_drop: impl FnMut(u32)) -> Html {
+    let id = quietly(|| task.id.get());
+    on_gone(|| set_gone.update(|n| *n += 1));
+    <li class="row" class:chosen={chosen.is(Some(id))} data-id={id}>
+        <span on:click={|| set_chosen.set(Some(id))}>{task.name}</span>
         <input type="text" />
-        <button on:click={|| on_gone(id)}>"x"</button>
+        <button on:click={|| on_drop(id)}>"x"</button>
     </li>
 }
-fn Box(title: &str, open: bool, children: Html) -> Html {
+fn Box(title: &str, open: bool, children: Children) -> Html {
     <div class="box" hidden={!open}><h3>{title}</h3>{children}</div>
 }
+fn Shown(n: Live<usize>) -> Html { <b id="shown">{n}</b> }
 fn main() {
-    let tasks = signal(vec![Task { id: 1, name: "one".into() }, Task { id: 2, name: "<two> & \"2\"".into() }]);
-    let chosen = signal(None);
-    let written = signal(String::new());
+    let (tasks, set_tasks) = signal(vec![Task { id: 1, name: "one".into() }, Task { id: 2, name: "<two> & \"2\"".into() }]);
+    let (chosen, set_chosen) = signal(None);
+    let (gone, set_gone) = signal(0);
+    let (written, set_written) = signal(String::new());
     let is_even = memo(|| tasks.with(|t| t.len() % 2 == 0));
-    let evens = signal(0);
-    effect(|| { is_even.get(); evens.update(|n| *n += 1); });
+    let (evens, set_evens) = signal(0);
+    effect(|| is_even.get(), |_| set_evens.update(|n| *n += 1));
+    let count = memo(|| tasks.with(|t| t.len()));
+    let last = memo(|| count.get() - 1);
+    let (runs, set_runs) = signal(0);
+    effect(|| if count.get() > 1 { tasks.with(|t| t[last.get()].id) } else { 0 }, |_| set_runs.update(|n| *n += 1));
     let mut next = 3;
     let n = "a name of the program's own";
-    mount(<main>
-        <input id="new" value={written.get()} on:input={|e: Event| written.set(e.value())} on:keydown={|e| if e.key() == "Escape" { written.set(String::new()) }} />
+    start(|| <main>
+        <input id="new" value={written.get()} on:input={|e: Event| set_written.set(e.value())} on:keydown={|e| if e.key() == "Escape" { set_written.set(String::new()) }} />
         <button id="add" disabled={written.with(|w| w.is_empty())} on:click={|| {
             let task = Task { id: next, name: written.get() };
             next += 1;
-            tasks.update(|t| t.insert(0, task));
-            written.set(String::new());
+            set_tasks.update(|t| t.insert(0, task));
+            set_written.set(String::new());
         }}>"Add"</button>
-        <button id="turn" on:click={|| tasks.update(|t| t.reverse())}>"Turn around"</button>
-        <ul>{for t in tasks.get() {
-            <Row task={t} chosen={chosen} on_gone={|id| tasks.update(|t| t.retain(|t| t.id != id))} />
+        <button id="turn" on:click={|| set_tasks.update(|t| t.reverse())}>"Turn around"</button>
+        <button id="rename" on:click={|| set_tasks.update(|t| t[1].name.push('!'))}>"Rename"</button>
+        <ul>{for t in tasks {
+            <Row task={t} chosen={chosen} set_chosen={set_chosen} gone={gone} set_gone={set_gone} on_drop={|id| set_tasks.update(|t| t.retain(|t| t.id != id))} />
         }}</ul>
+        <p id="gone">{gone}</p>
+        <p id="plain">{for (i, t) in tasks.get().into_iter().enumerate() { <i>{i} {t.name}</i> }}</p>
+        <Shown n={count.get() + 1} />
         <p id="chosen">{if let Some(id) = chosen.get() { <span>"chosen: " <b>{id}</b></span> } else { "nothing" }}</p>
         <p id="many">{if tasks.with(|t| t.is_empty()) { "none" } else if is_even.get() { <i>"even"</i> } else { "odd" }}</p>
         <p id="own">{if evens.get() > 0 { <b>{n}</b> }}</p>
-        <p id="evens">{evens.get()}</p>
+        <p id="evens">{evens}</p>
+        <p id="runs">{runs}</p>
+        <input id="focused" with_node={|n: Node| n.focus()} />
         <Box title="A box" open><em>"in"</em> " it"</Box>
         <p id="numbers">{1.5} " " {-7i64} " " {u64::MAX} " " {'é'} " " {Some("some")} {None::<u32>}</p>
     </main>);

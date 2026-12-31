@@ -14,7 +14,7 @@ extern "C" {
     fn put_nothing(at: Node) -> Node;
     fn replace(at: Node, with: Node) -> Node;
     fn new_nothing() -> Node;
-    fn float_text(v: f64) -> Js;
+    fn signed_float_text(v: f64, is_32: bool) -> Js;
     fn set_to(node: Node, name: Js, v: Js);
     fn set_class(node: Node, name: Js, v: Js);
     fn set_style(node: Node, name: Js, v: Js);
@@ -59,7 +59,7 @@ mod js {
         "signal" signal [T] (v: T) -> Js;
         "get_at" get_at [T] (n: Js) -> *const T;
         "newest_at" newest_at [T] (n: Js) -> *const T;
-        "set" set [T] (n: Js, v: T) -> ();
+        "give" set [T] (n: Js, v: T) -> ();
         "memo" memo [] (f: Js, same: Js) -> Js;
         "effect" effect [] (read: Js, act: Js, kind: u32) -> ();
         "field" field [] (n: Js, name: Js, part: Js, same: Js) -> Js;
@@ -217,7 +217,7 @@ macro_rules! numbers { ($($t:ident)*) => { $(
 )* } }
 numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 macro_rules! floats { ($($t:ident)*) => { $(
-    impl Value for $t { fn to_js(&self) -> Js { unsafe { float_text(*self as f64) } } }
+    impl Value for $t { fn to_js(&self) -> Js { unsafe { signed_float_text(*self as f64, std::mem::size_of::<$t>() == 4) } } }
     impl Show for $t { fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } } }
 )* } }
 floats!(f32 f64);

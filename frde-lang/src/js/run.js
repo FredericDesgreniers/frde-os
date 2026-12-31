@@ -77,13 +77,13 @@ function is_same(a, b) {
 }
 function list_at(p, n) {
   if (typeof p.k === "number") return new P(p.o, p.k, n);
-  const { o, k } = p;
+  const { o: o, k: k } = p;
   return new P({ get 0() { return o[k]; }, set 0(v) { o[k] = v; } }, 0, n);
 }
 function view(o, k, n) {
   return new Proxy(new Array(n).fill(0), {
     get: (all, i) => {
-      if (typeof i === "string" && /^\d+$/.test(i)) return o[k + +i];
+      if (typeof i === "string" && i >= 0) return o[k + +i];
       const now = Array.from(all, (_, i) => o[k + i]);
       return typeof now[i] === "function" ? now[i].bind(now) : now[i];
     },
@@ -95,7 +95,7 @@ function view(o, k, n) {
 }
 function in_lists(p, n) {
   if (p.o === null || p.o.length === 0) return p;
-  const { o, k } = p;
+  const { o: o, k: k } = p;
   return new P(new Proxy([], {
     get: (_, i) => view(o, k + i * n, n),
     set: (_, i, v) => {
@@ -171,14 +171,28 @@ function later(f) {
 function char_text(c) {
   return String.fromCodePoint(c);
 }
+const to_bytes = new TextEncoder(), from_bytes_of_text = new TextDecoder();
 function text(s) {
-  const b = Array.from(new TextEncoder().encode(s));
-  return new P(b, 0, b.length);
+  const n = s.length, b = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 127) {
+      const all = Array.from(to_bytes.encode(s));
+      return new P(all, 0, all.length);
+    }
+    b[i] = c;
+  }
+  return new P(b, 0, n);
 }
 function said(p) {
-  if (p.w === 0) return "";
-  const b = p.o.slice(p.k, p.k + p.w);
-  return new TextDecoder().decode(new Uint8Array(b));
+  const { o: o, k: k, w: w } = p;
+  let s = "";
+  for (let i = 0; i < w; i++) {
+    const c = o[k + i];
+    if (c > 127) return from_bytes_of_text.decode(new Uint8Array(o.slice(k, k + w)));
+    s += String.fromCharCode(c);
+  }
+  return s;
 }
 
 const least_exact = -9007199254740991n;
@@ -303,7 +317,7 @@ function count_of_chars(b) {
 
 function write_out(to, b) {
   if (files) return files.writeSync(to, new Uint8Array(b.o.slice(b.k, b.k + b.w)));
-  console[to === 2 ? "error" : "log"](said(b).replace(/\n$/, ""));
+  console[to === 2 ? "error" : "log"](said(b).trimEnd());
   return b.w;
 }
 function read_in(from, b) {

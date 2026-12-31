@@ -26,7 +26,7 @@ let made_so_far = 0;
 class Live {
   constructor(f, v) {
     this.f_ = f;
-    this.v_ = v;
+    this.v = v;
     this.x_ = f ? is_waiting : null;
     this.state_ = f ? OLD : FRESH;
     this.nth_ = ++made_so_far;
@@ -69,7 +69,7 @@ function own_in_world(n, c) {
   const there = in_world(n, c);
   if (there) return there;
   c.touched_.push(n);
-  return (n.worlds_ = { change_: c, v_: n.v_, x_: n.x_, state_: n.state_, run_: n.run_, own_: null, has_ran_: false, flight_: n.flight_, next_: n.worlds_ });
+  return (n.worlds_ = { change_: c, v: n.v, x_: n.x_, state_: n.state_, run_: n.run_, own_: null, has_ran_: false, flight_: n.flight_, next_: n.worlds_ });
 }
 function leave_world(n, r) {
   if (n.worlds_ === r) n.worlds_ = r.next_;
@@ -168,8 +168,8 @@ function run(n, r) {
   r.state_ = FRESH;
   let v, x = null;
   try {
-    const guesses = n.guesses_ ? get(n.guesses_) : [];
-    v = n.f_(r.v_, r);
+    const guesses = n.guesses_ ? see(n.guesses_) : [];
+    v = n.f_(r.v, r);
     for (const g of guesses) v = g(v);
   } catch (e) {
     x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
@@ -177,10 +177,10 @@ function run(n, r) {
   [running, owner, owner_now] = before;
   r.has_ran_ = true;
   if (r === n && !n.worlds_) forget_old_reads(n);
-  if (x === null && r.x_ === null && (n.same_ ? n.same_(r.v_, v) : v === r.v_)) {
+  if (x === null && r.x_ === null && (n.same_ ? n.same_(r.v, v) : v === r.v)) {
     if (!n.kind_) return;
   }
-  if (x === null) r.v_ = v;
+  if (x === null) r.v = v;
   r.x_ = x;
   if (n.kind_ === CHOOSES) return;
   for (let l = n.readers_; l; l = l.after_) {
@@ -197,11 +197,11 @@ function read(n) {
   }
   return r;
 }
-function get(n) {
-  return read(n).v_;
+function see(n) {
+  return read(n).v;
 }
 function get_at(n) {
-  return new P(read(n), "v_");
+  return new P(read(n), "v");
 }
 function quietly(f) {
   const before = running;
@@ -287,8 +287,8 @@ function settled(n, r, c) {
     if (f) f.fails_(r.x_, c);
     else c.after_.push(() => say_failure(r.x_));
   } else if (r === n) {
-    if (n.kind_ === SHOWS) quietly(() => n.act_(n.v_));
-    else c.after_.push(() => act(n, n.v_));
+    if (n.kind_ === SHOWS) quietly(() => n.act_(n.v));
+    else c.after_.push(() => act(n, n.v));
   }
 }
 function act(n, v, before) {
@@ -338,7 +338,7 @@ function join(h, c) {
 }
 function put_in_world(n, v, c) {
   const r = own_in_world(n, c);
-  r.v_ = v;
+  r.v = v;
   r.x_ = null;
   mark(n, c, OLD);
 }
@@ -348,12 +348,12 @@ function newest_world(n) {
 function newest_of(n) {
   return in_world(n, newest_world(n)) ?? n;
 }
-function set(n, v) {
+function give(n, v) {
   n = n.written_ ?? n;
   put_in_world(n, v, collect(n));
 }
 function newest_at(n) {
-  return new P(newest_of(n.written_ ?? n), "v_");
+  return new P(newest_of(n.written_ ?? n), "v");
 }
 function apart(f) {
   const c = new Change();
@@ -422,8 +422,8 @@ function land(c) {
     if (!r || r === n) continue;
     leave_world(n, r);
     if (n.is_gone_) continue;
-    const before = n.v_;
-    n.v_ = r.v_;
+    const before = n.v;
+    n.v = r.v;
     n.x_ = r.x_;
     n.state_ = r.state_ === FRESH ? FRESH : OLD;
     n.flight_ = r.flight_;
@@ -432,12 +432,8 @@ function land(c) {
     if (n.own_) all_gone(n.own_);
     n.own_ = r.own_;
     if (!n.worlds_ && r.run_ === n.runs_) forget_old_reads(n);
-    if ((n.kind_ === SHOWS || n.kind_ === ACTS) && r.x_ === null) acts.push([n, r.v_, before]);
+    if ((n.kind_ === SHOWS || n.kind_ === ACTS) && r.x_ === null) acts.push([n, r.v, before]);
   }
-  acts.sort((a, b) => a[0].kind_ - b[0].kind_ || a[0].nth_ - b[0].nth_);
-  for (const [n, v, before] of acts) act(n, v, before);
-  for (const b of c.boundaries_) b.look_();
-  for (const f of c.after_) carefully(f);
   for (const h of new Set([...held, ...waiting_changes, collecting])) {
     if (!h || h.landed_ || h.became_) continue;
     for (const n of c.touched_) {
@@ -451,6 +447,10 @@ function land(c) {
     }
     if (held.has(h) && h.queue_.length) waiting_changes.push(h);
   }
+  acts.sort((a, b) => a[0].kind_ - b[0].kind_ || a[0].nth_ - b[0].nth_);
+  for (const [n, v, before] of acts) act(n, v, before);
+  for (const b of c.boundaries_) b.look_();
+  for (const f of c.after_) carefully(f);
 }
 
 function look_later(n, f) {
@@ -459,7 +459,7 @@ function look_later(n, f) {
 function told_apart(v) {
   const n = signal(v);
   n.born_ = null;
-  return [n, (v) => n.is_gone_ || n.v_ === v || apart((c) => put_in_world(n, v, c))];
+  return [n, (v) => n.is_gone_ || n.v === v || apart((c) => put_in_world(n, v, c))];
 }
 function newest(n) {
   if (!n.newest_) {
@@ -470,13 +470,13 @@ function newest(n) {
       world = before;
       return r;
     };
-    const { v_: v, x_: x } = look();
+    const { v: v, x_: x } = look();
     const [m, tell] = told_apart(v);
     m.x_ = x;
     n.newest_ = m;
     look_later(n, () => {
       const r = look();
-      if (r.x_ === null) tell(r.v_);
+      if (r.x_ === null) tell(r.v);
     });
   }
   return n.newest_;
@@ -494,15 +494,15 @@ function is_changing(n) {
 function ask(question, answer, same_question, same) {
   const q = memo(question, same_question);
   const n = belongs_here(new Live((_, r) => {
-    const v = get(q);
+    const v = see(q);
     let f = n.flights_.find((f) => (same_question ? same_question(f.q_, v) : f.q_ === v));
     if (!f) {
-      n.flights_.push((f = { q_: v, v_: undefined, x_: is_waiting, nth_: 0, own_: null }));
+      n.flights_.push((f = { q_: v, v: undefined, x_: is_waiting, nth_: 0, own_: null }));
       take_off(n, f);
     }
     r.flight_ = f;
     if (f.x_) throw f.x_;
-    return f.v_;
+    return f.v;
   }));
   n.flights_ = [];
   n.answer_ = answer;
@@ -531,7 +531,7 @@ function take_off(n, f) {
   const nth = f.nth_;
   const tell = (v, x) => {
     if (f.nth_ !== nth) return;
-    f.v_ = v;
+    f.v = v;
     f.x_ = x;
     again(n);
   };
@@ -561,7 +561,7 @@ function is_the_one(n, key_of_value, key) {
     let all = s.by_key_.get(key);
     if (!all) s.by_key_.set(key, (all = new Set()));
     all.add(m);
-    return get(s) === key;
+    return see(s) === key;
   });
   m.born_ = null;
   m.chooser_ = s;
@@ -581,8 +581,8 @@ function chooser(n, key_of_value) {
     const tell_all = () => s.by_key_.forEach(tell);
     const had_none = r.x_ !== null || s.x_ !== null;
     try {
-      const now = key_of_value(get(n));
-      const those = new Set([had, now, s.v_]);
+      const now = key_of_value(see(n));
+      const those = new Set([had, now, s.v]);
       if (had_none) tell_all();
       else if (those.size > 1) those.forEach((k) => tell(s.by_key_.get(k)));
       return now;
@@ -610,13 +610,13 @@ function field(n, name, part, same) {
 function guess(n, g) {
   if (!n.guesses_) {
     if (!n.f_) {
-      const m = (n.written_ = signal(n.v_));
+      const m = (n.written_ = signal(n.v));
       m.born_ = null;
       for (let o = n.worlds_; o; o = o.next_) {
-        own_in_world(m, o.change_).v_ = o.v_;
+        own_in_world(m, o.change_).v = o.v;
         o.state_ = OLD;
       }
-      n.f_ = () => get(m);
+      n.f_ = () => see(m);
       note_read(m, n);
     }
     n.guesses_ = signal([]);
@@ -626,7 +626,7 @@ function guess(n, g) {
   }
   const m = n.guesses_;
   const turn = (f) => {
-    const all = f(newest_of(m).v_);
+    const all = f(newest_of(m).v);
     apart((c) => {
       for (const h of held) if (!h.sees_no_guesses_ && in_world(m, h)) join(h, c);
       put_in_world(m, all, c);
@@ -658,7 +658,7 @@ function until(f) {
     c.held_by_.add(n);
     c.queue_.push(n);
     n.act_ = (r) => {
-      if (r.x_ === is_waiting || (r.x_ === null && !r.v_)) return c.held_by_.add(n);
+      if (r.x_ === is_waiting || (r.x_ === null && !r.v)) return c.held_by_.add(n);
       gone(n);
       if (r.x_) fails(r.x_);
       else done();
@@ -690,7 +690,7 @@ function shown(make, more, at, choose) {
 }
 function one_of(at, which, make) {
   const m = memo(which);
-  shown(make, null, at, () => get(m));
+  shown(make, null, at, () => see(m));
 }
 function loading(instead, make) {
   const t = owner?.around_.together_;
@@ -737,36 +737,36 @@ function with_failures(instead, make) {
   const f = {
     outer_: owner?.around_.failed_,
     fails_(x, c) {
-      if ((in_world(why, c) ?? why).v_ === null) put_in_world(why, x, c);
+      if ((in_world(why, c) ?? why).v === null) put_in_world(why, x, c);
       else if (f.outer_) f.outer_.fails_(x, c);
       else c.after_.push(() => say_failure(x));
     },
   };
   const try_again = (x) => {
     if (x.asked_) ask_again(x.asked_);
-    set(why, null);
+    give(why, null);
   };
-  return shown((x) => (x === null ? make() : instead(x, () => try_again(x))), { failed_: f }, null, () => get(why));
+  return shown((x) => (x === null ? make() : instead(x, () => try_again(x))), { failed_: f }, null, () => see(why));
 }
 function around(key, v, make) {
-  return shown(make, { has_: { key_: key, v_: v, next_: owner?.around_.has_ } });
+  return shown(make, { has_: { key_: key, v: v, next_: owner?.around_.has_ } });
 }
 function from_around(key) {
   let h = owner?.around_.has_;
   while (h && h.key_ !== key) h = h.next_;
-  return h ? new P(h, "v_") : null;
+  return h ? new P(h, "v") : null;
 }
 
 function rows(at, items, key, make, same) {
   const n = belongs_here(new Live((had, r) => {
     const all = items();
-    const quick = (o, v) => (key ? o.key_ === key(v) : same(o.v_, v));
-    const landed = r === n ? had : n.v_;
+    const quick = (o, v) => (key ? o.key_ === key(v) : same(o.v, v));
+    const landed = r === n ? had : n.v;
     const now = new Array(all.w);
     let i = 0, end = 0, old = landed;
     const use = (i, o) => {
       now[i] = o;
-      if (key && !same((in_world(o, world) ?? o).v_, all_at(i))) put_in_world(o, all_at(i), world);
+      if (key && !same((in_world(o, world) ?? o).v, all_at(i))) put_in_world(o, all_at(i), world);
     };
     const all_at = (i) => all.o[all.k + i];
     while (i < all.w && i < old.length && quick(old[i], all_at(i))) use(i, old[i++]);
@@ -800,8 +800,8 @@ function rows(at, items, key, make, same) {
     placed = now;
   };
   n.when_gone_ = () => {
-    n.v_.forEach(gone);
-    for (let o = n.worlds_; o; o = o.next_) o.v_.forEach(gone);
+    n.v.forEach(gone);
+    for (let o = n.worlds_; o; o = o.next_) o.v.forEach(gone);
   };
   first_run(n);
 }

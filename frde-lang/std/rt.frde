@@ -1,6 +1,7 @@
 use crate::{fmt, panic::PanicInfo, alloc::{GlobalAlloc, Layout}, arch::x86_syscall, sync::Gate};
 extern "frde" { fn the_panic(i: &PanicInfo) -> !; }
 #[cold]
+#[js = "panic_at"]
 pub fn panic_at(a: fmt::Arguments, file: &static str, line: u32) -> ! { unsafe { the_panic(&PanicInfo { message: a, file, line }) } }
 #[cold]
 #[inline(never)]

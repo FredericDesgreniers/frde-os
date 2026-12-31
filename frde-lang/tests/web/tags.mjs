@@ -18,6 +18,8 @@ export default async function () {
   is("a name in an `if`", one("#own").textContent, "a name of the program's own");
   is("an attribute", rows()[1].dataset.id, "2");
   is("a component", one(".box").outerHTML.replace(/<!---->/g, ""), '<div class="box"><h3>A box</h3><div style="display:contents"><em>in</em> it</div></div>');
+  is("the tag itself", document.activeElement, one("#focused"));
+  is("something worked out for a component", one("#shown").textContent, "3");
   is("numbers", one("#numbers").textContent, "1.5 -7 18446744073709551615 é some");
 
   is("nothing to add yet", one("#add").disabled, true);
@@ -30,6 +32,13 @@ export default async function () {
   is("the field is empty again", one("#new").value, "");
   is("a row stays the same one", rows()[1], first);
   is("so what was written in it is there", rows()[1].querySelector("input").value, "stays");
+  is("a component hears of it", one("#shown").textContent, "4");
+  await click("#rename");
+  is("something in a row changes", names(), 'three,one!,<two> & "2"');
+  is("and it stays the same one", rows()[1], first);
+  is("nothing went", one("#gone").textContent, "0");
+  await click("#rename");
+  first.querySelector("span").firstChild.data = first.querySelector("span").firstChild.data.replace("!!", "");
   await click("#turn");
   is("turned around", names(), '<two> & "2",one,three');
   is("still the same ones", rows()[0] === second && rows()[1] === first, true);
@@ -50,6 +59,8 @@ export default async function () {
   await click(rows()[0].querySelector("button"));
   is("none", one("#many").innerHTML, "none");
   is("a memo only says what is new", one("#evens").textContent, "5");
+  is("each that went said so", one("#gone").textContent, "3");
+  is("an effect ran when what it asked for changed", one("#runs").textContent, "8");
 
   await write("again");
   one("#new").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

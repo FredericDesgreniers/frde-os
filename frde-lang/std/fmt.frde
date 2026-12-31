@@ -36,6 +36,7 @@ const PLAIN: Options = Options { plus: false, alt: false, zero: false, hex: 0, a
 #[lang = "formatter"]
 pub struct Formatter { out: &mut dyn Write, o: Options }
 
+#[js = "write_args"]
 pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
     let (t, mut at) = (a.template, 0);
     let number = |at: &mut usize| { let n = t[*at] as usize | (t[*at + 1] as usize) << 8 | (t[*at + 2] as usize) << 16 | (t[*at + 3] as usize) << 24; *at += 4; n };
@@ -60,6 +61,7 @@ pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
     }
     Ok(())
 }
+#[js = "format"]
 pub fn format(a: Arguments) -> String { if let Some(s) = a.as_str() { return String::from(s) } let mut s = String::with_capacity(a.template.len()); write(&mut s, a).expect("a formatting trait implementation returned an error"); s }
 
 impl<'a> Formatter<'a> {
@@ -82,12 +84,14 @@ impl<'a> Formatter<'a> {
         for _ in before..room { self.out.write_char(fill)?; }
         Ok(())
     }
+    #[js = "pad_text"]
     pub fn pad(&mut self, s: &str) -> Result {
         if self.o.width.is_none() && self.o.precision.is_none() { return self.out.write_str(s) }
         let s = match self.o.precision { Some(p) => match s.char_indices().nth(p) { Some((i, _)) => &s[..i], None => s }, None => s };
         self.padded(s.chars().count(), 1, |f| f.out.write_str(s))
     }
     pub fn pad_integral(&mut self, up: bool, prefix: &str, s: &str) -> Result { self.pad_number(up, if self.o.alt { prefix } else { "" }, s) }
+    #[js = "pad_number"]
     pub(crate) fn pad_number(&mut self, up: bool, prefix: &str, s: &str) -> Result {
         let sign = if !up { "-" } else if self.o.plus { "+" } else { "" };
         if self.o.width.is_none() { if !sign.is_empty() { self.out.write_str(sign)?; } if !prefix.is_empty() { self.out.write_str(prefix)?; } return self.out.write_str(s) }
@@ -133,6 +137,7 @@ pub(crate) fn whole_of_at_most_64_bits<T: ?Sized>(v: &T) -> Option<(NotBelowZero
     }
     None
 }
+#[js = "decimal"]
 pub(crate) fn decimal(up: NotBelowZero, from_zero: FromZero) -> String {
     let mut d = Digits::new();
     let d = d.decimal(from_zero);
@@ -159,25 +164,31 @@ impl Digits {
 static PAIRS: [u8; 200] = *b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
 pub struct NumBuffer<T> { d: Digits, of: crate::marker::PhantomData<T> }
 impl<T> NumBuffer<T> { pub fn new() -> Self { NumBuffer { d: Digits::new(), of: crate::marker::PhantomData } } }
+#[js = "pad_whole"]
+fn pad_whole<T>(_: &mut Formatter, _: T) -> Result { Err(Error) }
+#[js = "pad_bits"]
+fn pad_bits<T>(_: &mut Formatter, _: T, _: u32, _: bool, _: &str) -> Result { Err(Error) }
+#[js = "pad_float"]
+pub(crate) fn pad_float(_: &mut Formatter, _: f64, _: bool, _: bool) -> Result { Err(Error) }
 macro_rules! ints {
     ($($t:ident $u:ident)*) => { $(
-        impl Display for $t { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_number(*self >= 0, "", d.decimal(self.unsigned_abs() as u64)) } }
+        impl Display for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_whole(f, *self) } let mut d = Digits::new(); f.pad_number(*self >= 0, "", d.decimal(self.unsigned_abs() as u64)) } }
         impl $t { pub fn format_into(self, b: &mut NumBuffer<$t>) -> &str { let n = self.unsigned_abs() as u64; if self >= 0 { return b.d.decimal(n) } let at = 128 - b.d.decimal(n).len() - 1; b.d.b[at] = b'-'; unsafe { crate::str::from_utf8_unchecked(&b.d.b[at..]) } } }
         ints!(@bits $t $u);
     )* };
     (@bits $t:ident $u:ident) => {
         impl Debug for $t { fn fmt(&self, f: &mut Formatter) -> Result { match f.o.hex { 1 => LowerHex::fmt(self, f), 2 => UpperHex::fmt(self, f), _ => Display::fmt(self, f) } } }
-        impl LowerHex for $t { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_integral(true, "0x", d.bits(*self as $u as u128, 4, false)) } }
-        impl UpperHex for $t { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_integral(true, "0x", d.bits(*self as $u as u128, 4, true)) } }
-        impl Octal for $t { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_integral(true, "0o", d.bits(*self as $u as u128, 3, false)) } }
-        impl Binary for $t { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_integral(true, "0b", d.bits(*self as $u as u128, 1, false)) } }
+        impl LowerHex for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 16, false, "0x") } let mut d = Digits::new(); f.pad_integral(true, "0x", d.bits(*self as $u as u128, 4, false)) } }
+        impl UpperHex for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 16, true, "0x") } let mut d = Digits::new(); f.pad_integral(true, "0x", d.bits(*self as $u as u128, 4, true)) } }
+        impl Octal for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 8, false, "0o") } let mut d = Digits::new(); f.pad_integral(true, "0o", d.bits(*self as $u as u128, 3, false)) } }
+        impl Binary for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 2, false, "0b") } let mut d = Digits::new(); f.pad_integral(true, "0b", d.bits(*self as $u as u128, 1, false)) } }
     };
 }
 ints!(u8 u8 u16 u16 u32 u32 u64 u64 usize usize i8 u8 i16 u16 i32 u32 i64 u64 isize usize);
 ints!(@bits u128 u128);
 ints!(@bits i128 u128);
-impl Display for u128 { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_number(true, "", d.long(*self)) } }
-impl Display for i128 { fn fmt(&self, f: &mut Formatter) -> Result { let mut d = Digits::new(); f.pad_number(*self >= 0, "", d.long(self.unsigned_abs())) } }
+impl Display for u128 { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_whole(f, *self) } let mut d = Digits::new(); f.pad_number(true, "", d.long(*self)) } }
+impl Display for i128 { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_whole(f, *self) } let mut d = Digits::new(); f.pad_number(*self >= 0, "", d.long(self.unsigned_abs())) } }
 impl Display for f64 { fn fmt(&self, f: &mut Formatter) -> Result { self.show(f, false) } }
 impl Debug for f64 { fn fmt(&self, f: &mut Formatter) -> Result { self.show(f, true) } }
 impl Display for f32 { fn fmt(&self, f: &mut Formatter) -> Result { self.show(f, false) } }

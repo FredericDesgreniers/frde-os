@@ -30,13 +30,6 @@ function put_nothing(at) {
 function new_nothing() {
   return document.createComment("");
 }
-function float_text(v) {
-  const s = String(v);
-  if (!s.includes("e")) return s === "Infinity" ? "inf" : s === "-Infinity" ? "-inf" : Object.is(v, -0) ? "-0" : s;
-  if (Math.abs(v) > 1) return String(BigInt(v));
-  const [digits, power] = Math.abs(v).toExponential().split("e-");
-  return (v < 0 ? "-0." : "0.") + "0".repeat(power - 1) + digits.replace(".", "");
-}
 const are_of_the_node = ["value", "checked", "disabled", "selected"];
 function set_to(node, name, v) {
   if (are_of_the_node.includes(name) && name in node) node[name] = v ?? "";
@@ -76,7 +69,7 @@ function sleep(ms) {
 function mount(make) {
   in_a_change(() => {
     const at = shown(make);
-    world.after_.push(() => document.body.append(current(at)));
+    world.after_.unshift(() => document.body.append(current(at)));
   });
 }
 function elsewhere(make) {

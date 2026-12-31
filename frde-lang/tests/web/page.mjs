@@ -26,13 +26,13 @@ const server = http.createServer((q, a) => {
   a.setHeader("Content-Type", kinds[path.extname(name)] ?? "text/plain");
   if (name === "start.mjs") return a.end(start);
   if (file !== page) return a.end(fs.readFileSync(file));
-  const listen = `<script>var wrong = new Promise((_, no) => addEventListener("error", (e) => no(e.error ?? e.message)))</script>`;
+  const listen = `<script>var wrong = new Promise((_, no) => { addEventListener("error", (e) => no(e.error ?? e.message)); console.error = no; })</script>`;
   a.end(fs.readFileSync(file, "utf8").replace("<body>", `$&${listen}`) + `<script type="module" src="/start.mjs"></script>`);
 }).listen(0, "127.0.0.1", () => {
   const args = ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-background-networking", "--disable-gpu"];
   chrome = spawn(process.env.CHROME ?? "google-chrome", [...args, `http://127.0.0.1:${server.address().port}/${path.basename(page)}`], { stdio: "ignore", detached: true });
   chrome.on("error", (e) => over(`Chrome has to be there, as google-chrome or what CHROME says: ${e.message}`));
-  setTimeout(() => over("Chrome said nothing in a minute"), 60_000).unref();
+  setTimeout(() => over("Chrome said nothing in 15 seconds"), 15_000).unref();
 });
 let is_over = false;
 function over(said) {

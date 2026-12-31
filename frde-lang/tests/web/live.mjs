@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const source = ["run.js", "live.js", "page.js"].map((f) => fs.readFileSync(new URL(`../../src/js/${f}`, import.meta.url), "utf8")).join("\n");
-const NAMES = "signal memo effect ask ask_again set get settle newest is_changing is_the_one guess until in_a_change shown held P SHOWS ACTS on_gone Failure";
+const NAMES = "signal memo effect ask ask_again give see settle newest is_changing is_the_one guess until in_a_change shown held P SHOWS ACTS on_gone Failure";
 const fresh_library = vm.runInThisContext(`() => { ${source}\nreturn { ${NAMES.split(" ").join(", ")} }; }`);
 
 let seed;
@@ -16,7 +16,7 @@ const WAITS = Symbol("waits");
 const later = () => new Promise((f) => setImmediate(f));
 
 async function one(first) {
-  const { signal, memo, effect, ask, set, get, settle, newest, is_changing, is_the_one, guess, held, on_gone, in_a_change, SHOWS, ACTS } = fresh_library();
+  const { signal, memo, effect, ask, give, see, settle, newest, is_changing, is_the_one, guess, held, on_gone, in_a_change, SHOWS, ACTS } = fresh_library();
   seed = first;
   const signals = [], parts = [], asks = [], ends = [], open = [];
   const say = (why) => { throw new Error(`${why} (SEED=${first})`); };
@@ -35,10 +35,10 @@ async function one(first) {
   for (let i = 0; i < n; i++) {
     const r = { kind: random(5), a: pick(), b: pick(), c: pick(), k: random(5), i };
     if (r.kind === 4) {
-      r.live = ask(() => get(live(r.a)), (q) => new Promise((done) => open.push({ r, q, done: () => done(answer_of(i, q)) })));
+      r.live = ask(() => see(live(r.a)), (q) => new Promise((done) => open.push({ r, q, done: () => done(answer_of(i, q)) })));
       asks.push(r);
     } else if (r.kind === 3) r.live = is_the_one(live(r.a), (v) => v, r.k);
-    else r.live = memo(() => how(r, (x) => get(live(x))));
+    else r.live = memo(() => how(r, (x) => see(live(x))));
     parts.push(r);
   }
   // From scratch: what it is with these signals, if every question had its answer or only those that came.
@@ -70,7 +70,7 @@ async function one(first) {
     const s = { of: pick(), now: WAITS, inside: [], is_gone: false, only_if: null };
     on_gone(() => { s.is_gone = true; });
     effect(() => {
-      const v = get(live(s.of));
+      const v = see(live(s.of));
       s.made = [];
       if (depth < 2 && v % 2) for (let i = 0; i < 1 + (v % 2); i++) s.made.push(show_as(s, depth + 1, (v + i) % parts.length));
       return [v, s.made];
@@ -80,7 +80,7 @@ async function one(first) {
   const show_as = (up, depth, part) => {
     const s = { of: { part }, now: WAITS, inside: [] };
     effect(() => {
-      const v = get(live(s.of));
+      const v = see(live(s.of));
       const made = [];
       if (depth < 2 && v % 2) made.push(show_as(s, depth + 1, (v + 1) % parts.length));
       return [v, made];
@@ -94,10 +94,10 @@ async function one(first) {
   });
   const acts = [];
   const acted = pick();
-  effect(() => get(live(acted)), (v) => acts.push(v), ACTS);
+  effect(() => see(live(acted)), (v) => acts.push(v), ACTS);
   const look = (is_over) => {
-    const base = signals.map((s) => get(s.live.written_ ?? s.live));
-    const landed = (n) => (n.guesses_ ? get(n.guesses_).map((g) => g.k) : []), last = (n) => guesses.get(n) ?? [];
+    const base = signals.map((s) => see(s.live.written_ ?? s.live));
+    const landed = (n) => (n.guesses_ ? see(n.guesses_).map((g) => g.k) : []), last = (n) => guesses.get(n) ?? [];
     const at = scratch(base, () => true, landed);
     const newest_ = scratch(signals.map((s) => s.now), () => true, last);
     const check = (s) => {
@@ -108,7 +108,7 @@ async function one(first) {
     };
     tree.forEach(check);
     if (!is_over) return;
-    signals.forEach((s) => get(s.live.written_ ?? s.live) !== s.now && say("a change never landed"));
+    signals.forEach((s) => see(s.live.written_ ?? s.live) !== s.now && say("a change never landed"));
     if (held.size) say("something is still held");
     const all_there = (s) => {
       if (s.now !== newest_(s.of)) say(`ends with ${String(s.now)} and not ${String(newest_(s.of))}`);
@@ -116,9 +116,9 @@ async function one(first) {
     };
     tree.forEach(all_there);
     if (acts.at(-1) !== newest_(acted)) say(`acted on ${acts.at(-1)} and not ${newest_(acted)}`);
-    parts.forEach((r, i) => { if (get(r.live) !== newest_({ part: i })) say(`part ${i} is ${get(r.live)} and not ${newest_({ part: i })}`); });
-    signals.forEach((s, i) => get(newest(s.live)) !== newest_({ signal: i }) && say("newest isn't"));
-    if (asks.some((r) => get(is_changing(r.live)))) say("still says that it's changing");
+    parts.forEach((r, i) => { if (see(r.live) !== newest_({ part: i })) say(`part ${i} is ${see(r.live)} and not ${newest_({ part: i })}`); });
+    signals.forEach((s, i) => see(newest(s.live)) !== newest_({ signal: i }) && say("newest isn't"));
+    if (asks.some((r) => see(is_changing(r.live)))) say("still says that it's changing");
   };
   settle();
   look(false);
@@ -127,7 +127,7 @@ async function one(first) {
       for (let i = 0; i < 1 + random(2); i++) {
         const s = signals[random(signals.length)];
         s.now = random(6);
-        set(s.live, s.now);
+        give(s.live, s.now);
       }
       if (random(3)) settle();
     } else {
@@ -148,7 +148,7 @@ async function one(first) {
       const i = all.indexOf(k);
       guesses.set(n, all.filter((_, j) => j !== i));
     }
-    if (random(5) === 0) get(is_changing(parts[random(parts.length)].live));
+    if (random(5) === 0) see(is_changing(parts[random(parts.length)].live));
     if (random(5) === 0) newest(signals[random(signals.length)].live);
     look(false);
   }

@@ -1602,9 +1602,9 @@ impl Print {
         if all.is_empty() { None } else { Some(format!("let {};\n", all.join(", "))) }
     }
     fn label(&self, n: Label) -> String {
-        const NAMES: [&str; 6] = ["out", "done", "end", "again", "next", "rest"];
+        const NAMES: [&str; 6] = ["out_", "done_", "end_", "again_", "next_", "rest_"];
         let i = self.around.iter().position(|a| a.label == n).expect("it's inside of what it leaves");
-        NAMES.get(i).map_or_else(|| format!("out{i}"), |n| n.to_string())
+        NAMES.get(i).map_or_else(|| format!("out{i}_"), |n| n.to_string())
     }
     fn line(&mut self, s: &str) {
         self.out.push_str(&"  ".repeat(self.deep));

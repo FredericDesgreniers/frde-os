@@ -1,3 +1,4 @@
+mod small;
 mod shape;
 mod tidy;
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 use shape::*;
 use tidy::*;
 
-const SHARED: &str = concat!(include_str!("js/run.js"), include_str!("js/live.js"), include_str!("js/page.js"));
+const SHARED: &str = concat!(include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"));
 
 #[derive(Clone, Debug)]
 enum Key {
@@ -1882,6 +1883,9 @@ pub fn make(main: u32) -> Made {
         }
     }
     script.push_str(&format!("start({start});\n"));
+    if !std::env::var("FRDE_READABLE").is_ok() {
+        script = small::small(&script);
+    }
     Made { script, parts_of_the_page: p.pages }
 }
 pub fn page(name: &str, m: &Made) -> String {
