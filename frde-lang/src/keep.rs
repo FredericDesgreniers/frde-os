@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside, WithOtherNames}, mono::Inst, lower, noted, opt::{self, PutIn}, said, ty::*, util::*};
+use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside, WithOtherNames}, mono::Inst, lower, noted, opt::{self, PutIn}, pieces::{sources, Piece}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -150,6 +150,10 @@ impl Names {
         n.said = n.saids.iter().zip(1..).map(|(n, o)| (*n, SaidOfNumber::new(o))).collect();
         n.place = n.places.iter().map(|(at, n)| (*n, *at)).collect();
         n
+    }
+    fn is_none_inside(&self, p: &Piece) -> bool {
+        let first_after_its_start = self.places.partition_point(|(at, _)| *at <= p.at);
+        self.places.get(first_after_its_start).is_none_or(|(at, _)| *at > p.at + p.text.len() as u32)
     }
     fn at(&self, s: Span) -> u64 {
         let (near, by) = ir::LastingNames::place_near(self, s);
@@ -349,14 +353,17 @@ pub struct Keeper {
     new: Mutex<Vec<(u128, u128, Vec<u8>)>>,
     /// The sum of each function as it became, if everything in it has a name.
     sums: Vec<OnceLock<u128>>,
+    pieces_with_no_name_inside: Vec<bool>,
 }
 pub struct Kept(Option<Keeper>);
 impl Kept {
     pub fn new(files: Option<Files>) -> Kept {
         Kept(files.map(|Files { who, mut fast, .. }| {
             let old = Pack::read(std::mem::take(&mut fast.bytes), who).unwrap_or_default();
+            let names = Names::new();
             Keeper {
-                names: Names::new(),
+                pieces_with_no_name_inside: sources().all.iter().map(|p| names.is_none_inside(p)).collect(),
+                names,
                 file: fast,
                 who,
                 needed: (0..old.lines).map(|_| AtomicBool::new(false)).collect(),
@@ -576,9 +583,18 @@ impl Keeper {
     }
     /// For a function as it was written, with what it hears of others.
     pub fn first(&self, f: &lower::Packed, first_that_is_the_same: &dyn std::ops::Fn(Gid) -> Gid, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
-        let WithOtherNames { written, from_there_to_each_place } = f.with_other_names(&self.names)?;
-        let mut out = Out(written);
-        from_there_to_each_place.into_iter().for_each(|by| out.n(by as u64));
+        let mut out = Out::default();
+        match f.with_other_names_if_all_its_places_are_in(&self.pieces_with_no_name_inside, &self.names) {
+            Some(WithOtherNames { written, from_there_to_each_place }) => {
+                out.0 = written;
+                from_there_to_each_place.into_iter().for_each(|by| out.n(by as u64));
+                out.byte(0);
+            }
+            None => {
+                out.0 = ir::write(&f.f(), &self.names)?;
+                out.byte(1);
+            }
+        }
         let others: Vec<(usize, Gid)> = f.calls.iter().map(|g| first_that_is_the_same(*g)).enumerate().filter(|(i, g)| f.calls[*i] != *g).collect();
         out.n(others.len() as u64);
         for (i, g) in others {

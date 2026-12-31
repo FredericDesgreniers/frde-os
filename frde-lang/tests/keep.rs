@@ -149,6 +149,20 @@ fn one_of(l: &[u32; 4], i: u32) -> u32 {
 fn another_of(l: &[u32; 4], i: u32) -> u32 {
     l[i as usize] ^ 1
 }
+/// They declare something inside, and what is outside of them is all the same when they change places. But a panic says in which line
+/// it was.
+#[inline(never)]
+fn one_deep(l: &[u32], i: usize) -> u32 { //-13
+//13 fn two_deep(l: &[u32], i: usize) -> u32 { //+13
+    use std::convert::identity;
+    identity(l[i])
+}
+#[inline(never)]
+fn two_deep(l: &[u32], i: usize) -> u32 { //-13
+//13 fn one_deep(l: &[u32], i: usize) -> u32 { //+13
+    use std::convert::identity;
+    identity(l[i]) ^ 1
+}
 trait Say {
     fn say(&self) -> String;
 }
@@ -171,6 +185,7 @@ fn main() {
     println!("{} {} {}", even(l[2]), third(l[3]), odd(l[0]));
 //2     println!("{}", more(&l));
 //4     println!("{}", other(&l));
+    println!("{} {}", one_deep(&l, l[3] as usize), two_deep(&l, l[4] as usize));
     let mut m = l.clone();
     four(&mut m);
     println!("{} {} {m:?} {}", tenth(l[1] as f32), third_of(l[2] as f64), one as usize != two as usize);

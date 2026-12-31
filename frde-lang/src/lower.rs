@@ -1193,6 +1193,18 @@ impl ir::NumbersOfNow for Itself {
         Some(if n < FIRST_NAME_OF_A_PLACE_IN_NO_PIECE { Span(self.0.all[n as usize].at) } else { Span(n as u32) })
     }
 }
+struct ItselfOnlyIn<'a>(&'a [bool]);
+impl ir::NumbersOfNow for ItselfOnlyIn<'_> {
+    fn thing(&self, n: u64) -> Option<Gid> {
+        Itself(sources()).thing(n)
+    }
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
+        Itself(sources()).said(n)
+    }
+    fn place(&self, n: u64) -> Option<Span> {
+        Itself(sources()).place(n).filter(|_| self.0.get(n as usize) == Some(&true))
+    }
+}
 impl Packed {
     pub fn as_if_lowered_again(written: &[u8], was: &dyn ir::NumbersOfNow, heard: &said::Heard, names: &[Gid], calls: &[Gid], steps: usize) -> Option<Packed> {
         let bytes = ir::with_other_names(written, was, &Itself(sources()))?.if_places_have_names_themselves()?.into();
@@ -1214,6 +1226,9 @@ impl Packed {
     }
     pub fn with_other_names(&self, by: &dyn ir::LastingNames) -> Option<ir::WithOtherNames> {
         ir::with_other_names(&self.bytes, &Itself(sources()), by)
+    }
+    pub fn with_other_names_if_all_its_places_are_in(&self, pieces: &[bool], by: &dyn ir::LastingNames) -> Option<ir::WithOtherNames> {
+        ir::with_other_names(&self.bytes, &ItselfOnlyIn(pieces), by)
     }
     pub fn f(&self) -> Func {
         let mut from = In(&self.bytes);
