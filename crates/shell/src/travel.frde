@@ -17,6 +17,7 @@ pub(crate) struct AheadOfTheSystem {
     view: View,
     zooms_to_around: Option<(f64, (f64, f64))>,
     still_ms: u64,
+    // WHY: a sharp picture for each step of two fingers would be too much work.
     fingers_still_ms_until_drawn_sharp: Option<u64>,
     told_and_where_the_system_had_it: Option<(Spot, Option<Spot>)>,
 }

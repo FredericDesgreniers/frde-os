@@ -81,6 +81,7 @@ const POINTED_AT_OF_256: i32 = 13;
 const PRESSED_OF_256: i32 = 34;
 const TWO_CLICKS_WITHIN_MS: u64 = 400;
 const ONCE_AROUND_MS: u64 = 1200;
+const MOST_DRAWN_ONE_BY_ONE: usize = 40;
 const CARET_BLINKS_MS: u64 = 530;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1057,9 +1058,13 @@ impl Shell {
                 }
                 let action = fill_action(action, &self.on.fields)?;
                 self.on.fields.clear();
-                match &self.on.scene_is_of {
-                    Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(Intent::View { name: name.clone(), action }),
-                    _ => fos_json::from_value(action).ok().map(Intent::User),
+                let the_app_does_it_and_not_the_person = match &self.on.scene_is_of {
+                    Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(name.clone()),
+                    _ => None,
+                };
+                match the_app_does_it_and_not_the_person {
+                    Some(name) => Some(Intent::View { name, action }),
+                    None => fos_json::from_value(action).ok().map(Intent::User),
                 }
             }
         }
@@ -1699,10 +1704,11 @@ impl Shell {
             self.ring_in_the_status_line = ringed;
             self.paint_again = self.paint_again.around(&Rect::new(0, 0, c.size.w, HEIGHT_OF_THE_STATUS_LINE)).around(&self.on.end_button_at.inset(-RING_STANDS_OUT_BY));
         }
-        let mut spots = core::mem::take(&mut self.turning_at);
-        spots.retain(|r| !r.intersect(&c.size).is_empty() && r.intersect(&self.paint_again) != *r);
-        if self.agent.covers_any_with_its_shadow(&spots) || spots.len() > 40 {
-            self.paint_again = spots.drain(..).fold(self.paint_again, |all, r| all.around(&r));
+        // WHY: what turns is small and can be anywhere, so one part around all of it could be most of the page at every step.
+        let mut turning_one_by_one = core::mem::take(&mut self.turning_at);
+        turning_one_by_one.retain(|r| !r.intersect(&c.size).is_empty() && r.intersect(&self.paint_again) != *r);
+        if self.agent.covers_any_with_its_shadow(&turning_one_by_one) || turning_one_by_one.len() > MOST_DRAWN_ONE_BY_ONE {
+            self.paint_again = turning_one_by_one.drain(..).fold(self.paint_again, |all, r| all.around(&r));
         }
         let the_bar_is_by_itself = self.paint_again.x + self.paint_again.w <= bar.x && self.agent.never_reaches_with_its_shadow(&bar, c.size);
         if !the_bar_is_by_itself {
@@ -1717,12 +1723,12 @@ impl Shell {
         if core::mem::take(&mut self.keeps_the_last_picture) {
             self.before_this_page_came_in = if apart { c.copy_of(&mut drawn) } else { self.agent.page_without_the_glass(c) };
         }
-        let parts: Vec<Rect> = spots.iter().map(|r| r.intersect(&c.size)).chain([stale, beside]).filter(|r| !r.is_empty()).collect();
+        let parts: Vec<Rect> = turning_one_by_one.iter().map(|r| r.intersect(&c.size)).chain([stale, beside]).filter(|r| !r.is_empty()).collect();
         if apart {
             for r in parts {
                 c.onto(&mut drawn, |c| c.clipped(r, |c| self.paint(r, c, fonts, &t)));
             }
-            spots.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &drawn));
+            turning_one_by_one.iter().chain([&beside]).filter(|r| !r.is_empty()).for_each(|r| c.put(*r, c.size, &drawn));
         } else {
             for r in parts {
                 self.agent.lift_from_what_is_painted_next(r, c);
@@ -1777,7 +1783,7 @@ impl Shell {
         } else if !self.agent.has_all_of_the_page_behind_it() {
             self.page_if_shown_changed = Layer::default();
         }
-        [spots.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size))), beside]
+        [turning_one_by_one.iter().fold(drawn, |all, r| all.around(&r.intersect(&c.size))), beside]
     }
 
     fn bar_at(&self) -> Rect {
