@@ -1,5 +1,5 @@
 //! What is made again after a page was taken over, or changes after something else took its place. `again.mjs` uses it.
-use web::{action, after, ask, signal, start, Children, Failed, Html, Live, Loading, Wrong};
+use web::{action, after, ask, memo, signal, start, Children, Failed, Html, Live, Loading, Wrong};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode { List, Empty }
@@ -17,14 +17,22 @@ fn Alone(is_shown: bool, items: Vec<String>) -> Html { <div>{if is_shown { <List
 fn Badge(kind: &str) -> Html { <span>{match kind { "new" => <b>"New"</b>, _ => <i>"Old"</i> }}</span> }
 
 fn Other(id: Live<u32>) -> Html { let id = id.get(); let name = ask(|| (), |_| name_of(id)); <Loading instead="..."><b>{name}</b></Loading> }
+// What it's made of can be the same value twice.
+fn Three(a: bool, b: bool, c: bool) -> Html {
+    let name = ask(|| (), async |_| { after(if cfg!(server) { 500 } else { 5 }).await; Ok::<_, String>(format!("{a} {b} {c}")) });
+    <Loading instead="..."><b>{name}</b></Loading>
+}
+fn three(a: bool, b: bool, c: bool) -> Html { <Three a={a} b={b} c={c} /> }
 // While a server still sends the page, someone can already change what it's made of.
 fn Early() -> Html {
     let (n, set_n) = signal(1);
+    let (is_some, is_much, is_little) = (memo(|| n.get() > 0), memo(|| n.get() > 9), memo(|| n.get() < 5));
     let slow = ask(|| (), async |_| { after(if cfg!(server) { 500 } else { 5 }).await; Ok::<_, String>(if cfg!(server) { "a server" } else { "a browser" }) });
     let anew = action(async |act, _: ()| { act.ask_again(slow).await; Ok::<(), String>(()) });
     <section>
         <button id="early" on:click={|| { set_n.set(5); anew.run(()); }}>"early"</button>
         <p id="who"><Loading instead="...">{slow}</Loading></p>
+        <p id="three">{three(is_some.get(), is_much.get(), is_little.get())}</p>
         <p id="other"><Loading instead="...">{match slow.get() { _s => <Other id={n.get() * 2} /> }}</Loading></p>
     </section>
 }

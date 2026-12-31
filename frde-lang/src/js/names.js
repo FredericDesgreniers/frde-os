@@ -3,16 +3,22 @@ let is_acting = false;
 function counts() {
   return !is_acting && owner_now !== null && owner.name_ !== undefined;
 }
-// WHY: what is behind an `Rc` can lead to many others, and back, so nothing is gone through twice in one go.
-const sums = new Map();
+// WHY: what is behind an `Rc` can lead to many others, and back, so nothing is gone through twice in one go. The sum of what leads back to where
+// it was entered is only right for who enters it there too.
+const sums = new Map(), sums_of_rounds = new Map();
+function forget_sums() {
+  sums.clear();
+  sums_of_rounds.clear();
+}
 function go_on(c) {
-  sums.clear();
+  forget_sums();
   go_on$base(c);
-  sums.clear();
+  forget_sums();
 }
 // WHY: what can't be compared, as a function, is never the same as anything.
 function digest(s, v) {
-  let a = 1, b = 2;
+  let a = 1, b = 2, leads_back = false;
+  const here = new Map();
   const add = (x) => {
     a = Math.imul(a ^ x, 2654435761);
     a ^= a >>> 15;
@@ -39,24 +45,31 @@ function digest(s, v) {
     }
   };
   const add_once = (v, deep) => {
-    let sum = sums.get(v);
-    if (sum === undefined) {
-      sums.set(v, deep);
-      const before = [a, b];
-      a = 1;
-      b = 2;
+    const is_first = here.size === 0;
+    let sum = sums.get(v) ?? here.get(v) ?? (is_first ? sums_of_rounds.get(v) : undefined);
+    if (typeof sum === "number") {
+      leads_back = true;
+      sum = [deep - sum];
+    } else if (sum === undefined) {
+      const before = [a, b, leads_back];
+      [a, b, leads_back] = [1, 2, false];
+      here.set(v, deep);
       add_parts(v, deep + 1);
       sum = [a, b];
-      sums.set(v, sum);
+      if (leads_back) here.set(v, sum);
+      else here.delete(v);
+      if (!leads_back) sums.set(v, sum);
+      else if (is_first) sums_of_rounds.set(v, sum);
       [a, b] = before;
-    } else if (typeof sum === "number") sum = [deep - sum];
+      leads_back ||= before[2];
+    } else if (!sums.has(v)) leads_back = true;
     sum.forEach(add);
   };
   const walk = (v, deep) => {
     if (v instanceof Failure) v = said(why_it_failed(v));
-    if (Number.isSafeInteger(v)) {
+    if (Number.isSafeInteger(v) && !Object.is(v, -0)) {
       add(v);
-      add(v / 4294967296);
+      add(Math.floor(v / 4294967296));
     } else if (v === null || (typeof v !== "object" && typeof v !== "function")) add_text(`${typeof v} ${v}`);
     // WHY: who looks into one of these is told apart by what is in it then.
     else if (v instanceof Live) add(3);
@@ -87,7 +100,7 @@ function made_from(v) {
 }
 function next_name(what) {
   const r = trail();
-  for (const v of new Set(r.looked_at_.splice(0))) r.trail_ = digest(r.trail_, v);
+  for (const v of r.looked_at_.splice(0)) r.trail_ = digest(r.trail_, v);
   return digest(`${r.trail_} ${r.names_++}`, what);
 }
 function named(n) {

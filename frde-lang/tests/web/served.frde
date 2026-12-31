@@ -133,12 +133,14 @@ fn tree(deep: u32, up: Weak<Tree>) -> Rc<Tree> {
     if deep > 0 { for _ in 0..3 { let below = tree(deep - 1, Rc::downgrade(&t)); t.below.borrow_mut().push(below); } }
     t
 }
+fn Part(tree: Live<Rc<Tree>>) -> Html { let n = tree.with(|t| t.below.borrow().len()); <input id="write-in-part" size={n} /> }
 fn Kept() -> Html {
     let (ages, _) = signal(HashMap::from([("a".to_string(), 1), ("b".to_string(), 2)]));
     let (top, _) = signal(tree(5, Weak::new()));
     let n = ages.with(|a| a.len()) + top.with(|t| t.below.borrow().len());
+    let part = signal(top.with(|t| t.below.borrow()[1].clone())).0;
     let said = ask(|| ages.get(), |a| late(format!("{} ages", a.len()), 1));
-    <p id="kept"><input id="write-too" /> {n} " " <Loading instead="..."><b>{said}</b></Loading></p>
+    <p id="kept"><input id="write-too" /> {n} " " <Loading instead="..."><b>{said}</b></Loading> <Loading instead={()}><Part tree={part} /></Loading></p>
 }
 
 fn main() {

@@ -62,6 +62,7 @@ function one(where) {
         // What it's made for is only a name in what is around it, or what a function is given.
         () => ({ code: pick([(k) => `{if let Some(id) = Some(n.get()) { ${k} }}`, (k) => `{match n.get() { id => ${k} }}`])(`<Known id={id} ms={${below(12)}} />`), says: (n) => `<b>k${n}</b>` }),
         () => ({ code: `{known(n.get(), ${below(12)})}`, says: (n) => `<b>k${n}</b>` }),
+        () => ({ code: `<Bits n={n} ms={${below(12)}} />`, says: (n) => `<b>k${n % 8}</b>` }),
         () => ({ code: `<Listed n={n} ms={${below(12)}} />`, says: (n) => `<b>k${n}</b><b>k${n + 1}</b>` }),
         () => ({ code: `{if n.get() % ${k} == 0 { <Asks n={n} ms={${below(12)}} /> } else { "-" }}`, says: (n) => (n % k ? "-" : `<b>k${n}</b>`) }),
         () => ({ code: `{for r in rows { r }}`, says: (n) => order(n).join("") }),
@@ -91,6 +92,8 @@ fn Fails(ms: u32) -> Html { let v = ask(|| (), async |_| { after(ms).await; Err:
 async fn name_of(id: u32, ms: u32) -> Result<String, String> { after(if cfg!(server) { ms * 20 } else { ms }).await; Ok(format!("k{id}")) }
 fn Known(id: u32, ms: u32) -> Html { let v = ask(|| (), |_| name_of(id, ms)); <Loading instead={()}><b>{v}</b></Loading> }
 fn known(id: u32, ms: u32) -> Html { <Known id={id} ms={ms} /> }
+fn of_three(a: bool, b: bool, c: bool, ms: u32) -> Html { <Known id={a as u32 + b as u32 * 2 + c as u32 * 4} ms={ms} /> }
+fn Bits(n: Live<u32>, ms: u32) -> Html { let (a, b, c) = (memo(|| n.get() % 2 == 1), memo(|| n.get() / 2 % 2 == 1), memo(|| n.get() / 4 % 2 == 1)); <Pass>{of_three(a.get(), b.get(), c.get(), ms)}</Pass> }
 async fn names_of(ids: HashSet<u32>, ms: u32) -> Result<Vec<String>, String> { let mut ids: Vec<u32> = ids.into_iter().collect(); ids.sort(); after(if cfg!(server) { ms * 20 } else { ms }).await; Ok(ids.iter().map(|id| format!("k{id}")).collect()) }
 fn Listed(n: Live<u32>, ms: u32) -> Html { let v = ask(|| HashSet::from([n.get(), n.get() + 1]), |ids| names_of(ids, ms)); <Pass>{for k in v.get() { <b>{k}</b> }}</Pass> }
 fn Asks(n: Live<u32>, ms: u32) -> Html { let v = ask(|| n.get(), |n| name_of(n, ms)); <Loading instead={()}><b>{v}</b></Loading> }

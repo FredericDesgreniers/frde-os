@@ -45,14 +45,14 @@ async function test() {
   is("a text can't end the script that it's in", page.split("</script>").length, page.split("<script").length);
   is("what is ready first comes first", page.indexOf("b came") < page.indexOf("a came"), true);
 
-  const first = one("li"), field = one("#write"), too = one("#write-too");
+  const first = one("li"), field = one("#write"), too = one("#write-too"), in_part = one("#write-in-part");
   is("rows", rows(), as_they_are);
   // What someone writes before the script is there.
   field.value = "early";
   one("#early").value = "b";
   await fetch("/go");
   while (!globalThis.$f?.over) await pause(1);
-  is("the tags are the ones of the server", one("li") === first && one("#write") === field && one("#write-too") === too, true);
+  is("the tags are the ones of the server", one("li") === first && one("#write") === field && one("#write-too") === too && one("#write-in-part") === in_part, true);
   await becomes("what is made from a table and a tree", () => text("#kept"), "5 2 ages came");
   is("and stay as they are", rows(), as_they_are);
   is("what was written stays", field.value, "early");

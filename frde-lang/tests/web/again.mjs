@@ -42,6 +42,7 @@ export default async function () {
   is("a fixed value", one("#fixed").value, "a <b>");
   await new Promise((f) => setTimeout(f, Math.max(0, 900 - performance.now())));
   is("the newest answer", plain("#who"), "a browser");
+  await becomes("an answer for what it's made of now", () => plain("#three"), "<b>true false false</b>");
   is("an answer to what is asked now", plain("#other"), "<b>person 10</b>");
   is("a tag of one's own", one("feed-item").namespaceURI, one("main").namespaceURI);
   one("#more").click();
