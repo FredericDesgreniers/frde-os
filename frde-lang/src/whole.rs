@@ -167,7 +167,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     let fns: Vec<(Gid, GoodOnItsOwn)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
     // WHY: this gives back the memory of those that aren't in `every`: they became a part of others or are never called.
     OPTIMISED.clear();
-    let fns: Vec<(Gid, Arc<Func>)> = fns.into_iter().map(|(g, f)| (g, f.f())).collect();
+    let fns: Vec<(Gid, Arc<Func>)> = each(&fns, |(g, f)| (*g, f.clone().f()));
     // WHY: what has an address can be called by anyone, and so can what the last steps put in.
     let mut called_by_anybody: Set<Gid> = roots.iter().chain(right_whoever_calls_them).copied().filter(code).collect();
     let w = World::default();
@@ -223,24 +223,42 @@ fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
 }
 // WHY: what a function calls has to come before it in `order`.
 fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
-    let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
-    let mut found: Map<u64, Vec<Gid>> = Map::default();
-    for (g, m) in order.iter().zip(each(order, |g| opt::hash_without_whom_it_calls(&how(*g)))) {
-        // WHY: the compiler looks for just these, by their name or as a part of a contract, so none is replaced by another that does the
-        // same.
-        if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
-            continue;
+    let hashes: Vec<(u64, Vec<Gid>)> = each(order, |g| {
+        let f = how(*g);
+        let mut calls = vec![];
+        all_calls(&f, &mut |h| calls.push(h));
+        (opt::hash_without_whom_it_calls(&f), calls)
+    });
+    let mut only_have_the_same_hash: Set<(Gid, Gid)> = Set::default();
+    loop {
+        let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
+        let mut found: Map<u64, Vec<Gid>> = Map::default();
+        let mut seem_the_same: Vec<(Gid, Gid)> = vec![];
+        for (g, (m, calls)) in order.iter().zip(&hashes) {
+            // WHY: the compiler looks for just these, by their name or as a part of a contract, so none is replaced by another that does the
+            // same.
+            if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
+                continue;
+            }
+            let m = calls.iter().fold(*m, |m, h| hash_of(&(m, firsts.get(*h as usize).copied().unwrap_or(*h))));
+            let like = found.entry(m).or_default();
+            match like.iter().find(|h| !only_have_the_same_hash.contains(&(*g, **h))) {
+                Some(h) => {
+                    firsts[*g as usize] = *h;
+                    seem_the_same.push((*g, *h));
+                }
+                None => like.push(*g),
+            }
         }
-        let mut m = m;
-        all_calls(&how(*g), &mut |h| m = hash_of(&(m, firsts.get(h as usize).copied().unwrap_or(h))));
         let call = |a: Gid, b: Gid| a == b || firsts.get(a as usize).is_some_and(|a| firsts.get(b as usize) == Some(a));
-        let like = found.entry(m).or_default();
-        match like.iter().find(|h| opt::same(&how(*g), &how(**h), &call)) {
-            Some(h) => firsts[*g as usize] = *h,
-            None => like.push(*g),
+        let are = each(&seem_the_same, |(g, h)| opt::same(&how(*g), &how(*h), &call));
+        let differ = seem_the_same.into_iter().zip(are).filter(|(_, are)| !are).map(|x| x.0);
+        let had = only_have_the_same_hash.len();
+        only_have_the_same_hash.extend(differ);
+        if only_have_the_same_hash.len() == had {
+            return firsts;
         }
     }
-    firsts
 }
 // WHY: what those that it calls call can become a part of it too. `ready` has those that it waited for. Of the rest nobody knows whether
 // they are done, which is only luck, so what one of those calls is heard of only if it knew that one itself: `knew` has which those are.
