@@ -30,7 +30,7 @@ char e[64];long time=1000;tx=5;x("begin");for(int i=0;i<488;i++){sprintf(e,"pric
 double t=now();long facts=0;for(int k=0;k<ticks;k++){time++;tx++;x("begin");int from=1+rnd(387);for(int i=0;i<99;i++){sprintf(e,"price/%s",N[from+i]);put(e,1,time,1+rnd(500000)/1e6,0);}put("price/EURUSD",1,time,1.1,0);x("commit");facts+=100;}
 printf("sqlite\nprices: %ld facts, %.0f ns each\n",facts,(now()-t)/facts);long half=tx,ht=time,id=0;
 for(int i=0;i<55000;i++){time++;t=now();book(++id,time);if(i>=5000)T[i-5000]=now()-t;}say("a trade, without waiting for the disk",50000);
-x("pragma wal_checkpoint(truncate)");x("analyze");
+x("pragma wal_checkpoint(restart)");x("analyze");
 S w=p("select sum(q.v*(select v from f where e='price/'||substr(q.e,13) and a=1 and tx<=?1 and vf<=?2 and vt>?2 order by tx desc limit 1)) from (select e,v,max(tx) from f where e>='position/fx/' and e<'position/fx0' and a=2 and tx<=?1 and vf<=?2 and vt>?2 group by e) q");
 /* the same with a jump from name to name, as one who knows sqlite well would write it */
 S names=p("select e from f where e>? and e<'position/fx0' limit 1");
@@ -44,4 +44,4 @@ ALL("a price now",300000,one(names_[i*7%488],1,time,1L<<60))ALL("a price long ag
 ALL("a price long ago, as known today",3000,one(names_[i*7%488],1,ht/2+i%1000,1L<<60))ALL("a trade by its name",300000,(sprintf(e,"trade/fx/%010ld",i*7919%id),one(e,2,time,1L<<60)))
 S sc=p("select v,max(tx) from f where e>='trade/fx/' and e<'trade/fx0' and vf<=? group by e,a");for(int r=0;r<3;r++){long rows=0;t=now();sqlite3_bind_int64(sc,1,time);while(sqlite3_step(sc)==SQLITE_ROW)rows+=sqlite3_column_bytes(sc,0)>0;printf("all trades of a desk: %.0f ns, %ld rows, %.0f ns each\n",now()-t,rows,(now()-t)/rows);sqlite3_reset(sc);}
 S f=p("select e from f where a=5 and v='17'");for(int i=0;i<2000;i++){t=now();while(sqlite3_step(f)==SQLITE_ROW)facts+=sqlite3_column_bytes(f,0);sqlite3_reset(f);T[i]=now()-t;}say("the trades of a client, by the index",2000);
-x("pragma synchronous=full");for(int i=0;i<300;i++){time++;t=now();book(++id,time);T[i]=now()-t;}say("a trade, saved for good",300);unlink(path);return 0;}
+x("pragma wal_checkpoint(restart)");x("pragma synchronous=full");sync();for(int i=0;i<300;i++){time++;t=now();book(++id,time);T[i]=now()-t;}say("a trade, saved for good",300);unlink(path);return 0;}

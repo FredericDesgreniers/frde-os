@@ -8,7 +8,7 @@ impl BlockDevice for OnDisk {
     fn blocks(&self) -> u64 { self.blocks }
     fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.file.read_exact_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
     fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.written += buf.len() as u64; self.file.write_all_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
-    fn flush(&mut self) -> Result<(), IoError> { if self.syncs { self.file.sync_all().map_err(|_| IoError) } else { Ok(()) } }
+    fn flush(&mut self) -> Result<(), IoError> { if self.syncs { self.file.sync_data().map_err(|_| IoError) } else { Ok(()) } }
 }
 fn no_marks(_: &[u8], _: &mut Marks) {}
 

@@ -2,6 +2,7 @@
 //!
 //! Owns: what a trade changes, and what has to hold afterwards: the ledger sums to nothing, and no client goes over their limit.
 //! Never: keeps anything of its own. All it knows is in the database.
+//! Instead: what any user of the database could need goes in `frde-db/facts` or `frde-db/access`.
 //! Distrusts: that an answer arrives. Whoever hears nothing sends the same order again.
 use db_sim::Rng;
 use frde_db::*;

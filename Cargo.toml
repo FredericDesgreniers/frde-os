@@ -14,7 +14,6 @@ fos-json = { path = "crates/json" }
 fos-json-derive = { path = "crates/json-derive" }
 db-disk = { path = "frde-db/disk" }
 db-sim = { path = "frde-db/sim" }
-db-finance = { path = "frde-db/finance" }
 db-wal = { path = "frde-db/wal" }
 db-runs = { path = "frde-db/runs" }
 db-facts = { path = "frde-db/facts" }

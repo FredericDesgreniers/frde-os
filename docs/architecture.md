@@ -14,13 +14,13 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
 
 - **The log is the system.** Whatever changes the system is an event in a durable
   log. All state is a reduction of it: files, chats, timers, and the variables
-  inside apps. A restart loads the last snapshot, replays the events after it, and
+  inside apps. A restart loads the last state that was saved, replays the events after it, and
   continues where it was.
-- **The past is kept.** Older events move to a compressed history on the same
-  disk. You have Undo, and the agent can look at any past moment, search it, and bring a file,
+- **The past is kept.** The log, the state and everything they once were are in [a database of
+  our own](database.md) that never overwrites anything. You have Undo, and the agent can look at any past moment, search it, and bring a file,
   an app or everything back as it was. When the disk is full, the oldest goes first.
 - **Durable first.** An event is flushed to disk before anything goes out into the
-  world. The log is checksummed and kept in two mirrors, and a damaged one is
+  world. All of it is checksummed and kept in two mirrors, and a damaged one is
   repaired from the other.
 - **One path for everyone.** You, an app and the agent all give the same commands,
   and the agent can read and change everything you can. Only adding a passkey, which
@@ -90,7 +90,8 @@ harness     commands, events, state
 app         what goes into an app and comes out
 ui          components                  layout     what is beside what
 map         where things are        picture    reading picture files
-log         the disk                net        the network
+frde-db     what is and was true    net        the network
+log         disks of older versions
 json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 

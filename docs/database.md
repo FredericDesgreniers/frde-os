@@ -1,0 +1,100 @@
+# frde-db
+
+A database in [frde-lang](../frde-lang/README.md) that never overwrites anything. It knows what was true at any time,
+and what was known about that at any other time. It's a thing of its own in `frde-db/`, which knows nothing of the
+system. The system is one of its users, and a made-up trading firm in `frde-db/finance` is another, which pushes it harder.
+
+## What it keeps
+
+A **fact** says what an *attribute* of an *entity* is, from one moment to another. A **transaction** adds facts, and gets the next number.
+
+```frde
+write.push(Write::from_now_on(b"trade/7", PRICE, last_monday, Value::Decimal(price)));
+db.commit(now, &[Tx { partition, tenant, note, writes, id: Some(order), ..Default::default() }])?;
+
+db.get(tenant, b"trade/7", PRICE, At { valid: last_monday, known: db.last_number() }, |r| …)?;  // as we know it now
+db.get(tenant, b"trade/7", PRICE, At { valid: last_monday, known: before_the_correction }, |r| …)?;  // as we knew it then
+```
+
+Both times are in every question: when it was true (`valid`), and which transactions count (`known`). A correction
+doesn't change the old fact. It's a new one, which wins from then on. `history` gives every fact about something, `transactions` what
+happened in order, `transactions_before` the same from the newest, and `changes` what is different between two moments.
+
+- **A transaction names its partition**, and each partition has one log and one writer. A number means something in its partition only.
+- **The same log always gives the same database**, with the same indexes, answers and rights. That is what copies are made with.
+- **A transaction can say what it saw** (`expects`), and does nothing if that has changed. One with an id happens once, however often it's sent.
+- **Money** is a `Decimal`, which is exact.
+- **What comes with time**: `what_happens` says what begins or ends between two times, of what is known already.
+- **Forgetting** is the one thing that rewrites files. `forget` hides at once, then clears every place where it was, in both copies, and only
+  then says so. What has to be kept until a date can't be forgotten before.
+
+## Who may see what
+
+Whoever owns the machine uses `Db`. Everybody else gets a `Session` from a `Guard`, which knows only what they may.
+
+- A *grant* gives rights (see, change, see the past, correct the past, forget, see who did what, rule) on a tenant, on entities whose name begins with something, on some attributes, and if wanted only on
+  entities with a label. A role has grants, and a user has roles.
+- These are facts too, so they have a history, can end by themselves, and reach each copy in order with the data.
+- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist.
+- A right that is taken away is gone for the next question, also in sessions that are open.
+
+## Waiting for changes
+
+`watch` takes a place and hears when something in it changes, by a write or because time went on. It goes through the same rights. `changes` since the
+number that somebody saw last is all that they need to catch up. So a page that follows a query needs only a connection on top of this.
+
+## Copies
+
+`ACopy` applies the records of a leader one after another, refuses to skip one, and says how far it is with each answer. One that has heard nothing
+for the length of its lease stops answering, because a right could have been taken away meanwhile. There is no network in
+here yet: the test for it is a leader and copies with a line between them that loses, repeats and delays.
+
+## The layers
+
+| Layer | What it owns |
+|---|---|
+| `disk` | Two copies of each block, checksums, and repairing one copy from the other |
+| `wal` | A ring of records that are on the disk before anyone is told |
+| `runs` | Sorted files, what is in memory, merging, the journal of transactions, room, and forgetting |
+| `facts` | What a fact is, transactions, both times, indexes, watches, holds and copies |
+| `access` | Roles, sessions, and that nothing gets past them. It's the crate `frde-db` that others use |
+
+`sim` has the disk that loses power, breaks and rots, and `finance` the firm. Both are only for tests.
+
+**Writing.** A transaction is one record in the ring, one flush, and is then in memory. Later a file is written from memory, in small steps.
+A key in a file has its time and number at its end, the newest first, so one read gives the answer.
+
+**Reading now and reading the past.** Merging puts what still holds in one file, and what was replaced in others. So the present doesn't
+get slower as the past grows. A question about the past also looks at what was replaced, by a filter and an index of each file.
+
+**Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
+disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more.
+
+## What it promises
+
+Each is tested by a disk that fails. Every failure names its seed, and most have a rule in `rules.toml`, which takes the code that sees to it out and wants a test to fail.
+
+- What was committed is there after a power cut at any moment, and what wasn't is gone as a whole.
+- Damage to one copy is repaired. Damage to both is said, and never gives a wrong answer. The one exception is the very last record, which looks like a power cut.
+- No bytes on a disk, and no record from outside, make it crash.
+- What was forgotten is in no block of either copy once it says so.
+- A user can't tell what they may not see from what isn't there.
+
+```sh
+frde-db/tests.sh                                  # all of its tests, and ./os check has them too
+frde-db/tests.sh runs/tests/chaos.frde            # one file
+frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
+```
+
+## What it doesn't do
+
+- **Forgetting rewrites files.** It takes longer the more there is, and backups elsewhere need their own. A key for each person that is thrown away would be quicker there.
+- **Names stay.** The name of an entity that was forgotten is still in the record that says so. Don't put secrets in names.
+- **The id of a transaction is kept for ever**, about 40 bytes each, so that the same one never happens twice.
+- **Numbers show how busy a partition is** to everyone who may use it. Time that an answer takes isn't hidden either.
+- **Whoever may rule a tenant can give themselves everything in it.**
+- Only values of up to 512 bytes are in an index.
+- Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.
+- A copy that is too far behind for the journal starts from a copy of the disk.
+- What is true now and damaged in both copies stops it from opening. It says so, and guesses nothing.
+- Nothing spans two partitions in one transaction, and nothing speaks over a network yet.

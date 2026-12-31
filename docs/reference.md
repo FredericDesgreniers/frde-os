@@ -846,8 +846,8 @@ does the same without it. Both only read: Google itself refuses anything else.
 
 ## History
 
-When the log is compacted, old events move to history, and
-any moment in it can be looked at and brought back. People have Undo for that, and the agent has the rest:
+Everything that happened stays until the disk is full, and
+any moment of it can be looked at and brought back. People have Undo for that, and the agent has the rest:
 
 - `/undo` takes back what the agent changed in its last request, and again the one
   before. An agent has `undo`, `rewind`, `history.read` and `history.find`, and its scripts can ask for anything else, so ask it for anything earlier.
@@ -869,12 +869,10 @@ any moment in it can be looked at and brought back. People have Undo for that, a
   and isn't saved to a file. What code of the agent printed or answered goes too, if the
   request had seen the file, because nobody can tell where it had its words from.
 
-How it works: history is three rings on each copy of the disk. Records are
-compressed, and a whole state is kept now and then, so any moment is a few dozen
-reads away. As records move from ring to ring, ticks of apps are joined: first
-those within a second, then whole runs. Their result stays exact, and everything
-you, an agent or the system did is kept as it was. When the last ring is full,
-the oldest goes first. All of it happens in small steps between other work.
+How it works: events are the transactions of [our database](database.md), and each field of the state, each file and each app is a fact in it, which knows
+since when it holds. Small files are saved with each change. The rest is saved now and then, and a look at a moment in between does the
+events after it again. So one file at any moment takes a tenth of a millisecond, and the whole state a few. Old files are
+joined and packed in small steps between other work. When the disk is full, the oldest moments go first, and whatever needs room to be merged keeps it.
 
 Measured with Snake running all the time, on a PC, with `crates/sim/examples/scale.frde`:
 
@@ -886,8 +884,8 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 | Any past moment | about 0.15 s | about 0.25 s |
 
 `./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from
-before there was history is converted at the next start, and the old one is kept
-next to it as `disk-before-history.img`.
+before the database is converted at the next start, with its history, and the old one is kept
+next to it as `disk-before-the-database.img`.
 
 ## Your threads in T3 Code
 
@@ -1042,8 +1040,7 @@ Work:
   asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room
   or a file that it may repeat is erased. Of a timer's label, apps hear the first 2000 bytes.
 - When apps have made 80 web requests in one step of a request, it no longer waits for what they ask after that. They go on by themselves.
-- Events that are too large for the log at once are saved in a snapshot. If they don't
-  fit there either, their result is saved, and history has a gap.
+- Events that are too large for the disk at once aren't saved themselves, but what they led to is, and history has a gap.
 
 `tools.frde` in `crates/harness` has most of this.
 
@@ -1060,7 +1057,7 @@ place, the check shows what it said.
 - An app, the commands it gave and what it was given always agree, whenever the power fails.
 - Damage to one mirror is repaired. Damage to both is refused, never hidden,
   except when it hits only the very last batch: that looks like a torn write.
-- Any moment in history is exactly the state as it was, also after ticks were joined.
+- Any moment in history is exactly the state as it was.
 - Damage to both copies of an old record loses that part of history. The closest
   moment before it is shown instead, never something that wasn't so.
 - The content of an erased file is gone from the disk once the system says so.

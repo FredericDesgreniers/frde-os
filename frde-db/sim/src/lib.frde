@@ -2,6 +2,7 @@
 //!
 //! Owns: what a bad device can do.
 //! Never: is used by the database itself.
+//! Instead: what a real device does is in whatever runs the database, such as the system's `kernel`.
 //! Distrusts: nothing, because it only runs in tests.
 mod disk;
 pub use disk::SimDisk;

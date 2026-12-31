@@ -9,7 +9,7 @@ impl BlockDevice for OnDisk {
     fn blocks(&self) -> u64 { self.blocks }
     fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.file.read_exact_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
     fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.written += buf.len() as u64; self.file.write_all_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
-    fn flush(&mut self) -> Result<(), IoError> { if self.syncs { self.file.sync_all().map_err(|_| IoError) } else { Ok(()) } }
+    fn flush(&mut self) -> Result<(), IoError> { if self.syncs { self.file.sync_data().map_err(|_| IoError) } else { Ok(()) } }
 }
 fn no_marks(_: &[u8], _: &mut Marks) {}
 
@@ -42,6 +42,8 @@ fn main() {
     std::fs::remove_file(&path).unwrap();
     let blocks = 8 << 18;
     file.set_len(blocks * BLOCK as u64).unwrap();
+    let blocks_like_those_of_a_real_disk_and_not_holes = vec![0; 64 << 20];
+    [0, blocks / 2].iter().for_each(|b| file.write_all_at(&blocks_like_those_of_a_real_disk_and_not_holes, b * BLOCK as u64).unwrap());
     let mut db = Db::format(OnDisk { file, blocks, syncs: false, written: 0 }, 1, PARTITION, Settings::default(), no_marks).map_err(|_| "format").unwrap();
     db.keep_in_memory_at_most(512 << 20);
     open_the_firm(&mut db, 0).unwrap();
@@ -119,6 +121,7 @@ fn main() {
     while db.step().unwrap() {}
     println!("settled in {:?}", t.elapsed());
     db.device().syncs = true;
+    db.device().flush().unwrap();
     each("a trade, saved for good", 300, |_| { time += 1; let o = order(&mut rng, &mut id); book(&mut db, time, &o, u64::MAX).unwrap() });
     let t = Instant::now();
     let db = Db::open(db.into_device(), no_marks).map_err(|_| "open").unwrap().db;

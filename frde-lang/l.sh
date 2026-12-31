@@ -19,7 +19,7 @@ name() { case $1 in *db*) echo $1;; *) echo fos_$1;; esac; }
 # What a layer names in this part of its Cargo.toml.
 uses() { sed -n "/^\[$2\]/,/^\[/s/^\([a-z][a-z0-9_-]*\)[. ].*/\1/p" $(folder $1)/Cargo.toml | tr - _ | paste -sd,; }
 a="fos_json_derive=std/json_derive.frde"
-for l in json db_disk db_sim db_wal db_runs:adler2,miniz_oxide db_facts frde_db db_finance log map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
+for l in json db_disk db_sim db_wal db_runs:adler2,miniz_oxide db_facts frde_db db_finance log map:libm picture:adler2,miniz_oxide,zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
   d=${l#*:}; n=${l%%:*}
   # Only the tests of the database have a use for its own simulator, and for the firm that pushes it.
   case $n$want in db_simdb_*|db_simfrde_db|db_financedb_finance) ;; db_sim*|db_finance*) continue;; esac
@@ -29,6 +29,7 @@ for l in json db_disk db_sim db_wal db_runs:adler2,miniz_oxide db_facts frde_db 
   case $want$n in rundb_*|runfrde_db|runlog|runlayout|runharness|runvault|runnet|runeffects|runlink|runt3|runshell|runfar|kernelrun|webrun) continue;; esac
   [ $n = run ] && a="$a $(sh own.sh | head -n 4 | paste -sd' ')"
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
+    case "$a" in *" $x="*) continue;; esac
     case $x in
       hashbrown) a="$a hashbrown=std/hashbrown.frde";;
       adler2) a="$a adler2=$(lib adler2)";;
