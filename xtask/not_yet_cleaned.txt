@@ -1,4 +1,3 @@
-crates/sim/tests/screen.frde
 frde-lang/layers/code/
 frde-lang/node.mjs
 frde-lang/page.mjs

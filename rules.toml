@@ -259,35 +259,35 @@ if someone_used_it {
                         v.event = events;
                     }'''
 without = "if someone_used_it && ev.for_turn().is_some() { v.event = events; }"
-test = "crates/sim/tests/screen.frde undo_is_offered_when_it_works"
+test = "crates/sim/tests/screen.frde undo_leaves_what_someone_did_in_an_app"
 
 [[rule]]
 rule = "An answer that someone else asked an app for is never lost in an undo"
 file = "crates/harness/src/state.frde"
 code = "self.was_asked_for_before_a_turn_changed_it(name, ev.cause)"
 without = "{ self.was_asked_for_before_a_turn_changed_it(name, ev.cause); false }"
-test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
+test = "crates/sim/tests/screen.frde an_answer_for_the_person_is_never_lost_in_an_undo"
 
 [[rule]]
 rule = "An answer that someone else asked for too isn't the agent's alone"
 file = "crates/harness/src/runtime.frde"
 code = "matches!(by, Actor::View { .. }) && !self.someone_else_asked_too"
 without = "matches!(by, Actor::View { .. })"
-test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
+test = "crates/sim/tests/screen.frde an_answer_for_both_is_the_persons_too"
 
 [[rule]]
 rule = "Who else asked for the same is known, also when the app went back"
 file = "crates/harness/src/state.frde"
 code = "e.asker = None;"
 without = "let _ = e;"
-test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
+test = "crates/sim/tests/screen.frde an_answer_for_both_stays_the_persons_when_the_app_went_back"
 
 [[rule]]
 rule = "A request that did nothing in an app gives back only what it had itself"
 file = "crates/harness/src/state.frde"
 code = "c.event == Some(now) && !c.was_undone"
 without = "!c.was_undone"
-test = "crates/sim/tests/screen.frde what_an_app_does_belongs_to_whoever_asked"
+test = "crates/sim/tests/screen.frde a_request_that_goes_on_does_not_give_an_app_back"
 
 [[rule]]
 rule = "Every event of the past has its own number, also after a record was emptied"

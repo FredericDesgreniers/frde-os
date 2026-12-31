@@ -138,7 +138,7 @@ publishes `main`, and needs the right to push to the website.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
-  what changed. `little_is_drawn_again` limits how much that is, and
+  what changed. `only_what_changed_is_drawn_again` limits how much that is, and
   `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table by itself, and every
   two of them in turn. By itself, on a page or from a start that its row doesn't exclude, a change also has to look different
   from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
