@@ -339,6 +339,14 @@ fn never_called() { const _: () = assert!(size_of::<u8>() == 2); }
 macro_rules! a { ($d:tt $e:expr) => { macro_rules! b { ($d($d x:expr),*) => { { $d(let _ = $d x;) $e * } } } } }
 a!($ 1 + 2);
 fn main() { b!(1, 2); }
+//# expression_as_a_kind_in_a_macro_from_a_macro
+macro_rules! a { ($d:tt $e:expr) => { macro_rules! b { ($d x : $e) => { $d x } } } }
+a!($ 1 + 2);
+fn main() { println!("{}", b!(4)); }
+//# expression_as_a_name_in_a_macro_from_a_macro
+macro_rules! a { ($d:tt $e:expr) => { macro_rules! b { ($d x:expr) => { $d $e } } } }
+a!($ 1 + 2);
+fn main() { b!(4); }
 //# check_from_a_macro_in_a_body
 macro_rules! is_long { ($n:literal) => { const _: () = assert!(size_of::<u8>() == $n); } } fn never_called() { is_long!(2); }
 //# check_of_a_number

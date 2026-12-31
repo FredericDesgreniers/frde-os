@@ -52,6 +52,9 @@ fn closing(p: P) -> P {
         _ => P::RBrace,
     }
 }
+fn name_in_a_macro(p: &mut Parser) -> R<Token> {
+    if p.tok().t == T::Ident { Ok(p.bump()) } else { p.fail("a name") }
+}
 fn trees(p: &mut Parser, end: Option<P>, pattern: bool) -> R<Vec<Tree>> {
     let mut out = vec![];
     loop {
@@ -77,12 +80,12 @@ fn trees(p: &mut Parser, end: Option<P>, pattern: bool) -> R<Vec<Tree>> {
                     p.bump();
                     out.push(Tree::Repeat(inside, sep, op));
                 } else {
-                    let name = p.bump();
+                    let name = name_in_a_macro(p)?;
                     if name.sym == kw::crate_ {
                         out.push(Tree::Tok(Token { sym: kw::Dollar, ..name }));
                     } else if pattern {
                         p.expect(P::Colon)?;
-                        out.push(Tree::Var(name.sym, p.bump().sym));
+                        out.push(Tree::Var(name.sym, name_in_a_macro(p)?.sym));
                     } else {
                         out.push(Tree::Var(name.sym, kw::Empty));
                     }
