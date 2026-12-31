@@ -2454,7 +2454,8 @@ impl<'a> Check<'a> {
                     return make(PK::Deref(make(PK::Slice(self.nodes.all(&each), None, &[]), inner)), t);
                 }
                 if let (EK::Str(_), Kind::Str) = (x.kind, *t) {
-                    // WHY: the pattern already went through the reference to the `str`, so `x`, which is a `&str`, isn't of the same type.
+                    // WHY: the `str` itself is matched here, without the reference to it, so `x`, which is a `&str`, isn't of the same
+                    // type.
                     return make(PK::Is(x), ty);
                 }
                 self.same(at, x.ty, ty);

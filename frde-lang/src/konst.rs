@@ -36,7 +36,8 @@ fn compares(op: BinOp) -> bool {
 pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128, TooHard> {
     let bad = Err(e.span);
     let known_kind = known_kind.or_else(|| kind_if_written(s, e));
-    // WHY: a number that doesn't fit isn't reported here, but when the constant is run.
+    // WHY: a number that doesn't fit counts as one that isn't known here. Whoever asked reports that, or runs the constant, which says what
+    // is wrong.
     let fits = |v: Option<i128>| match (v, known_kind) {
         (Some(v), Some(i)) if i.wrap(v) != v || i == Int::U128 && v < 0 => bad,
         (v, _) => v.ok_or(e.span),

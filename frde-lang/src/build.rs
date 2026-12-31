@@ -1989,7 +1989,7 @@ impl<'a> Build<'a> {
         let vt = self.ty(e.ty);
         let hold = self.local(vt, at);
         self.set(Place::of(hold), Rv::Use(v), at);
-        // WHY: the pattern already went through the reference to a `str`, but the constant is still a `&str`.
+        // WHY: the `str` itself is matched here, without the reference to it, but the constant is still a `&str`.
         let (x, y, t) = if *t == Kind::Str {
             (r(self, p, t), Val::Copy(Place::of(hold)), t)
         } else {

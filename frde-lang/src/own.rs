@@ -260,7 +260,8 @@ impl Own<'_> {
         if exact {
             return or_a_part && self.all(n).any(|n| bit(&s.may_have_none, n));
         }
-        // WHY: only a part of this list can be gone, but an index can lead to just that one, or to something in it.
+        // WHY: only a part of this list can be gone, but an index can lead to just that one, to something in it, or to something that has
+        // it in it.
         let i = self.nodes[n as usize].place.path.len();
         let len = array_len(self.ty(Place { local: p.local, path: &p.path[..i] }));
         let part = |k: u32| self.nodes[k as usize].place.path[i].0;

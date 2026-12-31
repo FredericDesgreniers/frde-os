@@ -717,7 +717,7 @@ impl Infer {
             return Has::No;
         }
         self.found_by_all_in_it.insert((t, me), Has::Yes(From::Known));
-        // WHY: types can be deeper in each other than `DEEPEST`. That this ends is up to `MOST_TYPES_IN_ONE`.
+        // WHY: types can be deeper in each other than `DEEPEST`. That this ends is up to the two limits above.
         let depth = std::mem::take(&mut self.depth);
         // WHY: where a type inside has it from says nothing about where this one does.
         let h = match self.all_in_it_have(t, me, sync) { Has::Yes(_) => Has::Yes(From::Known), h => h };
