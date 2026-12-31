@@ -1212,6 +1212,7 @@ pub fn is_wrong(i: Inst) -> bool {
 }
 pub fn lowered(i: Inst) -> Arc<Packed> {
     LOWERED.get(&i).unwrap_or_else(|| {
+        crate::ends::count_the_types_it_is_made_for(i);
         let was = LOWERED_NOW.replace(Some(i));
         let before = mistakes_of_this_thread();
         let f = crate::front::lowered(i).unwrap_or_else(|| Packed::new(lower(i)));

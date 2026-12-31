@@ -1,5 +1,5 @@
-use crate::{defs::*, infer::{as_ctor, closure}, mono::put, ty::*, util::*};
-use std::cell::{Cell, RefCell};
+use crate::{ast::Name, defs::*, infer::{as_ctor, closure}, mono::{put, Inst}, ty::*, util::*};
+use std::{cell::{Cell, RefCell}, sync::Mutex};
 
 #[derive(Clone, Copy)]
 pub enum Step {
@@ -102,4 +102,42 @@ pub fn fields(t: Ty) -> &'static [Vec<Ty>] {
         });
         keep_all(l)
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MadeForManyTypes {
+    Fn(u32),
+    Const(u32),
+    Drop(u32),
+}
+const MOST_TYPES_FOR_ONE: usize = 2000;
+type TypesOfEach = Map<MadeForManyTypes, (Name, Set<Tys>)>;
+static TYPES_OF_EACH: Mutex<Option<TypesOfEach>> = Mutex::new(None);
+pub fn count_the_types_it_is_made_for(i: Inst) {
+    let (what, types, module, name) = match i {
+        Inst::Fn(f, l) => (MadeForManyTypes::Fn(f), l, func(f).module, func(f).name),
+        Inst::ConstOrStartOfStatic(c, l) => (MadeForManyTypes::Const(c), l, konst(c).module, konst(c).name),
+        Inst::DropInPlace(t) => {
+            let Kind::Adt(a, l) = *t else { return };
+            (MadeForManyTypes::Drop(a), l, adt(a).module, adt(a).name)
+        }
+        _ => return,
+    };
+    if types.is_empty() || is_from_std(module) {
+        return;
+    }
+    let how_many = {
+        let mut all = TYPES_OF_EACH.lock().unwrap();
+        let (_, of_this) = all.get_or_insert_with(Map::default).entry(what).or_insert_with(|| (name, Set::default()));
+        of_this.insert(types);
+        of_this.len()
+    };
+    if how_many > MOST_TYPES_FOR_ONE {
+        stop_with_error(name.span, format!("`{}` is needed for too many different types or numbers: maybe something leads to itself with another one each time", name.sym));
+    }
+}
+pub fn stop_because_there_is_no_room_for_all_it_needs() -> ! {
+    let most_types = TYPES_OF_EACH.lock().unwrap().iter().flatten().map(|(_, (name, types))| (types.len(), std::cmp::Reverse(name.span.0), *name)).max_by_key(|(n, at, _)| (*n, *at));
+    let (at, what) = most_types.map_or((Span(0), String::new()), |(n, _, name)| (name.span, format!(". Most of all it needs `{}`, for {n} different types or numbers", name.sym)));
+    stop_with_error(at, format!("this program needs more than fits{what}"))
 }
