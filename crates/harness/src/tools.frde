@@ -5,6 +5,7 @@
 //! Whatever quotes a file adds it to a `Quoted`, so that erasing the file takes
 //! the quote along.
 use crate::{
+    query::Asking,
     apps::{describe, explain},
     model::parse_command,
     quoted::Quoted,
@@ -21,6 +22,7 @@ use alloc::{
 use core::cell::{Cell, OnceCell, RefCell};
 use core::fmt::Write;
 use fos_app::{App, Did, Fault, Host, Input, Spaces, Start};
+use fos_log::BlockDevice;
 use fos_json::{json, Value};
 
 /// Places to show at once.
@@ -525,7 +527,7 @@ impl Host for Reading<'_> {
 
 /// Run a script: what to say about it, and the commands it gave. The error is
 /// why it failed, with what it printed.
-pub fn script(host: &Noting, code: &str) -> Result<(String, Vec<Value>), String> {
+pub fn script<D: BlockDevice>(host: &Asking<'_, D>, code: &str) -> Result<(String, Vec<Value>), String> {
     let ran = fos_app::script(code, host);
     let printed = if ran.printed.is_empty() { "It printed nothing.".into() } else { format!("It printed:\n{}", ran.printed) };
     match ran.error {

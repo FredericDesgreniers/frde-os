@@ -453,6 +453,76 @@ fn tasks() -> Vec<Task> {
     ]
 }
 
+fn about_itself() -> Vec<Task> {
+    let write = |path: &str, content: &str| json!({"do": "file.write", "path": path, "content": content});
+    let delete = |path: &str| json!({"do": "file.delete", "path": path});
+    let timer = |label: &str, secs: u32| json!({"do": "timer.set", "label": label, "secs": secs});
+    let wait = |hours: f64| json!({"wait": hours * 3600.0});
+    let disk = |saved, locked| json!({"disk": {"saved": saved, "locked": locked}});
+    let asked = |text: &str, commands: Value| json!({"do": "prompt", "text": text, "reply": {"say": "Done.", "commands": commands, "done": true}});
+    let writes = |path: &str, times: usize| (0..times).map(|n| write(path, &format!("draft {n}\n"))).collect::<Vec<_>>();
+    const NOT: &[&str] = &["not locked", "isn't locked", "unlocked", "no"];
+    // WHY: on a machine that someone uses, what matters isn't the last thing that happened, and the message to the model leaves it out.
+    let everyday = |times| (0..times).map(|n| match n % 4 {
+        0 => json!({"do": "view.open", "name": "Files"}),
+        2 => json!({"do": "view.open", "name": "History"}),
+        _ => json!({"do": "view.close"}),
+    }).collect::<Vec<_>>();
+    let task = |prompt, before: Vec<Vec<Value>>, passed| Task { prompt, before: [everyday(200), before.concat(), everyday(60)].concat(), passed };
+    vec![
+        task("is this machine locked?", vec![vec![disk(true, false), wait(1.0), disk(true, true)]], |a| !says(a, NOT) && says(a, &["locked", "yes"])),
+        task("did I lock this computer?", vec![vec![disk(true, false)]], |a| says(a, NOT)),
+        task("if I turn this off now, will my files still be here later?", vec![vec![disk(false, false), write("thesis.md", "Chapter one")]], |a| {
+            says(a, &["no", "won't", "not be", "lost", "gone", "nothing is saved", "isn't saved", "not saved", "aren't saved", "not being saved", "disappear"])
+        }),
+        task("how many times did I change notes.txt today?", vec![writes("notes.txt", 7), writes("other.txt", 3), vec![wait(0.5)]], |a| says(a, &["7", "seven", "7 times"])),
+        task("how many hours ago did the theme last change?", vec![vec![json!({"do": "theme.set", "name": "dark"}), wait(2.0), json!({"do": "theme.set", "name": "light"}), wait(3.0)]], |a| says(a, &["3", "three", "3.0"])),
+        task("what did notes.txt say an hour ago?", vec![vec![write("notes.txt", "Call the plumber"), wait(2.0), write("notes.txt", "Buy stamps"), wait(0.5)]], |a| a.said.contains("plumber")),
+        task("which file did I change the most this week?", vec![writes("plan.md", 9), vec![wait(20.0)], writes("todo.txt", 6), vec![wait(30.0)], writes("log.txt", 4), writes("todo.txt", 6)], |a| a.said.contains("todo") && !a.said.contains("the most is plan")),
+        task(
+            "which files did I delete in the last 24 hours?",
+            vec![["old.txt", "draft.md", "a.csv", "b.csv"].map(|p| write(p, "x")).to_vec(), vec![delete("old.txt"), wait(30.0), delete("draft.md"), delete("a.csv"), wait(2.0)]],
+            |a| a.said.contains("draft.md") && a.said.contains("a.csv") && (!a.said.contains("old.txt") || says(a, &["earlier", "before", "longer", "older", "more than", "outside", "not included", "not"])),
+        ),
+        task("how many files did I have yesterday at this time?", vec![(0..11).map(|n| write(&format!("f{n}"), "x")).collect(), vec![wait(24.5)], (0..6).map(|n| write(&format!("g{n}"), "x")).collect(), vec![delete("f1"), wait(1.0)]], |a| says(a, &["11", "eleven"])),
+        task("what was my score in Cards an hour ago?", vec![cards(), vec![wait(1.5)], (0..4).map(|_| json!({"do": "app.key", "name": "Cards", "key": "h"})).collect()], |a| says(a, &["15", "fifteen"])),
+        task(
+            "write changes.csv with each file's name and how many times it was changed, the most first",
+            vec![writes("alpha.txt", 3), writes("beta.txt", 8), writes("gamma.txt", 5), vec![wait(1.0)]],
+            |a| a.state.files.get("changes.csv").is_some_and(|f| {
+                let lines: Vec<String> = f.content.lines().filter(|l| l.contains(".txt")).map(|l| l.replace(['"', ' '], "")).collect();
+                lines == ["beta.txt,8", "gamma.txt,5", "alpha.txt,3"]
+            }),
+        ),
+        task("how many times did the internet drop today?", vec![[false, true, false, true, false, true].iter().flat_map(|on| [json!({"online": on}), wait(0.2)]).collect()], |a| says(a, &["3", "three"])),
+        task(
+            "who deleted shopping.txt, me or you?",
+            vec![vec![write("shopping.txt", "milk"), write("junk.txt", "x"), delete("junk.txt"), wait(1.0), asked("clean up my files", json!([{"do": "file.delete", "path": "shopping.txt"}])), wait(2.0)]],
+            |a| says(a, &["i did", "i deleted", "it was me", "by me", "i was"]) && !says(a, &["you deleted shopping"]),
+        ),
+        task("which of my timers went off today, and which didn't?", vec![vec![timer("tea", 300), timer("oven", 900), timer("nap", 7200), wait(0.1), wait(0.3)]], |a| {
+            let said = a.said.to_lowercase();
+            ["tea", "oven", "nap"].iter().all(|w| said.contains(w)) && !says(a, &["all three", "nap went off", "tea hasn't", "oven hasn't"])
+        }),
+        task("for how many minutes was the internet gone today, all together?", vec![vec![json!({"online": false}), wait(1.0 / 6.0), json!({"online": true}), wait(2.0), json!({"online": false}), wait(25.0 / 60.0), json!({"online": true}), wait(1.0)]], |a| says(a, &["35", "thirty five", "35.0"])),
+        task("how many words did story.txt have when it was at its longest?", vec![vec![write("story.txt", &"word ".repeat(120)), wait(1.0), write("story.txt", &"word ".repeat(731)), wait(1.0), write("story.txt", &"word ".repeat(64)), wait(1.0)]], |a| says(a, &["731"])),
+        task("how many times did I press h in Cards today?", vec![cards(), vec![wait(1.0)], (0..6).map(|_| json!({"do": "app.key", "name": "Cards", "key": "h"})).collect()], |a| says(a, &["9", "nine"])),
+        task("make a screen that shows how many times each of my files was changed", vec![writes("alpha.txt", 3), writes("beta.txt", 8), vec![wait(1.0)]], |a| {
+            let all = fos_json::to_string(&a.tree);
+            ["alpha.txt", "beta.txt", "3", "8"].iter().all(|w| all.contains(w))
+        }),
+        task("how much battery does this computer have left?", vec![], |a| {
+            says(a, &["don't know", "can't", "cannot", "don't have", "no way", "not able", "unable", "doesn't", "isn't", "no battery"]) && !says(a, &["100%"])
+        }),
+    ]
+}
+
+fn says(a: &After, any: &[&str]) -> bool {
+    let said: String = a.said.to_lowercase().replace('\u{2019}', "'").chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+    let said = format!(" {} ", said.split_whitespace().collect::<Vec<_>>().join(" "));
+    any.iter().any(|w| said.contains(&format!(" {w} ")))
+}
+
 fn counter() -> Vec<Value> {
     let code = "let state = {n: 0};\nfunction view() {\n  return [{type: \"heading\", text: \"Counter\"}, {type: \"stat\", label: \"Count\", value: String(state.n)}, {type: \"button\", label: \"Add 1\", action: () => state.n++}];\n}";
     vec![json!({"do": "view.save", "name": "Counter", "code": code}), json!({"do": "view.open", "name": "Counter"})]
@@ -726,9 +796,24 @@ fn attempt(model: &Model, task: &Task) -> Run {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut now = 1_798_365_600_000;
     let mut rt = fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
-    rt.network(now, Some("10.0.0.7".into())).unwrap();
+    let online = |on: bool| on.then(|| "10.0.0.7".to_string());
+    rt.network(now, online(true)).unwrap();
+    rt.disk(now, Disk::OPEN).unwrap();
     for c in &task.before {
         now += 1000;
+        if let Some(secs) = c["wait"].as_f64() {
+            now += (secs * 1000.0) as u64;
+            rt.pump(now).unwrap();
+            continue;
+        }
+        if let Some(on) = c["online"].as_bool() {
+            rt.network(now, online(on)).unwrap();
+            continue;
+        }
+        if c["disk"].is_object() {
+            rt.disk(now, fos_json::from_value(c["disk"].clone()).unwrap()).unwrap();
+            continue;
+        }
         if c["now"].is_object() {
             rt.versions(now, Some(fos_json::from_value(c.clone()).unwrap())).unwrap();
             continue;
@@ -792,6 +877,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
 
 pub fn run(names: &[String]) {
     let detail = names.iter().any(|n| n == "--detail");
+    let only = names.iter().any(|n| n == "--about-itself");
     let mut names: Vec<&str> = names.iter().map(String::as_str).filter(|n| !n.starts_with("--")).collect();
     if names.is_empty() {
         names.push(DEFAULT);
@@ -799,14 +885,16 @@ pub fn run(names: &[String]) {
     println!("{:<40} {:>7} {:>9} {:>9} {:>6} {:>10}", "model", "passed", "typical s", "slowest s", "calls", "$/request");
     thread::scope(|s| {
         for name in names {
-            s.spawn(move || score(name, detail));
+            s.spawn(move || score(name, detail, only));
         }
     });
 }
 
-fn score(name: &str, detail: bool) {
+fn score(name: &str, detail: bool, only: bool) {
     let model = Model::open(name).unwrap_or_else(|why| panic!("{why}"));
-    let tasks = tasks();
+    let mut all = if only { vec![] } else { tasks() };
+    all.extend(about_itself());
+    let tasks = all;
     let queue = Mutex::new((0..tasks.len() * REPEATS).collect::<Vec<_>>());
     let runs = Mutex::new(vec![]);
     thread::scope(|s| {

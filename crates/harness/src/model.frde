@@ -144,6 +144,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
             tour
         }),
         "online": state.network.is_some(),
+        "disk": state.disk,
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
             .map(|(id, e)| {

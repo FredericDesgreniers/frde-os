@@ -25,6 +25,7 @@ extern crate alloc;
 
 mod base64;
 mod keep;
+mod question;
 mod said;
 mod size;
 mod space;
@@ -40,6 +41,7 @@ use fos_ui::Node;
 pub use base64::{base64, unbase64};
 pub use keep::{apply, diff, fits, Change};
 pub use size::{length, size, start, Start, VALUE};
+pub use question::{Answer, Question, Topic};
 pub use said::MAX_SAID;
 pub use space::{bundle, names, script, try_out, App, Program, Ran, Space, Spaces, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
 

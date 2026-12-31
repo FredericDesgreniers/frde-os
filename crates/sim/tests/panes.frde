@@ -5,7 +5,7 @@ use fos_shell::*;
 use fos_sim::{disk::SimDisk, rounds::{all_rounds, rounds}, Rng};
 use fos_ui::*;
 
-const STATUS: Status = Status { durable: true, saying: None, asks: false };
+const STATUS: Status = Status { saying: None, asks: false };
 
 /// A list that is longer than any screen, with a button and an input at its top.
 const LONG: &str = r##"

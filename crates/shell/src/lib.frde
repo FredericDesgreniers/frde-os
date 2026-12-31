@@ -115,7 +115,6 @@ const ASKS_FOR_GOOGLE: &str = "For this I need your Google account, to read your
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Status<'a> {
-    pub durable: bool,
     pub saying: Option<&'a str>,
     pub asks: bool,
 }
@@ -1701,7 +1700,7 @@ impl Shell {
             _ => String::new(),
         };
         let more = if !self.split_says.is_empty() { Some(self.split_says.as_str()) } else if self.can_split() { Some("") } else { None };
-        let (line, back, sky, settle, split) = status_line(state, now, status, (above, more), c.size.w, fonts, &t);
+        let (line, back, sky, settle, split) = status_line(state, now, (above, more), c.size.w, fonts, &t);
         if core::mem::replace(&mut self.split, split) != split {
             self.paint_again = self.paint_again.around(&Rect::new(0, 0, c.size.w, HEIGHT_OF_THE_STATUS_LINE));
         }
@@ -2241,7 +2240,7 @@ fn asks_focus(tree: &Node) -> Option<&str> {
     found
 }
 
-fn status_line(state: &State, now: u64, status: Status, (above, more): (Option<&str>, Option<&str>), w: i32, fonts: &mut Fonts, t: &Theme) -> (Vec<Word>, Rect, Rect, Rect, Rect) {
+fn status_line(state: &State, now: u64, (above, more): (Option<&str>, Option<&str>), w: i32, fonts: &mut Fonts, t: &Theme) -> (Vec<Word>, Rect, Rect, Rect, Rect) {
     let date = date(now);
     let (day, clock) = date.split_once(", ").unwrap_or(("", &date));
     let mut line = Vec::new();
@@ -2271,7 +2270,7 @@ fn status_line(state: &State, now: u64, status: Status, (above, more): (Option<&
             item(&mut x, Style::CAPTION, t.warn, "No network");
         }
     }
-    if !status.durable {
+    if !state.is_saved() {
         item(&mut x, Style::CAPTION, t.bad, "Nothing is being saved");
     }
     let held = |e: &&Effect| matches!(e.state, EffectState::Waiting { .. }) && e.kind.needs_network() && !e.kind.watches();

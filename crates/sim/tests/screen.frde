@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 const W: i32 = 1280;
 const H: i32 = 800;
-const STATUS: Status = Status { durable: true, saying: None, asks: false };
+const STATUS: Status = Status { saying: None, asks: false };
 
 fn runtime() -> Runtime<SimDisk> {
     runtime_on(1024)
@@ -2566,15 +2566,16 @@ fn the_status_line_keeps_what_matters() {
     for n in 0..3 {
         rt.submit(1000, Actor::User, Command::MessageSend { to: "Sam".into(), body: format!("{n}") }).unwrap();
     }
-    let line = |durable: bool, now: u64| {
+    let mut line = |disk: Disk, now: u64| {
+        rt.disk(1000, disk).unwrap();
         let mut px = vec![0u32; (PHONE * H) as usize];
-        Shell::new(rt.state()).draw(rt.state(), now, Status { durable, saying: None, asks: false }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
+        Shell::new(rt.state()).draw(rt.state(), now, Status { saying: None, asks: false }, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut Fonts::new());
         px.truncate((PHONE * 40) as usize);
         px
     };
     let bad = |px: &[u32]| px.contains(&Theme::LIGHT.bad);
-    assert!(bad(&line(false, 1000)) && !bad(&line(true, 1000)));
-    assert!(line(false, 1000) == line(false, 9_000_000), "the time is still there");
+    assert!(bad(&line(Disk::NONE, 1000)) && !bad(&line(Disk::OPEN, 1000)));
+    assert!(line(Disk::NONE, 1000) == line(Disk::NONE, 9_000_000), "the time is still there");
 }
 
 /// On a phone, a long answer leaves room for Undo beside it.

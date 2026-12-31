@@ -83,9 +83,10 @@ impl Demo {
         [Node::Heading { text: "This is a demo".into() }, card("", vec![text(note, Tone::Muted), Node::Row { children: buttons }])]
     }
 
-    pub(crate) fn page(&self) -> Vec<Node> {
+    pub(crate) fn page(&self, state: &State) -> Vec<Node> {
         let Demo { model, maker, id, credits, .. } = self;
         let row = |children| Node::Row { children };
+        let locked = state.disk.is_some_and(|d| d.locked);
         let say = |s: &str| text(s, Tone::Normal);
         vec![
             Node::Heading { text: "About this demo".into() },
@@ -98,8 +99,8 @@ impl Demo {
             card("Where it runs", vec![
                 say("In your browser. frde_os normally boots on its own kernel. Here a web page takes the kernel's place, and the rest is the same code."),
                 say("Its disk is a file in your browser, and stays on this device. Close the page at any moment, and it continues where it was."),
-                say("With /lock, only your passkey opens it: Face ID, Touch ID or a security key. Until you lock it, the key to its disk lies beside it."),
-                row(vec![link("Source code", SOURCE), button("Lock it", json!({"lock": true})), button("Start over", json!({"start_over": true}))]),
+                say(if locked { "It's locked, so only your passkey opens it. Don't delete that." } else { "With /lock, only your passkey opens it: Face ID, Touch ID or a security key. Until you lock it, the key to its disk lies beside it." }),
+                row(vec![Some(link("Source code", SOURCE)), (!locked).then(|| button("Lock it", json!({"lock": true}))), Some(button("Start over", json!({"start_over": true})))].into_iter().flatten().collect()),
             ]),
             card("What it can reach", {
                 let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),

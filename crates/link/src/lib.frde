@@ -29,7 +29,7 @@ use fos_json::{FromJson, ToJson, Value};
 pub enum Note {
     Here { tab: Option<String> },
     Hello { tab: String, screen: Option<u64>, seen: bool },
-    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String>, durable: bool },
+    Welcome { tab: String, screen: u64, state: Box<State>, saying: Option<String> },
     Full { tab: String },
     Events { after: u64, events: Vec<Event>, beat: u64, saying: Option<String> },
     Seen { tab: String, seen: bool },

@@ -1,0 +1,272 @@
+use crate::{
+    past::Reads,
+    runtime::Runtime,
+    state::{cut, summary},
+    types::*,
+};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::cell::{Cell, RefCell};
+use fos_app::{Answer, Host, Input, Question, Spaces, Topic};
+use fos_json::{json, Map, Value};
+use fos_log::BlockDevice;
+
+const EVENTS_AT_ONCE: usize = 5000;
+const BYTES_AT_ONCE: usize = 4 << 20;
+const LONGEST_TEXT: usize = 2000;
+const NOTES_AT_MOST: usize = 3;
+const STEPS_FOR_ALL_QUESTIONS: u64 = 24_000_000;
+const STEPS_PER_QUESTION: u64 = 1000;
+const STEPS_PER_EVENT: u64 = 200;
+const STEPS_PER_STATE: u64 = 50_000;
+const STEPS_TO_UNPACK: u64 = 4_000_000;
+
+pub struct Asking<'a, D> {
+    rt: RefCell<&'a mut Runtime<D>>,
+    spaces: Spaces,
+    now: u64,
+    steps_left: Cell<u64>,
+    pub notes_for_the_author: RefCell<Vec<String>>,
+}
+
+impl<'a, D: BlockDevice> Asking<'a, D> {
+    pub fn new(rt: &'a mut Runtime<D>) -> Self {
+        let (spaces, now) = (rt.state().spaces.clone(), rt.host().now());
+        Asking { rt: RefCell::new(rt), spaces, now, steps_left: Cell::new(STEPS_FOR_ALL_QUESTIONS), notes_for_the_author: RefCell::default() }
+    }
+
+    fn note(&self, note: String) {
+        let mut all = self.notes_for_the_author.borrow_mut();
+        // WHY: a script can ask the same again and again.
+        if all.len() < NOTES_AT_MOST && !all.contains(&note) {
+            all.push(note);
+        }
+    }
+
+    fn count(&self, rt: &Runtime<D>, steps: u64) {
+        self.steps_left.set(self.steps_left.get().saturating_sub(steps));
+        rt.host().spent(steps);
+    }
+
+    fn answer(&self, question: Question) -> Result<Value, String> {
+        if self.steps_left.get() == 0 {
+            return Err("this script asked about too much of the past. Do the rest in another one, or ask once and keep the answer".into());
+        }
+        let Question { topic, about, path } = question;
+        let about = match about {
+            Value::Null => Map::new(),
+            Value::Object(o) => o,
+            _ => return Err(format!("{}() takes an object, such as {{ago: 3600}}", topic.name())),
+        };
+        let mut rt = self.rt.borrow_mut();
+        if topic != Topic::Read {
+            // WHY: events have what files said, and so do the variables of an app that read one.
+            rt.host().quoted.any();
+        }
+        if topic == Topic::Events {
+            return self.events(&mut rt, &about);
+        }
+        only(topic.name(), &about, &["ago", "time", "event"])?;
+        let when = When { ago: number(&about, "ago")?, time: number(&about, "time")?, event: number(&about, "event")? };
+        self.count(&rt, STEPS_PER_QUESTION);
+        let then = match about.is_empty() {
+            true => None,
+            false => {
+                let parts = rt.times_unpacked;
+                let found = rt.state_at(when);
+                let steps = STEPS_PER_STATE + STEPS_TO_UNPACK * (rt.times_unpacked - parts);
+                self.count(&rt, steps);
+                Some(found?)
+            }
+        };
+        if topic == Topic::System {
+            let told = then.as_ref().map_or_else(|| rt.state().told(self.now), |s| s.told(s.now));
+            self.count(&rt, told.to_string().len() as u64 / 8);
+            return Ok(told);
+        }
+        let now = rt.host().read(&path);
+        let found = match &then {
+            Some(s) => rt.host_at(s, s.now).read(&path),
+            None => now,
+        };
+        Ok(found.map_or(Value::Null, Value::from))
+    }
+
+    fn events(&self, rt: &mut Runtime<D>, about: &Map) -> Result<Value, String> {
+        only("events", about, &["kind", "text", "ago", "since", "before", "most"])?;
+        let kinds: Vec<&str> = match about.get("kind") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(all)) => all.iter().map(|k| k.as_str().unwrap_or("")).collect(),
+            Some(k) => Vec::from([k.as_str().unwrap_or("")]),
+        };
+        if let Some(k) = kinds.iter().find(|k| !KINDS.contains(k)) {
+            // WHY: the list is longer than an error can be.
+            self.note(format!("The kinds of events are {}", KINDS.join(", ")));
+            return Err(format!("there's no kind of event called {:?}. The kinds are listed below", cut(k, 60)));
+        }
+        let since = match number(about, "ago")? {
+            Some(secs) => Some(self.now.saturating_sub(secs.saturating_mul(1000))),
+            None => number(about, "since")?,
+        };
+        let text = about.get("text").and_then(Value::as_str).unwrap_or("").to_lowercase();
+        let most = number(about, "most")?.map_or(EVENTS_AT_ONCE, |n| (n as usize).clamp(1, EVENTS_AT_ONCE));
+        let mut reads = Reads::of(self.steps_left.get());
+        let (size, screen) = (Cell::new(0), |n: u64, ev: &Event| {
+            if since.is_some_and(|at| ev.at < at) || matches!(ev.body, Body::AppRan { input: Input::Tick, .. }) {
+                return None;
+            }
+            let kind = kind(&ev.body);
+            (kinds.is_empty() || kinds.contains(&kind)).then(|| tell(n, kind, ev))
+        });
+        let wanted = |n: u64, ev: &Event| {
+            let row = screen(n, ev)?;
+            size.set(size.get() + row.to_string().len());
+            Some(row)
+        };
+        let enough = |found: usize| found >= most || size.get() > BYTES_AT_ONCE;
+        let before = number(about, "before")?.unwrap_or(u64::MAX);
+        let (mut found, more) = rt.events(&text, before, since.unwrap_or(0), &mut reads, &wanted, &enough);
+        self.count(rt, STEPS_PER_QUESTION + reads.steps + STEPS_PER_EVENT * found.len() as u64 + size.get() as u64 / 8);
+        let more = if found.len() > most { found.truncate(most); found.last().and_then(|e| e["event"].as_u64()) } else { more };
+        // WHY: whoever said how many they want knows that there may be others.
+        if let Some(n) = more.filter(|_| found.len() < most || most == EVENTS_AT_ONCE) {
+            self.note(format!("events() stopped early, after {} events: there may be more before event {n}. For those, use events({{before: {n}, …}}) in another script, or a smaller stretch of time.", found.len()));
+        }
+        Ok(found.into())
+    }
+}
+
+impl<D: BlockDevice> Host for Asking<'_, D> {
+    fn spaces(&self) -> &Spaces {
+        &self.spaces
+    }
+    fn now(&self) -> u64 {
+        self.now
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        match Question::from_name(path) {
+            None => self.rt.borrow().host().read(path),
+            Some(question) => Some(Answer(question.and_then(|q| self.answer(q))).said()),
+        }
+    }
+    fn files(&self) -> Vec<String> {
+        self.rt.borrow().host().files()
+    }
+    fn spent(&self, steps: u64) {
+        self.rt.borrow().host().spent(steps);
+    }
+}
+
+fn only(what: &str, about: &Map, known: &[&str]) -> Result<(), String> {
+    match about.keys().find(|k| !known.contains(&k.as_str())) {
+        Some(k) => Err(format!("{what}() doesn't know {:?}. It takes {}", cut(k, 60), known.join(", "))),
+        None => Ok(()),
+    }
+}
+fn number(about: &Map, name: &str) -> Result<Option<u64>, String> {
+    match about.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_f64() {
+            Some(n) if n >= 0.0 => Ok(Some(n as u64)),
+            _ => Err(format!("{name} has to be a number: {}", if name == "ago" { "of seconds" } else if name == "event" || name == "before" { "that of an event" } else { "of milliseconds since 1970, as Date.UTC gives it" })),
+        },
+    }
+}
+
+fn tell(n: u64, kind: &str, ev: &Event) -> Value {
+    let (by, app) = match &ev.by {
+        Actor::User => ("person", None),
+        Actor::Press { view } => ("person", Some(view)),
+        Actor::Agent { .. } => ("agent", None),
+        Actor::View { name } => ("app", Some(name)),
+        Actor::System => ("system", None),
+    };
+    let line = summary(ev, None);
+    let what = line.split_once(' ').map_or("", |(_, what)| what.trim());
+    let mut row = json!({"event": n, "at": ev.at, "kind": kind, "by": by, "what": what});
+    if let Some(app) = app {
+        row["app"] = app.as_str().into();
+    }
+    let mut all = fos_json::to_value(&ev.body);
+    if let Some(all) = all.as_object_mut() {
+        for (key, v) in all.iter_mut() {
+            if row.get(key).is_none() {
+                let mut v = v.take();
+                shorten(&mut v);
+                row[key.as_str()] = v;
+            }
+        }
+    }
+    row
+}
+
+fn shorten(v: &mut Value) {
+    match v {
+        Value::String(s) if s.len() > LONGEST_TEXT => *v = cut(s, LONGEST_TEXT).into(),
+        Value::Array(all) => all.iter_mut().for_each(shorten),
+        Value::Object(all) => all.iter_mut().for_each(|(_, v)| shorten(v)),
+        _ => {}
+    }
+}
+
+macro_rules! kinds {
+    ($($name:literal: $($body:pat_param)|+,)*) => {
+        fn kind(body: &Body) -> &'static str {
+            match body { $($($body)|+ => $name,)* }
+        }
+        const KINDS: &[&str] = &[$($name),*];
+    };
+}
+kinds! {
+    "started": Body::Booted,
+    "asked": Body::TurnStarted { .. },
+    "said": Body::AgentSaid { .. },
+    "result": Body::TurnFeedback { .. },
+    "planned": Body::TurnPlanned { .. },
+    "done": Body::TurnEnded { .. },
+    // WHY: to whoever asks, both changed the file.
+    "file_written": Body::FileWritten { .. } | Body::FileEdited { .. },
+    "file_deleted": Body::FileDeleted { .. },
+    "timer_set": Body::TimerSet { .. },
+    "timer_cancelled": Body::TimerCancelled { .. },
+    "timer_fired": Body::TimerFired { .. },
+    "view_saved": Body::ViewSaved { .. },
+    "view_opened": Body::ViewOpened { .. },
+    "view_closed": Body::ViewClosed,
+    "view_deleted": Body::ViewDeleted { .. },
+    "view_renamed": Body::ViewRenamed { .. },
+    "app_used": Body::AppRan { .. },
+    "app_changed": Body::AppChanged { .. } | Body::ViewDataChanged { .. },
+    "app_failed": Body::AppFailed { .. },
+    "app_restarted": Body::AppRestarted { .. },
+    "app_offered": Body::AppOffered { .. },
+    "layout_changed": Body::LaidOut { .. },
+    "screen_opened": Body::ScreenOpened,
+    "screen_closed": Body::ScreenClosed,
+    "map_moved": Body::MapMoved { .. },
+    "theme_changed": Body::ThemeChanged { .. },
+    "budget_changed": Body::BudgetChanged { .. },
+    "spent": Body::Spent { .. },
+    "tour_changed": Body::Tour { .. },
+    "network_changed": Body::NetworkChanged { .. },
+    "disk_changed": Body::DiskChanged { .. },
+    "versions_changed": Body::VersionsChanged { .. },
+    "rejected": Body::CommandRejected { .. },
+    "effect_asked": Body::EffectRequested { .. } | Body::EffectShared { .. },
+    "effect_started": Body::EffectStarted { .. } | Body::EffectRetry { .. },
+    "effect_done": Body::EffectFinished { .. } | Body::EffectResolved { .. } | Body::EffectLeft { .. },
+    "noticed": Body::Noticed { .. },
+    "rewound": Body::Rewound { .. },
+    "undo_lost": Body::UndoLost { .. },
+    "permission_asked": Body::PermissionAsked { .. },
+    "permission_given": Body::PermissionGiven { .. },
+    "permission_ended": Body::PermissionEnded { .. },
+    "passkey_added": Body::PasskeyAdded { .. },
+    "passkey_removed": Body::PasskeyRemoved { .. },
+    "erase_started": Body::EraseStarted { .. },
+    "erased": Body::Erased { .. },
+    "file_given": Body::FileGiven { .. },
+}

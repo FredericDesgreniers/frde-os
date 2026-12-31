@@ -840,7 +840,7 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
 fn what_is_said_of_a_long_answer_leaves_with_the_file() {
     let erase = |d: &mut Desk| assert!(matches!(d.rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap(), Outcome::Done(_)));
     for late in [false, true] {
-        for way in ["read", "find", "folder", "edit", "script", "past"] {
+        for way in ["read", "find", "folder", "edit", "script", "past", "past in a script"] {
             let (mut d, path) = answered();
             let command = match way {
                 "read" => json!({"do": "file.read", "path": path, "from": 5}),
@@ -856,7 +856,10 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
                     assert!(d.rt.state().turns.is_empty());
                     d.rt.submit(1000, Actor::User, Command::Prompt { text: "what was there?".into() }).unwrap();
                     d.call = d.rt.pump(1000).unwrap().pop().unwrap();
-                    json!({"do": "history.read", "event": event, "file": path})
+                    match way {
+                        "past" => json!({"do": "history.read", "event": event, "file": path}),
+                        _ => json!({"do": "run", "code": format!("print(read('{path}', {{event: {event}}}))")}),
+                    }
                 }
             };
             if late {
@@ -906,6 +909,25 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
     d.step(json!([{"do": "plan", "text": "look back"}]));
     let was = d.give(json!({"do": "history.read", "event": event, "file": path}));
     assert!(was.contains("twice xyzzy"), "{was:.300}");
+}
+
+#[test]
+fn what_is_said_with_the_name_of_an_answer_that_came_later_leaves_with_the_file() {
+    let (mut d, path) = answered();
+    let user = |d: &mut Desk, c| assert!(matches!(d.rt.submit(1000, Actor::User, c).unwrap(), Outcome::Done(_)));
+    d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"done": true}).to_string())).unwrap();
+    for n in 0..40 {
+        user(&mut d, Command::FileWrite { path: format!("0{n:02}"), content: "new".into() });
+    }
+    user(&mut d, Command::Prompt { text: "again".into() });
+    d.call = d.rt.pump(1000).unwrap().pop().unwrap();
+    let (start, end) = path.split_at(6);
+    let said = d.give(json!({"do": "run", "code": format!("print('xyzzy', read('{start}' + '{end}', {{event: 1}}))")}));
+    assert!(said.contains("xyzzy null"), "{said}");
+    user(&mut d, Command::FileDelete { path });
+    user(&mut d, Command::FileErase { path: "diary".into() });
+    let turns = fos_json::to_string(&d.rt.state().turns);
+    assert!(!turns.contains("xyzzy null"), "{turns}");
 }
 
 /// Also if nothing else says so: the request hasn't seen the file, or the answer is gone.
