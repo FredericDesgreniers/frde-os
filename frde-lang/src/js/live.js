@@ -176,13 +176,14 @@ function run(n, r) {
   r.run_ = ++n.runs_;
   n.last_read_ = null;
   r.state_ = FRESH;
-  let v, x = null;
+  let v, x = null, is_same = false;
   const was_holder = holder, me = ++holders;
   holder = me;
   try {
     const guesses = n.guesses_ && see(n.guesses_);
     v = n.f_(r.v, r);
     guesses?.forEach((g) => (v = g(v)));
+    is_same = r.x_ === null && (n.same_ ? n.same_(r.v, v) : v === r.v);
   } catch (e) {
     let_go(me);
     x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
@@ -193,7 +194,7 @@ function run(n, r) {
   owner_now = was_now;
   r.has_ran_ = true;
   if (r === n && !n.worlds_) forget_old_reads(n);
-  if (x === null && r.x_ === null && (n.same_ ? n.same_(r.v, v) : v === r.v)) {
+  if (is_same) {
     if (!n.kind_) return;
     if (n.kind_ === ASKS) v = r.v;
   }
@@ -816,7 +817,7 @@ function around(key, v, make) {
 function from_around(key) {
   let h = owner?.around_.has_;
   while (h && h.key_ !== key) h = h.next_;
-  return h ? new P(h, "v") : null;
+  return h ? new P(h, "v") : nowhere;
 }
 
 function rows(at, items, key, make, same) {

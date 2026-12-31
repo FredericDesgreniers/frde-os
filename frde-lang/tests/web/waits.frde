@@ -1,6 +1,6 @@
 //! What waits, fails, guesses, or is somewhere else on the page. `waits.mjs` uses it.
 use std::{cell::{Cell, RefCell}, sync::{Mutex, RwLock}};
-use web::{action, after, ask, context, effect, hear, memo, on_gone, signal, start, Context, Elsewhere, Failed, Html, Live, Loading, Promise, Set, Together};
+use web::{action, after, ask, children, context, effect, hear, memo, on_gone, signal, start, Children, Context, Elsewhere, Failed, Html, Live, Loading, Promise, Set, Together};
 
 #[derive(Clone, PartialEq)]
 struct Entry { #[key] id: u32, name: String }
@@ -51,6 +51,28 @@ struct Job(&'static Cell<u32>);
 impl Job { async fn run(self) -> u32 { after(5).await; self.0.get() } }
 impl Drop for Job { fn drop(&mut self) { self.0.set(9); } }
 fn Runs() -> Html { let n = ask(|| (), async |_| Ok::<_, String>(Job(Box::leak(Box::new(Cell::new(1)))).run().await)); <Loading instead=""><i id="runs">{n}</i></Loading> }
+// What is chosen by its value and not by an `if` belongs to who chooses it all the same.
+fn Opens(open: Live<bool>, children: Children) -> Html { <span>{open.get().then_some(children)}</span> }
+fn Tabs(which: Live<u32>, first: Children, second: Children) -> Html { <span>{match which.get() { 0 => first, _ => second }}</span> }
+fn Inside(name: &'static str, gone: Set<String>) -> Html {
+    on_gone(move || gone.update(|g| g.push_str(name)));
+    let tone = context::<Tone>().map_or("none", |t| t.0);
+    let n = ask(|| (), async |_| { after(10).await; if name == "c" { Err("no".to_string()) } else { Ok(4) } });
+    <u>{name} " " {tone} " " {n}</u>
+}
+fn Chosen() -> Html {
+    let ((is_open, set_open), (which, set_which), (gone, set_gone)) = (signal(true), signal(0), signal(String::new()));
+    <div>
+        <button id="opens" on:click={|| { set_open.update(|o| *o = !*o); set_which.update(|n| *n = 1 - *n); }}>"other"</button>
+        <Context value={Tone("light")}><Failed instead={|w| <i>"failed: " {w.text.clone()}</i>}><Loading instead="...">
+            <p id="opened"><Opens open={is_open}><b>"[" <Inside name="a" gone={set_gone} /> "]"</b></Opens></p>
+        </Loading></Failed></Context>
+        <p id="tab"><Failed instead={|w| <i>"failed: " {w.text.clone()}</i>}><Loading instead="...">
+            <Tabs which={which} first={children(|| <Inside name="b" gone={set_gone} />)} second={children(|| <Inside name="c" gone={set_gone} />)} />
+        </Loading></Failed></p>
+        <p id="gone">{gone}</p>
+    </div>
+}
 fn Toned() -> Html { <i id="tone">{context::<Tone>().map_or("none", |t| t.0)}</i> }
 fn Slow(name: &'static str, ms: u32) -> Html {
     let answer = ask(|| (), async |_| { after(ms).await; Ok::<_, String>(name) });
@@ -125,7 +147,7 @@ fn App() -> Html {
             <Loading instead="2.."><Slow name="second" ms={10} /></Loading>
         </Together></div>
         <Context value={Tone("dark")}><Toned /></Context>
-        <Ticks /> <Looks /> <Holds /> <Runs />
+        <Ticks /> <Looks /> <Holds /> <Runs /> <Chosen />
         {if is_open.get() { <Dialog set_closed={set_closed} /> }}
         <p id="closed">{closed}</p>
     </main>

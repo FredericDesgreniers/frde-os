@@ -143,8 +143,8 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - **A panic ends one answer, and the server goes on.** Everything runs in turns there, so nobody could let go of a lock while someone else waits for it. So a lock can't
   be held over an `.await`, which is said while compiling, and waiting for one that is taken is a panic too.
 - **Whatever ends in the middle lets go of what it took**, on a server and in a browser: a calculation that has to wait, and all that panics. Its locks are free again, and what it
-  borrowed from a `RefCell` is given back, also if it had put the guard away somewhere, but no other `drop` of it runs. What it began goes on with its own: something `async`, and
-  each part of the page.
+  borrowed from a `RefCell` is given back, also if it had put the guard away somewhere or given it to something that it began, but no other `drop` of it runs. What it began goes on with what that took
+  itself: something `async`, and each part of the page.
 
 ## What the language takes over
 

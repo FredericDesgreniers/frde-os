@@ -277,7 +277,7 @@ macro_rules! texts { ($($t:ident)*) => { $(
     impl Show for $t {
         const IS_TEXT: bool = true;
         fn text(&self) -> Js { self.to_js() }
-        fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } }
+        fn put(&self, at: Node, _: Js) -> Node { unsafe { put_text(at, self.to_js()) } }
     }
 )* } }
 texts!(str String char Told);
@@ -299,47 +299,52 @@ pub struct Html(pub Node);
 pub struct Children(Js);
 pub fn children(f: impl Fn() -> Html + 'static) -> Children { Children(calls(f)) }
 pub trait Show {
-    const IS_LIVE: bool = false;
+    const IS_MADE_FIRST: bool = false;
     const IS_TEXT: bool = false;
     fn text(&self) -> Js { js::nothing() }
-    fn put(&self, at: Node) -> Node;
-    fn stay_at(&self, at: Node) { self.put(at); }
-    fn look(&self) {}
+    // WHY: `put` runs once all is known, when nothing that it made would belong to anything. So whatever runs code of the page does it here.
+    fn make(&self) -> Js { js::nothing() }
+    fn put(&self, at: Node, made: Js) -> Node;
+    fn stay_at(&self, at: Node) { self.put(at, self.make()); }
     fn html(self) -> Html where Self: Sized {
         let at = nothing();
         put(at, &self);
         Html(at)
     }
 }
-impl Show for Html { fn html(self) -> Html { self } fn put(&self, at: Node) -> Node { unsafe { replace(at, self.0) } } }
-impl Show for Children { fn put(&self, at: Node) -> Node { js::call::<Html>(self.0).put(at) } }
-impl Show for () { fn put(&self, at: Node) -> Node { unsafe { put_nothing(at) } } }
+impl Show for Html { fn html(self) -> Html { self } fn put(&self, at: Node, _: Js) -> Node { unsafe { replace(at, self.0) } } }
+impl Show for Children {
+    const IS_MADE_FIRST: bool = true;
+    fn make(&self) -> Js { let me = *self; quietly(|| js::call::<Html>(me.0)).0.0 }
+    fn put(&self, at: Node, made: Js) -> Node { unsafe { replace(at, Node(made)) } }
+}
+impl Show for () { fn put(&self, at: Node, _: Js) -> Node { unsafe { put_nothing(at) } } }
 impl<T: Show + ?Sized> Show for &T {
-    const IS_LIVE: bool = T::IS_LIVE;
+    const IS_MADE_FIRST: bool = T::IS_MADE_FIRST;
     const IS_TEXT: bool = T::IS_TEXT;
     fn text(&self) -> Js { (**self).text() }
-    fn put(&self, at: Node) -> Node { (**self).put(at) }
+    fn make(&self) -> Js { (**self).make() }
+    fn put(&self, at: Node, made: Js) -> Node { (**self).put(at, made) }
     fn stay_at(&self, at: Node) { (**self).stay_at(at) }
-    fn look(&self) { (**self).look() }
 }
 impl<T: Show> Show for Option<T> {
-    const IS_LIVE: bool = T::IS_LIVE;
-    fn put(&self, at: Node) -> Node { match self { Some(v) => v.put(at), None => ().put(at) } }
+    const IS_MADE_FIRST: bool = T::IS_MADE_FIRST;
+    fn make(&self) -> Js { self.as_ref().map_or(js::nothing(), |v| v.make()) }
+    fn put(&self, at: Node, made: Js) -> Node { match self { Some(v) => v.put(at, made), None => ().put(at, made) } }
     fn stay_at(&self, at: Node) { if let Some(v) = self { v.stay_at(at) } else { ().stay_at(at) } }
-    fn look(&self) { if let Some(v) = self { v.look() } }
 }
 impl<T: Show + 'static> Show for Live<T> {
-    const IS_LIVE: bool = true;
+    const IS_MADE_FIRST: bool = true;
     const IS_TEXT: bool = T::IS_TEXT;
     fn text(&self) -> Js { self.with(|v| v.text()) }
-    fn put(&self, at: Node) -> Node { self.with(|v| v.put(at)) }
+    fn make(&self) -> Js { self.with(|v| v.make()) }
+    fn put(&self, at: Node, made: Js) -> Node { self.with(|v| v.put(at, made)) }
     fn stay_at(&self, at: Node) {
         let me = *self;
         if T::IS_TEXT { return unsafe { show_text(at, calls(move || me.text())) } }
         let at = Cell::new(at);
-        shows(move || me.look(), move |_: &()| at.set(me.put(at.get())));
+        shows(move || me.make(), move |made: &Js| at.set(me.put(at.get(), *made)));
     }
-    fn look(&self) { self.with(|v| v.look()) }
 }
 
 #[derive(Clone, Copy)]
@@ -365,7 +370,8 @@ pub fn put<T: Show + ?Sized>(at: Node, v: &T) { v.stay_at(at) }
 pub fn put_live<T: Show + 'static>(at: Node, f: impl Fn() -> T + Calculates + 'static) {
     if T::IS_TEXT { return unsafe { show_text(at, calls(move || f().text())) } }
     let at = Cell::new(at);
-    shows(move || { let v = f(); if T::IS_LIVE { v.look(); } v }, move |v: &T| at.set(v.put(at.get())));
+    if T::IS_MADE_FIRST { return shows(move || { let v = f(); let made = v.make(); (v, made) }, move |v: &(T, Js)| at.set(v.0.put(at.get(), v.1))) }
+    shows(f, move |v: &T| at.set(v.put(at.get(), js::nothing())));
 }
 pub fn made<T: Show>(v: T) -> Html { v.html() }
 pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: impl Fn(usize) -> Html + 'static) { js::one_of(at, calls(which), gives(make)) }
