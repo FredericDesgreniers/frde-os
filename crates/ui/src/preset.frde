@@ -294,7 +294,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
-            Node::Canvas { width, height, stretch: true, .. } if self.in_sight.height_above_the_pill > 0 => {
+            Node::Canvas { width, height, stretch: true, .. } if self.in_sight.height_above_the_pill > 0 && *height <= *width * 2 => {
                 let highest = (self.in_sight.height_above_the_pill as i64 * 3 / 4).max(LEAST_HEIGHT_OF_A_DRAWING_THAT_STRETCHES);
                 let widest = (highest * *width as i64 / *height as i64).clamp(1, i32::MAX as i64) as i32;
                 Item::new(Kind::Canvas(n), Place { width: Some(Size::Share(1)), max_width: Some(Size::Px(widest)), x: Some(Pos::Center), ..Place::default() })

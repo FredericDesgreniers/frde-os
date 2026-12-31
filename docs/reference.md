@@ -215,7 +215,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 xtask/night.sh on          # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 111 requests, three times each (--about-itself only asks how the system is and was, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -603,6 +603,8 @@ will be familiar.
 - **`height="fill"` on a page is what is left of the screen**, above the pill, worked out on each screen by itself. If all else on the page
   takes more than there is, a map keeps 240 pixels, a box with a `scroll` 160 and anything else what is in it, and the page scrolls. Columns and cards pass it on by themselves,
   while a row or a grid needs it too. A canvas that has `stretch` is at most three quarters as high as what shows.
+- **A board makes room for what is around it.** If a page is too high for the screen, its highest canvas or grid of squares gets smaller until all of it shows, but not below a third of the
+  screen: then the page scrolls. Something more than twice as high as wide keeps its size, and so does a `wide` canvas.
 - **A word that has no room is cut**, and ends in an ellipsis.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
 - An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the

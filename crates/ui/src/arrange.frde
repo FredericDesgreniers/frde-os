@@ -78,6 +78,9 @@ const TOO_NARROW_TO_GO_ON_BELOW: i32 = 120;
 const ROOM_FOR_A_SCROLL_BAR: i32 = 10;
 const LEAST_HEIGHT_OF_A_MAP: i32 = 240;
 const LEAST_HEIGHT_OF_WHAT_SCROLLS: i32 = 160;
+const LEAST_HEIGHT_OF_A_BOARD: i32 = 160;
+const ROUNDED_OFF_IN_THE_ROWS_OF_A_BOARD: i32 = 8;
+const FEWEST_SQUARES_OF_A_BOARD: usize = 9;
 
 fn divide(room: i32, needs: &[Need]) -> Vec<i32> {
     let room = room.max(0) as i64;
@@ -174,7 +177,46 @@ impl Part<'_> {
         }
     }
 
-    fn least_height(&self) -> i32 {
+    pub fn board_that_fits_if_it_is_narrower(&self, seen: i32) -> Option<(Vec<usize>, i32)> {
+        let too_much = self.least_height() - seen;
+        if seen <= 0 || too_much <= 0 {
+            return None;
+        }
+        let (path, (w, h)) = self.highest_board()?;
+        let height = h - too_much - ROUNDED_OFF_IN_THE_ROWS_OF_A_BOARD;
+        let can_still_be_used = height >= (seen / 3).max(LEAST_HEIGHT_OF_A_BOARD);
+        can_still_be_used.then(|| (path, (w as i64 * height as i64 / h as i64) as i32))
+    }
+
+    fn highest_board(&self) -> Option<(Vec<usize>, (i32, i32))> {
+        if self.is_a_board() {
+            let without_the_room_that_it_leaves_free = match &self.item.kind {
+                Kind::Canvas(Node::Canvas { width, height, .. }) => (self.h as i64 * *width as i64 / *height as i64) as i32,
+                _ => self.kids.iter().map(|k| k.x + k.w).max().unwrap_or(self.w),
+            };
+            return Some((vec![], (without_the_room_that_it_leaves_free, self.h)));
+        }
+        if self.content_size.is_some() {
+            return None;
+        }
+        let of_each = self.kids.iter().enumerate().filter_map(|(i, k)| k.highest_board().map(|(mut path, size)| {
+            path.insert(0, i);
+            (path, size)
+        }));
+        of_each.max_by_key(|(_, (_, h))| *h)
+    }
+
+    fn is_a_board(&self) -> bool {
+        let has_a_shape = |k: &Part| matches!(&k.item.kind, Kind::Frame(f, _) if f.width_to_height.is_some());
+        let is_no_strip_to_scroll_along = self.h <= self.w * 2;
+        is_no_strip_to_scroll_along && match &self.item.kind {
+            Kind::Canvas(n) => matches!(n, Node::Canvas { wide: false, .. }),
+            Kind::Frame(f, _) if f.is_grid() => !matches!(f.columns, Some(Tracks::AsManyAsFit { .. })) && self.kids.len() >= FEWEST_SQUARES_OF_A_BOARD && self.kids.iter().all(has_a_shape),
+            _ => false,
+        }
+    }
+
+    pub fn least_height(&self) -> i32 {
         let less = |k: &Part| if k.share_of_what_is_left().is_some() { k.h - k.least_height() } else { 0 };
         match (&self.item.kind, &self.how) {
             (Kind::Map(_), _) => self.h.min(LEAST_HEIGHT_OF_A_MAP),
@@ -220,6 +262,28 @@ impl<'a> Item<'a> {
         }
         self.place.height = Some(Size::Px(h));
         self
+    }
+    pub fn make_narrower(&mut self, path: &[usize], width: i32) {
+        let Some((first, rest)) = path.split_first() else {
+            self.place.max_width = Some(Size::Px(width));
+            if let Kind::Frame(f, _) = &mut self.kind {
+                let in_proportion = |s: &Size| if let Size::Px(n) = s { Size::Share((*n).max(1)) } else { *s };
+                match &mut f.to_mut().columns {
+                    Some(Tracks::Each(all)) => all.iter_mut().for_each(|s| *s = in_proportion(s)),
+                    Some(Tracks::Same(_, size)) => *size = in_proportion(size),
+                    _ => {}
+                }
+            }
+            return;
+        };
+        let Kind::Frame(f, kids) = &mut self.kind else { return };
+        let is_beside_others = !f.is_grid() && matches!(f.flow, Flow::Row | Flow::Wrap);
+        let Some(k) = kids.get_mut(*first) else { return };
+        let would_take_all_the_width = k.place.width.is_none() && (k.takes_all_width_by_itself() || matches!(k.kind, Kind::Frame(..)));
+        if rest.is_empty() && !is_beside_others && would_take_all_the_width {
+            (k.place.width, k.place.x) = (Some(Size::Share(1)), k.place.x.or(Some(Pos::Center)));
+        }
+        k.make_narrower(rest, width);
     }
     pub fn is_empty_box(&self) -> bool {
         matches!(&self.kind, Kind::Frame(_, kids) if kids.is_empty())
@@ -1724,6 +1788,30 @@ mod tests {
     fn a_drawing_that_stretches_is_never_higher_than_the_screen() {
         let page = json!({"type": "column", "children": [{"type": "canvas", "width": 100, "height": 100, "stretch": true, "background": "red", "shapes": []}]});
         assert_eq!([400, 2000].map(|h| on_a_screen(page.clone(), 800, h).height), [300, 800]);
+    }
+
+    #[test]
+    fn a_board_makes_room_for_what_is_around_it() {
+        let drawing = |more: Value| {
+            let mut c = json!({"type": "canvas", "width": 400, "height": 400, "shapes": []});
+            more.as_object().unwrap().iter().for_each(|(k, v)| c[k.as_str()] = v.clone());
+            c
+        };
+        let square = json!({"type": "box", "ratio": [1, 1], "fill": "red"});
+        let of_squares = json!({"type": "grid", "columns": 8, "gap": 0, "children": vec![square; 64]});
+        let around = |board: Value| json!({"type": "column", "children": [{"type": "box", "height": 90}, {"type": "row", "children": [board, {"type": "box", "width": 90, "height": 20}]}, {"type": "box", "height": 90}]});
+        let below = |board: Value| json!({"type": "column", "children": [{"type": "box", "height": 90}, board, {"type": "box", "height": 90}]});
+        let mut of_a_fixed_size = of_squares.clone();
+        of_a_fixed_size["columns"] = json!({"count": 8, "size": 50});
+        for board in [drawing(json!({})), drawing(json!({"stretch": true})), of_squares, of_a_fixed_size] {
+            for page in [below(board.clone()), around(board)] {
+                let on = |h: i32| on_a_screen(page.clone(), 600, h).height;
+                assert!((450..=500).contains(&on(500)), "{} for {}", on(500), &fos_json::to_string(&page)[..200]);
+                assert!(on(300) > 300, "too little would be left of it, so the page scrolls");
+            }
+        }
+        let long = drawing(json!({"height": 2000}));
+        assert!(on_a_screen(below(long), 600, 1000).height > 2000, "what is made to scroll along keeps its size");
     }
 
     #[test]
