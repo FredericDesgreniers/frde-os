@@ -46,7 +46,6 @@ impl M {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need {
-    /// Four bytes.
     Near(Gid, i32, CountedFrom),
     /// Four bytes: the number of a check of this function.
     Site(u32),

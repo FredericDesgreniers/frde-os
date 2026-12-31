@@ -29,12 +29,31 @@ fn door(g: Gid) -> Func {
 fn hex(all: &[Vec<u8>]) -> String {
     all.iter().flatten().map(|b| format!("{b:02x}")).collect()
 }
+fn a_sum_that_was_dropped_folds_nothing(processor: Processor) {
+    let mut f = Func::new();
+    f.rets = (T::I64, T::I32);
+    let params: Vec<V> = [T::I64, T::I32, T::I64].into_iter().enumerate().map(|(n, t)| f.add(Op::Param(n as u32), t)).collect();
+    let (three, mask) = (f.int(T::I32, 3), f.int(T::I32, 1024));
+    let one = f.add(Op::Bin(Bin::Xor, params[1], mask), T::I32);
+    let shifted = f.add(Op::Bin(Bin::Shl, one, three), T::I32);
+    let _dropped = f.add(Op::Bin(Bin::Add, one, shifted), T::I32);
+    let store = f.add(Op::Store(params[2], 4, shifted), T::No);
+    let end = End::Return(vec![params[0], one]);
+    f.blocks.push(Block { params, all: vec![one, shifted, store], end, cold: false });
+    let (args, areas) = ([7, 5, start_of_area(0), 0], start_of_areas(1));
+    let mut e = Eval { code: &|_| unreachable!(), areas: areas.clone(), steps_left: 100 };
+    let want = (e.run(&f, &args[..3]), e.areas);
+    processor.forget_all();
+    let is = processor.run(processor.place(&[f])[0], args, &areas);
+    assert!(did_the_same(&want, &is, T::I32), "{want:?} became {is:?}");
+}
 fn run() {
     let mut args = std::env::args().skip(1);
     let file = args.next().expect("the name of what is made");
     let mut args = args.map(|a| a.parse::<u64>().unwrap());
     let (n, first) = (args.next().unwrap_or(500), args.next().unwrap_or(1));
     let processor = Processor::new();
+    a_sum_that_was_dropped_folds_nothing(processor);
     let (mut all, mut says): (Vec<Func>, String) = (vec![], String::new());
     for seed in first..first + n {
         let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
