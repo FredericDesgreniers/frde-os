@@ -9,15 +9,17 @@ one() {
   timeout -s KILL 200 node $o.mjs < $1 > $o.said 2> $o.nodeerr; echo "exit $?" >> $o.said
   cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
 }
+# The components of the system, where a page is made of them.
+made_of() { grep -q "^use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; }
 # A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
-  ${FRDE:-./target/frde} build --all --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; exit 1; }
+  ${FRDE:-./target/frde} build --all --js $(made_of $1) $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; exit 1; }
 }
 # The same, begun on a server.
 served() {
   n=$(basename $1 .frde); o=target/js/served; rm -f $o/$n.js $o/$n.server.js
-  ${FRDE:-./target/frde} build --all --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; exit 1; }
+  ${FRDE:-./target/frde} build --all --server $(made_of $1) $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; exit 1; }
 }
 # What must not compile.
 wrong() {
@@ -38,21 +40,29 @@ live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 tar
 pages() { mkdir -p target/js/pages; node tests/web/pages.mjs ${FRDE:-./target/frde} target/js/pages/$1 8 $1; }
 # A page in a program that serves it, and what goes between the two.
 program() { mkdir -p target/js/program; o=target/js/program/$1; ${FRDE:-./target/frde} build --all --serve tests/web/$1.frde -o $o && node tests/web/$1.mjs $o; }
+# A page looks as its libraries say first, and what they name comes along.
+styled() {
+  o=target/js/styled; mkdir -p $o/of/pictures; rm -f $o/page.*
+  echo 'pub fn Of() -> web::Html { <b>"of"</b> }' > $o/of/lib.frde; echo 'b { background: url("./pictures/a.svg"); }' > $o/of/lib.css; printf '<svg>ab</svg>' > $o/of/pictures/a.svg
+  echo 'fn main() { web::start(|| <of::Of />) }' > $o/page.frde; echo 'b { color: red; }' > $o/page.css; cp $o/page.css $o/own.css
+  ${FRDE:-./target/frde} build --js of=$o/of/lib.frde $o/page.frde -o $o/made.js && [ "$(cat $o/made.css)" = "$(printf 'b { background: url("data:image/svg+xml;base64,PHN2Zz5hYjwvc3ZnPg=="); }\nb { color: red; }')" ] || { echo "a style of a library is lost"; exit 1; }
+  rm $o/of/pictures/a.svg; ${FRDE:-./target/frde} build --js of=$o/of/lib.frde $o/page.frde -o $o/made.js 2>&1 | grep -q "can't be read" || { echo "a missing picture isn't said"; exit 1; }
+}
 crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossing 4 $1; }
 names() { node tests/web/names.mjs && node tests/web/sums.mjs; }
-case $1 in one|page|served|wrong|library|programs|program|crossing|live|names|pages) "$1" $2; exit;; esac
+case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
 mkdir -p target/js/served; rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
 all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
-  echo program program; echo live ${SEED:-1}; echo names -
+  echo program program; echo live ${SEED:-1}; echo names -; echo styled -
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done
-  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
-  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde; do echo page $f; done
+  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
+  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
   for t in Fine 'Any<Fine>' Even Deep Admin Who 'Any<Proof>'; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'

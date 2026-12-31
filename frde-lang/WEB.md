@@ -61,7 +61,7 @@ there. A dropped row is gone at once, and comes back if the server refuses. The 
 
 ## The parts
 
-Each only knows the ones above it.
+Each only knows the ones above it. `time` tells `signs` what waits, and keeps what was pressed for it, without looking at either.
 
 | | owns | never | where |
 |---|---|---|---|
@@ -103,7 +103,7 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 - **What waits for the first time never holds anything up.** All else is shown at once, with a quiet sign where the value will be. Nobody has to write anything for that, and `Loading` is for showing something
   of your own instead. A server that begins the page waits for what has no `Loading` around it, so it's there from the start.
 - **What was pressed, and what is about to change, says so** if it takes longer than a moment, with `aria-busy`. That goes for a change that is held back and for an `action`.
-- The signs are only tags, `<is-coming>`, `<went-wrong>` and `[aria-busy=true]`, and any rule of a page's own style wins over how they look.
+- The signs are only tags, `<is-coming>`, `<went-wrong>` and `[aria-busy=true]`, and any rule of a page's own style wins over how they look, if it isn't in a `@layer`.
 - Asking the same question again is quiet. `is_changing()` is only true when the question is another one, or when an action says so.
 - `x.newest()` reads ahead of what is held back, as for a tab that has to look pressed at once.
 - An answer to a question that isn't asked any more is thrown away, and its request is stopped.
@@ -135,6 +135,28 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
 - What a signal had before is never dropped, because nobody knows who still looks at it. So a `drop` is no way to notice a change: that's what `on_gone` is for.
 - What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
+
+**What a component can do without need not be given.** Its type says so: an `Option`, a `bool` or `Children`, also as a `Live`. `<Card />` has no title then, and `<Button is_off />` can't be pressed. Where an `Option` is
+wanted, the plain value does: `title="Rows"`.
+
+**A page looks as its libraries say, and then as it says itself.** The `lib.css` next to a library's `lib.frde` goes in front of the page's own style, and fonts and pictures that it names with `url("./..")` are put into it.
+
+### The components of the system
+
+`crates/web-ui` has the components, colors, icons and letters of the system for a page in a browser, light and dark. Give it to the compiler in front of the page, as `fos_web_ui=crates/web-ui/src/lib.frde`:
+
+```rust
+use fos_web_ui::{icons, *};
+
+fn Queue(team: Live<String>) -> Html {
+    let entries = ask(|| team.get(), queue_of);
+    <Page title={team} beside={<Badge text="Running" tone={Tone::Good} icon={icons::CHECK} />}>
+        <Card title="Waiting"><List empty="Nothing waits.">{for e in entries { <Item title={e.branch} side={format!("{} of {}", e.done.get(), e.total.get())} /> }}</List></Card>
+    </Page>
+}
+```
+
+The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors and icons are, because a test in `crates/ui` compares them. `tests/web/look.frde` shows every component there is.
 
 ### `server`
 
@@ -195,6 +217,7 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 | `card.frde`, one value and one button | 5.9 kB |
 | `bench.frde`, a table with a thousand rows | 9.9 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
 | `crate.frde`, the shop, taken over from a server | 20.6 kB |
+| `look.frde`, with every component of the system | 22.7 kB, and 26.3 kB of style, most of it the letters |
 
 In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 

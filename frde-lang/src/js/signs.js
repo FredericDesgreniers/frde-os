@@ -1,13 +1,13 @@
-const how_signs_look = `
-:where(is-coming){display:inline-block;width:4em;height:.8em;border-radius:.3em;background:currentColor;animation:is-coming .2s .15s both,is-coming-still 1.2s .35s infinite alternate}
-:where(is-coming[part]){display:block;margin-block:.6em;width:100%;height:4.4em;background:linear-gradient(currentColor 0 0) 0 .2em/60% .8em no-repeat,linear-gradient(currentColor 0 0) 0 1.8em/90% .8em no-repeat,linear-gradient(currentColor 0 0) 0 3.4em/75% .8em no-repeat}
-:where(p,span,b,i,em,strong,small,button,a,label,h1,h2,h3,h4,h5,h6,td,th,dt)>:where(is-coming[part]){display:inline-block;width:4em;height:.8em;margin:0;background:currentColor}
+const how_signs_look = `@layer signs{
+is-coming{display:inline-block;width:4em;height:.8em;border-radius:.3em;background:currentColor;animation:is-coming .2s .15s both,is-coming-still 1.2s .35s infinite alternate}
+is-coming[part]{display:block;margin-block:.6em;width:100%;height:4.4em;background:linear-gradient(currentColor 0 0) 0 .2em/60% .8em no-repeat,linear-gradient(currentColor 0 0) 0 1.8em/90% .8em no-repeat,linear-gradient(currentColor 0 0) 0 3.4em/75% .8em no-repeat}
+:is(p,span,b,i,em,strong,small,button,a,label,h1,h2,h3,h4,h5,h6,td,th,dt)>is-coming[part]{display:inline-block;width:4em;height:.8em;margin:0;background:currentColor}
 is-coming[part]~is-coming[part]{display:none}
-:where([aria-busy=true]:not(input,textarea,select)){opacity:.55;transition:opacity .2s .15s;cursor:progress}
-:where([aria-busy=true] [aria-busy=true]){opacity:1}
+[aria-busy=true]:not(input,textarea,select){opacity:.55;transition:opacity .2s .15s;cursor:progress}
+[aria-busy=true] [aria-busy=true]{opacity:1}
 @keyframes is-coming{from{opacity:0}to{opacity:.16}}
 @keyframes is-coming-still{from{opacity:.16}to{opacity:.07}}
-@media(prefers-reduced-motion:reduce){:where(is-coming){animation:is-coming .01s .15s both}}`;
+@media(prefers-reduced-motion:reduce){is-coming{animation:is-coming .01s .15s both}}}`;
 function new_signs() {
   let is_begun = false;
   const busy = new Set(), running = new Set();
@@ -22,14 +22,23 @@ function new_signs() {
     e.append(...inside);
     return e;
   };
-  const put = (n, e) => n.act_(undefined, undefined, e);
+  const put = (n, e) => {
+    if (n.sign_ !== OF_ROWS) return void (n.at_ = replace(n.at_, e));
+    n.aside_?.remove();
+    n.aside_ = e;
+    n.at_.before(e);
+  };
   return {
+    go_(n) {
+      n.aside_?.remove();
+      n.aside_ = null;
+    },
     comes_(n) {
       if (n.is_gone_ || n.x_ !== is_waiting || n.is_coming_ || n.sign_ === OF_AN_ATTRIBUTE) return;
       n.is_coming_ = true;
       const e = made("is-coming", []);
       e.setAttribute("aria-hidden", "true");
-      if (n.sign_ === OF_A_PART) e.setAttribute("part", "");
+      if (n.sign_ >= OF_A_PART) e.setAttribute("part", "");
       put(n, e);
     },
     failed_(n, x) {
@@ -66,9 +75,8 @@ function new_signs() {
         c.from_?.forEach((e) => now.add(e));
         for (const n of c.held_by_) {
           if (!n.sign_) continue;
-          const at = put(n, HERE), e = at?.nodeType === undefined ? null : current(at);
-          const is_only_around = n.sign_ === OF_AN_ATTRIBUTE && e?.firstChild;
-          const all = e?.nodeType === 1 ? e : e?.parentNode;
+          const e = current(n.at_), all = e.nodeType === 1 ? e : e.parentNode;
+          const is_only_around = n.sign_ === OF_AN_ATTRIBUTE && e.firstChild;
           if (all?.nodeType === 1 && !is_only_around) now.add(all);
         }
       }

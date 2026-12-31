@@ -1848,12 +1848,13 @@ impl<'a> Check<'a> {
         }
         let mut args = vec![];
         for n in params {
+            let of = func(f).ast.params.iter().find(|p| matches!(p.pat.kind, ast::PatKind::Bind { name, .. } if name.sym == n)).unwrap();
             match given.iter().find(|g| g.0.sym == n) {
                 Some(g) => {
-                    let of = func(f).ast.params.iter().find(|p| matches!(p.pat.kind, ast::PatKind::Bind { name, .. } if name.sym == n)).unwrap();
-                    let around = if is_live(&of.ty) { "::web::live_from(|| $0)" } else if is_named(&of.ty, "Children") && n.str() != "children" { "::web::children(|| ::web::made($0))" } else { "" };
+                    let around = if held_live(&of.ty).is_some_and(|t| is_named(t, "Option")) { "::web::live_or_none_from(|| $0)" } else if is_live(&of.ty) { "::web::live_from(|| $0)" } else if is_named(&of.ty, "Children") && n.str() != "children" { "::web::children(|| ::web::made($0))" } else { "" };
                     args.push(if around.is_empty() { *g.1 } else { written(g.1.span, around, vec![crate::parse::ParsedNode::Expr(g.1)]) })
                 }
+                None if can_be_left_out(&of.ty) => args.push(written(at, "::web::LeftOut::left_out()", vec![])),
                 None => {
                     error(at, format!("`{name}` also needs `{n}`"));
                     return ex(self.nodes, EK::Error, Ty::error(), at);
@@ -2798,6 +2799,17 @@ fn is_closure(e: &Expr) -> bool {
         ExprKind::Closure(_) => true,
         ExprKind::Paren(e) => is_closure(e),
         _ => false,
+    }
+}
+fn can_be_left_out(t: &ast::Ty) -> bool {
+    let of = held_live(t).unwrap_or(t);
+    ["bool", "Option", "Children"].iter().any(|n| is_named(of, n))
+}
+fn held_live(t: &ast::Ty) -> Option<&ast::Ty> {
+    let ast::TyKind::Path(p) = t.kind else { return None };
+    match p.segs.last().filter(|_| is_live(t))?.args?.args.first() {
+        Some(ast::GArg::Ty(t)) => Some(*t),
+        _ => None,
     }
 }
 fn is_live(t: &ast::Ty) -> bool { is_named(t, "Live") }

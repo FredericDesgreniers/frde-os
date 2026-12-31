@@ -278,9 +278,9 @@ function to_find_again(node) {
   all.append(now);
   return as_one(all);
 }
-function effect(f, act, kind) {
+function effect(f, act, kind, sign, at) {
   if (kind === ACTS) belongs_here(new Live(f));
-  else effect$base(f, act, kind);
+  else effect$base(f, act, kind, sign, at);
 }
 function never() {}
 function hear(question, _, same_question, same, shape) {

@@ -406,6 +406,22 @@ mod tests {
     }
 
     #[test]
+    fn a_page_in_a_browser_has_the_same_colors() {
+        let css = |color: u32| match 255 - (color >> 24) {
+            255 => format!("#{color:06x}"),
+            solid => format!("#{:06x}{solid:02x}", color & 0xffffff),
+        };
+        let all = |t: &Theme| {
+            let f = &t.fills;
+            let named = [("bg", t.bg), ("surface", t.surface), ("raised", t.raised), ("border", t.border), ("text", t.text), ("muted", t.muted), ("accent", t.accent), ("on-accent", t.on_accent), ("good", t.good), ("warn", t.warn), ("bad", t.bad),
+                ("fill-accent", f.accent), ("fill-good", f.good), ("fill-warn", f.warn), ("fill-bad", f.bad), ("card", t.card), ("edge", t.edge), ("control", t.control), ("behind-typing", t.behind_typing)];
+            format!(":root {{{} }}", named.map(|(name, color)| format!(" --{name}: {};", css(color))).concat())
+        };
+        let want = format!("{}\n@media (prefers-color-scheme: dark) {{ {} }}\n", all(&Theme::LIGHT), all(&Theme::DARK));
+        assert!(include_str!("../../web-ui/src/lib.css").contains(&want), "crates/web-ui/src/lib.css needs these colors:\n{want}");
+    }
+
+    #[test]
     fn a_card_in_the_dark_stands_out_from_the_hills_without_a_shadow() {
         assert_eq!(Theme::DARK.card_shadow, 0);
         for wall in wallpaper(&Theme::DARK, 320, 200) {

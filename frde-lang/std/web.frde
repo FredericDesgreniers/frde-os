@@ -521,6 +521,19 @@ impl<T: PartialEq + 'static> MaybeLive<T> for T { fn as_live(f: impl Fn() -> T +
 impl MaybeLive<String> for &'static str { fn as_live(f: impl Fn() -> &'static str + Calculates + 'static) -> Live<String> { memo(move || f().to_string()) } }
 impl<T> MaybeLive<T> for Live<T> { fn as_live(f: impl Fn() -> Live<T> + Calculates + 'static) -> Live<T> { f() } }
 pub fn live_from<T, V: MaybeLive<T>>(f: impl Fn() -> V + Calculates + 'static) -> Live<T> { V::as_live(f) }
+pub trait MaybeNone<T> { fn as_live(f: impl Fn() -> Self + Calculates + 'static) -> Live<Option<T>> where Self: Sized; }
+impl<T: PartialEq + 'static> MaybeNone<T> for T { fn as_live(f: impl Fn() -> T + Calculates + 'static) -> Live<Option<T>> { memo(move || Some(f())) } }
+impl MaybeNone<String> for &'static str { fn as_live(f: impl Fn() -> &'static str + Calculates + 'static) -> Live<Option<String>> { memo(move || Some(f().to_string())) } }
+impl<T: PartialEq + 'static> MaybeNone<T> for Option<T> { fn as_live(f: impl Fn() -> Option<T> + Calculates + 'static) -> Live<Option<T>> { memo(f) } }
+impl<T: Clone + PartialEq + 'static> MaybeNone<T> for Live<T> { fn as_live(f: impl Fn() -> Live<T> + Calculates + 'static) -> Live<Option<T>> { memo(move || Some(f().get())) } }
+impl<T> MaybeNone<T> for Live<Option<T>> { fn as_live(f: impl Fn() -> Live<Option<T>> + Calculates + 'static) -> Live<Option<T>> { f() } }
+pub fn live_or_none_from<T, V: MaybeNone<T>>(f: impl Fn() -> V + Calculates + 'static) -> Live<Option<T>> { V::as_live(f) }
+// WHY: what a component can do without has a type that says so, and then whoever uses it need not name it.
+pub trait LeftOut { fn left_out() -> Self; }
+impl LeftOut for bool { fn left_out() -> bool { false } }
+impl<T> LeftOut for Option<T> { fn left_out() -> Option<T> { None } }
+impl LeftOut for Children { fn left_out() -> Children { children(|| made(())) } }
+impl<T: LeftOut + 'static> LeftOut for Live<T> { fn left_out() -> Live<T> { signal(T::left_out()).0 } }
 pub fn component(f: impl FnOnce() -> Html) -> Html { quietly(f) }
 
 pub fn Loading(instead: impl Show, children: Children) -> Html { Html(unsafe { loading(instead.html().0, children.0) }) }

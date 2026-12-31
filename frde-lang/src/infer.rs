@@ -531,7 +531,7 @@ impl Infer {
                 if int_or_float(self.var_of(me)) {
                     return Has::Yes(From::Known);
                 }
-                if impls_for(t, head_of(me)).next().is_none() {
+                if lang == "calculates" && head_of(me) == Head::Any || impls_for(t, head_of(me)).next().is_none() {
                     return self.has_if_all_in_it_does(t, me, lang == "sync");
                 }
             }

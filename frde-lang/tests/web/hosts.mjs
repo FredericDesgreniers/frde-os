@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { serve } from "../../serve.mjs";
+import { address_of, serve } from "../../serve.mjs";
 
 const [script] = process.argv.slice(2);
 const server = await serve(script, 0), named = await serve(script, 0, { names: ["shop.example"] });
@@ -26,6 +26,8 @@ for (const host of ["evil.example", "evil.example:PORT", "127.0.0.1", "localhost
 }
 is("the page without a name", await ask(server, null, "/"), 400);
 is("a whole address", await ask(server, "localhost:PORT", "http://evil.example/"), 400);
+is("one after a name that needs no port", address_of("localhost", "http://evil.example/"), null);
+is("a path", address_of("localhost", "//evil.example/a?b").href, "http://localhost//evil.example/a?b");
 is("one with a name of its own", await ask(named, "shop.example:PORT", "/"), 200);
 is("which has no other", await ask(named, "127.0.0.1:PORT", "/"), 421);
 const own = path.basename(script);

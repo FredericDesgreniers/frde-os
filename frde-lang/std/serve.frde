@@ -449,7 +449,7 @@ const FILES: [(&str, &str, &[u8]); 2] = [
     (concat!("/", env!("FRDE_PAGE_NAME"), ".js"), "text/javascript", include_bytes!(concat!(env!("FRDE_PAGE"), ".js"))),
     (concat!("/", env!("FRDE_PAGE_NAME"), ".css"), "text/css", include_bytes!(concat!(env!("FRDE_PAGE"), ".css"))),
 ];
-const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'";
+const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'";
 
 fn answer_call(q: &Request, name: &str) -> Answer {
     let all = unsafe { *the_calls() };

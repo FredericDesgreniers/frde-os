@@ -71,6 +71,10 @@ pure = true
 uses = ["fontdue", "fos-json", "fos-map", "fos-picture"]
 attacks = ["crates/sim/tests/screen.frde fuzz_trees_a"]
 
+# The same components for a web page, where the browser puts them in place. It's made of tags, so only frde-lang can compile it. A test in `ui` keeps its colors and icons the same.
+[fos-web-ui]
+uses = []
+
 [fos-app]
 pure = true
 uses = ["fos-json", "fos-ui"]

@@ -75,13 +75,13 @@ function put_text(at, v) {
   return at;
 }
 function show_text(at, read) {
-  effect(read, (v, _, instead) => (instead === HERE ? current(at).parentNode : (at = instead ? replace(at, instead) : put_text(at, v))), SHOWS, OF_A_TEXT);
+  effect(read, (v, _, n) => (n.at_ = put_text(n.at_, v)), SHOWS, OF_A_TEXT, at);
 }
 function show_made(at, read, put, is_a_part) {
-  effect(read, (v, _, instead) => (instead === HERE ? at : (at = instead ? replace(at, instead) : put(at, v))), SHOWS, is_a_part ? OF_A_PART : OF_A_TEXT);
+  effect(read, (v, _, n) => (n.at_ = put(n.at_, v)), SHOWS, is_a_part ? OF_A_PART : OF_A_TEXT, at);
 }
 function show_attribute(node, read, set) {
-  effect(read, (v, _, instead) => (instead ? node : set(v)), SHOWS, OF_AN_ATTRIBUTE);
+  effect(read, set, SHOWS, OF_AN_ATTRIBUTE, node);
 }
 function show_set(node, name, read) {
   show_attribute(node, read, (v) => set_to(node, name, v));

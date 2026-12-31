@@ -71,6 +71,7 @@ export default async function () {
   is("what is typed", input.value, "");
   await shows("#said", "sent hello,cleared");
   is("nothing", text("#count"), "0 nothing");
+  is("what is left out", text("#spare"), "afalse None false-[] btrue None falsesaid[] cfalse Some(3) false0[in] ");
   one("#seen").click();
   await shows("#said", "sent hello,cleared,seen 10");
 }

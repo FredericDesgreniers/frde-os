@@ -22,7 +22,7 @@ export default async function () {
   is("as wide as a word in a text", one("#inside is-coming").getBoundingClientRect().height < 20, true);
   is("not seen if it's quick", getComputedStyle(one("#name is-coming")).opacity, "0");
   is("nobody has to hear of it", one("#name is-coming").getAttribute("aria-hidden"), "true");
-  is("nothing is held back", busy(), "");
+  is("nothing is held back", busy(), "own");
   await becomes("the answer", () => text("#name"), "name 1");
   is("all of it", ["#inside", "#part", "ul"].map(text).join("|"), "1|a partanother|row 0 of 1row 1 of 1");
   is("an attribute too", one("#name").title, "name 1");
@@ -34,13 +34,17 @@ export default async function () {
   is("the old ones stay until the next are there", ["#name", "ul", "#of"].map(text).join("|"), "name 1|row 0 of 1row 1 of 1|1");
   is("what was pressed says so, and so does what will change", busy().split(",").filter((s) => ["name", "ul", "next"].includes(s)).join(), "name,ul,next");
   is("but nothing else", one("main").hasAttribute("aria-busy") || one("h1").hasAttribute("aria-busy"), false);
-  await becomes("the next", () => ["#name", "ul", "#of"].map(text).join("|"), "name 2|row 0 of 2row 1 of 2|2");
-  is("which is over then", busy(), "");
+  is("and not what only has an attribute that changes, if there is more in it", [one("#around"), one("#empty")].map((e) => e.hasAttribute("aria-busy")).join(), "false,true");
+  await click("#more");
+  is("both that were pressed, when their changes become one", ["#next", "#more"].map((s) => one(s).hasAttribute("aria-busy")).join(), "true,true");
+  await becomes("the next", () => ["#name", "ul", "#of"].map(text).join("|"), "name 3|row 0 of 3row 1 of 3|3");
+  is("which is over then, but not what the page said itself", busy(), "own");
   is("the rows stayed", one("li") === row, true);
 
   await click("#go");
-  is("a button whose action runs", busy(), "go");
-  await becomes("until it's done", busy, "");
+  is("a button whose action runs", busy(), "own,go");
+  await becomes("until it's done", busy, "own");
+  is("a page has the last word on how it looks", getComputedStyle(one("#own")).opacity, "1");
 
   // It also goes to the console, which is wrong everywhere else.
   globalThis.may_panic = true;

@@ -38,6 +38,7 @@ mod pieces;
 mod run;
 mod said;
 mod tables;
+mod style;
 mod tag;
 mod tree;
 mod unused;
@@ -458,13 +459,13 @@ fn write_script(out: Option<String>, sources: &[defs::Source]) {
     if out.is_none() {
         return;
     }
-    let css = sources.last().map(|s| s.root.with_extension("css")).and_then(|p| std::fs::read(p).ok());
+    let css = match style::of_all(sources) { Ok(css) => css, Err(why) => return wrong(&why) };
     let mut all = vec![(format!("{stem}.js"), made.script.clone().into_bytes())];
     if js::is_for(js::For::PageFromAServer) {
-        all.push((format!("{stem}.css"), css.unwrap_or_default()));
+        all.push((format!("{stem}.css"), css));
     } else if js::is_for(js::For::Page) && (js::ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) || !made.parts_of_the_page.is_empty()) {
         all.push((format!("{stem}.html"), js::page(name, &made).into_bytes()));
-        all.push((format!("{stem}.css"), css.unwrap_or_default()));
+        all.push((format!("{stem}.css"), css));
     }
     for (p, bytes) in all {
         if let Err(e) = std::fs::write(&p, bytes) {

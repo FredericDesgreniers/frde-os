@@ -258,6 +258,16 @@ mod tests {
     }
 
     #[test]
+    fn a_page_in_a_browser_has_the_same_icons() {
+        let one = |line: &str| {
+            let (name, lines) = line.split_once(':').unwrap();
+            format!("pub const {}: Drawing = Drawing(\"{}\");\n", name.replace('-', "_").to_uppercase(), lines.split('|').map(|l| format!("M{l}")).collect::<Vec<_>>().concat())
+        };
+        let want = format!("use crate::Drawing;\n{}", LUCIDE_ICONS.lines().map(one).collect::<Vec<_>>().concat());
+        assert!(include_str!("../../web-ui/src/icons.frde") == want, "crates/web-ui/src/icons.frde needs to be this:\n{want}");
+    }
+
+    #[test]
     fn outlines_on_each_other_cover_once_and_parts_of_pixels_too() {
         let got = cover(&[square(), square()], Rect::new(0, 0, 4, 4));
         assert_eq!(got, [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 127, 127, 0]);

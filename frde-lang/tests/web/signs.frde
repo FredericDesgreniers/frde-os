@@ -20,8 +20,12 @@ fn Page(of: Live<u32>, set_of: Set<u32>, made: &'static Cell<u32>) -> Html {
         <p id="name" title={t.name}>{t.name}</p>
         <p id="inside">{if t.many.get() == Some(0) { "none" } else { <b>{t.many}</b> }}</p>
         <div id="part">{if t.many.with(|m| m.is_some()) { <p>"a part"</p> }} {match t.many.get() { Some(_) => <p>"another"</p>, None => () }}</div>
+        <div id="around" title={t.name}><i>"a"</i></div>
+        <input id="empty" title={t.name} />
+        <p id="own" aria-busy="true">{t.name}</p>
         <ul>{for e in t.all { <li>{e.name}</li> }}</ul>
         <button id="next" on:click={|| set_of.update(|n| *n += 1)}><i>"next"</i></button>
+        <button id="more" on:click={|| set_of.update(|n| *n += 1)}>"more"</button>
         <button id="go" on:click={|| go.run(60)}>"go"</button>
         <p id="of">{of}</p>
     </section>

@@ -8,10 +8,9 @@ class Failure {
 }
 const FRESH = 0, MAYBE = 1, OLD = 2;
 const SHOWS = 1, ACTS = 2, ASKS = 3, CHOOSES = 4, WAITS = 5;
-// WHY: what a part looks like before its value is there, or while another one is on its way. Only a page that asks something needs it.
+// WHY: only a page that asks something needs them.
 let signs = null;
-const NO_SIGN = 0, OF_A_TEXT = 1, OF_A_PART = 2, OF_AN_ATTRIBUTE = 3;
-const HERE = { where_: 1 };
+const NO_SIGN = 0, OF_AN_ATTRIBUTE = 1, OF_A_TEXT = 2, OF_A_PART = 3, OF_ROWS = 4;
 let pressed = null;
 const guessed = new Set();
 class Change {
@@ -47,6 +46,7 @@ class Live {
     this.kind_ = 0;
     this.act_ = null;
     this.sign_ = NO_SIGN;
+    this.at_ = null;
     this.has_shown_ = false;
     this.same_ = null;
     this.has_ran_ = false;
@@ -290,10 +290,11 @@ function memo(f, same) {
   n.same_ = same;
   return n;
 }
-function effect(f, act, kind, sign) {
+function effect(f, act, kind, sign, at) {
   const n = belongs_here(new Live(f));
   n.kind_ = kind;
   n.sign_ = sign ?? NO_SIGN;
+  n.at_ = at ?? null;
   n.act_ = act;
   first_run(n);
 }
@@ -334,7 +335,7 @@ function settled(n, r, c) {
   } else if (r === n) {
     if (n.kind_ === SHOWS) {
       n.has_shown_ = true;
-      quietly(() => n.act_(n.v));
+      quietly(() => n.act_(n.v, undefined, n));
     }
     else {
       n.waits_to_act_ = true;
@@ -352,7 +353,7 @@ function act(n, v, before) {
   n.waits_to_act_ = false;
   n.has_shown_ = true;
   if (n.kind_ === ACTS) for (let l = n.reads_; l; l = l.next_) l.acted_on_ = l.of_.v;
-  if (!n.is_gone_) carefully(() => n.act_(v, before));
+  if (!n.is_gone_) carefully(() => n.act_(v, before, n));
 }
 function will_be_gone(n, c) {
   if (n.is_gone_) return true;
@@ -788,9 +789,9 @@ function shown(make, more, at, choose) {
     return quietly(() => make(v));
   }));
   n.kind_ = SHOWS;
-  let now = at;
   n.sign_ = OF_A_PART;
-  n.act_ = (node, _, instead) => (instead === HERE ? now : (now = replace(now, instead ?? node)));
+  n.at_ = at;
+  n.act_ = (node) => (n.at_ = replace(n.at_, node));
   if (more) n.around_ = { ...n.around_, ...more };
   first_run(n);
   return at;
@@ -911,13 +912,11 @@ function rows(at, items, key, make, same) {
     return now;
   }, []));
   n.kind_ = SHOWS;
-  let placed = [], aside = null;
-  n.sign_ = OF_A_PART;
-  n.act_ = (now, _, instead) => {
-    if (instead === HERE) return at.parentNode;
-    aside?.remove();
-    aside = instead ?? null;
-    if (instead) return void at.before(instead);
+  let placed = [];
+  n.sign_ = OF_ROWS;
+  n.at_ = at;
+  n.act_ = (now) => {
+    signs?.go_(n);
     place_rows(at, now, placed);
     placed = now;
   };
