@@ -36,6 +36,17 @@ extern "C" {
     fn is_checked(e: Event) -> bool;
     fn key_of(e: Event) -> &'static str;
     fn prevent(e: Event);
+    fn x_of(e: Event) -> f64;
+    fn y_of(e: Event) -> f64;
+    fn listen_to(what: Js, name: Js, f: Js);
+    fn address_now() -> &'static str;
+    fn go_to(address: &str);
+    fn is_true_of_the_window(what: &str) -> bool;
+    fn is_seen_now() -> bool;
+    fn begin_anew();
+    fn time_of_day(seconds: f64) -> &'static str;
+    fn scrolled() -> f64;
+    fn scroll_to(y: f64);
     fn do_to(node: Node, what: Js);
     fn settle();
     fn is_changing(n: Js) -> Js;
@@ -382,6 +393,25 @@ impl Event {
     pub fn checked(self) -> bool { unsafe { is_checked(self) } }
     pub fn key(self) -> String { unsafe { key_of(self) }.to_string() }
     pub fn prevent(self) { unsafe { prevent(self) } }
+    pub fn x(self) -> f64 { unsafe { x_of(self) } }
+    pub fn y(self) -> f64 { unsafe { y_of(self) } }
+}
+
+fn as_it_changes<T: Clone + PartialEq + 'static>(what: Js, name: Js, now: impl Fn() -> T + 'static) -> Live<T> {
+    let (is, set) = signal(now());
+    unsafe { listen_to(what, name, calls(move || set.set(now()))) }
+    is
+}
+pub mod window {
+    use super::*;
+    pub fn address() -> Live<String> { as_it_changes(js::nothing(), js::literal("hashchange"), || unsafe { address_now() }.to_string()) }
+    pub fn go_to(address: &str) { unsafe { super::go_to(address) } }
+    pub fn fits(what: &'static str) -> Live<bool> { as_it_changes(js::string(what), js::literal("change"), move || unsafe { is_true_of_the_window(what) }) }
+    pub fn is_seen() -> Live<bool> { as_it_changes(js::nothing(), js::literal("visibilitychange"), || unsafe { is_seen_now() }) }
+    pub fn time_of_day(seconds_since_1970: f64) -> String { unsafe { super::time_of_day(seconds_since_1970) }.to_string() }
+    pub fn begin_anew() { unsafe { super::begin_anew() } }
+    pub fn scrolled() -> f64 { unsafe { super::scrolled() } }
+    pub fn scroll_to(y: f64) { unsafe { super::scroll_to(y) } }
 }
 impl Node {
     pub fn focus(self) { unsafe { do_to(self, js::literal("focus")) } }

@@ -145,6 +145,48 @@ function key_of(e) {
 function prevent(e) {
   e.preventDefault();
 }
+// WHY: a drawing has units of its own, and is mostly not as large as those say.
+function place_of(e) {
+  const box = e.currentTarget.getBoundingClientRect();
+  const of_the_drawing = e.currentTarget.getScreenCTM?.();
+  return of_the_drawing ? new DOMPoint(e.clientX, e.clientY).matrixTransform(of_the_drawing.inverse()) : { x: e.clientX - box.x, y: e.clientY - box.y };
+}
+function x_of(e) {
+  return place_of(e).x;
+}
+function y_of(e) {
+  return place_of(e).y;
+}
+function listen_to(what, name, f) {
+  const of = what ? globalThis.matchMedia(what) : name === "visibilitychange" ? document : globalThis;
+  const g = () => or_lets_go(f);
+  of.addEventListener(name, g);
+  on_gone(() => of.removeEventListener(name, g));
+}
+function address_now() {
+  return text(location.hash.slice(1));
+}
+function go_to(address) {
+  location.hash = said(address);
+}
+function is_true_of_the_window(what) {
+  return globalThis.matchMedia(said(what)).matches;
+}
+function is_seen_now() {
+  return !document.hidden;
+}
+function begin_anew() {
+  location.reload();
+}
+function time_of_day(seconds) {
+  return text(new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+}
+function scrolled() {
+  return globalThis.scrollY;
+}
+function scroll_to(y) {
+  globalThis.scrollTo(0, y);
+}
 function do_to(node, what) {
   node[what]();
 }

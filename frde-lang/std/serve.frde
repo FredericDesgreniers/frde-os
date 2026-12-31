@@ -338,7 +338,7 @@ impl Answer {
 
 type LooksAtTheHead = Box<dyn Fn(&mut Request) -> Option<Answer> + Send + Sync>;
 type Answers = Box<dyn Fn(&Request) -> Option<Answer> + Send + Sync>;
-pub struct Server { names: Vec<String>, first: LooksAtTheHead, also: Answers, largest_body: usize, busy: AtomicUsize }
+pub struct Server { names: Vec<String>, first: LooksAtTheHead, also: Answers, page: Vec<u8>, largest_body: usize, busy: AtomicUsize }
 const LARGEST_HEAD: usize = 16 << 10;
 const MOST_AT_ONCE: usize = 512;
 const TO_ASK_AGAIN: Duration = Duration::from_secs(60);
@@ -347,11 +347,12 @@ const FOR_A_BODY: Duration = Duration::from_secs(60);
 impl Server {
     // WHY: any site can give its own name this address, and then a browser takes both for the same site. So it only answers to names that it knows, each with its port, as a browser writes it.
     pub fn new(names: impl IntoIterator<Item = impl Into<String>>) -> Server {
-        Server { names: names.into_iter().map(|n| n.into()).collect(), first: Box::new(|_| None), also: Box::new(|_| None), largest_body: 1 << 20, busy: AtomicUsize::new(0) }
+        Server { names: names.into_iter().map(|n| n.into()).collect(), first: Box::new(|_| None), also: Box::new(|_| None), page: PAGE.as_bytes().to_vec(), largest_body: 1 << 20, busy: AtomicUsize::new(0) }
     }
     // WHY: it runs before anything of the body is read, so that nobody has to read much for someone who may not be here.
     pub fn first(self, f: impl Fn(&mut Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { first: Box::new(f), ..self } }
     pub fn also(self, f: impl Fn(&Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { also: Box::new(f), ..self } }
+    pub fn head(self, tags: &str) -> Server { Server { page: PAGE.replacen(TITLE, tags, 1).into_bytes(), ..self } }
     pub fn largest_body(self, n: usize) -> Server { Server { largest_body: n, ..self } }
     pub fn run(self, at: TcpListener) -> ! {
         let me = Arc::new(self);
@@ -414,13 +415,16 @@ impl Server {
         ASKED.set(Some(q.clone()));
         if let Some(name) = q.path.strip_prefix("/_call/") { return answer_call(&q, name) }
         if let Some(a) = (self.also)(&q) { return a }
-        let Some((_, kind, bytes)) = FILES.iter().find(|f| f.0 == q.path) else { return Answer::status(404) };
+        let is_page = q.path == "/";
+        let file = FILES.iter().find(|f| f.0 == q.path);
+        if !is_page && file.is_none() { return Answer::status(404) }
         if q.method != "GET" && q.method != "HEAD" { return Answer::status(405) }
-        Answer::file(kind, bytes).with("content-security-policy", ONLY_FROM_HERE)
+        file.map_or_else(|| Answer::new("text/html; charset=utf-8", self.page.clone()).with("cache-control", "no-cache"), |(_, kind, bytes)| Answer::file(kind, bytes)).with("content-security-policy", ONLY_FROM_HERE)
     }
 }
-const FILES: [(&str, &str, &[u8]); 3] = [
-    ("/", "text/html; charset=utf-8", include_bytes!(concat!(env!("FRDE_PAGE"), ".html"))),
+const PAGE: &str = include_str!(concat!(env!("FRDE_PAGE"), ".html"));
+const TITLE: &str = concat!("<title>", env!("FRDE_PAGE_NAME"), "</title>");
+const FILES: [(&str, &str, &[u8]); 2] = [
     (concat!("/", env!("FRDE_PAGE_NAME"), ".js"), "text/javascript", include_bytes!(concat!(env!("FRDE_PAGE"), ".js"))),
     (concat!("/", env!("FRDE_PAGE_NAME"), ".css"), "text/css", include_bytes!(concat!(env!("FRDE_PAGE"), ".css"))),
 ];

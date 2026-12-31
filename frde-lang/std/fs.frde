@@ -1,4 +1,4 @@
-use crate::{arch::x86_syscall, io::{self, asked, Error, ErrorKind, Read, Result, Write}, path::{OsStr, OsString, Path, PathBuf}};
+use crate::{arch::x86_syscall, io::{self, asked, Error, ErrorKind, Read, Result, Write}, path::{OsStr, OsString, Path, PathBuf}, time::SystemTime};
 pub struct File(i32);
 impl crate::fmt::Debug for File { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.debug_struct("File").field("fd", &self.0).finish() } }
 fn call_with_path(call: u64, p: &Path, b: u64, c: u64) -> Result<usize> {
@@ -49,17 +49,26 @@ pub fn read_to_string<P: AsRef<Path>>(p: P) -> Result<String> { io::words(read(p
 pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, c: C) -> Result<()> { File::create(p)?.write_all(c.as_ref()) }
 pub fn remove_file<P: AsRef<Path>>(p: P) -> Result<()> { call_with_path(87, p.as_ref(), 0, 0).map(|_| ()) }
 #[derive(Clone, Debug)]
-pub struct Metadata { mode: u32, len: u64, blocks: u64 }
+pub struct Metadata { mode: u32, len: u64, blocks: u64, uid: u32, dev: u64, ino: u64, changed: (i64, i64) }
 impl Metadata {
-    fn of(b: &[u64; 18]) -> Metadata { Metadata { mode: b[3] as u32, len: b[6], blocks: b[8] } }
+    fn of(b: &[u64; 18]) -> Metadata { Metadata { mode: b[3] as u32, len: b[6], blocks: b[8], uid: (b[3] >> 32) as u32, dev: b[0], ino: b[1], changed: (b[11] as i64, b[12] as i64) } }
     pub fn is_file(&self) -> bool { self.mode & 0o170000 == 0o100000 }
     pub fn is_dir(&self) -> bool { self.mode & 0o170000 == 0o40000 }
     pub fn len(&self) -> u64 { self.len }
+    pub fn modified(&self) -> Result<SystemTime> { Ok(SystemTime::since_1970(self.changed.0, self.changed.1 as u32)) }
 }
 pub fn metadata<P: AsRef<Path>>(p: P) -> Result<Metadata> {
     let mut b = [0u64; 18];
     call_with_path(4, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
     Ok(Metadata::of(&b))
+}
+pub fn read_link<P: AsRef<Path>>(p: P) -> Result<PathBuf> {
+    let mut b = vec![0; 256];
+    loop {
+        let n = call_with_path(89, p.as_ref(), b.as_mut_ptr() as usize as u64, b.len() as u64)?;
+        if n < b.len() { b.truncate(n); return Ok(PathBuf::from(OsString::from_vec(b))) }
+        b = vec![0; b.len() * 2];
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Permissions(u32);
@@ -138,6 +147,16 @@ pub mod unix {
     }
     pub trait MetadataExt {
         fn blocks(&self) -> u64;
+        fn uid(&self) -> u32;
+        fn dev(&self) -> u64;
+        fn ino(&self) -> u64;
+        fn mode(&self) -> u32;
     }
-    impl MetadataExt for Metadata { fn blocks(&self) -> u64 { self.blocks } }
+    impl MetadataExt for Metadata {
+        fn blocks(&self) -> u64 { self.blocks }
+        fn uid(&self) -> u32 { self.uid }
+        fn dev(&self) -> u64 { self.dev }
+        fn ino(&self) -> u64 { self.ino }
+        fn mode(&self) -> u32 { self.mode }
+    }
 }

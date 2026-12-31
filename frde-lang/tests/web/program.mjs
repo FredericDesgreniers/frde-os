@@ -157,7 +157,7 @@ const in_chrome = async () => {
     // Whoever has a lock and panics leaves half of something behind, so then all of it ends, and the page says so.
     fetch("/_call/program.locked", { method: "POST", headers: { "content-type": "application/json" }, body: "[9]" }).catch(() => {});
     for (let i = 0; i < 200 && all()[3] === more; i++) await new Promise((f) => setTimeout(f, 20));
-    return [before, after, more, all()[3]];
+    return [before, after, more, all()[3], document.title];
   })()`;
   // What is asked while the page comes is asked of the one before it, and goes with that.
   let said;
@@ -166,7 +166,7 @@ const in_chrome = async () => {
     to.send(JSON.stringify({ id: i, method: "Runtime.evaluate", params: { expression: looks, awaitPromise: true, returnByValue: true } }));
     said = await told;
   }
-  is("the page", said.result?.result?.value ?? said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "7 but nobody is there"]);
+  is("the page", said.result?.result?.value ?? said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "7 but nobody is there", "Someone's page"]);
   chrome.kill();
   await gone;
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });

@@ -432,3 +432,14 @@ function start(main) {
     },
   };
 }
+// WHY: only the browser knows these, and it finds out when it takes the page over.
+function listen_to() {}
+function address_now() {
+  return text("");
+}
+function is_true_of_the_window() {
+  return false;
+}
+function is_seen_now() {
+  return true;
+}

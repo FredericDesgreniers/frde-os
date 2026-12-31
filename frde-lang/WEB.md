@@ -120,7 +120,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 `if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
-needs the tag itself. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
+needs the tag itself. `window` has what's around the page as something live: its `address` after the `#`, whether it `fits`, and if anyone sees it. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
 
 A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
 So a handler needs no `move`. All else of the rules for lifetimes stays, and is checked. What is lent to something that the page keeps is lent forever:
@@ -157,7 +157,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 
 - What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
 - `web::Server::new(names).run(listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
-  isn't the page. A `#[server]` function finds the request in `web::request()`.
+  isn't the page, and `head` takes the place of its title. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. `is_lost` says
   that nobody answers any more.
@@ -216,6 +216,6 @@ It's written differently there: each label is a signal of its own. Here it's a p
 - An `<a>`, `<title>`, `<style>` or `<script>` that an `if` or a component puts into an `<svg>` is one of the page, unless another tag of a drawing is in it. Formulas in `<math>` have to be
   written in one piece.
 
-Not part of it: finding the page for an address, forms, and keeping answers for later. Solid has those in packages of its own too.
+Not part of it: forms, and keeping answers for later. Solid has those in packages of its own too.
 
 **What surprises everyone once:** `get` right after `set` gives the old value, because a change lands as a whole.
