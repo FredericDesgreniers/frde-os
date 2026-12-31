@@ -3,7 +3,7 @@
 use fos_harness::{Live, State};
 use fos_ui::{gpu::{Gpu, QUAD}, layout_scrolled, Canvas, Fonts, Node, Op, Rect, Theme};
 use fos_json::{json, Value};
-use fos_sim::{photo::png, tiles::{drawn, field, hog, hogs, page, tile}};
+use fos_sim::{photo::png, tiles::{drawn, edges_from_side_to_side, field, tiles_that_take_long, page, tile}};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     collections::BTreeMap,
@@ -177,7 +177,7 @@ fn maps_on_a_graphics_processor_only_take_so_much_memory() {
     let _alone = alone();
     MACHINE.most.store(0, Relaxed);
     let mut shapes = 0;
-    for (zoom, tile) in hogs() {
+    for (zoom, tile) in tiles_that_take_long() {
         let (mut fonts, gpu) = (Fonts::new(), Gpu::new());
         let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": zoom, "height": 1000}), 1900, &mut fonts, Some(&tile));
         scene.draw(&mut Canvas::on_gpu(&gpu, 1900, 1000, 2), &mut fonts, Rect::new(0, 0, 1900, 1000), 0);
@@ -263,7 +263,7 @@ fn a_tile_only_takes_so_much_work() {
     };
     assert!(look(&road) != look(b""), "it can be seen");
     // Water comes before roads.
-    let hog = hog("water", "lake", 3);
+    let hog = edges_from_side_to_side("water", "lake", 3);
     assert!(look(&[hog.clone(), road].concat()) == look(&hog), "nothing is left for it");
 }
 
@@ -272,7 +272,7 @@ fn a_tile_only_takes_so_much_work() {
 fn a_picture_only_takes_so_much_work() {
     let _alone = alone();
     let mut fonts = Fonts::new();
-    let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": 14, "height": 1000}), 1900, &mut fonts, Some(&hog("transportation", "path", 2)));
+    let scene = page(&json!({"type": "map", "center": [48, 8], "zoom": 14, "height": 1000}), 1900, &mut fonts, Some(&edges_from_side_to_side("transportation", "path", 2)));
     let px = drawn(&scene, 1900, 1000, &mut fonts);
     // Pictures are drawn from the top, and here nothing is on top of the ground.
     let plain = |y: usize| px[y * 3800 + 100..][..3000].iter().all(|p| *p == px[y * 3800 + 100]);

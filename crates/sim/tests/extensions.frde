@@ -1,7 +1,7 @@
 //! Apps that work for others: in the background, with outside services, and
 //! when an agent asks them to.
 use fos_harness::*;
-use fos_sim::{disk::SimDisk, google::Google, Rng, EXTENSIONS};
+use fos_sim::{disk::SimDisk, google::{Google, Mail}, Rng, EXTENSIONS};
 use fos_json::{json, Value};
 
 /// 27 December 2026, 14:00 UTC.
@@ -51,7 +51,7 @@ fn google(asked: &mut Vec<String>) -> impl FnMut(&Web) -> EffectResult + '_ {
     |w: &Web| {
         assert_eq!((w.sign_in.as_deref(), w.method.as_str()), (Some("google"), "GET"));
         asked.push(w.url.clone());
-        let (status, body) = Google::default().answer(&w.url);
+        let (status, body) = Google::default().answer_to_get(&w.url);
         EffectResult::Answer { status, body, truncated: false }
     }
 }
@@ -102,8 +102,8 @@ fn the_calendar() {
     let mut moved = |w: &Web| {
         asked.push(w.url.clone());
         let mut g = Google::default();
-        g.events.retain(|e| e.0 != "Dentist");
-        let (status, body) = g.answer(&w.url);
+        g.events.retain(|e| e.title != "Dentist");
+        let (status, body) = g.answer_to_get(&w.url);
         EffectResult::Answer { status, body, truncated: false }
     };
     live(&mut rt, &mut now, 1000, &mut nobody(), &mut moved);
@@ -155,8 +155,8 @@ fn the_mail() {
     let mut more = |w: &Web| {
         asked.push(w.url.clone());
         let mut g = Google::default();
-        g.mails.insert(0, ("m3", "Sam <sam@a.test>", "Running late", "Ten minutes.", true));
-        let (status, body) = g.answer(&w.url);
+        g.mails.insert(0, Mail { id: "m3", from: "Sam <sam@a.test>", subject: "Running late", text: "Ten minutes.", unread: true });
+        let (status, body) = g.answer_to_get(&w.url);
         EffectResult::Answer { status, body, truncated: false }
     };
     now += 5 * 60_000;
@@ -172,8 +172,8 @@ fn the_mail() {
     press(&mut rt, now, "Read");
     live(&mut rt, &mut now, 500, &mut nobody(), &mut |w| {
         let mut g = Google::default();
-        g.mails.push(("m3", "", "", "Ten minutes, maybe more. And then a lot of other things.", true));
-        let body = g.answer(&w.url).1;
+        g.mails.push(Mail { id: "m3", from: "", subject: "", text: "Ten minutes, maybe more. And then a lot of other things.", unread: true });
+        let body = g.answer_to_get(&w.url).1;
         let cut = body.find("text/html").unwrap() - 45;
         EffectResult::Answer { status: 200, body: body[..cut].into(), truncated: true }
     });
@@ -252,7 +252,7 @@ fn chaos(seed: u64, count: &mut [u32; 5]) {
         // Towards the end everything works again.
         let trouble = step < 300;
         if trouble && rng.below(15) == 0 {
-            m.device().crash_in = Some(rng.below(5));
+            m.device().crash_after_operations = Some(rng.below(5));
         }
         let mut turn = |m: &mut Runtime<SimDisk>| -> Result<(), Fatal> {
             if rng.below(12) == 0 || m.state().network.is_none() {

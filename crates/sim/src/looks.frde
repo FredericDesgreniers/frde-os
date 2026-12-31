@@ -1,13 +1,11 @@
-//! The system's own screens, in the states that people see them in, to judge how they look.
-use crate::{disk::SimDisk, photo::{photo, snap, Photo}};
+use crate::{disk::SimDisk, photo::{photo_when_still, photo_of_the_whole_page, Photo}};
 use fos_harness::*;
 use fos_shell::{Key, Shell};
 use fos_ui::Fonts;
 use fos_json::{json, Value};
 use std::thread;
 
-/// A machine with nothing on it but a theme, and the time there.
-pub fn machine(theme: &str) -> (Runtime<SimDisk>, u64) {
+pub fn machine_with_only_a_theme(theme: &str) -> (Runtime<SimDisk>, u64) {
     let now = 1_798_365_600_000;
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut rt = crate::open(disk, now, crate::EXTENSIONS).ok().unwrap().0;
@@ -17,8 +15,7 @@ pub fn machine(theme: &str) -> (Runtime<SimDisk>, u64) {
     (rt, now)
 }
 
-/// Every component, as a model writes the short forms and as it combines the primitives.
-fn kit() -> Value {
+fn every_component() -> Value {
     let tones = ["normal", "muted", "accent", "good", "warn", "bad"];
     let sizes = [40, 28, 20, 15, 13, 11].map(|s| json!({"type": "text", "text": "Harbour lights", "size": s}));
     let said = tones.map(|t| json!({"type": "text", "text": format!("This is {t}"), "tone": t}));
@@ -64,7 +61,6 @@ fn kit() -> Value {
     ]})
 }
 
-/// All of them, dark and light, on a computer and on a phone.
 pub fn looks() -> Vec<(String, Photo)> {
     let (big, phone) = ((1280, 800, 1), (390, 844, 2));
     let all = [("dark", big, ""), ("light", big, "-light"), ("dark", phone, "-phone"), ("light", phone, "-light-phone")];
@@ -77,9 +73,9 @@ pub fn looks() -> Vec<(String, Photo)> {
 fn walk(theme: &str, size: (i32, i32, i32), ending: &str) -> Vec<(String, Photo)> {
     let (mut fonts, mut out) = (Fonts::new(), vec![]);
     let mut save = |name: &str, shell: &mut Shell, state: &State, saying: Option<&str>| {
-        out.push((format!("{name}{ending}"), snap(shell, state, size, saying, &mut fonts)));
+        out.push((format!("{name}{ending}"), photo_when_still(shell, state, size, saying, &mut fonts)));
     };
-    let (mut rt, now) = machine(theme);
+    let (mut rt, now) = machine_with_only_a_theme(theme);
     save("new", &mut Shell::new(rt.state()), rt.state(), None);
     rt.submit(now, Actor::User, Command::Tour { on: true }).unwrap();
     rt.lock_question(now, true).unwrap();
@@ -103,7 +99,7 @@ fn walk(theme: &str, size: (i32, i32, i32), ending: &str) -> Vec<(String, Photo)
         {"do": "file.write", "path": "reading.md", "content": "The Left Hand of Darkness\nPiranesi\nThe Summer Book"},
         {"do": "file.write", "path": "packing.md", "content": "Tent, stove, rain jacket"},
         {"do": "timer.set", "secs": 1500, "label": "Focus"}, {"do": "timer.set", "secs": 240, "label": "Tea"},
-        {"do": "view.save", "name": "Components", "tree": kit()},
+        {"do": "view.save", "name": "Components", "tree": every_component()},
         {"do": "view.save", "name": "Reading", "tree": {"type": "column", "children": [{"type": "heading", "text": "Reading"}, {"type": "file", "path": "reading.md"}]}},
         {"do": "view.save", "name": "Budget", "tree": {"type": "column", "children": [{"type": "heading", "text": "Budget"}]}},
         {"do": "view.save", "name": "Kyoto trip", "tree": {"type": "column", "children": [{"type": "heading", "text": "Kyoto"}]}}], "done": true}));
@@ -131,12 +127,12 @@ fn walk(theme: &str, size: (i32, i32, i32), ending: &str) -> Vec<(String, Photo)
     shell.key(Key::Esc, rt.state());
 
     rt.submit(now, Actor::User, Command::ViewOpen { name: "Components".into(), screen: None }).unwrap();
-    let all = photo(rt.state(), size.0, &mut fonts).unwrap();
+    let all = photo_of_the_whole_page(rt.state(), size.0, &mut fonts).unwrap();
     out.push((format!("components{ending}"), all));
     let mut save = |name: &str, shell: &mut Shell, state: &State, saying: Option<&str>| {
-        out.push((format!("{name}{ending}"), snap(shell, state, size, saying, &mut fonts)));
+        out.push((format!("{name}{ending}"), photo_when_still(shell, state, size, saying, &mut fonts)));
     };
-    // What it says stays for a moment, so the shell has to be there when it comes.
+    // WHY: what the agent says stays only for a moment, so the same shell has to see it come.
     let mut shell = Shell::new(rt.state());
     save("view", &mut shell, rt.state(), None);
     rt.submit(now, Actor::User, Command::Prompt { text: "Add The Summer Book, and remind me to return it on Friday".into() }).unwrap();

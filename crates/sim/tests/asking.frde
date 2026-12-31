@@ -172,7 +172,7 @@ fn what_was_erased_can_not_be_asked_for() {
             m.rt.pump(m.now).unwrap();
         }
     }
-    assert!(m.rt.state().erasing.is_empty() && !m.rt.into_device().holds("dear xyzzy"));
+    assert!(m.rt.state().erasing.is_empty() && !m.rt.into_device().holds_even_packed("dear xyzzy"));
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn a_question_that_is_not_one_gets_no_answer() {
 }
 
 #[derive(Default)]
-struct AsksHowLongItIs(fos_sim::Local, RefCell<Vec<Option<usize>>>);
+struct AsksHowLongItIs(fos_sim::SpacesWithoutWalls, RefCell<Vec<Option<usize>>>);
 impl Space for AsksHowLongItIs {
     fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<String, Gone> {
         let question = fos_app::Question { topic: fos_app::Topic::System, about: json!({"ago": 60}), path: String::new() };

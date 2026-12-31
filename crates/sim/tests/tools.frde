@@ -476,7 +476,7 @@ fn erasing_a_file_takes_every_quote_along() {
             d.rt.pump(1000 + n * 100).unwrap();
         }
         assert!(d.rt.state().erasing.is_empty());
-        assert!(!d.rt.into_device().holds("xyzzy"), "{way}: it's still on the disk");
+        assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{way}: it's still on the disk");
     }
 }
 
@@ -643,7 +643,7 @@ fn after_an_erase(only: &[&str], names: &[&str]) {
                         left[0][0]["chat"].take();
                         left[1]["chat"].take();
                         assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
-                        assert!(chat || !d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+                        assert!(chat || !d.rt.into_device().holds_even_packed("xyzzy"), "{what}: it's still on the disk");
                     }
                 }
             });
@@ -832,7 +832,7 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
             drop(d.rt.pump(now).unwrap());
         }
         assert!(!fos_json::to_string(&d.rt.state().turns).contains("xyzzy"), "late: {late}");
-        assert!(!d.rt.into_device().holds("xyzzy"), "late: {late}: it's still on the disk");
+        assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "late: {late}: it's still on the disk");
     }
 }
 
@@ -879,7 +879,7 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
             }
             let turns = fos_json::to_string(&d.rt.state().turns);
             assert!(!turns.contains("xyzzy"), "{way}, late: {late}");
-            assert!(!d.rt.into_device().holds("xyzzy"), "{way}, late: {late}: it's still on the disk");
+            assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{way}, late: {late}: it's still on the disk");
         }
     }
 
@@ -995,7 +995,7 @@ fn leaves_with_the_file(cases: &[&str]) {
             drop(d.rt.pump(now).unwrap());
         }
         assert!(!fos_json::to_string(&d.rt.state().turns).contains("xyzzy"), "{case}");
-        assert!(!d.rt.into_device().holds("xyzzy"), "{case}: it's still on the disk");
+        assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{case}: it's still on the disk");
     }
 }
 
@@ -1037,7 +1037,7 @@ fn long_words_leave_with_the_file() {
                 assert!(now < 2_000_000, "erasing never ends");
                 drop(d.rt.pump(now).unwrap());
             }
-            assert!(!d.rt.into_device().holds("xyzzy"), "{way}, late: {late}: it's still on the disk");
+            assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{way}, late: {late}: it's still on the disk");
         }
     }
 }
@@ -1061,7 +1061,7 @@ fn long_words_of_an_app_leave_with_the_file() {
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
         }
-        assert!(!d.rt.into_device().holds("xyzzy"), "{key}: it's still on the disk");
+        assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{key}: it's still on the disk");
     }
 }
 
@@ -1219,7 +1219,7 @@ fn long_answers_leave_with_the_file() {
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
         }
-        assert!(!d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+        assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{what}: it's still on the disk");
     }
 }
 
@@ -1343,7 +1343,7 @@ fn errors_of_the_service_leave_with_the_file() {
         // The chat is kept.
         state["chat"].take();
         assert!(!state.to_string().contains("xyzzy"), "{before}: {state}");
-        assert!(!before && gives_up || !d.rt.into_device().holds("xyzzy"), "{before}: it's still on the disk");
+        assert!(!before && gives_up || !d.rt.into_device().holds_even_packed("xyzzy"), "{before}: it's still on the disk");
     }
 }
 

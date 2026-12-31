@@ -7,7 +7,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 /// Whatever takes long is only done when a test says so.
 #[derive(Default)]
 struct Held {
-    all: fos_sim::Local,
+    all: fos_sim::SpacesWithoutWalls,
     hold: Cell<bool>,
     full_for: Cell<Option<&'static str>>,
     begun: RefCell<Vec<u64>>,
@@ -484,7 +484,7 @@ function view() { return [{type: 'text', text: '' + state.got}] }";
         t.user(json!({"do": "file.write", "path": "other", "content": format!("{n}").repeat(20_000)}));
         t.live(20);
     }
-    let knows = |t: &mut Test| (fos_json::to_string(t.rt().state()).contains("xyzzy"), t.rt().device().holds("xyzzy"));
+    let knows = |t: &mut Test| (fos_json::to_string(t.rt().state()).contains("xyzzy"), t.rt().device().holds_even_packed("xyzzy"));
     assert_eq!(knows(&mut t), (true, true));
     t.user(json!({"do": "file.erase", "path": "diary"}));
     assert!(!knows(&mut t).0);

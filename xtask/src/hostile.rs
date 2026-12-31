@@ -1,6 +1,6 @@
 //! How long a hostile map or picture takes. It's here because tests in `sim` can't look at a clock.
 use fos_json::json;
-use fos_sim::tiles::{drawn, hogs, page};
+use fos_sim::tiles::{drawn, tiles_that_take_long, page};
 use fos_ui::Fonts;
 
 /// How many milliseconds of a processor this thread has used, whatever else the computer does.
@@ -14,7 +14,7 @@ fn used() -> u64 {
 #[test]
 fn a_picture_only_takes_so_long() {
     std::thread::scope(|s| {
-        for (i, (zoom, tile)) in hogs().into_iter().enumerate() {
+        for (i, (zoom, tile)) in tiles_that_take_long().into_iter().enumerate() {
             s.spawn(move || {
                 let mut fonts = Fonts::new();
                 let map = |east: i32| json!({"type": "map", "center": [48, 8 + east], "zoom": zoom, "height": 2000});
@@ -35,8 +35,8 @@ fn a_picture_only_takes_so_long() {
 #[test]
 fn a_file_only_takes_so_long() {
     use fos_picture::Picture;
-    use fos_sim::photo::{packed, zeros};
-    let file = |w: i32, h: i32, woven: bool| packed(w, h, (16, 6, woven), &zeros((8 * w as usize + 1) * h as usize + 258 * 9));
+    use fos_sim::photo::{many_zeros_in_few_bytes, png_of_compressed};
+    let file = |w: i32, h: i32, in_seven_passes: bool| png_of_compressed(w, h, (16, 6, in_seven_passes), &many_zeros_in_few_bytes((8 * w as usize + 1) * h as usize + 258 * 9));
     std::thread::scope(|s| {
         for (i, file) in [file(7000, 7000, false), file(3500, 3500, true), file(30_000, 1600, false)].into_iter().enumerate() {
             s.spawn(move || {

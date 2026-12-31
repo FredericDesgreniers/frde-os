@@ -4,7 +4,7 @@
 //! `--system` takes pictures of the system's own screens instead, for free.
 use crate::{model::{Model, DEFAULT}, vm::root};
 use fos_harness::*;
-use fos_sim::{looks::{looks, machine}, photo::photo};
+use fos_sim::{looks::{looks, machine_with_only_a_theme}, photo::photo_of_the_whole_page};
 use fos_ui::{Fonts, Node};
 use fos_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
@@ -65,7 +65,7 @@ fn names(node: &Node, out: &mut BTreeSet<String>) {
 }
 
 fn make(model: &Model, id: &'static str, asked: &'static str) -> Result<Made, String> {
-    let (mut rt, mut now) = machine("dark");
+    let (mut rt, mut now) = machine_with_only_a_theme("dark");
     rt.submit(now, Actor::User, Command::Prompt { text: asked.into() }).unwrap();
     let mut made = Made { id, asked, view: Value::Null, said: String::new(), steps: 0, secs: 0.0, cost: 0.0, tokens: 0, refused: vec![] };
     let mut tries = 0;
@@ -123,7 +123,7 @@ fn develop(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<
     let mut fonts = Fonts::new();
     let mut used = BTreeSet::new();
     for (theme, width, ending) in [("dark", 1160, ""), ("light", 1160, "-light"), ("dark", 390, "-phone")] {
-        let (mut rt, now) = machine(theme);
+        let (mut rt, now) = machine_with_only_a_theme(theme);
         let mut save = view.clone();
         save["do"] = json!("view.save");
         for c in [save, json!({"do": "view.open", "name": view["name"]})] {
@@ -136,7 +136,7 @@ fn develop(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<
         let (live, v) = (Live(state, now), &state.views[view["name"].as_str().unwrap()]);
         let tree = if v.is_app() { fos_app::Program::new(&v.code, v.born, &live)?.view(&v.vars, &live)? } else { v.tree.clone() };
         names(&tree, &mut used);
-        fs::write(folder.join(format!("{id}{ending}.png")), photo(state, width, &mut fonts)?.png()).map_err(|e| e.to_string())?;
+        fs::write(folder.join(format!("{id}{ending}.png")), photo_of_the_whole_page(state, width, &mut fonts)?.png()).map_err(|e| e.to_string())?;
     }
     Ok(used)
 }

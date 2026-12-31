@@ -2,7 +2,7 @@
 //! has its own machine, so they run side by side.
 use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
-use fos_sim::{net::fix_checksums, Rng};
+use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{
     collections::VecDeque,
     fs,
@@ -453,7 +453,7 @@ fn hostile_network(m: &mut Machine) {
                     let at = 12 + rng.below(f.len().min(80) as u64 - 12) as usize;
                     f[at] = *rng.pick(&[0, 1, 0x7f, 0x80, 0xff]);
                 }
-                fix_checksums(&mut f);
+                make_checksums_right_again(&mut f);
             }
             if let (Some(to), true) = (card, f.len() >= 6) {
                 f[..6].copy_from_slice(&to);

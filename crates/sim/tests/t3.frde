@@ -2,7 +2,7 @@
 //! connections that break, power cuts, and servers that send nonsense.
 use fos_effects::{Carrier, To, Wire};
 use fos_harness::{Actor, EffectKind, EffectResult, Live, Outcome, Runtime};
-use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, t3::T3, Rng, EXTENSIONS};
+use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, t3::{Asks, T3}, Rng, EXTENSIONS};
 use fos_t3::{trust, Ask, Bridge};
 use fos_net::{Failure, Request, Response};
 use fos_ui::Node;
@@ -98,12 +98,12 @@ impl World {
         back.iter().for_each(|f| self.bridge.heard(0, f).unwrap());
         let pages = self.bridge.fetches(0);
         for p in &pages {
-            let page = self.t3.history(&p.path);
+            let page = self.t3.page_before_the_snapshot(&p.path);
             self.bridge.fetched(p.ticket, Ok(&page));
         }
         let files = self.bridge.uploads(0);
         for f in &files {
-            let size = self.t3.places.iter().find(|p| p.0 == f.path).unwrap().1["sizeBytes"].as_u64().unwrap();
+            let size = self.t3.places_for_files.iter().find(|p| p.address == f.path).unwrap().file["sizeBytes"].as_u64().unwrap();
             assert!(self.t3.uploaded(&f.path, size as usize));
             self.bridge.uploaded(&f.file, if self.loses { Err("the connection was lost on the way") } else { Ok(()) });
         }
@@ -227,7 +227,7 @@ fn chaos(seed: u64, count: &mut [u32; 6]) {
                     w.t3.item(THREAD, json!({"id": name, "type": "command_execution", "input": format!("ls {step}"), "exitCode": rng.below(2), "output": "x"}));
                 }
             }
-            11 => w.t3.asks(THREAD, rng.below(2) == 0),
+            11 => w.t3.asks(THREAD, if rng.below(2) == 0 { Asks::AQuestion } else { Asks::ToApproveACommand }),
             12 => {
                 started += 1;
                 w.t3.add(&format!("b2f00000-0000-4000-8000-{started:012}"), &format!("Thread {started}"));
@@ -339,7 +339,7 @@ fn a_thread_from_start_to_end() {
     let id = w.good(&new)["thread"].as_str().unwrap().to_string();
     assert_eq!(w.good(&new)["thread"], id.as_str());
     assert_eq!(w.t3.messages, [(id.clone(), "Make a cart\nwith a total".to_string())]);
-    let sent = w.t3.done.last().unwrap();
+    let sent = w.t3.other_commands.last().unwrap();
     assert_eq!((&sent["title"], &sent["workspaceStrategy"], &sent["modelSelection"]["options"][0]["value"]), (&json!("Make a cart"), &json!({"type": "worktree", "baseRef": "next"}), &json!("low")));
 
     let address = format!("t3://threads/{id}");
@@ -347,7 +347,7 @@ fn a_thread_from_start_to_end() {
     kept.take(&w.good(&get(&address)));
     assert!(kept.head["run"]["id"].is_string() && kept.items[0]["k"] == "user", "{kept:?}");
     // It asks, and is answered.
-    w.t3.asks(&id, true);
+    w.t3.asks(&id, Asks::AQuestion);
     w.settle();
     kept.take(&w.good(&get(&format!("{address}?after={}", kept.cursor))));
     let ask = kept.items.last().unwrap().clone();
@@ -399,7 +399,7 @@ fn older_messages() {
     for n in 0..400 {
         w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("{n:03} {}", "word ".repeat(100))}));
     }
-    w.t3.threads.get_mut(THREAD).unwrap().hidden = 150;
+    w.t3.threads.get_mut(THREAD).unwrap().only_in_the_history = 150;
     let v = w.good(&get(&format!("t3://threads/{THREAD}")));
     let mut seen: Vec<String> = v["items"].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap()[..3].into()).collect();
     let (mut first, mut earlier) = (v["items"][0]["id"].clone(), v["earlier"].clone());
@@ -486,7 +486,7 @@ fn asks_that_make_no_sense() {
     ] {
         assert_eq!(w.ask(&ask).0, status, "{ask:?}");
     }
-    assert!(w.t3.messages.is_empty() && w.t3.done.is_empty());
+    assert!(w.t3.messages.is_empty() && w.t3.other_commands.is_empty());
     // While nobody is there, it says so.
     w.cut();
     let (status, why) = w.ask(&put(&send, json!({"id": "send-1", "text": "x"})));
@@ -500,8 +500,8 @@ fn hostile_servers() {
     let mut w = World::new();
     let mut frames: Vec<String> = vec![];
     w.t3.begin(THREAD, "running");
-    w.t3.asks(THREAD, true);
-    w.t3.asks(THREAD, false);
+    w.t3.asks(THREAD, Asks::AQuestion);
+    w.t3.asks(THREAD, Asks::ToApproveACommand);
     w.t3.item(THREAD, json!({"type": "checkpoint", "files": [{"path": "a.ts", "additions": 1, "deletions": 2}]}));
     w.t3.item(THREAD, json!({"type": "todo_list", "steps": [{"text": "One", "status": "running"}]}));
     w.t3.item(THREAD, json!({"type": "subagent", "title": "Look", "prompt": "Look at it", "result": null}));
@@ -659,14 +659,14 @@ fn a_terminal() {
     for _ in 0..2 {
         w.good(&ls);
     }
-    assert_eq!(w.t3.ran, ["ls"]);
+    assert_eq!(w.t3.lines_that_ran, ["ls"]);
     let news = w.good(&get(&format!("{address}?after={}", kept.0)));
     assert_eq!(news["lines"], json!([{"n": 0, "text": "$ ls"}, {"n": 1, "spans": [{"text": "ran ", "color": "good"}, {"text": "ls"}]}, {"n": 2, "text": "$"}]));
     kept.take(&news);
     // Nobody asked us anything until now.
     w.t3.prints(THREAD, "term-1", "\u{1b}[c");
     w.settle();
-    assert_eq!(w.t3.replies, ["\u{1b}[?1;2c"]);
+    assert_eq!(w.t3.answers_about_the_terminal, ["\u{1b}[?1;2c"]);
     // As words, once it's quiet.
     let began = w.now;
     let words = w.good(&get(&format!("{address}?words=1")));
@@ -678,7 +678,7 @@ fn a_terminal() {
     }
     assert_eq!(w.ask(&get(&format!("t3://threads/{THREAD}/terminal/a%2Fb"))).0, 400);
     // While the connection was gone, something else may have begun to run there.
-    let ran = w.t3.ran.len();
+    let ran = w.t3.lines_that_ran.len();
     w.cut();
     w.connect();
     let early = w.bridge.ask(w.now, &write("type-3", &words["cursor"], json!({"text": "rm", "key": "enter"})));
@@ -686,14 +686,14 @@ fn a_terminal() {
     w.settle();
     assert_eq!(w.ask(&write("type-4", &words["cursor"], json!({"text": "rm", "key": "enter"}))).0, 409);
     let anew = w.good(&get(&address));
-    assert_eq!(w.t3.ran.len(), ran);
+    assert_eq!(w.t3.lines_that_ran.len(), ran);
     w.good(&write("type-5", &anew["cursor"], json!({"text": "pwd", "key": "enter"})));
     // The program next to the machine starts again, and no longer knows what was typed.
     w.bridge = Bridge::new("two", &["laptop".into()]);
     w.connect();
     w.good(&get(&address));
     assert_eq!(w.ask(&ls).0, 409);
-    assert_eq!(w.t3.ran, ["ls", "pwd"]);
+    assert_eq!(w.t3.lines_that_ran, ["ls", "pwd"]);
     // Its shell ends, and it can begin again.
     w.t3.exits(THREAD, "term-1", 1);
     w.settle();
@@ -757,7 +757,7 @@ fn typed_once() {
             }
             waiting.retain(|(t, _, line)| {
                 let Some((status, _)) = w.bridge.answer(w.now, *t) else { return true };
-                let ran = w.t3.ran.iter().filter(|l| *l == line).count();
+                let ran = w.t3.lines_that_ran.iter().filter(|l| *l == line).count();
                 match status {
                     200 => { fine += 1; assert_eq!(ran, 1, "seed {seed}: {line}") }
                     502 | 504 => { unsure += 1; assert!(ran < 2, "seed {seed}: {line}") }
@@ -784,10 +784,10 @@ fn typed_once() {
         let mut fresh = Lines::default();
         fresh.take(&w.good(&get(&address)));
         assert_eq!((kept.1, kept.2), (fresh.1, fresh.2), "seed {seed}");
-        let mut ran = w.t3.ran.clone();
+        let mut ran = w.t3.lines_that_ran.clone();
         ran.sort();
         ran.dedup();
-        assert_eq!(ran.len(), w.t3.ran.len(), "seed {seed}: something ran twice");
+        assert_eq!(ran.len(), w.t3.lines_that_ran.len(), "seed {seed}: something ran twice");
     }
     assert!(unsure > 20 && fine > 500 && refused > 20, "{unsure} {fine} {refused}");
 }
@@ -802,7 +802,7 @@ fn adding_a_project() {
     let add = put("t3://projects", json!({"id": "add-123", "folder": "/home/sam/site/", "create": true}));
     let id = w.good(&add)["project"].clone();
     assert_eq!(w.good(&add)["project"], id);
-    assert_eq!(w.t3.projects, [(id.as_str().unwrap().to_string(), "site".to_string(), "/home/sam/site/".to_string())]);
+    assert!(matches!(&w.t3.added_projects[..], [p] if id == p.id.as_str() && p.title == "site" && p.folder == "/home/sam/site/"));
     assert!(w.good(&get("t3://threads"))["about"]["projects"].as_array().unwrap().iter().any(|p| p["id"] == id));
     assert_eq!(w.ask(&put("t3://projects", json!({"id": "add-124", "folder": "/home/sam/site/"}))), (422, json!("There's a project in that folder already.")));
     assert_eq!(w.ask(&put("t3://projects", json!({"id": "add-125", "folder": " "}))).0, 400);
@@ -817,7 +817,7 @@ fn finding_words_in_a_thread() {
         w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Step {n}. {}", if n % 10 == 3 { "The BASKET is empty here." } else { "Nothing." })}));
     }
     w.t3.item(THREAD, json!({"type": "command_execution", "input": "cat basket", "exitCode": 0}));
-    w.t3.threads.get_mut(THREAD).unwrap().hidden = 20;
+    w.t3.threads.get_mut(THREAD).unwrap().only_in_the_history = 20;
     let find = |words: &str| get(&format!("t3://threads/{THREAD}/find?q={words}"));
     w.good(&get(&format!("t3://threads/{THREAD}")));
     let found = w.good(&find("Basket"));
@@ -879,7 +879,7 @@ fn hostile_answers() {
             w.t3.item(THREAD, json!({"type": "command_execution", "input": "ls", "output": format!("a file {n}"), "exitCode": 0}));
         }
         w.t3.end(THREAD, "completed");
-        w.t3.threads.get_mut(THREAD).unwrap().hidden = 3;
+        w.t3.threads.get_mut(THREAD).unwrap().only_in_the_history = 3;
         w.t3.messages.push((THREAD.into(), "the login".into()));
         // Spaces and letters of several bytes, also around what is looked for.
         w.t3.says(THREAD, None, &format!("{}\u{3000}{} basket", "日本".repeat(12), "語".repeat(1 + round as usize % 24)));
@@ -916,7 +916,7 @@ fn hostile_answers() {
             v.to_string()
         };
         for p in w.bridge.fetches(0) {
-            let page = spoiled(&w.t3.history(&p.path));
+            let page = spoiled(&w.t3.page_before_the_snapshot(&p.path));
             w.bridge.fetched(p.ticket, Ok(&page));
         }
         for f in w.t3.say() {
@@ -1110,7 +1110,7 @@ fn a_day_of_work() {
     d.press("Ran cargo test", json!({"text": "half a thought"}));
     assert!(d.shows().contains("all '''fine") && d.shows().contains("half a thought"), "{}", d.shows());
     // It asks something.
-    d.w.t3.asks(&id, true);
+    d.w.t3.asks(&id, Asks::AQuestion);
     d.pass(500);
     // One question at a time, and there is nothing else to write in. Nothing is sent that isn't all answered.
     assert!(!d.shows().contains("Which sizes?") && !d.shows().contains("\"name\":\"text\""), "{}", d.shows());
@@ -1127,7 +1127,7 @@ fn a_day_of_work() {
     d.press("Answer", json!({"own": "Tiny"}));
     assert_eq!(d.w.t3.answers[0]["answers"], json!({"Which color?": "Blue", "Which sizes?": ["Small", "Huge", "Tiny"]}));
     // And whether it may do something.
-    d.w.t3.asks(&id, false);
+    d.w.t3.asks(&id, Asks::ToApproveACommand);
     d.pass(500);
     assert!(d.shows().contains("It wants to run a command") && d.shows().contains("rm -rf build"), "{}", d.shows());
     d.press("Allow for this session", json!({}));
@@ -1503,7 +1503,7 @@ fn before_and_after_pairing() {
 #[test]
 fn a_thread_in_a_copy_of_its_own() {
     let mut d = Desk::new();
-    let strategy = |d: &Desk| d.w.t3.done.last().unwrap()["workspaceStrategy"].clone();
+    let strategy = |d: &Desk| d.w.t3.other_commands.last().unwrap()["workspaceStrategy"].clone();
     d.press("New thread", json!({}));
     d.press("Project's folder", json!({"text": "One"}));
     d.press("In a copy of its own", json!({"text": "One"}));
@@ -1523,7 +1523,7 @@ fn a_thread_in_a_copy_of_its_own() {
 #[test]
 fn the_first_project() {
     let mut d = Desk::new();
-    d.w.t3.empty = true;
+    d.w.t3.has_no_project_yet = true;
     d.w.connect();
     d.pass(2000);
     d.press("New thread", json!({}));
@@ -1543,7 +1543,7 @@ fn the_first_project() {
     d.press("Start", json!({"text": "Make a shop"}));
     d.pass(500);
     assert_eq!(d.w.t3.messages.last().unwrap().1, "Make a shop");
-    let sent = d.w.t3.done.last().unwrap();
+    let sent = d.w.t3.other_commands.last().unwrap();
     assert_eq!((&sent["runtimeMode"], &sent["interactionMode"], &sent["workspaceStrategy"]), (&json!("approval-required"), &json!("plan"), &json!({"type": "worktree", "baseRef": "main"})));
 }
 
@@ -1551,7 +1551,7 @@ fn the_first_project() {
 #[test]
 fn choices_go_along_to_another_project() {
     let mut d = Desk::new();
-    let sent = |d: &Desk| { let s = d.w.t3.done.last().unwrap(); (s["runtimeMode"].as_str().unwrap().to_string(), s["interactionMode"].as_str().unwrap().to_string()) };
+    let sent = |d: &Desk| { let s = d.w.t3.other_commands.last().unwrap(); (s["runtimeMode"].as_str().unwrap().to_string(), s["interactionMode"].as_str().unwrap().to_string()) };
     let words = json!({"text": "Tidy up"});
     d.press("New thread", json!({}));
     for b in ["Full access", "Ask first", "Plan first", "shop", "Add a project"] {
@@ -1629,7 +1629,7 @@ fn what_the_agent_can_do() {
     let said = run(&mut d, "send", json!({"id": THREAD, "text": "Please fix it"}));
     assert!(said.contains("done") && d.w.t3.messages == [(THREAD.to_string(), "Please fix it".to_string())], "{said}");
     d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": "It was the cookie."}));
-    d.w.t3.asks(THREAD, false);
+    d.w.t3.asks(THREAD, Asks::ToApproveACommand);
     d.pass(500);
     assert!(run(&mut d, "threads", json!({"state": "asks"})).contains(THREAD));
     let read = run(&mut d, "read", json!({"id": THREAD}));
@@ -1653,7 +1653,7 @@ fn what_the_agent_can_do() {
     assert_eq!(d.w.t3.answers.len(), 1, "{read}");
     let said = run(&mut d, "start", json!({"project": "shop", "text": "Write the docs", "where": "worktree"}));
     assert!(said.contains("thread") && d.w.t3.messages.last().unwrap().1 == "Write the docs", "{said}");
-    assert_eq!(d.w.t3.done.last().unwrap()["workspaceStrategy"]["baseRef"], "HEAD");
+    assert_eq!(d.w.t3.other_commands.last().unwrap()["workspaceStrategy"]["baseRef"], "HEAD");
     assert!(run(&mut d, "send", json!({"id": "nope", "text": "x"})).contains("no such thread"));
     assert!(run(&mut d, "start", json!({"project": "nope", "text": "x"})).contains("no such project"));
     run(&mut d, "change", json!({"id": THREAD, "do": "settle"}));
@@ -1719,7 +1719,7 @@ fn after_a_stop() {
 #[test]
 fn other_ways_on() {
     let mut d = Desk::new();
-    d.w.t3.threads.get_mut(THREAD).unwrap().copy = true;
+    d.w.t3.threads.get_mut(THREAD).unwrap().has_its_own_folder = true;
     d.press("Fix the login page", json!({}));
     for (say, answer) in [("Red please", "It's red"), ("Now blue", "It's blue")] {
         d.press("Send", json!({"text": say}));
@@ -1737,7 +1737,7 @@ fn other_ways_on() {
     assert!(d.shows().contains("Go back to before this message?"));
     d.press("Also take back all changes to files", json!({"text": ""}));
     d.pass(500);
-    let back = d.w.t3.done.last().unwrap().clone();
+    let back = d.w.t3.other_commands.last().unwrap().clone();
     assert_eq!((&back["checkpointId"], &back["restoreFiles"]), (&json!("checkpoint:root:0"), &json!(true)));
     assert!(d.shows().contains("\"value\":\"Red please\"") && !d.shows().contains("It's red") && !d.shows().contains("It's blue"), "{}", d.shows());
 
@@ -1788,11 +1788,11 @@ fn a_question_on_the_side() {
     assert_eq!(d.w.t3.messages.last().unwrap(), &(THREAD.to_string(), "/sidebar is broken".to_string()));
     d.press("Send", json!({"text": "/btw /btw what is\na token?"}));
     d.pass(1000);
-    let fork = d.w.t3.done.iter().find(|c| c["type"] == "thread.fork").unwrap().clone();
+    let fork = d.w.t3.other_commands.iter().find(|c| c["type"] == "thread.fork").unwrap().clone();
     assert_eq!((&fork["sideChat"], &fork["sourcePoint"]), (&json!(true), &json!({"type": "latest_stable"})));
     let side = fork["targetThreadId"].as_str().unwrap().to_string();
     assert_eq!(d.w.t3.messages[sent + 1..], [(side.clone(), "what is\na token?".to_string())]);
-    assert_eq!(d.w.t3.done.last().unwrap()["titleSeed"], "what is");
+    assert_eq!(d.w.t3.other_commands.last().unwrap()["titleSeed"], "what is");
     assert_eq!(d.state()["on"]["id"], side.as_str());
     assert!(d.shows().contains("Side chat of") && d.state()["drafts"] == json!({}), "{}", d.shows());
 
@@ -1809,7 +1809,7 @@ fn a_question_on_the_side() {
     assert!(!d.shows().contains(&side), "{}", d.shows());
     // Unless it needs the person.
     d.w.t3.begin(&side, "running");
-    d.w.t3.asks(&side, false);
+    d.w.t3.asks(&side, Asks::ToApproveACommand);
     d.pass(500);
     assert!(d.shows().contains("For you") && d.shows().contains("A side chat needs your approval"), "{}", d.shows());
 
@@ -1853,7 +1853,7 @@ fn a_question_on_the_side() {
     d.pass(1000);
     assert_eq!((&d.state()["on"]["id"], &d.state()["drafts"][THREAD]), (&json!(THREAD), &json!("the next thing")));
     assert_eq!(d.w.t3.messages[messages..].iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["how so?"]);
-    assert_eq!(d.w.t3.done.last().unwrap()["attachments"], json!([]));
+    assert_eq!(d.w.t3.other_commands.last().unwrap()["attachments"], json!([]));
     assert!(d.shows().contains("Take off blue.png"), "{}", d.shows());
     d.press("More", json!({}));
     d.press("Delete", json!({}));
@@ -1892,7 +1892,7 @@ fn a_refusal_with_advice() {
     let mut d = Desk::new();
     d.w.t3.begin(THREAD, "running");
     d.press("Fix the login page", json!({}));
-    d.w.t3.asks(THREAD, false);
+    d.w.t3.asks(THREAD, Asks::ToApproveACommand);
     d.pass(500);
     d.press("Refuse, and say this", json!({"instead": "Move it to old/"}));
     d.pass(500);
@@ -1948,7 +1948,7 @@ fn another_model() {
     d.press("Claude Test, High", json!({"text": "half a thought"}));
     d.press("Claude Small", json!({"text": "half a thought"}));
     assert!(d.shows().contains("half a thought") && d.shows().contains("The next message goes to this one."), "{}", d.shows());
-    let done = d.w.t3.done.last().unwrap().to_string();
+    let done = d.w.t3.other_commands.last().unwrap().to_string();
     assert!(done.contains("model") && d.shows().contains("Claude Small"), "{done}");
 }
 
@@ -2022,13 +2022,13 @@ fn a_terminal_on_the_screen() {
     assert_eq!(d.w.t3.terminals.len(), 1);
     d.press("Enter", json!({"line": "cargo test"}));
     d.pass(1000);
-    assert_eq!(d.w.t3.ran, ["cargo test"]);
+    assert_eq!(d.w.t3.lines_that_ran, ["cargo test"]);
     let shows = d.shows();
     assert!(shows.contains("$ cargo test") && shows.contains("{\"text\":\"ran \",\"color\":\"good\"") && shows.contains("bash"), "{shows}");
     // A key sends what was typed so far too, without running it.
     d.press("Tab", json!({"line": "ls sr"}));
     d.pass(500);
-    assert_eq!(d.w.t3.ran.len(), 1);
+    assert_eq!(d.w.t3.lines_that_ran.len(), 1);
     assert!(d.shows().contains("$ ls sr"), "{}", d.shows());
     // Two at once arrive in their order.
     d.press("Enter", json!({"line": ""}));
@@ -2036,7 +2036,7 @@ fn a_terminal_on_the_screen() {
         d.press("Enter", json!({"line": line}));
     }
     d.pass(3000);
-    assert_eq!(d.w.t3.ran[2..], ["one", "two", "three"]);
+    assert_eq!(d.w.t3.lines_that_ran[2..], ["one", "two", "three"]);
     // What didn't surely arrive comes back to be looked at, and isn't typed again.
     d.w.cut();
     d.press("Enter", json!({"line": "rm -r build"}));
@@ -2044,7 +2044,7 @@ fn a_terminal_on_the_screen() {
     assert!(d.shows().contains("\"value\":\"rm -r build\"") && !d.shows().contains("Try again"), "{}", d.shows());
     d.w.connect();
     d.pass(8000);
-    assert!(!d.w.t3.ran.contains(&"rm -r build".to_string()));
+    assert!(!d.w.t3.lines_that_ran.contains(&"rm -r build".to_string()));
     // Another one beside it, and back to the first.
     d.press("Another terminal", json!({}));
     d.pass(1500);
@@ -2092,12 +2092,12 @@ fn rough_days_in_a_terminal() {
             back += u32::from(d.state()["shell"]["error"] != "");
         }
         d.pass(10_000);
-        let mut once = d.w.t3.ran.clone();
+        let mut once = d.w.t3.lines_that_ran.clone();
         ran += once.len();
         // Two that came back are one text, with the line between them.
         once.sort();
         once.dedup();
-        assert_eq!(once.len(), d.w.t3.ran.len(), "seed {seed}: {:?}", d.w.t3.ran);
+        assert_eq!(once.len(), d.w.t3.lines_that_ran.len(), "seed {seed}: {:?}", d.w.t3.lines_that_ran);
         assert!(d.shows().contains("█"), "seed {seed}: {}", d.shows());
     }
     println!("{cuts} {ran} {back}");
@@ -2115,7 +2115,7 @@ fn the_agent_in_a_terminal() {
         d.pass(6000);
         assert!(d.steps.is_empty() && format!("{:?}", d.seen).contains(shows), "{with}: {:?}", d.seen);
     }
-    assert_eq!(d.w.t3.ran, ["git status"]);
+    assert_eq!(d.w.t3.lines_that_ran, ["git status"]);
     // What it prints comes whole, and what the terminal itself has dropped is said.
     d.w.t3.prints(THREAD, "term-1", &(0..400).map(|n| format!("line {n} {}\r\n", "x".repeat(60))).collect::<String>());
     d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "terminal", "with": {"id": THREAD}}])];
@@ -2136,7 +2136,7 @@ fn the_agent_in_a_terminal() {
     d.steps = vec![json!([{"do": "app.run", "name": "Threads", "action": "add_project", "with": {"folder": "/home/sam/notes"}}])];
     d.tell(json!({"do": "prompt", "text": "go"}));
     d.pass(3000);
-    assert_eq!(d.w.t3.projects[0].1, "notes");
+    assert_eq!(d.w.t3.added_projects[0].title, "notes");
 }
 
 #[test]
@@ -2158,7 +2158,7 @@ fn adding_a_project_on_the_screen() {
     d.press("Add it", json!({"folder": "/home/sam/site"}));
     d.pass(500);
     assert!(d.shows().contains("There's a project in that folder already."), "{}", d.shows());
-    assert_eq!(d.w.t3.projects.len(), 1);
+    assert_eq!(d.w.t3.added_projects.len(), 1);
 }
 
 #[test]
@@ -2168,7 +2168,7 @@ fn finding_on_the_screen() {
     for n in 0..30 {
         d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Step {n}. {}", match n { 4 => "Long. ".repeat(5000), 3 | 23 => "The Basket is empty.".into(), _ => "Nothing.".into() })}));
     }
-    d.w.t3.threads.get_mut(THREAD).unwrap().hidden = 10;
+    d.w.t3.threads.get_mut(THREAD).unwrap().only_in_the_history = 10;
     d.press("Fix the login page", json!({}));
     d.press("More", json!({}));
     d.press("Find", json!({"words": "Basket"}));
@@ -2206,7 +2206,7 @@ fn all_kinds() -> Desk {
             t.end(&id, status);
         }
     }
-    t.asks("b3f00000-0000-4000-8000-000000000001", false);
+    t.asks("b3f00000-0000-4000-8000-000000000001", Asks::ToApproveACommand);
     d.pass(500);
     d.press("Settle Old idea", json!({}));
     d
@@ -2274,9 +2274,9 @@ fn the_list_says_what_it_leaves_out() {
     for n in 0..25 {
         let id = format!("e{n:03}0000-0000-4000-8000-000000000001");
         d.w.t3.add(&id, &format!("Aside {n}"));
-        d.w.t3.threads.get_mut(&id).unwrap().side = Some(THREAD.into());
+        d.w.t3.threads.get_mut(&id).unwrap().side_chat_of = Some(THREAD.into());
         d.w.t3.begin(&id, "running");
-        if n == 0 { d.w.t3.asks(&id, false) } else { d.w.t3.end(&id, "completed") }
+        if n == 0 { d.w.t3.asks(&id, Asks::ToApproveACommand) } else { d.w.t3.end(&id, "completed") }
         d.pass(100);
     }
     d.pass(500);
@@ -2302,7 +2302,7 @@ fn files_go_with_a_message() {
     // On the list, it isn't for anything.
     let lost = add(&mut d, "lost.png", "image/png");
     assert_eq!(d.w.bridge.taken(&lost), Some(false));
-    assert!(d.w.t3.places.is_empty());
+    assert!(d.w.t3.places_for_files.is_empty());
 
     d.press("Fix the login page", json!({}));
     let file = add(&mut d, "C:\\shots\\Screen\n shot.PNG", "image/png");
@@ -2312,7 +2312,7 @@ fn files_go_with_a_message() {
     d.press("Take off notes.txt", json!({}));
     // Without words too.
     d.press("Send", json!({"text": ""}));
-    let sent = d.w.t3.done.last().unwrap();
+    let sent = d.w.t3.other_commands.last().unwrap();
     assert_eq!((&sent["text"], &sent["attachments"]), (&json!(""), &json!([{"type": "image", "id": "pending-0", "name": "Screen shot.PNG", "mimeType": "image/png", "sizeBytes": 5000}])));
     assert!(d.shows().contains("\"type\":\"picture\"") && d.shows().contains("Screen shot.PNG") && !d.shows().contains("Take off"), "{}", d.shows());
 
@@ -2333,7 +2333,7 @@ fn files_go_with_a_message() {
     d.press("New thread", json!({}));
     add(&mut d, "logo.svg", "image/svg+xml");
     d.press("Start", json!({"text": "Use this logo"}));
-    let begun = &d.w.t3.done.last().unwrap()["initialMessage"];
+    let begun = &d.w.t3.other_commands.last().unwrap()["initialMessage"];
     assert_eq!((&begun["attachments"][0]["type"], &begun["attachments"][0]["name"]), (&json!("file"), &json!("logo.svg")), "{begun}");
     assert!(d.state()["files"].as_object().unwrap().is_empty());
     assert!(!fos_json::to_string(d.state()).contains("upload/"), "the address lets anyone in");
@@ -2497,7 +2497,7 @@ fn the_others_are_beside_a_thread() {
     order(&d, &["Fix the login page", "Settled and snoozed (2)"]);
     d.press("What to do with Update the packages", json!({}));
     d.press("A day", json!({}));
-    let snoozed = d.w.t3.done.last().unwrap();
+    let snoozed = d.w.t3.other_commands.last().unwrap();
     assert!(snoozed["type"] == "thread.snooze" && snoozed["threadId"] == "b5f00000-0000-4000-8000-000000000001", "{snoozed}");
     assert_eq!(d.state()["on"]["id"], open);
     // One that works or waits isn't settled by one press.
@@ -2510,7 +2510,7 @@ fn the_others_are_beside_a_thread() {
     assert!(d.side().is_none());
     d.press("What to do with Fix the login page", json!({}));
     d.press("Pin", json!({}));
-    let pinned = d.w.t3.done.last().unwrap();
+    let pinned = d.w.t3.other_commands.last().unwrap();
     assert!(pinned["type"] == "thread.pin" && pinned["threadId"] == THREAD, "{pinned}");
     d.press("Settle Fix the login page", json!({}));
     assert!(d.w.t3.threads[THREAD].settled);

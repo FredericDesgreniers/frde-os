@@ -2,7 +2,7 @@
 //! with a simulated disk, page and model.
 use fos_harness::{Actor, Command, Disk, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
-use fos_sim::{disk::SimDisk, graphics::Graphics, google::Google, model::scripted, rounds::{all_rounds, rounds}, Rng};
+use fos_sim::{disk::SimDisk, graphics::Graphics, google::{self, Google}, model::scripted, rounds::{all_rounds, rounds}, Rng};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_link::Note;
@@ -620,7 +620,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
-        p.show(fos_sim::model::scrolling(false));
+        p.show(fos_sim::model::page_that_scrolls_both_ways(false));
         p.event(Event::PageSize(0, 0), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
@@ -922,14 +922,14 @@ fn a_visitor_connects_their_calendar() {
     const TOKEN: &str = "ya29.very-secret";
     const CONNECT: &str = "Connect Google";
     let mut google = Google::default();
-    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
     let mut p = Page::new(4);
     let run = |p: &mut Page| {
         let mut sent = vec![];
         for _ in 0..60 {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
-                let body = google.answer(&r.url).1;
+                let body = google.answer_to_get(&r.url).1;
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
                 sent.push(r);
             }
@@ -1031,14 +1031,14 @@ fn the_agent_waits_for_the_account() {
         }
         // Then the model hears what came of it.
         let mut google = Google::default();
-        google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+        google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
         let heard = (0..100).find_map(|_| {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
                 if r.url == format!("{SERVICES}/model") {
                     return Some(String::from_utf8(r.body).unwrap());
                 }
-                let body = google.answer(&r.url).1;
+                let body = google.answer_to_get(&r.url).1;
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
             None
@@ -1218,7 +1218,7 @@ fn not_now_is_the_end_of_it() {
 #[test]
 fn what_a_finished_turn_wanted_still_waits() {
     let mut google = Google::default();
-    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
     let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
     let ways = [("install", json!({"do": "app.install", "name": "Calendar"})), ("refresh", json!({"do": "app.run", "name": "Calendar", "action": "refresh"})), ("save", save)];
     for ((way, command), yes) in ways.iter().flat_map(|w| [(w, true), (w, false)]) {
@@ -1248,7 +1248,7 @@ fn what_a_finished_turn_wanted_still_waits() {
         for _ in 0..60 {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
-                let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer(&r.url).1 };
+                let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer_to_get(&r.url).1 };
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
         }
@@ -1290,7 +1290,7 @@ fn what_only_the_agent_wanted_ends_with_it() {
 fn chaos_while_the_account_is_asked_for() {
     let (mut cuts, mut late) = (0, 0);
     let mut google = Google::default();
-    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
     for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
@@ -1303,7 +1303,7 @@ fn chaos_while_the_account_is_asked_for() {
             if n < 200 && rng.below(12) == 0 {
                 let mut disk = p.m.take().unwrap().into_device().into_device();
                 disk.power_cycle();
-                disk.crash_in = Some(1 + rng.below(12));
+                disk.crash_after_operations = Some(1 + rng.below(12));
                 p.waiting.clear();
                 let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()) else {
                     // Cut while starting, which `log_chaos` is for.
@@ -1328,7 +1328,7 @@ fn chaos_while_the_account_is_asked_for() {
             let went = p.step().and_then(|()| {
                 assert!(since.is_some() || p.waiting.is_empty(), "seed {seed}: it went out without a sign-in");
                 for (id, r) in std::mem::take(&mut p.waiting) {
-                    let body = google.answer(&r.url).1;
+                    let body = google.answer_to_get(&r.url).1;
                     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes())?;
                 }
                 Ok(())
@@ -1369,7 +1369,7 @@ fn chaos() {
     for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut disk = SimDisk::new(2050, seed);
-        disk.crash_in = Some(4 + rng.below(40));
+        disk.crash_after_operations = Some(4 + rng.below(40));
         let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, Disk::OPEN, fos_sim::spaces()) else {
             continue; // Cut during setup, which `log_chaos` is for.
         };

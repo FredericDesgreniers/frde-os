@@ -25,9 +25,11 @@ pub fn flags() -> u64 {
     // SAFETY: it only reads.
     unsafe { x86_flags() }
 }
+// SAFETY: it has to come before the first table with NO_EXEC, which the processor refuses until then.
 pub unsafe fn allow_no_execute() {
     x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) | FEATURE_NO_EXECUTE)
 }
+// SAFETY: from then on we can reach what a program has only by our own addresses, never by the ones that it has for it.
 pub unsafe fn let_programs_in_only_by_interrupts() {
     x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) & !FEATURE_SHORT_WAY_IN);
     x86_wrmsr(SEGMENT_OF_THE_OTHER_SHORT_WAY_IN, 0);
@@ -50,14 +52,15 @@ pub unsafe fn start_a_program_in_the_outer_ring(at: u64, stack: u64) -> ! {
 pub unsafe fn switch_stacks(where_this_stops: *mut u64, where_that_stopped: u64) {
     x86_switch(where_this_stops, where_that_stopped)
 }
-// SAFETY: both have to stay for ever, because the processor reads them from then on.
+// SAFETY: the tables that they point to have to stay for ever, because the processor reads those from then on.
 pub unsafe fn load(gdt: &Pointer, idt: &Pointer) {
     x86_lgdt_and_use(ptr::from_ref(gdt).cast(), 8, 16);
     x86_ltr(24);
     x86_lidt(ptr::from_ref(idt).cast());
 }
 
-// SAFETY: below this end of a stack there has to be enough memory that nobody uses.
+// SAFETY: below this end of a stack there has to be enough memory that nobody uses, and the tables have to be
+// loaded, because it turns interrupts on.
 pub unsafe fn enter(stack: u64, main: extern "efiapi" fn(&static Boot) -> !, boot: &static Boot) -> ! {
     static MAIN: Racy<Option<extern "efiapi" fn(&static Boot) -> !>> = Racy::new(None);
     *MAIN.get() = Some(main);

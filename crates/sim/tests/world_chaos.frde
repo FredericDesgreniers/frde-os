@@ -24,7 +24,7 @@ fn runs(first: u64) {
         let s = &w.stats;
         t.crashes += s.crashes;
         t.rotted += s.rotted;
-        t.spared_rot += s.spared_rot;
+        t.rot_spared_next_to_breaks += s.rot_spared_next_to_breaks;
         t.disk_failures += s.disk_failures;
         t.delivered += s.delivered;
         t.uncertain += s.uncertain;
@@ -32,40 +32,40 @@ fn runs(first: u64) {
         t.fetched += s.fetched;
         t.outages += s.outages;
         t.compactions += s.compactions;
-        t.squeezed += s.squeezed;
+        t.full_before_the_other_area_moved += s.full_before_the_other_area_moved;
         t.unwritten += s.unwritten;
         t.app_inputs += s.app_inputs;
-        t.told += s.told;
+        t.answers_from_the_web_for_apps += s.answers_from_the_web_for_apps;
         t.looks_back += s.looks_back;
         t.rewinds += s.rewinds;
         t.thinned += s.thinned;
         t.updated += s.updated;
         t.erased += s.erased;
-        t.fronted += s.fronted;
-        t.regretted += s.regretted;
-        t.spilled += s.spilled;
-        t.confided += s.confided;
-        t.quoted += s.quoted;
-        t.printed += s.printed;
-        t.peeked += s.peeked;
-        t.undone += s.undone;
-        t.spared += s.spared;
-        t.filed += s.filed;
-        t.evicted += s.evicted;
+        t.secrets_behind_text_added_in_front += s.secrets_behind_text_added_in_front;
+        t.secrets_erased_by_agents += s.secrets_erased_by_agents;
+        t.secrets_erased_in_a_split_batch += s.secrets_erased_in_a_split_batch;
+        t.secrets_written_by_agents += s.secrets_written_by_agents;
+        t.secrets_read_by_agents += s.secrets_read_by_agents;
+        t.secrets_read_by_code_of_agents += s.secrets_read_by_code_of_agents;
+        t.looks_at_what_is_being_erased += s.looks_at_what_is_being_erased;
+        t.undone_requests += s.undone_requests;
+        t.files_that_undo_left_alone += s.files_that_undo_left_alone;
+        t.long_answers_put_in_files += s.long_answers_put_in_files;
+        t.long_answers_that_made_way += s.long_answers_that_made_way;
         t.approved += s.approved;
-        t.replayed += s.replayed;
-        t.commands.extend(&s.commands);
+        t.approvals_tried_again += s.approvals_tried_again;
+        t.commands_that_agents_tried.extend(&s.commands_that_agents_tried);
     }
     println!("{t:?}");
     if !all_rounds() {
         return;
     }
     // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.told, t.looks_back, t.rewinds, t.updated, t.erased, t.fronted, t.regretted, t.spilled, t.confided, t.quoted, t.printed, t.peeked, t.undone, t.spared, t.filed, t.evicted, t.approved, t.replayed].iter().all(|&n| n > 0));
-    assert!(t.rotted > 2 * t.spared_rot, "{} blocks rotted, {} didn't", t.rotted, t.spared_rot);
+    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_split_batch, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again].iter().all(|&n| n > 0));
+    assert!(t.rotted > 2 * t.rot_spared_next_to_breaks, "{} blocks rotted, {} didn't", t.rotted, t.rot_spared_next_to_breaks);
     assert_eq!(long, t.thinned > 0);
-    assert!(long || t.squeezed > 0);
-    let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands.contains(n)).collect();
+    assert!(long || t.full_before_the_other_area_moved > 0);
+    let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands_that_agents_tried.contains(n)).collect();
     assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.frde");
 }
 

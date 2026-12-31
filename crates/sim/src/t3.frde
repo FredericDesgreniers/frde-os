@@ -1,68 +1,78 @@
-//! A stand-in for T3 Code: enough of its server for a few threads that work,
-//! ask and answer. What it sends has the form that the real one sends.
 use fos_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub const PROJECT: &str = "54789a2a-3146-4a6e-b0e0-6392bda4f522";
 
+type ThreadId = String;
+type TerminalName = String;
+type Request = String;
+type ItemId = String;
+
+pub enum Asks {
+    AQuestion,
+    ToApproveACommand,
+}
+pub struct Place {
+    pub address: String,
+    pub file: Value,
+    pub arrived: bool,
+}
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub folder: String,
+}
+#[derive(Clone)]
+pub struct Terminal {
+    pub showed: String,
+    pub runs: bool,
+}
 #[derive(Clone)]
 pub struct Thread {
     pub id: String,
     pub title: String,
     pub status: String,
     pub items: Vec<Value>,
-    /// What it has from the thread that it was forked from.
-    pub inherited: Vec<Value>,
+    pub inherited_by_the_fork: Vec<Value>,
     pub runs: Vec<Value>,
-    /// Messages of the person that wait for their turn. They become items only when it comes.
-    pub early: Vec<Value>,
+    pub waiting_messages: Vec<Value>,
     pub request: Value,
     pub settled: bool,
     pub visited: bool,
-    /// How many items at the start are only in the history.
-    pub hidden: usize,
-    /// How each turn left things.
-    pub points: Vec<Value>,
-    /// It works in a folder of its own.
-    pub copy: bool,
-    /// The thread that it's a side chat of.
-    pub side: Option<String>,
+    pub only_in_the_history: usize,
+    pub checkpoints: Vec<Value>,
+    pub has_its_own_folder: bool,
+    pub side_chat_of: Option<String>,
 }
 
+// WHY: what it sends has the form that the real one sends. Otherwise the tests say nothing about that one.
 pub struct T3 {
     pub threads: BTreeMap<String, Thread>,
-    /// What each command came to, so that none happens twice.
-    seen: BTreeMap<String, Value>,
-    /// Every message that was taken on: the thread and the text.
-    pub messages: Vec<(String, String)>,
-    /// Files that have a place, by their address there, and whether they arrived.
-    pub places: Vec<(String, Value, bool)>,
-    /// What was answered to questions.
+    results_by_command: BTreeMap<String, Value>,
+    pub messages: Vec<(ThreadId, String)>,
+    pub places_for_files: Vec<Place>,
     pub answers: Vec<Value>,
-    /// Every other command, by what it does.
-    pub done: Vec<Value>,
-    /// Projects that were added: the id, the title and the folder.
-    pub projects: Vec<(String, String, String)>,
-    /// Whether the one that is always there isn't, as on a new computer.
-    pub empty: bool,
-    /// By thread and name: what each terminal showed so far, and whether its shell runs.
-    pub terminals: BTreeMap<(String, String), (String, bool)>,
-    /// Every line that a shell was told to run.
-    pub ran: Vec<String>,
-    /// What programs were told about the terminal itself.
-    pub replies: Vec<String>,
-    /// Who sees which terminal, and who hears which there are.
-    viewers: BTreeMap<String, (String, String)>,
-    watched: Option<String>,
-    list: Option<String>,
-    subscribed: BTreeMap<String, String>,
+    pub other_commands: Vec<Value>,
+    pub added_projects: Vec<Project>,
+    pub has_no_project_yet: bool,
+    pub terminals: BTreeMap<(ThreadId, TerminalName), Terminal>,
+    pub lines_that_ran: Vec<String>,
+    pub answers_about_the_terminal: Vec<String>,
+    sees_terminal: BTreeMap<Request, (ThreadId, TerminalName)>,
+    sees_list_of_terminals: Option<Request>,
+    sees_list_of_threads: Option<Request>,
+    sees_thread: BTreeMap<Request, ThreadId>,
     out: Vec<Value>,
     clock: u64,
 }
 
 impl Default for T3 {
     fn default() -> Self {
-        let mut t = T3 { threads: BTreeMap::new(), seen: BTreeMap::new(), messages: vec![], places: vec![], answers: vec![], done: vec![], projects: vec![], empty: false, terminals: BTreeMap::new(), ran: vec![], replies: vec![], viewers: BTreeMap::new(), watched: None, list: None, subscribed: BTreeMap::new(), out: vec![], clock: 0 };
+        let mut t = T3 {
+            threads: BTreeMap::new(), results_by_command: BTreeMap::new(), messages: vec![], places_for_files: vec![], answers: vec![], other_commands: vec![],
+            added_projects: vec![], has_no_project_yet: false, terminals: BTreeMap::new(), lines_that_ran: vec![], answers_about_the_terminal: vec![], sees_terminal: BTreeMap::new(),
+            sees_list_of_terminals: None, sees_list_of_threads: None, sees_thread: BTreeMap::new(), out: vec![], clock: 0,
+        };
         t.add("a1f00000-0000-4000-8000-000000000001", "Fix the login page");
         t
     }
@@ -79,17 +89,16 @@ impl T3 {
     }
 
     pub fn add(&mut self, id: &str, title: &str) {
-        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], early: vec![], request: Value::Null, settled: false, visited: false, inherited: Vec::new(), hidden: 0, points: vec![], copy: false, side: None };
+        let t = Thread { id: id.into(), title: title.into(), status: "idle".into(), items: vec![], runs: vec![], waiting_messages: vec![], request: Value::Null, settled: false, visited: false, inherited_by_the_fork: Vec::new(), only_in_the_history: 0, checkpoints: vec![], has_its_own_folder: false, side_chat_of: None };
         self.threads.insert(id.into(), t);
         self.show(id);
     }
 
-    /// Someone connected, and the one before is gone.
     pub fn connect(&mut self) {
-        self.list = None;
-        self.subscribed.clear();
-        self.viewers.clear();
-        self.watched = None;
+        self.sees_list_of_threads = None;
+        self.sees_thread.clear();
+        self.sees_terminal.clear();
+        self.sees_list_of_terminals = None;
         self.out.clear();
     }
 
@@ -103,7 +112,7 @@ impl T3 {
         json!({
             "id": t.id, "projectId": PROJECT, "title": t.title, "status": t.status, "providerInstanceId": "claudeAgent",
             "modelSelection": {"instanceId": "claudeAgent", "model": "claude-test"}, "runtimeMode": "full-access", "interactionMode": "default",
-            "branch": "main", "worktreePath": if t.copy { json!("/home/sam/copy") } else { Value::Null }, "lineage": {"parentThreadId": t.side, "relationshipToParent": t.side.as_ref().map(|_| "fork"), "sideChat": t.side.is_some()},
+            "branch": "main", "worktreePath": if t.has_its_own_folder { json!("/home/sam/copy") } else { Value::Null }, "lineage": {"parentThreadId": t.side_chat_of, "relationshipToParent": t.side_chat_of.as_ref().map(|_| "fork"), "sideChat": t.side_chat_of.is_some()},
             "activeRunId": last.filter(|r| r["status"] == "running").map(|r| r["id"].clone()), "pendingRuntimeRequest": t.request,
             "latestVisibleMessage": null, "activityRunStartedAt": last.map(|r| r["startedAt"].clone()), "latestUserMessageAt": last.map(|r| r["requestedAt"].clone()),
             "latestRunCompletedAt": ended, "createdAt": "2026-12-27T09:00:00.000Z", "updatedAt": at(self.clock), "archivedAt": null, "deletedAt": null,
@@ -116,15 +125,14 @@ impl T3 {
         self.out.push(json!({"_tag": "Chunk", "requestId": request, "values": [value]}));
     }
 
-    /// Tell whoever sees the list how this thread is now.
     pub fn show(&mut self, id: &str) {
-        let (Some(list), Some(t)) = (self.list.clone(), self.threads.get(id)) else { return };
+        let (Some(list), Some(t)) = (self.sees_list_of_threads.clone(), self.threads.get(id)) else { return };
         let row = self.row(t);
         self.chunk(&list, json!({"kind": "thread.updated", "sequence": 1, "location": "active", "thread": row}));
     }
 
     fn tell(&mut self, id: &str, value: Value) {
-        let to: Vec<String> = self.subscribed.iter().filter(|(_, t)| *t == id).map(|(r, _)| r.clone()).collect();
+        let to: Vec<String> = self.sees_thread.iter().filter(|(_, t)| *t == id).map(|(r, _)| r.clone()).collect();
         to.iter().for_each(|r| self.chunk(r, value.clone()));
     }
 
@@ -134,11 +142,11 @@ impl T3 {
 
     fn snapshot(&self, id: &str) -> Value {
         let t = &self.threads[id];
-        let own = t.items.iter().enumerate().skip(t.hidden).map(|(n, i)| json!({"position": n, "visibility": "local", "item": i}));
-        let items: Vec<Value> = t.inherited.iter().cloned().chain(own).collect();
+        let own = t.items.iter().enumerate().skip(t.only_in_the_history).map(|(n, i)| json!({"position": n, "visibility": "local", "item": i}));
+        let items: Vec<Value> = t.inherited_by_the_fork.iter().cloned().chain(own).collect();
         json!({
-            "kind": "snapshot", "snapshotSequence": 1, "hasMoreHistory": t.hidden > 0, "historyCursor": if t.hidden > 0 { json!("before") } else { Value::Null },
-            "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": self.requests(t), "checkpoints": t.points, "checkpointScopes": [{"id": "scope:root"}, {"id": "scope:beside", "repositoryPath": "lib"}], "messages": t.early, "visibleTurnItems": items},
+            "kind": "snapshot", "snapshotSequence": 1, "hasMoreHistory": t.only_in_the_history > 0, "historyCursor": if t.only_in_the_history > 0 { json!("before") } else { Value::Null },
+            "projection": {"thread": self.row(t), "runs": t.runs, "runtimeRequests": self.requests(t), "checkpoints": t.checkpoints, "checkpointScopes": [{"id": "scope:root"}, {"id": "scope:beside", "repositoryPath": "lib"}], "messages": t.waiting_messages, "visibleTurnItems": items},
         })
     }
 
@@ -147,30 +155,27 @@ impl T3 {
         t.request.is_object().then(|| live(&t.request)).into_iter().collect()
     }
 
-    /// Note how things are after this turn, and also in a folder beside its own.
-    fn point(&mut self, id: &str, turn: usize) {
+    fn add_checkpoints_here_and_beside(&mut self, id: &str, turn: usize) {
         for (scope, name) in [("scope:root", "root"), ("scope:beside", "beside")] {
             let p = json!({"id": format!("checkpoint:{name}:{turn}"), "scopeId": scope, "ordinalWithinScope": turn, "appRunOrdinal": if turn == 0 { Value::Null } else { json!(turn) }, "status": "ready", "files": []});
-            self.threads.get_mut(id).unwrap().points.push(p.clone());
+            self.threads.get_mut(id).unwrap().checkpoints.push(p.clone());
             self.event(id, "checkpoint.captured", &p);
         }
     }
 
-    /// The page that comes before what a snapshot holds.
-    pub fn history(&self, path: &str) -> String {
+    pub fn page_before_the_snapshot(&self, path: &str) -> String {
         let t = &self.threads[path.split('/').nth(4).unwrap()];
-        let items: Vec<Value> = t.items[..t.hidden].iter().map(|i| json!({"position": 0, "visibility": "local", "item": i})).collect();
+        let items: Vec<Value> = t.items[..t.only_in_the_history].iter().map(|i| json!({"position": 0, "visibility": "local", "item": i})).collect();
         json!({"snapshotSequence": 1, "items": items, "nextCursor": null, "hasMoreHistory": false}).to_string()
     }
 
-    /// Add an item, or put another in the place of the one with its id.
     pub fn item(&mut self, id: &str, mut item: Value) -> String {
         let now = self.time();
         let t = self.threads.get_mut(id).unwrap();
         let run = t.runs.iter().rfind(|r| !["queued", "cancelled"].contains(&r["status"].as_str().unwrap())).map(|r| r["id"].clone());
         let ordinal = run.as_ref().map_or(0, |_| t.runs.iter().rposition(|r| !["queued", "cancelled"].contains(&r["status"].as_str().unwrap())).map_or(1, |n| n + 1)) * 1_000_000 + t.items.len() + 1;
         if item["id"].is_null() {
-            item["id"] = json!(format!("turn-item:provider:claudeAgent:native-item:item_{:08}", t.inherited.len() + t.items.len()));
+            item["id"] = json!(format!("turn-item:provider:claudeAgent:native-item:item_{:08}", t.inherited_by_the_fork.len() + t.items.len()));
         }
         for (k, v) in [("threadId", json!(id)), ("runId", json!(run)), ("ordinal", json!(ordinal)), ("status", json!("completed")), ("updatedAt", json!(now))] {
             if item[k].is_null() {
@@ -186,8 +191,7 @@ impl T3 {
         name
     }
 
-    /// The agent says more, a few words at a time. Returns the item.
-    pub fn says(&mut self, id: &str, name: Option<&str>, more: &str) -> String {
+    pub fn says(&mut self, id: &str, name: Option<&str>, more: &str) -> ItemId {
         let Some(name) = name else {
             return self.item(id, json!({"type": "assistant_message", "text": more, "streaming": true, "status": "running"}));
         };
@@ -204,7 +208,7 @@ impl T3 {
         let t = self.threads.get_mut(id).unwrap();
         let n = t.runs.iter().filter_map(|r| r["ordinal"].as_u64()).max().unwrap_or(0) as usize + 1;
         if n == 1 {
-            self.point(id, 0);
+            self.add_checkpoints_here_and_beside(id, 0);
         }
         let t = self.threads.get_mut(id).unwrap();
         let run = json!({"id": format!("run:thread:{id}:ordinal:{n}"), "ordinal": n, "status": status, "requestedAt": now, "startedAt": if status == "running" { json!(now) } else { Value::Null }, "completedAt": null});
@@ -216,7 +220,6 @@ impl T3 {
         self.show(id);
     }
 
-    /// The run that is going on ends like this.
     pub fn end(&mut self, id: &str, status: &str) {
         let now = self.time();
         let t = self.threads.get_mut(id).unwrap();
@@ -225,26 +228,25 @@ impl T3 {
         (t.status, t.visited, t.request) = (status.into(), false, Value::Null);
         let run = run.clone();
         self.event(id, "run.updated", &run);
-        self.point(id, run["ordinal"].as_u64().unwrap() as usize);
+        self.add_checkpoints_here_and_beside(id, run["ordinal"].as_u64().unwrap() as usize);
         self.show(id);
-        self.next(id);
+        self.begin_what_waited(id);
     }
 
-    /// What waited is next. First its message becomes an item, and then its run begins.
-    fn next(&mut self, id: &str) {
+    fn begin_what_waited(&mut self, id: &str) {
         let now = self.time();
         let runs = &mut self.threads.get_mut(id).unwrap().runs;
         let last = runs.iter().filter(|r| r["status"] != "queued").filter_map(|r| r["ordinal"].as_u64()).max();
         let next = runs.iter_mut().find(|r| r["status"] == "queued" && r["queueHeld"] != true).map(|r| {
             (r["status"], r["startedAt"]) = (json!("running"), json!(now));
-            // Something else can have come before it, and then it gets another number.
-            r["ordinal"] = json!(r["ordinal"].as_u64().max(last.map(|n| n + 1)));
+            let behind_what_came_before_it = last.map(|n| n + 1);
+            r["ordinal"] = json!(r["ordinal"].as_u64().max(behind_what_came_before_it));
             r.clone()
         });
         if let Some(run) = next {
             let t = self.threads.get_mut(id).unwrap();
-            if let Some(at) = t.early.iter().position(|m| m["id"] == run["userMessageId"]) {
-                let m = t.early.remove(at);
+            if let Some(at) = t.waiting_messages.iter().position(|m| m["id"] == run["userMessageId"]) {
+                let m = t.waiting_messages.remove(at);
                 self.item(id, json!({"id": format!("turn-item:message:{}", m["id"].as_str().unwrap()), "messageId": m["id"], "runId": run["id"], "ordinal": run["ordinal"].as_u64().unwrap() * 1_000_000 + 1, "type": "user_message", "createdBy": "user", "text": m["text"], "attachments": m["attachments"]}));
             }
             self.threads.get_mut(id).unwrap().status = "running".into();
@@ -253,17 +255,15 @@ impl T3 {
         }
     }
 
-    /// The agent asks something: a command to approve, or a question.
-    pub fn asks(&mut self, id: &str, question: bool) {
+    pub fn asks(&mut self, id: &str, what: Asks) {
         let n = self.threads[id].items.len();
         let request = format!("runtime-request:{n}");
-        self.threads.get_mut(id).unwrap().request = json!({"id": request, "kind": if question { "user_input" } else { "command" }, "createdAt": at(self.clock)});
+        self.threads.get_mut(id).unwrap().request = json!({"id": request, "kind": match what { Asks::AQuestion => "user_input", Asks::ToApproveACommand => "command" }, "createdAt": at(self.clock)});
         let live = self.requests(&self.threads[id]).remove(0);
         self.event(id, "runtime-request.updated", &live);
-        self.item(id, if question {
-            json!({"type": "user_input_request", "requestId": request, "status": "waiting", "questions": [{"id": "Which color?", "header": "Color", "question": "Which color?", "multiSelect": false, "options": [{"label": "Red", "description": "Like a rose"}, {"label": "Blue", "description": "Like the sea"}]}, {"id": "Which sizes?", "header": "Sizes", "question": "Which sizes?", "multiSelect": true, "options": [{"label": "Small"}, {"label": "Large"}, {"label": "Huge"}]}]})
-        } else {
-            json!({"type": "approval_request", "requestId": request, "requestKind": "command", "status": "waiting", "prompt": "rm -rf build"})
+        self.item(id, match what {
+            Asks::AQuestion => json!({"type": "user_input_request", "requestId": request, "status": "waiting", "questions": [{"id": "Which color?", "header": "Color", "question": "Which color?", "multiSelect": false, "options": [{"label": "Red", "description": "Like a rose"}, {"label": "Blue", "description": "Like the sea"}]}, {"id": "Which sizes?", "header": "Sizes", "question": "Which sizes?", "multiSelect": true, "options": [{"label": "Small"}, {"label": "Large"}, {"label": "Huge"}]}]}),
+            Asks::ToApproveACommand => json!({"type": "approval_request", "requestId": request, "requestKind": "command", "status": "waiting", "prompt": "rm -rf build"}),
         });
         self.show(id);
     }
@@ -271,8 +271,8 @@ impl T3 {
     pub fn hear(&mut self, frame: &str) {
         let v: Value = fos_json::from_str(frame).unwrap();
         if v["_tag"] == "Interrupt" {
-            self.subscribed.remove(v["requestId"].as_str().unwrap());
-            self.viewers.remove(v["requestId"].as_str().unwrap());
+            self.sees_thread.remove(v["requestId"].as_str().unwrap());
+            self.sees_terminal.remove(v["requestId"].as_str().unwrap());
         }
         if v["_tag"] != "Request" {
             return;
@@ -280,25 +280,24 @@ impl T3 {
         let (request, p) = (v["id"].as_str().unwrap().to_string(), &v["payload"]);
         let id = p["threadId"].as_str().unwrap_or("").to_string();
         let project = |(id, title, folder): (&str, &str, &str)| json!({"id": id, "title": title, "workspaceRoot": folder, "archivedAt": null});
-        let mut projects = if self.empty { vec![] } else { vec![project((PROJECT, "shop", "/home/sam/shop"))] };
-        projects.extend(self.projects.iter().map(|(id, title, folder)| project((id, title, folder))));
+        let mut projects = if self.has_no_project_yet { vec![] } else { vec![project((PROJECT, "shop", "/home/sam/shop"))] };
+        projects.extend(self.added_projects.iter().map(|p| project((&p.id, &p.title, &p.folder))));
         let shell = (id.clone(), p["terminalId"].as_str().unwrap_or("").to_string());
         let result = match v["tag"].as_str().unwrap() {
             "orchestration.subscribeShell" => {
-                self.list = Some(request.clone());
+                self.sees_list_of_threads = Some(request.clone());
                 let threads: Vec<Value> = self.threads.values().map(|t| self.row(t)).collect();
                 self.chunk(&request, json!({"kind": "snapshot", "snapshot": {"threads": threads, "projects": projects, "archivedThreads": []}}));
-                // The real one sends this as well, a moment later.
+                // WHY: the real one sends this as well, a moment later.
                 return self.chunk(&request, json!({"kind": "snapshot", "snapshot": {"threads": [], "projects": projects}, "resolvedRepositoryIdentityRoots": ["/home/sam/shop"]}));
             }
             "orchestration.subscribeThread" if self.threads.contains_key(&id) => {
-                self.subscribed.insert(request.clone(), id.clone());
+                self.sees_thread.insert(request.clone(), id.clone());
                 let s = self.snapshot(&id);
                 self.chunk(&request, s);
                 return self.chunk(&request, json!({"kind": "synchronized"}));
             }
             "projects.mutate" => self.add_project(p),
-            // Only what the thread really has, as the real one does.
             "assets.createUrl" => {
                 let r = &p["resource"];
                 let name = r["attachmentId"].as_str().or(r["path"].as_str().and_then(|p| p.rsplit('/').next())).unwrap_or("");
@@ -309,11 +308,11 @@ impl T3 {
                 }
             }
             "attachments.createUploadUrl" => {
-                let id = format!("pending-{}", self.places.len());
+                let id = format!("pending-{}", self.places_for_files.len());
                 let mut file = p.clone();
                 file["id"] = json!(id);
                 let path = format!("/api/attachments/upload/{id}.signed");
-                self.places.push((path.clone(), file, false));
+                self.places_for_files.push(Place { address: path.clone(), file, arrived: false });
                 Ok(json!({"attachmentId": id, "relativeUrl": path, "expiresAt": 1}))
             }
             "filesystem.browse" => {
@@ -325,7 +324,7 @@ impl T3 {
                 Ok(json!({"parentPath": parent, "entries": if parent == "/home/sam/many" { many.collect() } else { all }}))
             }
             "subscribeTerminalMetadata" => {
-                self.watched = Some(request.clone());
+                self.sees_list_of_terminals = Some(request.clone());
                 let all: Vec<Value> = self.terminals.keys().map(|k| self.terminal(k)).collect();
                 return self.chunk(&request, json!({"type": "snapshot", "terminals": all}));
             }
@@ -337,7 +336,7 @@ impl T3 {
             "terminal.close" => {
                 self.terminals.remove(&shell);
                 self.shell_says(&shell, json!({"type": "closed"}));
-                if let Some(w) = self.watched.clone() {
+                if let Some(w) = self.sees_list_of_terminals.clone() {
                     self.chunk(&w, json!({"type": "remove", "threadId": shell.0, "terminalId": shell.1}));
                 }
                 Ok(Value::Null)
@@ -372,39 +371,39 @@ impl T3 {
 
     fn add_project(&mut self, p: &Value) -> Result<Value, &'static str> {
         let command = p["commandId"].as_str().unwrap().to_string();
-        if let Some(r) = self.seen.get(&command) {
+        if let Some(r) = self.results_by_command.get(&command) {
             return Ok(r.clone());
         }
         let own = |name: &str| p[name].as_str().unwrap().to_string();
-        if self.projects.iter().any(|x| x.2 == own("workspaceRoot")) {
+        if self.added_projects.iter().any(|x| x.folder == own("workspaceRoot")) {
             return Err("There's a project in that folder already.");
         }
         let v = json!({"id": p["projectId"], "title": p["title"], "workspaceRoot": p["workspaceRoot"], "archivedAt": null});
-        self.projects.push((own("projectId"), own("title"), own("workspaceRoot")));
-        self.seen.insert(command, v.clone());
-        if let Some(list) = self.list.clone() {
+        self.added_projects.push(Project { id: own("projectId"), title: own("title"), folder: own("workspaceRoot") });
+        self.results_by_command.insert(command, v.clone());
+        if let Some(list) = self.sees_list_of_threads.clone() {
             self.chunk(&list, json!({"kind": "project.updated", "sequence": 1, "project": v}));
         }
         Ok(v)
     }
 
     fn terminal(&self, key: &(String, String)) -> Value {
-        json!({"threadId": key.0, "terminalId": key.1, "cwd": "/home/sam/shop", "worktreePath": null, "status": if self.terminals[key].1 { "running" } else { "exited" }, "pid": 7, "exitCode": null, "exitSignal": null, "hasRunningSubprocess": false, "label": "bash", "updatedAt": at(self.clock)})
+        json!({"threadId": key.0, "terminalId": key.1, "cwd": "/home/sam/shop", "worktreePath": null, "status": if self.terminals[key].runs { "running" } else { "exited" }, "pid": 7, "exitCode": null, "exitSignal": null, "hasRunningSubprocess": false, "label": "bash", "updatedAt": at(self.clock)})
     }
 
     fn attach(&mut self, request: &str, key: &(String, String), p: &Value) -> Result<(), &'static str> {
-        if p["cwd"].is_string() && p["resume"] != true && (p["restartIfNotRunning"] == true || !self.terminals.contains_key(key)) && self.terminals.get(key).is_none_or(|t| !t.1) {
-            self.terminals.insert(key.clone(), ("$ ".into(), true));
-            if let Some(w) = self.watched.clone() {
+        if p["cwd"].is_string() && p["resume"] != true && (p["restartIfNotRunning"] == true || !self.terminals.contains_key(key)) && self.terminals.get(key).is_none_or(|t| !t.runs) {
+            self.terminals.insert(key.clone(), Terminal { showed: "$ ".into(), runs: true });
+            if let Some(w) = self.sees_list_of_terminals.clone() {
                 let t = self.terminal(key);
                 self.chunk(&w, json!({"type": "upsert", "terminal": t}));
             }
         }
-        let history = self.terminals.get(key).ok_or("TerminalSessionLookupError")?.0.clone();
-        // As the real one: only the end, and without a word about it.
+        let history = self.terminals.get(key).ok_or("TerminalSessionLookupError")?.showed.clone();
+        // WHY: the real one leaves out the start too, without a word about it.
         let most = p["maxHistoryBytes"].as_u64().unwrap() as usize;
         let history = &history[history.ceil_char_boundary(history.len().saturating_sub(most))..];
-        self.viewers.insert(request.into(), key.clone());
+        self.sees_terminal.insert(request.into(), key.clone());
         let mut s = self.terminal(key);
         for (k, v) in [("history", json!(history)), ("cols", json!(80)), ("rows", json!(10))] {
             s[k] = v;
@@ -415,42 +414,40 @@ impl T3 {
 
     fn shell_says(&mut self, key: &(String, String), mut v: Value) {
         (v["threadId"], v["terminalId"]) = (json!(key.0), json!(key.1));
-        let to: Vec<String> = self.viewers.iter().filter(|(_, k)| *k == key).map(|(r, _)| r.clone()).collect();
+        let to: Vec<String> = self.sees_terminal.iter().filter(|(_, k)| *k == key).map(|(r, _)| r.clone()).collect();
         to.iter().for_each(|r| self.chunk(r, v.clone()));
     }
 
-    /// A program in this terminal writes something.
     pub fn prints(&mut self, thread: &str, name: &str, data: &str) {
         let key = (thread.to_string(), name.to_string());
         if let Some(t) = self.terminals.get_mut(&key) {
-            t.0 += data;
+            t.showed += data;
             self.shell_says(&key, json!({"type": "output", "data": data}));
         }
     }
 
-    /// Its shell ends.
     pub fn exits(&mut self, thread: &str, name: &str, code: i32) {
         let key = (thread.to_string(), name.to_string());
         if let Some(t) = self.terminals.get_mut(&key) {
-            t.1 = false;
+            t.runs = false;
             self.shell_says(&key, json!({"type": "exited", "exitCode": code, "exitSignal": null}));
         }
     }
 
     fn typed(&mut self, key: &(String, String), p: &Value) -> Result<Value, &'static str> {
-        if !self.terminals.get(key).is_some_and(|t| t.1) {
+        if !self.terminals.get(key).is_some_and(|t| t.runs) {
             return Err("Terminal is not running");
         }
         let data = p["data"].as_str().unwrap();
         if p["reply"] == true {
-            self.replies.push(data.into());
+            self.answers_about_the_terminal.push(data.into());
             return Ok(Value::Null);
         }
         let mut out = String::new();
         for line in data.split_inclusive('\r') {
             out += line.trim_end();
             if let Some(line) = line.strip_suffix('\r') {
-                self.ran.push(line.into());
+                self.lines_that_ran.push(line.into());
                 out += &format!("\r\n\x1b[32mran\x1b[0m {line}\r\n$ ");
             }
         }
@@ -458,24 +455,23 @@ impl T3 {
         Ok(Value::Null)
     }
 
-    /// Something arrived at the address of a file.
     pub fn uploaded(&mut self, path: &str, size: usize) -> bool {
-        let Some(place) = self.places.iter_mut().find(|p| p.0 == path && p.1["sizeBytes"] == size) else { return false };
-        place.2 = true;
+        let Some(place) = self.places_for_files.iter_mut().find(|p| p.address == path && p.file["sizeBytes"] == size) else { return false };
+        place.arrived = true;
         true
     }
 
     fn obey(&mut self, p: &Value) -> Result<Value, &'static str> {
         let command = p["commandId"].as_str().unwrap().to_string();
-        if let Some(r) = self.seen.get(&command) {
+        if let Some(r) = self.results_by_command.get(&command) {
             return Ok(r.clone());
         }
         let files = p["attachments"].as_array().or(p["initialMessage"]["attachments"].as_array()).cloned().unwrap_or_default();
-        if !files.iter().all(|f| self.places.iter().any(|(_, was, here)| *here && was == f)) {
+        if !files.iter().all(|f| self.places_for_files.iter().any(|p| p.arrived && p.file == *f)) {
             return Err("attachment must be a pending upload");
         }
         let id = p["threadId"].as_str().unwrap_or("").to_string();
-        let mut result = json!({"sequence": self.seen.len()});
+        let mut result = json!({"sequence": self.results_by_command.len()});
         if !p["projectId"].is_null() {
             if p["workspaceStrategy"]["type"] == "worktree" && p["workspaceStrategy"]["baseRef"].is_null() {
                 return Err("Select a base branch before sending in New worktree mode.");
@@ -485,33 +481,33 @@ impl T3 {
             let text = p["initialMessage"]["text"].as_str().unwrap();
             self.item(&id, json!({"type": "user_message", "createdBy": "user", "text": text, "attachments": files}));
             self.messages.push((id.clone(), text.into()));
-            self.done.push(p.clone());
+            self.other_commands.push(p.clone());
             result = json!({"threadId": id, "resumed": false});
         } else if p["type"] == "thread.fork" {
             let (from, to) = (p["sourceThreadId"].as_str().unwrap(), p["targetThreadId"].as_str().unwrap());
             let mut t = self.threads.get(from).ok_or("There's no such thread.")?.clone();
             let side = p["sideChat"] == true;
-            if side && t.side.is_some() {
+            if side && t.side_chat_of.is_some() {
                 return Err("A side chat cannot start another side chat.");
             }
             if p["sourcePoint"]["type"] == "latest_stable" {
                 t.runs.retain(|r| r["status"] == "completed");
-                (t.request, t.early) = (Value::Null, vec![]);
+                (t.request, t.waiting_messages) = (Value::Null, vec![]);
             } else {
                 let run = t.runs.iter().position(|r| r["id"] == p["sourcePoint"]["runId"] && r["status"] != "running").ok_or("That turn isn't over.")?;
                 t.runs.truncate(run + 1);
             }
-            t.side = side.then(|| from.to_string());
+            t.side_chat_of = side.then(|| from.to_string());
             t.items.retain(|i| t.runs.iter().any(|r| r["id"] == i["runId"]));
-            // Its own turns and their items count from 1 again.
             let marker = json!({"visibility": "synthetic", "item": {"id": format!("turn-item:fork:{to}"), "threadId": to, "runId": null, "ordinal": 0, "type": "fork", "status": "completed"}});
-            t.inherited.extend(t.items.drain(..).map(|i| json!({"visibility": "inherited", "item": i})));
-            t.inherited.push(marker);
-            t.runs.clear();
-            t.points.clear();
+            t.inherited_by_the_fork.extend(t.items.drain(..).map(|i| json!({"visibility": "inherited", "item": i})));
+            t.inherited_by_the_fork.push(marker);
+            let its_own_turns_count_from_1_again = &mut t.runs;
+            its_own_turns_count_from_1_again.clear();
+            t.checkpoints.clear();
             (t.id, t.title, t.status) = (to.into(), p["title"].as_str().unwrap().into(), "completed".into());
             self.threads.insert(to.into(), t);
-            self.done.push(p.clone());
+            self.other_commands.push(p.clone());
             self.show(to);
         } else if !self.threads.contains_key(&id) {
             return Err("There's no such thread.");
@@ -535,7 +531,7 @@ impl T3 {
                         let run = t.runs.last_mut().unwrap();
                         run["userMessageId"] = p["messageId"].clone();
                         let m = json!({"id": p["messageId"], "runId": run["id"], "role": "user", "createdBy": "user", "text": p["text"], "attachments": files, "streaming": false});
-                        t.early.push(m.clone());
+                        t.waiting_messages.push(m.clone());
                         let run = run.clone();
                         self.event(&id, "run.updated", &run);
                         self.event(&id, "message.updated", &m);
@@ -564,12 +560,12 @@ impl T3 {
                     let Some(run) = t.runs.iter_mut().find(|r| r["id"] == p["runId"] && r["status"] == "queued") else { return Err("That doesn't wait any more.") };
                     run["status"] = json!("cancelled");
                     let run = run.clone();
-                    t.early.retain(|m| m["id"] != run["userMessageId"]);
+                    t.waiting_messages.retain(|m| m["id"] != run["userMessageId"]);
                     self.event(&id, "run.updated", &run);
                 }
                 "queued-run.edit" => {
                     let t = self.threads.get_mut(&id).unwrap();
-                    let Some(m) = t.early.iter_mut().find(|m| m["runId"] == p["runId"]) else { return Err("That doesn't wait any more.") };
+                    let Some(m) = t.waiting_messages.iter_mut().find(|m| m["runId"] == p["runId"]) else { return Err("That doesn't wait any more.") };
                     m["text"] = p["text"].clone();
                     let m = m.clone();
                     self.event(&id, "message.updated", &m);
@@ -585,14 +581,14 @@ impl T3 {
                 "queue.resume" => {
                     self.threads.get_mut(&id).unwrap().runs.iter_mut().for_each(|r| r["queueHeld"] = json!(false));
                     if self.threads[&id].status != "running" {
-                        self.next(&id);
+                        self.begin_what_waited(&id);
                     }
                 }
                 "checkpoint.rollback" => {
                     let t = self.threads.get_mut(&id).unwrap();
-                    let Some(point) = t.points.iter().find(|c| c["id"] == p["checkpointId"] && c["scopeId"] == p["scopeId"] && c["scopeId"] == "scope:root") else { return Err("There's no such checkpoint.") };
+                    let Some(point) = t.checkpoints.iter().find(|c| c["id"] == p["checkpointId"] && c["scopeId"] == p["scopeId"] && c["scopeId"] == "scope:root") else { return Err("There's no such checkpoint.") };
                     let turn = point["ordinalWithinScope"].as_u64();
-                    if t.status == "running" || p["restoreFiles"] == true && !t.copy {
+                    if t.status == "running" || p["restoreFiles"] == true && !t.has_its_own_folder {
                         return Err("That can't be taken back.");
                     }
                     let over: Vec<Value> = t.runs.iter_mut().filter(|r| r["ordinal"].as_u64() > turn).map(|r| {
@@ -605,11 +601,11 @@ impl T3 {
                 "thread.delete" => {
                     self.threads.remove(&id);
                     self.event(&id, "thread.deleted", &json!({"id": id}));
-                    if let Some(list) = self.list.clone() {
+                    if let Some(list) = self.sees_list_of_threads.clone() {
                         self.chunk(&list, json!({"kind": "thread.removed", "sequence": 1, "threadId": id}));
                     }
-                    self.done.push(p.clone());
-                    self.seen.insert(command, result.clone());
+                    self.other_commands.push(p.clone());
+                    self.results_by_command.insert(command, result.clone());
                     return Ok(result);
                 }
                 "thread.settle" => self.threads.get_mut(&id).unwrap().settled = true,
@@ -618,12 +614,12 @@ impl T3 {
                 "thread.metadata.update" => self.threads.get_mut(&id).unwrap().title = p["title"].as_str().unwrap_or("A better title").into(),
                 _ => {}
             }
-            self.done.push(p.clone());
+            self.other_commands.push(p.clone());
             let row = self.row(&self.threads[&id]);
             self.event(&id, "thread.metadata-updated", &row);
             self.show(&id);
         }
-        self.seen.insert(command, result.clone());
+        self.results_by_command.insert(command, result.clone());
         Ok(result)
     }
 }

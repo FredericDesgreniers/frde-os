@@ -1,13 +1,13 @@
-//! A graphics processor that carries out the lists of `crates/ui/src/gpu.frde` on pixels. It refuses what a real one would
-//! only leave to chance, such as a picture that is gone. What a quad looks like, it asks `ui`.
 use fos_ui::{gpu::{kind, order, List, LAYER_OF_A_SHAPE, LONGEST_SIDE, QUAD, SHEET_SIDE}, quad::{simulated_blur, simulated_cover, simulated_pixel, Seen}, Canvas, Rect, Theme};
 use std::collections::BTreeMap;
+
+type OneForEachOrFourOfACover = Vec<u32>;
+type UnknownUntilItIsPut = Option<u8>;
 
 struct Picture {
     w: i32,
     h: i32,
-    /// One for each pixel, or four with what shapes cover.
-    px: Vec<u32>,
+    px: OneForEachOrFourOfACover,
 }
 
 impl Picture {
@@ -18,9 +18,11 @@ impl Picture {
     fn black(w: i32, h: i32) -> Picture {
         Picture::new(w, h, vec![0; (w * h).max(0) as usize])
     }
-    /// This is a part of it. A real one would only leave out the rest.
-    fn has(&self, r: Rect) {
+    fn must_have(&self, r: Rect) {
         within(r, self.w, self.h);
+    }
+    fn is_of_pixels(&self) -> bool {
+        self.px.len() as i32 == self.w * self.h
     }
 }
 
@@ -28,22 +30,20 @@ fn within(r: Rect, w: i32, h: i32) {
     assert!(!r.is_empty() && r.intersect(&Rect::new(0, 0, w, h)) == r, "{r:?} isn't in {w} by {h}");
 }
 
+// WHY: it refuses what a real one would leave to chance, such as a picture that is gone.
 pub struct Graphics {
     pictures: BTreeMap<i32, Picture>,
-    /// Nobody knows what is in a sheet of masks where none was put.
-    sheets: [Vec<Option<u8>>; 2],
-    /// How many pixels it copied to look at them later.
-    pub copied: i64,
+    sheets: [Vec<UnknownUntilItIsPut>; 2],
+    pub pixels_copied_to_look_at: i64,
 }
 
 impl Default for Graphics {
     fn default() -> Self {
-        Graphics { pictures: BTreeMap::new(), sheets: [(); 2].map(|_| vec![None; (SHEET_SIDE * SHEET_SIDE) as usize]), copied: 0 }
+        Graphics { pictures: BTreeMap::new(), sheets: [(); 2].map(|_| vec![None; (SHEET_SIDE * SHEET_SIDE) as usize]), pixels_copied_to_look_at: 0 }
     }
 }
 
 impl Graphics {
-    /// Do all of this, on a screen that is so many pixels wide and high.
     pub fn paint(&mut self, list: &List, w: i32, h: i32) {
         if self.pictures.get(&0).is_none_or(|p| (p.w, p.h) != (w, h)) {
             self.pictures.insert(0, Picture::black(w, h));
@@ -62,15 +62,15 @@ impl Graphics {
                 order::FREE => assert!(n[0] != 0 && self.pictures.remove(&n[0]).is_some(), "there is no picture {}", n[0]),
                 order::TAKE => {
                     let (from, r) = (self.picture(n[1]), Rect::new(n[2], n[3], n[4], n[5]));
-                    from.has(r);
+                    from.must_have(r);
                     let px = (r.y..r.y + r.h).flat_map(|y| &from.px[(y * from.w + r.x) as usize..][..r.w as usize]).copied().collect();
-                    self.copied += r.w as i64 * r.h as i64;
+                    self.pixels_copied_to_look_at += r.w as i64 * r.h as i64;
                     self.add(n[0], Picture::new(r.w, r.h, px));
                 }
                 order::LOAD => {
                     let r = Rect::new(n[1], n[2], n[3], n[4]);
                     let to = self.pictures.get_mut(&n[0]).expect("a picture to load");
-                    to.has(r);
+                    to.must_have(r);
                     let dots = list.bytes[n[5] as usize..][..(r.w * r.h * 4) as usize].as_chunks::<4>().0;
                     for (y, row) in (r.y..).zip(dots.chunks(r.w as usize)) {
                         let to = &mut to.px[(y * to.w + r.x) as usize..][..r.w as usize];
@@ -87,14 +87,13 @@ impl Graphics {
                 }
                 order::BLUR => {
                     let (from, r) = (self.picture(n[1]), Rect::new(n[2], n[3], n[4], n[5]));
-                    from.has(r);
+                    from.must_have(r);
                     let (w, h, px) = simulated_blur(from.w, &from.px, r, n[6]);
                     self.add(n[0], Picture::new(w, h, px));
                 }
                 order::COVER => {
                     let (w, h) = (n[1], n[2]);
-                    // Each takes twice as much room as the screen, and a map has many.
-                    assert!(self.pictures.values().all(|p| p.px.len() as i32 == p.w * p.h), "the one before is free");
+                    assert!(self.pictures.values().all(Picture::is_of_pixels), "what other shapes cover stays, and each takes twice as much room as the screen");
                     let mut px = vec![0; (w * h * 4) as usize];
                     for q in &list.quads.as_chunks::<QUAD>().0[n[3] as usize..][..n[4] as usize] {
                         within(Rect::new(q[0], q[1], q[2], q[3]), w, h);
@@ -111,13 +110,11 @@ impl Graphics {
         }
     }
 
-    /// What the screen shows, as colours of a canvas.
     pub fn screen(&self) -> &[u32] {
         &self.picture(0).px
     }
 
-    /// How many pictures it has, besides the screen.
-    pub fn has(&self) -> usize {
+    pub fn pictures_besides_the_screen(&self) -> usize {
         self.pictures.len() - 1
     }
 
@@ -130,16 +127,15 @@ impl Graphics {
 
     fn draw(&mut self, on: i32, look: i32, q: &[i32; QUAD]) {
         let r = Rect::new(q[0], q[1], q[2], q[3]);
-        // So it isn't there while it's drawn on, because it can't look at itself.
+        // WHY: while it's out, a quad that looks at what it's drawn on is refused, as nothing can look at itself.
         let mut to = self.pictures.remove(&on).unwrap_or_else(|| panic!("there is no picture {on} to draw on"));
-        to.has(r);
-        assert!(to.px.len() as i32 == to.w * to.h, "nothing is drawn on what shapes cover");
-        let wall = (q[8] == kind::WALL).then(|| wall(q));
+        to.must_have(r);
+        assert!(to.is_of_pixels(), "nothing is drawn on what shapes cover");
+        let wall = (q[8] == kind::WALL).then(|| wallpaper_of_its_theme(q));
         let look = (look != 0).then(|| self.picture(look)).map(|p| Seen { w: p.w, h: p.h, px: &p.px });
-        // Others in the same list may look at nothing.
-        let looks = [kind::COPY, kind::PICTURE, kind::GROWN, kind::GLASS, kind::FAR].contains(&q[8]);
+        let needs_a_picture = [kind::COPY, kind::PICTURE, kind::GROWN, kind::GLASS, kind::FAR].contains(&q[8]);
         let covers = look.as_ref().is_some_and(|p| p.px.len() as i32 == p.w * p.h * 4);
-        assert!(!looks && q[8] != kind::INK || covers == (q[8] == kind::INK), "{q:?} can't look at that");
+        assert!(!needs_a_picture && q[8] != kind::INK || covers == (q[8] == kind::INK), "{q:?} can't look at that");
         let mask = |sheet: usize, x: i32, y: i32| {
             within(Rect::new(x, y, 1, 1), SHEET_SIDE, SHEET_SIDE);
             self.sheets[sheet][(y * SHEET_SIDE + x) as usize].expect("a mask is in the sheet before it's drawn")
@@ -157,8 +153,7 @@ impl Graphics {
     }
 }
 
-/// Only a real one works it out by itself, from the numbers of the quad. Here they only have to be those of a theme.
-fn wall(q: &[i32; QUAD]) -> Vec<u32> {
+fn wallpaper_of_its_theme(q: &[i32; QUAD]) -> Vec<u32> {
     let its = |t: &&Theme| {
         let ([a, b, c], [far, near]) = (t.sky_from_the_top_down, t.hills_farthest_first);
         [t.dawn.strength_of_256, t.dawn.color].map(|c| c as i32) == q[4..6] && [a, b, c, far.ridge, far.mist_at_its_foot, near.ridge, near.mist_at_its_foot].map(|c| c as i32) == q[9..]

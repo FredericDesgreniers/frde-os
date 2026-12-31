@@ -1,50 +1,52 @@
-//! Spaces without walls, for whoever tests what goes on around them.
 use fos_app::{Gone, Space};
 use fos_run::InsideASpace;
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 
-/// Steps in a millisecond, on a slow machine.
-const PER_MS: u64 = 50_000;
-/// What can't go on later stops sooner here than on a real machine, so that no test waits for it.
-const ONCE: u64 = 6_000_000;
-/// What goes on in the background.
-const LONG: u64 = 40_000_000;
+const STEPS_IN_A_MS_ON_A_SLOW_MACHINE: u64 = 50_000;
+const MOST_STEPS_SO_THAT_NO_TEST_WAITS: u64 = 6_000_000;
+const MOST_STEPS_IN_THE_BACKGROUND: u64 = 40_000_000;
 
-/// Runs programs right here, next to everything else. It counts steps instead of time, so that the same
-/// always comes out the same.
+// WHY: it counts steps instead of time, so that the same always comes out the same.
 #[derive(Default)]
-pub struct Local {
+pub struct SpacesWithoutWalls {
     rooms: RefCell<HashMap<u64, InsideASpace>>,
-    /// What someone began, with the time from which on it's done if it ever is.
-    jobs: RefCell<Vec<(u64, Result<String, Gone>)>>,
+    done: RefCell<Vec<(u64, Result<String, Gone>)>>,
 }
-/// The host of the system, as the language knows it.
-struct Next<'a>(&'a dyn fos_app::Host, u64, Cell<bool>);
-impl fos_run::Host for Next<'_> {
+struct HostThatCountsSteps<'a> {
+    of_the_system: &'a dyn fos_app::Host,
+    most: u64,
+    had_more_than_that: Cell<bool>,
+}
+impl<'a> HostThatCountsSteps<'a> {
+    fn new(of_the_system: &'a dyn fos_app::Host, most: u64) -> Self {
+        Self { of_the_system, most, had_more_than_that: Cell::new(false) }
+    }
+}
+impl fos_run::Host for HostThatCountsSteps<'_> {
     fn now(&self) -> u64 {
-        self.0.now()
+        self.of_the_system.now()
     }
     fn read(&self, path: &str) -> Option<String> {
-        self.0.read(path)
+        self.of_the_system.read(path)
     }
     fn files(&self) -> Vec<String> {
-        self.0.files()
+        self.of_the_system.files()
     }
     fn spent(&self, steps: u64) {
-        self.0.spent_even_if_it_failed(steps);
+        self.of_the_system.spent_even_if_it_failed(steps);
     }
     fn more(&self, steps: u64) -> bool {
-        let more = steps < self.1;
-        self.2.set(self.2.get() || !more);
+        let more = steps < self.most;
+        self.had_more_than_that.set(self.had_more_than_that.get() || !more);
         more
     }
 }
-impl Space for Local {
+impl Space for SpacesWithoutWalls {
     fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Result<String, Gone> {
-        // Something that it runs could ask for something else.
-        let mut room = self.rooms.borrow_mut().remove(&who).unwrap_or_default();
-        let said = room.serve(what, &Next(host, (patience * PER_MS).min(ONCE), Cell::new(false)));
-        self.rooms.borrow_mut().insert(who, room);
+        let mut taken_out_as_what_it_runs_could_ask_another = self.rooms.borrow_mut().remove(&who).unwrap_or_default();
+        let room = &mut taken_out_as_what_it_runs_could_ask_another;
+        let said = room.serve(what, &HostThatCountsSteps::new(host, (patience * STEPS_IN_A_MS_ON_A_SLOW_MACHINE).min(MOST_STEPS_SO_THAT_NO_TEST_WAITS)));
+        self.rooms.borrow_mut().insert(who, taken_out_as_what_it_runs_could_ask_another);
         Ok(said)
     }
     fn close(&self, who: u64) {
@@ -52,19 +54,19 @@ impl Space for Local {
     }
     fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
         let (mut room, mut last) = (InsideASpace::default(), String::new());
-        // Something without an end is never done, but nobody here has the time to find out.
-        let host = Next(&*host, LONG, Cell::new(false));
+        let host = HostThatCountsSteps::new(&*host, MOST_STEPS_IN_THE_BACKGROUND);
         for what in all {
             last = room.serve(&what, &host);
         }
-        if !host.2.get() {
-            self.jobs.borrow_mut().push((job, Ok(last)));
+        let may_never_end = host.had_more_than_that.get();
+        if !may_never_end {
+            self.done.borrow_mut().push((job, Ok(last)));
         }
     }
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
-        self.jobs.take()
+        self.done.take()
     }
     fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) {
-        self.jobs.borrow_mut().retain(|(job, _)| wanted(*job));
+        self.done.borrow_mut().retain(|(job, _)| wanted(*job));
     }
 }

@@ -1,4 +1,3 @@
-//! Our network stack, a bad cable, and the internet in `far` at the other end of it.
 use crate::Rng;
 use fos_far::Far;
 pub use fos_far::{pattern, TOKEN};
@@ -7,21 +6,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAC: fos_net::Mac = [2, 0, 0, 0, 0, 1];
 const START: u64 = 1_800_000_000_000;
-/// How often things go wrong, in percent of packets.
+type PercentOfPackets = u64;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Trouble {
-    pub lost: u64,
-    pub repeated: u64,
-    pub damaged: u64,
-    /// Longest extra delay in milliseconds. Unequal delays reorder packets.
-    pub delay: u64,
+    pub lost: PercentOfPackets,
+    pub repeated: PercentOfPackets,
+    pub damaged: PercentOfPackets,
+    pub most_ms_late: u64,
 }
 
+type ArrivesAt = u64;
+type HowManythSent = u64;
 struct Wire {
     now: u64,
-    /// Frames on their way, by arrival time and then by order sent.
-    frames: BTreeMap<(u64, u64), Vec<u8>>,
-    count: u64,
+    on_their_way: BTreeMap<(ArrivesAt, HowManythSent), Vec<u8>>,
+    sent: HowManythSent,
 }
 impl Wire {
     fn send(&mut self, rng: &mut Rng, t: &Trouble, frame: Vec<u8>) {
@@ -34,12 +33,12 @@ impl Wire {
                 let i = rng.below(f.len() as u64) as usize;
                 f[i] ^= 1 << rng.below(8);
             }
-            self.count += 1;
-            self.frames.insert((self.now + 1 + rng.below(t.delay + 1), self.count), f);
+            self.sent += 1;
+            self.on_their_way.insert((self.now + 1 + rng.below(t.most_ms_late + 1), self.sent), f);
         }
     }
     fn arrive(&mut self) -> Option<Vec<u8>> {
-        let first = self.frames.first_entry()?;
+        let first = self.on_their_way.first_entry()?;
         (first.key().0 <= self.now).then(|| first.remove())
     }
 }
@@ -47,44 +46,39 @@ impl Wire {
 pub struct Internet {
     rng: Rng,
     pub trouble: Trouble,
-    /// The cable is plugged in.
     pub plugged: bool,
-    /// DHCP servers can be told to stop answering.
-    pub leases: bool,
+    pub gives_out_addresses: bool,
     pub lease_secs: u32,
     now: u64,
     to_us: Wire,
     to_them: Wire,
     far: Far,
-    /// Bodies posted, and how many times each arrived.
-    pub posted: BTreeMap<String, u32>,
+    pub how_often_each_was_posted: BTreeMap<String, u32>,
     pub net: Net,
-    /// The connections that we made, by their port, and those that someone on the way forgot. Nothing gets through on these.
-    pub made: BTreeSet<u16>,
-    pub forgotten: BTreeSet<u16>,
-    /// Every frame sent to us, when recording.
-    pub record: Option<Vec<Vec<u8>>>,
+    pub ports_we_connected_from: BTreeSet<u16>,
+    pub ports_forgotten_on_the_way: BTreeSet<u16>,
+    pub record_of_frames_to_us: Option<Vec<Vec<u8>>>,
 }
 
 impl Internet {
     pub fn new(seed: u64, trouble: Trouble) -> Self {
-        let wire = || Wire { now: 0, frames: BTreeMap::new(), count: 0 };
+        let wire = || Wire { now: 0, on_their_way: BTreeMap::new(), sent: 0 };
         let mut random = Rng::new(seed ^ 0x9e7);
         Internet {
             rng: Rng::new(seed),
             trouble,
             plugged: true,
-            leases: true,
+            gives_out_addresses: true,
             lease_secs: 3600,
             now: 0,
             to_us: wire(),
             to_them: wire(),
             far: Far::new(seed),
-            posted: BTreeMap::new(),
+            how_often_each_was_posted: BTreeMap::new(),
             net: Net::new(MAC, Box::new(move || random.next()), &[fos_far::authority()]),
-            record: None,
-            made: BTreeSet::new(),
-            forgotten: BTreeSet::new(),
+            record_of_frames_to_us: None,
+            ports_we_connected_from: BTreeSet::new(),
+            ports_forgotten_on_the_way: BTreeSet::new(),
         }
     }
 
@@ -96,20 +90,18 @@ impl Internet {
         self.net.start(self.now, id, r);
     }
 
-    /// Put a frame straight into our stack.
     pub fn inject(&mut self, frame: &[u8]) {
         self.net.receive(self.now, frame);
     }
 
-    /// Let `ms` milliseconds pass.
     pub fn step(&mut self, ms: u64) {
         self.now += ms;
         self.to_us.now = self.now;
         self.to_them.now = self.now;
         self.net.link(self.now, self.plugged);
         if !self.plugged {
-            self.to_us.frames.clear();
-            self.to_them.frames.clear();
+            self.to_us.on_their_way.clear();
+            self.to_them.on_their_way.clear();
         }
         while let Some(f) = self.to_us.arrive() {
             self.net.receive(self.now, &f);
@@ -122,29 +114,28 @@ impl Internet {
             }
             if f[12..14] == [8, 0] && f[23] == 6 {
                 let port = u16::from_be_bytes([f[34], f[35]]);
-                self.made.insert(port);
-                if self.forgotten.contains(&port) {
+                self.ports_we_connected_from.insert(port);
+                if self.ports_forgotten_on_the_way.contains(&port) {
                     continue;
                 }
             }
             self.to_them.send(&mut self.rng, &self.trouble, f);
         }
         let arrived = std::iter::from_fn(|| self.to_them.arrive()).collect();
-        let (frames, posted) = self.far.step(self.now, self.leases.then_some(self.lease_secs), arrived);
+        let (frames, posted) = self.far.step(self.now, self.gives_out_addresses.then_some(self.lease_secs), arrived);
         for body in posted {
-            *self.posted.entry(body).or_default() += 1;
+            *self.how_often_each_was_posted.entry(body).or_default() += 1;
         }
         for f in frames {
-            if let Some(r) = &mut self.record {
+            if let Some(r) = &mut self.record_of_frames_to_us {
                 r.push(f.clone());
             }
             self.to_us.send(&mut self.rng, &self.trouble, f);
         }
     }
 
-    /// Run until every request has finished, or panic after `limit` milliseconds.
-    pub fn finish(&mut self, count: usize, limit: u64) -> BTreeMap<u64, Result<fos_net::Response, fos_net::Failure>> {
-        let end = self.now + limit;
+    pub fn finish(&mut self, count: usize, most_ms: u64) -> BTreeMap<u64, Result<fos_net::Response, fos_net::Failure>> {
+        let end = self.now + most_ms;
         let mut done = BTreeMap::new();
         while done.len() < count {
             assert!(self.now < end, "still waiting for {} requests", count - done.len());
@@ -161,17 +152,14 @@ impl Internet {
             self.step(4);
         }
     }
-
 }
 
-/// Two addresses on the local network that nothing answers for.
 fn nobody_home(f: &[u8]) -> bool {
     let to = if f[12..14] == [8, 6] { &f[38..42] } else { &f[30..34] };
     to == [10, 0, 0, 9] || to == [10, 0, 0, 200]
 }
 
-/// Make a damaged frame's checksums right again, so it gets past the front door.
-pub fn fix_checksums(f: &mut [u8]) {
+pub fn make_checksums_right_again(f: &mut [u8]) {
     let sum = |parts: &[&[u8]], extra: u32| {
         let mut acc = extra;
         for p in parts {

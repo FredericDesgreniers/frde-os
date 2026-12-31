@@ -1,9 +1,7 @@
-//! Someone's device that can approve, as far as the machine can tell.
-//!
-//! It isn't cryptography, but it tells everything apart that the tests do. The real one is in `vault`, with tests of its own.
 use fos_harness::{Checks, Passkey, Permission, Proof};
 use fos_json::{json, Value};
 
+// WHY: it isn't cryptography, but it tells everything apart that the tests do. The real one is in `vault`, with tests of its own.
 pub fn hash(of: &[u8]) -> [u8; 32] {
     let mut out = [0; 32];
     for (i, part) in out.chunks_mut(8).enumerate() {
@@ -31,15 +29,14 @@ pub fn passkey(name: &str) -> Passkey {
     Passkey { id: format!("id-{name}"), public_key: web(format!("key {name}").as_bytes()), site: "box".into(), name: name.into() }
 }
 
-/// What a browser answers, before anyone changes it.
-pub struct Answer {
+pub struct UnsignedAnswer {
     pub client: Value,
     pub auth: Vec<u8>,
 }
-impl Answer {
-    pub fn to(p: &Permission) -> Answer {
+impl UnsignedAnswer {
+    pub fn to(p: &Permission) -> UnsignedAnswer {
         let auth = [&hash(b"box")[..], &[0b101, 0, 0, 0, 1]].concat();
-        Answer { client: json!({"type": "webauthn.get", "challenge": p.challenge(&CHECKS), "origin": "https://box:8443", "crossOrigin": false}), auth }
+        UnsignedAnswer { client: json!({"type": "webauthn.get", "challenge": p.challenge(&CHECKS), "origin": "https://box:8443", "crossOrigin": false}), auth }
     }
     pub fn signed(&self, name: &str) -> Proof {
         let client = self.client.to_string();
@@ -49,5 +46,5 @@ impl Answer {
     }
 }
 pub fn yes(p: &Permission, name: &str) -> Proof {
-    Answer::to(p).signed(name)
+    UnsignedAnswer::to(p).signed(name)
 }

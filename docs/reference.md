@@ -851,7 +851,8 @@ those within a second, then whole runs. Their result stays exact, and everything
 you, an agent or the system did is kept as it was. When the last ring is full,
 the oldest goes first. All of it happens in small steps between other work.
 
-Measured with Snake running all the time, on a PC:
+Measured with Snake running all the time, on a PC, with
+`cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde [million events] [GB of disk]`:
 
 | | 1 million events | 10 million events |
 |---|---|---|

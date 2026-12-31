@@ -2,7 +2,7 @@
 use fos_net::*;
 use fos_sim::{net::*, rounds::{all_rounds, rounds}, Rng};
 
-const CLEAN: Trouble = Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 };
+const CLEAN: Trouble = Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 };
 
 fn internet(seed: u64, t: Trouble) -> Internet {
     let mut i = Internet::new(seed, t);
@@ -108,7 +108,7 @@ fn https_works_and_rejects_impostors() {
         i.start(1, r);
         let f = i.finish(1, 60_000).remove(&1).unwrap().unwrap_err();
         assert!(f.reason.contains(why), "{site}: {}", f.reason);
-        assert!(!f.may_have_had_an_effect && i.posted.is_empty(), "{site}: sent a secret to an impostor");
+        assert!(!f.may_have_had_an_effect && i.how_often_each_was_posted.is_empty(), "{site}: sent a secret to an impostor");
     }
     // Before any certificate was issued.
     i.start(1, Request::get("https://good.test/"));
@@ -145,16 +145,16 @@ fn what_is_sent_does_not_follow_a_redirect() {
     let mut i = internet(4, CLEAN);
     i.start(1, Request { method: "POST".into(), url: "http://a.test/away".into(), body: b"once".to_vec(), ..Default::default() });
     let r = i.finish(1, 60_000).remove(&1).unwrap().unwrap();
-    assert_eq!((r.status, i.posted.get("once")), (307, Some(&1)));
+    assert_eq!((r.status, i.how_often_each_was_posted.get("once")), (307, Some(&1)));
 }
 
 /// How many connections it takes to get these, one after the other.
 fn connections(i: &mut Internet, urls: &[&str]) -> usize {
-    let before = i.made.len();
+    let before = i.ports_we_connected_from.len();
     for url in urls {
         fetch(i, url).unwrap();
     }
-    i.made.len() - before
+    i.ports_we_connected_from.len() - before
 }
 
 #[test]
@@ -162,11 +162,11 @@ fn connections_are_used_again() {
     // This far end hangs up after a while, so not every seed will do.
     let mut i = internet(4, CLEAN);
     for site in ["http://a.test", "https://good.test", "https://old.test", "https://quantum.test"] {
-        let before = i.made.len();
+        let before = i.ports_we_connected_from.len();
         for (path, n) in [("bytes", 9), ("chunked", 5000), ("packed/chunked", 90_000), ("bytes", 200_000), ("bytes", 0), ("chunked", 0), ("bytes", 7)] {
             assert_eq!(body(fetch(&mut i, &format!("{site}/{path}/{n}"))), pattern(n), "{site} {path} {n}");
         }
-        assert!(i.made.len() - before < 5, "{site}: {} connections for 7 answers", i.made.len() - before);
+        assert!(i.ports_we_connected_from.len() - before < 5, "{site}: {} connections for 7 answers", i.ports_we_connected_from.len() - before);
     }
     // Not for another site at the same place, nor without encryption, and not when it says no or doesn't say where it ends.
     for (first, second) in [("http://a.test/page", "http://second.test/page"), ("http://a.test/last", "http://a.test/page"), ("http://a.test/open/9", "http://a.test/page"), ("https://good.test/page", "http://good.test/page")] {
@@ -183,7 +183,7 @@ fn a_dead_connection_is_replaced() {
         assert_eq!(connections(&mut i, &[&format!("{site}/tired"), &format!("{site}/bytes/9")]), 2, "{site}");
         let mut i = internet(4, CLEAN);
         fetch(&mut i, &format!("{site}/page")).unwrap();
-        i.forgotten = i.made.clone();
+        i.ports_forgotten_on_the_way = i.ports_we_connected_from.clone();
         let asked = i.now();
         assert_eq!(body(fetch(&mut i, &format!("{site}/bytes/5000"))), pattern(5000));
         assert!((2000..3000).contains(&(i.now() - asked)), "{site}: it took {} ms", i.now() - asked);
@@ -209,10 +209,10 @@ fn what_may_change_something_has_its_own_connection() {
     let mut i = internet(4, CLEAN);
     for n in 1..4 {
         fetch(&mut i, "http://a.test/page").unwrap();
-        let before = i.made.len();
+        let before = i.ports_we_connected_from.len();
         i.start(1, Request { method: "POST".into(), url: "http://a.test/".into(), body: b"once".to_vec(), ..Default::default() });
         assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), "posted");
-        assert_eq!((i.made.len() - before, i.posted["once"]), (1, n));
+        assert_eq!((i.ports_we_connected_from.len() - before, i.how_often_each_was_posted["once"]), (1, n));
     }
 }
 
@@ -228,7 +228,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
             lost: rng.below(25),
             repeated: rng.below(15),
             damaged: rng.below(10),
-            delay: rng.below(120),
+            most_ms_late: rng.below(120),
         };
         let mut i = Internet::new(seed, t);
         i.online();
@@ -263,7 +263,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
         }
         let done = i.finish(8, 900_000);
         for (id, bytes, text) in expect {
-            let sent = i.posted.get(&text).copied().unwrap_or(0);
+            let sent = i.how_often_each_was_posted.get(&text).copied().unwrap_or(0);
             match (&done[&id], bytes) {
                 (Ok(r), Some(n)) => {
                     assert!(r.body == pattern(n).as_bytes() && !r.truncated, "seed {seed}: request {id} was corrupted");
@@ -284,8 +284,8 @@ fn chaos(seeds: std::ops::Range<u64>) {
             }
         }
         asked += 8;
-        again += 8usize.saturating_sub(i.made.len());
-        let damaged = i.posted.keys().find(|k| !k.contains(':') || k.split_once(':').unwrap().1 != pattern(k.len() - 2));
+        again += 8usize.saturating_sub(i.ports_we_connected_from.len());
+        let damaged = i.how_often_each_was_posted.keys().find(|k| !k.contains(':') || k.split_once(':').unwrap().1 != pattern(k.len() - 2));
         assert_eq!(damaged, None, "seed {seed}: a post was corrupted");
     }
     println!("good {good}, failed {failed}, unsure {unsure}: {reasons:#?}");
@@ -308,14 +308,14 @@ fn fuzz(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut i = Internet::new(seed, CLEAN);
-        i.record = Some(vec![]);
+        i.record_of_frames_to_us = Some(vec![]);
         for _ in 0..400 {
             i.step(4);
             if i.net.address().is_some() && rng.below(20) == 0 {
                 i.start(rng.below(4), Request::get(rng.pick(&["http://a.test/chunked/9000", "http://a.test/packed/chunked/90000", "https://good.test/bytes/9000", "https://quantum.test/bytes/9000", "http://a.test/open/3000"])));
             }
             for _ in 0..rng.below(4) {
-                let seen = i.record.as_ref().unwrap();
+                let seen = i.record_of_frames_to_us.as_ref().unwrap();
                 let mut f = if seen.is_empty() || rng.below(10) == 0 {
                     (0..rng.below(1514)).map(|_| rng.next() as u8).collect()
                 } else {
@@ -333,7 +333,7 @@ fn fuzz(seeds: std::ops::Range<u64>) {
                 if rng.below(6) == 0 {
                     f.truncate(rng.below(f.len() as u64 + 1) as usize);
                 }
-                fix_checksums(&mut f);
+                make_checksums_right_again(&mut f);
                 i.inject(&f);
             }
         }
@@ -358,13 +358,13 @@ fn keeps_its_address_for_days_and_gives_it_up_when_told_nothing() {
         i.step(10_000);
         assert!(i.net.address().is_some(), "lost the address at {}", i.now());
     }
-    i.leases = false;
+    i.gives_out_addresses = false;
     for _ in 0..70 * 6 {
         i.step(10_000);
     }
     assert_eq!(i.net.address(), None, "kept an address it had no right to");
     assert!(reason(fetch(&mut i, "http://a.test/")).contains("no network"));
-    i.leases = true;
+    i.gives_out_addresses = true;
     i.online();
 }
 
@@ -372,17 +372,17 @@ fn keeps_its_address_for_days_and_gives_it_up_when_told_nothing() {
 #[test]
 fn names_have_nobody_to_ask_any_more() {
     let mut i = Internet::new(8, CLEAN);
-    i.record = Some(vec![]);
+    i.record_of_frames_to_us = Some(vec![]);
     i.online();
     // The answer that gave us our address, from port 67 to 68.
-    let mut given = i.record.take().unwrap().into_iter().rfind(|f| f[23] == 17 && f[34..38] == [0, 67, 0, 68]).unwrap();
+    let mut given = i.record_of_frames_to_us.take().unwrap().into_iter().rfind(|f| f[23] == 17 && f[34..38] == [0, 67, 0, 68]).unwrap();
     let mut at = 14 + 20 + 8 + 240;
     while given[at] != 6 {
         at += 2 + given[at + 1] as usize;
     }
     // An option that means nothing to us.
     given[at] = 224;
-    fix_checksums(&mut given);
+    make_checksums_right_again(&mut given);
     i.trouble.lost = 100;
     i.start(1, Request::get("http://a.test/"));
     (0..5).for_each(|_| i.step(4));
@@ -424,7 +424,7 @@ fn a_request_whose_place_is_taken_hangs_up() {
     let mut i = internet(4, CLEAN);
     i.start(1, Request::get("http://a.test/hang"));
     (0..500).for_each(|_| i.step(4));
-    assert_eq!(i.made.len(), 1);
+    assert_eq!(i.ports_we_connected_from.len(), 1);
     i.start(1, Request::get("http://a.test/bytes/5"));
     let hangs_up = |f: Vec<u8>| f[23] == 6 && f[ETHERNET + 33] & RST != 0;
     assert!(core::iter::from_fn(|| i.net.transmit()).any(hangs_up));
@@ -447,7 +447,7 @@ fn when_one_connection_is_dead_the_others_to_its_site_are_given_up() {
             i.start(id, Request::get("http://a.test/page"));
         }
         i.finish(3, 60_000);
-        i.forgotten = i.made.clone();
+        i.ports_forgotten_on_the_way = i.ports_we_connected_from.clone();
         let asked = i.now();
         assert_eq!(body(fetch(&mut i, "http://a.test/bytes/9")), pattern(9));
         i.now() - asked
@@ -480,15 +480,15 @@ fn a_reset_is_never_answered_with_a_reset() {
     const RST: u8 = 4;
     const ACK: u8 = 16;
     let mut i = internet(4, CLEAN);
-    i.record = Some(vec![]);
+    i.record_of_frames_to_us = Some(vec![]);
     fetch(&mut i, "http://a.test/page").unwrap();
     let is_tcp = |f: &&Vec<u8>| f[12..14] == [8, 0] && f[23] == 6;
-    let mut to_nobody = i.record.as_ref().unwrap().iter().find(is_tcp).unwrap().clone();
+    let mut to_nobody = i.record_of_frames_to_us.as_ref().unwrap().iter().find(is_tcp).unwrap().clone();
     to_nobody[ETHERNET + 22..ETHERNET + 24].copy_from_slice(&1u16.to_be_bytes());
     let mut answers = |flags: u8| {
         let mut f = to_nobody.clone();
         f[ETHERNET + 33] = flags;
-        fix_checksums(&mut f);
+        make_checksums_right_again(&mut f);
         while i.net.transmit().is_some() {}
         i.inject(&f);
         i.net.transmit().map(|f| f[ETHERNET + 33])

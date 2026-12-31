@@ -878,7 +878,7 @@ fn actions(a: &After) -> Vec<Command> {
 /// The simulated internet.
 fn website(w: &Web) -> EffectResult {
     if w.sign_in.as_deref() == Some("google") {
-        let (status, body) = Google::default().answer(&w.url);
+        let (status, body) = Google::default().answer_to_get(&w.url);
         return EffectResult::Answer { status, body, truncated: false };
     }
     let filler = |of: &str| (0..1500).map(|n| format!("{of} number {n} was much like the one before it. ")).collect::<String>();

@@ -1,7 +1,7 @@
 //! What only the person can allow, and everyone who tries without them.
 use fos_harness::*;
 use fos_json::{from_value, json, to_value, Value};
-use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, Answer, CHECKS}};
+use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, UnsignedAnswer, CHECKS}};
 
 const NOW: u64 = 1_790_000_000_000;
 const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -96,8 +96,8 @@ fn nobody_approves_for_the_person() {
     refused("not base64", Proof { client: "%%%".into(), ..good.clone() });
     refused("endless", Proof { auth: "A".repeat(100_000), ..good.clone() });
 
-    let with = |change: &dyn Fn(&mut Answer)| {
-        let mut a = Answer::to(&p);
+    let with = |change: &dyn Fn(&mut UnsignedAnswer)| {
+        let mut a = UnsignedAnswer::to(&p);
         change(&mut a);
         a.signed("phone")
     };
@@ -114,7 +114,7 @@ fn nobody_approves_for_the_person() {
     refused("nobody looked who it was", with(&|a| a.auth[32] = 0b001));
     refused("cut off", with(&|a| a.auth.truncate(36)));
     // After it was signed.
-    let mut later = Answer::to(&p);
+    let mut later = UnsignedAnswer::to(&p);
     later.auth[36] = 9;
     refused("changed since", Proof { auth: web(&later.auth), ..good.clone() });
 
@@ -136,7 +136,7 @@ fn only_this_computer_itself_needs_no_encryption() {
         m.bring(Passkey { site: site.into(), ..passkey("phone") }).unwrap();
         m.add("laptop").unwrap();
         let p = m.waiting().remove(0);
-        let mut a = Answer::to(&p);
+        let mut a = UnsignedAnswer::to(&p);
         a.auth[..32].copy_from_slice(&hash(site.as_bytes()));
         a.client["origin"] = json!(origin);
         assert_eq!(m.give(&p, a.signed("phone")).is_ok(), counts, "{origin}");

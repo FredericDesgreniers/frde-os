@@ -29,7 +29,7 @@ fn fuzz_trees(seeds: std::ops::Range<u64>) {
     let (mut drawn, mut hidden) = (0, 0);
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
-        let Ok(node) = fos_json::from_value::<Node>(model::tree(&mut rng, 0)) else { continue };
+        let Ok(node) = fos_json::from_value::<Node>(model::random_tree(&mut rng, 0)) else { continue };
         if node.validate(&mut |_| Ok(())).is_err() {
             continue;
         }
@@ -169,7 +169,7 @@ fn fuzz_replies() {
     let mut installed = 0;
     for seed in 0..3000 {
         let mut rng = Rng::new(seed);
-        let mut text = model::chaotic(&mut rng, 1).into_bytes();
+        let mut text = model::confused_broken_or_hostile(&mut rng, 1).into_bytes();
         for _ in 0..rng.below(4) {
             let i = rng.below(text.len() as u64 + 1) as usize;
             if i < text.len() { text[i] = rng.next() as u8 }
@@ -217,7 +217,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
             }
         }
         if scrolls {
-            let tree = fos_json::from_value(model::scrolling(seed % 2 == 1)).unwrap();
+            let tree = fos_json::from_value(model::page_that_scrolls_both_ways(seed % 2 == 1)).unwrap();
             for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
@@ -304,7 +304,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
             }
             for s in rt.pump(now).unwrap() {
                 if let EffectKind::Model { turn } = s.kind {
-                    rt.effect_done(now, s.id, EffectResult::Ok(model::chaotic(&mut rng, turn))).unwrap();
+                    rt.effect_done(now, s.id, EffectResult::Ok(model::confused_broken_or_hostile(&mut rng, turn))).unwrap();
                 }
             }
             // All of it is laid out as if it were drawn, but only a tenth is painted, which would be most of the work.
@@ -1096,7 +1096,7 @@ fn an_app_and_its_commands_are_one() {
         d.pass(crash * 13);
         let vars = |d: &Desk| d.rt.state().views["Pay"].vars.clone();
         let before = vars(&d);
-        d.rt.device().crash_in = Some(crash % 8);
+        d.rt.device().crash_after_operations = Some(crash % 8);
         let press = Command::AppKey { name: "Pay".into(), key: "a".into() };
         let alive = d.rt.submit(d.now, Actor::User, press).is_ok();
         let d = d.restart();
@@ -4940,7 +4940,7 @@ fn hostile_tiles(seeds: std::ops::Range<u64>) {
                     graphics.paint(list, 300, 260);
                 });
                 let out = graphics.screen().iter().enumerate().find(|(i, p)| !area.contains(*i as i32 % 300, *i as i32 / 300) && **p & 0xff_ffff != 0xad_beef);
-                assert!(out.is_none() && graphics.has() < 12, "seed {seed}: {out:?} is outside of the map, and there are {} pictures", graphics.has());
+                assert!(out.is_none() && graphics.pictures_besides_the_screen() < 12, "seed {seed}: {out:?} is outside of the map, and there are {} pictures", graphics.pictures_besides_the_screen());
             }
             while let Some(id) = fonts.maps().wanted() {
                 let from = rng.below(good.len() as u64 - 900) as usize;

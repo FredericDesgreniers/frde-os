@@ -86,7 +86,7 @@ impl Eyes {
                 assert!(matches!(done, Outcome::Done(_)), "{done:?}");
                 if let Some(seed) = seed {
                     // Not all that is random can be on a page. Then it stays as it was.
-                    save(code.replace("const more = [];", &format!("const more = [{}];", model::tree(&mut Rng::new(seed), 0))));
+                    save(code.replace("const more = [];", &format!("const more = [{}];", model::random_tree(&mut Rng::new(seed), 0))));
                 }
             }
         }
@@ -527,7 +527,7 @@ fn on_a_graphics_processor(page: &str, size: (i32, i32, i32)) {
                 same(&both, &format!("{page}: {name}, step {step}, {ms} ms on"))?;
             }
             let (gpu, graphics) = both[1].gpu.as_mut().unwrap();
-            had = had.max(graphics.has());
+            had = had.max(graphics.pictures_besides_the_screen());
             if step % 3 == 1 {
                 gpu.forget();
                 *graphics = Graphics::default();
@@ -631,7 +631,7 @@ fn a_page_that_scrolls_keeps_no_glass() {
         let mut all = Vec::new();
         while e.shell.glide(16) {
             e.draw(false);
-            all.push(core::mem::take(&mut e.gpu.as_mut().unwrap().1.copied));
+            all.push(core::mem::take(&mut e.gpu.as_mut().unwrap().1.pixels_copied_to_look_at));
         }
         all
     };

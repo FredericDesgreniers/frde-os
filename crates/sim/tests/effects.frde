@@ -46,11 +46,11 @@ fn a_name_to_sign_in_with_is_not_taken_for_the_site() {
 
 #[test]
 fn every_effect_becomes_a_request() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     assert_eq!(carry(&mut i, EffectKind::Model { turn: 1 }), EffectResult::Ok("posted".into()));
     assert_eq!(carry(&mut i, EffectKind::Send { to: "sam".into(), body: "hi".into() }), EffectResult::Ok("posted".into()));
-    let posted: Vec<_> = i.posted.keys().map(String::as_str).collect();
+    let posted: Vec<_> = i.how_often_each_was_posted.keys().map(String::as_str).collect();
     assert_eq!(posted, [r#"{"ask":1}"#, r#"{"id":1,"to":"sam","body":"hi"}"#]);
     let page = EffectResult::Answer { status: 200, body: "A page\n\nHello & welcome".into(), truncated: false };
     assert_eq!(carry(&mut i, web("GET", "http://a.test/page")), page);
@@ -63,15 +63,15 @@ fn every_effect_becomes_a_request() {
 /// Threads are asked about at our services, and whoever watches hears only what is new.
 #[test]
 fn asking_about_threads() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     let said = EffectResult::Answer { status: 409, body: "open that thread first".into(), truncated: false };
     let send = Web { method: "PUT".into(), url: "t3://threads/a/send".into(), body: "{}".into(), ..Default::default() };
     assert_eq!(carry(&mut i, EffectKind::Web(send)), said);
-    assert_eq!(core::mem::take(&mut i.posted), [(r#"{"method":"PUT","url":"t3://threads/a/send","body":"{}","watch":false}"#.to_string(), 1)].into());
+    assert_eq!(core::mem::take(&mut i.how_often_each_was_posted), [(r#"{"method":"PUT","url":"t3://threads/a/send","body":"{}","watch":false}"#.to_string(), 1)].into());
     let watch = || EffectKind::Web(Web { method: "GET".into(), url: "t3://threads".into(), watch: true, tag: Some("list".into()), ..Default::default() });
     assert_eq!(carry(&mut i, watch()), said);
-    assert_eq!(i.posted.values().copied().collect::<Vec<_>>(), [3]);
+    assert_eq!(i.how_often_each_was_posted.values().copied().collect::<Vec<_>>(), [3]);
     // Nothing was changed by asking, so nobody has to wonder whether it arrived.
     for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang"] {
         assert!(matches!(carry_with(&mut i, &mut Carrier::new(services), watch()), EffectResult::Failed(_)), "{services}");
@@ -85,7 +85,7 @@ fn leaks(r: &EffectResult) -> bool {
 /// Signing in works, only where it should, and what proves it is never seen.
 #[test]
 fn signing_in() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     let mut get = |account: &str, url: &str| {
         let headers = [("authorization".to_string(), "Bearer mine".to_string())].into();
@@ -114,12 +114,12 @@ fn signing_in() {
 fn cut_off_while_signing_in() {
     // The last ones are asked. One never answers, and the other answers with far too much.
     for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang", "http://a.test/large"] {
-        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
         i.online();
         let mut c = Carrier::new(services);
         let post = Web { method: "POST".into(), url: "https://good.test/".into(), body: "x".into(), sign_in: Some("google".into()), ..Default::default() };
         let result = carry_with(&mut i, &mut c, EffectKind::Web(post));
-        assert!(matches!(result, EffectResult::Failed(_)) && i.posted.is_empty(), "{services}: {result:?}");
+        assert!(matches!(result, EffectResult::Failed(_)) && i.how_often_each_was_posted.is_empty(), "{services}: {result:?}");
     }
 }
 
@@ -127,7 +127,7 @@ fn cut_off_while_signing_in() {
 /// also when packets get lost and the power fails.
 fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
     let mut rng = Rng::new(seed);
-    let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), delay: rng.below(120) };
+    let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), most_ms_late: rng.below(120) };
     let mut i = Internet::new(seed, trouble);
     let disk = Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap();
     let mut rt = fos_sim::open(disk, WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -186,7 +186,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
     }
     assert_eq!(started.len(), texts.len(), "seed {seed}: something never started");
     for (id, text) in started {
-        let sent: u32 = i.posted.iter().filter(|(k, _)| k.contains(&text)).map(|(_, n)| n).sum();
+        let sent: u32 = i.how_often_each_was_posted.iter().filter(|(k, _)| k.contains(&text)).map(|(_, n)| n).sum();
         assert!(sent <= 1, "seed {seed}: effect {id} arrived {sent} times");
         let kind = match results.get(&id) {
             Some(EffectResult::Failed(why)) => {
@@ -231,7 +231,7 @@ fn runs(first: u64) {
 fn hostile(seeds: std::ops::Range<u64>) {
     let mut count = BTreeMap::<&str, u32>::new();
     for seed in seeds {
-        let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+        let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
         i.online();
         let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
         let mut c = Carrier::new("http://evil.test");
@@ -269,7 +269,7 @@ fn hostile(seeds: std::ops::Range<u64>) {
                     *count.entry("signed in").or_default() += 1;
                 }
                 if let (EffectKind::Web(w), EffectResult::Failed(why)) = (&kinds[&id], &r) {
-                    let sent = i.posted.get(&w.body).copied().unwrap_or(0);
+                    let sent = i.how_often_each_was_posted.get(&w.body).copied().unwrap_or(0);
                     assert!(w.repeatable() || sent == 0, "seed {seed}: \"{}\" arrived, but we said it didn't: {why}", w.body);
                 }
                 rt.effect_done(WALL + i.now(), id, r).unwrap();
@@ -280,7 +280,7 @@ fn hostile(seeds: std::ops::Range<u64>) {
         }
         let s = rt.state();
         assert!(s.effects.values().all(|e| e.state == EffectState::Unknown), "seed {seed}: something never ended");
-        assert!(i.posted.values().all(|n| *n == 1), "seed {seed}: sent twice: {:?}", i.posted);
+        assert!(i.how_often_each_was_posted.values().all(|n| *n == 1), "seed {seed}: sent twice: {:?}", i.how_often_each_was_posted);
         assert!(s.files.is_empty() && s.views.is_empty() && s.turns.is_empty(), "seed {seed}: it obeyed a server");
     }
     for kind in ["ok", "answer", "failed", "unknown", "signed in"] {
@@ -416,7 +416,7 @@ fn a_map_can_not_lead_elsewhere() {
 /// Nor by saying that it has moved, on the real network.
 #[test]
 fn a_map_follows_nobody() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     let mut c = Carrier::new(SERVICES);
     // The first is there, so all of the way to it works, and the second has moved.
