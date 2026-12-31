@@ -460,6 +460,9 @@ pub fn places_of_all_early_by_number() -> impl Iterator<Item = Span> {
 pub fn is_source(f: &File) -> bool {
     COUNTS_AND_FILES_ONCE_ALL_WAS_READ.get().unwrap().2.contains(&f.start)
 }
+pub fn is_in_std(m: u32) -> bool {
+    Some(module(m).root) == crate_named(kw::std)
+}
 pub fn root_of_the_program() -> u32 {
     static ROOT: OnceLock<u32> = OnceLock::new();
     *ROOT.get_or_init(|| CRATES.read().unwrap().last().unwrap().1)
@@ -510,7 +513,9 @@ pub fn read_all(sources: &[Source]) {
                 }
             }
             read_with_the_features_of(*m);
-            let mut p = Parser::new(&toks, *rust);
+            let all_that_nothing_uses_is_wanted_too = crate::unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+            let p = Parser::new(&toks, *rust);
+            let mut p = if root == root_of_the_program() || all_that_nothing_uses_is_wanted_too { p } else { p.whose_bodies_can_wait() };
             let items = p.file().map(|f| f.1).unwrap_or_default();
             (*m, items, dir.clone())
         });
@@ -1541,6 +1546,7 @@ impl<'a> Scope<'a> {
     pub fn dynamic(&self, bounds: &[ast::Bound], span: Span) -> Ty {
         let self_until_it_is_taken_out = mk(Kind::Param(u32::MAX, kw::Self_));
         let mut preds = vec![];
+        let before = mistakes_of_this_thread();
         bounds.iter().for_each(|b| self.bound(b, self_until_it_is_taken_out, &mut preds));
         let mut out: Vec<DynBound> = vec![];
         for p in &preds {
@@ -1563,7 +1569,7 @@ impl<'a> Scope<'a> {
             error(span, "this has to say by which trait it's known");
             return Ty::error();
         }
-        if !failed() {
+        if mistakes_of_this_thread() == before {
             WRITTEN_DYNS.lock().unwrap().entry(out[0].of).or_default().push((out[0].binds.iter().map(|b| b.0).collect(), span));
         }
         mk(Kind::Dyn(keep_all(out)))
@@ -1917,6 +1923,12 @@ impl<'a> Scope<'a> {
 pub fn sizes_fit(g: &Generics, args: &[Ty]) -> bool {
     args.iter().zip(&g.unsized_).all(|(a, free)| *free || !matches!(**a, Kind::Str | Kind::Slice(_) | Kind::Dyn(_)))
 }
+// WHY: the compiler works out for each type whether it has a marker, until there is an impl for it. Then only what that says counts. And what
+// does something when it's dropped can't be `Copy`.
+pub fn could_take_a_trait_away_from_std(i: u32) -> bool {
+    let is_for_a_type_of_its_own = matches!(*impl_ty(i), Kind::Adt(a, _) if !is_in_std(adt(a).module));
+    !is_for_a_type_of_its_own && (impl_(i).ast.negative || impl_trait(i).is_some_and(|t| is_marker(t.0) || t.0 == t_drop()))
+}
 pub fn is_marker(t: u32) -> bool {
     trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "calculates" | "unpin" | "sized"))
 }
@@ -1986,7 +1998,7 @@ pub fn number_of_each_variant(a: u32) -> &'static Vec<i128> {
             .iter()
             .map(|v| {
                 if let Some(e) = v.value {
-                    next = crate::konst::number_as(&s, e.expr, it.repr.int.or(Some(Int::Isize))).unwrap_or_else(|at| {
+                    next = e.expr().map_err(|_| v.name.span).and_then(|e| crate::konst::number_as(&s, e, it.repr.int.or(Some(Int::Isize)))).unwrap_or_else(|at| {
                         error(at, "this number has to be known when it's compiled");
                         0
                     });
@@ -2251,8 +2263,8 @@ pub fn impls_for(t: u32, h: Head) -> impl Iterator<Item = u32> {
     let all = (h == Head::Any).then(|| trait_impls(t).iter().copied()).into_iter().flatten();
     all.chain(some.filter(move |_| h != Head::Any)).chain(late(t, h))
 }
-pub fn inherent_names_that_several_impls_have(all: std::ops::Range<u32>) -> Vec<(Head, Sym)> {
-    let names = all.filter(|i| impl_trait(*i).is_none()).flat_map(|i| impl_(i).fns.iter().map(move |f| (head_of(impl_ty(i)), f.0)));
+pub fn inherent_names_that_several_impls_have(all: &[u32]) -> Vec<(Head, Sym)> {
+    let names = all.iter().copied().filter(|i| impl_trait(*i).is_none()).flat_map(|i| impl_(i).fns.iter().map(move |f| (head_of(impl_ty(i)), f.0)));
     names.collect::<Set<_>>().into_iter().filter(|(h, n)| inherent(*h, *n).len() > 1).collect()
 }
 pub fn inherent(h: Head, name: Sym) -> &'static [(u32, u32)] {

@@ -134,7 +134,31 @@ unused() {
   lib "$is pub fn unused() { fn inside() { more!(u32); } }"; says yes 2
   lib "$is mod m { pub(crate) use is as other; } use m::other; pub fn unused() { other!(u32); }" 'pub fn hides() -> impl Fn() -> u32 { || 3 }'; says yes 2; main 'lib::hides()()'; says yes 3
   main '{ use lib::Is; (&5u32).is() }'; lib "$is" 'macro_rules! does { ($e:expr) => { pub fn unused() { $e } } } does!({ impl Is for u32 { fn is(&self) -> u32 { 4 } } });'; says yes 4
+  # What nobody needs isn't even parsed.
+  main 'lib::five()'; lib 'pub fn no_words() -> u32 { 5 5 }'; says yes 5
+  $frde --all lib=lib.rs prog=prog.rs -o out 2> /dev/null && { echo "unused: --all doesn't parse it"; exit 1; }
+  main 'lib::no_words()'; says no "one that isn't in our language"
+  lib 'pub fn no_end() -> u32 { ('; main 'lib::five()'; says no "a brace without an end"
+  lib 'pub fn items() -> u32 { const TWO: u32 = 2; fn three() -> u32 { 3 } struct S(u32); S(TWO + three()).0 }'; main 'lib::items()'; says yes 5
+  lib 'pub fn of_each() -> u32 { thread_local! { static N: std::cell::Cell<u32> = std::cell::Cell::new(7) } N.get() }'; main 'lib::of_each()'; says yes 7
+  lib 'impl Clone for std::net::Ipv4Addr { fn clone(&self) -> Self { *self } }'; main 'lib::five()'; says no "a second impl for something of std"
+  # An impl can make two of std clash that it doesn't name.
+  main 'lib::five()'; lib 'use std::collections::HashMap; impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } }'; says no "a map that is an iterator"
+  lib 'use std::collections::HashMap; pub fn f() { impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } } }'; says no "a map that is an iterator, in a function"
+  lib 'use std::collections::HashMap; macro_rules! m { () => { impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } } } } pub fn f() { m!() }'; says no "a map that is an iterator, by a macro"
+  lib 'impl std::error::Error for Box<dyn std::error::Error> {}'; says no "a box of errors that is an error"
+  lib 'impl !Sync for u32 {}'; says no "a number that threads can't share"
+  lib 'impl Drop for std::time::Duration { fn drop(&mut self) {} }'; says no "a time that does something when it's dropped, and can be copied"
+  lib 'pub fn f() { impl !Sync for u32 {} }'; says no "a number that threads can't share, in a function"
+  lib 'macro_rules! m { () => { impl !Sync for u32 {} } } pub fn f() { m!() }'; says no "a number that threads can't share, by a macro"
+  # The library that is read last has other features than the one whose body is parsed then.
+  echo 'pub fn six() -> u32 { 6 }' > other.rs; main 'lib::which() + other::six()'
+  lib '#[cfg(feature = "a")] const A: u32 = 1; #[cfg(not(feature = "a"))] const B: u32 = 2; pub fn which() -> u32 { #[cfg(feature = "a")] { return A; } #[cfg(not(feature = "a"))] { return B; } }'
+  for f in a:7 b:8; do
+    $frde lib=lib.rs:${f%:*} other=other.rs:c prog=prog.rs -o out && [ "$(./out)" = ${f#*:} ] || { echo "unused: a body is read with the features of another library"; exit 1; }
+  done
   # A macro can put a call together from pieces.
+  main '{ use lib::Is; (&5u32).is() }'
   is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {} macro_rules! c { () => { impl Is for u32 { fn is(&self) -> u32 { 2 } } } }'
   lib "$is" 'macro_rules! call { ($($m:ident)::+) => { $($m)::+!(); } } pub fn unused() { call!(c); }'; says yes 2
   lib "$is" 'macro_rules! call { ($a:tt $b:tt $c:tt) => { $a $c $b } } pub fn unused() { call!(c () !); }'; says yes 2
@@ -150,9 +174,9 @@ unused() {
   is='pub trait Is {} macro_rules! c { () => { impl Is for u32 {} } } pub fn is<T: Is>(_: T) -> u32 { 5 }'
   main 'lib::is(1u32)'; lib "$is" 'pub fn unused() { c!() }'; says yes 5; lib "$is" 'pub fn unused() {}'; says no "an impl that is gone"
   # All mistakes are said each time, whoever finds one first.
-  main '(lib::a(), lib::b(String::new()), lib::c(), lib::d()).0'
-  lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO }'
-  for _ in 1 2 3 4 5 6 7 8 9 10; do says no "four mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "4 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
+  main '(lib::a(), lib::b(String::new()), lib::c(), lib::d(), lib::e()).0'
+  lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO } pub trait Bad { fn new() -> Self; } pub fn e() -> usize { size_of::<&dyn Bad>() }'
+  for _ in 1 2 3 4 5 6 7 8 9 10; do says no "five mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "5 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
   main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
 }
 

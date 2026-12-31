@@ -135,7 +135,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     }
     c.no_name_twice(0);
     let ret = c.ret;
-    let body = c.coerce_to(body.expr, ret);
+    let body = c.coerce_to(body.expr().ok()?, ret);
     c.finish(at);
     if !hidden.is_empty() {
         if !failed() && hidden.iter().any(|t| c.cx.full(*t).has(INFER)) {
@@ -158,7 +158,7 @@ fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let mut c = Check::new(nodes, it.module, &it.generics, it.owner, env, lives::owner_lives(it.owner));
     let ty = c.cx.normal(const_ty(n), it.name.span);
     c.ret = ty;
-    let body = c.coerce_to(it.ast.value?.expr, ty);
+    let body = c.coerce_to(it.ast.value?.expr().ok()?, ty);
     c.finish(it.name.span);
     Some(c.done(vec![], ty, body))
 }
@@ -1257,7 +1257,10 @@ impl<'a> Check<'a> {
                 self.in_unsafe = was;
                 x
             }
-            ExprKind::Const(b) => self.expr(b.expr, want),
+            ExprKind::Const(b) => match b.expr() {
+                Ok(e) => self.expr(e, want),
+                Err(_) => ex(self.nodes, EK::Error, Ty::error(), at),
+            },
             ExprKind::If(c, then, els) => {
                 let names = self.names.len();
                 let c = self.condition(c);

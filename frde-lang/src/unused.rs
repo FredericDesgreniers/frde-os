@@ -38,6 +38,38 @@ pub fn in_what_was_already_parsed(toks: &[Token]) -> Vec<NameInAMacro> {
     }
     all
 }
+pub fn calls_of_macros_in(toks: &[Token]) -> Vec<NameInAMacro> {
+    let (mut all, mut i) = (vec![], 0);
+    while i + 2 < toks.len() {
+        let is_a_call = toks[i].t == T::Ident && toks[i + 1].t == T::P(P::Not) && matches!(toks[i + 2].t, T::P(P::LParen | P::LBrack | P::LBrace));
+        if !is_a_call {
+            i += 1;
+            continue;
+        }
+        let (given, mut depth) = (i + 2, 0);
+        let to = toks[given..].iter().position(|t| {
+            match t.t { T::P(P::LParen | P::LBrack | P::LBrace) => depth += 1, T::P(P::RParen | P::RBrack | P::RBrace) => depth -= 1, _ => {} }
+            depth == 0
+        });
+        let to = to.map_or(toks.len(), |n| given + n);
+        all.push(called(toks[i].sym));
+        all.extend(names_in(&toks[given..to]));
+        i = to;
+    }
+    all
+}
+pub fn could_have_items(toks: &[Token]) -> bool {
+    let is = |i: usize, p: P| toks.get(i).is_some_and(|t| t.t == T::P(p));
+    toks.iter().enumerate().any(|(i, t)| match t.sym {
+        _ if t.t == T::AlreadyParsed => true,
+        _ if t.t != T::Ident => false,
+        kw::fn_ => !is(i + 1, P::LParen),
+        kw::const_ => !(i > 0 && is(i - 1, P::Star)) || is(i + 2, P::Colon),
+        kw::use_ | kw::mod_ => true,
+        s if s.str() == "thread_local" => true,
+        s => FOUND_WITHOUT_ITS_NAME.contains(&s) || FOUND_BY_ITS_NAME.contains(&s),
+    })
+}
 static IN_EACH_MACRO: Mutex<Vec<(Sym, Vec<NameInAMacro>)>> = Mutex::new(vec![]);
 pub fn a_macro(name: Sym, rules: &[Token]) {
     IN_EACH_MACRO.lock().unwrap().push((name, names_in(rules)));
