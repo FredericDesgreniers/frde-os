@@ -6,7 +6,7 @@ pub fn body(open: Span, close: Span, b: L<Body>) {
     BODIES.lock().unwrap().push((open, close, b));
 }
 
-// WHY: What someone changes is mostly in one body, and all that others know of a function is outside of it. A place
+// WHY: what someone changes is mostly in one body, and all that others know of a function is outside of it. A place
 // that is told by its piece and how far into it stays the same if only other pieces change.
 pub struct Piece {
     pub at: u32,
@@ -34,7 +34,7 @@ impl Pieces {
     }
     fn of(files: Vec<&'static File>) -> Pieces {
         let mut bodies = BODIES.lock().unwrap().clone();
-        // WHY: What a body declares is known outside of it, if only by its number.
+        // WHY: what a body declares is known outside of it, if only by its number.
         bodies.retain(|b| b.2.blocks.iter().all(|b| b.0.items.is_empty()));
         bodies.sort_unstable_by_key(|b| b.0);
         let (mut all, mut starts) = (vec![], vec![]);
@@ -79,7 +79,7 @@ impl Pieces {
 pub fn sources() -> &'static Pieces {
     static ALL: OnceLock<Pieces> = OnceLock::new();
     ALL.get_or_init(|| {
-        // WHY: Which one was read first is luck, and two can have the same name: one that is there as two modules, or what `derive`
+        // WHY: which one was read first is luck, and two can have the same name: one that is there as two modules, or what `derive`
         // wrote. The order in which something is declared in them is always the same.
         let mut all: Vec<&'static File> = files().into_iter().filter(|f| defs::is_source(f)).collect();
         let mut first = vec![usize::MAX; all.len()];

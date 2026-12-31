@@ -1697,7 +1697,7 @@ impl<'a> Scope<'a> {
         let name = seg.name;
         match owner_of_type_in(tr, args, name.sym, self.lives.is_some()) {
             Some((t, args)) => {
-                let own = self.lives_of_the_type_itself(crate::lives::type_lives(t, name.sym).len(), seg);
+                let own = self.lives_of_the_type_itself(crate::lives::own_lives_of_type(t, name.sym).len(), seg);
                 mk(Kind::Proj(t, name.sym, if own.is_empty() { args } else { list(&[args, &own[..]].concat()) }))
             }
             None => {
@@ -1725,7 +1725,7 @@ impl<'a> Scope<'a> {
                     let own = impl_(i).types.iter().find(|x| x.0 == name.sym).map_or(0, |x| x.1.generics.lives.len());
                     let own = self.lives_of_the_type_itself(own, seg);
                     // WHY: what it asks for wouldn't be seen any more in what it is.
-                    if let Some((t, args)) = it.of.filter(|of| !crate::lives::type_asks(of.0, name.sym).is_empty()) {
+                    if let Some((t, args)) = it.of.filter(|of| !crate::lives::outlives_that_a_type_asks_for(of.0, name.sym).is_empty()) {
                         return mk(Kind::Proj(t, name.sym, list(&[args, &own[..]].concat())));
                     }
                     let all: Vec<Ty> = impl_(i).generics.identity().iter().copied().chain(lives).chain(own).collect();

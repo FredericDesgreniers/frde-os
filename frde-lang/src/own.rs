@@ -1,34 +1,26 @@
-//! Follows which values are there at each point of a body. Using what was given away or never
-//! made is a mistake. What is left at the end of a scope is dropped, and where that depends on
-//! the way there, the body remembers it in a flag.
 use crate::{build::may_drop, defs::*, infer::{Infer, closure}, mir::*, ty::*, util::*};
 
-/// A place that is given away somewhere, or a local. Each can have others in it.
-struct Node {
+struct LocalOrPlaceGivenAway {
     place: Place,
     parent: u32,
     kids: Vec<u32>,
-    /// All those in it follow it in the list, up to here.
-    last: u32,
+    end_of_those_in_it: u32,
 }
 struct Own<'a> {
     b: &'a mut Body,
     cx: &'a mut Infer,
     memo: Map<Ty, bool>,
-    nodes: Vec<Node>,
+    nodes: Vec<LocalOrPlaceGivenAway>,
     locals: Loc,
-    /// How many words a set of nodes takes.
-    words: usize,
+    words_of_a_set: usize,
     flags: Vec<Option<Loc>>,
-    said: Vec<Loc>,
-    /// Locals that are given away somewhere.
-    given: Vec<Loc>,
+    complained_about: Vec<Loc>,
+    given_away_somewhere: Vec<Loc>,
 }
-/// Which nodes can have a value, and which can have none.
 #[derive(Clone, PartialEq, Debug)]
 struct State {
-    is: Vec<u64>,
-    not: Vec<u64>,
+    may_have_a_value: Vec<u64>,
+    may_have_none: Vec<u64>,
 }
 fn bit(v: &[u64], n: u32) -> bool {
     v[n as usize / 64] >> (n % 64) & 1 == 1
@@ -38,17 +30,17 @@ impl State {
         for n in from..to {
             let (w, m) = (n as usize / 64, 1u64 << (n % 64));
             if there {
-                self.is[w] |= m;
-                self.not[w] &= !m;
+                self.may_have_a_value[w] |= m;
+                self.may_have_none[w] &= !m;
             } else {
-                self.is[w] &= !m;
-                self.not[w] |= m;
+                self.may_have_a_value[w] &= !m;
+                self.may_have_none[w] |= m;
             }
         }
     }
     fn join(&mut self, o: &State) -> bool {
         let mut new = false;
-        for (a, b) in self.is.iter_mut().zip(&o.is).chain(self.not.iter_mut().zip(&o.not)) {
+        for (a, b) in self.may_have_a_value.iter_mut().zip(&o.may_have_a_value).chain(self.may_have_none.iter_mut().zip(&o.may_have_none)) {
             new |= *b & !*a != 0;
             *a |= b;
         }
@@ -57,14 +49,13 @@ impl State {
 }
 const NONE: u32 = u32::MAX;
 
-/// Checks the body and says exactly what is dropped where.
-pub fn settle_drops(b: &mut Body, cx: &mut Infer) {
-    let mut o = Own { locals: b.vars.len() as Loc, b, cx, memo: Map::default(), nodes: vec![], words: 0, flags: vec![], said: vec![], given: vec![] };
+pub fn check_moves_and_settle_drops(b: &mut Body, cx: &mut Infer) {
+    let mut o = Own { locals: b.vars.len() as Loc, b, cx, memo: Map::default(), nodes: vec![], words_of_a_set: 0, flags: vec![], complained_about: vec![], given_away_somewhere: vec![] };
     if !o.find_nodes() {
         return;
     }
     let n = o.nodes.len();
-    o.words = n.div_ceil(64);
+    o.words_of_a_set = n.div_ceil(64);
     o.flags = vec![None; n];
     let entry = o.flow();
     for i in 0..o.b.blocks.len() {
@@ -93,11 +84,10 @@ impl Own<'_> {
             }
         }
         whole.extend(given.iter().map(|g| g.0.local));
-        self.given = whole;
-        // A tree for each local, with everything in it right behind it.
+        self.given_away_somewhere = whole;
         let mut trees: Map<Loc, Vec<(Place, Vec<usize>)>> = Map::default();
         for (p, at) in given {
-            if !self.can_give(p, at) {
+            if !self.can_be_moved_out_of(p, at) {
                 fine = false;
                 continue;
             }
@@ -117,18 +107,18 @@ impl Own<'_> {
             }
         }
         for l in 0..self.locals {
-            // Locals have their own numbers, so the first ones are all there first.
-            self.nodes.push(Node { place: Place::of(l), parent: NONE, kids: vec![], last: l + 1 });
+            // WHY: the number of a local is also that of its node.
+            self.nodes.push(LocalOrPlaceGivenAway { place: Place::of(l), parent: NONE, kids: vec![], end_of_those_in_it: l + 1 });
         }
         for (l, t) in &trees {
-            fn add(nodes: &mut Vec<Node>, t: &[(Place, Vec<usize>)], i: usize, parent: u32) {
+            fn add(nodes: &mut Vec<LocalOrPlaceGivenAway>, t: &[(Place, Vec<usize>)], i: usize, parent: u32) {
                 let n = nodes.len() as u32;
-                nodes.push(Node { place: t[i].0, parent, kids: vec![], last: 0 });
+                nodes.push(LocalOrPlaceGivenAway { place: t[i].0, parent, kids: vec![], end_of_those_in_it: 0 });
                 nodes[parent as usize].kids.push(n);
                 for k in &t[i].1 {
                     add(nodes, t, *k, n);
                 }
-                nodes[n as usize].last = nodes.len() as u32;
+                nodes[n as usize].end_of_those_in_it = nodes.len() as u32;
             }
             for k in &t[0].1 {
                 add(&mut self.nodes, t, *k, *l);
@@ -136,8 +126,7 @@ impl Own<'_> {
         }
         fine
     }
-    /// Whether something can be moved out of this place.
-    fn can_give(&mut self, p: Place, at: Span) -> bool {
+    fn can_be_moved_out_of(&mut self, p: Place, at: Span) -> bool {
         let mut t = self.b.vars[p.local as usize].ty;
         for (pj, u) in p.path {
             let why = match (*t, pj) {
@@ -158,15 +147,14 @@ impl Own<'_> {
         }
         true
     }
-    /// The node of this place, or the closest one around it.
-    fn node(&self, p: Place) -> (u32, bool) {
+    fn node_or_closest_around(&self, p: Place) -> (u32, bool) {
         if p.local >= self.locals {
             return (0, false);
         }
         let mut n = p.local;
         let mut t = self.b.vars[p.local as usize].ty;
         for (i, (pj, u)) in p.path.iter().enumerate() {
-            // Any field of a union is all of it.
+            // WHY: any field of a union is all of it.
             if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) {
                 return (n, true);
             }
@@ -179,15 +167,15 @@ impl Own<'_> {
         (n, true)
     }
     fn span(&self, n: u32) -> (u32, u32) {
-        (n, self.nodes[n as usize].last)
+        (n, self.nodes[n as usize].end_of_those_in_it)
     }
     fn put(&self, s: &mut State, n: u32, there: bool) {
-        // A local's own number isn't next to those in it.
+        // WHY: a local's own number isn't next to those in it.
         let node = &self.nodes[n as usize];
         s.put(n, n + 1, there);
         if node.place.path.is_empty() {
             if let (Some(a), Some(b)) = (node.kids.first(), node.kids.last()) {
-                s.put(*a, self.nodes[*b as usize].last, there);
+                s.put(*a, self.nodes[*b as usize].end_of_those_in_it, there);
             }
         } else {
             let (a, b) = self.span(n);
@@ -198,17 +186,17 @@ impl Own<'_> {
         let node = &self.nodes[n as usize];
         let (a, b) = if node.place.path.is_empty() {
             match (node.kids.first(), node.kids.last()) {
-                (Some(a), Some(b)) => (*a, self.nodes[*b as usize].last),
+                (Some(a), Some(b)) => (*a, self.nodes[*b as usize].end_of_those_in_it),
                 _ => (0, 0),
             }
         } else {
-            (n + 1, node.last)
+            (n + 1, node.end_of_those_in_it)
         };
         std::iter::once(n).chain(a..b)
     }
     fn give(&self, s: &mut State, v: &Val) {
         if let Val::Move(p) = v {
-            let (n, exact) = self.node(*p);
+            let (n, exact) = self.node_or_closest_around(*p);
             if exact {
                 self.put(s, n, false);
             }
@@ -218,13 +206,13 @@ impl Own<'_> {
         each_value_used(step, &mut |v| self.give(s, v));
         match step {
             Step::Set(p, _) | Step::Call(p, ..) => {
-                let (n, exact) = self.node(*p);
+                let (n, exact) = self.node_or_closest_around(*p);
                 if exact {
                     self.put(s, n, true);
                 }
             }
             Step::Drop(p) | Step::FreeEmptiedBox(p) => {
-                let (n, exact) = self.node(*p);
+                let (n, exact) = self.node_or_closest_around(*p);
                 if exact {
                     self.put(s, n, false);
                 }
@@ -235,7 +223,7 @@ impl Own<'_> {
     }
     fn flow(&mut self) -> Vec<Option<State>> {
         let mut entry: Vec<Option<State>> = vec![None; self.b.blocks.len()];
-        let mut s = State { is: vec![0; self.words], not: vec![!0; self.words] };
+        let mut s = State { may_have_a_value: vec![0; self.words_of_a_set], may_have_none: vec![!0; self.words_of_a_set] };
         for p in self.b.param_locals() {
             self.put(&mut s, p, true);
         }
@@ -264,35 +252,31 @@ impl Own<'_> {
         entry
     }
 
-    // ---- Mistakes ----
-
-    /// Whether there may be nothing in this place, or with `whole` in a part of it.
-    fn gone(&self, s: &State, p: Place, whole: bool) -> bool {
-        let (n, exact) = self.node(p);
-        if bit(&s.not, n) {
+    fn may_be_gone(&self, s: &State, p: Place, or_a_part: bool) -> bool {
+        let (n, exact) = self.node_or_closest_around(p);
+        if bit(&s.may_have_none, n) {
             return true;
         }
         if exact {
-            return whole && self.all(n).any(|n| bit(&s.not, n));
+            return or_a_part && self.all(n).any(|n| bit(&s.may_have_none, n));
         }
-        // It's in something of which only parts can be gone. In a list, those can be what this is or has in it.
+        // WHY: it's in something of which only parts can be gone. In a list, those can be what this is or has in it.
         let i = self.nodes[n as usize].place.path.len();
         let len = array_len(self.ty(Place { local: p.local, path: &p.path[..i] }));
         let part = |k: u32| self.nodes[k as usize].place.path[i].0;
-        matches!(p.path[i].0, Pj::CheckedIndex(_) | Pj::Rest { .. }) && self.nodes[n as usize].kids.iter().any(|k| part(*k).overlap_in_one_list(p.path[i].0, len) != Overlap::Never && self.all(*k).any(|n| bit(&s.not, n)))
+        matches!(p.path[i].0, Pj::CheckedIndex(_) | Pj::Rest { .. }) && self.nodes[n as usize].kids.iter().any(|k| part(*k).overlap_in_one_list(p.path[i].0, len) != Overlap::Never && self.all(*k).any(|n| bit(&s.may_have_none, n)))
     }
-    fn look(&mut self, s: &State, p: Place, whole: bool, at: Span) {
-        if !self.gone(s, p, whole) || self.said.contains(&p.local) {
+    fn look(&mut self, s: &State, p: Place, or_a_part: bool, at: Span) {
+        if !self.may_be_gone(s, p, or_a_part) || self.complained_about.contains(&p.local) {
             return;
         }
-        self.said.push(p.local);
+        self.complained_about.push(p.local);
         let v = self.b.vars[p.local as usize];
         let name = v.name.map_or("this value".to_string(), |n| format!("`{n}`"));
-        let why = if self.given.contains(&p.local) { "was given away before" } else { "may not have a value yet" };
+        let why = if self.given_away_somewhere.contains(&p.local) { "was given away before" } else { "may not have a value yet" };
         error(at, format!("{name} {why}"));
     }
-    /// Only what is said to change may.
-    fn changes(&mut self, p: Place, at: Span) {
+    fn has_to_be_mutable(&mut self, p: Place, at: Span) {
         let v = self.b.vars[p.local as usize];
         let mut lent = false;
         for i in (0..p.path.len()).rev() {
@@ -305,8 +289,8 @@ impl Own<'_> {
                 _ => {}
             }
         }
-        if !lent && !v.mutable && !self.said.contains(&p.local) {
-            self.said.push(p.local);
+        if !lent && !v.mutable && !self.complained_about.contains(&p.local) {
+            self.complained_about.push(p.local);
             let name = v.name.map_or("this", |n| n.str());
             error(at, format!("`{name}` can't be changed, because it isn't declared as `mut {name}`"));
         }
@@ -329,16 +313,15 @@ impl Own<'_> {
                 _ => {}
             }
             if let Step::Set(_, Rv::Ref(true, p) | Rv::Raw(true, p)) = step {
-                self.changes(*p, at);
+                self.has_to_be_mutable(*p, at);
             }
             if let Step::Set(p, _) | Step::Call(p, ..) = step {
-                // The first value of a variable doesn't change it.
-                if !p.path.is_empty() || bit(&s.is, p.local) && !self.b.vars[p.local as usize].ty.is_unit() {
-                    self.changes(*p, at);
+                // WHY: the first value of a variable doesn't change it.
+                if !p.path.is_empty() || bit(&s.may_have_a_value, p.local) && !self.b.vars[p.local as usize].ty.is_unit() {
+                    self.has_to_be_mutable(*p, at);
                 }
                 if !p.path.is_empty() {
-                    // What it's in has to be there, or what leads to it.
-                    match self.node(*p) {
+                    match self.node_or_closest_around(*p) {
                         (_, false) => self.look(s, *p, false, at),
                         (n, true) => if let Some(around) = self.nodes.get(self.nodes[n as usize].parent as usize) {
                             self.look(s, around.place, false, at);
@@ -353,8 +336,6 @@ impl Own<'_> {
         }
         self.b.blocks[i].steps = steps;
     }
-
-    // ---- Drops ----
 
     fn elaborate(&mut self, entry: &[Option<State>]) {
         let drops = self.b.blocks.iter().any(|b| b.steps.iter().any(|s| matches!(s.0, Step::Drop(_))));
@@ -371,9 +352,9 @@ impl Own<'_> {
             for (step, span) in steps {
                 match step {
                     Step::Drop(p) => {
-                        let (n, exact) = self.node(p);
+                        let (n, exact) = self.node_or_closest_around(p);
                         if exact {
-                            self.open(&mut at, &s, n, p, span);
+                            self.drop_what_is_left(&mut at, &s, n, p, span);
                         } else {
                             let t = self.ty(p);
                             if may_drop(self.cx, &mut self.memo, t) {
@@ -390,7 +371,6 @@ impl Own<'_> {
         if self.flags.iter().all(|f| f.is_none()) {
             return;
         }
-        // Keep the flags right wherever something changes.
         for i in 0..self.b.blocks.len() {
             let steps = std::mem::take(&mut self.b.blocks[i].steps);
             let mut out = Vec::with_capacity(steps.len() + 4);
@@ -406,7 +386,7 @@ impl Own<'_> {
                 let mut later = vec![];
                 each_value_used(&step, &mut |v| {
                     if let Val::Move(p) = v {
-                        if let (n, true) = self.node(*p) {
+                        if let (n, true) = self.node_or_closest_around(*p) {
                             self.all(n).for_each(|n| if let Some(f) = self.flags[n as usize] { later.push(flag(f, false)) });
                         }
                     }
@@ -417,7 +397,7 @@ impl Own<'_> {
                     Step::Drop(p) => (Some(p), false),
                     _ => (None, false),
                 };
-                if let Some((n, true)) = p.map(|p| self.node(p)) {
+                if let Some((n, true)) = p.map(|p| self.node_or_closest_around(p)) {
                     self.all(n).for_each(|n| if let Some(f) = self.flags[n as usize] { later.push(flag(f, there)) });
                 }
                 out.push((step, span));
@@ -427,10 +407,10 @@ impl Own<'_> {
         }
     }
     fn when(&mut self, at: &mut usize, s: &State, n: u32, span: Span, f: impl FnOnce(&mut Self, &mut usize)) {
-        if !bit(&s.is, n) {
+        if !bit(&s.may_have_a_value, n) {
             return;
         }
-        if !bit(&s.not, n) {
+        if !bit(&s.may_have_none, n) {
             return f(self, at);
         }
         let l = match self.flags[n as usize] {
@@ -453,31 +433,29 @@ impl Own<'_> {
         self.b.blocks.push(Block { steps: vec![], end: End::Never, span: Span(0) });
         self.b.blocks.len() as Blk - 1
     }
-    fn plain(&mut self, at: usize, p: Place, span: Span) {
+    fn drop_all(&mut self, at: usize, p: Place, span: Span) {
         let t = self.ty(p);
         if may_drop(self.cx, &mut self.memo, t) {
             self.b.blocks[at].steps.push((Step::Drop(p), span));
         }
     }
-    /// Drop what is left of this, of which some parts can be gone.
-    fn open(&mut self, at: &mut usize, s: &State, n: u32, p: Place, span: Span) {
-        let (any, some_gone) = self.all(n).fold((false, false), |(a, b), n| (a | bit(&s.is, n), b | bit(&s.not, n)));
+    fn drop_what_is_left(&mut self, at: &mut usize, s: &State, n: u32, p: Place, span: Span) {
+        let (any, some_gone) = self.all(n).fold((false, false), |(a, b), n| (a | bit(&s.may_have_a_value, n), b | bit(&s.may_have_none, n)));
         if !any {
             return;
         }
         if !some_gone || self.nodes[n as usize].kids.is_empty() {
-            return self.when(at, s, n, span, |o, at| o.plain(*at, p, span));
+            return self.when(at, s, n, span, |o, at| o.drop_all(*at, p, span));
         }
         let ty = self.ty(p);
         let kids = self.nodes[n as usize].kids.clone();
         let kid = |o: &Self, pj: Pj| kids.iter().copied().find(|k| o.nodes[*k as usize].place.path.last().unwrap().0 == pj);
-        // Whatever of these fields is still there.
-        let fields = |o: &mut Self, at: &mut usize, of: Place, from: &[u32], tys: Vec<Ty>| {
+        let drop_fields_still_there = |o: &mut Self, at: &mut usize, of: Place, from: &[u32], tys: Vec<Ty>| {
             for (i, t) in tys.into_iter().enumerate() {
                 let q = of.field(i as u32, t);
                 match from.iter().copied().find(|k| o.nodes[*k as usize].place.path.last().unwrap().0 == Pj::Field(i as u32)) {
-                    Some(k) => o.open(at, s, k, q, span),
-                    None if may_drop(o.cx, &mut o.memo, t) => o.when(at, s, n, span, |o, at| o.plain(*at, q, span)),
+                    Some(k) => o.drop_what_is_left(at, s, k, q, span),
+                    None if may_drop(o.cx, &mut o.memo, t) => o.when(at, s, n, span, |o, at| o.drop_all(*at, q, span)),
                     None => {}
                 }
             }
@@ -486,26 +464,25 @@ impl Own<'_> {
             Kind::Adt(a, _) if a == a_box() => {
                 let k = kids[0];
                 let t = self.nodes[k as usize].place.path.last().unwrap().1;
-                self.open(at, s, k, p.deref(t), span);
+                self.drop_what_is_left(at, s, k, p.deref(t), span);
                 self.when(at, s, n, span, |o, at| o.b.blocks[*at].steps.push((Step::FreeEmptiedBox(p), span)));
             }
-            Kind::Tuple(l) => fields(self, at, p, &kids, l.to_vec()),
+            Kind::Tuple(l) => drop_fields_still_there(self, at, p, &kids, l.to_vec()),
             Kind::Closure(c, args) => {
                 let l = closure(c).holds.get().unwrap().iter().map(|t| t.subst(args)).collect();
-                fields(self, at, p, &kids, l)
+                drop_fields_still_there(self, at, p, &kids, l)
             }
             Kind::Adt(a, args) if adt(a).shape != Shape::Enum => {
                 let l = field_types(a)[0].iter().map(|t| self.cx.normal(t.subst(args), span)).collect();
-                fields(self, at, p, &kids, l)
+                drop_fields_still_there(self, at, p, &kids, l)
             }
             Kind::Adt(a, args) => {
-                // Only the variants that something was taken from are looked at in parts.
-                let mut rest = false;
+                let mut other_variants_drop_something = false;
                 for v in 0..adt(a).variants.len() as u32 {
                     if kid(self, Pj::AsVariant(v)).is_none() {
                         for t in &field_types(a)[v as usize] {
                             let t = self.cx.normal(t.subst(args), span);
-                            rest |= may_drop(self.cx, &mut self.memo, t);
+                            other_variants_drop_something |= may_drop(self.cx, &mut self.memo, t);
                         }
                     }
                 }
@@ -515,14 +492,14 @@ impl Own<'_> {
                     let tys: Vec<Ty> = field_types(a)[v as usize].iter().map(|t| self.cx.normal(t.subst(args), span)).collect();
                     let inner = self.nodes[*k as usize].kids.clone();
                     let left = (0..tys.len()).any(|i| match inner.iter().find(|k| self.nodes[**k as usize].place.path.last().unwrap().0 == Pj::Field(i as u32)) {
-                        Some(k) => self.all(*k).any(|n| bit(&s.is, n)),
+                        Some(k) => self.all(*k).any(|n| bit(&s.may_have_a_value, n)),
                         None => may_drop(self.cx, &mut self.memo, tys[i]),
                     });
                     if left {
                         todo.push((v, inner, tys));
                     }
                 }
-                if todo.is_empty() && !rest {
+                if todo.is_empty() && !other_variants_drop_something {
                     return;
                 }
                 self.when(at, s, n, span, |o, at| {
@@ -536,7 +513,7 @@ impl Own<'_> {
                         let b = o.block();
                         to.push((v as i128, b));
                         let mut here = b as usize;
-                        fields(o, &mut here, p.to(Pj::AsVariant(v), ty), &inner, tys);
+                        drop_fields_still_there(o, &mut here, p.to(Pj::AsVariant(v), ty), &inner, tys);
                         o.b.blocks[here].end = End::Goto(on);
                     }
                     let taken: Vec<u32> = kids.iter().filter_map(|k| if let Pj::AsVariant(v) = o.nodes[*k as usize].place.path.last().unwrap().0 { Some(v) } else { None }).collect();
@@ -545,9 +522,9 @@ impl Own<'_> {
                             to.push((v as i128, on));
                         }
                     }
-                    let other = if rest {
+                    let other = if other_variants_drop_something {
                         let b = o.block();
-                        o.plain(b as usize, p, span);
+                        o.drop_all(b as usize, p, span);
                         o.b.blocks[b as usize].end = End::Goto(on);
                         b
                     } else {
@@ -561,9 +538,9 @@ impl Own<'_> {
                 let Kind::Const(len) = *len else { return };
                 for i in 0..len as u64 {
                     let q = p.to(Pj::Nth { at: i, len_at_least: 0 }, e);
-                    match self.node(q) {
-                        (k, true) => self.open(at, s, k, q, span),
-                        _ => self.when(at, s, n, span, |o, at| o.plain(*at, q, span)),
+                    match self.node_or_closest_around(q) {
+                        (k, true) => self.drop_what_is_left(at, s, k, q, span),
+                        _ => self.when(at, s, n, span, |o, at| o.drop_all(*at, q, span)),
                     }
                 }
             }

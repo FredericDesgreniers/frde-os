@@ -1,7 +1,4 @@
-//! What is declared, with the lifetimes in it. The rest of the compiler does without them: only `tables` asks for these, and gives
-//! them to the check of lifetimes, which is a layer of its own (`layers/lives`).
-//!
-//! A reference is `In(life, Ref(..))` and a `dyn` is `In(life, Dyn(..))`. What is generic over lifetimes has them behind its types.
+// WHY: the rest of the compiler does without lifetimes. Only `tables` asks for these, and gives them to the layer `lives`.
 use crate::{
     ast::{self, TyKind},
     defs::*,
@@ -19,14 +16,11 @@ fn bounds(types: usize, l: Lives, preds: Vec<Pred>) -> Bounds {
     Bounds { type_count: types, lives: l.names.into_inner(), preds, outlives: l.outlives.into_inner(), const_params: vec![] }
 }
 
-// ---- Structs and enums ----
-
-/// How many lifetimes a type is generic over. In frde-lang, references in fields that don't name one
-/// share one more that isn't written.
 pub fn adt_lives(a: u32) -> usize {
-    adt(a).generics.lives.len() + unnamed(a) as usize
+    adt(a).generics.lives.len() + has_a_life_that_is_not_written(a) as usize
 }
-fn unnamed(a: u32) -> bool {
+// WHY: in frde-lang, references in fields that don't name a lifetime share one more that isn't written.
+fn has_a_life_that_is_not_written(a: u32) -> bool {
     static ALL: Memo<u32, bool> = Memo::new();
     if module(adt(a).module).rust {
         return false;
@@ -40,24 +34,23 @@ fn unnamed(a: u32) -> bool {
     while i < seen.len() && !found {
         let it = adt(seen[i]);
         for f in it.variants.iter().flat_map(|v| &v.fields) {
-            found |= leaves_out(f.ast, it, &mut seen);
+            found |= leaves_out_a_life(f.ast, it, &mut seen);
         }
         i += 1;
     }
     ALL.put(a, found)
 }
-/// Whether something in this type needs a lifetime that isn't named. Types that may are added to `seen`.
-fn leaves_out(t: &ast::Ty, it: &Adt, seen: &mut Vec<u32>) -> bool {
+fn leaves_out_a_life(t: &ast::Ty, it: &Adt, may_need_one: &mut Vec<u32>) -> bool {
     let nameless = |l: Option<Sym>| l.is_none_or(|l| l.str() == "'_");
     match t.kind {
-        TyKind::Ref(_, l, t) => nameless(l) || leaves_out(t, it, seen),
-        TyKind::Ptr(_, t) | TyKind::Slice(t) | TyKind::Array(t, _) => leaves_out(t, it, seen),
-        TyKind::Tuple(l) => l.iter().any(|t| leaves_out(t, it, seen)),
+        TyKind::Ref(_, l, t) => nameless(l) || leaves_out_a_life(t, it, may_need_one),
+        TyKind::Ptr(_, t) | TyKind::Slice(t) | TyKind::Array(t, _) => leaves_out_a_life(t, it, may_need_one),
+        TyKind::Tuple(l) => l.iter().any(|t| leaves_out_a_life(t, it, may_need_one)),
         TyKind::Path(p) => {
             let args = p.segs.iter().filter_map(|s| s.args);
             for a in args.clone().flat_map(|a| a.args) {
                 if let ast::GArg::Ty(t) = a {
-                    if leaves_out(t, it, seen) {
+                    if leaves_out_a_life(t, it, may_need_one) {
                         return true;
                     }
                 }
@@ -73,9 +66,9 @@ fn leaves_out(t: &ast::Ty, it: &Adt, seen: &mut Vec<u32>) -> bool {
                 if adt(a).generics.lives.len() > given {
                     return true;
                 }
-                // One more than it says is the name of the one that isn't written there.
-                if adt(a).generics.lives.len() == given && !seen.contains(&a) {
-                    seen.push(a);
+                // WHY: one more than it says is the name of the one that isn't written there.
+                if adt(a).generics.lives.len() == given && !may_need_one.contains(&a) {
+                    may_need_one.push(a);
                 }
             }
             false
@@ -86,7 +79,7 @@ fn leaves_out(t: &ast::Ty, it: &Adt, seen: &mut Vec<u32>) -> bool {
 fn adt_scope(a: u32) -> Lives {
     let g = &adt(a).generics;
     let l = Lives::new(&g.lives, Unnamed::No);
-    if unnamed(a) {
+    if has_a_life_that_is_not_written(a) {
         let t = l.add();
         l.unnamed.set(Unnamed::Is(t));
     }
@@ -108,16 +101,15 @@ pub fn field_types(a: u32) -> &'static Vec<Vec<Ty>> {
         ALL.put(a, keep(it.variants.iter().map(|v| v.fields.iter().map(|f| s.ty(f.ast)).collect()).collect()))
     })
 }
-/// What has to outlive what in a type like this: what is said of it, and what its fields need.
 pub fn adt_bounds(a: u32) -> &'static Bounds {
     static ALL: Memo<u32, &'static Bounds> = Memo::new();
     if let Some(b) = ALL.get(&a) {
         return b;
     }
-    // Types can have each other in them, so all that this one leads to are worked out together.
+    // WHY: types can have each other in them, so all that this one leads to are worked out together.
     let mut all = vec![a];
     let mut of: Map<u32, Bounds> = Map::default();
-    of.insert(a, adt_said(a));
+    of.insert(a, adt_bounds_as_written(a));
     loop {
         let mut changed = false;
         let mut i = 0;
@@ -136,7 +128,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
                         let it = of.entry(c).or_insert_with(|| {
                             all.push(c);
                             changed = true;
-                            adt_said(c)
+                            adt_bounds_as_written(c)
                         });
                         new.extend(it.outlives.iter().map(|(t, l)| (t.put(args, it.type_count), l.put(args, it.type_count))));
                     }
@@ -145,7 +137,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
             }
             let mine = &mut of.get_mut(&b).unwrap().outlives;
             for (t, l) in new {
-                // Only what is generic about it says something. What can be any lifetime isn't the type's own.
+                // WHY: only what is generic about it says something. What can be any lifetime isn't the type's own.
                 t.walk(&mut |t| {
                     let open = t.is_life() || matches!(*t, Kind::Param(..) | Kind::Proj(..));
                     if open && t != l && l != fixed_or(t, l) && !mine.contains(&(t, l)) {
@@ -164,12 +156,12 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
     }
     ALL.get(&a).unwrap()
 }
-/// Nothing is learned from two lifetimes where one can be any.
+// WHY: nothing is learned from two lifetimes where one can be any.
 fn fixed_or(t: Ty, l: Ty) -> Ty {
     let any = |t: Ty| t.has(FOR);
     if any(t) || any(l) || t == fixed() { l } else { fixed() }
 }
-fn adt_said(a: u32) -> Bounds {
+fn adt_bounds_as_written(a: u32) -> Bounds {
     let it = adt(a);
     let l = adt_scope(a);
     let mut out = vec![];
@@ -180,8 +172,6 @@ fn adt_said(a: u32) -> Bounds {
     }
     bounds(it.generics.names.len(), l, out)
 }
-
-// ---- What else is declared ----
 
 pub fn alias_ty(a: u32) -> Ty {
     static ALL: Memo<u32, Ty> = Memo::new();
@@ -226,14 +216,12 @@ pub fn trait_bounds(t: u32) -> &'static Bounds {
         ALL.put(t, keep(bounds(it.generics.names.len(), l, out)))
     })
 }
-/// The lifetimes that a type of a trait is generic over itself.
-pub fn type_lives(t: u32, name: Sym) -> &'static [Sym] {
+pub fn own_lives_of_type(t: u32, name: Sym) -> &'static [Sym] {
     trait_(t).types.iter().find(|x| x.name == name).map_or(&[], |x| x.ast.generics.lives)
 }
 fn with_own(t: u32, name: Sym) -> Lives {
-    Lives::new(&[&trait_(t).generics.lives, type_lives(t, name)].concat(), Unnamed::No)
+    Lives::new(&[&trait_(t).generics.lives, own_lives_of_type(t, name)].concat(), Unnamed::No)
 }
-/// What a trait says of one of its types: the traits that it has, and what it outlives.
 pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
     static ALL: Memo<(u32, Sym), &'static Bounds> = Memo::new();
     ALL.get(&(t, name)).unwrap_or_else(|| {
@@ -251,8 +239,7 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
         ALL.put((t, name), keep(bounds(it.generics.names.len(), l, out)))
     })
 }
-/// What a trait asks of the lifetimes of one of its types, such as `where Self: 'a`: what the first is outlives the second.
-pub fn type_asks(t: u32, name: Sym) -> &'static [(Ty, Ty)] {
+pub fn outlives_that_a_type_asks_for(t: u32, name: Sym) -> &'static [(Ty, Ty)] {
     static ALL: Memo<(u32, Sym), &'static [(Ty, Ty)]> = Memo::new();
     ALL.get(&(t, name)).unwrap_or_else(|| {
         let it = trait_(t);
@@ -284,7 +271,7 @@ pub fn impl_in(i: u32) -> &'static ImplIn {
             let mut s = Scope::new(it.module, &it.generics);
             s.lives = Some(&l);
             let me = match it.ast.ty.kind {
-                // What a trait's values can do, they can for as long as they last.
+                // WHY: what a trait's values can do, they can for as long as they last.
                 TyKind::Dyn(b, None) if !module(it.module).rust => dyn_lasts_as_its_trait_says_or(s.dynamic(b, it.ast.ty.span), || l.add()),
                 _ => s.ty(it.ast.ty),
             };
@@ -314,8 +301,7 @@ pub fn owner_lives(owner: Owner) -> &'static [Sym] {
         Owner::None => &[],
     }
 }
-/// If there's only one lifetime around something, it's what is meant.
-fn only(n: usize) -> Unnamed {
+fn the_one_around(n: usize) -> Unnamed {
     if n == 1 { Unnamed::Is(mk(Kind::Param(FIRST_LIFE_PARAM, kw::Under))) } else { Unnamed::No }
 }
 pub fn impl_type(i: u32, name: Sym) -> Option<Ty> {
@@ -324,12 +310,11 @@ pub fn impl_type(i: u32, name: Sym) -> Option<Ty> {
     let (_, a, _) = it.types.iter().find(|t| t.0 == name)?;
     Some(ALL.get(&(i, name)).unwrap_or_else(|| {
         let names = owner_lives(Owner::Impl(i));
-        let l = Lives::new(&[names, a.generics.lives].concat(), only(names.len()));
+        let l = Lives::new(&[names, a.generics.lives].concat(), the_one_around(names.len()));
         ALL.put((i, name), owner_scope(it.module, &it.generics, Owner::Impl(i), &l).ty(a.ty.unwrap()))
     }))
 }
-/// What a type of a trait is where an impl doesn't say it.
-pub fn usual_type(t: u32, name: Sym) -> Option<Ty> {
+pub fn default_type(t: u32, name: Sym) -> Option<Ty> {
     let it = trait_(t);
     let d = it.types.iter().find(|x| x.name == name)?.ast.ty?;
     let l = with_own(t, name);
@@ -344,7 +329,6 @@ pub fn const_ty(c: u32) -> Ty {
     })
 }
 
-/// What is said of what is around a constant.
 pub fn const_bounds(c: u32) -> &'static Bounds {
     static NONE: Bounds = Bounds { type_count: 0, lives: vec![], preds: vec![], outlives: vec![], const_params: vec![] };
     match konst(c).owner {
@@ -359,8 +343,7 @@ pub struct SigIn {
     pub params: Tys,
     pub ret: Ty,
     pub returned_impl_traits: Vec<Vec<Pred>>,
-    /// Which of the lifetimes each `impl Trait` that it returns can hold.
-    pub held: Vec<Vec<Ty>>,
+    pub lives_each_can_hold: Vec<Vec<Ty>>,
 }
 pub fn sig(f: u32) -> &'static SigIn {
     static ALL: Memo<u32, &'static SigIn> = Memo::new();
@@ -376,15 +359,14 @@ fn make_sig(f: u32) -> SigIn {
     let around = owner_lives(it.owner);
     let l = Lives::new(&[around, it.ast.generics.lives].concat(), Unnamed::OneMoreParam);
     let made = RefCell::new((vec![], vec![], vec![]));
-    // For how long it lasts what comes of each parameter.
-    let mut each = vec![];
+    let mut lives_of_each_param = vec![];
     let params: Vec<Ty> = {
         let mut s = owner_scope(it.module, &it.generics_without_impl_traits, it.owner, &l);
         s.impl_trait = ImplTrait::AddsAParam(&made);
         it.ast.params.iter().map(|p| {
             l.written_or_left_out.borrow_mut().clear();
             let t = s.ty(p.ty);
-            each.push(std::mem::take(&mut *l.written_or_left_out.borrow_mut()));
+            lives_of_each_param.push(std::mem::take(&mut *l.written_or_left_out.borrow_mut()));
             t
         }).collect()
     };
@@ -403,13 +385,12 @@ fn make_sig(f: u32) -> SigIn {
     s.preds(&it.ast.generics, &mut preds);
     preds.extend(made.into_inner().1);
 
-    // What the result borrows from, where that isn't written.
     let mut from = vec![];
     if it.ast.first_param_is_self {
-        from.extend(&each[0]);
+        from.extend(&lives_of_each_param[0]);
     }
     if from.is_empty() {
-        each.iter().flatten().for_each(|t| if !from.contains(t) { from.push(*t) });
+        lives_of_each_param.iter().flatten().for_each(|t| if !from.contains(t) { from.push(*t) });
     }
     if from.is_empty() && own && it.ast.first_param_is_self {
         params[0].walk(&mut |t| if t.is_life() && !from.contains(&t) { from.push(t) });
@@ -418,7 +399,7 @@ fn make_sig(f: u32) -> SigIn {
     l.unnamed.set(match from[..] {
         [one] => Unnamed::Is(one),
         _ if !own => Unnamed::No,
-        // Nobody knows for how long, which only `unsafe` can get away with.
+        // WHY: nobody knows for how long, which only `unsafe` can get away with.
         [] if it.ast.is_unsafe => Unnamed::OneMoreParam,
         [] => Unnamed::Is(fixed()),
         _ => {
@@ -436,29 +417,28 @@ fn make_sig(f: u32) -> SigIn {
         s.impl_trait = ImplTrait::Returned(f, plain.generics.identity(), &opaque);
         it.ast.ret.map_or(Ty::unit(), |t| s.ty(t))
     };
-    // What an impl returns without saying how long it lasts is what its trait says.
+    // WHY: what an impl returns without saying how long it lasts is what its trait says.
     if let (Owner::Impl(i), true) = (it.owner, own && it.ast.generics.lives.is_empty()) {
         if let Some((t, args)) = impl_in(i).of {
             if let Some((_, g)) = trait_(t).fns.iter().find(|x| x.0 == it.name.sym) {
-                if let Some(r) = as_said(sig(*g), &params, t, args, f) {
+                if let Some(r) = result_as_the_trait_says(sig(*g), &params, t, args, f) {
                     ret = r;
                 }
             }
         }
     }
     let opaque = opaque.into_inner();
-    let mut held = vec![vec![]; opaque.len()];
+    let mut lives_each_can_hold = vec![vec![]; opaque.len()];
     let n = plain.generics.names.len();
-    ret.walk(&mut |t| if let Kind::Opaque(g, k, args) = *t { if g == f { held[k as usize] = args[n..].to_vec() } });
-    SigIn { bounds: bounds(n, l, preds), params: list(&params), ret, returned_impl_traits: opaque, held }
+    ret.walk(&mut |t| if let Kind::Opaque(g, k, args) = *t { if g == f { lives_each_can_hold[k as usize] = args[n..].to_vec() } });
+    SigIn { bounds: bounds(n, l, preds), params: list(&params), ret, returned_impl_traits: opaque, lives_each_can_hold }
 }
-/// The result of a method of a trait, for the impl that this function is in.
-fn as_said(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty> {
+fn result_as_the_trait_says(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty> {
     let g = &trait_(t).generics;
     if said.ret.has(OPAQUE) || !said.ret.has(LIFE | PROJ | PARAM) {
         return None;
     }
-    // The lifetimes that the trait gives the method are those at the same places here.
+    // WHY: the lifetimes that the trait gives the method are those at the same places here.
     let mut lives = vec![None; said.bounds.lives.len()];
     args[g.names.len()..].iter().enumerate().for_each(|(i, a)| lives[i] = Some(*a));
     for (a, b) in said.params.iter().zip(params) {
@@ -474,7 +454,7 @@ fn as_said(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty>
         return None;
     }
     let lives: Vec<Ty> = lives.into_iter().map(|l| l.unwrap_or(fixed())).collect();
-    // The method's own types are the same ones, behind those of the impl.
+    // WHY: the method's own types are the same ones, behind those of the impl.
     let own = said.bounds.type_count - g.names.len();
     let plain = crate::defs::sig(f);
     let at = plain.generics.names.len().checked_sub(own)?;

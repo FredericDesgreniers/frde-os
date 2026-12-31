@@ -71,7 +71,7 @@ pub fn behind(f: u32, n: u32) -> Option<Ty> {
 }
 pub fn knowing() -> Infer {
     let mut cx = Infer::new(vec![]);
-    cx.reveal = true;
+    cx.looks_behind_impl_trait = true;
     cx
 }
 

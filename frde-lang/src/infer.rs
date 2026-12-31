@@ -1,4 +1,3 @@
-//! Types that aren't known yet, and which traits a type has.
 pub use crate::{mir::FnTrait, ty::{as_ctor, ctor}};
 use crate::{defs::*, ty::*, util::*};
 use std::sync::OnceLock;
@@ -11,16 +10,12 @@ pub enum Var {
     Is(Ty),
 }
 
-/// How a type comes to have a trait.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum From {
     Impl(u32, Tys),
-    /// It's assumed here.
     Given(Pred),
-    /// The compiler knows how.
     Known,
-    /// For a closure or function: what it's called with, and what it returns.
-    Call(Ty, Ty),
+    Call { given: Ty, returned: Ty },
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Has {
@@ -29,14 +24,12 @@ pub enum Has {
     Maybe,
 }
 
-/// What is known of a closure from the outside.
 pub struct Closure {
     pub at: Span,
-    /// The body that it's in, and the how manieth it is there. With a macro, many can be at the same place.
+    // WHY: a macro can put many at the same place, so it's known by the how manieth it is in the body that it's in.
     pub of: Option<(frde_lives::Whole, u32)>,
     pub sig: OnceLock<(Tys, Ty)>,
     pub kind: OnceLock<FnTrait>,
-    /// The types of what it holds.
     pub holds: OnceLock<Vec<Ty>>,
 }
 impl Closure {
@@ -46,8 +39,8 @@ impl Closure {
 }
 pub static CLOSURES: Table<Closure> = Table::new();
 thread_local! {
-    /// Those of the body that is worked on here. Another thread can be at the same one, or be done with it. What is still open
-    /// here mustn't be known too early, or something else could come out.
+    // WHY: those of the body that is worked on here. Another thread can be at the same one, or be done with it. What is still
+    // open here mustn't be known too early, or something else could come out.
     pub static OPEN: std::cell::RefCell<Map<u32, &'static Closure>> = std::cell::RefCell::default();
 }
 pub fn closure(c: u32) -> &'static Closure {
@@ -59,94 +52,83 @@ pub struct Pending {
     pub pred: Pred,
     pub at: Span,
     pub depth: u32,
-    /// What needs it.
-    pub from: u32,
+    pub needed_by: u32,
 }
 
+type IsGuess = bool;
 #[derive(Default)]
 pub struct Infer {
     pub vars: Vec<Var>,
     trail: Vec<(u32, Var)>,
-    /// How many attempts we're inside of.
-    trying: u32,
+    attempts_around: u32,
     pub env: Vec<Pred>,
-    /// Which of the parameters can be a type without a size that is known.
-    pub free: Vec<bool>,
+    pub may_be_unsized: Vec<bool>,
     pub pending: Vec<Pending>,
-    /// The signatures of the closures in this function, while they aren't known yet.
-    pub closures: Vec<(u32, Tys, Ty)>,
-    /// What a closure has to be able to do.
-    pub needs: Vec<(u32, FnTrait, Span)>,
+    pub sigs_of_open_closures: Vec<(u32, Tys, Ty)>,
+    pub closures_that_have_to_be: Vec<(u32, FnTrait, Span)>,
     pub depth: u32,
-    /// What `auto` found for the question that is being answered.
-    autos: Map<(u32, Ty), Has>,
-    /// The questions that are being answered, of those with something unknown in them.
-    asking: Vec<(u32, Tys)>,
-    /// The impls that were found. Each thing around an iterator asks more than once about all that is in it, so without this
-    /// a longer chain takes twice as long for each. Nobody may look at it again, so it's remembered with whether it
-    /// is a guess.
-    found: Map<(u32, Tys), (u32, bool)>,
-    /// Whether what was answered last with yes is only a guess: it has an impl, but nobody knows yet whether all is so that this
-    /// asks for. That's enough to go on with, but not to copy or send something.
-    pub guess: bool,
-    /// Whether what was found since this was last set to false rests on taking a type to have what is still being looked at.
-    /// That is no guess, so nobody could tell later. A guess can be remembered: nobody takes it for more, and each thing
-    /// that it asks for is written down and looked at by itself.
-    unsure: bool,
-    /// What was needed and is so, and the types of traits that were worked out. All that those need was written down too, so
-    /// this is undone with it.
+    found_by_all_in_it: Map<(u32, Ty), Has>,
+    being_answered: Vec<(u32, Tys)>,
+    // WHY: each thing around an iterator asks more than once about all that is in it, so without this a longer chain takes
+    // twice as long for each.
+    found: Map<(u32, Tys), (u32, IsGuess)>,
+    // WHY: it has an impl, but nobody knows yet whether all is so that this asks for. That's enough to go on with, but not to
+    // copy or send something.
+    pub last_yes_is_a_guess: bool,
+    // WHY: that is no guess, so nobody could tell later. A guess can be remembered: nobody takes it for more, and each thing that
+    // it asks for is written down and looked at by itself.
+    found_with_what_is_still_looked_at: bool,
     done: Map<(u32, Option<Sym>, Tys), (Ty, u32)>,
-    kept: Vec<(u32, Option<Sym>, Tys)>,
-    /// Which of those each of them needs, by number, and the one that is looked at now. Nothing is so only because of itself.
-    needs_too: Vec<Vec<u32>>,
-    led: Vec<u32>,
-    on: u32,
-    /// Look behind `impl Trait`, which only code that is made for a machine may do.
-    pub reveal: bool,
+    done_in_this_attempt: Vec<(u32, Option<Sym>, Tys)>,
+    // WHY: nothing is so only because of itself.
+    needs_by_number: Vec<Vec<u32>>,
+    needing_in_this_attempt: Vec<u32>,
+    looked_at_now: u32,
+    // WHY: only code that is made for a machine may do that.
+    pub looks_behind_impl_trait: bool,
 }
 
+pub type Wrong = Vec<(Pred, Span)>;
+
 const DEEPEST: u32 = 64;
-/// So many types in one that isn't known to end, because each has another one in it.
-const MOST_IN_ONE: usize = 20_000;
-/// Whether a type is made of at most so many.
-fn fits_in(t: Ty, most: &mut u32) -> bool {
+// WHY: one that has another one in it each time would never end.
+const MOST_TYPES_IN_ONE: usize = 20_000;
+fn is_made_of_at_most(t: Ty, most: &mut u32) -> bool {
     *most = most.saturating_sub(1);
-    *most > 0 && t.parts().iter().all(|t| fits_in(*t, most))
+    *most > 0 && t.parts().iter().all(|t| is_made_of_at_most(*t, most))
 }
 
 impl Infer {
     pub fn new(env: Vec<Pred>) -> Infer {
         let mut me = Infer::default();
         for p in env {
-            me.assume(p);
+            me.assume_with_supers(p);
         }
         me
     }
-    /// Types of traits in what is given can say more themselves.
-    pub fn take_apart(&mut self) {
+    pub fn work_out_types_of_traits_in_env(&mut self) {
         for i in 0..self.env.len() {
             let p = self.env[i];
             let q = self.normal_pred(p, Span(0));
             if p != q {
-                // Both would be two answers to the same question.
+                // WHY: both would be two answers to the same question.
                 self.env[i] = q;
             }
         }
     }
-    /// Whether it's known how much room a value of this type takes.
     pub fn is_sized(&self, t: Ty) -> bool {
         let t = self.look(t);
         match *t {
             Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => false,
             Kind::Param(i, _) => {
                 let small = |p: &Pred| matches!(p, Pred::Trait(u, a) if a[0] == t && !trait_(*u).generics.unsized_[0]);
-                !self.free.get(i as usize).is_some_and(|f| *f) || self.env.iter().any(small)
+                !self.may_be_unsized.get(i as usize).is_some_and(|f| *f) || self.env.iter().any(small)
             }
             Kind::Proj(t, n, _) => !trait_(t).types.iter().any(|x| x.name == n && x.ast.bounds.iter().any(|b| b.has_question_mark)),
             Kind::Adt(a, args) if adt(a).shape == Shape::Struct && adt(a).lang.is_none_or(|l| l.str() != "phantom") => match adt(a).variants[0].fields.last().map(|_| field_types(a)[0].last().unwrap()) {
                 None => true,
                 Some(t) => match **t {
-                    // Most are something that is known right away.
+                    // WHY: most are known right away.
                     Kind::Param(i, _) => self.is_sized(args[i as usize]),
                     Kind::Adt(b, _) if b == a => true,
                     Kind::Adt(..) | Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => self.is_sized(t.subst(args)),
@@ -156,8 +138,7 @@ impl Infer {
             _ => true,
         }
     }
-    /// Take something as given, with what follows from it.
-    fn assume(&mut self, p: Pred) {
+    fn assume_with_supers(&mut self, p: Pred) {
         if self.env.contains(&p) {
             return;
         }
@@ -165,7 +146,7 @@ impl Infer {
         self.forget();
         if let Pred::Trait(t, args) = p {
             for s in supers(t) {
-                self.assume(s.subst(args));
+                self.assume_with_supers(s.subst(args));
             }
         }
     }
@@ -179,7 +160,6 @@ impl Infer {
     pub fn fresh_args(&mut self, n: usize) -> Vec<Ty> {
         (0..n).map(|_| self.fresh()).collect()
     }
-    /// What is known of the outside of a type.
     #[inline]
     pub fn look(&self, mut t: Ty) -> Ty {
         loop {
@@ -188,7 +168,7 @@ impl Infer {
                     Var::Is(u) => t = u,
                     _ => return t,
                 },
-                Kind::Opaque(f, n, args) if self.reveal => match crate::mono::behind(f, n) {
+                Kind::Opaque(f, n, args) if self.looks_behind_impl_trait => match crate::mono::behind(f, n) {
                     Some(u) => t = u.subst(args),
                     None => return t,
                 },
@@ -217,29 +197,27 @@ impl Infer {
             _ => None,
         }
     }
-    /// Nothing at all is known of it.
     pub fn unknown(&self, t: Ty) -> bool {
         self.var_of(t) == Some(Var::Any)
     }
     fn set(&mut self, n: u32, v: Var) {
-        if self.trying > 0 {
+        if self.attempts_around > 0 {
             self.trail.push((n, self.vars[n as usize]));
         }
         self.vars[n as usize] = v;
     }
-    /// Do something, and undo what it found out about types.
-    pub fn attempt<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
-        let (at, n, p, c, k) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len(), (self.kept.len(), self.led.len()));
-        self.trying += 1;
+    pub fn try_and_undo<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let (at, n, p, c, k) = (self.trail.len(), self.vars.len(), self.pending.len(), self.closures_that_have_to_be.len(), (self.done_in_this_attempt.len(), self.needing_in_this_attempt.len()));
+        self.attempts_around += 1;
         let r = f(self);
-        self.trying -= 1;
+        self.attempts_around -= 1;
         self.undo(at, n, p, c, k);
         r
     }
-    /// The same, with all that can be worked out by now of what is still needed. An answer that nobody looks at again needs that.
-    pub fn settled<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+    // WHY: an answer that nobody looks at again needs all that can be worked out by now of what is still needed.
+    pub fn try_settled_and_undo<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let needed = self.pending.clone();
-        let r = self.attempt(|s| {
+        let r = self.try_and_undo(|s| {
             s.settle();
             f(s)
         });
@@ -247,30 +225,29 @@ impl Infer {
         r
     }
     fn undo(&mut self, at: usize, n: usize, p: usize, c: usize, k: (usize, usize)) {
-        for q in self.kept.split_off(k.0) {
+        for q in self.done_in_this_attempt.split_off(k.0) {
             self.done.remove(&q);
         }
-        for n in self.led.split_off(k.1).into_iter().rev() {
-            self.needs_too[n as usize].pop();
+        for n in self.needing_in_this_attempt.split_off(k.1).into_iter().rev() {
+            self.needs_by_number[n as usize].pop();
         }
         for (i, v) in self.trail.split_off(at).into_iter().rev() {
             self.vars[i as usize] = v;
         }
         self.vars.truncate(n);
         self.pending.truncate(p);
-        self.needs.truncate(c);
+        self.closures_that_have_to_be.truncate(c);
     }
-    /// Do something, and undo it only if it fails.
-    pub fn commit<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
-        let (at, n, p, c, k) = (self.trail.len(), self.vars.len(), self.pending.len(), self.needs.len(), (self.kept.len(), self.led.len()));
-        self.trying += 1;
+    pub fn try_and_undo_if_it_fails<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
+        let (at, n, p, c, k) = (self.trail.len(), self.vars.len(), self.pending.len(), self.closures_that_have_to_be.len(), (self.done_in_this_attempt.len(), self.needing_in_this_attempt.len()));
+        self.attempts_around += 1;
         let r = f(self);
-        self.trying -= 1;
+        self.attempts_around -= 1;
         if r.is_none() {
             self.undo(at, n, p, c, k);
-        } else if self.trying == 0 {
-            self.kept.clear();
-            self.led.clear();
+        } else if self.attempts_around == 0 {
+            self.done_in_this_attempt.clear();
+            self.needing_in_this_attempt.clear();
             self.trail.clear();
         }
         r
@@ -332,60 +309,55 @@ impl Infer {
         fits
     }
 
-    // ---- Traits ----
-
     pub fn need(&mut self, pred: Pred, at: Span) {
         let depth = self.depth;
-        self.pending.push(Pending { pred, at, depth, from: self.on });
+        self.pending.push(Pending { pred, at, depth, needed_by: self.looked_at_now });
     }
     fn keep(&mut self, q: (u32, Option<Sym>, Tys), ty: Ty, n: u32) {
-        if self.done.insert(q, (ty, n)).is_none() && self.trying > 0 {
-            self.kept.push(q);
+        if self.done.insert(q, (ty, n)).is_none() && self.attempts_around > 0 {
+            self.done_in_this_attempt.push(q);
         }
     }
-    /// Something new that is needed by what is looked at now, and which that was.
-    fn begin(&mut self) -> (u32, u32) {
-        if self.needs_too.is_empty() {
-            self.needs_too.push(vec![]);
+    fn start_on_something_needed(&mut self) -> (u32, u32) {
+        if self.needs_by_number.is_empty() {
+            self.needs_by_number.push(vec![]);
         }
-        let n = self.needs_too.len() as u32;
-        self.needs_too.push(vec![]);
-        self.needs_too[self.on as usize].push(n);
-        if self.trying > 0 {
-            self.led.push(self.on);
+        let n = self.needs_by_number.len() as u32;
+        self.needs_by_number.push(vec![]);
+        self.needs_by_number[self.looked_at_now as usize].push(n);
+        if self.attempts_around > 0 {
+            self.needing_in_this_attempt.push(self.looked_at_now);
         }
-        (n, std::mem::replace(&mut self.on, n))
+        (n, std::mem::replace(&mut self.looked_at_now, n))
     }
-    /// What is looked at now needs this one, that was asked for before.
-    fn leads_to(&mut self, n: u32, pred: Pred, at: Span) {
-        // Nothing needs what is written in a body.
-        if self.on == 0 {
+    fn needs_what_is_done(&mut self, n: u32, pred: Pred, at: Span) {
+        // WHY: nothing needs what is written in a body.
+        if self.looked_at_now == 0 {
             return;
         }
         let mut all = vec![n];
         let mut i = 0;
         while i < all.len() {
-            if all[i] == self.on {
-                return self.pending.push(Pending { pred, at, depth: DEEPEST + 1, from: 0 });
+            if all[i] == self.looked_at_now {
+                return self.pending.push(Pending { pred, at, depth: DEEPEST + 1, needed_by: 0 });
             }
-            for m in &self.needs_too[all[i] as usize] {
+            for m in &self.needs_by_number[all[i] as usize] {
                 if !all.contains(m) {
                     all.push(*m);
                 }
             }
             i += 1;
         }
-        self.needs_too[self.on as usize].push(n);
-        if self.trying > 0 {
-            self.led.push(self.on);
+        self.needs_by_number[self.looked_at_now as usize].push(n);
+        if self.attempts_around > 0 {
+            self.needing_in_this_attempt.push(self.looked_at_now);
         }
     }
     fn unify_pred(&mut self, args: Tys, with: Tys) -> bool {
         self.unify_all(args, with)
     }
 
-    /// What is known of a type because of what it is: what its trait or function says of it.
-    fn said_of(&self, t: Ty) -> Vec<Pred> {
+    fn what_is_said_of(&self, t: Ty) -> Vec<Pred> {
         match *t {
             Kind::Proj(tr, n, args) => type_bounds(tr, n).iter().map(|p| p.subst(args)).collect(),
             Kind::Opaque(f, n, args) => sig(f).returned_impl_traits[n as usize].iter().map(|p| p.subst(args)).collect(),
@@ -422,17 +394,16 @@ impl Infer {
         out
     }
 
-    /// The parameters, together, and the result of something that can be called.
     pub fn call_sig(&mut self, t: Ty) -> Option<(Tys, Ty)> {
         match *t {
             Kind::Fn(_, params, ret) => Some((params, ret)),
             Kind::FnDef(f, args) => {
-                let (params, ret) = def_sig(f, args);
+                let (params, ret) = def_sig_as_written(f, args);
                 let params: Vec<Ty> = params.iter().map(|t| self.normal(*t, Span(0))).collect();
                 Some((list(&params), self.normal(ret, Span(0))))
             }
             Kind::Closure(c, args) => {
-                if let Some((_, params, ret)) = self.closures.iter().find(|x| x.0 == c) {
+                if let Some((_, params, ret)) = self.sigs_of_open_closures.iter().find(|x| x.0 == c) {
                     return Some((params, *ret));
                 }
                 let (params, ret) = closure(c).sig.get()?;
@@ -447,7 +418,7 @@ impl Infer {
         }
     }
 
-    /// Forget what was found out: something is known now that wasn't, such as what a closure holds.
+    // WHY: something is known now that wasn't, such as what a closure holds.
     pub fn forget(&mut self) {
         self.found.clear();
         self.done.clear();
@@ -457,35 +428,34 @@ impl Infer {
             return Has::Maybe;
         }
         self.depth += 1;
-        // The same question can come back while it's answered, and then it would have no end.
-        // What is unknown can be made of something unknown again, so there it only has to look the same.
+        // WHY: the same question can come back while it's answered, and then it would have no end. What is unknown can be made of
+        // something unknown again, so there it only has to look the same.
         let args = self.full_all(args);
         let open = args.iter().any(|a| a.has(INFER));
-        let q = (t, if open { self.alike(args) } else { args });
-        // A type that has itself in it can be sent if all else in it can, and `auto` sees to that.
-        if (open || !is_marker(t)) && self.asking.contains(&q) {
+        let q = (t, if open { self.with_unknowns_in_order(args) } else { args });
+        // WHY: a type that has itself in it can be sent if all else in it can, and `has_if_all_in_it_does` sees to that.
+        if (open || !is_marker(t)) && self.being_answered.contains(&q) {
             self.depth -= 1;
             return Has::Maybe;
         }
         if let Some((i, guess)) = self.found.get(&q) {
-            self.guess = *guess;
+            self.last_yes_is_a_guess = *guess;
             self.depth -= 1;
             return Has::Yes(From::Impl(*i, &[]));
         }
-        self.asking.push(q);
-        let was = std::mem::take(&mut self.unsure);
+        self.being_answered.push(q);
+        let was = std::mem::take(&mut self.found_with_what_is_still_looked_at);
         let h = self.has_inner(t, args);
-        self.asking.pop();
-        self.guess &= matches!(h, Has::Yes(From::Impl(..)));
-        if let (Has::Yes(From::Impl(i, _)), false) = (h, self.unsure) {
-            self.found.insert(q, (i, self.guess));
+        self.being_answered.pop();
+        self.last_yes_is_a_guess &= matches!(h, Has::Yes(From::Impl(..)));
+        if let (Has::Yes(From::Impl(i, _)), false) = (h, self.found_with_what_is_still_looked_at) {
+            self.found.insert(q, (i, self.last_yes_is_a_guess));
         }
-        self.unsure |= was;
+        self.found_with_what_is_still_looked_at |= was;
         self.depth -= 1;
         h
     }
-    /// The same for all that only differ in which unknown types are in them.
-    fn alike(&self, l: Tys) -> Tys {
+    fn with_unknowns_in_order(&self, l: Tys) -> Tys {
         let mut seen = vec![];
         list(&self.full_all(l).iter().map(|t| t.fold(&mut |t| match *t {
             Kind::Infer(n) => {
@@ -499,24 +469,23 @@ impl Infer {
             _ => (!t.has(INFER)).then_some(t),
         })).collect::<Vec<_>>())
     }
-    /// The same, but a guess isn't a yes.
-    pub fn proven(&mut self, t: u32, args: Tys) -> Has {
+    pub fn has_for_sure(&mut self, t: u32, args: Tys) -> Has {
         match self.has(t, args) {
-            Has::Yes(_) if self.guess => Has::Maybe,
+            Has::Yes(_) if self.last_yes_is_a_guess => Has::Maybe,
             h => h,
         }
     }
     fn has_inner(&mut self, t: u32, args: Tys) -> Has {
-        self.guess = false;
+        self.last_yes_is_a_guess = false;
         let me = self.look(args[0]);
         if me.has(ERROR) {
             return Has::Yes(From::Known);
         }
-        // What is given comes first.
+        // WHY: what is given goes before any impl.
         let mut fits: Vec<Pred> = vec![];
         for i in 0..self.env.len() {
             if let p @ Pred::Trait(u, with) = self.env[i] {
-                if u == t && self.attempt(|s| s.unify_pred(args, with)) {
+                if u == t && self.try_and_undo(|s| s.unify_pred(args, with)) {
                     if self.full_all(args) == with {
                         return Has::Yes(From::Given(p));
                     }
@@ -526,9 +495,9 @@ impl Infer {
         }
         if fits.is_empty() && matches!(*me, Kind::Proj(..) | Kind::Opaque(..) | Kind::Dyn(_)) {
             let me = self.full(me);
-            for p in self.with_supers(self.said_of(me)) {
+            for p in self.with_supers(self.what_is_said_of(me)) {
                 if let Pred::Trait(u, with) = p {
-                    if u == t && !fits.contains(&p) && self.attempt(|s| s.unify_pred(args, with)) {
+                    if u == t && !fits.contains(&p) && self.try_and_undo(|s| s.unify_pred(args, with)) {
                         fits.push(p);
                     }
                 }
@@ -564,7 +533,7 @@ impl Infer {
                     return Has::Yes(From::Known);
                 }
                 if impls_for(t, head_of(me)).next().is_none() {
-                    return self.auto(t, me, lang == "sync");
+                    return self.has_if_all_in_it_does(t, me, lang == "sync");
                 }
             }
             "unpin" => return Has::Yes(From::Known),
@@ -579,27 +548,26 @@ impl Infer {
                     match closure(c).kind.get() {
                         Some(k) if *k > want => return Has::No,
                         Some(_) => {}
-                        None => self.needs.push((c, want, Span(0))),
+                        None => self.closures_that_have_to_be.push((c, want, Span(0))),
                     }
                 }
-                // What is lent can be called like what it leads to, if that can be called while it's lent.
                 if let Kind::Ref(m, f) = *me {
                     let need = if !m { "fn" } else if lang == "fn" { return Has::No } else { "fn_mut" };
                     let need = lang_as_trait(need);
                     return match self.has(need, list(&[f, args[1]])) {
-                        Has::Yes(From::Given(Pred::Trait(_, with))) => Has::Yes(From::Call(with[1], with[1])),
+                        Has::Yes(From::Given(Pred::Trait(_, with))) => Has::Yes(From::Call { given: with[1], returned: with[1] }),
                         h => h,
                     };
                 }
-                if matches!(*me, Kind::FnDef(f, _) if risky_fn(f)) || matches!(*me, Kind::Fn(h, ..) if h.risky) {
+                if matches!(*me, Kind::FnDef(f, _) if needs_unsafe_to_be_called(f)) || matches!(*me, Kind::Fn(h, ..) if h.risky) {
                     return Has::No;
                 }
                 if let Some((params, ret)) = self.call_sig(me) {
                     let given = Ty::tuple(params);
-                    if !self.attempt(|s| s.unify(args[1], given)) {
+                    if !self.try_and_undo(|s| s.unify(args[1], given)) {
                         return Has::No;
                     }
-                    return Has::Yes(From::Call(given, ret));
+                    return Has::Yes(From::Call { given, returned: ret });
                 }
             }
             _ => {}
@@ -614,7 +582,7 @@ impl Infer {
             if impl_(i).ast.negative {
                 return false;
             }
-            let r = s.attempt(|s| {
+            let r = s.try_and_undo(|s| {
                 let made = list(&s.fresh_args(impl_(i).generics.names.len()));
                 let (_, with) = impl_trait(i).unwrap();
                 if !s.unify_impl(args, with, made) {
@@ -629,21 +597,21 @@ impl Infer {
                     let mut left = vec![];
                     let mut asked = vec![];
                     for p in open {
-                        // One at a time: what was found for one makes the next one easy.
+                        // WHY: one at a time, because what was found for one makes the next one easy.
                         let p = s.normal_pred(p, Span(0));
                         asked.push(s.full_pred(p));
                         match s.holds(p) {
                             Has::No => return None,
-                            Has::Yes(_) if !s.guess => {}
+                            Has::Yes(_) if !s.last_yes_is_a_guess => {}
                             _ => left.push(p),
                         }
                     }
                     if left.is_empty() || !known {
                         return Some(left.is_empty());
                     }
-                    // What was asked has nothing unknown in it, so what is unknown now can follow from what else is needed.
-                    if left.iter().any(|p| s.open(*p)) {
-                        s.work_out(needed)?;
+                    // WHY: what was asked has nothing unknown in it, so what is unknown now can follow from what else is needed.
+                    if left.iter().any(|p| s.has_unknowns(*p)) {
+                        s.settle_what_was_needed_since(needed)?;
                     }
                     open = left.iter().map(|p| s.full_pred(*p)).collect();
                     if open.iter().all(|p| asked.contains(p)) {
@@ -677,7 +645,7 @@ impl Infer {
         } else {
             for i in impls_for(t, head_of(me)) {
                 if one(self, i) {
-                    // Without anything unknown, the first is as good as any.
+                    // WHY: without anything unknown, the first is as good as any.
                     if args.iter().all(|a| !self.full(*a).has(INFER)) {
                         break;
                     }
@@ -691,24 +659,22 @@ impl Infer {
                 if open { Has::Maybe } else { Has::No }
             }
             Some((i, _)) => {
-                self.guess = maybe;
+                self.last_yes_is_a_guess = maybe;
                 Has::Yes(From::Impl(i, &[]))
             }
         }
     }
-    /// Work out what was needed since then, if nothing of it is wrong.
-    fn work_out(&mut self, from: usize) -> Option<()> {
+    fn settle_what_was_needed_since(&mut self, from: usize) -> Option<()> {
         let new = self.pending.split_off(from);
         let around = std::mem::replace(&mut self.pending, new);
-        let on = self.on;
+        let on = self.looked_at_now;
         let wrong = self.settle();
-        self.on = on;
+        self.looked_at_now = on;
         let new = std::mem::replace(&mut self.pending, around);
         self.pending.extend(new);
         wrong.is_empty().then_some(())
     }
-    /// Whether something in it is unknown.
-    fn open(&self, p: Pred) -> bool {
+    fn has_unknowns(&self, p: Pred) -> bool {
         let has = |a: &[Ty]| a.iter().any(|t| self.full(*t).has(INFER));
         match p {
             Pred::Trait(_, a) => has(a),
@@ -721,7 +687,6 @@ impl Infer {
             Pred::Proj(t, n, a, ty) => Pred::Proj(t, n, self.full_all(a), self.full(ty)),
         }
     }
-    /// The head of an impl can have types of traits in it, which have to be worked out first.
     fn unify_impl(&mut self, args: Tys, with: Tys, made: Tys) -> bool {
         args.iter().zip(with).all(|(a, w)| {
             let w = w.subst(made);
@@ -732,7 +697,7 @@ impl Infer {
     fn all_have(&mut self, t: u32, l: Tys) -> Has {
         let mut out = Has::Yes(From::Known);
         for e in l {
-            match self.proven(t, list(&[*e])) {
+            match self.has_for_sure(t, list(&[*e])) {
                 Has::No => return Has::No,
                 Has::Maybe => out = Has::Maybe,
                 Has::Yes(_) => {}
@@ -740,51 +705,51 @@ impl Infer {
         }
         out
     }
-    /// `Send` and `Sync`, which a type has if everything in it does. Types that have each other in them are looked at once:
-    /// one that we're still busy with doesn't keep the others from having it.
-    fn auto(&mut self, t: u32, me: Ty, sync: bool) -> Has {
+    // WHY: types that have each other in them are looked at once: one that we're still busy with doesn't keep the others from
+    // having it.
+    fn has_if_all_in_it_does(&mut self, t: u32, me: Ty, sync: bool) -> Has {
         let me = self.full(me);
-        if let Some(h) = self.autos.get(&(t, me)) {
-            self.unsure = true;
+        if let Some(h) = self.found_by_all_in_it.get(&(t, me)) {
+            self.found_with_what_is_still_looked_at = true;
             return *h;
         }
-        let first = self.autos.is_empty();
-        // One that has a larger one of itself in it never ends.
-        if self.autos.len() > MOST_IN_ONE || !fits_in(me, &mut 10_000) {
+        let first = self.found_by_all_in_it.is_empty();
+        // WHY: one that has a larger one of itself in it never ends.
+        if self.found_by_all_in_it.len() > MOST_TYPES_IN_ONE || !is_made_of_at_most(me, &mut 10_000) {
             return Has::No;
         }
-        self.autos.insert((t, me), Has::Yes(From::Known));
-        // How deep they are in each other says nothing about whether this ends.
+        self.found_by_all_in_it.insert((t, me), Has::Yes(From::Known));
+        // WHY: how deep they are in each other says nothing about whether this ends.
         let depth = std::mem::take(&mut self.depth);
-        // How something inside has it isn't how this does.
-        let h = match self.auto_inner(t, me, sync) { Has::Yes(_) => Has::Yes(From::Known), h => h };
+        // WHY: how something inside has it isn't how this does.
+        let h = match self.all_in_it_have(t, me, sync) { Has::Yes(_) => Has::Yes(From::Known), h => h };
         self.depth = depth;
         if !matches!(h, Has::Yes(_)) {
-            // Others may have it only because we thought that this one does.
-            self.autos.retain(|_, h| *h == Has::No);
-            self.autos.insert((t, me), h);
+            // WHY: others may have it only because we thought that this one does.
+            self.found_by_all_in_it.retain(|_, h| *h == Has::No);
+            self.found_by_all_in_it.insert((t, me), h);
         }
         if first {
-            self.autos.clear();
+            self.found_by_all_in_it.clear();
         }
         h
     }
-    fn auto_inner(&mut self, t: u32, me: Ty, sync: bool) -> Has {
+    fn all_in_it_have(&mut self, t: u32, me: Ty, sync: bool) -> Has {
         match *me {
             Kind::Ptr(..) => Has::No,
             Kind::Ref(m, inner) => {
                 let need = if m && !sync { t_send() } else { t_sync() };
-                self.proven(need, list(&[inner]))
+                self.has_for_sure(need, list(&[inner]))
             }
             Kind::Tuple(l) => self.all_have(t, l),
-            Kind::Array(e, _) | Kind::Slice(e) => self.proven(t, list(&[e])),
+            Kind::Array(e, _) | Kind::Slice(e) => self.has_for_sure(t, list(&[e])),
             Kind::Adt(a, args) => {
                 if adt(a).lang.is_some_and(|l| l.str() == "phantom") {
                     return self.all_have(t, args);
                 }
                 let needed = self.pending.len();
                 let all: Vec<Ty> = field_types(a).iter().flatten().map(|f| self.normal(f.subst(args), Span(0))).collect();
-                if self.pending.len() > needed && self.work_out(needed).is_none() {
+                if self.pending.len() > needed && self.settle_what_was_needed_since(needed).is_none() {
                     return Has::No;
                 }
                 self.all_have(t, list(&all))
@@ -797,9 +762,8 @@ impl Infer {
                 None => Has::Maybe,
             },
             Kind::Dyn(_) | Kind::Param(..) | Kind::Proj(..) => Has::No,
-            // What it really is counts, once that is known.
             Kind::Opaque(f, n, args) => match crate::mono::behind(f, n) {
-                Some(u) => self.proven(t, list(&[u.subst(args)])),
+                Some(u) => self.has_for_sure(t, list(&[u.subst(args)])),
                 None => Has::Maybe,
             },
             Kind::Infer(_) => Has::Maybe,
@@ -810,27 +774,26 @@ impl Infer {
         match self.normal_pred(p, Span(0)) {
             Pred::Trait(t, args) => {
                 let h = self.has(t, args);
-                let guess = self.guess;
-                // To see whether the rest fits, take over what this one says.
+                let guess = self.last_yes_is_a_guess;
+                // WHY: what this one says decides whether the rest fits.
                 if let Has::Yes(f) = h {
                     if args.iter().any(|a| a.has(INFER)) && self.confirm(t, args, f, Span(0)).is_none() {
                         return Has::No;
                     }
                 }
-                self.guess = guess;
+                self.last_yes_is_a_guess = guess;
                 h
             }
             Pred::Proj(t, n, args, ty) => match self.project(t, n, args, Span(0)) {
                 Some(found) => {
                     let ty = self.normal(ty, Span(0));
-                    self.guess = false;
+                    self.last_yes_is_a_guess = false;
                     if self.unify(found, ty) { Has::Yes(From::Known) } else { Has::No }
                 }
                 None => Has::Maybe,
             },
         }
     }
-    /// Take over what follows from how a type has a trait.
     pub fn confirm(&mut self, t: u32, args: Tys, f: From, at: Span) -> Option<From> {
         match f {
             From::Impl(i, _) => {
@@ -848,7 +811,7 @@ impl Infer {
                 let ok = self.unify_pred(args, with);
                 ok.then_some(f)
             }
-            From::Call(given, _) => self.unify(args[1], given).then_some(f),
+            From::Call { given, .. } => self.unify(args[1], given).then_some(f),
             _ => {
                 let _ = t;
                 Some(f)
@@ -856,27 +819,26 @@ impl Infer {
         }
     }
 
-    /// The type of this name that a trait has here. `None` if that isn't known yet.
     pub fn project(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {
         if self.depth > DEEPEST {
-            self.unsure = true;
+            self.found_with_what_is_still_looked_at = true;
             return None;
         }
         let q = (t, Some(name), self.full_all(args));
         if let Some((ty, n)) = self.done.get(&q).copied() {
-            self.leads_to(n, Pred::Proj(t, name, args, ty), at);
+            self.needs_what_is_done(n, Pred::Proj(t, name, args, ty), at);
             return Some(self.full(ty));
         }
         self.depth += 1;
-        let (n, was) = self.begin();
-        let unsure = std::mem::take(&mut self.unsure);
+        let (n, was) = self.start_on_something_needed();
+        let unsure = std::mem::take(&mut self.found_with_what_is_still_looked_at);
         let r = self.project_inner(t, name, args, at);
-        self.on = was;
+        self.looked_at_now = was;
         self.depth -= 1;
-        if let (Some(ty), false) = (r, self.unsure) {
+        if let (Some(ty), false) = (r, self.found_with_what_is_still_looked_at) {
             self.keep(q, ty, n);
         }
-        self.unsure |= unsure;
+        self.found_with_what_is_still_looked_at |= unsure;
         r
     }
     fn project_inner(&mut self, t: u32, name: Sym, args: Tys, at: Span) -> Option<Ty> {
@@ -889,7 +851,7 @@ impl Infer {
         }
         for i in 0..self.env.len() {
             if let Pred::Proj(u, n, with, ty) = self.env[i] {
-                if u == t && n == name && self.commit(|s| s.unify_pred(args, with).then_some(())).is_some() {
+                if u == t && n == name && self.try_and_undo_if_it_fails(|s| s.unify_pred(args, with).then_some(())).is_some() {
                     let same = matches!(*ty, Kind::Proj(x, m, w) if x == t && m == name && w == with);
                     return Some(if same { ty } else { self.normal(ty, at) });
                 }
@@ -897,9 +859,9 @@ impl Infer {
         }
         if matches!(*me, Kind::Proj(..) | Kind::Opaque(..) | Kind::Dyn(_)) {
             let me = self.full(me);
-            for p in self.with_supers(self.said_of(me)) {
+            for p in self.with_supers(self.what_is_said_of(me)) {
                 if let Pred::Proj(u, n, with, ty) = p {
-                    if u == t && n == name && self.commit(|s| s.unify_pred(args, with).then_some(())).is_some() {
+                    if u == t && n == name && self.try_and_undo_if_it_fails(|s| s.unify_pred(args, with).then_some(())).is_some() {
                         return Some(self.normal(ty, at));
                     }
                 }
@@ -922,7 +884,7 @@ impl Infer {
                 if !self.unify_impl(args, with, made) {
                     return None;
                 }
-                // They say more about the types in the impl.
+                // WHY: they say more about the types in the impl.
                 for p in impl_preds(i) {
                     if made.iter().any(|t| self.unknown(*t)) || matches!(p, Pred::Proj(..)) {
                         self.need(p.subst(made), at);
@@ -942,14 +904,13 @@ impl Infer {
             }
             Has::Yes(_) => Some(mk(Kind::Proj(t, name, self.full_all(args)))),
             Has::No => {
-                // It stays as it is. Whether the trait is there is checked elsewhere.
+                // WHY: whether the trait is there is checked elsewhere.
                 let full = self.full_all(args);
                 if full.iter().any(|t| t.has(INFER)) { None } else { Some(mk(Kind::Proj(t, name, full))) }
             }
             Has::Maybe => None,
         }
     }
-    /// The type with all types of traits in it worked out, as far as they are known.
     pub fn normal(&mut self, t: Ty, at: Span) -> Ty {
         if !t.has(PROJ) {
             return t;
@@ -985,8 +946,7 @@ impl Infer {
         }
     }
 
-    /// Work on what is still needed, until nothing more comes of it. Returns what is wrong.
-    pub fn settle(&mut self) -> Vec<(Pred, Span)> {
+    pub fn settle(&mut self) -> Wrong {
         let mut wrong = vec![];
         loop {
             let mut progress = false;
@@ -997,31 +957,31 @@ impl Infer {
                     continue;
                 }
                 let was = std::mem::replace(&mut self.depth, p.depth + 1);
-                self.on = p.from;
+                self.looked_at_now = p.needed_by;
                 match p.pred {
                     Pred::Trait(t, args) => {
                         let args = if args.iter().any(|a| a.has(PROJ)) { list(&args.iter().map(|t| self.normal(*t, p.at)).collect::<Vec<_>>()) } else { args };
                         let q = (t, None, self.full_all(args));
                         if let Some((_, n)) = self.done.get(&q).copied() {
-                            self.leads_to(n, p.pred, p.at);
+                            self.needs_what_is_done(n, p.pred, p.at);
                             self.depth = was;
                             continue;
                         }
-                        let unsure = std::mem::take(&mut self.unsure);
+                        let unsure = std::mem::take(&mut self.found_with_what_is_still_looked_at);
                         match self.has(t, args) {
                             Has::Yes(f) => {
                                 progress = true;
-                                let (n, _) = self.begin();
+                                let (n, _) = self.start_on_something_needed();
                                 if self.confirm(t, args, f, p.at).is_none() {
                                     wrong.push((p.pred, p.at));
-                                } else if !self.unsure {
+                                } else if !self.found_with_what_is_still_looked_at {
                                     self.keep(q, args[0], n);
                                 }
                             }
                             Has::No => wrong.push((p.pred, p.at)),
                             Has::Maybe => self.pending.push(Pending { pred: Pred::Trait(t, args), ..p }),
                         }
-                        self.unsure |= unsure;
+                        self.found_with_what_is_still_looked_at |= unsure;
                     }
                     Pred::Proj(t, n, args, ty) => {
                         let args = if args.iter().any(|a| a.has(PROJ)) { list(&args.iter().map(|t| self.normal(*t, p.at)).collect::<Vec<_>>()) } else { args };
@@ -1039,7 +999,7 @@ impl Infer {
                 }
                 self.depth = was;
             }
-            self.on = 0;
+            self.looked_at_now = 0;
             if !progress {
                 return wrong;
             }
@@ -1047,12 +1007,10 @@ impl Infer {
     }
 }
 
-/// Whether a function may only be called in `unsafe`.
-pub fn risky_fn(f: u32) -> bool {
+pub fn needs_unsafe_to_be_called(f: u32) -> bool {
     as_ctor(f).is_none() && (func(f).ast.is_unsafe || func(f).foreign)
 }
-/// What a function takes and returns. Types of traits in it aren't worked out.
-pub fn def_sig(f: u32, args: Tys) -> (Tys, Ty) {
+pub fn def_sig_as_written(f: u32, args: Tys) -> (Tys, Ty) {
     match as_ctor(f) {
         Some((a, v)) => {
             let fields: Vec<Ty> = field_types(a)[v as usize].iter().map(|t| t.subst(args)).collect();

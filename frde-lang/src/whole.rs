@@ -27,7 +27,7 @@ fn is_only_a_check(c: u32) -> bool {
 }
 pub fn stop_if_a_check_fails(is_new: impl std::ops::Fn(Whole) -> bool) {
     let mut checks: Vec<u32> = (0..konsts()).filter(|c| is_new(Whole::ConstOrStatic(*c)) && is_only_a_check(*c)).collect();
-    // WHY: Those that macros declare in bodies get their numbers by luck, and the first mistake is the one that's shown.
+    // WHY: those that macros declare in bodies get their numbers by luck, and the first mistake is the one that's shown.
     checks.sort_by_cached_key(|c| konst(*c).name.span.place());
     for c in checks {
         run::value(Inst::Const(c, &[]), konst(c).name.span);

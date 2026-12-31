@@ -221,7 +221,7 @@ fn together(all: &[La], way: Order, bytes_before: u64) -> Layout {
         Order::LastStaysLast => all.len() - 1,
         _ => 0,
     };
-    // WHY: After a tag, small ones fill the hole behind it. Otherwise large ones come first.
+    // WHY: after a tag, small ones fill the hole behind it. Otherwise large ones come first.
     if bytes_before > 0 {
         order[..sorted].sort_by_key(|i| all[*i].align);
     } else {
@@ -275,7 +275,7 @@ fn shape(parts: &[(u64, T)], size: u64) -> Shape_ {
         _ => Shape_::Memory,
     }
 }
-// WHY: A pointer to one of these can become a pointer to one without a size that is known, and the last field has to be
+// WHY: a pointer to one of these can become a pointer to one without a size that is known, and the last field has to be
 // last in both.
 fn can_lose_its_size(a: u32) -> bool {
     let free = &adt(a).generics.unsized_;
@@ -329,7 +329,7 @@ fn of_adt(t: Ty, a: u32) -> Layout {
                     l.gap = Some(Gap { at: 0, t, first_used: 1, last_used: Gap::mask(t) });
                 }
             }
-            // WHY: What is changed while others look can't tell them anything.
+            // WHY: what is changed while others look can't tell them anything.
             "unsafe_cell" => l.gap = None,
             _ => {}
         }
@@ -375,7 +375,7 @@ fn with_number_before_each(a: u32, all: &[Vec<La>], r: Repr) -> Layout {
         }).unwrap(),
     };
     let first = t.size();
-    // WHY: In C, everything after the number starts at the same place.
+    // WHY: in C, everything after the number starts at the same place.
     let skip = if r.c || r.int.is_some() { up(first, all.iter().flatten().map(|l| l.align).max().unwrap_or(1)) } else { first };
     let way = if r.c || r.int.is_some() { Order::AsWritten } else { Order::LeastRoom };
     let parts: Vec<Layout> = all.iter().map(|v| together(v, way, if v.iter().all(|l| l.size == 0) { first } else { skip })).collect();
@@ -397,7 +397,7 @@ fn with_number_before_each(a: u32, all: &[Vec<La>], r: Repr) -> Layout {
             found += 1;
             match only_other_register {
                 None => only_other_register = Some((*o, t)),
-                // WHY: A number and a pointer can share it, and so can a fraction if it goes as a number.
+                // WHY: a number and a pointer can share it, and so can a fraction if it goes as a number.
                 Some((p, u)) if p == *o && u.size() == t.size() => {
                     if u != t {
                         only_other_register = Some((p, T::int(t.size())));

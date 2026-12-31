@@ -36,7 +36,7 @@ fn compares(op: BinOp) -> bool {
 pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128, TooHard> {
     let bad = Err(e.span);
     let known_kind = known_kind.or_else(|| kind_if_written(s, e));
-    // WHY: What doesn't fit is a mistake, and the one who runs it says so.
+    // WHY: what doesn't fit is a mistake, and the one who runs it says so.
     let fits = |v: Option<i128>| match (v, known_kind) {
         (Some(v), Some(i)) if i.wrap(v) != v || i == Int::U128 && v < 0 => bad,
         (v, _) => v.ok_or(e.span),
@@ -67,7 +67,7 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
             let known_kind = if compares(op) { kind_if_written(s, a).or_else(|| kind_if_written(s, b)) } else { known_kind };
             let shifts = matches!(op, BinOp::Shl | BinOp::Shr);
             let (a, b) = (number_as(s, a, known_kind)?, number_as(s, b, if shifts { None } else { known_kind })?);
-            // WHY: The highest half of u128 looks like less than nothing here.
+            // WHY: the highest half of u128 looks like less than nothing here.
             if known_kind == Some(Int::U128) && (a < 0 || b < 0) && !matches!(op, BinOp::And | BinOp::Or | BinOp::Xor | BinOp::Eq | BinOp::Ne | BinOp::Shl) {
                 return bad;
             }
@@ -158,7 +158,7 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
         _ => bad,
     }
 }
-// WHY: Only those where it isn't up to the compiler.
+// WHY: only those where it isn't up to the compiler.
 fn size_and_align(t: Ty) -> Option<i128> {
     match *t {
         Kind::Int(i) => Some(i.size() as i128),
