@@ -486,3 +486,72 @@ function view() { return [{type: 'text', text: '' + state.got}] }";
     t.release();
     assert_eq!((t.var("Post", "got"), knows(&mut t)), (json!(0), (false, false)));
 }
+
+fn goes_down_while_it_draws(t: &mut Test) {
+    t.restart();
+    let now = t.now;
+    let (events_before, says_nothing_after_it) = (t.rt().state().events, false);
+    let would_be_on_the_disk_already = t.rt().draw_and_note_the_first_time(now, 0, says_nothing_after_it, |rt| rt.state().events > events_before && rt.is_all_durable());
+    assert!(would_be_on_the_disk_already.unwrap());
+}
+
+fn draws(t: &mut Test) {
+    let now = t.now;
+    t.rt().draw_and_note_the_first_time(now, 0, true, |_| {}).unwrap();
+}
+
+fn is_open(t: &mut Test) -> Vec<String> {
+    t.rt().state().screens[&0].views()
+}
+
+#[test]
+fn an_app_that_takes_the_system_down_when_it_is_drawn_is_stopped_and_can_be_started_again() {
+    let mut t = Test::new(&[("Clock", CLOCK), ("Slow", SLOW_FOR_THE_KEY_FAR)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    for _ in 0..2 {
+        goes_down_while_it_draws(&mut t);
+        assert_eq!(t.error("Clock"), None);
+    }
+    t.restart();
+    draws(&mut t);
+    assert_eq!((t.error("Clock").as_deref(), t.error("Slow")), (Some(WENT_DOWN_DRAWING_IT), None));
+    assert_eq!(is_open(&mut t), ["Clock"]);
+    t.user(json!({"do": "app.restart", "name": "Clock"}));
+    t.restart();
+    draws(&mut t);
+    assert_eq!(t.error("Clock"), None, "it counts from the start again");
+}
+
+#[test]
+fn a_page_without_code_that_takes_the_system_down_when_it_is_drawn_is_closed_and_the_chat_says_so() {
+    for name in ["Note", "Files"] {
+        let mut t = Test::new(&[]);
+        t.user(json!({"do": "view.save", "name": "Note", "tree": {"type": "text", "text": "hi"}}));
+        t.user(json!({"do": "view.open", "name": name}));
+        goes_down_while_it_draws(&mut t);
+        goes_down_while_it_draws(&mut t);
+        assert_eq!(is_open(&mut t), [name]);
+        t.restart();
+        draws(&mut t);
+        assert!(is_open(&mut t).is_empty());
+        let said = t.run("print(JSON.stringify(system().chat))");
+        assert!(said.contains(&format!("{name} was closed: {WENT_DOWN_DRAWING_IT}")), "{said}");
+    }
+}
+
+#[test]
+fn only_going_down_twice_in_a_row_while_the_same_is_drawn_counts() {
+    let mut t = Test::new(&[("Clock", CLOCK), ("Slow", SLOW_FOR_THE_KEY_FAR)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    for _ in 0..4 {
+        t.restart();
+        draws(&mut t);
+        t.restart();
+        goes_down_while_it_draws(&mut t);
+    }
+    t.user(json!({"do": "view.open", "name": "Slow"}));
+    goes_down_while_it_draws(&mut t);
+    t.restart();
+    draws(&mut t);
+    assert_eq!((t.error("Clock"), t.error("Slow")), (None, None));
+}
