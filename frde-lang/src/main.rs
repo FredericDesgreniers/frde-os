@@ -5,7 +5,7 @@
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
-//! And all that a browser sends to a server that it made: which function, with what, and from where. `js/server.js` and `js/cross.js` look at that before it runs.
+//! And all that a browser sends to a server that it made: which function, with what, and from where. `js/server.js` and `js/cross.js` look at that before it runs, and `serve.mjs` or whoever gives them its requests at the name that they were sent to.
 // WHY: the tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod ast;

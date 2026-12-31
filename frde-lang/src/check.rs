@@ -1834,7 +1834,10 @@ impl<'a> Check<'a> {
         };
         let part = has.then(|| (written(at, &format!("::web::literal({:?})", name.sym.str()), vec![]), written(at, &format!("|v| &v.{}", name.sym), vec![])))?;
         let seg = keep(ast::Seg { name: Name { sym: sym("part"), ..name }, args: None });
-        Some(self.method(x, seg, keep_all(vec![part.0, part.1]), Nothing, at))
+        let was = std::mem::replace(&mut self.in_unsafe, true);
+        let x = self.method(x, seg, keep_all(vec![part.0, part.1]), Nothing, at);
+        self.in_unsafe = was;
+        Some(x)
     }
     fn call_by_name(&mut self, p: L<ast::Path>, given: ast::Ls<(Name, L<Expr>)>, want: Want, at: Span) -> E<'a> {
         let name = p.segs.last().unwrap().name.sym;

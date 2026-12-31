@@ -139,7 +139,8 @@ impl<T> Live<T> {
     pub fn get(self) -> T where T: Clone { if is_plain::<T>() { js::see(self.0) } else { self.with(|v| v.clone()) } }
     pub fn is(self, v: T) -> Live<bool> where T: Value + 'static { live(unsafe { is_the_one(self.0, lends(|v: &T| v.to_js()), v.to_js()) }) }
     pub fn is_changing(self) -> bool { live::<bool>(unsafe { is_changing(self.0) }).get() }
-    pub fn part<F: PartialEq + 'static>(self, name: Js, part: impl Fn(&T) -> &F + 'static) -> Live<F> { live(js::field(self.0, name, js::function(part), same::<F>())) }
+    // SAFETY: `name` has to be the one of what `part` gives, because it's only looked up by that the next time.
+    pub unsafe fn part<F: PartialEq + 'static>(self, name: Js, part: impl Fn(&T) -> &F + 'static) -> Live<F> { live(js::field(self.0, name, js::function(part), same::<F>())) }
     pub fn newest(self) -> Live<T> { live(unsafe { newest(self.0) }) }
 }
 impl<T> Set<T> {
@@ -371,33 +372,34 @@ pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: 
 
 pub trait Keyed { fn key(&self) -> Js; }
 impl Keyed for String { fn key(&self) -> Js { self.to_js() } }
-pub trait Rows {
+// SAFETY: `all` has to give rows that stay, and `give` only gets one that was in there.
+pub unsafe trait Rows {
     type One: PartialEq + 'static;
     type Given;
     const HAVE_KEYS: bool;
     fn all(rows: Self) -> *const [Self::One];
     fn key(v: &Self::One) -> Js;
-    fn give(row: Js) -> Self::Given;
+    unsafe fn give(row: Js) -> Self::Given;
 }
-impl<I: IntoIterator + 'static> Rows for I where I::Item: Clone + PartialEq + 'static {
+unsafe impl<I: IntoIterator + 'static> Rows for I where I::Item: Clone + PartialEq + 'static {
     type One = I::Item;
     type Given = I::Item;
     const HAVE_KEYS: bool = false;
     fn all(rows: Self) -> *const [I::Item] { &*rows.into_iter().collect::<Vec<_>>().leak() as *const [I::Item] }
     fn key(_: &I::Item) -> Js { js::nothing() }
-    fn give(row: Js) -> I::Item { live(row).get() }
+    unsafe fn give(row: Js) -> I::Item { live(row).get() }
 }
-impl<T: Keyed + PartialEq + 'static> Rows for Live<Vec<T>> {
+unsafe impl<T: Keyed + PartialEq + 'static> Rows for Live<Vec<T>> {
     type One = T;
     type Given = Live<T>;
     const HAVE_KEYS: bool = true;
     fn all(rows: Self) -> *const [T] { unsafe { &*js::get_at::<Vec<T>>(rows.0) }.as_slice() as *const [T] }
     fn key(v: &T) -> Js { v.key() }
-    fn give(row: Js) -> Live<T> { live(row) }
+    unsafe fn give(row: Js) -> Live<T> { live(row) }
 }
 pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
     let key = if R::HAVE_KEYS { lends(|v: &R::One| R::key(v)) } else { js::nothing() };
-    js::rows(at, calls(move || R::all(items())), key, gives(move |row: Js| make(R::give(row))), same::<R::One>());
+    js::rows(at, calls(move || R::all(items())), key, gives(move |row: Js| make(unsafe { R::give(row) })), same::<R::One>());
 }
 
 macro_rules! attributes { ($($f:ident $set:ident $live:ident $show:ident;)*) => { $(

@@ -26,10 +26,12 @@ fn main() {
     let is_even = memo(|| tasks.with(|t| t.len() % 2 == 0));
     let (evens, set_evens) = signal(0);
     effect(|| is_even.get(), |_| set_evens.update(|n| *n += 1));
+    let (evens_alone, set_evens_alone) = signal(0);
+    effect(|| tasks.with(|t| t.len() % 2 == 0), |_| set_evens_alone.update(|n| *n += 1));
     let count = memo(|| tasks.with(|t| t.len()));
     let last = memo(|| count.get() - 1);
     let (runs, set_runs) = signal(0);
-    effect(|| if count.get() > 1 { tasks.with(|t| t[last.get()].id) } else { 0 }, |_| set_runs.update(|n| *n += 1));
+    effect(|| if count.get() > 1 { tasks.with(|t| t[last.get()].id.to_string()) } else { String::new() }, |_| set_runs.update(|n| *n += 1));
     let next = Cell::new(3);
     let (maybe, set_maybe) = signal(Some(5u32));
     web::land();
@@ -65,7 +67,7 @@ fn main() {
         <p id="chosen">{if let Some(id) = chosen.get() { <span>"chosen: " <b>{id}</b></span> } else { "nothing" }}</p>
         <p id="many">{if tasks.with(|t| t.is_empty()) { "none" } else if is_even.get() { <i>"even"</i> } else { "odd" }}</p>
         <p id="own">{if evens.get() > 0 { <b>{n}</b> }}</p>
-        <p id="evens">{evens}</p>
+        <p id="evens">{evens}</p><p id="evens-alone">{evens_alone}</p>
         <p id="runs">{runs}</p>
         <div id="links"><a href={"/a?b=javascript:c"} />{for a in ["javascript:alert(1)", " \nJava\tScript:alert(1)", "https://a.example/"] { <a href={a} /> }}<a HREF={"javascript:1"} /><form action={format!("javascript:{}", count.get())} /></div>
         <p id="lent">{lent.clone()}</p>

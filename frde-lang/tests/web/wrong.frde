@@ -123,3 +123,24 @@ fn main() { let (n, _) = signal("a"); start(|| <b onClick={n} />); }
 fn main() { let (n, _) = signal("a"); start(|| <b style={n} />); }
 //# a program in a tag: what is in a `<script>` is a program
 fn main() { let (n, _) = signal("a"); start(|| <script>{n}</script>); }
+//# one part of a signal under the name of another: an unsafe function can only be used in `unsafe`
+struct S { a: u32, b: Vec<u32> }
+fn main() { let (s, _) = signal(S { a: 1, b: vec![] }); let b: Live<Vec<u32>> = s.part(literal("a"), |s| &s.b); start(|| <b>{b.with(|b| b.len())}</b>); }
+//# a row made of a number: an unsafe function can only be used in `unsafe`
+fn main() { let s: Live<String> = <Live<Vec<String>> as Rows>::give(Keyed::key(&5u32)); start(|| <b>{s}</b>); }
+//# a program in a tag, with capitals: what is in a `<script>` is a program
+fn main() { let (n, _) = signal("a"); start(|| <sCRIPT>{n}</sCRIPT>); }
+//# styles in a tag, with capitals: what is in a `<style>` is a program
+fn main() { let (n, _) = signal("a"); start(|| <svg><sTyle>{n}</sTyle></svg>); }
+//# where a program is from: `src` of a `<script>` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <scRipt src={n} />); }
+//# where all programs are from: `HREF` of a `<base>` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <base HREF={n} />); }
+//# an address that something moves to: `to` of a `<set>` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <svg><a><set attributeName="href" to={n} /></a></svg>); }
+//# addresses that something goes through: `values` of a `<animate>` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <svg><a><aniMate attributeName="href" values={n} /></a></svg>); }
+//# a value among the text of a field: what changes in a `<textarea>` is its `value`
+fn main() { let (n, _) = signal("a"); start(|| <textarea>{n}</textarea>); }
+//# a cell for each of many: because a `Cell` is a thing of its own there
+fn main() { let mut a = [1, 2]; std::cell::Cell::from_mut(&mut a[..]).as_slice_of_cells()[0].set(5); start(|| <b>"a"</b>); }

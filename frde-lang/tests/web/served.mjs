@@ -87,6 +87,11 @@ async function test() {
   one("#none").click();
   await becomes("what the server refuses", () => text("#action"), "there is no 9");
   one("#stop").click();
+  is("what is in a field", [one("#fixed-text").value, one("#its-value").value].join("|"), "fixed <b> & more|a <b>");
+  is("a tag of one's own", `${one("#own-tag").localName} ${one("#own-tag").dataset.ofIt} ${text("#own-tag")}`, "my-part 1 my own");
+  is("a tag with capitals", one("#gradient").localName, "linearGradient");
+  one("#units").click();
+  await becomes("many of nothing", () => text("#unit-count"), "3");
   await becomes("what goes wrong there, without saying how", () => text("#stopped"), "The server couldn't do this");
 
   const call = (name, body, more) => fetch(`/_call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body, ...more }).then((a) => a.status);

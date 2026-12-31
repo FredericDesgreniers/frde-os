@@ -87,7 +87,8 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
   It works like `Send`: the compiler looks at what a closure holds, through all it's made of. What hides its type, as a `dyn` or a type that is only
   given later, can still have one in it. Then the page stops at the write, and says so.
 - A change marks what depends on it, and a value is worked out when someone reads it. So a value is never old, and what nobody reads costs nothing.
-- If a calculation comes to an equal value, nothing after it runs.
+- If a calculation comes to an equal value, nothing after it runs. An effect doesn't act again if all that it asked is still the same, or if it comes to
+  the same number, `bool` or `char`.
 - What a component gets as `Live<T>` stays live: `<Row n={count.get() + 1} />` becomes a calculation. What it gets as `T` is given once, and
   giving it something that changes doesn't compile.
 - `on_gone(|| ..)` is for what has to be given back, such as a timer.

@@ -19,6 +19,8 @@ async function one(first) {
   const { signal, memo, effect, ask, give, see, settle, newest, is_changing, is_the_one, guess, held, on_gone, in_a_change, SHOWS, ACTS } = fresh_library();
   seed = first;
   const signals = [], parts = [], asks = [], ends = [], open = [];
+  // What throws in an effect is only written down by the library.
+  const wrong = [];
   const say = (why) => { throw new Error(`${why} (SEED=${first})`); };
   const answer_of = (i, q) => q * 7 + i;
   const pick = () => random(3) === 0 || parts.length === 0 ? { signal: random(signals.length) } : { part: random(parts.length) };
@@ -89,9 +91,12 @@ async function one(first) {
   };
   const all = [];
   const acts = [], given = new Set();
+  let is_told_new = true;
   const act_on = (x) => effect(() => ({ v: see(live(x)) }), (o) => {
-    if (given.has(o)) say("the same is given twice");
+    if (given.has(o)) wrong.push("the same is given twice");
     given.add(o);
+    if (!is_told_new && acts.at(-1) === o.v) wrong.push(`acted on ${o.v} again though only answers came`);
+    is_told_new = held.size > 0;
     acts.push(o.v);
   }, ACTS);
   let acted;
@@ -112,6 +117,7 @@ async function one(first) {
   acted ??= pick();
   if (!all_at_once) act_on(acted);
   const look = (is_over) => {
+    if (wrong.length) say(wrong[0]);
     const base = signals.map((s) => see(s.live.written_ ?? s.live));
     const landed = (n) => (n.guesses_ ? see(n.guesses_).map((g) => g.k) : []), last = (n) => guesses.get(n) ?? [];
     const at = scratch(base, () => true, landed);
@@ -144,6 +150,7 @@ async function one(first) {
         const s = signals[random(signals.length)];
         s.now = random(6);
         give(s.live, s.now);
+        is_told_new = true;
       }
       if (random(3)) settle();
     } else {
@@ -153,6 +160,7 @@ async function one(first) {
     }
     if (random(4) === 0) await later();
     if (random(8) === 0) {
+      is_told_new = true;
       const n = live(pick()), k = random(100000);
       const g = Object.assign((v) => (v * 3 + k) % 7, { k });
       ends.push([n, k, guess(n, g)]);
@@ -160,6 +168,7 @@ async function one(first) {
     } else if (ends.length && random(6) === 0) {
       const [n, k, end] = ends.splice(random(ends.length), 1)[0];
       end();
+      is_told_new = true;
       const all = guesses.get(n);
       const i = all.indexOf(k);
       guesses.set(n, all.filter((_, j) => j !== i));

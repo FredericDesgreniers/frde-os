@@ -99,7 +99,7 @@ function note_read(n, by) {
     by.last_read_ = next;
     return;
   }
-  const l = { of_: n, by_: by, run_: by.runs_, next_: next, before_: null, after_: n.readers_ };
+  const l = { of_: n, by_: by, run_: by.runs_, next_: next, before_: null, after_: n.readers_, acted_on_: is_waiting };
   if (n.readers_) n.readers_.before_ = l;
   n.readers_ = l;
   if (last) last.next_ = l;
@@ -134,17 +134,19 @@ function forget_old_reads(n) {
     }
   }
 }
-function mark(n, c, state, others = state) {
+function mark(n, c, state, others = state, came_now = null) {
   for (let l = n.readers_; l; l = l.after_) {
     const m = l.by_;
     if (!is_seen_in(m, c)) continue;
-    const had = in_world(m, c);
-    const r = had ?? own_in_world(m, c);
+    const there = in_world(m, c);
+    if (!there) came_now?.add(m);
+    const had = there && !came_now?.has(m);
+    const r = there ?? own_in_world(m, c);
     const was = r.state_;
     r.state_ = Math.max(was, had ? state : others);
-    if (had && was !== FRESH) continue;
+    if (there && was !== FRESH) continue;
     if (m.kind_) c.queue_.push(m);
-    if (m.kind_ === 0 || m.kind_ === ASKS) mark(m, c, MAYBE);
+    if (m.kind_ === 0 || m.kind_ === ASKS) mark(m, c, MAYBE, MAYBE, came_now);
   }
 }
 function fresh(n) {
@@ -189,6 +191,7 @@ function run(n, r) {
   if (r === n && !n.worlds_) forget_old_reads(n);
   if (x === null && r.x_ === null && (n.same_ ? n.same_(r.v, v) : v === r.v)) {
     if (!n.kind_) return;
+    if (n.kind_ === ASKS) v = r.v;
   }
   if (x === null) r.v = v;
   r.x_ = x;
@@ -309,8 +312,15 @@ function settled(n, r, c) {
     }
   }
 }
+function is_news(n, before) {
+  if (n.v === before && before !== undefined) return false;
+  if (n.own_ || !n.reads_) return true;
+  for (let l = n.reads_; l; l = l.next_) if (l.run_ >= n.run_ && l.of_.v !== l.acted_on_) return true;
+  return false;
+}
 function act(n, v, before) {
   n.waits_to_act_ = false;
+  if (n.kind_ === ACTS) for (let l = n.reads_; l; l = l.next_) l.acted_on_ = l.of_.v;
   if (!n.is_gone_) carefully(() => n.act_(v, before));
 }
 function will_be_gone(n, c) {
@@ -460,11 +470,12 @@ function land(c) {
   }
   for (const h of new Set([...held, ...waiting_changes, collecting])) {
     if (!h || h.landed_ || h.became_) continue;
+    const came_now = new Set();
     for (const n of c.touched_) {
       const r = n.f_ && in_world(n, h);
       if (r) old_in(n, h);
       // WHY: all others see what just landed, and have already worked it out.
-      else mark(n, h, OLD, MAYBE);
+      else mark(n, h, OLD, MAYBE, came_now);
     }
     for (const n of [...h.touched_]) {
       if (in_world(n, h) === n || !in_world(n, h)) continue;
@@ -473,7 +484,8 @@ function land(c) {
     if (held.has(h) && h.queue_.length) waiting_changes.push(h);
   }
   acts.sort((a, b) => a[0].kind_ - b[0].kind_ || a[0].nth_ - b[0].nth_);
-  for (const [n, v, before] of acts) act(n, v, before);
+  // WHY: what it looked at can land after it.
+  for (const [n, v, before] of acts.filter(([n, , before]) => n.kind_ === SHOWS || is_news(n, before))) act(n, v, before);
   for (const b of c.boundaries_) b.look_();
   for (const f of c.after_) carefully(f);
 }

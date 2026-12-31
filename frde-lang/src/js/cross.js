@@ -16,6 +16,7 @@ function to_send(v, [kind, a]) {
   if (kind === WHOLE) return typeof v === "bigint" ? String(v) : v;
   if (kind === PART) return Number.isFinite(v) && !Object.is(v, -0) ? v : Object.is(v, -0) ? "-0" : String(v);
   if (kind === TEXT) return said(list_at(v.p, v.len));
+  if (kind === LIST && a()[0] === NOTHING) return new Array(v.len).fill(0);
   if (kind === LIST) return Array.from({ length: v.len }, (_, i) => to_send(v.p.o[v.p.k + i], a()));
   if (kind === ARRAY) return v.map((v) => to_send(v, a()));
   if (kind === PARTS) return Object.keys(a).map((n) => to_send(v[n], a[n]()));

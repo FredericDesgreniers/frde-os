@@ -44,6 +44,17 @@ function at(p) {
 function put(p, v) {
   p.o[p.k] = v;
 }
+// WHY: a cell is an object of its own, and here it has to be the same thing as what it's around.
+function as_cell(p) {
+  return new P([{
+    get "v"() {
+      return at(p);
+    },
+    set "v"(v) {
+      put(p, v);
+    },
+  }], 0);
+}
 function first(p) {
   return p.o === null ? p : new P((p.o[p.k] ??= []), 0);
 }

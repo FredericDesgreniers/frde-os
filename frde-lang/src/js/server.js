@@ -128,7 +128,10 @@ class PageNode {
     this.attributes?.forEach((v, name) => (s += v === "" ? ` ${name}` : ` ${name}="${escaped(v)}"`));
     s += ">";
     if (have_no_inside.has(this.localName)) return s;
-    if (this.localName === "textarea") return `${s}\n${escaped(this.attributes?.get("value") ?? "")}</textarea>`;
+    if (this.localName === "textarea") {
+      const v = this.attributes?.get("value");
+      return `${s}\n${v === undefined ? this.innerHTML : escaped(v)}</textarea>`;
+    }
     return `${s}${this.innerHTML}</${this.localName}>`;
   }
   get "innerHTML"() {
@@ -146,7 +149,7 @@ function read_page(html) {
   const top = new PageNode(1, "template");
   let at = top;
   const plain = (s) => s.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&amp;", "&");
-  const tags = new RegExp("<!>|</[^>]*>|<([a-z0-9]+)((?:\"[^\"]*\"|[^\">])*)>|[^<]+", "g");
+  const tags = new RegExp("<!>|</[^>]*>|<([a-z0-9:_-]+)((?:\"[^\"]*\"|[^\">])*)>|[^<]+", "g");
   for (const [all, name, given] of html.matchAll(tags)) {
     if (all === "<!>") at.append(mark_of_a_place(""));
     else if (all.startsWith("</")) {

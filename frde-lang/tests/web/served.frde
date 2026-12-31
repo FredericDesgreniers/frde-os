@@ -49,6 +49,8 @@ async fn rename(id: u32, name: String) -> Result<(), String> {
     Ok(())
 }
 #[server]
+async fn units(n: Vec<()>) -> Result<Vec<()>, String> { let mut n = n; n.push(()); Ok(n) }
+#[server]
 async fn how_many_calls() -> Result<u32, String> { Ok(*CALLS.lock().unwrap()) }
 #[server]
 async fn stops() -> Result<(), String> { let none: Vec<u32> = vec![]; if none[CALLS.lock().unwrap().min(7) as usize] == 0 { Ok(()) } else { Err("".into()) } }
@@ -83,6 +85,11 @@ fn main() {
         act.ask_again(all).await;
         Ok::<(), String>(())
     });
+    let (nobody_looks, set_nobody_looks) = signal(vec![1]);
+    let stops_alone = async || { after(1).await; if nobody_looks.with(|n| n[n.len()]) == 5 { set_nobody_looks.set(vec![]); } };
+    if cfg!(server) { stops_alone(); }
+    let (unit_count, set_unit_count) = signal(0);
+    let count_units = action(async |_, _: ()| { set_unit_count.set(units(vec![(), ()]).await?.len()); Ok::<(), String>(()) });
     let (calls, set_calls) = signal(0);
     let count = action(async |_, _: ()| { set_calls.set(how_many_calls().await?); Ok::<(), String>(()) });
     let stop = action(async |_, _: ()| stops().await);
@@ -104,6 +111,10 @@ fn main() {
         <Elsewhere><dialog id="dialog">"hello"</dialog></Elsewhere>
         <i id="fixed" style="color:red" style:width={format!("{}px", effects.get() + 3)} />
         <div id="styles">{for s in STYLES { <i style:background={s} style:--own={s} style:color="red" /> }}</div>
+        <textarea id="fixed-text">"fixed <b> & more"</textarea> <textarea id="its-value" value="a <b>" />
+        <my-part id="own-tag" data-of-it="1">"my own"</my-part>
+        <svg viewBox="0 0 1 1"><linearGradient id="gradient" gradientUnits="userSpaceOnUse" /></svg>
+        <button id="units" on:click={|| count_units.run(())}>"units"</button> <p id="unit-count">{unit_count}</p>
         <p id="end">"end"</p>
     </main>);
 }

@@ -45,6 +45,8 @@ export async function serve(script, port, { host = "127.0.0.1", names = ["127.0.
   await new Promise((f) => server.listen(port, host, f));
   return server;
 }
+// WHY: a mistake in what nobody waits for is nobody else's, and there may be others who use the page.
+process.on("unhandledRejection", (e) => console.error(e));
 if (import.meta.main) {
   const [script, port = "8000"] = process.argv.slice(2);
   if (!script) {

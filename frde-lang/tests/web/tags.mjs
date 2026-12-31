@@ -61,6 +61,7 @@ export default async function () {
   await click(rows()[0].querySelector("button"));
   is("none", made("#many"), "none");
   is("a memo only says what is new", one("#evens").textContent, "5");
+  is("and so does an effect", one("#evens-alone").textContent, "5");
   is("each that went said so", one("#gone").textContent, "3");
   is("an effect ran when what it asked for changed", one("#runs").textContent, "8");
   is("what someone looks at stays as it is", one("#lent").textContent, "5 None");

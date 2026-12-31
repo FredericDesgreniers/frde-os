@@ -73,6 +73,19 @@ pub fn core(mut t: Ty) -> Ty {
     }
     t
 }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Around {
+    Cell,
+    List,
+}
+// WHY: a cell is an object of its own, so whoever takes one thing for another has to find as many of them there, in the same order.
+pub fn cells_and_lists(t: Ty) -> Vec<Around> {
+    match *core(t) {
+        Kind::Adt(a, args) if adt(a).lang.is_some_and(|l| l.str() == "unsafe_cell") => [vec![Around::Cell], cells_and_lists(args[0])].concat(),
+        Kind::Slice(e) | Kind::Array(e, _) => [vec![Around::List], cells_and_lists(e)].concat(),
+        _ => vec![],
+    }
+}
 fn can_be_null(mut t: Ty) -> bool {
     loop {
         if is_union(t) || matches!(looks(t), Looks::PartOrNull { .. } | Looks::Empty) {

@@ -24,6 +24,15 @@ const MEAN_SOMETHING: [&str; 3] = ["on", "class", "style"];
 const ARE_ADDRESSES: [&str; 6] = ["href", "src", "action", "formaction", "data", "xlink:href"];
 pub const HAVE_NO_INSIDE: [&str; 9] = ["area", "br", "col", "hr", "img", "input", "link", "meta", "source"];
 
+// WHY: in these an attribute gets a value that names one of the others, or says where the program of the page is from.
+fn runs_what_it_is_given(tag: &str, name: &str) -> bool {
+    match tag {
+        "script" => true,
+        "base" => name == "href",
+        "set" | "animate" => matches!(name, "attributename" | "to" | "from" | "by" | "values"),
+        _ => false,
+    }
+}
 // WHY: a browser takes capitals in the name of an attribute for small letters.
 fn is_an_address(name: &str) -> bool {
     ARE_ADDRESSES.iter().any(|a| a.eq_ignore_ascii_case(name))
@@ -251,6 +260,11 @@ impl Parser<'_> {
         }
         if is(n, P::Gt) { !is(n + 1, P::PathSep) } else { is(n, P::Slash) || is(n, P::Minus) || ident(n).is_some_and(|s| s != kw::as_) }
     }
+    // WHY: a browser takes capitals for small letters here, also in what SVG writes with capitals. So nothing after this ever sees one.
+    fn name_of_a_tag(&mut self) -> R<String> {
+        let name = self.name_in_a_tag()?;
+        Ok(if is_component(&name) { name } else { name.to_ascii_lowercase() })
+    }
     fn name_in_a_tag(&mut self) -> R<String> {
         let mut out = String::new();
         loop {
@@ -333,7 +347,7 @@ impl Parser<'_> {
     fn tag_and_fields(&mut self) -> R<(Tag, Vec<(Name, L<Expr>)>)> {
         let from = self.tok();
         self.expect(P::Lt)?;
-        let name = self.name_in_a_tag()?;
+        let name = self.name_of_a_tag()?;
         let mut t = Tag { name, fixed: String::new(), given: vec![], inside: vec![] };
         let is_component = is_component(&t.name);
         let mut fields: Vec<(Name, L<Expr>)> = vec![];
@@ -364,6 +378,8 @@ impl Parser<'_> {
             if is_component { fields.push((field, value)) } else {
                 if let Some(instead) = has_another_way(&name) {
                     error(first.span, format!("`{name}` can't be a value, because it could be a program or anything else: {instead}"));
+                } else if runs_what_it_is_given(&t.name, &name.to_ascii_lowercase()) {
+                    error(first.span, format!("`{name}` of a `<{}>` can't be a value, because it could be a program", t.name));
                 } else if name.contains(':') && !is_ours && !is_an_address(&name) {
                     error(first.span, "only `on:`, `class:` and `style:` mean something here");
                 }
@@ -378,6 +394,9 @@ impl Parser<'_> {
             if matches!(t.name.as_str(), "script" | "style") && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {
                 error(from.span, format!("what is in a `<{}>` is a program, so nothing that is worked out can be in there", t.name));
             }
+            if t.name == "textarea" && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {
+                error(from.span, "what changes in a `<textarea>` is its `value`");
+            }
         }
         Ok((t, fields))
     }
@@ -388,7 +407,7 @@ impl Parser<'_> {
                 self.bump();
                 self.bump();
                 let at = self.span();
-                let end = self.name_in_a_tag()?;
+                let end = self.name_of_a_tag()?;
                 if end != name {
                     error(at, format!("`<{name}>` ends here, and not `<{end}>`"));
                     return Err(Fail);

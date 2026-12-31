@@ -24,10 +24,20 @@ wrong() {
   what=$(cat $1.name)
   ${FRDE:-./target/frde} build --js $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
 }
+# A library is only looked at where a program uses it, so what goes between a server and a browser is looked at there.
+library() {
+  o=target/js/library-$1; cat > $o.frde <<END
+use library::*;
+#[server] async fn f(p: $1) -> Result<u32, String> { Ok(1) }
+fn main() { web::start(|| <b>"a"</b>); let _ = f; }
+END
+  ${FRDE:-./target/frde} library=tests/web/library.frde page=$o.frde --server -o $o.js > $o.err 2>&1; is=$?
+  case $1 in Fine) [ $is = 0 ];; *) grep -q 'Inner` is not `Crosses`' $o.err;; esac || { echo "a library with $1:"; head -${N:-6} $o.err; exit 1; }
+}
 # What pages run on, against working everything out from scratch.
 live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 target/js/live.said; exit 1; }; }
 names() { node tests/web/names.mjs; }
-case $1 in one|page|served|wrong|live|names) "$1" $2; exit;; esac
+case $1 in one|page|served|wrong|library|live|names) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
 mkdir -p target/js/served; rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
@@ -38,6 +48,7 @@ all() {
   for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
   for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
+  for t in Fine Even Deep; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'
 }
 all "$@" > target/js/all

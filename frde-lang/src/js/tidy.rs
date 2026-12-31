@@ -159,7 +159,8 @@ impl Ex {
     pub fn object(parts: Vec<(String, Ex)>) -> Ex {
         let is = Is::Parts(parts.iter().map(|(n, p)| (sym(n), p.clone())).collect());
         let form = parts.iter().map(|p| format!("{}: {{}}", p.0)).collect::<Vec<_>>().join(", ");
-        Ex { is, ..Ex::of(&format!("{{ {form} }}"), WHOLE, parts.into_iter().map(|p| (p.1, 1)).collect()) }
+        // WHY: a line that begins with it would be a block, and only what asks for a part of it can be a line.
+        Ex { is, ..Ex::of(&format!("{{ {form} }}"), MEMBER - 1, parts.into_iter().map(|p| (p.1, 1)).collect()) }
     }
     pub fn pointer(object: Ex, key: Ex, with: Option<Ex>) -> Ex {
         let parts: Vec<Ex> = [Some(object), Some(key), with].into_iter().flatten().collect();
@@ -942,8 +943,8 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std
     if let [Bit::Var(v, u)] = x.bits[..] {
         return f(v, u).map_or_else(|| x.clone(), |w| Ex { is_never_null: x.is_never_null, ..w.does(x.does) });
     }
-    if let (Is::CopyOfItsOnlyVar, [_, Bit::Var(v, u), _]) = (&x.is, &x.bits[..]) {
-        if let Some(w) = f(*v, *u).filter(|w| !matches!(w.is, Is::Other)) {
+    if let (Is::CopyOfItsOnlyVar, [_, Bit::Var(v, u), Bit::Text(end)]) = (&x.is, &x.bits[..]) {
+        if let Some(w) = f(*v, *u).filter(|w| end == ")" && !matches!(w.is, Is::Other)) {
             return Ex { is_never_null: w.is_never_null || x.is_never_null, ..w };
         }
     }

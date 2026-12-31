@@ -288,11 +288,21 @@ impl Program {
             }
         })
     }
+    // WHY: `derive(Crosses)` only promises it, and in a library nobody may have looked whether that's right.
+    fn has_to_cross(&mut self, t: Ty) {
+        let crate::defs::Def::Trait(crosses) = lang("crosses") else { unreachable!() };
+        if !crate::mono::has(crosses, t) {
+            let at = if let Kind::Adt(a, _) = *t { adt(a).name.span } else { Span(0) };
+            error(at, format!("`{t}` is not `Crosses`, but it's a part of what goes between a server and a browser"));
+        }
+    }
     // WHY: what comes from outside is held against this, so it says all that a type allows and nothing else.
     fn shape(&mut self, t: Ty) -> String {
         let lang_of = |t: Ty| if let Kind::Adt(a, _) = *t { adt(a).lang.map_or("", |l| l.str()) } else { "" };
         let mut t = t;
+        self.has_to_cross(t);
         while let (false, Some((_, _, part))) = (matches!(lang_of(t), "string" | "box"), only_part(t)) {
+            self.has_to_cross(part);
             t = part;
         }
         self.once(format!("shape {}", t.id()), &format!("shape_{}", word(&head_name(t))), |me, n| {
@@ -947,6 +957,17 @@ impl Writer<'_> {
             return x;
         }
         let (a, b) = (core(a), core(b));
+        let of_a_cell = |t: Ty| if let (Kind::Adt(_, [of]), [Around::Cell, ..]) = (&*t, &cells_and_lists(t)[..]) { Some(core(*of)) } else { None };
+        if of_a_cell(b) == Some(a) && thin(a) {
+            return Ex::call("as_cell", vec![x], Does::Nothing);
+        }
+        if of_a_cell(a) == Some(b) && thin(b) {
+            return Ex::pointer(x.behind(false), plain("\"v\""), None);
+        }
+        let around = |t: Ty| cells_and_lists(t).into_iter().skip_while(|a| *a == Around::List).collect::<Vec<_>>();
+        if around(a) != around(b) && !is_byte(a) && !is_byte(b) && !matches!(*a, Kind::Dyn(_)) {
+            return self.refuse(format!("in JavaScript a pointer to `{a}` can't be one to `{b}`, because a `Cell` is a thing of its own there"));
+        }
         if thin(a) && thin(b) {
             match (looks(a), looks(b)) {
                 (Looks::List(e, n), Looks::List(f, m)) if core(e) == core(f) && n == m => return x,

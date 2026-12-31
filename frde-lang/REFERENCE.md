@@ -112,6 +112,8 @@ looks like there is in `src/js/shape.rs`, how the steps become lines in `src/js/
   overflows, or when an index is too large.
 - Memory isn't made of bytes there. So looking at the bytes of what isn't a number is refused while compiling, and so are threads, files and
   functions of other languages, but for those in `run.js`. How deep a function can call itself is up to the browser, and that is less than on Linux.
+- Taking what is behind a pointer with `ptr::read` gives the thing itself there, and no second one with the same bytes. A `Cell` is a thing of its own, so
+  a pointer to many values can't become one to many cells, as `as_slice_of_cells` wants, and that is refused too. `Cell::from_mut` of one value works.
 - Nothing is given back by hand, because the browser does that. A `drop` that someone wrote still runs.
 
 A program can have tags in it, as `examples/web/card.frde` has. Then a page is made next to the script, and what is in the `.css` with the name of the
