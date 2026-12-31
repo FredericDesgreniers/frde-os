@@ -221,7 +221,7 @@ fn asks_the_server(f: L<Fn>, ret: L<Ty>, b: &Body) -> R<L<Fn>> {
     }
     w.text.push_str("])");
     let expr = keep(w.parser(ret.span, false).expr()?);
-    Ok(keep(Fn { ret: Some(promise_of(ret)?), body: Some(keep(Body { expr, blocks: &b.blocks[..0], names_in_calls_of_macros: &b.names_in_calls_of_macros[..0] })), ..*f }))
+    Ok(keep(Fn { ret: Some(promise_of(ret)?), body: Some(keep(Body { words: ParsedOrNot::Parsed(expr), blocks: &b.blocks[..0], names_in_calls_of_macros: &b.names_in_calls_of_macros[..0] })), ..*f }))
 }
 // WHY: the same name in two modules has to be two things, and where it's written is all that a parser knows of that.
 pub fn name_from_outside(f: &Fn) -> String {
@@ -241,7 +241,8 @@ pub fn async_fn(f: L<Fn>) -> R<L<Fn>> {
         return asks_the_server(f, ret, b);
     }
     let promise = promise_of(ret)?;
-    let body = keep(Body { expr: keep(promised(Some(ret), b.expr, b.expr.span, false)?), blocks: b.blocks, names_in_calls_of_macros: b.names_in_calls_of_macros });
+    let expr = b.expr()?;
+    let body = keep(Body { words: ParsedOrNot::Parsed(keep(promised(Some(ret), expr, expr.span, false)?)), blocks: b.blocks, names_in_calls_of_macros: b.names_in_calls_of_macros });
     Ok(keep(Fn { ret: Some(promise), body: Some(body), ..*f }))
 }
 
