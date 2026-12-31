@@ -250,9 +250,9 @@ impl<D: BlockDevice> Store<D> {
         ((bytes + bytes / 8) as u64).div_ceil(self.bytes_of_a_chunk()) as u32 + around + CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE
     }
 
-    pub fn log(&mut self, record: &[u8]) -> Result<Logged, StoreError> {
+    pub fn log(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
         let in_memory = self.active.bytes + self.frozen.as_ref().map_or(0, |m| m.bytes);
-        let needed = self.chunks_for(in_memory + record.len() * 2);
+        let needed = self.chunks_for(in_memory + bytes_in_files_at_most);
         self.leave_room_to_merge_all_after(needed)?;
         self.make_room(needed)?;
         for _ in 0..2 {

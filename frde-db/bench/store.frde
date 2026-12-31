@@ -25,7 +25,7 @@ fn main() {
     let t = Instant::now();
     let (mut tx, mut raw) = (0, 0u64);
     while tx < n {
-        let logged = s.log(&[7; 100 * 256]).unwrap();
+        let logged = s.log(&[7; 100 * 256], 100 * 256).unwrap();
         for _ in 0..256 {
             tx += 1;
             let key = format!("e{:08}", rng.below(n / 10));

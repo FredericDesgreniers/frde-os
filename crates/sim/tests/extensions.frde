@@ -912,7 +912,7 @@ const actions = {
 }
 
 fn most_that_may_be_kept(rt: &Runtime<SimDisk>) -> usize {
-    rt.kept().bytes_for_files() as usize / 8
+    rt.kept().bytes_for_files() as usize / 12
 }
 
 #[test]

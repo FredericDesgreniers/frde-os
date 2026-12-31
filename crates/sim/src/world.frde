@@ -207,6 +207,7 @@ impl World {
             self.now += self.rng.below(20_000);
             let clock_that_may_be_wrong = if self.rng.below(10) == 0 { self.now - 9_000_000 } else { self.now };
             tried.push(clock_that_may_be_wrong);
+            assert!(tried.len() < 20, "seed {}: it can't start any more", self.seed);
             if self.faults && self.rng.below(5) == 0 {
                 disk.crash_after_operations = Some(self.rng.below(6));
             }

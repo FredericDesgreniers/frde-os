@@ -2164,7 +2164,7 @@ fn going_back_stops_when_storage_is_full() {
 fn moved_maps_make_no_room_when_a_view_goes_back() {
     let done = |o: Outcome| matches!(o, Outcome::Done(_));
     let mut rt = runtime();
-    let budget = rt.kept().bytes_for_files() as usize / 8;
+    let budget = rt.kept().bytes_for_files() as usize / 12;
     let run = |rt: &mut Runtime<SimDisk>, what: fos_json::Value| rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
     let long = json!({"type": "text", "text": "x".repeat(2000)});
     let fits = (0..1000).take_while(|n| done(run(&mut rt, json!({"do": "view.save", "name": format!("v{n:03}"), "tree": long})))).count();

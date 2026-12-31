@@ -136,6 +136,35 @@ fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
 #[test] fn the_past_is_what_happened_c() { the_past_is_what_happened(2..3) }
 #[test] fn the_past_is_what_happened_d() { the_past_is_what_happened(3..4) }
 
+#[test]
+fn a_full_storage_goes_on_whatever_happens() {
+    for seed in 0..6 {
+        let mut rng = Rng::new(seed);
+        let mut now = 1_800_000_000_000;
+        let mut rt = open(Runtime::format(DiskThatNeverFails::new([640, 1024, 2048][seed as usize % 3]), 1).unwrap(), now);
+        let mut n = 0;
+        let is_there_room = |out: Outcome| matches!(out, Outcome::Done(_));
+        while is_there_room(rt.submit(now, Actor::User, Command::FileWrite { path: format!("f{n}"), content: "x".repeat(4000) + &n.to_string() }).unwrap()) {
+            n += 1;
+        }
+        assert!(n > 15, "{n}");
+        for i in 0..1500 {
+            now += rng.below(3000);
+            let path = format!("f{}", rng.below(n));
+            let size = *rng.pick(&[10, 3000, 4000]);
+            rt.submit(now, Actor::User, Command::FileWrite { path, content: format!("{i}{}", "y".repeat(size)) }).unwrap_or_else(|e| panic!("seed {seed}, change {i}: {e:?} {:?}", rt.kept().used()));
+            if rng.below(3) == 0 {
+                rt.pump(now).unwrap_or_else(|e| panic!("seed {seed}, change {i}: {e:?} {:?}", rt.kept().used()));
+            }
+            if seed >= 3 || rng.below(50) == 0 {
+                let before = rt.state().files.clone();
+                rt = fos_sim::open(rt.into_device(), now, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("seed {seed}, change {i}: {e:?}")).0;
+                assert!(rt.state().files == before, "seed {seed}, change {i}");
+            }
+        }
+    }
+}
+
 fn rot_both_copies_of_some(disk: &mut DiskThatNeverFails, rng: &mut Rng, many: u64) {
     const FIRST_BLOCK_OF_THE_FILES: u64 = 90;
     let half = disk.blocks() / 2;
@@ -162,7 +191,7 @@ fn both_copies_of_some_blocks_rot(seeds: std::ops::Range<u64>) {
             let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
             let mut disk = rt.into_device();
             let before = disk.bytes.clone();
-            let many = 1 + rng.below(3);
+            let many = 1 + rng.below(6);
             rot_both_copies_of_some(&mut disk, &mut rng, many);
             rt = match fos_sim::open(disk, now, fos_sim::EXTENSIONS) {
                 Ok((rt, _)) => rt,
