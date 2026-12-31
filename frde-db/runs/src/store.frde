@@ -67,12 +67,11 @@ impl Level {
     fn can_be_merged(&self) -> bool {
         self.live.as_ref().is_none_or(|l| !l.is_damaged)
     }
-    // WHY: a large file of what is over stays as it is. Nothing gets smaller or quicker by writing it again.
     pub fn runs_to_join(&self, most_bytes_of_one: u64) -> impl Iterator<Item = &Run> + '_ {
-        self.live.iter().chain(self.buried.iter().filter(move |b| !b.is_damaged && b.file.bytes() < most_bytes_of_one / 2))
+        self.live.iter().chain(self.buried.iter().filter(move |b| b.is_worth_joining(most_bytes_of_one)))
     }
     pub fn runs_to_join_mut(&mut self, most_bytes_of_one: u64) -> impl Iterator<Item = &mut Run> + '_ {
-        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| !b.is_damaged && b.file.bytes() < most_bytes_of_one / 2))
+        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| b.is_worth_joining(most_bytes_of_one)))
     }
 }
 

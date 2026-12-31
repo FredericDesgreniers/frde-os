@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 exclude = ["frde-lang"]
-members = ["frde-db/disk", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "xtask"]
+members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "xtask"]
 # The kernel is only built by frde-lang.
 default-members = ["crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "xtask"]
 
@@ -13,6 +13,8 @@ edition = "2021"
 fos-json = { path = "crates/json" }
 fos-json-derive = { path = "crates/json-derive" }
 db-disk = { path = "frde-db/disk" }
+db-sim = { path = "frde-db/sim" }
+db-finance = { path = "frde-db/finance" }
 db-wal = { path = "frde-db/wal" }
 db-runs = { path = "frde-db/runs" }
 db-facts = { path = "frde-db/facts" }

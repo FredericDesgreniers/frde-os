@@ -8,3 +8,6 @@ path = "../../target/rust/frde-db/wal/src/lib.rs"
 
 [dependencies]
 db-disk.workspace = true
+
+[dev-dependencies]
+db-sim.workspace = true

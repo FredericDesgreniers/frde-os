@@ -624,6 +624,34 @@ fn is_all_there_after_opening(s: Store<SimDisk>, all: &[Known], seed: u64) {
 #[test] fn erased_for_good_a() { erased_for_good(0..40, 1200, false) }
 #[test] fn erased_for_good_from_a_disk_with_large_chunks() { erased_for_good(240..250, 131_072, false) }
 #[test] fn erased_for_good_from_a_disk_with_large_chunks_whatever_goes_wrong() { erased_for_good(250..262, 131_072, true) }
+#[test]
+fn nothing_erased_is_left_behind_a_file() {
+    const SO_MANY_BLOCKS_THAT_A_CHUNK_HAS_SEVERAL: u64 = 262_144;
+    for writes_meanwhile in [false, true] {
+        let mut s = Store::format(SimDisk::new(SO_MANY_BLOCKS_THAT_A_CHUNK_HAS_SEVERAL, 1), 1, Settings { packs: Packs::Nothing, ..Default::default() }, no_marks).unwrap();
+        let mut tx = 0;
+        let mut write_a_file = |s: &mut Store<SimDisk>, value: Vec<u8>| {
+            tx += 1;
+            commit(s, tx, tx as i64, &[Known { key: format!("k{tx}").into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value }]).unwrap();
+            s.put_all_in_files().unwrap();
+        };
+        for _ in 0..12 {
+            write_a_file(&mut s, SECRET.repeat(6000));
+            while s.step().unwrap() {}
+        }
+        for _ in 0..if writes_meanwhile { 0 } else { 12 } {
+            write_a_file(&mut s, vec![1]);
+        }
+        let mut r = s.rewrite();
+        while s.rewrite_step(&mut r, &mut Forgets).unwrap() == Rewritten::More {
+            if writes_meanwhile {
+                write_a_file(&mut s, vec![2]);
+            }
+        }
+        assert!(!s.device().holds(SECRET), "writes meanwhile: {writes_meanwhile}");
+    }
+}
+
 #[test] fn erased_for_good_whatever_goes_wrong_a() { erased_for_good(40..140, 1200, true) }
 #[test] fn erased_for_good_whatever_goes_wrong_b() { erased_for_good(140..240, 1200, true) }
 

@@ -75,7 +75,7 @@ impl<D: BlockDevice> Store<D> {
         let h = hash(key);
         for level in self.levels.iter_mut().rev().filter(|l| l.first_tx <= at.known) {
             let mut best: Option<Found> = None;
-            for run in level.runs_mut().filter(|r| at.known < r.seen_before) {
+            for run in level.runs_mut().filter(|r| r.may_be_seen_at(at.known)) {
                 let index = run.index(&mut self.files)?;
                 if !index.may_have(h) {
                     continue;
@@ -191,7 +191,7 @@ impl<D: BlockDevice> Store<D> {
             }
         }
         for (n, level) in levels.iter_mut().rev().enumerate().filter(|(_, l)| l.first_tx <= at.known) {
-            for run in level.runs_mut().filter(|r| at.known < r.seen_before) {
+            for run in level.runs_mut().filter(|r| r.may_be_seen_at(at.known)) {
                 let index = run.index(files)?;
                 if let Some(c) = Cursor::at_or_after(cache, files, index, start)? {
                     sources.push((Source::Run(c), n as u32 + 2));

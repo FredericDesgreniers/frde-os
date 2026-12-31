@@ -76,7 +76,7 @@ test = "crates/sim/tests/log_chaos.frde a_map_never_hides_what_was_saved"
 [[rule]]
 rule = "A log without a map isn't taken for an empty disk"
 file = "crates/log/src/sparse.frde"
-code = "[crate::LAYOUT_MAGIC, crate::old::MAGIC].iter().any(|m| copies[0].starts_with(*m))"
+code = "[crate::LAYOUT_MAGIC, crate::old::MAGIC, STARTS_A_DATABASE].iter().any(|m| copies[0].starts_with(*m))"
 without = "false"
 test = "crates/sim/tests/log_chaos.frde a_log_without_a_map_is_not_taken_for_one"
 
@@ -126,24 +126,24 @@ test = "crates/sim/tests/log_chaos.frde rewriting_history_survives_anything"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy can be neither read nor written"
-file = "crates/harness/src/archive.frde"
-code = "self.erases.take().filter(|e| e.a_broken_block_may_have_some)"
-without = "self.erases.take().filter(|_| false)"
-test = "crates/sim/tests/history.frde erased_for_good_broken_a"
+file = "crates/harness/src/kept.frde"
+code = 'done == Ok(Forgotten::Everywhere)'
+without = '{ let _ = done; true }'
+test = "crates/sim/tests/history.frde what_could_not_be_erased_is_tried_again"
 
 [[rule]]
 rule = "Nothing counts as erased while one mirror may still have an old state"
-file = "crates/harness/src/archive.frde"
-code = "log.one_sided()"
-without = "false"
-test = "crates/sim/tests/history.frde erased_for_good_live_few"
+file = "frde-db/runs/src/rewrite.frde"
+code = 'r.may_still_be_somewhere |= !right'
+without = '{ let _ = right; }'
+test = "crates/sim/tests/history.frde erased_for_good_a"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
-file = "crates/harness/src/archive.frde"
-code = "log.history().missed() != self.missed_before"
-without = "false"
-test = "crates/sim/tests/history.frde erased_for_good_broken_a"
+file = "frde-db/runs/src/rewrite.frde"
+code = "r.may_still_be_somewhere |= !right;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde a_copy_that_missed_a_write_may_still_have_what_was_erased"
 
 [[rule]]
 rule = "A block of the live area is mended, or it still counts as wrong"
@@ -182,59 +182,37 @@ test = "crates/sim/tests/history.frde erasing_clears_what_nobody_can_find"
 
 [[rule]]
 rule = "A state that can't be read is emptied when something is erased, because that may be in it"
-file = "crates/harness/src/archive.frde"
-code = "return self.all_of_these(log, &parts)"
-without = "return Ok(Step::More)"
+file = "frde-db/runs/src/rewrite.frde"
+code = 'out.is_none() && !index.is_only_known_to_be_lost(at)'
+without = '{ let _ = &index; false }'
 test = "crates/sim/tests/history.frde erasing_empties_what_nobody_can_read"
 
 [[rule]]
 rule = "A hole in history is never bridged when looking back"
 file = "crates/harness/src/past.frde"
-code = "e.first == next"
-without = "true"
-test = "crates/sim/tests/history.frde a_hole_is_never_bridged"
-
-[[rule]]
-rule = "A hole in history is never bridged when it's thinned"
-file = "crates/harness/src/archive.frde"
-code = "s.events + 1 != e.first"
-without = "false"
-test = "crates/sim/tests/history.frde a_hole_is_never_bridged"
+code = 'self.last() + ev.count() == t.number'
+without = '{ let _ = &ev; true }'
+test = "crates/sim/tests/history.frde damaged_history_c"
 
 [[rule]]
 rule = "Where the past is damaged, the closest moment before it is shown"
 file = "crates/harness/src/past.frde"
-code = "if new.is_none() { chapter_before(log, &e) } else { None }"
-without = "None"
+code = 'read == Err(DbError::Damaged)'
+without = 'false'
 test = "crates/sim/tests/history.frde damaged_history_c"
 
 [[rule]]
 rule = "Damage to one copy of history is found while the other is good"
-file = "crates/harness/src/archive.frde"
-code = "now >= last + LOOK_FOR_DAMAGE_EVERY_MS"
-without = "false"
+file = "crates/harness/src/kept.frde"
+code = 'now >= self.looked_for_damage_at + LOOK_FOR_DAMAGE_EVERY_MS'
+without = 'false'
 test = "crates/sim/tests/history.frde slow_rot_is_repaired_in_time"
-
-[[rule]]
-rule = "A tick that gave commands is never joined with others"
-file = "crates/harness/src/archive.frde"
-code = '''
-match &ev {
-                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave_by_itself: 0, .. }, .. } => Some(name),
-                _ => None,
-            }'''
-without = '''
-match &ev {
-                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, .. }, .. } => Some(name),
-                _ => None,
-            }'''
-test = "crates/sim/tests/history.frde the_past_is_what_happened_b"
 
 [[rule]]
 rule = "What an agent did earlier in its reply is part of the past"
 file = "crates/harness/src/runtime.frde"
-code = "(self.log.next_seq()..).zip(&self.not_durable_yet)"
-without = "(self.log.next_seq()..).zip(&self.not_durable_yet[..0])"
+code = '*n <= to'
+without = '{ let _ = (n, to); false }'
 test = "crates/sim/tests/screen.frde an_agent_goes_back_within_its_own_reply"
 
 [[rule]]
@@ -290,13 +268,6 @@ without = "!c.was_undone"
 test = "crates/sim/tests/screen.frde a_request_that_goes_on_does_not_give_an_app_back"
 
 [[rule]]
-rule = "Every event of the past has its own number, also after a record was emptied"
-file = "crates/harness/src/past.frde"
-code = "events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first"
-without = "false"
-test = "crates/sim/tests/history.frde an_emptied_record_shifts_no_numbers"
-
-[[rule]]
 rule = "Undo brings back exactly what was there, or nothing"
 file = "crates/harness/src/runtime.frde"
 code = "self.loaded.as_ref().is_some_and(|l| l.is_whole_up_to(saved)).then_some(state)"
@@ -321,14 +292,14 @@ test = "crates/sim/tests/log_chaos.frde dropped_history_stays_until_that_is_save
 
 [[rule]]
 rule = "An erased file leaves the live log before history is cleared"
-file = "crates/harness/src/archive.frde"
-code = "erasing.0.iter().any(|(_, n)| *n >= log.live_from())"
-without = "false"
+file = "crates/harness/src/kept.frde"
+code = 'state.erasing.values().any(|last| *last > self.saved.after)'
+without = 'false'
 test = "crates/sim/tests/history.frde erasing_takes_what_an_agent_read"
 
 [[rule]]
 rule = "An erased file leaves what an agent read of it"
-file = "crates/harness/src/archive.frde"
+file = "crates/harness/src/kept.frde"
 code = "found |= t.forget(path);"
 without = ""
 test = "crates/sim/tests/history.frde erasing_takes_what_an_agent_read"
@@ -566,7 +537,7 @@ test = "crates/sim/tests/tools.frde an_answer_that_was_changed_is_someones_own_a
 
 [[rule]]
 rule = "They go from history too"
-file = "crates/harness/src/archive.frde"
+file = "crates/harness/src/kept.frde"
 code = "(self.has(path, n) || self.may_be_quoted(of, n)) && !content.is_empty()"
 without = "{ _ = of; self.has(path, n) && !content.is_empty() }"
 test = "crates/sim/tests/tools.frde long_answers_leave_with_the_file"
@@ -621,13 +592,6 @@ without = '_ = (&t, &shown);'
 test = "crates/sim/tests/tools.frde code_may_have_words_of_files_that_were_shown"
 
 [[rule]]
-rule = "What is left of a stored state is cut so that it fits, or the past of all others is lost"
-file = "crates/harness/src/archive.frde"
-code = 'part.fits(&p)'
-without = '{ let _ = &p; false }'
-test = "crates/sim/tests/history.frde erasing_leaves_the_past_of_others"
-
-[[rule]]
 rule = "Apps don't hear what the model's service said"
 file = "crates/harness/src/state.frde"
 code = 'self.signal(json!({"type": "failed", "text": "A request to the agent failed."}));'
@@ -675,7 +639,7 @@ test = "crates/sim/tests/tools.frde errors_of_the_service_leave_with_the_file"
 
 [[rule]]
 rule = "What the model's service said before an erase is cleaned in the log"
-file = "crates/harness/src/archive.frde"
+file = "crates/harness/src/kept.frde"
 code = 'gone(reason)'
 without = '{ let _ = reason; false }'
 test = "crates/sim/tests/tools.frde errors_of_the_service_leave_with_the_file"
@@ -703,7 +667,7 @@ test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back
 
 [[rule]]
 rule = "An erased file leaves the answers in the log that may repeat it"
-file = "crates/harness/src/archive.frde"
+file = "crates/harness/src/kept.frde"
 code = 'forget_answer(result)'
 without = '{ let _ = result; false }'
 test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back"
@@ -717,7 +681,7 @@ test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 
 [[rule]]
 rule = "An erased file leaves every result in the log that quotes it"
-file = "crates/harness/src/archive.frde"
+file = "crates/harness/src/kept.frde"
 code = "old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found)"
 without = "{ let _ = (old, did, of); false }"
 test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
@@ -2363,3 +2327,319 @@ file = "crates/web/src/lib.frde"
 code = "matches!(why, OpenError::Blank)"
 without = "true"
 test = "crates/sim/tests/browser.frde a_disk_that_we_do_not_understand_is_never_written_to"
+
+# The database
+
+[[rule]]
+rule = "A fact is only buried by one that lasts at least as long"
+file = "frde-db/runs/src/run.frde"
+code = "*t >= to"
+without = "*t >= to || true"
+test = "frde-db/runs/tests/model.frde answers_are_right_a"
+
+[[rule]]
+rule = "A question about the past looks at what is buried"
+file = "frde-db/runs/src/run.frde"
+code = "known < self.seen_before"
+without = "self.seen_before == u64::MAX && known < u64::MAX"
+test = "frde-db/runs/tests/model.frde answers_are_right_a"
+
+[[rule]]
+rule = "The newest fact that fits is the answer, also if a later block has it"
+file = "frde-db/runs/src/run.frde"
+code = "self.some_key_does_not_go_from_new_to_old |= f.tx > self.last_tx;"
+without = ""
+test = "frde-db/runs/tests/model.frde answers_are_right_a"
+
+[[rule]]
+rule = "A key that goes on in the next block is found there"
+file = "frde-db/runs/src/run.frde"
+code = "self.goes_on_from_the_block_before = !is_a_new_key;"
+without = "self.goes_on_from_the_block_before = false;"
+test = "frde-db/runs/tests/model.frde answers_are_right_a"
+
+[[rule]]
+rule = "A buried fact is only seen until it was covered"
+file = "frde-db/runs/src/run.frde"
+code = "block.to(i) > at.valid && block.end(i) > at.known"
+without = "block.to(i) > at.valid && block.end(i) > at.known + 1"
+test = "frde-db/runs/tests/model.frde answers_are_right_a"
+
+[[rule]]
+rule = "What is known in memory goes by both times"
+file = "frde-db/runs/src/mem.frde"
+code = "f.to != FOREVER || v.facts.last().is_some_and(|l| l.from > f.from)"
+without = "f.to != FOREVER"
+test = "frde-db/runs/tests/model.frde answers_are_right_a"
+
+[[rule]]
+rule = "A transaction is on the disk before it counts as saved"
+file = "frde-db/wal/src/lib.frde"
+code = '''
+disk.flush().map_err(failed)?;
+        self.next = Place { offset: (offset + blocks) % self.blocks, index: h.index + 1, chain: h.sum };'''
+without = "self.next = Place { offset: (offset + blocks) % self.blocks, index: h.index + 1, chain: h.sum };"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_at_every_operation_a"
+
+[[rule]]
+rule = "Files are on the disk before the root names them"
+file = "frde-db/runs/src/store.frde"
+code = '''
+self.files.disk.flush()?;
+        self.files.disk.write(self.layout.slot(generation), &bytes)?;'''
+without = "self.files.disk.write(self.layout.slot(generation), &bytes)?;"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_at_every_operation_a"
+
+[[rule]]
+rule = "What is too large for the ring is saved once the root is on the disk"
+file = "frde-db/runs/src/store.frde"
+code = '''
+self.files.disk.flush()?;
+        self.generation = generation;'''
+without = "self.generation = generation;"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_while_the_ring_starts_over"
+
+[[rule]]
+rule = "What the root before the newest names stays until there is another"
+file = "frde-db/runs/src/space.frde"
+code = "core::mem::replace(&mut self.let_go_by_the_newest_root, next)"
+without = "next"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_when_the_newest_root_is_lost_too"
+
+[[rule]]
+rule = "All that the database writes goes to both copies"
+file = "frde-db/disk/src/lib.frde"
+code = "(0..COPIES).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64"
+without = "(0..1).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64"
+test = "frde-db/runs/tests/chaos.frde what_rots_in_one_copy_is_repaired"
+
+[[rule]]
+rule = "A block of the database with a wrong checksum isn't used"
+file = "frde-db/disk/src/lib.frde"
+code = "read && buf.chunks(BLOCK).zip(sums).all(|(b, sum)| crc32c(0, b) == *sum)"
+without = "read"
+test = "frde-db/runs/tests/chaos.frde what_rots_in_one_copy_is_repaired"
+
+[[rule]]
+rule = "What was erased is cleared where nothing is now"
+file = "frde-db/runs/src/rewrite.frde"
+code = "!self.files.disk.clear(self.files.space.first_block + c as u64 * size, size)"
+without = "c == u32::MAX"
+test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
+
+[[rule]]
+rule = "What was erased is cleared behind the end of a file too"
+file = "frde-db/runs/src/rewrite.frde"
+code = "!self.files.clear_what_is_behind(file)"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
+
+[[rule]]
+rule = "What is written while something is erased leaves nothing behind its end"
+file = "frde-db/runs/src/files.frde"
+code = "files.nothing_stays_behind_a_file"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
+
+[[rule]]
+rule = "What was erased is cleared in the ring too"
+file = "frde-db/wal/src/lib.frde"
+code = "disk.clear(self.first_block + from, *at - from)"
+without = "disk.blocks() > 0"
+test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
+
+[[rule]]
+rule = "What no record in the ring has is in both roots"
+file = "frde-db/runs/src/store.frde"
+code = "return self.save_root();"
+without = "return Ok(());"
+test = "frde-db/runs/tests/chaos.frde a_lost_root_loses_nothing"
+
+[[rule]]
+rule = "After it was opened again, the root before the newest still has all its files"
+file = "frde-db/runs/src/store.frde"
+code = "before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));"
+without = ""
+test = "frde-db/runs/tests/chaos.frde a_power_cut_when_the_newest_root_is_lost_too"
+
+[[rule]]
+rule = "A right copy in the database repairs the other"
+file = "frde-db/disk/src/lib.frde"
+code = "self.write_copy(damaged, block, &buf)"
+without = "{ _ = damaged; Err::<(), _>(IoError) }"
+test = "frde-db/disk/tests/mirrors.frde what_is_read_is_right_or_said_to_be_unreadable"
+
+[[rule]]
+rule = "A transaction that is lost is told from one that was never finished"
+file = "frde-db/wal/src/lib.frde"
+code = "h.index > self.next.index"
+without = "h.index > self.next.index + 1000"
+test = "frde-db/wal/tests/ring.frde damage_is_repaired_or_said_and_only_the_last_record_can_look_unfinished"
+
+[[rule]]
+rule = "An index forgets a value that was replaced"
+file = "frde-db/facts/src/db.frde"
+code = "old != w.value && is_in_an_index(&old)"
+without = "false"
+test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+
+[[rule]]
+rule = "Asking twice does it once"
+file = "frde-db/facts/src/db.frde"
+code = "self.done_before(t, &group)?"
+without = "self.done_before(t, &group)?.filter(|n| *n > after)"
+test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+
+[[rule]]
+rule = "A transaction fails if what it saw has changed"
+file = "frde-db/facts/src/db.frde"
+code = "self.store.newest_tx_of(&prefix)?.is_some_and(|n| n > e.since)"
+without = "self.store.newest_tx_of(&prefix)?.is_some_and(|n| n > e.since + 1)"
+test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+
+[[rule]]
+rule = "One of a group sees what those before it wrote"
+file = "frde-db/facts/src/db.frde"
+code = "all.len() > 1 && all.iter().any(|t| !t.expects.is_empty())"
+without = "false"
+test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+
+[[rule]]
+rule = "Who waits hears of what comes with time"
+file = "frde-db/facts/src/db.frde"
+code = "*x > t.time && *x != FOREVER"
+without = "*x > t.time + 1 && *x != FOREVER"
+test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+
+[[rule]]
+rule = "Who waits hears of every write"
+file = "frde-db/facts/src/watch.frde"
+code = "a.is_none_or(|a| a == attribute)"
+without = "a.is_none_or(|a| a == attribute && a != 1)"
+test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+
+[[rule]]
+rule = "A copy doesn't skip a record"
+file = "frde-db/facts/src/db.frde"
+code = "r.after > self.last_number()"
+without = "r.after > self.last_number() + 9"
+test = "frde-db/facts/tests/rules.frde a_copy_never_answers_for_longer_than_it_may_or_with_less_than_it_should_know"
+
+[[rule]]
+rule = "A copy that was cut off stops to answer"
+file = "frde-db/facts/src/copy.frde"
+code = "time < self.answers_until"
+without = "time < self.answers_until + 1000"
+test = "frde-db/facts/tests/rules.frde a_copy_never_answers_for_longer_than_it_may_or_with_less_than_it_should_know"
+
+[[rule]]
+rule = "What is to be forgotten is hidden at once"
+file = "frde-db/facts/src/read.frde"
+code = "!self.is_being_forgotten(space, tenant, entity, attribute, number)"
+without = "true"
+test = "frde-db/facts/tests/rules.frde what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later"
+
+[[rule]]
+rule = "An index has nothing of what was forgotten"
+file = "frde-db/facts/src/forget.frde"
+code = "self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx)"
+without = "false"
+test = "frde-db/facts/tests/rules.frde what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later"
+
+[[rule]]
+rule = "What has to be kept is kept"
+file = "frde-db/facts/src/db.frde"
+code = "self.kept_until(&place, time)?"
+without = "self.kept_until(&place, time)?.filter(|_| false)"
+test = "frde-db/facts/tests/rules.frde what_has_to_be_kept_cannot_be_forgotten"
+
+[[rule]]
+rule = "Money is rounded to the nearest, and halves to even"
+file = "frde-db/facts/src/decimal.frde"
+code = "quotient % 2 == 1"
+without = "true"
+test = "frde-db/facts/tests/rules.frde decimals_are_exact"
+
+[[rule]]
+rule = "A label is asked for before a row is shown"
+file = "frde-db/access/src/session.frde"
+code = "label.as_ref().and_then(|(_, l)| l.as_ref()).is_some_and(|l| labels.contains(&&l[..]))"
+without = "label.is_some() || labels.is_empty()"
+test = "frde-db/access/tests/enemy.frde a_user_sees_exactly_what_the_rules_say"
+
+[[rule]]
+rule = "The past needs a right of its own"
+file = "frde-db/access/src/session.frde"
+code = "if at == self.now { Rights::SEE } else { Rights::SEE.and(Rights::SEE_THE_PAST) }"
+without = "Rights::SEE"
+test = "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer"
+
+[[rule]]
+rule = "Nobody is woken by what they may not see"
+file = "frde-db/access/src/guard.frde"
+code = "self.session(tenant, &user, time)?.can_see(Rights::SEE, &t.entity, t.attribute)?"
+without = "true"
+test = "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer"
+
+[[rule]]
+rule = "Who lost a right starts over"
+file = "frde-db/access/src/session.frde"
+code = "since.known < access.changed_at || since.valid < access.holds.0"
+without = "false"
+test = "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told"
+
+[[rule]]
+rule = "Rights end when their time does"
+file = "frde-db/access/src/guard.frde"
+code = "a.holds.0 <= time && time < a.holds.1"
+without = "a.holds.0 <= time"
+test = "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told"
+
+[[rule]]
+rule = "Only who may rule changes the rules"
+file = "frde-db/access/src/session.frde"
+code = "is_a_rule && self.access"
+without = "is_a_rule || self.access"
+test = "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told"
+
+[[rule]]
+rule = "What somebody expects tells them nothing they may not see"
+file = "frde-db/access/src/session.frde"
+code = "(p.space, p.tenant) != (Space::Data, self.tenant) || !sees"
+without = "(p.space, p.tenant) != (Space::Data, self.tenant)"
+test = "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer"
+
+[[rule]]
+rule = "What someone still needs is never forgotten"
+file = "frde-db/runs/src/store.frde"
+code = "self.in_files.0.min(self.needed_after)"
+without = "self.in_files.0"
+test = "frde-db/runs/tests/chaos.frde a_full_disk_never_forgets_what_someone_still_needs"
+
+[[rule]]
+rule = "Room for what is seen to be written once more is kept free"
+file = "frde-db/runs/src/store.frde"
+code = "self.files.space.free() < self.chunks_to_keep_free()"
+without = "self.files.space.free() < self.files.space.chunks() / 6"
+test = "frde-db/runs/tests/chaos.frde a_full_disk_works_forever_and_always_keeps_about_as_much_of_the_past"
+
+[[rule]]
+rule = "What is over stays in a file of its own until all of it may go"
+file = "frde-db/runs/src/run.frde"
+code = "self.file.bytes() < most_bytes_of_one / 2"
+without = "self.file.bytes() < most_bytes_of_one * 100"
+test = "frde-db/runs/tests/chaos.frde a_full_disk_works_forever_and_always_keeps_about_as_much_of_the_past"
+
+[[rule]]
+rule = "What nobody may ask about goes, and nothing after it"
+file = "frde-db/runs/src/store.frde"
+code = "b.seen_before <= self.horizon"
+without = "b.seen_before <= self.horizon + 100"
+test = "frde-db/runs/tests/chaos.frde a_full_disk_forgets_the_oldest_and_nothing_else"
+
+[[rule]]
+rule = "Small files become one when nothing else gives room"
+file = "frde-db/runs/src/store.frde"
+code = "!self.merge_as_many_levels_as_fit()?"
+without = "!false"
+test = "frde-db/runs/tests/chaos.frde a_full_disk_that_is_restarted_all_the_time_and_never_gets_to_a_step_takes_new_writes"

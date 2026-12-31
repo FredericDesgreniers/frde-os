@@ -10,3 +10,6 @@ path = "../../target/rust/frde-db/runs/src/lib.rs"
 db-disk.workspace = true
 db-wal.workspace = true
 miniz_oxide.workspace = true
+
+[dev-dependencies]
+db-sim.workspace = true

@@ -9,3 +9,6 @@ path = "../../target/rust/frde-db/facts/src/lib.rs"
 [dependencies]
 db-disk.workspace = true
 db-runs.workspace = true
+
+[dev-dependencies]
+db-sim.workspace = true

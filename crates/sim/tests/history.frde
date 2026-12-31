@@ -178,7 +178,7 @@ fn rot_both_copies_of_some(disk: &mut DiskThatNeverFails, rng: &mut Rng, many: u
 }
 
 fn both_copies_of_some_blocks_rot(seeds: std::ops::Range<u64>) {
-    let (mut lost, mut kept, mut refused) = (0, 0, 0);
+    let (mut lost, mut kept, mut closest, mut refused) = (0, 0, 0, 0);
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
         let mut now = 1_800_000_000_000;
@@ -209,6 +209,7 @@ fn both_copies_of_some_blocks_rot(seeds: std::ops::Range<u64>) {
                 let at = past.as_ref().map(|s| s.events);
                 assert!(at <= right, "seed {seed}: asked for {n}, got {at:?}, which isn't the closest before it, was {right:?}");
                 if at == right { kept += 1 } else { lost += 1 }
+                closest += (at.is_some() && at < right) as u32;
                 if let Some((past, was)) = past.as_ref().and_then(|p| Some((p, seen.get(&p.events)?))) {
                     assert!(text(past) == *was, "seed {seed}: event {at:?} isn't as it was");
                 }
@@ -229,7 +230,7 @@ fn both_copies_of_some_blocks_rot(seeds: std::ops::Range<u64>) {
         }
     }
     println!("{lost} lost, {kept} right, {refused} refused");
-    assert!(lost > least(2) && kept > least(100), "{lost} lost, {kept} right, {refused} refused");
+    assert!(lost > least(2) && closest > least(1) && kept > least(100), "{lost} lost, {closest} shown as a moment before, {kept} right, {refused} refused");
 }
 #[test] fn damaged_history_a() { both_copies_of_some_blocks_rot(100..102) }
 

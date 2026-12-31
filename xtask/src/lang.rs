@@ -16,7 +16,7 @@ use std::{
 fn counts_only_if_something_names_it(file: &str) -> bool {
     match file.split('/').collect::<Vec<_>>()[..] {
         ["xtask" | "docs", ..] => true,
-        ["crates", _, "tests", name] => name.ends_with(".frde"),
+        ["crates" | "frde-db", _, "tests", name] => name.ends_with(".frde"),
         [name] => name.ends_with(".md"),
         _ => false,
     }
@@ -259,7 +259,7 @@ fn files_with_tests(root: &Path) -> Vec<String> {
     let list = |folder: PathBuf| -> Vec<PathBuf> { fs::read_dir(folder).map(|all| all.map(|e| e.unwrap().path()).collect()).unwrap_or_default() };
     let ours = |f: &PathBuf| f.extension().is_some_and(|e| e == "frde");
     let mut all = vec![];
-    for layer in list(root.join("crates")) {
+    for layer in ["crates", "frde-db"].into_iter().flat_map(|all| list(root.join(all))) {
         let inside = list(layer.join("src")).iter().any(|f| ours(f) && fs::read_to_string(f).unwrap().contains("#[test]"));
         let one_program_for_all_in_src = layer.join("src/lib.frde");
         all.extend(inside.then_some(one_program_for_all_in_src));
@@ -285,6 +285,14 @@ const TOGETHER_WITH_THE_SLOWEST_FIRST: [(&str, &[&str]); 2] = [
 pub const SAME: &str = "crates/sim/tests/together";
 pub const NEW_KEYS: &str = "crates/sim/tests/encrypting";
 
+fn layer_as_l_sh_names_it(folder: &str) -> String {
+    match folder.strip_prefix("frde-db/") {
+        Some("access") => "frde_db".into(),
+        Some(part) => format!("db_{part}"),
+        None => folder.trim_start_matches("crates/").into(),
+    }
+}
+
 type NameOrItsOnlyFile = String;
 type FilesInItAsModules = Vec<String>;
 
@@ -309,7 +317,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
     let all = each(&programs_to_make_of(files), FEW_AS_THE_COMPILER_USES_SEVERAL_CORES, None, |(file, its)| {
         let (folder, name) = file.split_once("/src/").or(file.split_once("/tests/")).unwrap();
         let test = if file.contains("/src/") { "1" } else { name.trim_end_matches(".frde") };
-        let layer = folder.trim_start_matches("crates/");
+        let layer = &layer_as_l_sh_names_it(folder);
         let source = sources.join(format!("{test}.frde"));
         let modules: String = its.iter().map(|f| format!("#[path = \"../../{f}\"]\nmod {};\n", module(f))).collect();
         if !its.is_empty() {

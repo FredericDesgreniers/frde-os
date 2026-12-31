@@ -173,6 +173,13 @@ pub struct Run {
 }
 
 impl Run {
+    // WHY: a large file of what is over stays as it is. Nothing gets smaller or quicker by writing it again.
+    pub fn is_worth_joining(&self, most_bytes_of_one: u64) -> bool {
+        !self.is_damaged && self.file.bytes() < most_bytes_of_one / 2
+    }
+    pub fn may_be_seen_at(&self, known: u64) -> bool {
+        known < self.seen_before
+    }
     pub fn new(file: Rc<File>, seen_before: u64) -> Run {
         Run { file, seen_before, is_damaged: false, has_to_be_rewritten: false, index: None }
     }

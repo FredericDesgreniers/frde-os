@@ -1,0 +1,10 @@
+[package]
+name = "db-sim"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "../../target/rust/frde-db/sim/src/lib.rs"
+
+[dependencies]
+db-disk.workspace = true

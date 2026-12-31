@@ -15,11 +15,14 @@ lib() {
 }
 # The database is a thing of its own, next to the system.
 folder() { case $1 in frde_db) echo ../frde-db/access;; db_*) echo ../frde-db/${1#db_};; *) echo $C/$1;; esac; }
+name() { case $1 in *db*) echo $1;; *) echo fos_$1;; esac; }
 # What a layer names in this part of its Cargo.toml.
 uses() { sed -n "/^\[$2\]/,/^\[/s/^\([a-z][a-z0-9_-]*\)[. ].*/\1/p" $(folder $1)/Cargo.toml | tr - _ | paste -sd,; }
 a="fos_json_derive=std/json_derive.frde"
-for l in json db_disk db_wal db_runs:adler2,miniz_oxide db_facts frde_db log map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
+for l in json db_disk db_sim db_wal db_runs:adler2,miniz_oxide db_facts frde_db db_finance log map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
   d=${l#*:}; n=${l%%:*}
+  # Only the tests of the database have a use for its own simulator, and for the firm that pushes it.
+  case $n$want in db_simdb_*|db_simfrde_db|db_financedb_finance) ;; db_sim*|db_finance*) continue;; esac
   # What starts the system has no use for the simulator.
   case $want$n in kernelt3|kernelfar|kernelsim|kernelweb|webt3|webfar|websim) continue;; esac
   # What runs the apps has the back half of the compiler, and only sees what the system shows of an app.
@@ -42,13 +45,12 @@ for l in json db_disk db_wal db_runs:adler2,miniz_oxide db_facts frde_db log map
   # A machine under test can have its disk broken.
   case $n$want in harnesssim) features=simulator;; esac
   [ $n = $want ] && [ "$TEST" = 1 ] && features=${features:+$features,}test
-  case $n in *db*) c=$n;; *) c=fos_$n;; esac
-  a="$a $c=$(folder $n)/src/$f.frde:$features:$(uses $n dependencies)"
-  # The tests of the simulator are about the web page too.
-  [ $n = $want ] && [ $want != sim ] || [ $want$n = simweb ] && break
+  a="$a $(name $n)=$(folder $n)/src/$f.frde:$features:$(uses $n dependencies)"
+  # The tests of the simulator are about the web page too, and those of the lowest layer of the database need what comes after it.
+  case $want$n in simsim|db_diskdb_disk) ;; simweb|db_diskdb_sim) break;; *) [ $n = $want ] && break;; esac
 done
 case $TEST in /*) t=$(basename $TEST .frde)=$TEST;; *) t=$TEST=$(folder $want)/tests/$TEST.frde;; esac
-[ -n "$TEST" ] && [ "$TEST" != 1 ] && a="$a $t:test:fos_$want,$(uses $want dependencies),$(uses $want dev-dependencies)"
+[ -n "$TEST" ] && [ "$TEST" != 1 ] && a="$a $t:test:$(name $want),$(uses $want dependencies),$(uses $want dev-dependencies)"
 [ -n "$V" ] && { echo $a; exit; }
 [ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.frde} CARGO_PKG_VERSION=0.1.0
 export CARGO_MANIFEST_DIR=$(realpath $(folder $want))

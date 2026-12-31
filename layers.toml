@@ -24,9 +24,51 @@ attacks = [
     "crates/json/tests/hostile.frde nothing_takes_forever",
 ]
 
+# The database, a thing of its own in `frde-db`. Nothing in it knows of the system, and others will use it too.
+[db-disk]
+pure = true
+uses = ["db-sim"]
+attacks = ["frde-db/disk/tests/mirrors.frde what_is_read_is_right_or_said_to_be_unreadable"]
+
+[db-wal]
+pure = true
+uses = ["db-disk", "db-sim"]
+attacks = ["frde-db/wal/tests/ring.frde garbage_is_never_a_record_and_never_crashes_us"]
+
+[db-runs]
+pure = true
+uses = ["db-disk", "db-sim", "db-wal", "miniz_oxide"]
+attacks = [
+    "frde-db/runs/tests/chaos.frde garbage_never_crashes_us",
+    "frde-db/runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
+]
+
+[db-facts]
+pure = true
+uses = ["db-disk", "db-runs", "db-sim"]
+attacks = ["frde-db/facts/tests/rules.frde a_record_from_outside_never_crashes_a_copy"]
+
+# Roles, users and what each may see. Whoever uses the database uses this one.
+[frde-db]
+pure = true
+uses = ["db-disk", "db-facts", "db-sim"]
+attacks = [
+    "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told",
+    "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer",
+]
+
+# Only for tests: a disk that breaks, and a made-up trading firm that pushes the database.
+[db-sim]
+uses = ["db-disk"]
+
+[db-finance]
+uses = ["db-sim", "frde-db"]
+attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
+
+# What the disks of older versions look like. The system only reads them, once, to write all of it into the database.
 [fos-log]
 pure = true
-uses = ["miniz_oxide"]
+uses = ["db-disk", "miniz_oxide"]
 attacks = [
     "crates/sim/tests/history.frde a_damaged_old_disk_is_never_trusted",
     "crates/sim/tests/log_chaos.frde fuzz_open_garbage",
@@ -92,7 +134,7 @@ attacks = ["crates/layout/tests/language.frde hostile_layouts"]
 
 [fos-harness]
 pure = true
-uses = ["fos-app", "fos-json", "fos-layout", "fos-log", "fos-ui"]
+uses = ["fos-app", "fos-json", "fos-layout", "fos-log", "fos-ui", "frde-db"]
 attacks = [
     "crates/sim/tests/screen.frde fuzz_replies",
     "crates/sim/tests/effects.frde hostile_versions",
@@ -126,7 +168,7 @@ attacks = [
 # What a machine and the screens elsewhere that show it tell each other.
 [fos-link]
 pure = true
-uses = ["fos-harness", "fos-json", "fos-log"]
+uses = ["fos-harness", "fos-json", "frde-db"]
 attacks = [
     "crates/sim/tests/link.frde hostile_screens",
     "crates/sim/tests/link.frde nobody_speaks_for_another",
@@ -143,12 +185,12 @@ attacks = [
 ]
 
 [fos-kernel]
-uses = ["fos-effects", "fos-harness", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "fos-vault"]
+uses = ["fos-effects", "fos-harness", "fos-link", "fos-net", "fos-shell", "fos-ui", "fos-vault", "frde-db"]
 attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui"]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "frde-db"]
 attacks = ["crates/sim/tests/browser.frde a_hostile_page_changes_nothing", "crates/web/tests/walls.mjs"]
 
 # The other end of the simulated network, which is other people's Rust and C.
@@ -158,14 +200,14 @@ uses = ["fos-json", "rcgen", "rustls", "smoltcp"]
 [fos-sim]
 uses = [
     "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-run", "fos-shell",
-    "fos-t3", "fos-ui", "fos-web",
+    "fos-t3", "fos-ui", "fos-web", "frde-db",
 ]
 
 # The compiler stands by itself: its layers are in `frde-lang/layers.toml`, and nothing here but `fos-run` can use them.
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "lz4_flex", "miniz_oxide", "ring", "rustls",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "frde-db", "lz4_flex", "miniz_oxide", "ring", "rustls",
     "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
 ]
 attacks = [

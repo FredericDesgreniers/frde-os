@@ -397,6 +397,9 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 [[package]]
 name = "db-disk"
 version = "0.1.0"
+dependencies = [
+ "db-sim",
+]
 
 [[package]]
 name = "db-facts"
@@ -404,6 +407,15 @@ version = "0.1.0"
 dependencies = [
  "db-disk",
  "db-runs",
+ "db-sim",
+]
+
+[[package]]
+name = "db-finance"
+version = "0.1.0"
+dependencies = [
+ "db-sim",
+ "frde-db",
 ]
 
 [[package]]
@@ -411,8 +423,16 @@ name = "db-runs"
 version = "0.1.0"
 dependencies = [
  "db-disk",
+ "db-sim",
  "db-wal",
  "miniz_oxide",
+]
+
+[[package]]
+name = "db-sim"
+version = "0.1.0"
+dependencies = [
+ "db-disk",
 ]
 
 [[package]]
@@ -420,6 +440,7 @@ name = "db-wal"
 version = "0.1.0"
 dependencies = [
  "db-disk",
+ "db-sim",
 ]
 
 [[package]]
@@ -863,6 +884,7 @@ version = "0.1.0"
 dependencies = [
  "db-disk",
  "db-facts",
+ "db-sim",
 ]
 
 [[package]]

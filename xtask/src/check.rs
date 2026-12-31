@@ -305,7 +305,7 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
             let has_a_test_that_failed = |f: &&String| p.its.is_empty() || said.lines().any(|l| l.starts_with(&format!("{}::", lang::module(f))));
             for file in files.iter().filter(has_a_test_that_failed) {
                 let Some(n) = tenth else { break };
-                let words = file.trim_start_matches("crates/").trim_end_matches(".frde").replace("/tests/", " ");
+                let words = file.trim_start_matches("crates/").replace("frde-db/access/", "frde_db/").replace("frde-db/", "db_").trim_end_matches(".frde").replace("/tests/", " ");
                 println!("The long random tests did a tenth of their rounds, which is another one after each change. To repeat these: {TENTH}={n} frde-lang/tests.sh {words}");
             }
             return Some(false);

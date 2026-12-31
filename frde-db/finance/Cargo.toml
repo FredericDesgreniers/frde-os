@@ -1,0 +1,11 @@
+[package]
+name = "db-finance"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "../../target/rust/frde-db/finance/src/lib.rs"
+
+[dependencies]
+db-sim.workspace = true
+frde-db.workspace = true

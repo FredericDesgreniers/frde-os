@@ -1,4 +1,4 @@
-//! Durable, crash-safe event log that keeps its history.
+//! The disks of older versions: a durable, crash-safe event log that keeps its history.
 //!
 //! The device is split into two mirrors with the same content:
 //!
@@ -25,8 +25,8 @@
 //! never stops the log from opening: only that part of the past is gone.
 //!
 //! Owns: what is on disk: the layout, checksums, mirrors, repair, and when something counts as saved.
-//! Never: knows what an event means, or which device it is on.
-//! Instead: meaning goes in `harness`, drivers in `kernel`.
+//! Never: writes the disk of a machine that runs. That it can write at all is for the simulator, which makes old disks to bring up to date.
+//! Instead: `frde-db` keeps what happens now. Meaning goes in `harness`.
 //! Distrusts: every byte it reads from the disk.
 #![no_std]
 #![forbid(unsafe_code)]
