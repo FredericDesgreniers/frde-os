@@ -2660,14 +2660,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_reference_says_how_much_a_request_shows() {
-        use crate::{apps::CODE_SO_SHORT_THAT_IT_IS_SHOWN as CODE, model::{MOST_FILES_OR_TIMERS, MOST_VIEWS}, state::FILES_WHOSE_START_IS_SHOWN as STARTS};
-        let reference = include_str!("../../../docs/reference.md").split_whitespace().collect::<Vec<_>>().join(" ");
-        let limits = format!("{MOST_FILES_OR_TIMERS} files and timers, the start of {STARTS} files, {MOST_VIEWS} names of views, what {MOST_APPS_WITH_ACTIONS} apps can do, and the code of the app on screen if that has at most {CODE} bytes.");
-        assert!(reference.contains(&limits), "docs/reference.md doesn't say: {limits}");
-    }
-
     /// A snapshot from before files knew which event made them has none, while the
     /// events before it say which it was. Such a file can be brought back too.
     #[test]

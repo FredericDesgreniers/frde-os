@@ -10,7 +10,7 @@ use fos_ui::Node;
 use fos_json::{json, Value};
 
 pub const ALL_OF_IT: usize = usize::MAX;
-pub(crate) const CODE_SO_SHORT_THAT_IT_IS_SHOWN: usize = 3000;
+const CODE_SO_SHORT_THAT_IT_IS_SHOWN: usize = 3000;
 
 pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
