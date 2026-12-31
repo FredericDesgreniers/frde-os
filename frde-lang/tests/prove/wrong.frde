@@ -248,6 +248,9 @@ fn main() { let n = std::env::args().count(); println!("{} {}", get(&[1, 2, 3, 4
 //# counts_only_in_library refused only the standard library can say `count`
 struct L<T> { #[count] n: usize, t: Option<T> }
 fn main() { println!("{}", L { n: 1, t: Some(1) }.n); }
+//# beside_only_in_library refused only the standard library can say `beside`
+struct L<T> { #[beside] n: usize, t: Option<T> }
+fn main() { println!("{}", L { n: 1, t: Some(1) }.n); }
 //# field_read_without_size stops index out of bounds
 struct S<T: ?Sized> { n: usize, t: T }
 #[inline(never)] fn get(v: &[u8; 4], s: &S<[u8]>) -> u8 { v[s.n] ^ s.t[0] }

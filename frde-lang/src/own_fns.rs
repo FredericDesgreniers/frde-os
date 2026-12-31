@@ -72,7 +72,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             }
             no
         }
-        "read" => {
+        "read" | "copy_of" => {
             let l = sized();
             match b.load_as(one(0), 0, l) {
                 Vl::Mem(at, off, _) => {
@@ -379,7 +379,7 @@ fn vals_two(vals: &[Vl]) -> Vl {
     }
 }
 // WHY: which number a closure has here is luck, so it's called by its place among those that are written in the same body.
-fn name_that_a_program_sees(t: Ty) -> String {
+pub fn name_that_a_program_sees(t: Ty) -> String {
     let text = t.to_string();
     let mut parts = text.split("closure#");
     let mut out = parts.next().unwrap_or_default().to_string();

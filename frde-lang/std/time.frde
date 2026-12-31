@@ -34,6 +34,9 @@ impl fmt::Debug for Duration { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Res
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Instant(Duration);
 impl Instant {
+    #[cfg(target_arch = "js")]
+    pub fn now() -> Instant { Instant(crate::script::since_the_start()) }
+    #[cfg(not(target_arch = "js"))]
     pub fn now() -> Instant { const ONLY_FORWARD: u64 = 1; let mut t = [0u64; 2]; unsafe { crate::arch::x86_syscall(228, ONLY_FORWARD, &raw mut t as usize as u64, 0, 0, 0, 0); } Instant(Duration::new(t[0], t[1] as u32)) }
     pub fn elapsed(&self) -> Duration { Instant::now().0.saturating_sub(self.0) }
     pub fn duration_since(&self, o: Instant) -> Duration { self.0.saturating_sub(o.0) }

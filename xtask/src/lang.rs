@@ -339,7 +339,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
     all.into_iter().collect()
 }
 
-pub const TESTS_OF_THE_COMPILER: [&str; 8] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/s.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
+pub const TESTS_OF_THE_COMPILER: [&str; 9] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/s.sh", "frde-lang/j.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
 
 fn let_it_make_the_next_ones_in_all_checkouts(made: &Path, tried: &str) -> Res<()> {
     let folder = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".cache/frde-lang");

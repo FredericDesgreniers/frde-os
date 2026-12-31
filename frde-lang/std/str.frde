@@ -81,6 +81,7 @@ one_end! {
 impl<I: SliceIndex<str>> Index<I> for str { type Output = I::Output; #[inline] fn index(&self, i: I) -> &I::Output { i.index(self) } }
 impl<I: SliceIndex<str>> IndexMut<I> for str { #[inline] fn index_mut(&mut self, i: I) -> &mut I::Output { i.index_mut(self) } }
 
+#[js = "find_byte"]
 pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     const ONES: u64 = 0x0101010101010101;
     let (n, mut i) = (s.len(), from);
@@ -105,6 +106,7 @@ pub(crate) fn find_byte(s: &[u8], from: usize, x: u8) -> Option<usize> {
     while i < n { if s[i] == x { return Some(i) } i += 1; }
     None
 }
+#[js = "turn_case_of_ascii"]
 pub(crate) fn turn_case_of_ascii(b: &mut [u8], first_letter: u8) {
     const ONES: u64 = 0x0101010101010101;
     const HIGH: u64 = 0x8080808080808080;
@@ -125,6 +127,7 @@ pub(crate) fn turn_case_of_ascii(b: &mut [u8], first_letter: u8) {
     while i < n { if b[i].wrapping_sub(first_letter) < 26 { b[i] ^= 32; } i += 1; }
 }
 type AsciiAtStart = usize;
+#[js = "ascii_at_start"]
 pub(crate) fn ascii_at_start(b: &[u8]) -> AsciiAtStart {
     let (n, mut i) = (b.len(), 0usize);
     // SAFETY: there are as many more.
@@ -321,6 +324,7 @@ impl Chars {
         }
     }
 }
+#[js = "count_of_chars"]
 fn count_of_chars(b: &[u8]) -> usize {
     const ONES: u64 = 0x0101010101010101;
     let (n, mut i, mut inside_of_chars) = (b.len(), 0usize, 0usize);

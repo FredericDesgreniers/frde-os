@@ -123,6 +123,8 @@ pub trait Names: Sync {
     fn held_by_closure(&self, c: ClosureId) -> &'static [Ty];
     fn call_once(&self) -> TraitId;
     fn boxed(&self) -> AdtId;
+    fn memory_stays_while_someone_can_reach_it(&self) -> bool;
+    fn drop_can_be_seen(&self, t: Ty) -> bool;
 }
 
 type ArgsWithoutLives = Tys;
