@@ -1,4 +1,3 @@
-//! Writes instructions of an x86-64 processor as bytes.
 use frde_base::Set;
 use frde_ir::{Cc, Gid};
 
@@ -11,26 +10,22 @@ pub const RSP: R = 4;
 pub const RBP: R = 5;
 pub const RSI: R = 6;
 pub const RDI: R = 7;
-/// Whether it's one of the registers for fractions. Those come after the others.
+// WHY: the registers for fractions have their numbers from here on, after the others.
 pub const X: R = 16;
 
-/// Somewhere in memory.
+type BitsMovedUp = u8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct M {
     pub base: Base,
-    /// A register, and by how many bits it's moved up.
-    pub index: Option<(R, u8)>,
+    pub index: Option<(R, BitsMovedUp)>,
     pub off: i32,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Base {
     R(R),
-    /// Something with a fixed address.
-    G(Gid),
-    /// In the own frame.
-    Frame,
-    /// Right after the instruction.
-    Here,
+    ThingOfTheProgram(Gid),
+    OwnFrame,
+    AfterTheInstruction,
     None,
 }
 impl M {
@@ -38,7 +33,7 @@ impl M {
         M { base: Base::R(r), index: None, off }
     }
     pub fn frame(off: i32) -> M {
-        M { base: Base::Frame, index: None, off }
+        M { base: Base::OwnFrame, index: None, off }
     }
     pub fn plus(self, n: i32) -> M {
         M { off: self.off + n, ..self }
@@ -47,14 +42,10 @@ impl M {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need {
     Near(Gid, i32, CountedFrom),
-    /// Four bytes: the number of a check of this function.
-    Site(u32),
-    /// Four bytes, to where checks end that say this or that much.
-    Fail(bool),
-    /// Four bytes, to the mark that says that this function was entered.
-    Mark,
-    /// Four bytes: the line that a panic tells.
-    Line,
+    NumberOfACheck(u32),
+    WhereChecksFail { with_two_numbers: bool },
+    MarkOfThisFunction,
+    LineOfAPanic,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum CountedFrom {
@@ -72,21 +63,57 @@ impl CountedFrom {
         if n == u8::MAX { CountedFrom::Zero } else { CountedFrom::BytesAfterThese(n) }
     }
 }
+type PlaceOfTheDistance = u32;
+type WhereItIsAskedFor = u32;
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct LastResult {
+    pub code_ends_at: u32,
+    pub size: u64,
+    pub in_register: R,
+}
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct LastComparison {
+    pub code_ends_at: u32,
+    pub of: (u32, u32),
+    pub turned_around: bool,
+}
 #[derive(Default)]
 pub struct Asm {
     pub addresses_fit_in_31_bits: bool,
     pub code: Vec<u8>,
     pub needs: Vec<(u32, Need)>,
-    /// Where jumps are: the place of their distance, to which block, and whether they are conditional.
-    pub jumps: Vec<(u32, u32)>,
+    pub jumps: Vec<(PlaceOfTheDistance, u32)>,
     pub labels: Vec<u32>,
-    /// Lists of blocks, and where each is asked for.
-    pub tables: Vec<(u32, Vec<u32>)>,
-    /// The last result that the flags are about: where the code was after it, how wide, and in which register.
-    pub flags: (u32, u64, R),
+    pub tables: Vec<(WhereItIsAskedFor, Vec<u32>)>,
+    pub flags_are_of: LastResult,
     pub nothing_was_carried: bool,
-    /// The last comparison that the flags still know: where the code was after it, of what, and whether it was turned around.
-    pub asked: (u32, u32, u32, bool),
+    pub flags_compare: LastComparison,
+}
+pub mod one_operand {
+    pub const NOT: u8 = 2;
+    pub const NEG: u8 = 3;
+    pub const MUL: u8 = 4;
+    pub const IMUL: u8 = 5;
+    pub const DIV: u8 = 6;
+    pub const IDIV: u8 = 7;
+}
+pub mod shifts {
+    pub const AROUND_TO_THE_LEFT: u8 = 0;
+    pub const LEFT: u8 = 4;
+    pub const RIGHT_WITH_ZEROS: u8 = 5;
+    pub const RIGHT_WITH_ITS_SIGN: u8 = 7;
+}
+pub mod fractions {
+    pub const LOAD: u8 = 0x10;
+    pub const STORE: u8 = 0x11;
+    pub const SQRT: u8 = 0x51;
+    pub const ADD: u8 = 0x58;
+    pub const MUL: u8 = 0x59;
+    pub const TO_THE_OTHER_SIZE: u8 = 0x5a;
+    pub const SUB: u8 = 0x5c;
+    pub const MIN: u8 = 0x5d;
+    pub const DIV: u8 = 0x5e;
+    pub const MAX: u8 = 0x5f;
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Alu {
@@ -99,7 +126,6 @@ pub enum Alu {
     Xor = 6,
     Cmp = 7,
 }
-/// The conditions of jumps, by their numbers.
 pub const O: u8 = 0;
 pub const NO: u8 = 1;
 pub const B: u8 = 2;
@@ -133,14 +159,13 @@ impl Asm {
     pub fn d(&mut self, d: i32) {
         self.code.extend_from_slice(&d.to_le_bytes())
     }
-    /// The byte before an instruction that names the higher registers. `small` ones need it to be named at all.
+    // WHY: this byte names the higher registers. Without it, some registers of one byte (`small`) are others.
     pub fn rex(&mut self, wide: bool, reg: R, index: R, base: R, small: bool) {
         let r = 0x40 | (wide as u8) << 3 | (reg >> 3 & 1) << 2 | (index >> 3 & 1) << 1 | (base >> 3 & 1);
         if r != 0x40 || small {
             self.b(r);
         }
     }
-    /// `op` with a register and a register. `pre` comes first, and `0f` is part of `op`.
     pub fn rr(&mut self, pre: u8, wide: bool, op: &[u8], reg: R, rm: R, small: bool) {
         if pre != 0 {
             self.b(pre);
@@ -149,7 +174,7 @@ impl Asm {
         self.code.extend_from_slice(op);
         self.b(0xc0 | (reg & 7) << 3 | rm & 7);
     }
-    /// The same with something in memory. So many bytes come after it.
+    // WHY: an address that counts from the end of the instruction has to know how many bytes come `after` this.
     pub fn rm(&mut self, pre: u8, wide: bool, op: &[u8], reg: R, m: M, small: bool, after: u8) {
         if pre != 0 {
             self.b(pre);
@@ -163,19 +188,19 @@ impl Asm {
         self.code.extend_from_slice(op);
         let reg = (reg & 7) << 3;
         match m.base {
-            Base::G(g) if let Some((i, s)) = m.index => {
+            Base::ThingOfTheProgram(g) if let Some((i, s)) = m.index => {
                 assert!(self.addresses_fit_in_31_bits);
                 self.b(reg | 4);
                 self.b(s << 6 | (i & 7) << 3 | 5);
                 self.needs.push((self.code.len() as u32, Need::Near(g, m.off, CountedFrom::Zero)));
                 self.d(0);
             }
-            Base::G(g) => {
+            Base::ThingOfTheProgram(g) => {
                 self.b(reg | 5);
                 self.needs.push((self.code.len() as u32, Need::Near(g, m.off, CountedFrom::BytesAfterThese(after))));
                 self.d(0);
             }
-            Base::Here => {
+            Base::AfterTheInstruction => {
                 self.b(reg | 5);
                 self.d(m.off);
             }
@@ -186,7 +211,7 @@ impl Asm {
                 self.d(m.off);
             }
             _ => {
-                let base = if m.base == Base::Frame { RSP } else { base };
+                let base = if m.base == Base::OwnFrame { RSP } else { base };
                 let b = base & 7;
                 let mode = if m.off == 0 && b != 5 { 0 } else if m.off as i8 as i32 == m.off { 0x40 } else { 0x80 };
                 match m.index {
@@ -206,7 +231,6 @@ impl Asm {
         }
     }
 
-    // ---- Whole numbers. Sizes are in bytes. ----
 
     pub fn mov(&mut self, size: u64, to: R, from: R) {
         if to != from || size == 4 {
@@ -229,8 +253,7 @@ impl Asm {
             self.code.extend_from_slice(&n.to_le_bytes());
         }
     }
-    /// Without changing the result of the last comparison.
-    pub fn set_calm(&mut self, to: R, n: i64) {
+    pub fn set_without_changing_flags(&mut self, to: R, n: i64) {
         if n == 0 {
             self.rex(false, 0, 0, to, false);
             self.b(0xb8 | to & 7);
@@ -242,8 +265,7 @@ impl Asm {
     pub fn lea(&mut self, to: R, m: M) {
         self.rm(0, true, &[0x8d], to, m, false, 0);
     }
-    /// Small ones get zeros in front.
-    pub fn load(&mut self, size: u64, to: R, m: M) {
+    pub fn load_with_zeros_above(&mut self, size: u64, to: R, m: M) {
         match size {
             1 => self.rm(0, false, &[0x0f, 0xb6], to, m, false, 0),
             2 => self.rm(0, false, &[0x0f, 0xb7], to, m, false, 0),
@@ -283,7 +305,7 @@ impl Asm {
         self.told(a, size, to);
     }
     fn told(&mut self, a: Alu, size: u64, r: R) {
-        self.flags = if a == Alu::Cmp { (0, 0, 0) } else { (self.code.len() as u32, size, r) };
+        self.flags_are_of = if a == Alu::Cmp { LastResult::default() } else { LastResult { code_ends_at: self.code.len() as u32, size, in_register: r } };
         self.nothing_was_carried = matches!(a, Alu::And | Alu::Or | Alu::Xor);
     }
     pub fn alu_mem(&mut self, a: Alu, size: u64, to: R, m: M) {
@@ -326,7 +348,6 @@ impl Asm {
             self.d(n);
         }
     }
-    /// Changes what is in memory.
     pub fn alu_to_mem(&mut self, a: Alu, size: u64, m: M, from: R) {
         let op = (a as u8) << 3;
         match size {
@@ -373,15 +394,13 @@ impl Asm {
             self.d(n);
         }
     }
-    /// Those with one operand: 2 not, 3 neg, 4 mul, 5 imul, 6 div, 7 idiv.
-    pub fn unary(&mut self, n: u8, size: u64, r: R) {
+    pub fn with_one_operand(&mut self, n: u8, size: u64, r: R) {
         match size {
             1 => self.rr(0, false, &[0xf6], n, r, r >= 4),
             2 => self.rr(0x66, false, &[0xf7], n, r, false),
             _ => self.rr(0, size == 8, &[0xf7], n, r, false),
         }
     }
-    /// 4 left, 5 right with zeros, 7 right with its sign, 0 and 1 around.
     pub fn shift(&mut self, n: u8, size: u64, r: R) {
         self.shift_as(0xd3, n, size, r);
     }
@@ -400,7 +419,6 @@ impl Asm {
             _ => self.rr(0, size == 8, &[op], n, r, false),
         }
     }
-    /// To 32 or 64 bits.
     pub fn extend(&mut self, signed: bool, from: u64, to: u64, d: R, s: R) {
         match (from, signed) {
             (1, false) => self.rr(0, false, &[0x0f, 0xb6], d, s, s >= 4),
@@ -413,7 +431,7 @@ impl Asm {
     }
     pub fn extend_mem(&mut self, signed: bool, from: u64, to: u64, d: R, m: M) {
         match (from, signed) {
-            (_, false) => self.load(from, d, m),
+            (_, false) => self.load_with_zeros_above(from, d, m),
             (1, _) => self.rm(0, to == 8, &[0x0f, 0xbe], d, m, false, 0),
             (2, _) => self.rm(0, to == 8, &[0x0f, 0xbf], d, m, false, 0),
             _ => self.rm(0, true, &[0x63], d, m, false, 0),
@@ -434,19 +452,17 @@ impl Asm {
         self.b(0x58 | r & 7);
     }
 
-    // ---- Fractions ----
 
     pub fn movf(&mut self, to: R, from: R) {
         if to != from {
             self.rr(0, false, &[0x0f, 0x28], to - X, from - X, false);
         }
     }
-    /// 0x58 add, 0x5c sub, 0x59 mul, 0x5e div, 0x51 sqrt, 0x10 load, 0x11 store, 0x5a to the other size.
-    pub fn sse(&mut self, op: u8, size: u64, to: R, from: R) {
+    pub fn fractions(&mut self, op: u8, size: u64, to: R, from: R) {
         self.rr(if size == 8 { 0xf2 } else { 0xf3 }, false, &[0x0f, op], to - X, from - X, false);
     }
-    /// Loads and stores can be of all 16 bytes, wherever they are.
-    pub fn sse_mem(&mut self, op: u8, size: u64, to: R, m: M) {
+    // WHY: the instructions for 16 bytes at once that this is asked for (`fractions::LOAD` and `STORE`) take any address, and most others only a multiple of 16.
+    pub fn fractions_mem(&mut self, op: u8, size: u64, to: R, m: M) {
         self.rm(match size { 16 => 0, 8 => 0xf2, _ => 0xf3 }, false, &[0x0f, op], to - X, m, false, 0);
     }
     pub fn ucomis(&mut self, size: u64, a: R, b: R) {
@@ -455,7 +471,6 @@ impl Asm {
     pub fn ucomis_mem(&mut self, size: u64, a: R, m: M) {
         self.rm(if size == 8 { 0x66 } else { 0 }, false, &[0x0f, 0x2e], a - X, m, false, 0);
     }
-    /// All 16 bytes.
     pub fn load16(&mut self, to: R, m: M) {
         self.rm(0, false, &[0x0f, 0x10], to - X, m, false, 0);
     }
@@ -466,14 +481,13 @@ impl Asm {
         self.rr(0, false, &[0x0f, 0x57], r - X, r - X, false);
     }
     pub fn to_float(&mut self, size: u64, to: R, from: R) {
-        // The old value would be waited for otherwise.
+        // WHY: the processor would wait for the old value otherwise.
         self.zerof(to);
         self.rr(if size == 8 { 0xf2 } else { 0xf3 }, true, &[0x0f, 0x2a], to - X, from, false);
     }
     pub fn to_int(&mut self, size: u64, to: R, from: R, wide: bool) {
         self.rr(if size == 8 { 0xf2 } else { 0xf3 }, wide, &[0x0f, 0x2c], to, from - X, false);
     }
-    /// The bits, from one kind of register to the other.
     pub fn bits(&mut self, size: u64, to: R, from: R) {
         if to >= X {
             self.rr(0x66, size == 8, &[0x0f, 0x6e], to - X, from, false);
@@ -482,12 +496,11 @@ impl Asm {
         }
     }
 
-    // ---- Going elsewhere ----
 
     pub fn label(&mut self, l: u32) {
         self.labels[l as usize] = self.code.len() as u32;
-        self.flags = (0, 0, 0);
-        self.asked = (0, 0, 0, false);
+        self.flags_are_of = LastResult::default();
+        self.flags_compare = LastComparison::default();
     }
     pub fn new_label(&mut self) -> u32 {
         self.labels.push(0);
@@ -504,17 +517,17 @@ impl Asm {
         self.jumps.push((self.code.len() as u32, l));
         self.d(0);
     }
-    /// To one of these blocks, by the number in this register, which isn't too large.
-    pub fn table(&mut self, n: R, s: R, to: Vec<u32>) {
+    // WHY: whoever asks for this has made sure that `n` isn't more than there are.
+    pub fn jump_by_table(&mut self, n: R, s: R, to: Vec<u32>) {
         if self.addresses_fit_in_31_bits {
             self.rm(0, false, &[0xff], 4, M { base: Base::None, index: Some((n, 3)), off: 0 }, false, 0);
             self.tables.push((self.code.len() as u32 - 4, to));
             return;
         }
-        // lea s, [table]; movsxd n, [s + n * 4]; add n, s; jmp n
-        self.rm(0, true, &[0x8d], s, M { base: Base::Here, index: None, off: 0 }, false, 0);
+        self.lea(s, M { base: Base::AfterTheInstruction, index: None, off: 0 });
         self.tables.push((self.code.len() as u32 - 4, to));
-        self.rm(0, true, &[0x63], n, M { base: Base::R(s), index: Some((n, 2)), off: 0 }, false, 0);
+        const MOVSXD: u8 = 0x63;
+        self.rm(0, true, &[MOVSXD], n, M { base: Base::R(s), index: Some((n, 2)), off: 0 }, false, 0);
         self.alu(Alu::Add, 8, n, s);
         self.rr(0, false, &[0xff], 4, n, false);
     }
@@ -543,31 +556,30 @@ impl Asm {
             }
         }
     }
-    /// Makes jumps as short as they can be, and fills in where they go.
-    pub fn finish(&mut self, me: Gid) {
+    pub fn finish_with_the_shortest_jumps(&mut self, me: Gid) {
         let n = self.jumps.len();
         let mut old = std::mem::take(&mut self.code);
         self.turn_around_what_jumps_over_a_jump(&mut old);
-        // By how much each jump gets shorter: 3 bytes, or 4 if it's conditional. One to what follows anyway goes.
+        // WHY: a jump gets shorter by 3 bytes, or by 4 if it's conditional. One to what follows anyway goes, with all of its 5.
         let start = |j: u32| if old[j as usize - 1] == 0xe9 { j - 1 } else { j - 2 };
-        let mut short = vec![0u32; n];
+        let mut shorter_by = vec![0u32; n];
         let mut cut = vec![0u32; n + 1];
         let index = |jumps: &[(u32, u32)], at: u32| jumps.partition_point(|j| j.0 < at);
         let ends: Vec<usize> = self.jumps.iter().map(|j| index(&self.jumps, self.labels[j.1 as usize])).collect();
         loop {
             let mut more = false;
             for i in 0..n {
-                cut[i + 1] = cut[i] + short[i];
+                cut[i + 1] = cut[i] + shorter_by[i];
             }
             for i in 0..n {
                 let (at, l) = self.jumps[i];
                 let plain = old[at as usize - 1] == 0xe9;
-                if short[i] > 0 && (short[i] == 5 || !plain) {
+                if shorter_by[i] > 0 && (shorter_by[i] == 5 || !plain) {
                     continue;
                 }
                 let from = (at + 4 - cut[i + 1]) as i64;
                 let to = (self.labels[l as usize] - cut[ends[i]]) as i64;
-                // With room for what the jump itself loses.
+                // WHY: a short jump reaches 127 bytes. Some are left, because the jump itself loses some too.
                 let new = if plain && to == from {
                     5
                 } else if (-120..=120).contains(&(to - from)) {
@@ -575,8 +587,8 @@ impl Asm {
                 } else {
                     0
                 };
-                if new > short[i] {
-                    short[i] = new;
+                if new > shorter_by[i] {
+                    shorter_by[i] = new;
                     more = true;
                 }
             }
@@ -594,8 +606,8 @@ impl Asm {
             done = at + 4;
             let to = place(self.labels[l as usize], &self.jumps) as i64;
             let plain = old[at as usize - 1] == 0xe9;
-            if short[i] == 5 {
-            } else if short[i] > 0 {
+            if shorter_by[i] == 5 {
+            } else if shorter_by[i] > 0 {
                 code.push(if plain { 0xeb } else { old[at as usize - 1] & 0xf | 0x70 });
                 code.push((to - code.len() as i64 - 1) as i8 as u8);
             } else {
@@ -610,7 +622,7 @@ impl Asm {
         for i in 0..self.labels.len() {
             self.labels[i] = place(self.labels[i], &self.jumps);
         }
-        // The tables come last. In them is how far each block is from the start of the table.
+        // WHY: where addresses can be longer, a table says how far each block is from its own start.
         for (at, to) in std::mem::take(&mut self.tables) {
             let at = place(at, &self.jumps) as usize;
             if self.addresses_fit_in_31_bits {

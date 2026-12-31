@@ -1,7 +1,0 @@
-frde-lang/layers/code/
-frde-lang/src/keep.rs
-frde-lang/src/link.rs
-frde-lang/src/lower.rs
-frde-lang/src/main.rs
-frde-lang/src/marks.rs
-frde-lang/src/own_fns.rs

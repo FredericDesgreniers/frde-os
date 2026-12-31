@@ -1,89 +1,75 @@
-//! Decides where every value is while the program runs: in which register, or on the stack.
 use crate::asm::*;
 use frde_base::*;
 use frde_ir::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Loc {
-    /// It's worked out where it's used, or not at all.
+    // WHY: it's worked out where it's used, or not at all.
     No,
     R(R),
-    /// On the stack, by a number.
     S(u32),
 }
 pub const S1: R = 11;
 pub const S2: R = 10;
 pub const F1: R = X + 15;
 pub const F2: R = X + 14;
-/// Registers that a function can change without putting back what was in them.
-pub const FREE: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0xffff << 16;
-pub const FREE_EFI: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0x3f << 16;
+pub const MAY_BE_CHANGED_BY_A_CALL: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0xffff << 16;
+pub const MAY_BE_CHANGED_BY_AN_EFI_CALL: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0x3f << 16;
 const INTS: [R; 13] = [RAX, RCX, RDX, RSI, RDI, 8, 9, RBX, RBP, 14, 15, 12, 13];
 
 pub struct Plan {
     pub order: Vec<B>,
     pub loc: Vec<Loc>,
-    /// Worked out where it's used.
     pub fold: Vec<bool>,
     pub spills: u32,
     pub used: u32,
-    /// Where each slot is in the frame, and how large all of them are.
     pub slots: Vec<u32>,
     pub room: u32,
-    /// Where each block starts. Everything in it has two numbers after that.
+    // WHY: after this number, each step of a block has two: at the first it reads, and at the second it writes. What is only written at its very end is there from the next one on.
     pub start: Vec<u32>,
     pub often: Vec<f32>,
-    /// By value, and then by where they are.
-    pub pieces: Vec<Piece>,
-    /// What a call that hardly ever happens has to put aside, so that the rest can use these registers.
+    pub pieces_by_value_and_place: Vec<Piece>,
+    // WHY: a call that hardly ever happens puts these aside itself, so that the rest can use the registers.
     pub saves: Map<V, Vec<R>>,
-    /// How much room on the stack that takes, after `spills`.
     pub spare: u32,
     pub frames_start: Vec<B>,
     pub before_the_frame: Vec<bool>,
     pub lends_its_frame: bool,
 }
-/// A part of the program in which a value that is on the stack is in a register as well.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
     pub v: V,
     pub r: R,
     pub from: u32,
     pub to: u32,
-    /// It starts where the value is made. Otherwise it's read from the stack there.
+    // WHY: a piece that doesn't start where the value is made reads it from the stack there.
     pub made: bool,
 }
 impl Plan {
     fn pieces(&self, v: V) -> &[Piece] {
-        let a = self.pieces.partition_point(|p| p.v < v);
-        &self.pieces[a..][..self.pieces[a..].partition_point(|p| p.v == v)]
+        let a = self.pieces_by_value_and_place.partition_point(|p| p.v < v);
+        &self.pieces_by_value_and_place[a..][..self.pieces_by_value_and_place[a..].partition_point(|p| p.v == v)]
     }
-    /// Where it can be read at this place.
     pub fn at(&self, f: &Func, v: V, at: u32) -> Loc {
         let v = in_whose_register(f, &self.fold, v);
         let l = self.loc[v as usize];
-        if let (Loc::S(_), false) = (l, self.pieces.is_empty()) {
+        if let (Loc::S(_), false) = (l, self.pieces_by_value_and_place.is_empty()) {
             if let Some(p) = self.pieces(v).iter().find(|p| p.from <= at && at < p.to) {
                 return Loc::R(p.r);
             }
         }
         l
     }
-    /// The register in which it's made, next to its place on the stack.
     pub fn made(&self, v: V) -> Option<R> {
         self.pieces(v).iter().find(|p| p.made).map(|p| p.r)
     }
 }
 
-/// What an instruction needs of the registers.
 #[derive(Default, Clone, Copy)]
 pub struct Rule {
-    /// It writes to these before it's done.
-    pub takes: u32,
-    /// What goes in is still read after the first writes, except for what this says.
-    pub late: u32,
-    /// The result is only there at the end.
-    pub after: bool,
+    pub also_writes: u32,
+    pub read_after_the_first_write: u32,
+    pub result_only_at_the_end: bool,
 }
 const fn m(r: R) -> u32 {
     1 << r
@@ -92,38 +78,38 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
     let t = f.t(v);
     if let Op::Bin(_, _, y) | Op::CheckedBin(_, _, _, y, _) = f.op(v) {
         if fold[y as usize] && carry(f, v).is_some() {
-            // All of the comparison is done before anything is written.
-            return Rule { takes: 0, late: 0, after: false };
+            // WHY: all of the comparison is done before anything is written.
+            return Rule { also_writes: 0, read_after_the_first_write: 0, result_only_at_the_end: false };
         }
         if fold[y as usize] && is_one_lea(f, v) && !matches!(f.op(v), Op::CheckedBin(..)) {
             return Rule::default();
         }
         if fold[in_whose_register(f, fold, y) as usize] {
-            // The first one is moved to where the result goes, and only then the second one is read from memory.
-            return Rule { takes: 0, late: 2, after: matches!(f.op(v), Op::CheckedBin(Bin::Mul, ..)) };
+            // WHY: the first one is moved to where the result goes, and only then the second one is read from memory.
+            return Rule { also_writes: 0, read_after_the_first_write: 2, result_only_at_the_end: matches!(f.op(v), Op::CheckedBin(Bin::Mul, ..)) };
         }
     }
-    let all = |takes| Rule { takes, late: !0, after: true };
+    let all = |also_writes| Rule { also_writes, read_after_the_first_write: !0, result_only_at_the_end: true };
     match f.op(v) {
-        Op::Call(c) => Rule { takes: if f.calls[c as usize].abi == Abi::Efi { FREE_EFI } else { FREE }, late: 0, after: true },
-        Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, ..) if !t.is_float() => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
-        Op::Bin(Bin::HighS | Bin::HighU, ..) => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
-        Op::CheckedBin(Bin::Mul, false, a, ..) | Op::Overflows(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { takes: m(RAX) | m(RDX), late: 2, after: true },
-        Op::CheckedBin(Bin::Mul, ..) | Op::Overflows(..) => Rule { takes: 0, late: !0, after: true },
-        Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) if f.as_int(n).is_none() => Rule { takes: m(RCX), late: 0, after: false },
-        Op::CopyApartOrSame(_, _, n) if n > INLINE_COPY => Rule { takes: m(RDI) | m(RSI) | m(RCX), late: 0, after: false },
+        Op::Call(c) => Rule { also_writes: if f.calls[c as usize].abi == Abi::Efi { MAY_BE_CHANGED_BY_AN_EFI_CALL } else { MAY_BE_CHANGED_BY_A_CALL }, read_after_the_first_write: 0, result_only_at_the_end: true },
+        Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, ..) if !t.is_float() => Rule { also_writes: m(RAX) | m(RDX), read_after_the_first_write: 2, result_only_at_the_end: true },
+        Op::Bin(Bin::HighS | Bin::HighU, ..) => Rule { also_writes: m(RAX) | m(RDX), read_after_the_first_write: 2, result_only_at_the_end: true },
+        Op::CheckedBin(Bin::Mul, false, a, ..) | Op::Overflows(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { also_writes: m(RAX) | m(RDX), read_after_the_first_write: 2, result_only_at_the_end: true },
+        Op::CheckedBin(Bin::Mul, ..) | Op::Overflows(..) => Rule { also_writes: 0, read_after_the_first_write: !0, result_only_at_the_end: true },
+        Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) if f.as_int(n).is_none() => Rule { also_writes: m(RCX), read_after_the_first_write: 0, result_only_at_the_end: false },
+        Op::CopyApartOrSame(_, _, n) if n > LARGEST_COPY_WITHOUT_A_LOOP => Rule { also_writes: m(RDI) | m(RSI) | m(RCX), read_after_the_first_write: 0, result_only_at_the_end: false },
         Op::Atomic(At::Cas, ..) => all(m(RAX)),
         Op::Atomic(..) => all(0),
-        // It's asked before anything is written, and either one can be where the result goes.
-        Op::Select(..) => Rule { takes: 0, late: 0, after: false },
+        // WHY: it's asked before anything is written, and either one can be where the result goes.
+        Op::Select(..) => Rule { also_writes: 0, read_after_the_first_write: 0, result_only_at_the_end: false },
         Op::Special(x, _) => all(match x {
             X86::Rdtsc | X86::In(_) | X86::Out(_) => m(RAX) | m(RDX),
             X86::Rdmsr | X86::Wrmsr => m(RAX) | m(RDX) | m(RCX),
             X86::Cpuid => m(RAX) | m(RBX) | m(RCX) | m(RDX),
             X86::Are64Same => m(X + 13),
             X86::Syscall | X86::Clone => m(RAX) | m(RDI) | m(RSI) | m(RDX) | m(10) | m(8) | m(9) | m(RCX) | m(11),
-            // Someone else goes on, who only gives back what every function has to.
-            X86::Switch => FREE,
+            // WHY: someone else goes on, who only gives back what every function has to.
+            X86::Switch => MAY_BE_CHANGED_BY_A_CALL,
             X86::Outer => m(RDI) | m(RSI) | m(RDX) | m(RCX),
             X86::RepMovs => m(RDI) | m(RSI) | m(RCX),
             X86::RepStos => m(RDI) | m(RAX) | m(RCX),
@@ -132,18 +118,16 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
         _ => Rule::default(),
     }
 }
-pub const INLINE_COPY: u32 = 192;
-/// When its result is written, for a step that is at this number.
-fn done(f: &Func, r: Rule, v: V, at: u32) -> u32 {
+pub const LARGEST_COPY_WITHOUT_A_LOOP: u32 = 192;
+fn written_at(f: &Func, r: Rule, v: V, at: u32) -> u32 {
     match f.op(v) {
-        // Together with the first one, by the call right before it.
+        // WHY: the call right before it writes both results.
         Op::SecondResult(_) => at,
-        _ if r.after => at + 2,
+        _ if r.result_only_at_the_end => at + 2,
         _ => at + 1,
     }
 }
 
-/// The registers and places on the stack for these, one after the other.
 pub fn args(abi: Abi, types: impl Iterator<Item = T>) -> Vec<Loc> {
     let (mut i, mut x, mut s) = (0, 0, 0);
     types.map(|t| {
@@ -178,7 +162,6 @@ pub fn rets(r: (T, T)) -> [R; 2] {
     [a, b]
 }
 
-/// An address as `base + index * scale`, if that is how it's made here.
 pub struct Addr {
     pub base: V,
     pub index: Option<(V, u8)>,
@@ -216,16 +199,14 @@ pub fn in_whose_register(f: &Func, fold: &[bool], mut v: V) -> V {
     }
     v
 }
-/// Whether this is read from memory by the instruction that uses it.
-pub fn direct(f: &Func, fold: &[bool], v: V) -> Option<(V, i32)> {
+pub fn read_by_the_step_that_uses_it(f: &Func, fold: &[bool], v: V) -> Option<(V, i32)> {
     match f.op(v) {
         Op::Load(p, o) if fold[v as usize] => Some((p, o)),
         _ => None,
     }
 }
-/// Everything that an instruction reads from a register or from the stack.
 pub fn reads(f: &Func, fold: &[bool], v: V, to: &mut dyn FnMut(V, usize)) {
-    // The call itself puts it where it belongs.
+    // WHY: the call itself puts it where it belongs.
     if let Op::SecondResult(_) = f.op(v) {
         return;
     }
@@ -249,7 +230,7 @@ pub fn end_reads(f: &Func, fold: &[bool], e: &End, to: &mut dyn FnMut(V)) {
     e.uses(&mut |u| read(f, fold, u, 0, &mut |v, _| to(v)));
 }
 
-/// Whether this is one more, or one less, if a comparison says so. The processor can do that with what it knows from it.
+// WHY: the processor can add or take away what a comparison left in its flags, without making a number of it first.
 pub fn carry(f: &Func, v: V) -> Option<(V, V)> {
     let (sure, x, y) = match f.op(v) {
         Op::Bin(Bin::Add | Bin::Sub, x, y) => (true, x, y),
@@ -270,8 +251,7 @@ pub fn carry(f: &Func, v: V) -> Option<(V, V)> {
 pub fn is_one_lea(f: &Func, v: V) -> bool {
     matches!(f.op(v), Op::Bin(Bin::Add, x, y) if !f.op(x).has_no_block() && matches!(f.t(v), T::I64 | T::I32) && matches!(f.op(y), Op::Bin(Bin::Shl, i, n) if !f.op(i).has_no_block() && f.as_int(n).is_some_and(|n| (1..4).contains(&n))))
 }
-/// What can be part of the instruction that uses it.
-fn folds(f: &Func, order: &[B]) -> Vec<bool> {
+fn which_are_part_of_what_uses_them(f: &Func, order: &[B]) -> Vec<bool> {
     let n = f.all.len();
     let mut carries = vec![false; n];
     let mut carried = vec![false; n];
@@ -287,38 +267,37 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
         }
         x.end.uses(&mut |u| other[u as usize] += 1);
     }
-    // One that is needed for something else as well is there by itself.
+    // WHY: one that is needed for something else as well has to be there by itself.
     (0..n).for_each(|v| carries[v] &= other[v] == 1);
-    // How often it's used at all, and how often where it could be part of something.
-    let (mut used, mut good) = (vec![0u32; n], vec![0u32; n]);
-    // Bits that only have to be there or not: the processor can look at them without taking them out.
-    let mut bits = vec![false; n];
+    let (mut used, mut used_where_it_could_be_a_part) = (vec![0u32; n], vec![0u32; n]);
+    // WHY: the processor can ask whether any of some bits is there without taking them out.
+    let mut only_asked_whether_any_is_there = vec![false; n];
     for b in order {
         let x = &f.blocks[*b as usize];
         for i in &x.all {
             f.uses(*i, &mut |u| used[u as usize] += 1);
             match f.op(*i) {
-                Op::Load(p, _) | Op::Store(p, ..) | Op::VolatileLoad(p) | Op::VolatileStore(p, _) | Op::Atomic(_, p, ..) => good[p as usize] += 1,
-                Op::CopyApartOrSame(p, q, n) if n <= INLINE_COPY => {
-                    good[p as usize] += 1;
-                    good[q as usize] += 1;
+                Op::Load(p, _) | Op::Store(p, ..) | Op::VolatileLoad(p) | Op::VolatileStore(p, _) | Op::Atomic(_, p, ..) => used_where_it_could_be_a_part[p as usize] += 1,
+                Op::CopyApartOrSame(p, q, n) if n <= LARGEST_COPY_WITHOUT_A_LOOP => {
+                    used_where_it_could_be_a_part[p as usize] += 1;
+                    used_where_it_could_be_a_part[q as usize] += 1;
                 }
                 Op::StopIf(c, ..) | Op::Select(c, ..) => {
-                    good[c as usize] += 1;
-                    bits[c as usize] = true;
+                    used_where_it_could_be_a_part[c as usize] += 1;
+                    only_asked_whether_any_is_there[c as usize] = true;
                 }
-                Op::Cmp(_, x, y) if f.as_int(y) == Some(0) && !carried[*i as usize] => bits[x as usize] = true,
-                Op::Conv(Conv::ZeroExtend, c) if carries[*i as usize] => good[c as usize] += 1,
+                Op::Cmp(_, x, y) if f.as_int(y) == Some(0) && !carried[*i as usize] => only_asked_whether_any_is_there[x as usize] = true,
+                Op::Conv(Conv::ZeroExtend, c) if carries[*i as usize] => used_where_it_could_be_a_part[c as usize] += 1,
                 _ => {}
             }
             if let Some((z, _)) = carry(f, *i) {
-                good[z as usize] += 1;
+                used_where_it_could_be_a_part[z as usize] += 1;
             }
         }
         x.end.uses(&mut |u| used[u as usize] += 1);
         if let End::If(c, ..) = &x.end {
-            good[*c as usize] += 1;
-            bits[*c as usize] = true;
+            used_where_it_could_be_a_part[*c as usize] += 1;
+            only_asked_whether_any_is_there[*c as usize] = true;
         }
     }
     let mut fold = vec![false; n];
@@ -326,7 +305,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
         for i in &f.blocks[*b as usize].all {
             let v = *i as usize;
             if let Op::Bin(Bin::And, x, _) = f.op(*i) {
-                if used[v] == 1 && bits[v] && !f.t(*i).is_float() && !f.op(x).has_no_block() {
+                if used[v] == 1 && only_asked_whether_any_is_there[v] && !f.t(*i).is_float() && !f.op(x).has_no_block() {
                     fold[v] = true;
                     continue;
                 }
@@ -335,7 +314,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
                 fold[v] = true;
                 continue;
             }
-            if used[v] == 0 || used[v] != good[v] {
+            if used[v] == 0 || used[v] != used_where_it_could_be_a_part[v] {
                 continue;
             }
             match f.op(*i) {
@@ -348,15 +327,14 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
             }
         }
     }
-    // What an index is made of, if it's only ever moved up by a little.
-    let mut inside = vec![0u32; n];
+    let mut used_in_an_index = vec![0u32; n];
     for v in order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
         if let Op::Bin(Bin::Add, _, x) = f.op(*v) {
-            inside[x as usize] += (fold[*v as usize] || is_one_lea(f, *v)) as u32;
+            used_in_an_index[x as usize] += (fold[*v as usize] || is_one_lea(f, *v)) as u32;
         }
     }
     for v in 0..n {
-        if inside[v] > 0 && inside[v] == used[v] && !f.op(v as V).has_no_block() {
+        if used_in_an_index[v] > 0 && used_in_an_index[v] == used[v] && !f.op(v as V).has_no_block() {
             if let Op::Bin(Bin::Shl, _, n) = f.op(v as V) {
                 fold[v] = f.as_int(n).is_some_and(|n| (1..4).contains(&n)) && matches!(f.t(v as V), T::I64 | T::I32);
             }
@@ -365,7 +343,7 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
     fold
 }
 
-/// What is read from memory for one instruction can be read by that instruction, if nothing was written in between.
+// WHY: a step can read from memory itself what is only for it, if nothing was written in between.
 fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
     let mut used = vec![0u32; f.all.len()];
     for b in order {
@@ -373,7 +351,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
         x.all.iter().for_each(|i| f.uses(*i, &mut |u| used[u as usize] += 1));
         x.end.uses(&mut |u| used[u as usize] += 1);
     }
-    // Where each one is in the block that is looked at, if nothing was written since. Counted on, so that it needn't be cleared.
+    // WHY: `now` counts on with every write and every block, so that this never has to be cleared.
     let mut read = vec![0u32; f.all.len()];
     let mut now = 1;
     for b in order {
@@ -381,7 +359,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
         for k in 0..=f.blocks[*b as usize].all.len() {
             let i = f.blocks[*b as usize].all.get(k).copied();
             let there = |f: &Func, v: V| matches!(f.op(v), Op::Load(..)) && used[v as usize] == 1 && read[v as usize] == now;
-            // A comparison happens where it's asked for.
+            // WHY: a comparison happens where it's asked for.
             let mut asks = NONE;
             match i.map(|i| (i, f.op(i))) {
                 Some((i, _)) if fold[i as usize] => {}
@@ -411,11 +389,10 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
                 Some((i, Op::Cmp(..) | Op::StopUnlessLess(..))) => asks = i,
                 Some((_, Op::StopIf(c, ..) | Op::Select(c, ..))) if fold[c as usize] && used[c as usize] == 1 => asks = c,
                 Some((_, Op::Store(p, o, b))) => {
-                    // Changed right where it is.
                     if let (Op::Bin(Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor, x, y), 1, false) = (f.op(b), used[b as usize], f.t(b).is_float()) {
                         let same = |f: &Func, x: V| there(f, x) && f.op(x) == Op::Load(p, o);
                         let turns = !matches!(f.op(b), Op::Bin(Bin::Sub, ..));
-                        // It may have been thought of as the second one already.
+                        // WHY: `which_are_part_of_what_uses_them` may have made it a part already, as the second one.
                         let (x, y) = if turns && same(f, y) && !fold[in_whose_register(f, fold, x) as usize] { (y, x) } else { (x, y) };
                         if read[b as usize] == now && same(f, x) && x != y && !fold[in_whose_register(f, fold, y) as usize] {
                             if let Op::Bin(_, q, r) = &mut f.all[b as usize].op {
@@ -437,7 +414,7 @@ fn from_memory(f: &mut Func, order: &[B], fold: &mut [bool]) {
             }
             if asks != NONE {
                 if let Op::Cmp(_, x, y) | Op::StopUnlessLess(x, y, _) = f.op(asks) {
-                    // Of two fractions, only the one that the instruction names last.
+                    // WHY: of two fractions, the instruction can only read the one that it names last from memory.
                     let (first, last) = if !f.t(x).is_float() { (true, true) } else if matches!(f.op(asks), Op::Cmp(Cc::LtS | Cc::LtU | Cc::LeS | Cc::LeU, ..)) { (true, false) } else { (false, true) };
                     if last && there(f, y) && !(f.op(x).has_no_block() && f.t(x).is_float()) {
                         fold[y as usize] = true;
@@ -480,7 +457,7 @@ fn hits(all: &[(u32, u32)], r: (u32, u32)) -> bool {
     let i = all.partition_point(|x| x.1 <= r.0);
     i < all.len() && all[i].0 < r.1
 }
-/// Only what comes after the first of the shorter one moves: a value of a long function can have thousands.
+// WHY: a value of a long function can have thousands, so only what comes after the first of the shorter one moves.
 fn join(a: &mut Ranges, b: &[(u32, u32)]) {
     let short;
     let b = if a.len() < b.len() {
@@ -507,8 +484,7 @@ fn join(a: &mut Ranges, b: &[(u32, u32)]) {
     a.extend_from_slice(&b[j..]);
 }
 
-/// When a register, or a place on the stack, is taken. A long function is in parts, since what comes next can be anywhere
-/// and moves all that is after it. What goes from one part to others is in each of them.
+// WHY: what is added can be anywhere and moves all that is after it, so a long function is in parts. What goes from one part to others is in each of them.
 #[derive(Default)]
 struct Taken {
     first: Ranges,
@@ -522,8 +498,7 @@ impl Taken {
             k => self.more.get(k as usize - 1).map_or(&[], |p| p),
         }
     }
-    /// Which parts these are in, until one says that it's enough.
-    fn parts<'a>(mut l: &'a [(u32, u32)], mut each: impl FnMut(u32, &'a [(u32, u32)]) -> bool) -> bool {
+    fn any_part<'a>(mut l: &'a [(u32, u32)], mut each: impl FnMut(u32, &'a [(u32, u32)]) -> bool) -> bool {
         while let Some(a) = l.first() {
             let k = a.0 >> PART;
             let (here, rest) = l.split_at(l.partition_point(|r| r.0 >> PART == k));
@@ -536,10 +511,10 @@ impl Taken {
         false
     }
     fn hit(&self, l: &[(u32, u32)]) -> bool {
-        Taken::parts(l, |at, l| overlap(l, self.part(at)))
+        Taken::any_part(l, |at, l| overlap(l, self.part(at)))
     }
     fn put(&mut self, l: &[(u32, u32)]) {
-        Taken::parts(l, |at, l| {
+        Taken::any_part(l, |at, l| {
             let k = (at >> PART) as usize;
             if k > self.more.len() {
                 self.more.resize(k, vec![]);
@@ -548,8 +523,7 @@ impl Taken {
             false
         });
     }
-    /// The first time from `a` to `z` that it's taken.
-    fn next(&self, a: u32, z: u32) -> Option<u32> {
+    fn first_time_taken(&self, a: u32, z: u32) -> Option<u32> {
         (a >> PART..=(z - 1) >> PART).find_map(|k| {
             let l = self.part(k << PART);
             l.get(l.partition_point(|x| x.1 <= a)).filter(|x| x.0 < z).map(|x| x.0.max(a))
@@ -557,13 +531,12 @@ impl Taken {
     }
 }
 
-/// Blocks in the order in which they are written: loops in one piece, and what hardly ever runs last.
-fn arrange(f: &Func, depth: &[u32]) -> Vec<B> {
+fn loops_in_one_piece_and_what_hardly_ever_runs_last(f: &Func, depth: &[u32]) -> Vec<B> {
     let mut seen = vec![false; f.blocks.len()];
     let mut out = vec![];
     let next = |b: B| {
         let mut l: Vec<B> = f.blocks[b as usize].end.targets().map(|t| t.b).collect();
-        // What is taken from the end comes last. That should be what leaves a loop.
+        // WHY: the list is turned around in the end, so what is taken first comes last. That should be what leaves a loop.
         l.reverse();
         l.sort_by_key(|t| (depth[*t as usize], !f.blocks[*t as usize].cold as u32));
         l.reverse();
@@ -588,8 +561,7 @@ fn arrange(f: &Func, depth: &[u32]) -> Vec<B> {
     out.sort_by_key(|b| f.blocks[*b as usize].cold);
     out
 }
-/// Gives an edge a block of its own where values have to be moved only on that way.
-fn split(f: &mut Func) {
+fn give_ways_that_move_values_a_block(f: &mut Func) {
     for b in 0..f.blocks.len() {
         let mut end = std::mem::replace(&mut f.blocks[b].end, End::Never);
         if !matches!(end, End::Goto(_)) {
@@ -640,16 +612,15 @@ impl Bits {
     }
 }
 
-/// Says of each value at the start of which blocks it's needed, once for each. `uses` are the blocks that use them, and
-/// `home` is the one that makes it. A long function has too many of both to have a place for each pair.
-pub fn needed(before: &LeadingTo, mut uses: Vec<(u32, B)>, home: impl Fn(u32) -> B, mut each: impl FnMut(u32, B)) {
+// WHY: a long function has too many values and blocks for a table of both, so `each` is told of every pair, once.
+pub fn at_the_start_of_which_blocks_each_is_needed(before: &LeadingTo, mut uses: Vec<(u32, B)>, made_in: impl Fn(u32) -> B, mut each: impl FnMut(u32, B)) {
     uses.sort_unstable();
     let mut seen: Vec<u32> = vec![NONE; before.len()];
     let mut todo = vec![];
     for (k, b) in uses {
         todo.push(b);
         while let Some(b) = todo.pop() {
-            if b != home(k) && std::mem::replace(&mut seen[b as usize], k) != k {
+            if b != made_in(k) && std::mem::replace(&mut seen[b as usize], k) != k {
                 each(k, b);
                 todo.extend_from_slice(&before[b as usize]);
             }
@@ -657,23 +628,21 @@ pub fn needed(before: &LeadingTo, mut uses: Vec<(u32, B)>, home: impl Fn(u32) ->
     }
 }
 
-/// What is only counted up for the next time around is counted up last. Until then the old number is
-/// needed, so both can only share a register this way.
-fn sink(f: &mut Func) {
-    let mut last = vec![NONE; f.all.len()];
+// WHY: the old number is needed until its last use, so it can only share a register with the next one if that is made after it.
+fn count_up_last(f: &mut Func) {
+    let mut last_use = vec![NONE; f.all.len()];
     for b in 0..f.blocks.len() {
         if f.blocks[b].all.len() > 400 {
             continue;
         }
         let all = &f.blocks[b].all;
-        // Where what goes in is needed for the last time.
         for (k, i) in all.iter().enumerate() {
-            f.uses(*i, &mut |v| last[v as usize] = k as u32);
+            f.uses(*i, &mut |v| last_use[v as usize] = k as u32);
         }
         let mut goes: Vec<V> = vec![];
         for (k, i) in all.iter().enumerate() {
             if let Op::Bin(Bin::Add | Bin::Sub, x, y) = f.op(*i) {
-                if f.as_int(y).is_some() && matches!(f.op(x), Op::Param(_)) && last[x as usize] > k as u32 && !f.t(*i).is_float() {
+                if f.as_int(y).is_some() && matches!(f.op(x), Op::Param(_)) && last_use[x as usize] > k as u32 && !f.t(*i).is_float() {
                     goes.push(*i);
                 }
             }
@@ -733,7 +702,7 @@ fn needs_a_frame(f: &Func, b: B, calls_last: bool) -> bool {
     })
 }
 fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> Vec<bool> {
-    let free = INTS.iter().fold(0, |all, r| all | m(*r)) & FREE;
+    let free = INTS.iter().fold(0, |all, r| all | m(*r)) & MAY_BE_CHANGED_BY_A_CALL;
     let none_are_folded = &vec![false; f.all.len()];
     let mut home = vec![NONE; f.all.len()];
     for b in order {
@@ -779,7 +748,7 @@ fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> 
         for i in x.all.iter().rev() {
             now.retain(|v| v != i);
             f.uses(*i, &mut |v| see(&mut now, v));
-            let apart = if matches!(f.op(*i), Op::Call(_)) { 0 } else { (rule(f, none_are_folded, *i).takes & free).count_ones() as usize };
+            let apart = if matches!(f.op(*i), Op::Call(_)) { 0 } else { (rule(f, none_are_folded, *i).also_writes & free).count_ones() as usize };
             most = most.max(now.len() + apart);
         }
         needs[*b as usize] = most > free.count_ones() as usize;
@@ -787,7 +756,7 @@ fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> 
     needs
 }
 pub fn plan(f: &mut Func) -> Plan {
-    sink(f);
+    count_up_last(f);
     count_right_before_asking(f);
     let ends_in_another = &blocks_that_end_in_another_function(f);
     if f.abi == Abi::Own {
@@ -852,7 +821,7 @@ pub fn call_that_is_last(f: &Func, all: &[V], given_back: &[V]) -> Option<usize>
     (same && f.abi == Abi::Own && c.abi == Abi::Own && !c.never_returns && all_in_registers()).then_some(n)
 }
 fn place_as_the_processor_likes_it(f: &mut Func, starts: &[B]) -> Plan {
-    split(f);
+    give_ways_that_move_values_a_block(f);
     for v in 0..f.all.len() {
         if let Op::Bin(Bin::Add, x, y) | Op::CheckedBin(Bin::Add, _, x, y, _) = f.all[v].op {
             // WHY: `carry` and `is_one_lea` only look at the second one.
@@ -872,11 +841,11 @@ fn needs_its_stack_too_early(f: &Func, p: &Plan) -> bool {
 fn place_with_loops_apart(f: &mut Func, starts: &[B]) -> Plan {
     let p = place(f, starts);
     let first = f.all.len();
-    if p.spills == 0 || !part(f, &p) {
+    if p.spills == 0 || !make_values_of_their_own_in_loops(f, &p) {
         return p;
     }
     let p = place(f, starts);
-    // One that got no register after all would only be copied from one place on the stack to another.
+    // WHY: one that got no register after all would only be copied from one place on the stack to another.
     let back: Vec<(V, V)> = (first..f.all.len()).filter(|c| matches!(p.loc[*c], Loc::S(_))).filter_map(|c| if let Op::Conv(Conv::SameBits, v) = f.op(c as V) { Some((c as V, v)) } else { None }).collect();
     if back.is_empty() {
         return p;
@@ -899,9 +868,8 @@ fn place_with_loops_apart(f: &mut Func, starts: &[B]) -> Plan {
     }
     place(f, starts)
 }
-/// What got no register because it's needed for so long can still have one for as long as a loop takes: it
-/// becomes several values, one of them only there in the loop.
-fn part(f: &mut Func, p: &Plan) -> bool {
+// WHY: what is needed for too long to get a register can still have one for as long as a loop takes, if it's a value of its own there.
+fn make_values_of_their_own_in_loops(f: &mut Func, p: &Plan) -> bool {
     let over = Dominators::new(f);
     let all = loops_inner_first(f, &over);
     if all.is_empty() {
@@ -921,7 +889,7 @@ fn part(f: &mut Func, p: &Plan) -> bool {
             continue;
         }
         let blocks: Vec<B> = over.order.iter().copied().filter(|b| within(*b)).collect();
-        // What is used in it, unless that is only to give it to a loop further in.
+        // WHY: what was already made for a loop further in (from `n` on) doesn't count.
         let mut used: Vec<V> = vec![];
         for b in &blocks {
             let mut see = |v: V| if away(v) && !used.contains(&v) { used.push(v) };
@@ -942,7 +910,7 @@ fn part(f: &mut Func, p: &Plan) -> bool {
                     to.push((b, true));
                 }
             } else if h != NONE {
-                // Where the loop is left, if it's needed there or after.
+                // WHY: one that is made in the loop gets another value where the loop is left.
                 to.extend(over.order.iter().filter(|b| !within(**b) && matches!(over.before[**b as usize][..], [q] if within(q))).map(|b| (*b, false)));
             }
             for (at, ahead) in to {
@@ -970,11 +938,10 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     let before_the_frame = frde_fast::blocks_before(f, starts);
     let depth = loops_around_each(f);
     let often = how_often_each_runs(f);
-    let order = arrange(f, &depth);
-    let mut fold = folds(f, &order);
+    let order = loops_in_one_piece_and_what_hardly_ever_runs_last(f, &depth);
+    let mut fold = which_are_part_of_what_uses_them(f, &order);
     from_memory(f, &order, &mut fold);
     let n = f.all.len();
-    // The place of every block. Everything in it has two numbers: one for what goes in, one for what comes out.
     let mut start = vec![0u32; f.blocks.len()];
     let mut end = vec![0u32; f.blocks.len()];
     let mut at = 0;
@@ -984,7 +951,6 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         end[*b as usize] = at;
         at += 2;
     }
-    // Values that are needed outside of the block that makes them.
     let mut home = vec![NONE; n];
     let mut cross = vec![NONE; n];
     let mut names: Vec<V> = vec![];
@@ -1024,11 +990,11 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         }
         end_reads(f, &fold, &x.end, &mut need);
     }
-    // What is needed after each block: the last one that was found, and which was found before each.
+    // WHY: these are lists: `out` has the last one that is needed after each block, and `others` with each the one before.
     let mut out = vec![NONE; f.blocks.len()];
     let mut others: Vec<(u32, u32)> = vec![];
     let before = LeadingTo::new(f, &order);
-    needed(&before, uses, |k| home[names[k as usize] as usize], |k, b| {
+    at_the_start_of_which_blocks_each_is_needed(&before, uses, |k| home[names[k as usize] as usize], |k, b| {
         for q in &before[b as usize] {
             let last = &mut out[*q as usize];
             if *last == NONE || others[*last as usize].0 != k {
@@ -1037,7 +1003,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
             }
         }
     });
-    // From the end to the start: the ranges of each value come out backwards.
+    // WHY: this goes from the end to the start, so the ranges of each value come out backwards.
     let mut ranges: Vec<Ranges> = vec![vec![]; n];
     let mut weight = vec![0f32; n];
     let mut until = vec![0u32; n];
@@ -1048,7 +1014,6 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         let (s, e) = (start[*b as usize], end[*b as usize]);
         let x = &f.blocks[*b as usize];
         let cost = often[*b as usize];
-        // `until` says up to where a value is needed in this block, if it is.
         let mut open: Vec<V> = vec![];
         let mut next = out[*b as usize];
         while next != NONE {
@@ -1074,22 +1039,22 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
             let r = rule(f, &fold, *i);
             let v = *i as usize;
             if f.t(*i) != T::No {
-                let from = done(f, r, *i, p);
+                let from = written_at(f, r, *i, p);
                 let to = std::mem::take(&mut until[v]).max(from + 1);
                 ranges[v].push((from, to));
             }
-            written_by_steps |= r.takes;
-            let mut takes = r.takes;
+            written_by_steps |= r.also_writes;
+            let mut also_writes = r.also_writes;
             if matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].abi == Abi::Own) {
                 calls.push((p + 1, cost, *i));
-                takes = 0;
+                also_writes = 0;
             }
-            while takes != 0 {
-                let g = takes.trailing_zeros();
-                takes &= takes - 1;
+            while also_writes != 0 {
+                let g = also_writes.trailing_zeros();
+                also_writes &= also_writes - 1;
                 taken[g as usize].push((p + 1, p + 2));
             }
-            reads(f, &fold, *i, &mut |v, n| need(v, if r.late >> n & 1 == 1 { p + 2 } else { p + 1 }, &mut until, &mut open));
+            reads(f, &fold, *i, &mut |v, n| need(v, if r.read_after_the_first_write >> n & 1 == 1 { p + 2 } else { p + 1 }, &mut until, &mut open));
         }
         for p in &x.params {
             let to = std::mem::take(&mut until[*p as usize]).max(s + 1);
@@ -1104,7 +1069,6 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }
     for r in ranges.iter_mut().chain(&mut taken) {
         r.reverse();
-        // What follows each other is one.
         let mut k = 0;
         for i in 1..r.len() {
             if r[i].0 <= r[k].1 {
@@ -1117,12 +1081,11 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         r.truncate(k + 1);
     }
 
-    // Values that become each other without a step in between share a place if they can.
-    let mut web: Vec<V> = (0..n as V).collect();
-    fn root(web: &mut [V], mut v: V) -> V {
-        while web[v as usize] != v {
-            web[v as usize] = web[web[v as usize] as usize];
-            v = web[v as usize];
+    let mut shares_with: Vec<V> = (0..n as V).collect();
+    fn root(shares_with: &mut [V], mut v: V) -> V {
+        while shares_with[v as usize] != v {
+            shares_with[v as usize] = shares_with[shares_with[v as usize] as usize];
+            v = shares_with[v as usize];
         }
         v
     }
@@ -1166,11 +1129,10 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         }
     }
     pairs.sort_by_key(|p| std::cmp::Reverse(p.0));
-    // What each needs by itself, for those that can't all have the same register.
     let mut alone: Map<V, (Ranges, f32)> = Map::default();
     for (_, a, b) in &pairs {
         let (a, b) = (*a, *b);
-        let (a, b) = (root(&mut web, a), root(&mut web, b));
+        let (a, b) = (root(&mut shares_with, a), root(&mut shares_with, b));
         if a == b || f.t(a).is_float() != f.t(b).is_float() || overlap(&ranges[a as usize], &ranges[b as usize]) {
             continue;
         }
@@ -1180,16 +1142,15 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         let r = std::mem::take(&mut ranges[b as usize]);
         join(&mut ranges[a as usize], &r);
         weight[a as usize] += weight[b as usize];
-        web[b as usize] = a;
+        shares_with[b as usize] = a;
     }
 
-    // Registers in which something has to end up, or starts.
     let mut wish: Map<V, Vec<R>> = Map::default();
     {
-        let mut ask = |web: &mut [V], v: V, l: Loc| {
+        let mut ask = |shares_with: &mut [V], v: V, l: Loc| {
             let v = in_whose_register(f, &fold, v);
             if let (Loc::R(r), false) = (l, f.op(v).has_no_block()) {
-                let w = wish.entry(root(web, v)).or_default();
+                let w = wish.entry(root(shares_with, v)).or_default();
                 if !w.contains(&r) {
                     w.push(r);
                 }
@@ -1197,7 +1158,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         };
         let p = args(f.abi, f.blocks[0].params.iter().map(|p| f.t(*p)));
         for (v, l) in f.blocks[0].params.clone().iter().zip(p) {
-            ask(&mut web, *v, l);
+            ask(&mut shares_with, *v, l);
         }
         for b in &order {
             let x = &f.blocks[*b as usize];
@@ -1207,24 +1168,24 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
                     Op::Call(c) => {
                         let c = &f.calls[c as usize];
                         for (v, l) in c.args.iter().zip(args(c.abi, c.args.iter().map(|a| f.t(*a)))) {
-                            ask(&mut web, *v, l);
+                            ask(&mut shares_with, *v, l);
                         }
                         let r = rets(c.rets);
                         if c.rets.0 != T::No {
-                            ask(&mut web, *i, Loc::R(r[0]));
+                            ask(&mut shares_with, *i, Loc::R(r[0]));
                         }
                         last = r[1] as V;
                     }
-                    Op::SecondResult(_) => ask(&mut web, *i, Loc::R(last as R)),
-                    Op::Bin(Bin::DivS | Bin::DivU, ..) if !f.t(*i).is_float() => ask(&mut web, *i, Loc::R(RAX)),
-                    Op::Bin(Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => ask(&mut web, *i, Loc::R(RDX)),
-                    Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) => ask(&mut web, n, Loc::R(RCX)),
+                    Op::SecondResult(_) => ask(&mut shares_with, *i, Loc::R(last as R)),
+                    Op::Bin(Bin::DivS | Bin::DivU, ..) if !f.t(*i).is_float() => ask(&mut shares_with, *i, Loc::R(RAX)),
+                    Op::Bin(Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => ask(&mut shares_with, *i, Loc::R(RDX)),
+                    Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) => ask(&mut shares_with, n, Loc::R(RCX)),
                     _ => {}
                 }
             }
             if let End::Return(l) = &x.end {
                 for (v, r) in l.iter().zip(rets(f.rets)) {
-                    ask(&mut web, *v, Loc::R(r));
+                    ask(&mut shares_with, *v, Loc::R(r));
                 }
             }
         }
@@ -1242,13 +1203,13 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }).collect();
     if !starts.is_empty() {
         let early: Ranges = order.iter().filter(|b| before_the_frame[**b as usize]).map(|b| (start[*b as usize], end[*b as usize] + 2)).collect();
-        INTS.iter().filter(|r| FREE >> **r & 1 == 0).for_each(|r| taken[*r as usize].put(&early));
+        INTS.iter().filter(|r| MAY_BE_CHANGED_BY_A_CALL >> **r & 1 == 0).for_each(|r| taken[*r as usize].put(&early));
     }
     let frames = if starts.is_empty() { 1.0 } else { starts.iter().map(|b| often[*b as usize]).sum() };
-    // What is used most for how long it's needed chooses first.
+    // WHY: the more a value is used for how long it's needed, the more a register is worth to it.
     let mut all: Vec<(f32, V)> = vec![];
     for v in 0..n {
-        if web[v] == v as V && !ranges[v].is_empty() {
+        if shares_with[v] == v as V && !ranges[v].is_empty() {
             let len: u32 = ranges[v].iter().map(|r| r.1 - r.0).sum();
             all.push(((weight[v] + 0.0001) / (len as f32 + 8.0), v as V));
         }
@@ -1256,12 +1217,11 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut loc = vec![Loc::No; n];
     let mut stack: Vec<Taken> = vec![];
-    // When those are needed that are on the stack.
     let mut away: Map<V, Ranges> = Map::default();
     let mut used = 0u32;
     let mut groups: Map<V, Vec<V>> = Map::default();
     for v in alone.keys() {
-        groups.entry(root(&mut web, *v)).or_default().push(*v);
+        groups.entry(root(&mut shares_with, *v)).or_default().push(*v);
     }
     let mut within: Map<V, Vec<(V, V)>> = Map::default();
     let mut parted = vec![false; n];
@@ -1273,7 +1233,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         let put_aside = 2.0 * calls_within(mine);
         let mut best: Option<(f32, R)> = None;
         for r in wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual) {
-            let costs = if FREE >> r & 1 == 1 { put_aside } else if used >> r & 1 == 0 { frames } else { 0.0 };
+            let costs = if MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1 { put_aside } else if used >> r & 1 == 0 { frames } else { 0.0 };
             if best.is_none_or(|b| costs < b.0) && !taken[*r as usize].hit(mine) {
                 best = Some((costs, *r));
                 if costs == 0.0 {
@@ -1286,17 +1246,17 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     for (_, v) in all {
         let mut mine = std::mem::take(&mut ranges[v as usize]);
         let pick = find(v, &mine, weight[v as usize], &taken, used);
-        // If they can't all have the same one, some of them can still have one. The rest is on the stack together.
+        // WHY: if they can't all have the same one, some of them can still have one. The rest is on the stack together.
         if let (None, Some(all)) = (pick, groups.get(&v)) {
             if within.is_empty() {
                 for (_, a, b) in &pairs {
-                    let r = root(&mut web, *a);
-                    if r == root(&mut web, *b) {
+                    let r = root(&mut shares_with, *a);
+                    if r == root(&mut shares_with, *b) {
                         within.entry(r).or_default().push((*a, *b));
                     }
                 }
             }
-            // Those that become each other most often stay together, as long as there is a register for them.
+            // WHY: `within` starts with those that become each other most often, so these stay together if there is a register for them.
             let mut some: Vec<(Ranges, f32, Vec<V>)> = all.iter().map(|u| (alone[u].0.clone(), alone[u].1, vec![*u])).collect();
             for (a, b) in within.get(&v).map_or(&[][..], |l| l) {
                 let of = |v: &V| some.iter().position(|s| s.2.contains(v)).unwrap();
@@ -1319,7 +1279,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
                 dense(b).total_cmp(&dense(a)).then(a.2[0].cmp(&b.2[0]))
             });
             mine.clear();
-            // What comes first may have taken what others would have had together.
+            // WHY: what comes first may have taken what others would have had together. Then each of those tries by itself.
             let mut k = 0;
             while k < some.len() {
                 let own = std::mem::take(&mut some[k].0);
@@ -1367,18 +1327,18 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         };
     }
     for v in 0..n {
-        let r = root(&mut web, v as V) as usize;
+        let r = root(&mut shares_with, v as V) as usize;
         if home[v] != NONE && f.t(v as V) != T::No && !fold[v] && !parted[v] {
             loc[v] = whole[r];
         }
     }
     let (slots, room) = frame(f, &order, &start, &end);
     let lends_its_frame = lends_its_frame(f, &order);
-    let mut p = Plan { lends_its_frame, order, loc, fold, spills: stack.len() as u32, used: used | written_by_steps, slots, room, start, often, pieces: vec![], saves: Map::default(), spare: 0, frames_start: starts.to_vec(), before_the_frame };
+    let mut p = Plan { lends_its_frame, order, loc, fold, spills: stack.len() as u32, used: used | written_by_steps, slots, room, start, often, pieces_by_value_and_place: vec![], saves: Map::default(), spare: 0, frames_start: starts.to_vec(), before_the_frame };
     let (rare, calls): (Vec<_>, Vec<_>) = calls.into_iter().partition(|c| c.1 <= RARELY);
     put_aside_for(&calls, &mut p, &taken);
     for (at, ..) in &calls {
-        for r in (0..32).filter(|r| FREE >> r & 1 == 1) {
+        for r in (0..32).filter(|r| MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1) {
             if !taken[r].hit(&[(*at, *at + 1)]) {
                 taken[r].put(&[(*at, *at + 1)]);
             }
@@ -1386,7 +1346,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }
     if !away.is_empty() {
         let often = std::mem::take(&mut p.often);
-        pieces(f, &mut p, &end, &often, &away, &mut taken);
+        lend_registers(f, &mut p, &end, &often, &away, &mut taken);
         p.often = often;
     }
     put_aside_for(&rare, &mut p, &taken);
@@ -1394,7 +1354,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
 }
 fn put_aside_for(calls: &[(u32, f32, V)], p: &mut Plan, taken: &[Taken]) {
     for (at, _, i) in calls {
-        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && taken[*r as usize].hit(&[(*at, *at + 1)])).collect();
+        let l: Vec<R> = (0..32).filter(|r| MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1 && taken[*r as usize].hit(&[(*at, *at + 1)])).collect();
         if !l.is_empty() {
             p.spare = p.spare.max(l.len() as u32);
             p.saves.insert(*i, l);
@@ -1402,12 +1362,11 @@ fn put_aside_for(calls: &[(u32, f32, V)], p: &mut Plan, taken: &[Taken]) {
     }
 }
 
-/// What is on the stack gets a register for as long as one is free and it's used more than once.
-fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Ranges>, taken: &mut [Taken]) {
+// WHY: what is on the stack can still have a register for a while. That only helps if it's used more than once there.
+fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Ranges>, taken: &mut [Taken]) {
     let n = p.order.len();
     let mut index = vec![NONE; f.blocks.len()];
     p.order.iter().enumerate().for_each(|(i, b)| index[*b as usize] = i as u32);
-    // The first and the last block that lead to each.
     let mut before = vec![(NONE, 0u32); n];
     for (i, b) in p.order.iter().enumerate() {
         for t in f.blocks[*b as usize].end.targets() {
@@ -1431,10 +1390,10 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Rang
             if !p.fold[*i as usize] {
                 let r = rule(f, &p.fold, *i);
                 reads(f, &p.fold, *i, &mut |v, n| if away.contains_key(&v) {
-                    uses.entry(v).or_default().push(Use { at, to: if r.late >> n & 1 == 1 { at + 2 } else { at + 1 }, cost, block: k as u32, made: false });
+                    uses.entry(v).or_default().push(Use { at, to: if r.read_after_the_first_write >> n & 1 == 1 { at + 2 } else { at + 1 }, cost, block: k as u32, made: false });
                 });
                 if away.contains_key(i) {
-                    let at = done(f, r, *i, at);
+                    let at = written_at(f, r, *i, at);
                     uses.entry(*i).or_default().push(Use { at, to: at + 1, cost, block: k as u32, made: true });
                 }
             }
@@ -1447,8 +1406,7 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Rang
     }
     let mut all: Vec<(f32, V)> = uses.iter().map(|(v, l)| (l.iter().map(|u| u.cost).sum(), *v)).collect();
     all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    // Up to where a register has to be kept if it's needed from one block to another one: around every loop on
-    // the way. Nothing may lead into the middle.
+    // WHY: a register that is needed from one block to another one has to be kept around every loop on the way, and nothing may lead into the middle.
     let whole = |a: u32, z: u32| -> Option<u32> {
         let (mut k, mut last) = (a + 1, z);
         while k <= last {
@@ -1459,7 +1417,7 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Rang
             last = last.max(if to >= k { to } else { 0 });
             k += 1;
         }
-        // Around a loop it's needed up to its very end.
+        // WHY: around a loop it's needed up to its very end.
         let around = (a + 1..=last).map(|k| before[k as usize]).enumerate().filter(|(i, b)| b.1 >= a + 1 + *i as u32).map(|b| b.1.1).max();
         Some(around.map_or(0, |b| end[p.order[b as usize] as usize] + 2))
     };
@@ -1470,25 +1428,23 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Rang
         let mut i = 0;
         while i + 1 < l.len() {
             let from = l[i].at;
-            // The register that is free for longest.
             let (mut best, mut until) = (NONE as R, 0);
             let range = if float { X..X + 14 } else { 0..16 };
             for r in range.filter(|r| float || INTS.contains(r)) {
                 let t = &taken[r as usize];
                 let mut c = u32::MAX;
                 for (a, z) in &live[live.partition_point(|x| x.1 <= from)..] {
-                    if let Some(at) = t.next((*a).max(from), *z) {
+                    if let Some(at) = t.first_time_taken((*a).max(from), *z) {
                         c = at;
                         break;
                     }
                 }
-                // One that doesn't have to be saved for it is better.
-                let costs = p.used >> r & 1 == 0 && FREE >> r & 1 == 0;
+                // WHY: one that doesn't have to be saved for it is better.
+                let costs = p.used >> r & 1 == 0 && MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 0;
                 if c > until || c == until && !costs {
                     (best, until) = (r, c);
                 }
             }
-            // The last use up to there that it can be kept for.
             let mut j = l.partition_point(|u| u.to <= until);
             let mut found = None;
             for _ in 0..12 {
@@ -1509,7 +1465,7 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Rang
                 continue;
             };
             let gain: f32 = l[i + 1..=j].iter().map(|u| u.cost).sum();
-            let costs = if p.used >> best & 1 == 0 && FREE >> best & 1 == 0 { 2.0 } else { 0.0 };
+            let costs = if p.used >> best & 1 == 0 && MAY_BE_CHANGED_BY_A_CALL >> best & 1 == 0 { 2.0 } else { 0.0 };
             if gain <= costs {
                 i += 1;
                 continue;
@@ -1526,11 +1482,10 @@ fn pieces(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map<V, Rang
         }
     }
     new.sort_by_key(|p| (p.v, p.from));
-    p.pieces = new;
+    p.pieces_by_value_and_place = new;
 }
 
-/// Where each slot is on the stack, and how much room they take together, for a machine without registers.
-pub fn places(f: &Func, order: &[B]) -> (Vec<u32>, u32) {
+pub fn slots_without_registers(f: &Func, order: &[B]) -> (Vec<u32>, u32) {
     let (mut start, mut end) = (vec![0; f.blocks.len()], vec![0; f.blocks.len()]);
     let mut at = 0;
     for b in order {
@@ -1541,7 +1496,7 @@ pub fn places(f: &Func, order: &[B]) -> (Vec<u32>, u32) {
     }
     frame(f, order, &start, &end)
 }
-/// Places the slots, where those that are never needed at the same time can share.
+// WHY: slots that are never needed at the same time can share a place.
 fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
     let n = f.slots.len();
     if n == 0 {
@@ -1551,7 +1506,7 @@ fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
     let mut ins = Bits::new(blocks, n);
     let mut outs = Bits::new(blocks, n);
     let words = ins.words;
-    // Which are first used and which are finished in each block, in order.
+    // WHY: `true` is a use, and `false` is where one is done.
     let mut marks: Vec<Vec<(u32, u32, bool)>> = vec![vec![]; blocks];
     for b in order {
         let x = &f.blocks[*b as usize];
@@ -1635,7 +1590,7 @@ fn frame(f: &Func, order: &[B], start: &[u32], end: &[u32]) -> (Vec<u32>, u32) {
             continue;
         }
         let s = f.slots[i];
-        // One that needs more than the stack gives gets room to move up in.
+        // WHY: the stack is only aligned to 16 bytes. One that needs more gets room to move up in.
         let size = if s.align > 16 { s.size + s.align } else { s.size };
         let align = s.align.clamp(1, 16);
         let mut near: Vec<(u32, u32)> = placed.iter().filter(|j| overlap(&ranges[i], &ranges[**j])).map(|j| {

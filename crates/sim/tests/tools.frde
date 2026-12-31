@@ -1819,6 +1819,7 @@ fn large_apps_rest() {
         drop(rt.pump(2000 + n).unwrap());
         let most_for_all_of_them = 100 * 100_000;
         let so_far = worked() - start;
+        // WHY: it's looked at each time, because the test takes long if it's too much.
         assert!(so_far < most_for_all_of_them, "{so_far} after {n}");
     }
 }

@@ -1,15 +1,13 @@
-//! Puts all functions and data together into a program: one for Linux, or one that UEFI starts.
 use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, marks, mono::*, util::*, whole};
 
+type AddressInMemory = u64;
+type MostMegabytes = u32;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
-    /// Where it is in memory.
-    Linux(u64),
+    Linux(AddressInMemory),
     Efi,
-    /// WebAssembly, which `wasm.rs` puts together, with at most so many MB of memory.
-    Web(Option<u32>),
+    Web(Option<MostMegabytes>),
 }
-/// Where the start is, where a check that failed ends, and the list of all checks.
 struct Own {
     start: u32,
     fail: u32,
@@ -21,24 +19,18 @@ struct Part {
     g: Gid,
     size: u64,
     align: u64,
-    /// It's zero, so it doesn't have to be in the file.
-    empty: bool,
+    is_zero_so_not_in_the_file: bool,
 }
 
-/// Something that others compiled and put together, such as the vault. It only needs an address.
-pub struct Piece {
-    /// Its parts: from where to where, how much of that is there, what may be done with it (4 read, 2 write, 1 run).
-    parts: Vec<(u64, u64, u64, u32)>,
+pub struct MadeByOthers {
+    parts: Vec<Place>,
     bytes: Vec<u8>,
     names: Map<String, u64>,
-    /// Where it holds addresses within itself, and which.
-    links: Vec<(u64, u64)>,
-    /// The file that it was read from.
+    addresses_within_itself: Vec<(u64, u64)>,
     pub file: Vec<u8>,
 }
-impl Piece {
-    /// Reads a program in the ELF format that can be anywhere in memory.
-    pub fn read(f: &[u8]) -> Option<Piece> {
+impl MadeByOthers {
+    pub fn read_elf_that_can_be_anywhere(f: &[u8]) -> Option<MadeByOthers> {
         let n = |at: u64, size: usize| -> Option<u64> {
             let mut b = [0; 8];
             b[..size].copy_from_slice(f.get(at as usize..(at as usize).checked_add(size)?)?);
@@ -47,17 +39,17 @@ impl Piece {
         if f.get(..4)? != b"\x7fELF" {
             return None;
         }
-        let mut me = Piece { parts: vec![], bytes: vec![], names: Map::default(), links: vec![], file: f.to_vec() };
+        let mut me = MadeByOthers { parts: vec![], bytes: vec![], names: Map::default(), addresses_within_itself: vec![], file: f.to_vec() };
         for i in 0..n(56, 2)? {
             let h = n(32, 8)? + i * 56;
             if n(h, 4)? != 1 {
                 continue;
             }
             let (how, from, at, there, size) = (n(h + 4, 4)?, n(h + 8, 8)?, n(h + 16, 8)?, n(h + 32, 8)?, n(h + 40, 8)?);
-            let how = (how & 4 | how & 2 | how & 1) as u32;
+            let may = how as u32 & (MAY_READ | MAY_WRITE | MAY_RUN);
             me.bytes.resize(me.bytes.len().max((at + there) as usize), 0);
             me.bytes[at as usize..(at + there) as usize].copy_from_slice(f.get(from as usize..(from + there) as usize)?);
-            me.parts.push((at, at + there, at + size, how));
+            me.parts.push(Place { first: at, in_the_file_until: at + there, end: at + size, may });
         }
         for i in 0..n(60, 2)? {
             let h = n(40, 8)? + i * 64;
@@ -65,7 +57,7 @@ impl Piece {
             if kind == 2 {
                 let texts = n(n(40, 8)? + link * 64 + 24, 8)?;
                 for e in (from..from + size).step_by(24) {
-                    // Only what it offers to others.
+                    // WHY: only what it offers to others (1), and has itself (not 0).
                     if n(e + 4, 1)? >> 4 == 1 && n(e + 6, 2)? != 0 {
                         let t = f.get((texts + n(e, 4)?) as usize..)?;
                         let t = &t[..t.iter().position(|b| *b == 0)?];
@@ -75,11 +67,11 @@ impl Piece {
             }
             if kind == 4 {
                 for e in (from..from + size).step_by(24) {
-                    // Addresses of its own are the only kind it may need.
+                    // WHY: addresses of its own are the only kind it may need.
                     if n(e + 8, 8)? != 8 {
                         return None;
                     }
-                    me.links.push((n(e, 8)?, n(e + 16, 8)?));
+                    me.addresses_within_itself.push((n(e, 8)?, n(e + 16, 8)?));
                 }
             }
         }
@@ -87,14 +79,12 @@ impl Piece {
     }
 }
 
-/// How a function is right before it becomes instructions.
 pub fn settled(f: &crate::ir::Func) -> crate::ir::Func {
     let mut f = f.clone();
     crate::opt::settle_well(&mut f, &World::default());
     f
 }
-/// Makes the code of every function that anything leads to, and says what there is, in the order in which it's found from
-/// the start. That's always the same.
+// WHY: what there is comes in the order in which it's found from the start, which is always the same.
 pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(&crate::ir::Func, Gid) -> C + Sync, leads: impl std::ops::Fn(&C) -> Vec<Gid> + Sync) -> (Vec<Gid>, Map<Gid, C>) {
     let codes: std::sync::Mutex<Map<Gid, C>> = Default::default();
     let to: std::sync::Mutex<Map<Gid, Vec<Gid>>> = Default::default();
@@ -131,7 +121,8 @@ pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(&
     }
     (order, codes.into_inner().unwrap())
 }
-/// Each check: what, where in the text of its file's name, how long that is, and the line. And then those names.
+// WHY: each check is what it was, where in the text of its file's name, how long that is, and the line, in 4 bytes each.
+// `start_and_end_of_failed_checks` and `own_function` in `layers/code/src/web.rs` make the steps that read it.
 pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
     let (mut table, mut text) = (Vec::with_capacity(sites.len() * 16), vec![]);
     let mut names: Map<&str, u32> = Map::default();
@@ -149,7 +140,7 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
     (table, text)
 }
 
-pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::Kept) -> Vec<u8> {
+pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::keep::Kept) -> Vec<u8> {
     if let Target::Web(room) = target {
         return crate::wasm::link(roots, room);
     }
@@ -158,15 +149,15 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
     let mut foreign: Vec<(Gid, usize, u64)> = vec![];
     for g in &order {
         match get(*g) {
-            Global::Code(_) => parts[0].push(Part { g: *g, size: codes[g].bytes.len() as u64, align: 16, empty: false }),
-            Global::Data(b) => parts[1].push(Part { g: *g, size: b.bytes.len() as u64, align: b.align as u64, empty: false }),
+            Global::Code(_) => parts[0].push(Part { g: *g, size: codes[g].bytes.len() as u64, align: 16, is_zero_so_not_in_the_file: false }),
+            Global::Data(b) => parts[1].push(Part { g: *g, size: b.bytes.len() as u64, align: b.align as u64, is_zero_so_not_in_the_file: false }),
             Global::Static(s) => {
                 let t = const_ty(s);
                 let l = layout(t);
                 let b = whole::static_value(s).unwrap();
                 let empty = b.links.is_empty() && b.bytes.iter().all(|b| *b == 0);
                 let fixed = !konst(s).ast.mutable && crate::run::never_changes_even_behind_a_ref(t);
-                parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), empty });
+                parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), is_zero_so_not_in_the_file: empty });
             }
             Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {
                 Some(p) => foreign.push((*g, p, with[p].names[s.str()])),
@@ -177,16 +168,15 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
     if failed() {
         return vec![];
     }
-    // What doesn't have to be in the file comes last.
-    parts[2].sort_by_key(|p| p.empty);
+    // WHY: the file can end before what doesn't have to be in it, if that comes last.
+    parts[2].sort_by_key(|p| p.is_zero_so_not_in_the_file);
 
     let base: u64 = if let Target::Linux(at) = target { at } else { 0x1_4000_0000 };
     let mut a = Asm::default();
     let check = code(Inst::Fn(lang_fn("check_failed"), &[]));
-    let own = own_code(&mut a, target, check);
+    let own = start_and_end_of_failed_checks(&mut a, target, check);
     let sites: Vec<(u8, Span)> = parts[0].iter().flat_map(|p| codes[&p.g].sites.iter().copied()).collect();
     let (checks, file_names) = site_table(&sites);
-    // The addresses of everything.
     let mut at: Vec<u64> = vec![0; order.iter().max().map_or(0, |g| *g as usize + 1)];
     let mut places = [(0u64, 0u64, 0u64); 3];
     let mut next = PAGE;
@@ -198,30 +188,29 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
             next += a.code.len() as u64;
         }
         if k == 1 {
-            // Each check: what, where in the text of its file's name, how long that is, and the line.
             table = next;
             next += sites.len() as u64 * 16;
         }
-        let mut full = next;
+        let mut in_the_file_until = next;
         for p in l {
             next = next.next_multiple_of(p.align.max(1));
             at[p.g as usize] = next;
             next += p.size;
-            if !p.empty {
-                full = next;
+            if !p.is_zero_so_not_in_the_file {
+                in_the_file_until = next;
             }
         }
         if k == 1 {
             files = next;
             next += file_names.len() as u64;
-            full = next;
+            in_the_file_until = next;
         }
-        places[k] = (first, full, next);
+        places[k] = (first, in_the_file_until, next);
         next = next.next_multiple_of(PAGE);
     }
-    let mut places: Vec<Place> = places.iter().zip([5, 4, 6]).map(|(p, how)| Place { first: p.0, full: p.1, end: p.2, how }).collect();
-    let ends = places[2].full.max(places[1].full);
-    // What others made comes after it, but only what this program calls.
+    let mut places: Vec<Place> = places.iter().zip([MAY_READ_AND_RUN, MAY_READ, MAY_READ | MAY_WRITE]).map(|(p, may)| Place { first: p.0, in_the_file_until: p.1, end: p.2, may }).collect();
+    let ends = places[2].in_the_file_until.max(places[1].in_the_file_until);
+    // WHY: what others made comes after it, but only what this program calls.
     let mut with_at = vec![];
     let called = |k: usize| foreign.iter().any(|f| f.1 == k);
     for (k, p) in with.iter().enumerate() {
@@ -229,8 +218,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
         if !called(k) {
             continue;
         }
-        for (first, full, end, how) in &p.parts {
-            places.push(Place { first: next + first, full: next + full, end: next + end, how: *how });
+        for Place { first, in_the_file_until, end, may } in &p.parts {
+            places.push(Place { first: next + first, in_the_file_until: next + in_the_file_until, end: next + end, may: *may });
         }
         next = places.last().unwrap().end.next_multiple_of(PAGE);
     }
@@ -240,19 +229,18 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
     let relocs_at = next;
     let marked = marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     if marked {
-        // Where `rt.frde` knows them.
-        let (first, room) = (marks::HERE - base, parts[0].len() as u64);
+        // WHY: `rt.frde` knows this place.
+        let (first, room) = (marks::MARKS_ARE_AT - base, parts[0].len() as u64);
         assert!(next <= first, "there is no place for the marks");
-        places.push(Place { first, full: first, end: first + room.next_multiple_of(PAGE), how: 6 });
+        places.push(Place { first, in_the_file_until: first, end: first + room.next_multiple_of(PAGE), may: MAY_READ | MAY_WRITE });
     }
 
-    // Fill in.
     let mut image = vec![0u8; ends as usize];
     let mut relocs: Vec<u32> = vec![];
     for (_, (p, a)) in with.iter().zip(&with_at).enumerate().filter(|(k, _)| called(*k)) {
         image.resize(*a as usize, 0);
         image.extend_from_slice(&p.bytes);
-        for (o, to) in &p.links {
+        for (o, to) in &p.addresses_within_itself {
             let o = (a + o) as usize;
             image[o..o + 8].copy_from_slice(&(base + a + to).to_le_bytes());
             relocs.push(o as u32);
@@ -265,7 +253,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
     };
     for (p, n) in &a.needs {
         if let Need::Near(g, off, CountedFrom::BytesAfterThese(after)) = n {
-            // The table of checks isn't a thing of the program.
+            // WHY: the table of checks isn't a thing of the program.
             let to = if *g == u32::MAX { base_of(*off, table, files) } else { at[*g as usize] + *off as u64 };
             near(&mut image, PAGE + *p as u64, to, *after as u64);
         }
@@ -283,22 +271,22 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
                     let to = i32::try_from((base + at[*g as usize]) as i64 + *off as i64).expect("the program is where all addresses fit in 31 bits");
                     image[o as usize..o as usize + 4].copy_from_slice(&to.to_le_bytes());
                 }
-                Need::Site(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
-                Need::Fail(two) => near(&mut image, o, PAGE + if *two { own.fail_index } else { own.fail } as u64, 0),
-                Need::Mark => near(&mut image, o, marks::HERE - base + i as u64, 1),
-                Need::Line => {}
+                Need::NumberOfACheck(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
+                Need::WhereChecksFail { with_two_numbers } => near(&mut image, o, PAGE + if *with_two_numbers { own.fail_index } else { own.fail } as u64, 0),
+                Need::MarkOfThisFunction => near(&mut image, o, marks::MARKS_ARE_AT - base + i as u64, 1),
+                Need::LineOfAPanic => {}
             }
         }
         site += c.sites.len() as u32;
-        // Nothing should ever run into the next one.
+        // WHY: this instruction stops the program, should one ever run past its end.
         let end = s as usize + c.bytes.len();
-        let to = end.next_multiple_of(16).min(places[0].full as usize);
+        let to = end.next_multiple_of(16).min(places[0].in_the_file_until as usize);
         image[end..to].fill(0xcc);
     }
     for (at, b) in [(table, &checks), (files, &file_names)] {
         image[at as usize..at as usize + b.len()].copy_from_slice(b);
     }
-    for p in parts[1].iter().chain(&parts[2]).filter(|p| !p.empty) {
+    for p in parts[1].iter().chain(&parts[2]).filter(|p| !p.is_zero_so_not_in_the_file) {
         let b = match get(p.g) {
             Global::Data(b) => b,
             Global::Static(s) => whole::static_value(s).unwrap(),
@@ -343,8 +331,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
 fn base_of(n: i32, table: u64, files: u64) -> u64 {
     if n == 0 { table } else { files }
 }
-/// The few steps that no function of the program can be: the start, and the end of every check that fails.
-fn own_code(a: &mut Asm, target: Target, check: Gid) -> Own {
+fn start_and_end_of_failed_checks(a: &mut Asm, target: Target, check: Gid) -> Own {
     let start = a.code.len() as u32;
     if let Target::Linux(_) = target {
         a.set(RBP, 0);
@@ -364,17 +351,17 @@ fn own_code(a: &mut Asm, target: Target, check: Gid) -> Own {
         a.b(0x0b);
     }
     let rest = |a: &mut Asm| {
-        // What, a, b, the name of the file, how long that is, and the line.
+        // WHY: these are what it was, a, b, the name of the file, how long that is, and the line.
         a.pop(RAX);
-        a.shift_int(4, 8, RAX, 4);
-        a.lea(RCX, M { base: Base::G(u32::MAX), index: None, off: 0 });
+        a.shift_int(shifts::LEFT, 8, RAX, 4);
+        a.lea(RCX, M { base: Base::ThingOfTheProgram(u32::MAX), index: None, off: 0 });
         a.alu(Alu::Add, 8, RAX, RCX);
-        a.load(4, RDI, M::at(RAX, 0));
-        a.lea(RCX, M { base: Base::G(u32::MAX), index: None, off: 1 });
-        a.load(4, 8, M::at(RAX, 4));
+        a.load_with_zeros_above(4, RDI, M::at(RAX, 0));
+        a.lea(RCX, M { base: Base::ThingOfTheProgram(u32::MAX), index: None, off: 1 });
+        a.load_with_zeros_above(4, 8, M::at(RAX, 4));
         a.alu(Alu::Add, 8, RCX, 8);
-        a.load(4, 8, M::at(RAX, 8));
-        a.load(4, 9, M::at(RAX, 12));
+        a.load_with_zeros_above(4, 8, M::at(RAX, 8));
+        a.load_with_zeros_above(4, 9, M::at(RAX, 12));
     };
     let fail = a.code.len() as u32;
     rest(a);
@@ -395,12 +382,15 @@ fn own_code(a: &mut Asm, target: Target, check: Gid) -> Own {
     Own { start, fail, fail_index }
 }
 
-/// A part of the program in memory: from where to where, how much of it is in the file, and what may be done with it.
+const MAY_READ: u32 = 4;
+const MAY_WRITE: u32 = 2;
+const MAY_RUN: u32 = 1;
+const MAY_READ_AND_RUN: u32 = MAY_READ | MAY_RUN;
 struct Place {
     first: u64,
-    full: u64,
+    in_the_file_until: u64,
     end: u64,
-    how: u32,
+    may: u32,
 }
 struct Out(Vec<u8>);
 impl Out {
@@ -423,17 +413,17 @@ fn elf(mut image: Vec<u8>, base: u64, places: &[Place], start: u64) -> Vec<u8> {
     o.n(2, 0);
     o.n(2, 0);
     o.n(2, 0);
-    for Place { first, full, end, how } in places {
+    for Place { first, in_the_file_until, end, may } in places {
         o.n(4, 1);
-        o.n(4, *how as u64);
+        o.n(4, *may as u64);
         o.n(8, *first);
         o.n(8, base + first);
         o.n(8, base + first);
-        o.n(8, full - first);
+        o.n(8, in_the_file_until - first);
         o.n(8, end - first);
         o.n(8, PAGE);
     }
-    // Nothing on the stack can be run.
+    // WHY: nothing on the stack can be run.
     o.n(4, 0x6474e551);
     o.n(4, 6);
     for _ in 0..5 {
@@ -444,7 +434,6 @@ fn elf(mut image: Vec<u8>, base: u64, places: &[Place], start: u64) -> Vec<u8> {
     image
 }
 fn pe(mut image: Vec<u8>, base: u64, places: &[Place], start: u64, mut relocs: Vec<u32>, relocs_at: u64) -> Vec<u8> {
-    // The list of addresses that change with where the program is put, by page.
     relocs.sort_unstable();
     let mut list = Out(vec![]);
     let mut i = 0;
@@ -477,12 +466,12 @@ fn pe(mut image: Vec<u8>, base: u64, places: &[Place], start: u64, mut relocs: V
     o.n(8, 0);
     o.n(2, 240);
     o.n(2, 0x22e);
-    let sizes = |run: bool| places.iter().filter(|p| (p.how & 1 == 1) == run).map(|p| up(p.full - p.first)).sum::<u64>();
+    let sizes = |run: bool| places.iter().filter(|p| (p.may & MAY_RUN != 0) == run).map(|p| up(p.in_the_file_until - p.first)).sum::<u64>();
     o.n(2, 0x20b);
     o.n(2, 0);
     o.n(4, sizes(true));
     o.n(4, sizes(false));
-    o.n(4, places.iter().map(|p| p.end - p.full).sum());
+    o.n(4, places.iter().map(|p| p.end - p.in_the_file_until).sum());
     o.n(4, start);
     o.n(4, places[0].first);
     o.n(8, base);
@@ -512,27 +501,27 @@ fn pe(mut image: Vec<u8>, base: u64, places: &[Place], start: u64, mut relocs: V
     }
     let mut at = FILE * 2;
     let mut body = vec![];
-    let own = Place { first: relocs_at, full: relocs_at + list.0.len() as u64, end: relocs_at + list.0.len() as u64, how: 0 };
-    for Place { first, full, end, how } in places.iter().chain([&own]) {
-        let (first, full, end) = (*first, *full, *end);
-        let (n, how) = match how {
+    let own = Place { first: relocs_at, in_the_file_until: relocs_at + list.0.len() as u64, end: relocs_at + list.0.len() as u64, may: 0 };
+    for Place { first, in_the_file_until, end, may } in places.iter().chain([&own]) {
+        let (first, in_the_file_until, end) = (*first, *in_the_file_until, *end);
+        let (n, how) = match may {
             0 => (b".reloc\0\0", 0x42000040),
-            5 => (b".text\0\0\0", 0x60000020),
-            4 => (b".rdata\0\0", 0x40000040),
+            MAY_READ_AND_RUN => (b".text\0\0\0", 0x60000020),
+            MAY_READ => (b".rdata\0\0", 0x40000040),
             _ => (b".data\0\0\0", 0xc0000040u64),
         };
         o.0.extend_from_slice(n);
         o.n(4, (end - first).max(1));
         o.n(4, first);
-        o.n(4, up(full - first));
-        o.n(4, if full > first { at } else { 0 });
+        o.n(4, up(in_the_file_until - first));
+        o.n(4, if in_the_file_until > first { at } else { 0 });
         o.n(8, 0);
         o.n(4, 0);
         o.n(4, how);
         let from = body.len();
-        body.extend_from_slice(if first < relocs_at { &image[first as usize..full as usize] } else { &list.0 });
-        body.resize(from + up(full - first) as usize, 0);
-        at += up(full - first);
+        body.extend_from_slice(if first < relocs_at { &image[first as usize..in_the_file_until as usize] } else { &list.0 });
+        body.resize(from + up(in_the_file_until - first) as usize, 0);
+        at += up(in_the_file_until - first);
     }
     o.0.resize(FILE as usize * 2, 0);
     o.0.append(&mut body);

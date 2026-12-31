@@ -5,7 +5,7 @@ pub use frde_code::web::*;
 const BYTES_FOR_THE_STACK: u64 = 2 << 20;
 
 // WHY: in both directions, a whole number has to fit in the 32 bits that the page has for one. A smaller one can have anything above its
-// own bits here, and the page would read that too. `Help::Outside` checks a `usize`.
+// own bits here, and the page would read that too. `OwnFunction::CutTo32BitsOrStop` checks a `usize`.
 fn check_border(f: u32) {
     let s = sig(f);
     for t in s.params.iter().chain([&s.ret]) {
@@ -63,23 +63,23 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
     for g in order {
         let Global::Foreign(s) = get(*g) else { continue };
         (0..funcs()).filter(|f| func(*f).foreign && func(*f).abi != Abi::Own && func(*f).name.sym == s).for_each(check_border);
-        if !number.contains_key(g) || codes.values().any(|c| c.needs.iter().any(|n| matches!(n.1, Need::At(a, _) if a == *g))) {
+        if !number.contains_key(g) || codes.values().any(|c| c.needs.iter().any(|n| matches!(n.1, Need::AddressOrPlaceInTheTable(a, _) if a == *g))) {
             error(Span(0), format!("`{s}` can only be called"));
         }
     }
     let first = imports.len() as u64;
     fns.iter().enumerate().for_each(|(i, g)| { number.insert(*g, first + i as u64); });
     let own = first + fns.len() as u64;
-    let helps: Vec<(Wants, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h, failed_check)).collect();
+    let helps: Vec<(Wants, Vec<u8>, Asm)> = OWN_FUNCTIONS.iter().map(|h| own_function(*h, failed_check)).collect();
 
     let mut at: Map<Gid, u64> = Map::default();
     let mut next = BYTES_FOR_THE_STACK;
     let mut image: Vec<u8> = vec![];
     let sites: Vec<(u8, Span)> = fns.iter().flat_map(|g| codes[g].sites.iter().copied()).collect();
     let (table, names) = link::site_table(&sites);
-    at.insert(TABLE, next);
+    at.insert(TABLE_OF_CHECKS, next);
     image.extend(&table);
-    at.insert(SAID, next + table.len() as u64);
+    at.insert(NAMES_IN_THE_TABLE_OF_CHECKS, next + table.len() as u64);
     image.extend(&names);
     let mut blobs: Vec<(u64, &Blob)> = vec![];
     let mut empty = vec![];
@@ -137,10 +137,10 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
             from = *o as usize;
             match n {
                 Need::Fn(g) => leb(&mut b, number[g]),
-                Need::Own(h) => leb(&mut b, own + HELP.iter().position(|x| x == h).unwrap() as u64),
+                Need::Own(h) => leb(&mut b, own + OWN_FUNCTIONS.iter().position(|x| x == h).unwrap() as u64),
                 Need::Type(s) => leb(&mut b, type_of(s) as u64),
-                Need::At(g, o) => sleb(&mut b, place(*g) as i64 + o),
-                Need::Site(n) => sleb(&mut b, (site + n) as i64),
+                Need::AddressOrPlaceInTheTable(g, o) => sleb(&mut b, place(*g) as i64 + o),
+                Need::NumberOfACheck(n) => sleb(&mut b, (site + n) as i64),
             }
         }
         b.extend(&bytes[from..]);
@@ -166,10 +166,10 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         }
         a.call(Need::Fn(*g));
         if s.1 == [I64] {
-            a.call(Need::Own(Help::Outside));
+            a.call(Need::Own(OwnFunction::CutTo32BitsOrStop));
         }
         a.op(0x0b);
-        fill(&outside(s), &[], &a.b, &a.needs, 0);
+        fill(&as_the_page_sees_it(s), &[], &a.b, &a.needs, 0);
     }
     if let Some(all) = main_runs_in_order {
         let mut a = Asm::default();
@@ -219,7 +219,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
     for (i, (_, n)) in for_the_page.iter().enumerate() {
         words(&mut b, n.str());
         b.push(0);
-        leb(&mut b, own + (HELP.len() + i) as u64);
+        leb(&mut b, own + (OWN_FUNCTIONS.len() + i) as u64);
     }
     if main_runs_in_order.is_some() {
         words(&mut b, "main");

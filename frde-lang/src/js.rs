@@ -7,7 +7,7 @@ use crate::{
     globals::*,
     infer::{FnTrait, closure},
     layout::*,
-    lower::{named, real, sig_of},
+    lower::{const_that_is_meant, real, sig_of},
     mir::{self, Agg, BinOp, Con, End, Pj, Rv, Step, Val},
     mono::*,
     ty::*,
@@ -124,7 +124,7 @@ fn name_of(i: Inst) -> String {
         Inst::ClosureAsFn(..) => "plain".into(),
         Inst::Ctor(a, v, _) => adt(a).variants[v as usize].name.sym.str().into(),
         Inst::CloneOfParts(t) => format!("clone_{}", head_name(t)),
-        Inst::Const(c, _) => konst(c).name.sym.str().into(),
+        Inst::ConstOrStartOfStatic(c, _) => konst(c).name.sym.str().into(),
         Inst::ConstWithoutAName(..) => "constant".into(),
     })
 }
@@ -704,7 +704,7 @@ impl Writer<'_> {
                 self.number(n, t)
             }
             Con::AllInItsType | Con::FnWithWritten(_) => plain("undefined"),
-            Con::NamedConst(k, (args, _)) => match named(k, put_all(args, self.args)) {
+            Con::NamedConst(k, (args, _)) => match const_that_is_meant(k, put_all(args, self.args)) {
                 Some(i) => self.constant(i, t),
                 None => self.refuse("this constant has no value"),
             },
@@ -716,7 +716,7 @@ impl Writer<'_> {
                 if konst(s).foreign {
                     return self.refuse("a static from elsewhere can't be in JavaScript");
                 }
-                self.address_of(Inst::Const(s, &[]), konst(s).name.sym.str())
+                self.address_of(Inst::ConstOrStartOfStatic(s, &[]), konst(s).name.sym.str())
             }
         }
     }
@@ -749,7 +749,7 @@ impl Writer<'_> {
         }
         let f = self.p.name(i);
         let straight = match i {
-            Inst::Const(c, _) => const_body(c).is_some_and(|b| b.blocks.len() == 1),
+            Inst::ConstOrStartOfStatic(c, _) => const_body(c).is_some_and(|b| b.blocks.len() == 1),
             _ => false,
         };
         if straight {
@@ -768,7 +768,7 @@ impl Writer<'_> {
         }
         if let Some(x) = self.simple(i, t) {
             let x = x.is_text().unwrap().to_string();
-            let key = if let Inst::Const(..) = i { format!("static {base} {i:?}") } else { format!("shared {x}") };
+            let key = if let Inst::ConstOrStartOfStatic(..) = i { format!("static {base} {i:?}") } else { format!("shared {x}") };
             return plain(&self.p.once(key, base, |_, n| format!("const {n} = new P([{x}], 0);")));
         }
         let f = self.p.name(i);
@@ -1214,7 +1214,7 @@ impl Writer<'_> {
             "is_the_same_if_its_number_is" => yes(false),
             "is_cloned_by_copying" => yes(is_plain(t)),
             "is_copy" => yes(is_copy(t)),
-            "type_name" => self.p.text(&crate::own_fns::told(t)),
+            "type_name" => self.p.text(&crate::own_fns::name_that_a_program_sees(t)),
             "type_id" => whole(crate::own_fns::type_id(t) as i128),
             "drop_in_place" => {
                 self.drop_at(x(0), t);
@@ -1733,7 +1733,7 @@ impl Program {
         let (args, body) = match i {
             Inst::Fn(f, a) => (a, Some(fn_body(f))),
             Inst::Closure(c, a) => (a, Some(Some(closure_body(c)))),
-            Inst::Const(c, a) => (a, Some(const_body(c))),
+            Inst::ConstOrStartOfStatic(c, a) => (a, Some(const_body(c))),
             Inst::ConstWithoutAName(b, a) => {
                 let mut w = self.writer(a);
                 w.named_as_in(b.0);
@@ -1959,12 +1959,12 @@ pub fn make(main: u32, name: &str) -> Made {
     }
     loop {
         while let Some((i, name)) = p.todo.pop() {
-            crate::lower::NOW.set(Some(i));
+            crate::lower::LOWERED_NOW.set(Some(i));
             p.made_now = name.clone();
             if let Some(f) = p.make(i) {
                 p.functions.push((name, f));
             }
-            crate::lower::NOW.set(None);
+            crate::lower::LOWERED_NOW.set(None);
         }
         p.name_what_tables_are_asked_for();
         if p.todo.is_empty() {
