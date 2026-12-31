@@ -208,6 +208,7 @@ fn about_says_who_made_the_system_and_leads_to_them() {
         assert_eq!(p.m().state().open_on(0), Some("About"), "the agent can see that it's open");
         assert!(p.shows("Frederic Desgreniers") && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
         for (label, url) in LINKS {
+            assert!(fos_harness::INSTRUCTIONS.contains(url), "the agent isn't told about {url}");
             p.press(label);
             p.run(1);
             assert_eq!(std::mem::take(&mut p.outside), [Outside::Open(url.into())], "{size:?}");

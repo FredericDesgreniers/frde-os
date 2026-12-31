@@ -2,7 +2,7 @@ use crate::{demo::{leads_to, Demo}, pages::{boxed, face_in, icon, in_the_middle,
 use alloc::{boxed::Box, format, vec, vec::Vec};
 use fos_harness::State;
 use fos_json::Value;
-use fos_ui::{Align, FACES, FACE_OF_GITHUB, FACE_OF_LINKEDIN, Flow, Frame, Gap, Icon, Node, Pad, Place, Size, Text, Tone, OWN_MARK};
+use fos_ui::{Align, FACES, FACE_OF_GITHUB, FACE_OF_LINKEDIN, Flow, Frame, Gap, Icon, Node, Pad, Text, Tone, OWN_MARK};
 
 const MAKER: &str = "Frederic Desgreniers";
 const CITY: &str = "Montréal";
