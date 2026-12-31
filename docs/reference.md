@@ -203,7 +203,7 @@ publishes `main`, and needs the right to push to the website.
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
-(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
+(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use, in million events and GB of disk
 ```
 
 `tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
@@ -851,8 +851,7 @@ those within a second, then whole runs. Their result stays exact, and everything
 you, an agent or the system did is kept as it was. When the last ring is full,
 the oldest goes first. All of it happens in small steps between other work.
 
-Measured with Snake running all the time, on a PC, with
-`cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde [million events] [GB of disk]`:
+Measured with Snake running all the time, on a PC, with `crates/sim/examples/scale.frde`:
 
 | | 1 million events | 10 million events |
 |---|---|---|

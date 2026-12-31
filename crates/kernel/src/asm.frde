@@ -25,7 +25,7 @@ pub fn flags() -> u64 {
     // SAFETY: it only reads.
     unsafe { x86_flags() }
 }
-// SAFETY: it has to come before the first table with NO_EXEC, which the processor refuses until then.
+// SAFETY: it has to come before the first table with NO_EXEC is in use, which the processor refuses until then.
 pub unsafe fn allow_no_execute() {
     x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) | FEATURE_NO_EXECUTE)
 }

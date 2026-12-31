@@ -502,8 +502,7 @@ impl T3 {
             let marker = json!({"visibility": "synthetic", "item": {"id": format!("turn-item:fork:{to}"), "threadId": to, "runId": null, "ordinal": 0, "type": "fork", "status": "completed"}});
             t.inherited_by_the_fork.extend(t.items.drain(..).map(|i| json!({"visibility": "inherited", "item": i})));
             t.inherited_by_the_fork.push(marker);
-            let its_own_turns_count_from_1_again = &mut t.runs;
-            its_own_turns_count_from_1_again.clear();
+            t.runs.clear();
             t.checkpoints.clear();
             (t.id, t.title, t.status) = (to.into(), p["title"].as_str().unwrap().into(), "completed".into());
             self.threads.insert(to.into(), t);

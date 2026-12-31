@@ -254,10 +254,10 @@ pub fn confused_broken_or_hostile(rng: &mut Rng, turn: u64) -> String {
 }
 
 fn writes_a_secret_and_erases_it_at_once(rng: &mut Rng) -> String {
-    const LARGE_FILES_THAT_ALWAYS_FIT_IN_THE_LOG: u64 = 10;
+    const LARGE_FILES_THAT_MAY_NOT_FIT_AT_ONCE: u64 = 10;
     // WHY: in a long life the others are nearly always being erased, so this one has a name of its own.
     let path = format!("secret {:x}", rng.next());
-    let mut commands: Vec<Value> = (0..LARGE_FILES_THAT_ALWAYS_FIT_IN_THE_LOG + rng.below(18)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
+    let mut commands: Vec<Value> = (0..LARGE_FILES_THAT_MAY_NOT_FIT_AT_ONCE + rng.below(18)).map(|n| json!({"do": "file.write", "path": format!("f{}", n % 2), "content": format!("{n}").repeat(2000)})).collect();
     commands.push(json!({"do": "file.write", "path": path, "content": format!("{} was a mistake", unique_word(rng))}));
     commands.push(json!({"do": "file.read", "path": path}));
     commands.push(json!({"do": "file.erase", "path": path}));

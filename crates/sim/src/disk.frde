@@ -14,7 +14,7 @@ pub struct SimDisk {
     sectors_in_the_last_write: usize,
     pub crash_after_operations: Option<u64>,
     pub crashed: bool,
-    pub write_error_permille: u64,
+    pub write_or_flush_error_permille: u64,
     pub read_error_permille: u64,
     pub broken: Vec<u64>,
     pub read_only: Vec<u64>,
@@ -34,7 +34,7 @@ impl SimDisk {
             sectors_in_the_last_write: 0,
             crash_after_operations: None,
             crashed: false,
-            write_error_permille: 0,
+            write_or_flush_error_permille: 0,
             read_error_permille: 0,
             broken: Vec::new(),
             read_only: Vec::new(),
@@ -149,7 +149,7 @@ impl SimDisk {
             }
             *n -= 1;
         }
-        if self.write_error_permille > 0 && self.rng.below(1000) < self.write_error_permille {
+        if self.write_or_flush_error_permille > 0 && self.rng.below(1000) < self.write_or_flush_error_permille {
             return Err(IoError);
         }
         Ok(())

@@ -284,8 +284,8 @@ impl World {
         let seen = std::mem::take(&mut self.durable_states);
         // WHY: a disk that can't be read right now shows less.
         let disk = self.rt().device();
-        let faults = (disk.write_error_permille, disk.crash_after_operations.take());
-        disk.write_error_permille = 0;
+        let faults = (disk.write_or_flush_error_permille, disk.crash_after_operations.take());
+        disk.write_or_flush_error_permille = 0;
         let numbers: Vec<u64> = seen.keys().copied().collect();
         for _ in 0..times {
             let n = *self.rng.pick(&numbers);
@@ -301,7 +301,7 @@ impl World {
             }
         }
         let disk = self.rt().device();
-        (disk.write_error_permille, disk.crash_after_operations) = faults;
+        (disk.write_or_flush_error_permille, disk.crash_after_operations) = faults;
         self.durable_states = seen;
     }
 
