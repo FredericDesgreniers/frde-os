@@ -73,6 +73,6 @@ fn main() {
     the_result_goes_where_its_own_source_is();
     what_was_moved_can_be_written_again();
     let mut seen = 1;
-    println!("{} {}", is_even(10_001, &mut seen), seen);
+    println!("{} {}", is_even(3_000_001, &mut seen), seen);
     println!("{:?}", [0, 1, 4, 7, 8, 9, 33].map(with_a_few_calls_each));
 }

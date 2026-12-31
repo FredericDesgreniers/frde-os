@@ -384,14 +384,21 @@ impl Asm {
     }
     /// 4 left, 5 right with zeros, 7 right with its sign, 0 and 1 around.
     pub fn shift(&mut self, n: u8, size: u64, r: R) {
-        self.rr(0, size == 8, &[0xd3], n, r, false);
+        self.shift_as(0xd3, n, size, r);
     }
     pub fn shift_int(&mut self, n: u8, size: u64, r: R, by: u8) {
         if by == 1 {
-            self.rr(0, size == 8, &[0xd1], n, r, false);
+            self.shift_as(0xd1, n, size, r);
         } else {
-            self.rr(0, size == 8, &[0xc1], n, r, false);
+            self.shift_as(0xc1, n, size, r);
             self.b(by);
+        }
+    }
+    fn shift_as(&mut self, op: u8, n: u8, size: u64, r: R) {
+        match size {
+            1 => self.rr(0, false, &[op - 1], n, r, r >= 4),
+            2 => self.rr(0x66, false, &[op], n, r, false),
+            _ => self.rr(0, size == 8, &[op], n, r, false),
         }
     }
     /// To 32 or 64 bits.

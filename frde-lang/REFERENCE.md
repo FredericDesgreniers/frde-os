@@ -93,7 +93,7 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 | `p.sh` | contracts and proofs |
 | `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
 | `b.sh` | broken functions have to be refused |
-| `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly, by comparing with the interpreter of `layers/ir` |
+| `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir` |
 | `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
 | `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
 | `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept |

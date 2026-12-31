@@ -812,6 +812,9 @@ impl Emit<'_> {
         self.into(d, x);
         (d, y, false)
     }
+    fn clear_above_32_bits(&mut self, r: R) {
+        self.a.mov(4, r, r);
+    }
     fn extended(&mut self, r: R, v: V, signed: bool) {
         // To at least 32 bits.
         let size = self.wide(v);
@@ -1112,10 +1115,8 @@ impl Emit<'_> {
             (Bin::MostU, 2 | 4) => (true, 0x3d + nth),
             (Bin::LeastU, 1) => (false, 0xda),
             (Bin::LeastU, 2 | 4) => (true, 0x39 + nth),
-            (Bin::MostS, 2) => (false, 0xee),
-            (Bin::MostS, 1 | 4) => (true, 0x3c + nth / 2),
-            (Bin::LeastS, 2) => (false, 0xea),
-            (Bin::LeastS, 1 | 4) => (true, 0x38 + nth / 2),
+            (Bin::MostS, 4) => (true, 0x3d),
+            (Bin::LeastS, 4) => (true, 0x39),
             (Bin::AllOnesIfSame, 8) => (true, 0x29),
             (Bin::AllOnesIfSame, _) => (false, 0x74 + nth),
             (Bin::AllOnesIfMoreS, 1 | 2 | 4) => (false, 0x64 + nth),
@@ -1255,12 +1256,15 @@ impl Emit<'_> {
                     _ => 7,
                 };
                 let small = b != Bin::Shl && size < 4;
+                let wide = if b == Bin::Rol { size } else { wide };
                 if let Some(n) = self.int(y) {
                     let d = self.to(v);
                     if small { self.extended(d, x, b == Bin::ShrS) } else { self.into(d, x) }
                     let n = n as u8 & (size as u8 * 8 - 1);
                     if n > 0 {
                         self.a.shift_int(k, wide, d, n);
+                    } else if size == 4 {
+                        self.clear_above_32_bits(d);
                     }
                     return self.done(v, d);
                 }
@@ -1312,6 +1316,9 @@ impl Emit<'_> {
                     if size == 4 && signed {
                         self.a.extend(true, 4, 8, RAX, RAX);
                         self.a.extend(true, 4, 8, RDX, RDX);
+                    } else if size == 4 {
+                        self.clear_above_32_bits(RAX);
+                        self.clear_above_32_bits(RDX);
                     }
                     self.a.mul(8, RAX, RDX);
                     self.a.shift_int(if signed { 7 } else { 5 }, 8, RAX, size as u8 * 8);

@@ -79,7 +79,7 @@ Everything works and lands after each step. One layer at a time, from the back, 
 2. ✓ `fast` is a library, and `r.sh` compares random functions before and after it. It took a third off the work of the whole compiler.
 3. ✓ `form` and `lives` are libraries, and `r.sh lives` looks for holes with random programs. `types` hands out the reasons, each
    when it's needed first. It isn't a library of its own yet.
-4. `x64`, `web` and `link`, tested against the interpreter. `r.sh` does that already for what is going to be `web`.
+4. `x64`, `web` and `link`, tested against the interpreter. `r.sh` does that already for what is going to be `x64` and `web`.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
 6. ✓ Results are kept between runs, at two places: what `lower` made of a body, as long as nothing outside of bodies changed (`front.rs`), and
    what `fast` and `x64` made of a function, as long as all that they could hear is the same (`keep.rs`). A full run gives the same, to the last byte.

@@ -1042,15 +1042,34 @@ fn what_starts_near_the_end_of_slow_numbers_goes_past_it() {
     }
 }
 #[derive(Default)]
-struct ManyAtATime {
-    is_there: bool,
-    was_used: bool,
+pub struct ManyAtATime {
+    pub is_there: bool,
+    pub was_used: bool,
 }
-fn loop_through_rows(seed: u64) -> ManyAtATime {
+fn is_no_number(e: T, bytes: &[u8]) -> bool {
+    match e {
+        T::F32 => f32::from_le_bytes(bytes.try_into().unwrap()).is_nan(),
+        T::F64 => f64::from_le_bytes(bytes.try_into().unwrap()).is_nan(),
+        _ => false,
+    }
+}
+type Seen<'a> = (&'a Result<[i64; 2], Stop>, &'a Vec<Vec<u8>>);
+fn same_but_for_the_bits_of_what_is_no_number(e: T, a: Seen, b: Seen) -> bool {
+    let size = e.size() as usize;
+    let same_result = match (a.0, b.0) {
+        (Ok(x), Ok(y)) => x[0] == y[0] && (x[1] == y[1] || [x, y].iter().all(|r| is_no_number(e, &r[1].to_le_bytes()[..size]))),
+        (x, y) => x == y,
+    };
+    same_result && a.1.iter().zip(b.1).all(|(x, y)| (0..x.len()).all(|i| {
+        x[i] == y[i] || ((i + 1).saturating_sub(size)..=i).any(|at| at + size <= x.len() && is_no_number(e, &x[at..at + size]) && is_no_number(e, &y[at..at + size]))
+    }))
+}
+pub type RunsElsewhere = Box<dyn Fn([i64; 4], &[Vec<u8>]) -> Said>;
+pub fn loop_through_rows(seed: u64, elsewhere: impl Fn(&Func) -> Option<RunsElsewhere>) -> ManyAtATime {
     let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     (0..4).for_each(|_| { d.next(); });
     let mut f = Func::new();
-    let e = [T::I8, T::I16, T::I32, T::I32, T::I64, T::I64, T::F32, T::F64][d.below(8)];
+    let e = [T::I8, T::I8, T::I16, T::I16, T::I32, T::I32, T::I64, T::I64, T::F32, T::F64][d.below(10)];
     let (e_size, as_int) = (e.size() as i64, T::int(e.size()));
     f.rets = (T::I64, as_int);
     let new = |f: &mut Func| {
@@ -1137,7 +1156,10 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
                     let o = (d.below(4) as i64 * e_size - e_size) as i32;
                     put(f, b, Op::Load(p, o), e)
                 }
-                5 => put(f, b, Op::Load(if d.chance(50) { from } else { to }, d.below(40) as i32), e),
+                5 => {
+                    let o = if e.is_float() { d.below(40 / e_size as usize) as i64 * e_size } else { d.below(40) as i64 };
+                    put(f, b, Op::Load(if d.chance(50) { from } else { to }, o as i32), e)
+                }
                 6 | 7 if !e.is_float() => {
                     let (x, n) = (any(f, d, has), f.int(e, d.below(e_size as usize * 8) as i64));
                     put(f, b, Op::Bin([Bin::Shl, Bin::ShrU, Bin::ShrS, Bin::Rol][d.below(4)], x, n), e)
@@ -1168,7 +1190,7 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
                 }
                 13 => {
                     let x = any(f, d, has);
-                    put(f, b, Op::Un(if e.is_float() { [Un::Neg, Un::Sqrt][d.below(2)] } else { [Un::Neg, Un::Not][d.below(2)] }, x), e)
+                    put(f, b, Op::Un(if e.is_float() { [Un::Neg, Un::Sqrt, Un::Round(d.below(4) as u8)][d.below(3)] } else { [Un::Neg, Un::Not][d.below(2)] }, x), e)
                 }
                 14 if d.chance(10) && !e.is_float() => {
                     let (x, y) = (any(f, d, has), any(f, d, has));
@@ -1264,12 +1286,14 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
     many_at_a_time(&mut g);
     sound(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{g}"));
     let mut out = ManyAtATime { is_there: g.all.iter().any(|i| i.t.is_many()), was_used: false };
+    let elsewhere = if out.is_there { elsewhere(&f) } else { None };
     for _ in 0..if out.is_there { 12 } else { 0 } {
         const APART: i64 = SECOND_AREA;
         let distance = match d.below(4) { 0 => 0, 1 => d.below(25) as i64 * e_size - 12 * e_size, 2 => d.below(50) as i64 - 25, _ => APART };
         let far_from_the_ends = 64;
         let to = FIRST_AREA + far_from_the_ends + d.below(4) as i64;
-        let most = if d.chance(50) { 38 } else { 14 };
+        let as_many_as_there_is_room_for = 480 / e_size as usize;
+        let most = [14, 38, as_many_as_there_is_room_for.min(130)][d.below(3)];
         let args = [d.below(most) as i64, sign(d.number(), as_int), to, if distance == APART { APART + far_from_the_ends } else { to + distance }];
         let only_an_overflow_would_end_it = match how_it_compares_at_the_end {
             Cc::Eq | Cc::Ne => args[0] <= first,
@@ -1279,8 +1303,9 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
         if only_an_overflow_would_end_it {
             continue;
         }
+        let filled: Vec<Vec<u8>> = (0..2).map(|k| (0..640u64).map(|i| (seed ^ i << 8).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect();
         let run = |f: &Func| {
-            let areas = (0..2).map(|k| (0..640u64).map(|i| (seed ^ i << 8).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect();
+            let areas = filled.clone();
             let mut e = Eval { code: &|_| unreachable!(), areas, steps_left: 20_000 };
             let r = e.run(f, &args);
             e.areas.truncate(2);
@@ -1294,6 +1319,12 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
         if !same_result_and_same_memory_even_if_it_stopped {
             eprintln!("seed {seed} with {args:?}: {:?} became {:?}\n{f}\nbecame\n{g}", want.0, is.0);
             std::process::exit(1);
+        }
+        // WHY: which bits a sum of two that are no number has isn't defined, and part of one, read as another number, can be anything.
+        let no_number_is_read_in_parts = !e.is_float() || distance % e_size == 0;
+        if let Some(run) = elsewhere.as_ref().filter(|_| no_number_is_read_in_parts) {
+            let is = run(args, &filled);
+            assert!(same_but_for_the_bits_of_what_is_no_number(e, (&want.0, &want.1), (&is.0, &is.1)), "seed {seed} with {args:?}: {:?} became {:?} elsewhere\n{f}\nmany at a time:\n{g}", want.0, is.0);
         }
         let has_more_steps_left = is.2 > want.2;
         out.was_used |= has_more_steps_left;
@@ -1382,7 +1413,8 @@ fn main() {
     println!("{} steps near the ends: {ends} came out.", n * 2);
     assert!(ends > n as usize * 4);
     let (mut did, mut used) = (0, 0);
-    for x in (first..first + n).map(loop_through_rows) {
+    for seed in first..first + n {
+        let x = loop_through_rows(seed, |_| None);
         (did, used) = (did + x.is_there as u64, used + x.was_used as u64);
     }
     println!("{n} loops through rows: {did} go many at a time, and {used} of them did.");

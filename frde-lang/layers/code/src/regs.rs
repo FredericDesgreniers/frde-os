@@ -350,9 +350,9 @@ fn folds(f: &Func, order: &[B]) -> Vec<bool> {
     }
     // What an index is made of, if it's only ever moved up by a little.
     let mut inside = vec![0u32; n];
-    for v in 0..n {
-        if let Op::Bin(Bin::Add, _, x) = f.op(v as V) {
-            inside[x as usize] += (fold[v] || is_one_lea(f, v as V)) as u32;
+    for v in order.iter().flat_map(|b| &f.blocks[*b as usize].all) {
+        if let Op::Bin(Bin::Add, _, x) = f.op(*v) {
+            inside[x as usize] += (fold[*v as usize] || is_one_lea(f, *v)) as u32;
         }
     }
     for v in 0..n {

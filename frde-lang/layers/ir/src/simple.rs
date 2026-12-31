@@ -258,7 +258,7 @@ impl Func {
                     if let Some(n) = cy {
                         // WHY: only the low bits of how far it shifts count, and the rest of the compiler only knows such.
                         let most = t.size() as i64 * 8 - 1;
-                        if matches!(b, Bin::Shl | Bin::ShrS | Bin::ShrU) && n != n & most {
+                        if matches!(b, Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol) && n != n & most {
                             let n = self.int(t, n & most);
                             *op = Op::Bin(b, x, n);
                             continue;

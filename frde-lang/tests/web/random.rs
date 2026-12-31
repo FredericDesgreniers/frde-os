@@ -1,9 +1,11 @@
-//! Random functions have to do as WebAssembly what the interpreter of `ir` says: random file [how many] [first seed].
+//! Random functions have to do as WebAssembly, and on this processor, what the interpreter of `ir` says: random file [how many] [first seed].
 //! Writes a program of them to file.wasm, and what each has to do to file.txt, for `random.mjs`.
 use frde_base::{on_big_stack, start_names};
 use frde_ir::*;
 use random::*;
 use std::fmt::Write;
+mod processor;
+use processor::{same as did_the_same, Placed, Processor};
 
 /// Reads what goes into this function from an address, and writes there what comes out.
 fn door(g: Gid) -> Func {
@@ -32,6 +34,7 @@ fn run() {
     let file = args.next().expect("the name of what is made");
     let mut args = args.map(|a| a.parse::<u64>().unwrap());
     let (n, first) = (args.next().unwrap_or(500), args.next().unwrap_or(1));
+    let processor = Processor::new();
     let (mut all, mut says): (Vec<Func>, String) = (vec![], String::new());
     for seed in first..first + n {
         let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -40,6 +43,8 @@ fn run() {
         let (mut raw, mut fast): (Vec<&'static Func>, Vec<&'static Func>) = (vec![], vec![]);
         let start = all.len() as u32;
         let many = 1 + d.below(3) as u32;
+        let (mut raw_settled, mut fast_settled) = (vec![], vec![]);
+        processor.forget_all();
         for k in 0..many {
             let f = make(&mut d, k, true);
             sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
@@ -47,6 +52,11 @@ fn run() {
             fast.push(Box::leak(Box::new(g.clone())));
             frde_fast::settle_well(&mut g, &Others(&fast, 0));
             raw.push(Box::leak(Box::new(f.clone())));
+            let mut r = f.clone();
+            frde_fast::settle(&mut r, &Others(&raw, 0));
+            raw_settled.push(r);
+            fast_settled.push(g.clone());
+            let on_the_processor: [Placed; 2] = [&raw_settled, &fast_settled].map(|all| processor.place(all)[k as usize]);
             for (mut f, start) in [(f, start), (g, start + many * 2)] {
                 f.calls.iter_mut().for_each(|c| if let Callee::Global(g) = &mut c.to { *g = start + *g * 2 });
                 // They come in the order of their numbers, each with its door.
@@ -56,9 +66,14 @@ fn run() {
             for _ in 0..6 {
                 let (args, same) = ([d.number(), d.number()], d.chance(30));
                 // Each is compared with itself: whether `fast` is right is the question of its own test.
-                for (all, start) in [(&raw, start), (&fast, start + many * 2)] {
+                for (all, start, placed) in [(&raw, start, on_the_processor[0]), (&fast, start + many * 2, on_the_processor[1])] {
                     let f = all[k as usize];
                     let (r, areas) = try_out(all, f, args, same);
+                    if !matches!(r, Err(Stop::TooManySteps | Stop::MadeWrong(_))) {
+                        let to_and_from = [start_of_area(0), start_of_area(!same as usize)];
+                        let is = processor.run(placed, [args[0], sign(args[1], T::I32), to_and_from[0], to_and_from[1]], &start_of_areas(args[0]));
+                        assert!(did_the_same(&(r.clone(), areas.clone()), &is, SECOND), "seed {seed}, function {k} with {args:?}: {r:?} became {:?} on the processor\n{f}", is.0);
+                    }
                     let said = match r {
                         Err(Stop::TooManySteps) => continue,
                         Err(Stop::MadeWrong(why)) => panic!("seed {seed}: the test itself made something wrong: {why}\n{f}"),
@@ -77,6 +92,18 @@ fn run() {
         }
         all.extend(a.into_iter().chain(b));
     }
+    let rows = (first * 16..(first + n) * 16).map(|seed| loop_through_rows(seed, |f| {
+        let mut f = f.clone();
+        frde_fast::settle_well(&mut f, &Others(&[], 0));
+        processor.forget_all();
+        let placed = processor.place(&[f.clone()])[0];
+        Some(Box::new(move |args, areas| {
+            let (r, areas) = processor.run(placed, args, areas);
+            (r.map(|r| [r[0], sign(r[1], f.rets.1)]), areas)
+        }))
+    })).filter(|x| x.is_there).count() as u64;
+    println!("On this processor, all of that did the same, and {rows} loops through rows many at a time.");
+    assert!(rows > n * 2 || n < 100);
     std::fs::write(format!("{file}.wasm"), frde::wasm::program_of_only_these(all)).unwrap();
     std::fs::write(format!("{file}.txt"), says).unwrap();
 }
