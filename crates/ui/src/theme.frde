@@ -342,6 +342,8 @@ pub const FACES: [(&str, &str); 7] = [
     ("#368d52", "#277241"),
     ("#58788f", "#446177"),
 ];
+pub const FACE_OF_GITHUB: (&str, &str) = ("#4a5360", "#2b3139");
+pub const FACE_OF_LINKEDIN: (&str, &str) = ("#2a78c6", "#0a5ca8");
 
 #[cfg(test)]
 mod tests {
@@ -444,6 +446,9 @@ mod tests {
         let of = |hex: &str| contrast(0xffffff, u32::from_str_radix(&hex[1..], 16).unwrap());
         for (top, foot) in FACES {
             assert!((3.9..4.8).contains(&of(top)) && (5.4..6.6).contains(&of(foot)), "{top} {:.2}, {foot} {:.2}", of(top), of(foot));
+        }
+        for (top, foot) in [FACE_OF_GITHUB, FACE_OF_LINKEDIN] {
+            assert!(of(top) >= 3.9 && of(foot) >= 5.4, "{top} {:.2}, {foot} {:.2}", of(top), of(foot));
         }
     }
 }

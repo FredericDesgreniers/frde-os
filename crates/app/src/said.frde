@@ -1,5 +1,5 @@
 //! What a space said. Nothing of it can be reached without going through here, where all of it is looked over.
-use crate::{size, start, Did, Fault, MAX_ACTIONS};
+use crate::{size, start, Did, Fault, Gone, MAX_ACTIONS};
 use alloc::{string::String, vec, vec::Vec};
 use fos_json::Value as Json;
 use fos_ui::Node;
@@ -8,6 +8,7 @@ use fos_ui::Node;
 pub const MAX_SAID: usize = 64 << 20;
 /// Memory that reading it may take.
 const MAX_READ: usize = 128 << 20;
+pub const MOST_TO_READ_WHAT_IS_SAID: usize = MAX_SAID + MAX_READ;
 /// Bytes that say what went wrong.
 const MAX_WHY: usize = 1100;
 /// Milliseconds between ticks.
@@ -35,9 +36,12 @@ fn weight(said: &str) -> usize {
 pub struct Said(Json);
 impl Said {
     /// `None` if the space has no program, because it had to begin again. Otherwise what it said, or which fault it was and why.
-    pub fn read(said: Option<String>) -> Result<Option<Said>, Fault> {
-        let broke = || Fault::Broke("it did something that apps can't, or needed more memory than there is".into());
-        let said = said.filter(|s| s.len() <= MAX_SAID).filter(|s| weight(s) <= MAX_READ);
+    pub fn read(said: Result<String, Gone>) -> Result<Option<Said>, Fault> {
+        let broke = || Fault::Broke("it did something that apps can't".into());
+        if said == Err(Gone::Full) {
+            return Err(Fault::Full("it needs more memory than is free".into()));
+        }
+        let said = said.ok().filter(|s| s.len() <= MAX_SAID).filter(|s| weight(s) <= MAX_READ);
         let Some(Json::Object(mut said)) = said.and_then(|s| fos_json::from_str(&s).ok()) else { return Err(broke()) };
         if let Some(ok) = said.remove("ok") {
             return Ok(Some(Said(ok)));
@@ -50,6 +54,8 @@ impl Said {
             Fault::Refused(why)
         } else if let Some(why) = why("long") {
             Fault::Long(why)
+        } else if let Some(why) = why("full") {
+            Fault::Full(why)
         } else {
             why("broke").map_or_else(broke, Fault::Broke)
         })

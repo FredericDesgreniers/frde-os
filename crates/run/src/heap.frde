@@ -88,6 +88,9 @@ struct Head {
     used: core::cell::Cell<bool>,
 }
 const HEAD: usize = size_of::<Head>();
+impl S {
+    pub const AROUND: usize = HEAD + 2 * size_of::<S>();
+}
 
 #[derive(Default)]
 struct Texts {
@@ -136,7 +139,7 @@ impl S {
     }
     pub fn letter(c: char) -> S {
         if !c.is_ascii() {
-            return (&*c.encode_utf8(&mut [0; 4])).into();
+            return S::counted_by_the_machine(c.encode_utf8(&mut [0; 4]));
         }
         TEXTS.with_borrow_mut(|t| {
             if t.letters.is_empty() {
@@ -156,7 +159,7 @@ impl S {
             for n in from..t.all.len() {
                 let s = t.all[n];
                 if s.head().used.replace(false) {
-                    room += s.len();
+                    room += s.len() + S::AROUND;
                     t.all[to] = s;
                     to += 1;
                 } else {
@@ -168,16 +171,14 @@ impl S {
         })
     }
 }
-impl From<&str> for S {
-    fn from(s: &str) -> S {
+impl S {
+    pub fn counted_by_the_machine(s: &str) -> S {
         let new = S::forever(s);
         TEXTS.with_borrow_mut(|t| t.all.push(new));
         new
     }
-}
-impl From<String> for S {
-    fn from(s: String) -> S {
-        (&*s).into()
+    pub fn word(s: &'static str) -> S {
+        S::counted_by_the_machine(s)
     }
 }
 impl Deref for S {

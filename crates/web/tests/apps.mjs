@@ -34,7 +34,7 @@ async function apps() {
   does({ online: true });
   // What `walls.mjs` puts in the place of this has the same limits, but this is the one that counts.
   const real = new WebAssembly.Instance(runs.code, { space: Object.fromEntries(WebAssembly.Module.imports(runs.code).map((i) => [i.name, () => 0])) }).exports;
-  for (const [what, most] of [[real.memory, 4096], [real.table, 1 << 20]]) {
+  for (const [what, most] of [[real.memory, 32768], [real.table, 1 << 20]]) {
     let grew = true;
     try { what.grow(most); } catch { grew = false; }
     if (grew) throw new Error("an app can take more memory than it may");
@@ -136,6 +136,12 @@ async function apps() {
     function tick() { if (state.n) return; let n = 0; for (let i = 0; i < 9e7; i++) n = (n * 7 + i) % 1000003; state.n = n; state.got = read("a.txt") + files().includes("a.txt") + read("b.txt") }
     function view() { return [{type: "text", text: "Got " + state.got}] }`));
   await until(/Got h\u00e9llotruenull/);
+
+  await commands(...save("Hungry", `let state = {n: 0}; function key() { const l = []; for (let i = 0; i < 400; i++) l.push("x".repeat(1048575) + i % 10); state.n = l.length }
+    function view() { return [{type: "text", text: "Held " + state.n}] }`));
+  ask();
+  does({ answer: { id: asked.pop().id, status: 200, headers: [], truncated: false } }, JSON.stringify({ say: "", commands: [{ do: "app.key", name: "Hungry", key: "a" }] }));
+  await until(/Held 400/);
 
   // A program that is gone, for whatever reason, takes nothing along.
   await commands(...save("Key", `let state = {n: 0}; function key() { state.n++ } function view() { return [{type: "text", text: "Pressed " + state.n}] }`));

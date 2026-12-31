@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use crate::permits::{Passkey, Permission, Proof};
-use fos_app::{Change, Input, Press};
+use fos_app::{Change, Input, MemoryForApps, Press};
 use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
 pub use fos_layout::Layout;
@@ -828,6 +828,7 @@ pub enum Body {
         heard: Option<Heard>,
     },
     DiskChanged { disk: Disk },
+    MemoryChanged { for_apps: MemoryForApps },
     /// The command may have been malformed, so it is kept as raw data.
     CommandRejected { command: Value, reason: String },
     EffectRequested {
@@ -891,7 +892,6 @@ pub enum Body {
     PasskeyRemoved { id: String, name: String },
     /// This file is to disappear from history too.
     EraseStarted { path: String },
-    /// The build brought this file, so it never does that again, whatever becomes of it.
     FileGiven { path: String },
     Erased { path: String },
 }

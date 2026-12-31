@@ -978,11 +978,67 @@ without = "{ let _ = v; 0 }"
 test = "crates/run/tests/language.frde built_ins_are_paid_for_long_texts"
 
 [[rule]]
-rule = "A text never grows larger than one may be"
+rule = "A text never grows larger than the memory that is free"
 file = "crates/run/src/run.frde"
-code = "self.0.len() + s.len() > MAX_STR"
+code = "m.find_room_for(2 * len + len / 4)?;"
+without = ""
+test = "crates/run/tests/language.frde a_text_only_grows_into_free_memory"
+
+[[rule]]
+rule = "An app stops before it has taken all memory that is free"
+file = "crates/run/src/run.frde"
+code = "left < TOO_LITTLE_TO_GO_ON"
+without = "left == 0"
+test = "crates/run/tests/language.frde an_app_takes_what_is_free_and_no_more"
+
+[[rule]]
+rule = "What is made of a long text has to fit before it's made"
+file = "crates/run/src/run.frde"
+code = "self.find_room_for(longest.saturating_mul(2))?;"
+without = "let _ = longest;"
+test = "crates/run/tests/language.frde no_built_in_takes_more_than_is_free"
+
+[[rule]]
+rule = "The list of all values finds room before it grows"
+file = "crates/run/src/run.frde"
+code = "self.cells.len() == self.cells.capacity()"
 without = "false"
-test = "crates/run/tests/language.frde a_text_has_a_largest_size"
+test = "crates/run/tests/language.frde long_lists_take_no_more_than_is_free"
+
+[[rule]]
+rule = "A program that got no more memory did nothing wrong, whatever it was doing"
+file = "crates/app/src/said.frde"
+code = "said == Err(Gone::Full)"
+without = "false"
+test = "crates/app/tests/hostile.frde a_program_that_got_no_more_memory_did_nothing_wrong"
+
+[[rule]]
+rule = "What is known of an app that didn't fit only counts for a moment"
+file = "crates/harness/src/runtime.frde"
+code = "self.didnt_fit_at.is_none_or(|at| now < at + MAY_FIT_AFTER_MS)"
+without = "true"
+test = "crates/sim/tests/long.frde an_app_that_didnt_fit_for_a_moment_misses_nothing"
+
+[[rule]]
+rule = "An app that is saved again while there is no memory keeps its data"
+file = "crates/app/src/space.frde"
+code = "matches!(said, Err(Fault::Full(_)))"
+without = "false"
+test = "crates/sim/tests/long.frde code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone"
+
+[[rule]]
+rule = "Code that doesn't fit now may fit later, so it isn't a mistake"
+file = "crates/run/src/files.frde"
+code = "Fault::Full(too_large)"
+without = "Fault::Broke(too_large)"
+test = "crates/run/tests/language.frde code_that_doesnt_fit_now_isnt_wrong"
+
+[[rule]]
+rule = "Asking an app for something that doesn't fit in memory doesn't stop the app"
+file = "crates/harness/src/runtime.frde"
+code = "matches!(input, Input::Run { .. })"
+without = "false"
+test = "crates/sim/tests/long.frde an_action_that_needs_too_much_memory_only_fails_itself"
 
 [[rule]]
 rule = "Reading a number from a text pays for how long the text is"
@@ -1052,7 +1108,7 @@ rule = "Code from files is counted before all of it is read"
 file = "crates/run/src/files.frde"
 code = '''
 self.size.1 += names.size;
-        fits(self.size.0, self.size.1)?;'''
+        fits(self.size.0, self.size.1, self.host)?;'''
 without = ""
 test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
@@ -1066,7 +1122,7 @@ test = "crates/run/tests/language.frde long_files_are_not_all_read"
 [[rule]]
 rule = "Text that is too large for code is never read as code"
 file = "crates/run/src/files.frde"
-code = "len * 5 + size * PER_TOKEN > MAX_MEMORY"
+code = "len * 5 + size * MEMORY_PER_TOKEN > host.left(0)"
 without = "false"
 test = "crates/run/tests/language.frde long_files_are_not_all_read"
 
@@ -1181,8 +1237,8 @@ test = "crates/sim/tests/tools.frde apps_that_come_back_hold_nobody_up"
 [[rule]]
 rule = "What an app read from a file at its start is read again when that changed"
 file = "crates/harness/src/runtime.frde"
-code = "!l.old && l.born == v.born && l.code == v.code"
-without = "l.born == v.born && l.code == v.code"
+code = "!self.old"
+without = "true"
 test = "crates/sim/tests/tools.frde constants_follow_a_file"
 
 [[rule]]
@@ -1230,7 +1286,7 @@ test = "crates/sim/tests/tools.frde large_apps_leave_room"
 [[rule]]
 rule = "Large apps that don't do anything take no time"
 file = "crates/harness/src/runtime.frde"
-code = "self.learned.get(name).is_none_or(|l| l.old)"
+code = "self.learned.get(name).is_none_or(|l| !l.still_counts(self.now))"
 without = "true"
 test = "crates/sim/tests/tools.frde large_apps_rest"
 
@@ -1893,14 +1949,23 @@ test = "crates/sim/tests/screen.frde live_data_shares_the_room_of_a_page"
 [[rule]]
 rule = "JSON from outside is counted while it's read, not after"
 file = "crates/run/src/lib_calls.frde"
-code = "self.to.charge(100 + name.len())"
-without = "self.to.charge(0)"
+code = "self.to.charge(100).and_then(|()| self.to.make(name.as_ref()))"
+without = "Ok(S::counted_by_the_machine(name.as_ref()))"
+test = "crates/run/tests/language.frde nothing_fills_the_memory"
+
+[[rule]]
+rule = "Each value in a list that is read or split is counted before the next"
+file = "crates/run/src/run.frde"
+code = """
+self.hold(size_of::<Value>())?;
+        self.find_room_to_grow(list.len(), list.capacity(), 1)?;"""
+without = ""
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
 [[rule]]
 rule = "Code of an app can't take more memory than there is"
 file = "crates/run/src/parse.frde"
-code = "take(PER_TOKEN, line)"
+code = "take(MEMORY_PER_TOKEN, line)"
 without = "take(0, line)"
 test = "crates/run/tests/language.frde nothing_fills_the_memory"
 
@@ -2105,27 +2170,6 @@ file = "crates/web/src/surface.frde"
 code = "if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }"
 without = "self.carrier.picture(&mut self.streets, up, &from)"
 test = "crates/sim/tests/browser.frde the_demo_asks_nobody_for_pictures"
-
-[[rule]]
-rule = "A file that comes with the build is saved together with the note that it was given"
-file = "crates/harness/src/runtime.frde"
-code = "self.write_file(&Actor::System, path.into(), content);"
-without = "self.write_file(&Actor::System, path.into(), content); self.commit()?;"
-test = "crates/sim/tests/browser.frde chaos_while_the_file_is_given"
-
-[[rule]]
-rule = "A file that comes with the build never takes the place of someone's own"
-file = "crates/harness/src/runtime.frde"
-code = "!self.state.files.contains_key(path)"
-without = "true"
-test = "crates/sim/tests/browser.frde a_file_of_the_same_name_is_left_alone"
-
-[[rule]]
-rule = "The file that the website begins with is only laid out as Markdown up to a size"
-file = "crates/shell/src/demo.frde"
-code = "path == name && f.content.len() <= LONGEST"
-without = "path == name && f.content.len() <= usize::MAX"
-test = "crates/sim/tests/browser.frde a_long_file_about_the_website_is_only_text"
 
 # What only the person can allow
 

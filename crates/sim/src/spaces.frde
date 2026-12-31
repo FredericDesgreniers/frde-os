@@ -1,5 +1,5 @@
 //! Spaces without walls, for whoever tests what goes on around them.
-use fos_app::Space;
+use fos_app::{Gone, Space};
 use fos_run::Room;
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
 
@@ -16,7 +16,7 @@ const LONG: u64 = 40_000_000;
 pub struct Local {
     rooms: RefCell<HashMap<u64, Room>>,
     /// What someone began, with the time from which on it's done if it ever is.
-    jobs: RefCell<Vec<(u64, Option<String>)>>,
+    jobs: RefCell<Vec<(u64, Result<String, Gone>)>>,
 }
 /// The host of the system, as the language knows it.
 struct Next<'a>(&'a dyn fos_app::Host, u64, Cell<bool>);
@@ -40,12 +40,12 @@ impl fos_run::Host for Next<'_> {
     }
 }
 impl Space for Local {
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Option<String> {
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Result<String, Gone> {
         // Something that it runs could ask for something else.
         let mut room = self.rooms.borrow_mut().remove(&who).unwrap_or_default();
         let said = room.serve(what, &Next(host, (patience * PER_MS).min(ONCE), Cell::new(false)));
         self.rooms.borrow_mut().insert(who, room);
-        Some(said)
+        Ok(said)
     }
     fn close(&self, who: u64) {
         self.rooms.borrow_mut().remove(&who);
@@ -58,10 +58,10 @@ impl Space for Local {
             last = room.serve(&what, &host);
         }
         if !host.2.get() {
-            self.jobs.borrow_mut().push((job, Some(last)));
+            self.jobs.borrow_mut().push((job, Ok(last)));
         }
     }
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         self.jobs.take()
     }
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {

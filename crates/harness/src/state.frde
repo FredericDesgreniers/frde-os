@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::fmt;
-use fos_app::{Input, Spaces};
+use fos_app::{Input, MemoryForApps, Spaces};
 use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
 use fos_json::{json, FromJson, Sink, Source, ToJson, Value};
 use fos_layout::Layout;
@@ -209,8 +209,6 @@ const WENT_DOWN_MOST: u32 = 3;
 pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
 /// From when on the person sees that an app is still working on something.
 pub const WORKING_MS: u64 = 1000;
-/// Apps that may work on something long at the same time. Each takes memory of its own.
-pub const JOBS_AT_ONCE: usize = 4;
 /// How much is kept of why an app stopped.
 pub(crate) const STOPPED_KEPT: usize = 300;
 /// How much is kept of anything else that went wrong.
@@ -497,6 +495,11 @@ impl Effect {
         matches!(self.kind, EffectKind::App { .. }).then_some(self.requested_at)
     }
 
+    pub(crate) fn made_way(&self) -> bool {
+        let has_begun = self.attempts > 0;
+        has_begun && matches!(self.state, EffectState::Waiting { .. })
+    }
+
     /// The turn that waits for it.
     fn waiter(&self) -> Option<u64> {
         match self.by {
@@ -658,6 +661,8 @@ pub struct State {
     pub network: Option<String>,
     #[json(default)]
     pub disk: Option<Disk>,
+    #[json(default)]
+    pub memory_for_apps: Option<MemoryForApps>,
     /// What is known about versions of the system, if the computer that runs this one can update it.
     pub versions: Option<Versions>,
     /// Someone asked for the newest one, and it isn't clear yet what comes of that.
@@ -684,9 +689,6 @@ pub struct State {
     /// Files that are being erased from history, and since which event.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
-    /// Files that the build brought once. Whoever deleted one doesn't want it again.
-    #[json(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub given: BTreeSet<String>,
     /// The latest things the person did directly, for the agent to know about.
     #[json(default)]
     pub acts: VecDeque<Act>,
@@ -728,6 +730,7 @@ impl Default for State {
             tour: None,
             network: None,
             disk: None,
+            memory_for_apps: None,
             versions: None,
             updating: false,
             permits: Permits::default(),
@@ -740,7 +743,6 @@ impl Default for State {
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
-            given: BTreeSet::new(),
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
@@ -755,8 +757,8 @@ impl State {
     // WHY: this names every field, so a new one doesn't compile until someone decides whether scripts hear of it.
     pub(crate) fn told(&self, at: u64) -> Value {
         let State {
-            boots, events, files, timers, views, screens, last_screen, theme, budget, tour, network, disk, versions, updating, permits, turns, effects, chat, erasing, acts,
-            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, ticks: _, signals: _, finished: _, given: _, typing: _,
+            boots, events, files, timers, views, screens, last_screen, theme, budget, tour, network, disk, memory_for_apps, versions, updating, permits, turns, effects, chat, erasing, acts,
+            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, ticks: _, signals: _, finished: _, typing: _,
             bytes: _, timer_bytes: _, fetched_bytes: _, spaces: _,
         } = self;
         let view = |(name, v): (&String, &Rc<View>)| {
@@ -772,6 +774,7 @@ impl State {
             "event": events,
             "starts": boots,
             "disk": disk,
+            "memory_for_apps": memory_for_apps,
             "online": network.is_some(),
             "version": versions,
             "updating": updating,
@@ -1483,6 +1486,7 @@ impl State {
                 self.signal(json!({"type": "network", "online": address.is_some()}));
             }
             Body::DiskChanged { disk } => self.disk = Some(*disk),
+            Body::MemoryChanged { for_apps } => self.memory_for_apps = Some(*for_apps),
             Body::VersionsChanged { versions, heard } => self.hear_of_versions(versions.clone(), *heard),
             Body::PermissionAsked { permission } => self.permits.asked(permission, ev.at),
             Body::PermissionGiven { id, .. } | Body::PermissionEnded { id } => self.permits.ended(id),
@@ -1563,9 +1567,7 @@ impl State {
                     d.more = true;
                 }
             }
-            Body::FileGiven { path } => {
-                self.given.insert(path.clone());
-            }
+            Body::FileGiven { .. } => {}
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
                 // There will be nothing to bring back.
@@ -2006,14 +2008,12 @@ impl State {
         its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
     }
 
-    /// Those that this app waits for before it can begin, because no more can work on something long at once.
-    pub fn before(&self, app: &str) -> Vec<&str> {
-        let mut all: Vec<&str> = self.at_work().into_iter().map(|(_, name)| name).collect();
-        if !all.iter().skip(JOBS_AT_ONCE).any(|n| *n == app) {
+    pub fn has_the_memory_that_it_waits_for(&self, app: &str) -> Vec<&str> {
+        let (without_it, with_it): (Vec<_>, Vec<_>) = self.at_work().into_iter().partition(|(id, _)| self.effects[id].made_way());
+        if without_it.iter().all(|(_, name)| *name != app) {
             return Vec::new();
         }
-        all.truncate(JOBS_AT_ONCE);
-        all
+        with_it.into_iter().map(|(_, name)| name).collect()
     }
 
     /// As much of this as an app can read, and of the apps only that one.
@@ -2136,6 +2136,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::Spent { turn, millionths } => format!("a step of turn {turn} cost {millionths} millionths of a dollar"),
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
+        Body::MemoryChanged { for_apps: m } => format!("apps can use {} MB of memory, and {} MB in the background", m.megabytes_at_once, m.megabytes_in_background),
         Body::DiskChanged { disk: Disk { saved, locked } } => {
             format!("the disk is {} and {}", if *saved { "there" } else { "missing, so nothing is saved," }, if *locked { "locked with a passkey" } else { "not locked" })
         }
@@ -2326,6 +2327,9 @@ impl fos_app::Host for Live<'_> {
     }
     fn read(&self, path: &str) -> Option<String> {
         self.0.files.get(path).map(|f| f.content.to_string())
+    }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.0.files.get(path).map(|f| f.content.len())
     }
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()

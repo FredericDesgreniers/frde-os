@@ -92,14 +92,10 @@ publishes `main`, and needs the right to push to the website.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
   Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
   `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
-- A tile on Home leads to `fred.md`, a file about whose website it is, from `crates/web/page/fred.md`.
-  The disk gets it once, so who deletes it doesn't
-  get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
-  model can write there too, and over 4 KiB the whole file shows as any other.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
   there is a lock, anyone who has the file can use it.
-- **`/lock` puts the key behind a passkey**, and so do the button on "About this demo" and the first question that someone new gets.
+- **`/lock` puts the key behind a passkey**, and so do the button in About and the first question that someone new gets.
   That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. There the page itself says how it goes, without the sheet, and a passkey that was made stays for another try. The passkey makes a secret, the
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
@@ -149,8 +145,8 @@ publishes `main`, and needs the right to push to the website.
   A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: the first page says which model gets someone's words, and that
-  they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page and the links that came with `fred.md` can open links. `page/model.json` names the
+  they go through OpenRouter. The page About has the rest below who made the system, the credits and
+  "Start over". Only that page can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
@@ -169,7 +165,7 @@ publishes `main`, and needs the right to push to the website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.frde` keeps to the pace that they ask
-  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
+  for, and About credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to
@@ -345,9 +341,10 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
 - **Memory.** Of the system, only the kernel and what connects the web page to the browser have unsafe code. Only code can execute, and code
   can't be written.
 - **Apps.** What runs an app, with its compiler, has unsafe code too, but it's not trusted: it runs in the outer ring of the processor, with page
-  tables of its own, where only its own memory can be reached. It has six calls: what to do next, read a file, list them, take what was found, the time, and whether to
-  go on, and those that its library needs: for memory, for where its thread is, and for a line in the kernel's log before it gives up. Anything else ends it, and the app shows an error. It has 256 MB, and what the kernel remembers for it counts too. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
-  never gives it more than 256 MB. The
+  tables of its own, where only its own memory can be reached. It has nine calls: what to do next, read a file, list them, take what was found, the time, whether to
+  go on, how much memory is left, that it has too little, and that it got nothing more, and those that its library needs: for memory, for where its thread is, and for a line in the kernel's log before it gives up. Anything else ends it, and the app shows an error. One that ends because it got no more memory did nothing wrong: it goes on in the background when there is some, or says that it needs more than is free. It can take
+  whatever memory is free, and what the kernel remembers for it counts too. The system keeps 192 MB for itself, or half on a small computer. On a web page, it's a program of WebAssembly with memory of its own, of which the browser
+  never gives it more than 2 GB. The
   e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
   that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
 
@@ -508,9 +505,11 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
   because an app has only one set of variables.
-- Home, Files and Help come with the system. They have names like any other view, for `view.open`, `view.close`
+- Home, Files, Help and About come with the system. They have names like any other view, for `view.open`, `view.close`
   and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
   names, or delete them. A view that had one before is called "Files 2" since. There was a History page, and what still showed it on an old disk shows Home.
+- About (`shell/src/about.frde`) says what the system is and who made it. In a browser its links open in a new tab, and on a
+  screen of the machine itself they show their address. An old disk may still have `fred.md`, a file that the website brought before.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
   goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.
 - `view.open` takes the place of what has the focus, or goes there if it's on the screen already. What an app opens
@@ -558,7 +557,7 @@ will be familiar.
 |---|---|
 | `box` | The only container. `flow` is `column`, `row`, `wrap`, `grid` or `layers`. It has a `gap`, `pad`, `fill`, `border`, `radius` and `ratio`, and with an `action` it can be pressed. |
 | `text` | One of 11 sizes, bold, mono, struck through, cut after some `lines`, or in `spans` that look different. |
-| `icon` | One of 181, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
+| `icon` | One of 185, by name. They come from [Lucide](https://lucide.dev). One in a see-through colour is made easier to see, unless it is larger than 64 and only decorates. |
 | `input` | A line to type in. |
 | `canvas` | Rectangles, circles, lines, paths, curves, arcs and text, for drawings and charts. |
 | `map` | The world, with streets and names, and with markers, lines and circles on it. See [Maps](#maps). |
@@ -700,16 +699,17 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   `read(path)` and `files()` read files. A `canvas` component draws shapes and
   takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
-  the line, and the old version stays.
+  the line, and the old version stays. If there isn't enough free memory for all of that, it's saved and the agent is told.
 - What an app does for longer than about 40 ms goes on in the background. The app says that it's still working on it, with a button that
   stops it, and everything else goes on. There is no limit on how long that takes. What waits for the app comes after it, in
-  order. Four apps can do that at once, because each takes memory of its own, and a fifth says which it waits for. After a restart it begins again, because nothing of it was saved,
+  order. Any number of apps can do that at once, as long as their memory fits. When it runs out, the one that began last makes way: it says which apps it waits for, and begins again when they are done, both of which the log has. In a web page none makes way, because the browser gives each its memory, and one that gets no more shows an error. After a restart it begins again, because nothing of it was saved,
   but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
   An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
   later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
-- An app can have 64 MB of values, so one that needs more shows an error
-  and the machine keeps running. JSON is counted while it's read, and so is the app's own code: more than
-  a megabyte of it is too much for the memory, so data belongs in files.
+- An app can use whatever memory is free: on a computer with 512 MB that is around 170 MB, and with more, nearly all of the rest. In a web page, which can't know
+  what is free, it's 256 MB, and what needs more goes on in the background, where it can have 2 GB if the browser has that much. A script finds how much it is in `system().memory_for_apps`. One that needs more than there is shows an error
+  and the machine keeps running. JSON is counted while it's read, and so is the app's own code, which is counted as about 70 times its length.
+- What an app keeps in its variables is read and written each time that it does something, so that can be 32 MB as text. Files can be larger.
 - A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240, with 200 for each map on it that was moved. There can be as many as fit.
 - Data of very many tiny values counts for more than its length as text, because it takes much more memory.
 - Only apps on a screen tick, unless their `every` is a minute or more: those
@@ -1001,7 +1001,7 @@ Work:
 - However much apps do, a request to the model waits for them at most twice. What an app can
   do is then left out if it isn't known yet, and the model is told so.
 - An app gets every answer whole, unless it's larger than all storage. Then it gets the start, and is told so in `error`.
-  Keeping more of it than there is room for stops the app with "storage is full", and it can only have as many values at once as fit in 64 MB.
+  Keeping more of it than there is room for stops the app with "storage is full", and it can only have as many values at once as fit in the memory that is free.
 - A request has no limit on steps, but on what it costs: 1 dollar, until someone changes it with `/budget 2`, or an
   agent with `budget.set`. That also counts for those that are running, and the agent sees how far it is. At the end the
   request stops, and asking to go on gives it as much again. The computer or website that asks the model says what each step cost, in a last

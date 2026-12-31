@@ -6,7 +6,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_app::{Press, Program};
+use fos_app::{Fault, Press, Program};
 use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, WORKING_MS};
 use fos_ui::{At, Node, Tone};
 use fos_json::{json, Value};
@@ -17,7 +17,8 @@ pub struct Shown {
     born: u64,
     /// Which files there were. What it did as it started may be from any of them.
     files: Vec<(String, u64)>,
-    program: Result<Program, String>,
+    program: Result<Program, Fault>,
+    tried: u64,
     stopped: bool,
 }
 
@@ -34,6 +35,7 @@ impl Shown {
             born: view.born,
             files: files(state).map(|(path, event)| (path.clone(), event)).collect(),
             program: Program::new(&view.code, view.born, &Live(state, state.now)),
+            tried: state.now,
             stopped: false,
         }
     }
@@ -47,7 +49,8 @@ impl Shown {
     }
 
     pub fn sync(&mut self, view: &View, state: &State) {
-        if !files(state).eq(self.files.iter().map(|(path, event)| (path, *event))) {
+        let might_fit_now = matches!(self.program, Err(Fault::Full(_))) && state.now >= self.tried + WORKING_MS;
+        if might_fit_now || !files(state).eq(self.files.iter().map(|(path, event)| (path, *event))) {
             *self = Shown::new(&self.name, view, state);
         }
         self.stopped = view.error.is_some();
@@ -55,8 +58,9 @@ impl Shown {
 
     pub fn tree(&self, view: &View, live: &Live) -> Node {
         let tree = match (&view.error, &self.program) {
-            (Some(e), _) | (None, Err(e)) => Err(e.clone()),
-            (None, Ok(p)) => p.view(&view.vars, live),
+            (Some(e), _) => Err(e.clone()),
+            (None, Err(e)) => Err(e.clone().into()),
+            (None, Ok(p)) => p.view(&view.vars, live).map_err(String::from),
         };
         let tree = tree.unwrap_or_else(|why| self.problem(&why));
         let long = |since: u64| live.1 >= since + WORKING_MS;
@@ -64,8 +68,8 @@ impl Shown {
             return tree;
         }
         let stop = crate::pages::button("Stop", json!({"do": "app.stop", "name": self.name}));
-        let before = live.0.before(&self.name).join(", ");
-        let says = if before.is_empty() { "Still working on it.".into() } else { format!("Waiting for other apps that take long: {before}.") };
+        let others = live.0.has_the_memory_that_it_waits_for(&self.name).join(", ");
+        let says = if others.is_empty() { "Still working on it.".into() } else { format!("Waiting for memory that other apps use: {others}.") };
         let row = Node::Row { children: vec![crate::pages::small(&says, Tone::Muted), stop] };
         Node::Column { children: vec![row, tree] }
     }

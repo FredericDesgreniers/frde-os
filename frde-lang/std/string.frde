@@ -32,6 +32,7 @@ impl String {
     #[inline] pub fn len(&self) -> usize { self.b.len() }
     #[inline] pub fn is_empty(&self) -> bool { self.b.len() == 0 }
     #[inline] pub fn capacity(&self) -> usize { self.b.capacity() }
+    pub fn reserve_exact(&mut self, more: usize) { self.b.reserve_exact(more) }
     pub fn reserve(&mut self, n: usize) { self.b.reserve(n) }
     pub fn shrink_to_fit(&mut self) { self.b.shrink_to_fit() }
     #[inline] pub fn push_str(&mut self, s: &str) { self.b.extend_from_slice(s.as_bytes()) }
