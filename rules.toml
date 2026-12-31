@@ -1344,7 +1344,7 @@ test = "crates/sim/tests/tools.frde scripts_in_one_step_are_limited"
 [[rule]]
 rule = "A tab only joins a machine that it asked"
 file = "crates/web/src/tabs.frde"
-code = "tab == me && !self.joined && self.asked.is_some()"
+code = "tab == me && !self.joined && self.asked_to_join_at.is_some()"
 without = "tab == me"
 test = "crates/sim/tests/browser.frde a_tab_only_joins_a_machine_that_it_asked"
 
@@ -1358,7 +1358,7 @@ test = "crates/sim/tests/tabs.frde a_hostile_tab_changes_nothing"
 [[rule]]
 rule = "What someone asks between two machines is kept"
 file = "crates/web/src/tabs.frde"
-code = "return self.queue.push(wanted);"
+code = "return self.done_while_there_was_no_machine_to_tell.push(wanted);"
 without = "return;"
 test = "crates/sim/tests/tabs.frde nothing_asked_between_machines_is_lost"
 
@@ -1379,8 +1379,8 @@ test = "crates/sim/tests/tabs.frde a_sign_in_goes_where_the_machine_goes"
 [[rule]]
 rule = "Only proof counts for having connected an account"
 file = "crates/web/src/tabs.frde"
-code = "all && self.google.as_ref().is_some_and(|(_, until)| self.up < *until)"
-without = "all"
+code = "worked && self.google_in_case_the_machine_comes_here.as_ref().is_some_and(|p| self.up < p.until)"
+without = "worked"
 test = "crates/sim/tests/tabs.frde every_tab_says_whether_it_connected"
 
 [[rule]]
@@ -1393,7 +1393,7 @@ test = "crates/sim/tests/tabs.frde a_tab_that_is_loaded_again_has_its_screen"
 [[rule]]
 rule = "A new tab gives back the screen of one that is still there"
 file = "crates/web/src/lib.frde"
-code = "self.make_room(now)?;"
+code = "self.take_another_screen_as_whose_it_was_is_still_there(now)?;"
 without = ""
 test = "crates/sim/tests/tabs.frde a_new_tab_takes_nobodys_screen"
 
@@ -1472,14 +1472,14 @@ test = "crates/sim/tests/link.frde a_full_house_with_much_data_gets_in"
 [[rule]]
 rule = "Whoever comes back to a page finds out whether the machine still hears it"
 file = "crates/web/src/tabs.frde"
-code = "self.checking = true;"
+code = "self.checking_whether_the_way_still_works = true;"
 without = ""
 test = "crates/sim/tests/link.frde who_comes_back_gets_a_new_connection"
 
 [[rule]]
 rule = "Nothing goes out on a connection that may be dead"
 file = "crates/web/src/tabs.frde"
-code = "!self.joined || self.checking"
+code = "!self.joined || self.checking_whether_the_way_still_works"
 without = "!self.joined"
 test = "crates/sim/tests/link.frde who_comes_back_gets_a_new_connection"
 
@@ -2167,8 +2167,8 @@ test = "crates/sim/tests/worst.frde an_enormous_picture_only_takes_so_much_memor
 [[rule]]
 rule = "The website doesn't get the pictures that a visitor names"
 file = "crates/web/src/surface.frde"
-code = "if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }"
-without = "self.carrier.picture(&mut self.streets, up, &from)"
+code = "if the_website_would_get_what_any_visitor_names { album.put(&from, None) } else { self.carrier_of_this_tab.picture(&mut self.fetches_of_this_tab, up, &from) }"
+without = "{ let _ = the_website_would_get_what_any_visitor_names; self.carrier_of_this_tab.picture(&mut self.fetches_of_this_tab, up, &from) }"
 test = "crates/sim/tests/browser.frde the_demo_asks_nobody_for_pictures"
 
 # What only the person can allow
@@ -2225,8 +2225,8 @@ test = "crates/sim/tests/permissions.frde the_first_passkey_counts_and_the_other
 [[rule]]
 rule = "The sheet for approvals can't ask for anything else"
 file = "crates/web/src/surface.frde"
-code = "fine && !self.demo"
-without = "{ let _ = fine; !self.demo }"
+code = "fine && !self.is_the_demo_on_the_website"
+without = "{ let _ = fine; !self.is_the_demo_on_the_website }"
 test = "crates/sim/tests/link.frde the_page_has_a_sheet_for_approvals"
 
 [[rule]]

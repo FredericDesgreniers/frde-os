@@ -58,8 +58,8 @@ impl World {
         w
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
-        let mut tab = Tab::linked(name.into(), screen, fos_sim::spaces());
-        tab.event(NOW, Event::Size(0, 0), b"").unwrap();
+        let mut tab = Tab::of_a_machine_on_another_computer(name.into(), screen, fos_sim::spaces());
+        tab.event(NOW, Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
         self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], outside: vec![], words: vec![], trouble: None, asleep: false, again: 0 });
         self.connect(name);
     }
@@ -68,7 +68,7 @@ impl World {
         let s = self.screens.get_mut(name).unwrap();
         (s.who, s.inbox, s.asleep) = (Some(self.last), VecDeque::new(), false);
         // As the page does when its connection opens.
-        s.tab.event(NOW + self.up, Event::Rejoin, b"").unwrap();
+        s.tab.event(NOW + self.up, Event::TheWayToTheOtherComputerIsNewOrBroke, b"").unwrap();
     }
     /// Its connection ends. The machine hears of it, unless it's `dead` without a word.
     fn cut(&mut self, name: &str, dead: bool) {
@@ -76,7 +76,7 @@ impl World {
         if let (Some(who), false) = (s.who.take(), dead) {
             self.there.extend(close(who));
         }
-        s.tab.event(NOW + self.up, Event::Rejoin, b"").unwrap();
+        s.tab.event(NOW + self.up, Event::TheWayToTheOtherComputerIsNewOrBroke, b"").unwrap();
     }
     fn power_cut(&mut self) {
         let mut disk = self.rt.take().unwrap().into_device();
@@ -130,14 +130,14 @@ impl World {
         let (now, up) = (NOW + self.up, self.up);
         let s = self.screens.get_mut(name).unwrap();
         while let Some(note) = s.inbox.pop_front() {
-            s.tab.event(now, Event::Note, note.as_bytes()).unwrap();
+            s.tab.event(now, Event::NoteOfAnotherTabNextToThis, note.as_bytes()).unwrap();
         }
         let out = s.tab.step(now, up).unwrap();
         s.asked.extend(out.requests.into_iter().map(|(_, r)| r));
         s.outside.extend(out.outside);
-        s.trouble = out.trouble;
+        s.trouble = out.why_this_tab_cannot_be_used;
         s.words = out.words.unwrap_or(std::mem::take(&mut s.words));
-        for note in s.tab.notes() {
+        for note in s.tab.notes_for_other_tabs() {
             let note = fos_json::to_string(&note);
             assert!(is_one_line(note.as_bytes()));
             if let (Some(who), false) = (s.who, s.asleep) {
@@ -170,13 +170,13 @@ impl World {
     fn ask(&mut self, name: &str, text: &str) {
         let now = NOW + self.up;
         let tab = &mut self.screens.get_mut(name).unwrap().tab;
-        text.chars().map(String::from).chain(["Enter".into()]).for_each(|k| tab.event(now, Event::Key(k), b"").unwrap());
+        text.chars().map(String::from).chain(["Enter".into()]).for_each(|k| tab.event(now, Event::KeyOrWhatToDoToTheText(k), b"").unwrap());
     }
     /// Everyone who is here sees what the machine has.
     fn agree(&self) {
         let theirs = fos_json::to_value(self.state());
         for (name, s) in &self.screens {
-            let mine = fos_json::to_value(s.tab.state().unwrap_or_else(|| panic!("{name} never joined")));
+            let mine = fos_json::to_value(s.tab.state_as_far_as_it_knows().unwrap_or_else(|| panic!("{name} never joined")));
             for (k, v) in mine.as_object().unwrap() {
                 assert_eq!(*v, theirs[k], "{k} in {name}");
             }
@@ -220,14 +220,14 @@ fn a_screen_elsewhere_shows_the_same_machine() {
 fn the_page_has_a_sheet_for_approvals() {
     let mut w = two();
     w.rt.as_mut().unwrap().check_with(CHECKS);
-    w.event("a", Event::Size(1000, 1400));
+    w.event("a", Event::SizeOfThePageInItsUnits(1000, 1400));
     w.run(60);
     let press = |w: &mut World, name: &str, what: &str| {
         w.run(60);
         let words = &w.screens[name].words;
         let n = words.iter().position(|r| r.text.starts_with(what)).unwrap_or_else(|| panic!("no {what} in {words:?}"));
         let key = words[n].key.clone();
-        w.event(name, Event::Choose(n, key));
+        w.event(name, Event::PressedByWhoHearsTheScreen(n, key));
         w.run(60);
     };
     let sheet = |w: &mut World| match w.screens.get_mut("a").unwrap().outside.pop() {
@@ -237,7 +237,7 @@ fn the_page_has_a_sheet_for_approvals() {
     press(&mut w, "a", "Approvals");
     assert_eq!(sheet(&mut w), fos_json::json!({"about": "", "passkeys": [], "waiting": []}));
     for name in ["phone", "laptop"] {
-        w.event("a", Event::Approvals(Command::PasskeyAdd { passkey: passkey(name) }));
+        w.event("a", Event::DoneOnTheSheetForApprovals(Command::PasskeyAdd { passkey: passkey(name) }));
         w.run(5);
     }
     let names = |w: &World| w.state().permits.passkeys.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
@@ -250,13 +250,13 @@ fn the_page_has_a_sheet_for_approvals() {
     let whole = all["waiting"][0].as_str().unwrap();
     assert_eq!(web(&hash(whole.as_bytes())), p.challenge(&CHECKS));
     assert_eq!(fos_json::from_str::<fos_json::Value>(whole).unwrap()["text"], p.text);
-    w.event("a", Event::Approvals(Command::PermissionGive { id: p.id.clone(), proof: yes(&p, "phone") }));
+    w.event("a", Event::DoneOnTheSheetForApprovals(Command::PermissionGive { id: p.id.clone(), proof: yes(&p, "phone") }));
     w.run(5);
     assert_eq!(names(&w), ["phone", "laptop"]);
     // The sheet is for nothing else.
-    w.event("a", Event::Approvals(Command::FileWrite { path: "x".into(), content: "x".into() }));
+    w.event("a", Event::DoneOnTheSheetForApprovals(Command::FileWrite { path: "x".into(), content: "x".into() }));
     // Refusing needs no passkey, so anyone can press it.
-    w.event("a", Event::Approvals(Command::PasskeyRemove { id: "id-laptop".into() }));
+    w.event("a", Event::DoneOnTheSheetForApprovals(Command::PasskeyRemove { id: "id-laptop".into() }));
     press(&mut w, "b", "Refuse");
     assert_eq!((names(&w).len(), w.state().permits.waiting.len(), w.state().files.contains_key("x")), (2, 0, false));
     w.agree();
@@ -370,7 +370,7 @@ fn the_state_is_asked_for_once() {
     let mut hellos = 0;
     for _ in 0..1000 {
         w.up += 16;
-        w.event("a", Event::Coming);
+        w.event("a", Event::PartOfALongNoteCame);
         w.step("a");
         hellos += Lines::new(LONGEST_NOTE).read(&w.there.drain(..).collect::<Vec<_>>()).len();
     }
@@ -388,7 +388,7 @@ fn the_state_is_asked_for_once() {
     w.connect("a");
     for _ in 0..1000 {
         w.up += 16;
-        w.event("a", Event::Coming);
+        w.event("a", Event::PartOfALongNoteCame);
         w.step("a");
     }
     assert_eq!(Lines::new(LONGEST_NOTE).read(&w.there.drain(..).collect::<Vec<_>>()).len(), 1, "on a new connection it asks once");
@@ -410,7 +410,7 @@ fn a_full_house_with_much_data_gets_in() {
     }
     (w.most, w.last) = (8 << 20, 1000);
     w.run(100);
-    let got: Vec<_> = w.screens.values().map(|s| (s.who, s.tab.state().map(|s| s.files.len()))).collect();
+    let got: Vec<_> = w.screens.values().map(|s| (s.who, s.tab.state_as_far_as_it_knows().map(|s| s.files.len()))).collect();
     assert!(got.iter().all(|(who, files)| who.is_some() && *files == Some(w.state().files.len())), "someone was sent away: {got:?}");
 }
 
@@ -647,7 +647,7 @@ fn pictures_come_from_beside_the_page() {
     w.rt.as_mut().unwrap().submit(now, Actor::User, save).unwrap();
     let screen = w.screens["a"].tab.screen();
     w.rt.as_mut().unwrap().submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen }).unwrap();
-    w.screens.get_mut("a").unwrap().tab.event(now, Event::Size(800, 600), b"").unwrap();
+    w.screens.get_mut("a").unwrap().tab.event(now, Event::SizeOfThePageInItsUnits(800, 600), b"").unwrap();
     w.run(60);
     let asked = &w.screens["a"].asked;
     assert_eq!(asked.iter().map(|r| (&*r.method, &*r.url, std::str::from_utf8(&r.body).unwrap())).collect::<Vec<_>>(), [("POST", "./picture", r#"{"from":"https://pictures.test/a.png"}"#)]);

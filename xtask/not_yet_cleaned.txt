@@ -1,6 +1,5 @@
 crates/kernel/
 crates/sim/
-crates/web/
 frde-lang/layers/code/
 frde-lang/node.mjs
 frde-lang/page.mjs

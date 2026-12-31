@@ -1,6 +1,4 @@
-//! What one tab shows and hears: the shell with its picture. The same whether
-//! the machine is here or in another tab, because it only needs the state.
-use crate::{key, sites::{self, Fetches}, Event};
+use crate::{key, sites::{self, Fetches}, Ends, Event};
 use fos_effects::{Carrier, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::{Command, State};
 use fos_net::{Request, Response};
@@ -8,17 +6,13 @@ use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
 use fos_ui::{gpu::{Gpu, LONGEST_SIDE}, Canvas, Fonts, Rect, TileId};
 use fos_json::FromJson;
 
-/// Sizes of screen we draw, also in `page/index.html`. A larger window sees it stretched, and blurred.
+// WHY: `page/index.html` says the same sizes. A larger window sees the picture stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
-/// The most pixels that are drawn sharper than the page needs, so that everything still moves evenly.
-const SHARPEST: i32 = 9_000_000;
-/// The page hears no more often what is on the screen, because putting that together takes time.
-const WORDS_MS: u64 = 250;
-/// And while the page moves, because then all of it is new each time.
-const MOVING_WORDS_MS: u64 = 1000;
+const MOST_PIXELS_THAT_STILL_MOVE_EVENLY: i32 = 9_000_000;
+const BETWEEN_TWO_TIMES_THAT_THE_PAGE_HEARS_THE_WORDS_MS: u64 = 250;
+const THE_SAME_WHILE_IT_MOVES_AND_ALL_OF_THEM_ARE_NEW_MS: u64 = 1000;
 
-/// The model that the website's server asks.
 #[derive(FromJson)]
 struct Model {
     name: String,
@@ -28,41 +22,31 @@ struct Model {
 
 pub struct Surface {
     pub shell: Shell,
-    demo: bool,
+    is_the_demo_on_the_website: bool,
     fonts: Fonts,
     pub size: (i32, i32),
-    /// How many pixels to a unit the display has.
-    sharp: i32,
-    /// What the page says that a keyboard covers.
-    covered: i32,
-    /// Empty with a graphics processor, which draws it.
-    frame: Vec<u32>,
+    pixels_to_a_unit_of_the_display: i32,
+    covered_by_a_keyboard: i32,
+    frame_unless_a_graphics_processor_draws_it: Vec<u32>,
     gpu: Option<Gpu>,
     dirty: bool,
     seen: (u64, u64),
     said: Option<String>,
     glided: u64,
     drawn_second: u64,
-    /// Where the page knows that texts are.
-    pub texts: Vec<Rect>,
+    pub texts_that_the_page_knows: Vec<Rect>,
     pub caret: Rect,
-    /// Whether the page is at its top, and at its end.
-    pub ends: (bool, bool),
-    /// What it last heard of the screen in words, when, and whether that may have changed since.
-    pub words: Vec<Read>,
-    worded: u64,
-    unread: bool,
-    /// How many steps back it knows of.
-    depth: usize,
+    pub ends: Ends,
+    pub words_that_the_page_heard: Vec<Read>,
+    it_heard_them_at: u64,
+    they_may_have_changed_since: bool,
+    steps_back_that_the_page_knows: usize,
     theme: String,
-    /// Whether the page can connect a Google account.
-    pub can_connect: bool,
+    pub can_connect_google: bool,
     asked: bool,
-    /// Every tab gets the streets on its own maps by itself, and its pictures. They aren't part of the machine.
-    carrier: Carrier,
-    streets: Fetches,
-    /// Where the page knows that maps are.
-    maps: Vec<Rect>,
+    carrier_of_this_tab: Carrier,
+    fetches_of_this_tab: Fetches,
+    maps_that_the_page_knows: Vec<Rect>,
 }
 
 fn shell(screen: u64, state: &State, demo: bool) -> Shell {
@@ -70,24 +54,22 @@ fn shell(screen: u64, state: &State, demo: bool) -> Shell {
         return Shell::on(screen, state).approving();
     }
     let Model { name, maker, id } = fos_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
-    Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::credits() })
+    Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::links_that_sites_ask_for() })
 }
 
 impl Surface {
-    /// `demo` is whether it's the machine on the website, which says so.
-    pub fn new(screen: u64, state: &State, demo: bool) -> Self {
-        let shell = shell(screen, state, demo);
-        Surface { shell, demo, texts: vec![], caret: Rect::default(), ends: (true, true), words: vec![], worded: 0, unread: false, depth: 0, theme: String::new(), can_connect: false, asked: false, carrier: Carrier::new(if demo { sites::SERVICES } else { sites::BESIDE }), streets: Fetches::default(), maps: vec![], fonts: Fonts::new(), size: (1280, 800), sharp: 1, covered: 0, frame: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+    pub fn new(screen: u64, state: &State, is_the_demo_on_the_website: bool) -> Self {
+        let shell = shell(screen, state, is_the_demo_on_the_website);
+        let services = if is_the_demo_on_the_website { sites::SERVICES } else { sites::SERVICES_NEXT_TO_A_PAGE_WHOSE_ADDRESS_IS_A_KEY };
+        Surface { shell, is_the_demo_on_the_website, texts_that_the_page_knows: vec![], caret: Rect::default(), ends: Ends::default(), words_that_the_page_heard: vec![], it_heard_them_at: 0, they_may_have_changed_since: false, steps_back_that_the_page_knows: 0, theme: String::new(), can_connect_google: false, asked: false, carrier_of_this_tab: Carrier::new(services), fetches_of_this_tab: Fetches::default(), maps_that_the_page_knows: vec![], fonts: Fonts::new(), size: (1280, 800), pixels_to_a_unit_of_the_display: 1, covered_by_a_keyboard: 0, frame_unless_a_graphics_processor_draws_it: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
-    /// Begin with this screen, as nobody has seen it here yet.
-    pub fn restart(&mut self, screen: u64, state: &State) {
-        self.shell = shell(screen, state, self.demo).instead_of(&self.shell);
+    pub fn begin_with_a_screen_that_nobody_saw_here(&mut self, screen: u64, state: &State) {
+        self.shell = shell(screen, state, self.is_the_demo_on_the_website).instead_of(&self.shell);
         self.dirty = true;
     }
 
-    /// Go on with this screen of a machine that may be another one than before.
-    pub fn move_to(&mut self, screen: u64) {
+    pub fn go_on_with_a_screen_of_a_machine_that_may_be_another(&mut self, screen: u64) {
         self.shell.move_to(screen);
         self.dirty = true;
     }
@@ -97,116 +79,109 @@ impl Surface {
         self.dirty = true;
     }
 
-    /// Whether to ask for the Google account, because something waits for it. Without a network it couldn't be connected.
-    pub fn asks(&self, state: &State, connected: bool) -> bool {
-        self.can_connect && !connected && state.network.is_some() && state.what_the_person_wants_from_an_account(GOOGLE).next().is_some()
+    pub fn asks_for_google(&self, state: &State, connected: bool) -> bool {
+        let could_be_connected_now = self.can_connect_google && state.network.is_some();
+        could_be_connected_now && !connected && state.what_the_person_wants_from_an_account(GOOGLE).next().is_some()
     }
 
-    /// Someone tried to connect Google. The page may say that it worked, but only proof counts.
-    pub fn connected(&mut self, proven: bool) {
+    pub fn tried_to_connect_google(&mut self, proven: bool) {
         if proven {
-            // What waited for it goes on, and says more than we could.
-            self.shell.quiet();
+            self.leave_it_to_what_waited_for_it_to_say_more();
             self.dirty = true;
         } else {
             self.notify("Not connected. Google has to allow both calendar and mail.".into());
         }
     }
 
-    /// Where the texts are that can be typed in, if that, the caret or where the page is changed.
-    pub fn take_texts(&mut self) -> Option<Vec<Rect>> {
-        let (texts, caret) = (self.shell.texts(), self.shell.caret());
-        let ends = self.shell.ends();
-        let moved = (core::mem::replace(&mut self.caret, caret) != caret) | (core::mem::replace(&mut self.ends, ends) != ends);
-        (moved || texts != self.texts).then(|| self.texts.clone_from(&texts)).map(|_| texts)
+    fn leave_it_to_what_waited_for_it_to_say_more(&mut self) {
+        self.shell.quiet();
     }
 
-    /// The name of the theme, if that changed.
-    pub fn take_theme(&mut self, state: &State) -> Option<String> {
+    pub fn take_texts_if_they_or_the_caret_or_the_ends_changed(&mut self) -> Option<Vec<Rect>> {
+        let (texts, caret) = (self.shell.texts(), self.shell.caret());
+        let (is_at_its_top, is_at_its_end) = self.shell.ends();
+        let ends = Ends { is_at_its_top, is_at_its_end };
+        let moved = (core::mem::replace(&mut self.caret, caret) != caret) | (core::mem::replace(&mut self.ends, ends) != ends);
+        (moved || texts != self.texts_that_the_page_knows).then(|| self.texts_that_the_page_knows.clone_from(&texts)).map(|_| texts)
+    }
+
+    pub fn take_theme_if_it_changed(&mut self, state: &State) -> Option<String> {
         (state.theme != self.theme).then(|| self.theme.clone_from(&state.theme)).map(|_| state.theme.clone())
     }
 
-    /// The screen in words, and how many steps back there are, if those changed.
-    pub fn take_words(&mut self, up: u64) -> (Option<Vec<Read>>, Option<usize>) {
+    pub fn take_words_and_steps_back_if_they_changed(&mut self, up: u64) -> (Option<Vec<Read>>, Option<usize>) {
         let depth = self.shell.depth();
-        let deeper = (core::mem::replace(&mut self.depth, depth) != depth).then_some(depth);
-        let wait = if self.shell.scrolls_now() { MOVING_WORDS_MS } else { WORDS_MS };
-        if !self.unread || up < self.worded.saturating_add(wait) {
+        let deeper = (core::mem::replace(&mut self.steps_back_that_the_page_knows, depth) != depth).then_some(depth);
+        let wait = if self.shell.scrolls_now() { THE_SAME_WHILE_IT_MOVES_AND_ALL_OF_THEM_ARE_NEW_MS } else { BETWEEN_TWO_TIMES_THAT_THE_PAGE_HEARS_THE_WORDS_MS };
+        if !self.they_may_have_changed_since || up < self.it_heard_them_at.saturating_add(wait) {
             return (None, deeper);
         }
-        (self.unread, self.worded) = (false, up);
+        (self.they_may_have_changed_since, self.it_heard_them_at) = (false, up);
         let words = self.shell.read();
-        ((words != self.words).then(|| self.words.clone_from(&words)).map(|_| words), deeper)
+        ((words != self.words_that_the_page_heard).then(|| self.words_that_the_page_heard.clone_from(&words)).map(|_| words), deeper)
     }
 
-    /// Where the maps are, if that changed: a finger moves those in every direction.
-    pub fn take_maps(&mut self) -> Option<Vec<Rect>> {
+    pub fn take_maps_if_they_changed(&mut self) -> Option<Vec<Rect>> {
         let maps = self.shell.maps();
-        (maps != self.maps).then(|| self.maps.clone_from(&maps)).map(|_| maps)
+        (maps != self.maps_that_the_page_knows).then(|| self.maps_that_the_page_knows.clone_from(&maps)).map(|_| maps)
     }
 
-    /// What the page should get for the maps and pictures.
-    pub fn requests(&mut self, up: u64) -> Vec<(u64, Request)> {
+    pub fn requests_for_maps_and_pictures(&mut self, up: u64) -> Vec<(u64, Request)> {
         let maps = self.fonts.maps();
         while let Some(TileId { z, x, y }) = maps.wanted() {
-            self.carrier.part(&mut self.streets, up, (z, x, y));
+            self.carrier_of_this_tab.part(&mut self.fetches_of_this_tab, up, (z, x, y));
         }
         let album = self.fonts.pictures();
         while let Some(from) = album.wanted() {
-            // The website doesn't get what any visitor names.
-            if self.demo { album.put(&from, None) } else { self.carrier.picture(&mut self.streets, up, &from) }
+            let the_website_would_get_what_any_visitor_names = self.is_the_demo_on_the_website;
+            if the_website_would_get_what_any_visitor_names { album.put(&from, None) } else { self.carrier_of_this_tab.picture(&mut self.fetches_of_this_tab, up, &from) }
         }
-        self.streets.due(up)
+        self.fetches_of_this_tab.whose_turn_it_is(up)
     }
 
-    /// Take what the page got for the maps and pictures. Everything else isn't for here.
-    pub fn streets(&mut self, event: Event, body: &[u8]) -> Option<Event> {
+    pub fn unless_it_is_for_maps_and_pictures(&mut self, event: Event, body: &[u8]) -> Option<Event> {
         match event {
-            Event::Answer { id, status, headers, truncated } if id >= FIRST_THAT_IS_NO_EFFECT => {
-                self.streets.answered(id, Response { status, headers, body: body.to_vec(), truncated });
+            Event::AnswerWithItsBodyNextToThis { id, status, headers, truncated } if id >= FIRST_THAT_IS_NO_EFFECT => {
+                self.fetches_of_this_tab.answered_if_it_was_asked(id, Response { status, headers, body: body.to_vec(), truncated });
             }
-            Event::Failed { id, reason } if id >= FIRST_THAT_IS_NO_EFFECT => self.streets.failed(id, reason),
+            Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason } if id >= FIRST_THAT_IS_NO_EFFECT => self.fetches_of_this_tab.got_no_answer(id, reason),
             event => return Some(event),
         }
-        let now = self.streets.now;
-        // None of these is an effect, so nothing comes out here.
-        self.carrier.finished(&mut self.streets, now);
-        for ((z, x, y), data) in self.carrier.parts() {
+        let now = self.fetches_of_this_tab.now;
+        let _nothing_as_none_is_an_effect = self.carrier_of_this_tab.finished(&mut self.fetches_of_this_tab, now);
+        for ((z, x, y), data) in self.carrier_of_this_tab.parts() {
             self.fonts.maps().put(TileId { z, x, y }, data.as_deref());
         }
-        for (from, file) in self.carrier.pictures() {
+        for (from, file) in self.carrier_of_this_tab.pictures() {
             self.fonts.pictures().put(&from, file.as_deref());
         }
         None
     }
 
-    /// How many pixels to a unit we draw.
-    fn scale(&self) -> i32 {
+    fn pixels_to_a_unit_that_we_draw(&self) -> i32 {
         let (w, h) = self.size;
-        (1..=self.sharp).rev().find(|n| w * h * n * n <= SHARPEST && (self.gpu.is_none() || w * n <= LONGEST_SIDE)).unwrap_or(1)
+        (1..=self.pixels_to_a_unit_of_the_display).rev().find(|n| w * h * n * n <= MOST_PIXELS_THAT_STILL_MOVE_EVENLY && (self.gpu.is_none() || w * n <= LONGEST_SIDE)).unwrap_or(1)
     }
 
     pub fn gpu(&self) -> Option<&Gpu> {
         self.gpu.as_ref()
     }
 
-    /// How many pixels of the display the picture has.
-    pub fn pixels(&self) -> (i32, i32) {
-        (self.size.0 * self.scale(), self.size.1 * self.scale())
+    pub fn pixels_across_and_down(&self) -> (i32, i32) {
+        (self.size.0 * self.pixels_to_a_unit_that_we_draw(), self.size.1 * self.pixels_to_a_unit_that_we_draw())
     }
 
     pub fn frame(&self) -> (&[u32], i32) {
-        (&self.frame, self.size.0 * self.scale())
+        (&self.frame_unless_a_graphics_processor_draws_it, self.size.0 * self.pixels_to_a_unit_that_we_draw())
     }
 
-    /// Take what the person did. Everything else that happens isn't for here.
     pub fn input(&mut self, event: Event, state: &State) -> Option<Intent> {
-        // The shell finds out by itself what a pointer changes, and what moves. Laying out a long page again takes longer than one picture.
-        self.dirty |= !matches!(event, Event::Hover(..) | Event::Pan(..) | Event::Wheel(..) | Event::Fling(..));
+        let the_shell_finds_out_what_it_changes_without_the_whole_page = matches!(event, Event::HoverOrOutside(..) | Event::MovedByTouchpadOrFinger(..) | Event::MovedByTheStepsOfAWheel(..) | Event::LetGoWhileMoving(..));
+        self.dirty |= !the_shell_finds_out_what_it_changes_without_the_whole_page;
         let (w, h) = self.size;
         let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
         match event {
-            Event::Key(name) => return key(&name).and_then(|k| self.shell.key(k, state)),
+            Event::KeyOrWhatToDoToTheText(name) => return key(&name).and_then(|k| self.shell.key(k, state)),
             Event::Click(x, y) => {
                 let (x, y) = on_screen(x, y);
                 return self.shell.click(x, y, state);
@@ -216,31 +191,30 @@ impl Surface {
                 return self.shell.down(x, y, state);
             }
             Event::Up(x, y) => return self.shell.up(x, y, state),
-            Event::Touch(x, y) => self.shell.finger((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
-            Event::Back => return self.shell.back(),
-            Event::Stand(n, said) => {
+            Event::FingerOnTheGlassOrOutside(x, y) => self.shell.finger((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
+            Event::OneStepBack => return self.shell.back(),
+            Event::WhoHearsTheScreenIsOnIt(n, said) => {
                 self.shell.stand(n, &said, state);
-                // They came from somewhere else, so where the next key leads is news to them, even if we were there.
-                (self.words, self.unread) = (vec![], true);
+                self.let_them_hear_where_the_next_key_leads_even_if_we_were_there();
             }
-            Event::Approvals(c) => {
+            Event::DoneOnTheSheetForApprovals(c) => {
                 let fine = matches!(c, Command::PasskeyAdd { .. } | Command::PasskeyRemove { .. } | Command::PermissionGive { .. } | Command::PermissionEnd { .. });
-                return (fine && !self.demo).then_some(Intent::User(c));
+                return (fine && !self.is_the_demo_on_the_website).then_some(Intent::User(c));
             }
-            Event::Choose(n, said) => return self.shell.choose(n, &said, state),
+            Event::PressedByWhoHearsTheScreen(n, said) => return self.shell.choose(n, &said, state),
             Event::Drag(x, y) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.drag(x, y);
             }
-            Event::Pan(x, y, dx, dy) => {
+            Event::MovedByTouchpadOrFinger(x, y, dx, dy) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.pan(x, y, dx, dy);
             }
-            Event::Wheel(x, y, dx, dy) => {
+            Event::MovedByTheStepsOfAWheel(x, y, dx, dy) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.wheel(x, y, dx, dy);
             }
-            Event::Fling(x, y, vx, vy) => {
+            Event::LetGoWhileMoving(x, y, vx, vy) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.fling(x, y, vx, vy);
             }
@@ -249,20 +223,24 @@ impl Surface {
                 self.shell.zoom(x, y, by);
             }
             Event::Locking(l) => self.shell.locking(l),
-            Event::CanConnect => self.can_connect = true,
-            Event::Size(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
-            Event::Graphics => {
+            Event::CanConnectGoogle => self.can_connect_google = true,
+            Event::SizeOfThePageInItsUnits(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
+            Event::WantsListsForItsGraphicsProcessorFromNowOn => {
                 self.gpu.get_or_insert_default().forget();
-                self.frame = vec![];
+                self.frame_unless_a_graphics_processor_draws_it = vec![];
                 self.shell.forget();
             }
-            Event::Sharp(n) => self.sharp = n.clamp(1, 3),
-            Event::Hover(x, y) => self.shell.hover((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
-            Event::Calm(calm) => self.shell.calm(calm),
-            Event::Covered(h) => self.covered = h,
+            Event::PixelsToAUnit(n) => self.pixels_to_a_unit_of_the_display = n.clamp(1, 3),
+            Event::HoverOrOutside(x, y) => self.shell.hover((x >= 0 && y >= 0 && x < w && y < h).then_some((x, y))),
+            Event::WantsLessMotion(calm) => self.shell.calm(calm),
+            Event::PixelsThatAKeyboardCovers(h) => self.covered_by_a_keyboard = h,
             _ => {}
         }
         None
+    }
+
+    fn let_them_hear_where_the_next_key_leads_even_if_we_were_there(&mut self) {
+        (self.words_that_the_page_heard, self.they_may_have_changed_since) = (vec![], true);
     }
 
     pub fn draw(&mut self, state: &State, now: u64, up: u64, beat: u64, status: Status) -> Vec<Rect> {
@@ -270,21 +248,20 @@ impl Surface {
         if self.dirty {
             (self.seen, self.said, self.asked) = ((state.last_event_that_may_change_a_screen, beat), status.saying.map(String::from), status.asks);
         }
-        // At least the smallest screen stays free. The page moves the picture up when that isn't enough.
-        self.shell.cover(self.covered.clamp(0, self.size.1 - HEIGHTS.0));
-        // The page calls this once for every picture that the display shows.
-        let ms = up.saturating_sub(self.glided);
-        let moved = self.shell.glide(ms);
-        self.fonts.maps().pass(ms);
-        self.fonts.pictures().pass(ms);
+        let most_that_leaves_the_smallest_screen_free = self.size.1 - HEIGHTS.0;
+        self.shell.cover(self.covered_by_a_keyboard.clamp(0, most_that_leaves_the_smallest_screen_free));
+        let ms_since_the_last_picture = up.saturating_sub(self.glided);
+        let moved = self.shell.glide(ms_since_the_last_picture);
+        self.fonts.maps().pass(ms_since_the_last_picture);
+        self.fonts.pictures().pass(ms_since_the_last_picture);
         self.dirty |= self.fonts.maps().is_news() | self.fonts.pictures().is_news();
         self.glided = up;
-        let ((w, h), n) = (self.size, self.scale());
+        let ((w, h), n) = (self.size, self.pixels_to_a_unit_that_we_draw());
         let mut canvas = if let Some(gpu) = &self.gpu {
             Canvas::on_gpu(gpu, w, h, n)
         } else {
-            self.frame.resize((w * h * n * n) as usize, 0);
-            Canvas::sharp(&mut self.frame, w, h, (w * n) as usize, n)
+            self.frame_unless_a_graphics_processor_draws_it.resize((w * h * n * n) as usize, 0);
+            Canvas::sharp(&mut self.frame_unless_a_graphics_processor_draws_it, w, h, (w * n) as usize, n)
         };
         let drawn = if self.dirty || now / 1000 != self.drawn_second && !self.shell.scrolls_now() {
             (self.dirty, self.drawn_second) = (false, now / 1000);
@@ -295,9 +272,9 @@ impl Surface {
             Default::default()
         };
         let drawn: Vec<Rect> = drawn.iter().filter(|r| !r.is_empty()).map(|r| r.times(n)).collect();
-        self.unread |= !drawn.is_empty();
-        if drawn.is_empty() {
-            // Between pictures, because the first one shouldn't have to wait for this.
+        self.they_may_have_changed_since |= !drawn.is_empty();
+        let is_between_pictures_so_that_the_first_one_does_not_wait = drawn.is_empty();
+        if is_between_pictures_so_that_the_first_one_does_not_wait {
             self.fonts.warm(n);
         }
         drawn

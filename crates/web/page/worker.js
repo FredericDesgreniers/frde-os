@@ -1,45 +1,33 @@
-// One tab's hardware, in a worker: its disk, clock, screen, way out and the other tabs.
-// Only one tab can have the disk. The machine runs there, and the others follow it.
-// It has to be a worker, because only there can a file be written and flushed
-// before the next line runs, and the machine counts on that.
-// The machine sees a disk of this many bytes: a map of what was written, and then the rest.
-const BYTES = (64 << 20) + 8192;
+const BYTES_FOR_THE_MAP_OF_WHAT_WAS_WRITTEN = 8192;
+const BYTES = (64 << 20) + BYTES_FOR_THE_MAP_OF_WHAT_WAS_WRITTEN;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
 let wasm, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
-/** Whether this tab has the machine's lock, and what lets go of it or stops waiting for it. */
-let held = false, release = () => {}, quit = () => {};
-// Tabs with another version of this program may not understand each other, so those can't meet here.
-// Without locks nobody knows who has the machine, so then every tab is on its own. There is no disk then either.
-const others = navigator.locks ? new BroadcastChannel("frde_os VERSION") : { postMessage() {} };
-/** The way to a machine on another computer, if this tab shows that one. It then has no use for locks or the other tabs. */
-let link;
+let held = false, letGoOfTheLock = () => {}, stopWaitingForTheLock = () => {};
+const NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE = { postMessage() {} };
+const others = navigator.locks ? new BroadcastChannel("frde_os VERSION") : NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE;
+let wayToAnotherComputer;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
 
 function off(what) {
   clearInterval(timer);
   timer = undefined;
-  quit();
+  stopWaitingForTheLock();
   close();
   postMessage(what);
 }
 
 function close() {
   file?.close();
-  file = head = undefined;
+  file = headOfTheDiskHere = undefined;
   postMessage({ disk: false });
 }
 
-/**
- * Holds one of the browser's locks while `f` runs. The browser takes it back when this tab is gone,
- * whatever the reason.
- */
-const lock = (name, options, f) => navigator.locks ? navigator.locks.request(name, options, f) : f({});
+const holdUntilDoneOrThisTabIsGone = (name, options, f) => navigator.locks ? navigator.locks.request(name, options, f) : f({});
 
-/** Runs `f`. A machine that stops badly starts again from its disk. */
-function run(f) {
+function runAndStartAgainFromTheDiskIfItPanics(f) {
   try {
     f();
   } catch (e) {
@@ -48,41 +36,41 @@ function run(f) {
   }
 }
 
-/** How sharp the picture should be, is, and can be while it moves. How often drawing it took too long lately, and since when nothing moved. */
-let wanted = 1, sharp = 1, moving = 3, slow = 0, still = 0;
+let pixelsWanted = 1, pixelsNow = 1, mostPixelsWhileItMoves = 3, slowLately = 0, lastMovedAt = 0;
 
 function sharpen(to) {
-  slow = 0;
-  if (to !== sharp) send({ sharp: (sharp = to) });
+  slowLately = 0;
+  if (to !== pixelsNow) send({ sharp: (pixelsNow = to) });
 }
 
-/** A smooth picture matters more than a sharp one while it moves, so a computer that can't keep up gets fewer pixels until it's still again. */
-const step = () => run(() => {
-  stepped = performance.now();
-  wasm.step(Date.now(), stepped);
-  const now = performance.now(), took = now - stepped;
-  // Most steps draw nothing, and say nothing about how fast it is.
-  if (took < 2) {
-    if (now - still > 250) sharpen(wanted);
+const TOO_SHORT_TO_HAVE_DRAWN_MS = 2, TOO_LONG_TO_LOOK_SMOOTH_MS = 14, STILL_AFTER_MS = 250;
+const SLOW_STEPS_UNTIL_IT_IS_SURE = 30, SLOW_STEPS_ONCE_IT_IS_KNOWN = 3;
+function smoothBeforeSharpWhileItMoves(took, now) {
+  if (took < TOO_SHORT_TO_HAVE_DRAWN_MS) {
+    if (now - lastMovedAt > STILL_AFTER_MS) sharpen(pixelsWanted);
     return;
   }
-  still = now;
-  if (sharp < 2) return;
-  slow = Math.max(0, slow + (took > 14 ? 1 : -0.5));
-  // Once it's known, a few are enough.
-  if (slow < (moving < sharp ? 3 : 30)) return;
-  moving = Math.min(moving, sharp - 1);
-  sharpen(moving);
+  lastMovedAt = now;
+  if (pixelsNow < 2) return;
+  slowLately = Math.max(0, slowLately + (took > TOO_LONG_TO_LOOK_SMOOTH_MS ? 1 : -0.5));
+  if (slowLately < (mostPixelsWhileItMoves < pixelsNow ? SLOW_STEPS_ONCE_IT_IS_KNOWN : SLOW_STEPS_UNTIL_IT_IS_SURE)) return;
+  mostPixelsWhileItMoves = Math.min(mostPixelsWhileItMoves, pixelsNow - 1);
+  sharpen(mostPixelsWhileItMoves);
+}
+const step = () => runAndStartAgainFromTheDiskIfItPanics(() => {
+  stepped = performance.now();
+  wasm.step(Date.now(), stepped);
+  const now = performance.now();
+  smoothBeforeSharpWhileItMoves(now - stepped, now);
 });
 
-/** Goes around once for every picture that the display shows, so that everything moves evenly. */
-function pace() {
+function stepForEachPictureOfTheDisplay() {
   if (!timer) return;
-  requestAnimationFrame(pace);
+  requestAnimationFrame(stepForEachPictureOfTheDisplay);
   step();
 }
 
-const works = (f) => {
+const oneIfItWorked = (f) => {
   try {
     return f() ? 1 : 0;
   } catch (e) {
@@ -93,91 +81,82 @@ const works = (f) => {
 
 const page = {
   log: (at, n) => console.log(text(at, n)),
-  disk_read: (from, at, n) => works(() => file.read(bytes(at, n), { at: from }) === n),
-  disk_write: (to, at, n) => works(() => file.write(bytes(at, n), { at: to }) === n),
-  disk_flush: () => works(() => (file.flush(), true)),
-  lock: (inPlace) => postMessage({ lock: !!known?.locked, inPlace: inPlace === 1 }),
-  request: (at, n) => void carry(JSON.parse(text(at, n))),
+  disk_read: (from, at, n) => oneIfItWorked(() => file.read(bytes(at, n), { at: from }) === n),
+  disk_write: (to, at, n) => oneIfItWorked(() => file.write(bytes(at, n), { at: to }) === n),
+  disk_flush: () => oneIfItWorked(() => (file.flush(), true)),
+  ask_to_lock: (inPlace) => postMessage({ lock: !!keySaltAndWhetherItIsLocked?.locked, inPlace: inPlace === 1 }),
+  request: (at, n) => void carryAsItMayGoOutNow(JSON.parse(text(at, n))),
   show(at, w, h, x, y, partW, partH) {
     if (context.canvas.width !== w || context.canvas.height !== h) {
       context.canvas.width = w;
       context.canvas.height = h;
     }
-    const pixels = wasm.memory.buffer;
-    // The memory moves when it grows.
-    if (image?.data.buffer !== pixels || image.data.byteOffset !== at || image.width !== w || image.height !== h) {
+    const pixels = wasm.memory.buffer, itMovedAsTheMemoryGrew = image?.data.buffer !== pixels;
+    if (itMovedAsTheMemoryGrew || image.data.byteOffset !== at || image.width !== w || image.height !== h) {
       image = new ImageData(new Uint8ClampedArray(pixels, at, w * h * 4), w, h);
     }
     context.putImageData(image, 0, 0, x, y, partW, partH);
     if (!shown) postMessage({ shown: true });
     shown = true;
   },
-  paint(orders, count, quads, many, at, length, w, h) {
+  paint(orders, count, quads, numbersInQuads, at, length, w, h) {
     const { buffer } = wasm.memory;
-    paint(new Int32Array(buffer, orders, count), new Int32Array(buffer, quads, many), bytes(at, length), w, h);
+    paint(new Int32Array(buffer, orders, count), new Int32Array(buffer, quads, numbersInQuads), bytes(at, length), w, h);
     if (!shown) postMessage({ shown: true });
     shown = true;
   },
   programs: (at, n) => (programs = JSON.parse(text(at, n))),
-  texts: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
+  texts_to_type_in: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
   maps: (at, n) => postMessage({ maps: JSON.parse(text(at, n)) }),
   words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
-  depth: (depth) => postMessage({ depth }),
+  steps_back: (depth) => postMessage({ depth }),
   theme: (at, n) => postMessage({ theme: text(at, n) }),
   copied: (at, n) => postMessage({ copied: text(at, n) }),
-  power(reboot) {
-    others.postMessage({ power: reboot === 1 });
+  power(onAgain) {
+    others.postMessage({ power: onAgain === 1 });
     clearInterval(timer);
     timer = undefined;
-    // The others have to hear it before the lock is free, or one of them goes on with the machine.
-    setTimeout(() => off({ power: reboot === 1 }), 300);
+    const UNTIL_ALL_HEARD_AND_NONE_GOES_ON_WITH_THE_MACHINE_MS = 300;
+    setTimeout(() => off({ power: onAgain === 1 }), UNTIL_ALL_HEARD_AND_NONE_GOES_ON_WITH_THE_MACHINE_MS);
   },
-  tell: (at, n) => link ? link.say(text(at, n)) : others.postMessage({ note: text(at, n) }),
-  watch(at, n) {
+  tell_the_other_tabs: (at, n) => wayToAnotherComputer ? wayToAnotherComputer.say(text(at, n)) : others.postMessage({ note: text(at, n) }),
+  say_when_it_is_closed(at, n) {
     const gone = text(at, n);
-    lock(`frde_os tab ${gone}`, {}, () => send({ gone }));
+    holdUntilDoneOrThisTabIsGone(`frde_os tab ${gone}`, {}, () => send({ gone }));
   },
-  give(at, n) {
+  let_go_of_the_disk(at, n) {
     close();
     others.postMessage({ yours: text(at, n) });
-    release();
-    wait(500);
+    letGoOfTheLock();
+    waitForTheMachine({ andLetAnotherTabGoFirst: true });
   },
-  screen: (screen) => postMessage({ screen }),
-  trouble: (at, n) => postMessage({ trouble: text(at, n) }),
-  reconnect: () => link?.again(),
+  remember_the_screen: (screen) => postMessage({ screen }),
+  say_over_the_picture_unless_empty: (at, n) => postMessage({ trouble: text(at, n) }),
+  reconnect: () => wayToAnotherComputer?.again(),
   open: (at, n) => postMessage({ open: text(at, n) }),
-  connect: () => postMessage({ connect: true }),
-  approvals: (at, n) => postMessage({ approvals: text(at, n) }),
-  prove: (at, n) => postMessage({ prove: text(at, n) }),
-  start_over: () => postMessage({ startOver: true }),
+  ask_to_connect_google: () => postMessage({ connect: true }),
+  sheet_for_approvals: (at, n) => postMessage({ approvals: text(at, n) }),
+  show_that_a_person_is_here: (at, n) => postMessage({ prove: text(at, n) }),
+  ask_to_erase_the_disk: () => postMessage({ startOver: true }),
 };
 
-// <spaces>
-/** Spaces that are kept at once. Another one that is needed again starts again. */
-const SPACES = 24;
+const MOST_SPACES_AT_ONCE = 24;
 const DID_WHAT_IT_CANT = -1, GOT_NO_MORE_MEMORY = -2;
-/** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
-const HELD = 1 << 30;
+const MOST_BYTES_OF_ALL_SPACES_TOGETHER = 1 << 30;
 class NoMemory extends Error {}
 const why = (e) => (e instanceof NoMemory ? GOT_NO_MORE_MEMORY : DID_WHAT_IT_CANT);
-/**
- * A program that runs one app, with memory of its own. It can only reach what is here.
- * @param {{ code: WebAssembly.Module, said: number, name: number }} runs The most that it may say, and that the name of a file can have, are from `crates/app`.
- * @param {{ now: number, read(path: string): Uint8Array | undefined, files(): Uint8Array }} host
- */
-function space(runs, host, most) {
+function space(runs, host, mostBytesOfMemory) {
   let own, found, until = 0;
   const wrong = (what) => { throw new RangeError(what); };
   const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
   const find = (what) => ((found = what), what ? what.length : -1);
-  const border = {
-    read: (at, n) => n >>> 0 > runs.name ? wrong("a long name") : find(host.read(new TextDecoder().decode(bytes(at, n)))),
+  const allThatItCanReach = {
+    read: (at, n) => n >>> 0 > runs.longestName ? wrong("a long name") : find(host.read(new TextDecoder().decode(bytes(at, n)))),
     files: () => find(host.files()),
     take: (at) => bytes(at, found.length).set(found),
     now: () => host.now,
     more: () => (performance.now() < until ? 1 : 0),
-    left: () => Math.max(0, most - own.memory.buffer.byteLength),
+    left: () => Math.max(0, mostBytesOfMemory - own.memory.buffer.byteLength),
     nothing() { throw new NoMemory("nothing is left"); },
     make(at, n) {
       const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
@@ -188,28 +167,29 @@ function space(runs, host, most) {
   };
   const begin = () => {
     try {
-      return new WebAssembly.Instance(runs.code, { space: border });
+      return new WebAssembly.Instance(runs.code, { space: allThatItCanReach });
     } catch (e) {
       throw new NoMemory("the browser has none left", { cause: e });
     }
   };
   own = begin().exports;
-  /** What it says to this. After so many milliseconds it's told to stop. */
-  const ask = (what, patience) => {
-    until = performance.now() + patience;
+  const ask = (what, msUntilItIsToldToStop) => {
+    until = performance.now() + msUntilItIsToldToStop;
     bytes(own.inbox(what.length), what.length).set(what);
     const length = own.serve() >>> 0;
-    if (length > runs.said) wrong("too much");
+    if (length > runs.longestAnswer) wrong("too much");
     return bytes(own.said() >>> 0, length).slice();
   };
   return { ask, held: () => own.memory.buffer.byteLength };
 }
 
-/** The spaces by their number, the one that was used last at the end. */
 const spaces = new Map(), jobs = new Map();
+function putAtTheEndAsItWasUsedLast(who, one) {
+  spaces.delete(who);
+  spaces.set(who, one);
+}
 let runs, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
-/** The files of the machine, while it waits for a space. */
-const files = {
+const filesOfTheMachineWhileItWaitsForASpace = {
   get now() {
     return wasm.host_now();
   },
@@ -222,22 +202,19 @@ const files = {
   files: () => bytes(wasm.host_found(), wasm.host_files()).slice(),
 };
 
-/** For the machine: runs apps in spaces. */
 const running = {
-  runs(at, n, said, name, inThePage, onTheSide) {
-    runs = { code: new WebAssembly.Module(bytes(at, n)), said, name };
+  use_to_run_apps(at, n, longestAnswer, longestName, inThePage, onTheSide) {
+    runs = { code: new WebAssembly.Module(bytes(at, n)), longestAnswer, longestName };
     memory = { inThePage, onTheSide };
   },
-  /** Answers how long what it said is, or less than 0 if it did what it can't. */
-  ask(who, at, n, patience) {
+  ask(who, at, n, msUntilItIsToldToStop) {
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
-      const one = spaces.get(who) ?? space(runs, files, memory.inThePage);
-      spaces.delete(who);
-      spaces.set(who, one);
-      said = one.ask(what, patience);
+      const one = spaces.get(who) ?? space(runs, filesOfTheMachineWhileItWaitsForASpace, memory.inThePage);
+      putAtTheEndAsItWasUsedLast(who, one);
+      said = one.ask(what, msUntilItIsToldToStop);
       const held = () => [...spaces.values()].reduce((all, s) => all + s.held(), 0);
-      while (spaces.size > SPACES || held() > HELD) spaces.delete(spaces.keys().next().value);
+      while (spaces.size > MOST_SPACES_AT_ONCE || held() > MOST_BYTES_OF_ALL_SPACES_TOGETHER) spaces.delete(spaces.keys().next().value);
       return said.length;
     } catch (e) {
       console.warn("An app was stopped", e);
@@ -247,17 +224,16 @@ const running = {
       took = performance.now() - begun;
     }
   },
-  answer: (at) => bytes(at, said.length).set(said),
-  took: () => took,
+  put_the_answer: (at) => bytes(at, said.length).set(said),
+  ms_that_it_took: () => took,
   close: (who) => void spaces.delete(who),
-  /** Runs something without an end that anyone knows of in a worker of its own, which can be stopped. */
   begin(job, at, n) {
-    const own = new Worker(self.location.href);
-    jobs.set(job, own);
+    const canBeStoppedWheneverItEnds = new Worker(self.location.href);
+    jobs.set(job, canBeStoppedWheneverItEnds);
     const over = (what) => {
-      own.terminate();
+      canBeStoppedWheneverItEnds.terminate();
       if (!jobs.delete(job) || !timer) return;
-      run(() => {
+      runAndStartAgainFromTheDiskIfItPanics(() => {
         if (typeof what !== "number") {
           const { read, said } = what, box = wasm.host_box(read.length + said.length);
           bytes(box, read.length).set(read);
@@ -266,20 +242,18 @@ const running = {
         wasm.host_done(job, typeof what === "number" ? what : what.read.length);
       });
     };
-    own.onmessage = ({ data }) => over(data.over);
-    own.onerror = () => over(DID_WHAT_IT_CANT);
-    own.postMessage({ job: JSON.parse(text(at, n)), runs, memory });
+    canBeStoppedWheneverItEnds.onmessage = ({ data }) => over(data.over);
+    canBeStoppedWheneverItEnds.onerror = () => over(DID_WHAT_IT_CANT);
+    canBeStoppedWheneverItEnds.postMessage({ job: JSON.parse(text(at, n)), runs, memory });
   },
   end(job) {
     jobs.get(job)?.terminate();
     jobs.delete(job);
   },
 };
-// </spaces>
 Object.assign(page, running);
 
-/** In a worker of its own: does what `begin` was given, and says what came of it and which files it looked at. */
-function work({ all, now, files, names }) {
+function doTheJobAndSayWhatItRead({ all, now, files, names }) {
   const encode = (s) => new TextEncoder().encode(s), read = new Set();
   let listed = false;
   const one = space(runs, {
@@ -294,14 +268,14 @@ function work({ all, now, files, names }) {
       return encode(names);
     },
   }, memory.onTheSide);
-  let last;
-  for (const what of all) last = one.ask(encode(what), Infinity);
-  return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };
+  let lastAnswer;
+  for (const what of all) lastAnswer = one.ask(encode(what), Infinity);
+  return { said: lastAnswer, read: encode(JSON.stringify({ files: [...read], listed })) };
 }
 
 function send(event, body = new Uint8Array()) {
   if (!timer) return;
-  run(() => {
+  runAndStartAgainFromTheDiskIfItPanics(() => {
     const json = new TextEncoder().encode(JSON.stringify(event));
     const at = wasm.inbox(json.length + body.length);
     bytes(at, json.length).set(json);
@@ -310,17 +284,12 @@ function send(event, body = new Uint8Array()) {
   });
 }
 
-/** How many times it draws until the place of a picture that nobody used goes. */
-const SPARE = 60;
+const PICTURES_UNTIL_AN_UNUSED_PLACE_GOES = 60;
 
-/**
- * Lets the graphics processor carry out the lists of `crates/ui/src/gpu.frde`. Returns what does that.
- * @param {WebGL2RenderingContext} gl
- * @param programs What `crates/ui/src/quad.frde` has for it: the programs, how wide a sheet of masks is, and the longest side of a picture.
- */
+const [DRAW, NEW, FREE, TAKE, LOAD, MASK, BLUR, COVER] = [0, 1, 2, 3, 4, 5, 6, 7];
 function graphics(gl, programs) {
-  // Without one of these it can't add up what covers a pixel.
-  if (!gl.getExtension("EXT_color_buffer_float") && !gl.getExtension("EXT_color_buffer_half_float")) throw new Error("The graphics processor can't draw maps");
+  const canAddUpWhatCoversAPixel = gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float");
+  if (!canAddUpWhatCoversAPixel) throw new Error("The graphics processor can't draw maps");
   if (gl.getParameter(gl.MAX_TEXTURE_SIZE) < programs.longest) throw new Error("The graphics processor has no room for a large screen");
   function program(vertex, fragment) {
     const p = gl.createProgram();
@@ -356,8 +325,7 @@ function graphics(gl, programs) {
     return texture(gl.R8, programs.sheet, programs.sheet);
   });
   gl.activeTexture(gl.TEXTURE0);
-  // What a quad looks at that looks at nothing: never the picture that it's drawn on.
-  const nothing = texture(gl.RGBA8, 1, 1);
+  const neverThePictureThatIsDrawnOn = texture(gl.RGBA8, 1, 1);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
   gl.clearColor(0, 0, 0, 1);
@@ -368,24 +336,27 @@ function graphics(gl, programs) {
     gl.vertexAttribDivisor(i, 1);
   }
 
-  /** The pictures by their number, and those that wait for another use. */
   const all = new Map();
-  let spare = [], count = 0;
+  let waitForAnotherUse = [], picturesSoFar = 0;
   function make(w, h, format = gl.RGBA8) {
-    const i = spare.findIndex((s) => s.w === w && s.h === h && s.format === format);
-    if (i >= 0) return spare.splice(i, 1)[0];
+    const i = waitForAnotherUse.findIndex((s) => s.w === w && s.h === h && s.format === format);
+    if (i >= 0) return waitForAnotherUse.splice(i, 1)[0];
     const t = texture(format, w, h), on = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, on);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
     return { t, on, w, h, format, since: 0 };
   }
   function free(one) {
-    one.since = count;
-    spare.push(one);
+    one.since = picturesSoFar;
+    waitForAnotherUse.push(one);
   }
   function drop(one) {
     gl.deleteFramebuffer(one.on);
     gl.deleteTexture(one.t);
+  }
+  function dropAllOfOtherSizes() {
+    waitForAnotherUse.forEach(drop);
+    waitForAnotherUse = [];
   }
   function on(one) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, one.on);
@@ -411,19 +382,16 @@ function graphics(gl, programs) {
     return done;
   }
 
-  /** The quads from here on, one for each time that a corner is drawn. */
   const quadsFrom = (first) => {
     for (let k = 0; k < 4; k++) gl.vertexAttribIPointer(k, 4, gl.INT, 64, first * 64 + k * 16);
   };
 
-  return (/** @type {Int32Array} */ orders, numbers, bytes, w, h) => {
-    count++;
+  return (orders, numbers, bytes, w, h) => {
+    picturesSoFar++;
     const old = all.get(0);
     if (old?.w !== w || old.h !== h) {
       if (old) drop(old);
-      // While someone pulls at the window, each size comes once, and those before would fill the memory.
-      spare.forEach(drop);
-      spare = [];
+      dropAllOfOtherSizes();
       all.set(0, make(w, h));
       gl.canvas.width = w;
       gl.canvas.height = h;
@@ -432,30 +400,30 @@ function graphics(gl, programs) {
     for (let i = 0; i < orders.length;) {
       const next = (n) => orders.subarray(i, i += n);
       switch (orders[i++]) {
-        case 0: { // DRAW
+        case DRAW: {
           const [to, from, first, many] = next(4), target = all.get(to);
           on(target);
           gl.enable(gl.BLEND);
           gl.uniform2f(size, target.w, target.h);
-          gl.bindTexture(gl.TEXTURE_2D, from ? all.get(from).t : nothing);
+          gl.bindTexture(gl.TEXTURE_2D, from ? all.get(from).t : neverThePictureThatIsDrawnOn);
           quadsFrom(first);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, many);
           break;
         }
-        case 1: { // NEW
+        case NEW: {
           const [id, w, h] = next(3), one = make(w, h);
           all.set(id, one);
           on(one);
           gl.clear(gl.COLOR_BUFFER_BIT);
           break;
         }
-        case 2: { // FREE
+        case FREE: {
           const [id] = next(1);
           free(all.get(id));
           all.delete(id);
           break;
         }
-        case 3: { // TAKE
+        case TAKE: {
           const [id, from, x, y, w, h] = next(6), one = make(w, h);
           all.set(id, one);
           gl.bindFramebuffer(gl.FRAMEBUFFER, all.get(from).on);
@@ -463,24 +431,24 @@ function graphics(gl, programs) {
           gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x, y, w, h);
           break;
         }
-        case 4: { // LOAD
+        case LOAD: {
           const [id, x, y, w, h, at] = next(6);
           gl.bindTexture(gl.TEXTURE_2D, all.get(id).t);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes, at);
           break;
         }
-        case 5: { // MASK
+        case MASK: {
           const [sheet, x, y, w, h, at] = next(6);
           gl.bindTexture(gl.TEXTURE_2D, sheets[sheet]);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RED, gl.UNSIGNED_BYTE, bytes, at);
           break;
         }
-        case 6: { // BLUR
+        case BLUR: {
           const [id, from, x, y, w, h, n] = next(7);
           all.set(id, blur(all.get(from), x, y, w, h, n));
           break;
         }
-        case 7: { // COVER
+        case COVER: {
           const [id, w, h, first, many] = next(5), one = make(w, h, gl.RGBA16F);
           all.set(id, one);
           on(one);
@@ -489,7 +457,7 @@ function graphics(gl, programs) {
           gl.uniform2f(coverSize, w, h);
           gl.enable(gl.BLEND);
           gl.blendFunc(gl.ONE, gl.ONE);
-          gl.bindTexture(gl.TEXTURE_2D, nothing);
+          gl.bindTexture(gl.TEXTURE_2D, neverThePictureThatIsDrawnOn);
           quadsFrom(first);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, many);
           gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
@@ -498,24 +466,19 @@ function graphics(gl, programs) {
         }
       }
     }
-    // A browser counts its rows from the bottom.
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, all.get(0).on);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-    gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
-    spare = spare.filter((s) => count - s.since < SPARE || drop(s));
+    const [top, bottom] = [h, 0];
+    gl.blitFramebuffer(0, 0, w, h, 0, top, w, bottom, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    waitForAnotherUse = waitForAnotherUse.filter((s) => picturesSoFar - s.since < PICTURES_UNTIL_AN_UNUSED_PLACE_GOES || drop(s));
   };
 }
 
-/**
- * The way to the graphics processor, or nothing if there is none that is faster than we are. What it returns begins with it
- * once the program is here, and says whether that worked. When the processor loses everything, as after a phone slept, the
- * machine draws all of it again.
- */
-function accelerate(canvas) {
+function beginnerOfAGraphicsProcessorFasterThanWeAre(canvas) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
   if (!gl) return;
-  // This canvas can't show anything else from now on, so without the processor the page needs another one.
-  const plain = () => off({ plain: true });
+  const askThePageForACanvasThatCanShowSomethingElse = () => off({ plain: true });
+  const drawAllAgainWithIt = () => send({ graphics: null });
   const begin = () => {
     try {
       wasm.graphics();
@@ -523,38 +486,38 @@ function accelerate(canvas) {
       return true;
     } catch (e) {
       console.error(e);
-      plain();
+      askThePageForACanvasThatCanShowSomethingElse();
       return false;
     }
   };
+  const MOST_THAT_IT_TAKES_TO_COME_BACK_MS = 5000;
   let waits;
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
     paint = () => {};
-    waits = setTimeout(plain, 5000);
+    waits = setTimeout(askThePageForACanvasThatCanShowSomethingElse, MOST_THAT_IT_TAKES_TO_COME_BACK_MS);
   });
   canvas.addEventListener("webglcontextrestored", () => {
     clearTimeout(waits);
-    if (begin()) send({ graphics: null });
+    if (begin()) drawAllAgainWithIt();
   });
   return begin;
 }
 
-/** Which requests may go out, and when, was decided before they come here. */
-async function carry({ id, method, url, headers, body, onlyHere }) {
-  // Our own server. This has to be as in the page, or it couldn't use the connection that the page has open.
-  const ours = !url.includes("://"), credentials = ours ? "same-origin" : "omit";
+async function carryAsItMayGoOutNow({ id, method, url, headers, body, onlyHere }) {
+  const asInThePageSoThatTheyShareAConnection = "same-origin";
+  const ours = !url.includes("://"), credentials = ours ? asInThePageSoThatTheyShareAConnection : "omit";
   try {
-    // Proof of who the visitor is goes to one site, and to no other that it leads to.
-    const redirect = onlyHere || headers.some(([name]) => name === "Authorization") ? "error" : "follow";
+    const saysWhoTheVisitorIs = headers.some(([name]) => name === "Authorization");
+    const redirect = onlyHere || saysWhoTheVisitorIs ? "error" : "follow";
     const signal = AbortSignal.timeout(100_000);
-    // What the browser keeps is readable for who has its files, so it keeps nothing.
-    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal, cache: "no-store" });
+    const keepsNothingInFilesThatOthersCanRead = "no-store";
+    const r = await fetch(url, { method, headers: Object.fromEntries(headers), body: body || undefined, credentials, redirect, signal, cache: keepsNothingInFilesThatOthersCanRead });
     const type = r.headers.get("content-type") ?? "";
     const parts = [], reader = r.body?.getReader();
     for (let p; reader && !(p = await reader.read()).done; parts.push(p.value)) {
-      // The model takes seconds to finish, so the machine hears what there is already.
-      if (ours && r.ok) send({ part: { id } }, p.value);
+      const isTheModelWhichTakesSeconds = ours && r.ok;
+      if (isTheModelWhichTakesSeconds) send({ part: { id } }, p.value);
     }
     const answer = new Uint8Array(await new Blob(parts).arrayBuffer());
     send({ answer: { id, status: r.status, headers: [["content-type", type]], truncated: false } }, answer);
@@ -563,81 +526,70 @@ async function carry({ id, method, url, headers, body, onlyHere }) {
   }
 }
 
-// The disk. Its file is never readable without its key, which stands at the start of it. There the key is sealed too: with the secret that the
-// person's passkey makes, or with one that everyone knows if the machine isn't locked. What opens and seals is `crates/vault/src/disk.rs`.
-//
-// A file is `frde_os.` and a number: twice a head, and then the records. A new lock is a new file, with a new key and the next number, and
-// its head is written last. So the highest one with a head is the machine, whenever that was stopped, and what the browser may
-// have kept of an older one doesn't say what the new key is.
-const BLOCK = 4096, NONCE = 24, RECORD = 4608, MANY = 64, NAME = "frde_os.";
-// Of a head: a hash of the rest, the sealed key, a salt that no other disk has, and which passkey it is, after its length.
-const HEAD = 4096, HASH = 32, SEALED = NONCE + 32 + 16, SALT = HASH + SEALED, ID = SALT + 32 + 2;
-const FULL = 2 * HEAD + BYTES / BLOCK * RECORD, EVERYONES = new Uint8Array(32);
+const NAME_BEFORE_THE_NUMBER_OF_A_LOCK = "frde_os.";
+const BLOCK = 4096, NONCE = 24, KEY = 32, TAG = 16, RECORD = 4608, RECORDS_AT_ONCE = 64;
+const HEAD = 4096, HEADS = 2 * HEAD, HASH_OF_THE_REST = 32, SEALED_KEY = NONCE + KEY + TAG;
+const AT_THE_KEY = HASH_OF_THE_REST, AT_THE_SALT = AT_THE_KEY + SEALED_KEY, AT_THE_LENGTH_OF_THE_PASSKEYS_ID = AT_THE_SALT + 32, AT_THE_PASSKEYS_ID = AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 2;
+const SIZE_OF_THE_FILE = HEADS + BYTES / BLOCK * RECORD, SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED = new Uint8Array(KEY);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 async function headOf({ id, salt, key }) {
   const b = new Uint8Array(HEAD);
-  b.set(key, HASH);
-  b.set(salt, SALT);
-  b.set([id.length & 255, id.length >> 8], ID - 2);
-  b.set(id, ID);
+  b.set(key, AT_THE_KEY);
+  b.set(salt, AT_THE_SALT);
+  b.set([id.length & 255, id.length >> 8], AT_THE_LENGTH_OF_THE_PASSKEYS_ID);
+  b.set(id, AT_THE_PASSKEYS_ID);
   b.set(await hashOf(b));
   return b;
 }
-const hashOf = async (head) => new Uint8Array(await crypto.subtle.digest("SHA-256", head.subarray(HASH)));
-/** What the head says, or nothing if it isn't whole. */
-async function readHead(b) {
-  if (!same(await hashOf(b), b.subarray(0, HASH))) return;
-  return { key: b.slice(HASH, SALT), salt: b.slice(SALT, ID - 2), id: b.slice(ID, ID + b[ID - 2] + 256 * b[ID - 1]) };
+const hashOf = async (head) => new Uint8Array(await crypto.subtle.digest("SHA-256", head.subarray(HASH_OF_THE_REST)));
+async function headIfItIsWhole(b) {
+  if (!same(await hashOf(b), b.subarray(0, HASH_OF_THE_REST))) return;
+  const length = b[AT_THE_LENGTH_OF_THE_PASSKEYS_ID] + 256 * b[AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 1];
+  return { key: b.slice(AT_THE_KEY, AT_THE_SALT), salt: b.slice(AT_THE_SALT, AT_THE_LENGTH_OF_THE_PASSKEYS_ID), id: b.slice(AT_THE_PASSKEYS_ID, AT_THE_PASSKEYS_ID + length) };
 }
-/** One after the other, so that one is whole whenever this is stopped. The second one says that the first one was finished. */
-function writeHead(handle, b) {
+function writeHeadsSoThatOneIsWholeWheneverThisStops(handle, b) {
   for (const at of [0, HEAD]) {
-    whole(handle.write(b, { at }), HEAD);
+    failUnlessAll(handle.write(b, { at }), HEAD);
     handle.flush();
   }
 }
-const whole = (n, wanted) => {
+const failUnlessAll = (n, wanted) => {
   if (n !== wanted) throw new Error("The disk did only a part");
 };
 
-/** Its functions, and the memory that they work in. */
 let vault;
-const load = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v=VERSION")).then(({ instance: { exports } }) => {
+const loadTheVault = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v=VERSION")).then(({ instance: { exports } }) => {
   const { memory, seal, open, seal_key, open_key } = exports;
-  const secret = new Uint8Array(memory.buffer, exports.key(), 32), records = new Uint8Array(memory.buffer, exports.records(), MANY * RECORD);
+  const secret = new Uint8Array(memory.buffer, exports.key(), KEY), records = new Uint8Array(memory.buffer, exports.records(), RECORDS_AT_ONCE * RECORD);
   return {
-    /** The key `inside`, sealed so that only `key` opens it. */
-    sealKey(key, inside) {
-      secret.set(key);
+    sealKey(onlyThisOpensIt, key) {
+      secret.set(onlyThisOpensIt);
       crypto.getRandomValues(records.subarray(0, NONCE));
-      records.set(inside, NONCE);
+      records.set(key, NONCE);
       seal_key();
-      return records.slice(0, SEALED);
+      return records.slice(0, SEALED_KEY);
     },
-    /** The key in there, or nothing. */
-    openKey(key, record) {
-      records.set(record);
-      secret.set(key);
-      return open_key() ? records.slice(NONCE, NONCE + 32) : undefined;
+    openKey(withThis, sealed) {
+      records.set(sealed);
+      secret.set(withThis);
+      return open_key() ? records.slice(NONCE, NONCE + KEY) : undefined;
     },
-    /** Seals what is in `from`, so many bytes that it's whole blocks. It's valid until the next call. */
-    seal(key, place, from) {
-      const n = from.length / BLOCK;
+    sealedUntilTheNextCall(key, place, wholeBlocks) {
+      const n = wholeBlocks.length / BLOCK;
       secret.set(key);
-      // What an earlier call left after the tag would be written too.
-      records.fill(0, 0, n * RECORD);
+      const leaveNothingOfEarlierCallsAfterTheTag = () => records.fill(0, 0, n * RECORD);
+      leaveNothingOfEarlierCallsAfterTheTag();
       for (let i = 0; i < n; i++) {
         crypto.getRandomValues(records.subarray(i * RECORD, i * RECORD + NONCE));
-        records.set(from.subarray(i * BLOCK, (i + 1) * BLOCK), i * RECORD + NONCE);
+        records.set(wholeBlocks.subarray(i * BLOCK, (i + 1) * BLOCK), i * RECORD + NONCE);
       }
       seal(place, n);
       return records.subarray(0, n * RECORD);
     },
-    /** Opens what `read` puts there into `to`. */
-    open(key, place, to, read) {
+    open(key, place, to, putRecordsIn) {
       const n = to.length / BLOCK;
-      read(records.subarray(0, n * RECORD));
+      putRecordsIn(records.subarray(0, n * RECORD));
       secret.set(key);
       open(place, n);
       for (let i = 0; i < n; i++) to.set(records.subarray(i * RECORD + NONCE, i * RECORD + NONCE + BLOCK), i * BLOCK);
@@ -648,23 +600,21 @@ const load = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v
   throw e;
 });
 
-/** The disk in a file, with nothing sealed for who uses it. A damaged block reads as one: the log has another copy. */
-function unsealed(handle, safe, key, n) {
-  /** The same for each part that fits. */
-  function parts(all, at, f) {
-    for (let i = 0; i < all.length; i += MANY * BLOCK) f(all.subarray(i, i + MANY * BLOCK), (at + i) / BLOCK);
+function unsealedForWhoUsesIt(handle, vault, key, numberOfTheLock) {
+  function inPartsThatFit(all, at, f) {
+    for (let i = 0; i < all.length; i += RECORDS_AT_ONCE * BLOCK) f(all.subarray(i, i + RECORDS_AT_ONCE * BLOCK), (at + i) / BLOCK);
   }
-  const at = (place) => ({ at: 2 * HEAD + place * RECORD });
+  const at = (place) => ({ at: HEADS + place * RECORD });
   return {
-    n,
+    numberOfTheLock,
     read(to, { at: from }) {
-      parts(to, from, (part, place) => safe.open(key, place, part, (r) => whole(handle.read(r, at(place)), r.length)));
+      inPartsThatFit(to, from, (part, place) => vault.open(key, place, part, (r) => failUnlessAll(handle.read(r, at(place)), r.length)));
       return to.length;
     },
     write(from, { at: to }) {
-      parts(from, to, (part, place) => {
-        const r = safe.seal(key, place, part);
-        whole(handle.write(r, at(place)), r.length);
+      inPartsThatFit(from, to, (part, place) => {
+        const r = vault.sealedUntilTheNextCall(key, place, part);
+        failUnlessAll(handle.write(r, at(place)), r.length);
       });
       return from.length;
     },
@@ -673,139 +623,144 @@ function unsealed(handle, safe, key, n) {
   };
 }
 
-const use = async (folder, n) => (await folder.getFileHandle(NAME + n, { create: true })).createSyncAccessHandle();
+const openOrMake = async (folder, n) => (await folder.getFileHandle(NAME_BEFORE_THE_NUMBER_OF_A_LOCK + n, { create: true })).createSyncAccessHandle();
 
-/** The machine's file and its head, which is missing if it's damaged. Makes a new one if there is none, and then nothing else stays. */
-async function open(safe) {
+async function openTheNewestWithAHeadOrMakeOneAndEraseTheOthers(vault) {
   const folder = await navigator.storage.getDirectory(), names = [];
-  for await (const name of folder.keys()) if (name.startsWith(NAME)) names.push(name);
-  const numbers = names.map((name) => name.slice(NAME.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
+  for await (const name of folder.keys()) if (name.startsWith(NAME_BEFORE_THE_NUMBER_OF_A_LOCK)) names.push(name);
+  const newestFirst = names.map((name) => name.slice(NAME_BEFORE_THE_NUMBER_OF_A_LOCK.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
   let found, handle;
   try {
-    for (const n of numbers) {
-      handle = await use(folder, n);
-      const heads = new Uint8Array(2 * HEAD);
+    for (const n of newestFirst) {
+      handle = await openOrMake(folder, n);
+      const heads = new Uint8Array(HEADS);
       handle.read(heads, { at: 0 });
-      const copies = [heads.subarray(0, HEAD), heads.subarray(HEAD)], head = await readHead(copies[0]) ?? await readHead(copies[1]);
-      // Another one may still be there, but it's an older one, and maybe one from before the lock.
-      if (!head && copies[1].some((b) => b)) return { handle, n };
+      const [first, second] = [heads.subarray(0, HEAD), heads.subarray(HEAD)], head = await headIfItIsWhole(first) ?? await headIfItIsWhole(second);
+      const itCountedAsTheFirstWasFinished = second.some((b) => b);
+      const damagedAndAnyOlderOneMayBeFromBeforeTheLock = !head && itCountedAsTheFirstWasFinished;
+      if (damagedAndAnyOlderOneMayBeFromBeforeTheLock) return { handle, n };
       if (head) {
         found = { handle, n, head };
-        if (handle.getSize() < FULL) handle.truncate(FULL);
+        if (handle.getSize() < SIZE_OF_THE_FILE) handle.truncate(SIZE_OF_THE_FILE);
         break;
       }
-      // It was stopped before it counted.
       handle.close();
     }
     if (!found) {
-      const n = (numbers[0] ?? 0) + 1, [salt, key] = [0, 0].map(() => crypto.getRandomValues(new Uint8Array(32)));
-      const note = await headOf({ id: [], salt, key: safe.sealKey(EVERYONES, key) });
-      handle = await use(folder, n);
+      const n = (newestFirst[0] ?? 0) + 1, [salt, key] = [0, 0].map(() => crypto.getRandomValues(new Uint8Array(KEY)));
+      const head = await headOf({ id: [], salt, key: vault.sealKey(SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED, key) });
+      handle = await openOrMake(folder, n);
       handle.truncate(0);
-      handle.truncate(FULL);
-      writeHead(handle, note);
-      found = { handle, n, head: await readHead(note), isNew: true };
+      handle.truncate(SIZE_OF_THE_FILE);
+      writeHeadsSoThatOneIsWholeWheneverThisStops(handle, head);
+      found = { handle, n, head: await headIfItIsWhole(head), isNew: true };
     }
   } catch (e) {
-    works(() => handle?.close());
+    oneIfItWorked(() => handle?.close());
     throw e;
   }
-  for (const name of names) if (name !== NAME + found.n) await folder.removeEntry(name).catch(console.error);
+  for (const name of names) if (name !== NAME_BEFORE_THE_NUMBER_OF_A_LOCK + found.n) await folder.removeEntry(name).catch(console.error);
   return found;
 }
 
-/** The key that this tab knows, with the salt of the disk that it's for, and whether that one is locked. The tabs tell each other, only in memory. */
-let known, heard = () => {};
-/** The head of the disk that this tab has. A tab that slept through something may tell us the key of an older one. */
-let head;
-function learn(k) {
-  if (head && !same(head.salt, k.salt)) return;
-  known = k;
-  heard();
-  if (asked) postMessage({ unlocked: true });
-  asked = undefined;
+let keySaltAndWhetherItIsLocked, heardTheKey = () => {};
+let headOfTheDiskHere;
+function learnUnlessItIsForAnOlderDisk(k) {
+  if (headOfTheDiskHere && !same(headOfTheDiskHere.salt, k.salt)) return;
+  keySaltAndWhetherItIsLocked = k;
+  heardTheKey();
+  if (headThatWaitsForItsPasskey) postMessage({ unlocked: true });
+  headThatWaitsForItsPasskey = undefined;
 }
-const tell = (k) => (learn(k), others.postMessage({ known: k }));
+const learnAndTellTheOthers = (k) => (learnUnlessItIsForAnOlderDisk(k), others.postMessage({ known: k }));
 
-/** The head of the machine that waits for its passkey, as this tab heard it. Without an `id` it's damaged, and nothing opens it. */
-let asked;
-function ask(one, wrong) {
-  asked = one;
+const DAMAGED_SO_NOTHING_OPENS_IT = {};
+let headThatWaitsForItsPasskey;
+function askForItsPasskey(one, wrong) {
+  headThatWaitsForItsPasskey = one;
   postMessage({ locked: { id: one.id, salt: one.salt, wrong } });
 }
-/** Tries what a passkey made. Any tab can. */
-async function tries(secret) {
-  const one = asked, safe = await load().catch(console.error), key = one?.key && safe?.openKey(secret, one.key);
-  if (one !== asked || !one) return;
-  if (!safe) ask(one, "What opens the lock couldn't be loaded. Check your connection and try again.");
-  else if (key) tell({ key, salt: one.salt, locked: true });
-  else ask(one, "This passkey doesn't open the lock.");
+async function tryToOpenItFromAnyTab(secret) {
+  const one = headThatWaitsForItsPasskey, vault = await loadTheVault().catch(console.error), key = one?.key && vault?.openKey(secret, one.key);
+  if (one !== headThatWaitsForItsPasskey || !one) return;
+  if (!vault) askForItsPasskey(one, "What opens the lock couldn't be loaded. Check your connection and try again.");
+  else if (key) learnAndTellTheOthers({ key, salt: one.salt, locked: true });
+  else askForItsPasskey(one, "This passkey doesn't open the lock.");
 }
 
-/** The disk once it can be read, or nothing if the browser has none for us. If it's locked, that takes until someone opens it, in this tab or another. */
-async function disk() {
-  const safe = await load().catch((e) => (console.error(e), off({ missing: true })));
-  // Then the page ends this worker.
-  if (!safe) return new Promise(() => {});
+const UNTIL_THE_PAGE_ENDS_THIS_WORKER = new Promise(() => {}), UNTIL_THE_PERSON_STARTS_OVER = new Promise(() => {});
+const TRIES_WHILE_THE_BROWSER_STILL_HOLDS_IT_FOR_WHOEVER_IS_GONE = 12, MS_BETWEEN_THOSE = 150;
+const MS_FOR_ANOTHER_TAB_TO_SAY_THE_KEY_BEFORE_ANYONE_IS_ASKED = 200;
+async function diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone() {
+  const vault = await loadTheVault().catch((e) => (console.error(e), off({ missing: true })));
+  if (!vault) return UNTIL_THE_PAGE_ENDS_THIS_WORKER;
   let found;
-  // After a power cut it can take a moment to be free again.
-  for (let tries = 0; tries < 12 && !found; tries++) {
+  for (let tries = 0; tries < TRIES_WHILE_THE_BROWSER_STILL_HOLDS_IT_FOR_WHOEVER_IS_GONE && !found; tries++) {
     try {
-      found = await open(safe);
+      found = await openTheNewestWithAHeadOrMakeOneAndEraseTheOthers(vault);
     } catch (e) {
       if (e.name !== "NoModificationAllowedError") return console.error(e);
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, MS_BETWEEN_THOSE));
     }
   }
   if (!found) return;
-  const { handle, n, isNew } = found, isOpen = found.head && !found.head.id.length, key = isOpen && safe.openKey(EVERYONES, found.head.key);
-  head = found.head;
+  const { handle, n, isNew, head } = found, isOpen = head && !head.id.length, key = isOpen && vault.openKey(SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED, head.key);
   if (!head || isOpen && !key) {
-    head = undefined;
-    const none = {};
-    ask(none);
-    others.postMessage({ locked: none });
-    return new Promise(() => {});
+    headOfTheDiskHere = undefined;
+    askForItsPasskey(DAMAGED_SO_NOTHING_OPENS_IT);
+    others.postMessage({ locked: DAMAGED_SO_NOTHING_OPENS_IT });
+    return UNTIL_THE_PERSON_STARTS_OVER;
   }
-  if (isOpen) tell({ key, salt: head.salt, locked: false });
-  else if (!known || !same(known.salt, head.salt)) {
-    known = undefined;
+  headOfTheDiskHere = head;
+  if (isOpen) learnAndTellTheOthers({ key, salt: head.salt, locked: false });
+  else if (!keySaltAndWhetherItIsLocked || !same(keySaltAndWhetherItIsLocked.salt, head.salt)) {
+    keySaltAndWhetherItIsLocked = undefined;
     others.postMessage({ wants: "key" });
-    // Another tab usually has it, and then nobody has to be asked.
     const asks = setTimeout(() => {
-      ask(head);
+      askForItsPasskey(head);
       others.postMessage({ locked: head });
-    }, 200);
-    while (!known) await new Promise((r) => (heard = r));
+    }, MS_FOR_ANOTHER_TAB_TO_SAY_THE_KEY_BEFORE_ANYONE_IS_ASKED);
+    while (!keySaltAndWhetherItIsLocked) await new Promise((r) => (heardTheKey = r));
     clearTimeout(asks);
   }
-  // One of them may still wait for a passkey, from when another tab had the disk.
-  others.postMessage({ known });
-  return { file: unsealed(handle, safe, known.key, n), isNew };
+  const tellThoseWhoStillWaitForAPasskey = () => others.postMessage({ known: keySaltAndWhetherItIsLocked });
+  tellThoseWhoStillWaitForAPasskey();
+  return { file: unsealedForWhoUsesIt(handle, vault, keySaltAndWhetherItIsLocked.key, n), isNew };
 }
 
-/**
- * Locks the machine while it runs. All of its disk is copied to one with a new key, and compared. Then that one's head is written, which is what
- * makes it count, and only then the old one goes. Whenever this is stopped, the machine is whole in one of the two.
- */
 async function lockUp({ id, salt, secret }) {
-  const from = file, safe = await load(), folder = await navigator.storage.getDirectory();
+  const from = file, vault = await loadTheVault(), folder = await navigator.storage.getDirectory();
   if (!from) throw new Error("There is no disk to lock");
-  const n = from.n + 1, fresh = crypto.getRandomValues(new Uint8Array(32)), key = safe.sealKey(secret, fresh), note = await headOf({ id, salt, key });
-  const handle = file === from && await use(folder, n);
-  // The machine moved to another tab in the meantime. That one may have locked it, and then this is its file, so nothing may happen to it.
-  if (file !== from) {
+  const n = from.numberOfTheLock + 1, newKey = crypto.getRandomValues(new Uint8Array(KEY));
+  const sealed = vault.sealKey(secret, newKey), head = await headOf({ id, salt, key: sealed });
+  const handle = file === from && await openOrMake(folder, n);
+  const movedToAnotherTabWhoseLockThisMayBe = file !== from;
+  if (movedToAnotherTabWhoseLockThisMayBe) {
     if (handle) handle.close();
     throw new Error("The machine moved");
   }
-  // Nothing waits from here on, so the machine stays here and can't write in between, and it notices none of this.
+  const copy = copyWhileTheMachineCannotWrite(from, { handle, vault, newKey, n, head, opensIt: () => same(vault.openKey(secret, sealed) ?? [], newKey) });
+  if (!copy.done) return { unsure: copy.unsure };
+  headOfTheDiskHere = { id: Uint8Array.from(id), salt, key: sealed };
+  learnAndTellTheOthers({ key: newKey, salt, locked: true });
+  await eraseTheOldOneNowOrAtTheNextStart(from, folder);
+  return { done: true };
+}
+async function eraseTheOldOneNowOrAtTheNextStart(old, folder) {
   try {
-    const to = unsealed(handle, safe, fresh, n);
+    old.close();
+    await folder.removeEntry(NAME_BEFORE_THE_NUMBER_OF_A_LOCK + old.numberOfTheLock);
+  } catch (e) {
+    console.error(e);
+  }
+}
+function copyWhileTheMachineCannotWrite(from, { handle, vault, newKey, n, head, opensIt }) {
+  try {
+    const to = unsealedForWhoUsesIt(handle, vault, newKey, n);
     handle.truncate(0);
-    handle.truncate(FULL);
-    const [part, back, empty] = [0, 0, 0].map(() => new Uint8Array(MANY * BLOCK));
-    // By numbers of four bytes, because there are many.
-    const equal = (a, b, n) => {
+    handle.truncate(SIZE_OF_THE_FILE);
+    const [part, back, empty] = [0, 0, 0].map(() => new Uint8Array(RECORDS_AT_ONCE * BLOCK));
+    const equalByFourBytesAtOnce = (a, b, n) => {
       const [x, y] = [a, b].map((all) => new Uint32Array(all.buffer, 0, n / 4));
       return x.every((one, i) => one === y[i]);
     };
@@ -816,143 +771,130 @@ async function lockUp({ id, salt, secret }) {
         f(at, n);
       }
     };
-    each((at, n) => equal(part, empty, n) || to.write(part.subarray(0, n), { at }));
+    each((at, n) => equalByFourBytesAtOnce(part, empty, n) || to.write(part.subarray(0, n), { at }));
     to.flush();
     each((at, n) => {
       to.read(back.subarray(0, n), { at });
-      if (!equal(part, back, n)) throw new Error("The copy isn't the same");
+      if (!equalByFourBytesAtOnce(part, back, n)) throw new Error("The copy isn't the same");
     });
-    if (!same(safe.openKey(secret, key) ?? [], fresh)) throw new Error("The lock doesn't open");
-    writeHead(handle, note);
+    if (!opensIt()) throw new Error("The lock doesn't open");
+    const makeItCount = () => writeHeadsSoThatOneIsWholeWheneverThisStops(handle, head);
+    makeItCount();
     for (const at of [0, HEAD]) {
       handle.read(back.subarray(0, HEAD), { at });
-      if (!same(back.subarray(0, HEAD), note)) throw new Error("The lock can't be written");
+      if (!same(back.subarray(0, HEAD), head)) throw new Error("The lock can't be written");
     }
-    // It counts from here.
     file = to;
+    return { done: true };
   } catch (e) {
     console.error(e);
-    // If its head stayed, the next start would believe it, and this machine goes on without it.
-    const undone = works(() => {
+    const headIsGoneSoTheNextStartTakesTheOldOne = oneIfItWorked(() => {
       handle.truncate(0);
       handle.flush();
       return true;
     });
-    works(() => handle.close());
-    return { unsure: !undone };
+    oneIfItWorked(() => handle.close());
+    return { unsure: !headIsGoneSoTheNextStartTakesTheOldOne };
   }
-  head = { id: Uint8Array.from(id), salt, key };
-  tell({ key: fresh, salt, locked: true });
-  // If this fails, it's done at the next start.
-  try {
-    from.close();
-    await folder.removeEntry(NAME + from.n);
-  } catch (e) {
-    console.error(e);
-  }
-  return { done: true };
 }
-/** Only the tab with the disk can lock it. The person can be in any other, and even in two at once, so one goes after the other. */
-let locking = Promise.resolve();
+let oneLockAfterTheOther = Promise.resolve();
 const MOVES_ON_MS = 2400;
-const locks = (lock) => locking = locking.then(async () => {
-  // It can also get one while it tries, in another tab.
-  const said = !known?.locked && await lockUp(lock).catch((e) => console.error(e)) || (known?.locked ? { already: true } : {});
+const lockFromWhicheverTabThePersonIsIn = (lock) => oneLockAfterTheOther = oneLockAfterTheOther.then(async () => {
+  const said = !keySaltAndWhetherItIsLocked?.locked && await lockUp(lock).catch((e) => console.error(e)) || (keySaltAndWhetherItIsLocked?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
   if (said.done) send({ locked: null });
-  if (known?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
-  // Only a new start finds out which one counts.
-  if (said.unsure) off({ crashed: true });
+  if (keySaltAndWhetherItIsLocked?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
+  const startAgainToFindOutWhichOneCounts = () => off({ crashed: true });
+  if (said.unsure) startAgainToFindOutWhichOneCounts();
 });
 
-/** Starts the machine here, from what `disk` found. */
-async function take(opening) {
+async function startTheMachineHere(opening) {
   const found = await opening;
   file = found?.file;
   if (!timer) return close();
   postMessage({ disk: !!file, greets: !!found?.isNew });
-  run(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, known?.locked ? 1 : 0));
-  if (known?.locked) send({ lock_question: { open: false } });
+  const isLocked = keySaltAndWhetherItIsLocked?.locked;
+  runAndStartAgainFromTheDiskIfItPanics(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, isLocked ? 1 : 0));
+  if (isLocked) send({ lock_question: { open: false } });
   else if (file && found.isNew && (await program).canLock) send({ lock_question: { open: true } });
 }
 
-/** Holds the machine's lock until `release`. */
-const hold = () => new Promise((done) => {
+const holdUntilItLetsGo = () => new Promise((done) => {
   held = true;
-  release = () => {
+  letGoOfTheLock = () => {
     held = false;
     done();
   };
 });
 
-/** Waits for whoever has the machine to be gone. `later` lets another tab go first. */
-function wait(later = 0) {
-  quit();
+function waitForTheMachine({ andLetAnotherTabGoFirst }) {
+  stopWaitingForTheLock();
   const mine = new AbortController();
-  quit = () => mine.abort();
+  stopWaitingForTheLock = () => mine.abort();
+  const nothingAsItOnlyFailsIfItWasAborted = () => {};
   setTimeout(() => {
     if (mine.signal.aborted) return;
-    lock("frde_os", { signal: mine.signal }, () => {
-      take(disk());
-      return hold();
-    }).catch(() => {}); // It was aborted.
-  }, later);
+    holdUntilDoneOrThisTabIsGone("frde_os", { signal: mine.signal }, () => {
+      startTheMachineHere(diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone());
+      return holdUntilItLetsGo();
+    }).catch(nothingAsItOnlyFailsIfItWasAborted);
+  }, andLetAnotherTabGoFirst ? 500 : 0);
 }
 
-/**
- * Connects to a machine on another computer, again and again. Its notes are the same as those of the tabs.
- * @param {string} address
- */
-function follow(address) {
+function followAnotherComputerAgainAndAgain(address) {
   let socket;
-  const join = () => send({ rejoin: null });
+  const sayThatTheWayIsNewOrBroke = () => send({ rejoin: null });
   function connect() {
     const mine = socket = new WebSocket(address);
-    // A long note comes in parts. The last one ends with a new line.
-    let parts = [];
-    mine.onopen = () => mine === socket && join();
+    let partsOfALongNote = [];
+    mine.onopen = () => mine === socket && sayThatTheWayIsNewOrBroke();
     mine.onmessage = ({ data }) => {
       if (mine !== socket) return;
-      // It came back as another version, and the page has to be from that too.
-      if (data === "old") return postMessage({ old: true });
-      parts.push(data);
-      if (!data.endsWith("\n")) return send({ coming: null });
-      const note = parts.join("");
-      parts = [];
+      const itHasAnotherVersionNow = data === "old";
+      if (itHasAnotherVersionNow) return postMessage({ old: true });
+      partsOfALongNote.push(data);
+      const isTheLastPart = data.endsWith("\n");
+      if (!isTheLastPart) return send({ coming: null });
+      const note = partsOfALongNote.join("");
+      partsOfALongNote = [];
       send("note", new TextEncoder().encode(note));
     };
     mine.onclose = () => {
       if (mine !== socket) return;
-      join();
+      sayThatTheWayIsNewOrBroke();
       setTimeout(() => mine === socket && connect(), 1000);
     };
   }
-  link = {
+  wayToAnotherComputer = {
     say: (note) => socket.readyState === 1 && socket.send(note),
-    // A connection can be dead without saying so. The program notices, and what was on it is already given up.
     again() {
-      const old = socket;
+      const maybeDeadWithoutSayingSo = socket;
       connect();
-      old.close();
+      maybeDeadWithoutSayingSo.close();
     },
   };
   connect();
 }
 
 others.onmessage = ({ data }) => {
-  if (data.known) return learn(data.known);
-  // Who has the machine but not its key says what it takes.
-  if (data.wants) return known ? others.postMessage({ known }) : held && asked && others.postMessage({ locked: asked });
+  const known = keySaltAndWhetherItIsLocked;
+  if (data.known) return learnUnlessItIsForAnOlderDisk(data.known);
+  if (data.wants) {
+    const hasTheMachineButNotItsKey = held && headThatWaitsForItsPasskey;
+    return known ? others.postMessage({ known }) : hasTheMachineButNotItsKey && others.postMessage({ locked: headThatWaitsForItsPasskey });
+  }
   if (data.locked) {
     if (known && data.locked.salt && same(known.salt, data.locked.salt)) others.postMessage({ known });
-    else if (!head) ask(data.locked);
+    else if (!headOfTheDiskHere) askForItsPasskey(data.locked);
     return;
   }
-  if (data.lock) return held && locks(data.lock);
+  if (data.lock) return held && lockFromWhicheverTabThePersonIsIn(data.lock);
   if (data.lockUp) return postMessage({ lockUp: data.lockUp });
   if (data.note) send("note", new TextEncoder().encode(data.note));
-  // One that is still starting looks for the machine when it's done.
-  else if (data.yours && timer && !held) wait(data.yours === name ? 0 : 500);
+  else if (data.yours) {
+    const looksForItOnceItHasStarted = !timer;
+    if (!looksForItOnceItHasStarted && !held) waitForTheMachine({ andLetAnotherTabGoFirst: data.yours !== name });
+  }
   else if (data.power !== undefined) off({ power: data.power });
 };
 
@@ -962,7 +904,7 @@ onmessage = async ({ data }) => {
     try {
       runs = data.runs;
       memory = data.memory;
-      over = work(data.job);
+      over = doTheJobAndSayWhatItRead(data.job);
     } catch (e) {
       over = why(e);
       console.warn("An app was stopped", e);
@@ -970,54 +912,53 @@ onmessage = async ({ data }) => {
     return postMessage({ over });
   }
   if (data.program) return arrived(data.program);
-  if (data.sharp) return (sharp = 0), sharpen(wanted = data.sharp);
-  if (data.secret) return tries(data.secret);
-  if (data.lock) return held ? locks(data.lock) : others.postMessage({ lock: data.lock });
+  if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
+  if (data.secret) return tryToOpenItFromAnyTab(data.secret);
+  if (data.lock) return held ? lockFromWhicheverTabThePersonIsIn(data.lock) : others.postMessage({ lock: data.lock });
   if (!data.canvas) return send(data);
-  const fast = data.plain ? undefined : accelerate(data.canvas);
-  if (!fast) context = data.canvas.getContext("2d", { alpha: false });
+  const beginGraphics = data.plain ? undefined : beginnerOfAGraphicsProcessorFasterThanWeAre(data.canvas);
+  if (!beginGraphics) context = data.canvas.getContext("2d", { alpha: false });
   name = data.name;
   const elsewhere = data.link;
-  // The machine hears from this lock when we are gone. An earlier worker of this page may still have it.
-  if (!elsewhere) lock(`frde_os tab ${name}`, {}, () => new Promise(() => {}));
-  // Usually there is no other tab, and the disk opens while the program is still on its way.
-  let opening;
-  const first = elsewhere ? Promise.resolve(false) : new Promise((r) => lock("frde_os", { ifAvailable: true }, (free) => {
+  const untilThisTabIsGoneWhichTheMachineHears = () => new Promise(() => {});
+  if (!elsewhere) holdUntilDoneOrThisTabIsGone(`frde_os tab ${name}`, {}, untilThisTabIsGoneWhichTheMachineHears);
+  let openingWhileTheProgramIsOnItsWay;
+  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdUntilDoneOrThisTabIsGone("frde_os", { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
-    opening = disk();
-    return hold();
+    openingWhileTheProgramIsOnItsWay = diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone();
+    return holdUntilItLetsGo();
   }));
   let size, online, seen;
   try {
     const { code, ...now } = await program;
     ({ size, online, seen } = now);
     ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
-    // Then the page starts another worker, without it.
-    if (fast && !fast()) return;
-    // The first picture is of the machine, if it's here. If it's elsewhere and locked, that tab says so.
-    if (await first) await opening;
+    const thePageStartsAnotherWorkerWithoutIt = beginGraphics && !beginGraphics();
+    if (thePageStartsAnotherWorkerWithoutIt) return;
+    const waitSoThatTheFirstPictureIsOfTheMachine = () => openingWhileTheProgramIsOnItsWay;
+    if (await hasTheMachine) await waitSoThatTheFirstPictureIsOfTheMachine();
     else if (!elsewhere) others.postMessage({ wants: "key" });
   } catch (e) {
     console.error(e);
     return off({ crashed: true });
   }
-  run(() => {
+  runAndStartAgainFromTheDiskIfItPanics(() => {
     const me = new TextEncoder().encode(name);
     bytes(wasm.inbox(me.length), me.length).set(me);
     wasm.start(me.length, data.screen ?? -1, elsewhere ? 1 : 0);
-    // A page that nobody sees gets no pictures, but its work goes on.
-    timer = setInterval(() => performance.now() - stepped > 90 && step(), 100);
-    if (fast) send({ graphics: null });
+    const goOnEvenIfNobodySeesThePage = () => performance.now() - stepped > 90 && step();
+    timer = setInterval(goOnEvenIfNobodySeesThePage, 100);
+    if (beginGraphics) send({ graphics: null });
     send({ size });
     send({ online });
     send({ seen });
-    // Before the machine is here, because it may go on with something that waits for this.
-    if (data.connects) send({ can_connect: null });
+    const sayBeforeTheMachineGoesOnWithWhatWaitsForIt = () => data.connects && send({ can_connect: null });
+    sayBeforeTheMachineGoesOnWithWhatWaitsForIt();
     postMessage({ ready: true });
-    if (elsewhere) follow(elsewhere);
-    else if (held) take(opening);
-    else wait();
-    pace();
+    if (elsewhere) followAnotherComputerAgainAndAgain(elsewhere);
+    else if (held) startTheMachineHere(openingWhileTheProgramIsOnItsWay);
+    else waitForTheMachine({ andLetAnotherTabGoFirst: false });
+    stepForEachPictureOfTheDisplay();
   });
 };

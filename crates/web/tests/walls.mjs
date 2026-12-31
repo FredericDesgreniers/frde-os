@@ -1,38 +1,34 @@
-// Plays the enemy in a space of the page, in Chrome: walls.mjs page.wasm
-// Nothing that the compiler makes would do any of this, so these programs are written instruction by instruction.
 import { inWorker } from "./chrome.mjs";
 
-/** Goes on in the worker, after all that is in `worker.js`. */
-async function walls() {
+async function programsThatNoCompilerWouldMakeStayInTheirSpace() {
   const MOST = 64 << 20;
   const leb = (n) => { const b = []; do { b.push((n & 127) | (n > 127 ? 128 : 0)); n >>>= 7; } while (n); return b; };
   const signed = (n) => { const b = []; for (;;) { const x = n & 127; n >>= 7; if ((n === 0 && !(x & 64)) || (n === -1 && x & 64)) return [...b, x]; b.push(x | 128); } };
   const many = (all) => [...leb(all.length), ...all.flat()], word = (s) => many([...new TextEncoder().encode(s)]);
   const part = (id, all) => { const b = many(all); return [id, ...leb(b.length), ...b]; };
   const HEAD = [0, 97, 115, 109, 1, 0, 0, 0], INT = 127;
-  // What can be asked for, with its type below, and then what the page calls.
-  const ASKS = [["read", 2], ["files", 0], ["take", 3], ["more", 0], ["make", 2], ["nothing", 0]], [READ, FILES, TAKE, , MAKE, NOTHING] = ASKS.keys(), SERVE = ASKS.length + 1;
+  const ASKS_WITH_THEIR_TYPES = [["read", 2], ["files", 0], ["take", 3], ["more", 0], ["make", 2], ["nothing", 0]], [READ, FILES, TAKE, , MAKE, NOTHING] = ASKS_WITH_THEIR_TYPES.keys(), INBOX_THAT_THE_PAGE_CALLS = ASKS_WITH_THEIR_TYPES.length, SERVE = INBOX_THAT_THE_PAGE_CALLS + 1;
   const put = (n) => [0x41, ...signed(n)], call = (f) => [0x10, f], DROP = 0x1a, GROW = [0x40, 0], STOP = 0, ANSWER = 1024, DATA = 2048;
   function program({ inbox = put(ANSWER), serve = put(2), said = put(ANSWER), data = [] }) {
     const code = new WebAssembly.Module(new Uint8Array([
       ...HEAD,
       ...part(1, [[], [INT], [INT, INT]].map((takes) => [0x60, ...many(takes), 1, INT]).concat([[0x60, 1, INT, 0]])),
-      ...part(2, ASKS.map(([name, type]) => [...word("space"), ...word(name), 0, type])),
+      ...part(2, ASKS_WITH_THEIR_TYPES.map(([name, type]) => [...word("space"), ...word(name), 0, type])),
       ...part(3, [[1], [0], [0]]),
       ...part(4, [[0x70, 1, 1, ...leb(1000)]]),
       ...part(5, [[1, 1, ...leb(4096)]]),
-      ...part(7, [[...word("memory"), 2, 0], [...word("table"), 1, 0], ...["inbox", "serve", "said"].map((name, i) => [...word(name), 0, ASKS.length + i])]),
+      ...part(7, [[...word("memory"), 2, 0], [...word("table"), 1, 0], ...["inbox", "serve", "said"].map((name, i) => [...word(name), 0, INBOX_THAT_THE_PAGE_CALLS + i])]),
       ...part(10, [inbox, serve, said].map((code) => many([0, ...code, 0x0b]))),
       ...part(11, [[0, ...put(DATA), 0x0b, ...many(data)]]),
     ]));
-    return { code, said: MOST, name: 4096 };
+    return { code, longestAnswer: MOST, longestName: 4096 };
   }
-  // Functions to add: one that wants more than its own program, and one that does nothing.
-  const greedy = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(2, [[...word("page"), ...word("disk_write"), 0, 0]])];
-  const small = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(3, [[0]]), ...part(7, [[...word("run"), 0, 0]]), ...part(10, [[2, 0, 0x0b]])];
+  const wantsMoreThanItsProgramHas = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(2, [[...word("page"), ...word("disk_write"), 0, 0]])];
+  const doesNothing = [...HEAD, ...part(1, [[0x60, 0, 0]]), ...part(3, [[0]]), ...part(7, [[...word("run"), 0, 0]]), ...part(10, [[2, 0, 0x0b]])];
   const forever = (code) => [0x03, 0x40, ...code, 0x0c, 0, 0x0b, ...put(0)];
   const add = (code) => [...put(DATA), ...put(code.length), ...call(MAKE)];
 
+  const stopOnceItIsToldThatThereIsNoMore = [...put(-1), 0x46, 0x04, 0x40, STOP, 0x0b];
   const WRONG = [
     ["stops itself", { serve: [STOP] }, /unreachable/],
     ["never comes back from a call", { serve: call(SERVE) }, /call stack/],
@@ -45,15 +41,13 @@ async function walls() {
     ["says what is elsewhere", { serve: put(100), said: put(-4) }, /Invalid typed array length|offset/],
     ["says less than nothing", { serve: put(-1) }, /too much/],
     ["says more than anyone reads", { serve: [...put(2000), ...GROW, DROP, ...put(MOST + 1)] }, /too much/],
-    // It has to be told that there is no more, or this goes on until the test gives up.
-    ["takes more memory than it may", { serve: [...forever([...put(1000), ...GROW, ...put(-1), 0x46, 0x04, 0x40, STOP, 0x0b]).slice(0, -2), ...put(0)] }, /unreachable/],
+    ["takes more memory than it may", { serve: [...forever([...put(1000), ...GROW, ...stopOnceItIsToldThatThereIsNoMore]).slice(0, -2), ...put(0)] }, /unreachable/],
     ["wants to be told elsewhere", { inbox: put(-1) }, /Invalid typed array length|offset/],
     ["adds what are no instructions", { serve: [...put(0), ...put(8), ...call(MAKE)] }, /WebAssembly.Module/],
-    ["adds what wants more than it has", { data: greedy, serve: add(greedy) }, /page/],
-    ["adds functions without an end", { data: small, serve: forever([...add(small), DROP]) }, /table|Table/],
+    ["adds what wants more than it has", { data: wantsMoreThanItsProgramHas, serve: add(wantsMoreThanItsProgramHas) }, /page/],
+    ["adds functions without an end", { data: doesNothing, serve: forever([...add(doesNothing), DROP]) }, /table|Table/],
   ];
 
-  // What the page has of a machine. Whatever a program does, nothing else in its memory changes.
   const INBOX = 32768, over = [];
   const machine = { memory: new WebAssembly.Memory({ initial: 1 }), host_now: () => 7, host_box: () => INBOX, host_found: () => INBOX, host_read: () => -1, host_files: () => 2, host_done: (job, about) => over.push([job, about]) };
   wasm = machine;
@@ -67,7 +61,7 @@ async function walls() {
   for (const [does, parts, why] of WRONG) {
     runs = program(parts);
     try {
-      space(runs, files, memory.inThePage).ask(what, 40);
+      space(runs, filesOfTheMachineWhileItWaitsForASpace, memory.inThePage).ask(what, 40);
     } catch (e) {
       if (!why.test(String(e))) throw new Error(`a program ${does}, and was stopped because of something else: ${e}`);
       if (ask(2) !== -1 || spaces.has(2)) throw new Error(`a program ${does}, and is still there`);
@@ -83,33 +77,32 @@ async function walls() {
   const answer = ask(2);
   WebAssembly.Instance = Instance;
   if (answer !== GOT_NO_MORE_MEMORY || spaces.has(2)) throw new Error("a program that the browser has no memory for seems to have done something wrong");
-  // What takes too much together with the others goes, and those that were used last stay.
-  spaces.set(3, { held: () => HELD });
-  if (ask(1) !== 2 || spaces.has(3) || !spaces.has(1)) throw new Error("apps can hold more together than they may");
+  spaces.set(3, { held: () => MOST_BYTES_OF_ALL_SPACES_TOGETHER });
+  const theOneUsedLastStays = () => spaces.has(1);
+  if (ask(1) !== 2 || spaces.has(3) || !theOneUsedLastStays()) throw new Error("apps can hold more together than they may");
   if (bytes(what.length, INBOX - what.length).some((b) => b)) throw new Error("a program changed what isn't its own");
 
-  /** Lets this go on at the side. */
-  function begin(job, parts) {
+  function beginOnTheSide(job, parts) {
     const all = new TextEncoder().encode(JSON.stringify({ all: ["[]"], now: 7, files: { "a.md": "x" }, names: '["a.md"]'}));
     bytes(0, all.length).set(all);
     runs = program(parts);
     running.begin(job, 0, all.length);
   }
   const until = async (done) => { for (const end = performance.now() + 20_000; !done();) { if (performance.now() > end) throw new Error(`nothing came of it: ${JSON.stringify(over)}`); await new Promise((r) => setTimeout(r, 5)); } };
-  // One without an end that takes all the memory it can get, one that does what it can't, one that says too much, and one that looks for what no file is called.
-  const name = [...new TextEncoder().encode("constructor")];
-  begin(1, { serve: forever([...put(1000), ...GROW, DROP]) });
-  begin(2, { serve: [STOP] });
-  begin(3, { serve: put(-1) });
-  begin(4, { data: name, serve: [...put(DATA), ...put(name.length), ...call(READ), ...put(-1), 0x47, 0x04, 0x40, STOP, 0x0b, ...put(2)] });
-  begin(5, { serve: call(NOTHING) });
+  const nameThatObjectsHaveButNoFile = [...new TextEncoder().encode("constructor")];
+  const TAKES_ALL_MEMORY_WITHOUT_AN_END = 1, DOES_WHAT_IT_CANT = 2, SAYS_TOO_MUCH = 3, LOOKS_FOR_NO_FILE = 4, GETS_NO_MEMORY = 5;
+  beginOnTheSide(TAKES_ALL_MEMORY_WITHOUT_AN_END, { serve: forever([...put(1000), ...GROW, DROP]) });
+  beginOnTheSide(DOES_WHAT_IT_CANT, { serve: [STOP] });
+  beginOnTheSide(SAYS_TOO_MUCH, { serve: put(-1) });
+  beginOnTheSide(LOOKS_FOR_NO_FILE, { data: nameThatObjectsHaveButNoFile, serve: [...put(DATA), ...put(nameThatObjectsHaveButNoFile.length), ...call(READ), ...put(-1), 0x47, 0x04, 0x40, STOP, 0x0b, ...put(2)] });
+  beginOnTheSide(GETS_NO_MEMORY, { serve: call(NOTHING) });
   await until(() => over.length === 4);
   const came = Object.fromEntries(over);
-  if (came[2] !== -1 || came[3] !== -1 || came[5] !== GOT_NO_MORE_MEMORY || came[4] !== '{"files":[],"listed":false}'.length) throw new Error(`on the side came ${JSON.stringify(over)}`);
+  if (came[DOES_WHAT_IT_CANT] !== DID_WHAT_IT_CANT || came[SAYS_TOO_MUCH] !== DID_WHAT_IT_CANT || came[GETS_NO_MEMORY] !== GOT_NO_MORE_MEMORY || came[LOOKS_FOR_NO_FILE] !== '{"files":[],"listed":false}'.length) throw new Error(`on the side came ${JSON.stringify(over)}`);
   if (jobs.size !== 1 || spaces.size !== 1 || !spaces.has(1)) throw new Error("what never ends is gone, or what is over isn't");
-  running.end(1);
+  running.end(TAKES_ALL_MEMORY_WITHOUT_AN_END);
   if (jobs.size) throw new Error("what never ends goes on");
   return `${WRONG.length + 3} programs that did what they can't were stopped`;
 }
 
-inWorker(walls, process.argv[2]);
+inWorker(programsThatNoCompilerWouldMakeStayInTheirSpace, process.argv[2]);

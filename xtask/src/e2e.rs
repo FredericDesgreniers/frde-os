@@ -669,17 +669,17 @@ impl Elsewhere {
         let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
         socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
-        let mut e = Elsewhere { tab: fos_web::Tab::linked("elsewhere".into(), None, fos_sim::spaces()), socket, parts: vec![], from: Instant::now() };
-        e.tab.event(0, fos_web::Event::Size(800, 600), b"").unwrap();
+        let mut e = Elsewhere { tab: fos_web::Tab::of_a_machine_on_another_computer("elsewhere".into(), None, fos_sim::spaces()), socket, parts: vec![], from: Instant::now() };
+        e.tab.event(0, fos_web::Event::SizeOfThePageInItsUnits(800, 600), b"").unwrap();
         e
     }
     /// Go around until this holds. False if the connection ended before.
     fn until(&mut self, what: &str, done: impl Fn(&fos_harness::State) -> bool) -> bool {
-        while !self.tab.state().is_some_and(&done) {
+        while !self.tab.state_as_far_as_it_knows().is_some_and(&done) {
             let up = self.from.elapsed().as_millis() as u64;
             assert!(self.from.elapsed() < vm::STUCK, "never got to: {what}");
             self.tab.step(1_800_000_000_000 + up, up).unwrap();
-            for note in self.tab.notes() {
+            for note in self.tab.notes_for_other_tabs() {
                 if self.socket.send(fos_json::to_string(&note).into()).is_err() {
                     return false;
                 }
@@ -688,7 +688,7 @@ impl Elsewhere {
                 Ok(m) => {
                     self.parts.extend_from_slice(&m.into_data());
                     if self.parts.ends_with(b"\n") {
-                        self.tab.event(0, fos_web::Event::Note, &std::mem::take(&mut self.parts)).unwrap();
+                        self.tab.event(0, fos_web::Event::NoteOfAnotherTabNextToThis, &std::mem::take(&mut self.parts)).unwrap();
                     }
                 }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
@@ -699,7 +699,7 @@ impl Elsewhere {
     }
     fn type_line(&mut self, text: &str) {
         for k in text.chars().map(String::from).chain(["Enter".into()]) {
-            self.tab.event(0, fos_web::Event::Key(k), b"").unwrap();
+            self.tab.event(0, fos_web::Event::KeyOrWhatToDoToTheText(k), b"").unwrap();
         }
     }
 }
@@ -751,7 +751,7 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
         e.socket.send(fos_json::to_string(&note).into()).unwrap();
     }
     assert!(e.until("a passkey", |s| !s.permits.passkeys.is_empty()));
-    let names: Vec<_> = e.tab.state().unwrap().permits.passkeys.iter().map(|p| &p.name).collect();
+    let names: Vec<_> = e.tab.state_as_far_as_it_knows().unwrap().permits.passkeys.iter().map(|p| &p.name).collect();
     assert_eq!(names, ["whole"]);
 
     // A page from another version is told so, and gets nothing else.

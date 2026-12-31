@@ -1,12 +1,3 @@
-//! One machine in many tabs. Only one tab can have the disk, so the machine
-//! runs there. Every other tab starts from its state, applies the events that
-//! follow, and draws that for itself. What a person does there goes to the
-//! machine as a command, like from its own screen.
-//!
-//! The browser gives the disk to the next tab when the one with the machine is
-//! gone. To the machine, that is a power cut.
-//!
-//! A tab can also show a machine on another computer. It then follows that one, and never has the disk.
 use crate::{sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, Spaces, State};
 use fos_link::{Note, Wanted};
@@ -15,18 +6,13 @@ use fos_shell::{Intent, Status};
 use fos_ui::gpu::Gpu;
 use std::collections::BTreeMap;
 
-/// How long a tab waits before it asks again.
-const ASK_MS: u64 = 1000;
-/// After this long without an answer, the person should know.
-const STUCK_MS: u64 = 3000;
-/// After this long without a word from another computer, the way there is dead. One that is only slow brings a part now and then.
-const DEAD_MS: u64 = 10_000;
-/// The same for someone who just came back to the page. Phones often end a connection while they sleep, and don't say so.
-const BACK_MS: u64 = 2000;
-/// After this long, a new connection didn't help either, so it may be the computer.
-const OFF_MS: u64 = 15_000;
+const UNTIL_IT_ASKS_AGAIN_MS: u64 = 1000;
+const WITHOUT_AN_ANSWER_UNTIL_THE_PERSON_KNOWS_MS: u64 = 3000;
+const WITHOUT_ANY_PART_OF_A_WORD_UNTIL_THE_WAY_IS_DEAD_MS: u64 = 10_000;
+// WHY: phones often end a connection while they sleep, and don't say so.
+const THE_SAME_FOR_WHO_JUST_CAME_BACK_MS: u64 = 2000;
+const UNTIL_IT_MAY_BE_THE_COMPUTER_MS: u64 = 15_000;
 
-/// What the shell wants, as the machine hears it.
 pub fn wanted(i: Intent) -> Wanted {
     match i {
         Intent::User(c) => Wanted::User(c),
@@ -34,8 +20,7 @@ pub fn wanted(i: Intent) -> Wanted {
     }
 }
 
-/// In words, if anyone would miss it.
-fn describe(wanted: &Wanted) -> Option<String> {
+fn in_words_if_anyone_would_miss_it(wanted: &Wanted) -> Option<String> {
     match wanted {
         Wanted::User(Command::AppKey { .. } | Command::ViewClose { .. } | Command::LayoutSet { .. }) => None,
         Wanted::User(c) => Some(c.describe()),
@@ -43,7 +28,6 @@ fn describe(wanted: &Wanted) -> Option<String> {
     }
 }
 
-/// A tab without the machine.
 struct Follower {
     surface: Surface,
     screen: Option<u64>,
@@ -51,106 +35,95 @@ struct Follower {
     beat: u64,
     saying: Option<String>,
     joined: bool,
-    /// When we last asked to join.
-    asked: Option<u64>,
-    /// Since when we wait for the machine to answer.
-    waiting: Option<u64>,
+    asked_to_join_at: Option<u64>,
+    without_an_answer_since: Option<u64>,
     full: bool,
-    /// Where the apps on this screen run, as far as they only show something.
-    spaces: Spaces,
-    /// It said so since we last asked, so ask again in a while.
-    refused: bool,
-    /// The machine is on another computer. The way there loses nothing while it's open, and says so when it isn't.
-    linked: bool,
-    /// Someone came back, and we don't know yet whether the way still works.
-    checking: bool,
-    /// Something came since the last step.
-    alive: bool,
-    /// Since when we wait without a word, and without one on this connection.
-    quiet: Option<u64>,
-    dead: Option<u64>,
-    /// What the machine hasn't confirmed, by number, in words.
-    sent: BTreeMap<u64, Option<String>>,
-    /// What the person did while there was no machine to tell.
-    queue: Vec<Wanted>,
+    spaces_that_only_show: Spaces,
+    refused_since_we_asked: bool,
+    machine_is_on_another_computer: bool,
+    checking_whether_the_way_still_works: bool,
+    something_came_since_the_last_step: bool,
+    without_a_word_since: Option<u64>,
+    without_a_word_on_this_connection_since: Option<u64>,
+    not_confirmed_in_words: BTreeMap<u64, Option<String>>,
+    done_while_there_was_no_machine_to_tell: Vec<Wanted>,
     count: u64,
 }
 
 impl Follower {
     fn new(screen: Option<u64>, linked: bool, spaces: Spaces) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, joined: false,
-            asked: None, waiting: None, full: false, spaces, refused: false, checking: false, alive: false, quiet: None, dead: None, sent: BTreeMap::new(), queue: vec![], count: 0,
+            surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, beat: 0, saying: None, joined: false,
+            asked_to_join_at: None, without_an_answer_since: None, full: false, spaces_that_only_show: spaces, refused_since_we_asked: false, checking_whether_the_way_still_works: false,
+            something_came_since_the_last_step: false, without_a_word_since: None, without_a_word_on_this_connection_since: None, not_confirmed_in_words: BTreeMap::new(), done_while_there_was_no_machine_to_tell: vec![], count: 0,
         }
     }
 
-    /// The machine we knew is gone. Whether it still did the last things, only the person can find out.
-    fn lose(&mut self) {
-        (self.joined, self.asked, self.full) = (false, None, false);
-        (self.checking, self.dead) = (false, None);
-        let lost: Vec<String> = std::mem::take(&mut self.sent).into_values().flatten().collect();
+    fn lose_the_machine_and_ask_the_person_whether_it_did_the_last_things(&mut self) {
+        (self.joined, self.asked_to_join_at, self.full) = (false, None, false);
+        (self.checking_whether_the_way_still_works, self.without_a_word_on_this_connection_since) = (false, None);
+        let lost: Vec<String> = std::mem::take(&mut self.not_confirmed_in_words).into_values().flatten().collect();
         if !lost.is_empty() {
-            let what = if self.linked { "The connection broke" } else { "The machine stopped" };
+            let what = if self.machine_is_on_another_computer { "The connection broke" } else { "The machine stopped" };
             self.surface.notify(format!("{what} before it answered, so check whether this happened: {}", lost.join(", ")));
         }
     }
 
-    /// Someone looks at the page again, or its network is back. Find out whether the machine still hears us.
-    fn check(&mut self) {
-        if self.linked && self.asked.is_some() {
-            self.checking = true;
-            // The time that the page slept doesn't count.
-            (self.waiting, self.quiet, self.dead) = (None, None, None);
+    fn find_out_whether_the_machine_still_hears_us(&mut self) {
+        if self.machine_is_on_another_computer && self.asked_to_join_at.is_some() {
+            self.checking_whether_the_way_still_works = true;
+            self.start_all_waiting_again_so_that_sleep_does_not_count();
         }
     }
 
-    /// The machine hears us, so tell it what had to wait.
-    fn catch_up(&mut self, me: &str, out: &mut Vec<Note>) {
-        self.checking = false;
-        for wanted in std::mem::take(&mut self.queue) {
+    fn start_all_waiting_again_so_that_sleep_does_not_count(&mut self) {
+        (self.without_an_answer_since, self.without_a_word_since, self.without_a_word_on_this_connection_since) = (None, None, None);
+    }
+
+    fn tell_what_had_to_wait(&mut self, me: &str, out: &mut Vec<Note>) {
+        self.checking_whether_the_way_still_works = false;
+        for wanted in std::mem::take(&mut self.done_while_there_was_no_machine_to_tell) {
             self.want(wanted, me, out);
         }
     }
 
     fn want(&mut self, wanted: Wanted, me: &str, out: &mut Vec<Note>) {
-        // On a dead connection, nobody could say whether it was done.
-        if !self.joined || self.checking {
-            return self.queue.push(wanted);
+        let nobody_could_say_whether_it_was_done = !self.joined || self.checking_whether_the_way_still_works;
+        if nobody_could_say_whether_it_was_done {
+            return self.done_while_there_was_no_machine_to_tell.push(wanted);
         }
         self.count += 1;
-        self.sent.insert(self.count, describe(&wanted));
+        self.not_confirmed_in_words.insert(self.count, in_words_if_anyone_would_miss_it(&wanted));
         out.push(Note::Do { tab: me.into(), n: self.count, wanted });
     }
 
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
-            Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, mut state, saying } if tab == me && !self.joined && self.asked.is_some() => {
+            Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things(),
+            Note::Welcome { tab, screen, mut state, saying } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
                 state.bring_up_to_date_and_check();
-                state.spaces = self.spaces.clone();
+                state.spaces = self.spaces_that_only_show.clone();
                 self.saying = saying;
                 if self.state.is_none() {
-                    self.surface.restart(screen, &state);
+                    self.surface.begin_with_a_screen_that_nobody_saw_here(screen, &state);
                 } else {
-                    self.surface.move_to(screen);
+                    self.surface.go_on_with_a_screen_of_a_machine_that_may_be_another(screen);
                 }
                 (self.screen, self.state) = (Some(screen), Some(*state));
                 (self.joined, self.full) = (true, false);
-                self.catch_up(me, out);
+                self.tell_what_had_to_wait(me, out);
             }
-            Note::Heard { tab } if tab == me && self.joined => self.catch_up(me, out),
-            Note::Full { tab } if tab == me => (self.full, self.refused) = (true, true),
+            Note::Heard { tab } if tab == me && self.joined => self.tell_what_had_to_wait(me, out),
+            Note::Full { tab } if tab == me => (self.full, self.refused_since_we_asked) = (true, true),
             Note::Events { after, events, beat, saying } if self.joined => {
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
-                    // We missed something, so start from the state again.
-                    (self.joined, self.asked) = (false, None);
-                    return;
+                    return self.start_from_the_state_again_as_we_missed_something();
                 };
                 events.iter().for_each(|e| state.apply(e));
                 (self.beat, self.saying) = (beat, saying);
             }
             Note::Did { tab, n, refused } if tab == me => {
-                if let (Some(_), Some(why)) = (self.sent.remove(&n), refused) {
+                if let (Some(_), Some(why)) = (self.not_confirmed_in_words.remove(&n), refused) {
                     self.surface.notify(why);
                 }
             }
@@ -158,33 +131,36 @@ impl Follower {
         }
     }
 
+    fn start_from_the_state_again_as_we_missed_something(&mut self) {
+        (self.joined, self.asked_to_join_at) = (false, None);
+    }
+
     fn step(&mut self, now: u64, up: u64, (me, seen): (&str, bool), connected: bool, out: &mut Vec<Note>) -> Step {
         let mut step = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
-        // On a slow connection, asking again would only get the whole state twice.
-        let once = self.linked && !self.refused;
-        if !self.joined && self.asked.is_none_or(|at| !once && up >= at + ASK_MS) {
-            (self.asked, self.refused) = (Some(up), false);
+        let asking_again_would_only_get_the_whole_state_twice = self.machine_is_on_another_computer && !self.refused_since_we_asked;
+        if !self.joined && self.asked_to_join_at.is_none_or(|at| !asking_again_would_only_get_the_whole_state_twice && up >= at + UNTIL_IT_ASKS_AGAIN_MS) {
+            (self.asked_to_join_at, self.refused_since_we_asked) = (Some(up), false);
             out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
         }
-        if std::mem::take(&mut self.alive) {
-            (self.quiet, self.dead) = (None, None);
+        if std::mem::take(&mut self.something_came_since_the_last_step) {
+            (self.without_a_word_since, self.without_a_word_on_this_connection_since) = (None, None);
         }
-        let answered = self.joined && !self.checking && self.sent.is_empty();
+        let answered = self.joined && !self.checking_whether_the_way_still_works && self.not_confirmed_in_words.is_empty();
         if answered {
-            (self.waiting, self.quiet, self.dead) = (None, None, None);
+            self.start_all_waiting_again_so_that_sleep_does_not_count();
         } else {
-            let most = if self.checking { BACK_MS } else { DEAD_MS };
-            if self.linked && up >= *self.dead.get_or_insert(up) + most {
-                self.lose();
+            let most = if self.checking_whether_the_way_still_works { THE_SAME_FOR_WHO_JUST_CAME_BACK_MS } else { WITHOUT_ANY_PART_OF_A_WORD_UNTIL_THE_WAY_IS_DEAD_MS };
+            if self.machine_is_on_another_computer && up >= *self.without_a_word_on_this_connection_since.get_or_insert(up) + most {
+                self.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things();
                 step.reconnect = true;
             }
-            let quiet = up - *self.quiet.get_or_insert(up);
-            let stuck = up >= *self.waiting.get_or_insert(up) + STUCK_MS;
-            step.trouble = stuck.then_some(if self.full {
+            let quiet = up - *self.without_a_word_since.get_or_insert(up);
+            let stuck = up >= *self.without_an_answer_since.get_or_insert(up) + WITHOUT_AN_ANSWER_UNTIL_THE_PERSON_KNOWS_MS;
+            step.why_this_tab_cannot_be_used = stuck.then_some(if self.full {
                 "This machine is open in too many places. Close another tab to use it here."
-            } else if self.linked && quiet < OFF_MS {
+            } else if self.machine_is_on_another_computer && quiet < UNTIL_IT_MAY_BE_THE_COMPUTER_MS {
                 "Connecting…"
-            } else if self.linked {
+            } else if self.machine_is_on_another_computer {
                 "The computer doesn't answer. It may be off or restarting, or there is no connection to it."
             } else {
                 "The machine runs in another tab, and that one doesn't answer. Your browser may have put it to sleep. Open it or close it to go on here."
@@ -196,16 +172,21 @@ impl Follower {
             }
         }
         if let Some(state) = &self.state {
-            let status = Status { saying: self.saying.as_deref(), asks: self.surface.asks(state, connected) };
-            step.drawn = self.surface.draw(state, now, up, self.beat, status);
-            (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
-            (step.words, step.depth) = self.surface.take_words(up);
-            step.maps = self.surface.take_maps();
-            step.theme = self.surface.take_theme(state);
-            step.requests = self.surface.requests(up);
+            let status = Status { saying: self.saying.as_deref(), asks: self.surface.asks_for_google(state, connected) };
+            step.parts_of_the_picture_that_changed = self.surface.draw(state, now, up, self.beat, status);
+            (step.texts_to_type_in, step.caret, step.ends) = (self.surface.take_texts_if_they_or_the_caret_or_the_ends_changed(), self.surface.caret, self.surface.ends);
+            (step.words, step.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
+            step.maps = self.surface.take_maps_if_they_changed();
+            step.theme = self.surface.take_theme_if_it_changed(state);
+            step.requests = self.surface.requests_for_maps_and_pictures(up);
         }
         step
     }
+}
+
+struct ProofThatIsNeverSaid {
+    token: String,
+    until: u64,
 }
 
 enum Role<D> {
@@ -213,14 +194,11 @@ enum Role<D> {
     Follower(Box<Follower>),
 }
 
-/// A tab, with the machine or without.
 pub struct Tab<D> {
     name: String,
-    /// Whether anyone can see it.
     seen: bool,
     online: bool,
-    /// Proof of who the visitor is, and until when. The machine may come here, so every tab keeps it, and never says it.
-    google: Option<(String, u64)>,
+    google_in_case_the_machine_comes_here: Option<ProofThatIsNeverSaid>,
     up: u64,
     role: Role<D>,
     spaces: Spaces,
@@ -228,24 +206,20 @@ pub struct Tab<D> {
 }
 
 impl<D: BlockDevice> Tab<D> {
-    /// A tab with a name that no other has, which had this screen before.
-    pub fn new(name: String, screen: Option<u64>, spaces: Spaces) -> Self {
-        Tab { name, seen: true, online: true, google: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen, false, spaces.clone()))), spaces, out: vec![] }
+    pub fn new(name_that_no_other_has: String, screen_before: Option<u64>, spaces: Spaces) -> Self {
+        Tab { name: name_that_no_other_has, seen: true, online: true, google_in_case_the_machine_comes_here: None, up: 0, role: Role::Follower(Box::new(Follower::new(screen_before, false, spaces.clone()))), spaces, out: vec![] }
     }
-    /// The same, for a machine on another computer.
-    pub fn linked(name: String, screen: Option<u64>, spaces: Spaces) -> Self {
+    pub fn of_a_machine_on_another_computer(name: String, screen: Option<u64>, spaces: Spaces) -> Self {
         Tab { role: Role::Follower(Box::new(Follower::new(screen, true, spaces.clone()))), ..Tab::new(name, screen, spaces) }
     }
 
-    /// The machine, if it's in this tab.
     pub fn machine(&mut self) -> Option<&mut Machine<D>> {
         match &mut self.role {
             Role::Machine(m) => Some(m),
             Role::Follower(_) => None,
         }
     }
-    /// What this tab knows of the state.
-    pub fn state(&self) -> Option<&State> {
+    pub fn state_as_far_as_it_knows(&self) -> Option<&State> {
         match &self.role {
             Role::Machine(m) => Some(m.state()),
             Role::Follower(f) => f.state.as_ref(),
@@ -264,7 +238,6 @@ impl<D: BlockDevice> Tab<D> {
         }
     }
 
-    /// The way to the graphics processor, if the page has one.
     pub fn gpu(&self) -> Option<&Gpu> {
         match &self.role {
             Role::Machine(m) => m.gpu(),
@@ -272,50 +245,46 @@ impl<D: BlockDevice> Tab<D> {
         }
     }
 
-    /// How many pixels the picture has, across and down.
-    pub fn pixels(&self) -> (i32, i32) {
+    pub fn pixels_across_and_down(&self) -> (i32, i32) {
         match &self.role {
-            Role::Machine(m) => m.pixels(),
-            Role::Follower(f) => f.surface.pixels(),
+            Role::Machine(m) => m.pixels_across_and_down(),
+            Role::Follower(f) => f.surface.pixels_across_and_down(),
         }
     }
 
-    /// This tab has the disk now, and `m` was just started from it.
-    pub fn take(&mut self, now: u64, mut m: Machine<D>) -> Result<(), Fatal> {
+    pub fn take_what_started_from_the_disk_that_is_ours_now(&mut self, now: u64, mut m: Machine<D>) -> Result<(), Fatal> {
         let Role::Follower(f) = &mut self.role else { return Ok(()) };
-        f.lose();
-        // This tab's clock goes on, and what lasts a while starts from it.
-        (m.online, m.seen, m.fetches.now) = (self.online, self.seen, self.up);
-        m.sit(now, f.screen)?;
-        // What was half typed here stays.
-        let mut mine = std::mem::replace(&mut f.surface, Surface::new(0, &State::default(), true));
+        f.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things();
+        let clock_that_goes_on = self.up;
+        (m.online, m.seen, m.fetches.now) = (self.online, self.seen, clock_that_goes_on);
+        m.go_on_as_the_screen_it_had_if_that_is_still_there(now, f.screen)?;
+        let mut with_what_was_half_typed = std::mem::replace(&mut f.surface, Surface::new(0, &State::default(), true));
         if f.state.is_some() {
-            mine.move_to(m.screen);
+            with_what_was_half_typed.go_on_with_a_screen_of_a_machine_that_may_be_another(m.screen);
         } else {
-            mine.restart(m.screen, m.state());
+            with_what_was_half_typed.begin_with_a_screen_that_nobody_saw_here(m.screen, m.state());
         }
-        m.surface = mine;
-        if let Some((token, until)) = &self.google {
-            m.fetches.signed_in(token.clone(), until.saturating_sub(self.up) / 1000);
+        m.surface = with_what_was_half_typed;
+        if let Some(ProofThatIsNeverSaid { token, until }) = &self.google_in_case_the_machine_comes_here {
+            m.fetches.signed_in_to_google(token.clone(), until.saturating_sub(self.up) / 1000);
         }
-        for wanted in std::mem::take(&mut f.queue) {
-            m.want(now, wanted)?;
+        for wanted in std::mem::take(&mut f.done_while_there_was_no_machine_to_tell) {
+            m.do_for_the_person_here(now, wanted)?;
         }
-        m.host.say(Note::Here { tab: None });
+        m.other_tabs.say(Note::Here { tab: None });
         self.role = Role::Machine(Box::new(m));
         Ok(())
     }
 
-    /// Give up the disk, and go on as a follower of whoever has it next.
-    pub fn give(&mut self) -> Option<D> {
+    pub fn give_up_the_disk_and_follow_whoever_has_it_next(&mut self) -> Option<D> {
         let follower = Role::Follower(Box::new(Follower::new(None, false, self.spaces.clone())));
         match std::mem::replace(&mut self.role, follower) {
             Role::Machine(mut m) => {
                 let Role::Follower(f) = &mut self.role else { return None };
                 (f.screen, f.state) = (Some(m.screen), Some(m.state().clone()));
-                self.out.extend(m.host.notes());
-                // What the others want from now on has to wait for the next machine.
-                self.out.push(Note::Here { tab: None });
+                let all_wait_for_the_next_machine = Note::Here { tab: None };
+                self.out.extend(m.other_tabs.notes());
+                self.out.push(all_wait_for_the_next_machine);
                 f.surface = m.surface;
                 Some(m.rt.into_device())
             }
@@ -330,34 +299,33 @@ impl<D: BlockDevice> Tab<D> {
         match &event {
             Event::Seen(seen) => self.seen = *seen,
             Event::Online(on) => self.online = *on,
-            Event::Google { token, seconds } => self.google = Some((token.clone(), self.up.saturating_add(seconds.saturating_mul(1000)))),
+            Event::SignedInToGoogle { token, seconds } => self.google_in_case_the_machine_comes_here = Some(ProofThatIsNeverSaid { token: token.clone(), until: self.up.saturating_add(seconds.saturating_mul(1000)) }),
             _ => {}
         }
         let f = match &mut self.role {
             Role::Machine(m) => return m.event(now, event, body),
             Role::Follower(f) => f,
         };
-        let Some(event) = f.surface.streets(event, body) else { return Ok(()) };
+        let Some(event) = f.surface.unless_it_is_for_maps_and_pictures(event, body) else { return Ok(()) };
         if let (Event::Seen(true) | Event::Online(true), true) = (&event, self.seen) {
-            f.check();
+            f.find_out_whether_the_machine_still_hears_us();
         }
         match event {
-            Event::Coming => f.alive = true,
-            Event::Online(true) if f.checking => self.out.push(Note::Seen { tab: self.name.clone(), seen: self.seen }),
-            Event::Rejoin => f.lose(),
+            Event::PartOfALongNoteCame => f.something_came_since_the_last_step = true,
+            Event::Online(true) if f.checking_whether_the_way_still_works => self.out.push(Note::Seen { tab: self.name.clone(), seen: self.seen }),
+            Event::TheWayToTheOtherComputerIsNewOrBroke => f.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things(),
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
-            Event::Note => {
-                f.alive = true;
+            Event::NoteOfAnotherTabNextToThis => {
+                f.something_came_since_the_last_step = true;
                 if let Ok(note) = fos_json::from_slice(body) {
                     f.hear(note, &self.name, &mut self.out);
                 }
             }
-            Event::Connected(all) => f.surface.connected(all && self.google.as_ref().is_some_and(|(_, until)| self.up < *until)),
-            // Before the first state there is nothing to do anything with.
+            Event::TriedToConnectGoogle(worked) => f.surface.tried_to_connect_google(worked && self.google_in_case_the_machine_comes_here.as_ref().is_some_and(|p| self.up < p.until)),
             event => {
-                let nothing = State::default();
-                if let Event::Size(..) | Event::Sharp(_) | Event::Graphics | Event::Calm(_) | Event::Covered(_) | Event::CanConnect | Event::Locking(_) = event {
-                    f.surface.input(event, &nothing);
+                let also_counts_before_the_first_state = matches!(event, Event::SizeOfThePageInItsUnits(..) | Event::PixelsToAUnit(_) | Event::WantsListsForItsGraphicsProcessorFromNowOn | Event::WantsLessMotion(_) | Event::PixelsThatAKeyboardCovers(_) | Event::CanConnectGoogle | Event::Locking(_));
+                if also_counts_before_the_first_state {
+                    f.surface.input(event, &State::default());
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
                     f.want(wanted(intent), &self.name, &mut self.out);
                 }
@@ -371,22 +339,20 @@ impl<D: BlockDevice> Tab<D> {
         match &mut self.role {
             Role::Machine(m) => m.step(now, up),
             Role::Follower(f) => {
-                let connected = self.google.as_ref().is_some_and(|(_, until)| up + sites::SPARE_MS < *until);
+                let connected = self.google_in_case_the_machine_comes_here.as_ref().is_some_and(|p| up + sites::EARLIER_SO_THAT_IT_DOES_NOT_EXPIRE_ON_ITS_WAY_MS < p.until);
                 Ok(f.step(now, up, (&self.name, self.seen), connected, &mut self.out))
             }
         }
     }
 
-    /// What the other tabs should hear. Everything in it but an app's own ticks is durable.
-    pub fn notes(&mut self) -> Vec<Note> {
+    pub fn notes_for_other_tabs(&mut self) -> Vec<Note> {
         let mut out = std::mem::take(&mut self.out);
         if let Role::Machine(m) = &mut self.role {
-            out.append(&mut m.host.notes());
+            out.append(&mut m.other_tabs.notes());
         }
         out
     }
-    /// Tabs that joined, so say `Event::Gone` when they are closed.
-    pub fn joined(&mut self) -> Vec<String> {
-        self.machine().map(|m| m.host.joined()).unwrap_or_default()
+    pub fn joined_so_say_when_they_are_closed(&mut self) -> Vec<String> {
+        self.machine().map(|m| m.other_tabs.joined()).unwrap_or_default()
     }
 }

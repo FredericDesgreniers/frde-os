@@ -1,4 +1,3 @@
-// Runs something in Chrome, for the tests next to this. Chrome works out what a graphics processor would, so it runs anywhere.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -7,14 +6,13 @@ import path from "node:path";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 
-/** Runs `what` in Chrome in a worker, after all that is in `worker.js`, with this program at /page.wasm. */
-export function inWorker(what, program) {
+export function inWorker(whatComesAfterAllOfTheWorker, program) {
   const server = http.createServer((q, a) => {
     const file = (type, body) => { a.setHeader("Content-Type", type); a.end(body); };
     if (q.url === "/page.wasm") return file("application/wasm", fs.readFileSync(program));
     if (q.url === "/worker.js") {
-      // Not in the workers that it starts itself.
-      const say = `if (self.name === "test") (${what})().then((well) => ({ well }), (e) => ({ wrong: String(e.stack ?? e) })).then((said) => fetch("/said", { method: "POST", body: JSON.stringify(said) }));`;
+      const isNotOneThatItStartedItself = `self.name === "test"`;
+      const say = `if (${isNotOneThatItStartedItself}) (${whatComesAfterAllOfTheWorker})().then((well) => ({ well }), (e) => ({ wrong: String(e.stack ?? e) })).then((said) => fetch("/said", { method: "POST", body: JSON.stringify(said) }));`;
       return file("text/javascript", fs.readFileSync(path.join(here, "../page/worker.js"), "utf8") + "\n" + say);
     }
     if (q.url !== "/said") return file("text/html", `<script>new Worker("/worker.js", { name: "test" }).onerror = (e) => fetch("/said", { method: "POST", body: JSON.stringify({ wrong: e.message }) });</script>`);
@@ -24,10 +22,11 @@ export function inWorker(what, program) {
 }
 
 const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-chrome-"));
+const WITHOUT_A_GRAPHICS_PROCESSOR = ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"];
 let chrome, noise = "", done = false;
 
 function begin(port) {
-  const args = ["--headless=new", `--user-data-dir=${folder}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", `http://127.0.0.1:${port}/`];
+  const args = ["--headless=new", `--user-data-dir=${folder}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", ...WITHOUT_A_GRAPHICS_PROCESSOR, `http://127.0.0.1:${port}/`];
   chrome = spawn(process.env.CHROME ?? "google-chrome", args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
   chrome.stderr.on("data", (d) => (noise = (noise + d).slice(-2000)));
   chrome.on("error", (e) => over({ wrong: `Chrome has to be there to try the page, as google-chrome or what CHROME says: ${e.message}` }));
@@ -45,6 +44,6 @@ function over({ well, wrong }) {
   };
   if (!chrome?.pid || chrome.exitCode !== null) return end();
   chrome.on("exit", end);
-  // With all that it started.
-  process.kill(-chrome.pid, "SIGKILL");
+  const itAndAllThatItStarted = -chrome.pid;
+  process.kill(itAndAllThatItStarted, "SIGKILL");
 }

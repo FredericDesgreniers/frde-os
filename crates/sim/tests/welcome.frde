@@ -22,7 +22,7 @@ impl Page {
     fn new(w: i32, h: i32) -> Page {
         let disk = Sparse::open(SimDisk::new(2050, 7), true).ok().unwrap();
         let mut p = Page { m: Machine::open(disk, NOW, 7, Disk::OPEN, fos_sim::spaces()).ok().unwrap(), size: (w, h), up: 0, waiting: vec![], outside: vec![] };
-        p.event(Event::Size(w, h));
+        p.event(Event::SizeOfThePageInItsUnits(w, h));
         p.run(4);
         p
     }
@@ -42,7 +42,7 @@ impl Page {
             let model = r.url == format!("{SERVICES}/model");
             let reply = if model && status == 200 { scripted(&fos_json::from_slice(&r.body).unwrap()) } else { String::new() };
             let status = if model { status } else { 404 };
-            self.m.event(NOW + self.up, Event::Answer { id, status, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            self.m.event(NOW + self.up, Event::AnswerWithItsBodyNextToThis { id, status, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
     }
     fn run(&mut self, times: u32) {
@@ -53,17 +53,17 @@ impl Page {
         self.wait(120);
     }
     fn key(&mut self, name: &str) {
-        self.event(Event::Key(name.into()));
+        self.event(Event::KeyOrWhatToDoToTheText(name.into()));
     }
     fn ask(&mut self, text: &str) {
-        text.chars().for_each(|c| self.event(Event::Key(c.into())));
+        text.chars().for_each(|c| self.event(Event::KeyOrWhatToDoToTheText(c.into())));
         self.key("Enter");
     }
     fn find(&mut self, begins: &str) -> Option<Read> {
-        self.m.words().iter().find(|w| w.text.starts_with(begins)).cloned()
+        self.m.words_as_last_heard().iter().find(|w| w.text.starts_with(begins)).cloned()
     }
     fn at(&mut self, begins: &str) -> Read {
-        self.find(begins).unwrap_or_else(|| panic!("no {begins} in {:?}", self.m.words().iter().map(|w| &w.text).collect::<Vec<_>>()))
+        self.find(begins).unwrap_or_else(|| panic!("no {begins} in {:?}", self.m.words_as_last_heard().iter().map(|w| &w.text).collect::<Vec<_>>()))
     }
     fn press(&mut self, begins: &str) {
         let r = self.at(begins).rect;
@@ -184,7 +184,7 @@ fn the_agent_knows_about_the_lock_question() {
 fn whole_way(w: i32, h: i32) {
     let mut p = Page::new(w, h);
     let (title, pill, idea) = (p.at("What should we do first?"), p.at("Type what you need").rect, p.at("Connect Four").rect);
-    let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+    let prompt = p.m.words_as_last_heard().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
     assert_eq!(title.role, Role::Heading);
     assert!(title.rect.y + title.rect.h < prompt.y && prompt.y + prompt.h < idea.y, "{:?} {prompt:?} {idea:?} {pill:?}", title.rect);
     assert!(p.find("This is a demo").is_some() && p.find("Files").is_none());
@@ -198,7 +198,7 @@ fn whole_way(w: i32, h: i32) {
     p.ask(LIST);
     p.wait(90);
     assert!(p.find("One moment.").is_some() && p.find(LIST).is_some());
-    let docked = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+    let docked = p.m.words_as_last_heard().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
     assert!(docked.y < h - 90, "it stays where it was asked: {docked:?}");
     p.run(20);
     assert_eq!(p.tour(), Some(Tour::Use));
@@ -235,9 +235,9 @@ fn someone_new_is_shown_around_on_a_phone() {
 fn a_low_screen_keeps_the_pill_at_the_bottom() {
     for (w, h) in [(390, 560), (800, 400), (320, 568)] {
         let mut p = Page::new(w, h);
-        let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+        let prompt = p.m.words_as_last_heard().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
         assert!(prompt.y > h - 90, "{prompt:?}");
-        p.event(Event::Pan(w / 2, 100, 0, 3000));
+        p.event(Event::MovedByTouchpadOrFinger(w / 2, 100, 0, 3000));
         p.wait(60);
         let last = p.at("This is a demo").rect;
         assert!(last.y + last.h <= prompt.y, "{last:?} is behind {prompt:?}");
@@ -250,9 +250,9 @@ fn the_pill_stands_still_at_any_height() {
         let mut p = Page::new(w, 800);
         let mut docked = Vec::new();
         for h in (420..800).step_by(10).chain((420..800).step_by(10).rev()) {
-            p.event(Event::Size(w, h));
+            p.event(Event::SizeOfThePageInItsUnits(w, h));
             p.wait(60);
-            let at = |p: &Page| p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+            let at = |p: &Page| p.m.words_as_last_heard().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
             let settled = at(&p);
             for _ in 0..6 {
                 p.wait(7);
@@ -271,10 +271,10 @@ fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
     let mut p = Page::at_the_end(1280, 800);
     let says = |p: &mut Page| (p.find("Just like that.").is_some(), p.find("Go to Home").is_some());
     assert_eq!(says(&mut p), (true, true));
-    p.event(Event::Size(800, 360));
+    p.event(Event::SizeOfThePageInItsUnits(800, 360));
     p.wait(60);
     assert_eq!(says(&mut p), (false, false));
-    p.event(Event::Size(1280, 800));
+    p.event(Event::SizeOfThePageInItsUnits(1280, 800));
     p.wait(60);
     assert_eq!(says(&mut p), (true, true));
     p.ask("/split");
@@ -313,8 +313,8 @@ fn a_first_try_that_fails_can_be_asked_again() {
     p.wait(120);
     assert!(p.m.state().turns.is_empty() && p.tour() == Some(Tour::Ask));
     let (title, idea) = (p.at("What should we do first?").rect, p.at("Connect Four").rect);
-    let prompt = p.m.words().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
-    let said = p.m.words().iter().find(|w| w.role == Role::Said).unwrap().rect;
+    let prompt = p.m.words_as_last_heard().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
+    let said = p.m.words_as_last_heard().iter().find(|w| w.role == Role::Said).unwrap().rect;
     assert!(title.y + title.h < said.y && said.y + said.h <= prompt.y && prompt.y + prompt.h < idea.y, "{title:?} {said:?} {prompt:?} {idea:?}");
     p.ask(LIST);
     p.run(20);
@@ -360,7 +360,7 @@ fn the_agent_knows_what_the_tour_shows() {
     p.press(ideas[1]["title"].as_str().unwrap());
     p.wait(40);
     let asks = ideas[1]["asks"].as_str().unwrap();
-    assert!(asks.contains("pet") && p.m.words().iter().any(|w| w.role == Role::Prompt && w.typed == asks), "{:?}", p.m.words());
+    assert!(asks.contains("pet") && p.m.words_as_last_heard().iter().any(|w| w.role == Role::Prompt && w.typed == asks), "{:?}", p.m.words_as_last_heard());
 
     let mut p = Page::new(1280, 800);
     p.ask(LIST);

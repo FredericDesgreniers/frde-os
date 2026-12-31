@@ -41,8 +41,8 @@ pub fn worked() -> u64 {
         assert_eq!(got, 8, "the processor stopped counting instructions, because something else uses its counters");
         n
     };
-    let instructions_as_they_are_the_same_however_busy_the_computer_is = COUNTERS.with(|all| all.iter().map(read).sum::<u64>());
-    instructions_as_they_are_the_same_however_busy_the_computer_is + INSTRUCTIONS_IN_THE_TIME_THAT_SLOW_MEMORY_COPIES_A_BYTE * COPIED.get()
+    let the_same_however_busy_the_computer_is = COUNTERS.with(|all| all.iter().map(read).sum::<u64>());
+    the_same_however_busy_the_computer_is + INSTRUCTIONS_IN_THE_TIME_THAT_SLOW_MEMORY_COPIES_A_BYTE * COPIED.get()
 }
 thread_local! {
     static COUNTERS: Vec<i64> = one_for_each_kind_of_core_as_it_stands_still_on_others();

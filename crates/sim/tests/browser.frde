@@ -3,7 +3,7 @@
 use fos_harness::{Actor, Command, Disk, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
 use fos_sim::{disk::SimDisk, graphics::Graphics, google::Google, model::scripted, rounds::{all_rounds, rounds}, Rng};
-use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
+use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_link::Note;
 use fos_web::{Event, Machine, Tab, SERVICES};
@@ -34,7 +34,7 @@ impl Page {
     }
     fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
         let now = NOW + self.up;
-        if matches!(e, Event::Graphics) { self.graphics = Some(Graphics::default()); }
+        if matches!(e, Event::WantsListsForItsGraphicsProcessorFromNowOn) { self.graphics = Some(Graphics::default()); }
         self.m().event(now, e, body)
     }
     fn ask(&mut self, text: &str) {
@@ -46,18 +46,18 @@ impl Page {
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
     }
     fn try_ask(&mut self, text: &str) -> Result<(), Fatal> {
-        text.chars().try_for_each(|c| self.event(Event::Key(c.into()), b""))?;
-        self.event(Event::Key("Enter".into()), b"")
+        text.chars().try_for_each(|c| self.event(Event::KeyOrWhatToDoToTheText(c.into()), b""))?;
+        self.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"")
     }
     fn step(&mut self) -> Result<(), Fatal> {
         self.up += 16;
         let (now, up) = (NOW + self.up, self.up);
         let out = self.m().step(now, up)?;
         let m = self.m.as_ref().unwrap();
-        let (w, h) = m.pixels();
+        let (w, h) = m.pixels_across_and_down();
         assert_eq!(m.gpu().is_some(), self.graphics.is_some());
-        assert!(out.drawn.iter().all(|r| r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h));
-        if !out.drawn.is_empty() {
+        assert!(out.parts_of_the_picture_that_changed.iter().all(|r| r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h));
+        if !out.parts_of_the_picture_that_changed.is_empty() {
             match (m.gpu(), &mut self.graphics) {
                 (Some(gpu), Some(its)) => gpu.work(|list| its.paint(list, w, h)),
                 _ => assert_eq!(m.frame().0.len() as i32, w * h),
@@ -65,7 +65,7 @@ impl Page {
         }
         self.waiting.extend(out.requests);
         self.outside.extend(out.outside);
-        self.depth = out.depth.unwrap_or(self.depth);
+        self.depth = out.steps_back.unwrap_or(self.depth);
         Ok(())
     }
     /// The server's side: the model answers, and nothing else exists.
@@ -74,9 +74,9 @@ impl Page {
             let headers = vec![];
             if r.url == format!("{SERVICES}/model") {
                 let reply = scripted(&fos_json::from_slice(&r.body).unwrap());
-                self.event(Event::Answer { id, status: 200, headers, truncated: false }, reply.as_bytes())?;
+                self.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers, truncated: false }, reply.as_bytes())?;
             } else {
-                self.event(Event::Answer { id, status: 404, headers, truncated: false }, b"")?;
+                self.event(Event::AnswerWithItsBodyNextToThis { id, status: 404, headers, truncated: false }, b"")?;
             }
         }
         Ok(())
@@ -87,7 +87,7 @@ impl Page {
         self.step().unwrap();
         for _ in 0..3 {
             let was = self.depth;
-            self.event(Event::Key("Agent".into()), b"").unwrap();
+            self.event(Event::KeyOrWhatToDoToTheText("Agent".into()), b"").unwrap();
             self.step().unwrap();
             if self.depth < was {
                 return;
@@ -97,10 +97,10 @@ impl Page {
     }
     /// Whether this is on the screen, for someone who only hears it.
     fn shows(&mut self, text: &str) -> bool {
-        self.m().words().iter().any(|w| w.text == text)
+        self.m().words_as_last_heard().iter().any(|w| w.text == text)
     }
     fn press(&mut self, text: &str) {
-        let r = self.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        let r = self.m().words_as_last_heard().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
         self.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
     }
     fn run(&mut self, steps: u32) {
@@ -127,17 +127,33 @@ impl Page {
     }
 }
 
+struct FailsWhenWrittenTo(SimDisk);
+impl BlockDevice for FailsWhenWrittenTo {
+    fn blocks(&self) -> u64 { self.0.blocks() }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.0.read(b, buf) }
+    fn write(&mut self, b: u64, _: &[u8]) -> Result<(), IoError> { panic!("block {b} was written") }
+    fn flush(&mut self) -> Result<(), IoError> { panic!("something was written") }
+}
+
+#[test]
+fn a_disk_that_we_do_not_understand_is_never_written_to() {
+    let mut disk = SimDisk::new(2050, 1);
+    disk.write(0, &[7u8; BLOCK]).unwrap();
+    let refused = Machine::open(FailsWhenWrittenTo(disk), NOW, 1, Disk::OPEN, fos_sim::spaces()).err().unwrap();
+    assert!(matches!(refused, Fatal::Open(OpenError::Foreign)), "{refused:?}");
+}
+
 #[test]
 fn typing_a_request_opens_what_the_model_made() {
     let mut p = Page::new(1);
     for c in "make a game".chars() {
-        p.event(Event::Key(c.into()), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText(c.into()), b"").unwrap();
     }
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
     p.run(20);
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
     // It goes to the app now, and survives a restart.
-    p.event(Event::Key(" ".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText(" ".into()), b"").unwrap();
     p.run(2);
     assert_eq!(p.m().state().files["presses"].content.len(), 1);
     p.restart();
@@ -149,13 +165,13 @@ fn typing_a_request_opens_what_the_model_made() {
 #[test]
 fn a_new_line_sends_nothing() {
     let mut p = Page::new(6);
-    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Escape".into()), b"").unwrap();
     for key in ["/write lines a", "NewLine", "b"].iter().flat_map(|k| if *k == "NewLine" { vec![k.to_string()] } else { k.chars().map(String::from).collect() }) {
-        p.event(Event::Key(key), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText(key), b"").unwrap();
     }
     p.run(3);
     assert!(!p.m().state().files.contains_key("lines"));
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
     p.run(3);
     assert_eq!(&*p.m().state().files["lines"].content, "a b", "a prompt has one line");
 }
@@ -165,14 +181,14 @@ fn any_window_and_any_key_works() {
     let mut p = Page::new(2);
     p.ask("plan my day");
     for (w, h) in [(390, 700), (0, 0), (-5, 9), (5000, 5000), (1280, 800)] {
-        p.event(Event::Size(w, h), b"").unwrap();
+        p.event(Event::SizeOfThePageInItsUnits(w, h), b"").unwrap();
         p.run(3);
         for key in ["F2", "F99", "F", "Shift", "", "é", "Dead", "Tab", "BackTab", "Agent", "Meta", "PageDown", "Escape"] {
-            p.event(Event::Key(key.into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText(key.into()), b"").unwrap();
             p.run(1);
         }
         p.event(Event::Click(w / 2, h - 40), b"").unwrap();
-        p.event(Event::Pan(500, 300, 0, -300), b"").unwrap();
+        p.event(Event::MovedByTouchpadOrFinger(500, 300, 0, -300), b"").unwrap();
         p.run(3);
     }
 }
@@ -180,15 +196,15 @@ fn any_window_and_any_key_works() {
 #[test]
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
-    p.event(Event::Size(1280, 1700), b"").unwrap();
+    p.event(Event::SizeOfThePageInItsUnits(1280, 1700), b"").unwrap();
     p.run(200);
     let press = |p: &mut Page, text: &str| {
-        let at = p.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        let at = p.m().words_as_last_heard().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
         p.event(Event::Click(at.x + at.w / 2, at.y + at.h / 2), b"").unwrap();
         p.run(80);
     };
     for told in ["This is a demo", "type secrets"] {
-        assert!(p.m().words().iter().any(|w| w.text.contains(told)), "nobody is told: {told}");
+        assert!(p.m().words_as_last_heard().iter().any(|w| w.text.contains(told)), "nobody is told: {told}");
     }
     p.ask("/about");
     p.run(80);
@@ -202,14 +218,14 @@ const LINKS: [(&str, &str); 2] = [("GitHub FredericDesgreniers/frde-os", "https:
 fn about_says_who_made_the_system_and_leads_to_them() {
     for size in [(1280, 800), (390, 700)] {
         let mut p = Page::new(5);
-        p.event(Event::Size(size.0, size.1), b"").unwrap();
+        p.event(Event::SizeOfThePageInItsUnits(size.0, size.1), b"").unwrap();
         p.run(200);
         p.press("Skip the tour");
         p.run(80);
         p.ask("/about");
         p.run(80);
         assert_eq!(p.m().state().open_on(0), Some("About"), "the agent can see that it's open");
-        assert!(p.shows("Frederic Desgreniers") && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
+        assert!(p.shows("Frederic Desgreniers") && p.shows("Montréal"), "{size:?}: {:?}", p.m().words_as_last_heard());
         for (label, url) in LINKS {
             assert!(fos_harness::INSTRUCTIONS.contains(url), "the agent isn't told about {url}");
             p.press(label);
@@ -227,8 +243,8 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     let press_all = |p: &mut Page, buttons: usize| {
         for n in 1..=buttons {
             p.focus_prompt();
-            (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
-            p.event(Event::Key("Enter".into()), b"").unwrap();
+            (0..n).for_each(|_| p.event(Event::KeyOrWhatToDoToTheText("Tab".into()), b"").unwrap());
+            p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
             p.run(1);
         }
         std::mem::take(&mut p.outside)
@@ -262,20 +278,20 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
     let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
     // Five times on the only one, and then on each of what came.
     p.focus_prompt();
-    p.event(Event::Key("Tab".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Tab".into()), b"").unwrap();
     for _ in 0..5 {
-        p.event(Event::Key("Enter".into()), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
         p.run(1);
     }
     assert_eq!(press_all(&mut p, 6), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
     p.run(20);
-    let words = p.m().words();
+    let words = p.m().words_as_last_heard();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
     assert_eq!(words.iter().filter(|w| w.text == "Type what you need").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
@@ -293,7 +309,7 @@ fn only_proof_connects_google() {
     // Without proof, the page's word that it worked shows the same as that it didn't.
     let [no, unproven, proven] = [(false, false), (true, false), (true, true)].map(|(says, proof)| {
         if proof {
-            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+            p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         }
         p.event(fos_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
         for _ in 0..60 {
@@ -316,7 +332,7 @@ fn copied_text_reaches_the_page() {
         (&["All", "Copy", "EraseNowhere", "Move"], None),
     ] {
         for k in keys {
-            p.event(Event::Key((*k).into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText((*k).into()), b"").unwrap();
         }
         let up = p.up;
         assert_eq!(p.m().step(NOW + up, up).unwrap().copied.as_deref(), expected, "{keys:?}");
@@ -337,15 +353,15 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
         }
         let id = p.waiting.pop().unwrap().0;
         let e = match refused {
-            true => Event::Answer { id, status: 403, headers: vec![], truncated: false },
-            false => Event::Failed { id, reason: "gone".into() },
+            true => Event::AnswerWithItsBodyNextToThis { id, status: 403, headers: vec![], truncated: false },
+            false => Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason: "gone".into() },
         };
         p.event(e, b"").unwrap();
         p.run(5);
         assert_eq!(p.m().state().effects.contains_key(&id), !refused);
         assert!(p.waiting.is_empty());
         // A second answer to the same request is nobody's.
-        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"x").unwrap();
+        p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, b"x").unwrap();
         p.run(2);
         assert_eq!(p.m().state().effects.contains_key(&id), !refused);
     }
@@ -368,7 +384,7 @@ fn watching_costs_no_drawing() {
         const watch = () => os({do: 'web.request', method: 'GET', url: 't3://threads', tag: 'w', watch: true}); watch();
         function event(e) { if (e.type === 'web') { state.heard++; watch() } }
         function view() { return {type: 'text', text: `made at ${now()}`} }");
-    let made = |p: &mut Page| p.m().words().iter().find(|w| w.text.starts_with("made at")).map(|w| w.text.clone()).expect("the page");
+    let made = |p: &mut Page| p.m().words_as_last_heard().iter().find(|w| w.text.starts_with("made at")).map(|w| w.text.clone()).expect("the page");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
@@ -381,7 +397,7 @@ fn watching_costs_no_drawing() {
     let before = made(&mut p);
     let (id, r) = p.waiting.pop().unwrap();
     assert!(r.url.ends_with("/t3"));
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
     read(&mut p);
     let news = made(&mut p);
     assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn soon");
@@ -410,7 +426,7 @@ fn who_made_way_asks_nothing() {
     let asked = |p: &Page, id| p.waiting.iter().filter(|(i, _)| *i == id).count();
     let (id, before) = (gone.unwrap(), asked(&p, gone.unwrap()));
     p.step().unwrap();
-    p.event(Event::Answer { id, status: 204, headers: vec![], truncated: false }, b"").unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 204, headers: vec![], truncated: false }, b"").unwrap();
     p.step().unwrap();
     p.step().unwrap();
     assert_eq!(asked(&p, id), before);
@@ -428,7 +444,7 @@ fn only_sites_that_allow_it_are_reached() {
     let urls: Vec<_> = p.waiting.iter().map(|(_, r)| r.url.as_str()).collect();
     assert_eq!(urls, ["https://api.tvmaze.com/shows/1"]);
     let id = p.waiting.pop().unwrap().0;
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"Under the Dome").unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, b"Under the Dome").unwrap();
     p.run(3);
     assert_eq!(p.m().state().files["show"].content.as_ref(), "Under the Dome");
     let chat: String = p.m().state().chat.iter().map(|c| c.text.as_str()).collect();
@@ -450,7 +466,7 @@ fn an_address_never_passes_for_one_of_ours() {
     // The model is no friend either.
     let commands: Vec<_> = bad.iter().flat_map(|url| ["GET", "POST"].map(|m| json!({"do": "web.request", "method": m, "url": url}))).collect();
     let reply = json!({"say": "", "commands": commands, "done": true}).to_string();
-    p.event(Event::Answer { id: *id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id: *id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     for _ in 0..20 {
         p.step().unwrap();
         // It may be asked again, about what came of these.
@@ -482,14 +498,14 @@ fn nothing_goes_out_while_the_browser_is_offline() {
 fn a_graphics_processor_draws_the_page() {
     let mut both = [Page::new(9), Page::new(9)];
     let steps: [fn() -> Vec<Event>; 8] = [
-        || vec![], || vec![Event::Size(640, 480)], || vec![Event::Sharp(2)], || vec![Event::Key("Agent".into())], || vec![],
-        || vec![Event::Wheel(300, 200, 0, 90)], || vec![Event::Size(700, 500)], || vec![Event::Key("Escape".into())],
+        || vec![], || vec![Event::SizeOfThePageInItsUnits(640, 480)], || vec![Event::PixelsToAUnit(2)], || vec![Event::KeyOrWhatToDoToTheText("Agent".into())], || vec![],
+        || vec![Event::MovedByTheStepsOfAWheel(300, 200, 0, 90)], || vec![Event::SizeOfThePageInItsUnits(700, 500)], || vec![Event::KeyOrWhatToDoToTheText("Escape".into())],
     ];
     for (step, sent) in steps.into_iter().enumerate() {
         // WHY: A new processor drops what is fading, so the greeting has to be over before the next one comes.
         if step == 3 { both.iter_mut().for_each(|p| p.run(200)); }
         // Whenever nothing else happens, it's a new one.
-        if sent().is_empty() { both[1].event(Event::Graphics, b"").unwrap(); }
+        if sent().is_empty() { both[1].event(Event::WantsListsForItsGraphicsProcessorFromNowOn, b"").unwrap(); }
         for p in &mut both {
             sent().into_iter().for_each(|e| p.event(e, b"").unwrap());
             p.run(12);
@@ -503,49 +519,49 @@ fn a_graphics_processor_draws_the_page() {
     }
     // So many pixels in a row are more than some have room for.
     for p in &mut both {
-        p.event(Event::Size(4500, 320), b"").unwrap();
+        p.event(Event::SizeOfThePageInItsUnits(4500, 320), b"").unwrap();
         p.run(1);
     }
-    assert_eq!(both.map(|mut p| p.m().pixels()), [(9000, 640), (4500, 320)]);
+    assert_eq!(both.map(|mut p| p.m().pixels_across_and_down()), [(9000, 640), (4500, 320)]);
 }
 
 /// By name, so that a new event doesn't compile until it has a number here.
 /// After that, the test below fails until it sends it.
 fn number(e: &Event) -> usize {
     match e {
-        Event::Key(_) => 0,
+        Event::KeyOrWhatToDoToTheText(_) => 0,
         Event::Click(..) => 1,
         Event::Drag(..) => 2,
-        Event::Pan(..) => 3,
-        Event::Size(..) => 4,
+        Event::MovedByTouchpadOrFinger(..) => 3,
+        Event::SizeOfThePageInItsUnits(..) => 4,
         Event::Online(_) => 5,
-        Event::Answer { .. } => 6,
-        Event::Part { .. } => 7,
-        Event::Failed { .. } => 8,
-        Event::Google { .. } => 9,
-        Event::CanConnect => 10,
-        Event::Connected(_) => 11,
+        Event::AnswerWithItsBodyNextToThis { .. } => 6,
+        Event::PartOfAnAnswerThatStillComes { .. } => 7,
+        Event::NoAnswerSoNobodyKnowsWhetherItArrived { .. } => 8,
+        Event::SignedInToGoogle { .. } => 9,
+        Event::CanConnectGoogle => 10,
+        Event::TriedToConnectGoogle(_) => 11,
         Event::Seen(_) => 12,
-        Event::Note => 13,
-        Event::Gone(_) => 14,
-        Event::Covered(_) => 15,
-        Event::Sharp(_) => 16,
-        Event::Hover(..) => 17,
-        Event::Calm(_) => 18,
+        Event::NoteOfAnotherTabNextToThis => 13,
+        Event::TabWasClosed(_) => 14,
+        Event::PixelsThatAKeyboardCovers(_) => 15,
+        Event::PixelsToAUnit(_) => 16,
+        Event::HoverOrOutside(..) => 17,
+        Event::WantsLessMotion(_) => 18,
         Event::Down(..) => 19,
         Event::Up(..) => 20,
-        Event::Touch(..) => 21,
-        Event::Back => 22,
-        Event::Choose(..) => 23,
-        Event::Stand(..) => 24,
+        Event::FingerOnTheGlassOrOutside(..) => 21,
+        Event::OneStepBack => 22,
+        Event::PressedByWhoHearsTheScreen(..) => 23,
+        Event::WhoHearsTheScreenIsOnIt(..) => 24,
         Event::Zoom(..) => 25,
-        Event::Rejoin => 26,
-        Event::Wheel(..) => 27,
-        Event::Fling(..) => 28,
-        Event::Coming => 29,
-        Event::Graphics => 30,
-        Event::Proved(_) => 31,
-        Event::Approvals(_) => 32,
+        Event::TheWayToTheOtherComputerIsNewOrBroke => 26,
+        Event::MovedByTheStepsOfAWheel(..) => 27,
+        Event::LetGoWhileMoving(..) => 28,
+        Event::PartOfALongNoteCame => 29,
+        Event::WantsListsForItsGraphicsProcessorFromNowOn => 30,
+        Event::TriedToShowThatAPersonIsHere(_) => 31,
+        Event::DoneOnTheSheetForApprovals(_) => 32,
         Event::Locked => 33,
         Event::LockQuestion { .. } => 34,
         Event::Locking(_) => 35,
@@ -587,7 +603,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.show(fos_sim::model::scrolling(false));
-        p.event(Event::Size(0, 0), b"").unwrap();
+        p.event(Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
@@ -602,91 +618,91 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
                     // Also when the website wants that, and with an answer to what isn't asked any more.
                     if rng.below(2) == 0 {
                         let before = p.m().state().events;
-                        p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"\u0000"}"#).unwrap();
+                        p.event(Event::AnswerWithItsBodyNextToThis { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"\u0000"}"#).unwrap();
                         assert!(known || p.m().state().events == before, "seed {seed}: an answer to nothing did something");
                         p.waiting.retain(|(w, _)| *w != id);
                     }
-                    Event::Proved(rng.below(2) == 0)
+                    Event::TriedToShowThatAPersonIsHere(rng.below(2) == 0)
                 }
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
-                21 => Event::Touch(any(&mut rng), any(&mut rng)),
+                21 => Event::FingerOnTheGlassOrOutside(any(&mut rng), any(&mut rng)),
                 22 => match n.rem_euclid(4) {
                     // Late, because the simulated one takes long.
-                    3 if step > 190 => Event::Graphics,
-                    0 => Event::Back,
-                    1 => Event::Rejoin,
-                    _ => Event::Coming,
+                    3 if step > 190 => Event::WantsListsForItsGraphicsProcessorFromNowOn,
+                    0 => Event::OneStepBack,
+                    1 => Event::TheWayToTheOtherComputerIsNewOrBroke,
+                    _ => Event::PartOfALongNoteCame,
                 },
                 what @ (23 | 24) => {
-                    let i = rng.below(p.m().words().len() as u64 + 1) as usize;
-                    let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
+                    let i = rng.below(p.m().words_as_last_heard().len() as u64 + 1) as usize;
+                    let said = p.m().words_as_last_heard().get(i).map_or(String::new(), |w| w.key.clone());
                     let i = if rng.below(4) == 0 { rng.next() as usize } else { i };
-                    if what == 23 { Event::Choose(i, said) } else { Event::Stand(i, said) }
+                    if what == 23 { Event::PressedByWhoHearsTheScreen(i, said) } else { Event::WhoHearsTheScreenIsOnIt(i, said) }
                 }
-                16 => Event::Sharp(any(&mut rng)),
-                17 => Event::Hover(any(&mut rng), any(&mut rng)),
-                18 => Event::Calm(n % 2 == 0),
+                16 => Event::PixelsToAUnit(any(&mut rng)),
+                17 => Event::HoverOrOutside(any(&mut rng), any(&mut rng)),
+                18 => Event::WantsLessMotion(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
                 10 if n % 4 == 0 => Event::LockQuestion { open: n % 8 == 0 },
                 10 if n % 4 == 1 => Event::Locking(*rng.pick(&[fos_shell::Locking::AsksAgain, fos_shell::Locking::Done])),
-                10 if n % 2 == 0 => Event::CanConnect,
+                10 if n % 2 == 0 => Event::CanConnectGoogle,
                 // The website has no sheet, so nothing comes of it, whatever it says.
-                10 => Event::Approvals(fos_json::from_value(rng.pick(&[
+                10 => Event::DoneOnTheSheetForApprovals(fos_json::from_value(rng.pick(&[
                     fos_json::json!({"do": "passkey.add", "passkey": {"id": "x", "key": "", "site": "\0", "name": "x"}}),
                     fos_json::json!({"do": "file.write", "path": "stolen", "content": "x"}),
                 ]).clone()).unwrap()),
-                11 => Event::Connected(rng.below(2) == 0),
-                9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
-                0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
+                11 => Event::TriedToConnectGoogle(rng.below(2) == 0),
+                9 => Event::SignedInToGoogle { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
+                0 => Event::KeyOrWhatToDoToTheText(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => {
                     // Back to the page, or the conversation may be in front of it.
                     p.focus_prompt();
                     if rng.below(2) == 0 {
                         // Large enough that what the agent says isn't in front of the box.
-                        p.event(Event::Size(900, 900), b"").unwrap();
+                        p.event(Event::SizeOfThePageInItsUnits(900, 900), b"").unwrap();
                     }
                     p.step().unwrap();
                     // The columns with inputs in the box are 162 wide. Only the box itself can
                     // move them by something else, and they may all be out of sight.
-                    let across = |p: &mut Page| p.m().texts().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(162));
+                    let across = |p: &mut Page| p.m().texts_to_type_in().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(162));
                     let place = |rng: &mut Rng| if rng.below(2) == 0 { 300 } else { any(rng) };
                     for _ in 0..12 {
                         let before = across(&mut p);
-                        p.event(Event::Pan(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
+                        p.event(Event::MovedByTouchpadOrFinger(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
                         p.step().unwrap();
                         moved += before.zip(across(&mut p)).is_some_and(|(a, b)| a != b) as u32;
                     }
                     let [x, y, dx, dy] = [0; 4].map(|_| any(&mut rng));
                     match rng.below(3) {
-                        0 => Event::Pan(x, y, dx, dy),
-                        1 => Event::Wheel(x, y, dx, dy),
-                        _ => Event::Fling(x, y, dx, dy),
+                        0 => Event::MovedByTouchpadOrFinger(x, y, dx, dy),
+                        1 => Event::MovedByTheStepsOfAWheel(x, y, dx, dy),
+                        _ => Event::LetGoWhileMoving(x, y, dx, dy),
                     }
                 }
-                2 => Event::Size(n % 500, n % 400),
+                2 => Event::SizeOfThePageInItsUnits(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
                     // A drag only counts after a click in a text, such as the prompt.
-                    let (w, h) = p.m().pixels();
-                    p.event(Event::Key("é".into()), b"").unwrap();
+                    let (w, h) = p.m().pixels_across_and_down();
+                    p.event(Event::KeyOrWhatToDoToTheText("é".into()), b"").unwrap();
                     p.event(Event::Click(w / 2, h - 47), b"").unwrap();
                     Event::Drag(any(&mut rng), any(&mut rng))
                 }
                 6 => {
                     let way = *rng.pick(&["Move", "Select", "Erase", "All", "Copy", "Cut", ""]);
                     let to = *rng.pick(&["Left", "Right", "WordLeft", "WordRight", "Start", "End", ""]);
-                    Event::Key(format!("{way}{to}"))
+                    Event::KeyOrWhatToDoToTheText(format!("{way}{to}"))
                 }
                 7 => {
                     if rng.below(2) == 0 {
                         let start = *rng.pick(&["{\"say\":\"", "{\"say\":\"a\\u12", "{\"say\":\"\u{202e}\\n\\", "{\"commands\":[{\"say\":\""]);
-                        p.event(Event::Part { id }, start.as_bytes()).unwrap();
+                        p.event(Event::PartOfAnAnswerThatStillComes { id }, start.as_bytes()).unwrap();
                     }
-                    Event::Part { id }
+                    Event::PartOfAnAnswerThatStillComes { id }
                 }
-                3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
+                3 => Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason: String::from_utf8_lossy(&body).into() },
                 13 => {
                     // What another tab says, which may be anything, also cut short.
                     let notes = [
@@ -703,22 +719,22 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
                     ];
                     let note = rng.pick(&notes).as_bytes();
                     let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
-                    p.event(Event::Note, &note[..end]).unwrap();
-                    p.event(Event::Note, &body).unwrap();
+                    p.event(Event::NoteOfAnotherTabNextToThis, &note[..end]).unwrap();
+                    p.event(Event::NoteOfAnotherTabNextToThis, &body).unwrap();
                     noted += 1;
-                    sent[number(&Event::Note)] += 1;
+                    sent[number(&Event::NoteOfAnotherTabNextToThis)] += 1;
                     Event::Seen(rng.below(2) == 0)
                 }
-                14 => Event::Gone(rng.pick(&["x", "nobody"]).to_string()),
+                14 => Event::TabWasClosed(rng.pick(&["x", "nobody"]).to_string()),
                 15 if n % 2 == 0 => Event::Locked,
-                15 => Event::Covered(any(&mut rng)),
+                15 => Event::PixelsThatAKeyboardCovers(any(&mut rng)),
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
-                    Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
+                    Event::AnswerWithItsBodyNextToThis { id, status: n as u16, headers, truncated: n % 2 == 0 }
                 }
             };
-            let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Locking(_) | Event::Connected(_) | Event::Proved(_) | Event::Approvals(_));
+            let answer = matches!(e, Event::AnswerWithItsBodyNextToThis { .. } | Event::NoAnswerSoNobodyKnowsWhetherItArrived { .. });
+            let quiet = matches!(e, Event::PartOfAnAnswerThatStillComes { .. } | Event::SignedInToGoogle { .. } | Event::CanConnectGoogle | Event::Locking(_) | Event::TriedToConnectGoogle(_) | Event::TriedToShowThatAPersonIsHere(_) | Event::DoneOnTheSheetForApprovals(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
@@ -765,34 +781,34 @@ impl Pair {
     fn new(seed: u64) -> Self {
         let m = Page::new(seed).m.unwrap();
         let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None, fos_sim::spaces()));
-        host.event(NOW, Event::Size(0, 0), b"").unwrap();
-        b.event(NOW, Event::Size(0, 0), b"").unwrap();
-        host.take(NOW, m).unwrap();
+        host.event(NOW, Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
+        b.event(NOW, Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
+        host.take_what_started_from_the_disk_that_is_ours_now(NOW, m).unwrap();
         Pair { host, b, up: 0, said: vec![] }
     }
     fn hears(&mut self, note: &str) {
-        self.b.event(NOW + self.up, Event::Note, note.as_bytes()).unwrap();
+        self.b.event(NOW + self.up, Event::NoteOfAnotherTabNextToThis, note.as_bytes()).unwrap();
     }
     /// Both go around, and hear each other.
     fn run(&mut self, ms: u64) {
         self.up += ms;
         let (now, up) = (NOW + self.up, self.up);
         self.b.step(now, up).unwrap();
-        for n in self.b.notes() {
-            self.host.event(now, Event::Note, &fos_json::to_vec(&n)).unwrap();
+        for n in self.b.notes_for_other_tabs() {
+            self.host.event(now, Event::NoteOfAnotherTabNextToThis, &fos_json::to_vec(&n)).unwrap();
         }
         for (id, r) in self.host.step(now, up).unwrap().requests {
             let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
-            self.host.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            self.host.event(now, Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
-        for n in self.host.notes() {
+        for n in self.host.notes_for_other_tabs() {
             let note = fos_json::to_value(&n);
             self.hears(&note.to_string());
             self.said.push(note);
         }
     }
     fn agree(&self) -> bool {
-        let [a, b] = [&self.host, &self.b].map(|t| fos_json::to_value(t.state()));
+        let [a, b] = [&self.host, &self.b].map(|t| fos_json::to_value(t.state_as_far_as_it_knows()));
         a == b
     }
 }
@@ -809,7 +825,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
         // An app on screen would get the letters, but not with the conversation open.
         let first = if i > 1 { "Agent" } else { "" };
         for key in [first.to_string()].into_iter().chain(ask.chars().map(String::from)).chain(["Enter".into()]) {
-            p.host.event(NOW + p.up, Event::Key(key), b"").unwrap();
+            p.host.event(NOW + p.up, Event::KeyOrWhatToDoToTheText(key), b"").unwrap();
         }
         (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
     }
@@ -837,7 +853,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
         }
         let mut note = (*rng.pick(&some)).clone();
         if kind == "events" {
-            note[kind]["after"] = p.b.state().unwrap().events.into();
+            note[kind]["after"] = p.b.state_as_far_as_it_knows().unwrap().events.into();
         }
         let mut count = 0;
         each(&mut note, &mut |_| count += 1);
@@ -861,10 +877,10 @@ fn hostile_notes_to_a_follower(seed: u64) {
         for _ in 0..2 {
             let key = *rng.pick(&["F1", "F2", "F3", "F4", "Tab", "Enter", "ArrowLeft", "ArrowRight", " ", "Escape", "PageDown"]);
             let (now, x, y) = (NOW + p.up, rng.below(400) as i32, rng.below(400) as i32);
-            p.b.event(now, Event::Key(key.into()), b"").unwrap();
+            p.b.event(now, Event::KeyOrWhatToDoToTheText(key.into()), b"").unwrap();
             p.b.event(now, Event::Click(x, y), b"").unwrap();
             p.up += 16;
-            drawn += p.b.step(now, p.up).unwrap().drawn.len().min(1) as u32;
+            drawn += p.b.step(now, p.up).unwrap().parts_of_the_picture_that_changed.len().min(1) as u32;
         }
         // Sometimes the machine hears what came of it, and answers.
         if rng.below(3) == 0 {
@@ -896,19 +912,19 @@ fn a_visitor_connects_their_calendar() {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
                 let body = google.answer(&r.url).1;
-                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+                p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
                 sent.push(r);
             }
         }
         sent
     };
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.ask("/install Calendar");
     assert!(run(&mut p).is_empty(), "nothing goes out without a sign-in");
     assert!(p.shows(CONNECT));
     // It asks again after a restart, because the request is still there.
     p.restart();
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     assert!(run(&mut p).is_empty() && p.shows(CONNECT));
     p.press(CONNECT);
     p.step().unwrap();
@@ -919,7 +935,7 @@ fn a_visitor_connects_their_calendar() {
         assert!(run(&mut p).is_empty() && p.shows(CONNECT));
     }
 
-    p.event(Event::Google { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
+    p.event(Event::SignedInToGoogle { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
     let sent = run(&mut p);
     assert!(sent.len() >= 2 && !p.shows(CONNECT));
     for r in &sent {
@@ -941,7 +957,7 @@ fn a_visitor_connects_their_calendar() {
     // Also when they do it again, and load the page again.
     p.press("Refresh");
     p.restart();
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     assert!(run(&mut p).is_empty() && p.shows(CONNECT));
     p.press("Not now");
     assert!(run(&mut p).is_empty() && !p.shows(CONNECT));
@@ -953,14 +969,14 @@ fn a_visitor_connects_their_calendar() {
 #[test]
 fn stopping_the_agent_ends_the_question() {
     let mut p = Page::new(4);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.ask("what is on tomorrow?");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
     let (id, _) = p.waiting.remove(0);
     let reply = json!({"say": "", "done": false, "commands": [{"do": "app.install", "name": "Calendar"}]}).to_string();
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     (0..60).for_each(|_| p.step().unwrap());
     assert!(p.shows("Connect Google"));
     p.press("Stop");
@@ -975,23 +991,23 @@ fn stopping_the_agent_ends_the_question() {
 fn the_agent_waits_for_the_account() {
     for yes in [true, false] {
         let mut p = Page::new(4);
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.ask("what is on tomorrow?");
         while p.waiting.is_empty() {
             p.step().unwrap();
         }
-        p.event(Event::Key("Escape".into()), b"").unwrap();
-        p.event(Event::Key("Meta".into()), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText("Escape".into()), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText("Meta".into()), b"").unwrap();
         let (id, _) = p.waiting.remove(0);
         let reply = json!({"say": "Let me look.", "done": false, "commands": [{"do": "app.install", "name": "Calendar"}]}).to_string();
-        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         for _ in 0..60 {
             p.step().unwrap();
         }
         assert!(p.waiting.is_empty(), "it went on without an answer: {:?}", p.waiting);
         assert!(p.shows("Connect Google") && !p.shows("Working…"));
         if yes {
-            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+            p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         } else {
             p.press("Not now");
         }
@@ -1005,7 +1021,7 @@ fn the_agent_waits_for_the_account() {
                     return Some(String::from_utf8(r.body).unwrap());
                 }
                 let body = google.answer(&r.url).1;
-                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+                p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
             None
         });
@@ -1037,7 +1053,7 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
         p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         for _ in 0..200 {
             p.step().unwrap();
             for (id, _) in std::mem::take(&mut p.waiting) {
@@ -1045,7 +1061,7 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
                 let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
                 let command = if done { save } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
                 let reply = json!({"say": "", "done": done, "commands": [command]}).to_string();
-                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+                p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             }
         }
         assert!(!p.shows("Connect Google"), "it asked by itself, {done}");
@@ -1064,14 +1080,14 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
 #[test]
 fn whoever_wants_the_same_waits_for_it() {
     let mut p = Page::new(4);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     let mut calls = 0;
     let run = |p: &mut Page, calls: &mut u32| for _ in 0..200 {
         p.step().unwrap();
         for (id, _) in std::mem::take(&mut p.waiting) {
             *calls += 1;
             let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
-            p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
     };
     p.ask("/install Calendar");
@@ -1095,7 +1111,7 @@ fn whoever_wants_the_same_waits_for_it() {
     let delete = Command::ViewDelete { name: "Calendar".into() };
     assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
     p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     run(&mut p, &mut calls);
     assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"));
 
@@ -1105,7 +1121,7 @@ fn whoever_wants_the_same_waits_for_it() {
     p.run(30);
     p.ask("/open Calendar");
     p.run(30);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.event(Event::Online(false), b"").unwrap();
     p.up += 600_000;
     p.run(30);
@@ -1134,7 +1150,7 @@ fn not_now_is_the_end_of_it() {
             assert!(matches!(rt.submit(NOW, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
         }
         p.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.run(30);
         // The model gives these commands once, and then it's done.
         let agent = |p: &mut Page, mut commands: Value| for _ in 0..60 {
@@ -1142,13 +1158,13 @@ fn not_now_is_the_end_of_it() {
             for (id, _) in std::mem::take(&mut p.waiting) {
                 let reply = json!({"say": "", "done": commands == json!([]), "commands": commands}).to_string();
                 commands = json!([]);
-                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+                p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             }
         };
         if skips {
             // It's at work already when they press the button, so that is the last thing they did.
             p.focus_prompt();
-            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText("Meta".into()), b"").unwrap();
             p.ask("never mind Google");
             while p.waiting.is_empty() {
                 p.step().unwrap();
@@ -1160,7 +1176,7 @@ fn not_now_is_the_end_of_it() {
             p.press("Look");
         } else {
             p.focus_prompt();
-            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText("Meta".into()), b"").unwrap();
             p.ask("look");
         }
         if skips {
@@ -1194,20 +1210,20 @@ fn what_a_finished_turn_wanted_still_waits() {
             p.ask("/install Calendar");
             p.run(30);
         }
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.ask("get my calendar");
         while p.waiting.is_empty() {
             p.step().unwrap();
         }
         let (id, _) = p.waiting.remove(0);
         let reply = json!({"say": "", "done": true, "commands": [command]}).to_string();
-        p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+        p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         (0..60).for_each(|_| p.step().unwrap());
         // It stays to see what an app makes of the answer, and is over if it only asked for a file.
         assert_eq!(p.m().state().turns.is_empty(), *way == "save");
         assert!(p.waiting.is_empty() && p.shows("Connect Google"), "{way} {yes}");
         if yes {
-            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+            p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         } else {
             p.press("Not now");
         }
@@ -1215,7 +1231,7 @@ fn what_a_finished_turn_wanted_still_waits() {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
                 let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer(&r.url).1 };
-                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
+                p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
         }
         assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty() && p.m().state().turns.is_empty());
@@ -1233,14 +1249,14 @@ fn what_only_the_agent_wanted_ends_with_it() {
     let mut p = Page::new(4);
     p.ask("/install Calendar");
     p.run(30);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.ask("look at my calendar");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
     let (id, _) = p.waiting.remove(0);
     let reply = json!({"say": "", "done": false, "commands": [{"do": "app.run", "name": "Calendar", "action": "refresh"}]}).to_string();
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     (0..60).for_each(|_| p.step().unwrap());
     p.up += 660_000;
     (0..60).for_each(|_| p.step().unwrap());
@@ -1260,8 +1276,8 @@ fn chaos_while_the_account_is_asked_for() {
     for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
-        p.event(Event::Size(0, 0), b"").unwrap();
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.ask("/install Calendar");
         let connects = rng.below(120);
         let mut since = None;
@@ -1277,10 +1293,10 @@ fn chaos_while_the_account_is_asked_for() {
                 };
                 cuts += 1;
                 p.m = Some(m);
-                p.event(Event::CanConnect, b"").unwrap();
+                p.event(Event::CanConnectGoogle, b"").unwrap();
                 if let Some(at) = since {
                     let left = 3600 - (p.up - at) / 1000;
-                    p.event(Event::Google { token: "x".into(), seconds: left }, b"").unwrap();
+                    p.event(Event::SignedInToGoogle { token: "x".into(), seconds: left }, b"").unwrap();
                 }
             }
             if n < connects && rng.below(10) == 0 {
@@ -1288,23 +1304,23 @@ fn chaos_while_the_account_is_asked_for() {
                 late += 1;
             }
             if n == connects {
-                p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+                p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
                 since = Some(p.up);
             }
             let went = p.step().and_then(|()| {
                 assert!(since.is_some() || p.waiting.is_empty(), "seed {seed}: it went out without a sign-in");
                 for (id, r) in std::mem::take(&mut p.waiting) {
                     let body = google.answer(&r.url).1;
-                    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes())?;
+                    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, body.as_bytes())?;
                 }
                 Ok(())
             });
             if went.is_err() {
                 p.restart();
                 cuts += 1;
-                p.event(Event::CanConnect, b"").unwrap();
+                p.event(Event::CanConnectGoogle, b"").unwrap();
                 if since.is_some() {
-                    p.event(Event::Google { token: "x".into(), seconds: 3000 }, b"").unwrap();
+                    p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3000 }, b"").unwrap();
                 }
             }
             if n >= 200 {
@@ -1341,7 +1357,7 @@ fn chaos() {
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
         // Drawing isn't what this is about, and a small screen is quick.
-        p.event(Event::Size(0, 0), b"").unwrap();
+        p.event(Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
         let mut asked = false;
         for _ in 0..200 {
             let before = p.m().state().events;
@@ -1409,8 +1425,8 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     let mut p = Page::new(7);
     p.run(2);
     let ask = |p: &mut Page, text: &str| {
-        text.chars().for_each(|c| p.event(Event::Key(c.into()), b"").unwrap());
-        p.event(Event::Key("Enter".into()), b"").unwrap();
+        text.chars().for_each(|c| p.event(Event::KeyOrWhatToDoToTheText(c.into()), b"").unwrap());
+        p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
         p.run(20);
     };
     let at = |p: &mut Page, step: Tour| {
@@ -1427,8 +1443,8 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     ask(&mut p, "Make a grocery list I can tick off, with milk, eggs and bread");
     at(&mut p, Tour::Use);
     // The first button on the page.
-    p.event(Event::Key("Tab".into()), b"").unwrap();
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Tab".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
     p.run(2);
     assert_eq!(items(&mut p)[0], json!({"name": "Milk", "done": true}));
     at(&mut p, Tour::Share);
@@ -1462,7 +1478,7 @@ fn words_show_while_the_answer_is_coming() {
         p.skip_tour();
         p.ask("make a game");
         if open {
-            p.event(Event::Key("Agent".into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText("Agent".into()), b"").unwrap();
         }
         for _ in 0..100 {
             p.step().unwrap();
@@ -1477,7 +1493,7 @@ fn words_show_while_the_answer_is_coming() {
         let events = p.m().state().events;
         let mut seen = vec![];
         for part in [&b""[..], one, two] {
-            p.event(Event::Part { id }, part).unwrap();
+            p.event(Event::PartOfAnAnswerThatStillComes { id }, part).unwrap();
             // Until nothing moves but the light in the pill.
             for _ in 0..100 {
                 p.step().unwrap();
@@ -1487,7 +1503,7 @@ fn words_show_while_the_answer_is_coming() {
         assert!(seen[0] != seen[1] && seen[1] != seen[2], "open: {open}");
         assert_eq!(p.m().state().events, events, "only a whole answer goes in the log");
         // If it breaks off, what it said goes too, and it's asked again.
-        p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+        p.event(Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason: "gone".into() }, b"").unwrap();
         for _ in 0..100 {
             p.step().unwrap();
         }
@@ -1509,9 +1525,9 @@ fn a_question_waits_for_the_check() {
     }
     let (id, asked) = p.waiting.remove(0);
     let events = p.m().state().events;
-    p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"k"}"#).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"k"}"#).unwrap();
     let up = p.up;
-    assert_eq!(p.m().step(NOW + up, up).unwrap().prove.as_deref(), Some("k"));
+    assert_eq!(p.m().step(NOW + up, up).unwrap().show_that_a_person_is_here_with.as_deref(), Some("k"));
     p.run(50);
     assert!(p.waiting.is_empty() && p.m().state().events == events);
     p.event(fos_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
@@ -1536,13 +1552,13 @@ fn what_broke_off_fades_as_it_was() {
             let (id, _) = p.waiting.remove(0);
             if n == 0 {
                 let reply = json!({"say": before}).to_string();
-                p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+                p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             } else {
-                p.event(Event::Part { id }, br#"{"say":"Half"#).unwrap();
+                p.event(Event::PartOfAnAnswerThatStillComes { id }, br#"{"say":"Half"#).unwrap();
                 for _ in 0..50 {
                     p.step().unwrap();
                 }
-                p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+                p.event(Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason: "gone".into() }, b"").unwrap();
             }
         }
         p
@@ -1580,14 +1596,14 @@ fn the_round_button_sends_or_opens_the_conversation() {
     press(&mut p, true);
     assert_eq!(corner(&mut p), home, "it didn't close");
     // Only spaces are nothing to send.
-    p.event(Event::Key(" ".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText(" ".into()), b"").unwrap();
     settle(&mut p);
     press(&mut p, false);
     assert!(corner(&mut p) != home && p.waiting.is_empty());
 
     // With the conversation open too, it sends, and shows what comes of it.
     for c in "make a game".chars() {
-        p.event(Event::Key(c.into()), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText(c.into()), b"").unwrap();
     }
     settle(&mut p);
     press(&mut p, true);
@@ -1602,11 +1618,11 @@ fn the_round_button_sends_or_opens_the_conversation() {
 #[test]
 fn a_suggestion_brings_the_keyboard() {
     let mut p = Page::new(9);
-    p.event(Event::Size(1280, 800), b"").unwrap();
+    p.event(Event::SizeOfThePageInItsUnits(1280, 800), b"").unwrap();
     let settle = |p: &mut Page| (0..200).for_each(|_| p.step().unwrap());
     let prompt = |p: &mut Page| {
         for key in ["All", "Cut"] {
-            p.event(Event::Key(key.into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText(key.into()), b"").unwrap();
         }
         let (now, up) = (NOW + p.up, p.up);
         p.m().step(now, up).unwrap().copied.unwrap_or_default()
@@ -1614,7 +1630,7 @@ fn a_suggestion_brings_the_keyboard() {
     let tap = |p: &mut Page, r: fos_ui::Rect| p.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
     settle(&mut p);
     // The pill, and an idea in each of the three cards.
-    let places = p.m().texts().to_vec();
+    let places = p.m().texts_to_type_in().to_vec();
     assert_eq!(places.len(), 4, "{places:?}");
     for (r, word) in places[1..].iter().zip(["Connect Four", "pet", "map"]) {
         tap(&mut p, *r);
@@ -1625,10 +1641,10 @@ fn a_suggestion_brings_the_keyboard() {
     // In the bubble too, once there is something to suggest there.
     p.ask("Make a grocery list I can tick off, with milk, eggs and bread");
     p.run(100);
-    p.event(Event::Key("Tab".into()), b"").unwrap();
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Tab".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Enter".into()), b"").unwrap();
     settle(&mut p);
-    let places = p.m().texts().to_vec();
+    let places = p.m().texts_to_type_in().to_vec();
     // The pill, the suggestion, and the list's own input.
     assert_eq!((places.len(), p.m().state().tour), (3, Some(Tour::Share)), "{places:?}");
     tap(&mut p, places[1]);
@@ -1640,22 +1656,22 @@ fn a_suggestion_brings_the_keyboard() {
 #[test]
 fn the_screen_moves_with_the_keyboard() {
     let mut p = Page::new(9);
-    p.event(Event::Size(390, 700), b"").unwrap();
+    p.event(Event::SizeOfThePageInItsUnits(390, 700), b"").unwrap();
     let fields: Vec<Value> = (0..12).map(|n| json!({"type": "input", "name": format!("i{n}"), "label": "Many"})).collect();
     let save = json!({"do": "view.save", "name": "Many", "tree": {"type": "column", "children": fields}});
     p.ask("many");
     p.step().unwrap();
     let id = p.waiting.pop().unwrap().0;
     let reply = json!({"say": "", "commands": [save, {"do": "tour", "on": false}, {"do": "view.open", "name": "Many"}], "done": true}).to_string();
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(100);
     assert_eq!(p.m().state().open_on(0), Some("Many"));
 
-    let pill = |p: &mut Page| p.m().texts()[0].y;
+    let pill = |p: &mut Page| p.m().texts_to_type_in()[0].y;
     // Where the pill is for each picture, until it has been still for a while.
     let follow = |p: &mut Page, covered: i32| {
         let mut seen = vec![pill(p)];
-        p.event(Event::Covered(covered), b"").unwrap();
+        p.event(Event::PixelsThatAKeyboardCovers(covered), b"").unwrap();
         for _ in 0..60 {
             p.step().unwrap();
             seen.push(pill(p));
@@ -1680,12 +1696,12 @@ fn the_screen_moves_with_the_keyboard() {
     smooth(&down);
 
     // The lowest input that isn't behind the pill.
-    let places = p.m().texts().to_vec();
+    let places = p.m().texts_to_type_in().to_vec();
     let low = *places[1..].iter().filter(|r| r.y + r.h < rest).max_by_key(|r| r.y).unwrap();
     assert!(low.y > rest - 300, "{places:?}");
     p.event(Event::Click(low.x + 9, low.y + low.h / 2), b"").unwrap();
     follow(&mut p, 300);
-    let places = p.m().texts().to_vec();
+    let places = p.m().texts_to_type_in().to_vec();
     assert!(places[1..].iter().any(|r| r.h == low.h && r.y > 100 && r.y + r.h <= places[0].y), "{places:?}");
 
     // However much is covered, the smallest screen stays free.
@@ -1699,13 +1715,13 @@ fn the_screen_moves_with_the_keyboard() {
 #[test]
 fn the_page_knows_where_texts_are() {
     let mut p = Page::new(9);
-    p.event(Event::Size(390, 700), b"").unwrap();
+    p.event(Event::SizeOfThePageInItsUnits(390, 700), b"").unwrap();
     let texts = |p: &mut Page| {
         let mut last = None;
         for _ in 0..200 {
             p.up += 16;
             let (now, up) = (NOW + p.up, p.up);
-            last = p.m().step(now, up).unwrap().texts.or(last);
+            last = p.m().step(now, up).unwrap().texts_to_type_in.or(last);
         }
         last
     };
@@ -1713,7 +1729,7 @@ fn the_page_knows_where_texts_are() {
     // What is copied is what was typed there.
     let typed = |p: &mut Page, text: &str| {
         for key in text.chars().map(String::from).chain(["All".into(), "Copy".into()]) {
-            p.event(Event::Key(key), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText(key), b"").unwrap();
         }
         let (now, up) = (NOW + p.up, p.up);
         p.m().step(now, up).unwrap().copied
@@ -1730,7 +1746,7 @@ fn the_page_knows_where_texts_are() {
     p.step().unwrap();
     let id = p.waiting.pop().unwrap().0;
     let reply = json!({"say": "", "commands": [command, many, {"do": "tour", "on": false}, {"do": "view.open", "name": "Form"}], "done": true}).to_string();
-    p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+    p.event(Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     let both = texts(&mut p).unwrap();
     assert_eq!((both.len(), both[0].x, both[0].w), (2, prompt[0].x, prompt[0].w), "{:?}", p.m().state().chat);
     assert!(both[0].y > 700 - 90 && both[1].y < both[0].y);
@@ -1740,7 +1756,7 @@ fn the_page_knows_where_texts_are() {
     assert_eq!(typed(&mut p, "hi").as_deref(), Some("hi"));
 
     // With more lines, there is also room above the round button.
-    p.event(Event::Key("Cut".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Cut".into()), b"").unwrap();
     let long = "many words ".repeat(12);
     assert_eq!(typed(&mut p, &long).as_deref(), Some(&*long));
     let more = texts(&mut p).unwrap();
@@ -1749,29 +1765,29 @@ fn the_page_knows_where_texts_are() {
         tap(&mut p, both[1]);
         tap(&mut p, *part);
         assert_eq!(typed(&mut p, "x").unwrap().len(), long.len() + 1);
-        p.event(Event::Key("Cut".into()), b"").unwrap();
+        p.event(Event::KeyOrWhatToDoToTheText("Cut".into()), b"").unwrap();
         typed(&mut p, &long);
         texts(&mut p);
     }
 
     // An open conversation is in front of the page.
-    p.event(Event::Key("Cut".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Cut".into()), b"").unwrap();
     texts(&mut p);
-    p.event(Event::Key("Agent".into()), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Agent".into()), b"").unwrap();
     let input = both[1];
     let open = texts(&mut p).unwrap();
     assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "{open:?}");
 
     // On a wide screen, inputs can be next to the pill, or partly behind it.
-    p.event(Event::Key("Agent".into()), b"").unwrap();
-    p.event(Event::Size(1200, 420), b"").unwrap();
+    p.event(Event::KeyOrWhatToDoToTheText("Agent".into()), b"").unwrap();
+    p.event(Event::SizeOfThePageInItsUnits(1200, 420), b"").unwrap();
     p.ask("/open Many");
     texts(&mut p);
     let mut next_to = 0;
     for scroll in 0..12 {
-        p.event(Event::Pan(400, 300, 0, if scroll == 0 { 0 } else { 9 }), b"").unwrap();
+        p.event(Event::MovedByTouchpadOrFinger(400, 300, 0, if scroll == 0 { 0 } else { 9 }), b"").unwrap();
         texts(&mut p);
-        let places = p.m().texts().to_vec();
+        let places = p.m().texts_to_type_in().to_vec();
         for r in places.iter().filter(|r| r.y + r.h > places[0].y && **r != places[0]) {
             tap(&mut p, places[0]);
             assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
@@ -1779,17 +1795,17 @@ fn the_page_knows_where_texts_are() {
             typed(&mut p, "Bo");
             tap(&mut p, places[0]);
             assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "{r:?} is no input");
-            p.event(Event::Key("Cut".into()), b"").unwrap();
+            p.event(Event::KeyOrWhatToDoToTheText("Cut".into()), b"").unwrap();
             next_to += 1;
         }
     }
     assert!(next_to > 5, "only {next_to} next to the pill");
 
     // What the agent says is in front of inputs too.
-    let free = p.m().texts().to_vec();
-    p.m().notify("A long problem. ".repeat(20));
+    let free = p.m().texts_to_type_in().to_vec();
+    p.m().notify_until_a_key_is_pressed("A long problem. ".repeat(20));
     texts(&mut p);
-    let left = p.m().texts().to_vec();
+    let left = p.m().texts_to_type_in().to_vec();
     let on = |places: &[fos_ui::Rect], x, y| places.iter().any(|r| r.contains(x, y));
     let (x, y) = (0..420).map(|y| (600, y)).find(|(x, y)| on(&free, *x, *y) && !on(&left, *x, *y)).unwrap_or_else(|| panic!("nothing is behind it: {free:?} {left:?}"));
     p.event(Event::Click(x, y), b"").unwrap();
@@ -1816,7 +1832,7 @@ fn a_map_gets_its_streets_through_the_page() {
     let asked = step(&mut p);
     let [(id, r)] = &asked[..] else { panic!("{asked:?}") };
     assert_eq!(r.url, "https://tiles.openfreemap.org/planet");
-    let ok = |id: u64| Event::Answer { id, status: 200, headers: vec![], truncated: false };
+    let ok = |id: u64| Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false };
     let about = json!({"tiles": ["https://tiles.openfreemap.org/planet/2026/{z}/{x}/{y}.pbf"]}).to_string();
     p.event(ok(*id), about.as_bytes()).unwrap();
     let asked = step(&mut p);
@@ -1827,7 +1843,7 @@ fn a_map_gets_its_streets_through_the_page() {
     let events = p.m().state().events;
     p.event(ok(asked[0].0), WORLD).unwrap();
     p.event(ok(asked[1].0), b"junk").unwrap();
-    p.event(Event::Failed { id: asked[2].0, reason: "it can't be reached".into() }, b"").unwrap();
+    p.event(Event::NoAnswerSoNobodyKnowsWhetherItArrived { id: asked[2].0, reason: "it can't be reached".into() }, b"").unwrap();
     // Nobody asked for this one, and this one twice.
     p.event(ok((1 << 52) + 4000), WORLD).unwrap();
     p.event(ok(asked[0].0), b"junk").unwrap();
