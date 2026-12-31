@@ -107,7 +107,7 @@ Look it up: a script can ask the system anything about itself, and add up the an
 - There are these kinds of events, and no others:
   - files: `file_written`, `file_deleted`, `file_given`, `erase_started`, `erased`
   - timers: `timer_set`, `timer_cancelled`, `timer_fired`
-  - views and apps: `view_saved`, `view_opened`, `view_closed`, `view_deleted`, `view_renamed`, `app_used`, `app_changed`, `app_failed`, `app_restarted`, `app_offered`, `layout_changed`, `map_moved`, `screen_opened`, `screen_closed`, `screen_changed`
+  - views and apps: `view_saved`, `view_opened`, `view_closed`, `view_deleted`, `view_renamed`, `app_used`, `app_changed`, `app_failed`, `app_restarted`, `app_offered`, `layout_changed`, `map_moved`, `screen_opened`, `screen_closed`, `screen_changed`, `first_picture`
   - requests: `asked` (what the person asked you, as `prompt`), `planned`, `said`, `result`, `done`, `spent`, `rejected`, `rewound`, `undo_lost`
   - the web and others: `effect_asked`, `effect_started`, `effect_done`
   - the machine: `started`, `disk_changed`, `memory_changed`, `network_changed`, `versions_changed`, `theme_changed`, `budget_changed`, `tour_changed`, `noticed`

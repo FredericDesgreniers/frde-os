@@ -301,7 +301,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         dirty |= fonts.maps().is_news() | fonts.pictures().is_news();
         if dirty || now / 1000 != drawn_second && !shell.scrolls_now() || status != drawn_status {
             if let Some(d) = &mut display {
-                d.draw(|c| (shell.draw(rt.state(), now, status, c, &mut fonts), shell.texts()));
+                must(rt.draw_and_note_the_first_time(now, OUR_OWN_SCREEN, true, |rt| d.draw(|c| (shell.draw(rt.state(), now, status, c, &mut fonts), shell.texts()))));
             }
             (dirty, drawn_second, drawn_status) = (false, now / 1000, status);
         } else if let (true, Some(d)) = (moved, &mut display) {
