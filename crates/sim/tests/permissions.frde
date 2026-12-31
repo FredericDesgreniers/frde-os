@@ -277,6 +277,7 @@ fn only_the_person_brings_a_passkey() {
     assert!(m.names().is_empty());
     m.run(Actor::User, command()).unwrap();
     assert_eq!(m.names(), ["mine"]);
+    assert!(m.0.state().recent.iter().any(|l| l.contains("passkey mine added, to approve requests")), "{:?}", m.0.state().recent);
 }
 
 #[test]

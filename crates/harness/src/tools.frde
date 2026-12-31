@@ -227,6 +227,15 @@ pub fn no_code_can_have_said_what_comes_of(command: &Value) -> bool {
     name.starts_with("file.") || RUN_NO_CODE.contains(&name)
 }
 
+pub fn only_looked(command: &Value, a_script_only_printed: bool) -> bool {
+    match command["do"].as_str().unwrap_or("") {
+        "file.read" | "file.list" | "file.find" | "history.read" | "history.find" | "result.read" | "timer.find" => true,
+        "view.read" => command["save"].is_null(),
+        "run" => a_script_only_printed,
+        _ => false,
+    }
+}
+
 const AROUND_A_NAME_IN_CODE: [char; 4] = ['"', '\'', '`', '\\'];
 
 impl Names<'_> {
@@ -482,6 +491,7 @@ impl Host for Reading<'_> {
 
 pub struct RanScript {
     pub says: String,
+    pub only_printed: bool,
     pub commands: Vec<Value>,
 }
 
@@ -490,7 +500,7 @@ pub fn script<D: BlockDevice>(host: &Asking<'_, D>, code: &str) -> Result<RanScr
     let printed = if ran.printed.is_empty() { "It printed nothing.".into() } else { format!("It printed:\n{}", ran.printed) };
     match ran.error {
         Some(e) => Err(format!("the script failed, so none of its commands ran:\n{e}\n{printed}")),
-        None => Ok(RanScript { says: format!("The script is done. {printed}"), commands: ran.commands_unless_it_failed }),
+        None => Ok(RanScript { says: format!("The script is done. {printed}"), only_printed: ran.commands_unless_it_failed.is_empty() && !ran.printed.is_empty(), commands: ran.commands_unless_it_failed }),
     }
 }
 

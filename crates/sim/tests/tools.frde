@@ -19,6 +19,7 @@ struct Desk {
     free: u64,
     /// The most counted steps of one.
     counted: u64,
+    now: u64,
 }
 
 impl Desk {
@@ -36,7 +37,7 @@ impl Desk {
         }
         rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let call = rt.pump(1000).unwrap().pop().unwrap();
-        Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0 }
+        Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0, now: 1000 }
     }
     /// The same, with so many others that the model isn't shown how these begin.
     fn among_many(files: &[(&str, &str)], blocks: u64) -> Desk {
@@ -64,16 +65,16 @@ impl Desk {
     fn step(&mut self, commands: Value) -> Vec<Value> {
         let n = commands.as_array().unwrap().len();
         let reply = EffectResult::Ok(json!({"commands": commands}).to_string());
-        let id = self.call.id;
+        let (id, now) = (self.call.id, self.now);
         (self.cost, self.counted) = ((0, 0), 0);
-        self.timed(|rt| rt.effect_done(1000, id, reply).map(|_| ()).unwrap());
+        self.timed(|rt| rt.effect_done(now, id, reply).map(|_| ()).unwrap());
         // What apps ask of the web comes to nothing, until it's the model's turn.
         let mut idle = 0;
         self.call = loop {
-            let (mut asked, others): (Vec<_>, Vec<_>) = self.timed(|rt| rt.pump(1000).unwrap()).into_iter().partition(|s| matches!(s.kind, EffectKind::Model { .. }));
+            let (mut asked, others): (Vec<_>, Vec<_>) = self.timed(|rt| rt.pump(now).unwrap()).into_iter().partition(|s| matches!(s.kind, EffectKind::Model { .. }));
             for other in &others {
                 let id = other.id;
-                self.timed(|rt| rt.effect_done(1000, id, EffectResult::Failed("offline".into())).map(|_| ()).unwrap());
+                self.timed(|rt| rt.effect_done(now, id, EffectResult::Failed("offline".into())).map(|_| ()).unwrap());
             }
             match asked.pop() {
                 Some(call) => break call,
@@ -1555,7 +1556,7 @@ fn asking_is_paid_for() {
     disk.power_cycle();
     let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
-    let mut d = Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0 };
+    let mut d = Desk { rt, call, cost: (0, 0), free: 500_000_000, counted: 0, now: 1000 };
     let mut asked = vec![];
     for _ in 0..16 {
         asked.extend(d.timed(|rt| rt.pump(200_000).unwrap()));
@@ -1565,9 +1566,9 @@ fn asking_is_paid_for() {
     assert!(d.counted > MAX_WORK && d.counted < MAX_WORK + 5_000_000, "{}", d.counted);
     assert!(asked.len() >= 7, "{} requests", asked.len());
     for a in &asked {
-        assert_eq!(a.request["actions"].as_object().unwrap().len(), MANY);
+        assert_eq!(a.request["actions"].as_object().unwrap().len(), MANY.min(40));
         assert_eq!(a.request["actions"]["v3"]["a"], "does it");
-        assert!(a.request["open_app"]["code"].is_string());
+        assert!(a.request["open_app"]["code_not_shown"].is_string());
     }
 }
 
@@ -1993,4 +1994,102 @@ fn old_results_are_still_read() {
     assert_eq!(now, t);
     let event = r#"{"at": 1, "by": {"agent": {"turn": 1}}, "event": "turn_feedback", "turn": 1, "text": "x"}"#;
     assert!(fos_json::from_str::<Event>(event).is_ok());
+}
+
+#[test]
+fn what_was_said_before_stays_the_start_of_the_next_request() {
+    let mut d = Desk::new(&[("notes.txt", "Buy stamps")]);
+    let long: Vec<(String, String)> = (0..40).map(|n| (format!("long{n}"), format!("{n} ").repeat(3000))).collect();
+    for (path, content) in &long {
+        d.rt.submit(1000, Actor::User, Command::FileWrite { path: path.clone(), content: content.clone() }).unwrap();
+    }
+    d.step(json!([{"do": "plan", "text": "read them"}, {"do": "timer.set", "secs": 5000, "label": "tea"}]));
+    let (mut before, mut read_again) = (d.call.request.to_string(), 0);
+    for (path, content) in &long[10..23] {
+        d.now += 1000;
+        d.step(json!([{"do": "file.read", "path": path}]));
+        let now = d.call.request.to_string();
+        let same = before.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+        let up_to_its_results = now.find("\"results\"").unwrap();
+        assert!(same > up_to_its_results, "{}", &now[..same]);
+        let shown = now.find("\"chat\"").unwrap();
+        assert!(shown < up_to_its_results + (64 << 10) + 6000 && now.contains(&content[..5000]));
+        let changed_before_the_newest = same + content.len() + 200 < shown;
+        read_again += changed_before_the_newest as usize;
+        before = now;
+    }
+    assert!((1..=3).contains(&read_again), "it changed what came before {read_again} times");
+}
+
+#[test]
+fn whoever_looks_something_up_gets_to_answer() {
+    let mut looks = vec![json!({"do": "file.read", "path": "notes.txt"}), json!({"do": "file.find", "text": "stamps"}), json!({"do": "file.list"}), json!({"do": "view.read", "name": "V"})];
+    looks.extend([json!({"do": "run", "code": "print(read('notes.txt'))"}), json!({"do": "timer.find", "text": "tea"})]);
+    looks.extend(["print(Math.cos(0))", "print('os() is a function')"].map(|code| json!({"do": "run", "code": code})));
+    looks.push(json!({"do": "run", "file": "s.js"}));
+    looks.extend([json!({"do": "history.read", "ago": 0, "file": "notes.txt"}), json!({"do": "history.find", "text": "notes"}), json!({"do": "result.read", "n": 1})]);
+    let all_commands = fos_json::from_value::<Command>(json!({"do": "?"})).unwrap_err().to_string();
+    let named_like_a_look = all_commands.split('`').filter(|c| [".read", ".find", ".list"].iter().any(|end| c.ends_with(end)));
+    named_like_a_look.for_each(|c| assert!(looks.iter().any(|l| l["do"] == c), "{c}"));
+    let ends = [json!({"do": "theme.set", "name": "light"}), json!({"do": "run", "code": "print('saved'); os({do: 'file.write', path: 'a', content: 'b'})"}), json!({"do": "view.read", "name": "V", "save": "v.js"}), json!({"do": "run", "code": "const go = os; go({do: 'file.write', path: 'a', content: 'b'}); print('x')"})];
+    for (command, is_asked_again) in looks.iter().map(|c| (c, true)).chain(ends.iter().map(|c| (c, false))) {
+        let mut d = Desk::new(&[("notes.txt", "Buy stamps"), ("s.js", "print(read('notes.txt'))")]);
+        d.rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "V", "tree": {"type": "text", "text": "hello"}})).unwrap()).unwrap();
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "One moment.", "commands": [{"do": "plan", "text": "look"}, command], "done": true}).to_string())).unwrap();
+        assert_eq!(!d.rt.state().turns.is_empty(), is_asked_again, "{command}");
+        assert!(d.rt.state().turns.values().all(|t| t.feedback.iter().all(|f| !f.text.contains("rejected"))), "{command}");
+    }
+}
+
+#[test]
+fn a_request_names_100_views_and_says_how_many_there_are() {
+    let mut d = Desk::new(&[]);
+    for n in 0..104 {
+        let view = json!({"do": "view.save", "name": format!("v{n:03}"), "tree": {"type": "text", "text": "hello"}});
+        d.rt.submit(1000, Actor::User, fos_json::from_value(view).unwrap()).unwrap();
+    }
+    let all = d.give(json!({"do": "run", "code": "print(Object.keys(system().views).join(' '))"}));
+    let named = d.call.request["views"].as_array().unwrap();
+    assert_eq!((named.len(), &named[0], &named[99]), (100, &json!("v000"), &json!("v099")));
+    assert_eq!(d.call.request["views_in_total"], 104);
+    assert!(all.contains("v099 v100 v101 v102 v103"), "{all}");
+}
+
+#[test]
+fn what_apps_can_do_is_told_in_the_same_order_after_one_was_looked_at_again() {
+    let mut d = Desk::new(&[("prices", "1")]);
+    let app = |about: &str| format!("const actions = {{a: {{about: {about}, run() {{ return 1 }}}}}}; function view() {{ return ['x'] }}");
+    d.step(json!([{"do": "view.save", "name": "A", "code": app("'costs ' + read('prices')")},
+        {"do": "view.save", "name": "B", "code": app("'does b'")}, {"do": "view.save", "name": "C", "code": app("'does c'")}]));
+    let told = |d: &Desk| d.call.request["actions"].to_string();
+    assert_eq!(told(&d), r#"{"A":{"a":"costs 1"},"B":{"a":"does b"},"C":{"a":"does c"}}"#);
+    d.step(json!([{"do": "file.write", "path": "prices", "content": "2"}]));
+    assert_eq!(told(&d), r#"{"A":{"a":"costs 2"},"B":{"a":"does b"},"C":{"a":"does c"}}"#);
+}
+
+#[test]
+fn a_request_from_before_an_update_may_quote_the_20_files_that_were_shown_then() {
+    let files: Vec<(String, String)> = (0..24).map(|n| (format!("f{n:02}"), "x".into())).collect();
+    let d = Desk::new(&files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect::<Vec<_>>());
+    let request = d.rt.state().turns.values().next().unwrap();
+    assert_eq!(files.iter().filter(|(p, _)| request.seen.contains(p)).count(), 20);
+}
+
+#[test]
+fn a_request_shows_only_the_start_of_what_is_long() {
+    let mut d = Desk::new(&[("long", &"f".repeat(5000))]);
+    let page = |name: &str, bytes: usize| json!({"do": "view.save", "name": name, "tree": {"type": "text", "text": "p".repeat(bytes)}});
+    d.step(json!([{"do": "timer.set", "secs": 1000, "label": "t".repeat(2000)}, page("Short", 5000), page("Long", 7000), {"do": "view.open", "name": "Short"}]));
+    let letters = |d: &Desk, part: &str, letter: char| d.call.request[part].to_string().matches(letter).count();
+    assert!((200..210).contains(&letters(&d, "files", 'f')), "{}", d.call.request["files"]);
+    assert!((100..110).contains(&letters(&d, "timers", 't')), "{}", d.call.request["timers"]);
+    assert!(letters(&d, "open_view_tree", 'p') >= 5000);
+    d.step(json!([{"do": "view.open", "name": "Long"}]));
+    assert!(d.call.request["open_view_tree"].as_str().unwrap().contains("view.read shows them"));
+    let code = format!("let state = {{long: 'v'.repeat(9000)}}; function view() {{ return ['x'] }} //{} its end", "c".repeat(4000));
+    d.step(json!([{"do": "view.save", "name": "App", "code": code}, {"do": "view.open", "name": "App"}]));
+    let app = d.call.request["open_app"].to_string();
+    assert!(!app.contains("its end") && !app.contains("vvvv") && app.contains("view.read shows them"), "{app}");
+    let read = d.give(json!({"do": "view.read", "name": "App"}));
+    assert!(read.contains("its end") && read.contains("vvvv"), "{read}");
 }

@@ -82,7 +82,7 @@ for the tests, Rust through `rustup`, `bun`, `node`, and `cargo install --locked
 Without a model, a free script answers a few requests, such as `plan my day` or
 `make a game`. For a real one, put an [OpenRouter](https://openrouter.ai) key in
 `~/.config/frde-os/openrouter-key`. Calls cost money, and send OpenRouter what
-the agent sees: chat, what you last did in apps, the start of each file, what it
+the agent sees: chat, what you last did in apps, the start of the latest files, what it
 reads, and the open app.
 
 ## Status

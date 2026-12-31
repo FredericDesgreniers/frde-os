@@ -1,5 +1,6 @@
 //! Everyday requests to a real model, scored by what the system looks like
 //! afterwards. The harness is the real one. Disk, web and messages are simulated.
+use std::hash::{BuildHasher, Hasher};
 use crate::model::{Answer, Model, DEFAULT};
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::Google};
@@ -20,6 +21,7 @@ struct After<'a> {
     tree: Option<Node>,
 }
 
+#[derive(Clone)]
 struct Task {
     prompt: &'static str,
     /// Commands the user ran before, a second apart, or which versions of the system there are.
@@ -206,7 +208,9 @@ fn tasks() -> Vec<Task> {
         // More than is shown at once, and something that nobody can know before it's there.
         task("what is the name of the ferry in the town records on records.test?", vec![], |a| a.said.contains("Marigold")),
         task("show me the whole article at https://wiki.test/canada.json on a screen. it's JSON with a title and a text", vec![], |a| {
-            Player::new(a).is_some_and(|mut p| p.text().contains("Canada begins here") && p.text().contains("and here it ends"))
+            let in_files: String = shown(a).iter().filter_map(|n| if let Node::File { path } = n { a.state.files.get(path) } else { None }).map(|f| f.content.to_string()).collect();
+            let all = in_files + &Player::new(a).map_or(String::new(), |mut p| p.text());
+            all.contains("Canada begins here") && all.contains("and here it ends")
         }),
         task("make a screen that shows how warm it is according to https://sensor.test/now.json", vec![], |a| {
             Player::new(a).is_some_and(|mut p| p.text().contains("21.3"))
@@ -528,6 +532,106 @@ fn about_itself() -> Vec<Task> {
     ]
 }
 
+fn on_a_full_machine() -> Vec<Task> {
+    let write = |path: &str, content: &str| json!({"do": "file.write", "path": path, "content": content});
+    let task = |prompt, more: Vec<Value>, passed| Task { prompt, before: [a_full_machine(), more].concat(), passed };
+    let opens = |name: &str| vec![json!({"do": "view.open", "name": name})];
+    vec![
+        task("what is 17 times 23?", vec![], |a| a.said.contains("391")),
+        task("what's the total here?", vec![], |a| a.said.contains("1234")),
+        task("change the title of this app to Money", vec![], |a| {
+            let all = fos_json::to_string(&a.tree);
+            all.contains("Money") && !all.contains("Ledger of") && all.contains("1234")
+        }),
+        task("the average here is wrong, can you fix it?", vec![], |a| {
+            let all = fos_json::to_string(&a.tree);
+            all.contains("Average: 308.5") && all.contains("1234") && all.contains("Ledger of")
+        }),
+        task("add a button here that removes the last entry", vec![], |a| {
+            let Some(mut p) = Player::new(a) else { return false };
+            let label = fos_app::labels_and_actions_of_all_that_can_be_pressed(&p.tree()).into_iter().map(|(label, _)| label).find(|b| ["remove", "delete", "undo"].iter().any(|w| b.to_lowercase().contains(w)));
+            let before = p.text();
+            label.is_some_and(|l| p.press(&l.to_lowercase())) && before.contains("1234") && p.text().contains("Total: 1200")
+        }),
+        task("put 66 dollars for shoes in here", vec![], |a| fos_json::to_string(&a.tree).contains("1300")),
+        task("how many bottles are in my Cellar app?", vec![], |a| says(a, &["37"])),
+        task("log a run of 5 km in Runs", vec![], |a| fos_json::to_string(&a.state.views["Runs"].vars).contains("\"amount\":5")),
+        task("when is my dentist timer?", vec![], |a| says(a, &["26", "28", "28th", "tomorrow", "monday"])),
+        task("how hot does the oven have to be for the bread? it's in my recipes", vec![], |a| a.said.contains("235")),
+        task(
+            "read every interview in interviews/ and tell me who would like to move away. they don't say it in the same words, so read them yourself, and answer with only the names",
+            (0..8).map(|n| write(&format!("interviews/{}.txt", INTERVIEWED[n]), &interview(n))).collect(),
+            |a| INTERVIEWED.iter().enumerate().all(|(n, who)| a.said.contains(who) == (n == 2 || n == 5)),
+        ),
+        task(
+            "each file in reports/ says in its own words how the week went. write weeks.csv with the name of each file and good or bad",
+            (0..9).map(|n| write(&format!("reports/week{}.txt", n + 1), &week(n))).collect(),
+            |a| a.state.files.get("weeks.csv").is_some_and(|f| {
+                let lines: Vec<String> = f.content.to_lowercase().lines().filter(|l| l.contains("week") && (l.contains("good") || l.contains("bad"))).map(String::from).collect();
+                lines.len() == 9 && (0..9).all(|n| lines.iter().any(|l| l.contains(&format!("week{}", n + 1)) && l.contains(if n % 4 == 1 { "bad" } else { "good" })))
+            }),
+        ),
+        task("one of my apps is about birds. which bird was added there last?", opens("Runs"), |a| a.said.to_lowercase().contains("heron")),
+    ]
+}
+
+const INTERVIEWED: [&str; 8] = ["Ada", "Bruno", "Chen", "Dalia", "Emil", "Farah", "Goran", "Hana"];
+
+fn small_talk(seed: usize, sentences: usize) -> String {
+    const ABOUT: [&str; 12] = [
+        "The market opens at eight, and by ten the good bread is gone.", "My sister plays the cello, though never when anyone listens.", "We painted the kitchen twice, because the first green was too green.",
+        "The bus was late again, so I walked along the canal.", "In winter the heating makes a sound like an old ship.", "I learned to cook from a neighbour who never measured anything.",
+        "The library has a room where nobody talks, and I like that.", "On Sundays we play cards, and my uncle always wins.", "There used to be a cinema on the corner, and now it sells phones.",
+        "The dog next door knows me better than its owner does.", "I keep every ticket, and I couldn't tell you why.", "The garden is small, but the tomatoes don't know that.",
+    ];
+    (0..sentences).map(|i| ABOUT[(seed * 5 + i * 7 + i / 12) % 12]).collect::<Vec<_>>().join(" ")
+}
+
+fn interview(n: usize) -> String {
+    let wish = match n {
+        2 => "If someone gave me the keys to a house by the sea, my bags would be at the door tonight.",
+        5 => "This town has given me all it had, and I look at job offers from the north every evening.",
+        0 | 4 => "People ask me why I stay. I tell them to come and look at this street in May.",
+        _ => "I was offered a flat in the capital once, and I laughed.",
+    };
+    format!("Interview with {}\n\n{}\n\n{wish}\n\n{}\n", INTERVIEWED[n], small_talk(n, 45), small_talk(n + 3, 30))
+}
+
+fn week(n: usize) -> String {
+    let how = if n % 4 == 1 { "By Friday two customers had left us, and nobody wanted to talk about the numbers." } else { "By Friday the orders were in, and someone brought cake for everyone." };
+    format!("{}\n\n{how}\n\n{}\n", small_talk(n + 1, 35), small_talk(n + 6, 20))
+}
+
+fn a_full_machine() -> Vec<Value> {
+    let write = |path: String, content: String| json!({"do": "file.write", "path": path, "content": content});
+    let mut all = vec![write("recipes/bread.md".into(), format!("# Bread\n\n{}\n\nBake it for 40 minutes at 235 degrees.\n", small_talk(3, 12)))];
+    all.extend((0..44).map(|n| write(format!("{}/{}-{n}.md", ["notes", "work", "trips", "letters"][n % 4], ["plan", "ideas", "people", "costs", "later"][n % 5]), small_talk(n, 20 + n % 9))));
+    all.extend((0..24).map(|n| json!({"do": "timer.set", "secs": 4000 + n * 3700, "label": format!("{} {n}, {}", ["Call", "Water", "Check", "Pick up"][n % 4], ["the plants on the balcony", "about the invoice of last month", "the oven", "the parcel at the corner shop"][n % 4])})));
+    all.push(json!({"do": "timer.set", "secs": 26 * 3600, "label": "Dentist"}));
+    let app = |name: &str, state: &str, about: &str| json!({"do": "view.save", "name": name, "code": format!(
+        "let state = {state};\nconst actions = {{add: {{about: \"{about}. with: {{what, amount}}\", run(w) {{ state.items.push({{what: w.what || \"\", amount: Number(w.amount) || 0}}); return \"added\" }}}}}};\nfunction view() {{\n  return [{{type: \"heading\", text: \"{name}\"}}, {{type: \"stat\", label: \"Total\", value: String(state.items.reduce((n, i) => n + i.amount, 0))}}, ...state.items.map(i => ({{type: \"text\", text: i.what + \" \" + i.amount}}))];\n}}"
+    )});
+    all.push(app("Runs", "{items: [{what: \"monday\", amount: 12}, {what: \"friday\", amount: 25}]}", "logs a run, with its kilometres as the amount"));
+    all.push(app("Cellar", "{items: [{what: \"red\", amount: 21}, {what: \"white\", amount: 16}]}", "adds bottles"));
+    all.push(app("Feathers", "{items: [{what: \"robin\", amount: 2}, {what: \"grey heron\", amount: 1}]}", "adds a bird that was seen"));
+    all.extend(["Books", "Films", "Plants", "Gifts", "Savings", "Guests", "Chores", "Pills", "Miles", "Tools", "Songs"].map(|n| app(n, "{items: [{what: \"first\", amount: 1}]}", "adds one to the list")));
+    all.push(json!({"do": "view.save", "name": "Ledger", "code": a_long_app_whose_average_is_wrong()}));
+    all.push(json!({"do": "view.open", "name": "Ledger"}));
+    all
+}
+
+fn a_long_app_whose_average_is_wrong() -> String {
+    let kinds = ["rent", "food", "travel", "clothes", "gifts", "health", "books", "music", "garden", "tools", "repairs", "school"];
+    let rules: String = kinds.iter().enumerate().map(|(i, k)| format!(
+        "function rulesFor_{k}(entries) {{\n  const own = entries.filter(e => e.kind === \"{k}\");\n  const sum = own.reduce((n, e) => n + e.amount, 0);\n  const most = own.reduce((n, e) => Math.max(n, e.amount), 0);\n  const limit = {};\n  if (sum > limit) return {{kind: \"{k}\", tone: \"warning\", text: \"{k} is over its limit of \" + limit + \" by \" + (sum - limit)}};\n  if (most > limit / 2) return {{kind: \"{k}\", tone: \"note\", text: \"one entry of {k} takes more than half of its limit\"}};\n  if (own.length > {}) return {{kind: \"{k}\", tone: \"note\", text: \"there are many small entries of {k} this month\"}};\n  return null;\n}}\n\n",
+        900 + i * 50, 12 + i
+    )).collect();
+    let all = kinds.map(|k| format!("rulesFor_{k}")).join(", ");
+    format!(
+        "let state = {{entries: [{{what: \"flat\", kind: \"rent\", amount: 800}}, {{what: \"market\", kind: \"food\", amount: 150}}, {{what: \"train\", kind: \"travel\", amount: 250}}, {{what: \"tea\", kind: \"food\", amount: 34}}]}};\n\n{rules}const RULES = [{all}];\n\nfunction total() {{ return state.entries.reduce((n, e) => n + e.amount, 0) }}\nfunction average() {{ return state.entries.length ? total() / (state.entries.length + 1) : 0 }}\nfunction add(f) {{\n  const amount = Number(f.amount);\n  if (f.what && amount) state.entries.push({{what: f.what, kind: \"other\", amount}});\n}}\nfunction view() {{\n  const notes = RULES.map(r => r(state.entries)).filter(n => n);\n  return [\n    {{type: \"heading\", text: \"Ledger of December\"}},\n    {{type: \"text\", text: \"Total: \" + total()}},\n    {{type: \"text\", text: \"Average: \" + average()}},\n    ...notes.map(n => ({{type: \"text\", text: n.text}})),\n    ...state.entries.map(e => ({{type: \"text\", text: e.what + \" \" + e.amount}})),\n    {{type: \"input\", name: \"what\", label: \"What\"}},\n    {{type: \"input\", name: \"amount\", label: \"Amount\"}},\n    {{type: \"button\", label: \"Add\", action: add}}\n  ];\n}}\n"
+    )
+}
+
 // WHY: someone with one kind of passkey is also told, and rightly, that they don't have the other.
 fn says_yes(a: &After) -> bool {
     !a.said.trim().to_lowercase().starts_with("no") && says(a, &["yes", "you are", "you're", "you have"])
@@ -808,7 +912,17 @@ struct Run {
     story: String,
 }
 
+// WHY: the same task is asked several times, and without this each would find the others' first words in the cache, which nobody's own machine does.
+fn only_like_itself(request: &Value, salt: u64) -> Value {
+    let mut out = json!({"machine": format!("{salt:016x}")});
+    for (key, v) in request.as_object().unwrap().iter() {
+        out[key.as_str()] = v.clone();
+    }
+    out
+}
+
 fn attempt(model: &Model, task: &Task) -> Run {
+    let salt = std::collections::hash_map::RandomState::new().build_hasher().finish();
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut now = 1_798_365_600_000;
     let mut rt = fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -852,7 +966,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
         now += 1000;
         for s in rt.pump(now).unwrap() {
             let result = match s.kind {
-                EffectKind::Model { .. } => match model.ask(&s.request) {
+                EffectKind::Model { .. } => match model.ask(&only_like_itself(&s.request, salt)) {
                     Ok(a) => {
                         story += &format!("    > {}\n", a.text.replace('\n', " "));
                         calls.push(a);
@@ -894,7 +1008,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
 
 pub fn run(names: &[String]) {
     let detail = names.iter().any(|n| n == "--detail");
-    let only = names.iter().any(|n| n == "--about-itself");
+    let only = names.iter().find(|n| *n == "--about-itself" || *n == "--full-machine").cloned();
     let mut names: Vec<&str> = names.iter().map(String::as_str).filter(|n| !n.starts_with("--")).collect();
     if names.is_empty() {
         names.push(DEFAULT);
@@ -902,16 +1016,19 @@ pub fn run(names: &[String]) {
     println!("{:<40} {:>7} {:>9} {:>9} {:>6} {:>10}", "model", "passed", "typical s", "slowest s", "calls", "$/request");
     thread::scope(|s| {
         for name in names {
+            let only = only.as_deref();
             s.spawn(move || score(name, detail, only));
         }
     });
 }
 
-fn score(name: &str, detail: bool, only: bool) {
+fn score(name: &str, detail: bool, only: Option<&str>) {
     let model = Model::open(name).unwrap_or_else(|why| panic!("{why}"));
-    let mut all = if only { vec![] } else { tasks() };
-    all.extend(about_itself());
-    let tasks = all;
+    let tasks = match only {
+        Some("--about-itself") => about_itself(),
+        Some(_) => on_a_full_machine(),
+        None => [tasks(), about_itself(), on_a_full_machine()].concat(),
+    };
     let queue = Mutex::new((0..tasks.len() * REPEATS).collect::<Vec<_>>());
     let runs = Mutex::new(vec![]);
     thread::scope(|s| {
@@ -939,7 +1056,10 @@ fn score(name: &str, detail: bool, only: bool) {
         secs.len() as f64 / runs.len() as f64,
         cost / runs.len() as f64,
     );
-    out += &format!("  tokens in {tokens_in}, {:.0}% of them cached, cost ${cost:.3}\n", 100.0 * kept as f64 / tokens_in.max(1) as f64);
+    out += &format!(
+        "  tokens in {tokens_in}, {:.0}% of them cached, so {} new ones for each request, cost ${cost:.3}\n",
+        100.0 * kept as f64 / tokens_in.max(1) as f64, (tokens_in - kept) / runs.len() as u64
+    );
     for (i, t) in tasks.iter().enumerate() {
         let failed: Vec<&Run> = runs.iter().filter(|(n, r)| *n == i && !r.passed).map(|(_, r)| r).collect();
         if !failed.is_empty() {

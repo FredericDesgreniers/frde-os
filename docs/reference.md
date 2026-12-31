@@ -52,7 +52,7 @@ and a real model drives it. Ask in your own words: `make a morning dashboard`, `
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
-yourself (what you pressed and typed in apps, and what it changed), the start of the 20 files that changed last, the names of others, what it reads
+yourself (what you pressed and typed in apps, and what it changed), the start of the files that changed last, the names of some others, what it reads
 of files and pages, the open app or view with its variables, timers,
 and messages and web requests that aren't settled. We only use services there with
 zero data retention. Some of those still keep what looks like abuse. With your Google account
@@ -199,7 +199,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 97 requests, three times each (--about-itself only asks how the system is and was), and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 110 requests, three times each (--about-itself only asks how the system is and was, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -752,7 +752,7 @@ const actions = {
 ```
 
 - **`actions`** are what an agent (`app.run`) or another app can ask of it. The
-  agent sees the names and `about` of all of them with every request. What `run`
+  agent sees the names and `about` of them with every request, unless very many apps have some. What `run`
   returns is the answer. An app that asks another gets none back, and reads what
   the other keeps in a file instead. A mistake in it is an error for who asked, and the app goes on.
 - **A web request with a `tag`** is answered to the app that made it, as an event.
@@ -832,6 +832,9 @@ any moment in it can be looked at and brought back. People have Undo for that, a
   or 4 MB of them at most, with texts cut to 2000 bytes, and hears where to go on. Apps can't ask, because what they do has to come out the same when it's done again.
 - What a request shows the agent and what `system()` gives have the same names. `passkeys` has both uses of one: `opens_the_disk`, and `approve_requests` with
   those that approve. The instructions name every part and every kind of event, and a test compares them with what there is.
+- What a request shows stays small however much there is: 30 files and timers, the start of 8 files, 100 names of views, what 40 apps can do, and the code of the
+  app on screen if that has at most 3000 bytes. It hears how many files, timers and views there are, and looks up the rest. What changes least comes first, and what changes at every step last,
+  because a service only keeps the start of a request ready that is the same as before.
 - What only the page or the kernel can know, such as whether the disk is locked, they tell the machine, and it's an event like any other.
 - Going back is a new event, so that can be taken back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
@@ -983,10 +986,10 @@ Files and results:
   first. One that is renamed or changed stays. If what it answers was made from a file, and that is
   erased, it goes too.
 - The agent sees what it did in this request: each command in short, and its result. The newest results are
-  whole, up to 64 KB together. Older ones are shortened, and `result.read` has them. When they are more
+  whole, 32 to 64 KB together if there are more. Older ones are shortened, and `result.read` has them. When they are more
   than 128 KB together, the oldest are shortened for good, and then left out. Both are said.
 - `plan` keeps a text of its own in sight.
-- Of an open app the model sees the first 32 KiB of its code, and of an interrupted request 1000 bytes of what it sent.
+- Of an open app with long code the model only hears how long it is, and of an interrupted request it sees 1000 bytes of what that sent.
 - A page shows the first 256 thousand characters of a file, and says how much there is. Files, and lists of files and
   timers, together get 512 KB on a page. What comes after that isn't shown there, and that is said in its place.
 
@@ -1009,7 +1012,7 @@ Work:
   What a request starts by asking the agent again is paid from the same budget.
 - However many requests there are, the agent works on 8 at once, and 64 messages and web requests are on their way at once. The rest wait,
   and a person is told so. Apps can watch for news of any number of things. Of more than 32, they take turns of 10 seconds, so some news comes later.
-- There can be as many timers as there is storage. The agent is shown the 60 that go off first, and `timer.find` finds the others.
+- There can be as many timers as there is storage. The agent is shown those that go off first, and `timer.find` finds the others.
 - What someone asks or an agent says can be of any length. Of more than 8 KiB, the start stays in the conversation, and all of it goes to a file: what someone
   asked under `asked/`. What an agent or an app asked goes there too, and what an agent said to `said/`, until something else needs the room
   or a file that it may repeat is erased. Of a timer's label, apps hear the first 2000 bytes.

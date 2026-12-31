@@ -736,6 +736,34 @@ fn instructions_match_the_system() {
     assert!(all.len() > 10 && all.iter().all(|n| nodes.contains(&n.as_str())), "{all:?} {nodes:?}");
 }
 
+#[test]
+fn the_reference_says_how_much_a_request_shows() {
+    let mut rt = runtime_on(16384);
+    let mut give = |c: fos_json::Value| assert!(matches!(rt.submit(1000, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+    let code = "const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }";
+    let longest_shown = format!("{code}//{}", "x".repeat(3000 - code.len() - 2));
+    (0..45).for_each(|n| give(json!({"do": "view.save", "name": format!("a{n:03}"), "code": code})));
+    (0..60).for_each(|n| give(json!({"do": "view.save", "name": format!("v{n:03}"), "tree": {"type": "text", "text": "hello"}})));
+    (0..40).for_each(|n| give(json!({"do": "file.write", "path": format!("f{n}"), "content": "x"})));
+    (0..40).for_each(|n| give(json!({"do": "timer.set", "secs": 1000 + n, "label": "tea"})));
+    give(json!({"do": "view.save", "name": "a000", "code": longest_shown}));
+    give(json!({"do": "view.save", "name": "a001", "code": format!("{longest_shown}x")}));
+    let mut shown_with = |app: &str| {
+        rt.submit(1000, Actor::User, Command::ViewOpen { name: app.into(), screen: None }).unwrap();
+        rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+        (0..20).find_map(|_| rt.pump(1000).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. }))).unwrap().request
+    };
+    let (shown, with_more_code) = (shown_with("a000"), shown_with("a001"));
+    let many = |of: &str| shown[of].as_array().unwrap().len();
+    let starts = shown["files"].as_array().unwrap().iter().filter(|f| f["start"].is_string()).count();
+    let code_shown = shown["open_app"]["code"].as_str().unwrap().len();
+    assert!(many("files") == many("timers") && with_more_code["open_app"]["code"].is_null());
+    let limits = format!("{} files and timers, the start of {starts} files, {} names of views, what {} apps can do, and the code of the app on screen if that has at most {code_shown} bytes.",
+        many("files"), many("views"), shown["actions"].as_object().unwrap().len());
+    let reference = include_str!("../../../docs/reference.md").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(reference.contains(&limits), "docs/reference.md doesn't say: {limits}");
+}
+
 struct Desk {
     rt: Runtime<SimDisk>,
     shell: Shell,
@@ -2621,8 +2649,8 @@ fn long_lists_of_files_end() {
     assert_eq!(listed, (0..LATEST_FILES_LISTED).map(name).collect::<Vec<_>>());
     let request = model_request(&s, &[], 1, None, fos_json::Value::Null);
     let told = request["files"].as_array().unwrap();
-    assert_eq!(told.len(), 60);
-    assert!((0..60).all(|n| told.iter().any(|f| f["path"] == name(n))));
+    assert_eq!(told.len(), 30);
+    assert!((0..30).all(|n| told.iter().any(|f| f["path"] == name(n))));
 }
 
 /// Each request lists what it changed, and a press puts that back. Its cards

@@ -89,6 +89,7 @@ pub struct Runtime<D> {
     inputs_of_apps_in_a_row: u32,
     scripting: bool,
     quoted: Quoted,
+    a_script_only_printed: bool,
     named_but_not_read: Quoted,
     steps_of_code: Cell<u64>,
     something_may_not_wait: bool,
@@ -154,6 +155,7 @@ struct AppsForTheModel {
 }
 
 const LONGEST_PATH_TO_A_VARIABLE: usize = 1000;
+const MOST_APPS_WITH_ACTIONS: usize = 40;
 const THERE_WAS_NO_TIME_TO_LOOK: &str = "not known yet, because apps are doing so much";
 const MEMORY_FOR_PROGRAMS_THAT_WERE_READ: usize = 48 << 20;
 const STEPS_FOR_A_COMMAND: u64 = 5000;
@@ -210,7 +212,7 @@ impl<D: BlockDevice> Runtime<D> {
         let most_bytes_to_keep = opened.log.capacity_bytes() as usize / 4;
         let clock_went_back_by = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, not_durable_yet: Vec::new(), scripting: false, quoted: Default::default(), named_but_not_read: Default::default(),
+            log: opened.log, state, not_durable_yet: Vec::new(), scripting: false, quoted: Default::default(), a_script_only_printed: false, named_but_not_read: Default::default(),
             steps_of_code: Cell::new(0), cause: None, clock_went_back_by, now, most_bytes_to_keep, learned: BTreeMap::new(), work_of_apps_that_goes_first: 0,
             times_that_apps_made_others_wait: 0, last_tick_of_those_on_a_screen: BTreeMap::new(), uses: 0, turn_that_asks: None, someone_else_asked_too: false,
             no_turn_waits_for_this: false, bytes_of_commands_that_wait: 0, from_screen: 0, news_for_who_follows: None, times_only_a_picture_changed: 0,
@@ -794,7 +796,7 @@ impl<D: BlockDevice> Runtime<D> {
         let asking = Asking::new(self);
         let ran = tools::script(&asking, code);
         let notes: String = asking.notes_for_the_author.take().iter().map(|n| format!("\n({n})")).collect();
-        let tools::RanScript { says: mut text, commands } = match ran {
+        let tools::RanScript { says: mut text, only_printed, commands } = match ran {
             Ok(ran) => ran,
             Err(e) => return self.reject_and_log_only_the_first_line(by, what, e + &notes),
         };
@@ -819,6 +821,7 @@ impl<D: BlockDevice> Runtime<D> {
             };
         }
         self.scripting = false;
+        self.a_script_only_printed = only_printed;
         if rejected > 0 {
             return Outcome::Rejected(format!("{text}\n{rejected} of them were rejected. The others are done."));
         }
@@ -927,10 +930,10 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn what_each_app_can_be_asked_to_do(&mut self, cant_wait: bool) -> Option<Value> {
-        let apps = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions"));
+        let apps = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")).take(MOST_APPS_WITH_ACTIONS);
         let mut unknown_ones_first: Vec<(UseNumber, String)> = apps.map(|(n, _)| (self.learned.get(n).map_or(0, |l| l.found_out_at), n.clone())).collect();
         unknown_ones_first.sort();
-        let mut out = fos_json::Map::new();
+        let mut out = BTreeMap::new();
         for (_, name) in unknown_ones_first {
             self.learn_unless_busy(&name);
             let known_even_if_old = self.learned.get(&name);
@@ -949,7 +952,8 @@ impl<D: BlockDevice> Runtime<D> {
                 out.insert(name, Value::Object(known.collect()));
             }
         }
-        Some(Value::Object(out))
+        let in_the_same_order_each_time = out.into_iter().collect();
+        Some(Value::Object(in_the_same_order_each_time))
     }
 
     fn ms_between_ticks(&mut self, name: &str) -> u64 {
@@ -1986,6 +1990,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
+                let mut waits_for_what_it_looked_up = false;
                 for c in &reply.commands {
                     self.inputs_of_apps_in_a_row = 0;
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
@@ -1993,6 +1998,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.named_but_not_read.clear();
                     // WHY: before it's done, because then a file that it names can be gone, and what that was made from too.
                     let did = tools::note_its_files_and_shorten(c, &self.host());
+                    self.a_script_only_printed = false;
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -2001,12 +2007,13 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
+                    waits_for_what_it_looked_up = tools::only_looked(c, self.a_script_only_printed);
                     self.tell_turn_what_came_of_it(&by, turn, did, text, tools::no_code_can_have_said_what_comes_of(c));
                     if !self.state.turns.contains_key(&turn) {
                         return;
                     }
                 }
-                done &= reply.done || reply.commands.is_empty();
+                done &= reply.done && !waits_for_what_it_looked_up || reply.commands.is_empty();
             }
         }
         if done && self.state.turns.contains_key(&turn) && !self.state.apps_still_wait_for_something_to_show(turn) {

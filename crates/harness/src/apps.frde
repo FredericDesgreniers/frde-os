@@ -10,6 +10,7 @@ use fos_ui::Node;
 use fos_json::{json, Value};
 
 pub const ALL_OF_IT: usize = usize::MAX;
+const CODE_SO_SHORT_THAT_IT_IS_SHOWN: usize = 3000;
 
 pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: usize) -> Value {
     let Some(v) = state.views.get(name) else { return Value::Null };
@@ -27,12 +28,14 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: 
             }
         }
     }
-    let mut out = json!({"code": v.code, "variables": vars});
-    let most_for_code = most_for_variables.saturating_mul(2);
-    if v.code.len() > most_for_code {
-        out["code"] = cut(&v.code, most_for_code).into();
-        out["code_cut"] = format!("this is only the start of {} bytes, view.read shows the rest, and with save it puts all of it in a file", v.code.len()).into();
+    let mut out = json!({});
+    // WHY: most requests don't change the app on screen, and its code would be the largest part of every step of them.
+    if most_for_variables == ALL_OF_IT || v.code.len() <= CODE_SO_SHORT_THAT_IT_IS_SHOWN {
+        out["code"] = json!(v.code);
+    } else {
+        out["code_not_shown"] = format!("{} bytes. To change it, use view.read with save, which puts all of it in a file", v.code.len()).into();
     }
+    out["variables"] = vars;
     if let Some(path) = v.source.as_ref().filter(|p| state.files.contains_key(*p)) {
         out["source"] = path.as_str().into();
     }
