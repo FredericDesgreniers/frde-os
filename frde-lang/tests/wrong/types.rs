@@ -548,6 +548,16 @@ trait G { type O; fn g(&self) -> Self::O; } impl<R, F: Fn() -> R> G for F { type
 trait P { fn p(&self) -> impl Sized { let mut i = std::iter::once(1u8).map(|_| X.p()).peekable(); i.peek(); i } } struct X; impl P for X {} fn main() { let _x = X.p(); }
 //# impl_hides_only_what_grows
 trait P { fn p(&self) -> impl Sized; } impl<T: Copy> P for (T,) { fn p(&self) -> impl Sized { ((self.0, 1u8),).p() } } fn main() { let _x = (1u8,).p(); }
+//# default_hides_what_gets_wider
+trait P: Copy { fn p(self) -> impl Sized { (self, self).p() } } impl P for u8 {} impl<T: Copy, U: Copy> P for (T, U) {} fn main() { let _x = 1u8.p(); }
+//# impl_hides_what_gets_wider_and_deeper
+trait P { fn p(&self) -> impl Sized; } #[derive(Clone, Copy)] struct T<A, B>(A, B); impl<A: Copy, B: Copy> P for T<A, B> { fn p(&self) -> impl Sized { [T(*self, (*self, *self)).p()] } } fn main() { let _x = T(1u8, 2u8).p(); }
+//# closure_holds_what_gets_wider
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X<T>(T); impl<T: Copy> P for X<T> { fn p(&self) -> impl Fn() -> u32 { let f = X((self.0, self.0)).p(); move || f() + 1 } } fn main() { println!("{}", X(1u8).p()()); }
+//# own_field_in_a_tuple_is_what_hides_it
+trait G { type O; fn g(&self) -> Self::O; } impl<R, F: Fn() -> R> G for F { type O = R; fn g(&self) -> R { self() } } struct S<T: G>(T, Option<T::O>); trait P { fn p(&self) -> impl Sized; } struct X; impl P for X { fn p(&self) -> impl Sized { (S(|| X.p(), None), 1u8) } } fn main() { let _x = X.p(); }
+//# own_field_in_an_array_is_what_hides_it
+trait G { type O; fn g(&self) -> Self::O; } impl<R, F: Fn() -> R> G for F { type O = R; fn g(&self) -> R { self() } } struct S<T: G>(T, Option<T::O>); trait P { fn p(&self) -> impl Sized; } struct X; impl P for X { fn p(&self) -> impl Sized { [S(|| X.p(), None)] } } fn main() { let _x = X.p(); }
 //# hidden_by_an_impl_isnt_known
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { A(1) } } fn f<T: P>(t: T) -> A { t.p() } fn main() { f(X); }
 //# hidden_by_two_impls

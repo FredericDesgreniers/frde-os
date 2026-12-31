@@ -60,7 +60,6 @@ pub fn type_behind_impl_trait_in_own_body(f: u32, n: u32) -> Option<Ty> {
 type FnOfTrait = (u32, Tys);
 thread_local!(static BEING_FOUND: std::cell::RefCell<Vec<FnOfTrait>> = const { std::cell::RefCell::new(vec![]) });
 pub const RETURNS_A_TYPE_WITH_ITSELF_IN_IT: &str = "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`";
-const MOST_TYPES_WITHIN_EACH_OTHER: u32 = 500;
 pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
     let Owner::Trait(_) = func(f).owner else { return Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args)) };
     if args.iter().any(|t| t.has(INFER | PARAM)) {
@@ -82,21 +81,10 @@ pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
 }
 fn refuse_one_that_leads_to_itself(of: FnOfTrait) {
     let first_in_the_source = BEING_FOUND.with_borrow(|l| l[l.iter().position(|x| *x == of)?..].iter().map(|x| x.0).min());
-    let gets_bigger_each_time = || {
-        let mut seen = Map::default();
-        of.1.iter().any(|t| how_many_within_each_other(*t, &mut seen) > MOST_TYPES_WITHIN_EACH_OTHER)
-    };
-    if let Some(f) = first_in_the_source.or_else(|| gets_bigger_each_time().then_some(of.0)) {
+    let gets_bigger_each_time = of.1.iter().any(|t| t.is_huge());
+    if let Some(f) = first_in_the_source.or_else(|| gets_bigger_each_time.then_some(of.0)) {
         stop_with_error(func(f).name.span, RETURNS_A_TYPE_WITH_ITSELF_IN_IT.into());
     }
-}
-fn how_many_within_each_other(t: Ty, seen: &mut Map<Ty, u32>) -> u32 {
-    if let Some(n) = seen.get(&t) {
-        return *n;
-    }
-    let n = 1 + t.parts().iter().map(|t| how_many_within_each_other(*t, seen)).max().unwrap_or(0);
-    seen.insert(t, n);
-    n
 }
 fn all_that_it_holds_is_found(t: Ty, itself_and_not_its_address: bool, seen: &mut Set<(Ty, bool)>) -> bool {
     if !seen.insert((t, itself_and_not_its_address)) {
@@ -110,7 +98,7 @@ fn all_that_it_holds_is_found(t: Ty, itself_and_not_its_address: bool, seen: &mu
         Kind::Adt(a, args) if itself_and_not_its_address => field_types(a).iter().flatten().map(|t| put(*t, args)).collect(),
         _ => vec![],
     };
-    let parts_are_in_it = itself_and_not_its_address && matches!(*t, Kind::Tuple(_) | Kind::Array(..) | Kind::Slice(_));
+    let parts_are_in_it = itself_and_not_its_address && matches!(*t, Kind::Tuple(_) | Kind::Array(..));
     held.into_iter().all(|t| all_that_it_holds_is_found(t, itself_and_not_its_address, seen)) && t.parts().into_iter().all(|t| all_that_it_holds_is_found(t, parts_are_in_it, seen))
 }
 fn types_behind_impl_traits_of_the_function_that_is_called(f: u32, args: Tys) -> Option<Vec<Ty>> {
