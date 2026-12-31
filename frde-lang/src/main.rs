@@ -103,7 +103,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let (mut f, mut k) = (0, 0);
     let mut turns = [const { vec![] }; unused::TURNS];
     let mut could_declare = vec![];
-    let answers_changed_before = util::how_often_answers_changed();
+    let mut answers_changed_before = util::how_often_answers_changed();
     let (mut declaring, mut bodies) = (vec![], vec![]);
     // WHY: checking can declare more, in blocks that macros make, and an impl in there matters to others. So whatever could declare one is
     // checked one after another, and what that makes comes right after it. In more threads, it would be luck who finds an impl.
@@ -125,7 +125,8 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         if util::how_often_answers_changed() > answers_changed_before && !could_declare.is_empty() && !util::failed() {
             // WHY: the first of them chose before the last one declared something that may fit better.
             util::answers_can_be_others_from_now_on();
-            declaring = check(&std::mem::take(&mut could_declare));
+            answers_changed_before = util::how_often_answers_changed();
+            declaring = check(&could_declare);
         }
         if only_look.is_empty() {
             break;

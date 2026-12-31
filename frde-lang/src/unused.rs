@@ -149,8 +149,8 @@ pub fn a_macro_in_it_could_declare_something(w: Whole) -> bool {
 }
 // WHY: whoever looks for something has to be checked after who declares it. Names alone would often put both into the same turn, as a method can
 // have the name of a macro, so who surely calls one comes before that.
-// WHY: those that could make others without an end come one after another too, so that it's always the same one that gets too deep, and soon.
 pub const TURNS: usize = 4;
+// WHY: those that could make others without an end come one after another too, so that it's always the same one that gets too deep, and soon.
 pub const COULD_GO_ON_WITHOUT_AN_END: usize = 2;
 pub fn in_which_turn_it_is_checked(w: Whole) -> usize {
     static ALL: OnceLock<[LeadsTo; COULD_GO_ON_WITHOUT_AN_END]> = OnceLock::new();
