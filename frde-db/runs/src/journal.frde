@@ -108,7 +108,7 @@ fn decode_entries(raw: &[u8], p: &Part) -> Option<Vec<Entry>> {
     let (mut out, mut tx, mut time) = (vec![], p.first_tx, p.first_time);
     while !r.is_empty() {
         tx = tx.checked_add(r.number()?)?;
-        time = time.checked_add(r.signed()?)?;
+        time = time.wrapping_add(r.signed()?);
         out.push(Entry { tx, time, note: r.bytes()?.to_vec() });
     }
     Some(out)
@@ -177,7 +177,7 @@ impl SegmentWriter {
         }
         self.first_tx.get_or_insert(tx);
         self.raw.number(tx - self.last.0);
-        self.raw.signed(time - self.last.1);
+        self.raw.signed(time.wrapping_sub(self.last.1));
         self.raw.bytes(note);
         self.last = (tx, time);
         mark(note, &mut self.marks);

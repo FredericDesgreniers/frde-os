@@ -1,0 +1,192 @@
+use crate::value::Value;
+use alloc::{borrow::Cow, vec::Vec};
+
+pub(crate) const END: u8 = 0;
+const ESCAPE: u8 = 1;
+const BEFORE_AN_ENTITY: usize = 5;
+const AFTER_AN_ENTITY: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Space {
+    // WHY: what the database and those who guard it need to know is facts too, but apart from the others, so that no right to data ever reaches it.
+    System = 0,
+    Data = 1,
+}
+pub(crate) const INDEX: u8 = 2;
+pub(crate) const DONE: u8 = 3;
+pub(crate) const NEXT: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Which<'a> {
+    Exactly(&'a [u8]),
+    Under(&'a [u8]),
+}
+
+impl Which<'_> {
+    #[inline]
+    pub fn has(&self, entity: &[u8]) -> bool {
+        match self {
+            Which::Exactly(e) => *e == entity,
+            Which::Under(p) => entity.starts_with(p),
+        }
+    }
+    pub fn name(&self) -> &[u8] {
+        match self {
+            Which::Exactly(e) => e,
+            Which::Under(p) => p,
+        }
+    }
+    pub fn overlaps(&self, o: &Which) -> bool {
+        match (self, o) {
+            (Which::Under(a), Which::Under(b)) => a.starts_with(b) || b.starts_with(a),
+            (Which::Exactly(a), b) => b.has(a),
+            (a, Which::Exactly(b)) => a.has(b),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place<'a> {
+    pub space: Space,
+    pub tenant: u32,
+    pub entity: Which<'a>,
+    pub attribute: Option<u32>,
+}
+
+impl<'a> Place<'a> {
+    pub fn everything(tenant: u32) -> Place<'a> {
+        Place::under(tenant, b"")
+    }
+    pub fn under(tenant: u32, entities: &'a [u8]) -> Place<'a> {
+        Place { space: Space::Data, tenant, entity: Which::Under(entities), attribute: None }
+    }
+    pub fn entity(tenant: u32, entity: &'a [u8]) -> Place<'a> {
+        Place { space: Space::Data, tenant, entity: Which::Exactly(entity), attribute: None }
+    }
+    pub fn only(self, attribute: u32) -> Place<'a> {
+        Place { attribute: Some(attribute), ..self }
+    }
+    pub fn of_the_system(self) -> Place<'a> {
+        Place { space: Space::System, ..self }
+    }
+    #[inline]
+    pub fn has(&self, space: Space, tenant: u32, entity: &[u8], attribute: u32) -> bool {
+        (self.space, self.tenant) == (space, tenant) && self.attribute.is_none_or(|a| a == attribute) && self.entity.has(entity)
+    }
+
+    pub(crate) fn prefix(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        start(self.space as u8, self.tenant, &mut out);
+        match self.entity {
+            Which::Under(p) => escaped(p, &mut out),
+            Which::Exactly(e) => {
+                with_an_end(e, &mut out);
+                self.attribute.iter().for_each(|a| out.extend_from_slice(&a.to_be_bytes()));
+            }
+        }
+        out
+    }
+}
+
+pub(crate) fn start(space: u8, tenant: u32, out: &mut Vec<u8>) {
+    out.clear();
+    out.push(space);
+    out.extend_from_slice(&tenant.to_be_bytes());
+}
+
+#[inline]
+pub(crate) fn escaped(b: &[u8], out: &mut Vec<u8>) {
+    if b.iter().all(|x| *x > ESCAPE) {
+        out.extend_from_slice(b);
+        return;
+    }
+    for x in b {
+        if *x > ESCAPE { out.push(*x) } else { out.extend_from_slice(&[ESCAPE, *x + 1]) }
+    }
+}
+#[inline]
+pub(crate) fn with_an_end(b: &[u8], out: &mut Vec<u8>) {
+    escaped(b, out);
+    out.push(END);
+}
+#[inline]
+pub(crate) fn as_it_was(b: &[u8]) -> Cow<'_, [u8]> {
+    if !b.contains(&ESCAPE) {
+        return Cow::Borrowed(b);
+    }
+    let mut out = Vec::with_capacity(b.len());
+    let mut rest = b.iter();
+    while let Some(x) = rest.next() {
+        out.push(if *x == ESCAPE { rest.next().map_or(0, |x| x.wrapping_sub(1)) } else { *x });
+    }
+    Cow::Owned(out)
+}
+
+#[inline]
+pub(crate) fn of_a_fact(space: Space, tenant: u32, entity: &[u8], attribute: u32, out: &mut Vec<u8>) {
+    start(space as u8, tenant, out);
+    with_an_end(entity, out);
+    out.extend_from_slice(&attribute.to_be_bytes());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Parts<'a> {
+    pub space: u8,
+    pub tenant: u32,
+    pub entity: Cow<'a, [u8]>,
+    pub attribute: u32,
+}
+
+#[inline]
+pub(crate) fn parts(key: &[u8]) -> Option<Parts<'_>> {
+    let (space, tenant) = (*key.first()?, u32::from_be_bytes(*key.get(1..BEFORE_AN_ENTITY)?.first_chunk()?));
+    let (rest, attribute) = key[BEFORE_AN_ENTITY..].split_last_chunk::<AFTER_AN_ENTITY>()?;
+    let (end, entity) = rest.split_last()?;
+    (*end == END).then(|| Parts { space, tenant, entity: as_it_was(entity), attribute: u32::from_be_bytes(*attribute) })
+}
+
+pub(crate) fn before_values(tenant: u32, attribute: u32, out: &mut Vec<u8>) {
+    start(INDEX, tenant, out);
+    out.extend_from_slice(&attribute.to_be_bytes());
+}
+pub(crate) fn of_an_index(tenant: u32, attribute: u32, value: &Value, entity: &[u8], out: &mut Vec<u8>) {
+    before_values(tenant, attribute, out);
+    value.encode_in_order(out);
+    with_an_end(entity, out);
+}
+pub(crate) struct InAnIndex<'a> {
+    pub tenant: u32,
+    pub attribute: u32,
+    pub value_in_order: &'a [u8],
+    pub entity: Cow<'a, [u8]>,
+}
+pub(crate) fn in_an_index(key: &[u8]) -> Option<InAnIndex<'_>> {
+    let four = |i: usize| Some(u32::from_be_bytes(*key.get(i..i + 4)?.first_chunk()?));
+    let rest = key.get(BEFORE_AN_ENTITY + 4..)?;
+    let (value_in_order, entity) = rest.split_at_checked(Value::length_in_order(rest)?)?;
+    let (end, entity) = entity.split_last()?;
+    (*end == END).then_some(InAnIndex { tenant: four(1)?, attribute: four(BEFORE_AN_ENTITY)?, value_in_order, entity: as_it_was(entity) })
+}
+
+pub(crate) fn before_times(tenant: u32, time: i64, out: &mut Vec<u8>) {
+    start(NEXT, tenant, out);
+    out.extend_from_slice(&(time as u64 ^ 1 << 63).to_be_bytes());
+}
+pub(crate) fn of_what_is_next(tenant: u32, time: i64, entity: &[u8], attribute: u32, out: &mut Vec<u8>) {
+    before_times(tenant, time, out);
+    with_an_end(entity, out);
+    out.extend_from_slice(&attribute.to_be_bytes());
+}
+pub(crate) fn time_and_parts(key: &[u8]) -> Option<(i64, Parts<'_>)> {
+    let (time, rest) = key.get(BEFORE_AN_ENTITY..)?.split_first_chunk::<8>()?;
+    let (rest, attribute) = rest.split_last_chunk::<AFTER_AN_ENTITY>()?;
+    let (_, entity) = rest.split_last()?;
+    let tenant = u32::from_be_bytes(*key[1..].first_chunk()?);
+    Some(((u64::from_be_bytes(*time) ^ 1 << 63) as i64, Parts { space: NEXT, tenant, entity: as_it_was(entity), attribute: u32::from_be_bytes(*attribute) }))
+}
+
+pub(crate) fn of_what_was_done(tenant: u32, by: &[u8], id: &[u8], out: &mut Vec<u8>) {
+    start(DONE, tenant, out);
+    with_an_end(by, out);
+    with_an_end(id, out);
+}

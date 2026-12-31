@@ -1,0 +1,290 @@
+use crate::{
+    db::{is_in_an_index, Db, DbError},
+    key::{self, Place, Space},
+    record::Transaction,
+    value::Value,
+};
+use alloc::{borrow::Cow, collections::BTreeSet, vec, vec::Vec};
+use core::ops::Bound;
+use db_disk::BlockDevice;
+use db_runs::{At, Entry, Fact, Look, Marks, Period};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row<'a> {
+    pub entity: Cow<'a, [u8]>,
+    pub attribute: u32,
+    pub number: u64,
+    pub from: i64,
+    pub to: i64,
+    pub value: Value<'a>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Changed<'a> {
+    pub entity: &'a [u8],
+    pub attribute: u32,
+    pub was: Option<Value<'a>>,
+    pub is: Option<Value<'a>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WhatHappens {
+    pub time: i64,
+    pub entity: Vec<u8>,
+    pub attribute: u32,
+}
+
+fn row<'a>(entity: Cow<'a, [u8]>, attribute: u32, f: &Fact<'a>) -> Option<Row<'a>> {
+    Some(Row { entity, attribute, number: f.tx, from: f.from, to: f.to, value: Value::decode(f.value)? })
+}
+
+impl<D: BlockDevice> Db<D> {
+    fn is_known(&self, known: u64) -> Result<(), DbError> {
+        if known > self.last_number() { Err(DbError::NotYet) } else { Ok(()) }
+    }
+    #[inline]
+    fn is_being_forgotten(&self, space: Space, tenant: u32, entity: &[u8], attribute: u32, number: u64) -> bool {
+        !self.pending.is_empty() && self.pending.iter().any(|p| number <= p.number && p.place.has(space, tenant, entity, attribute))
+    }
+
+    #[inline]
+    pub fn get<R>(&mut self, tenant: u32, entity: &[u8], attribute: u32, at: At, then: impl FnOnce(Row) -> R) -> Result<Option<R>, DbError> {
+        self.get_in(Space::Data, tenant, entity, attribute, at, then)
+    }
+
+    #[inline]
+    pub fn get_in<R>(&mut self, space: Space, tenant: u32, entity: &[u8], attribute: u32, at: At, then: impl FnOnce(Row) -> R) -> Result<Option<R>, DbError> {
+        self.is_known(at.known)?;
+        key::of_a_fact(space, tenant, entity, attribute, &mut self.key);
+        let found = self.store.get(&self.key, at, |r| match row(Cow::Borrowed(entity), attribute, &r.fact) {
+            None => Err(DbError::Damaged),
+            Some(r) if r.value == Value::Gone => Ok(None),
+            Some(r) => Ok(Some((r.number, then(r)))),
+        })?;
+        match found {
+            None | Some(Ok(None)) => Ok(None),
+            Some(Err(e)) => Err(e),
+            Some(Ok(Some((number, out)))) => Ok((!self.is_being_forgotten(space, tenant, entity, attribute, number)).then_some(out)),
+        }
+    }
+
+    pub fn newest_change_of(&mut self, tenant: u32, entity: &[u8], attribute: u32) -> Result<u64, DbError> {
+        key::of_a_fact(Space::Data, tenant, entity, attribute, &mut self.key);
+        Ok(self.store.newest_tx_of(&self.key)?.unwrap_or(0))
+    }
+
+    pub fn scan(&mut self, place: &Place, after: Option<(&[u8], u32)>, at: At, mut each: impl FnMut(&Row) -> bool) -> Result<(), DbError> {
+        self.is_known(at.known)?;
+        let prefix = place.prefix();
+        let mut start = prefix.clone();
+        if let Some((entity, attribute)) = after {
+            key::of_a_fact(place.space, place.tenant, entity, attribute, &mut start);
+            start.push(0);
+            start = start.max(prefix.clone());
+        }
+        let pending: Vec<_> = self.pending.iter().filter(|p| (p.place.space, p.place.tenant) == (place.space, place.tenant)).cloned().collect();
+        let mut damaged = false;
+        self.store.scan(&start, &prefix, at, |r| {
+            let Some(p) = key::parts(r.key) else {
+                damaged = true;
+                return false;
+            };
+            if place.attribute.is_some_and(|a| a != p.attribute) || pending.iter().any(|x| r.fact.tx <= x.number && x.place.has(place.space, place.tenant, &p.entity, p.attribute)) {
+                return true;
+            }
+            match row(p.entity, p.attribute, &r.fact) {
+                None => {
+                    damaged = true;
+                    false
+                }
+                Some(r) => r.value == Value::Gone || each(&r),
+            }
+        })?;
+        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    pub fn find(&mut self, tenant: u32, attribute: u32, values: (Bound<Value>, Bound<Value>), at: At, mut each: impl FnMut(&[u8]) -> bool) -> Result<(), DbError> {
+        if self.indexes.get(&attribute).is_none_or(|since| *since > at.known) {
+            return self.find_by_looking_at_everything(tenant, attribute, values, at, each);
+        }
+        self.is_known(at.known)?;
+        let (mut prefix, mut start) = (vec![], vec![]);
+        key::before_values(tenant, attribute, &mut prefix);
+        start.extend_from_slice(&prefix);
+        if let Bound::Included(v) | Bound::Excluded(v) = values.0 {
+            v.encode_in_order(&mut start);
+        }
+        let before_it = if matches!(values.0, Bound::Excluded(_)) { start.clone() } else { vec![] };
+        let mut last = prefix.clone();
+        let is_last_itself = matches!(values.1, Bound::Included(_));
+        if let Bound::Included(v) | Bound::Excluded(v) = values.1 {
+            v.encode_in_order(&mut last);
+        }
+        let has_a_last = last.len() > prefix.len();
+        let pending: Vec<_> = self.pending.clone();
+        let mut damaged = false;
+        self.store.scan(&start, &prefix, at, |r| {
+            if has_a_last && !(r.key < &last[..] || is_last_itself && r.key.starts_with(&last)) {
+                return false;
+            }
+            if !r.fact.value.is_empty() || !before_it.is_empty() && r.key.starts_with(&before_it) {
+                return true;
+            }
+            let Some(i) = key::in_an_index(r.key) else {
+                damaged = true;
+                return false;
+            };
+            pending.iter().any(|x| r.fact.tx <= x.number && x.place.has(Space::Data, tenant, &i.entity, attribute)) || each(&i.entity)
+        })?;
+        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    fn find_by_looking_at_everything(&mut self, tenant: u32, attribute: u32, values: (Bound<Value>, Bound<Value>), at: At, mut each: impl FnMut(&[u8]) -> bool) -> Result<(), DbError> {
+        let mut found: Vec<(Vec<u8>, Vec<u8>)> = vec![];
+        self.scan(&Place::everything(tenant).only(attribute), None, at, |r| {
+            let after_the_first = match values.0 { Bound::Included(v) => r.value >= v, Bound::Excluded(v) => r.value > v, Bound::Unbounded => true };
+            let before_the_last = match values.1 { Bound::Included(v) => r.value <= v, Bound::Excluded(v) => r.value < v, Bound::Unbounded => true };
+            if after_the_first && before_the_last && is_in_an_index(&r.value) {
+                let mut order = vec![];
+                r.value.encode_in_order(&mut order);
+                found.push((order, r.entity.to_vec()));
+            }
+            true
+        })?;
+        found.sort_unstable();
+        found.iter().all(|(_, e)| each(e));
+        Ok(())
+    }
+
+    pub fn history(&mut self, space: Space, tenant: u32, entity: &[u8], attribute: u32, mut each: impl FnMut(&Row)) -> Result<(), DbError> {
+        key::of_a_fact(space, tenant, entity, attribute, &mut self.key);
+        let pending: Vec<_> = self.pending.iter().filter(|p| p.place.has(space, tenant, entity, attribute)).map(|p| p.number).collect();
+        let mut damaged = false;
+        self.store.versions(&self.key, &mut |f| match row(Cow::Borrowed(entity), attribute, f) {
+            None => damaged = true,
+            Some(r) => {
+                if !pending.iter().any(|n| r.number <= *n) {
+                    each(&r);
+                }
+            }
+        })?;
+        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    pub fn over_a_time(&mut self, tenant: u32, entity: &[u8], attribute: u32, time: Period, known: u64, mut each: impl FnMut(&Row)) -> Result<(), DbError> {
+        self.is_known(known)?;
+        key::of_a_fact(Space::Data, tenant, entity, attribute, &mut self.key);
+        let pending: Vec<_> = self.pending.iter().filter(|p| p.place.has(Space::Data, tenant, entity, attribute)).map(|p| p.number).collect();
+        let mut seen = vec![];
+        self.store.over_a_time(&self.key, time, known, |p, f| {
+            if !pending.iter().any(|n| f.tx <= *n) {
+                seen.push((p, f.tx, f.value.to_vec()));
+            }
+        })?;
+        seen.sort_unstable_by_key(|(p, ..)| p.from);
+        for (p, number, value) in &seen {
+            let r = row(Cow::Borrowed(entity), attribute, &Fact { tx: *number, from: p.from, to: p.to, value }).ok_or(DbError::Damaged)?;
+            if r.value != Value::Gone {
+                each(&r);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn changes(&mut self, place: &Place, since: At, now: At, mut each: impl FnMut(&Changed)) -> Result<(), DbError> {
+        self.is_known(now.known)?;
+        if now.valid != since.valid {
+            // WHY: what happens at some time is only written down if it was still to come. So who asks from before that has to start over.
+            let last_time = if since.known == self.last_number() { self.last_time() } else { self.transaction(since.known)?.map_or(i64::MAX, |t| t.time) };
+            if since.valid < last_time || now.valid < since.valid {
+                return Err(DbError::StartOver);
+            }
+        }
+        let mut keys = BTreeSet::new();
+        let prefix = place.prefix();
+        self.store.keys_changed_since(&prefix, since.known, &mut |k| {
+            if place.attribute.is_none_or(|a| k.ends_with(&a.to_be_bytes())) {
+                keys.insert(k.to_vec());
+            }
+        })?;
+        if since.valid != now.valid {
+            self.what_happens(place, since.valid, now.valid, now.known, |w| {
+                let mut k = vec![];
+                key::of_a_fact(place.space, place.tenant, &w.entity, w.attribute, &mut k);
+                keys.insert(k);
+                true
+            })?;
+        }
+        for k in keys {
+            let p = key::parts(&k).ok_or(DbError::Damaged)?;
+            self.change_of(place.space, place.tenant, &p.entity, p.attribute, since, now, &mut each)?;
+        }
+        Ok(())
+    }
+
+    pub fn change_of(&mut self, space: Space, tenant: u32, entity: &[u8], attribute: u32, since: At, now: At, each: &mut dyn FnMut(&Changed)) -> Result<(), DbError> {
+        let bytes = |r: Row| {
+            let mut b = vec![];
+            r.value.encode(&mut b);
+            b
+        };
+        let was = self.get_in(space, tenant, entity, attribute, since, bytes)?;
+        let is = self.get_in(space, tenant, entity, attribute, now, bytes)?;
+        let value = |b: &Option<Vec<u8>>| b.as_ref().and_then(|b| Value::decode(b));
+        each(&Changed { entity, attribute, was: value(&was), is: value(&is) });
+        Ok(())
+    }
+
+    // WHY: from the first time on, but without it, up to and with the last.
+    pub fn what_happens(&mut self, place: &Place, after: i64, until: i64, known: u64, mut each: impl FnMut(WhatHappens) -> bool) -> Result<(), DbError> {
+        self.is_known(known)?;
+        let Some(first) = after.checked_add(1) else { return Ok(()) };
+        let (mut start, mut prefix) = (vec![], vec![]);
+        key::before_times(place.tenant, first, &mut start);
+        key::start(key::NEXT, place.tenant, &mut prefix);
+        let mut damaged = false;
+        self.store.scan(&start, &prefix, At { valid: 0, known }, |r| {
+            let Some((time, p)) = key::time_and_parts(r.key) else {
+                damaged = true;
+                return false;
+            };
+            if time > until {
+                return false;
+            }
+            !place.has(Space::Data, p.tenant, &p.entity, p.attribute) || each(WhatHappens { time, entity: p.entity.to_vec(), attribute: p.attribute })
+        })?;
+        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    pub fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, DbError> {
+        let mut found = None;
+        self.transactions(number, |t| {
+            found = Some(t);
+            false
+        })?;
+        Ok(found.filter(|t| t.number == number))
+    }
+
+    pub fn transactions(&mut self, from: u64, mut each: impl FnMut(Transaction) -> bool) -> Result<(), DbError> {
+        let mut damaged = false;
+        self.store.entries_from(from, |e| match Transaction::decode(e.tx, e.time, &e.note) {
+            Some(t) => each(t),
+            None => {
+                damaged = true;
+                false
+            }
+        })?;
+        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    pub fn transactions_before(&mut self, number: u64, may_be_in: impl FnMut(&Marks, u64) -> Look, each: impl FnMut(&Entry) -> bool) -> Result<Option<u64>, DbError> {
+        Ok(self.store.entries_before(number, may_be_in, each)?)
+    }
+
+    pub fn oldest_transaction(&self) -> Option<u64> {
+        self.store.oldest_in_the_journal()
+    }
+    pub fn last_number_at(&mut self, time: i64) -> Result<Option<u64>, DbError> {
+        Ok(self.store.last_tx_at(time)?)
+    }
+}

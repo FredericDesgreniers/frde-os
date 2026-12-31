@@ -1,0 +1,298 @@
+use db_facts::*;
+use db_sim::{Rng, SimDisk};
+use std::ops::Bound;
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+const KEEPS_ALL: Settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+
+fn format(blocks: u64, seed: u64) -> Db<SimDisk> {
+    Db::format(SimDisk::new(blocks, seed), seed, 5, KEEPS_ALL, no_marks).unwrap()
+}
+fn open(d: SimDisk) -> Db<SimDisk> {
+    Db::open(d, no_marks).map_err(|(e, _)| e).unwrap().db
+}
+fn one<D: BlockDevice>(db: &mut Db<D>, time: i64, writes: &[Write]) -> Committed {
+    db.commit(time, &[Tx { partition: 5, tenant: 1, by: b"somebody", writes, ..Default::default() }]).unwrap()[0]
+}
+fn text(db: &mut Db<SimDisk>, entity: &[u8], at: At) -> Option<String> {
+    db.get(1, entity, 1, at, |r| match r.value { Value::Text(t) => t.to_string(), v => format!("{v:?}") }).unwrap()
+}
+
+#[test]
+fn decimals_are_exact() {
+    let d = |s: &str| Decimal::parse(s).unwrap();
+    for s in ["0", "1", "-1", "0.1", "-0.000000000000000001", "1.084235", "170141183460469231731.687303715884105727", "1000000", "12.0305"] {
+        assert_eq!(d(s).to_string(), s);
+        let mut b = vec![];
+        Value::Decimal(d(s)).encode(&mut b);
+        assert_eq!(Value::decode(&b), Some(Value::Decimal(d(s))));
+    }
+    for s in ["", ".", "1.", ".5", "1e3", "+1", "--1", "0.0000000000000000001", "170141183460469231731.7", "1,5", "NaN"] {
+        assert_eq!(Decimal::parse(s), None, "{s}");
+    }
+    assert_eq!(d("0.1").plus(d("0.2")), Some(d("0.3")));
+    assert_eq!(d("1000000").times(d("1.084235")), Some(d("1084235")));
+    assert_eq!(d("1").over(d("3")), Some(d("0.333333333333333333")));
+    assert_eq!(d("2").over(d("3")), Some(d("0.666666666666666667")));
+    assert_eq!(d("0.000000000000000001").times(d("0.5")), Some(d("0")));
+    assert_eq!(d("0.000000000000000003").times(d("0.5")), Some(d("0.000000000000000002")));
+    assert_eq!(d("-0.000000000000000003").times(d("0.5")), Some(d("-0.000000000000000002")));
+    assert_eq!(Decimal::ONE.over(Decimal::ZERO), None);
+    assert_eq!(d("99999999999").times(d("99999999999")), None);
+    let mut rng = Rng::new(1);
+    for _ in 0..200_000 {
+        let mut n = |digits: u64| {
+            let size = rng.next() as i128 % 10i128.pow(1 + rng.below(digits) as u32);
+            if rng.one_in(2) { -size } else { size }
+        };
+        let (a, b, one) = (n(18), n(18), 10i128.pow(18));
+        let (x, y) = (Decimal::from_units(a), Decimal::from_units(b));
+        let nearest = |n: i128, by: i128| {
+            let (q, r) = (n.div_euclid(by), n.rem_euclid(by));
+            q + (2 * r > by || 2 * r == by && q % 2 != 0) as i128
+        };
+        assert_eq!(x.times(y).unwrap().units(), nearest(a * b, one), "{x} times {y}");
+        if b != 0 {
+            assert_eq!(x.over(y).unwrap().units(), nearest(a * one * b.signum(), b.abs()), "{x} over {y}");
+        }
+    }
+}
+
+#[test]
+fn an_index_has_the_order_of_the_values() {
+    let mut rng = Rng::new(3);
+    let mut db = format(4000, 1);
+    let index = [Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()];
+    db.commit(0, &[Tx { partition: 5, writes: &index, ..Default::default() }]).unwrap();
+    let mut all = vec![];
+    for i in 0..300 {
+        let size = (rng.next() >> 1) as i128 * (rng.next() >> 1) as i128 >> rng.below(127);
+        let d = Decimal::from_units(if rng.one_in(2) { -size } else { size });
+        one(&mut db, i, &[Write::at_all_times(format!("e{i}").as_bytes(), 1, Value::Decimal(d))]);
+        all.push((d, format!("e{i}")));
+    }
+    all.sort();
+    let mut got = vec![];
+    let now = db.now(400);
+    db.find(1, 1, (Bound::Excluded(Value::Decimal(all[9].0)), Bound::Unbounded), now, |e| {
+        got.push(String::from_utf8(e.to_vec()).unwrap());
+        true
+    }).unwrap();
+    assert_eq!(got, all[10..].iter().map(|a| a.1.clone()).collect::<Vec<_>>());
+}
+
+#[test]
+fn asking_twice_does_it_once() {
+    let mut db = format(4000, 1);
+    let w = [Write::from_now_on(b"book/1", 1, 10, Value::Int(1))];
+    let tx = Tx { partition: 5, tenant: 1, by: b"a", id: b"order 7", writes: &w, ..Default::default() };
+    let Committed::At { number, .. } = db.commit(10, &[tx]).unwrap()[0] else { panic!() };
+    assert_eq!(db.commit(11, &[tx, tx]).unwrap(), [Committed::Before { number }; 2]);
+    let other = [Tx { by: b"b", ..tx }, Tx { tenant: 2, ..tx }, Tx { by: b"b", ..tx }];
+    let answers = db.commit(11, &other).unwrap();
+    assert!(matches!(answers[..], [Committed::At { .. }, Committed::At { .. }, Committed::Before { .. }]), "{answers:?}");
+    let mut db = open(db.into_device());
+    assert_eq!(db.commit(12, &[tx]).unwrap(), [Committed::Before { number }]);
+    assert_eq!(db.commit(12, &[Tx { partition: 6, id: b"", ..tx }]).unwrap(), [Committed::Refused(Refusal::AnotherPartition)]);
+}
+
+#[test]
+fn a_copy_never_answers_for_longer_than_it_may_or_with_less_than_it_should_know() {
+    let mut db = format(4000, 1);
+    let mut copy = ACopy::of(format(4000, 2));
+    assert!(copy.db(0).is_err());
+    let mut heard = vec![];
+    for i in 0..5 {
+        let w = [Write::from_now_on(b"e", 1, i, Value::Int(i))];
+        db.commit_and_tell(i, &[Tx { partition: 5, tenant: 1, writes: &w, ..Default::default() }], |r| heard.push(r.to_vec())).unwrap();
+    }
+    copy.hears(&heard[0]).unwrap();
+    assert_eq!(copy.hears(&heard[2]).unwrap_err(), DbError::NotYet);
+    copy.may_answer_until(100, db.last_number());
+    assert!(copy.db(50).is_err(), "it knows less than it should");
+    heard.iter().for_each(|r| copy.hears(r).unwrap());
+    assert!(copy.db(50).is_err());
+    copy.may_answer_until(100, db.last_number());
+    let now = db.now(50);
+    assert_eq!(copy.db(50).unwrap().get(1, b"e", 1, now, |r| r.number).unwrap(), Some(6));
+    assert_eq!(copy.db(50).unwrap().get(1, b"e", 1, At { known: 7, ..now }, |r| r.number), Err(DbError::NotYet));
+    assert_eq!(copy.db(50).unwrap().commit(51, &[]).unwrap_err(), DbError::OnlyACopy);
+    assert!(copy.db(100).is_err(), "it was cut off for too long");
+    let mut other = ACopy::of(Db::format(SimDisk::new(4000, 3), 3, 6, KEEPS_ALL, no_marks).unwrap());
+    assert!(other.hears(&heard[0]).is_err());
+    let mut now_it_writes = copy.becomes_the_one_that_writes();
+    assert!(matches!(one(&mut now_it_writes, 60, &[Write::from_now_on(b"e", 1, 60, Value::Int(9))]), Committed::At { number: 7, .. }));
+}
+
+const SECRET: &str = "nobody may ever read this again";
+
+struct FromNotes;
+impl Redacts for FromNotes {
+    fn note(&mut self, _: u64, note: &[u8]) -> Change {
+        if note.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()) { Change::To(b"gone".to_vec()) } else { Change::Keep }
+    }
+    fn value(&mut self, _: u32, _: &[u8], _: u32, _: u64, _: &Value) -> Change {
+        Change::Keep
+    }
+}
+
+fn forget(db: &mut Db<SimDisk>) -> Result<(), DbError> {
+    let mut f = db.forget();
+    loop {
+        match db.forget_step(&mut f, &mut FromNotes)? {
+            Forgotten::More => {}
+            Forgotten::Everywhere => return db.everybody_forgot(f, |_| ()),
+            Forgotten::MayStillBeSomewhere => panic!("nothing failed"),
+        }
+    }
+}
+
+#[test]
+fn what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later() {
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut db = format(1200, seed);
+        let index = [Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()];
+        db.commit(0, &[Tx { partition: 5, writes: &index, ..Default::default() }]).unwrap();
+        let kept = format!("kept {seed}");
+        for i in 1..150 {
+            let secret = format!("{SECRET} {i}");
+            let person = format!("person/{}", i % 2);
+            let w = [
+                Write { to: i + 500, ..Write::from_now_on(person.as_bytes(), 1, i, Value::Text(&secret)) },
+                Write::from_now_on(b"other", 1, i, Value::Text(&kept)),
+            ];
+            db.commit(i, &[Tx { partition: 5, tenant: 1, note: secret.as_bytes(), writes: &w, ..Default::default() }]).unwrap();
+            (0..rng.below(3)).for_each(|_| _ = db.step().unwrap());
+        }
+        let before = db.now(150);
+        assert!(text(&mut db, b"person/1", before).is_some());
+        let place = Place::under(1, b"person/");
+        let (name, value) = Db::<SimDisk>::forget_this(&place);
+        let done = one(&mut db, 151, &[Write::from_now_on(&name, 0, 151, Value::Bytes(&value)).of_the_system()]);
+        assert!(matches!(done, Committed::At { .. }), "{done:?}");
+        let is_hidden = |db: &mut Db<SimDisk>| {
+            assert_eq!(text(db, b"person/1", before), None);
+            assert!(text(db, b"other", before).is_some());
+            db.scan(&place, None, before, |r| panic!("{r:?}")).unwrap();
+            db.find(1, 1, (Bound::Unbounded, Bound::Unbounded), before, |e| { assert_eq!(e, b"other"); true }).unwrap();
+            db.history(Space::Data, 1, b"person/1", 1, |r| panic!("{r:?}")).unwrap();
+            db.over_a_time(1, b"person/1", 1, Period { from: 0, to: 500 }, before.known, |r| panic!("{r:?}")).unwrap();
+        };
+        is_hidden(&mut db);
+        if rng.one_in(2) {
+            db = open(db.into_device());
+            is_hidden(&mut db);
+        }
+        assert_eq!(one(&mut db, 152, &[Write::from_now_on(b"person/7", 1, 152, Value::Int(1))]), Committed::Refused(Refusal::IsBeingForgotten));
+        assert!(db.has_something_to_forget() && db.device().holds(SECRET.as_bytes()));
+        db.device().crash_after_operations = Some(rng.below(600));
+        if forget(&mut db).is_err() {
+            let mut disk = db.into_device();
+            disk.power_cycle();
+            db = open(disk);
+            is_hidden(&mut db);
+            if db.has_something_to_forget() {
+                forget(&mut db).unwrap();
+            }
+        }
+        db.device().crash_after_operations = None;
+        assert!(!db.device().holds(SECRET.as_bytes()), "seed {seed}");
+        let mut db = open(db.into_device());
+        assert!(!db.has_something_to_forget());
+        is_hidden(&mut db);
+        assert_eq!(db.what_happens(&place, 0, 9999, before.known, |w| panic!("{w:?}")), Ok(()));
+        one(&mut db, 160, &[Write::from_now_on(b"person/1", 1, 160, Value::Text("new"))]);
+        let now = db.now(161);
+        assert_eq!(text(&mut db, b"person/1", now).as_deref(), Some("new"));
+        assert_eq!(text(&mut db, b"person/1", before), None);
+    }
+}
+
+#[test]
+fn what_has_to_be_kept_cannot_be_forgotten() {
+    let mut db = format(4000, 1);
+    let hold = Db::<SimDisk>::keep_until(b"trade/1");
+    let hold = |to| Write { to, ..Write::from_now_on(&hold, 0, 10, Value::Bool(true)).of_the_system() };
+    assert!(matches!(one(&mut db, 10, &[hold(500)]), Committed::At { .. }));
+    let try_it = |db: &mut Db<SimDisk>, time: i64, place: Place| {
+        let (name, value) = Db::<SimDisk>::forget_this(&place);
+        one(db, time, &[Write::from_now_on(&name, 0, time, Value::Bytes(&value)).of_the_system()])
+    };
+    let kept = |until| Committed::Refused(Refusal::HasToBeKept { until });
+    for place in [Place::entity(1, b"trade/12"), Place::under(1, b"trade"), Place::everything(1), Place::entity(1, b"trade/1").only(3)] {
+        assert_eq!(try_it(&mut db, 20, place), kept(500), "{place:?}");
+    }
+    for shorter in [hold(400), Write { value: Value::Gone, ..hold(900) }, Write { from: 30, ..hold(900) }] {
+        assert_eq!(one(&mut db, 20, &[shorter]), Committed::Refused(Refusal::AHoldOnlyGetsLonger), "{shorter:?}");
+    }
+    assert!(matches!(one(&mut db, 20, &[hold(600)]), Committed::At { .. }));
+    assert_eq!(try_it(&mut db, 550, Place::entity(1, b"trade/12")), kept(600));
+    assert!(matches!(try_it(&mut db, 20, Place::entity(1, b"trade/2")), Committed::At { .. }));
+    assert!(matches!(try_it(&mut db, 600, Place::entity(1, b"trade/12")), Committed::At { .. }));
+}
+
+#[test]
+fn indexes_and_ids_survive_a_power_cut_with_what_they_are_about() {
+    let mut torn = 0;
+    for seed in 0..150 {
+        let mut rng = Rng::new(seed);
+        let mut db = format(1200, seed);
+        db.commit(0, &[Tx { partition: 5, writes: &[Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()], ..Default::default() }]).unwrap();
+        db.device().crash_after_operations = Some(100 + rng.below(3000));
+        let mut sent = vec![];
+        for i in 0..1000i64 {
+            let (e, v, id) = (format!("e{}", rng.below(30)), rng.below(5) as i64, format!("id {i}"));
+            let big = vec![1; if rng.one_in(6) { 9000 } else { 0 }];
+            let w = [Write::from_now_on(e.as_bytes(), 1, i, Value::Int(v)), Write::from_now_on(e.as_bytes(), 2, i, Value::Int(v)), Write::from_now_on(e.as_bytes(), 3, i, Value::Bytes(&big))];
+            let done = db.commit(i, &[Tx { partition: 5, tenant: 1, id: id.as_bytes(), writes: &w, ..Default::default() }]);
+            sent.push((id, e, v, done.is_ok()));
+            if done.is_err() || (0..rng.below(4)).any(|_| db.step().is_err()) {
+                break;
+            }
+        }
+        let mut disk = db.into_device();
+        disk.power_cycle();
+        let mut db = open(disk);
+        let now = db.now(2000);
+        for (id, _, _, was_saved) in &sent {
+            let again = db.commit(2000, &[Tx { partition: 5, tenant: 1, id: id.as_bytes(), ..Default::default() }]).unwrap()[0];
+            let is_there = matches!(again, Committed::Before { .. });
+            assert!(is_there || !was_saved, "seed {seed}: {id}");
+            torn += !is_there as u32;
+        }
+        for value in 0..5 {
+            let (mut by_index, mut by_looking) = (vec![], vec![]);
+            let v = Value::Int(value);
+            db.find(1, 1, (Bound::Included(v), Bound::Included(v)), now, |e| { by_index.push(e.to_vec()); true }).unwrap();
+            db.scan(&Place::everything(1).only(2), None, now, |r| {
+                if r.value == v {
+                    by_looking.push(r.entity.to_vec());
+                }
+                true
+            }).unwrap();
+            assert_eq!(by_index, by_looking, "seed {seed}");
+        }
+    }
+    assert!(torn > 10, "{torn}");
+}
+
+#[test]
+fn a_record_from_outside_never_crashes_a_copy() {
+    let mut heard = vec![];
+    let mut db = format(4000, 1);
+    let w = [Write::from_now_on(b"e", 1, 1, Value::Text("one")), Write::from_now_on(b"e", 2, 1, Value::Decimal(Decimal::ONE))];
+    db.commit_and_tell(1, &[Tx { partition: 5, tenant: 1, by: b"me", id: b"x", writes: &w, ..Default::default() }], |r| heard = r.to_vec()).unwrap();
+    let mut rng = Rng::new(9);
+    let mut refused = 0;
+    for _ in 0..4000 {
+        let mut copy = ACopy::of(format(200, 2));
+        let mut bad = heard.clone();
+        for _ in 0..1 + rng.below(3) {
+            let at = rng.below(bad.len() as u64) as usize;
+            match rng.below(3) { 0 => bad.truncate(at.max(1)), 1 => bad[at] = rng.next() as u8, _ => bad.insert(at, rng.next() as u8) }
+        }
+        refused += copy.hears(&bad).is_err() as u32;
+    }
+    assert!(refused > 1000, "{refused}");
+}

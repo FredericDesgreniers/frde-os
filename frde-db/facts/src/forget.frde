@@ -1,0 +1,155 @@
+use crate::{
+    db::{Db, DbError, IS_DONE},
+    key::{self, Place, Space, Which},
+    record::{Head, Write},
+    value::Value,
+};
+use alloc::{vec, vec::Vec};
+use db_disk::BlockDevice;
+use db_runs::{Change, Fact, Rewrite, Rewrites, Rewritten};
+
+#[derive(Clone)]
+pub(crate) struct OwnedPlace {
+    pub space: Space,
+    pub tenant: u32,
+    is_exact: bool,
+    name: Vec<u8>,
+    attribute: Option<u32>,
+}
+
+impl OwnedPlace {
+    fn new(p: &Place) -> OwnedPlace {
+        OwnedPlace { space: p.space, tenant: p.tenant, is_exact: matches!(p.entity, Which::Exactly(_)), name: p.entity.name().to_vec(), attribute: p.attribute }
+    }
+    pub fn has(&self, space: Space, tenant: u32, entity: &[u8], attribute: u32) -> bool {
+        let is_there = if self.is_exact { entity == self.name } else { entity.starts_with(&self.name) };
+        is_there && (self.space, self.tenant) == (space, tenant) && self.attribute.is_none_or(|a| a == attribute)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Pending {
+    pub place: OwnedPlace,
+    pub name: Vec<u8>,
+    pub number: u64,
+}
+
+impl Pending {
+    pub fn new(place: &Place, name: Vec<u8>, number: u64) -> Pending {
+        Pending { place: OwnedPlace::new(place), name, number }
+    }
+}
+
+// WHY: what somebody wants gone may also be in the words of a note or inside a value, and only who wrote those can tell.
+pub trait Redacts {
+    fn note(&mut self, number: u64, note: &[u8]) -> Change;
+    fn value(&mut self, tenant: u32, entity: &[u8], attribute: u32, number: u64, value: &Value) -> Change;
+}
+
+pub struct OnlyWhatIsPending;
+impl Redacts for OnlyWhatIsPending {
+    fn note(&mut self, _: u64, _: &[u8]) -> Change {
+        Change::Keep
+    }
+    fn value(&mut self, _: u32, _: &[u8], _: u32, _: u64, _: &Value) -> Change {
+        Change::Keep
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forgotten {
+    More,
+    Everywhere,
+    MayStillBeSomewhere,
+}
+
+pub struct Forgetting {
+    rewrite: Rewrite,
+    pending: Vec<Pending>,
+}
+
+struct Both<'a> {
+    pending: &'a [Pending],
+    by: &'a mut dyn Redacts,
+}
+
+impl Both<'_> {
+    fn is_gone(&self, space: Space, tenant: u32, entity: &[u8], attribute: u32, number: u64) -> bool {
+        self.pending.iter().any(|p| number <= p.number && p.place.has(space, tenant, entity, attribute))
+    }
+}
+
+impl Rewrites for Both<'_> {
+    fn note(&mut self, tx: u64, head: &[u8]) -> Change {
+        let Some(h) = Head::decode(head) else { return Change::Keep };
+        match self.by.note(tx, h.note) {
+            Change::Keep => Change::Keep,
+            Change::To(note) => Change::To(h.with(&note)),
+            Change::Drop => Change::To(h.with(b"")),
+        }
+    }
+
+    fn fact(&mut self, k: &[u8], f: &Fact) -> Change {
+        let drop_if = |gone: bool| if gone { Change::Drop } else { Change::Keep };
+        let space = |n: u8| if n == Space::Data as u8 { Space::Data } else { Space::System };
+        match k.first() {
+            Some(&key::DONE) | None => Change::Keep,
+            Some(&key::NEXT) => key::time_and_parts(k).map_or(Change::Keep, |(_, p)| drop_if(self.is_gone(Space::Data, p.tenant, &p.entity, p.attribute, f.tx))),
+            Some(&key::INDEX) => {
+                let Some(i) = key::in_an_index(k) else { return Change::Keep };
+                if self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx) {
+                    return Change::Drop;
+                }
+                let mut changes = false;
+                Value::from_order(i.value_in_order, |v| changes = !matches!(self.by.value(i.tenant, &i.entity, i.attribute, f.tx, v), Change::Keep));
+                drop_if(changes)
+            }
+            Some(n) => {
+                let Some(p) = key::parts(k) else { return Change::Keep };
+                if self.is_gone(space(*n), p.tenant, &p.entity, p.attribute, f.tx) {
+                    return Change::Drop;
+                }
+                let Some(v) = Value::decode(f.value).filter(|_| *n == Space::Data as u8) else { return Change::Keep };
+                match self.by.value(p.tenant, &p.entity, p.attribute, f.tx, &v) {
+                    // WHY: were it dropped, the one before it would be seen again.
+                    Change::Drop => Change::To(vec![0]),
+                    Change::To(bytes) => {
+                        let mut out = vec![];
+                        Value::Bytes(&bytes).encode(&mut out);
+                        Change::To(out)
+                    }
+                    Change::Keep => Change::Keep,
+                }
+            }
+        }
+    }
+}
+
+impl<D: BlockDevice> Db<D> {
+    pub fn has_something_to_forget(&self) -> bool {
+        !self.pending.is_empty()
+    }
+    pub fn forget(&mut self) -> Forgetting {
+        Forgetting { rewrite: self.store.rewrite(), pending: self.pending.clone() }
+    }
+    pub fn stop_forgetting(&mut self, f: Forgetting) {
+        self.store.stop_rewriting(f.rewrite);
+    }
+
+    pub fn forget_step(&mut self, f: &mut Forgetting, by: &mut dyn Redacts) -> Result<Forgotten, DbError> {
+        match self.store.rewrite_step(&mut f.rewrite, &mut Both { pending: &f.pending, by })? {
+            Rewritten::More => Ok(Forgotten::More),
+            Rewritten::MayStillBeSomewhere => Ok(Forgotten::MayStillBeSomewhere),
+            Rewritten::Everywhere => Ok(Forgotten::Everywhere),
+        }
+    }
+
+    // WHY: a copy has it for as long as it hasn't erased it itself. So whoever writes says this once all of them have.
+    pub fn everybody_forgot(&mut self, f: Forgetting, mut tell_copies: impl FnMut(&[u8])) -> Result<(), DbError> {
+        for p in f.pending {
+            let done = Write::at_all_times(&p.name, IS_DONE, Value::Int(p.number as i64)).of_the_system();
+            self.write_as_the_system(p.place.tenant, &[done], &mut tell_copies)?;
+        }
+        Ok(())
+    }
+}

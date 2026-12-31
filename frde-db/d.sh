@@ -7,7 +7,7 @@ a="adler2=$adler miniz_oxide=$mini:with-alloc db_disk=$PWD/disk/src/lib.frde db_
 [ -f access/src/lib.frde ] && a="$a frde_db=$PWD/access/src/lib.frde::db_disk,db_facts"
 a="$a db_sim=$PWD/sim/src/lib.frde::db_disk"
 case $want in
-  /*|*/*) a="$a $(basename "$want" .frde)=$(realpath "$want"):${TEST:+test}:db_disk,db_wal,db_runs,db_sim${ALSO:-}";;
+  /*|*/*) a="$a $(basename "$want" .frde)=$(realpath "$want"):${TEST:+test}:db_disk,db_wal,db_runs,db_sim$([ -f facts/src/lib.frde ] && echo ,db_facts)$([ -f access/src/lib.frde ] && echo ,frde_db)";;
   *) a=$(echo "$a" | tr ' ' '\n' | sed "/_$want=/q" | paste -sd' ');;
 esac
 exec ${FRDE:-$L/target/frde} $a "$@"

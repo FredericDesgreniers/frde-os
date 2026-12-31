@@ -582,9 +582,11 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub fn keys_changed_since(&mut self, prefix: &[u8], since: u64, each: &mut dyn FnMut(&[u8])) -> Result<(), StoreError> {
-        if since < self.horizon {
-            return Err(StoreError::Forgotten);
-        }
+        if since < self.horizon { Err(StoreError::Forgotten) } else { self.keys(prefix, since, each) }
+    }
+
+    // WHY: a key may be told more than once, as each place that has it tells it.
+    pub fn keys(&mut self, prefix: &[u8], since: u64, each: &mut dyn FnMut(&[u8])) -> Result<(), StoreError> {
         let Store { files, cache, active, frozen, levels, .. } = self;
         for mem in [Some(&*active), frozen.as_ref()].into_iter().flatten() {
             let all = mem.keys.range::<[u8], _>((Bound::Included(prefix), Bound::Unbounded)).take_while(|(k, _)| k.starts_with(prefix));
@@ -597,7 +599,7 @@ impl<D: BlockDevice> Store<D> {
                 if c.newest_tx_of_this_key(files)? > since {
                     each(c.key());
                 }
-                if !c.next_key(cache, files)? {
+                if !c.next_key_since(cache, files, since)? {
                     break;
                 }
             }

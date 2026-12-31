@@ -1,0 +1,97 @@
+use core::{cmp::Ordering, fmt};
+
+const DIGITS: usize = 18;
+const ONE: i128 = 1_000_000_000_000_000_000;
+
+// WHY: every one has the same number of digits after the point, so adding and comparing are those of whole numbers, and always exact.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Decimal(i128);
+
+fn half_to_even(quotient: u128, rest: u128, of: u128) -> Option<u128> {
+    let up = match rest.cmp(&(of - rest)) { Ordering::Less => false, Ordering::Equal => quotient % 2 == 1, Ordering::Greater => true };
+    quotient.checked_add(up as u128)
+}
+
+impl Decimal {
+    pub const ZERO: Decimal = Decimal(0);
+    pub const ONE: Decimal = Decimal(ONE);
+
+    pub const fn whole(n: i64) -> Decimal {
+        Decimal(n as i128 * ONE)
+    }
+    pub fn from_units(units: i128) -> Decimal {
+        Decimal(units)
+    }
+    pub fn units(self) -> i128 {
+        self.0
+    }
+
+    pub fn plus(self, o: Decimal) -> Option<Decimal> {
+        self.0.checked_add(o.0).map(Decimal)
+    }
+    pub fn minus(self, o: Decimal) -> Option<Decimal> {
+        self.0.checked_sub(o.0).map(Decimal)
+    }
+
+    fn with_sign(size: u128, negative: bool) -> Option<Decimal> {
+        let n = i128::try_from(size).ok()?;
+        Some(Decimal(if negative { -n } else { n }))
+    }
+
+    pub fn times(self, o: Decimal) -> Option<Decimal> {
+        let (a, b, one) = (self.0.unsigned_abs(), o.0.unsigned_abs(), ONE as u128);
+        let ((a, a_rest), (b, b_rest)) = ((a / one, a % one), (b / one, b % one));
+        let small = a_rest * b_rest;
+        let sum = a.checked_mul(b)?.checked_mul(one)?.checked_add(a.checked_mul(b_rest)?)?.checked_add(b.checked_mul(a_rest)?)?;
+        let size = half_to_even(sum.checked_add(small / one)?, small % one, one)?;
+        Self::with_sign(size, (self.0 < 0) != (o.0 < 0))
+    }
+
+    pub fn over(self, o: Decimal) -> Option<Decimal> {
+        let (a, b) = (self.0.unsigned_abs(), o.0.unsigned_abs());
+        if b == 0 {
+            return None;
+        }
+        let (mut quotient, mut rest) = (a / b, a % b);
+        for _ in 0..DIGITS {
+            rest = rest.checked_mul(10)?;
+            quotient = quotient.checked_mul(10)?.checked_add(rest / b)?;
+            rest %= b;
+        }
+        Self::with_sign(half_to_even(quotient, rest, b)?, (self.0 < 0) != (o.0 < 0))
+    }
+
+    pub fn parse(s: &str) -> Option<Decimal> {
+        let (negative, s) = s.strip_prefix('-').map_or((false, s), |s| (true, s));
+        let (whole, part) = s.split_once('.').unwrap_or((s, "0"));
+        let is_a_number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        if !is_a_number(whole) || !is_a_number(part) || part.len() > DIGITS {
+            return None;
+        }
+        let mut size = 0u128;
+        for digit in whole.bytes().chain(part.bytes()).chain(core::iter::repeat_n(b'0', DIGITS - part.len())) {
+            size = size.checked_mul(10)?.checked_add((digit - b'0') as u128)?;
+        }
+        Self::with_sign(size, negative)
+    }
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (size, one) = (self.0.unsigned_abs(), ONE as u128);
+        let (mut part, mut digits) = (size % one, DIGITS);
+        write!(f, "{}{}", if self.0 < 0 { "-" } else { "" }, size / one)?;
+        if part == 0 {
+            return Ok(());
+        }
+        while part % 10 == 0 {
+            (part, digits) = (part / 10, digits - 1);
+        }
+        write!(f, ".{part:0digits$}")
+    }
+}
+impl fmt::Debug for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}

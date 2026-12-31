@@ -4,7 +4,7 @@ use crate::{
     files::{File, FileWriter, Files},
     hash,
     pack::unpack,
-    scan::At,
+    scan::{At, Period},
     store::StoreError,
     Fact, STILL_SEEN,
 };
@@ -349,6 +349,23 @@ impl Cursor {
         Ok(true)
     }
 
+    // WHY: a large file has few blocks with something new, and only those are read.
+    pub fn next_key_since<D: BlockDevice>(&mut self, cache: &mut Cache, files: &mut Files<D>, since: u64) -> Result<bool, StoreError> {
+        let places = &self.run.places;
+        if self.k + 1 < self.block.keys() || self.goes_on_after_this_block() || places.get(self.n + 1).is_none_or(|p| p.newest_tx > since) {
+            return self.next_key(cache, files);
+        }
+        let Some(ahead) = places[self.n + 1..].iter().position(|p| p.newest_tx > since) else { return Ok(false) };
+        // WHY: the newest fact of a key may be in a block that only goes on with it.
+        let mut n = self.n + 1 + ahead;
+        while n > self.n + 1 && places[n].goes_on_from_the_block_before {
+            n -= 1;
+        }
+        self.block = cache.block(files, &self.run, n)?;
+        (self.n, self.k) = (n, 0);
+        Ok(true)
+    }
+
     #[inline]
     pub fn newest_at<D: BlockDevice>(&self, cache: &mut Cache, files: &mut Files<D>, at: At) -> Result<Option<Found>, StoreError> {
         let falls = self.run.each_key_goes_from_new_to_old;
@@ -401,6 +418,39 @@ impl Cursor {
                 }
             }
         }
+    }
+
+    // WHY: one that lasts all the time that is asked about hides whatever is older, and a key may have a million of those.
+    pub fn over_a_time<D: BlockDevice>(&self, cache: &mut Cache, files: &mut Files<D>, time: Period, known: u64, each: &mut dyn FnMut(&Fact)) -> Result<(), StoreError> {
+        let falls = self.run.each_key_goes_from_new_to_old;
+        let mut covered_since = 0;
+        let mut look = |block: &Block, k: usize| {
+            for i in block.facts_of(k).filter(|i| block.from(*i) < time.to) {
+                let f = block.fact(i);
+                if f.tx > known || f.tx < covered_since || f.to <= time.from || block.end(i) <= known {
+                    continue;
+                }
+                each(&f);
+                if f.from <= time.from && f.to >= time.to {
+                    covered_since = f.tx;
+                    if falls {
+                        return None;
+                    }
+                }
+            }
+            Some(covered_since)
+        };
+        let mut goes_on = look(&self.block, self.k);
+        if self.goes_on_after_this_block() {
+            for n in self.n + 1..self.first_block_without_this_key() {
+                let Some(since) = goes_on else { break };
+                let p = &self.run.places[n];
+                if p.newest_tx >= since && p.oldest_tx <= known && p.latest_to > time.from {
+                    goes_on = look(&*cache.block(files, &self.run, n)?, 0);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn all_of_this_key<D: BlockDevice>(&self, files: &mut Files<D>, each: &mut dyn FnMut(&Fact)) -> Result<(), StoreError> {

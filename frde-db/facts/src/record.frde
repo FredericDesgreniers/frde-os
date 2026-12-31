@@ -1,0 +1,192 @@
+use crate::{
+    key::{Place, Space, Which},
+    value::Value,
+};
+use alloc::vec::Vec;
+use db_runs::{Reader, Writer};
+
+const VERSION: u8 = 1;
+const FEWEST_BYTES_OF_A_WRITE: usize = 6;
+const FEWEST_BYTES_OF_A_TRANSACTION: usize = 7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Write<'a> {
+    pub space: Space,
+    pub entity: &'a [u8],
+    pub attribute: u32,
+    pub from: i64,
+    pub to: i64,
+    pub value: Value<'a>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Expect<'a> {
+    pub nothing_new_in: Place<'a>,
+    pub since: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tx<'a> {
+    pub partition: u64,
+    pub tenant: u32,
+    pub by: &'a [u8],
+    // WHY: whoever got no answer asks again with the same one, and what was already done isn't done twice.
+    pub id: &'a [u8],
+    pub note: &'a [u8],
+    pub number: Option<u64>,
+    pub expects: &'a [Expect<'a>],
+    pub writes: &'a [Write<'a>],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transaction {
+    pub number: u64,
+    pub time: i64,
+    pub tenant: u32,
+    pub by: Vec<u8>,
+    pub id: Vec<u8>,
+    pub note: Vec<u8>,
+}
+
+pub(crate) struct Logged<'a> {
+    pub number: u64,
+    pub time: i64,
+    pub tenant: u32,
+    pub by: &'a [u8],
+    pub id: &'a [u8],
+    pub note: &'a [u8],
+    pub writes: Vec<Write<'a>>,
+}
+
+pub(crate) struct Record<'a> {
+    pub partition: u64,
+    pub after: u64,
+    pub all: Vec<Logged<'a>>,
+}
+
+impl<'a> Write<'a> {
+    pub fn from_now_on(entity: &'a [u8], attribute: u32, time: i64, value: Value<'a>) -> Write<'a> {
+        Write { space: Space::Data, entity, attribute, from: time, to: crate::FOREVER, value }
+    }
+    pub fn at_all_times(entity: &'a [u8], attribute: u32, value: Value<'a>) -> Write<'a> {
+        Write::from_now_on(entity, attribute, crate::SINCE_EVER, value)
+    }
+    pub fn of_the_system(self) -> Write<'a> {
+        Write { space: Space::System, ..self }
+    }
+
+    fn encode(&self, w: &mut Writer, value: &mut Vec<u8>) {
+        w.byte(self.space as u8);
+        w.bytes(self.entity);
+        w.number(self.attribute as u64);
+        w.signed(self.from);
+        w.signed(self.to);
+        value.clear();
+        self.value.encode(value);
+        w.bytes(value);
+    }
+    fn decode(r: &mut Reader<'a>) -> Option<Write<'a>> {
+        let space = [Space::System, Space::Data].into_iter().find(|s| Some(*s as u8) == r.0.first().copied())?;
+        r.byte()?;
+        let (entity, attribute) = (r.bytes()?, u32::try_from(r.number()?).ok()?);
+        Some(Write { space, entity, attribute, from: r.signed()?, to: r.signed()?, value: Value::decode(r.bytes()?)? })
+    }
+}
+
+impl<'a> Record<'a> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.byte(VERSION);
+        w.fixed(self.partition);
+        w.number(self.after);
+        w.number(self.all.len() as u64);
+        let mut value = Vec::new();
+        for t in &self.all {
+            w.number(t.number);
+            w.signed(t.time);
+            w.number(t.tenant as u64);
+            [t.by, t.id, t.note].iter().for_each(|b| w.bytes(b));
+            w.number(t.writes.len() as u64);
+            t.writes.iter().for_each(|x| x.encode(&mut w, &mut value));
+        }
+        w.0
+    }
+
+    pub fn decode(b: &'a [u8]) -> Option<Record<'a>> {
+        let r = &mut Reader(b);
+        if r.byte()? != VERSION {
+            return None;
+        }
+        let (partition, after) = (r.fixed()?, r.number()?);
+        let n = r.count(FEWEST_BYTES_OF_A_TRANSACTION)?;
+        let mut all: Vec<Logged> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (number, time, tenant) = (r.number()?, r.signed()?, u32::try_from(r.number()?).ok()?);
+            if number <= all.last().map_or(after, |t| t.number) {
+                return None;
+            }
+            let (by, id, note) = (r.bytes()?, r.bytes()?, r.bytes()?);
+            let many = r.count(FEWEST_BYTES_OF_A_WRITE)?;
+            let writes = (0..many).map(|_| Write::decode(r)).collect::<Option<Vec<_>>>()?;
+            all.push(Logged { number, time, tenant, by, id, note, writes });
+        }
+        r.is_empty().then_some(Record { partition, after, all })
+    }
+}
+
+impl Logged<'_> {
+    pub fn head(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        w.number(self.tenant as u64);
+        w.bytes(self.by);
+        w.bytes(self.id);
+        w.0.extend_from_slice(self.note);
+        w.0
+    }
+}
+
+pub(crate) struct Head<'a> {
+    pub tenant: u32,
+    pub by: &'a [u8],
+    pub id: &'a [u8],
+    pub note: &'a [u8],
+}
+
+impl<'a> Head<'a> {
+    pub fn decode(b: &'a [u8]) -> Option<Head<'a>> {
+        let r = &mut Reader(b);
+        Some(Head { tenant: u32::try_from(r.number()?).ok()?, by: r.bytes()?, id: r.bytes()?, note: r.0 })
+    }
+    pub fn with(&self, note: &[u8]) -> Vec<u8> {
+        Logged { number: 0, time: 0, tenant: self.tenant, by: self.by, id: self.id, note, writes: Vec::new() }.head()
+    }
+}
+
+pub fn note_in(head: &[u8]) -> &[u8] {
+    Head::decode(head).map_or(&[], |h| h.note)
+}
+
+impl Transaction {
+    pub(crate) fn decode(number: u64, time: i64, b: &[u8]) -> Option<Transaction> {
+        let h = Head::decode(b)?;
+        Some(Transaction { number, time, tenant: h.tenant, by: h.by.to_vec(), id: h.id.to_vec(), note: h.note.to_vec() })
+    }
+}
+
+pub(crate) fn encode_place(p: &Place) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.byte(p.space as u8);
+    w.byte(matches!(p.entity, Which::Exactly(_)) as u8);
+    w.bytes(p.entity.name());
+    p.attribute.iter().for_each(|a| w.number(*a as u64));
+    w.0
+}
+pub(crate) fn decode_place(tenant: u32, b: &[u8]) -> Option<Place<'_>> {
+    let r = &mut Reader(b);
+    let space = if r.byte()? == Space::System as u8 { Space::System } else { Space::Data };
+    let is_exact = r.byte()? == 1;
+    let name = r.bytes()?;
+    let entity = if is_exact { Which::Exactly(name) } else { Which::Under(name) };
+    let attribute = if r.is_empty() { None } else { Some(u32::try_from(r.number()?).ok()?) };
+    r.is_empty().then_some(Place { space, tenant, entity, attribute })
+}

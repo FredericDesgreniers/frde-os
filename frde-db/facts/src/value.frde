@@ -1,0 +1,142 @@
+use crate::{decimal::Decimal, key};
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Value<'a> {
+    // WHY: something that was taken away is a fact too, so that it can be asked when and by whom.
+    Gone,
+    Bool(bool),
+    Int(i64),
+    Decimal(Decimal),
+    Text(&'a str),
+    Bytes(&'a [u8]),
+}
+
+const GONE: u8 = 0;
+const BOOL: u8 = 1;
+const INT: u8 = 2;
+const DECIMAL: u8 = 3;
+const TEXT: u8 = 4;
+const BYTES: u8 = 5;
+
+fn small(mut n: u128, out: &mut Vec<u8>) {
+    while n > 0 {
+        out.push(n as u8);
+        n >>= 8;
+    }
+}
+fn large(b: &[u8]) -> Option<u128> {
+    if b.len() > 16 || b.last() == Some(&0) {
+        return None;
+    }
+    Some(b.iter().rev().fold(0, |n, b| n << 8 | *b as u128))
+}
+fn without_sign(n: i128) -> u128 {
+    (n << 1 ^ n >> 127) as u128
+}
+fn with_sign(n: u128) -> i128 {
+    (n >> 1) as i128 ^ -((n & 1) as i128)
+}
+
+impl<'a> Value<'a> {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Value::Gone => out.push(GONE),
+            Value::Bool(b) => out.extend_from_slice(&[BOOL, *b as u8]),
+            Value::Int(n) => {
+                out.push(INT);
+                small(without_sign(*n as i128), out);
+            }
+            Value::Decimal(d) => {
+                let (mut n, mut zeros) = (d.units(), 0u8);
+                while n != 0 && n % 1000 == 0 {
+                    (n, zeros) = (n / 1000, zeros + 1);
+                }
+                out.extend_from_slice(&[DECIMAL, zeros]);
+                small(without_sign(n), out);
+            }
+            Value::Text(t) => {
+                out.push(TEXT);
+                out.extend_from_slice(t.as_bytes());
+            }
+            Value::Bytes(b) => {
+                out.push(BYTES);
+                out.extend_from_slice(b);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn decode(b: &'a [u8]) -> Option<Value<'a>> {
+        let (kind, rest) = b.split_first()?;
+        Some(match *kind {
+            GONE if rest.is_empty() => Value::Gone,
+            BOOL if rest == [0] || rest == [1] => Value::Bool(rest == [1]),
+            INT => Value::Int(i64::try_from(with_sign(large(rest)?)).ok()?),
+            DECIMAL => {
+                let (zeros, rest) = rest.split_first()?;
+                let thousands = 1000i128.checked_pow(*zeros as u32)?;
+                Value::Decimal(Decimal::from_units(with_sign(large(rest)?).checked_mul(thousands)?))
+            }
+            TEXT => Value::Text(core::str::from_utf8(rest).ok()?),
+            BYTES => Value::Bytes(rest),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn encode_in_order(&self, out: &mut Vec<u8>) {
+        match self {
+            Value::Gone => out.push(GONE),
+            Value::Bool(b) => out.extend_from_slice(&[BOOL, *b as u8]),
+            Value::Int(n) => {
+                out.push(INT);
+                out.extend_from_slice(&(*n as u64 ^ 1 << 63).to_be_bytes());
+            }
+            Value::Decimal(d) => {
+                out.push(DECIMAL);
+                out.extend_from_slice(&(d.units() as u128 ^ 1 << 127).to_be_bytes());
+            }
+            Value::Text(t) => {
+                out.push(TEXT);
+                key::with_an_end(t.as_bytes(), out);
+            }
+            Value::Bytes(b) => {
+                out.push(BYTES);
+                key::with_an_end(b, out);
+            }
+        }
+    }
+
+    pub(crate) fn length_in_order(b: &[u8]) -> Option<usize> {
+        Some(match *b.first()? {
+            GONE => 1,
+            BOOL => 2,
+            INT => 9,
+            DECIMAL => 17,
+            TEXT | BYTES => 2 + b[1..].iter().position(|x| *x == key::END)?,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn from_order(b: &[u8], then: impl FnOnce(&Value)) -> Option<()> {
+        let b = b.get(..Self::length_in_order(b)?)?;
+        let rest = &b[1..];
+        match b[0] {
+            GONE => then(&Value::Gone),
+            BOOL => then(&Value::Bool(rest == [1])),
+            INT => then(&Value::Int((u64::from_be_bytes(*rest.first_chunk()?) ^ 1 << 63) as i64)),
+            DECIMAL => then(&Value::Decimal(Decimal::from_units((u128::from_be_bytes(*rest.first_chunk()?) ^ 1 << 127) as i128))),
+            TEXT => then(&Value::Text(core::str::from_utf8(&key::as_it_was(rest.split_last()?.1)).ok()?)),
+            _ => then(&Value::Bytes(&key::as_it_was(rest.split_last()?.1))),
+        }
+        Some(())
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        match self {
+            Value::Text(t) => t.len(),
+            Value::Bytes(b) => b.len(),
+            _ => 0,
+        }
+    }
+}

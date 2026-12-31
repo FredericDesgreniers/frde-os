@@ -1,0 +1,522 @@
+use crate::{
+    forget::Pending,
+    key::{self, Place, Space},
+    record::{decode_place, encode_place, Expect, Logged, Record, Tx, Write},
+    value::Value,
+    watch::{Touched, WatchId, Watches},
+    LONGEST_VALUE_IN_AN_INDEX,
+};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
+use core::ops::Bound;
+use db_disk::BlockDevice;
+use db_runs::{At, Fact, Mark, OpenError, Period, Settings, Store, StoreError, Used, FOREVER, SINCE_EVER};
+
+const EVERYONE: u32 = 0;
+const PARTITION: &[u8] = b"partition";
+pub(crate) const INDEXES: &[u8] = b"index";
+pub(crate) const FORGET: &[u8] = b"forget/";
+const HOLD: &[u8] = b"hold/";
+pub(crate) const IS_DONE: u32 = 1;
+const HERE: &[u8] = &[];
+const NOT_HERE: &[u8] = &[0];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbError {
+    Full,
+    Damaged,
+    // WHY: what was asked for is older than what is still kept.
+    Forgotten,
+    Failed,
+    // WHY: a copy that hasn't read that far yet says so. It never answers with something older.
+    NotYet,
+    StartOver,
+    BadRecord,
+    OnlyACopy,
+}
+
+impl From<StoreError> for DbError {
+    fn from(e: StoreError) -> DbError {
+        match e {
+            StoreError::Full => DbError::Full,
+            StoreError::Damaged => DbError::Damaged,
+            StoreError::Forgotten => DbError::Forgotten,
+            StoreError::Failed => DbError::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    AnotherPartition,
+    NumberIsTaken,
+    PeriodIsEmpty,
+    SaysTwoThingsAtOnce,
+    Changed { expectation: usize },
+    IsBeingForgotten,
+    HasToBeKept { until: i64 },
+    AHoldOnlyGetsLonger,
+    NotForThis,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Committed {
+    At { number: u64, time: i64 },
+    Before { number: u64 },
+    Refused(Refusal),
+}
+
+pub struct Opened<D> {
+    pub db: Db<D>,
+    pub torn_tail: bool,
+    pub repaired: u64,
+}
+
+#[derive(Default)]
+struct InThisGroup {
+    keys: BTreeMap<Vec<u8>, u64>,
+    done: BTreeMap<Vec<u8>, u64>,
+}
+
+pub struct Db<D> {
+    pub(crate) store: Store<D>,
+    partition: u64,
+    pub(crate) indexes: BTreeMap<u32, u64>,
+    pub(crate) pending: Vec<Pending>,
+    pub(crate) watches: Watches,
+    pub(crate) key: Vec<u8>,
+    system_changed_at: u64,
+    pub(crate) follows: bool,
+}
+
+pub(crate) fn hold_name(space: Space, entities: &[u8]) -> Vec<u8> {
+    [HOLD, &[space as u8], entities].concat()
+}
+
+impl<D: BlockDevice> Db<D> {
+    fn with(store: Store<D>) -> Db<D> {
+        Db { store, partition: 0, indexes: BTreeMap::new(), pending: vec![], watches: Watches::default(), key: vec![], system_changed_at: 0, follows: false }
+    }
+
+    pub fn format(dev: D, salt: u64, partition: u64, settings: Settings, mark: Mark) -> Result<Db<D>, OpenError> {
+        let mut db = Self::with(Store::format(dev, salt, settings, mark)?);
+        db.partition = partition;
+        let name = [Write::at_all_times(PARTITION, 0, Value::Int(partition as i64)).of_the_system()];
+        db.write_as_the_system(EVERYONE, &name, &mut |_| ()).map_err(|_| OpenError::Io)?;
+        Ok(db)
+    }
+
+    pub fn open(dev: D, mark: Mark) -> Result<Opened<D>, (OpenError, D)> {
+        let o = Store::open(dev, mark)?;
+        let mut db = Self::with(o.store);
+        let mut works = db.read_what_the_system_knows();
+        for (record, until) in &o.not_in_files_yet {
+            works = works.and_then(|()| {
+                let r = Record::decode(record).ok_or(DbError::BadRecord)?;
+                r.all.iter().try_for_each(|t| db.absorb(t))
+            });
+            db.store.a_record_was_read_again(*until);
+        }
+        match works {
+            Ok(()) => Ok(Opened { db, torn_tail: o.torn_tail, repaired: o.repaired }),
+            Err(DbError::Failed) => Err((OpenError::Io, db.into_device())),
+            Err(_) => {
+                let tx = db.store.last_tx() + 1;
+                Err((OpenError::Corrupt { tx }, db.into_device()))
+            }
+        }
+    }
+
+    pub fn into_device(self) -> D {
+        self.store.into_device()
+    }
+    pub fn device(&mut self) -> &mut D {
+        self.store.device()
+    }
+    pub fn partition(&self) -> u64 {
+        self.partition
+    }
+    pub fn last_number(&self) -> u64 {
+        self.store.last_tx()
+    }
+    pub fn last_time(&self) -> i64 {
+        self.store.last_time()
+    }
+    pub fn oldest_known(&self) -> u64 {
+        self.store.horizon()
+    }
+    pub fn system_changed_at(&self) -> u64 {
+        self.system_changed_at
+    }
+    pub fn times_the_past_moved(&self) -> u64 {
+        self.store.times_the_past_moved()
+    }
+    pub fn used(&self) -> Used {
+        self.store.used()
+    }
+    pub fn bytes_for_files(&self) -> u64 {
+        self.store.bytes_for_files()
+    }
+    pub fn repaired(&self) -> u64 {
+        self.store.repaired()
+    }
+    pub fn keep_in_memory_at_most(&mut self, bytes: usize) {
+        self.store.keep_in_memory_at_most(bytes);
+    }
+
+    // WHY: a clock that went back must not make a later transaction look older than one before it.
+    pub fn now(&self, time: i64) -> At {
+        At { valid: time.max(self.last_time()), known: self.last_number() }
+    }
+
+    pub fn step(&mut self) -> Result<bool, DbError> {
+        Ok(self.store.step()?)
+    }
+    pub fn look_over_some(&mut self) -> Result<bool, DbError> {
+        Ok(self.store.look_over_some()?)
+    }
+    pub fn put_all_in_files(&mut self) -> Result<(), DbError> {
+        Ok(self.store.put_all_in_files()?)
+    }
+
+    pub fn watch(&mut self, places: &[Place]) -> WatchId {
+        self.watches.add(places)
+    }
+    pub fn stop_watching(&mut self, id: WatchId) {
+        self.watches.remove(id);
+    }
+    pub fn take_touched(&mut self) -> Vec<Touched> {
+        self.watches.take_touched()
+    }
+
+    pub fn commit(&mut self, time: i64, all: &[Tx]) -> Result<Vec<Committed>, DbError> {
+        self.commit_and_tell(time, all, |_| ())
+    }
+
+    pub fn commit_and_tell(&mut self, time: i64, all: &[Tx], tell_copies: impl FnOnce(&[u8])) -> Result<Vec<Committed>, DbError> {
+        if self.follows {
+            return Err(DbError::OnlyACopy);
+        }
+        let time = time.max(self.last_time());
+        let after = self.last_number();
+        let mut record = Record { partition: self.partition, after, all: vec![] };
+        let mut group = InThisGroup::default();
+        let matters_to_a_later_one = all.len() > 1 && all.iter().any(|t| !t.expects.is_empty());
+        let mut out = vec![];
+        for t in all {
+            let next = record.all.last().map_or(after, |l| l.number) + 1;
+            let number = t.number.unwrap_or(next);
+            let answer = match self.done_before(t, &group)? {
+                Some(number) => Committed::Before { number },
+                None if number < next => Committed::Refused(Refusal::NumberIsTaken),
+                None => self.why_not(t, time, &group)?.map_or(Committed::At { number, time }, Committed::Refused),
+            };
+            out.push(answer);
+            if !matches!(answer, Committed::At { .. }) {
+                continue;
+            }
+            if matters_to_a_later_one {
+                for w in t.writes {
+                    key::of_a_fact(w.space, t.tenant, w.entity, w.attribute, &mut self.key);
+                    group.keys.insert(self.key.clone(), number);
+                }
+            }
+            if !t.id.is_empty() {
+                key::of_what_was_done(t.tenant, t.by, t.id, &mut self.key);
+                group.done.insert(self.key.clone(), number);
+            }
+            record.all.push(Logged { number, time, tenant: t.tenant, by: t.by, id: t.id, note: t.note, writes: t.writes.to_vec() });
+        }
+        if record.all.is_empty() {
+            return Ok(out);
+        }
+        let bytes = record.encode();
+        self.save(&bytes, &record.all)?;
+        tell_copies(&bytes);
+        Ok(out)
+    }
+
+    fn save(&mut self, record: &[u8], all: &[Logged]) -> Result<(), DbError> {
+        let logged = self.store.log(record)?;
+        all.iter().try_for_each(|t| self.absorb(t))?;
+        Ok(self.store.all_of_a_record_is_in_memory(logged)?)
+    }
+
+    pub(crate) fn write_as_the_system(&mut self, tenant: u32, writes: &[Write], tell_copies: &mut dyn FnMut(&[u8])) -> Result<(), DbError> {
+        if self.follows {
+            return Err(DbError::OnlyACopy);
+        }
+        let number = self.last_number() + 1;
+        let all = vec![Logged { number, time: self.last_time(), tenant, by: b"", id: b"", note: b"", writes: writes.to_vec() }];
+        let record = Record { partition: self.partition, after: number - 1, all };
+        let bytes = record.encode();
+        self.save(&bytes, &record.all)?;
+        tell_copies(&bytes);
+        Ok(())
+    }
+
+    pub fn follow(&mut self, record: &[u8]) -> Result<(), DbError> {
+        let r = Record::decode(record).ok_or(DbError::BadRecord)?;
+        if !self.follows || r.partition != self.partition || r.after > self.last_number() {
+            return Err(DbError::NotYet);
+        }
+        if r.after < self.last_number() {
+            let is_known = r.all.last().is_none_or(|t| t.number <= self.last_number());
+            return if is_known { Ok(()) } else { Err(DbError::BadRecord) };
+        }
+        self.save(record, &r.all)
+    }
+
+    fn done_before(&mut self, t: &Tx, group: &InThisGroup) -> Result<Option<u64>, DbError> {
+        if t.id.is_empty() {
+            return Ok(None);
+        }
+        key::of_what_was_done(t.tenant, t.by, t.id, &mut self.key);
+        if let Some(n) = group.done.get(&self.key) {
+            return Ok(Some(*n));
+        }
+        Ok(self.store.newest_tx_of(&self.key)?)
+    }
+
+    fn why_not(&mut self, t: &Tx, time: i64, group: &InThisGroup) -> Result<Option<Refusal>, DbError> {
+        if t.partition != self.partition {
+            return Ok(Some(Refusal::AnotherPartition));
+        }
+        let is_of_an_index = |w: &Write| w.space == Space::System && w.entity == INDEXES;
+        if t.writes.iter().any(is_of_an_index) && !t.writes.iter().all(is_of_an_index) {
+            return Ok(Some(Refusal::NotForThis));
+        }
+        for (i, w) in t.writes.iter().enumerate() {
+            if w.from >= w.to {
+                return Ok(Some(Refusal::PeriodIsEmpty));
+            }
+            let is_the_same = |o: &&Write| (o.space, o.attribute, o.entity) == (w.space, w.attribute, w.entity) && o.from < w.to && w.from < o.to;
+            if t.writes.len() <= 16 && t.writes[..i].iter().any(|o| is_the_same(&o)) {
+                return Ok(Some(Refusal::SaysTwoThingsAtOnce));
+            }
+            if self.pending.iter().any(|p| p.place.has(w.space, t.tenant, w.entity, w.attribute)) {
+                return Ok(Some(Refusal::IsBeingForgotten));
+            }
+            if w.space == Space::System && let Some(why) = self.why_the_system_cannot(t.tenant, w, time)? {
+                return Ok(Some(why));
+            }
+            if w.space == Space::Data && self.indexes.contains_key(&w.attribute) {
+                // WHY: should what is there now be damaged, that has to be known before this is saved, and not when it's read again.
+                key::of_a_fact(w.space, t.tenant, w.entity, w.attribute, &mut self.key);
+                self.store.over_a_time(&self.key, Period { from: w.from, to: w.to }, self.store.last_tx(), |_, _| ())?;
+            }
+        }
+        if t.writes.len() > 16 {
+            let mut order: Vec<&Write> = t.writes.iter().collect();
+            order.sort_unstable_by_key(|w| (w.space, w.attribute, w.entity, w.from));
+            if order.windows(2).any(|p| (p[0].space, p[0].attribute, p[0].entity) == (p[1].space, p[1].attribute, p[1].entity) && p[1].from < p[0].to) {
+                return Ok(Some(Refusal::SaysTwoThingsAtOnce));
+            }
+        }
+        for (expectation, e) in t.expects.iter().enumerate() {
+            if self.something_is_new(e, group)? {
+                return Ok(Some(Refusal::Changed { expectation }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn something_is_new(&mut self, e: &Expect, group: &InThisGroup) -> Result<bool, DbError> {
+        let p = &e.nothing_new_in;
+        let prefix = p.prefix();
+        let fits = |k: &[u8]| p.attribute.is_none_or(|a| k.ends_with(&a.to_be_bytes()));
+        let from_there = group.keys.range::<[u8], _>((Bound::Included(&prefix[..]), Bound::Unbounded)).take_while(|(k, _)| k.starts_with(&prefix));
+        if from_there.into_iter().any(|(k, n)| *n > e.since && fits(k)) {
+            return Ok(true);
+        }
+        if matches!((p.entity, p.attribute), (key::Which::Exactly(_), Some(_))) {
+            return Ok(self.store.newest_tx_of(&prefix)?.is_some_and(|n| n > e.since));
+        }
+        let mut is_new = false;
+        self.store.keys_changed_since(&prefix, e.since, &mut |k| is_new |= fits(k))?;
+        Ok(is_new)
+    }
+
+    fn why_the_system_cannot(&mut self, tenant: u32, w: &Write, time: i64) -> Result<Option<Refusal>, DbError> {
+        if w.entity == PARTITION || w.attribute == IS_DONE && w.entity.starts_with(FORGET) {
+            return Ok(Some(Refusal::NotForThis));
+        }
+        if w.entity.starts_with(HOLD) {
+            let mut until = SINCE_EVER;
+            key::of_a_fact(w.space, tenant, w.entity, w.attribute, &mut self.key);
+            self.store.over_a_time(&self.key, Period { from: time, to: FOREVER }, self.store.last_tx(), |p, f| {
+                if Value::decode(f.value) == Some(Value::Bool(true)) {
+                    until = until.max(p.to);
+                }
+            })?;
+            let keeps = w.value == Value::Bool(true) && w.from <= time && w.to >= until;
+            return Ok((!keeps).then_some(Refusal::AHoldOnlyGetsLonger));
+        }
+        if w.entity.starts_with(FORGET) {
+            let Value::Bytes(b) = w.value else { return Ok(Some(Refusal::NotForThis)) };
+            let Some(place) = decode_place(tenant, b) else { return Ok(Some(Refusal::NotForThis)) };
+            return Ok(self.kept_until(&place, time)?.map(|until| Refusal::HasToBeKept { until }));
+        }
+        Ok(None)
+    }
+
+    fn kept_until(&mut self, place: &Place, time: i64) -> Result<Option<i64>, DbError> {
+        let mut until = None;
+        let holds = Place::under(place.tenant, HOLD).of_the_system();
+        self.scan(&holds, None, At { valid: time, known: self.last_number() }, |r| {
+            let name = &r.entity[HOLD.len()..];
+            if name.first() == Some(&(place.space as u8)) && place.entity.overlaps(&key::Which::Under(&name[1..])) {
+                until = until.max(Some(r.to));
+            }
+            true
+        })?;
+        Ok(until)
+    }
+
+    pub fn keep_until(entities: &[u8]) -> Vec<u8> {
+        hold_name(Space::Data, entities)
+    }
+    pub fn forget_this(place: &Place) -> (Vec<u8>, Vec<u8>) {
+        let bytes = encode_place(place);
+        ([FORGET, &bytes].concat(), bytes)
+    }
+
+    fn read_what_the_system_knows(&mut self) -> Result<(), DbError> {
+        let at = At { valid: self.last_time(), known: self.last_number() };
+        key::of_a_fact(Space::System, EVERYONE, PARTITION, 0, &mut self.key);
+        let partition = self.store.get(&self.key, at, |r| Value::decode(r.fact.value).and_then(|v| if let Value::Int(n) = v { Some(n as u64) } else { None }))?;
+        if let Some(p) = partition {
+            self.partition = p.ok_or(DbError::Damaged)?;
+        }
+        self.read_what_to_do()
+    }
+
+    fn read_what_to_do(&mut self) -> Result<(), DbError> {
+        let at = At { valid: self.last_time(), known: self.last_number() };
+        let (mut indexes, mut pending, mut tenants) = (BTreeMap::new(), vec![], vec![]);
+        self.scan(&Place::entity(EVERYONE, INDEXES).of_the_system(), None, at, |r| {
+            if r.value == Value::Bool(true) {
+                indexes.insert(r.attribute, r.number);
+            }
+            true
+        })?;
+        let mut bad = false;
+        self.scan(&Place::entity(EVERYONE, FORGET).of_the_system(), None, at, |r| {
+            if r.value == Value::Bool(true) {
+                tenants.push(r.attribute);
+            }
+            true
+        })?;
+        for tenant in tenants {
+            let mut done = vec![];
+            self.scan(&Place::under(tenant, FORGET).of_the_system(), None, at, |r| {
+                match (r.attribute, r.value) {
+                    (0, Value::Bytes(b)) => match decode_place(tenant, b) {
+                        Some(p) => pending.push(Pending::new(&p, r.entity.to_vec(), r.number)),
+                        None => bad = true,
+                    },
+                    (IS_DONE, Value::Int(n)) => done.push((r.entity.to_vec(), n as u64)),
+                    _ => {}
+                }
+                true
+            })?;
+            pending.retain(|p| p.place.tenant != tenant || !done.iter().any(|(e, n)| *e == p.name && *n >= p.number));
+        }
+        (self.indexes, self.pending) = (indexes, pending);
+        if bad { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    fn absorb(&mut self, t: &Logged) -> Result<(), DbError> {
+        let n = t.number;
+        let always = |value| Fact { tx: n, from: SINCE_EVER, to: FOREVER, value };
+        let mut value = vec![];
+        let mut system = false;
+        for w in &t.writes {
+            if w.space == Space::Data && self.indexes.contains_key(&w.attribute) {
+                self.write_in_the_index(t.tenant, n, w)?;
+            }
+            for time in [w.from, w.to].into_iter().filter(|x| *x > t.time && *x != FOREVER && w.space == Space::Data) {
+                key::of_what_is_next(t.tenant, time, w.entity, w.attribute, &mut self.key);
+                self.store.put(&self.key, &always(HERE));
+            }
+            value.clear();
+            w.value.encode(&mut value);
+            key::of_a_fact(w.space, t.tenant, w.entity, w.attribute, &mut self.key);
+            self.store.put(&self.key, &Fact { tx: n, from: w.from, to: w.to, value: &value });
+            self.watches.touch(w.space, t.tenant, w.entity, w.attribute);
+            if w.space == Space::System {
+                system = true;
+                if w.entity.starts_with(FORGET) {
+                    // WHY: who has something to forget has to be found without asking every tenant.
+                    value.clear();
+                    Value::Bool(true).encode(&mut value);
+                    key::of_a_fact(Space::System, EVERYONE, FORGET, t.tenant, &mut self.key);
+                    self.store.put(&self.key, &always(&value));
+                }
+            }
+        }
+        if !t.id.is_empty() {
+            key::of_what_was_done(t.tenant, t.by, t.id, &mut self.key);
+            self.store.put(&self.key, &always(HERE));
+        }
+        for w in t.writes.iter().filter(|w| w.space == Space::System && w.entity == INDEXES && t.tenant == EVERYONE && w.value == Value::Bool(true)) {
+            if !self.indexes.contains_key(&w.attribute) {
+                self.index_what_is_there(w.attribute, n)?;
+            }
+        }
+        self.store.note(n, t.time, &t.head());
+        if system {
+            self.system_changed_at = n;
+            if t.tenant == EVERYONE && t.writes.iter().any(|w| w.entity == PARTITION) {
+                self.read_what_the_system_knows()?;
+            } else if t.writes.iter().any(|w| w.entity == INDEXES || w.entity.starts_with(FORGET)) {
+                self.read_what_to_do()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_in_the_index(&mut self, tenant: u32, number: u64, w: &Write) -> Result<(), DbError> {
+        let time = Period { from: w.from, to: w.to };
+        key::of_a_fact(w.space, tenant, w.entity, w.attribute, &mut self.key);
+        let mut over: Vec<(Period, Vec<u8>)> = vec![];
+        self.store.over_a_time(&self.key, time, self.store.last_tx(), |p, f| over.push((p, f.value.to_vec())))?;
+        for (p, old) in &over {
+            let old = Value::decode(old).ok_or(DbError::Damaged)?;
+            if old != w.value && is_in_an_index(&old) {
+                key::of_an_index(tenant, w.attribute, &old, w.entity, &mut self.key);
+                self.store.put(&self.key, &Fact { tx: number, from: p.from, to: p.to, value: NOT_HERE });
+            }
+        }
+        if is_in_an_index(&w.value) {
+            key::of_an_index(tenant, w.attribute, &w.value, w.entity, &mut self.key);
+            self.store.put(&self.key, &Fact { tx: number, from: w.from, to: w.to, value: HERE });
+        }
+        Ok(())
+    }
+
+    fn index_what_is_there(&mut self, attribute: u32, number: u64) -> Result<(), DbError> {
+        let mut keys = vec![];
+        self.store.keys(&[Space::Data as u8], 0, &mut |k| {
+            if k.ends_with(&attribute.to_be_bytes()) {
+                keys.push(k.to_vec());
+            }
+        })?;
+        for k in keys {
+            let p = key::parts(&k).ok_or(DbError::Damaged)?;
+            let mut there = vec![];
+            self.store.over_a_time(&k, Period { from: SINCE_EVER, to: FOREVER }, self.store.last_tx(), |p, f| there.push((p, f.value.to_vec())))?;
+            for (time, value) in &there {
+                let value = Value::decode(value).ok_or(DbError::Damaged)?;
+                if is_in_an_index(&value) {
+                    key::of_an_index(p.tenant, attribute, &value, &p.entity, &mut self.key);
+                    self.store.put(&self.key, &Fact { tx: number, from: time.from, to: time.to, value: HERE });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn is_in_an_index(v: &Value) -> bool {
+    *v != Value::Gone && v.bytes() <= LONGEST_VALUE_IN_AN_INDEX
+}

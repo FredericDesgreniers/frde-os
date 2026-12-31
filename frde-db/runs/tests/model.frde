@@ -76,11 +76,11 @@ fn some_facts(rng: &mut Rng, tx: u64, keys: u64) -> Vec<Known> {
             4 => "warm".into(),
             _ => format!("k{:03}", rng.below(keys)),
         }.into_bytes();
-        if out.iter().any(|f| f.key == key) {
-            continue;
-        }
         let from = match rng.below(4) { 0 => SINCE_EVER, 1 => tx as i64, _ => rng.below(1000) as i64 };
         let to = if rng.one_in(3) { from.saturating_add(1 + rng.below(200) as i64) } else { FOREVER };
+        if out.iter().any(|f| f.key == key && f.from < to && from < f.to) {
+            continue;
+        }
         let len = if rng.one_in(40) { rng.below(30_000) } else { rng.below(60) };
         let b = rng.next() as u8;
         out.push(Known { key, tx, from, to, value: (0..len).map(|i| b.wrapping_add(i as u8 / 7)).collect() });
@@ -109,6 +109,15 @@ fn check(s: &mut Store<SimDisk>, all: &[Known], rng: &mut Rng, what: &str) {
         for key in [&b"hot"[..], b"warm", b"k001", b"k002", b"k003x", b"nothing"] {
             let got = s.get(key, at, |r| (r.fact.tx, r.fact.from, r.fact.to, r.fact.value.to_vec())).unwrap();
             assert_eq!(got.as_ref(), by_looking_at_everything(all, key, key, at).get(key), "{what}: {key:?} at {at:?}");
+            let time = Period { from: rng.below(1300) as i64, to: if rng.one_in(3) { FOREVER } else { 1300 + rng.below(100) as i64 } };
+            let mut parts = vec![];
+            s.over_a_time(key, time, known, |p, f| parts.push((p, f.tx, f.value.to_vec()))).unwrap();
+            for valid in (time.from..time.to.min(1500)).step_by(97).chain(parts.iter().flat_map(|(p, ..)| [p.from, p.to - 1]).collect::<Vec<_>>()) {
+                let now: Vec<_> = parts.iter().filter(|(p, ..)| p.from <= valid && valid < p.to).collect();
+                assert!(now.len() < 2, "{what}: two at once");
+                let expected = by_looking_at_everything(all, key, key, At { valid, known });
+                assert_eq!(now.first().map(|(_, tx, v)| (*tx, v)), expected.get(key).map(|e| (e.0, &e.3)), "{what}: {key:?} over {time:?} at {valid}");
+            }
         }
     }
     for key in [&b"hot"[..], b"k001", b"nothing"] {

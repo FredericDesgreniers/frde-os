@@ -31,7 +31,7 @@ pub use bytes::{Reader, Writer};
 pub use journal::{mark, may_have, Entry, Mark, Marks};
 pub use rewrite::{Change, Rewrite, Rewrites, Rewritten};
 pub use root::{OpenError, Settings};
-pub use scan::{At, Row};
+pub use scan::{At, Period, Row};
 pub use store::{Logged, Look, Opened, Store, StoreError, Used};
 
 pub const FOREVER: i64 = i64::MAX;

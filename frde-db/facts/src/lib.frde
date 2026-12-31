@@ -1,0 +1,39 @@
+//! What is true about things: when it holds, since when it's known, and who said so.
+//!
+//! A fact says what an attribute of an entity is, from one time to another. Everything is one, also what is kept for the
+//! database itself, so the same words undo, explain and copy it. A transaction is one entry in the log, and what follows from
+//! it, such as an index, is worked out from the log alone. So every copy that reads the same log is the same.
+//!
+//! Owns: the meaning of keys and values, transactions, indexes, what happens next, who waits for what, and what must be kept or gone.
+//! Never: decides who may see or change something, reads a clock, or makes up a number.
+//! Instead: rights go in `access`, and the time comes with each call.
+//! Distrusts: every byte it reads, and that a transaction still fits what whoever made it saw.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+mod copy;
+mod db;
+mod decimal;
+mod forget;
+mod key;
+mod read;
+mod record;
+mod value;
+mod watch;
+
+pub use db::{Committed, Db, DbError, Opened, Refusal};
+pub use decimal::Decimal;
+pub use copy::ACopy;
+pub use forget::{Forgetting, Forgotten, OnlyWhatIsPending, Redacts};
+pub use key::{Place, Space, Which};
+pub use read::{Changed, Row, WhatHappens};
+pub use record::{note_in, Expect, Transaction, Tx, Write};
+pub use value::Value;
+pub use watch::{Touched, WatchId};
+
+pub use db_disk::{BlockDevice, IoError, BLOCK};
+pub use db_runs::{mark, may_have, At, Change, Entry, Look, Mark, Marks, OpenError, Period, Reader, Settings, Used, Writer, FOREVER, SINCE_EVER};
+
+// WHY: an index holds the value inside its keys, and nobody looks for a whole file by what is in it.
+pub const LONGEST_VALUE_IN_AN_INDEX: usize = 512;
