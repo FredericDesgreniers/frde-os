@@ -57,7 +57,7 @@ const CCS: [Cc; 10] = [Cc::Eq, Cc::Ne, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS, Cc::L
 const ATS: [At; 5] = [At::Load, At::Store, At::Swap, At::Add, At::Cas];
 const ABIS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
 const INLINES: [Inline; 4] = [Inline::May, Inline::Want, Inline::Always, Inline::Never];
-const UNS: [Un; 8] = [Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt, Un::FirstWordOfThisThread];
+const UNS: [Un; 7] = [Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt];
 const X86S: [X86; 26] = [
     X86::Trap, X86::Pause, X86::Rdtsc, X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg, X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall,
     X86::Clone, X86::RepMovs, X86::RepStos, X86::WhichOf16AreSame, X86::Are64Same,
@@ -308,6 +308,7 @@ impl Writer<'_> {
                 self.said(o)?
             }
             Op::Gone => say(30, &[]),
+            Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread) => say(31, &[]),
         }
         Some(())
     }
@@ -550,6 +551,7 @@ impl Reader<'_> {
                 Op::Note(self.said()?, x)
             }
             30 => Op::Gone,
+            31 => Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread),
             _ => return None,
         })
     }

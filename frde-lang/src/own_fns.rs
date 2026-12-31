@@ -361,8 +361,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "x86_bit_for_each_same_of_16" => special(b, X86::WhichOf16AreSame, (0..2).map(one).collect(), T::I32),
         "wasm_grow" => special(b, X86::GrowWebMemory, vec![one(0)], T::I64),
         "x86_first_word_of_this_thread" => {
-            let none = b.f.int(T::I64, 0);
-            put!(Op::Un(Un::FirstWordOfThisThread, none), T::I64)
+            put!(Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread), T::I64)
         }
         "x86_clone" => special(b, X86::Clone, (0..6).map(one).collect(), T::I64),
         "x86_syscall" => special(b, X86::Syscall, (0..7).map(one).collect(), T::I64),

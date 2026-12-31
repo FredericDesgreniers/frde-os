@@ -1271,7 +1271,11 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
         let to = FIRST_AREA + far_from_the_ends + d.below(4) as i64;
         let most = if d.chance(50) { 38 } else { 14 };
         let args = [d.below(most) as i64, sign(d.number(), as_int), to, if distance == APART { APART + far_from_the_ends } else { to + distance }];
-        let only_an_overflow_would_end_it = args[0] <= first && (!up || matches!(how_it_compares_at_the_end, Cc::Eq | Cc::Ne));
+        let only_an_overflow_would_end_it = match how_it_compares_at_the_end {
+            Cc::Eq | Cc::Ne => args[0] <= first,
+            Cc::LeU => args[0] == 0,
+            _ => false,
+        };
         if only_an_overflow_would_end_it {
             continue;
         }
@@ -1296,6 +1300,13 @@ fn loop_through_rows(seed: u64) -> ManyAtATime {
     }
     out
 }
+fn split_where_a_frame_starts(d: &mut Dice, f: &Func) -> Option<Func> {
+    let some = |d: &mut Dice, percent| (0..f.blocks.len()).map(|_| d.chance(percent)).collect::<Vec<_>>();
+    let mut needs = some(d, 40);
+    needs[0] = false;
+    let also = some(d, 10);
+    split_off_what_needs_no_frame(f, needs, &|_, _| also.clone()).map(|(g, _)| g)
+}
 fn main() {
     what_uses_something_that_never_fits_can_be_anything();
     what_is_written_at_a_remainder_can_be_read_after_it();
@@ -1308,7 +1319,7 @@ fn main() {
     what_starts_near_the_end_of_slow_numbers_goes_past_it();
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u64>().expect("random [how many] [first seed]"));
     let (n, first) = (args.next().unwrap_or(2000), args.next().unwrap_or(1));
-    let (mut returned, mut stopped, mut long, mut before, mut after, mut calls) = (0, 0, 0, 0, 0, 0);
+    let (mut returned, mut stopped, mut long, mut before, mut after, mut calls, mut split) = (0, 0, 0, 0, 0, 0, 0);
     for seed in first..first + n {
         let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         (0..4).for_each(|_| { d.next(); });
@@ -1327,6 +1338,9 @@ fn main() {
             settle_well(&mut last, &Others(&fast, 0));
             many_at_a_time(&mut last);
             sound(&last).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{g}\nbecame at the end\n{last}"));
+            let with_a_late_frame = split_where_a_frame_starts(&mut Dice(seed | 1), &last);
+            with_a_late_frame.iter().for_each(|x| sound(x).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{last}\nbecame with a late frame\n{x}")));
+            split += with_a_late_frame.is_some() as usize;
             before += f.steps();
             after += g.steps();
             calls += g.blocks.iter().flat_map(|b| &b.all).filter(|i| matches!(g.op(**i), Op::Call(_))).count();
@@ -1341,7 +1355,7 @@ fn main() {
                     Err(_) => stopped += 1,
                     Ok(_) => returned += 1,
                 }
-                for f in [fast[k as usize], &last] {
+                for f in [fast[k as usize], &last].into_iter().chain(&with_a_late_frame) {
                     let is = try_out(&fast, f, args, same);
                     // WHY: What it wrote before it stopped can be anything, as nobody goes on after that.
                     let right = match want.0 {
@@ -1373,6 +1387,8 @@ fn main() {
     }
     println!("{n} loops through rows: {did} go many at a time, and {used} of them did.");
     assert!(did * 8 > n && used * 2 > did || n < 100);
+    println!("{split} functions only sometimes need a frame.");
+    assert!(split * 20 > n as usize || n < 100);
     println!("{n} seeds: {returned} returned, {stopped} stopped and {long} took too long. {before} steps became {after}, with {calls} calls.");
     let few_seeds = n < 100;
     let looks_at_something = returned > stopped && stopped > 0 && after * 10 < before * 9 && calls * 4 > n as usize;

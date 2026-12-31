@@ -4,19 +4,6 @@ use crate::*;
 const MOST_TO_DO_TWICE: usize = 40;
 const MOST_WAYS_IN: usize = 16;
 
-fn needs_a_frame(f: &Func, b: B, calls_last: bool) -> bool {
-    let x = &f.blocks[b as usize];
-    let mut asks_for_slot = false;
-    let mut see = |v: V| asks_for_slot |= matches!(f.op(v), Op::Slot(..));
-    x.end.uses(&mut see);
-    x.all.iter().for_each(|i| f.uses(*i, &mut see));
-    let changes_what_others_keep = |x: X86| !matches!(x, X86::Pause | X86::Rdtsc | X86::Syscall | X86::RepMovs | X86::RepStos | X86::WhichOf16AreSame | X86::Are64Same | X86::AnyHighBitOf64);
-    let calls = x.all.iter().filter(|i| matches!(f.op(**i), Op::Call(_))).count();
-    asks_for_slot || x.cold && !calls_last || calls > calls_last as usize || x.all.iter().any(|i| match f.op(*i) {
-        Op::Special(x, _) => changes_what_others_keep(x),
-        _ => false,
-    })
-}
 fn reached_from(f: &Func, from: Vec<B>, may_go_on_after: &dyn Fn(B) -> bool) -> Vec<bool> {
     let mut there = vec![false; f.blocks.len()];
     let mut todo = from;
@@ -28,65 +15,6 @@ fn reached_from(f: &Func, from: Vec<B>, may_go_on_after: &dyn Fn(B) -> bool) -> 
     there
 }
 
-const FREE_REGISTERS: usize = 7;
-fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> Vec<bool> {
-    let mut home = vec![NONE; f.all.len()];
-    for b in order {
-        let x = &f.blocks[*b as usize];
-        x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
-    }
-    let has_a_register = |v: V| home[v as usize] != NONE && !f.t(v).is_float() && !f.t(v).is_many() && !matches!(f.op(v), Op::Cmp(..));
-    let before = LeadingTo::new(f, order);
-    let mut needed_after: Vec<Vec<V>> = vec![vec![]; f.blocks.len()];
-    let mut seen = vec![NONE; f.blocks.len()];
-    let mut asked: Vec<(V, B)> = vec![];
-    for b in order {
-        let mut see = |v: V| if has_a_register(v) && home[v as usize] != *b && first[home[v as usize] as usize] { asked.push((v, *b)) };
-        f.blocks[*b as usize].all.iter().for_each(|i| f.uses(*i, &mut see));
-        f.blocks[*b as usize].end.uses(&mut see);
-    }
-    asked.sort_unstable();
-    asked.dedup();
-    for (v, b) in asked {
-        let mut todo = vec![b];
-        while let Some(b) = todo.pop() {
-            if b == home[v as usize] || std::mem::replace(&mut seen[b as usize], v) == v {
-                continue;
-            }
-            for q in &before[b as usize] {
-                if first[*q as usize] && !needed_after[*q as usize].contains(&v) {
-                    needed_after[*q as usize].push(v);
-                }
-                todo.push(*q);
-            }
-        }
-    }
-    order.iter().map(|b| {
-        let x = &f.blocks[*b as usize];
-        if !first[*b as usize] {
-            return false;
-        }
-        let mut now = std::mem::take(&mut needed_after[*b as usize]);
-        let see = |now: &mut Vec<V>, v: V| if has_a_register(v) && !now.contains(&v) { now.push(v) };
-        x.end.uses(&mut |v| see(&mut now, v));
-        let mut most = now.len();
-        for i in x.all.iter().rev() {
-            now.retain(|v| v != i);
-            f.uses(*i, &mut |v| see(&mut now, v));
-            let apart = match f.op(*i) {
-                Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => 2,
-                Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) if f.as_int(n).is_none() => 1,
-                Op::Special(X86::Syscall, _) => FREE_REGISTERS,
-                Op::Special(X86::RepMovs | X86::RepStos, _) | Op::CopyApartOrSame(..) => 3,
-                Op::Special(..) => 2,
-                Op::Atomic(..) => 1,
-                _ => 0,
-            };
-            most = most.max(now.len() + apart);
-        }
-        most > FREE_REGISTERS
-    }).collect()
-}
 pub fn may_return_from(f: &Func, b: B) -> bool {
     let there = reached_from(f, vec![b], &|_| true);
     (0..f.blocks.len()).any(|b| there[b] && matches!(f.blocks[b].end, End::Return(_)))
@@ -98,16 +26,15 @@ pub fn blocks_before(f: &Func, frames_start: &[B]) -> Vec<bool> {
     reached_from(f, vec![0], &|b| !frames_start.contains(&b))
 }
 
-pub fn split_off_what_needs_no_frame(f: &Func, ends_in_another: &[bool]) -> Option<(Func, Vec<B>)> {
+pub type OfEachBlock = Vec<bool>;
+pub fn split_off_what_needs_no_frame(f: &Func, mut needs: OfEachBlock, also_needs_if_these_are_first: &dyn Fn(&[B], &[bool]) -> OfEachBlock) -> Option<(Func, Vec<B>)> {
     let order = f.reachable_in_order();
-    let mut needs = vec![false; f.blocks.len()];
-    order.iter().for_each(|b| needs[*b as usize] = needs_a_frame(f, *b, ends_in_another[*b as usize]));
     if needs[0] || !needs.contains(&true) {
         return None;
     }
     if order.iter().any(|b| matches!(f.blocks[*b as usize].end, End::Return(_)) && !f.blocks[*b as usize].cold) {
         let first = reached_from(f, vec![0], &|b| !needs[b as usize]);
-        order.iter().zip(needs_more_than_the_free_registers(f, &order, &first)).filter(|(_, n)| *n).for_each(|(b, _)| needs[*b as usize] = true);
+        needs.iter_mut().zip(also_needs_if_these_are_first(&order, &first)).for_each(|(n, also)| *n |= also);
         if needs[0] {
             return None;
         }
@@ -249,6 +176,7 @@ pub fn split_off_what_needs_no_frame(f: &Func, ends_in_another: &[bool]) -> Opti
         s.f.blocks[b as usize].end.change(&mut change);
     }
     leave_out_params_that_are_always_the_same(f, &order, &before, &had);
+    trace("frames", &g);
     Some((g, frames_start))
 }
 

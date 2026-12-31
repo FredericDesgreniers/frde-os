@@ -119,10 +119,9 @@ pub fn keep_in_a_register_for_the_next_time_around(f: &mut Func) -> bool {
             }
             let Some(where_it_reads_next) = Sum::of(f, p, &of_next).map(|s| s.plus(o)) else { continue };
             let Some(k) = writes.iter().chain(&reads).find(|k| k.sum == where_it_reads_next && k.t == r.t && k.at != r.at && over.dominates(k.block, *back)) else { continue };
-            // WHY: what is written this time isn't what was written the time before.
             let is_write = matches!(f.op(k.at), Op::Store(..));
-            let moves = r.sum.times == k.sum.times && r.sum.more.abs_diff(k.sum.more) >= r.t.size();
-            let left_alone = moves
+            let is_never_written_again_where_it_was_last_time = r.sum.times == k.sum.times && r.sum.more.abs_diff(k.sum.more) >= r.t.size();
+            let left_alone = is_never_written_again_where_it_was_last_time
                 && writes.iter().filter(|w| !is_write || w.at != k.at).all(|w| whose.never_lead_to_the_same(f, w.address, p))
                 && others.iter().all(|i| match f.op(*i) {
                     Op::Store(q, ..) | Op::CopyApartOrSame(q, ..) | Op::CopyOverlapping(q, ..) | Op::Fill(q, ..) => whose.never_lead_to_the_same(f, q, p),

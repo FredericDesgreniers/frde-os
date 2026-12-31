@@ -171,7 +171,7 @@ fn key_of_result(op: Op, t: T) -> (u64, u64) {
         Op::Bin(b, x, y) => (4, b as u8, 0, two(x, y)),
         Op::Un(Un::Round(n), x) => (5, n, 0, two(x, 0)),
         Op::Un(u, x) => {
-            let u = match u { Un::Neg => 0, Un::Not => 1, Un::Leading => 2, Un::Trailing => 3, Un::Ones => 4, Un::Swap => 5, Un::Sqrt => 6, Un::FirstWordOfThisThread => 7, Un::Round(_) => unreachable!() };
+            let u = match u { Un::Neg => 0, Un::Not => 1, Un::Leading => 2, Un::Trailing => 3, Un::Ones => 4, Un::Swap => 5, Un::Sqrt => 6, Un::Round(_) => unreachable!() };
             (6, u, 0, two(x, 0))
         }
         Op::Conv(c, x) => (7, c as u8, 0, two(x, 0)),
@@ -180,6 +180,7 @@ fn key_of_result(op: Op, t: T) -> (u64, u64) {
         Op::CheckedBin(b, s, x, y, _place_in_source) => (10 + s as u8, b as u8, 0, two(x, y)),
         Op::Overflows(b, s, x, y) => (12 + s as u8, b as u8, 0, two(x, y)),
         Op::StopUnlessLess(x, y, _place_in_source) => (14, 0, 0, two(x, y)),
+        Op::SpecialThatStays(x) => (15, x as u8, 0, 0),
         _ => unreachable!(),
     };
     ((kind as u64) << 48 | (how as u64) << 40 | (t as u64) << 32 | c as u64, rest)
@@ -446,7 +447,7 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
                     *x = (k, i, b);
                 }
                 Op::StopIf(fails_if, ..) => facts.add(fails_if, b, 0),
-                Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::CheckedBin(..) => {
+                Op::Bin(..) | Op::Un(..) | Op::SpecialThatStays(_) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::CheckedBin(..) => {
                     if let Op::Cmp(c, x, y) = op {
                         if !f.t(x).is_float() {
                             let opposite = seen.get(Op::Cmp(c.not(), x, y), T::I8).filter(|k| over.dominates(k.1, b)).and_then(|k| fact(&facts, k.0, b));
@@ -1292,7 +1293,7 @@ fn gives_the_same_if_asked_twice(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
         matches!(
             f.op(*i),
-            Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::CheckedBin(..) | Op::Overflows(..) | Op::StopIf(..) | Op::StopUnlessLess(..) | Op::Load(..) | Op::Compare(..) | Op::Note(..) | Op::Gone
+            Op::Bin(..) | Op::Un(..) | Op::SpecialThatStays(_) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::CheckedBin(..) | Op::Overflows(..) | Op::StopIf(..) | Op::StopUnlessLess(..) | Op::Load(..) | Op::Compare(..) | Op::Note(..) | Op::Gone
         )
     })
 }
@@ -1511,8 +1512,11 @@ fn short_compares_only_asked_if_equal(f: &Func) -> Map<V, Vec<V>> {
 pub fn settle_well(f: &mut Func, w: &dyn World) {
     drop_what_was_relied_on(f);
     offsets::move_from_the_index_to_the_address(f);
+    trace("offsets", f);
     fractions::stay_in_registers_for_fractions(f);
+    trace("fractions", f);
     merge::blocks_that_do_the_same(f);
+    trace("merge", f);
     settle(f, w);
 }
 pub fn settle(f: &mut Func, w: &dyn World) {

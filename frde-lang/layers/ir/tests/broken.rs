@@ -119,9 +119,10 @@ fn every_function_comes_back_as_it_was_written() {
         Op::Int(0), Op::Int(-1), Op::Int(i64::MIN), Op::Int(i64::MAX), Op::Int(64), Op::Undef, Op::Global(7, -8), Op::Global(999, i32::MAX), Op::Slot(3, i32::MIN), Op::Param(200), Op::Select(1, 2, 3),
         Op::CheckedBin(Bin::Add, true, 1, 2, Span(12345)), Op::CheckedBin(Bin::Mul, false, 1, 2, Span(0)), Op::Overflows(Bin::Sub, true, 4, 5), Op::StopIf(6, CANNOT_FAIL, Span(99)), Op::StopUnlessLess(7, 8, Span(1 << 31)), Op::Load(9, -1), Op::Store(10, 300, 11), Op::VolatileLoad(12),
         Op::VolatileStore(13, 14), Op::CopyApartOrSame(15, 16, u32::MAX), Op::CopyOverlapping(17, 18, 19), Op::Fill(20, 21, 22), Op::Compare(23, 24, 25), Op::Fence, Op::Call(1), Op::SecondResult(26), Op::HideWhatIsKnown(27), Op::SlotDone(28), Op::Note(SaidOfNumber::new(5), 29), Op::Gone,
+        Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread),
     ];
     ops.extend(bins.map(|b| Op::Bin(b, 1, 1 << 20)));
-    ops.extend([Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt, Un::FirstWordOfThisThread, Un::Round(0), Un::Round(3)].map(|u| Op::Un(u, 2)));
+    ops.extend([Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt, Un::Round(0), Un::Round(3)].map(|u| Op::Un(u, 2)));
     ops.extend([Conv::ZeroExtend, Conv::SignExtend, Conv::Cut, Conv::SignedToFloat, Conv::FloatToSigned, Conv::FloatToFloat, Conv::SameBits, Conv::InEach].map(|c| Op::Conv(c, 3)));
     ops.extend([Cc::Eq, Cc::Ne, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS, Cc::LtU, Cc::LeU, Cc::GtU, Cc::GeU].map(|c| Op::Cmp(c, 4, 5)));
     ops.extend([At::Load, At::Store, At::Swap, At::Add, At::Cas].map(|a| Op::Atomic(a, 6, 7, 8)));
@@ -150,13 +151,17 @@ fn every_function_comes_back_as_it_was_written() {
     (f.rets, f.address_params, f.params_nobody_else_uses, f.params_nobody_writes) = ((T::F64, T::I8), 1, 1 << 63, 0);
     let mut most = 0;
     for (i, inline) in [Inline::May, Inline::Want, Inline::Always, Inline::Never].into_iter().enumerate() {
-        (f.inline, f.never_returns, f.has_contract_or_proof, f.has_error_code) = (inline, i & 1 != 0, i & 2 != 0, i == 3);
+        (f.inline, f.never_returns, f.has_contract_or_proof, f.has_error_code, f.first_param_is_empty_room_for_the_result) = (inline, i & 1 != 0, i & 2 != 0, i == 3, i == 1);
         f.effect = EffectOnMemory { keeps_args: i as u64, writes_behind_args: 0, writes_elsewhere: i & 1 != 0, said_to_be_rare: i & 2 != 0 };
         let all_ints_are_there = i < 3;
         f.ints = f.all.iter().enumerate().filter_map(|(v, x)| if let (Op::Int(n), true) = (x.op, all_ints_are_there || v > 1) { Some(((x.t, n), v as V)) } else { None }).collect();
         let b = write(&f, &AT_FIRST).expect("everything has a name");
         let g = back(&b, &AT_FIRST).expect("it's all there");
-        let text = |f: &Func| (format!("{:?}{:?}{:?}{:?}{:?}", f.all, f.calls, f.args_of_special, f.slots, f.rets), format!("{:?}{:?}{:?}", f.blocks, (f.abi, f.inline, f.never_returns, f.has_contract_or_proof, f.has_error_code), (f.address_params, f.params_nobody_else_uses, f.params_nobody_writes, f.effect)));
+        let text = |f: &Func| {
+            let Func { all, blocks, calls, args_of_special, slots, rets, abi, inline, never_returns, has_contract_or_proof, has_error_code, first_param_is_empty_room_for_the_result, address_params, params_nobody_else_uses, params_nobody_writes, effect, ints: _ } = f;
+            let flags = (abi, inline, never_returns, has_contract_or_proof, has_error_code, first_param_is_empty_room_for_the_result);
+            (format!("{all:?}{calls:?}{args_of_special:?}{slots:?}{rets:?}"), format!("{blocks:?}{flags:?}{:?}", (address_params, params_nobody_else_uses, params_nobody_writes, effect)))
+        };
         assert_eq!(text(&f), text(&g));
         assert_eq!(f.ints, g.ints);
         let later = back(&b, &LATER);

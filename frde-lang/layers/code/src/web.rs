@@ -1248,6 +1248,7 @@ impl<'a> Emit<'a> {
             Op::CopyOverlapping(..) | Op::Fill(..) | Op::Compare(..) => unreachable!("these became calls"),
             Op::Call(c) => self.call(v, c),
             Op::Special(x, l) => self.special(v, x, l),
+            Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread) => unreachable!("a web page has only one thread, and its `std` knows it"),
         }
     }
     fn copy(&mut self, to: V, from: V, n: u32) {

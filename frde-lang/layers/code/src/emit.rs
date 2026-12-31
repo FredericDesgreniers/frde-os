@@ -1038,6 +1038,12 @@ impl Emit<'_> {
             }
             Op::Call(c) => self.call(v, c, next),
             Op::Special(x, l) => self.special(v, x, l),
+            Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread) => {
+                let d = self.to(v);
+                self.a.b(0x64);
+                self.a.load(8, d, M { base: Base::None, index: None, off: 0 });
+                self.done(v, d);
+            }
         }
     }
     /// One more or less if a comparison says so.
@@ -1434,12 +1440,6 @@ impl Emit<'_> {
             return self.done(v, d);
         }
         match u {
-            Un::FirstWordOfThisThread => {
-                let d = self.to(v);
-                self.a.b(0x64);
-                self.a.load(8, d, M { base: Base::None, index: None, off: 0 });
-                self.done(v, d);
-            }
             Un::Neg | Un::Not => {
                 let d = self.to(v);
                 self.into(d, x);

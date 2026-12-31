@@ -87,7 +87,6 @@ pub fn un(u: Un, x: i64, t: T) -> Option<i64> {
     let bits = (t.size() * 8) as u32;
     let c = cut(x, t);
     Some(match (u, t) {
-        (Un::FirstWordOfThisThread, _) => return None,
         (Un::Neg, T::F64) => x ^ i64::MIN,
         (Un::Neg, T::F32) => (x as u32 ^ 1 << 31) as i32 as i64,
         (Un::Neg, _) => sign(x.wrapping_neg(), t),

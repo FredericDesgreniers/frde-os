@@ -342,7 +342,6 @@ impl LoopInOneWay<'_> {
         }
         let mut touched: Vec<Touched> = vec![];
         let (mut wrote, mut goes_together) = (false, false);
-        // WHY: All that is read is read before anything is checked, and what comes after a failed check may not be there.
         let mut checked = false;
         for i in all.iter().filter(|i| needed.contains(i)) {
             let how = self.goes_on(*i);

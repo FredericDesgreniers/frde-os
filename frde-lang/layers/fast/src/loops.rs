@@ -566,7 +566,7 @@ pub fn move_out_what_stays_the_same(f: &mut Func) -> bool {
                         let the_processor_does_it_along_the_way = !f.t(i).is_float() && f.as_int(y).is_some() && matches!(b, Bin::Add | Bin::Sub);
                         !the_processor_does_it_along_the_way
                     }
-                    Op::Un(..) => true,
+                    Op::Un(..) | Op::SpecialThatStays(_) => true,
                     Op::Conv(c, x) => c == Conv::SignedToFloat || c == Conv::FloatToFloat || c == Conv::FloatToSigned || f.t(x).is_float() != f.t(i).is_float(),
                     Op::Select(..) => true,
                     Op::StopIf(..) | Op::StopUnlessLess(..) | Op::CheckedBin(..) => nothing_was_done_yet,
@@ -814,7 +814,7 @@ fn in_both_if_in_a_row(a: InARowAllAround, b: InARowAllAround, all: u128) -> Opt
 }
 const MOST_TESTS_BETWEEN_BOTH_LIMITS: usize = 6;
 fn can_be_left_out(op: Op) -> bool {
-    matches!(op, Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::Note(..))
+    matches!(op, Op::Bin(..) | Op::Un(..) | Op::SpecialThatStays(_) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::Note(..))
 }
 pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
     let order = f.reachable_in_order();

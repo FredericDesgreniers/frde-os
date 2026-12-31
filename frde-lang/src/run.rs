@@ -355,7 +355,7 @@ impl Machine {
                     got[0]
                 }
                 Op::SecondResult(_) => self.second,
-                Op::Special(..) => return Err("a constant can't do what only the processor can".into()),
+                Op::Special(..) | Op::SpecialThatStays(_) => return Err("a constant can't do what only the processor can".into()),
             })
         }
     }

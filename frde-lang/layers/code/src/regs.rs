@@ -719,12 +719,81 @@ fn count_right_before_asking(f: &mut Func) {
     }
 }
 
+fn needs_a_frame(f: &Func, b: B, calls_last: bool) -> bool {
+    let x = &f.blocks[b as usize];
+    let mut asks_for_slot = false;
+    let mut see = |v: V| asks_for_slot |= matches!(f.op(v), Op::Slot(..));
+    x.end.uses(&mut see);
+    x.all.iter().for_each(|i| f.uses(*i, &mut see));
+    let changes_what_others_keep = |x: X86| !matches!(x, X86::Pause | X86::Rdtsc | X86::Syscall | X86::RepMovs | X86::RepStos | X86::WhichOf16AreSame | X86::Are64Same | X86::AnyHighBitOf64);
+    let calls = x.all.iter().filter(|i| matches!(f.op(**i), Op::Call(_))).count();
+    asks_for_slot || x.cold && !calls_last || calls > calls_last as usize || x.all.iter().any(|i| match f.op(*i) {
+        Op::Special(x, _) => changes_what_others_keep(x),
+        _ => false,
+    })
+}
+fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> Vec<bool> {
+    let free = INTS.iter().fold(0, |all, r| all | m(*r)) & FREE;
+    let none_are_folded = &vec![false; f.all.len()];
+    let mut home = vec![NONE; f.all.len()];
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
+    }
+    let has_a_register = |v: V| home[v as usize] != NONE && !f.t(v).is_float() && !f.t(v).is_many() && !matches!(f.op(v), Op::Cmp(..));
+    let before = LeadingTo::new(f, order);
+    let mut needed_after: Vec<Vec<V>> = vec![vec![]; f.blocks.len()];
+    let mut seen = vec![NONE; f.blocks.len()];
+    let mut asked: Vec<(V, B)> = vec![];
+    for b in order {
+        let mut see = |v: V| if has_a_register(v) && home[v as usize] != *b && first[home[v as usize] as usize] { asked.push((v, *b)) };
+        f.blocks[*b as usize].all.iter().for_each(|i| f.uses(*i, &mut see));
+        f.blocks[*b as usize].end.uses(&mut see);
+    }
+    asked.sort_unstable();
+    asked.dedup();
+    for (v, b) in asked {
+        let mut todo = vec![b];
+        while let Some(b) = todo.pop() {
+            if b == home[v as usize] || std::mem::replace(&mut seen[b as usize], v) == v {
+                continue;
+            }
+            for q in &before[b as usize] {
+                if first[*q as usize] && !needed_after[*q as usize].contains(&v) {
+                    needed_after[*q as usize].push(v);
+                }
+                todo.push(*q);
+            }
+        }
+    }
+    let mut needs = vec![false; f.blocks.len()];
+    for b in order {
+        let x = &f.blocks[*b as usize];
+        if !first[*b as usize] {
+            continue;
+        }
+        let mut now = std::mem::take(&mut needed_after[*b as usize]);
+        let see = |now: &mut Vec<V>, v: V| if has_a_register(v) && !now.contains(&v) { now.push(v) };
+        x.end.uses(&mut |v| see(&mut now, v));
+        let mut most = now.len();
+        for i in x.all.iter().rev() {
+            now.retain(|v| v != i);
+            f.uses(*i, &mut |v| see(&mut now, v));
+            let apart = if matches!(f.op(*i), Op::Call(_)) { 0 } else { (rule(f, none_are_folded, *i).takes & free).count_ones() as usize };
+            most = most.max(now.len() + apart);
+        }
+        needs[*b as usize] = most > free.count_ones() as usize;
+    }
+    needs
+}
 pub fn plan(f: &mut Func) -> Plan {
     sink(f);
     count_right_before_asking(f);
     let ends_in_another = &blocks_that_end_in_another_function(f);
     if f.abi == Abi::Own {
-        if let Some((mut g, starts)) = frde_fast::split_off_what_needs_no_frame(f, ends_in_another) {
+        let mut needs = vec![false; f.blocks.len()];
+        f.reachable_in_order().iter().for_each(|b| needs[*b as usize] = needs_a_frame(f, *b, ends_in_another[*b as usize]));
+        if let Some((mut g, starts)) = frde_fast::split_off_what_needs_no_frame(f, needs, &|order, first| needs_more_than_the_free_registers(f, order, first)) {
             let p = place_as_the_processor_likes_it(&mut g, &starts);
             if !needs_its_stack_too_early(&g, &p) {
                 *f = g;

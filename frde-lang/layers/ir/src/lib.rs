@@ -108,7 +108,7 @@ pub enum Bin {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Un {
-    Neg, Not, Leading, Trailing, Ones, Swap, Sqrt, Round(u8), FirstWordOfThisThread,
+    Neg, Not, Leading, Trailing, Ones, Swap, Sqrt, Round(u8),
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Conv {
@@ -155,6 +155,10 @@ pub enum X86 {
     Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, Syscall, Clone, RepMovs, RepStos,
     WhichOf16AreSame, Are64Same, AnyHighBitOf64, GrowWebMemory,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum X86SameAllThroughAFunction {
+    FirstWordOfThisThread,
+}
 type Signed = bool;
 type WhatIsWrong = u8;
 type ToAddress = V;
@@ -188,6 +192,7 @@ pub enum Op {
     Call(u32),
     SecondResult(V),
     Special(X86, u32),
+    SpecialThatStays(X86SameAllThroughAFunction),
     HideWhatIsKnown(V),
     SlotDone(u32),
     Note(SaidOfNumber, V),
@@ -352,7 +357,7 @@ impl Op {
         matches!(self, Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..))
     }
     pub fn can_go_if_unused(&self) -> bool {
-        matches!(self, Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::Load(..) | Op::Compare(..) | Op::SecondResult(_) | Op::Gone)
+        matches!(self, Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Bin(..) | Op::Un(..) | Op::SpecialThatStays(_) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::Load(..) | Op::Compare(..) | Op::SecondResult(_) | Op::Gone)
     }
 }
 impl Func {
@@ -390,7 +395,7 @@ impl Func {
     }
     pub fn uses(&self, v: V, f: &mut dyn FnMut(V)) {
         match self.all[v as usize].op {
-            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::SlotDone(_) | Op::Gone => {}
+            Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::SpecialThatStays(_) | Op::Fence | Op::SlotDone(_) | Op::Gone => {}
             Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::CheckedBin(_, _, a, b, _) | Op::Overflows(_, _, a, b) | Op::StopUnlessLess(a, b, _) | Op::Store(a, _, b) | Op::VolatileStore(a, b) | Op::CopyApartOrSame(a, b, _) => {
                 f(a);
                 f(b)
@@ -573,7 +578,7 @@ impl Func {
 
 pub fn each_use(op: &mut Op, calls: &mut [Call], lists: &mut [Vec<V>], f: &mut dyn FnMut(&mut V)) {
     match op {
-        Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Fence | Op::SlotDone(_) | Op::Gone => {}
+        Op::Int(_) | Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::SpecialThatStays(_) | Op::Fence | Op::SlotDone(_) | Op::Gone => {}
         Op::Bin(_, a, b) | Op::Cmp(_, a, b) | Op::CheckedBin(_, _, a, b, _) | Op::Overflows(_, _, a, b) | Op::StopUnlessLess(a, b, _) | Op::Store(a, _, b) | Op::VolatileStore(a, b) | Op::CopyApartOrSame(a, b, _) => {
             f(a);
             f(b)
@@ -638,6 +643,7 @@ impl std::fmt::Display for Func {
                     Op::Atomic(a, ..) => format!("Atomic {a:?}"),
                     Op::SlotDone(s) => format!("Done s{s}"),
                     Op::Special(x, _) => format!("{x:?}"),
+                    Op::SpecialThatStays(x) => format!("{x:?}"),
                     Op::Call(c) => match self.calls[c as usize].to {
                         Callee::Global(g) => format!("Call {}", called(g)),
                         _ => "Call".into(),
