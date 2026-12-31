@@ -2103,7 +2103,16 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(())
     }
 
-    pub fn begin_the_first_picture(&mut self, now: u64, screen: u64) -> Result<(), Fatal> {
+    pub fn draw_and_note_the_first_time<T>(&mut self, now: u64, screen: u64, has_its_real_size: bool, draw: impl FnOnce(&Self) -> T) -> Result<T, Fatal> {
+        self.begin_the_first_picture(now, screen)?;
+        let drawn = draw(self);
+        if has_its_real_size {
+            self.finish_the_first_picture(now)?;
+        }
+        Ok(drawn)
+    }
+
+    fn begin_the_first_picture(&mut self, now: u64, screen: u64) -> Result<(), Fatal> {
         if self.first_picture != FirstPicture::NotYet {
             return Ok(());
         }
@@ -2124,7 +2133,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.commit()
     }
 
-    pub fn finish_the_first_picture(&mut self, now: u64) -> Result<(), Fatal> {
+    fn finish_the_first_picture(&mut self, now: u64) -> Result<(), Fatal> {
         let FirstPicture::BegunOn(screen) = self.first_picture else { return Ok(()) };
         self.first_picture = FirstPicture::Drawn;
         self.tick(now);

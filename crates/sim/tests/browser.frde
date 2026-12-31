@@ -1847,15 +1847,16 @@ fn a_page_says_when_it_drew_what_is_open_for_the_first_time_since_the_start() {
         let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         let Outcome::Done(said) = rt.submit(NOW, Actor::User, fos_json::from_value(json!({"do": "run", "code": "print(events({kind: 'first_picture'}).map(e => e.done).join())"})).unwrap()).unwrap() else { panic!() };
         p.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-        said
+        said.lines().last().unwrap().to_string()
     };
     p.run(3);
-    assert!(!first_pictures(&mut p).contains("true"), "nobody knows yet how large it is");
+    let begun = "false";
+    assert_eq!(first_pictures(&mut p), begun, "nobody knows yet how large it is, so it isn't done");
     for times in 1..=4 {
         p.event(Event::PageSize(800, 600), b"").unwrap();
         p.event(Event::IsMadeForFingers(false), b"").unwrap();
         p.run(3);
-        assert!(first_pictures(&mut p).contains(&vec!["true,false"; times].join(",")));
+        assert!(first_pictures(&mut p).contains(&(vec!["true,false"; times].join(",") + ",false")));
         assert!(p.m().state().screens.values().any(|s| s.shows("Box")));
     }
 }

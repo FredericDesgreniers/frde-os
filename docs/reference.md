@@ -741,9 +741,9 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
   An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
   later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
-- What is open can't keep the system from starting. The log has when the first picture since the start began and when it was done, as the event
-  `first_picture`, if anything is open. Once the system went down twice in a row in between, an app that was open is stopped, with buttons to fix it or try again, and
-  the rest works. A page without code, or one of the system, is closed instead, and the conversation says so.
+- An app that can't be drawn doesn't keep the system from starting. The log has when the first picture since the start began and when it was done, as the event
+  `first_picture`, if anything is open. Once the system went down twice in a row in between, an app that was open is stopped, with buttons to fix it or try again.
+  A page without code, or one of the system, is closed instead, and the conversation says so. If something else on the screen was the reason, that doesn't help.
 - An app can use whatever memory is free: on a computer with 512 MB that is around 170 MB, and with more, nearly all of the rest. In a web page, which can't know
   what is free, it's 256 MB, and what needs more goes on in the background, where it can have 2 GB if the browser has that much. A script finds how much it is in `system().memory_for_apps`. One that needs more than there is shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code, which is counted as about 70 times its length.

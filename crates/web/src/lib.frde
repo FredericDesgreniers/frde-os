@@ -363,16 +363,11 @@ impl<D: BlockDevice> Machine<D> {
         self.other_tabs.tell(&mut self.rt);
         out.give_the_machine_to = self.tab_that_someone_sees_if_nobody_sees_this_one();
         let size_is_known = self.surface.size_once_the_page_said_all_of_it().is_some();
-        if size_is_known {
-            self.rt.begin_the_first_picture(now, self.screen)?;
-        }
-        out.parts_of_the_picture_that_changed = {
-            let status = Status { saying: self.rt.saying(), asks: self.surface.asks_for_google(self.rt.state(), self.fetches.has_proof_of_google_that_counts(up)) };
-            self.surface.draw(self.rt.state(), now, up, self.rt.times_only_a_picture_changed(), status)
-        };
-        if size_is_known {
-            self.rt.finish_the_first_picture(now)?;
-        }
+        let (surface, has_proof) = (&mut self.surface, self.fetches.has_proof_of_google_that_counts(up));
+        out.parts_of_the_picture_that_changed = self.rt.draw_and_note_the_first_time(now, self.screen, size_is_known, |rt| {
+            let status = Status { saying: rt.saying(), asks: surface.asks_for_google(rt.state(), has_proof) };
+            surface.draw(rt.state(), now, up, rt.times_only_a_picture_changed(), status)
+        })?;
         (out.texts_to_type_in, out.caret, out.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
         (out.words, out.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
         out.maps = self.surface.take_maps_if_they_changed();
