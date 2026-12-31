@@ -13,6 +13,18 @@ use fos_ui::Node;
 // WHY: an agent sees all of them in every step.
 pub const MOST_BYTES_ABOUT_ACTIONS: usize = 64 * 1024;
 pub const LONGEST_NAME_OF_A_FILE: usize = 4096;
+
+pub mod what_a_program_asks_for {
+    pub const SAY_THIS_AND_WAIT_FOR_THE_NEXT: u64 = 1000;
+    pub const TAKE_WHAT_WAS_FOUND: u64 = 1001;
+    pub const FIND_A_FILE: u64 = 1002;
+    pub const FIND_THE_NAMES_OF_ALL_FILES: u64 = 1003;
+    pub const NOW_BY_THE_CLOCK: u64 = 1004;
+    pub const MAY_IT_GO_ON: u64 = 1005;
+    pub const HOW_MUCH_MEMORY_IS_LEFT: u64 = 1006;
+    pub const THERE_IS_TOO_LITTLE: u64 = 1007;
+    pub const NOTHING_IS_LEFT: u64 = 1008;
+}
 const WAITS_FOR_WHAT_CAN_GO_ON_LATER_MS: u64 = 40;
 const WAITS_FOR_THE_REST_MS: u64 = 400;
 pub const STEPS_PER_MS: u64 = 75_000;

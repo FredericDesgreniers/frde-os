@@ -1,6 +1,5 @@
-//! The instructions that the language has no words for, so nothing but them belongs here.
 use crate::cpu::{on_interrupt, Pointer, Racy, VECTORS};
-use crate::{efi::Boot, space::on_stop};
+use crate::{efi::Boot, space::stop_the_program_unless_it_may_go_on};
 use core::{arch::*, ptr};
 
 pub use core::arch::{x86_in8 as inb, x86_in32 as inl, x86_out8 as outb, x86_out32 as outl};
@@ -10,36 +9,44 @@ pub use core::arch::{x86_read_cr0 as read_cr0, x86_read_cr2 as read_cr2, x86_rea
 pub use core::arch::{x86_write_cr0 as write_cr0, x86_write_cr3 as write_cr3};
 pub use core::arch::x86_wrmsr as wrmsr;
 
+const FEATURES: u32 = 0xc000_0080;
+const FEATURE_NO_EXECUTE: u64 = 1 << 11;
+const FEATURE_SHORT_WAY_IN: u64 = 1;
+const SEGMENT_OF_THE_OTHER_SHORT_WAY_IN: u32 = 0x174;
+const PROGRAMS_READ_COUNTERS: u64 = 1 << 8;
+const PROGRAMS_CHANGE_THEIR_SEGMENTS: u64 = 1 << 16;
+const PROGRAMS_HEAR_NOTHING_ABOUT_OUR_TABLES: u32 = 11;
+const WE_NEVER_RUN_WHAT_IS_THEIRS: u32 = 20;
+const WE_NEVER_READ_WHAT_IS_THEIRS: u32 = 21;
+const THEIR_CODE: u64 = 48 | 3;
+const THEIR_DATA: u64 = 40 | 3;
+
 pub fn flags() -> u64 {
     // SAFETY: it only reads.
     unsafe { x86_flags() }
 }
 pub unsafe fn allow_no_execute() {
-    x86_wrmsr(0xc000_0080, x86_rdmsr(0xc000_0080) | 0x800)
+    x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) | FEATURE_NO_EXECUTE)
 }
-/// For programs in the outer ring: whatever they want from us goes through an interrupt, so the shorter ways in are closed. And where the
-/// processor can, it refuses to let the system run or read what is theirs, and tells them nothing about its tables.
-pub unsafe fn guard_against_programs() {
-    x86_wrmsr(0xc000_0080, x86_rdmsr(0xc000_0080) & !1);
-    x86_wrmsr(0x174, 0);
-    let mut cr4 = x86_read_cr4() & !(1 << 8 | 1 << 16);
+pub unsafe fn let_programs_in_only_by_interrupts_and_guard_what_is_ours() {
+    x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) & !FEATURE_SHORT_WAY_IN);
+    x86_wrmsr(SEGMENT_OF_THE_OTHER_SHORT_WAY_IN, 0);
+    let mut cr4 = x86_read_cr4() & !(PROGRAMS_READ_COUNTERS | PROGRAMS_CHANGE_THEIR_SEGMENTS);
     if cpuid(0, 0)[0] >= 7 {
         let [_, b, c, _] = cpuid(7, 0);
-        for (has, bit) in [(b >> 7, 20), (b >> 20, 21), (c >> 2, 11)] {
+        for (has, bit) in [(b >> 7, WE_NEVER_RUN_WHAT_IS_THEIRS), (b >> 20, WE_NEVER_READ_WHAT_IS_THEIRS), (c >> 2, PROGRAMS_HEAR_NOTHING_ABOUT_OUR_TABLES)] {
             cr4 |= ((has & 1) as u64) << bit;
         }
     }
     x86_write_cr4(cr4);
 }
-/// Starts a program in the outer ring, with the segments that `cpu` has for them.
-pub unsafe fn outer(at: u64, stack: u64) -> ! {
-    x86_run_untrusted_with_empty_registers(at, stack, 48 | 3, 40 | 3)
+pub unsafe fn start_a_program_in_the_outer_ring(at: u64, stack: u64) -> ! {
+    x86_run_untrusted_with_empty_registers(at, stack, THEIR_CODE, THEIR_DATA)
 }
-/// Goes on with what stopped on another stack, and returns when someone does the same with where this one stopped, which goes to `from`.
-/// Never part of what calls it, because then nothing would keep the vector registers.
+// WHY: as a part of what calls it, nothing would keep the vector registers.
 #[inline(never)]
-pub unsafe fn switch(from: *mut u64, to: u64) {
-    x86_switch(from, to)
+pub unsafe fn go_on_there_until_someone_goes_on_here(where_this_stops: *mut u64, where_that_stopped: u64) {
+    x86_switch(where_this_stops, where_that_stopped)
 }
 pub unsafe fn load(gdt: &Pointer, idt: &Pointer) {
     x86_lgdt_and_use(ptr::from_ref(gdt).cast(), 8, 16);
@@ -60,27 +67,26 @@ pub unsafe fn enter(stack: u64, main: extern "efiapi" fn(&static Boot) -> !, boo
     x86_enter(stack, on_new_stack, ptr::from_ref(boot) as u64)
 }
 
-/// What the processor saves when it stops what it was doing.
 #[repr(C)]
-pub struct Frame {
+pub struct SavedByTheProcessor {
     pub rip: u64,
     pub cs: u64,
     pub flags: u64,
     pub rsp: u64,
     pub ss: u64,
 }
-fn on(vector: u64, error: u64, f: &Frame) {
-    if f.cs & 3 == 3 {
-        return on_stop(vector, error, ptr::from_ref(f).cast_mut());
+fn on(vector: u64, error: u64, f: &SavedByTheProcessor) {
+    let a_program_ran = f.cs & 3 == 3;
+    if a_program_ran {
+        return stop_the_program_unless_it_may_go_on(vector, error, ptr::from_ref(f).cast_mut());
     }
     on_interrupt(vector, error, f.rip, f.rsp)
 }
 
-/// The compiler saves every register for functions like these. Some faults also bring a number.
-extern "interrupt" fn plain<const N: u64>(f: &Frame) {
+extern "interrupt" fn plain<const N: u64>(f: &SavedByTheProcessor) {
     on(N, 0, f)
 }
-extern "interrupt" fn numbered<const N: u64>(f: &Frame, error: u64) {
+extern "interrupt" fn with_an_error<const N: u64>(f: &SavedByTheProcessor, error: u64) {
     on(N, error, f)
 }
 macro_rules! entries {
@@ -89,9 +95,9 @@ macro_rules! entries {
 pub fn entries() -> [u64; VECTORS] {
     entries![
         plain 0 plain 1 plain 2 plain 3 plain 4 plain 5 plain 6 plain 7
-        numbered 8 plain 9 numbered 10 numbered 11 numbered 12 numbered 13 numbered 14 plain 15
-        plain 16 numbered 17 plain 18 plain 19 plain 20 numbered 21 plain 22 plain 23
-        plain 24 plain 25 plain 26 plain 27 plain 28 numbered 29 numbered 30 plain 31
+        with_an_error 8 plain 9 with_an_error 10 with_an_error 11 with_an_error 12 with_an_error 13 with_an_error 14 plain 15
+        plain 16 with_an_error 17 plain 18 plain 19 plain 20 with_an_error 21 plain 22 plain 23
+        plain 24 plain 25 plain 26 plain 27 plain 28 with_an_error 29 with_an_error 30 plain 31
         plain 32 plain 33 plain 34 plain 35 plain 36 plain 37 plain 38 plain 39
         plain 40 plain 41 plain 42 plain 43 plain 44 plain 45 plain 46 plain 47
     ]

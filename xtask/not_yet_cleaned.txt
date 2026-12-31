@@ -1,4 +1,3 @@
-crates/kernel/
 crates/sim/
 frde-lang/layers/code/
 frde-lang/node.mjs

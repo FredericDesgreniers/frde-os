@@ -1,5 +1,3 @@
-//! Frames are drawn in memory and then copied to the screen, with the mouse
-//! pointer added last. A virtual machine's host can read them from memory too.
 use crate::{efi::Screen, log};
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{
@@ -9,19 +7,20 @@ use core::{
 use fos_ui::{Canvas, Rect};
 
 const POINTER: (i32, i32) = (11, 17);
-/// How many places to type in the host hears of. More don't fit on a screen.
-const TEXTS: usize = 32;
+const MOST_TEXTS_THAT_FIT_ON_A_SCREEN: usize = 32;
+const OUTLINE_IN_GREY_WHICH_IS_THE_SAME_IN_ANY_ORDER_OF_COLOURS: u32 = 0x101010;
+const BODY_IN_GREY_TOO: u32 = 0xf8f8f8;
+
+type FourTimesSixteenBits = AtomicU64;
+pub type PartsThatMayHaveChanged = [Rect; 2];
+pub type TextsToTypeIn = Vec<Rect>;
 
 pub struct Display {
     screen: Screen,
     frame: Vec<u32>,
-    /// Goes up when drawing starts and again when it ends, so it is odd meanwhile.
-    count: &'static AtomicU64,
-    /// How many places there are to type in, and then each as x, y, width and height of
-    /// 16 bits. They change together with the frame. A phone shows its keyboard for these.
-    texts: &'static [AtomicU64; 1 + TEXTS],
-    /// What was drawn since it was last shown.
-    fresh: Vec<Rect>,
+    odd_while_the_frame_or_the_texts_change: &'static AtomicU64,
+    how_many_texts_and_then_where_each_is: &'static [FourTimesSixteenBits; 1 + MOST_TEXTS_THAT_FIT_ON_A_SCREEN],
+    drawn_since_it_was_shown: Vec<Rect>,
     pointer: Option<(i32, i32)>,
 }
 
@@ -29,31 +28,29 @@ impl Display {
     pub fn new(screen: Screen) -> Self {
         let frame = vec![0; (screen.width * screen.height) as usize];
         let count = Box::leak(Box::new(AtomicU64::new(0)));
-        let texts: &[_; _] = Box::leak(Box::new([const { AtomicU64::new(0) }; 1 + TEXTS]));
+        let texts: &[_; _] = Box::leak(Box::new([const { AtomicU64::new(0) }; 1 + MOST_TEXTS_THAT_FIT_ON_A_SCREEN]));
         let (pixels, counts, places) = (frame.as_ptr() as u64, count.as_ptr() as u64, texts.as_ptr() as u64);
         log!("SCREEN {}x{} pixels={pixels} count={counts} texts={places}", screen.width, screen.height);
-        Display { screen, frame, count, texts, fresh: Vec::new(), pointer: None }
+        Display { screen, frame, odd_while_the_frame_or_the_texts_change: count, how_many_texts_and_then_where_each_is: texts, drawn_since_it_was_shown: Vec::new(), pointer: None }
     }
 
-    /// `f` returns the part that it may have changed, and where there are texts to type in.
-    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> ([Rect; 2], Vec<Rect>)) {
-        let (w, h, n) = (self.screen.width, self.screen.height, self.screen.scale());
-        self.count.fetch_add(1, SeqCst);
+    pub fn draw(&mut self, f: impl FnOnce(&mut Canvas) -> (PartsThatMayHaveChanged, TextsToTypeIn)) {
+        let (w, h, n) = (self.screen.width, self.screen.height, self.screen.pixels_to_a_unit());
+        self.odd_while_the_frame_or_the_texts_change.fetch_add(1, SeqCst);
         fence(SeqCst);
         let (parts, texts) = f(&mut Canvas::sharp(&mut self.frame, w / n, h / n, w as usize, n));
-        self.texts[0].store(texts.len().min(TEXTS) as u64, SeqCst);
-        for (to, t) in self.texts[1..].iter().zip(texts) {
+        self.how_many_texts_and_then_where_each_is[0].store(texts.len().min(MOST_TEXTS_THAT_FIT_ON_A_SCREEN) as u64, SeqCst);
+        for (to, t) in self.how_many_texts_and_then_where_each_is[1..].iter().zip(texts) {
             let t = t.times(n).intersect(&Rect::new(0, 0, w, h));
             to.store([t.x, t.y, t.w, t.h].iter().fold(0, |all, n| all << 16 | *n as u16 as u64), SeqCst);
         }
         fence(SeqCst);
-        self.count.fetch_add(1, SeqCst);
-        self.fresh.extend(parts.iter().filter(|r| !r.is_empty()).map(|r| r.times(n)));
+        self.odd_while_the_frame_or_the_texts_change.fetch_add(1, SeqCst);
+        self.drawn_since_it_was_shown.extend(parts.iter().filter(|r| !r.is_empty()).map(|r| r.times(n)));
     }
 
-    /// Bring the screen up to date, touching only what changed.
-    pub fn show(&mut self, pointer: Option<(i32, i32)>) {
-        let fresh = core::mem::take(&mut self.fresh);
+    pub fn show_what_changed(&mut self, pointer: Option<(i32, i32)>) {
+        let fresh = core::mem::take(&mut self.drawn_since_it_was_shown);
         fresh.iter().for_each(|r| self.copy(*r));
         if pointer != self.pointer {
             if let Some((x, y)) = self.pointer {
@@ -64,14 +61,14 @@ impl Display {
         }
         self.pointer = pointer;
         let Some((x, y)) = pointer else { return };
-        // An arrow: a dark outline around a light body.
         for dy in 0..POINTER.1 {
             for dx in 0..=(dy * 2 / 3) {
                 let edge = dx == 0 || dy == POINTER.1 - 1 || dx == dy * 2 / 3;
                 if x + dx < self.screen.width && y + dy < self.screen.height {
-                    // Grey, so the order of colours doesn't matter.
                     let to = (y + dy) as usize * self.screen.stride + (x + dx) as usize;
-                    unsafe { self.screen.base.add(to).write_volatile(if edge { 0x101010 } else { 0xf8f8f8 }) };
+                    let grey = if edge { OUTLINE_IN_GREY_WHICH_IS_THE_SAME_IN_ANY_ORDER_OF_COLOURS } else { BODY_IN_GREY_TOO };
+                    // SAFETY: it's on the screen, as was just looked at.
+                    unsafe { self.screen.base.add(to).write_volatile(grey) };
                 }
             }
         }
@@ -82,9 +79,10 @@ impl Display {
         let r = r.intersect(&Rect::new(0, 0, w, self.screen.height));
         for y in r.y..r.y + r.h {
             let row = &self.frame[(y * w + r.x) as usize..][..r.w as usize];
+            // SAFETY: `r` is on the screen.
             unsafe {
                 let to = self.screen.base.add(y as usize * self.screen.stride + r.x as usize);
-                if self.screen.swap {
+                if self.screen.red_and_blue_are_swapped {
                     for (x, p) in row.iter().enumerate() {
                         to.add(x).write_volatile(p.swap_bytes() >> 8);
                     }

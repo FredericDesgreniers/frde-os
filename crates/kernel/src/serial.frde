@@ -1,14 +1,16 @@
-//! The debug console, on the first serial port.
 use crate::cpu::{inb, outb};
 use core::fmt;
 
 const COM1: u16 = 0x3f8;
+const LOOKS_BEFORE_IT_GIVES_UP_ON_WHOEVER_SHOULD_READ: u32 = 200_000;
+const SPEED_115200_WITH_8_BITS_AND_A_QUEUE: [(u16, u8); 7] = [(1, 0), (3, 0x80), (0, 1), (1, 0), (3, 3), (2, 0xc7), (4, 0x0b)];
 
 fn put(b: u8) {
+    // SAFETY: what a serial port is told changes no memory.
     unsafe {
-        // Give up rather than hang if nothing is draining the port.
-        for _ in 0..200_000 {
-            if inb(COM1 + 5) & 0x20 != 0 {
+        for _ in 0..LOOKS_BEFORE_IT_GIVES_UP_ON_WHOEVER_SHOULD_READ {
+            let there_is_room = inb(COM1 + 5) & 0x20 != 0;
+            if there_is_room {
                 break;
             }
         }
@@ -29,9 +31,9 @@ macro_rules! log {
 }
 
 pub fn start() {
+    // SAFETY: as in `put`.
     unsafe {
-        // 115200 baud, 8 data bits, FIFO on.
-        for (r, v) in [(1, 0), (3, 0x80), (0, 1), (1, 0), (3, 3), (2, 0xc7), (4, 0x0b)] {
+        for (r, v) in SPEED_115200_WITH_8_BITS_AND_A_QUEUE {
             outb(COM1 + r, v);
         }
     }

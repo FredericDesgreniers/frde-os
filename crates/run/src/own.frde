@@ -1,23 +1,14 @@
 use crate::{system::ask, Host, InsideASpace};
+use fos_app::what_a_program_asks_for::*;
 
-const SAY_THIS_AND_WAIT_FOR_THE_NEXT: usize = 1000;
-const TAKE_WHAT_WAS_FOUND: usize = 1001;
-const FIND_A_FILE: usize = 1002;
-const FIND_THE_NAMES_OF_ALL_FILES: usize = 1003;
-const NOW: usize = 1004;
-const MAY_IT_GO_ON: usize = 1005;
-const HOW_MUCH_MEMORY_IS_LEFT: usize = 1006;
-const THERE_IS_TOO_LITTLE: usize = 1007;
-const NOTHING_IS_LEFT: usize = 1008;
-
-fn call(what: usize, about: &[u8]) -> isize {
+fn call(what: u64, about: &[u8]) -> isize {
     // SAFETY: the system only reads the bytes during the call.
-    unsafe { ask(what, [about.as_ptr() as usize, about.len(), 0, 0, 0, 0]) as isize }
+    unsafe { ask(what as usize, [about.as_ptr() as usize, about.len(), 0, 0, 0, 0]) as isize }
 }
 fn found(len: isize) -> Option<String> {
     let mut bytes = vec![0u8; usize::try_from(len).ok()?];
     // SAFETY: the system writes exactly as much as it said, during the call.
-    unsafe { ask(TAKE_WHAT_WAS_FOUND, [bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0, 0]) };
+    unsafe { ask(TAKE_WHAT_WAS_FOUND as usize, [bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0, 0]) };
     String::from_utf8(bytes).ok()
 }
 
@@ -28,7 +19,7 @@ pub fn nothing_is_left() {
 struct Border;
 impl Host for Border {
     fn now(&self) -> u64 {
-        call(NOW, &[]) as u64
+        call(NOW_BY_THE_CLOCK, &[]) as u64
     }
     fn read(&self, path: &str) -> Option<String> {
         found(call(FIND_A_FILE, path.as_bytes()))

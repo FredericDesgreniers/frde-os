@@ -46,14 +46,15 @@ use nic::Network;
 use space::Rooms;
 use wire::Wire;
 
-/// The list that `./os run --edition` names, or else `extensions/computer.frde`.
-const EXTENSIONS: &[fos_harness::Extension] = include!(env!("FRDE_OS_EDITION"));
+const EXTENSIONS_OF_THE_EDITION: &[fos_harness::Extension] = include!(env!("FRDE_OS_EDITION"));
 const MEMORY_DISK: usize = 32 << 20;
-/// Pixels scrolled per notch of the wheel.
-const WHEEL: i32 = 40;
-const FRAME_MS: u64 = 16;
-/// How long an app in the background goes on before everyone else is next.
-const WORK_MS: u64 = 8;
+const PIXELS_FOR_A_STEP_OF_THE_WHEEL: i32 = 40;
+const BETWEEN_TWO_PICTURES_WHILE_SOMETHING_MOVES_MS: u64 = 16;
+const AN_APP_IN_THE_BACKGROUND_WORKS_BEFORE_ALL_OTHERS_ARE_NEXT_MS: u64 = 8;
+const TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT: u32 = 3;
+const WRITES_THAT_SLOW_RESTARTS_DOWN_ENOUGH_TO_READ_WHY: u32 = 2_000_000;
+const OUR_OWN_SCREEN: u64 = 0;
+const WITHOUT_A_POINTER_SO_FOR_THE_PAGE: (i32, i32) = (-1, -1);
 
 #[no_mangle]
 extern "efiapi" fn efi_main(handle: usize, table: usize) -> usize {
@@ -62,7 +63,7 @@ extern "efiapi" fn efi_main(handle: usize, table: usize) -> usize {
     // SAFETY: the firmware calls this once, with its own handle and table.
     unsafe {
         let boot = efi::take_over(handle, table);
-        cpu::start(boot, main)
+        cpu::set_up_and_go_on_with_a_new_stack(boot, main)
     }
 }
 
@@ -77,10 +78,9 @@ fn panic(info: &PanicInfo) -> ! {
             None => log!("PANIC: {}", info.message()),
         }
         log!("restarting");
-        // Slow a crash loop down enough to read.
-        for _ in 0..2_000_000 {
-            // SAFETY: nothing listens to this port. Writing to it only takes time.
-            unsafe { cpu::outb(0x80, 0) };
+        for _ in 0..WRITES_THAT_SLOW_RESTARTS_DOWN_ENOUGH_TO_READ_WHY {
+            // SAFETY: nothing listens there.
+            unsafe { cpu::outb(cpu::PORT_THAT_ONLY_TAKES_TIME, 0) };
         }
     }
     cpu::power(None, false)
@@ -89,9 +89,8 @@ fn panic(info: &PanicInfo) -> ! {
 fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<alloc::string::String>) {
     let mut notice = None;
     if let Some(mut dev) = disk::find() {
-        // A disk can fail for a moment, so try again before giving up on it.
-        for attempt in 0..3 {
-            match Runtime::open(dev, now, EXTENSIONS, spaces.clone()) {
+        for tries_before in 0..TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT {
+            match Runtime::open(dev, now, EXTENSIONS_OF_THE_EDITION, spaces.clone()) {
                 Ok((rt, r)) => {
                     log!(
                         "OPEN events={} boots={} replayed={} repaired={} torn={}",
@@ -106,12 +105,12 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
                         Err(_) => panic!("the disk failed during setup"),
                     }
                 }
-                Err((e @ (Fatal::Open(OpenError::Io) | Fatal::Disk), Some(d))) if attempt < 2 => {
+                Err((e @ (Fatal::Open(OpenError::Io) | Fatal::Disk), Some(d))) if tries_before + 1 < TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT => {
                     log!("disk: {e:?}, trying again");
                     dev = d;
                 }
                 Err((e, _)) => {
-                    // Never write to a disk we don't understand.
+                    // WHY: never write to a disk that we don't understand.
                     log!("REFUSED {e:?}");
                     notice = Some(match e {
                         Fatal::Open(OpenError::Foreign) => {
@@ -130,76 +129,74 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
         log!("disk: none found");
     }
     log!("running from memory");
-    let disk = Runtime::format(Disk::Memory(vec![0; MEMORY_DISK]), 1).expect("memory disk");
-    match Runtime::open(disk, now, EXTENSIONS, spaces.clone()) {
+    let disk = Runtime::format(Disk::MemoryUntilThePowerGoes(vec![0; MEMORY_DISK]), 1).expect("memory disk");
+    match Runtime::open(disk, now, EXTENSIONS_OF_THE_EDITION, spaces.clone()) {
         Ok((rt, _)) => (rt, fos_harness::Disk::NONE, notice),
         Err((e, _)) => panic!("memory disk: {e:?}"),
     }
 }
 
 extern "efiapi" fn main(boot: &'static Boot) -> ! {
-    let clock = || boot.time + cpu::uptime();
-    log!("memory: {} MiB free", boot.heap.len >> 20);
-    let for_the_system = fos_harness::MOST_TO_READ_WHAT_IS_SAID.min(boot.heap.len as usize / 2);
-    let rooms = Rc::new(Rooms::new(for_the_system, boot.heap.len as usize - for_the_system));
+    let clock = || boot.started_at_ms_since_1970 + cpu::ms_since_the_start();
+    log!("memory: {} MiB free", boot.largest_free_part_for_the_heap.len >> 20);
+    let for_the_system = fos_harness::MOST_TO_READ_WHAT_IS_SAID.min(boot.largest_free_part_for_the_heap.len as usize / 2);
+    let rooms = Rc::new(Rooms::new(for_the_system, boot.largest_free_part_for_the_heap.len as usize - for_the_system));
     let (mut rt, disk, notice) = open(clock(), &Spaces::new(rooms.clone()));
     rt.check_with(fos_harness::Checks { sha256: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     must(rt.disk(clock(), disk));
     let mut network = Network::start();
-    // Whoever runs this computer can show it elsewhere. The first screen is our own.
-    let mut wire = Wire::find().map(|w| (w, Door::new(0)));
+    let mut wire = Wire::find().map(|w| (w, Door::new(OUR_OWN_SCREEN)));
     let mut input = ps2::Decoder::start();
     let mut fonts = Fonts::new();
-    while fonts.warm(boot.screen.map_or(1, |s| s.scale())) {}
+    while fonts.warm(boot.screen.map_or(1, |s| s.pixels_to_a_unit())) {}
     let mut shell = Shell::new(rt.state());
     if let Some(n) = notice {
         shell.notify(n);
     }
     let mut display = boot.screen.map(Display::new);
     let mut mouse: Option<(i32, i32)> = None;
-    let in_units = |(x, y): (i32, i32)| boot.screen.map_or((x, y), |s| (x / s.scale(), y / s.scale()));
-    let mut glided = cpu::uptime();
+    let in_units = |(x, y): (i32, i32)| boot.screen.map_or((x, y), |s| (x / s.pixels_to_a_unit(), y / s.pixels_to_a_unit()));
+    let mut glided = cpu::ms_since_the_start();
     let mut logged = rt.state().events;
     let mut seen = (logged, 0);
     let (mut drawn_second, mut drawn_status) = (0, Status::default());
     let mut dirty = true;
     #[cfg(feature = "registers")]
     {
-        registers::check();
+        registers::check_that_interrupts_keep_all_of_them();
         space::hostile::check(&rooms);
     }
     log!("READY");
 
     loop {
-        cpu::alive();
+        cpu::the_main_loop_goes_on();
         let now = clock();
 
         while let Some(i) = input.next() {
-            // The pointer is a layer of its own, so moving it changes nothing else. And the shell itself sees what a wheel moves.
-            dirty |= !matches!(i, Input::Move { held: false, .. } | Input::Wheel(_));
+            let the_shell_finds_out_what_it_changes_without_the_whole_page = matches!(i, Input::Move { with_the_button_down: false, .. } | Input::StepsOfTheWheelDownwards(_));
+            dirty |= !the_shell_finds_out_what_it_changes_without_the_whole_page;
             let intent = match i {
                 Input::Key(k) => shell.key(k, rt.state()),
-                Input::Move { dx, dy, held } => {
+                Input::Move { dx, dy, with_the_button_down } => {
                     let (w, h) = boot.screen.map_or((1, 1), |s| (s.width, s.height));
                     let (x, y) = mouse.unwrap_or((w / 2, h / 2));
                     let (x, y) = ((x + dx).clamp(0, w - 1), (y + dy).clamp(0, h - 1));
                     mouse = Some((x, y));
                     let (x, y) = in_units((x, y));
-                    if held {
+                    if with_the_button_down {
                         shell.drag(x, y);
                     } else {
                         shell.hover(Some((x, y)));
                     }
                     None
                 }
-                Input::Wheel(notches) => {
-                    // Without a pointer, it's for the page.
-                    let (x, y) = mouse.map_or((-1, -1), in_units);
-                    shell.wheel(x, y, 0, notches * WHEEL);
+                Input::StepsOfTheWheelDownwards(steps) => {
+                    let (x, y) = mouse.map_or(WITHOUT_A_POINTER_SO_FOR_THE_PAGE, in_units);
+                    shell.wheel(x, y, 0, steps * PIXELS_FOR_A_STEP_OF_THE_WHEEL);
                     None
                 }
-                Input::Down => mouse.map(in_units).and_then(|(x, y)| shell.down(x, y, rt.state())),
-                Input::Up => mouse.map(in_units).and_then(|(x, y)| shell.up(x, y, rt.state())),
+                Input::ButtonDown => mouse.map(in_units).and_then(|(x, y)| shell.down(x, y, rt.state())),
+                Input::ButtonUp => mouse.map(in_units).and_then(|(x, y)| shell.up(x, y, rt.state())),
             };
             let outcome = match intent {
                 Some(Intent::User(c)) => must(rt.submit(now, Actor::User, c)),
@@ -219,22 +216,21 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             shell.notify(why);
         }
 
-        let mut busy = false;
+        let mut more_may_come_at_once = false;
         if let Some(n) = &mut network {
-            busy = n.poll(cpu::uptime(), now);
+            more_may_come_at_once = n.move_packets_both_ways(cpu::ms_since_the_start(), now);
             must(rt.network(now, n.address()));
-            for (id, result) in n.finished(cpu::uptime()) {
+            for (id, result) in n.finished(cpu::ms_since_the_start()) {
                 must(rt.effect_done(now, id, result));
             }
-            // Without an address, it could only fail.
-            if let Some(v) = n.address().and_then(|_| n.versions(cpu::uptime())) {
+            if let Some(v) = n.address().and_then(|_it_could_only_fail_without_one| n.versions_of_the_system_if_they_changed(cpu::ms_since_the_start())) {
                 must(rt.versions(now, v));
             }
-            n.keep(cpu::uptime(), |id| rt.state().awaited(id));
+            n.forget_all_but(cpu::ms_since_the_start(), |id| rt.state().awaited(id));
         }
         if let Some((wire, door)) = &mut wire {
             let came = if door.listens() { wire.receive() } else { vec![] };
-            busy |= !came.is_empty();
+            more_may_come_at_once |= !came.is_empty();
             must(door.hear(&mut rt, now, &came));
         }
         for start in must(rt.pump(now)) {
@@ -242,16 +238,16 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                 log!("POWER {}", if reboot { "restart" } else { "off" });
                 cpu::power(Some(boot), !reboot)
             }
-            let started = network.as_mut().is_some_and(|n| n.carry_out(cpu::uptime(), &start));
+            let started = network.as_mut().is_some_and(|n| n.carry_out_if_it_is_for_the_network(cpu::ms_since_the_start(), &start));
             if !started {
                 must(rt.effect_done(now, start.id, EffectResult::Failed("that can't be done".into())));
             }
-            busy = true;
+            more_may_come_at_once = true;
         }
 
         if let Some((wire, door)) = &mut wire {
-            must(door.step(&mut rt, now, cpu::uptime()));
-            busy |= wire.send(|most| door.send(most));
+            must(door.step(&mut rt, now, cpu::ms_since_the_start()));
+            more_may_come_at_once |= wire.send_while_there_is_room(|most| door.send(most));
         }
 
         let events = rt.state().events;
@@ -259,39 +255,38 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             seen = (rt.state().last_event_that_may_change_a_screen, rt.times_only_a_picture_changed());
             dirty = true;
         }
-        // Tests rely on these lines being true after a power cut.
-        if events != logged && rt.is_all_durable() {
+        let still_true_after_a_power_cut = rt.is_all_durable();
+        if events != logged && still_true_after_a_power_cut {
             for (n, line) in rt.state().news(logged) {
                 log!("EV {n} {line}");
             }
             logged = events;
         }
-        // `net` only hands over whole answers.
-        let status = Status { saying: None, asks: false };
-        let up = cpu::uptime();
+        let nothing_as_answers_only_come_whole = None;
+        let status = Status { saying: nothing_as_answers_only_come_whole, asks: false };
+        let up = cpu::ms_since_the_start();
         let maps = fonts.maps();
         while let Some(TileId { z, x, y }) = maps.wanted() {
             match &mut network {
-                Some(n) => n.part(up, (z, x, y)),
+                Some(n) => n.ask_for_part_of_a_map(up, (z, x, y)),
                 None => maps.put(TileId { z, x, y }, None),
             }
         }
-        for ((z, x, y), data) in network.as_mut().map(Network::parts).unwrap_or_default() {
+        for ((z, x, y), data) in network.as_mut().map(Network::parts_that_came).unwrap_or_default() {
             maps.put(TileId { z, x, y }, data.as_deref());
         }
         let album = fonts.pictures();
         while let Some(from) = album.wanted() {
             match &mut network {
-                Some(n) => n.picture(up, &from),
+                Some(n) => n.ask_for_a_picture(up, &from),
                 None => album.put(&from, None),
             }
         }
-        for (from, file) in network.as_mut().map(Network::pictures).unwrap_or_default() {
+        for (from, file) in network.as_mut().map(Network::pictures_that_came).unwrap_or_default() {
             album.put(&from, file.as_deref());
         }
-        // While something moves, draw it at most this often.
         let mut moved = false;
-        if up >= glided + FRAME_MS {
+        if up >= glided + BETWEEN_TWO_PICTURES_WHILE_SOMETHING_MOVES_MS {
             fonts.maps().pass(up - glided);
             fonts.pictures().pass(up - glided);
             moved = shell.glide(up - glided);
@@ -307,22 +302,20 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             d.draw(|c| (shell.draw_moved(rt.state(), c, &mut fonts), shell.texts()));
         }
         if let Some(d) = &mut display {
-            d.show(mouse);
+            d.show_what_changed(mouse);
         }
         rooms.leave_the_system_its_part();
-        // While packets are flowing or an app works, look for more instead of sleeping.
         if rt.an_app_works_on_something_long() {
-            rooms.work(cpu::uptime() + WORK_MS);
-        } else if !busy {
-            cpu::idle();
+            rooms.go_on_in_the_background_until_about(cpu::ms_since_the_start() + AN_APP_IN_THE_BACKGROUND_WORKS_BEFORE_ALL_OTHERS_ARE_NEXT_MS);
+        } else if !more_may_come_at_once {
+            cpu::sleep_until_the_next_interrupt();
         }
     }
 }
 
-/// A failed disk means we no longer know what is durable. Restarting finds out.
 fn must<T>(r: Result<T, Fatal>) -> T {
     match r {
         Ok(v) => v,
-        Err(e) => panic!("{e:?}"),
+        Err(only_a_restart_finds_out_what_is_durable) => panic!("{only_a_restart_finds_out_what_is_durable:?}"),
     }
 }

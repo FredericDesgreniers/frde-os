@@ -1,7 +1,6 @@
-//! The network card, and what is sent and received through it.
 use crate::{
     log,
-    virtio::{self, Desc, Device, Queue},
+    virtio::{self, Desc, Device, Kind, Queue},
 };
 use alloc::{
     boxed::Box,
@@ -14,81 +13,80 @@ use fos_effects::{Carrier, Part};
 use fos_harness::{EffectResult, Start, Versions};
 use fos_net::{Mac, Net};
 
-/// Where the outside services are: the model, and delivery of messages.
 const SERVICES: &str = "http://10.0.2.100";
 
 const HAS_MAC: u64 = 1 << 5;
 const HAS_STATUS: u64 = 1 << 16;
 const BUFFERS: usize = 128;
 const BUFFER: usize = 2048;
-/// Before every packet, for features we don't use.
-const HEADER: usize = 12;
+const HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE: usize = 12;
+const AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE: usize = BUFFERS;
 
 struct Card {
     device: Device,
     mac: Mac,
     receive: Queue<BUFFERS>,
     transmit: Queue<BUFFERS>,
-    /// Buffers for both queues, shared with the device and never freed.
-    incoming: *mut [u8; BUFFER],
-    outgoing: *mut [u8; BUFFER],
+    incoming_shared_with_the_device: *mut [u8; BUFFER],
+    outgoing_shared_with_the_device: *mut [u8; BUFFER],
     free: Vec<usize>,
 }
 
 impl Card {
     fn find() -> Option<Card> {
-        let device = virtio::find(1, HAS_MAC | HAS_STATUS)?;
+        let device = virtio::find(Kind::Network, HAS_MAC | HAS_STATUS)?;
         let (receive, transmit) = (device.queue(0)?, device.queue(1)?);
-        let buffers = || Box::into_raw(vec![[0u8; BUFFER]; BUFFERS].into_boxed_slice()).cast();
-        let mac = core::array::from_fn(|i| unsafe { virtio::get::<u8>(device.config + i as u64) });
+        let buffers_that_stay_forever = || Box::into_raw(vec![[0u8; BUFFER]; BUFFERS].into_boxed_slice()).cast();
+        // SAFETY: a network card has its address there.
+        let mac = core::array::from_fn(|i| unsafe { virtio::get::<u8>(device.its_own_registers + i as u64) });
         let mut c = Card {
             device,
             mac,
             receive,
             transmit,
-            incoming: buffers(),
-            outgoing: buffers(),
+            incoming_shared_with_the_device: buffers_that_stay_forever(),
+            outgoing_shared_with_the_device: buffers_that_stay_forever(),
             free: (0..BUFFERS).collect(),
         };
         (0..BUFFERS).for_each(|i| c.offer(i));
-        c.device.ready();
+        c.device.begin_as_all_queues_are_set_up();
         c.receive.ring();
         Some(c)
     }
 
-    /// Give a buffer to the card to receive into.
     fn offer(&mut self, i: usize) {
-        let addr = self.incoming.wrapping_add(i) as u64;
-        self.receive.describe(i, Desc { addr, len: BUFFER as u32, flags: virtio::WRITE, next: 0 });
+        let addr = self.incoming_shared_with_the_device.wrapping_add(i) as u64;
+        self.receive.describe(i, Desc { addr, len: BUFFER as u32, flags: virtio::THE_DEVICE_WRITES_THERE, next: 0 });
         self.receive.submit(i as u16);
     }
 
     fn plugged(&self) -> bool {
-        self.device.features & HAS_STATUS == 0 || unsafe { virtio::get::<u16>(self.device.config + 6) } & 1 != 0
+        // SAFETY: a network card that says so has its status there.
+        self.device.features & HAS_STATUS == 0 || unsafe { virtio::get::<u16>(self.device.its_own_registers + 6) } & 1 != 0
     }
 
     fn next(&mut self) -> Option<Vec<u8>> {
-        let (i, len) = self.receive.done()?;
-        // Copied out, because the card may reuse the buffer right away.
-        let buffer = unsafe { self.incoming.add(i).read_volatile() };
+        let (i, len) = self.receive.next_that_the_device_is_done_with()?;
+        // SAFETY: it only gives numbers of buffers. This one is copied before the card may write to it again.
+        let copy = unsafe { self.incoming_shared_with_the_device.add(i).read_volatile() };
         self.offer(i);
-        Some(buffer[..len.min(BUFFER)].get(HEADER..).unwrap_or_default().to_vec())
+        Some(copy[..len.min(BUFFER)].get(HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE..).unwrap_or_default().to_vec())
     }
 
-    fn send(&mut self, frame: &[u8]) {
-        while let Some((i, _)) = self.transmit.done() {
+    fn send_or_lose_it_as_any_network_may(&mut self, frame: &[u8]) {
+        while let Some((i, _)) = self.transmit.next_that_the_device_is_done_with() {
             self.free.push(i);
         }
-        // With no room left the packet is lost, which networks are allowed to do.
-        if frame.len() > BUFFER - HEADER {
+        if frame.len() > BUFFER - HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE {
             return;
         }
         let Some(i) = self.free.pop() else { return };
         let mut buffer = [0; BUFFER];
-        buffer[HEADER..][..frame.len()].copy_from_slice(frame);
-        let at = self.outgoing.wrapping_add(i);
+        buffer[HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE..][..frame.len()].copy_from_slice(frame);
+        let at = self.outgoing_shared_with_the_device.wrapping_add(i);
+        // SAFETY: a free buffer is only ours.
         unsafe { at.write_volatile(buffer) };
-        self.transmit.describe(i, Desc { addr: at as u64, len: (HEADER + frame.len()) as u32, flags: 0, next: 0 });
+        self.transmit.describe(i, Desc { addr: at as u64, len: (HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE + frame.len()) as u32, flags: 0, next: 0 });
         self.transmit.submit(i as u16);
         self.transmit.ring();
     }
@@ -99,6 +97,9 @@ fn random() -> u64 {
     assert!(fos_vault::random(&mut b), "the processor has no random number generator");
     u64::from_le_bytes(b)
 }
+
+type AnythingArrived = bool;
+type ItIs = bool;
 
 pub struct Network {
     card: Card,
@@ -125,12 +126,10 @@ impl Network {
         self.net.address().map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}"))
     }
 
-    /// Move packets both ways. True if any arrived.
-    pub fn poll(&mut self, now: u64, wall: u64) -> bool {
+    pub fn move_packets_both_ways(&mut self, now: u64, wall: u64) -> AnythingArrived {
         self.net.link(now, self.card.plugged());
         let mut arrived = false;
-        // Leave time for everything else when packets never stop coming.
-        for _ in 0..BUFFERS {
+        for _ in 0..AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE {
             let Some(frame) = self.card.next() else { break };
             self.net.receive(now, &frame);
             arrived = true;
@@ -140,18 +139,16 @@ impl Network {
         }
         self.net.poll(now, wall);
         while let Some(frame) = self.net.transmit() {
-            self.card.send(&frame);
+            self.card.send_or_lose_it_as_any_network_may(&frame);
         }
         arrived
     }
 
-    /// Start an effect. False if it isn't one for the network.
-    pub fn carry_out(&mut self, now: u64, s: &Start) -> bool {
+    pub fn carry_out_if_it_is_for_the_network(&mut self, now: u64, s: &Start) -> ItIs {
         self.carrier.start(&mut self.net, now, s)
     }
 
-    /// Forget requests the harness no longer waits for.
-    pub fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
+    pub fn forget_all_but(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
         self.carrier.keep(&mut self.net, now, wanted);
     }
 
@@ -159,23 +156,20 @@ impl Network {
         self.carrier.finished(&mut self.net, now)
     }
 
-    /// Get part of a map. What came of it is in `parts` later.
-    pub fn part(&mut self, now: u64, part: Part) {
+    pub fn ask_for_part_of_a_map(&mut self, now: u64, part: Part) {
         self.carrier.part(&mut self.net, now, part);
     }
-    /// Get a picture from elsewhere. What came of it is in `pictures` later.
-    pub fn picture(&mut self, now: u64, from: &str) {
+    pub fn ask_for_a_picture(&mut self, now: u64, from: &str) {
         self.carrier.picture(&mut self.net, now, from);
     }
-    /// Hear which versions of the system there are, if that changed.
-    pub fn versions(&mut self, now: u64) -> Option<Option<Versions>> {
+    pub fn versions_of_the_system_if_they_changed(&mut self, now: u64) -> Option<Option<Versions>> {
         self.carrier.ask_versions(&mut self.net, now);
         self.carrier.versions()
     }
-    pub fn pictures(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
+    pub fn pictures_that_came(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
         self.carrier.pictures()
     }
-    pub fn parts(&mut self) -> Vec<(Part, Option<Vec<u8>>)> {
+    pub fn parts_that_came(&mut self) -> Vec<(Part, Option<Vec<u8>>)> {
         self.carrier.parts()
     }
 }

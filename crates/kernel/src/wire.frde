@@ -1,20 +1,18 @@
-//! The wire to screens elsewhere: a port of a virtio console, which leads to the program that
-//! runs this virtual machine. It's apart from the network, so nothing there can reach it.
-//!
-//! The console itself, port 0, would throw away what the other end has no room for. The
-//! ports after it wait, and we get a buffer back only when all of it was taken.
 use crate::{
     log,
-    virtio::{self, Desc, Device, Queue},
+    virtio::{self, Desc, Kind, Queue},
 };
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::ptr;
 
 const BUFFERS: usize = 32;
 const BUFFER: usize = 16 << 10;
-/// The device has more ports than the console itself.
-const PORTS: u64 = 1 << 1;
-/// What we tell the device about itself or a port, in its own numbers.
+const HAS_MORE_PORTS_THAN_THE_CONSOLE: u64 = 1 << 1;
+// WHY: port 0 is the console itself, and throws away what the other end has no room for. The ports after it wait, and give a buffer back once all of it was taken.
+const PORT: u32 = 1;
+const QUEUE_FOR_CONTROL: u16 = 3;
+const QUEUE_FROM_THE_PORT: u16 = 4;
+const QUEUE_TO_THE_PORT: u16 = 5;
 const DEVICE_READY: u16 = 0;
 const PORT_READY: u16 = 3;
 const PORT_OPEN: u16 = 6;
@@ -26,34 +24,32 @@ struct Control {
     value: u16,
 }
 
+type AnythingWasSent = bool;
+
 pub struct Wire {
-    /// Kept because the queues are its own.
-    _device: Device,
     receive: Queue<BUFFERS>,
     transmit: Queue<BUFFERS>,
     control: Queue<BUFFERS>,
-    /// Buffers for both queues, shared with the device and never freed.
-    incoming: *mut [u8; BUFFER],
-    outgoing: *mut [u8; BUFFER],
+    incoming_shared_with_the_device: *mut [u8; BUFFER],
+    outgoing_shared_with_the_device: *mut [u8; BUFFER],
     free: Vec<usize>,
 }
 
 impl Wire {
     pub fn find() -> Option<Wire> {
-        let device = virtio::find(3, PORTS)?;
-        if device.features & PORTS == 0 {
+        let device = virtio::find(Kind::Console, HAS_MORE_PORTS_THAN_THE_CONSOLE)?;
+        if device.features & HAS_MORE_PORTS_THAN_THE_CONSOLE == 0 {
             return None;
         }
-        // Port 0 has the first two, then come those for control, and then port 1. What the device
-        // says about its ports has no buffers, so it's dropped: there is only this one.
-        let (control, receive, transmit) = (device.queue(3)?, device.queue(4)?, device.queue(5)?);
-        let buffers = || Box::into_raw(vec![[0u8; BUFFER]; BUFFERS].into_boxed_slice()).cast();
-        let mut w = Wire { receive, transmit, incoming: buffers(), outgoing: buffers(), free: (0..BUFFERS).collect(), control, _device: device };
+        // WHY: the queue with what the device says about its ports gets no buffers, so that is dropped. There is only this one.
+        let (control, receive, transmit) = (device.queue(QUEUE_FOR_CONTROL)?, device.queue(QUEUE_FROM_THE_PORT)?, device.queue(QUEUE_TO_THE_PORT)?);
+        let buffers_that_stay_forever = || Box::into_raw(vec![[0u8; BUFFER]; BUFFERS].into_boxed_slice()).cast();
+        let mut w = Wire { receive, transmit, incoming_shared_with_the_device: buffers_that_stay_forever(), outgoing_shared_with_the_device: buffers_that_stay_forever(), free: (0..BUFFERS).collect(), control };
         (0..BUFFERS).for_each(|i| w.offer(i));
-        w._device.ready();
-        // Never freed, because the device reads it whenever it likes.
-        let opening = [(0, DEVICE_READY), (1, PORT_READY), (1, PORT_OPEN)].map(|(port, what)| Control { port, what, value: 1 });
-        for (i, c) in Box::leak(Box::new(opening)).iter().enumerate() {
+        device.begin_as_all_queues_are_set_up();
+        let opening = [(0, DEVICE_READY), (PORT, PORT_READY), (PORT, PORT_OPEN)].map(|(port, what)| Control { port, what, value: 1 });
+        let stays_as_the_device_reads_it_whenever_it_likes = Box::leak(Box::new(opening));
+        for (i, c) in stays_as_the_device_reads_it_whenever_it_likes.iter().enumerate() {
             w.control.describe(i, Desc { addr: ptr::from_ref(c) as u64, len: size_of::<Control>() as u32, flags: 0, next: 0 });
             w.control.submit(i as u16);
         }
@@ -63,20 +59,19 @@ impl Wire {
         Some(w)
     }
 
-    /// Give a buffer to the device to receive into.
     fn offer(&mut self, i: usize) {
-        let addr = self.incoming.wrapping_add(i) as u64;
-        self.receive.describe(i, Desc { addr, len: BUFFER as u32, flags: virtio::WRITE, next: 0 });
+        let addr = self.incoming_shared_with_the_device.wrapping_add(i) as u64;
+        self.receive.describe(i, Desc { addr, len: BUFFER as u32, flags: virtio::THE_DEVICE_WRITES_THERE, next: 0 });
         self.receive.submit(i as u16);
     }
 
-    /// What came in since the last time. At most what fits the buffers, so that there's time for everything else.
     pub fn receive(&mut self) -> Vec<u8> {
+        const AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE: usize = BUFFERS;
         let mut out = Vec::new();
-        for _ in 0..BUFFERS {
-            let Some((i, len)) = self.receive.done() else { break };
-            // SAFETY: `done` only gives numbers of buffers, and the device is finished with this one until we offer it again.
-            let buffer = unsafe { core::slice::from_raw_parts(self.incoming.add(i).cast::<u8>(), len.min(BUFFER)) };
+        for _ in 0..AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE {
+            let Some((i, len)) = self.receive.next_that_the_device_is_done_with() else { break };
+            // SAFETY: `next_that_the_device_is_done_with` only gives numbers of buffers, and the device is finished with this one until we offer it again.
+            let buffer = unsafe { core::slice::from_raw_parts(self.incoming_shared_with_the_device.add(i).cast::<u8>(), len.min(BUFFER)) };
             out.extend_from_slice(buffer);
             self.offer(i);
         }
@@ -86,20 +81,19 @@ impl Wire {
         out
     }
 
-    /// Send what `next` has, at most the number of bytes that it's asked for, while there's room. True if there was any.
-    pub fn send(&mut self, mut next: impl FnMut(usize) -> Vec<u8>) -> bool {
-        while let Some((i, _)) = self.transmit.done() {
+    pub fn send_while_there_is_room(&mut self, mut next_of_at_most: impl FnMut(usize) -> Vec<u8>) -> AnythingWasSent {
+        while let Some((i, _)) = self.transmit.next_that_the_device_is_done_with() {
             self.free.push(i);
         }
         let mut sent = false;
         while let Some(i) = self.free.pop() {
-            let bytes = next(BUFFER);
+            let bytes = next_of_at_most(BUFFER);
             if bytes.is_empty() {
                 self.free.push(i);
                 break;
             }
             let len = bytes.len().min(BUFFER);
-            let at = self.outgoing.wrapping_add(i);
+            let at = self.outgoing_shared_with_the_device.wrapping_add(i);
             // SAFETY: a free buffer is only ours, and `len` bytes fit in it.
             unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), at.cast::<u8>(), len) };
             self.transmit.describe(i, Desc { addr: at as u64, len: len as u32, flags: 0, next: 0 });

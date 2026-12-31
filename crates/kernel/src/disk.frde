@@ -1,8 +1,7 @@
-//! Disks: virtio block over PCI, or memory when there is none.
 use crate::{
-    cpu::uptime,
+    cpu::ms_since_the_start,
     log,
-    virtio::{self, Desc, Device, Queue, NEXT},
+    virtio::{self, Desc, Device, Kind, Queue, HAS_A_NEXT},
 };
 use alloc::{boxed::Box, vec::Vec};
 use core::{hint::spin_loop, ptr};
@@ -10,21 +9,20 @@ use fos_log::{BlockDevice, IoError, BLOCK};
 
 pub enum Disk {
     Virtio(Box<Virtio>),
-    /// Works like a disk until the power goes.
-    Memory(Vec<u8>),
+    MemoryUntilThePowerGoes(Vec<u8>),
 }
 
 impl BlockDevice for Disk {
     fn blocks(&self) -> u64 {
         match self {
             Disk::Virtio(v) => v.sectors / 8,
-            Disk::Memory(m) => (m.len() / BLOCK) as u64,
+            Disk::MemoryUntilThePowerGoes(m) => (m.len() / BLOCK) as u64,
         }
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
         match self {
             Disk::Virtio(v) => v.request(READ, block * 8, buf.as_mut_ptr(), buf.len()),
-            Disk::Memory(m) => {
+            Disk::MemoryUntilThePowerGoes(m) => {
                 let at = block as usize * BLOCK;
                 buf.copy_from_slice(m.get(at..at + buf.len()).ok_or(IoError)?);
                 Ok(())
@@ -33,9 +31,11 @@ impl BlockDevice for Disk {
     }
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
         match self {
-            // The device only reads this buffer.
-            Disk::Virtio(v) => v.request(WRITE, block * 8, buf.as_ptr().cast_mut(), buf.len()),
-            Disk::Memory(m) => {
+            Disk::Virtio(v) => {
+                let only_read_by_the_device = buf.as_ptr().cast_mut();
+                v.request(WRITE, block * 8, only_read_by_the_device, buf.len())
+            }
+            Disk::MemoryUntilThePowerGoes(m) => {
                 let at = block as usize * BLOCK;
                 m.get_mut(at..at + buf.len()).ok_or(IoError)?.copy_from_slice(buf);
                 Ok(())
@@ -68,23 +68,23 @@ struct Request {
 pub struct Virtio {
     device: Device,
     queue: Queue<8>,
-    /// Shared with the device, so it is boxed and never moves.
-    request: *mut Request,
+    request_that_never_moves_as_the_device_uses_it: *mut Request,
     sectors: u64,
     can_flush: bool,
     dead: bool,
 }
 
 pub fn find() -> Option<Disk> {
-    let device = virtio::find(2, CAN_FLUSH)?;
+    let device = virtio::find(Kind::Disk, CAN_FLUSH)?;
     let queue = device.queue(0)?;
-    device.ready();
+    device.begin_as_all_queues_are_set_up();
+    // SAFETY: a disk has how many sectors it has there.
     let sectors = unsafe {
-        virtio::get::<u32>(device.config) as u64 | (virtio::get::<u32>(device.config + 4) as u64) << 32
+        virtio::get::<u32>(device.its_own_registers) as u64 | (virtio::get::<u32>(device.its_own_registers + 4) as u64) << 32
     };
     let request = Box::into_raw(Box::new(Request { kind: 0, reserved: 0, sector: 0, status: 0 }));
     let can_flush = device.features & CAN_FLUSH != 0;
-    Some(Disk::Virtio(Box::new(Virtio { device, queue, request, sectors, can_flush, dead: false })))
+    Some(Disk::Virtio(Box::new(Virtio { device, queue, request_that_never_moves_as_the_device_uses_it: request, sectors, can_flush, dead: false })))
 }
 
 impl Virtio {
@@ -107,29 +107,31 @@ impl Virtio {
         if self.dead {
             return Err(IoError);
         }
-        let r = self.request;
+        let r = self.request_that_never_moves_as_the_device_uses_it;
+        // SAFETY: it stays, and the device is done with the last one.
         unsafe { r.write_volatile(Request { kind, reserved: 0, sector, status: 0xff }) };
+        // SAFETY: it only takes the address.
         let status = unsafe { ptr::addr_of!((*r).status) };
-        let write_back = if kind == READ { virtio::WRITE } else { 0 };
+        let write_back = if kind == READ { virtio::THE_DEVICE_WRITES_THERE } else { 0 };
         let last = if len > 0 { 2 } else { 1 };
-        self.queue.describe(0, Desc { addr: r as u64, len: 16, flags: NEXT, next: 1 });
+        self.queue.describe(0, Desc { addr: r as u64, len: 16, flags: HAS_A_NEXT, next: 1 });
         if len > 0 {
-            self.queue.describe(1, Desc { addr: data as u64, len: len as u32, flags: NEXT | write_back, next: 2 });
+            self.queue.describe(1, Desc { addr: data as u64, len: len as u32, flags: HAS_A_NEXT | write_back, next: 2 });
         }
-        self.queue.describe(last, Desc { addr: status as u64, len: 1, flags: virtio::WRITE, next: 0 });
+        self.queue.describe(last, Desc { addr: status as u64, len: 1, flags: virtio::THE_DEVICE_WRITES_THERE, next: 0 });
         self.queue.submit(0);
         self.queue.ring();
-        let deadline = uptime() + TIMEOUT_MS;
-        while self.queue.done().is_none() {
-            if uptime() > deadline {
-                // It must not write to memory we reuse.
-                self.device.reset();
+        let deadline = ms_since_the_start() + TIMEOUT_MS;
+        while self.queue.next_that_the_device_is_done_with().is_none() {
+            if ms_since_the_start() > deadline {
+                self.device.stop_so_that_it_never_writes_to_our_memory();
                 self.dead = true;
                 log!("disk: request timed out");
                 return Err(IoError);
             }
             spin_loop();
         }
+        // SAFETY: as for the request.
         if unsafe { status.read_volatile() } == 0 { Ok(()) } else { Err(IoError) }
     }
 }
