@@ -307,7 +307,7 @@ test = "crates/sim/tests/history.frde undo_never_guesses_from_a_damaged_past"
 rule = "What was brought back belongs to whoever had made it so"
 file = "crates/harness/src/state.frde"
 code = "self.bring_back(ev.for_turn(), *view, name, *is_again_as_after_event);"
-without = "let _ = (view, name, event);"
+without = "let _ = (view, name, is_again_as_after_event);"
 test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 
 [[rule]]
@@ -596,7 +596,7 @@ test = "crates/sim/tests/tools.frde code_may_have_words_of_deleted_files"
 rule = "What apps show the model of files counts as seen too"
 file = "crates/harness/src/state.frde"
 code = 'apps_may_have_shown_the_model.iter().for_each(|p| remember(&mut t.seen, p));'
-without = '_ = saw;'
+without = '_ = apps_may_have_shown_the_model;'
 test = "crates/sim/tests/tools.frde code_may_have_words_that_apps_showed"
 
 [[rule]]

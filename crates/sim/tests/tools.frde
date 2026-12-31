@@ -1244,6 +1244,15 @@ fn a_search_goes_on() {
 }
 
 #[test]
+fn nothing_can_have_the_name_that_stands_for_the_system() {
+    let mut d = Desk::new(&[]);
+    for name in [fos_harness::THE_SYSTEM, " "] {
+        let said = d.give(json!({"do": "view.save", "name": name, "code": "function view() { return ['x'] }"}));
+        assert!(said.contains("names must be 1 to 120"), "{said}");
+    }
+}
+
+#[test]
 fn a_search_in_one_file_gives_the_place_that_reading_takes() {
     let before = "İ".repeat(300);
     let mut d = Desk::new(&[("a", &format!("{before}\nThe Needle\n"))]);
