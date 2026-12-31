@@ -25,6 +25,9 @@ impl<T> Table<T> {
     }
     pub fn add(&self, v: T) -> u32 {
         let n = self.len.fetch_add(1, Relaxed);
+        if n as usize >= MOST {
+            crate::ends::stop_because_there_is_no_room_for_all_it_needs();
+        }
         self.slots[n as usize].store(Box::leak(Box::new(v)), Release);
         n
     }
