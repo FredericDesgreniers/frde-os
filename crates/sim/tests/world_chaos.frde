@@ -1,24 +1,24 @@
-//! Whole-system runs in the simulated world. See `World` for the rules checked.
-//! Replay one failure with: SEED=123 cargo test -p fos-sim --test world_chaos replay
 use fos_sim::{rounds::{all_rounds, rounds}, world::{Stats, World, COMMANDS}};
 
-const LONG: u64 = 9_000_000;
+const LONG_ENOUGH_TO_THIN_HISTORY: u64 = 9_000_000;
 fn steps(seed: u64) -> u64 {
-    if seed >= LONG { 6000 } else { 300 }
+    if seed >= LONG_ENOUGH_TO_THIN_HISTORY { 6000 } else { 300 }
 }
 
-/// Runs per test; raise it for a soak: CHAOS_RUNS=2000 cargo test -p fos-sim --test world_chaos
-/// Long lives take the seeds from 9 million up: only those fill up history, so that it gets thinned.
+// WHY: a test ends itself after five minutes, because then it's stuck. On a busy computer, four long lives take more than that.
+fn end_itself_unless_it_gets_to_the_next_life_in_five_minutes() {
+    const ALARM: u64 = 37;
+    // SAFETY: that is what it is on 64-bit Linux, and it touches no memory.
+    unsafe { std::arch::x86_syscall(ALARM, 300, 0, 0, 0, 0, 0) };
+}
+
 fn runs(first: u64) {
-    let long = first >= LONG;
+    let long = first >= LONG_ENOUGH_TO_THIN_HISTORY;
     let count: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
     let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
     for seed in rounds(first..first + count) {
-        // A test ends itself after five minutes, because then it's stuck. Whoever got to the next life isn't, so it
-        // begins again: on a busy computer, four long lives take more than that.
-        // SAFETY: this is `alarm` on 64-bit Linux, which touches no memory.
-        unsafe { std::arch::x86_syscall(37, 300, 0, 0, 0, 0, 0) };
+        end_itself_unless_it_gets_to_the_next_life_in_five_minutes();
         let mut w = World::new(seed);
         w.run(steps(seed));
         let s = &w.stats;
@@ -60,8 +60,8 @@ fn runs(first: u64) {
     if !all_rounds() {
         return;
     }
-    // If any of these is zero, the run proved nothing about it.
-    assert!([t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_split_batch, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again].iter().all(|&n| n > 0));
+    let each_was_there_to_be_checked = [t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_split_batch, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again].iter().all(|&n| n > 0);
+    assert!(each_was_there_to_be_checked, "{t:?}");
     assert!(t.rotted > 2 * t.rot_spared_next_to_breaks, "{} blocks rotted, {} didn't", t.rotted, t.rot_spared_next_to_breaks);
     assert_eq!(long, t.thinned > 0);
     assert!(long || t.full_before_the_other_area_moved > 0);
@@ -69,16 +69,16 @@ fn runs(first: u64) {
     assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.frde");
 }
 
-/// Some of `chaos_a`, for the rule in `rules.toml`. One in four seeds notices when it's gone.
+// WHY: the rule in `rules.toml` is about this one, because one in four seeds notices when it's gone.
 #[test] fn chaos_few() { (0..30).for_each(|seed| World::new(seed).run(steps(seed))) }
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }
 #[test] fn chaos_c() { runs(2_000_000) }
 #[test] fn chaos_d() { runs(3_000_000) }
-#[test] fn long_a() { runs(LONG) }
-#[test] fn long_b() { runs(LONG + 1_000_000) }
-#[test] fn long_c() { runs(LONG + 2_000_000) }
-#[test] fn long_d() { runs(LONG + 3_000_000) }
+#[test] fn long_a() { runs(LONG_ENOUGH_TO_THIN_HISTORY) }
+#[test] fn long_b() { runs(LONG_ENOUGH_TO_THIN_HISTORY + 1_000_000) }
+#[test] fn long_c() { runs(LONG_ENOUGH_TO_THIN_HISTORY + 2_000_000) }
+#[test] fn long_d() { runs(LONG_ENOUGH_TO_THIN_HISTORY + 3_000_000) }
 
 #[test]
 fn replay() {
@@ -88,9 +88,8 @@ fn replay() {
     }
 }
 
-/// Renaming keeps the content, never overwrites, and is whole after a restart.
 #[test]
-fn renaming_a_file() {
+fn renaming_keeps_the_content_and_never_overwrites() {
     use fos_harness::*;
     let disk = Runtime::format(fos_sim::disk::SimDisk::new(1024, 1), 1).unwrap();
     let mut rt = fos_sim::open(disk, 1, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -105,10 +104,8 @@ fn renaming_a_file() {
     assert_eq!(files, [("b", "b"), ("c", "a")]);
 }
 
-/// An answer can be cut off anywhere, also inside an escape. What it says so
-/// far is then the start of what it says in the end, and never part of a command.
 #[test]
-fn an_unfinished_answer_only_says_what_the_whole_one_will() {
+fn an_answer_cut_off_anywhere_says_the_start_of_the_whole() {
     use fos_harness::{Actor, Command, EffectResult, Runtime};
     let said = "Voilà \u{1f642} \"quoted\" \\ back\nand on";
     let plain = fos_json::json!({"say": said, "commands": [{"do": "file.write", "path": "a", "content": "\"say\": \"no\""}]}).to_string();
@@ -138,10 +135,8 @@ fn an_unfinished_answer_only_says_what_the_whole_one_will() {
     }
 }
 
-/// Answers to two questions can come at once. The screen shows one of them, and
-/// doesn't jump between the two.
 #[test]
-fn the_last_question_is_the_one_you_hear() {
+fn of_two_answers_at_once_only_the_later_question_is_heard() {
     use fos_harness::{Actor, Command, EffectResult, Runtime};
     let disk = Runtime::format(fos_sim::disk::SimDisk::new(1024, 1), 1).unwrap();
     let mut rt = fos_sim::open(disk, 1, fos_sim::EXTENSIONS).ok().unwrap().0;

@@ -1,4 +1,3 @@
-crates/sim/tests/asking.frde
 crates/sim/tests/browser.frde
 crates/sim/tests/drawing.frde
 crates/sim/tests/effects.frde
@@ -15,8 +14,6 @@ crates/sim/tests/screen.frde
 crates/sim/tests/t3.frde
 crates/sim/tests/tabs.frde
 crates/sim/tests/tools.frde
-crates/sim/tests/welcome.frde
-crates/sim/tests/world_chaos.frde
 crates/sim/tests/worst.frde
 frde-lang/layers/code/
 frde-lang/node.mjs
