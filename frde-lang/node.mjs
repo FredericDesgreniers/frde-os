@@ -1,6 +1,7 @@
-import { readFileSync, writeSync } from "node:fs";
+import { existsSync, readFileSync, writeSync } from "node:fs";
 const [, , program, partOfTheNamesOfTests = ""] = process.argv;
 const module = new WebAssembly.Module(readFileSync(program));
+const rest = existsSync(`${program}.rest`) && new WebAssembly.Module(readFileSync(`${program}.rest`));
 class Stop { constructor(code) { this.code = code } }
 let failed = 0, passed = 0;
 function runInAMachineOfItsOwn(turn) {
@@ -16,7 +17,9 @@ function runInAMachineOfItsOwn(turn) {
   };
   let code = 0;
   try {
-    const it = new WebAssembly.Instance(module, { node });
+    let waited = 0;
+    const wait = () => { if (waited++) throw new Error("it still waits for what is there"); new WebAssembly.Instance(rest, { node, first: it.exports }) };
+    const it = new WebAssembly.Instance(module, { node, rest: { wait } });
     memory = it.exports.memory;
     it.exports.main();
   } catch (e) {

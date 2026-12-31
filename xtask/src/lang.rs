@@ -118,16 +118,17 @@ pub fn system(every: bool) -> Res<()> {
     let (passed, edition) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("extensions/computer.frde"));
     compiler()?;
     done(script(&root(), "vault.sh").arg("--if-older"))?;
-    let from = |layer: &str| {
-        let what_runs_the_apps_in_both = "run";
-        let [own, runs] = [layer, what_runs_the_apps_in_both].map(|l| said(script(&root(), "l.sh").arg(l).env("V", "1")));
-        hash_of_all_that_decides_what_is_made(&root(), &[], &(own? + &runs?))
+    let from = |layers: &[&str]| {
+        let words = layers.iter().map(|l| said(script(&root(), "l.sh").arg(l).env("V", "1"))).collect::<Res<Vec<_>>>()?;
+        let visits = ["tests/first.mjs"].map(|f| root().join("crates/web").join(f));
+        Ok(hash_with(&visits.each_ref().map(|f| f.as_path()), &hash_of_all_that_decides_what_is_made(&root(), &[], &words.concat())?))
     };
-    make_unless_nothing_changed(&passed, &root().join("target/kernel.efi"), every, &|| from("kernel"), &|| kernel(&edition, false, false).map(drop))?;
-    make_unless_nothing_changed(&passed, &root().join("target/page.wasm"), every, &|| from("web"), &|| page().map(drop))?;
+    make_unless_nothing_changed(&passed, &root().join("target/kernel.efi"), every, &|| from(&["kernel", "run"]), &|| kernel(&edition, false, false).map(drop))?;
+    make_unless_nothing_changed(&passed, &root().join("target/page.wasm"), every, &|| from(&["web"]), &|| page().map(drop))?;
+    make_unless_nothing_changed(&passed, &root().join("target/apps.wasm"), every, &|| from(&["run"]), &|| what_runs_apps().map(drop))?;
     try_in_node(&root().join("target/page.wasm"))?;
     try_in_chrome(&root().join("target/page.wasm"))?;
-    try_lock_with_a_passkey(&root().join("target/page.wasm"))
+    try_the_website(&root().join("target/page.wasm"))
 }
 
 pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool, quick: bool) -> Res<PathBuf> {
@@ -148,9 +149,21 @@ fn where_l_sh_keeps_unchanged_functions() -> PathBuf {
 }
 
 pub fn page() -> Res<PathBuf> {
-    let to = root().join("target/page.wasm");
+    for_browsers("page.wasm", "web")
+}
+
+pub fn rest_of(page: &Path) -> PathBuf {
+    page.with_extension("wasm.rest")
+}
+
+pub fn what_runs_apps() -> Res<PathBuf> {
+    for_browsers("apps.wasm", "run")
+}
+
+fn for_browsers(name: &str, layer: &str) -> Res<PathBuf> {
+    let to = root().join("target").join(name);
     compiler()?;
-    done(script(&root(), "web.sh").arg(&to))?;
+    done(script(&root(), "web.sh").arg(&to).arg(layer))?;
     Ok(to)
 }
 
@@ -168,8 +181,10 @@ pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
 
 fn try_in_node(page: &Path) -> Res<()> {
     let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
-    let program = hash(&[page, &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
-    passed.run_unless_it_passed("page", &program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))
+    let program = hash(&[page, &rest_of(page), &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
+    passed.run_unless_it_passed("page", &program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))?;
+    let visits = root().join("crates/web/tests/first.mjs");
+    passed.run_unless_it_passed("first", &hash(&[page, &rest_of(page), &visits]), || done(nice("node").arg(&visits).arg(page)))
 }
 
 pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
@@ -179,16 +194,22 @@ fn try_in_chrome(page: &Path) -> Res<()> {
     for file in IN_CHROME {
         let test = root().join(file);
         let name = &file.replace('/', "-");
-        let all = hash(&[page, &test, &chrome, &worker]);
-        passed.run_unless_it_passed(name, &all, || done(nice("node").arg(&test).arg(page)))?;
+        let apps = &page.with_file_name("apps.wasm");
+        let all = hash(&[page, &rest_of(page), apps, &test, &chrome, &worker]);
+        passed.run_unless_it_passed(name, &all, || done(nice("node").arg(&test).args([page, apps])))?;
     }
     Ok(())
 }
 
-fn try_lock_with_a_passkey(page: &Path) -> Res<()> {
-    let (passed, site, test) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"), root().join("crates/web/tests/lock.mjs"));
-    let all = hash_with(&[&test], &site::write_all_that_browsers_get(&site, page, "")?);
-    passed.run_unless_it_passed("lock", &all, || done(nice("node").arg(&test).arg(&site)))
+fn try_the_website(page: &Path) -> Res<()> {
+    let (passed, site) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"));
+    let _ = fs::remove_dir_all(&site);
+    let version = site::write_all_that_browsers_get(&site, page, "")?;
+    for name in ["lock", "late"] {
+        let test = root().join(format!("crates/web/tests/{name}.mjs"));
+        passed.run_unless_it_passed(name, &hash_with(&[&test], &version), || done(nice("node").arg(&test).arg(&site)))?;
+    }
+    Ok(())
 }
 
 pub fn compiler() -> Res<Command> {
@@ -303,7 +324,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
     all.into_iter().collect()
 }
 
-pub const TESTS_OF_THE_COMPILER: [&str; 7] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
+pub const TESTS_OF_THE_COMPILER: [&str; 8] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/s.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
 
 fn let_it_make_the_next_ones_in_all_checkouts(made: &Path, tried: &str) -> Res<()> {
     let folder = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".cache/frde-lang");

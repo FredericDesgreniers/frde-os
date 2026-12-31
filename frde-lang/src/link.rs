@@ -141,8 +141,8 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
 }
 
 pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::keep::Kept) -> Vec<u8> {
-    if let Target::Web(room) = target {
-        return crate::wasm::link(roots, room);
+    if let Target::Web(_) = target {
+        unreachable!("`wasm::link` makes these, which can be several files");
     }
     let (order, codes) = gather(roots, |f, g| kept.code(f, || emit::emit(settled(f), g)), |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();
@@ -159,6 +159,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
                 let fixed = !konst(s).ast.mutable && crate::run::never_changes_even_behind_a_ref(t);
                 parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), is_zero_so_not_in_the_file: empty });
             }
+            Global::PartOfAFunction(..) | Global::LeftByAPartOfAFunction => unreachable!("only a page is split"),
             Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {
                 Some(p) => foreign.push((*g, p, with[p].names[s.str()])),
                 None => error(Span(0), format!("nothing here has the name `{s}`")),

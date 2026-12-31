@@ -84,7 +84,7 @@ impl Look {
                 h.add(&whole::static_value(s).unwrap().bytes).n(l.size as i64).n(l.align as i64).n(changes as i64);
             }
             Global::Foreign(_) => drop(h.add(&self.with.to_le_bytes())),
-            Global::Code(_) => {}
+            Global::Code(_) | Global::PartOfAFunction(..) | Global::LeftByAPartOfAFunction => {}
         }
         self.without_what_it_leads_to.insert(g, h.0);
         h.0

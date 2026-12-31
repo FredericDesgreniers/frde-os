@@ -14,6 +14,7 @@ pub enum Need {
     Type(Wants),
     AddressOrPlaceInTheTable(Gid, i64),
     NumberOfACheck(u32),
+    PlaceToNoteThatItRan(B),
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum OwnFunction {
@@ -34,6 +35,7 @@ pub struct Code {
     pub needs: Vec<(u32, Need)>,
     pub sites: Vec<(u8, Span)>,
     pub imports: Vec<(Gid, Wants)>,
+    pub blocks: u32,
 }
 impl Code {
     pub fn guess_how_much_of_the_browsers_stack_it_takes(&self) -> u32 {
@@ -433,6 +435,7 @@ enum StillToDo<'a> {
     EndOfWhatIsAroundIt { comes_next: Option<B> },
 }
 struct Emit<'a> {
+    each_block_notes_that_it_ran: bool,
     a: Asm,
     f: &'a Func,
     slots: &'a [u32],
@@ -460,8 +463,11 @@ struct Emit<'a> {
     for_in_between: Map<(u8, u8), u32>,
 }
 
-pub fn emit(mut f: Func) -> Code {
-    // WHY: a jump through a table can't bring any values along.
+pub fn emit(f: Func) -> Code {
+    emit_and_tell(f, false)
+}
+// WHY: a jump through a table can't bring any values along.
+pub fn ways_of_switches_bring_nothing(f: &mut Func) {
     for b in 0..f.blocks.len() {
         if let End::Switch(..) = f.blocks[b].end {
             let mut end = std::mem::replace(&mut f.blocks[b].end, End::Never);
@@ -473,6 +479,9 @@ pub fn emit(mut f: Func) -> Code {
             f.blocks[b].end = end;
         }
     }
+}
+pub fn emit_and_tell(mut f: Func, each_block_notes_that_it_ran: bool) -> Code {
+    ways_of_switches_bring_nothing(&mut f);
     let over = Dominators::new(&f);
     let n = f.blocks.len();
     let mut place_in_order = vec![NONE; n];
@@ -503,6 +512,7 @@ pub fn emit(mut f: Func) -> Code {
     let sig = (kinds(f.blocks[0].params.iter().map(|v| f.t(*v))), kinds([f.rets.0, f.rets.1].into_iter()));
     let WhereValuesAre { made_where_used, looked_at_once, only_low_32_bits, kept_in_64_bits_with_its_sign, local, locals } = where_values_are(&f, &over.order, &second_results);
     let mut e = Emit {
+        each_block_notes_that_it_ran,
         a: Asm::default(), f: &f, slots: &slots, made_where_used, looked_at_once, only_low_32_bits, kept_in_64_bits_with_its_sign, comes_next: None, local, locals, params: f.blocks[0].params.len(), start_of_own_stack: NONE, size_of_own_stack: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![], still_to_do_from_the_last: vec![],
         over: &over, place_in_order, many_ways_meet_at, starts_a_loop, dominated_directly, local_that_says_the_next_block: None, second_results, for_in_between: Map::default(),
     };
@@ -518,7 +528,7 @@ pub fn emit(mut f: Func) -> Code {
     e.do_all_that_is_left();
     e.a.op(0);
     e.a.op(0x0b);
-    Code { sig, locals: e.locals.split_off(e.params), bytes: e.a.b, needs: e.a.needs, sites: e.sites, imports: e.imports }
+    Code { sig, locals: e.locals.split_off(e.params), bytes: e.a.b, needs: e.a.needs, sites: e.sites, imports: e.imports, blocks: n as u32 }
 }
 
 impl<'a> Emit<'a> {
@@ -610,6 +620,11 @@ impl<'a> Emit<'a> {
     fn block(&mut self, b: B) {
         let f = self.f;
         let x = &f.blocks[b as usize];
+        if self.each_block_notes_that_it_ran {
+            self.a.op(0x41);
+            self.a.need(Need::PlaceToNoteThatItRan(b));
+            self.a.b.extend([0x41, 1, 0x3a, 0, 0]);
+        }
         for i in &x.all {
             self.step(*i);
             if let Op::Call(c) = f.op(*i) {

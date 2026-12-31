@@ -3,7 +3,7 @@ const BYTES = (64 << 20) + BYTES_FOR_THE_MAP_OF_WHAT_WAS_WRITTEN;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
-let wasm, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
+let wasm, completeTheMachine = () => {}, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
 let held = false, letGoOfTheLock = () => {}, stopWaitingForTheLock = () => {};
 const NOBODY_TO_TALK_TO = { postMessage() {} };
 const CHANNEL_ONLY_FOR_PAGES_THAT_UNDERSTAND_US = "frde_os VERSION";
@@ -33,7 +33,7 @@ function runOrStartAgainFromTheDisk(f) {
     f();
   } catch (e) {
     console.error(e);
-    off({ crashed: true });
+    off(e instanceof DidNotArrive ? { didNotArrive: true } : { crashed: true });
   }
 }
 
@@ -189,7 +189,36 @@ function putAtTheEndAsItWasUsedLast(who, one) {
   spaces.delete(who);
   spaces.set(who, one);
 }
-let runs, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
+class DidNotArrive extends Error {}
+function nowInsteadOfLater(name) {
+  postMessage({ waits: true });
+  try {
+    const onItsWayToThePageAlready = new XMLHttpRequest(), andNothingElseHappensHereMeanwhile = false;
+    onItsWayToThePageAlready.open("GET", name, andNothingElseHappensHereMeanwhile);
+    onItsWayToThePageAlready.responseType = "arraybuffer";
+    onItsWayToThePageAlready.send();
+    if (onItsWayToThePageAlready.status !== 200) throw new Error(`${name} is ${onItsWayToThePageAlready.status}`);
+    const code = new WebAssembly.Module(onItsWayToThePageAlready.response);
+    postMessage({ waits: false });
+    return code;
+  } catch (e) {
+    throw new DidNotArrive(`${name} didn't arrive`, { cause: e });
+  }
+}
+let theRest;
+function machineOf(code, page) {
+  let isWhole = false;
+  const first = new WebAssembly.Instance(code, { page, rest: { wait: () => ((theRest ??= nowInsteadOfLater("REST_NAME")), complete()) } }).exports;
+  function complete() {
+    if (isWhole) return;
+    new WebAssembly.Instance(theRest, { page, first });
+    isWhole = true;
+  }
+  if (theRest) complete();
+  return { first, complete };
+}
+const waitForWhatRunsApps = () => void (runs.code ??= nowInsteadOfLater("APPS_NAME"));
+let runs = {}, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
 const hostOfTheSpaces = {
   get now() {
     return wasm.host_now();
@@ -204,11 +233,12 @@ const hostOfTheSpaces = {
 };
 
 const running = {
-  use_to_run_apps(at, n, longestAnswer, longestName, inThePage, onTheSide) {
-    runs = { code: new WebAssembly.Module(bytes(at, n)), longestAnswer, longestName };
+  limits_of_apps(longestAnswer, longestName, inThePage, onTheSide) {
+    Object.assign(runs, { longestAnswer, longestName });
     memory = { inThePage, onTheSide };
   },
   ask(who, at, n, msItMayTake) {
+    waitForWhatRunsApps();
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
       const one = spaces.get(who) ?? space(runs, hostOfTheSpaces, memory.inThePage);
@@ -229,6 +259,7 @@ const running = {
   ms_that_it_took: () => took,
   close: (who) => void spaces.delete(who),
   begin(job, at, n) {
+    waitForWhatRunsApps();
     const workerOfTheJob = new Worker(self.location.href);
     jobs.set(job, workerOfTheJob);
     const over = (what) => {
@@ -560,7 +591,7 @@ const failUnlessAll = (n, wanted) => {
 };
 
 let vault;
-const loadTheVault = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v=VERSION")).then(({ instance: { exports } }) => {
+const loadTheVault = () => vault ??= WebAssembly.instantiateStreaming(fetch("VAULT_NAME")).then(({ instance: { exports } }) => {
   const { memory, seal, open, seal_key, open_key } = exports;
   const secret = new Uint8Array(memory.buffer, exports.key(), KEY), records = new Uint8Array(memory.buffer, exports.records(), RECORDS_AT_ONCE * RECORD);
   return {
@@ -913,6 +944,8 @@ onmessage = async ({ data }) => {
     return postMessage({ over });
   }
   if (data.program) return arrived(data.program);
+  if (data.runsApps) return void (runs.code ??= data.runsApps);
+  if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
   if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });
@@ -935,7 +968,7 @@ onmessage = async ({ data }) => {
   try {
     const { code, ...now } = await program;
     ({ size, online, seen } = now);
-    ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
+    ({ first: wasm, complete: completeTheMachine } = machineOf(code, page));
     const thePageStartsAnotherWorkerWithoutIt = beginGraphics && !beginGraphics();
     if (thePageStartsAnotherWorkerWithoutIt) return;
     const waitSoThatTheFirstPictureIsOfTheMachine = () => openingWhileTheProgramIsOnItsWay;
