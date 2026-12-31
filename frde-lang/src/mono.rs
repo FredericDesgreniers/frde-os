@@ -1,7 +1,6 @@
 use crate::{
     check::HIDDEN,
     defs::*,
-    fits::RETURNS_A_TYPE_WITH_ITSELF_IN_IT,
     infer::{FnTrait, From, Has, Infer, closure},
     ty::*,
     util::*,
@@ -58,26 +57,56 @@ pub fn type_behind_impl_trait_in_own_body(f: u32, n: u32) -> Option<Ty> {
     drop(seen);
     ALL.get(&f).map(|l| l[n as usize])
 }
-thread_local!(static TRAITS_ASKED_WITHIN_EACH_OTHER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-const MOST_TRAITS_ASKED_WITHIN_EACH_OTHER: u32 = 100;
+type FnOfTrait = (u32, Tys);
+thread_local!(static BEING_FOUND: std::cell::RefCell<Vec<FnOfTrait>> = const { std::cell::RefCell::new(vec![]) });
+pub const RETURNS_A_TYPE_WITH_ITSELF_IN_IT: &str = "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`";
+const MOST_TYPES_WITHIN_EACH_OTHER: u32 = 500;
 pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
     let Owner::Trait(_) = func(f).owner else { return Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args)) };
     if args.iter().any(|t| t.has(INFER | PARAM)) {
         return None;
     }
-    static ALL: Memo<(u32, Tys), &'static [Ty]> = Memo::new();
-    let args = settled_all(args);
-    if let Some(l) = ALL.get(&(f, args)) {
+    static ALL: Memo<FnOfTrait, &'static [Ty]> = Memo::new();
+    let of = (f, settled_all(args));
+    if let Some(l) = ALL.get(&of) {
         return Some(l[n as usize]);
     }
-    let depth = TRAITS_ASKED_WITHIN_EACH_OTHER.get();
-    if depth == MOST_TRAITS_ASKED_WITHIN_EACH_OTHER {
+    refuse_one_that_leads_to_itself(of);
+    BEING_FOUND.with_borrow_mut(|l| l.push(of));
+    let types = types_behind_impl_traits_of_the_function_that_is_called(f, of.1).filter(|l| {
+        let mut seen = Set::default();
+        l.iter().all(|t| all_that_closures_in_it_hold_is_found(*t, &mut seen))
+    });
+    BEING_FOUND.with_borrow_mut(|l| l.pop());
+    Some(ALL.put(of, keep_all(types?))[n as usize])
+}
+fn refuse_one_that_leads_to_itself(of: FnOfTrait) {
+    let first_in_the_source = BEING_FOUND.with_borrow(|l| l[l.iter().position(|x| *x == of)?..].iter().map(|x| x.0).min());
+    let gets_bigger_each_time = || {
+        let mut seen = Map::default();
+        of.1.iter().any(|t| how_many_within_each_other(*t, &mut seen) > MOST_TYPES_WITHIN_EACH_OTHER)
+    };
+    if let Some(f) = first_in_the_source.or_else(|| gets_bigger_each_time().then_some(of.0)) {
         stop_with_error(func(f).name.span, RETURNS_A_TYPE_WITH_ITSELF_IN_IT.into());
     }
-    TRAITS_ASKED_WITHIN_EACH_OTHER.set(depth + 1);
-    let types = types_behind_impl_traits_of_the_function_that_is_called(f, args);
-    TRAITS_ASKED_WITHIN_EACH_OTHER.set(depth);
-    Some(ALL.put((f, args), keep_all(types?))[n as usize])
+}
+fn how_many_within_each_other(t: Ty, seen: &mut Map<Ty, u32>) -> u32 {
+    if let Some(n) = seen.get(&t) {
+        return *n;
+    }
+    let n = 1 + t.parts().iter().map(|t| how_many_within_each_other(*t, seen)).max().unwrap_or(0);
+    seen.insert(t, n);
+    n
+}
+fn all_that_closures_in_it_hold_is_found(t: Ty, seen: &mut Set<Ty>) -> bool {
+    if !seen.insert(t) {
+        return true;
+    }
+    let held = match *t {
+        Kind::Closure(c, args) => closure(c).holds.get().map(|l| l.iter().map(|t| put(*t, args)).collect()),
+        _ => Some(vec![]),
+    };
+    held.is_some_and(|l| l.into_iter().chain(t.parts()).all(|t| all_that_closures_in_it_hold_is_found(t, seen)))
 }
 fn types_behind_impl_traits_of_the_function_that_is_called(f: u32, args: Tys) -> Option<Vec<Ty>> {
     let Reach::Inst(Inst::Fn(called, its_args)) = reach(f, args) else { return None };

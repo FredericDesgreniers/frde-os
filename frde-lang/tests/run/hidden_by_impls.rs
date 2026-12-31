@@ -95,9 +95,36 @@ mod said_by_name_and_through_a_box {
     fn f<T: P>(t: T) -> u32 { t.p().say() }
     pub fn run() { println!("{} {} {} {} {}", f(X), f(Y), f(Box::new(Y)), f(&X), f(Box::new(&Box::new(Y)))); }
 }
+mod through_more_than_a_hundred_impls {
+    trait P { fn p() -> impl Fn() -> u32; }
+    struct Nth<const N: u32>;
+    macro_rules! each_calls_the_next {
+        ($last:literal) => { impl P for Nth<$last> { fn p() -> impl Fn() -> u32 { || $last } } };
+        ($n:literal $next:literal $($rest:literal)*) => {
+            impl P for Nth<$n> { fn p() -> impl Fn() -> u32 { Nth::<$next>::p() } }
+            each_calls_the_next!($next $($rest)*);
+        };
+    }
+    each_calls_the_next!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120);
+    #[inline(never)]
+    fn from_the_middle() -> u32 { Nth::<60>::p()() }
+    #[inline(never)]
+    fn from_the_start() -> u32 { Nth::<1>::p()() }
+    pub fn run() { println!("{} {}", from_the_middle(), from_the_start()); }
+}
+mod held_as_dyn_or_called_inside {
+    trait P { fn p(&self) -> impl Fn() -> u32; }
+    struct X(u32);
+    impl P for X { fn p(&self) -> impl Fn() -> u32 { let n = self.0; move || if n == 0 { 7 } else { X(n - 1).p()() + 1 } } }
+    struct Y(u32);
+    impl P for Y { fn p(&self) -> impl Fn() -> u32 { let f: Box<dyn Fn() -> u32> = if self.0 == 0 { Box::new(|| 4) } else { Box::new(Box::leak(Box::new(Y(self.0 - 1))).p()) }; move || f() * 2 } }
+    pub fn run() { println!("{} {}", X(3).p()(), Y(3).p()()); }
+}
 fn main() {
     another_type_than_the_default::run();
     nested_generic_and_without_self::run();
     dropped_and_through_other_traits::run();
     said_by_name_and_through_a_box::run();
+    through_more_than_a_hundred_impls::run();
+    held_as_dyn_or_called_inside::run();
 }

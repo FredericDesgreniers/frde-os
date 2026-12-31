@@ -23,7 +23,6 @@ lives() {
   for i in $(seq 0 $((k-1))); do target/run/lives $frde target/run/lives.$i $((n/k)) $((from+i*n/k)) > target/run/lives.$i.txt 2>&1 & done; wait
   cat target/run/lives.?.txt; [ "$(cat target/run/lives.?.txt | grep -c ' 0 bad$')" = $k ]
 }
-# Without one of the rules in `layers/lives/rules.txt`, some of these have to be bad.
 each_rule_is_there_once() {
   perl -e '
     open R, "layers/lives/rules.txt"; my @rules = grep !/^#/, <R>; local $/;
@@ -34,6 +33,7 @@ each_rule_is_there_once() {
     }
     exit($bad || !@rules)'
 }
+# Without one of the rules in `layers/lives/rules.txt`, some of these have to be bad.
 rules() {
   n=${1:-1000}; from=${2:-1}; all=target/run/rules; rm -rf $all; mkdir -p $all; ln -sfn "$(realpath ../crates)" $all/crates
   $frde a=layers/lives/tests/random.rs -o $all/lives || return 1

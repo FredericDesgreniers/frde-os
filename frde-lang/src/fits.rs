@@ -1,4 +1,4 @@
-use crate::{defs::*, infer::*, mono::{type_behind_impl_trait_in_own_body, with_unknowns_for_impl_traits}, ty::*, util::*};
+use crate::{defs::*, infer::*, mono::{RETURNS_A_TYPE_WITH_ITSELF_IN_IT, type_behind_impl_trait, type_behind_impl_trait_in_own_body, with_unknowns_for_impl_traits}, ty::*, util::*};
 
 fn infer_inside_impl(i: u32) -> Infer {
     let mut cx = Infer::new(impl_preds(i).clone());
@@ -144,7 +144,6 @@ pub fn check_static(c: u32) {
         all_have_to_hold(&mut Infer::default(), [Pred::Trait(t_sync(), list(&[ty]))], it.ast.ty.span, &|| "every thread can use a static".into());
     }
 }
-pub const RETURNS_A_TYPE_WITH_ITSELF_IN_IT: &str = "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`";
 fn how_many_params_are_of_a_trait(f: u32) -> usize {
     if let Owner::Trait(_) = func(f).owner { how_many_params_are_of_what_it_is_in(f) } else { 0 }
 }
@@ -159,6 +158,8 @@ pub fn check_hidden(f: u32) {
                 } else if f != of && around == 0 && !seen.contains(&t) && seen.len() < 200 {
                     seen.push(t);
                     found |= type_behind_impl_trait_in_own_body(f, n).is_some_and(|u| look(u.subst(args), of, seen));
+                } else if around > 0 {
+                    type_behind_impl_trait(f, n, args);
                 }
             }
             if let Kind::Closure(c, args) = *t {

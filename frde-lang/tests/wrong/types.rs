@@ -520,6 +520,22 @@ trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say f
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { X.p() } } fn main() { println!("{}", X.p().say()); }
 //# impl_hides_what_grows
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X<T>(T); impl<T: Copy> P for X<T> { fn p(&self) -> impl Say { W(X((self.0, self.0)).p()) } } fn main() { println!("{}", X(1u8).p().say()); }
+//# closure_of_a_default_holds_itself
+trait P { type N: P; fn n(&self) -> &Self::N; fn p(&self) -> impl Fn() -> u32 + 'static { let f = self.n().p(); move || f() + 1 } } struct X; impl P for X { type N = X; fn n(&self) -> &X { self } } fn main() { println!("{}", X.p()()); }
+//# closure_of_an_impl_holds_itself
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X; impl P for X { fn p(&self) -> impl Fn() -> u32 { let f = X.p(); move || f() + 1 } } fn main() { println!("{}", X.p()()); }
+//# closures_of_impls_hold_each_other
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X; struct Y; impl P for X { fn p(&self) -> impl Fn() -> u32 { let f = Y.p(); move || f() + 1 } } impl P for Y { fn p(&self) -> impl Fn() -> u32 { let f = X.p(); move || f() + 1 } } fn main() { println!("{}", X.p()()); }
+//# closure_holds_itself_by_a_generic_function
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X; fn f<T: P>(t: T) -> impl Fn() -> u32 { let f = t.p(); move || f() + 1 } impl P for X { fn p(&self) -> impl Fn() -> u32 { f(X) } } fn main() { println!("{}", f(X)()); }
+//# closure_holds_itself_and_nobody_calls_it
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X; impl P for X { fn p(&self) -> impl Fn() -> u32 { let f = X.p(); move || f() + 1 } } fn main() {}
+//# closure_holds_what_grows
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X<T>(T); impl<T: Copy> P for X<T> { fn p(&self) -> impl Fn() -> u32 { let f = X((self.0, 1u8)).p(); move || f() + 1 } } fn main() { println!("{}", X(1u8).p()()); }
+//# impl_hides_what_grows_on_one_side
+trait Say { fn say(&self) -> u32; } struct A(u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X<T>(T); impl<T: Copy> P for X<T> { fn p(&self) -> impl Say { X((self.0, 1u8)).p() } } fn main() { println!("{}", X(1u8).p().say()); }
+//# closure_holds_itself_in_a_box
+trait P { fn p(&self) -> impl Fn() -> u32; } struct X; impl P for X { fn p(&self) -> impl Fn() -> u32 { let f = Box::new(X.p()); move || f() + 1 } } fn main() { println!("{}", X.p()()); }
 //# hidden_by_an_impl_isnt_known
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { A(1) } } fn f<T: P>(t: T) -> A { t.p() } fn main() { f(X); }
 //# hidden_by_two_impls
