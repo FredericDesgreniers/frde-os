@@ -92,14 +92,10 @@ publishes `main`, and needs the right to push to the website.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
   Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
   `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
-- A tile on Home leads to `fred.md`, a file about whose website it is, from `crates/web/page/fred.md`.
-  The disk gets it once, so who deletes it doesn't
-  get it again. The links that came with it are buttons as long as it has them. Any other link is only text, because the
-  model can write there too, and over 4 KiB the whole file shows as any other.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
   there is a lock, anyone who has the file can use it.
-- **`/lock` puts the key behind a passkey**, and so do the button on "About this demo" and the first question that someone new gets.
+- **`/lock` puts the key behind a passkey**, and so do the button in About and the first question that someone new gets.
   That comes before the tour, on a new disk and where the browser says nothing against it. "Not now", a lock or any request leads on, and it isn't asked again. There the page itself says how it goes, without the sheet, and a passkey that was made stays for another try. The passkey makes a secret, the
   same each time (browsers call it PRF), and the new key is only kept sealed with that. So this page asks for the passkey before it shows
   anything, and without it someone can only start over. There is no other way in.
@@ -149,8 +145,8 @@ publishes `main`, and needs the right to push to the website.
   A new way to change the screen needs a line there. What nobody thought of is searched for at night, see [Test it](#test-it).
 - frde_os has the whole window. What belongs to the demo is said inside it, in
   `shell/src/demo.frde`: the first page says which model gets someone's words, and that
-  they go through OpenRouter. The page "About this demo" has the rest, the credits and
-  "Start over". Only that page and the links that came with `fred.md` can open links. `page/model.json` names the
+  they go through OpenRouter. The page About has the rest below who made the system, the credits and
+  "Start over". Only that page can open links. `page/model.json` names the
   model, and `./os site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
@@ -169,7 +165,7 @@ publishes `main`, and needs the right to push to the website.
 - Only the model goes through the website, because it costs money. Everything else
   goes from the browser straight to the service. `page/sites.json` lists those: they
   have an API for this and allow it. `sites.frde` keeps to the pace that they ask
-  for, and "About this demo" credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
+  for, and About credits them. Maps get their streets from OpenFreeMap. Apart from Turnstile, the page asks no other site, though
   one of them could redirect it. No message is delivered.
   `crates/harness/src/in_a_page.md` tells the model about all this.
 - When something you ask for needs your Google Calendar or Gmail, the agent asks to
@@ -508,9 +504,11 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
   because an app has only one set of variables.
-- Home, Files and Help come with the system. They have names like any other view, for `view.open`, `view.close`
+- Home, Files, Help and About come with the system. They have names like any other view, for `view.open`, `view.close`
   and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
   names, or delete them. A view that had one before is called "Files 2" since. There was a History page, and what still showed it on an old disk shows Home.
+- About (`shell/src/about.frde`) says what the system is and who made it. In a browser its links open in a new tab, and on a
+  screen of the machine itself they show their address. An old disk may still have `fred.md`, a file that the website brought before.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
   goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.
 - `view.open` takes the place of what has the focus, or goes there if it's on the screen already. What an app opens

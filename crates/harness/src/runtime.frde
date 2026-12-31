@@ -271,23 +271,6 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    /// Bring a file that comes with this build, once for each disk. One that is there already stays as it is.
-    pub fn bring(&mut self, now: u64, path: &'static str, content: &'static str) -> Result<(), Fatal> {
-        if self.state.given.contains(path) {
-            return Ok(());
-        }
-        self.tick(now);
-        if !self.state.files.contains_key(path) {
-            // Without room for it now, there may be some the next time.
-            if self.check(&Command::FileWrite { path: path.into(), content: content.into() }).is_err() {
-                return self.commit();
-            }
-            self.write_file(&Actor::System, path.into(), content);
-        }
-        self.emit(&Actor::System, Body::FileGiven { path: path.into() });
-        self.commit()
-    }
-
     pub fn lock_question(&mut self, now: u64, open: bool) -> Result<(), Fatal> {
         if self.state.tour != Some(if open { crate::Tour::Ask } else { crate::Tour::Lock }) {
             return Ok(());
