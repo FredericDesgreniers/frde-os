@@ -131,7 +131,7 @@ impl frde_lives::Names for Tables {
         crate::parse::is_for_scripts()
     }
     fn drop_can_be_seen(&self, t: Ty) -> bool {
-        !crate::parse::is_for_scripts() || crate::js::could_do_something_when_dropped(t.without_lives())
+        !crate::parse::is_for_scripts() || crate::js::does_something_when_dropped(t.without_lives())
     }
 }
 

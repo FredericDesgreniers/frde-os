@@ -47,6 +47,10 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
+const ATTRIBUTES_OF_FUNCTIONS: [&str; 27] = [
+    "server", "doc", "allow", "warn", "deny", "forbid", "expect", "deprecated", "must_use", "inline", "cold", "track_caller", "test", "ignore", "should_panic", "no_mangle", "export_name", "link_name",
+    "link_section", "target_feature", "lang", "js", "count", "panic_handler", "default_panic", "automatically_derived", "skip",
+];
 pub fn is_for_scripts() -> bool {
     CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
 }
@@ -221,6 +225,9 @@ impl<'t> Parser<'t> {
     }
     // WHY: whatever isn't replaced by a call to the server is in the browser's script, with all that the server knows.
     fn what_runs_on_a_server_is_written_right(&self) {
+        if self.tok().t == T::AlreadyParsed {
+            return error(self.span(), "`#[server]` has to be right at the function, where nothing is put in by a macro");
+        }
         let mut p = Parser { at: self.at, ..Parser::new(self.toks, self.rust) };
         let is_async = p.visibility().is_ok() && p.tok().sym.str() == "async" && p.is_kw_ahead(1, kw::fn_);
         while !is_async && p.tok().t == T::Ident && is_keyword(p.tok().sym) && p.tok().sym != kw::fn_ || p.tok().t == T::Str {
@@ -596,6 +603,10 @@ impl<'t> Parser<'t> {
             }
         }
         let name = self.name()?;
+        // WHY: with one wrong letter in `#[server]`, the browser would get what only a server may know.
+        if let Some(a) = attrs.iter().find(|a| is_for_scripts() && !ATTRIBUTES_OF_FUNCTIONS.contains(&a.name.str())) {
+            error(name.span, format!("nobody knows what `#[{}]` means here", a.name));
+        }
         let mut generics = self.generics()?;
         self.expect(P::LParen)?;
         let mut params: Vec<Param> = vec![];

@@ -13,7 +13,7 @@ use crate::{
     ty::*,
     util::*,
 };
-pub use shape::could_do_something_when_dropped;
+pub use shape::does_something_when_dropped;
 use shape::*;
 use tidy::*;
 

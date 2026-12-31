@@ -1,6 +1,8 @@
 // WHY: a browser takes a style only if it's one value, and here it's written among the others.
 function is_one_value(v) {
   const to_close = [];
+  const is_space = (c) => " \n\r\t\f".includes(c);
+  const is_in_a_name = (c) => c !== undefined && (c === "-" || c === "_" || c >= "0" && c <= "9" || c >= "a" && c <= "z" || c >= "A" && c <= "Z" || c > "~");
   for (let i = 0; i < v.length; i++) {
     const c = v[i];
     if (c === "\"" || c === "'") {
@@ -8,14 +10,18 @@ function is_one_value(v) {
         if (v[i] === "\\") i++;
         if (i >= v.length || "\n\r\f".includes(v[i])) return false;
       }
-    } else if (c === "(" && v.slice(Math.max(0, i - 3), i).toLowerCase() === "url" && !"\"'".includes(v.slice(i + 1).trimStart()[0])) {
-      const end = v.indexOf(")", i);
-      if (end < 0 || [..."\"'(\\ \n\r\t\f"].some((c) => v.slice(i + 1, end).trim().includes(c))) return false;
-      i = end;
+    } else if (c === "(" && i > 2 && v.slice(i - 3, i).toLowerCase() === "url" && !is_in_a_name(v[i - 4])) {
+      for (i++; i < v.length && is_space(v[i]); ) i++;
+      if (v[i] === "\"" || v[i] === "'") {
+        to_close.push(")");
+        i--;
+        continue;
+      }
+      for (; v[i] !== ")"; i++) if (i >= v.length || v[i] > "~" || !(is_in_a_name(v[i]) || "./:;?#=&%+,~@".includes(v[i]))) return false;
     } else if (c === "(" || c === "[") to_close.push(c === "(" ? ")" : "]");
     else if (c === ")" || c === "]") {
       if (to_close.pop() !== c) return false;
-    } else if (";!{}\\".includes(c) || v.startsWith("/*", i)) return false;
+    } else if ((c < " " && !is_space(c)) || ";!{}\\".includes(c) || v.startsWith("/*", i)) return false;
   }
   return to_close.length === 0;
 }

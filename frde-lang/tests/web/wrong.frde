@@ -36,7 +36,7 @@ fn main() { later(1); }
 fn main() { let (n, _) = signal(1); let mut x = Some(5u32); let r = x.as_ref().unwrap(); effect(|| n.get(), |_| println!("{}", *r)); x = None; }
 //# what is lent to a tag, changed: `x` can't be changed here, because it's borrowed
 fn main() { let mut x = 1; let (n, _) = signal(1); start(|| <p>{n.get() + x}</p>); x += 1; }
-//# what a handler of a page that can be made again changes: lends it for longer than one call
+//# what a handler of a page that can be made again changes: this closure changes something, so it can't be called
 fn main() { let mut x = 1; start(|| { let a = <b on:click={|| x += 1}>"a"</b>; a }); }
 //# a handler that changes what someone looks at: `x` can't be borrowed here, because it's borrowed to be changed
 fn main() { let mut x = 1; on_gone(|| x += 1); println!("{x}"); }
@@ -75,3 +75,17 @@ fn main() { start(|| <b>"a"</b>); }
 #[server]
 const KEY: &str = "hunter2";
 fn main() { start(|| <b>"a"</b>); }
+//# the attribute with a wrong letter: nobody knows what `#[sever]` means here
+#[sever]
+async fn secret(x: String) -> Result<String, String> { Ok(x + "hunter2") }
+fn main() { start(|| <b>"a"</b>); }
+//# the same without waiting: nobody knows what `#[Server]` means here
+#[Server]
+fn secret(x: String) -> String { x + "hunter2" }
+fn main() { start(|| <b>"a"</b>); }
+//# what a macro was given, on a server: has to be right at the function
+macro_rules! put { ($i:item) => { #[server] $i } }
+put! { async fn secret(x: String) -> Result<String, String> { Ok(x) } }
+fn main() { start(|| <b>"a"</b>); }
+//# a handler that has something for itself, which it could be called in the middle of: this closure changes something, so it can't be called
+fn main() { let mut v = Some(5); start(|| <b>"a"</b>); on(nothing(), literal("focusin"), move || v = None); }

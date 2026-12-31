@@ -202,8 +202,9 @@ function read(n) {
 function see(n) {
   return read(n).v;
 }
+// WHY: whoever looks at a value may still do so after another one took its place.
 function get_at(n) {
-  return new P(read(n), "v");
+  return new P([read(n).v], 0);
 }
 function quietly(f) {
   const before = running;
@@ -360,7 +361,7 @@ function give(n, v) {
   put_in_world(n, v, collect(n));
 }
 function newest_at(n) {
-  return new P(newest_of(n.written_ ?? n), "v");
+  return new P([newest_of(n.written_ ?? n).v], 0);
 }
 function apart(f) {
   const c = new Change();

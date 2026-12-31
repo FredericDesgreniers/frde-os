@@ -11,6 +11,31 @@ const biggest = "18446744073709551615 -170141183460469231731687303715884105728 -
 const as_they_are = `one </script><b> waits[Some('é'), None] ${biggest}|two 3 of 8[] 1 2 inf (false, [0, 0]) + ${biggest}|three why[] 0 0 1.5 (true, [2, 3])`;
 const rows = () => [...document.querySelectorAll("li")].map((e) => e.textContent).join("|");
 
+// Random values that a server takes, next to what Chrome makes of them. They're made of what can end a value, and of how each of those can be hidden.
+function styles_stay_apart(script) {
+  const is_one_value = new Function(`${/function is_one_value[^]*?\n}\n/.exec(script)[0]}; return is_one_value;`)();
+  const pieces = ["url(", "URL(", "xurl(", "-url(", "url (", "u", "url", "(", ")", "[", "]", "[)", "\"", "'", "\"\"", "''", "\\", "/*", "*/", "/", "*", ";position:fixed;", ";", ":", "x:", "a", "1px", " ", "\n", "\t", "\f", "\r", "\u00a0", "\u2003", "\ufeff", "\0", "\x01", "\x7f", "é", ",", "!", "{", "}", "<!--", "-->", "@", "#", "calc(", "var(--b)"];
+  const i = document.createElement("i");
+  let n = 1, taken = 0;
+  const any = (of) => (n = (Math.imul(n, 1664525) + 1013904223) >>> 0, (n >>> 8) % of);
+  const wrong = [];
+  const look = (v) => {
+    if (!is_one_value(v)) return;
+    taken++;
+    i.setAttribute("style", `background:${v};--own:${v};color:red`);
+    if (i.style.color !== "red" || i.style.position) wrong.push(v);
+  };
+  ["xurl(/*)\"*/);position:fixed;x:\"", "url(\u00a0\");position:fixed;x:\")", "url(a')'';position:fixed;x:''a')", "url([)\0"].forEach(look);
+  for (let k = 0; k < 400000; k++) {
+    // Most of what is only thrown together is refused, so half of it is closed again.
+    let v = "";
+    for (let m = 1 + any(8); m > 0; m--) v += pieces[any(pieces.length)];
+    if (k % 2) v = ["\"", "'", "url(\"", "url(", "(", "url( '"][any(6)] + v + ["\"", "'", "\")", ")", ")", "')"][any(6)];
+    look(v);
+  }
+  is("styles that become others", wrong.slice(0, 5).join(" | "), "");
+  is("enough of them are taken", taken > 20000, true);
+}
 async function test() {
   // Before anything here runs, as someone sees it who has a slow line.
   const page = await (await fetch("/")).text();
@@ -37,6 +62,7 @@ async function test() {
     is(`a style never becomes another one: ${i.outerHTML}`, names.join(" ") + i.style.color, "red");
   }
   is("the good ones are there", [...from_the_server].filter((i) => i.style.getPropertyValue("--own")).length, 7);
+  styles_stay_apart(await (await fetch("/server.js")).text());
   is("what everything inside can use", text("#named"), "dark");
   await becomes("something heard", () => text("#ticks"), "7");
 

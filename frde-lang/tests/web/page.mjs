@@ -24,7 +24,7 @@ const own_files = (q, a) => {
     return true;
   }
   const name = path.basename(q.url);
-  const text = name === "start.mjs" ? start : name === path.basename(test) ? fs.readFileSync(test) : null;
+  const text = name === "start.mjs" ? start : name === path.basename(test) ? fs.readFileSync(test) : name === "server.js" ? fs.readFileSync(new URL("../../src/js/server.js", import.meta.url)) : null;
   if (text === null) return false;
   a.setHeader("content-type", "text/javascript").end(text);
   return true;

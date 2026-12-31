@@ -123,7 +123,8 @@ needs the tag itself.
 A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
 So a handler needs no `move`. All else of the rules for lifetimes stays, and is checked. What is lent to something that the page keeps is lent forever:
 
-- Nobody can change it, give it away or drop it any more. What handlers change is in a `Cell`, a `RefCell` or a signal.
+- Nobody can change it, give it away or drop it any more, but only put another `Box` in the place of one. What handlers change is in a `Cell`, a `RefCell` or
+  a signal, also because a browser can call one again while it still runs, as when it moves the focus.
 - Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
 - What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
 
