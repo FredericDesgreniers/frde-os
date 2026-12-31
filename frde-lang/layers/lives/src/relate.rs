@@ -246,7 +246,8 @@ impl<'a> Look<'a> {
     }
     pub fn impossible(&mut self, why: String) {
         let at = self.at;
-        if !self.rules.impossible.iter().any(|n| n.0 == at) {
+        // WHY: a type that wasn't right was said already.
+        if !failed() && !self.rules.impossible.iter().any(|n| n.0 == at) {
             self.rules.impossible.push((at, why));
         }
     }
@@ -1172,7 +1173,7 @@ impl<'a> Look<'a> {
                 let c = closed(c);
                 let f = c.found.get()?;
                 if more_than_once && f.returns_borrow_of_itself {
-                    self.impossible("this closure returns something borrowed from itself, so it can only be called once".into());
+                    self.impossible("this closure returns something borrowed from itself, or lends it for longer than one call, so it can only be called once".into());
                 }
                 let all = c.types_and_lives(args, |_| self.fresh());
                 for (a, b) in &f.outlives {

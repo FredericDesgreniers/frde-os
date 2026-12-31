@@ -162,6 +162,7 @@ pub struct Field {
     pub ast: L<ast::Ty>,
     // WHY: what is counted are values of the type's first parameter that are in memory. The library says so with `#[count]`, and it's up to its `unsafe` code that it stays so.
     pub is_how_many_or_a_place_among_them: bool,
+    pub is_beside_what_it_holds: bool,
 }
 pub struct Variant {
     pub name: Name,
@@ -776,6 +777,11 @@ impl Collect {
         }
     }
     fn item(&mut self, m: u32, i: &ast::Item, dir: &std::path::Path) {
+        if let ItemKind::Struct(s) = i.kind {
+            if s.fields.all().iter().any(|f| ast::attr(f.attrs, sym("key")).is_some()) {
+                self.derives.push((m, *i, sym("Keyed")));
+            }
+        }
         let none = Generics::default();
         let public = module_that_sees_it(i.visibility, m);
         for a in i.attrs.iter().filter(|a| a.name == kw::derive) {
@@ -1020,11 +1026,15 @@ fn nearest_that_is_no_block(m: u32) -> u32 {
 }
 fn fields(m: u32, f: ast::Fields) -> Vec<Field> {
     f.all().iter().map(|f| {
-        let is_how_many_or_a_place_among_them = f.attrs.iter().any(|a| a.name.str() == "count");
-        if is_how_many_or_a_place_among_them && !in_library(f.name.span) {
-            error(f.name.span, "only the standard library can say `count`");
-        }
-        Field { name: f.name.sym, public: module_that_sees_it(f.visibility, m), ast: f.ty, is_how_many_or_a_place_among_them }
+        let says = |what: &str| {
+            let is_said = f.attrs.iter().any(|a| a.name.str() == what);
+            if is_said && !in_library(f.name.span) {
+                error(f.name.span, format!("only the standard library can say `{what}`"));
+            }
+            is_said
+        };
+        let (is_how_many_or_a_place_among_them, is_beside_what_it_holds) = (says("count"), says("beside"));
+        Field { name: f.name.sym, public: module_that_sees_it(f.visibility, m), ast: f.ty, is_how_many_or_a_place_among_them, is_beside_what_it_holds }
     }).collect()
 }
 
@@ -1931,7 +1941,7 @@ pub fn could_take_a_trait_away_from_std(i: u32) -> bool {
     !is_for_a_type_of_its_own && (impl_(i).ast.negative || impl_trait(i).is_some_and(|t| is_marker(t.0) || t.0 == t_drop()))
 }
 pub fn is_marker(t: u32) -> bool {
-    trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "unpin" | "sized"))
+    trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "calculates" | "unpin" | "sized"))
 }
 pub fn type_in_supers(tr: u32, name: Sym) -> bool {
     let t = trait_(tr);

@@ -23,6 +23,20 @@ impl<T: Default> Default for Cell<T> { fn default() -> Self { Cell::new(T::defau
 impl<T: Copy + PartialEq> PartialEq for Cell<T> { fn eq(&self, o: &Self) -> bool { self.get() == o.get() } }
 impl<T: Copy + fmt::Debug> fmt::Debug for Cell<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_struct("Cell").field("value", &self.get()).finish() } }
 
+#[cfg(target_arch = "js")]
+pub(crate) use crate::script::Held;
+#[cfg(target_arch = "js")]
+fn given_back(_: &Cell<isize>, held: Held, _: isize) { held.give_back() }
+#[cfg(not(target_arch = "js"))]
+#[derive(Clone, Copy)]
+pub(crate) struct Held;
+#[cfg(not(target_arch = "js"))]
+impl Held {
+    #[inline] pub(crate) fn of(_: &Cell<isize>, _: isize) -> Held { Held }
+    #[inline] pub(crate) fn of_lock(_: &crate::sync::atomic::AtomicU32, _: u32) -> Held { Held }
+}
+#[cfg(not(target_arch = "js"))]
+#[inline] fn given_back(out: &Cell<isize>, _: Held, n: isize) { out.set(out.get() - n) }
 pub struct RefCell<T: ?Sized> { out: Cell<isize>, v: UnsafeCell<T> }
 impl<T> RefCell<T> {
     #[inline] pub const fn new(v: T) -> Self { RefCell { out: Cell::new(0), v: UnsafeCell::new(v) } }
@@ -33,23 +47,23 @@ impl<T> RefCell<T> {
 impl<T: ?Sized> RefCell<T> {
     #[inline] pub fn borrow(&self) -> Ref<T> { match self.try_borrow() { Ok(r) => r, Err(_) => panic!("already mutably borrowed") } }
     #[inline] pub fn borrow_mut(&self) -> RefMut<T> { match self.try_borrow_mut() { Ok(r) => r, Err(_) => panic!("already borrowed") } }
-    #[inline] pub fn try_borrow(&self) -> Result<Ref<T>, BorrowError> { let n = self.out.get(); if n < 0 { return Err(BorrowError) } self.out.set(n + 1); Ok(Ref { v: unsafe { &*self.v.get() }, out: &self.out }) }
-    #[inline] pub fn try_borrow_mut(&self) -> Result<RefMut<T>, BorrowError> { if self.out.get() != 0 { return Err(BorrowError) } self.out.set(-1); Ok(RefMut { v: unsafe { &mut *self.v.get() }, out: &self.out }) }
+    #[inline] pub fn try_borrow(&self) -> Result<Ref<T>, BorrowError> { let n = self.out.get(); if n < 0 { return Err(BorrowError) } self.out.set(n + 1); Ok(Ref { v: unsafe { &*self.v.get() }, out: &self.out, held: Held::of(&self.out, 1) }) }
+    #[inline] pub fn try_borrow_mut(&self) -> Result<RefMut<T>, BorrowError> { if self.out.get() != 0 { return Err(BorrowError) } self.out.set(-1); Ok(RefMut { v: unsafe { &mut *self.v.get() }, out: &self.out, held: Held::of(&self.out, -1) }) }
     #[inline] pub fn get_mut(&mut self) -> &mut T { self.v.get_mut() }
 }
 #[derive(Debug, Clone, Copy)]
 pub struct BorrowError;
 pub type BorrowMutError = BorrowError;
-pub struct Ref<T: ?Sized> { v: &T, out: &Cell<isize> }
-pub struct RefMut<T: ?Sized> { v: &mut T, out: &Cell<isize> }
-impl<T: ?Sized> Drop for Ref<T> { #[inline] fn drop(&mut self) { self.out.set(self.out.get() - 1) } }
-impl<T: ?Sized> Drop for RefMut<T> { #[inline] fn drop(&mut self) { self.out.set(0) } }
+pub struct Ref<T: ?Sized> { v: &T, out: &Cell<isize>, held: Held }
+pub struct RefMut<T: ?Sized> { v: &mut T, out: &Cell<isize>, held: Held }
+impl<T: ?Sized> Drop for Ref<T> { #[inline] fn drop(&mut self) { given_back(self.out, self.held, 1) } }
+impl<T: ?Sized> Drop for RefMut<T> { #[inline] fn drop(&mut self) { given_back(self.out, self.held, -1) } }
 impl<T: ?Sized> Deref for Ref<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
 impl<T: ?Sized> Deref for RefMut<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
 impl<T: ?Sized> DerefMut for RefMut<T> { #[inline] fn deref_mut(&mut self) -> &mut T { self.v } }
 impl<T: ?Sized> Ref<T> {
-    pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let (v, out) = (me.v, me.out); mem::forget(me); Ref { v: f(v), out } }
-    pub fn clone(me: &Ref<T>) -> Ref<T> { me.out.set(me.out.get() + 1); Ref { v: me.v, out: me.out } }
+    pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let (v, out, held) = (me.v, me.out, me.held); mem::forget(me); Ref { v: f(v), out, held } }
+    pub fn clone(me: &Ref<T>) -> Ref<T> { me.out.set(me.out.get() + 1); Ref { v: me.v, out: me.out, held: Held::of(me.out, 1) } }
 }
 impl<T: Clone> Clone for RefCell<T> { fn clone(&self) -> Self { RefCell::new(self.borrow().clone()) } }
 impl<T: Default> Default for RefCell<T> { fn default() -> Self { RefCell::new(T::default()) } }

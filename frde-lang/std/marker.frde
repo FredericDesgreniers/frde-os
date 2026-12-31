@@ -6,6 +6,8 @@ pub trait Copy: Clone {}
 pub unsafe trait Send {}
 #[lang = "sync"]
 pub unsafe trait Sync {}
+#[lang = "calculates"]
+pub trait Calculates {}
 #[lang = "unpin"]
 pub trait Unpin {}
 

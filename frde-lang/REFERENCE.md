@@ -112,15 +112,53 @@ A page can show something before all of its program is there:
   fast as one. A list that leaves out something is no mistake: only the page waits earlier.
 - `crates/web/tests/first.mjs` makes such a list from visits that it plays, and `web.sh` puts all of this together.
 
+## As JavaScript, and tags
+
+`--js` makes a script instead. It's made of the same steps as the other programs, right before they become instructions, in `src/js.rs`. What a value
+looks like there is in `src/js/shape.rs`, how the steps become lines in `src/js/tidy.rs`, and what every script shares in `src/js/run.js`.
+
+- A number of up to 32 bits is a JavaScript number, and a larger one becomes a `BigInt` only where it's past 2^53. Everything still stops when it
+  overflows, or when an index is too large. If two mistakes could stop it, which one it says can be another one than on Linux.
+- Memory isn't made of bytes there. So looking at the bytes of what isn't a number is refused while compiling, and so are threads, files and
+  functions of other languages, but for those in `run.js`. How deep a function can call itself is up to the browser, and that is less than on Linux.
+- Taking what is behind a pointer with `ptr::read` gives the thing itself there, and no second one with the same bytes. A `Cell` is a thing of its own, so
+  a pointer to many values can't become one to many cells, as `as_slice_of_cells` wants, and that is refused too. `Cell::from_mut` of one value works.
+- Nothing is given back by hand, because the browser does that. A `drop` that someone wrote still runs.
+
+A program can have tags in it, as `examples/web/card.frde` has. Then a page is made next to the script, and what is in the `.css` with the name of the
+program comes along.
+
+- Text is in quotes, and what is in braces is a value: `<p>"Hello " {name}</p>`. What calls something in there, as in `{count.get()}`, runs again when a
+  signal that it asked changes. What calls nothing stays what it was.
+- `on:click={|| ..}` is what happens, or `|e|` to also see the `Event`. `class:big={yes}` and `style:width={..}` set one class or style, and any other
+  name is an attribute, which is there or not if it's given a `bool`.
+- `{if a { <b/> } else { "text" }}` makes the inside again only when it's another way. `{for x in list { <li/> }}` keeps the row of each `#[key]`, moves it, and
+  gives it a `Live` of what is in it. Anything else that can be gone through also works, and is compared as a whole. Each way or row is one tag, one text, or one value.
+- A tag with a capital is a function that is given each thing by its name. What it takes as `Live<T>` can change, and what it takes as `T` is given once. What is between
+  its two tags is its `children`.
+- `web` has `signal`, `memo`, `effect`, `ask`, `hear`, `action`, `Loading`, `Failed`, `Together`, `Context` and `Elsewhere`. `WEB.md` says how they work together.
+- A calculation can only read. If it holds a `Set` or an `Action`, it doesn't compile.
+- What a tag uses of a function is still there after the function returned, also without `move`. But it's lent forever, so nobody can change it, give it
+  away or drop it any more. What handlers change goes into a `Cell`, and something with a `drop` of its own, as an `Rc`, is moved or cloned into what uses it.
+- What is put on a page is only ever text there, so nobody can write tags into it. What would be more than text there, as `srcdoc`, `onclick`, a whole `style` or
+  what is in a `<script>`, can't be a value, and an address that is a program is left out.
+
+`--server` makes a page that begins on a server: `<name>.server.js` for the server, and `<name>.js` and `.css` for the browser. `node serve.mjs <name>.server.js 8000` serves
+it at this computer only, and only as `127.0.0.1` or `localhost`. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and
+what it takes and gives derives `Crosses`. Anyone can send it anything of those types, so it has to decide itself what is allowed.
+
+`j.sh` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
+
 ## How it's tested
 
-`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `s.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `s.sh`, `j.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
 
 | script | what it does |
 |---|---|
 | `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
 | `s.sh` | the same as `n.sh`, with each program in two files. What is in the first is chosen by chance, also inside functions |
 | `d.sh` | also installs `frde`, and runs the examples with it |
+| `j.sh` | the same programs as JavaScript, and web pages in Chrome, also begun on a server. `SEED=<n>` tries other random programs of values that wait |
 | `p.sh` | contracts and proofs |
 | `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
 | `b.sh` | broken functions have to be refused |

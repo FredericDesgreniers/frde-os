@@ -127,6 +127,12 @@ impl frde_lives::Names for Tables {
     fn boxed(&self) -> u32 {
         a_box()
     }
+    fn memory_stays_while_someone_can_reach_it(&self) -> bool {
+        crate::parse::is_for_scripts()
+    }
+    fn drop_can_be_seen(&self, t: Ty) -> bool {
+        !crate::parse::is_for_scripts() || crate::js::does_something_when_dropped(t.without_lives())
+    }
 }
 
 pub struct ReasonsOfTraits<'a> {

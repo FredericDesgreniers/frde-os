@@ -68,7 +68,10 @@ pub struct Check<'a> {
     generics_that_need_sizes: Vec<(&'static Generics, Tys, Span)>,
     place_of_all_that_is_checked: Span,
     names_from_another_side_of_or: Vec<(Sym, u32, u32)>,
+    given_once: Vec<(*const Expr, Sym)>,
+    is_given_once: Option<(Sym, ClosureOr0)>,
 }
+type ClosureOr0 = u32;
 
 fn names_life(t: Ty) -> bool {
     let mut named = false;
@@ -165,7 +168,7 @@ impl<'a> Check<'a> {
         Check {
             nodes, cx, module, generics, owner, me, lives,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
-            ret: Ty::unit(), is_never_reached: false, args: generics.identity(), casts: vec![], types_that_what_never_ends_may_have: vec![], in_unsafe: false, still_unknown: vec![], names_from_another_side_of_or: vec![], place_of_all_that_is_checked: Span(0), generics_that_need_sizes: vec![], numbers_that_have_to_fit: vec![],
+            ret: Ty::unit(), is_never_reached: false, args: generics.identity(), casts: vec![], types_that_what_never_ends_may_have: vec![], in_unsafe: false, still_unknown: vec![], names_from_another_side_of_or: vec![], given_once: vec![], is_given_once: None, place_of_all_that_is_checked: Span(0), generics_that_need_sizes: vec![], numbers_that_have_to_fit: vec![],
         }
     }
     fn done(self, params: Vec<Pt<'a>>, ret: Ty, body: E<'a>) -> Checked<'a> {
@@ -1036,7 +1039,11 @@ impl<'a> Check<'a> {
         ex(self.nodes, EK::Tuple(&[]), Ty::unit(), at)
     }
     pub fn expr(&mut self, e: L<Expr>, want: Want) -> E<'a> {
+        let once = self.given_once.iter().find(|o| std::ptr::eq(o.0, e)).map(|o| (o.1, self.in_closure));
+        let before = self.is_given_once;
+        self.is_given_once = once.or(before);
         let x = self.expr_inner(e, want);
+        self.is_given_once = before;
         if self.cx.look(x.ty).is_never() {
             self.is_never_reached = true;
         }
@@ -1052,9 +1059,9 @@ impl<'a> Check<'a> {
                 let x = self.expr(a, want.like());
                 if let (EK::IntCharOrBool(v), true) = (x.kind, matches!(a.kind, ExprKind::Lit(_))) {
                     if let Some(l) = self.numbers_that_have_to_fit.last_mut() {
-                        l.0 = -v;
+                        l.0 = v.wrapping_neg();
                     }
-                    return ex(self.nodes, EK::IntCharOrBool(-v), x.ty, at);
+                    return ex(self.nodes, EK::IntCharOrBool(v.wrapping_neg()), x.ty, at);
                 }
                 // WHY: -1 fits in every number that has negatives, and in no other.
                 self.numbers_that_have_to_fit.push((-1, x.ty, at));
@@ -1138,13 +1145,14 @@ impl<'a> Check<'a> {
                 ex(self.nodes, EK::AssignOp(op, x, y), Ty::unit(), at)
             }
             ExprKind::Call(f, args) => self.call(f, args, want, at),
+            ExprKind::CallByName(f, args) => self.call_by_name(f, args, want, at),
             ExprKind::Method(a, seg, args) => {
                 let x = self.expr(a, Nothing);
                 self.method(x, seg, args, want, at)
             }
             ExprKind::Field(a, name) => {
                 let x = self.expr(a, Nothing);
-                self.field(x, name, at)
+                self.field_of_live(x, name, at).unwrap_or_else(|| self.field(x, name, at))
             }
             ExprKind::Index(a, i) => self.index(a, i, at),
             ExprKind::Range(a, b, closed) => {
@@ -1806,6 +1814,56 @@ impl<'a> Check<'a> {
         error(at, format!("`{t}` can't be called"));
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
+    fn field_of_live(&mut self, x: E<'a>, name: Name, at: Span) -> Option<E<'a>> {
+        let (live, args) = match *self.known(x.ty) {
+            Kind::Adt(a, args) => (a, args),
+            _ => return None,
+        };
+        if adt(live).lang.is_none_or(|l| l.str() != "live") {
+            return None;
+        }
+        let of = self.known(args[0]);
+        let has = match *of {
+            Kind::Tuple(l) => name.sym.str().parse::<usize>().is_ok_and(|i| i < l.len()),
+            Kind::Adt(a, _) if adt(a).shape == Shape::Struct => adt(a).variants[0].fields.iter().any(|f| f.name == name.sym && can_see(f.public, self.module)),
+            _ => false,
+        };
+        let part = has.then(|| (written(at, &format!("::web::literal({:?})", name.sym.str()), vec![]), written(at, &format!("|v| &v.{}", name.sym), vec![])))?;
+        let seg = keep(ast::Seg { name: Name { sym: sym("part"), ..name }, args: None });
+        let was = std::mem::replace(&mut self.in_unsafe, true);
+        let x = self.method(x, seg, keep_all(vec![part.0, part.1]), Nothing, at);
+        self.in_unsafe = was;
+        Some(x)
+    }
+    fn call_by_name(&mut self, p: L<ast::Path>, given: ast::Ls<(Name, L<Expr>)>, want: Want, at: Span) -> E<'a> {
+        let name = p.segs.last().unwrap().name.sym;
+        let Ok((Def::Fn(f), _)) = resolve(self.module, p, Space::Values) else {
+            error(at, format!("there is no function `{name}` that makes this tag"));
+            return ex(self.nodes, EK::Error, Ty::error(), at);
+        };
+        let params: Vec<Sym> = func(f).ast.params.iter().map(|p| if let ast::PatKind::Bind { name, .. } = p.pat.kind { name.sym } else { kw::Empty }).collect();
+        if let Some((n, _)) = given.iter().find(|g| !params.contains(&g.0.sym)) {
+            error(n.span, format!("`{name}` isn't given a `{}`", n.sym));
+            return ex(self.nodes, EK::Error, Ty::error(), at);
+        }
+        let mut args = vec![];
+        for n in params {
+            match given.iter().find(|g| g.0.sym == n) {
+                Some(g) if func(f).ast.params.iter().any(|p| matches!(p.pat.kind, ast::PatKind::Bind { name, .. } if name.sym == n) && is_live(&p.ty)) => args.push(written(g.1.span, "::web::live_from(|| $0)", vec![crate::parse::ParsedNode::Expr(g.1)])),
+                Some(g) => args.push(*g.1),
+                None => {
+                    error(at, format!("`{name}` also needs `{n}`"));
+                    return ex(self.nodes, EK::Error, Ty::error(), at);
+                }
+            }
+        }
+        let args = keep_all(args);
+        let before = self.given_once.len();
+        self.given_once.extend(args.iter().zip(func(f).ast.params).filter(|(_, p)| !is_live(&p.ty)).map(|(a, p)| (a as *const Expr, if let ast::PatKind::Bind { name, .. } = p.pat.kind { name.sym } else { kw::Empty })));
+        let x = self.call(keep(Expr { kind: ExprKind::Path(p), span: at }), args, want, at);
+        self.given_once.truncate(before);
+        x
+    }
     fn arguments(&mut self, params: Tys, ret: Ty, args: ast::Ls<Expr>, want: Want, at: Span) -> Vec<E<'a>> {
         if params.len() != args.len() {
             error(at, format!("this takes {} arguments, and not {}", params.len(), args.len()));
@@ -1927,6 +1985,11 @@ impl<'a> Check<'a> {
                     }
                 };
                 self.visible(func(f).public, name, at);
+                if let (Some((param, around)), Kind::Adt(a, _)) = (self.is_given_once, *t) {
+                    if around == self.in_closure && adt(a).lang.is_some_and(|l| l.str() == "live") && matches!(name.str(), "get" | "with" | "is_changing") {
+                        error(at, format!("`{param}` is given only once, so it would stay what it is now. Make it a `Live<..>` in the component, or say that it may stay with `quietly(|| ..)`"));
+                    }
+                }
                 let of = self.own_args(f, &outer, seg);
                 let item = with_written_args(self.nodes, self.fn_item(f, of, at), self.said_own(f, None, outer.len(), seg));
                 if func(f).ast.is_unsafe {
@@ -2733,6 +2796,12 @@ fn is_closure(e: &Expr) -> bool {
         ExprKind::Paren(e) => is_closure(e),
         _ => false,
     }
+}
+fn is_live(t: &ast::Ty) -> bool {
+    matches!(t.kind, ast::TyKind::Path(p) if p.segs.last().is_some_and(|s| s.name.sym.str() == "Live"))
+}
+fn written(at: Span, text: &str, nodes: Vec<crate::parse::ParsedNode>) -> Expr {
+    crate::mac::SourceWithNodes { text: text.into(), nodes }.parser(at, false).expr().unwrap_or_else(|_| unreachable!("it was written here"))
 }
 fn binds_to_change(p: Pt) -> bool {
     match p.kind {

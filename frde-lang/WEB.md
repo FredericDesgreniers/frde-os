@@ -1,0 +1,207 @@
+# Pages, designed from the ground up
+
+How frde-lang makes web pages: what is fundamental, what the compiler takes over, and in which order it's built.
+It has all that [Solid 2.0](https://github.com/solidjs/solid/tree/main/documentation/solid-2.0) is made of: only what changed runs again,
+waiting is part of every value, and a page can start on the server. The last section says what isn't built yet.
+
+The ideas of signals that wait, of changes that land together, and of taking over a page are those of Solid, by Ryan Carniato and all who work on it, who
+wrote down openly how they got there. Thank you! None of its code is in here.
+
+## What it comes down to
+
+A page is a calculation from things that change over time. Everything else follows from four rules:
+
+1. **A calculation only reads.** So it can run at any time, run again, stop halfway, or run on another computer.
+2. **A change lands as a whole.** Nobody ever sees a part of it, or something old next to something new.
+3. **A value that isn't there yet stops who reads it.** So no value is ever "maybe loading", and nobody has to check.
+4. **Everything belongs to something.** When a part of the page goes, all that it started goes with it.
+
+Solid has the same four, but JavaScript can't hold anyone to them, so it warns while you develop. We own the language, so most mistakes don't compile.
+
+## How it looks
+
+```rust
+#[derive(Clone, PartialEq, Crosses)]
+struct Entry { #[key] branch: String, done: u32, total: u32 }
+
+#[server]
+async fn queue_of(team: String) -> Result<Vec<Entry>, String> { .. }
+#[server]
+async fn leave(branch: String) -> Result<(), String> { .. }
+
+fn Queue(team: Live<String>) -> Html {
+    let entries = ask(|| team.get(), |team| queue_of(team));
+    let drop_it = action(async |act, branch: String| {
+        act.guess(entries, |all| all.retain(|e| e.branch != branch));
+        leave(branch).await?;
+        act.ask_again(entries).await;
+        Ok::<(), String>(())
+    });
+    <Failed instead={|why| <p>{why.text.clone()}</p>}>
+        <Loading instead={<Bars />}>
+            <ul class:old={entries.is_changing()}>
+                {for e in entries { <Row entry={e} on_drop={drop_it} /> }}
+            </ul>
+        </Loading>
+    </Failed>
+}
+
+fn Row(entry: Live<Entry>, on_drop: Action<String>) -> Html {
+    <li>
+        {entry.branch} " " {entry.done} " of " {entry.total}
+        <button on:click={|| on_drop.run(entry.branch.get())}>"Drop"</button>
+    </li>
+}
+```
+
+`examples/web/crate.frde` is a whole page of this kind, a shop for records. `frde build --server crate.frde` makes it, and `node serve.mjs crate.server.js` shows it.
+
+If one more test of one branch is done, exactly one text on the page changes. If the team changes, the old list stays, marked as old, until the new one is
+there. A dropped row is gone at once, and comes back if the server refuses. The first page arrives with the rows in it.
+
+## The parts
+
+Each only knows the ones above it.
+
+| | owns | never | where |
+|---|---|---|---|
+| `graph` | values, calculations, who asked what, and who belongs to whom | knows about time, a page or a network | `src/js/live.js` |
+| `time` | changes that wait, guesses, failures, and when something lands | knows what a page is | `src/js/live.js` |
+| `data` | the fields and rows of a value, by key | decides when something lands | `src/js/live.js` |
+| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the two below | `std/web.frde`, `src/tag.rs` |
+| `browser` | the page in a browser, and taking over one that came from a server | calculates | `src/js/page.js`, `src/js/over.js` |
+| `server` | the page as text, sent while it's made, and calls from the browser | trusts what a browser sends | `src/js/server.js`, `src/js/cross.js` |
+
+The first three are plain JavaScript that every page shares, and only what a page uses of it is in its script. `tests/web/live.mjs` makes thousands of random
+programs of them, with answers that come in any order, and compares each with a version that works everything out from scratch.
+`tests/web/pages.mjs` does the same with whole pages: tables, lists and drawings made by `if`, `for`, `match` and components that wait, ask again or fail, alone and from a server.
+
+### `graph`
+
+```rust
+let (count, set_count) = signal(1);        // Live<u32>, Set<u32>
+let double = memo(|| count.get() * 2);     // Live<u32>
+effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second acts
+```
+
+- `Live<T>` can only be read and `Set<T>` can only write. **A calculation that holds a `Set` doesn't compile**, and neither does a `Set` that everyone can reach.
+  It works like `Send`: the compiler looks at what a closure holds, through all it's made of. What hides its type, as a `dyn` or a type that is only
+  given later, can still have one in it. Then the page stops at the write, and says so. The same goes for a value with tags in it, because their handlers may have a `Set`.
+- A change marks what depends on it, and a value is worked out when someone reads it. So a value is never old, and what nobody reads costs nothing.
+- If a calculation comes to an equal value, nothing after it runs. An effect doesn't act again if all that it asked is still the same, or if it comes to
+  the same number, `bool` or `char`.
+- What a component gets as `Live<T>` stays live: `<Row n={count.get() + 1} />` becomes a calculation. What it gets as `T` is given once, and
+  giving it something that changes doesn't compile.
+- `on_gone(|| ..)` is for what has to be given back, such as a timer.
+
+### `time`
+
+- What is written in one go lands together. Until then `get` says what the page shows. `land()` lands it now.
+- **`ask(question, answer)`** is a value from elsewhere. The first part is a calculation, and the second is `async` and gets what the first came to.
+- A change that makes something on the page wait is held back as a whole, until the answer is there. Other changes go ahead. If two change the same thing, they become one.
+- What waits for the first time shows the nearest `Loading` instead, and the change doesn't wait for it.
+- Asking the same question again is quiet. `is_changing()` is only true when the question is another one, or when an action says so.
+- `x.newest()` reads ahead of what is held back, as for a tab that has to look pressed at once.
+- An answer to a question that isn't asked any more is thrown away, and its request is stopped.
+- `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change.
+- An error goes to the nearest `Failed`, which can try again. All else goes on.
+- In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses.
+
+### `data`
+
+What you keep is ordinary structs and lists. There is no second kind of value, as a store is in Solid.
+
+- A field of a `Live<Entry>` is a `Live` of its own: `entry.done` is a `Live<u32>`. The compiler knows all fields, so this needs no proxies.
+- `set_entries.update(|all| ..)` and a new list from a server can change anything, so what is being read is compared.
+- Rows stay by their `#[key]`: they move, and what is typed in them stays.
+- `chosen.is(id)` in a thousand rows runs in two of them when another one is chosen.
+
+### `page`
+
+`if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
+There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
+needs the tag itself. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
+
+A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
+So a handler needs no `move`. All else of the rules for lifetimes stays, and is checked. What is lent to something that the page keeps is lent forever:
+
+- Nobody can change it, give it away or drop it any more, but only put another `Box` in the place of one. What handlers change is in a `Cell`, a `RefCell` or
+  a signal, also because a browser can call one again while it still runs, as when it moves the focus.
+- Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
+- What a signal had before is never dropped, because nobody knows who still looks at it. So a `drop` is no way to notice a change: that's what `on_gone` is for.
+- What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
+
+### `server`
+
+- **The same program makes both.** Tags become text on the server and templates in the browser. All that touches a page already goes through about twenty functions.
+- The page is sent as soon as its first part is known. Where something waits, its `Loading` goes first, and the rest follows in the same answer.
+- **Taking over** a page runs its components once, with what the server had been told, and finds the tags instead of making them. Only the questions of an `ask` run, and not
+  the requests. Solid has to put a false `fetch` in place for that moment, because there the two are one function.
+- **Nothing is taken over on trust.** The name of each tag and answer is a fingerprint of all that it was made from: what made it, the values that it looked at, its HTML, and the
+  question. Both sides work it out. The keys of a `HashMap`'s hasher don't count, and its order is
+  that in which things went in. What differs in any of it, because someone clicked early or a clock went on, has another name, isn't found, and is made or asked anew. An answer
+  is used once, and none after the page is all there.
+- `#[server]` is a function that the browser calls and the server runs. What a browser sends is checked against the types before it runs.
+- **What only the server may know isn't in the script.** The body of a `#[server]` function is replaced by the call before anything else looks at it, and only what a page reaches is
+  written out. So a key that only such a function uses never gets there. A `#[server]` on anything that can't be replaced so, as a function without `async`, doesn't compile.
+  `serve.mjs` only gives out the script of the browser, and only answers to the names it was told, because another site can give itself the address of this computer.
+- **A panic ends one answer, and the server goes on.** Everything runs in turns there, so nobody could let go of a lock while someone else waits for it. So a lock can't
+  be held over an `.await`, which is said while compiling, and waiting for one that is taken is a panic too.
+- **Whatever ends in the middle lets go of what it took**, on a server and in a browser: a calculation that has to wait, and all that panics. Its locks are free again, and what it
+  borrowed from a `RefCell` is given back, also if it had put the guard away somewhere or given it to something that it began, but no other `drop` of it runs. What it began goes on with what that took
+  itself: something `async`, and each part of the page.
+
+## What the language takes over
+
+| Solid | here |
+|---|---|
+| warns of a write in a calculation | doesn't compile, because of `Set` |
+| warns of a read that isn't live, or props taken apart | doesn't compile, or is live, by the type of the parameter |
+| stores are proxies, which are another kind of value | fields of a `Live` |
+| actions are generators, because `await` forgets what it belongs to | plain `await`, because the compiler puts that back |
+| warns of a read after `await` that nobody sees | the answer of an `ask` is given all that it needs |
+| waiting is an exception, which a `try` can swallow | the language has no `try` that could |
+| an address can be a program, `javascript:` | one that isn't written in the page can't |
+| a false `fetch` and `Promise` while taking over | a question and its answer are apart |
+| `"use server"`, and care | `#[server]`, and what comes in is checked against the types |
+
+## How small and how fast
+
+Compressed, with all it needs and nothing else to load (2026-12-31):
+
+| | script |
+|---|---|
+| `card.frde`, one value and one button | 5.5 kB |
+| `bench.frde`, a table with a thousand rows | 9.6 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `crate.frde`, the shop, taken over from a server | 19.1 kB |
+
+In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
+
+| | here | Solid 1.9 | Solid 2.0 |
+|---|---|---|---|
+| make 1,000 rows | 19.4 | 17.2 | 17.1 |
+| change every 10th | 5.9 | 4.9 | 4.9 |
+| choose one | 0.1 | 0.1 | 0.1 |
+| swap two | 2.0 | 1.6 | 1.5 |
+| remove one | 2.0 | 1.5 | 1.6 |
+| make 10,000 rows | 187 | 175 | 174 |
+| clear 10,000 rows | 21.1 | 18.6 | 19.5 |
+
+It's written differently there: each label is a signal of its own. Here it's a plain list, and what changed in it is found by comparing. That is where the difference is from.
+
+## What isn't built
+
+- **A component that never changes still has code in the browser**, which only finds its tags.
+- **A native server.** `#[server]` runs as JavaScript, in Node or wherever there is `fetch`. A native one needs three more things of the compiler: variables that live as
+  long as their component, `async`, and a way out of a calculation that waits.
+- `status`, `header` and `cookie` for how a page is answered, its title, `later` for a component whose code is loaded when it's needed, `..rest` to hand attributes on, and
+  a write to one field of one row.
+- What someone clicks before the script is there is lost. What they write is kept.
+- A `<tr>` right inside of a `<table>` isn't found again, because a browser puts a `<tbody>` around it. Write the `<tbody>`. A component with a `<div>` can't be in a `<p>` for the same
+  reason, and the page says so. In one piece it doesn't compile.
+- An `<a>`, `<title>`, `<style>` or `<script>` that an `if` or a component puts into an `<svg>` is one of the page, unless another tag of a drawing is in it. Formulas in `<math>` have to be
+  written in one piece.
+
+Not part of it: finding the page for an address, forms, and keeping answers for later. Solid has those in packages of its own too.
+
+**What surprises everyone once:** `get` right after `set` gives the old value, because a change lands as a whole.

@@ -1,0 +1,104 @@
+//! What a page keeps has a `drop` that clears it here, so whoever drops or gives away too much shows. `frail.mjs` uses it.
+use std::{cell::{Cell, RefCell}, rc::Rc};
+use web::{action, after, ask, effect, hear, land, memo, on_gone, signal, start, Html, Js, Live, Loading, Value};
+
+#[derive(Clone, PartialEq)]
+struct Frail(String);
+impl Drop for Frail { fn drop(&mut self) { self.0.clear(); } }
+impl Value for Frail { fn to_js(&self) -> Js { self.0.to_js() } }
+fn frail(s: &str) -> Frail { Frail(s.to_string()) }
+struct Only(Cell<Option<Frail>>);
+impl Only { fn took(&self) -> String { self.0.take().map_or("-".to_string(), |f| f.0.clone()) } }
+impl PartialEq for Only { fn eq(&self, _: &Only) -> bool { false } }
+#[derive(PartialEq)]
+struct Holds { inside: Only, other: u32 }
+fn always<T>(v: T) -> &'static T { Box::leak(Box::new(v)) }
+#[derive(Clone, PartialEq)]
+struct Entry { #[key] id: u32, name: Frail }
+fn Early() -> Html {
+    // What is shown first waits, and is changed before it's there.
+    let slow = ask(|| 1, |q: i32| async { after(80).await; Ok::<_, String>(q) });
+    let quick = ask(|| 1, |q: i32| async { after(5).await; Ok::<_, String>(q) });
+    let (early, set_early) = signal(0);
+    let early_acts: &'static RefCell<Vec<String>> = always(RefCell::new(vec![]));
+    let (all_acts, set_all_acts) = signal(String::new());
+    effect(|| { quick.get(); frail(&format!("n{}", early.get())) }, |f: Frail| early_acts.borrow_mut().push(f.0.clone()));
+    let begin = async || {
+        after(20).await;
+        set_early.set(1);
+        after(150).await;
+        for n in 2..4 { after(5).await; set_early.set(n); }
+        after(5).await;
+        set_all_acts.set(early_acts.borrow().join(","));
+    };
+    begin();
+    <div><p id="early">{early} " " {slow}</p><p id="acts">{all_acts}</p></div>
+}
+fn Row(e: Live<Entry>) -> Html { <li>{e.with(|e| e.name.0.clone())} {e.name.with(|n| n.0.clone())}</li> }
+
+fn main() {
+    let (n, set_n) = signal(0);
+    let shared: &'static Rc<Option<u32>> = always(Rc::new(Some(5)));
+    let counted = shared.clone();
+    let of_shared = memo(move || { n.get(); counted.clone() });
+    let text = memo(|| { n.get(); frail("memo") });
+    let (chosen, set_chosen) = signal(frail("a"));
+    let (is_a, is_b) = (chosen.is(frail("a")), chosen.is(frail("b")));
+    let asked = ask(|| frail("asked"), |q: Frail| { let q = q.0.clone(); async { after(1).await; Ok::<_, String>(q.clone()) } });
+    let heard = hear(|| frail("heard"), |q: Frail, tell| tell.say(q.0.clone()));
+    let (guessed, _) = signal(frail("guessed"));
+    let (rows, set_rows) = signal(vec![Entry { id: 1, name: frail("one") }]);
+    let acts = RefCell::new(vec![]);
+    effect(|| { n.get(); frail("act") }, |v: Frail| acts.borrow_mut().push(v.0.clone()));
+    let me: &'static Cell<Option<Live<i32>>> = always(Cell::new(None));
+    let gone: &'static RefCell<Vec<String>> = always(RefCell::new(vec![]));
+    let asks_itself = memo(|| {
+        let nth = n.get();
+        let f = frail("once");
+        on_gone(move || {
+            if let (Some(me), 0) = (me.get(), nth) { me.get(); }
+            let f = f;
+            gone.borrow_mut().push(f.0.clone());
+        });
+        nth
+    });
+    me.set(Some(asks_itself));
+    let (cell, _) = signal(Cell::new(Some(Box::new(5u32))));
+    let (part, _) = signal(Holds { inside: Only(Cell::new(Some(frail("part")))), other: 1 });
+    let of_cell = memo(|| { n.get(); Only(Cell::new(Some(frail("memo's")))) });
+    let taken = always(RefCell::new(vec![]));
+    let take = || {
+        let mut all = taken.borrow_mut();
+        for _ in 0..2 {
+            all.push(cell.with(|c| c.take()).map_or("-".to_string(), |b| b.to_string()));
+            all.push(part.inside.with(|o| o.took()));
+            all.push(part.with(|h| h.inside.took()));
+            all.push(of_cell.with(|o| o.took()));
+        }
+    };
+    take();
+    let (said, set_said) = signal(String::new());
+    let all = action(async |act, _: ()| {
+        act.guess(guessed, |g| g.0.push('!'));
+        act.ask_again(asked).await;
+        act.ask_again(heard).await;
+    });
+    start(|| <main>
+        <Early />
+        <button id="go" on:click={|| {
+            set_n.update(|n| *n += 1);
+            set_rows.update(|r| r.push(Entry { id: r.len() as u32 + 1, name: frail("more") }));
+            set_chosen.set(frail(if is_a.get() { "b" } else { "a" }));
+            all.run(());
+            land();
+            set_said.set(format!("{} {} {}", Rc::strong_count(shared), acts.borrow().join(","), gone.borrow().join(",")));
+        }}>"go"</button>
+        <p id="said">{said}</p>
+        <p id="memo">{text.with(|t| t.0.clone())} {of_shared.with(|s| s.unwrap_or(0))} {asks_itself}</p>
+        <p id="taken">{taken.borrow().join(" ")}</p>
+        <p id="is">{is_a.get() as u32} " " {is_b.get() as u32}</p>
+        <p id="guessed">{guessed.with(|g| g.0.clone())}</p>
+        <Loading instead=""><p id="asked">{asked} " " {heard}</p></Loading>
+        <ul>{for e in rows { <Row e={e} /> }}</ul>
+    </main>);
+}

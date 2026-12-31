@@ -1,0 +1,65 @@
+//! What pages are made of in less usual ways: what a value shows, who is around, and what is done to a tag itself. `uses.mjs` uses it.
+use std::cell::Cell;
+use web::{after, ask, context, effect, land, memo, on_gone, signal, start, Children, Context, Elsewhere, Failed, Html, Live, Loading, Node, Set};
+
+#[derive(Clone, PartialEq)]
+struct Tone(&'static str);
+#[derive(Clone, PartialEq)]
+struct Entry { #[key] id: u32, name: String, note: Option<String> }
+
+fn Toned() -> Html { <u>{context::<Tone>().map_or("none", |t| t.0)}</u> }
+fn Around(tone: &'static str, children: Children) -> Html { <Context value={Tone(tone)}>"(" {children} ")"</Context> }
+fn Twice(children: Children) -> Html { <p id="twice">{children} "|" {children}</p> }
+fn Maybe(head: Option<Children>, children: Children) -> Html { <p id="maybe">{head} "/" {children}</p> }
+fn Counts(name: &'static str, gone: Set<Vec<&'static str>>) -> Html {
+    let (n, set_n) = signal(0);
+    on_gone(move || gone.update(|g| g.push(name)));
+    <button class="counts" on:click={|| set_n.update(|n| *n += 1)}>{name} {n}</button>
+}
+fn Later(ms: u32) -> Html { let v = ask(|| (), async |_| { after(ms).await; Ok::<_, String>(ms) }); <i>{v}</i> }
+fn FailsAt(n: Live<i32>, at: i32) -> Html { <b>{if n.get() == at { panic!("too much") } else { n.get() }}</b> }
+
+fn App() -> Html {
+    let (n, set_n) = signal(0);
+    let (gone, set_gone) = signal(vec![]);
+    let (said, set_said) = signal(vec![]);
+    let say = |s: String| set_said.update(|a| a.push(s));
+    let (text, set_text) = signal("ab".to_string());
+    let (entries, set_entries) = signal(vec![Entry { id: 1, name: "one".into(), note: None }, Entry { id: 2, name: "two".into(), note: Some("!".into()) }]);
+    let (opened, set_opened) = signal(None::<u32>);
+    let is_even = memo(|| n.get() % 2 == 0);
+    let seen: &'static Cell<i32> = Box::leak(Box::new(Cell::new(0)));
+    effect(|| n.get(), |v: i32| seen.set(seen.get() + v));
+    <main>
+        <button id="more" on:click={|| set_n.update(|n| *n += 1)}>"more"</button>
+        <p id="tones"><Toned /> <Around tone="a"><Toned /> <Around tone="b"><Toned /></Around> <Toned /></Around></p>
+        <Twice><em>{n}</em></Twice>
+        <Maybe head={Some(web::children(|| <b>"head " {n}</b>))}>"rest"</Maybe>
+        <p id="then">{is_even.get().then(|| <Counts name="even" gone={set_gone} />)} {(n.get() > 1).then_some("many")} {is_even.get().then_some(n)}</p>
+        <p id="gone">{gone.with(|g| g.join(","))}</p>
+        <p id="match">{match n.get() {
+            0 => "zero",
+            1 => <b>"one"</b>,
+            n if n > 3 => <Later ms={5} />,
+            other => format!("{other}!"),
+        }}</p>
+        <div id="fails"><Failed instead={|w| <button id="again" on:click={|| w.try_again()}>{w.text.clone()}</button>}><FailsAt n={n} at={3} /></Failed></div>
+        <ul id="rows">{for e in entries {
+            <li class:open={opened.is(Some(e.id.get()))} on:click={|| set_opened.set(Some(e.id.get()))}>
+                {e.name} {e.note} {if opened.is(Some(e.id.get())).get() { <span><Later ms={3} /> " open"</span> }}
+                {for i in 0..e.id.get() { <s>{i}</s> }}
+            </li>
+        }}</ul>
+        <button id="change" on:click={|| set_entries.update(|a| { a.reverse(); a[0].note = None; a[1].note = Some("?".into()); a.push(Entry { id: 3, name: "three".into(), note: None }); })}>"change"</button>
+        <form id="form" on:submit={|e| { e.prevent(); say(format!("sent {}", text.get())); }}>
+            <input id="text" value={text} on:input={|e| set_text.set(e.value())} on:keydown={|e| if e.key() == "Escape" { e.prevent(); set_text.set(String::new()); land(); say("cleared".into()); }} />
+        </form>
+        <p id="said">{said.with(|s| s.join(","))}</p>
+        <p id="count">{text.with(|t| t.len())} " " {if text.with(|t| t.is_empty()) { "nothing" } else if text.with(|t| t.len() > 3) { "long" }}</p>
+        {if n.get() == 2 {
+            <Elsewhere><dialog id="dialog" with_node={|d: Node| d.show_modal()}><input id="chosen" value="all of it" with_node={|i: Node| { i.scroll_into_view(); i.select(); }} /></dialog></Elsewhere>
+        }}
+        <button id="seen" on:click={|| say(format!("seen {}", seen.get()))}>"seen"</button>
+    </main>
+}
+fn main() { start(|| <App />) }

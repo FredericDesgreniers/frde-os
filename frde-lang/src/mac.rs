@@ -957,6 +957,22 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
     macro_rules! out { ($($t:tt)*) => { o(&mut w, format!($($t)*)) } }
     let which = "::core::intrinsics::discriminant_value";
     match what.str() {
+        "Keyed" => {
+            let key = variants[0].1.fields.all().iter().find(|f| attr(f.attrs, sym("key")).is_some()).unwrap();
+            start_of_impl(&mut w, name.sym, &generics, "::web::Keyed", "::web::Keyed");
+            out!("{{ fn key(&self) -> ::web::Js {{ ::web::Value::to_js(&self.{}) }} }}", key.name.sym);
+        }
+        "Crosses" => {
+            start_of_impl(&mut w, name.sym, &generics, "::web::Crosses", "::web::Crosses");
+            out!("{{ fn all_of_it() {{");
+            for (_, v) in &variants {
+                for f in v.fields.all() {
+                    let t = w.node(ParsedNode::Ty(f.ty));
+                    out!("::web::needs::<{t}>();");
+                }
+            }
+            out!("}} }}");
+        }
         "Copy" => {
             start_of_impl(&mut w, name.sym, &generics, "::core::marker::Copy", "::core::marker::Copy");
             out!("{{}}");
@@ -977,7 +993,8 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                 out!("match self {{");
                 for (path, v) in &variants {
                     let sure = |f: &Field| matches!(f.ty.kind, TyKind::Ref(false, ..) | TyKind::Ptr(..) | TyKind::Fn { .. }) || matches!(f.ty.kind, TyKind::Path(p) if matches!(p.segs, [s] if s.args.is_none() && matches!(s.name.sym.str(), "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "bool" | "char")));
-                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(ParsedNode::Ty(f.ty)); format!("!::core::intrinsics::is_cloned_by_copying::<{t}>()") }).collect();
+                    // WHY: a script only copies all of a value if all its variants can be copied. Of any other one it gets the same value again.
+                    let ask = if crate::parse::is_for_scripts() { vec!["!::core::intrinsics::is_cloned_by_copying::<Self>()".to_string()] } else { v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(ParsedNode::Ty(f.ty)); format!("!::core::intrinsics::is_cloned_by_copying::<{t}>()") }).collect() };
                     if ask.is_empty() {
                         continue;
                     }
@@ -988,7 +1005,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     };
                     out!("{} if unsafe {{ {} }} => {made},", pattern_of_all_fields(path, &v.fields, "a_"), ask.join("||"));
                 }
-                out!("_ => unsafe {{ ::core::intrinsics::read(self) }} }}");
+                out!("_ => unsafe {{ ::core::intrinsics::copy_of(self) }} }}");
             }
             out!("}} }}");
         }

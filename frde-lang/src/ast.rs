@@ -356,6 +356,7 @@ pub enum ExprKind {
     Assign(L<Expr>, L<Expr>),
     AssignOp(BinOp, L<Expr>, L<Expr>),
     Call(L<Expr>, Ls<Expr>),
+    CallByName(L<Path>, Ls<(Name, L<Expr>)>),
     Method(L<Expr>, L<Seg>, Ls<Expr>),
     Field(L<Expr>, Name),
     Index(L<Expr>, L<Expr>),

@@ -22,6 +22,11 @@ Each takes data in and gives data out, and keeps nothing for itself.
 | `fast` | `ir` | `ir` that does the same in less time, and what is proven of it | knows where code came from |
 | `x64`, `web` | `ir` | instructions | change what it does |
 | `link` | instructions and bytes | a program | |
+| `js` | steps, for one set of types | JavaScript, and the page that starts it | uses the bytes of what isn't a number, or knows what a page means |
+
+`js` starts from the steps and not from `ir`, because a script is only short if it still has the objects and names that `ir` takes apart.
+Tags become calls of `web` while they're read, in `src/tag.rs`, so nothing after that knows of them.
+How pages work is in `WEB.md`.
 
 ## What went wrong until now, and what makes it impossible
 

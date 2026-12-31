@@ -49,7 +49,7 @@ fn there_are_more(steps: u32) {
     MOST_STEPS_FROM_HERE.set(MOST_STEPS_FROM_HERE.get().max(steps));
     STEPS.with_borrow(|l| if l.len() as u32 + steps > MOST_STEPS { stop_because_it_never_ends(l) });
 }
-fn is_from_std(module_: u32) -> bool {
+pub fn is_from_std(module_: u32) -> bool {
     crate_named(kw::std) == Some(module(module_).root)
 }
 fn first_place_in(t: Ty) -> Option<Span> {
