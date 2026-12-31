@@ -44,13 +44,13 @@ try {
   /* Most starts are over before this is worth looking at. */
   #wait { width: 160px; height: 4px; margin-top: 12px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); animation: appear 0.4s 0.8s both; }
   #wait::before { content: ""; display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--text); animation: along 1.6s ease-in-out infinite; }
-  .counts#wait::before, #apps i::before { width: 100%; animation: none; transform: scaleX(var(--here, 0)); transform-origin: left; transition: transform 0.3s ease-out; }
+  .counts#wait::before, #rest i::before { width: 100%; animation: none; transform: scaleX(var(--here, 0)); transform-origin: left; transition: transform 0.3s ease-out; }
   /* The machine stands still meanwhile, so a press would land on what is no longer there. What is typed still arrives. */
-  #apps { position: absolute; inset: 0; z-index: 1; display: grid; place-content: start center; padding-top: 56px; cursor: progress; }
-  #apps[hidden] { display: none; }
-  #apps p { margin: 0; padding: 10px 18px; display: flex; align-items: center; gap: 14px; border-radius: 999px; background: var(--behind); color: var(--text); box-shadow: 0 8px 32px #0003; font-size: 15px; animation: appear 0.2s 0.3s both; }
-  #apps i { width: 80px; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); }
-  #apps i::before { content: ""; display: block; height: 100%; border-radius: 2px; background: var(--text); }
+  #rest { position: absolute; inset: 0; z-index: 1; display: grid; place-content: start center; padding-top: 56px; cursor: progress; }
+  #rest[hidden] { display: none; }
+  #rest p { margin: 0; padding: 10px 18px; display: flex; align-items: center; gap: 14px; border-radius: 999px; background: var(--behind); color: var(--text); box-shadow: 0 8px 32px #0003; font-size: 15px; animation: appear 0.2s 0.3s both; }
+  #rest i { width: 80px; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); }
+  #rest i::before { content: ""; display: block; height: 100%; border-radius: 2px; background: var(--text); }
   @keyframes appear { from { opacity: 0; } }
   @keyframes along { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
   @media (prefers-reduced-motion: reduce) {
@@ -92,7 +92,7 @@ try {
       <div id="below"><div id="wait"></div><p role="status">Starting…</p><button hidden>Unlock</button><button hidden>Turn on</button><button hidden>Start over</button></div>
     </div>
   </div>
-  <div id="apps" role="status" hidden><p>Getting apps ready…<i></i></p></div>
+  <div id="rest" role="status" hidden><p>Almost ready…<i></i></p></div>
   <input id="typed" aria-label="Type what you need" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
   <!-- What the picture shows, for who can't see it. -->
   <div id="words"></div>
@@ -125,28 +125,35 @@ const LARGEST = [5120, 2880], LOWEST = 320;
 
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
 const HOME = "/os/", LINKED = false;
-const [PROGRAM, RUNS_APPS] = [{ name: "OS_NAME", bytes: Number("OS_BYTES") }, { name: "APPS_NAME", bytes: Number("APPS_BYTES") }];
+const PROGRAM = { name: "OS_NAME", bytes: Number("OS_BYTES") };
+const LATER = [{ is: "theRest", name: "REST_NAME", bytes: Number("REST_BYTES") }, { is: "runsApps", name: "APPS_NAME", bytes: Number("APPS_BYTES") }];
 const code = load(PROGRAM, (part) => {
   const bar = $("#wait");
   bar.classList.toggle("counts", part < 1);
   bar.style.setProperty("--here", part);
 });
-let runsApps, appsAreMissing = false;
-/** After the machine's own program, because both would share the way here. */
-async function loadWhatRunsApps() {
-  for (let ms = 500; !runsApps; ms = Math.min(ms * 2, 8000)) {
-    try {
-      runsApps = await load(RUNS_APPS, (part) => $("#apps").style.setProperty("--here", part));
-    } catch (e) {
-      console.warn("What runs the apps didn't arrive", e);
-      if (e.isGone) return updated();
-      await new Promise((r) => setTimeout(r, ms));
+const arrived = {};
+let isMissingSome = false;
+/** What the first picture doesn't need. One after the other, because all share the way here. */
+async function loadLater() {
+  const all = LATER.reduce((n, l) => n + l.bytes, 0);
+  let before = 0;
+  for (const one of LATER) {
+    for (let ms = 500; !arrived[one.is]; ms = Math.min(ms * 2, 8000)) {
+      try {
+        arrived[one.is] = await load(one, (part) => $("#rest").style.setProperty("--here", (before + part * one.bytes) / all));
+      } catch (e) {
+        console.warn("A part of the machine didn't arrive", e);
+        if (e.isGone) return updated();
+        await new Promise((r) => setTimeout(r, ms));
+      }
     }
+    before += one.bytes;
+    worker?.postMessage({ [one.is]: arrived[one.is] });
   }
-  worker?.postMessage({ runsApps });
-  if (appsAreMissing) start();
+  if (isMissingSome) start();
 }
-code.then(loadWhatRunsApps, () => {});
+code.then(loadLater, () => {});
 
 /** A browser only keeps what it compiled if nobody else reads along, so that only happens the first time. */
 async function load({ name, bytes }, tell) {
@@ -257,7 +264,7 @@ function stop(why, canStart) {
   worker?.terminate();
   worker = undefined;
   disk = false;
-  $("#apps").hidden = true;
+  $("#rest").hidden = true;
   off.hidden = false;
   say(why);
   opens.hidden = true;
@@ -294,7 +301,7 @@ let plain = false;
 
 async function start(why = "") {
   [waits, drawn, trouble] = [false, false, ""];
-  isOff = appsAreMissing = false;
+  isOff = isMissingSome = false;
   say(why || "Starting…", !why);
   opens.hidden = on.hidden = over.hidden = true;
   // A canvas can only be handed to one worker, so each start gets a new one.
@@ -366,11 +373,11 @@ async function start(why = "") {
       again();
     }
     else if (data.missing) stop(MISSING, false);
-    else if (data.waitsForApps !== undefined) $("#apps").hidden = !data.waitsForApps;
-    else if (data.appsDidNotArrive) {
+    else if (data.waits !== undefined) $("#rest").hidden = !data.waits;
+    else if (data.didNotArrive) {
       stop("The rest of the machine can't be loaded right now. It goes on as soon as that works.", false);
-      if (runsApps) return again();
-      appsAreMissing = true;
+      if (LATER.every((l) => arrived[l.is])) return again();
+      isMissingSome = true;
     }
     else if (data.crashed) crashed();
   };
@@ -378,7 +385,7 @@ async function start(why = "") {
   // It has things to do before the program is here.
   // A page that is loaded again goes on with the screen it had.
   const link = LINKED && new URL(`link?v=${BUILD}`, location.href).href.replace(/^http/, "ws");
-  if (runsApps) worker.postMessage({ runsApps });
+  for (const is in arrived) worker.postMessage({ [is]: arrived[is] });
   worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, plain, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled, canLock;
   try {

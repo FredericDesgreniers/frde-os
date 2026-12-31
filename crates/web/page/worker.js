@@ -3,7 +3,7 @@ const BYTES = (64 << 20) + BYTES_FOR_THE_MAP_OF_WHAT_WAS_WRITTEN;
 
 let arrived;
 const program = new Promise((r) => (arrived = r));
-let wasm, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
+let wasm, completeTheMachine = () => {}, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
 let held = false, letGoOfTheLock = () => {}, stopWaitingForTheLock = () => {};
 const NOBODY_TO_TALK_TO = { postMessage() {} };
 const CHANNEL_ONLY_FOR_PAGES_THAT_UNDERSTAND_US = "frde_os VERSION";
@@ -33,7 +33,7 @@ function runOrStartAgainFromTheDisk(f) {
     f();
   } catch (e) {
     console.error(e);
-    off(e instanceof AppsDidNotArrive ? { appsDidNotArrive: true } : { crashed: true });
+    off(e instanceof DidNotArrive ? { didNotArrive: true } : { crashed: true });
   }
 }
 
@@ -189,23 +189,35 @@ function putAtTheEndAsItWasUsedLast(who, one) {
   spaces.delete(who);
   spaces.set(who, one);
 }
-const RUNS_APPS = "APPS_NAME";
-class AppsDidNotArrive extends Error {}
-function waitForWhatRunsApps() {
-  if (runs.code) return;
-  postMessage({ waitsForApps: true });
+class DidNotArrive extends Error {}
+function nowInsteadOfLater(name) {
+  postMessage({ waits: true });
   try {
     const onItsWayToThePageAlready = new XMLHttpRequest(), andNothingElseHappensHereMeanwhile = false;
-    onItsWayToThePageAlready.open("GET", RUNS_APPS, andNothingElseHappensHereMeanwhile);
+    onItsWayToThePageAlready.open("GET", name, andNothingElseHappensHereMeanwhile);
     onItsWayToThePageAlready.responseType = "arraybuffer";
     onItsWayToThePageAlready.send();
-    if (onItsWayToThePageAlready.status !== 200) throw new Error(`${RUNS_APPS} is ${onItsWayToThePageAlready.status}`);
-    runs.code = new WebAssembly.Module(onItsWayToThePageAlready.response);
+    if (onItsWayToThePageAlready.status !== 200) throw new Error(`${name} is ${onItsWayToThePageAlready.status}`);
+    const code = new WebAssembly.Module(onItsWayToThePageAlready.response);
+    postMessage({ waits: false });
+    return code;
   } catch (e) {
-    throw new AppsDidNotArrive("what runs the apps didn't arrive", { cause: e });
+    throw new DidNotArrive(`${name} didn't arrive`, { cause: e });
   }
-  postMessage({ waitsForApps: false });
 }
+let theRest;
+function machineOf(code, page) {
+  let isWhole = false;
+  const first = new WebAssembly.Instance(code, { page, rest: { wait: () => ((theRest ??= nowInsteadOfLater("REST_NAME")), complete()) } }).exports;
+  function complete() {
+    if (isWhole) return;
+    new WebAssembly.Instance(theRest, { page, first });
+    isWhole = true;
+  }
+  if (theRest) complete();
+  return { first, complete };
+}
+const waitForWhatRunsApps = () => void (runs.code ??= nowInsteadOfLater("APPS_NAME"));
 let runs = {}, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
 const hostOfTheSpaces = {
   get now() {
@@ -933,6 +945,7 @@ onmessage = async ({ data }) => {
   }
   if (data.program) return arrived(data.program);
   if (data.runsApps) return void (runs.code ??= data.runsApps);
+  if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
   if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });
@@ -955,7 +968,7 @@ onmessage = async ({ data }) => {
   try {
     const { code, ...now } = await program;
     ({ size, online, seen } = now);
-    ({ exports: wasm } = await WebAssembly.instantiate(code, { page }));
+    ({ first: wasm, complete: completeTheMachine } = machineOf(code, page));
     const thePageStartsAnotherWorkerWithoutIt = beginGraphics && !beginGraphics();
     if (thePageStartsAnotherWorkerWithoutIt) return;
     const waitSoThatTheFirstPictureIsOfTheMachine = () => openingWhileTheProgramIsOnItsWay;

@@ -80,7 +80,8 @@ fn colours_of_the_machine() -> String {
 }
 
 pub fn page_for_this_same_machine() -> Res<Page> {
-    let programs = programs_by_what_is_in_them(&[("os", lang::page()?), ("apps", lang::what_runs_apps()?)])?;
+    let program = lang::page()?;
+    let programs = programs_by_what_is_in_them(&[("rest", lang::rest_of(&program)), ("os", program), ("apps", lang::what_runs_apps()?)])?;
     let (html, worker) = (with_sheets(&page("index.html").replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER).replace("GOOGLE_CLIENT", "")), page("worker.js"));
     let [html, worker] = [html, worker].map(|t| with_programs(t, &programs));
     let version = version_of_exactly_these(&[html.as_bytes(), worker.as_bytes()]);
@@ -145,7 +146,7 @@ pub fn build(site: &Path) -> Res<()> {
 
 pub fn write_all_that_browsers_get(public: &Path, program: &Path, public_name_at_google: &str) -> Res<String> {
     fs::create_dir_all(public).unwrap();
-    let programs = programs_by_what_is_in_them(&[("os", program.to_path_buf()), ("apps", lang::what_runs_apps()?), ("vault", lang::vault_that_locks_the_disk_of_the_page()?)])?;
+    let programs = programs_by_what_is_in_them(&[("os", program.to_path_buf()), ("rest", lang::rest_of(program)), ("apps", lang::what_runs_apps()?), ("vault", lang::vault_that_locks_the_disk_of_the_page()?)])?;
     for p in &programs {
         fs::write(public.join(&p.name), &p.all).map_err(|e| e.to_string())?;
     }
@@ -248,7 +249,7 @@ fn every_change_gets_new_addresses_as_browsers_keep_files_for_good() {
 #[test]
 fn a_page_only_ever_gets_the_programs_that_it_was_made_with() {
     let program = |stands_for, all: &str| Program { stands_for, name: format!("{stands_for}.{}.bin", version_of_exactly_these(&[all.as_bytes()])), all: all.into() };
-    let made_with = |machine: &str| ["index.html", "worker.js"].map(|name| with_programs(page(name), &[program("os", machine), program("apps", "runs apps"), program("vault", "locks")]));
+    let made_with = |machine: &str| ["index.html", "worker.js"].map(|name| with_programs(page(name), &[program("os", machine), program("rest", "comes later"), program("apps", "runs apps"), program("vault", "locks")]));
     let [one, other] = ["one", "another"].map(made_with);
     assert!(one[0] != other[0], "what is online could be another program than the page names");
     for text in one {

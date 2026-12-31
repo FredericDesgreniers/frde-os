@@ -1,12 +1,12 @@
 import fs from "node:fs"; const [, , program] = process.argv; const buf = fs.readFileSync(program);
-let t = performance.now(); const m = new WebAssembly.Module(buf); let w, shows = 0, logs = [], reqs = [];
+let t = performance.now(); const m = new WebAssembly.Module(buf), rest = new WebAssembly.Module(fs.readFileSync(`${program}.rest`)); let w, shows = 0, logs = [], reqs = [];
 const text = (a, n) => Buffer.from(w.memory.buffer, a, n).toString();
 const worker = fs.readFileSync(new URL("../crates/web/page/worker.js", import.meta.url), "utf8");
 const glue = worker.slice(worker.indexOf("const MOST_SPACES_AT_ONCE"), worker.indexOf("Object.assign(page, running)"));
 const bytes = (at, n) => new Uint8Array(w.memory.buffer, at, n);
-const running = new Function("bytes", "text", "now", "wasm", `${glue.replaceAll("wasm.", "wasm().")}; return running`)(bytes, text, () => now, () => w);
+const { running, machineOf } = new Function("bytes", "text", "now", "wasm", `${glue.replaceAll("wasm.", "wasm().")}; return { running, machineOf: (code, rest, page) => ((theRest = rest), machineOf(code, page).first) }`)(bytes, text, () => now, () => w);
 const page = new Proxy({ ...running, log: (a, n) => logs.push(text(a, n)), show: () => shows++, request: (a, n) => reqs.push(text(a, n)) }, { get: (o, k) => o[k] ?? (() => 0) });
-w = new WebAssembly.Instance(m, { page: page }).exports;
+w = machineOf(m, rest, page);
 const imports = WebAssembly.Module.imports(m); const load = performance.now() - t;
 const put = s => { const j = new TextEncoder().encode(s); const at = w.inbox(j.length); new Uint8Array(w.memory.buffer, at, j.length).set(j); return j.length };
 let now = 1.8e12, up = 0; const ev = e => w.event(now, put(JSON.stringify(e))); const step = (d = 16) => { now += d; up += d; w.step(now, up) };

@@ -120,7 +120,8 @@ pub fn system(every: bool) -> Res<()> {
     done(script(&root(), "vault.sh").arg("--if-older"))?;
     let from = |layers: &[&str]| {
         let words = layers.iter().map(|l| said(script(&root(), "l.sh").arg(l).env("V", "1"))).collect::<Res<Vec<_>>>()?;
-        hash_of_all_that_decides_what_is_made(&root(), &[], &words.concat())
+        let visits = ["tests/first.mjs"].map(|f| root().join("crates/web").join(f));
+        Ok(hash_with(&visits.each_ref().map(|f| f.as_path()), &hash_of_all_that_decides_what_is_made(&root(), &[], &words.concat())?))
     };
     make_unless_nothing_changed(&passed, &root().join("target/kernel.efi"), every, &|| from(&["kernel", "run"]), &|| kernel(&edition, false, false).map(drop))?;
     make_unless_nothing_changed(&passed, &root().join("target/page.wasm"), every, &|| from(&["web"]), &|| page().map(drop))?;
@@ -151,6 +152,10 @@ pub fn page() -> Res<PathBuf> {
     for_browsers("page.wasm", "web")
 }
 
+pub fn rest_of(page: &Path) -> PathBuf {
+    page.with_extension("wasm.rest")
+}
+
 pub fn what_runs_apps() -> Res<PathBuf> {
     for_browsers("apps.wasm", "run")
 }
@@ -176,7 +181,7 @@ pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
 
 fn try_in_node(page: &Path) -> Res<()> {
     let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
-    let program = hash(&[page, &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
+    let program = hash(&[page, &rest_of(page), &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
     passed.run_unless_it_passed("page", &program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))
 }
 
@@ -188,7 +193,7 @@ fn try_in_chrome(page: &Path) -> Res<()> {
         let test = root().join(file);
         let name = &file.replace('/', "-");
         let apps = &page.with_file_name("apps.wasm");
-        let all = hash(&[page, apps, &test, &chrome, &worker]);
+        let all = hash(&[page, &rest_of(page), apps, &test, &chrome, &worker]);
         passed.run_unless_it_passed(name, &all, || done(nice("node").arg(&test).args([page, apps])))?;
     }
     Ok(())

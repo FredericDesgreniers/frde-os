@@ -150,8 +150,8 @@ pub fn site_table(sites: &[(u8, Span)]) -> (Vec<u8>, Vec<u8>) {
 }
 
 pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::Kept) -> Vec<u8> {
-    if let Target::Web(room) = target {
-        return crate::wasm::link(roots, room);
+    if let Target::Web(_) = target {
+        unreachable!("`wasm::link` makes these, which can be several files");
     }
     let (order, codes) = gather(roots, |f, g| kept.code(f, || emit::emit(settled(f), g)), |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();

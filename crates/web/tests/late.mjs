@@ -44,7 +44,7 @@ async function inABrowser(part, does) {
       const { result, exceptionDetails: wrong } = await cdp("Runtime.evaluate", { expression: `(() => {
         const shown = () => [...document.querySelectorAll("#words > *")].map((o) => o.ariaLabel ?? o.textContent).join(" | ");
         const off = () => document.querySelector("#off").hidden ? "" : document.querySelector("#below p").textContent;
-        const waits = () => document.querySelector("#apps").checkVisibility();
+        const waits = () => document.querySelector("#rest").checkVisibility();
         const type = (line) => [...line, "Enter"].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
         return (${expression}); })()`, returnByValue: true });
       if (wrong) throw new Error(`${expression}: ${wrong.exception?.description}`);

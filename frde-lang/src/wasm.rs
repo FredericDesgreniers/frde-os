@@ -23,7 +23,24 @@ fn check_border(f: u32) {
     }
 }
 
-pub fn link(roots: &[Gid], room: Option<u32>) -> Vec<u8> {
+/// Its place in the order in which they are found, which is always the same for the same source. A name isn't: closures are only numbered.
+type WhichFunction = usize;
+/// How a program for a page is put into files.
+#[derive(Default)]
+pub enum Files {
+    #[default]
+    One,
+    /// Each function exports whether it ever ran, as `ran`, which one it is, and its name.
+    OneThatTellsWhatRan,
+    /// The first has these functions, and all that they can reach without a call. The second has everything else.
+    FirstWith(Set<WhichFunction>),
+}
+pub struct Made {
+    pub first: Vec<u8>,
+    pub rest: Option<Vec<u8>>,
+}
+
+pub fn link(roots: &[Gid], room: Option<u32>, files: &Files) -> Made {
     let (order, codes) = link::gather(roots, |f, _| emit(link::settled(f)), |c| c.leads().collect());
     let own = |f| code(Inst::Fn(f, &[]));
     let borders = whole::exports().into_iter().map(|(f, n)| {
@@ -31,7 +48,7 @@ pub fn link(roots: &[Gid], room: Option<u32>) -> Vec<u8> {
         (own(f), n)
     }).collect();
     let main = whole::main_fn().map(|m| [lang_fn("begin"), m, lang_fn("end")].map(own));
-    put_together(&order, &codes, own(lang_fn("check_failed")), borders, main, room)
+    put_together(&order, &codes, own(lang_fn("check_failed")), borders, main, room, files)
 }
 // WHY: each is found by its place in the list, by the others, and by the page if it gives nothing back.
 pub fn program_of_only_these(all: Vec<Func>) -> Vec<u8> {
@@ -42,49 +59,158 @@ pub fn program_of_only_these(all: Vec<Func>) -> Vec<u8> {
     let sig_of_failed = (vec![I32, I64, I64, I64, I64, I32], vec![]);
     codes.insert(n, Code { sig: sig_of_failed, locals: vec![], bytes: vec![0, 0x0b], needs: vec![], sites: vec![], imports: vec![] });
     let borders = (0..n).filter(|k| codes[k].sig.1.is_empty()).map(|k| (k, sym(&k.to_string()))).collect();
-    put_together(&order, &codes, n, borders, None, None)
+    put_together(&order, &codes, n, borders, None, None, &Files::One).first
 }
 const MOST_FUNCTIONS_ADDED_WHILE_IT_RUNS: u64 = 1 << 16;
-fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_the_page: Vec<(Gid, Sym)>, main_runs_in_order: Option<[Gid; 3]>, room: Option<u32>) -> Vec<u8> {
-    let mut types: Vec<Wants> = vec![];
-    let mut type_of = |s: &Wants| types.iter().position(|t| t == s).unwrap_or_else(|| {
-        types.push(s.clone());
-        types.len() - 1
-    });
-    let mut number: Map<Gid, u64> = Map::default();
-    let mut imports: Vec<(Gid, usize)> = vec![];
-    let fns: Vec<Gid> = order.iter().copied().filter(|g| codes.contains_key(g)).collect();
-    for (g, s) in fns.iter().flat_map(|g| &codes[g].imports) {
-        if !number.contains_key(g) {
-            number.insert(*g, imports.len() as u64);
-            imports.push((*g, type_of(s)));
+const BYTES_OF_A_SITE: usize = 16;
+
+/// One file while it's made. What it calls has a number here, or else it's called through its place in the table.
+#[derive(Default)]
+struct File {
+    types: Vec<Wants>,
+    number: Map<Gid, u64>,
+    imports: Vec<(String, String, usize)>,
+    helps_from: u64,
+    sigs: Vec<usize>,
+    bodies: Vec<u8>,
+}
+impl File {
+    fn type_of(&mut self, s: &Wants) -> usize {
+        self.types.iter().position(|t| t == s).unwrap_or_else(|| {
+            self.types.push(s.clone());
+            self.types.len() - 1
+        })
+    }
+    fn import(&mut self, from: &str, name: &str, s: &Wants) -> u64 {
+        let t = self.type_of(s);
+        self.imports.push((from.into(), name.into(), t));
+        self.imports.len() as u64 - 1
+    }
+    fn next(&self) -> u64 {
+        (self.imports.len() + self.sigs.len()) as u64
+    }
+    fn fill(&mut self, s: &Wants, locals: &[u8], before: &[u8], bytes: &[u8], needs: &[(u32, Need)], site: u32, codes: &Map<Gid, Code>, place: &mut dyn FnMut(Gid) -> u64) {
+        let t = self.type_of(s);
+        self.sigs.push(t);
+        let (mut b, mut from) = (Vec::with_capacity(before.len() + bytes.len() + needs.len() * 3), 0);
+        b.extend(before);
+        for (o, n) in needs {
+            b.extend(&bytes[from..*o as usize]);
+            from = *o as usize;
+            match n {
+                Need::Fn(g) => match self.number.get(g) {
+                    Some(n) => leb(&mut b, *n),
+                    None => {
+                        assert_eq!(b.pop(), Some(CALL), "nothing else needs a function");
+                        b.push(0x41);
+                        sleb(&mut b, place(*g) as i64);
+                        b.push(CALL_BY_PLACE);
+                        leb(&mut b, self.type_of(&codes[g].sig) as u64);
+                        b.push(0);
+                    }
+                },
+                Need::Own(h) => leb(&mut b, self.helps_from + HELP.iter().position(|x| x == h).unwrap() as u64),
+                Need::Type(s) => leb(&mut b, self.type_of(s) as u64),
+                Need::At(g, o) => sleb(&mut b, place(*g) as i64 + o),
+                Need::Site(n) => sleb(&mut b, (site + n) as i64),
+            }
+        }
+        b.extend(&bytes[from..]);
+        body(&mut self.bodies, locals, b);
+    }
+}
+const CALL: u8 = 0x10;
+const CALL_BY_PLACE: u8 = 0x11;
+
+/// All data that these functions, and that data itself, have the address of. A function that they only have the address of can wait.
+fn data_within_reach(fns: &[Gid], codes: &Map<Gid, Code>) -> Set<Gid> {
+    let mut seen: Set<Gid> = Set::default();
+    let mut todo: Vec<Gid> = fns.iter().flat_map(|g| codes[g].needs.iter()).filter_map(|n| if let Need::At(g, _) = n.1 { Some(g) } else { None }).collect();
+    while let Some(g) = todo.pop() {
+        let links = match get(g) {
+            _ if codes.contains_key(&g) || !seen.insert(g) => continue,
+            Global::Data(b) => &b.links,
+            Global::Static(s) => &whole::static_value(s).unwrap().links,
+            _ => continue,
+        };
+        todo.extend(links.iter().map(|l| l.1));
+    }
+    seen
+}
+
+fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_the_page: Vec<(Gid, Sym)>, main_runs_in_order: Option<[Gid; 3]>, room: Option<u32>, files: &Files) -> Made {
+    let mut fns: Vec<Gid> = order.iter().copied().filter(|g| codes.contains_key(g)).collect();
+    let mut early = fns.len();
+    if let Files::FirstWith(wanted) = files {
+        let (first, later): (Vec<_>, Vec<_>) = fns.iter().enumerate().partition(|(i, _)| wanted.contains(i));
+        early = first.len();
+        fns = first.into_iter().chain(later).map(|(_, g)| *g).collect();
+    }
+    let is_split = early < fns.len();
+    let (first_fns, later_fns) = fns.split_at(early);
+    let is_first: Set<Gid> = first_fns.iter().copied().collect();
+    let [mut first, mut later] = [File::default(), File::default()];
+
+    let mut foreign: Set<Gid> = Set::default();
+    for (file, fns) in [(&mut first, first_fns), (&mut later, later_fns)] {
+        for (g, s) in fns.iter().flat_map(|g| &codes[g].imports) {
+            if !file.number.contains_key(g) {
+                let Global::Foreign(name) = get(*g) else { unreachable!() };
+                let n = file.import(import_from(name).map_or("env", |m| m.str()), name.str(), s);
+                file.number.insert(*g, n);
+                foreign.insert(*g);
+            }
         }
     }
     for g in order {
         let Global::Foreign(s) = get(*g) else { continue };
         (0..funcs()).filter(|f| func(*f).foreign && func(*f).abi != Abi::Own && func(*f).name.sym == s).for_each(check_border);
-        if !number.contains_key(g) || codes.values().any(|c| c.needs.iter().any(|n| matches!(n.1, Need::At(a, _) if a == *g))) {
+        if !foreign.contains(g) || codes.values().any(|c| c.needs.iter().any(|n| matches!(n.1, Need::At(a, _) if a == *g))) {
             error(Span(0), format!("`{s}` can only be called"));
         }
     }
-    let first = imports.len() as u64;
-    fns.iter().enumerate().for_each(|(i, g)| { number.insert(*g, first + i as u64); });
-    let own = first + fns.len() as u64;
+    let waits_for_the_rest = is_split.then(|| first.import("rest", "wait", &(vec![], vec![])));
+    let after_the_imports = first.imports.len() as u64;
+    first_fns.iter().enumerate().for_each(|(i, g)| { first.number.insert(*g, after_the_imports + i as u64); });
+    first.helps_from = after_the_imports + early as u64;
     let helps: Vec<(Wants, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h, failed_check)).collect();
+    let mut lent: Vec<Gid> = vec![];
+    if is_split {
+        let calls = later_fns.iter().flat_map(|g| &codes[g].needs).chain(helps.iter().flat_map(|h| &h.2.needs)).filter_map(|n| if let Need::Fn(g) = n.1 { Some(g) } else { None });
+        for g in calls {
+            if is_first.contains(&g) && !later.number.contains_key(&g) {
+                let n = later.import("first", &format!(".{}", first.number[&g]), &codes[&g].sig);
+                later.number.insert(g, n);
+                lent.push(g);
+            }
+        }
+        let after_the_imports = later.imports.len() as u64;
+        later_fns.iter().enumerate().for_each(|(i, g)| { later.number.insert(*g, after_the_imports + i as u64); });
+        later.helps_from = after_the_imports + later_fns.len() as u64;
+    }
 
     let mut at: Map<Gid, u64> = Map::default();
     let mut next = BYTES_FOR_THE_STACK;
     let mut image: Vec<u8> = vec![];
     let sites: Vec<(u8, Span)> = fns.iter().flat_map(|g| codes[g].sites.iter().copied()).collect();
-    let (table, names) = link::site_table(&sites);
+    let (table, names_of_files) = link::site_table(&sites);
+    let sites_of_the_first = first_fns.iter().map(|g| codes[g].sites.len()).sum::<usize>() * BYTES_OF_A_SITE;
+    let all_sites = table.len();
     at.insert(TABLE, next);
     image.extend(&table);
     at.insert(SAID, next + table.len() as u64);
-    image.extend(&names);
+    image.extend(&names_of_files);
     let mut blobs: Vec<(u64, &Blob)> = vec![];
     let mut empty = vec![];
     next += image.len() as u64;
-    for g in order.iter().filter(|g| !codes.contains_key(g)) {
+    let within_reach = if is_split { data_within_reach(first_fns, codes) } else { Set::default() };
+    let (data_of_the_first, data_of_the_rest): (Vec<Gid>, Vec<Gid>) = order.iter().filter(|g| !codes.contains_key(g)).partition(|g| !is_split || within_reach.contains(g));
+    let (mut blobs_of_the_first, mut image_of_the_first) = (0, 0);
+    for (g, is_the_last_of_the_first) in data_of_the_first.iter().map(|g| (Some(g), false)).chain([(None, true)]).chain(data_of_the_rest.iter().map(|g| (Some(g), false))) {
+        if is_the_last_of_the_first {
+            (blobs_of_the_first, image_of_the_first) = (blobs.len(), image.len());
+        }
+        let Some(g) = g else { continue };
         let (b, size, align) = match get(*g) {
             Global::Data(b) => (b, b.bytes.len() as u64, b.align as u64),
             Global::Static(s) => {
@@ -118,42 +244,33 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         });
         i as u64 + 1
     });
-    for (to, b) in &blobs {
-        for (o, g, add) in &b.links {
-            let o = (to - BYTES_FOR_THE_STACK) as usize + *o as usize;
-            let v = (place(*g) as i64 + add) as u64;
-            image[o..o + 8].copy_from_slice(&v.to_le_bytes());
-        }
-    }
-
-    let mut site = 0;
-    let mut bodies = vec![];
-    let mut sigs = vec![];
-    let mut fill = |s: &Wants, locals: &[u8], bytes: &[u8], needs: &[(u32, Need)], site: u32| {
-        sigs.push(type_of(s));
-        let (mut b, mut from) = (Vec::with_capacity(bytes.len() + needs.len() * 3), 0);
-        for (o, n) in needs {
-            b.extend(&bytes[from..*o as usize]);
-            from = *o as usize;
-            match n {
-                Need::Fn(g) => leb(&mut b, number[g]),
-                Need::Own(h) => leb(&mut b, own + HELP.iter().position(|x| x == h).unwrap() as u64),
-                Need::Type(s) => leb(&mut b, type_of(s) as u64),
-                Need::At(g, o) => sleb(&mut b, place(*g) as i64 + o),
-                Need::Site(n) => sleb(&mut b, (site + n) as i64),
+    let mut lead_to_their_places = |blobs: &[(u64, &Blob)], place: &mut dyn FnMut(Gid) -> u64| {
+        for (to, b) in blobs {
+            for (o, g, add) in &b.links {
+                let o = (to - BYTES_FOR_THE_STACK) as usize + *o as usize;
+                let v = (place(*g) as i64 + add) as u64;
+                image[o..o + 8].copy_from_slice(&v.to_le_bytes());
             }
         }
-        b.extend(&bytes[from..]);
-        body(&mut bodies, locals, b);
     };
-    for g in &fns {
+    lead_to_their_places(&blobs[..blobs_of_the_first], &mut place);
+
+    let tells = matches!(files, Files::OneThatTellsWhatRan);
+    let mut site = 0;
+    for (i, g) in first_fns.iter().enumerate() {
         let c = &codes[g];
-        fill(&c.sig, &c.locals, &c.bytes, &c.needs, site);
+        let mut before = vec![];
+        if tells {
+            before.extend([0x41, 1, 0x24]);
+            leb(&mut before, 1 + i as u64);
+        }
+        first.fill(&c.sig, &c.locals, &before, &c.bytes, &c.needs, site, codes, &mut place);
         site += c.sites.len() as u32;
     }
     for (s, l, a) in &helps {
-        fill(s, l, &a.b, &a.needs, 0);
+        first.fill(s, l, &[], &a.b, &a.needs, 0, codes, &mut place);
     }
+    let borders_from = first.next();
     // WHY: the page has 32 bits for an address, and calls these through a function that makes 64 of them.
     for (g, _) in &for_the_page {
         let s = &codes[g].sig;
@@ -169,8 +286,9 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
             a.call(Need::Own(Help::Outside));
         }
         a.op(0x0b);
-        fill(&outside(s), &[], &a.b, &a.needs, 0);
+        first.fill(&outside(s), &[], &[], &a.b, &a.needs, 0, codes, &mut place);
     }
+    let main_at = first.next();
     if let Some(all) = main_runs_in_order {
         let mut a = Asm::default();
         a.i64(0);
@@ -179,85 +297,172 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         }
         a.op(0);
         a.op(0x0b);
-        fill(&(vec![], vec![]), &[], &a.b, &a.needs, 0);
+        first.fill(&(vec![], vec![]), &[], &[], &a.b, &a.needs, 0, codes, &mut place);
     }
-    let count = sigs.len();
-
-    let mut o = b"\0asm\x01\0\0\0".to_vec();
-    signatures(&mut o, &types);
-    let mut b = vec![];
-    for (g, t) in &imports {
-        let Global::Foreign(s) = get(*g) else { unreachable!() };
-        words(&mut b, import_from(s).map_or("env", |m| m.str()));
-        words(&mut b, s.str());
-        b.push(0);
-        leb(&mut b, *t as u64);
-    }
-    section(&mut o, 2, Some(imports.len()), b);
-    let mut b = vec![];
-    sigs.iter().for_each(|s| leb(&mut b, *s as u64));
-    section(&mut o, 3, Some(count), b);
-    let size = |b: &mut Vec<u8>, now: u64, most: Option<u64>| {
-        b.push(most.is_some() as u8);
-        leb(b, now);
-        most.into_iter().for_each(|m| leb(b, m));
-    };
-    let mut b = vec![0x70];
-    let places = placed.len() as u64 + 1;
-    size(&mut b, places, room.map(|_| places + MOST_FUNCTIONS_ADDED_WHILE_IT_RUNS));
-    section(&mut o, 4, Some(1), b);
-    let mut b = vec![];
-    size(&mut b, next.div_ceil(65536), room.map(|mb| mb as u64 * 16));
-    section(&mut o, 5, Some(1), b);
-    let mut b = vec![I32, 1, 0x41];
-    sleb(&mut b, BYTES_FOR_THE_STACK as i64);
-    b.push(0x0b);
-    section(&mut o, 6, Some(1), b);
-    let mut b = vec![];
-    words(&mut b, "memory");
-    b.extend([2, 0]);
-    for (i, (_, n)) in for_the_page.iter().enumerate() {
-        words(&mut b, n.str());
-        b.push(0);
-        leb(&mut b, own + (HELP.len() + i) as u64);
-    }
-    if main_runs_in_order.is_some() {
-        words(&mut b, "main");
-        b.push(0);
-        leb(&mut b, first + count as u64 - 1);
-    }
-    // WHY: `add_to_this_program` puts compiled apps into a program that runs, and needs these.
-    words(&mut b, "table");
-    b.extend([1, 0]);
-    words(&mut b, "stack");
-    b.extend([3, 0]);
-    section(&mut o, 7, Some(for_the_page.len() + 3 + main_runs_in_order.is_some() as usize), b);
-    if !placed.is_empty() {
-        let mut b = vec![0, 0x41, 1, 0x0b];
-        leb(&mut b, placed.len() as u64);
-        placed.iter().for_each(|g| leb(&mut b, number[g]));
-        section(&mut o, 9, Some(1), b);
-    }
-    section(&mut o, 10, Some(count), bodies);
-    let mut b = vec![0, 0x41];
-    sleb(&mut b, BYTES_FOR_THE_STACK as i64);
-    b.push(0x0b);
-    leb(&mut b, image.len() as u64);
-    b.extend(image);
-    section(&mut o, 11, Some(1), b);
-    if std::env::var("FRDE_NAMES").is_ok() {
-        let mut l = vec![];
-        leb(&mut l, fns.len() as u64);
-        for g in &fns {
-            leb(&mut l, number[g]);
-            words(&mut l, &name(*g));
+    if is_split {
+        lead_to_their_places(&blobs[blobs_of_the_first..], &mut place);
+        for g in later_fns {
+            let c = &codes[g];
+            later.fill(&c.sig, &c.locals, &[], &c.bytes, &c.needs, site, codes, &mut place);
+            site += c.sites.len() as u32;
         }
-        let mut b = vec![];
-        words(&mut b, "name");
-        b.push(1);
-        leb(&mut b, l.len() as u64);
-        b.extend(l);
-        section(&mut o, 0, None, b);
+        for (s, l, a) in &helps {
+            later.fill(s, l, &[], &a.b, &a.needs, 0, codes, &mut place);
+        }
     }
-    o
+    // WHY: the first file has something at every place that it knows, as the rest may be needed before it's there. Then this gets it, and
+    // the real one is at that place afterwards.
+    let mut in_the_table: Vec<u64> = vec![];
+    let mut stand_in: Vec<(u64, Gid)> = vec![];
+    for (i, g) in placed.iter().enumerate() {
+        in_the_table.push(first.number.get(g).copied().unwrap_or(first.next()));
+        if first.number.contains_key(g) {
+            continue;
+        }
+        stand_in.push((first.next(), *g));
+        let s = &codes[g].sig;
+        let mut b = vec![CALL];
+        leb(&mut b, waits_for_the_rest.expect("only if there is a rest"));
+        for k in 0..s.0.len() {
+            b.push(0x20);
+            leb(&mut b, k as u64);
+        }
+        b.push(0x41);
+        sleb(&mut b, i as i64 + 1);
+        b.push(CALL_BY_PLACE);
+        leb(&mut b, first.type_of(s) as u64);
+        b.extend([0, 0x0b]);
+        first.fill(s, &[], &[], &b, &[], 0, codes, &mut |_| unreachable!());
+    }
+
+    let mut exports = vec![("memory".to_string(), 2, 0)];
+    exports.extend(for_the_page.iter().enumerate().map(|(i, (_, n))| (n.str().to_string(), 0, borders_from + i as u64)));
+    exports.extend(main_runs_in_order.map(|_| ("main".to_string(), 0, main_at)));
+    // WHY: `add_to_this_program` puts compiled apps into a program that runs, and needs these.
+    exports.extend([("table".to_string(), 1, 0), ("stack".to_string(), 3, 0)]);
+    exports.extend(lent.iter().map(|g| (format!(".{}", first.number[g]), 0, first.number[g])));
+    if tells {
+        exports.extend(fns.iter().enumerate().map(|(i, g)| (format!("ran {i} {}", name(*g)), 3, 1 + i as u64)));
+    }
+    let has = Has { places: placed.len() as u64 + 1, bytes: next, room, tell: if tells { fns.len() } else { 0 }, exports };
+    let parts = |[one, two]: [(usize, usize); 2]| {
+        let all = if one.1 == two.0 { vec![(one.0, two.1)] } else { vec![one, two] };
+        all.into_iter().filter(|(a, b)| a < b).map(|(a, b)| (BYTES_FOR_THE_STACK + a as u64, image[a..b].to_vec())).collect::<Vec<_>>()
+    };
+    let image_of_the_first = if is_split { image_of_the_first } else { image.len() };
+    let mut made = Made {
+        first: first.written(Some(has), &[(1, in_the_table)], &parts([(0, sites_of_the_first), (all_sites, image_of_the_first)])),
+        rest: is_split.then(|| {
+            let mut theirs: Vec<(u64, Vec<u64>)> = vec![];
+            for (i, g) in placed.iter().enumerate().filter(|(_, g)| !is_first.contains(g)) {
+                match theirs.last_mut() {
+                    Some((from, all)) if *from + all.len() as u64 == i as u64 + 1 => all.push(later.number[g]),
+                    _ => theirs.push((i as u64 + 1, vec![later.number[g]])),
+                }
+            }
+            later.written(None, &theirs, &parts([(sites_of_the_first, all_sites), (image_of_the_first, image.len())]))
+        }),
+    };
+    if std::env::var("FRDE_NAMES").is_ok() {
+        let named = |file: &File, fns: &[Gid]| fns.iter().map(|g| (file.number[g], name(*g))).collect::<Vec<_>>();
+        let waits = stand_in.iter().map(|(n, g)| (*n, format!("waits for {}", name(*g))));
+        for (o, all) in [(Some(&mut made.first), named(&first, first_fns).into_iter().chain(waits).collect()), (made.rest.as_mut(), named(&later, later_fns))] {
+            let Some(o) = o else { continue };
+            let mut l = vec![];
+            leb(&mut l, all.len() as u64);
+            for (n, name) in &all {
+                leb(&mut l, *n);
+                words(&mut l, name);
+            }
+            let mut b = vec![];
+            words(&mut b, "name");
+            b.push(1);
+            leb(&mut b, l.len() as u64);
+            b.extend(l);
+            section(o, 0, None, b);
+        }
+    }
+    made
+}
+
+/// What only the first file has. The rest takes it from there.
+struct Has {
+    places: u64,
+    bytes: u64,
+    room: Option<u32>,
+    tell: usize,
+    exports: Vec<(String, u8, u64)>,
+}
+impl File {
+    fn written(&self, has: Option<Has>, table: &[(u64, Vec<u64>)], data: &[(u64, Vec<u8>)]) -> Vec<u8> {
+        let mut o = b"\0asm\x01\0\0\0".to_vec();
+        signatures(&mut o, &self.types);
+        let mut b = vec![];
+        for (from, name, t) in &self.imports {
+            words(&mut b, from);
+            words(&mut b, name);
+            b.push(0);
+            leb(&mut b, *t as u64);
+        }
+        let from_the_first = [("memory", &[2, 0, 0][..]), ("table", &[1, 0x70, 0, 0]), ("stack", &[3, I32, 1])];
+        let more = if has.is_some() { &from_the_first[..0] } else { &from_the_first };
+        for (name, what) in more {
+            words(&mut b, "first");
+            words(&mut b, name);
+            b.extend(*what);
+        }
+        section(&mut o, 2, Some(self.imports.len() + more.len()), b);
+        let mut b = vec![];
+        self.sigs.iter().for_each(|s| leb(&mut b, *s as u64));
+        section(&mut o, 3, Some(self.sigs.len()), b);
+        if let Some(has) = has {
+            let size = |b: &mut Vec<u8>, now: u64, most: Option<u64>| {
+                b.push(most.is_some() as u8);
+                leb(b, now);
+                most.into_iter().for_each(|m| leb(b, m));
+            };
+            let mut b = vec![0x70];
+            size(&mut b, has.places, has.room.map(|_| has.places + MOST_FUNCTIONS_ADDED_WHILE_IT_RUNS));
+            section(&mut o, 4, Some(1), b);
+            let mut b = vec![];
+            size(&mut b, has.bytes.div_ceil(65536), has.room.map(|mb| mb as u64 * 16));
+            section(&mut o, 5, Some(1), b);
+            let mut b = vec![I32, 1, 0x41];
+            sleb(&mut b, BYTES_FOR_THE_STACK as i64);
+            b.push(0x0b);
+            (0..has.tell).for_each(|_| b.extend([I32, 1, 0x41, 0, 0x0b]));
+            section(&mut o, 6, Some(1 + has.tell), b);
+            let mut b = vec![];
+            for (name, kind, n) in &has.exports {
+                words(&mut b, name);
+                b.push(*kind);
+                leb(&mut b, *n);
+            }
+            section(&mut o, 7, Some(has.exports.len()), b);
+        }
+        let from = |b: &mut Vec<u8>, at: u64| {
+            b.extend([0, 0x41]);
+            sleb(b, at as i64);
+            b.push(0x0b);
+        };
+        let table: Vec<_> = table.iter().filter(|(_, all)| !all.is_empty()).collect();
+        if !table.is_empty() {
+            let mut b = vec![];
+            for (at, all) in &table {
+                from(&mut b, *at);
+                leb(&mut b, all.len() as u64);
+                all.iter().for_each(|n| leb(&mut b, *n));
+            }
+            section(&mut o, 9, Some(table.len()), b);
+        }
+        section(&mut o, 10, Some(self.sigs.len()), self.bodies.clone());
+        let mut b = vec![];
+        for (at, all) in data {
+            from(&mut b, *at);
+            leb(&mut b, all.len() as u64);
+            b.extend(all);
+        }
+        section(&mut o, 11, Some(data.len()), b);
+        o
+    }
 }

@@ -10,7 +10,7 @@ async function appsRunAsInThePage() {
     request: (at, n) => asked.push(JSON.parse(text(at, n))),
     words: (at, n) => (words = JSON.parse(text(at, n))),
   };
-  wasm = new WebAssembly.Instance(code, { page: new Proxy(own, { get: (o, k) => o[k] ?? (() => 0) }) }).exports;
+  wasm = machineOf(code, new Proxy(own, { get: (o, k) => o[k] ?? (() => 0) })).first;
   const does = (event, body = "") => {
     const j = new TextEncoder().encode(JSON.stringify(event)), b = new TextEncoder().encode(body), at = wasm.inbox(j.length + b.length);
     bytes(at, j.length).set(j);

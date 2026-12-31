@@ -138,6 +138,7 @@ fn run() {
     let mut proven = String::new();
     let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
+    let mut files = wasm::Files::default();
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
@@ -166,6 +167,11 @@ fn run() {
         } else if a == "--room" {
             let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
             target = link::Target::Web(Some(room));
+        } else if a == "--tells" {
+            files = wasm::Files::OneThatTellsWhatRan;
+        } else if a == "--first" {
+            let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--first needs a file with lines that --tells exported") };
+            files = wasm::Files::FirstWith(names.lines().filter_map(|l| l.split(' ').next()?.parse().ok()).collect());
         } else if let Some((name, path)) = a.split_once('=') {
             // name=path, name=path:feature,feature or name=path:feature:crate,crate
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
@@ -278,7 +284,15 @@ fn run() {
         kept.save();
     }
     stop_if_failed();
-    let bytes = out.is_some().then(|| link::link(&roots, target, &with, &kept));
+    let mut rest_of_it = None;
+    let bytes = out.is_some().then(|| match target {
+        link::Target::Web(room) => {
+            let made = wasm::link(&roots, room, &files);
+            rest_of_it = made.rest;
+            made.first
+        }
+        _ => link::link(&roots, target, &with, &kept),
+    });
     clock.lap(&format!("link {} kB", bytes.as_ref().map_or(0, |b| b.len()) / 1024));
     let told = if clock.1 { kept.told() } else { String::new() };
     kept.save();
@@ -287,6 +301,12 @@ fn run() {
     if let (Some(p), Some(bytes)) = (out, bytes) {
         if let Err(e) = std::fs::write(&p, bytes) {
             return wrong(&format!("{p} can't be written: {e}"));
+        }
+        if let Some(bytes) = rest_of_it {
+            let p = format!("{p}.rest");
+            if let Err(e) = std::fs::write(&p, bytes) {
+                return wrong(&format!("{p} can't be written: {e}"));
+            }
         }
         #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -313,6 +333,9 @@ Usage:
 Options:
   --web            make WebAssembly for a web page
   --room <MB>      after --web: never let it have more memory than this
+  --tells          after --web: export for each function whether it ran, as `ran`, a number and its name
+  --first <file>   after --web: only put the functions with the numbers at the start of these lines into
+                   the program, and the others into another file next to it, which ends with .rest
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory

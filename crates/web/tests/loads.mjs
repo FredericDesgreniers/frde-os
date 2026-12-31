@@ -15,6 +15,7 @@ const TELLS_WHAT_IS_SEEN = `<script>
   const saw = (what) => fetch("/saw/" + what, { method: "POST" });
   new PerformanceObserver((_, me) => { me.disconnect(); saw("sky"); }).observe({ type: "paint", buffered: true });
   const looks = setInterval(() => { if (document.querySelector("#off")?.hidden) { clearInterval(looks); saw("home"); } }, 10);
+  addEventListener("DOMContentLoaded", () => new MutationObserver(() => document.querySelector("#rest")?.hidden !== false || saw("stood still")).observe(document.querySelector("#rest") ?? document.body, { attributes: true }));
 </script>`;
 
 const [, , ...asked] = process.argv;

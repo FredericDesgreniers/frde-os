@@ -10,6 +10,7 @@ export function inWorker(whatComesAfterAllOfTheWorker, program, apps) {
   const server = http.createServer((q, a) => {
     const file = (type, body) => { a.setHeader("Content-Type", type); a.end(body); };
     if (q.url === "/page.wasm") return file("application/wasm", fs.readFileSync(program));
+    if (q.url === "/REST_NAME") return file("application/wasm", fs.readFileSync(`${program}.rest`));
     if (q.url === "/APPS_NAME") return file("application/wasm", fs.readFileSync(apps));
     if (q.url === "/worker.js") {
       const isNotOneThatItStartedItself = `self.name === "test"`;
