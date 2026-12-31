@@ -5860,3 +5860,24 @@ fn an_update_of_the_system() {
     d.rt.versions(d.now, None).unwrap();
     assert!(!d.rt.state().updating && d.rt.state().versions.is_none());
 }
+
+#[test]
+fn about_shows_addresses_where_no_browser_can_open_them() {
+    let mut d = Desk::new("A", "function view() { return [\"x\"] }");
+    let now = Release { name: "one".into(), news: vec![], more: 0 };
+    d.rt.versions(d.now, Some(Versions { now, ..Default::default() })).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::ViewOpen { name: "About".into(), screen: None }).unwrap();
+    for (in_a_browser, address, kind) in [(false, "github.com/FredericDesgreniers/frde-os", Role::Text), (true, "GitHub FredericDesgreniers/frde-os", Role::Button)] {
+        if in_a_browser {
+            d.shell = std::mem::replace(&mut d.shell, Shell::on(0, d.rt.state())).approving();
+        }
+        (0..40).for_each(|_| {
+            d.draw();
+            d.shell.glide(16);
+        });
+        let read = d.shell.read();
+        assert!(read.iter().any(|r| r.text == "Version one"), "{read:?}");
+        let found = read.iter().find(|r| r.text == address).unwrap_or_else(|| panic!("no {address} in {read:?}"));
+        assert_eq!(found.role, kind);
+    }
+}
