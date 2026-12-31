@@ -168,6 +168,9 @@ function later(f) {
     return p;
   };
 }
+function char_text(c) {
+  return String.fromCodePoint(c);
+}
 function text(s) {
   const b = Array.from(new TextEncoder().encode(s));
   return new P(b, 0, b.length);
@@ -314,97 +317,6 @@ function read_in(from, b) {
   }
   for (let i = 0; i < n; i++) b.o[b.k + i] = some[i];
   return n;
-}
-const looked_up = new Map();
-function page_part(id) {
-  if (!looked_up.has(id)) looked_up.set(id, document.getElementById(id).content.firstChild);
-  return looked_up.get(id).cloneNode(true);
-}
-function node_inside(node, n) {
-  return node.childNodes[n];
-}
-function put_node(at, node) {
-  if (at !== node) at.replaceWith(node);
-}
-function put_text(at, s) {
-  if (at.nodeType === 3) {
-    if (at.data !== s) at.data = s;
-    return at;
-  }
-  const node = document.createTextNode(s);
-  at.replaceWith(node);
-  return node;
-}
-function put_string(at, s) {
-  return put_text(at, said(s));
-}
-function put_number(at, n) {
-  return put_text(at, String(n));
-}
-function put_nothing(at) {
-  if (at.nodeType === 8) return at;
-  const node = new_nothing();
-  at.replaceWith(node);
-  return node;
-}
-function new_nothing() {
-  return document.createComment("");
-}
-function put_before(next, node) {
-  if (node.nextSibling !== next || node.parentNode !== next.parentNode) next.before(node);
-  return node;
-}
-function take_away(node) {
-  node.remove();
-}
-function put_on_page(node) {
-  document.body.append(node);
-}
-const are_of_the_node = ["value", "checked", "disabled", "selected"];
-function set_to(node, name, v) {
-  name = said(name);
-  if (are_of_the_node.includes(name) && name in node) node[name] = v;
-  else if (v === false || v === null) node.removeAttribute(name);
-  else node.setAttribute(name, v === true ? "" : v);
-}
-function set_string(node, name, v) {
-  set_to(node, name, said(v));
-}
-function set_class(node, name, is_on) {
-  node.classList.toggle(said(name), is_on);
-}
-function set_style(node, name, v) {
-  node.style.setProperty(said(name), said(v));
-}
-function listen(node, name, run, f) {
-  node.addEventListener(said(name), (e) => run(f, e));
-}
-function value_of(e) {
-  return text(e.target.value);
-}
-function is_checked(e) {
-  return e.target.checked;
-}
-function key_of(e) {
-  return text(e.key);
-}
-function prevent(e) {
-  e.preventDefault();
-}
-function soon(f) {
-  queueMicrotask(f);
-}
-function new_group() {
-  return new Map();
-}
-function join_group(all, p) {
-  all.set(p.o, p);
-}
-function leave_group(all, p) {
-  all.delete(p.o);
-}
-function each_in_group(all, f) {
-  for (const p of [...all.values()]) f(p);
 }
 function milliseconds() {
   return performance.now();

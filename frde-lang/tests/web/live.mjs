@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import vm from "node:vm";
 
-const source = ["run.js", "live.js"].map((f) => fs.readFileSync(new URL(`../../src/js/${f}`, import.meta.url), "utf8")).join("\n");
+const source = ["run.js", "live.js", "page.js"].map((f) => fs.readFileSync(new URL(`../../src/js/${f}`, import.meta.url), "utf8")).join("\n");
 const NAMES = "signal memo effect ask ask_again set get settle newest is_changing is_the_one guess until in_a_change shown held P SHOWS ACTS on_gone Failure";
 const fresh_library = vm.runInThisContext(`() => { ${source}\nreturn { ${NAMES.split(" ").join(", ")} }; }`);
 
@@ -37,7 +37,7 @@ async function one(first) {
     if (r.kind === 4) {
       r.live = ask(() => get(live(r.a)), (q) => new Promise((done) => open.push({ r, q, done: () => done(answer_of(i, q)) })));
       asks.push(r);
-    } else if (r.kind === 3) r.live = is_the_one(live(r.a), (p) => p.o[p.k], r.k);
+    } else if (r.kind === 3) r.live = is_the_one(live(r.a), (v) => v, r.k);
     else r.live = memo(() => how(r, (x) => get(live(x))));
     parts.push(r);
   }

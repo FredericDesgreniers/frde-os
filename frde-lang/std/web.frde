@@ -1,224 +1,352 @@
-use std::cell::Cell;
+use std::{fmt, marker::{Calculates, PhantomData}};
 
-// WHY: it's what JavaScript gave us, as it is. Nothing here ever looks behind it.
-type Thing = *const ();
+// WHY: these are what JavaScript gives us, as they are. Nothing here ever looks behind them.
+pub type Js = *const ();
 #[derive(Clone, Copy)]
-pub struct Node(Thing);
+pub struct Node(Js);
 type OfThePage = &'static str;
 
 #[link(wasm_import_module = "js")]
 extern "C" {
     pub fn page_part(html: OfThePage) -> Node;
     fn node_inside(of: Node, n: usize) -> Node;
-    fn put_node(at: Node, node: Node);
-    fn put_string(at: Node, s: &str) -> Node;
-    fn put_number(at: Node, n: i128) -> Node;
+    fn put_text(at: Node, v: Js) -> Node;
     fn put_nothing(at: Node) -> Node;
+    fn replace(at: Node, with: Node) -> Node;
     fn new_nothing() -> Node;
-    fn put_before(next: Node, node: Node) -> Node;
-    fn put_on_page(node: Node);
-    fn take_away(node: Node);
-    fn set_to(node: Node, name: &str, on: bool);
-    fn set_string(node: Node, name: &str, s: &str);
-    fn set_class(node: Node, name: &str, on: bool);
-    fn set_style(node: Node, name: &str, s: &str);
-    fn listen(node: Node, name: &str, run: fn(Thing, Event), f: Thing);
+    fn float_text(v: f64) -> Js;
+    fn set_to(node: Node, name: Js, v: Js);
+    fn set_class(node: Node, name: Js, v: Js);
+    fn set_style(node: Node, name: Js, v: Js);
+    fn listen(node: Node, name: Js, f: Js);
     fn value_of(e: Event) -> &'static str;
     fn is_checked(e: Event) -> bool;
     fn key_of(e: Event) -> &'static str;
     fn prevent(e: Event);
-    fn soon(f: fn());
-    fn new_group() -> Thing;
-    fn join_group(all: Thing, e: &'static Effect);
-    fn leave_group(all: Thing, e: &'static Effect);
-    fn each_in_group(all: Thing, f: fn(&'static Effect));
+    fn do_to(node: Node, what: Js);
+    fn settle();
+    fn is_changing(n: Js) -> Js;
+    fn newest(n: Js) -> Js;
+    fn is_the_one(n: Js, key_of_value: Js, key: Js) -> Js;
+    fn ask_again(n: Js) -> Js;
+    fn until(f: Js) -> Js;
+    fn sleep(ms: f64) -> Js;
+    fn guess(n: Js, g: Js) -> Js;
+    fn new_guesses() -> Js;
+    fn add_guess(all: Js, n: Js, g: Js);
+    fn end_guesses(all: Js);
+    fn shown(make: Js) -> Node;
+    fn loading(instead: Node, make: Js) -> Node;
+    fn with_failures(instead: Js, make: Js) -> Node;
+    fn together(in_order: bool, make: Js) -> Node;
+    fn elsewhere(make: Js) -> Node;
+    fn throw_failure(why: &str) -> !;
+    fn why_it_failed(x: Js) -> &'static str;
+    fn mount(make: Js);
+}
+mod js {
+    use super::{Js, Node};
+    macro_rules! of_js { ($($name:literal $f:ident [$($g:ident)*] ($($a:ident: $t:ty),*) -> $r:ty;)*) => { $( #[js = $name] pub fn $f<$($g),*>($($a: $t),*) -> $r { loop {} } )* } }
+    of_js! {
+        "function" function [F] (f: F) -> Js;
+        "async function" async_function [F] (f: F) -> Js;
+        "await" wait [T] (p: super::Promise<T>) -> T;
+        "literal" literal [] (s: &'static str) -> Js;
+        "string" string [] (s: &str) -> Js;
+        "char_text" char [] (c: char) -> Js;
+        "as_it_is" value [T] (v: T) -> Js;
+        "nothing" nothing [] () -> Js;
+        "signal" signal [T] (v: T) -> Js;
+        "get_at" get_at [T] (n: Js) -> *const T;
+        "newest_at" newest_at [T] (n: Js) -> *const T;
+        "set" set [T] (n: Js, v: T) -> ();
+        "memo" memo [] (f: Js, same: Js) -> Js;
+        "effect" effect [] (read: Js, act: Js, kind: u32) -> ();
+        "field" field [] (n: Js, name: Js, part: Js, same: Js) -> Js;
+        "ask" ask [] (question: Js, answer: Js, same_question: Js, same: Js) -> Js;
+        "around" around [T] (key: u64, v: T, make: Js) -> Node;
+        "from_around" from_around [T] (key: u64) -> *const T;
+        "call" call [T] (f: Js) -> T;
+        "call" call_with [A T] (f: Js, a: A) -> T;
+        "quietly" quietly [T] (f: Js) -> T;
+        "on_gone" on_gone [] (f: Js) -> ();
+        "one_of" one_of [] (at: Node, which: Js, make: Js) -> ();
+        "rows" rows [] (at: Node, items: Js, key: Js, make: Js, same: Js) -> ();
+    }
 }
 
-struct Only<T>(T);
-// SAFETY: a page has one thread.
-unsafe impl<T> Sync for Only<T> {}
-static NOW: Only<Cell<Option<&'static Effect>>> = Only(Cell::new(None));
-static WAITING: Only<Cell<Vec<&'static Effect>>> = Only(Cell::new(Vec::new()));
-static MADE: Only<Cell<u64>> = Only(Cell::new(0));
-
-// WHY: a tag is filled in long after the function that made it returned, and then what it uses of that function is still there,
-// because in JavaScript nothing goes as long as someone can reach it. The checker can't know that.
-fn stays<'a, A, R>(f: Box<dyn FnMut(A) -> R + 'a>) -> Box<dyn FnMut(A) -> R> { unsafe { std::mem::transmute(f) } }
-
-struct Effect { nth: u64, only_has_others: bool, run: Cell<Option<Box<dyn FnMut(())>>>, inside: Cell<Vec<&'static Effect>>, asked: Cell<Vec<Thing>>, is_waiting: Cell<bool>, is_over: Cell<bool> }
-impl Effect {
-    fn new(run: Option<Box<dyn FnMut(())>>) -> &'static Effect {
-        MADE.0.set(MADE.0.get() + 1);
-        let e = Box::leak(Box::new(Effect { nth: MADE.0.get(), only_has_others: run.is_none(), run: Cell::new(run), inside: Cell::new(Vec::new()), asked: Cell::new(Vec::new()), is_waiting: Cell::new(false), is_over: Cell::new(false) }));
-        if let Some(outer) = NOW.0.get() { outer.has(e); }
-        e
-    }
-    fn has(&self, e: &'static Effect) { let mut all = self.inside.take(); all.push(e); self.inside.set(all); }
-    fn asks_nobody(&'static self) { for s in self.asked.take() { unsafe { leave_group(s, self); } } }
-    fn stop(&'static self) {
-        self.is_over.set(true);
-        self.run.set(None);
-        self.asks_nobody();
-        for e in self.inside.take() { e.stop(); }
-    }
-    fn within<R>(&'static self, f: impl FnOnce() -> R) -> R {
-        let before = NOW.0.replace(Some(self));
-        let r = f();
-        NOW.0.set(before);
-        r
-    }
-    fn go(&'static self) {
-        self.is_waiting.set(false);
-        let Some(mut f) = self.run.take() else { return };
-        self.asks_nobody();
-        for e in self.inside.take() { e.stop(); }
-        self.within(|| f(()));
-        if !self.is_over.get() { self.run.set(Some(f)); }
-    }
+// WHY: what a page is made of runs long after the function that made it returned, and then what it uses of that function is still there,
+// because in JavaScript nothing goes as long as someone can reach it. The checker can't know that, so it isn't told.
+fn js_fn<F>(f: F) -> Js { js::function(f) }
+fn same<T: PartialEq>() -> Js {
+    if unsafe { std::intrinsics::is_int_char_or_bool::<T>() } { js::nothing() } else { js_fn(|a: T, b: T| a == b) }
 }
-fn wait(e: &'static Effect) {
-    if e.is_waiting.replace(true) { return }
-    let mut all = WAITING.0.take();
-    if all.is_empty() { unsafe { soon(settle); } }
-    all.push(e);
-    WAITING.0.set(all);
-}
-pub fn settle() {
-    loop {
-        let mut all = WAITING.0.take();
-        if all.is_empty() { return }
-        // WHY: what is inside of another is younger, and may be gone after the other ran.
-        all.sort_by_key(|e| e.nth);
-        for e in all { e.go(); }
-    }
-}
-pub fn effect<'a>(mut f: impl FnMut() + 'a) { Effect::new(Some(stays(Box::new(move |_: ()| f())))).go(); }
 
-struct Kept<T> { v: Cell<Option<T>>, asked_by: Thing }
-pub struct Signal<T: 'static>(&'static Kept<T>);
-impl<T> Clone for Signal<T> { fn clone(&self) -> Self { *self } }
-impl<T> Copy for Signal<T> {}
-pub fn signal<T>(v: T) -> Signal<T> { Signal(Box::leak(Box::new(Kept { v: Cell::new(Some(v)), asked_by: unsafe { new_group() } }))) }
-impl<T> Signal<T> {
-    pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
-        if let Some(e) = NOW.0.get().filter(|e| !e.only_has_others) {
-            unsafe { join_group(self.0.asked_by, e); }
-            let mut all = e.asked.take(); all.push(self.0.asked_by); e.asked.set(all);
-        }
-        let Some(v) = self.0.v.take() else { panic!("a signal can't be asked while it's being changed") };
-        let r = f(&v);
-        self.0.v.set(Some(v));
-        r
-    }
+#[lang = "live"]
+pub struct Live<T>(Js, PhantomData<T>);
+impl<T> Clone for Live<T> { fn clone(&self) -> Self { *self } }
+impl<T> Copy for Live<T> {}
+pub struct Set<T>(Js, PhantomData<T>);
+impl<T> Clone for Set<T> { fn clone(&self) -> Self { *self } }
+impl<T> Copy for Set<T> {}
+impl<T> !Calculates for Set<T> {}
+
+fn live<T>(n: Js) -> Live<T> { Live(n, PhantomData) }
+pub fn signal<T>(v: T) -> (Live<T>, Set<T>) {
+    let n = js::signal(v);
+    (live(n), Set(n, PhantomData))
+}
+pub fn memo<T: PartialEq>(f: impl FnMut() -> T + Calculates) -> Live<T> { live(js::memo(js_fn(f), same::<T>())) }
+pub fn effect<T>(read: impl FnMut() -> T + Calculates, act: impl FnMut(T)) { js::effect(js_fn(read), js_fn(act), 2) }
+fn shows<T>(read: impl FnMut() -> T, act: impl FnMut(T)) { js::effect(js_fn(read), js_fn(act), 1) }
+pub fn on_gone(f: impl FnOnce()) { js::on_gone(js_fn(f)) }
+pub fn land() { unsafe { settle() } }
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T { js::quietly(js_fn(f)) }
+
+impl<T> Live<T> {
+    pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R { f(unsafe { &*js::get_at::<T>(self.0) }) }
     pub fn get(self) -> T where T: Clone { self.with(|v| v.clone()) }
-    pub fn set(self, v: T) { self.0.v.set(Some(v)); unsafe { each_in_group(self.0.asked_by, wait); } }
-    pub fn update(self, f: impl FnOnce(&mut T)) {
-        let Some(mut v) = self.0.v.take() else { panic!("a signal can't be changed while it's being asked") };
+    pub fn is(self, v: T) -> Live<bool> where T: Value { live(unsafe { is_the_one(self.0, js_fn(|v: T| v.to_js()), v.to_js()) }) }
+    pub fn is_changing(self) -> bool { live::<bool>(unsafe { is_changing(self.0) }).get() }
+    pub fn part<F: PartialEq>(self, name: Js, part: impl Fn(&T) -> &F) -> Live<F> { live(js::field(self.0, name, js_fn(part), same::<F>())) }
+    pub fn newest(self) -> Live<T> { live(unsafe { newest(self.0) }) }
+}
+impl<T> Set<T> {
+    pub fn set(self, v: T) { js::set(self.0, v) }
+    pub fn update(self, f: impl FnOnce(&mut T)) where T: Clone {
+        let mut v = unsafe { &*js::newest_at::<T>(self.0) }.clone();
         f(&mut v);
         self.set(v);
     }
 }
-pub fn memo<'a, T: PartialEq + Clone>(mut f: impl FnMut() -> T + 'a) -> Signal<T> {
-    let mut made: Option<Signal<T>> = None;
-    let place: Signal<Option<Signal<T>>> = signal(None);
-    effect(|| {
-        let v = f();
-        match made {
-            Some(s) => { let same = quietly(|| s.with(|w| *w == v)); if !same { s.set(v); } }
-            None => { made = Some(signal(v)); place.set(made); }
-        }
+
+pub struct Promise<T>(Js, PhantomData<T>);
+pub fn promise<T>(f: impl FnOnce() -> T) -> Promise<T> { js::call(js::async_function(f)) }
+pub fn after(ms: u32) -> Promise<()> { Promise(unsafe { sleep(ms as f64) }, PhantomData) }
+
+#[derive(Clone)]
+pub struct Wrong { pub text: String, again: Option<Js> }
+impl Wrong {
+    pub fn try_again(&self) { if let Some(f) = self.again { js::call(f) } }
+}
+impl fmt::Display for Wrong { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str(&self.text) } }
+impl From<&str> for Wrong { fn from(s: &str) -> Self { Wrong { text: s.to_string(), again: None } } }
+impl From<String> for Wrong { fn from(text: String) -> Self { Wrong { text, again: None } } }
+
+// WHY: it's given all that it needs, and what it began has to be able to end after the question is another one.
+pub fn ask<Q: Clone + PartialEq, T: PartialEq, E: ToString>(question: impl FnMut() -> Q + Calculates, answer: impl Fn(Q) -> Promise<Result<T, E>>) -> Live<T> {
+    let answer = |q: Q| promise(|| match wait_for(answer(q.clone())) {
+        Ok(v) => v,
+        Err(e) => unsafe { throw_failure(&e.to_string()) },
     });
-    quietly(|| place.get()).unwrap()
+    live(js::ask(js_fn(question), js_fn(answer), same::<Q>(), same::<T>()))
 }
-pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
-    let before = NOW.0.replace(None);
-    let r = f();
-    NOW.0.set(before);
-    r
+#[derive(Clone, Copy)]
+pub struct Tell<T>(Js, PhantomData<T>);
+impl<T> Tell<T> { pub fn say(self, v: T) { js::call_with(self.0, v) } }
+pub fn hear<Q: Clone + PartialEq, T: PartialEq>(question: impl FnMut() -> Q + Calculates, begin: impl Fn(Q, Tell<T>)) -> Live<T> {
+    live(js::ask(js_fn(question), js_fn(|q: Q, tell: Js| begin(q.clone(), Tell(tell, PhantomData))), same::<Q>(), same::<T>()))
 }
 
-pub struct Html(pub Node);
-pub trait Show { fn put(&self, at: Node) -> Node; }
-impl Show for Html { fn put(&self, at: Node) -> Node { unsafe { put_node(at, self.0); } self.0 } }
-impl Show for str { fn put(&self, at: Node) -> Node { unsafe { put_string(at, self) } } }
-impl Show for String { fn put(&self, at: Node) -> Node { unsafe { put_string(at, self) } } }
-impl Show for char { fn put(&self, at: Node) -> Node { self.to_string().put(at) } }
-impl Show for f64 { fn put(&self, at: Node) -> Node { self.to_string().put(at) } }
-impl Show for f32 { fn put(&self, at: Node) -> Node { self.to_string().put(at) } }
-impl Show for () { fn put(&self, at: Node) -> Node { unsafe { put_nothing(at) } } }
-impl<T: Show + ?Sized> Show for &T { fn put(&self, at: Node) -> Node { (**self).put(at) } }
-impl<T: Show> Show for Option<T> { fn put(&self, at: Node) -> Node { match self { Some(v) => v.put(at), None => ().put(at) } } }
-macro_rules! numbers { ($($t:ident)*) => { $( impl Show for $t { fn put(&self, at: Node) -> Node { unsafe { put_number(at, *self as i128) } } } )* } }
+pub trait Outcome { fn wrong(self) -> Option<String>; }
+impl Outcome for () { fn wrong(self) -> Option<String> { None } }
+impl<E: ToString> Outcome for Result<(), E> { fn wrong(self) -> Option<String> { self.err().map(|e| e.to_string()) } }
+#[derive(Clone, Copy)]
+pub struct Act(Js);
+impl Act {
+    pub fn guess<T: Clone>(self, of: Live<T>, f: impl Fn(&mut T)) {
+        unsafe { add_guess(self.0, of.0, js_fn(|v: T| { let mut v = v.clone(); f(&mut v); v })) }
+    }
+    pub fn ask_again<T>(self, of: Live<T>) -> Promise<()> { Promise(unsafe { ask_again(of.0) }, PhantomData) }
+    pub fn until(self, f: impl FnMut() -> bool) -> Promise<()> { Promise(unsafe { until(js_fn(f)) }, PhantomData) }
+}
+pub struct Action<X>(Js, Live<u32>, Live<Option<String>>, PhantomData<X>);
+impl<X> Clone for Action<X> { fn clone(&self) -> Self { *self } }
+impl<X> Copy for Action<X> {}
+impl<X> !Calculates for Action<X> {}
+impl<X> Action<X> {
+    pub fn run(self, x: X) { js::call_with(self.0, x) }
+    pub fn is_running(self) -> bool { self.1.get() > 0 }
+    pub fn wrong(self) -> Option<String> { self.2.get() }
+}
+pub fn action<X, R: Outcome>(f: impl Fn(Act, X) -> Promise<R>) -> Action<X> {
+    let (runs, set_runs) = signal(0);
+    let (wrong, set_wrong) = signal(None);
+    let run = |x: X| {
+        promise(|| {
+            set_runs.update(|n| *n += 1);
+            set_wrong.set(None);
+            let act = Act(unsafe { new_guesses() });
+            let r = wait_for(f(act, x)).wrong();
+            unsafe { end_guesses(act.0) }
+            set_runs.update(|n| *n -= 1);
+            if r.is_some() { set_wrong.set(r); }
+        });
+    };
+    Action(js_fn(run), runs, wrong, PhantomData)
+}
+
+pub trait Value {
+    const IS_LIVE: bool = false;
+    fn to_js(&self) -> Js;
+    fn look(&self) {}
+}
+impl Value for bool { fn to_js(&self) -> Js { js::value(*self) } }
+impl Value for char { fn to_js(&self) -> Js { js::char(*self) } }
+impl Value for str { fn to_js(&self) -> Js { js::string(self) } }
+impl Value for String { fn to_js(&self) -> Js { js::string(self) } }
+impl<T: Value + ?Sized> Value for &T {
+    const IS_LIVE: bool = T::IS_LIVE;
+    fn to_js(&self) -> Js { (**self).to_js() }
+    fn look(&self) { (**self).look() }
+}
+impl<T: Value> Value for Option<T> {
+    const IS_LIVE: bool = T::IS_LIVE;
+    fn to_js(&self) -> Js { match self { Some(v) => v.to_js(), None => js::nothing() } }
+    fn look(&self) { if let Some(v) = self { v.look() } }
+}
+impl<T: Value> Value for Live<T> {
+    const IS_LIVE: bool = true;
+    fn to_js(&self) -> Js { self.with(|v| v.to_js()) }
+    fn look(&self) { self.with(|_| ()) }
+}
+macro_rules! numbers { ($($t:ident)*) => { $(
+    impl Value for $t { fn to_js(&self) -> Js { js::value(*self) } }
+    impl Show for $t { fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } } }
+    impl Keyed for $t { fn key(&self) -> Js { self.to_js() } }
+)* } }
 numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
-
-pub trait Value { fn set(&self, node: Node, name: &str); }
-impl Value for bool { fn set(&self, node: Node, name: &str) { unsafe { set_to(node, name, *self) } } }
-impl Value for str { fn set(&self, node: Node, name: &str) { unsafe { set_string(node, name, self) } } }
-impl Value for String { fn set(&self, node: Node, name: &str) { unsafe { set_string(node, name, self) } } }
-impl<T: Value + ?Sized> Value for &T { fn set(&self, node: Node, name: &str) { (**self).set(node, name) } }
-impl<T: Value> Value for Option<T> { fn set(&self, node: Node, name: &str) { match self { Some(v) => v.set(node, name), None => false.set(node, name) } } }
-macro_rules! number_values { ($($t:ident)*) => { $( impl Value for $t { fn set(&self, node: Node, name: &str) { self.to_string().set(node, name) } } )* } }
-number_values!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize f32 f64);
+macro_rules! floats { ($($t:ident)*) => { $(
+    impl Value for $t { fn to_js(&self) -> Js { unsafe { float_text(*self as f64) } } }
+    impl Show for $t { fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } } }
+)* } }
+floats!(f32 f64);
 
 #[derive(Clone, Copy)]
-pub struct Event(Thing);
+pub struct Html(pub Node);
+#[derive(Clone, Copy)]
+pub struct Children(Js);
+pub fn children(f: impl Fn() -> Html) -> Children { Children(js_fn(f)) }
+pub trait Show {
+    const IS_LIVE: bool = false;
+    fn put(&self, at: Node) -> Node;
+    fn look(&self) {}
+    fn html(self) -> Html where Self: Sized {
+        let at = nothing();
+        put(at, &self);
+        Html(at)
+    }
+}
+impl Show for Html { fn html(self) -> Html { self } fn put(&self, at: Node) -> Node { unsafe { replace(at, self.0) } } }
+impl Show for Children { fn put(&self, at: Node) -> Node { js::call::<Html>(self.0).put(at) } }
+impl Show for str { fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } } }
+impl Show for String { fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } } }
+impl Show for char { fn put(&self, at: Node) -> Node { unsafe { put_text(at, self.to_js()) } } }
+impl Show for () { fn put(&self, at: Node) -> Node { unsafe { put_nothing(at) } } }
+impl<T: Show + ?Sized> Show for &T {
+    const IS_LIVE: bool = T::IS_LIVE;
+    fn put(&self, at: Node) -> Node { (**self).put(at) }
+    fn look(&self) { (**self).look() }
+}
+impl<T: Show> Show for Option<T> {
+    const IS_LIVE: bool = T::IS_LIVE;
+    fn put(&self, at: Node) -> Node { match self { Some(v) => v.put(at), None => ().put(at) } }
+    fn look(&self) { if let Some(v) = self { v.look() } }
+}
+impl<T: Show> Show for Live<T> {
+    const IS_LIVE: bool = true;
+    fn put(&self, at: Node) -> Node { self.with(|v| v.put(at)) }
+    fn look(&self) { self.with(|v| v.look()) }
+}
+
+#[derive(Clone, Copy)]
+pub struct Event(Js);
 impl Event {
     pub fn value(self) -> String { unsafe { value_of(self) }.to_string() }
     pub fn checked(self) -> bool { unsafe { is_checked(self) } }
     pub fn key(self) -> String { unsafe { key_of(self) }.to_string() }
     pub fn prevent(self) { unsafe { prevent(self) } }
 }
+impl Node {
+    pub fn focus(self) { unsafe { do_to(self, js::literal("focus")) } }
+    pub fn select(self) { unsafe { do_to(self, js::literal("select")) } }
+    pub fn show_modal(self) { unsafe { do_to(self, js::literal("showModal")) } }
+    pub fn scroll_into_view(self) { unsafe { do_to(self, js::literal("scrollIntoView")) } }
+}
 
+pub use js::{literal, wait as wait_for};
+pub fn nothing() -> Node { unsafe { new_nothing() } }
 pub fn inside(of: Node, n: usize) -> Node { unsafe { node_inside(of, n) } }
-pub fn put<T: Show + ?Sized>(at: Node, v: &T) { v.put(at); }
-pub fn put_live<'a, T: Show>(at: Node, mut f: impl FnMut() -> T + 'a) { let mut at = at; effect(move || at = f().put(at)); }
-pub fn made<T: Show>(v: T) -> Html { Html(v.put(unsafe { new_nothing() })) }
-pub fn one_of<'a>(at: Node, mut which: impl FnMut() -> usize + 'a, mut make: impl FnMut(usize) -> Html + 'a) {
-    let (mut at, mut had) = (at, usize::MAX);
-    let ways = Effect::new(None);
-    effect(move || {
-        let n = which();
-        if n == had { return }
-        had = n;
-        for e in ways.inside.take() { e.stop(); }
-        let new = ways.within(|| make(n));
-        at = new.put(at);
-    });
+pub fn put<T: Show + ?Sized>(at: Node, v: &T) {
+    if T::IS_LIVE { let mut at = at; shows(|| v.look(), |_: ()| at = v.put(at)); } else { v.put(at); }
 }
-struct Row<T> { of: T, node: Node, has: &'static Effect }
-// WHY: a row stays the same one as long as what it shows is equal, wherever in the list it is, so what someone wrote in there stays too.
-pub fn each<'a, I: IntoIterator>(at: Node, mut items: impl FnMut() -> I + 'a, mut make: impl FnMut(I::Item) -> Html + 'a) where I::Item: Clone + PartialEq + 'a {
-    let rows_of = Effect::new(None);
-    let mut had: Vec<Option<Row<I::Item>>> = Vec::new();
-    effect(move || {
-        let mut now: Vec<Option<Row<I::Item>>> = Vec::new();
-        for (i, v) in items().into_iter().enumerate() {
-            let same = |r: &Option<Row<I::Item>>| matches!(r, Some(r) if r.of == v);
-            let found = if had.get(i).is_some_and(same) { Some(i) } else { had.iter().position(same) };
-            now.push(match found {
-                Some(k) => had[k].take(),
-                None => {
-                    let has = rows_of.within(|| Effect::new(None));
-                    let Html(node) = has.within(|| make(v.clone()));
-                    Some(Row { of: v, node, has })
-                }
-            });
-        }
-        for r in had.iter().flatten() { r.has.stop(); unsafe { take_away(r.node); } }
-        let mut left = rows_of.inside.take(); left.retain(|e| !e.is_over.get()); rows_of.inside.set(left);
-        let mut next = at;
-        for r in now.iter().rev().flatten() { next = unsafe { put_before(next, r.node) }; }
-        had = std::mem::take(&mut now);
-    });
+pub fn put_live<T: Show>(at: Node, mut f: impl FnMut() -> T + Calculates) {
+    let mut at = at;
+    shows(|| { let v = f(); if T::IS_LIVE { v.look(); } v }, |v: T| at = v.put(at));
 }
-pub fn set<T: Value + ?Sized>(node: Node, name: &str, v: &T) { v.set(node, name); }
-pub fn class(node: Node, name: &str, on: &bool) { unsafe { set_class(node, name, *on) } }
-pub fn style<T: AsRef<str> + ?Sized>(node: Node, name: &str, v: &T) { unsafe { set_style(node, name, v.as_ref()) } }
-type Handler = Box<dyn FnMut(Event)>;
-fn call(f: Thing, e: Event) { let f = unsafe { &mut *(f as *mut Handler) }; quietly(|| f(e)); }
-pub fn on_event<'a>(node: Node, name: &str, f: impl FnMut(Event) + 'a) {
-    let f: *mut Handler = Box::into_raw(Box::new(stays(Box::new(f))));
-    unsafe { listen(node, name, call, f as Thing) }
+pub fn made<T: Show>(v: T) -> Html { v.html() }
+pub fn one_of(at: Node, which: impl FnMut() -> usize + Calculates, make: impl FnMut(usize) -> Html) { js::one_of(at, js_fn(which), js_fn(make)) }
+
+pub trait Keyed { fn key(&self) -> Js; }
+impl Keyed for String { fn key(&self) -> Js { self.to_js() } }
+pub trait Rows {
+    type One: PartialEq;
+    type Given;
+    const HAVE_KEYS: bool;
+    fn all(rows: Self) -> *const [Self::One];
+    fn key(v: &Self::One) -> Js;
+    fn give(row: Js) -> Self::Given;
 }
-pub fn on<'a>(node: Node, name: &str, mut f: impl FnMut() + 'a) { on_event(node, name, move |_| f()) }
-pub fn mount(h: Html) { unsafe { put_on_page(h.0) } }
+impl<I: IntoIterator> Rows for I where I::Item: Clone + PartialEq {
+    type One = I::Item;
+    type Given = I::Item;
+    const HAVE_KEYS: bool = false;
+    fn all(rows: Self) -> *const [I::Item] { &*rows.into_iter().collect::<Vec<_>>().leak() as *const [I::Item] }
+    fn key(_: &I::Item) -> Js { js::nothing() }
+    fn give(row: Js) -> I::Item { live(row).get() }
+}
+impl<T: Keyed + PartialEq> Rows for Live<Vec<T>> {
+    type One = T;
+    type Given = Live<T>;
+    const HAVE_KEYS: bool = true;
+    fn all(rows: Self) -> *const [T] { unsafe { &*js::get_at::<Vec<T>>(rows.0) }.as_slice() as *const [T] }
+    fn key(v: &T) -> Js { v.key() }
+    fn give(row: Js) -> Live<T> { live(row) }
+}
+pub fn each<R: Rows>(at: Node, mut items: impl FnMut() -> R + Calculates, mut make: impl FnMut(R::Given) -> Html) {
+    let key = if R::HAVE_KEYS { js_fn(|v: R::One| R::key(&v)) } else { js::nothing() };
+    js::rows(at, js_fn(|| R::all(items())), key, js_fn(|row: Js| make(R::give(row))), same::<R::One>());
+}
+
+macro_rules! attributes { ($($f:ident $set:ident;)*) => { $(
+    pub fn $f<T: Value + ?Sized>(node: Node, name: Js, v: &T) {
+        if T::IS_LIVE { shows(|| v.look(), |_: ()| unsafe { $set(node, name, v.to_js()) }) } else { unsafe { $set(node, name, v.to_js()) } }
+    }
+)* } }
+attributes! { set set_to; class set_class; style set_style; }
+pub fn live_attribute<T: Value>(mut f: impl FnMut() -> T + Calculates, give: impl Fn(&T)) { shows(|| { let v = f(); if T::IS_LIVE { v.look(); } v }, |v: T| give(&v)); }
+pub fn on(node: Node, name: Js, f: impl FnMut()) { unsafe { listen(node, name, js_fn(f)) } }
+pub fn on_event(node: Node, name: Js, f: impl FnMut(Event)) { unsafe { listen(node, name, js_fn(f)) } }
+pub fn with_node(node: Node, f: impl FnOnce(Node)) { let mut f = Some(f); effect(|| (), |_: ()| if let Some(f) = f.take() { f(node) }) }
+
+pub trait MaybeLive<T> { fn as_live(f: impl FnMut() -> Self + Calculates) -> Live<T> where Self: Sized; }
+impl<T: PartialEq> MaybeLive<T> for T { fn as_live(f: impl FnMut() -> T + Calculates) -> Live<T> { memo(f) } }
+impl<T> MaybeLive<T> for Live<T> { fn as_live(mut f: impl FnMut() -> Live<T> + Calculates) -> Live<T> { f() } }
+pub fn live_from<T, V: MaybeLive<T>>(f: impl FnMut() -> V + Calculates) -> Live<T> { V::as_live(f) }
+pub fn component(f: impl FnOnce() -> Html) -> Html { quietly(f) }
+
+pub fn Loading(instead: Html, children: Children) -> Html { Html(unsafe { loading(instead.0, children.0) }) }
+pub fn Failed(instead: impl FnMut(Wrong) -> Html, children: Children) -> Html {
+    let mut instead = instead;
+    let show = |x: Js, again: Js| instead(Wrong { text: unsafe { why_it_failed(x) }.to_string(), again: Some(again) });
+    Html(unsafe { with_failures(js_fn(show), children.0) })
+}
+pub fn Together(in_order: bool, children: Children) -> Html { Html(unsafe { together(in_order, children.0) }) }
+pub fn Elsewhere(children: Children) -> Html { Html(unsafe { elsewhere(children.0) }) }
+fn number_of<T: 'static>() -> u64 { unsafe { std::intrinsics::type_id::<T>() } }
+pub fn Context<T: 'static>(value: T, children: Children) -> Html { Html(js::around(number_of::<T>(), value, children.0)) }
+pub fn context<T: Clone + 'static>() -> Option<T> {
+    let v = js::from_around::<T>(number_of::<T>());
+    if v.is_null() { None } else { Some(unsafe { &*v }.clone()) }
+}
+pub fn start(page: impl FnMut() -> Html) { unsafe { mount(js_fn(page)) } }

@@ -1,11 +1,11 @@
-use web::{mount, signal, Html};
+use web::{signal, start, Html};
 
 struct Landing { branch: String, total: u32 }
 
 fn percent(done: u32, total: u32) -> u32 { done * 100 / total }
 
 fn Card(landing: Landing) -> Html {
-    let done = signal(3);
+    let (done, set_done) = signal(3);
     <section class="card">
         <h2>{landing.branch}</h2>
         <p>{done.get()} " of " {landing.total} " tests"</p>
@@ -13,11 +13,11 @@ fn Card(landing: Landing) -> Html {
         {if done.get() == landing.total {
             <b>"Landed"</b>
         } else {
-            <button on:click={|| done.set(done.get() + 1)}>"Next test"</button>
+            <button on:click={|| set_done.update(|n| *n += 1)}>"Next test"</button>
         }}
     </section>
 }
 
 fn main() {
-    mount(<Card landing={Landing { branch: "tags".into(), total: 8 }} />);
+    start(|| <Card landing={Landing { branch: "tags".into(), total: 8 }} />);
 }

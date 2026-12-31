@@ -759,6 +759,11 @@ impl Collect {
         }
     }
     fn item(&mut self, m: u32, i: &ast::Item, dir: &std::path::Path) {
+        if let ItemKind::Struct(s) = i.kind {
+            if s.fields.all().iter().any(|f| ast::attr(f.attrs, sym("key")).is_some()) {
+                self.derives.push((m, *i, sym("Keyed")));
+            }
+        }
         let none = Generics::default();
         let public = module_that_sees_it(i.visibility, m);
         for a in i.attrs.iter().filter(|a| a.name == kw::derive) {
@@ -1903,7 +1908,7 @@ pub fn sizes_fit(g: &Generics, args: &[Ty]) -> bool {
     args.iter().zip(&g.unsized_).all(|(a, free)| *free || !matches!(**a, Kind::Str | Kind::Slice(_) | Kind::Dyn(_)))
 }
 pub fn is_marker(t: u32) -> bool {
-    trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "unpin" | "sized"))
+    trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "calculates" | "unpin" | "sized"))
 }
 pub fn type_in_supers(tr: u32, name: Sym) -> bool {
     let t = trait_(tr);

@@ -258,10 +258,7 @@ function effect(f, act, kind) {
   const n = belongs_here(new Live(f));
   n.kind_ = kind;
   n.act_ = act;
-  in_a_change(() => {
-    run(n, n);
-    settled(n, n, world);
-  });
+  first_run(n);
 }
 function in_a_change(f) {
   if (world) return f();
@@ -290,7 +287,7 @@ function settled(n, r, c) {
     if (f) f.fails_(r.x_, c);
     else c.after_.push(() => say_failure(r.x_));
   } else if (r === n) {
-    if (n.kind_ === SHOWS) n.act_(n.v_);
+    if (n.kind_ === SHOWS) quietly(() => n.act_(n.v_));
     else c.after_.push(() => act(n, n.v_));
   }
 }
@@ -584,7 +581,7 @@ function chooser(n, key_of_value) {
     const tell_all = () => s.by_key_.forEach(tell);
     const had_none = r.x_ !== null || s.x_ !== null;
     try {
-      const now = key_of_value(get_at(n));
+      const now = key_of_value(get(n));
       const those = new Set([had, now, s.v_]);
       if (had_none) tell_all();
       else if (those.size > 1) those.forEach((k) => tell(s.by_key_.get(k)));
@@ -603,7 +600,7 @@ function field(n, name, part, same) {
   const all = (n.fields_ ??= new Map());
   let m = all.get(name);
   if (!m) {
-    all.set(name, (m = new Live(() => part(get_at(n)))));
+    all.set(name, (m = new Live(() => at(part(get_at(n))))));
     m.born_ = m.up_ = null;
     m.same_ = same;
   }
@@ -640,6 +637,15 @@ function guess(n, g) {
   turn((all) => [...all, g]);
   return () => turn((all) => all.filter((o) => o !== g));
 }
+function new_guesses() {
+  return [];
+}
+function add_guess(all, n, g) {
+  all.push(guess(n, g));
+}
+function end_guesses(all) {
+  all.splice(0).forEach((f) => f());
+}
 function until(f) {
   return new Promise((done, fails) => {
     const c = new Change();
@@ -663,40 +669,28 @@ function until(f) {
   });
 }
 
-function mounted(make, put) {
-  in_a_change(() => {
-    const node = shown(make);
-    world.after_.push(() => put(current(node)));
-  });
-}
-function put_on(n, more) {
-  n.around_ = { ...n.around_, ...more };
-}
-function current(node) {
-  while (node.now_) node = node.now_;
-  return node;
-}
-function replace(at, node) {
-  at = current(at);
-  node = current(node);
-  if (at !== node) {
-    at.replaceWith(node);
-    at.now_ = node;
-  }
-  return node;
-}
-function shown(make, more) {
-  const at = new_nothing();
-  const n = belongs_here(new Live(make));
-  n.kind_ = SHOWS;
-  let now = at;
-  n.act_ = (node) => (now = replace(now, node));
-  put_on(n, more);
+function first_run(n) {
   in_a_change(() => {
     run(n, n);
     settled(n, n, world);
   });
+}
+function shown(make, more, at, choose) {
+  at ??= new_nothing();
+  const n = belongs_here(new Live(() => {
+    const v = choose?.();
+    return quietly(() => make(v));
+  }));
+  n.kind_ = SHOWS;
+  let now = at;
+  n.act_ = (node) => (now = replace(now, node));
+  if (more) n.around_ = { ...n.around_, ...more };
+  first_run(n);
   return at;
+}
+function one_of(at, which, make) {
+  const m = memo(which);
+  shown(make, null, at, () => get(m));
 }
 function loading(instead, make) {
   const t = owner?.around_.together_;
@@ -738,7 +732,7 @@ function together(in_order, make) {
   };
   return shown(make, { together_: t });
 }
-function failed(instead, make) {
+function with_failures(instead, make) {
   const why = signal(null);
   const f = {
     outer_: owner?.around_.failed_,
@@ -752,10 +746,7 @@ function failed(instead, make) {
     if (x.asked_) ask_again(x.asked_);
     set(why, null);
   };
-  return shown(() => {
-    const x = get(why);
-    return x === null ? make() : instead(x, () => try_again(x));
-  }, { failed_: f });
+  return shown((x) => (x === null ? make() : instead(x, () => try_again(x))), { failed_: f }, null, () => get(why));
 }
 function around(key, v, make) {
   return shown(make, { has_: { key_: key, v_: v, next_: owner?.around_.has_ } });
@@ -769,15 +760,15 @@ function from_around(key) {
 function rows(at, items, key, make, same) {
   const n = belongs_here(new Live((had, r) => {
     const all = items();
-    const quick = (o, v) => (key ? o.key_ === key(v) : same(new P(o, "v_"), v));
+    const quick = (o, v) => (key ? o.key_ === key(v) : same(o.v_, v));
     const landed = r === n ? had : n.v_;
     const now = new Array(all.w);
     let i = 0, end = 0, old = landed;
     const use = (i, o) => {
       now[i] = o;
-      if (key && !same(new P(in_world(o, world) ?? o, "v_"), all_at(i))) put_in_world(o, all_at(i).o[all_at(i).k], world);
+      if (key && !same((in_world(o, world) ?? o).v_, all_at(i))) put_in_world(o, all_at(i), world);
     };
-    const all_at = (i) => new P(all.o, all.k + i);
+    const all_at = (i) => all.o[all.k + i];
     while (i < all.w && i < old.length && quick(old[i], all_at(i))) use(i, old[i++]);
     while (end < all.w - i && end < old.length - i && quick(old[old.length - 1 - end], all_at(all.w - 1 - end))) use(all.w - 1 - end, old[old.length - 1 - end++]);
     old = old.slice(i, old.length - end);
@@ -812,13 +803,10 @@ function rows(at, items, key, make, same) {
     n.v_.forEach(gone);
     for (let o = n.worlds_; o; o = o.next_) o.v_.forEach(gone);
   };
-  in_a_change(() => {
-    run(n, n);
-    settled(n, n, world);
-  });
+  first_run(n);
 }
 function row(n, v, key, make) {
-  const o = new Live(null, v.o[v.k]);
+  const o = new Live(null, v);
   const before = [running, owner, owner_now];
   o.up_ = n;
   o.stays_ = true;

@@ -40,6 +40,9 @@ struct Lines {
     at: Span,
 }
 impl Lines {
+    fn new(at: Span) -> Self {
+        Lines { looks: String::new(), does: String::new(), w: SourceWithNodes { text: String::new(), nodes: vec![] }, count: 0, at }
+    }
     fn name(&mut self) -> (String, String) {
         self.count += 1;
         let name = Name { sym: sym(&format!("node{}'", self.count)), expansion: ONLY_THE_COMPILER_WROTE_IT, span: self.at };
@@ -59,11 +62,13 @@ impl Lines {
         for g in &t.given {
             let e = self.expr(g.value);
             let (what, name) = g.name.split_once(':').unwrap_or(("set", &g.name));
+            let named = format!("::web::literal({name:?})");
             let line = match what {
-                "on" if g.takes_the_event => format!("::web::on_event({me}, {name:?}, {e});"),
-                "on" => format!("::web::on({me}, {name:?}, {e});"),
-                _ if g.is_live => format!("::web::effect(|| ::web::{what}({me}, {name:?}, &{e}));"),
-                _ => format!("::web::{what}({me}, {name:?}, &{e});"),
+                "on" if g.takes_the_event => format!("::web::on_event({me}, {named}, {e});"),
+                "on" => format!("::web::on({me}, {named}, {e});"),
+                "set" if name == "with_node" => format!("::web::with_node({me}, {e});"),
+                _ if g.is_live => format!("::web::live_attribute(|| {e}, |v| ::web::{what}({me}, {named}, v));"),
+                _ => format!("::web::{what}({me}, {named}, &{e});"),
             };
             self.does.push_str(&line);
         }
@@ -90,22 +95,25 @@ impl Lines {
                 continue;
             }
             html.push_str("<!>");
-            let line = match i {
-                Inside::Value { value, is_live } => {
-                    let e = self.expr(value);
-                    if *is_live { format!("::web::put_live({it}, || {e});") } else { format!("::web::put({it}, &{e});") }
-                }
-                Inside::OneOf(e) => self.one_of(e, &it),
-                Inside::Each(p, of, b) => {
-                    let (p, of, b) = (self.w.node(ParsedNode::Pat(p)), self.expr(of), self.block(b));
-                    format!("::web::each({it}, || {of}, |{p}| ::web::made({b}));")
-                }
-                Inside::Text(_) | Inside::Tag(_) => unreachable!(),
-            };
+            let line = self.fill(i, &it);
             self.does.push_str(&line);
         }
         if !HAVE_NO_INSIDE.contains(&t.name.as_str()) {
             write!(html, "</{}>", t.name).unwrap();
+        }
+    }
+    fn fill(&mut self, i: &Inside, it: &str) -> String {
+        match i {
+            Inside::Value { value, is_live } => {
+                let e = self.expr(value);
+                if *is_live { format!("::web::put_live({it}, || {e});") } else { format!("::web::put({it}, &{e});") }
+            }
+            Inside::OneOf(e) => self.one_of(e, it),
+            Inside::Each(p, of, b) => {
+                let (p, of, b) = (self.w.node(ParsedNode::Pat(p)), self.expr(of), self.block(b));
+                format!("::web::each({it}, || {of}, |{p}| ::web::made({b}));")
+            }
+            Inside::Text(_) | Inside::Tag(_) => unreachable!(),
         }
     }
     // WHY: which one it is and what is in there are apart, so that it's only made again when it's another one.
@@ -162,6 +170,26 @@ fn each_way_makes_html(e: &Expr, w: &mut dyn FnMut(L<Block>) -> L<Block>) -> Exp
     }
 }
 
+fn promised(ret: Option<L<Ty>>, body: L<Expr>, at: Span, rust: bool) -> R<Expr> {
+    let mut w = SourceWithNodes { text: String::new(), nodes: vec![] };
+    let e = w.node(ParsedNode::Expr(body));
+    w.text = match ret {
+        Some(t) => { let t = w.node(ParsedNode::Ty(t)); format!("::web::promise(|| -> {t} {{ {e} }})") }
+        None => format!("::web::promise(|| {e})"),
+    };
+    w.parser(at, rust).expr()
+}
+pub fn async_fn(f: L<Fn>) -> R<L<Fn>> {
+    let Some(b) = f.body else { return Ok(f) };
+    let nothing = keep(Ty { kind: TyKind::Tuple(&[]), span: f.name.span });
+    let ret = f.ret.unwrap_or(nothing);
+    let mut w = SourceWithNodes { text: "::web::Promise<$0>".into(), nodes: vec![] };
+    w.node(ParsedNode::Ty(ret));
+    let promise = w.parser(ret.span, false).ty()?;
+    let body = keep(Body { expr: keep(promised(Some(ret), b.expr, b.expr.span, false)?), blocks: b.blocks });
+    Ok(keep(Fn { ret: Some(promise), body: Some(body), ..*f }))
+}
+
 impl Parser<'_> {
     // WHY: `<T as A>::f` and `<T>::f` begin like a tag too.
     pub fn is_a_tag(&self) -> bool {
@@ -208,12 +236,38 @@ impl Parser<'_> {
             return self.made(&t, at);
         }
         if !t.inside.is_empty() {
-            let all = Tag { name: "div".into(), fixed: " style=\"display:contents\"".into(), given: vec![], inside: std::mem::take(&mut t.inside) };
-            fields.push((Name { sym: sym("children"), expansion: path.expansion, span: at }, keep(self.made(&all, at)?)));
+            let html = self.children(std::mem::take(&mut t.inside), at)?;
+            fields.push((Name { sym: sym("children"), expansion: path.expansion, span: at }, keep(self.around("::web::children(|| $0)", html, at)?)));
         }
         let segs: Vec<Seg> = t.name.split("::").map(|n| Seg { name: Name { sym: sym(n), expansion: path.expansion, span: path.span }, args: None }).collect();
         let path = keep(Path { segs: keep_all(segs), of: None, global: false, span: path.span });
-        Ok(Expr { kind: ExprKind::CallByName(path, keep_all(fields)), span: at })
+        self.around("::web::component(|| $0)", Expr { kind: ExprKind::CallByName(path, keep_all(fields)), span: at }, at)
+    }
+    fn around(&mut self, text: &str, e: Expr, at: Span) -> R<Expr> {
+        SourceWithNodes { text: text.into(), nodes: vec![ParsedNode::Expr(keep(e))] }.parser(at, self.rust).expr()
+    }
+    fn children(&mut self, mut all: Vec<Inside>, at: Span) -> R<Expr> {
+        match &all[..] {
+            [Inside::Tag(t)] => return self.made(t, at),
+            [i @ (Inside::OneOf(_) | Inside::Value { .. })] => {
+                let mut l = Lines::new(at);
+                let (pat, me) = l.name();
+                let line = l.fill(i, &me);
+                l.w.text = format!("{{ let {pat} = ::web::nothing(); {line} ::web::Html({me}) }}");
+                return Ok(Expr { kind: ExprKind::Block(l.w.parser(at, self.rust).block()?, None), span: at });
+            }
+            _ => {}
+        }
+        self.made(&Tag { name: "div".into(), fixed: " style=\"display:contents\"".into(), given: vec![], inside: std::mem::take(&mut all) }, at)
+    }
+    pub fn async_expr(&mut self) -> R<Expr> {
+        let at = self.span();
+        self.bump();
+        let mut e = if self.is(P::LBrace) { Expr { kind: ExprKind::Block(self.block()?, None), span: at } } else { self.expr()? };
+        let ExprKind::Closure(c) = e.kind else { return self.around("::web::promise(|| $0)", e, at) };
+        let body = promised(c.ret, c.body, at, self.rust)?;
+        e.kind = ExprKind::Closure(keep(Closure { ret: None, body: keep(body), ..*c }));
+        Ok(e)
     }
     fn tag_and_fields(&mut self) -> R<(Tag, Vec<(Name, L<Expr>)>)> {
         let from = self.tok();
@@ -313,7 +367,7 @@ impl Parser<'_> {
         }
     }
     fn made(&mut self, t: &Tag, at: Span) -> R<Expr> {
-        let mut l = Lines { looks: String::new(), does: String::new(), w: SourceWithNodes { text: String::new(), nodes: vec![] }, count: 0, at };
+        let mut l = Lines::new(at);
         let (pat, me) = l.name();
         let mut html = String::new();
         l.tag(t, &me, &mut html);

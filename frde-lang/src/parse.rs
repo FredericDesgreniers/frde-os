@@ -337,6 +337,11 @@ impl<'t> Parser<'t> {
                 break;
             }
         }
+        if self.tok().sym.str() == "async" && self.is_kw_ahead(1, kw::fn_) {
+            self.at += 1;
+            let f = self.function(attrs)?;
+            return Ok(Some(Item { attrs, visibility, name: f.name, kind: ItemKind::Fn(crate::tag::async_fn(f)?) }));
+        }
         if self.is_kw_ahead(words_before_fn, kw::fn_) {
             return self.function(attrs).map(|f| Some(Item { attrs, visibility, name: f.name, kind: ItemKind::Fn(f) }));
         }
@@ -1312,7 +1317,7 @@ impl<'t> Parser<'t> {
             let t = self.tok();
             let calls_a_macro = t.t == T::Ident && self.is_ahead(1, P::Not) && t.sym != kw::macro_rules;
             let begins_a_block = t.t == T::Ident && matches!(t.sym, kw::unsafe_ | kw::const_) && self.is_ahead(1, P::LBrace);
-            if t.t == T::Ident && !calls_a_macro && !begins_a_block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules) || matches!(t.t, T::AlreadyParsed) {
+            if t.t == T::Ident && !calls_a_macro && !begins_a_block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules || t.sym.str() == "async" && self.is_kw_ahead(1, kw::fn_)) || matches!(t.t, T::AlreadyParsed) {
                 if let Some(i) = self.item_with_its_tokens_for_json(from, attrs)? {
                     if there {
                         items.push(i);
@@ -1528,6 +1533,7 @@ impl<'t> Parser<'t> {
                 if twice { ExprKind::Ref(false, keep(Expr { kind: inner, span })) } else { inner }
             }
             T::P(P::Or | P::OrOr) => return self.closure(),
+            T::Ident if self.tok().sym.str() == "async" && (self.is_ahead(1, P::Or) || self.is_ahead(1, P::OrOr) || self.is_ahead(1, P::LBrace) || self.is_kw_ahead(1, kw::move_)) => return self.async_expr(),
             T::Ident if self.tok().sym == kw::move_ || self.is_kw(kw::static_) => return self.closure(),
             T::Ident => match self.tok().sym {
                 kw::return_ => {
@@ -1629,6 +1635,11 @@ impl<'t> Parser<'t> {
                         continue;
                     }
                     let s = self.seg(true)?;
+                    if s.name.sym.str() == "await" {
+                        let waits = crate::mac::SourceWithNodes { text: "::web::wait_for($0)".into(), nodes: vec![ParsedNode::Expr(keep(e))] };
+                        e = waits.parser(s.name.span, self.rust).expr()?;
+                        continue;
+                    }
                     if self.eat(P::LParen) {
                         let args = self.free(|p| p.comma_until(P::RParen, |p| p.expr()))?;
                         e = Expr { kind: ExprKind::Method(keep(e), keep(s), keep_all(args)), span: s.name.span };

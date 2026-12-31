@@ -15,7 +15,7 @@ use crate::{
 use shape::*;
 use tidy::*;
 
-const SHARED: &str = include_str!("js/run.js");
+const SHARED: &str = concat!(include_str!("js/run.js"), include_str!("js/live.js"), include_str!("js/page.js"));
 
 #[derive(Clone, Debug)]
 enum Key {
@@ -945,6 +945,16 @@ impl Writer<'_> {
             if let (Some("await"), [(_, x)]) = (shared_instead(f), &args[..]) {
                 return self.result(Ex::of("await {}", PREFIX, vec![(x.clone(), PREFIX)]).does(Does::Changes), ret);
             }
+            if let (Some("literal"), [(_, x)]) = (shared_instead(f), &args[..]) {
+                let Some(t) = self.text_of(x) else { return self.refuse("this has to be written where it's used") };
+                return plain(&quoted(&t));
+            }
+            match (shared_instead(f), &args[..]) {
+                (Some("as_it_is"), [(_, x)]) => return x.clone(),
+                (Some("nothing"), _) => return plain("null"),
+                (Some("string"), [(_, x)]) => return self.result(Ex::call("said", vec![x.clone()], Does::Changes), ret),
+                _ => {}
+            }
             if let Some(name) = shared_instead(f) {
                 let args = args.into_iter().filter(|a| !is_empty(a.0)).map(|a| a.1).collect();
                 return self.result(Ex::call(name, args, Does::Changes), ret);
@@ -1020,6 +1030,10 @@ impl Writer<'_> {
             (*u, self.read(&p))
         }).collect()
     }
+    fn text_of(&self, x: &Ex) -> Option<String> {
+        let v = x.is_text()?;
+        self.p.known.iter().find(|k| k.1 == v)?.0.strip_prefix("text ").map(String::from)
+    }
     fn call_fn(&mut self, f: u32, a: Tys, mut args: Vec<Arg>, ret: Ty) -> Ex {
         match reach(f, a) {
             Reach::Inst(Inst::Ctor(a, v, targs)) => {
@@ -1034,12 +1048,10 @@ impl Writer<'_> {
                 }
                 if name.str() == "page_part" {
                     let n = self.p.pages.len();
-                    let Some(t) = args[0].1.is_text().and_then(|v| self.p.known.iter().find(|k| k.1 == v)).and_then(|k| k.0.strip_prefix("text ")) else {
-                        return self.refuse("a part of the page has to be written where it's used");
-                    };
-                    let n = match self.p.pages.iter().position(|p| p == t) {
+                    let Some(t) = self.text_of(&args[0].1) else { return self.refuse("a part of the page has to be written where it's used") };
+                    let n = match self.p.pages.iter().position(|p| *p == t) {
                         Some(n) => n,
-                        None => { self.p.pages.push(t.to_string()); n }
+                        None => { self.p.pages.push(t); n }
                     };
                     return Ex::call("page_part", vec![plain(&format!("\"t{n}\""))], Does::Changes);
                 }
