@@ -1,7 +1,4 @@
-crates/sim/tests/browser.frde
-crates/sim/tests/drawing.frde
 crates/sim/tests/extensions.frde
-crates/sim/tests/history.frde
 crates/sim/tests/screen.frde
 crates/sim/tests/t3.frde
 crates/sim/tests/tools.frde
