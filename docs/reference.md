@@ -704,12 +704,12 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   the line, and the old version stays. If there isn't enough free memory for all of that, it's saved and the agent is told.
 - What an app does for longer than about 40 ms goes on in the background. The app says that it's still working on it, with a button that
   stops it, and everything else goes on. There is no limit on how long that takes. What waits for the app comes after it, in
-  order. Any number of apps can do that at once, as long as their memory fits. When it runs out, the one that began last makes way: it says which apps it waits for, and begins again when they are done. In a web page none makes way, because the browser gives each its memory, and one that gets no more shows an error. After a restart it begins again, because nothing of it was saved,
+  order. Any number of apps can do that at once, as long as their memory fits. When it runs out, the one that began last makes way: it says which apps it waits for, and begins again when they are done, both of which the log has. In a web page none makes way, because the browser gives each its memory, and one that gets no more shows an error. After a restart it begins again, because nothing of it was saved,
   but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
   An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
   later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
 - An app can use whatever memory is free: on a computer with 512 MB that is around 170 MB, and with more, nearly all of the rest. In a web page, which can't know
-  what is free, it's 256 MB, and what needs more goes on in the background, where it can have 2 GB if the browser has that much. One that needs more than there is shows an error
+  what is free, it's 256 MB, and what needs more goes on in the background, where it can have 2 GB if the browser has that much. A script finds how much it is in `system().memory_for_apps`. One that needs more than there is shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code, which is counted as about 70 times its length.
 - What an app keeps in its variables is read and written each time that it does something, so that can be 32 MB as text. Files can be larger.
 - A file counts for its content, its name and 128 bytes, and a view or app for its content and 1240, with 200 for each map on it that was moved. There can be as many as fit.

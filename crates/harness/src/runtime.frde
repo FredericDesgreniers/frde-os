@@ -271,6 +271,9 @@ impl<D: BlockDevice> Runtime<D> {
         rt.make_room_for_ours();
         rt.close_what_is_gone();
         rt.look_for_newer();
+        if let Some(for_apps) = rt.state.spaces.for_apps().filter(|m| rt.state.memory_for_apps != Some(*m)) {
+            rt.emit(&Actor::System, Body::MemoryChanged { for_apps });
+        }
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
@@ -1410,12 +1413,37 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Is this command valid right now, whoever is asking?
     fn check(&self, c: &Command) -> Result<Trial, String> {
-        let mut trial = Trial::Worked;
-        self.check_and_try(c, &mut trial)?;
-        Ok(trial)
+        match c {
+            Command::ViewSave { name, tree: None, code, file } if code.is_some() || file.is_some() => self.check_app(name, code, file),
+            Command::AppInstall { name } => {
+                let app = self.offered(name).ok_or_else(|| {
+                    let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
+                    let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
+                    format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
+                })?;
+                self.check_app(app.name, &Some(app.code.into()), &None)
+            }
+            _ => self.check_what_needs_no_trial(c).map(|()| Trial::Worked),
+        }
     }
 
-    fn check_and_try(&self, c: &Command, trial: &mut Trial) -> Result<(), String> {
+    fn check_app(&self, name: &str, code: &Option<String>, file: &Option<String>) -> Result<Trial, String> {
+        self.check_name_to_save(name)?;
+        let code = &self.code(&beside(name), code, file)?;
+        self.room(self.state.kept_view(name), view_size(written(code), 0))?;
+        let command = |c: &Value| parse_command(c).map(|_| ());
+        fos_app::try_out(code, &Value::Null, &self.host(), &command).map_err(|e| format!("the app was tried out and doesn't work yet: {e}"))
+    }
+
+    fn check_name_to_save(&self, name: &str) -> Result<(), String> {
+        check_name(name)?;
+        match system_app(name) {
+            Some(ours) => Err(format!("{ours} comes with the system: open it with view.open, or give yours another name")),
+            None => Ok(()),
+        }
+    }
+
+    fn check_what_needs_no_trial(&self, c: &Command) -> Result<(), String> {
         let s = &self.state;
         let need = |ok: bool, why: &str| if ok { Ok(()) } else { Err(why.to_string()) };
         match c {
@@ -1432,7 +1460,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::FileEdit { path, old, new, all } => {
                 let (content, _) = self.edited(path, old, new, *all).map_err(|e| format!("{}: {e}", clip(path)))?;
-                self.check_and_try(&Command::FileWrite { path: path.clone(), content }, trial)
+                self.check_what_needs_no_trial(&Command::FileWrite { path: path.clone(), content })
             }
             Command::FileList { .. } => Ok(()),
             Command::ResultRead { text, .. } => need(text.as_ref().is_none_or(|t| !t.is_empty() && t.len() <= 200), "say what to look for"),
@@ -1476,25 +1504,10 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code, file } => {
-                check_name(name)?;
-                if let Some(ours) = system_app(name) {
-                    return Err(format!("{ours} comes with the system: open it with view.open, or give yours another name"));
-                }
-                let old = s.kept_view(name);
-                let tree = match tree {
-                    Some(tree) if code.is_none() && file.is_none() => tree,
-                    None if code.is_some() || file.is_some() => {
-                        let code = &self.code(&beside(name), code, file)?;
-                        self.room(old, view_size(written(code), 0))?;
-                        let command = |c: &Value| parse_command(c).map(|_| ());
-                        *trial = fos_app::try_out(code, &Value::Null, &self.host(), &command)
-                            .map_err(|e| format!("the app was tried out and doesn't work yet: {e}"))?;
-                        return Ok(());
-                    }
-                    _ => return Err("a view needs either a tree or code".into()),
-                };
+                self.check_name_to_save(name)?;
+                let tree = tree.as_ref().filter(|_| code.is_none() && file.is_none()).ok_or("a view needs either a tree or code")?;
                 let size = fos_json::to_string(tree).len();
-                self.room(old, view_size(0, size))?;
+                self.room(s.kept_view(name), view_size(0, size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -1508,14 +1521,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(app.error.is_none(), "that app has stopped: fix its code, or restart it")?;
                 need(action.len() <= MAX_PATH, "that isn't the name of an action")
             }
-            Command::AppInstall { name } => {
-                let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
-                let app = self.offered(name).ok_or_else(|| {
-                    let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
-                    format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
-                })?;
-                self.check_and_try(&Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None }, trial)
-            }
+            Command::AppInstall { .. } => Err("an app has to be tried out first".into()),
             Command::MapMove { name, center: (lat, lon), zoom, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
                 need((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon), "the center of a map is its latitude, from -90 to 90, and its longitude, from -180 to 180")?;
@@ -1544,7 +1550,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewRead { name, save, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
-                let write = |path: &String| self.check_and_try(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) }, trial);
+                let write = |path: &String| self.check_what_needs_no_trial(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
                 save.as_ref().map_or(Ok(()), write)
             }
             Command::BudgetSet { dollars } => need(millionths(*dollars) >= STEP_GUESS, "a budget is at least a cent"),
@@ -2321,7 +2327,7 @@ impl<D: BlockDevice> Runtime<D> {
         let Some(EffectKind::App { name, input, .. }) = self.state.effects.get(&id).map(|e| &e.kind) else { return };
         let Some(v) = self.state.views.get(name) else { return };
         let host = Rc::new(Frozen { state: self.state.frozen(name), quoted: Quoted::default(), named: Quoted::default(), steps: Cell::new(0) });
-        let number = self.state.spaces.begin(name, &v.code, v.born, &v.vars, input, host.clone());
+        let number = self.state.spaces.begin(&v.code, v.born, &v.vars, input, host.clone());
         self.jobs.insert(id, Job { number, saw: host });
     }
 
@@ -2331,9 +2337,10 @@ impl<D: BlockDevice> Runtime<D> {
             self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
         }
         let effects = &self.state.effects;
-        self.jobs.retain(|id, _| effects.get(id).is_some_and(|e| matches!(e.state, EffectState::Running { .. })));
+        self.jobs.retain(|id, _| effects.contains_key(id));
         let jobs = &self.jobs;
         self.state.spaces.keep(&|job| jobs.values().any(|j| j.number == job));
+        self.note_who_makes_way();
         let done = self.state.spaces.done();
         for (job, ran) in done {
             let Some(id) = self.jobs.iter().find(|(_, j)| j.number == job).map(|(id, _)| *id) else { continue };
@@ -2359,6 +2366,18 @@ impl<D: BlockDevice> Runtime<D> {
                 let what = format!("{why}. So go on without it. It may be an endless loop, or just much work. view.read shows whether an app is still working, and app.stop stops it.");
                 self.remark(&e.by, turn, what);
             }
+        }
+    }
+
+    fn note_who_makes_way(&mut self) {
+        let waiting = self.state.spaces.waiting();
+        let changed: Vec<(u64, bool)> = self.jobs.iter().map(|(id, j)| (*id, waiting.contains(&j.number))).filter(|(id, waits)| self.state.effects[id].made_way() != *waits).collect();
+        for (id, waits) in changed {
+            let body = match waits {
+                true => Body::EffectRetry { id, not_before: self.now, reason: "other apps use the memory".into() },
+                false => Body::EffectStarted { id, saw: vec![] },
+            };
+            self.emit(&Actor::System, body);
         }
     }
 
@@ -2455,7 +2474,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         let mut news = Vec::new();
         let first = self.state.at_work().into_iter().map(|(id, _)| id);
-        ready.extend(first.filter(|id| matches!(self.state.effects[id].state, EffectState::Waiting { .. })));
+        ready.extend(first.filter(|id| !self.jobs.contains_key(id)));
         for (id, e) in &self.state.effects {
             if matches!(e.kind, EffectKind::App { .. }) {
                 continue;

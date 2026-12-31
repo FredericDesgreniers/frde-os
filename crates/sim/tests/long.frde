@@ -34,6 +34,9 @@ impl Space for Held {
     fn waiting(&self) -> Vec<u64> {
         self.waiting.borrow().clone()
     }
+    fn for_apps(&self) -> Option<MemoryForApps> {
+        Some(MemoryForApps { megabytes_at_once: 256, megabytes_in_background: 2048 })
+    }
 }
 
 struct Test {
@@ -71,6 +74,13 @@ impl Test {
         let now = self.now;
         let did = self.rt().submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
         assert!(matches!(did, Outcome::Done(_)), "{did:?}");
+    }
+    fn run(&mut self, code: &str) -> String {
+        let now = self.now;
+        match self.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "run", "code": code})).unwrap()).unwrap() {
+            Outcome::Done(said) => said,
+            Outcome::Rejected(why) => panic!("{why}"),
+        }
     }
     fn live(&mut self, ms: u64) {
         let end = self.now + ms;
@@ -277,16 +287,49 @@ fn any_number_work_at_once_and_an_agent_hears_who_has_the_memory() {
     let has_it = |t: &mut Test, app: &str| t.rt().state().has_the_memory_that_it_waits_for(app).join("");
     assert_eq!(t.held.begun.borrow().len(), 6);
     assert_eq!(has_it(&mut t, "F"), "");
+    let what_the_system_says = "print(system().effects.filter(e => !JSON.stringify(e.state).includes('running')).map(e => e.what).join())";
+    assert!(!t.run(what_the_system_says).contains("F"));
     t.held.waiting.borrow_mut().extend(last(&t));
+    t.live(20);
+    assert!(t.run(what_the_system_says).contains("F"));
     assert_eq!((has_it(&mut t, "D"), has_it(&mut t, "F")), (String::new(), "ABCDE".into()));
     t.live(62_000);
     assert!(t.seen[1].contains("F hasn't got to that in 60 seconds, because it waits for memory that these apps use: A, B, C, D, E"), "{}", t.seen[1]);
     assert!(t.seen[2].contains("or rather waiting for memory that these apps use: A, B, C, D, E"), "{}", t.seen[2]);
     assert_eq!(has_it(&mut t, "F"), "ACDE", "one was stopped");
     t.held.waiting.borrow_mut().clear();
+    t.live(20);
     assert_eq!(has_it(&mut t, "F"), "");
+    assert!(!t.run(what_the_system_says).contains("F"));
+    assert_eq!(t.held.begun.borrow().iter().filter(|j| Some(**j) == last(&t)).count(), 1, "it's still the same work");
     t.release();
     assert!(t.rt().state().working("F").is_none() && t.rt().state().working("A").is_some());
+}
+
+#[test]
+fn an_app_that_only_waits_for_memory_isnt_stopped_because_the_system_went_down() {
+    let mut t = Test::new(&[("A", SLOW), ("B", SLOW)]);
+    for name in ["A", "B"] {
+        t.user(json!({"do": "app.run", "name": name, "action": "forever"}));
+    }
+    for _three_times_is_too_many in 0..3 {
+        t.live(100);
+        let last = t.held.begun.borrow().last().copied();
+        t.held.waiting.borrow_mut().extend(last);
+        t.live(100);
+        t.restart();
+    }
+    t.live(100);
+    assert!(t.error("A").is_some_and(|e| e.contains("went down")), "{:?}", t.error("A"));
+    assert_eq!((t.error("B"), t.rt().state().working("B").is_some()), (None, true));
+}
+
+#[test]
+fn anyone_can_ask_how_much_memory_apps_can_have() {
+    let mut t = Test::new(&[]);
+    t.restart();
+    let said = t.run("const m = system().memory_for_apps; print(m.megabytes_at_once, m.megabytes_in_background, events({kind: 'memory_changed'}).length)");
+    assert!(said.contains("256 2048 1"), "{said}");
 }
 
 #[test]

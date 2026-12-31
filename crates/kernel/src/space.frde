@@ -12,7 +12,7 @@ use crate::{
 };
 use alloc::{alloc::{alloc_zeroed, dealloc}, collections::{BTreeMap, VecDeque}, rc::Rc, string::String, vec, vec::Vec};
 use core::{alloc::Layout, cell::RefCell, ptr};
-use fos_harness::{names, Gone, Host, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names, Gone, Host, MemoryForApps, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 
 /// The program that every space runs.
 static PROGRAM: &[u8] = include_bytes!("../../../frde-lang/target/run/space.elf");
@@ -514,12 +514,13 @@ pub struct Rooms {
     all: RefCell<BTreeMap<u64, Room>>,
     jobs: RefCell<VecDeque<Job>>,
     done: RefCell<Vec<(u64, Result<String, Gone>)>>,
+    for_apps: usize,
 }
 impl Rooms {
-    pub fn new(for_the_system: usize) -> Rooms {
+    pub fn new(for_the_system: usize, for_apps: usize) -> Rooms {
         // SAFETY: only the main loop comes here.
         unsafe { (*MEMORY.get()).for_the_system = for_the_system };
-        Rooms { all: RefCell::default(), jobs: RefCell::default(), done: RefCell::default() }
+        Rooms { all: RefCell::default(), jobs: RefCell::default(), done: RefCell::default(), for_apps }
     }
     /// The one that nobody used for longest makes way. It starts again when someone needs it.
     fn evict(&self) -> bool {
@@ -769,6 +770,10 @@ impl Space for Rooms {
     }
     fn waiting(&self) -> Vec<u64> {
         self.jobs.borrow().iter().filter(|j| j.makes_way).map(|j| j.number).collect()
+    }
+    fn for_apps(&self) -> Option<MemoryForApps> {
+        let megabytes = self.for_apps as u64 >> 20;
+        Some(MemoryForApps { megabytes_at_once: megabytes, megabytes_in_background: megabytes })
     }
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
         self.jobs.borrow_mut().retain(|j| wanted(j.number));

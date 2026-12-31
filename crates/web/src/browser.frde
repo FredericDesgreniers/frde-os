@@ -3,7 +3,7 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 use crate::{Event, Machine, Tab};
-use fos_harness::{names, Fatal, Gone, Host, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names, Fatal, Gone, Host, MemoryForApps, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_ui::quad::Programs;
@@ -64,7 +64,7 @@ extern "C" {
     /// Connect to the other computer again.
     fn reconnect();
     /// The program that runs an app, for the calls below. An answer has at most `said` bytes, and the name of a file that it asks for `name`.
-    fn runs(code: *const u8, len: usize, said: usize, name: usize);
+    fn runs(code: *const u8, len: usize, said: usize, name: usize, bytes_in_the_page: f64, bytes_on_the_side: f64);
     /// Let this space do this, and tell it to stop after so many milliseconds. Says how long the answer is, or less than 0 if it did what it can't.
     fn ask(who: f64, what: *const u8, len: usize, patience: f64) -> i32;
     /// Put that answer here.
@@ -79,6 +79,8 @@ extern "C" {
 
 /// Built from `crates/run`, for the browser.
 const RUNS: &[u8] = include_bytes!("../../../frde-lang/target/run/space.wasm");
+
+const IN_THE_PAGE_AND_ON_THE_SIDE: MemoryForApps = MemoryForApps { megabytes_at_once: 256, megabytes_in_background: 2048 };
 
 /// Runs each app in a program of its own, which the page makes.
 struct Page;
@@ -121,6 +123,9 @@ impl Space for Page {
             }
             (job, said)
         }).collect()
+    }
+    fn for_apps(&self) -> Option<MemoryForApps> {
+        Some(IN_THE_PAGE_AND_ON_THE_SIDE)
     }
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
         JOBS.with_borrow_mut(|jobs| jobs.retain(|(job, _, over)| {
@@ -317,8 +322,9 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
 #[no_mangle]
 extern "C" fn start(name: usize, screen: f64, linked: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
+    let bytes = |megabytes: u64| (megabytes << 20) as f64;
     // SAFETY: JavaScript only reads the program during the call.
-    unsafe { runs(RUNS.as_ptr(), RUNS.len(), MAX_SAID, MAX_NAME) };
+    unsafe { runs(RUNS.as_ptr(), RUNS.len(), MAX_SAID, MAX_NAME, bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_at_once), bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_in_background)) };
     let spaces = Spaces::new(Rc::new(Page));
     SPACES.with_borrow_mut(|s| *s = spaces.clone());
     let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..name]).into_owned());

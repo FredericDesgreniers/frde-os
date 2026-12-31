@@ -43,7 +43,7 @@ pub use keep::{apply, diff, fits, Change};
 pub use size::{length, size, start, Start, VALUE};
 pub use question::{Answer, Question, Topic};
 pub use said::{MAX_SAID, MOST_TO_READ_WHAT_IS_SAID};
-pub use space::{bundle, names, script, try_out, App, Gone, Program, Ran, Space, Spaces, Trial, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
+pub use space::{bundle, names, script, try_out, App, Gone, MemoryForApps, Program, Ran, Space, Spaces, Trial, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";

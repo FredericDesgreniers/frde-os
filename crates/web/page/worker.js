@@ -161,7 +161,6 @@ const DID_WHAT_IT_CANT = -1, GOT_NO_MORE_MEMORY = -2;
 const HELD = 1 << 30;
 class NoMemory extends Error {}
 const why = (e) => (e instanceof NoMemory ? GOT_NO_MORE_MEMORY : DID_WHAT_IT_CANT);
-const MOST_IN_THE_PAGE = 2 ** 28, MOST_ON_THE_SIDE = 2 ** 31;
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
  * @param {{ code: WebAssembly.Module, said: number, name: number }} runs The most that it may say, and that the name of a file can have, are from `crates/app`.
@@ -208,7 +207,7 @@ function space(runs, host, most) {
 
 /** The spaces by their number, the one that was used last at the end. */
 const spaces = new Map(), jobs = new Map();
-let runs, said, took = 0;
+let runs, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
 /** The files of the machine, while it waits for a space. */
 const files = {
   get now() {
@@ -225,12 +224,15 @@ const files = {
 
 /** For the machine: runs apps in spaces. */
 const running = {
-  runs: (at, n, said, name) => (runs = { code: new WebAssembly.Module(bytes(at, n)), said, name }),
+  runs(at, n, said, name, inThePage, onTheSide) {
+    runs = { code: new WebAssembly.Module(bytes(at, n)), said, name };
+    memory = { inThePage, onTheSide };
+  },
   /** Answers how long what it said is, or less than 0 if it did what it can't. */
   ask(who, at, n, patience) {
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
-      const one = spaces.get(who) ?? space(runs, files, MOST_IN_THE_PAGE);
+      const one = spaces.get(who) ?? space(runs, files, memory.inThePage);
       spaces.delete(who);
       spaces.set(who, one);
       said = one.ask(what, patience);
@@ -266,7 +268,7 @@ const running = {
     };
     own.onmessage = ({ data }) => over(data.over);
     own.onerror = () => over(DID_WHAT_IT_CANT);
-    own.postMessage({ job: JSON.parse(text(at, n)), runs });
+    own.postMessage({ job: JSON.parse(text(at, n)), runs, memory });
   },
   end(job) {
     jobs.get(job)?.terminate();
@@ -291,7 +293,7 @@ function work({ all, now, files, names }) {
       listed = true;
       return encode(names);
     },
-  }, MOST_ON_THE_SIDE);
+  }, memory.onTheSide);
   let last;
   for (const what of all) last = one.ask(encode(what), Infinity);
   return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };
@@ -959,6 +961,7 @@ onmessage = async ({ data }) => {
     let over;
     try {
       runs = data.runs;
+      memory = data.memory;
       over = work(data.job);
     } catch (e) {
       over = why(e);

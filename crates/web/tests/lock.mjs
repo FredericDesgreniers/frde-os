@@ -203,10 +203,7 @@ class Tab {
 const files = (tab) => tab.run(`await (async () => {
   const all = {}, word = new TextEncoder().encode(${JSON.stringify(WORD)});
   for await (const [name, handle] of (await navigator.storage.getDirectory()).entries()) {
-    const written_while_read = (e) => { if (e.name !== "NotReadableError") throw e; };
-    const read = await (await handle.getFile()).arrayBuffer().catch(written_while_read);
-    if (!read) { all[name] = "changing"; continue; }
-    const b = new Uint8Array(read);
+    const b = new Uint8Array(await (await handle.getFile()).arrayBuffer());
     let has = false;
     for (let i = b.indexOf(word[0]); i >= 0 && !has; i = b.indexOf(word[0], i + 1)) has = word.every((c, k) => b[i + k] === c);
     all[name] = has ? "readable" : b[136] || b[137] ? "locked" : "open";

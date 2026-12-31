@@ -141,7 +141,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
     let for_the_system = fos_harness::MOST_TO_READ_WHAT_IS_SAID.min(boot.heap.len as usize / 2);
-    let rooms = Rc::new(Rooms::new(for_the_system));
+    let rooms = Rc::new(Rooms::new(for_the_system, boot.heap.len as usize - for_the_system));
     let (mut rt, disk, notice) = open(clock(), &Spaces::new(rooms.clone()));
     rt.check_with(fos_harness::Checks { hash: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     must(rt.disk(clock(), disk));

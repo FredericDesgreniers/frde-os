@@ -257,6 +257,7 @@ kinds! {
     "tour_changed": Body::Tour { .. },
     "network_changed": Body::NetworkChanged { .. },
     "disk_changed": Body::DiskChanged { .. },
+    "memory_changed": Body::MemoryChanged { .. },
     "versions_changed": Body::VersionsChanged { .. },
     "rejected": Body::CommandRejected { .. },
     "effect_asked": Body::EffectRequested { .. } | Body::EffectShared { .. },

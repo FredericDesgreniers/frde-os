@@ -2,15 +2,14 @@
 //! goes in and out is text, so what comes out is read as carefully as anything else from outside.
 use crate::{said::Said, Did, Fault, Host, Input};
 use alloc::{
-    collections::BTreeMap,
     format,
     rc::Rc,
     string::String,
     vec,
     vec::Vec,
 };
-use core::cell::{Cell, RefCell};
-use fos_json::{json, Value as Json};
+use core::cell::Cell;
+use fos_json::{json, FromJson, ToJson, Value as Json};
 use fos_ui::Node;
 
 /// Bytes that the names and descriptions of an app's actions may take together. An agent sees all of them in every step.
@@ -44,14 +43,23 @@ pub trait Space {
     fn waiting(&self) -> Vec<u64> {
         vec![]
     }
+    fn for_apps(&self) -> Option<MemoryForApps> {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct MemoryForApps {
+    pub megabytes_at_once: u64,
+    pub megabytes_in_background: u64,
 }
 
 /// The way there, with the number of the next one. Copies lead to the same place.
 #[derive(Clone, Default)]
-pub struct Spaces(Option<(Rc<dyn Space>, Rc<Cell<u64>>)>, Rc<RefCell<BTreeMap<u64, String>>>);
+pub struct Spaces(Option<(Rc<dyn Space>, Rc<Cell<u64>>)>);
 impl Spaces {
     pub fn new(space: Rc<dyn Space>) -> Spaces {
-        Spaces(Some((space, Rc::new(Cell::new(1)))), Rc::default())
+        Spaces(Some((space, Rc::new(Cell::new(1)))))
     }
     fn number(&self) -> u64 {
         self.0.as_ref().map_or(0, |(_, next)| next.replace(next.get() + 1))
@@ -72,9 +80,8 @@ impl Spaces {
         }
     }
     /// Runs one input as `Program::run` does, for as long as it takes. What comes of it is in `done` later, under the number that this returns.
-    pub fn begin(&self, app: &str, code: &str, born: u64, vars: &Json, input: &Input, host: Rc<dyn Host>) -> u64 {
+    pub fn begin(&self, code: &str, born: u64, vars: &Json, input: &Input, host: Rc<dyn Host>) -> u64 {
         let job = self.number();
-        self.1.borrow_mut().insert(job, app.into());
         if let Some((space, _)) = &self.0 {
             space.begin(job, vec![open(code, born), run(vars, input)], host);
         }
@@ -82,18 +89,18 @@ impl Spaces {
     }
     pub fn done(&self) -> Vec<(u64, Result<Did, Fault>)> {
         let all = self.0.as_ref().map_or(vec![], |(space, _)| space.done());
-        self.1.borrow_mut().retain(|job, _| !all.iter().any(|(done, _)| done == job));
         all.into_iter().map(|(job, said)| (job, Said::read(said).and_then(|s| s.ok_or_else(nothing)?.did()))).collect()
     }
     pub fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
-        self.1.borrow_mut().retain(|job, _| wanted(*job));
         if let Some((space, _)) = &self.0 {
             space.keep(wanted);
         }
     }
-    pub fn wait_for_memory(&self) -> Vec<String> {
-        let waiting = self.0.as_ref().map_or(vec![], |(space, _)| space.waiting());
-        waiting.iter().filter_map(|job| self.1.borrow().get(job).cloned()).collect()
+    pub fn waiting(&self) -> Vec<u64> {
+        self.0.as_ref().map_or(vec![], |(space, _)| space.waiting())
+    }
+    pub fn for_apps(&self) -> Option<MemoryForApps> {
+        self.0.as_ref().and_then(|(space, _)| space.for_apps())
     }
 }
 /// It's a way to somewhere, and says nothing about what is known there.
