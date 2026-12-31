@@ -49,8 +49,7 @@ pub struct Check<'a> {
     generics: &'a Generics,
     owner: Owner,
     me: Option<Ty>,
-    // WHY: `None` in a number that is part of a type, because nobody looks at lifetimes there.
-    lives: Option<&'static [Sym]>,
+    lives: &'static [Sym],
     locals: Vec<Local>,
     names: Vec<(Sym, u32, u32)>,
     labels: Vec<Label>,
@@ -110,14 +109,13 @@ pub struct Hidden {
 }
 
 pub fn check_fn(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::while_checking(Some(Whole::Fn(f)), || check_fn_(f, nodes))
+    noted::while_checking(Whole::Fn(f), || check_fn_(f, nodes))
 }
 fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = func(f);
     let s = sig(f);
     let body = it.ast.body?;
-    let mut c = Check::new(nodes, it.module, &s.generics, it.owner, s.preds.clone());
-    c.lives = Some(&lives::sig(f).bounds.lives);
+    let mut c = Check::new(nodes, it.module, &s.generics, it.owner, s.preds.clone(), &lives::sig(f).bounds.lives);
     let at = it.name.span;
     let mut hidden = vec![];
     let mut ret = s.ret;
@@ -156,7 +154,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     Some(c.done(params, ret, body))
 }
 pub fn check_const(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::while_checking(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
+    noted::while_checking(Whole::ConstOrStatic(n), || check_const_(n, nodes))
 }
 fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = konst(n);
@@ -165,34 +163,22 @@ fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
         Owner::Trait(t) => trait_preds(t).clone(),
         Owner::None => vec![],
     };
-    let mut c = Check::new(nodes, it.module, &it.generics, it.owner, env);
-    c.lives = Some(lives::owner_lives(it.owner));
+    let mut c = Check::new(nodes, it.module, &it.generics, it.owner, env, lives::owner_lives(it.owner));
     let ty = c.cx.normal(const_ty(n), it.name.span);
     c.ret = ty;
     let body = c.coerce_to(it.ast.value?.expr, ty);
     c.finish(it.name.span);
     Some(c.done(vec![], ty, body))
 }
-pub fn check_expr<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
-    noted::while_checking(None, || check_expr_(s, e, ty, nodes))
-}
-fn check_expr_<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
-    let mut c = Check::new(nodes, s.module, s.generics, Owner::None, vec![]);
-    c.me = s.me;
-    c.ret = ty;
-    let body = c.coerce_to(e, ty);
-    c.finish(e.span);
-    c.done(vec![], ty, body)
-}
 
 impl<'a> Check<'a> {
-    fn new(nodes: &'a Nodes, module: u32, generics: &'a Generics, owner: Owner, env: Vec<Pred>) -> Check<'a> {
+    fn new(nodes: &'a Nodes, module: u32, generics: &'a Generics, owner: Owner, env: Vec<Pred>, lives: &'static [Sym]) -> Check<'a> {
         let mut cx = Infer::new(env);
         cx.may_be_unsized = generics.unsized_.clone();
         cx.work_out_types_of_traits_in_env();
         let me = Scope::of(module, generics, owner).me;
         Check {
-            nodes, cx, module, generics, owner, me, lives: None,
+            nodes, cx, module, generics, owner, me, lives,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
             ret: Ty::unit(), is_never_reached: false, args: generics.identity(), casts: vec![], in_unsafe: false, names_from_another_side_of_or: vec![], place_of_all_that_is_checked: Span(0), generics_that_need_sizes: vec![], numbers_that_have_to_fit: vec![],
         }
@@ -266,13 +252,13 @@ impl<'a> Check<'a> {
         }
     }
     fn scope(&self) -> Scope<'a> {
-        let mut s = Scope::of(self.module, self.generics, self.owner);
-        s.me = self.me.or(s.me);
-        s
+        Scope::of(self.module, self.generics, self.owner)
     }
     fn with_the_lives_written<T>(&self, none: T, f: impl FnOnce(&Scope) -> T) -> T {
-        let Some(names) = self.lives.filter(|_| !failed()) else { return none };
-        let l = Lives::new(names, Unnamed::FoundOutLater);
+        if failed() {
+            return none;
+        }
+        let l = Lives::new(self.lives, Unnamed::FoundOutLater);
         let hole = || Ty::error();
         let mut s = self.scope();
         s.lives = Some(&l);
