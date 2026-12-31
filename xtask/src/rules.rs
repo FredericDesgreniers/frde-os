@@ -406,7 +406,8 @@ mod tests {
             ("slow", Some("more than 3 seconds")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
             let is_on_meanwhile_or_small_fails_for_another_reason = rule("even", "x % 2 == 0", "false", "weak");
             let list = [is_on_meanwhile_or_small_fails_for_another_reason, rule("small", "x < 10", "true", test)].concat();
-            let secs = if test == "slow" { 3 } else { LONGEST_FOR_A_GUARD_SECS };
+            let others_can_take_long_on_a_busy_computer = LONGEST_FOR_A_GUARD_SECS;
+            let secs = if test == "slow" { 3 } else { others_can_take_long_on_a_busy_computer };
             let found = small.look(&list, secs).unwrap();
             assert_eq!(found.len(), what.is_some() as usize, "{test}: {found:?}");
             assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {found:?}");
@@ -441,8 +442,9 @@ mod tests {
     }
 
     #[test]
-    fn the_real_code_has_no_switches() {
+    fn the_real_code_has_no_switches_after_rules_were_tried() {
         let small = SmallSystem::new("real");
+        assert_eq!(small.look(&rule("small", "x < 10", "true", "small"), LONGEST_FOR_A_GUARD_SECS).unwrap(), [""; 0]);
         let real = small.dir.join("real");
         SmallSystem::compile_its_one_layer(&small.dir, &real).unwrap();
         assert!(!fs::read(&real).unwrap().windows(8).any(|w| w == b"RULE_OFF"));

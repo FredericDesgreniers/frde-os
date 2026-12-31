@@ -86,7 +86,7 @@ fn folder_of_all_checkouts() -> PathBuf {
 }
 
 pub struct Turn {
-    locked_until_dropped: File,
+    locked_until_dropped_or_exit: File,
     locked_while_a_landing_waits: File,
     to_do: String,
     landing: bool,
@@ -126,14 +126,14 @@ fn to_build_at(fine: &Path, here: &str, lock: &Path, landing: bool) -> Option<Ar
 
 fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
     let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let turn = Turn { locked_until_dropped: open(path), locked_while_a_landing_waits: open(&path.with_extension("first.lock")), to_do: what.into(), landing };
+    let turn = Turn { locked_until_dropped_or_exit: open(path), locked_while_a_landing_waits: open(&path.with_extension("first.lock")), to_do: what.into(), landing };
     turn.take();
     turn
 }
 
 impl Turn {
     fn take(&self) {
-        if !self.a_landing_waits() && free(self.locked_until_dropped.try_lock()) {
+        if !self.a_landing_waits() && free(self.locked_until_dropped_or_exit.try_lock()) {
             return;
         }
         println!("waiting for another checkout to finish: {}", self.to_do);
@@ -145,7 +145,7 @@ impl Turn {
     fn wait(&self) {
         if self.landing {
             self.locked_while_a_landing_waits.lock().unwrap();
-            self.locked_until_dropped.lock().unwrap();
+            self.locked_until_dropped_or_exit.lock().unwrap();
             self.locked_while_a_landing_waits.unlock().unwrap();
             return;
         }
@@ -153,11 +153,11 @@ impl Turn {
             let until_no_landing_waits = self.locked_while_a_landing_waits.lock_shared();
             until_no_landing_waits.unwrap();
             self.locked_while_a_landing_waits.unlock().unwrap();
-            self.locked_until_dropped.lock().unwrap();
+            self.locked_until_dropped_or_exit.lock().unwrap();
             if !self.a_landing_waits() {
                 return;
             }
-            self.locked_until_dropped.unlock().unwrap();
+            self.locked_until_dropped_or_exit.unlock().unwrap();
         }
     }
 
@@ -175,7 +175,7 @@ impl Turn {
 
     fn give_way_to_a_landing(&self) {
         if self.a_landing_waits() {
-            self.locked_until_dropped.unlock().unwrap();
+            self.locked_until_dropped_or_exit.unlock().unwrap();
             self.take();
         }
     }

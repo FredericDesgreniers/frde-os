@@ -351,6 +351,8 @@ mod tests {
         r.prepares();
         r.write(&old, "FAIL\nwrong layer");
         r.refuses("wrong layer");
+        r.passes();
+        r.prepares();
     }
 
     #[test]

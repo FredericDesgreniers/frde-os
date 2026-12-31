@@ -321,8 +321,10 @@ mod tests {
         ];
         let passed_like_the_line_of_a_panic = [("plus(x, 10)", "plus(x, 11)", "plus")];
         let put_in_place_where_it_is_called = [("x + 1", "x + 2", "small")];
-        let others = [
+        let what_a_static_starts_as = [
             ("AtomicU32::new(5)", "AtomicU32::new(6)", "count count_again"),
+        ];
+        let on_another_thread = [
             ("x ^ 9", "x ^ 8", "thread forgotten_thread"),
         ];
         let were_the_same_and_now_one_is_not = [
@@ -337,7 +339,7 @@ mod tests {
             ("\n        pub trait Shape", "\n\n\n        pub fn new(l: &mut [u32]) { each(l, &|x| x + 5) }\n        pub trait Shape", ""),
             ("pub fn on_a_thread", "pub fn nobody() -> u32 { count() + 7 } #[inline(never)] pub fn on_a_thread", ""),
         ];
-        let changes = [&through_a_table[..], &in_data_that_data_leads_to, &passed_like_the_line_of_a_panic, &put_in_place_where_it_is_called, &others, &were_the_same_and_now_one_is_not, &in_one_place, &only_moved_or_entered_by_nobody].concat();
+        let changes = [&through_a_table[..], &in_data_that_data_leads_to, &passed_like_the_line_of_a_panic, &put_in_place_where_it_is_called, &what_a_static_starts_as, &on_another_thread, &were_the_same_and_now_one_is_not, &in_one_place, &only_moved_or_entered_by_nobody].concat();
         each(&changes, 6, None, |(from, to, which)| {
             assert_eq!(LIB.matches(from).count(), 1, "{from}");
             let changed = left(&LIB.replace(from, to), TESTS, "one");

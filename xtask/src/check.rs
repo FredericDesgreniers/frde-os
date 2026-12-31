@@ -209,8 +209,9 @@ fn sees_nothing_else(file: &str) -> bool {
     let of = |folder: &str| code(&root().join(folder));
     let its = file.split("/src/").next().and_then(|f| f.split("/tests/").next()).unwrap();
     let shared_by_all_tests = "crates/sim/src";
-    let the_only_layer_they_use_that_is_not_pure = "crates/web/src";
-    let all = [shared_by_all_tests, the_only_layer_they_use_that_is_not_pure, &format!("{its}/src"), &format!("{its}/tests")].map(of);
+    // WHY: `far` also looks outside, but whatever talks to it encrypts, and what encrypts is never remembered. The other layers are `pure`.
+    let web = "crates/web/src";
+    let all = [shared_by_all_tests, web, &format!("{its}/src"), &format!("{its}/tests")].map(of);
     !all.iter().any(|c| can_see_more_than_what_is_built_in(c))
 }
 
