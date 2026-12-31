@@ -748,7 +748,7 @@ impl Saver {
                     out.byte(8);
                     self.number(out, KindOfNumber::Const, c)?
                 }
-                Global::SecondHalf(_) => unreachable!("the linker makes these, after everything else"),
+                Global::Seldom(..) | Global::LeftBySeldom => unreachable!("the linker makes these, after everything else"),
                 Global::Data(b) => {
                     out.byte(9);
                     self.blob(out, b)?

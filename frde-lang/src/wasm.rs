@@ -1,4 +1,4 @@
-use frde_code::halves::halves;
+use frde_code::seldom::{self, Part, ROOM_FOR_ONE};
 use crate::{defs::*, globals::*, ir::*, layout::layout, link, mono::*, ty::{Abi, Int, Kind}, util::*, whole};
 pub use frde_code::web::*;
 
@@ -67,19 +67,35 @@ pub fn program_of_only_these(all: Vec<Func>) -> Vec<u8> {
 const MOST_FUNCTIONS_ADDED_WHILE_IT_RUNS: u64 = 1 << 16;
 const BYTES_OF_A_SITE: usize = 16;
 
+/// A function without what is only called from it now.
 struct Cut {
-    short: Code,
-    number_of_the_second: Gid,
-    goes_on: Code,
+    often: Code,
+    seldom: Vec<(Gid, Code)>,
+    leaves: u32,
 }
 impl Cut {
-    fn unless_it_gains_nothing(g: Gid, whole: &Code, ran: &Set<B>, number_of_the_second: Gid) -> Option<Cut> {
-        let made = whole::made(g)?;
-        let mut f = link::settled(&made);
-        ways_of_switches_bring_nothing(&mut f);
-        let both = halves(&f, ran, number_of_the_second)?;
-        let short = emit(both.short);
-        (short.bytes.len() < whole.bytes.len()).then(|| Cut { short, number_of_the_second, goes_on: emit(both.goes_on) })
+    fn all(first: &[(Gid, &Set<B>)], codes: &Map<Gid, Code>) -> Map<Gid, Cut> {
+        let left = global(Global::LeftBySeldom);
+        let parts: Vec<Option<(Func, Vec<Part>)>> = each(first, |(g, ran)| {
+            let made = whole::made(*g)?;
+            let mut f = link::settled(&made);
+            ways_of_switches_bring_nothing(&mut f);
+            let parts = seldom::parts(&f, ran);
+            Some((f, parts))
+        });
+        let todo: Vec<(Gid, Func, Vec<Part>, Vec<Gid>)> = first.iter().zip(parts).filter_map(|((g, _), x)| {
+            let (f, parts) = x?;
+            let numbers = (0..parts.len() as u32).map(|k| global(Global::Seldom(*g, k))).collect();
+            Some((*g, f, parts, numbers))
+        }).collect();
+        each(&todo, |(g, f, parts, numbers)| {
+            let often = emit(seldom::without(f, parts, numbers, left));
+            (often.bytes.len() < codes[g].bytes.len()).then(|| (*g, Cut {
+                often,
+                seldom: numbers.iter().copied().zip(parts.iter().map(|p| emit(seldom::alone(f, p, left)))).collect(),
+                leaves: parts.iter().map(|p| p.leaves()).max().unwrap_or(0),
+            }))
+        }).into_iter().flatten().collect()
     }
 }
 
@@ -164,18 +180,15 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
     let mut cuts: Map<Gid, Cut> = Map::default();
     if let Files::FirstWith(wanted) = files {
         let first: Vec<(Gid, &Set<B>)> = fns.iter().enumerate().filter_map(|(i, g)| Some((*g, wanted.get(&i)?))).collect();
-        let tried: Vec<((Gid, &Set<B>), Gid)> = first.iter().map(|(g, ran)| ((*g, *ran), global(Global::SecondHalf(*g)))).collect();
-        let cut = each(&tried, |((g, ran), goes_on)| Cut::unless_it_gains_nothing(*g, &codes[g], ran, *goes_on));
-        cuts = first.iter().zip(cut).filter_map(|((g, _), c)| Some((*g, c?))).collect();
-        later_fns = fns.iter().enumerate().filter(|(i, g)| !wanted.contains_key(i) || cuts.contains_key(g)).map(|(_, g)| *g).collect();
+        cuts = Cut::all(&first, codes);
+        later_fns = fns.iter().enumerate().filter(|(i, _)| !wanted.contains_key(i)).map(|(_, g)| *g).collect();
         fns = first.into_iter().map(|(g, _)| g).collect();
     }
     let first_fns = &fns[..];
     let mut codes_of_the_rest: Vec<(Gid, &Code)> = later_fns.iter().map(|g| (*g, &codes[g])).collect();
-    codes_of_the_rest.extend(first_fns.iter().filter_map(|g| cuts.get(g)).map(|c| (c.number_of_the_second, &c.goes_on)));
-    let codes_of_the_first: Vec<(Gid, &Code)> = first_fns.iter().map(|g| (*g, cuts.get(g).map_or(&codes[g], |c| &c.short))).collect();
+    codes_of_the_rest.extend(first_fns.iter().filter_map(|g| cuts.get(g)).flat_map(|c| &c.seldom).map(|(g, c)| (*g, c)));
+    let codes_of_the_first: Vec<(Gid, &Code)> = first_fns.iter().map(|g| (*g, cuts.get(g).map_or(&codes[g], |c| &c.often))).collect();
     let is_split = !codes_of_the_rest.is_empty();
-    let is_whole_in_the_first: Set<Gid> = first_fns.iter().copied().filter(|g| !cuts.contains_key(g)).collect();
     let [mut first, mut later] = [File::default(), File::default()];
 
     let mut foreign: Set<Gid> = Set::default();
@@ -199,15 +212,14 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
     let waits_for_the_rest = is_split.then(|| first.import("rest", "wait", &(vec![], vec![])));
     let after_the_imports = first.imports.len() as u64;
     let number_in_the_first: Map<Gid, u64> = first_fns.iter().enumerate().map(|(i, g)| (*g, after_the_imports + i as u64)).collect();
-    // WHY: one that was cut is only called through its place, so that the whole one gets the calls once it's there.
-    first.number.extend(is_whole_in_the_first.iter().map(|g| (*g, number_in_the_first[g])));
+    first.number.extend(number_in_the_first.iter().map(|(g, n)| (*g, *n)));
     first.helps_from = after_the_imports + first_fns.len() as u64;
     let helps: Vec<(Wants, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h, failed_check)).collect();
     let mut lent: Vec<Gid> = vec![];
     if is_split {
         let calls = codes_of_the_rest.iter().flat_map(|(_, c)| &c.needs).chain(helps.iter().flat_map(|h| &h.2.needs)).filter_map(|n| if let Need::Fn(g) = n.1 { Some(g) } else { None });
         for g in calls {
-            if is_whole_in_the_first.contains(&g) && !later.number.contains_key(&g) {
+            if number_in_the_first.contains_key(&g) && !later.number.contains_key(&g) {
                 let n = later.import("first", &format!(".{}", first.number[&g]), &codes[&g].sig);
                 later.number.insert(g, n);
                 lent.push(g);
@@ -259,6 +271,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         blobs.push((next, b));
         next += size;
     }
+    empty.extend(cuts.values().map(|c| c.leaves).max().map(|most| (global(Global::LeftBySeldom), (most * ROOM_FOR_ONE) as u64, ROOM_FOR_ONE as u64)));
     for (g, size, align) in empty {
         next = next.next_multiple_of(align.max(1));
         at.insert(g, next);
@@ -383,7 +396,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         first: first.written(Some(has), &[(1, in_the_table)], &parts([(0, sites_of_the_first), (all_sites, image_of_the_first)])),
         rest: is_split.then(|| {
             let mut theirs: Vec<(u64, Vec<u64>)> = vec![];
-            for (i, g) in placed.iter().enumerate().filter(|(_, g)| !is_whole_in_the_first.contains(g)) {
+            for (i, g) in placed.iter().enumerate().filter(|(_, g)| !number_in_the_first.contains_key(g)) {
                 match theirs.last_mut() {
                     Some((from, all)) if *from + all.len() as u64 == i as u64 + 1 => all.push(later.number[g]),
                     _ => theirs.push((i as u64 + 1, vec![later.number[g]])),

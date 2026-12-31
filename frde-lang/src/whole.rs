@@ -13,7 +13,7 @@ pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
                 b.links.iter().for_each(|l| f(l.1))
             }
         }
-        Global::Foreign(_) | Global::SecondHalf(_) => {}
+        Global::Foreign(_) | Global::Seldom(..) | Global::LeftBySeldom => {}
     }
 }
 pub fn static_value(s: u32) -> Option<&'static Blob> {

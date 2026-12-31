@@ -6,7 +6,7 @@
 //! Distrusts: itself: with `sound`, `placed` follows every value through the registers of a function.
 pub mod asm;
 pub mod emit;
-pub mod halves;
+pub mod seldom;
 #[cfg(feature = "sound")]
 mod placed;
 pub mod regs;
