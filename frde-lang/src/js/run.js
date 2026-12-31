@@ -415,6 +415,9 @@ function read_in(from, b) {
 function milliseconds() {
   return performance.now();
 }
+function milliseconds_since_1970() {
+  return Date.now();
+}
 function random_word() {
   return near(crypto.getRandomValues(new BigUint64Array(1))[0]);
 }

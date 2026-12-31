@@ -2,7 +2,7 @@
 use web::Crosses;
 
 #[derive(Clone, PartialEq, Crosses)]
-struct Entry { id: u32, name_: String, state: State, tags: Vec<Option<char>>, much: Much }
+struct Entry { #[key] id: u32, name_: String, state: State, tags: Vec<Option<char>>, much: Much }
 #[derive(Clone, PartialEq, Crosses)]
 enum State { Waits, Runs { k: u32, of: u32 }, Over(Result<(), String>) }
 #[derive(Clone, PartialEq, Crosses)]
@@ -38,8 +38,32 @@ fn asked_by() -> String { web::request().who.clone() }
 #[cfg(not(server))]
 mod page {
     use super::*;
-    use web::{ask, follow, signal, Html};
-    pub fn Page() -> Html {
+    use web::{action, ask, follow, memo, passkeys, signal, window, Html};
+    pub fn Any() -> Html { if web::window::path() == "/inside" { <Inside /> } else { <Page /> } }
+    /// In a frame of the other one, where it makes a passkey and signs with it.
+    fn Inside() -> Html {
+        let (said, set_said) = signal(String::new());
+        let make = action(async |_, challenge: &'static str| {
+            let r = passkeys::make("Some site", "someone", challenge).await?;
+            set_said.set(["new", &r.id, &r.client, &r.auth, &r.key].join(" "));
+            Ok::<(), String>(())
+        });
+        let sign = action(async |_, known: Vec<String>| {
+            let r = passkeys::sign("BwcH_-A", &known).await?;
+            set_said.set(["signed", &r.id, &r.client, &r.auth, &r.signature].join(" "));
+            Ok::<(), String>(())
+        });
+        let ours = memo(|| said.with(|s| s.split(' ').nth(1).map_or(String::new(), |i| i.to_string())));
+        <main>
+            <p id="where">{format!("{} {} {}", window::site(), window::browser().contains("Chrome"), passkeys::can_be_here())}</p>
+            <p id="said">{said}</p><p id="wrong">{make.wrong.get().or(sign.wrong.get()).unwrap_or_default()}</p>
+            <button id="hide" on:click={|| window::show_own_frame(false)}>"Hide"</button><button id="show" on:click={|| window::show_own_frame(true)}>"Show"</button>
+            <button id="make" on:click={|| make.run("BwcH_-A")}>"Make"</button>
+            <button id="sign" on:click={|| sign.run(vec![ours.get()])}>"Sign"</button>
+            <button id="other" on:click={|| sign.run(vec!["AAAA".into()])}>"Sign with one that isn't here"</button>
+        </main>
+    }
+    fn Page() -> Html {
         let much = Much { big: u64::MAX, less: i128::MIN, part: -0.0, pair: (true, [1, 255]), next: None };
         let more = Much { big: 1, less: 2, part: f64::INFINITY, pair: (false, [0, 0]), next: Some(Box::new(much.clone())) };
         let sent = vec![
@@ -61,23 +85,34 @@ mod page {
     }
 }
 #[cfg(not(server))]
-fn main() { web::start(|| <page::Page />) }
+fn main() { web::start(|| <page::Any />) }
 #[cfg(server)]
 fn main() {
     let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = at.local_addr().unwrap().port();
     let server = web::Server::new([format!("127.0.0.1:{port}"), format!("localhost:{port}")])
         .largest_body(2 << 20)
-        .first(|q| match q.header("authorization") { Some("nobody") => Some(web::Answer::status(401)), who => { if q.who.is_empty() { q.who = who.unwrap_or("someone").to_string(); } None } })
+        .head("<title>Someone's page</title><link rel=\"icon\" href=\"data:,\">")
+        .first(|q| { if q.path == "/inside" { q.path = "/".into(); } match q.header("authorization") { Some("nobody") => Some(web::Answer::status(401)), who => { if q.who.is_empty() { q.who = who.unwrap_or("someone").to_string(); } None } } })
         .also(|q| match q.path.as_str() {
             "/hello" => Some(web::Answer::new("text/plain", format!("{} {} {} {}", q.method, q.query, q.who, q.body.len()))),
             "/panic" => panic!("on purpose"),
             "/wire" => Some(web::Answer::takes_the_wire(|w| { let _ = w.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nby hand"); })),
+            // Both ways at once, each with a hand of its own.
+            "/both" => Some(web::Answer::takes_the_wire(|w| {
+                let mut back = w.one_that_only_says().unwrap();
+                let says = std::thread::spawn(move || { for i in 0..3 { let _ = back.write_all(format!("{i}").as_bytes()); std::thread::sleep(std::time::Duration::from_millis(30)); } });
+                let mut b = [0; 5];
+                let _ = w.read_exact(&mut b);
+                let _ = says.join();
+                let _ = w.write_all(&b);
+            })),
             "/header" => Some(web::Answer::new("text/plain", "x").with("x-good", "c")),
             "/bad" => Some(web::Answer::new("text/plain", "x").with("x-bad", "a\r\nset-cookie: b")),
             "/much" => Some(web::Answer::new("text/plain", vec![b'x'; 40 << 20])),
             _ => None,
         });
+    let server = if std::env::args().any(|a| a == "framed") { server.in_frames_of_its_own_site() } else { server };
     let server = std::sync::Arc::new(server);
     // Whoever comes in through a file is known by what Linux says of them.
     let file = std::env::args().nth(1).unwrap();

@@ -51,8 +51,8 @@ all() {
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done
-  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
-  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/again.frde; do echo page $f; done
+  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/window.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
+  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/window.frde tests/web/again.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
   for t in Fine 'Any<Fine>' Even Deep Admin Who 'Any<Proof>'; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'

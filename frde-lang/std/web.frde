@@ -36,6 +36,24 @@ extern "C" {
     fn is_checked(e: Event) -> bool;
     fn key_of(e: Event) -> &'static str;
     fn prevent(e: Event);
+    fn x_of(e: Event) -> f64;
+    fn y_of(e: Event) -> f64;
+    fn listen_to(what: Js, name: Js, f: Js);
+    fn address_now() -> &'static str;
+    fn go_to(address: &str);
+    fn is_true_of_the_window(what: &str) -> bool;
+    fn is_seen_now() -> bool;
+    fn begin_anew();
+    fn time_of_day(seconds: f64) -> &'static str;
+    fn site_now() -> &'static str;
+    fn path_now() -> &'static str;
+    fn browser_now() -> &'static str;
+    fn show_own_frame(on: bool);
+    fn can_have_passkeys() -> bool;
+    fn make_a_passkey(site: &str, who: &str, challenge: &str) -> Js;
+    fn sign_with_a_passkey(challenge: &str, known: &str) -> Js;
+    fn scrolled() -> f64;
+    fn scroll_to(y: f64);
     fn do_to(node: Node, what: Js);
     fn settle();
     fn is_changing(n: Js) -> Js;
@@ -198,10 +216,12 @@ pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl
     let what_comes_after = kept(what_comes_after);
     let now = hear(|| (), move |_, tell| {
         let is_over = kept(Cell::new(false));
+        let is_seen = window::is_seen();
         on_gone(|| is_over.set(true));
         promise(move || {
             let (mut seen, mut last) = (0, None);
             while !is_over.get() {
+                wait_for(Promise::<()>(unsafe { until(calls(move || is_seen.get() || is_over.get())) }, PhantomData));
                 match wait_for(what_comes_after(seen)) {
                     Ok((n, v)) => { seen = n; last = Some(v.clone()); tell.say((v, false)); }
                     Err(_) => { if let Some(v) = &last { tell.say((v.clone(), true)); } wait_for(after(BEFORE_IT_TRIES_AGAIN)) }
@@ -382,6 +402,45 @@ impl Event {
     pub fn checked(self) -> bool { unsafe { is_checked(self) } }
     pub fn key(self) -> String { unsafe { key_of(self) }.to_string() }
     pub fn prevent(self) { unsafe { prevent(self) } }
+    pub fn x(self) -> f64 { unsafe { x_of(self) } }
+    pub fn y(self) -> f64 { unsafe { y_of(self) } }
+}
+
+fn as_it_changes<T: Clone + PartialEq + 'static>(what: Js, name: Js, now: impl Fn() -> T + 'static) -> Live<T> {
+    let (is, set) = signal(now());
+    unsafe { listen_to(what, name, calls(move || set.set(now()))) }
+    is
+}
+pub mod window {
+    use super::*;
+    pub fn address() -> Live<String> { as_it_changes(js::nothing(), js::literal("hashchange"), || unsafe { address_now() }.to_string()) }
+    pub fn go_to(address: &str) { unsafe { super::go_to(address) } }
+    pub fn fits(what: &'static str) -> Live<bool> { as_it_changes(js::string(what), js::literal("change"), move || unsafe { is_true_of_the_window(what) }) }
+    pub fn is_seen() -> Live<bool> { as_it_changes(js::nothing(), js::literal("visibilitychange"), || unsafe { is_seen_now() }) }
+    pub fn time_of_day(seconds_since_1970: f64) -> String { unsafe { super::time_of_day(seconds_since_1970) }.to_string() }
+    pub fn begin_anew() { unsafe { super::begin_anew() } }
+    pub fn site() -> String { unsafe { site_now() }.to_string() }
+    pub fn path() -> String { unsafe { path_now() }.to_string() }
+    pub fn browser() -> String { unsafe { browser_now() }.to_string() }
+    pub fn show_own_frame(on: bool) { unsafe { super::show_own_frame(on) } }
+    pub fn scrolled() -> f64 { unsafe { super::scrolled() } }
+    pub fn scroll_to(y: f64) { unsafe { super::scroll_to(y) } }
+}
+// WHY: what comes out of here proves nothing until a server has looked at the signature, the challenge and the site. So it's all still written as it was signed, in base64 for addresses.
+pub mod passkeys {
+    use super::*;
+    pub struct New { pub id: String, pub client: String, pub auth: String, pub key: String }
+    pub struct Signed { pub id: String, pub client: String, pub auth: String, pub signature: String }
+    pub fn can_be_here() -> bool { unsafe { can_have_passkeys() } }
+    fn asked<T: 'static>(of: Js, f: fn([String; 4]) -> T) -> Promise<Result<T, String>> {
+        promise(move || {
+            let all = wait_for(Promise::<&'static str>(of, PhantomData));
+            let mut p = all.split(' ').map(|p| p.to_string());
+            match (p.next(), p.next(), p.next(), p.next()) { (Some(a), Some(b), Some(c), Some(d)) => Ok(f([a, b, c, d])), _ => Err(all.to_string()) }
+        })
+    }
+    pub fn make(site: &str, who: &str, challenge: &str) -> Promise<Result<New, String>> { asked(unsafe { make_a_passkey(site, who, challenge) }, |[id, client, auth, key]| New { id, client, auth, key }) }
+    pub fn sign(challenge: &str, known: &[String]) -> Promise<Result<Signed, String>> { asked(unsafe { sign_with_a_passkey(challenge, &known.join(" ")) }, |[id, client, auth, signature]| Signed { id, client, auth, signature }) }
 }
 impl Node {
     pub fn focus(self) { unsafe { do_to(self, js::literal("focus")) } }
@@ -433,6 +492,15 @@ unsafe impl<T: Keyed + PartialEq + 'static> Rows for Live<Vec<T>> {
     fn key(v: &T) -> Js { v.key() }
     unsafe fn give(row: Js) -> Live<T> { live(row) }
 }
+// WHY: whatever is in there, it's the one that is there, so what is made of it stays as long as there is one.
+unsafe impl<T: PartialEq + 'static> Rows for Live<Option<T>> {
+    type One = T;
+    type Given = Live<T>;
+    const HAVE_KEYS: bool = true;
+    fn all(rows: Self) -> *const [T] { unsafe { &*js::get_at::<Option<T>>(rows.0) }.as_slice() as *const [T] }
+    fn key(_: &T) -> Js { js::value(true) }
+    unsafe fn give(row: Js) -> Live<T> { live(row) }
+}
 pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
     let key = if R::HAVE_KEYS { lends(|v: &R::One| R::key(v)) } else { js::nothing() };
     js::rows(at, calls(move || R::all(items())), key, gives(move |row: Js| make(unsafe { R::give(row) })), same::<R::One>());
@@ -451,6 +519,7 @@ pub fn with_node(node: Node, f: impl FnOnce(Node) + 'static) { let f = Cell::new
 
 pub trait MaybeLive<T> { fn as_live(f: impl Fn() -> Self + Calculates + 'static) -> Live<T> where Self: Sized; }
 impl<T: PartialEq + 'static> MaybeLive<T> for T { fn as_live(f: impl Fn() -> T + Calculates + 'static) -> Live<T> { memo(f) } }
+impl MaybeLive<String> for &'static str { fn as_live(f: impl Fn() -> &'static str + Calculates + 'static) -> Live<String> { memo(move || f().to_string()) } }
 impl<T> MaybeLive<T> for Live<T> { fn as_live(f: impl Fn() -> Live<T> + Calculates + 'static) -> Live<T> { f() } }
 pub fn live_from<T, V: MaybeLive<T>>(f: impl Fn() -> V + Calculates + 'static) -> Live<T> { V::as_live(f) }
 pub fn component(f: impl FnOnce() -> Html) -> Html { quietly(f) }

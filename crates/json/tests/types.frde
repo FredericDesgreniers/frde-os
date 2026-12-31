@@ -411,3 +411,17 @@ fn a_derived_type_can_be_where_the_usual_names_mean_something_else() {
     assert_eq!(same::<Vec<Choice>>(r#"["Alone",{"With":{"a":1}}]"#), [Choice::Alone, Choice::With { a: 1 }]);
     assert_eq!(same::<Tagged>(r#"{"kind":"One","a":1}"#), Tagged::One { a: 1 });
 }
+
+macro_rules! told { ($($name:ident: $t:ty),*) => {
+    #[derive(ToJson, FromJson, PartialEq, Debug)]
+    #[json(rename_all = "camelCase")]
+    struct FromAMacro { $($name: $t),* }
+} }
+told!(how_many: Vec<Option<u8>>, who_is_it: String);
+
+#[test]
+fn a_type_that_a_macro_writes() {
+    let it = FromAMacro { how_many: vec![Some(1), None], who_is_it: "me".into() };
+    let text = r#"{"howMany":[1,null],"whoIsIt":"me"}"#;
+    assert_eq!((fos_json::to_string(&it), fos_json::from_str(text)), (text.to_string(), Ok(it)));
+}

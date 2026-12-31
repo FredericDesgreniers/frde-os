@@ -320,10 +320,22 @@ thread_local! { static ASKED: RefCell<Option<Arc<Request>>> = const { RefCell::n
 // WHY: a `#[server]` function has only what the page gives it, and that can't say who that is.
 pub fn request() -> Arc<Request> { ASKED.with_borrow(|r| r.clone()).expect("only what answers a request has one") }
 
-pub trait Wire: Read + Write + Send { fn wait_at_most(&self, d: Duration) -> io::Result<()>; fn no_more(&mut self); }
-impl Wire for TcpStream { fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) } fn no_more(&mut self) { let _ = self.shutdown(std::net::Shutdown::Write); } }
-impl Wire for std::os::unix::net::UnixStream { fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) } fn no_more(&mut self) { let _ = self.shutdown(std::net::Shutdown::Write); } }
+pub trait Says: Write + Send { fn no_more(&mut self); }
+pub trait Wire: Read + Says { fn wait_at_most(&self, d: Duration) -> io::Result<()>; fn one_that_only_says(&self) -> io::Result<Box<dyn Says>>; }
+impl Says for TcpStream { fn no_more(&mut self) { let _ = self.shutdown(std::net::Shutdown::Write); } }
+impl Wire for TcpStream { fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) } fn one_that_only_says(&self) -> io::Result<Box<dyn Says>> { Ok(Box::new(self.try_clone()?)) } }
+impl Says for std::os::unix::net::UnixStream { fn no_more(&mut self) { let _ = self.shutdown(std::net::Shutdown::Write); } }
+impl Wire for std::os::unix::net::UnixStream { fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) } fn one_that_only_says(&self) -> io::Result<Box<dyn Says>> { Ok(Box::new(self.try_clone()?)) } }
 
+// WHY: what was sent right after the head has been read with it, and whoever takes the wire has to find it there.
+struct WithTheRest<'a> { wire: &'a mut dyn Wire, rest: &'a [u8] }
+impl Read for WithTheRest<'_> { fn read(&mut self, to: &mut [u8]) -> io::Result<usize> { if self.rest.is_empty() { self.wire.read(to) } else { self.rest.read(to) } } }
+impl Write for WithTheRest<'_> { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.wire.write(b) } fn flush(&mut self) -> io::Result<()> { self.wire.flush() } }
+impl Says for WithTheRest<'_> { fn no_more(&mut self) { self.wire.no_more() } }
+impl Wire for WithTheRest<'_> {
+    fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.wire.wait_at_most(d) }
+    fn one_that_only_says(&self) -> io::Result<Box<dyn Says>> { self.wire.one_that_only_says() }
+}
 type TakesTheWire = Box<dyn FnOnce(&mut dyn Wire) + Send>;
 enum Body { Bytes(Vec<u8>), Fixed(&'static [u8]), TakesTheWire(TakesTheWire) }
 pub struct Answer { status: u16, headers: Vec<(&'static str, String)>, body: Body }
@@ -343,7 +355,7 @@ impl Answer {
 
 type LooksAtTheHead = Box<dyn Fn(&mut Request) -> Option<Answer> + Send + Sync>;
 type Answers = Box<dyn Fn(&Request) -> Option<Answer> + Send + Sync>;
-pub struct Server { names: Vec<String>, first: LooksAtTheHead, also: Answers, largest_body: usize, busy: AtomicUsize }
+pub struct Server { names: Vec<String>, first: LooksAtTheHead, also: Answers, page: Vec<u8>, in_whose_frames: &'static str, largest_body: usize, busy: AtomicUsize }
 const LARGEST_HEAD: usize = 16 << 10;
 const MOST_AT_ONCE: usize = 512;
 const TO_ASK_AGAIN: Duration = Duration::from_secs(60);
@@ -353,11 +365,14 @@ const SLOWEST_IN_A_SECOND: u64 = 16 << 10;
 impl Server {
     // WHY: any site can give its own name this address, and then a browser takes both for the same site. So it only answers to names that it knows, each with its port, as a browser writes it.
     pub fn new(names: impl IntoIterator<Item = impl Into<String>>) -> Server {
-        Server { names: names.into_iter().map(|n| n.into()).collect(), first: Box::new(|_| None), also: Box::new(|_| None), largest_body: 1 << 20, busy: AtomicUsize::new(0) }
+        Server { names: names.into_iter().map(|n| n.into()).collect(), first: Box::new(|_| None), also: Box::new(|_| None), page: PAGE.as_bytes().to_vec(), in_whose_frames: "'none'", largest_body: 1 << 20, busy: AtomicUsize::new(0) }
     }
     // WHY: it runs before anything of the body is read, so that nobody has to read much for someone who may not be here.
     pub fn first(self, f: impl Fn(&mut Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { first: Box::new(f), ..self } }
     pub fn also(self, f: impl Fn(&Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { also: Box::new(f), ..self } }
+    pub fn head(self, tags: &str) -> Server { assert!(PAGE.contains(TITLE), "the page has no title that this could take the place of"); Server { page: PAGE.replacen(TITLE, tags, 1).into_bytes(), ..self } }
+    // WHY: whoever can put a page into a frame can lay something else over it, and so have someone press what they don't see.
+    pub fn in_frames_of_its_own_site(self) -> Server { Server { in_whose_frames: "'self'", ..self } }
     pub fn largest_body(self, n: usize) -> Server { Server { largest_body: n, ..self } }
     pub fn run(me: &Arc<Server>, at: TcpListener) -> ! {
         loop {
@@ -412,7 +427,7 @@ impl Server {
         q.body = std::mem::replace(have, rest);
         let q = Arc::new(q);
         match caught(|| self.answer(q)) {
-            Some(Answer { body: Body::TakesTheWire(f), .. }) => { caught(move || f(wire)); None }
+            Some(Answer { body: Body::TakesTheWire(f), .. }) => { let rest = std::mem::take(have); caught(move || f(&mut WithTheRest { wire, rest: &rest })); None }
             Some(a) => if send(wire, a, stays, is_head) { Some(stays) } else { None },
             None => no!(500),
         }
@@ -421,17 +436,20 @@ impl Server {
         ASKED.set(Some(q.clone()));
         if let Some(name) = q.path.strip_prefix("/_call/") { return answer_call(&q, name) }
         if let Some(a) = (self.also)(&q) { return a }
-        let Some((_, kind, bytes)) = FILES.iter().find(|f| f.0 == q.path) else { return Answer::status(404) };
+        let is_page = q.path == "/";
+        let file = FILES.iter().find(|f| f.0 == q.path);
+        if !is_page && file.is_none() { return Answer::status(404) }
         if q.method != "GET" && q.method != "HEAD" { return Answer::status(405) }
-        Answer::file(kind, bytes).with("content-security-policy", ONLY_FROM_HERE)
+        file.map_or_else(|| Answer::new("text/html; charset=utf-8", self.page.clone()).with("cache-control", "no-cache"), |(_, kind, bytes)| Answer::file(kind, bytes)).with("content-security-policy", format!("{ONLY_FROM_HERE}; frame-ancestors {}", self.in_whose_frames))
     }
 }
-const FILES: [(&str, &str, &[u8]); 3] = [
-    ("/", "text/html; charset=utf-8", include_bytes!(concat!(env!("FRDE_PAGE"), ".html"))),
+const PAGE: &str = include_str!(concat!(env!("FRDE_PAGE"), ".html"));
+const TITLE: &str = concat!("<title>", env!("FRDE_PAGE_NAME"), "</title>");
+const FILES: [(&str, &str, &[u8]); 2] = [
     (concat!("/", env!("FRDE_PAGE_NAME"), ".js"), "text/javascript", include_bytes!(concat!(env!("FRDE_PAGE"), ".js"))),
     (concat!("/", env!("FRDE_PAGE_NAME"), ".css"), "text/css", include_bytes!(concat!(env!("FRDE_PAGE"), ".css"))),
 ];
-const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'";
 
 fn answer_call(q: &Request, name: &str) -> Answer {
     let all = unsafe { *the_calls() };
@@ -450,7 +468,7 @@ fn read_more(wire: &mut dyn Wire, have: &mut Vec<u8>, until: Instant) -> io::Res
     if left == Duration::ZERO { return Err(io::Error::new(io::ErrorKind::TimedOut, "too slow")) }
     wire.wait_at_most(left)?;
     let mut b = [0; 16 << 10];
-    let n = wire.read(&mut b)?;
+    let n = match wire.read(&mut b) { Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()), r => r? };
     if n == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "gone")) }
     have.extend_from_slice(&b[..n]);
     Ok(())
@@ -505,7 +523,7 @@ fn write_all_in_time(wire: &mut dyn Wire, mut b: &[u8]) -> io::Result<()> {
         let left = until.duration_since(Instant::now());
         if left == Duration::ZERO { return Err(io::Error::new(io::ErrorKind::TimedOut, "too slow")) }
         wire.wait_at_most(left)?;
-        let n = wire.write(&b[..b.len().min(64 << 10)])?;
+        let n = match wire.write(&b[..b.len().min(64 << 10)]) { Err(e) if e.kind() == io::ErrorKind::Interrupted => continue, r => r? };
         if n == 0 { return Err(io::Error::new(io::ErrorKind::WriteZero, "gone")) }
         b = &b[n..];
     }

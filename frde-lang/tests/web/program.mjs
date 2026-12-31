@@ -1,5 +1,6 @@
 // Whether a program that serves a page holds against whoever is there: program.mjs <the program>
 import { spawn } from "node:child_process";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -8,7 +9,7 @@ import path from "node:path";
 // The second one can have so little memory that it can't answer all who come at once.
 const own = fs.mkdtempSync(path.join(os.tmpdir(), "frde-program-"));
 const [program, file, small_file] = [path.resolve(process.argv[2]), path.join(own, "a"), path.join(own, "b")];
-const server = spawn(program, [file], { stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn(program, [file, "framed"], { stdio: ["ignore", "pipe", "pipe"] });
 const small = spawn("sh", ["-c", 'ulimit -v 1000000; exec "$0" "$1"', program, small_file], { stdio: ["ignore", "pipe", "inherit"] });
 let complained = "";
 server.stderr.on("data", (b) => (complained += b));
@@ -66,6 +67,7 @@ const written_wrong = async () => {
   const junk = await Promise.all(Array.from({ length: 60 }, (_, i) => raw(Array.from({ length: 40 + i * 7 }, (_, k) => String.fromCharCode((i * 131 + k * k * 17 + k) % 256)).join("") + "\r\n\r\n", { ends: true })));
   is("junk", junk.every((a) => statuses(a).every((s) => s === 400)), true);
 };
+const frames = async (port) => (await raw(get("", "/").replace(here, `127.0.0.1:${port}`), { to: { port, host: "127.0.0.1" } })).match(/content-security-policy: .*frame-ancestors ([^;\r]*)/)?.[1];
 const several = async () => {
   const one = (n) => `POST /hello?${n} HTTP/1.1\r\nhost: ${here}\r\ncontent-length: 5\r\n\r\nhello`;
   const all = await raw(one(1) + one(2) + get("", "/hello?3"));
@@ -74,9 +76,11 @@ const several = async () => {
   is("an older one", (await raw(`GET /hello HTTP/1.0\r\nhost: ${here}\r\n\r\n`)).includes("connection: close"), true);
   is("one that waits before it sends", (await raw(`POST /hello HTTP/1.1\r\nhost: ${here}\r\nexpect: 100-continue\r\ncontent-length: 5\r\n\r\n`, { quiet: 300 })).startsWith("HTTP/1.1 100 Continue\r\n\r\n"), true);
   is("one who writes it by hand", (await raw(get("", "/wire"))).endsWith("by hand"), true);
+  is("one that is said and heard at once", await raw(get("", "/both") + "hello").then((a) => [a.slice(0, 3), a.slice(-5)]), ["012", "hello"]);
   const h = await raw(get("", "/header"));
   is("a header", h.includes("x-good: c"), true);
   is("one with a line in it", await raw(get("", "/bad")).then((a) => [statuses(a), a.includes("set-cookie")]), [[500], false]);
+  is("who may put it into a frame, if it says so", await frames(port), "'self'");
   is("much", (await raw(get("", "/much"))).length > 40 << 20, true);
 };
 const who = async () => {
@@ -150,6 +154,7 @@ const goes_on = async () => {
   is("what is left behind", left[0] <= 4 && left[1] <= 9 && left[2] <= 60 ? "little" : left, "little");
 };
 const with_little = async () => {
+  is("who may put it into a frame", await frames(small_port), "'none'");
   for (let i = 0; i < 3; i++) {
     const all = await come(400, small_port);
     await sleep(200);
@@ -162,8 +167,15 @@ const with_little = async () => {
 };
 const too_slow = async () => {
   const from = Date.now();
-  is("a head that never ends", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\n`), [408]);
-  is("and not much later", Date.now() - from < 13000, true);
+  const slow = only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\n`);
+  // Linux wakes whoever waits when the program goes on, and that isn't the end of the time.
+  await sleep(500);
+  server.kill("SIGSTOP");
+  await sleep(50);
+  server.kill("SIGCONT");
+  is("a head that never ends", await slow, [408]);
+  const took = Date.now() - from;
+  is("when its time is over", took > 9500 && took < 13000 ? "then" : took, "then");
 };
 const in_chrome = async () => {
   const chrome = spawn(process.env.CHROME ?? "google-chrome", ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `http://${here}/`], { stdio: "ignore" });
@@ -175,7 +187,18 @@ const in_chrome = async () => {
   for (let i = 0; i < 200 && !page; i++) { page = (await (await fetch(`http://127.0.0.1:${its_port}/json/list`)).json()).find((t) => t.type === "page" && t.url.includes(here)); await sleep(20); }
   const to = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((f) => (to.onopen = f));
+  let n = 0;
+  const waits = new Map();
+  to.onmessage = ({ data }) => { const m = JSON.parse(data); waits.get(m.id)?.(m.result ?? m); };
+  const send = (method, params = {}) => new Promise((f) => { waits.set(++n, f); to.send(JSON.stringify({ id: n, method, params })); });
+  // What is asked while the page comes is asked of the one before it, and goes with that.
+  const asks = async (expression) => {
+    let r;
+    for (let i = 0; i < 20 && (!r?.result?.value || r.exceptionDetails); i++) r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    return r.exceptionDetails ?? r.result?.value ?? r;
+  };
   const looks = `(async () => {
+    if (location.hostname === "localhost") return null;
     const all = () => ["#same", "#who", "button", "#count"].map((s) => document.querySelector("body > main " + s)?.textContent);
     const until = async (words) => { for (let i = 0; i < 400 && all()[2] !== words; i++) await new Promise((f) => setTimeout(f, 20)); return all(); };
     const before = await until("0 came");
@@ -184,19 +207,64 @@ const in_chrome = async () => {
     await fetch("/_call/program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
     for (let i = 0; i < 100 && all()[3] === before[3]; i++) await new Promise((f) => setTimeout(f, 20));
     const more = all()[3];
+    // Nobody looks at it, so what comes after the answer that it waits for isn't asked for until someone does.
+    const look = (is) => { Object.defineProperty(document, "hidden", { value: is, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); };
+    const count = () => fetch("/_call/program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
+    look(true);
+    await count(); await new Promise((f) => setTimeout(f, 200));
+    const hidden = all()[3];
+    await count(); await new Promise((f) => setTimeout(f, 600));
+    const still = all()[3] === hidden;
+    look(false);
+    for (let i = 0; i < 200 && all()[3] === hidden; i++) await new Promise((f) => setTimeout(f, 20));
+    const caught_up = [hidden, still, all()[3]].join();
     // Whoever has a lock and panics leaves half of something behind, so then all of it ends, and the page says so.
     fetch("/_call/program.locked", { method: "POST", headers: { "content-type": "application/json" }, body: "[9]" }).catch(() => {});
-    for (let i = 0; i < 200 && all()[3] === more; i++) await new Promise((f) => setTimeout(f, 20));
-    return [before, after, more, all()[3]];
+    for (let i = 0; i < 200 && all()[3] === '9'; i++) await new Promise((f) => setTimeout(f, 20));
+    return [before, after, more, caught_up, all()[3], document.title];
   })()`;
-  // What is asked while the page comes is asked of the one before it, and goes with that.
-  let said;
-  for (let i = 0; i < 20 && !said?.result?.result?.value; i++) {
-    const told = new Promise((f) => (to.onmessage = (m) => f(JSON.parse(m.data))));
-    to.send(JSON.stringify({ id: i, method: "Runtime.evaluate", params: { expression: looks, awaitPromise: true, returnByValue: true } }));
-    said = await told;
-  }
-  is("the page", said.result?.result?.value ?? said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "7 but nobody is there"]);
+  const inside = `(async () => {
+    if (location.hostname !== "localhost") return null;
+    const f = document.body.appendChild(Object.assign(document.createElement("iframe"), { src: "/inside" }));
+    const q = (s) => f.contentDocument?.querySelector(s), until = async (g) => { for (let i = 0; i < 400 && !g(); i++) await new Promise((f) => setTimeout(f, 20)); return g(); };
+    const press = (s) => q(s).click(), said = () => q("#said").textContent;
+    await until(() => q("#where"));
+    press("#hide"); const hidden = f.style.display; press("#show"); const seen = f.style.display;
+    f.contentWindow.focus();
+    press("#make"); await until(() => said().startsWith("new")); const made = said().split(" ");
+    press("#sign"); await until(() => said().startsWith("signed")); const signed = said().split(" ");
+    press("#other"); const wrong = await until(() => q("#wrong").textContent);
+    f.remove();
+    return { hidden, seen, made, signed, wrong };
+  })()`;
+  await send("WebAuthn.enable");
+  await send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await send("Page.navigate", { url: `http://localhost:${port}/` });
+  const p = await asks(inside);
+  is("a page in a frame", [p.hidden, p.seen, p.wrong], ["none", "", "NotAllowedError"]);
+  const [, id, client, auth, key] = p.made ?? [], [, by, client2, auth2, signature] = p.signed ?? [], of = (s) => Buffer.from(s ?? "", "base64url");
+  is("what a passkey signs", [client, client2].map((c) => { const { type, challenge, origin } = JSON.parse(of(c) + "" || "{}"); return [type, challenge, origin]; }), ["create", "get"].map((t) => [`webauthn.${t}`, "BwcH_-A", `http://localhost:${port}`]));
+  const site = createHash("sha256").update("localhost").digest("hex");
+  is("for which site, and that someone is there", [auth, auth2].map((a) => [of(a).subarray(0, 32).toString("hex"), of(a)[32] & 5]), [[site, 5], [site, 5]]);
+  is("the same one", by === id, true);
+  is("a signature that is right", key !== undefined && verify("sha256", Buffer.concat([of(auth2), createHash("sha256").update(of(client2)).digest()]), createPublicKey({ key: of(key), format: "der", type: "spki" }), of(signature)), true);
+  // Another site puts it into a frame. What says nothing of frames is there to see that this would show it.
+  await send("Page.navigate", { url: `http://${here}/header` });
+  await asks(`(async () => {
+    if (location.pathname !== "/header") return null;
+    await Promise.all(["hello", "inside"].map((at) => new Promise((f) => document.body.appendChild(Object.assign(document.createElement("iframe"), { src: "http://localhost:${port}/" + at, onload: f })))));
+    return true;
+  })()`);
+  const framed = (await (await fetch(`http://127.0.0.1:${its_port}/json/list`)).json()).filter((t) => t.type === "iframe");
+  const is_there = (t) => new Promise((f) => {
+    const to = new WebSocket(t.webSocketDebuggerUrl);
+    to.onopen = () => to.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "location.href" } }));
+    to.onmessage = ({ data }) => { to.close(); f(JSON.parse(data).result.result.value === t.url); };
+  });
+  is("what another site can frame", await Promise.all(["hello", "inside"].map((at) => framed.find((t) => t.url === `http://localhost:${port}/${at}`)).map((t) => t && is_there(t))), [true, false]);
+  await send("Page.navigate", { url: `http://${here}/` });
+  const said = await asks(looks);
+  is("the page", said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "8,true,9", "9 but nobody is there", "Someone's page"]);
   chrome.kill();
   await gone;
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });
