@@ -1,0 +1,21 @@
+//! What must not compile, each with a piece of what has to be said about it. `j.sh` tries them one by one.
+//# a write in a calculation: `Set<i32>` can change something
+fn main() { let (n, set_n) = signal(1); let m = memo(|| { set_n.set(2); n.get() }); }
+//# a write in what an effect reads: `Set<i32>` can change something
+fn main() { let (n, set_n) = signal(1); effect(|| { set_n.set(2); n.get() }, |_| ()); }
+//# a write in a tag: `Set<i32>` can change something
+fn main() { let (n, set_n) = signal(1); start(|| <p>{{ set_n.set(2); n.get() }}</p>); }
+//# a write inside of something else: `Set<i32>` can change something
+struct Two { a: Live<i32>, b: Set<i32> }
+fn main() { let (a, b) = signal(1); let two = Two { a, b }; let f = || two.b.set(1); let m = memo(|| { f(); 1 }); }
+//# an action in a calculation: `Action<i32>` can change something
+fn main() { let a = action(async |_, n: i32| ()); let m = memo(|| { a.run(1); 1 }); }
+//# what changes, given once: is given only once
+fn Shown(n: i32) -> Html { <b>{n}</b> }
+fn main() { let (n, _) = signal(1); start(|| <Shown n={n.get()} />); }
+//# waiting where nothing can wait: only something `async` can wait
+fn main() { after(5).await; }
+//# waiting in a calculation: only something `async` can wait
+fn main() { let m = memo(|| { after(5).await; 1 }); }
+//# a tag that ends as another one: ends here, and not
+fn main() { start(|| <p>"x"</b>); }

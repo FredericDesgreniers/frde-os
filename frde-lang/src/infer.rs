@@ -1023,9 +1023,24 @@ pub fn def_sig_as_written(f: u32, args: Tys) -> (Tys, Ty) {
     }
 }
 
+fn what_changes(t: u32, me: Ty, deep: u32) -> Option<Ty> {
+    if deep > DEEPEST {
+        return None;
+    }
+    let all = |l: Vec<Ty>| l.into_iter().find_map(|x| what_changes(t, x, deep + 1));
+    match *me {
+        Kind::Adt(..) if impls_for(t, head_of(me)).any(|i| impl_(i).ast.negative) => Some(me),
+        Kind::Adt(a, with) => all(field_types(a).iter().flatten().map(|f| f.subst(with)).collect()),
+        Kind::Closure(c, with) => all(closure(c).holds.get()?.iter().map(|h| h.subst(with)).collect()),
+        Kind::Ref(_, x) | Kind::Array(x, _) | Kind::Slice(x) => all(vec![x]),
+        Kind::Tuple(l) => all(l.to_vec()),
+        _ => None,
+    }
+}
 pub fn show_pred(p: &Pred) -> String {
     let with = |a: &[Ty]| if a.len() > 1 { format!("<{}>", a[1..].iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")) } else { String::new() };
     match p {
+        Pred::Trait(t, a) if trait_(*t).lang.is_some_and(|l| l.str() == "calculates") => format!("`{}` can change something, and here it can only be read", what_changes(*t, a[0], 0).unwrap_or(a[0])),
         Pred::Trait(t, a) => format!("`{}` is not `{}{}`", a[0], trait_(*t).name.sym, with(a)),
         Pred::Proj(t, n, a, ty) => format!("`<{} as {}{}>::{n}` is not `{ty}`", a[0], trait_(*t).name.sym, with(a)),
     }

@@ -15,10 +15,19 @@ one() {
 [ $# -gt 1 ] && set -- tests/run/decimal.rs $(echo "$@" | tr ' ' '\n' | grep -v /decimal.rs)
 bad=$(echo "$@" | xargs -n 1 -P 6 sh -c './j.sh --one $0 1>&2 || echo bad' | grep -c bad)
 good=$(($# - bad))
+# And what pages run on, against working everything out from scratch.
+node tests/web/live.mjs 3000 $$ > target/js/live.said || { head -20 target/js/live.said; bad=$((bad+1)); }
 # And pages made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n
   ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; return 1; }
 }
-for f in examples/web/card.frde tests/web/tags.frde; do page $f && good=$((good+1)) || bad=$((bad+1)); done
+for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde; do page $f && good=$((good+1)) || bad=$((bad+1)); done
+# And what must not compile.
+rm -f target/js/wrong-*
+awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
+for i in target/js/wrong-*.name; do
+  o=${i%.name}; what=$(cat $i)
+  if ${FRDE:-./target/frde} build --js $o.frde -o $o.js 2>&1 | grep -qF "${what#*: }"; then good=$((good+1)); else echo "$what: isn't said"; bad=$((bad+1)); fi
+done
 echo "$good right, $bad wrong"; [ $bad = 0 ]

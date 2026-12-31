@@ -1,0 +1,94 @@
+//! What waits, fails, guesses, or is somewhere else on the page. `waits.mjs` uses it.
+use std::cell::RefCell;
+use web::{action, after, ask, context, effect, hear, memo, on_gone, signal, start, Context, Elsewhere, Failed, Html, Live, Loading, Promise, Set, Together};
+
+#[derive(Clone, PartialEq)]
+struct Entry { #[key] id: u32, name: String }
+#[derive(Clone)]
+struct Tone(&'static str);
+
+async fn list_of(team: String) -> Result<Vec<Entry>, String> {
+    after(if team == "slow" { 60 } else { 20 }).await;
+    if team == "bad" { return Err("there is no such team".into()) }
+    Ok((1..=3).map(|id| Entry { id, name: format!("{team} {id}") }).collect())
+}
+fn Toned() -> Html { <i id="tone">{context::<Tone>().map_or("none", |t| t.0)}</i> }
+fn Slow(name: &'static str, ms: u32) -> Html {
+    let answer = ask(|| (), async |_| { after(ms).await; Ok::<_, String>(name) });
+    <b>{answer}</b>
+}
+fn Ticks() -> Html {
+    let n = hear(|| (), |_, tell| {
+        let go = async || for n in 1..=3 { after(5).await; tell.say(n) };
+        go();
+    });
+    <Loading instead={<p id="ticks">"no tick"</p>}><p id="ticks">{n}</p></Loading>
+}
+
+fn main() {
+    let (is_on, set_on) = signal(false);
+    start(|| <div><button id="start" on:click={|| set_on.set(true)}>"start"</button>{if is_on.get() { <App /> }}</div>);
+}
+fn App() -> Html {
+    let (team, set_team) = signal("a".to_string());
+    let (is_open, set_open) = signal(false);
+    let (other, set_other) = signal(0);
+    let (closed, set_closed) = signal(0);
+    let tries = RefCell::new(0);
+    let kept = RefCell::new(vec![Entry { id: 1, name: "x".into() }, Entry { id: 2, name: "y".into() }]);
+    let entries = ask(|| team.get(), list_of);
+    let own = ask(|| (), async |_| { after(5).await; Ok::<_, String>(kept.borrow().clone()) });
+    let drop_it = action(async |act, id: u32| {
+        act.guess(own, |all| all.retain(|e| e.id != id));
+        after(20).await;
+        if id == 2 { return Err("it stays".to_string()) }
+        kept.borrow_mut().retain(|e| e.id != id);
+        act.ask_again(own).await;
+        Ok(())
+    });
+    let twice = memo(|| entries.with(|e| e.len()) * 2);
+    <main>
+        <button id="b" on:click={|| set_team.set("b".into())}>"b"</button>
+        <button id="slow" on:click={|| set_team.set("slow".into())}>"slow"</button>
+        <button id="bad" on:click={|| set_team.set("bad".into())}>"bad"</button>
+        <button id="other" on:click={|| set_other.update(|n| *n += 1)}>"other"</button>
+        <button id="open" on:click={|| set_open.update(|o| *o = !*o)}>"open"</button>
+        <p id="team">{team}</p>
+        <p id="newest">{team.newest()}</p>
+        <p id="count">{other}</p>
+        <Failed instead={|why| <p id="wrong">{why.text.clone()} <button on:click={|| { set_team.set("a".into()); why.try_again() }}>"again"</button></p>}>
+            <Loading instead={<p id="loading">"loading"</p>}>
+                <ul id="list" class:old={entries.is_changing()}>{for e in entries { <li>{e.name}</li> }}</ul>
+                <p id="twice">{twice}</p>
+            </Loading>
+        </Failed>
+        <Loading instead="">
+            <ul id="own">{for e in own { <li>{e.name}<button on:click={|| drop_it.run(e.id.get())}>"x"</button></li> }}</ul>
+        </Loading>
+        <p id="action">{if drop_it.is_running.get() { "runs" } else { "still" }} {drop_it.wrong}</p>
+        <Failed instead={|why| <p id="flaky">{why.text.clone()}<button on:click={|| why.try_again()}>"again"</button></p>}>
+            <Loading instead=""><Flaky tries={&tries} /></Loading>
+        </Failed>
+        <div id="together"><Together in_order>
+            <Loading instead="1.."><Slow name="first" ms={50} /></Loading>
+            <Loading instead="2.."><Slow name="second" ms={10} /></Loading>
+        </Together></div>
+        <Context value={Tone("dark")}><Toned /></Context>
+        <Ticks />
+        {if is_open.get() { <Dialog set_closed={set_closed} /> }}
+        <p id="closed">{closed}</p>
+    </main>
+}
+fn Dialog(set_closed: Set<u32>) -> Html {
+    on_gone(|| set_closed.update(|n| *n += 1));
+    <Elsewhere><div id="dialog">"hello"</div></Elsewhere>
+}
+fn Flaky(tries: &RefCell<u32>) -> Html {
+    let answer = ask(|| (), async |_| {
+        *tries.borrow_mut() += 1;
+        let n = *tries.borrow();
+        after(5).await;
+        if n < 3 { Err(format!("failed {n}")) } else { Ok(n) }
+    });
+    <p id="flaky">"worked at " {answer}</p>
+}

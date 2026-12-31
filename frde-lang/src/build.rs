@@ -134,6 +134,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         }
     }
     for (p, at) in cx.settle() {
+        let p = match p { Pred::Trait(t, a) => Pred::Trait(t, cx.full_all(a)), p => p };
         error(at, crate::infer::show_pred(&p));
     }
     for p in std::mem::take(&mut cx.pending) {

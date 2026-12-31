@@ -36,6 +36,9 @@ struct Table {
 }
 #[derive(Default)]
 struct Program {
+    made_now: String,
+    waits: Vec<(String, Span)>,
+    can_wait: Set<String>,
     names: Map<Inst, String>,
     taken: Map<String, u32>,
     todo: Vec<(Inst, String)>,
@@ -938,12 +941,16 @@ impl Writer<'_> {
                     _ => vec![Ex::pointer(Ex::cell(x.clone()), plain("0"), None)],
                 };
                 let name = self.p.name(Inst::Closure(c, a));
+                if how != "function" {
+                    self.p.can_wait.insert(name.clone());
+                }
                 let v = self.var("f");
-                let given = sig_of(Inst::Closure(c, a)).0.iter().skip(1).filter(|t| !is_empty(**t)).count();
+                let given: String = std::iter::once('.').chain(sig_of(Inst::Closure(c, a)).0.iter().skip(1).map(|t| if is_empty(*t) { '-' } else { 'x' })).collect();
                 self.out.push(St::Call(Some(v), format!("{how} {given} {name}"), me));
                 return Ex::var(v);
             }
             if let (Some("await"), [(_, x)]) = (shared_instead(f), &args[..]) {
+                self.p.waits.push((self.p.made_now.clone(), self.at));
                 return self.result(Ex::of("await {}", PREFIX, vec![(x.clone(), PREFIX)]).does(Does::Changes), ret);
             }
             if let (Some("literal"), [(_, x)]) = (shared_instead(f), &args[..]) {
@@ -1814,6 +1821,7 @@ pub fn make(main: u32) -> Made {
     loop {
         while let Some((i, name)) = p.todo.pop() {
             crate::lower::NOW.set(Some(i));
+            p.made_now = name.clone();
             if let Some(f) = p.make(i) {
                 p.functions.push((name, f));
             }
@@ -1825,6 +1833,7 @@ pub fn make(main: u32) -> Made {
         }
     }
     p.write_tables();
+    p.waits.iter().filter(|w| !p.can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
     stop_if_failed();
     let mut waiting: Map<String, Function> = Map::default();
     let mut order = vec![];

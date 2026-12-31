@@ -305,7 +305,12 @@ impl Parser<'_> {
                 continue;
             }
             let takes_the_event = matches!(self.rest(), [_, a, b, ..] if a.t == T::P(P::Or) || a.sym == kw::move_ && b.t == T::P(P::Or));
-            let (value, is_live) = if let T::Str = self.tok().t { (self.expr()?, false) } else { self.value_in_braces()? };
+            let (value, is_live) = if let T::Str = self.tok().t {
+                let t = self.bump();
+                (Expr { kind: ExprKind::Lit(Lit::Str(t.sym)), span: t.span }, false)
+            } else {
+                self.value_in_braces()?
+            };
             let value = keep(value);
             if is_component { fields.push((field, value)) } else {
                 if name.split_once(':').is_some_and(|(w, _)| !["on", "class", "style"].contains(&w)) {

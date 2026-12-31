@@ -1363,7 +1363,8 @@ impl Function {
     fn is_small(&self) -> bool {
         const MOST: usize = 5;
         const MOST_OF_WHAT_IS_USED_ONCE: usize = 150;
-        self.steps.iter().map(size).sum::<usize>() <= if self.is_used_once { MOST_OF_WHAT_IS_USED_ONCE } else { MOST } && !matches!(self.steps.last(), Some(St::Never))
+        let is_short = if self.is_used_once { self.steps.iter().map(size_without_functions).sum::<usize>() <= MOST_OF_WHAT_IS_USED_ONCE } else { self.steps.iter().map(size).sum::<usize>() <= MOST };
+        is_short && !matches!(self.steps.last(), Some(St::Never))
     }
     pub fn settle(&mut self, others: &Map<String, Function>) {
         let l = std::mem::take(&mut self.steps);
@@ -1460,13 +1461,22 @@ impl Function {
                     let is_async = n.starts_with(ASYNC_FUNCTION);
                     let name = n.rsplit(' ').next().unwrap();
                     let own = args.len();
-                    let written_here = others.get(name).filter(|f| is_async || f.is_used_once || f.is_small());
+                    // WHY: who calls it gives everything its place, also what is empty.
+                    let places = n.split(' ').rev().nth(1).unwrap()[1..].trim_end_matches('-').to_string();
                     let first = self.vars.len() as Var;
+                    let own_places = |vars: &mut Vec<Called>, mut given: std::ops::Range<Var>| -> Vec<Var> {
+                        places.chars().map(|c| if c == 'x' { given.next().unwrap() } else {
+                            vars.push(Called { is_param: true, owner: first, ..Called::new("_") });
+                            vars.len() as Var - 1
+                        }).collect()
+                    };
+                    let written_here = others.get(name).filter(|f| is_async || f.is_used_once || f.is_small());
                     let owner = first;
                     let Some(f) = written_here else {
-                        let params: Vec<Var> = (first..first + n.split(' ').rev().nth(1).unwrap().parse::<Var>().unwrap()).collect();
-                        self.vars.extend(params.iter().map(|_| Called { is_param: true, owner, ..Called::new("a") }));
-                        args.extend(params.iter().map(|v| Ex::var(*v)));
+                        let given = first..first + places.matches('x').count() as Var;
+                        self.vars.extend(given.clone().map(|_| Called { is_param: true, owner, ..Called::new("a") }));
+                        args.extend(given.clone().map(Ex::var));
+                        let params = own_places(&mut self.vars, given);
                         let steps = vec![St::Return(Some(Ex::call(name, args, Does::Changes)))];
                         out.push(St::Set(v.unwrap(), Ex::bit(Bit::Function(Box::new(Inner { owner, params, steps, is_async })), Does::Nothing).mine()));
                         continue;
@@ -1475,7 +1485,7 @@ impl Function {
                     self.vars.extend(f.vars.iter().enumerate().map(|(i, v)| if i < own { Called::new(v.name.clone()) } else { Called { owner: itself(v.owner), is_param: v.is_param, name: v.name.clone() } }));
                     out.extend(args.into_iter().enumerate().map(|(i, a)| St::Set(first + i as Var, a)));
                     let to: Vec<Var> = (0..f.vars.len() as Var).map(|v| v + first).collect();
-                    let params = (own..f.params).map(|i| i as Var + first).collect();
+                    let params = own_places(&mut self.vars, own as Var + first..f.params as Var + first);
                     let inner = Inner { owner, params, steps: renumbered(f.steps.clone(), &to), is_async };
                     out.push(St::Set(v.unwrap(), Ex::bit(Bit::Function(Box::new(inner)), Does::Nothing).mine()));
                 }
@@ -1629,12 +1639,15 @@ fn does(l: &[St]) -> Does {
     most
 }
 fn size(s: &St) -> usize {
-    let mut inside = 0;
-    each_ex_of(s, &mut |x| x.functions().for_each(|i| inside += i.steps.iter().map(size).sum::<usize>()));
-    1 + inside + match s {
-        St::If(_, a, b) => a.iter().chain(b).map(size).sum::<usize>(),
-        St::Loop(_, l) | St::Block(_, l) => l.iter().map(size).sum(),
-        St::Choose(_, _, l, d) => l.iter().flat_map(|x| &x.1).chain(d).map(size).sum(),
+    let mut n = 0;
+    see_each_ex(std::slice::from_ref(s), &mut |x| x.functions().for_each(|i| n += i.steps.iter().map(size).sum::<usize>()));
+    n + size_without_functions(s)
+}
+fn size_without_functions(s: &St) -> usize {
+    1 + match s {
+        St::If(_, a, b) => a.iter().chain(b).map(size_without_functions).sum::<usize>(),
+        St::Loop(_, l) | St::Block(_, l) => l.iter().map(size_without_functions).sum(),
+        St::Choose(_, _, l, d) => l.iter().flat_map(|x| &x.1).chain(d).map(size_without_functions).sum(),
         _ => 0,
     }
 }

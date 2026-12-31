@@ -246,7 +246,8 @@ impl<'a> Look<'a> {
     }
     pub fn impossible(&mut self, why: String) {
         let at = self.at;
-        if !self.rules.impossible.iter().any(|n| n.0 == at) {
+        // WHY: a type that wasn't right was said already.
+        if !failed() && !self.rules.impossible.iter().any(|n| n.0 == at) {
             self.rules.impossible.push((at, why));
         }
     }

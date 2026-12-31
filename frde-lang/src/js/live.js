@@ -349,6 +349,7 @@ function newest_of(n) {
   return in_world(n, newest_world(n)) ?? n;
 }
 function give(n, v) {
+  if (running) throw new Failure("A calculation can only read, and this one tried to change something");
   n = n.written_ ?? n;
   put_in_world(n, v, collect(n));
 }
@@ -513,6 +514,9 @@ function ask(question, answer, same_question, same) {
   in_a_change(() => run(n, n));
   return n;
 }
+function hear(question, begin, same_question, same) {
+  return ask(question, (q, tell) => void begin(q, tell), same_question, same);
+}
 function stop_flight(f) {
   f.nth_++;
   if (f.own_) all_gone(f.own_);
@@ -551,7 +555,7 @@ function failure_of(e, n) {
   return e instanceof Failure ? new Failure(e.why_, n) : new Failure(e, n);
 }
 function ask_again(n) {
-  const f = newest_of(n).flight_;
+  const f = !n.is_gone_ && newest_of(n).flight_;
   return f ? take_off(n, f) : Promise.resolve();
 }
 
@@ -695,7 +699,7 @@ function one_of(at, which, make) {
 function loading(instead, make) {
   const t = owner?.around_.together_;
   const first = new_nothing();
-  let now = first, content;
+  let now = first, content, is_gone = false;
   const l = {
     waits_: new Set(),
     is_shown_: false,
@@ -707,15 +711,15 @@ function loading(instead, make) {
       l.is_shown_ ||= is_ready;
       now = replace(now, is_ready ? content : instead);
     },
-    look_: () => (t ? t.look_() : l.show_(l.is_ready_())),
+    look_: () => is_gone || (t ? t.look_() : l.show_(l.is_ready_())),
   };
-  if (t) {
-    t.all_.add(l);
-    on_gone(() => {
-      t.all_.delete(l);
-      t.look_();
-    });
-  }
+  t?.all_.add(l);
+  on_gone(() => {
+    is_gone = true;
+    if (!t) return;
+    t.all_.delete(l);
+    t.look_();
+  });
   in_a_change(() => {
     world.boundaries_.add(l);
     content = shown(make, { loading_: l, together_: null });
@@ -734,19 +738,21 @@ function together(in_order, make) {
 }
 function with_failures(instead, make) {
   const why = signal(null);
+  const outer = owner?.around_.failed_;
   const f = {
-    outer_: owner?.around_.failed_,
     fails_(x, c) {
       if ((in_world(why, c) ?? why).v === null) put_in_world(why, x, c);
-      else if (f.outer_) f.outer_.fails_(x, c);
-      else c.after_.push(() => say_failure(x));
     },
   };
   const try_again = (x) => {
     if (x.asked_) ask_again(x.asked_);
     give(why, null);
   };
-  return shown((x) => (x === null ? make() : instead(x, () => try_again(x))), { failed_: f }, null, () => see(why));
+  return shown((x) => {
+    // WHY: what is shown instead can fail too, and that is for the next one around.
+    owner.around_ = { ...owner.around_, failed_: x === null ? f : outer };
+    return x === null ? make() : instead(x, () => try_again(x));
+  }, { failed_: f }, null, () => see(why));
 }
 function around(key, v, make) {
   return shown(make, { has_: { key_: key, v: v, next_: owner?.around_.has_ } });

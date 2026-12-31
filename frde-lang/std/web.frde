@@ -70,6 +70,7 @@ mod js {
         "effect" effect [] (read: Js, act: Js, kind: u32) -> ();
         "field" field [] (n: Js, name: Js, part: Js, same: Js) -> Js;
         "ask" ask [] (question: Js, answer: Js, same_question: Js, same: Js) -> Js;
+        "hear" hear [] (question: Js, begin: Js, same_question: Js, same: Js) -> Js;
         "around" around [T] (key: u64, v: T, make: Js) -> Node;
         "from_around" from_around [T] (key: u64) -> *const T;
         "call" call [T] (f: Js) -> T;
@@ -152,7 +153,7 @@ pub fn ask<Q: Clone + PartialEq, T: PartialEq, E: ToString>(question: impl FnMut
 pub struct Tell<T>(Js, PhantomData<T>);
 impl<T> Tell<T> { pub fn say(self, v: T) { js::call_with(self.0, v) } }
 pub fn hear<Q: Clone + PartialEq, T: PartialEq>(question: impl FnMut() -> Q + Calculates, begin: impl Fn(Q, Tell<T>)) -> Live<T> {
-    live(js::ask(js_fn(question), js_fn(|q: Q, tell: Js| begin(q.clone(), Tell(tell, PhantomData))), same::<Q>(), same::<T>()))
+    live(js::hear(js_fn(question), js_fn(|q: Q, tell: Js| begin(q.clone(), Tell(tell, PhantomData))), same::<Q>(), same::<T>()))
 }
 
 pub trait Outcome { fn wrong(self) -> Option<String>; }
@@ -167,14 +168,12 @@ impl Act {
     pub fn ask_again<T>(self, of: Live<T>) -> Promise<()> { Promise(unsafe { ask_again(of.0) }, PhantomData) }
     pub fn until(self, f: impl FnMut() -> bool) -> Promise<()> { Promise(unsafe { until(js_fn(f)) }, PhantomData) }
 }
-pub struct Action<X>(Js, Live<u32>, Live<Option<String>>, PhantomData<X>);
+pub struct Action<X> { run: Js, pub is_running: Live<bool>, pub wrong: Live<Option<String>>, of: PhantomData<X> }
 impl<X> Clone for Action<X> { fn clone(&self) -> Self { *self } }
 impl<X> Copy for Action<X> {}
 impl<X> !Calculates for Action<X> {}
 impl<X> Action<X> {
-    pub fn run(self, x: X) { js::call_with(self.0, x) }
-    pub fn is_running(self) -> bool { self.1.get() > 0 }
-    pub fn wrong(self) -> Option<String> { self.2.get() }
+    pub fn run(self, x: X) { js::call_with(self.run, x) }
 }
 pub fn action<X, R: Outcome>(f: impl Fn(Act, X) -> Promise<R>) -> Action<X> {
     let (runs, set_runs) = signal(0);
@@ -190,7 +189,7 @@ pub fn action<X, R: Outcome>(f: impl Fn(Act, X) -> Promise<R>) -> Action<X> {
             if r.is_some() { set_wrong.set(r); }
         });
     };
-    Action(js_fn(run), runs, wrong, PhantomData)
+    Action { run: js_fn(run), is_running: live_from(|| runs.get() > 0), wrong, of: PhantomData }
 }
 
 pub trait Value {
@@ -354,7 +353,7 @@ impl<T> MaybeLive<T> for Live<T> { fn as_live(mut f: impl FnMut() -> Live<T> + C
 pub fn live_from<T, V: MaybeLive<T>>(f: impl FnMut() -> V + Calculates) -> Live<T> { V::as_live(f) }
 pub fn component(f: impl FnOnce() -> Html) -> Html { quietly(f) }
 
-pub fn Loading(instead: Html, children: Children) -> Html { Html(unsafe { loading(instead.0, children.0) }) }
+pub fn Loading(instead: impl Show, children: Children) -> Html { Html(unsafe { loading(instead.html().0, children.0) }) }
 pub fn Failed(instead: impl FnMut(Wrong) -> Html, children: Children) -> Html {
     let mut instead = instead;
     let show = |x: Js, again: Js| instead(Wrong { text: unsafe { why_it_failed(x) }.to_string(), again: Some(again) });
