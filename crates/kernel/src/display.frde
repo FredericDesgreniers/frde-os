@@ -8,7 +8,7 @@ use fos_ui::{Canvas, Rect};
 
 const POINTER: (i32, i32) = (11, 17);
 const MOST_TEXTS_THAT_FIT_ON_A_SCREEN: usize = 32;
-const OUTLINE_IN_GREY_WHICH_IS_THE_SAME_IN_ANY_ORDER_OF_COLOURS: u32 = 0x101010;
+const OUTLINE_THE_SAME_IN_ANY_ORDER_OF_COLOURS: u32 = 0x101010;
 const BODY_IN_GREY_TOO: u32 = 0xf8f8f8;
 
 type FourTimesSixteenBits = AtomicU64;
@@ -66,7 +66,7 @@ impl Display {
                 let edge = dx == 0 || dy == POINTER.1 - 1 || dx == dy * 2 / 3;
                 if x + dx < self.screen.width && y + dy < self.screen.height {
                     let to = (y + dy) as usize * self.screen.stride + (x + dx) as usize;
-                    let grey = if edge { OUTLINE_IN_GREY_WHICH_IS_THE_SAME_IN_ANY_ORDER_OF_COLOURS } else { BODY_IN_GREY_TOO };
+                    let grey = if edge { OUTLINE_THE_SAME_IN_ANY_ORDER_OF_COLOURS } else { BODY_IN_GREY_TOO };
                     // SAFETY: it's on the screen, as was just looked at.
                     unsafe { self.screen.base.add(to).write_volatile(grey) };
                 }

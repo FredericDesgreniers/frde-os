@@ -28,7 +28,7 @@ pub fn flags() -> u64 {
 pub unsafe fn allow_no_execute() {
     x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) | FEATURE_NO_EXECUTE)
 }
-pub unsafe fn let_programs_in_only_by_interrupts_and_guard_what_is_ours() {
+pub unsafe fn let_programs_in_only_by_interrupts() {
     x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) & !FEATURE_SHORT_WAY_IN);
     x86_wrmsr(SEGMENT_OF_THE_OTHER_SHORT_WAY_IN, 0);
     let mut cr4 = x86_read_cr4() & !(PROGRAMS_READ_COUNTERS | PROGRAMS_CHANGE_THEIR_SEGMENTS);
@@ -45,7 +45,7 @@ pub unsafe fn start_a_program_in_the_outer_ring(at: u64, stack: u64) -> ! {
 }
 // WHY: as a part of what calls it, nothing would keep the vector registers.
 #[inline(never)]
-pub unsafe fn go_on_there_until_someone_goes_on_here(where_this_stops: *mut u64, where_that_stopped: u64) {
+pub unsafe fn switch_stacks(where_this_stops: *mut u64, where_that_stopped: u64) {
     x86_switch(where_this_stops, where_that_stopped)
 }
 pub unsafe fn load(gdt: &Pointer, idt: &Pointer) {

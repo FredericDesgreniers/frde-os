@@ -61,7 +61,7 @@ async function programsThatNoCompilerWouldMakeStayInTheirSpace() {
   for (const [does, parts, why] of WRONG) {
     runs = program(parts);
     try {
-      space(runs, filesOfTheMachineWhileItWaitsForASpace, memory.inThePage).ask(what, 40);
+      space(runs, hostOfTheSpaces, memory.inThePage).ask(what, 40);
     } catch (e) {
       if (!why.test(String(e))) throw new Error(`a program ${does}, and was stopped because of something else: ${e}`);
       if (ask(2) !== -1 || spaces.has(2)) throw new Error(`a program ${does}, and is still there`);

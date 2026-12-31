@@ -50,9 +50,9 @@ const EXTENSIONS_OF_THE_EDITION: &[fos_harness::Extension] = include!(env!("FRDE
 const MEMORY_DISK: usize = 32 << 20;
 const PIXELS_FOR_A_STEP_OF_THE_WHEEL: i32 = 40;
 const BETWEEN_TWO_PICTURES_WHILE_SOMETHING_MOVES_MS: u64 = 16;
-const AN_APP_IN_THE_BACKGROUND_WORKS_BEFORE_ALL_OTHERS_ARE_NEXT_MS: u64 = 8;
+const BACKGROUND_WORK_AT_ONCE_MS: u64 = 8;
 const TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT: u32 = 3;
-const WRITES_THAT_SLOW_RESTARTS_DOWN_ENOUGH_TO_READ_WHY: u32 = 2_000_000;
+const WRITES_THAT_LEAVE_TIME_TO_READ_WHY: u32 = 2_000_000;
 const OUR_OWN_SCREEN: u64 = 0;
 const WITHOUT_A_POINTER_SO_FOR_THE_PAGE: (i32, i32) = (-1, -1);
 
@@ -78,7 +78,7 @@ fn panic(info: &PanicInfo) -> ! {
             None => log!("PANIC: {}", info.message()),
         }
         log!("restarting");
-        for _ in 0..WRITES_THAT_SLOW_RESTARTS_DOWN_ENOUGH_TO_READ_WHY {
+        for _ in 0..WRITES_THAT_LEAVE_TIME_TO_READ_WHY {
             // SAFETY: nothing listens there.
             unsafe { cpu::outb(cpu::PORT_THAT_ONLY_TAKES_TIME, 0) };
         }
@@ -173,8 +173,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         let now = clock();
 
         while let Some(i) = input.next() {
-            let the_shell_finds_out_what_it_changes_without_the_whole_page = matches!(i, Input::Move { with_the_button_down: false, .. } | Input::StepsOfTheWheelDownwards(_));
-            dirty |= !the_shell_finds_out_what_it_changes_without_the_whole_page;
+            let the_shell_finds_out_what_it_changes = matches!(i, Input::Move { with_the_button_down: false, .. } | Input::StepsOfTheWheelDownwards(_));
+            dirty |= !the_shell_finds_out_what_it_changes;
             let intent = match i {
                 Input::Key(k) => shell.key(k, rt.state()),
                 Input::Move { dx, dy, with_the_button_down } => {
@@ -306,7 +306,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         }
         rooms.leave_the_system_its_part();
         if rt.an_app_works_on_something_long() {
-            rooms.go_on_in_the_background_until_about(cpu::ms_since_the_start() + AN_APP_IN_THE_BACKGROUND_WORKS_BEFORE_ALL_OTHERS_ARE_NEXT_MS);
+            rooms.go_on_in_the_background_until_about(cpu::ms_since_the_start() + BACKGROUND_WORK_AT_ONCE_MS);
         } else if !more_may_come_at_once {
             cpu::sleep_until_the_next_interrupt();
         }

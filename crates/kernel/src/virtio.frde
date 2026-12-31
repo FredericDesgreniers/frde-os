@@ -136,7 +136,7 @@ impl Device {
     unsafe fn status(&self, v: u8) {
         set(self.common + 20, v)
     }
-    pub fn begin_as_all_queues_are_set_up(&self) {
+    pub fn begin_with_these_queues(&self) {
         // SAFETY: the queues are ours, and stay.
         unsafe { self.status(15) }
     }

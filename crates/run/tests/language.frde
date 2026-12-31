@@ -434,7 +434,7 @@ fn built_ins_are_paid_for_long_texts_also_if_they_do_not_look_at_them() {
 
 #[test]
 fn nothing_runs_away() {
-    all_that_is_built_in_with_the_worst_values_in_every_place();
+    all_that_is_built_in_with_the_worst_values();
     long_code_is_paid_for();
     large_apps_are_paid_for();
     let on_a_stack_smaller_than_the_kernels = || {
@@ -575,7 +575,7 @@ fn nothing_runs_away() {
     std::thread::Builder::new().stack_size(2 << 20).spawn(on_a_stack_smaller_than_the_kernels).unwrap().join().unwrap();
 }
 
-fn all_that_is_built_in_with_the_worst_values_in_every_place() {
+fn all_that_is_built_in_with_the_worst_values() {
     let small_objects_that_take_far_more_room_as_json = "(() => { let o = {a: 0}; for (let i = 0; i < 30; i++) o = {a: o}; return Array(24).fill(Array(1000).fill(o)) })()";
     let make = [
         "'x'.repeat(1000000)",
@@ -594,7 +594,7 @@ fn all_that_is_built_in_with_the_worst_values_in_every_place() {
         small_objects_that_take_far_more_room_as_json,
         "new Date(5)",
     ];
-    let itself_and_among_small_things_and_as_a_list_of_arguments = ["", "v", "'a', v", "...l", "50000, v, v"];
+    let alone_among_small_things_and_as_arguments = ["", "v", "'a', v", "...l", "50000, v, v"];
     let ops = [
         "v + v", "`${v}${v}`", "`${l}`", "v === v", "v < v", "v == l", "[...l, ...l]", "({...v})", "o[v] = 1", "delete o[v]",
         "delete v.zz", "v.zz", "v[v]", "v in o", "+v", "v * v", "v - v - v - v - v - v - v - v - v - v", "typeof v", "v.length", "({[v]: v})", "for (const x of v) break",
@@ -619,7 +619,7 @@ fn all_that_is_built_in_with_the_worst_values_in_every_place() {
                 "object" => &["v.", "({a: v})."],
                 _ => &["true."],
             };
-            on.iter().for_each(|on| itself_and_among_small_things_and_as_a_list_of_arguments.iter().for_each(|given| worst(&format!("{on}{name}({given})"))));
+            on.iter().for_each(|on| alone_among_small_things_and_as_arguments.iter().for_each(|given| worst(&format!("{on}{name}({given})"))));
         }
         ops.iter().for_each(|op| worst(op));
     };
@@ -672,8 +672,8 @@ fn only_so_much_comes_out() {
         });
         assert!(most < 100, "{most} MB: {list}");
     }
-    let buttons_with_a_look_for_each_of_their_words = |n: u32| format!("Array({n}).fill({{type: 'button', size: 9, bold: true, mono: true, strike: true, lines: 1, color: '{}', action: {{do: 'x'}}, children: Array(200).fill('a')}})", "c".repeat(40));
-    for button in ["{type: 'button', color: k, action: {do: 'x'}, children: Array(300).fill('a')}", "{type: 'text', size: [k], children: [{type: 'icon'}, Array(300).fill('a')]}", &buttons_with_a_look_for_each_of_their_words(200), &buttons_with_a_look_for_each_of_their_words(600)] {
+    let buttons_with_many_words = |n: u32| format!("Array({n}).fill({{type: 'button', size: 9, bold: true, mono: true, strike: true, lines: 1, color: '{}', action: {{do: 'x'}}, children: Array(200).fill('a')}})", "c".repeat(40));
+    for button in ["{type: 'button', color: k, action: {do: 'x'}, children: Array(300).fill('a')}", "{type: 'text', size: [k], children: [{type: 'icon'}, Array(300).fill('a')]}", &buttons_with_many_words(200), &buttons_with_many_words(600)] {
         let most = most_megabytes(|| {
             let code = format!("const k = 'x'.repeat(1000000); let on = 0; function key() {{ on = 1 }} function view() {{ return on ? {button} : ['x'] }}");
             let (mut app, _) = App::start(&code, &Value::Null, &Nothing).unwrap();

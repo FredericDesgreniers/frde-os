@@ -8,9 +8,9 @@ use std::collections::BTreeMap;
 
 const UNTIL_IT_ASKS_AGAIN_MS: u64 = 1000;
 const WITHOUT_AN_ANSWER_UNTIL_THE_PERSON_KNOWS_MS: u64 = 3000;
-const WITHOUT_ANY_PART_OF_A_WORD_UNTIL_THE_WAY_IS_DEAD_MS: u64 = 10_000;
+const SILENCE_UNTIL_THE_CONNECTION_IS_DEAD_MS: u64 = 10_000;
 // WHY: phones often end a connection while they sleep, and don't say so.
-const THE_SAME_FOR_WHO_JUST_CAME_BACK_MS: u64 = 2000;
+const SILENCE_AFTER_COMING_BACK_MS: u64 = 2000;
 const UNTIL_IT_MAY_BE_THE_COMPUTER_MS: u64 = 15_000;
 
 pub fn wanted(i: Intent) -> Wanted {
@@ -59,7 +59,7 @@ impl Follower {
         }
     }
 
-    fn lose_the_machine_and_ask_the_person_whether_it_did_the_last_things(&mut self) {
+    fn lose_the_machine_and_say_what_is_uncertain(&mut self) {
         (self.joined, self.asked_to_join_at, self.full) = (false, None, false);
         (self.checking_whether_the_way_still_works, self.without_a_word_on_this_connection_since) = (false, None);
         let lost: Vec<String> = std::mem::take(&mut self.not_confirmed_in_words).into_values().flatten().collect();
@@ -69,7 +69,7 @@ impl Follower {
         }
     }
 
-    fn find_out_after_sleep_or_offline_whether_the_machine_still_hears_us(&mut self) {
+    fn check_the_connection_after_sleep_or_offline(&mut self) {
         if self.machine_is_on_another_computer && self.asked_to_join_at.is_some() {
             self.checking_whether_the_way_still_works = true;
             self.start_all_waiting_again();
@@ -99,7 +99,7 @@ impl Follower {
 
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
-            Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things(),
+            Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose_the_machine_and_say_what_is_uncertain(),
             Note::Welcome { tab, screen, mut state, saying } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
                 state.bring_up_to_date_and_check();
                 state.spaces = self.spaces_that_only_show.clone();
@@ -149,9 +149,9 @@ impl Follower {
         if answered {
             self.start_all_waiting_again();
         } else {
-            let most = if self.checking_whether_the_way_still_works { THE_SAME_FOR_WHO_JUST_CAME_BACK_MS } else { WITHOUT_ANY_PART_OF_A_WORD_UNTIL_THE_WAY_IS_DEAD_MS };
+            let most = if self.checking_whether_the_way_still_works { SILENCE_AFTER_COMING_BACK_MS } else { SILENCE_UNTIL_THE_CONNECTION_IS_DEAD_MS };
             if self.machine_is_on_another_computer && up >= *self.without_a_word_on_this_connection_since.get_or_insert(up) + most {
-                self.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things();
+                self.lose_the_machine_and_say_what_is_uncertain();
                 step.reconnect = true;
             }
             let quiet = up - *self.without_a_word_since.get_or_insert(up);
@@ -174,7 +174,7 @@ impl Follower {
         if let Some(state) = &self.state {
             let status = Status { saying: self.saying.as_deref(), asks: self.surface.asks_for_google(state, connected) };
             step.parts_of_the_picture_that_changed = self.surface.draw(state, now, up, self.beat, status);
-            (step.texts_to_type_in, step.caret, step.ends) = (self.surface.take_texts_if_they_or_the_caret_or_the_ends_changed(), self.surface.caret, self.surface.ends);
+            (step.texts_to_type_in, step.caret, step.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
             (step.words, step.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
             step.maps = self.surface.take_maps_if_they_changed();
             step.theme = self.surface.take_theme_if_it_changed(state);
@@ -254,10 +254,10 @@ impl<D: BlockDevice> Tab<D> {
 
     pub fn take_what_started_from_the_disk_that_is_ours_now(&mut self, now: u64, mut m: Machine<D>) -> Result<(), Fatal> {
         let Role::Follower(f) = &mut self.role else { return Ok(()) };
-        f.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things();
+        f.lose_the_machine_and_say_what_is_uncertain();
         let clock_that_goes_on = self.up;
         (m.online, m.seen, m.fetches.now) = (self.online, self.seen, clock_that_goes_on);
-        m.go_on_as_the_screen_it_had_if_that_is_still_there(now, f.screen)?;
+        m.go_on_with_its_screen_if_it_is_there(now, f.screen)?;
         let mut with_what_was_half_typed = std::mem::replace(&mut f.surface, Surface::new(0, &State::default(), true));
         if f.state.is_some() {
             with_what_was_half_typed.go_on_with_a_screen_of_a_machine_that_may_be_another(m.screen);
@@ -308,14 +308,14 @@ impl<D: BlockDevice> Tab<D> {
         };
         let Some(event) = f.surface.unless_it_is_for_maps_and_pictures(event, body) else { return Ok(()) };
         if let (Event::Seen(true) | Event::Online(true), true) = (&event, self.seen) {
-            f.find_out_after_sleep_or_offline_whether_the_machine_still_hears_us();
+            f.check_the_connection_after_sleep_or_offline();
         }
         match event {
             Event::PartOfALongNoteCame => f.something_came_since_the_last_step = true,
             Event::Online(true) if f.checking_whether_the_way_still_works => self.out.push(Note::Seen { tab: self.name.clone(), seen: self.seen }),
-            Event::TheWayToTheOtherComputerIsNewOrBroke => f.lose_the_machine_and_ask_the_person_whether_it_did_the_last_things(),
+            Event::ConnectionIsNewOrBroke => f.lose_the_machine_and_say_what_is_uncertain(),
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
-            Event::NoteOfAnotherTabNextToThis => {
+            Event::NoteOfAnotherTab => {
                 f.something_came_since_the_last_step = true;
                 if let Ok(note) = fos_json::from_slice(body) {
                     f.hear(note, &self.name, &mut self.out);
@@ -323,7 +323,7 @@ impl<D: BlockDevice> Tab<D> {
             }
             Event::TriedToConnectGoogle(worked) => f.surface.tried_to_connect_google(worked && self.google_in_case_the_machine_comes_here.as_ref().is_some_and(|p| self.up < p.until)),
             event => {
-                let also_counts_before_the_first_state = matches!(event, Event::SizeOfThePageInItsUnits(..) | Event::PixelsToAUnit(_) | Event::WantsListsForItsGraphicsProcessorFromNowOn | Event::WantsLessMotion(_) | Event::PixelsThatAKeyboardCovers(_) | Event::CanConnectGoogle | Event::Locking(_));
+                let also_counts_before_the_first_state = matches!(event, Event::PageSize(..) | Event::PixelsToAUnit(_) | Event::DrawsByItself | Event::WantsLessMotion(_) | Event::PixelsThatAKeyboardCovers(_) | Event::CanConnectGoogle | Event::Locking(_));
                 if also_counts_before_the_first_state {
                     f.surface.input(event, &State::default());
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {

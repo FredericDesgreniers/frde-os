@@ -7,9 +7,9 @@ use core::{
 pub const PIECE: usize = 1 << 16;
 const POWERS_OF_TWO_FOR_SMALL_BLOCKS: usize = PIECE.trailing_zeros() as usize;
 
-struct UnusedPiecesWithThisAtTheirStart {
+struct UnusedPieces {
     len: usize,
-    next: *mut UnusedPiecesWithThisAtTheirStart,
+    next: *mut UnusedPieces,
 }
 
 struct PieceOfBlocks {
@@ -23,9 +23,9 @@ struct State {
     first: usize,
     table_before_the_pieces: *mut PieceOfBlocks,
     with_free_blocks: [*mut PieceOfBlocks; POWERS_OF_TWO_FOR_SMALL_BLOCKS],
-    spans_by_address_and_never_two_that_touch: *mut UnusedPiecesWithThisAtTheirStart,
+    spans_by_address_and_never_two_that_touch: *mut UnusedPieces,
     in_spans: usize,
-    near: *mut UnusedPiecesWithThisAtTheirStart,
+    near: *mut UnusedPieces,
 }
 
 // WHY: it needs no lock, because there is one core, and interrupt handlers never allocate.
@@ -45,7 +45,7 @@ impl Heap {
             let s = &mut *self.0.get();
             assert!(s.table_before_the_pieces.is_null(), "a heap has only one range");
             (s.first, s.table_before_the_pieces) = (from, table_before_the_pieces as *mut PieceOfBlocks);
-            s.give_back_and_join_with_what_it_touches(from as *mut u8, len);
+            s.give_back_and_join(from as *mut u8, len);
         }
     }
 
@@ -101,14 +101,14 @@ impl State {
     }
 
     unsafe fn take_from_the_first_with_room(&mut self, len: usize) -> *mut u8 {
-        let mut link: *mut *mut UnusedPiecesWithThisAtTheirStart = &mut self.spans_by_address_and_never_two_that_touch;
+        let mut link: *mut *mut UnusedPieces = &mut self.spans_by_address_and_never_two_that_touch;
         while !(*link).is_null() {
             let span = *link;
             let (has, next) = ((*span).len, (*span).next);
             if has >= len {
                 *link = if has == len { next } else {
-                    let rest = span.cast::<u8>().add(len).cast::<UnusedPiecesWithThisAtTheirStart>();
-                    rest.write(UnusedPiecesWithThisAtTheirStart { len: has - len, next });
+                    let rest = span.cast::<u8>().add(len).cast::<UnusedPieces>();
+                    rest.write(UnusedPieces { len: has - len, next });
                     rest
                 };
                 self.in_spans = self.in_spans.wrapping_sub(len);
@@ -121,25 +121,25 @@ impl State {
     }
 
     // WHY: lengths are added without a look whether that is too much, because all of it is memory that is there.
-    unsafe fn give_back_and_join_with_what_it_touches(&mut self, p: *mut u8, len: usize) {
+    unsafe fn give_back_and_join(&mut self, p: *mut u8, len: usize) {
         self.in_spans = self.in_spans.wrapping_add(len);
-        let span = p.cast::<UnusedPiecesWithThisAtTheirStart>();
-        let (mut before, mut next) = (ptr::null_mut::<UnusedPiecesWithThisAtTheirStart>(), self.spans_by_address_and_never_two_that_touch);
+        let span = p.cast::<UnusedPieces>();
+        let (mut before, mut next) = (ptr::null_mut::<UnusedPieces>(), self.spans_by_address_and_never_two_that_touch);
         if !self.near.is_null() && self.near < span {
             (before, next) = (self.near, (*self.near).next);
         }
         while !next.is_null() && next < span {
             (before, next) = (next, (*next).next);
         }
-        span.write(UnusedPiecesWithThisAtTheirStart { len, next });
+        span.write(UnusedPieces { len, next });
         if !next.is_null() && p.add(len) == next.cast() {
-            span.write(UnusedPiecesWithThisAtTheirStart { len: len.wrapping_add((*next).len), next: (*next).next });
+            span.write(UnusedPieces { len: len.wrapping_add((*next).len), next: (*next).next });
         }
         self.near = span;
         if before.is_null() {
             self.spans_by_address_and_never_two_that_touch = span;
         } else if before.cast::<u8>().add((*before).len) == p {
-            before.write(UnusedPiecesWithThisAtTheirStart { len: (*before).len.wrapping_add((*span).len), next: (*span).next });
+            before.write(UnusedPieces { len: (*before).len.wrapping_add((*span).len), next: (*span).next });
             self.near = before;
         } else {
             (*before).next = span;
@@ -172,7 +172,7 @@ unsafe impl GlobalAlloc for Heap {
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let s = &mut *self.0.get();
-        let Some(c) = power_of_two_unless_it_is_large(&l) else { return s.give_back_and_join_with_what_it_touches(p, l.size().next_multiple_of(PIECE).max(PIECE)) };
+        let Some(c) = power_of_two_unless_it_is_large(&l) else { return s.give_back_and_join(p, l.size().next_multiple_of(PIECE).max(PIECE)) };
         let cut = s.blocks_around(p);
         if (*cut).free.is_null() {
             s.list(c, cut);
@@ -184,7 +184,7 @@ unsafe impl GlobalAlloc for Heap {
         if (*cut).in_use == 0 && others_have_free_blocks {
             s.unlist(c, cut);
             let piece = s.first.wrapping_add(s.piece_of(p) * PIECE);
-            s.give_back_and_join_with_what_it_touches(piece as *mut u8, PIECE);
+            s.give_back_and_join(piece as *mut u8, PIECE);
         }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {

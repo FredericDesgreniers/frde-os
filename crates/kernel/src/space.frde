@@ -1,7 +1,7 @@
 #[cfg(feature = "registers")]
 pub mod hostile;
 use crate::{
-    asm::{go_on_there_until_someone_goes_on_here, start_a_program_in_the_outer_ring, write_cr3, wrmsr, SavedByTheProcessor},
+    asm::{switch_stacks, start_a_program_in_the_outer_ring, write_cr3, wrmsr, SavedByTheProcessor},
     heap::PIECE,
     HEAP,
     cpu::{self, ms_since_the_start, with_interrupts_off, Racy, NO_EXEC, PRESENT, PROGRAMS_REACH_IT_TOO, WRITE},
@@ -18,11 +18,11 @@ const FIRST_THAT_IS_NO_ADDRESS: u64 = 1 << 47;
 const STACK_THAT_ONLY_GETS_MEMORY_WHERE_IT_IS_USED: u64 = 8 << 20;
 const STACK_OF_THE_SYSTEM_WHILE_IT_STOPS: usize = 1 << 15;
 const PAGE: usize = 4096;
-const MORE_THAN_A_REGION_TAKES_WITHOUT_ITS_MEMORY: usize = 1024;
+const MOST_THAT_ITS_BOOKKEEPING_TAKES: usize = 1024;
 const ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN: usize = 32 << 20;
 const WORTH_WAITING_FOR: usize = 32 << 20;
 const MOST_REGIONS: usize = 1 << 16;
-const MS_AFTER_IT_WAS_TOLD_TO_STOP_UNTIL_IT_IS_ENDED: u64 = 5000;
+const MS_TO_STOP_BY_ITSELF: u64 = 5000;
 
 const SEGMENT_THAT_THREADS_FIND_THEIR_OWN_WITH: u32 = 0xc000_0100;
 const FIRST_FROM_A_DEVICE: u64 = 32;
@@ -81,7 +81,7 @@ pub fn stop_the_program_unless_it_may_go_on(vector: u64, error: u64, frame: *mut
             }
         }
         (*NOW.get()).stop = Stop { vector, error, address, frame };
-        go_on_there_until_someone_goes_on_here(&raw mut (*NOW.get()).where_the_program_goes_on, (*NOW.get()).where_the_system_goes_on);
+        switch_stacks(&raw mut (*NOW.get()).where_the_program_goes_on, (*NOW.get()).where_the_system_goes_on);
     }
 }
 extern "C" fn begin_the_program() -> ! {
@@ -104,7 +104,7 @@ impl Region {
         Region { len, how, size_of_a_block, blocks_once_they_were_used, starts_with }
     }
     fn most_that_the_system_needs_to_remember_it(&self) -> usize {
-        MORE_THAN_A_REGION_TAKES_WITHOUT_ITS_MEMORY + 2 * size_of::<*mut u8>() * self.blocks_once_they_were_used.len()
+        MOST_THAT_ITS_BOOKKEEPING_TAKES + 2 * size_of::<*mut u8>() * self.blocks_once_they_were_used.len()
     }
     fn has_memory_of_its_own(&self) -> bool {
         self.starts_with.is_empty() || self.how & WRITE != 0
@@ -188,7 +188,7 @@ impl Room {
             r.add(at, region)?;
         }
         r.add(WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0 - STACK_THAT_ONLY_GETS_MEMORY_WHERE_IT_IS_USED, Region::new(STACK_THAT_ONLY_GETS_MEMORY_WHERE_IT_IS_USED, WRITE | NO_EXEC, &[]))?;
-        // SAFETY: both are new and large enough. `go_on_there_until_someone_goes_on_here` finds there where to begin, and what that is expects to have been called.
+        // SAFETY: both are new and large enough. `switch_stacks` finds there where to begin, and what that is expects to have been called.
         unsafe {
             cpu::copy_our_tables_which_programs_cannot_use(r.root as *mut u64, ENTRY_WHERE_NO_MACHINE_HAS_MEMORY);
             r.where_it_goes_on = r.stack_while_it_stops as u64 + STACK_OF_THE_SYSTEM_WHILE_IT_STOPS as u64 - 16;
@@ -324,7 +324,7 @@ impl Room {
         Ok(all)
     }
 
-    fn first_gap_with_a_page_that_nobody_can_use_on_both_sides(&mut self, len: u64) -> Option<u64> {
+    fn first_gap_with_a_guard_page_on_both_sides(&mut self, len: u64) -> Option<u64> {
         let mut at = if len >= self.no_gap.for_as_much_as { self.no_gap.before } else { WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0 };
         for (start, r) in self.regions.range(at..) {
             if start - at >= len + PAGE as u64 {
@@ -357,7 +357,7 @@ impl Room {
         // SAFETY: the program can't reach them any more.
         blocks.into_iter().for_each(|(p, size)| unsafe { self.give(p, size) });
     }
-    fn memory_in_the_few_ways_that_the_library_asks_for_it(&mut self, what: u64, [at, len, a, b]: [u64; 4]) -> Result<i64, No> {
+    fn memory_as_the_library_asks_for_it(&mut self, what: u64, [at, len, a, b]: [u64; 4]) -> Result<i64, No> {
         const NOT_IN_THIS_WAY: i64 = -22;
         const NO_MEMORY: i64 = -12;
         let all_there_is = (HEAP.left() + held()) as u64;
@@ -366,7 +366,7 @@ impl Room {
         let is_a_whole_region_that_it_got = self.regions.get(&at).is_some_and(|r| r.len == len && at >= WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0);
         Ok(match what {
             MEMORY_FOR_ITSELF if a == READ_AND_WRITE => {
-                let Some(at) = self.first_gap_with_a_page_that_nobody_can_use_on_both_sides(len) else { return Ok(NO_MEMORY) };
+                let Some(at) = self.first_gap_with_a_guard_page_on_both_sides(len) else { return Ok(NO_MEMORY) };
                 self.add(at, Region::new(len, WRITE | NO_EXEC, &[]))?;
                 at as i64
             }
@@ -387,7 +387,7 @@ impl Room {
                 if self.regions[&at].size_of_a_block != PIECE || self.regions[&at].how & WRITE == 0 {
                     return Ok(NOT_IN_THIS_WAY);
                 }
-                let Some(to) = self.first_gap_with_a_page_that_nobody_can_use_on_both_sides(new) else { return Ok(NO_MEMORY) };
+                let Some(to) = self.first_gap_with_a_guard_page_on_both_sides(new) else { return Ok(NO_MEMORY) };
                 let mut longer = Region::new(new, WRITE | NO_EXEC, &[]);
                 self.count_all_that_is_kept_for_it(longer.most_that_the_system_needs_to_remember_it())?;
                 self.hide_until_it_is_used_again(at);
@@ -413,7 +413,7 @@ impl Room {
             cpu::use_this_stack_when_a_program_stops(self.stack_while_it_stops as u64 + STACK_OF_THE_SYSTEM_WHILE_IT_STOPS as u64);
             wrmsr(SEGMENT_THAT_THREADS_FIND_THEIR_OWN_WITH, self.where_its_thread_has_its_own);
             write_cr3(self.root);
-            go_on_there_until_someone_goes_on_here(&raw mut (*now).where_the_system_goes_on, self.where_it_goes_on);
+            switch_stacks(&raw mut (*now).where_the_system_goes_on, self.where_it_goes_on);
             cpu::go_back_to_our_tables();
             self.where_it_goes_on = (*now).where_the_program_goes_on;
             (*now).stop
@@ -563,8 +563,8 @@ impl Rooms {
                 log!("SPACE stopped: exception {}, error {:#x}, at {rip:#x}, address {:#x}, {} KiB", s.vector, s.error, s.address, r.held >> 10);
                 return Step::Over(no);
             }
-            let is_over_also_if_it_does_nothing_but_ask_so_that_no_clock_meets_it = ms_since_the_start() >= it_can_until;
-            if is_over_also_if_it_does_nothing_but_ask_so_that_no_clock_meets_it {
+            let is_over_even_if_it_only_asks = ms_since_the_start() >= it_can_until;
+            if is_over_even_if_it_only_asks {
                 return Step::Later;
             }
         }
@@ -584,7 +584,7 @@ impl Rooms {
         let [a, b, ..] = with;
         let mut found = None;
         let answer = match what {
-            MEMORY_FOR_ITSELF | TO_CHANGE_WHAT_IT_MAY_DO_WITH_IT | TO_GIVE_IT_BACK | TO_MAKE_IT_LONGER => self.while_others_make_way_if_there_is_no_memory(r.job, || r.memory_in_the_few_ways_that_the_library_asks_for_it(what, with))?,
+            MEMORY_FOR_ITSELF | TO_CHANGE_WHAT_IT_MAY_DO_WITH_IT | TO_GIVE_IT_BACK | TO_MAKE_IT_LONGER => self.while_others_make_way_if_there_is_no_memory(r.job, || r.memory_as_the_library_asks_for_it(what, with))?,
             TO_SET_SOMETHING_OF_THE_PROCESSOR if a == WHERE_ITS_ONLY_THREAD_HAS_ITS_OWN && b < FIRST_THAT_IS_NO_ADDRESS => {
                 r.where_its_thread_has_its_own = b;
                 0
@@ -642,7 +642,7 @@ impl Rooms {
     }
 
     pub fn go_on_in_the_background_until_about(&self, end: u64) {
-        let Some(mut job) = self.take_out_the_next_job_so_that_its_host_can_look_at_the_others() else { return };
+        let Some(mut job) = self.take_out_the_next_job_as_its_host_may_ask_others() else { return };
         match self.go_on_with(&mut job, end) {
             Went::Over(said) => self.done.borrow_mut().push((job.number, said)),
             Went::OnLater => self.jobs.borrow_mut().push_back(job),
@@ -655,7 +655,7 @@ impl Rooms {
     pub fn leave_the_system_its_part(&self) {
         while left_for(None) == 0 && (self.the_one_unused_for_longest_makes_way() || self.later_job_makes_way(Some(0))) {}
     }
-    fn take_out_the_next_job_so_that_its_host_can_look_at_the_others(&self) -> Option<Job> {
+    fn take_out_the_next_job_as_its_host_may_ask_others(&self) -> Option<Job> {
         let many = self.jobs.borrow().len();
         for _ in 0..many {
             let job = self.jobs.borrow_mut().pop_front()?;
@@ -715,7 +715,7 @@ impl Space for Rooms {
                 }
                 told = true;
             }
-            match self.go_on_until_it_waits(&mut r, host, until, until + MS_AFTER_IT_WAS_TOLD_TO_STOP_UNTIL_IT_IS_ENDED) {
+            match self.go_on_until_it_waits(&mut r, host, until, until + MS_TO_STOP_BY_ITSELF) {
                 Step::Said(s) if told => break Ok(s),
                 Step::Said(_) => {}
                 Step::Over(no) => break Err(no.into()),

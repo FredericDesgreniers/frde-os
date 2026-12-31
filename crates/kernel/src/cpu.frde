@@ -42,7 +42,7 @@ pub fn sleep_until_the_next_interrupt() {
 pub const TICK_MS: u64 = 4;
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static LAST_ROUND: AtomicU64 = AtomicU64::new(0);
-const RESTARTS_AFTER_THIS_LONG_WITHOUT_A_ROUND_MS: u64 = 15_000;
+const STUCK_SO_IT_RESTARTS_AFTER_MS: u64 = 15_000;
 
 pub fn ms_since_the_start() -> u64 {
     TICKS.load(Relaxed) * TICK_MS
@@ -64,7 +64,7 @@ pub fn on_interrupt(vector: u64, error: u64, rip: u64, rsp: u64) {
     match vector {
         TIMER => {
             let t = TICKS.fetch_add(1, Relaxed) + 1;
-            if t * TICK_MS > LAST_ROUND.load(Relaxed) + RESTARTS_AFTER_THIS_LONG_WITHOUT_A_ROUND_MS {
+            if t * TICK_MS > LAST_ROUND.load(Relaxed) + STUCK_SO_IT_RESTARTS_AFTER_MS {
                 panic!("the main loop stopped responding (rip {rip:#x})");
             }
         }
@@ -128,12 +128,12 @@ unsafe fn load_tables() {
     load(&gdt, &idt);
 }
 
-const TO_VECTORS_FROM_32_AS_THE_PROCESSOR_USES_THOSE_BEFORE: [(u16, u8); 8] = [(0x20, 0x11), (0xa0, 0x11), (0x21, 32), (0xa1, 40), (0x21, 4), (0xa1, 2), (0x21, 1), (0xa1, 1)];
-const ALL_OFF_BUT_TIMER_KEYBOARD_THE_SECOND_CONTROLLER_AND_MOUSE: [(u16, u8); 2] = [(0x21, !0b0000_0111), (0xa1, !0b0001_0000)];
+const TO_VECTORS_AFTER_THOSE_OF_THE_PROCESSOR: [(u16, u8); 8] = [(0x20, 0x11), (0xa0, 0x11), (0x21, 32), (0xa1, 40), (0x21, 4), (0xa1, 2), (0x21, 1), (0xa1, 1)];
+const ONLY_TIMER_KEYBOARD_AND_MOUSE: [(u16, u8); 2] = [(0x21, !0b0000_0111), (0xa1, !0b0001_0000)];
 pub const PORT_THAT_ONLY_TAKES_TIME: u16 = 0x80;
 
 unsafe fn start_timer_and_interrupts_of_devices() {
-    for (port, v) in TO_VECTORS_FROM_32_AS_THE_PROCESSOR_USES_THOSE_BEFORE.into_iter().chain(ALL_OFF_BUT_TIMER_KEYBOARD_THE_SECOND_CONTROLLER_AND_MOUSE) {
+    for (port, v) in TO_VECTORS_AFTER_THOSE_OF_THE_PROCESSOR.into_iter().chain(ONLY_TIMER_KEYBOARD_AND_MOUSE) {
         outb(port, v);
         outb(PORT_THAT_ONLY_TAKES_TIME, 0);
     }
@@ -282,7 +282,7 @@ unsafe fn run_only_code_and_write_only_data(boot: &Boot, tables: u64, stack: u64
     }
 
     allow_no_execute();
-    let_programs_in_only_by_interrupts_and_guard_what_is_ours();
+    let_programs_in_only_by_interrupts();
     write_cr3(p.root);
     write_cr0(read_cr0() | WRITE_PROTECTION_IS_FOR_THE_SYSTEM_TOO);
 }
@@ -313,7 +313,7 @@ pub fn power(boot: Option<&Boot>, off: bool) -> ! {
         if let Some(b) = boot {
             let root = (*PAGING.get()).firmware_root;
             write_cr3(root);
-            crate::efi::restart_or_turn_off_as_only_the_firmware_knows_on_any_computer(b, off);
+            crate::efi::restart_or_turn_off_by_the_firmware(b, off);
         }
         for (port, v) in OLDER_WAYS_TO_RESTART_IF_THE_FIRMWARE_DID_NOT {
             outb(port, v);

@@ -19,8 +19,8 @@ const HAS_MAC: u64 = 1 << 5;
 const HAS_STATUS: u64 = 1 << 16;
 const BUFFERS: usize = 128;
 const BUFFER: usize = 2048;
-const HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE: usize = 12;
-const AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE: usize = BUFFERS;
+const UNUSED_HEADER: usize = 12;
+const AT_ONCE_SO_THAT_OTHERS_GET_TIME: usize = BUFFERS;
 
 struct Card {
     device: Device,
@@ -49,7 +49,7 @@ impl Card {
             free: (0..BUFFERS).collect(),
         };
         (0..BUFFERS).for_each(|i| c.offer(i));
-        c.device.begin_as_all_queues_are_set_up();
+        c.device.begin_with_these_queues();
         c.receive.ring();
         Some(c)
     }
@@ -70,23 +70,23 @@ impl Card {
         // SAFETY: it only gives numbers of buffers. This one is copied before the card may write to it again.
         let copy = unsafe { self.incoming_shared_with_the_device.add(i).read_volatile() };
         self.offer(i);
-        Some(copy[..len.min(BUFFER)].get(HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE..).unwrap_or_default().to_vec())
+        Some(copy[..len.min(BUFFER)].get(UNUSED_HEADER..).unwrap_or_default().to_vec())
     }
 
     fn send_or_lose_it_as_any_network_may(&mut self, frame: &[u8]) {
         while let Some((i, _)) = self.transmit.next_that_the_device_is_done_with() {
             self.free.push(i);
         }
-        if frame.len() > BUFFER - HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE {
+        if frame.len() > BUFFER - UNUSED_HEADER {
             return;
         }
         let Some(i) = self.free.pop() else { return };
         let mut buffer = [0; BUFFER];
-        buffer[HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE..][..frame.len()].copy_from_slice(frame);
+        buffer[UNUSED_HEADER..][..frame.len()].copy_from_slice(frame);
         let at = self.outgoing_shared_with_the_device.wrapping_add(i);
         // SAFETY: a free buffer is only ours.
         unsafe { at.write_volatile(buffer) };
-        self.transmit.describe(i, Desc { addr: at as u64, len: (HEADER_ONLY_FOR_FEATURES_THAT_WE_DO_NOT_USE + frame.len()) as u32, flags: 0, next: 0 });
+        self.transmit.describe(i, Desc { addr: at as u64, len: (UNUSED_HEADER + frame.len()) as u32, flags: 0, next: 0 });
         self.transmit.submit(i as u16);
         self.transmit.ring();
     }
@@ -129,7 +129,7 @@ impl Network {
     pub fn move_packets_both_ways(&mut self, now: u64, wall: u64) -> AnythingArrived {
         self.net.link(now, self.card.plugged());
         let mut arrived = false;
-        for _ in 0..AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE {
+        for _ in 0..AT_ONCE_SO_THAT_OTHERS_GET_TIME {
             let Some(frame) = self.card.next() else { break };
             self.net.receive(now, &frame);
             arrived = true;

@@ -56,7 +56,7 @@ impl Browser {
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut t = Tab::new(name.into(), screen, fos_sim::spaces());
         // Drawing isn't what this is about, and a small screen is quick.
-        t.event(NOW, Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
+        t.event(NOW, Event::PageSize(0, 0), b"").unwrap();
         if self.connects {
             t.event(NOW, Event::CanConnectGoogle, b"").unwrap();
         }
@@ -130,7 +130,7 @@ impl Browser {
     fn hear(&mut self, name: &str) {
         let now = NOW + self.up;
         while let Some(note) = self.tabs.get_mut(name).unwrap().1.pop_front() {
-            self.tabs.get_mut(name).unwrap().0.event(now, Event::NoteOfAnotherTabNextToThis, note.as_bytes()).unwrap();
+            self.tabs.get_mut(name).unwrap().0.event(now, Event::NoteOfAnotherTab, note.as_bytes()).unwrap();
             self.pass(name);
         }
     }
@@ -164,7 +164,7 @@ impl Browser {
             for (name, id, reply) in std::mem::take(&mut self.late) {
                 // What was asked by a tab that is gone is answered to nobody.
                 let Some((tab, _)) = self.tabs.get_mut(&name) else { continue };
-                tab.event(now, Event::AnswerWithItsBodyNextToThis { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+                tab.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
                 self.pass(&name);
             }
         }
@@ -186,7 +186,7 @@ impl Browser {
         }
     }
     fn keys(&mut self, name: &str, keys: &[&str]) {
-        keys.iter().for_each(|k| self.event(name, Event::KeyOrWhatToDoToTheText((*k).into())));
+        keys.iter().for_each(|k| self.event(name, Event::KeyOrEdit((*k).into())));
     }
     /// A note from no tab in particular, for one.
     fn slip(&mut self, name: &str, note: Note) {
@@ -221,8 +221,8 @@ impl Browser {
         if self.tabs[name].0.state_as_far_as_it_knows().is_some() && self.shown(name).is_some() {
             self.keys(name, &["BackTab", "Agent", "Agent"]);
         }
-        text.chars().for_each(|c| self.event(name, Event::KeyOrWhatToDoToTheText(c.into())));
-        self.event(name, Event::KeyOrWhatToDoToTheText("Enter".into()));
+        text.chars().for_each(|c| self.event(name, Event::KeyOrEdit(c.into())));
+        self.event(name, Event::KeyOrEdit("Enter".into()));
     }
     fn agree(&mut self) {
         // What was just said may still be on its way.
@@ -298,7 +298,7 @@ fn each_tab_has_its_own_screen() {
     b.run(20);
     assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Today")));
     // Leaving a page in one leaves the other alone.
-    b.event("b", Event::KeyOrWhatToDoToTheText("F2".into()));
+    b.event("b", Event::KeyOrEdit("F2".into()));
     b.run(5);
     assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Files")));
     b.agree();
@@ -310,7 +310,7 @@ fn an_app_works_in_a_tab_without_the_machine() {
     let mut b = two();
     b.ask("b", "make a game");
     b.run(20);
-    b.event("b", Event::KeyOrWhatToDoToTheText(" ".into()));
+    b.event("b", Event::KeyOrEdit(" ".into()));
     b.run(3);
     assert_eq!(b.state("a").files["presses"].content.len(), 1);
     b.agree();
@@ -341,17 +341,17 @@ fn closing_the_tab_with_the_machine_moves_it() {
     let mut b = two();
     b.ask("b", "make a game");
     b.run(20);
-    b.event("b", Event::KeyOrWhatToDoToTheText("Escape".into()));
+    b.event("b", Event::KeyOrEdit("Escape".into()));
     for c in "/write no".chars() {
-        b.event("b", Event::KeyOrWhatToDoToTheText(c.into()));
+        b.event("b", Event::KeyOrEdit(c.into()));
     }
     b.close("a");
     b.run(3);
     assert_eq!((b.host.as_deref(), b.shown("b")), (Some("b"), Some("Ring")));
     for c in "te x".chars() {
-        b.event("b", Event::KeyOrWhatToDoToTheText(c.into()));
+        b.event("b", Event::KeyOrEdit(c.into()));
     }
-    b.event("b", Event::KeyOrWhatToDoToTheText("Enter".into()));
+    b.event("b", Event::KeyOrEdit("Enter".into()));
     b.run(3);
     assert_eq!(b.state("b").files["note"].content.as_ref(), "x");
     // Nobody looks at the other screen any more.
@@ -451,7 +451,7 @@ fn a_view_is_left_once() {
     b.ask("b", "make a game");
     b.run(20);
     assert_eq!(b.shown("b"), Some("Ring"));
-    b.event("b", Event::KeyOrWhatToDoToTheText("F1".into()));
+    b.event("b", Event::KeyOrEdit("F1".into()));
     for _ in 0..5 {
         b.up += 16;
         b.step("b");
@@ -463,7 +463,7 @@ fn a_view_is_left_once() {
     // And again the next time.
     b.ask("b", "/open Ring");
     b.run(3);
-    b.event("b", Event::KeyOrWhatToDoToTheText("F1".into()));
+    b.event("b", Event::KeyOrEdit("F1".into()));
     b.run(3);
     assert_eq!(b.shown("b"), None);
 }
@@ -607,7 +607,7 @@ fn a_tab_says_what_became_of_it() {
     for (mut told, mut not) in [(refused("b"), refused("a")), (lost(true), lost(false))] {
         assert!(told.picture("b") != not.picture("b"));
         for b in [&mut told, &mut not] {
-            b.event("b", Event::KeyOrWhatToDoToTheText("Escape".into()));
+            b.event("b", Event::KeyOrEdit("Escape".into()));
             b.run(100);
         }
         assert!(told.picture("b") == not.picture("b"));
@@ -664,7 +664,7 @@ fn every_tab_hears_the_agent_speak() {
     let quiet = above(&b);
     b.run(5);
     assert!(above(&b) == quiet);
-    b.tabs.get_mut("a").unwrap().0.event(NOW + b.up, Event::PartOfAnAnswerThatStillComes { id }, br#"{"say": "These are the first words"#).unwrap();
+    b.tabs.get_mut("a").unwrap().0.event(NOW + b.up, Event::PartOfAnAnswer { id }, br#"{"say": "These are the first words"#).unwrap();
     b.run(20);
     assert!(above(&b) != quiet);
 }
@@ -714,7 +714,7 @@ fn a_new_screen_shows_what_is_on_it() {
     b.run(3);
     assert_eq!((b.tabs["c"].0.screen(), b.shown("c")), (was, Some("Ring")));
     // Only when it does something does it hear that it was forgotten.
-    b.event("b", Event::KeyOrWhatToDoToTheText("F1".into()));
+    b.event("b", Event::KeyOrEdit("F1".into()));
     b.ask("b", "/write x x");
     b.run(100);
     assert_eq!((b.tabs["b"].0.screen() == was, b.shown("b")), (false, None));
@@ -807,7 +807,7 @@ fn leaving_a_view_outlasts_the_machine() {
         let mut b = two();
         b.ask("b", "make a game");
         b.run(20);
-        b.event("b", Event::KeyOrWhatToDoToTheText("F1".into()));
+        b.event("b", Event::KeyOrEdit("F1".into()));
         b.up += 16;
         b.step("b");
         assert!(b.tabs["a"].1.iter().any(|n| n.contains("view.close")));
@@ -992,7 +992,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
                     }
                 }
                 5 => b.ask(&name, "make a game"),
-                6 => b.event(&name, Event::KeyOrWhatToDoToTheText(rng.pick(&["F1", "F2", " ", "Escape"]).to_string())),
+                6 => b.event(&name, Event::KeyOrEdit(rng.pick(&["F1", "F2", " ", "Escape"]).to_string())),
                 _ => {
                     b.run(3);
                     if b.tabs[&name].0.state_as_far_as_it_knows().is_some() {
@@ -1145,8 +1145,8 @@ fn a_map_is_the_same_in_every_tab() {
         b.command("b", fos_json::json!({"do": "view.open", "name": "Trip", "screen": screen}));
     }
     b.slow = true;
-    b.event("a", Event::SizeOfThePageInItsUnits(700, 700));
-    b.event("b", Event::SizeOfThePageInItsUnits(700, 700));
+    b.event("a", Event::PageSize(700, 700));
+    b.event("b", Event::PageSize(700, 700));
     // What it asked for before got nothing back, so it waits a while.
     for _ in 0..20 {
         b.up += 1000;

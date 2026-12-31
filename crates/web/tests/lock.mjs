@@ -4,14 +4,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const PARTS_WITH_A_CHROME_EACH_AS_IT_ASKS_FOR_ONE_PASSKEY_AT_A_TIME = ["uses", "asks_first", "twice", "moves", "stop", "fail", "lie"], [, me, folderOfTheWebsite, only] = process.argv;
+const PARTS_WITH_A_CHROME_FOR_THE_PASSKEYS_OF_EACH = ["uses", "asks_first", "twice", "moves", "stop", "fail", "lie"], [, me, folderOfTheWebsite, only] = process.argv;
 const runsAll = !only;
 if (runsAll) {
   const run = (part) => new Promise((r) => {
     const child = spawn(process.execPath, [me, folderOfTheWebsite, part], { stdio: ["ignore", "inherit", "inherit"] });
     child.on("exit", (code) => r(code === 0));
   });
-  process.exit((await Promise.all(PARTS_WITH_A_CHROME_EACH_AS_IT_ASKS_FOR_ONE_PASSKEY_AT_A_TIME.map(run))).every(Boolean) ? 0 : 1);
+  process.exit((await Promise.all(PARTS_WITH_A_CHROME_FOR_THE_PASSKEYS_OF_EACH.map(run))).every(Boolean) ? 0 : 1);
 }
 const WORD = "xyzzy-plum-9341";
 const POWER_GOES = "stop", ONE_FAILS = "fail", ONE_WRITES_SOMETHING_ELSE_AND_SAYS_IT_WORKED = "lie";
@@ -193,7 +193,7 @@ class Tab {
     await fetch(`${debug}/json/close/${this.id}`);
   }
 }
-const filesByWhetherTheWordIsInThemOrWhatTheirHeadSays = (tab) => tab.run(`await (async () => {
+const whatTheFilesShow = (tab) => tab.run(`await (async () => {
   const all = {}, word = new TextEncoder().encode(${JSON.stringify(WORD)});
   for await (const [name, handle] of (await navigator.storage.getDirectory()).entries()) {
     const b = new Uint8Array(await (await handle.getFile()).arrayBuffer());
@@ -208,10 +208,10 @@ const filesByWhetherTheWordIsInThemOrWhatTheirHeadSays = (tab) => tab.run(`await
 })`);
 async function has(tab, wanted) {
   const TRIES_UNTIL_THE_BROWSER_LETS_GO_OF_THEM = 100;
-  for (let i = 0; i < TRIES_UNTIL_THE_BROWSER_LETS_GO_OF_THEM; i++, await pause(50)) if (await filesByWhetherTheWordIsInThemOrWhatTheirHeadSays(tab) === JSON.stringify(wanted)) return;
-  return fail(`the files are ${await filesByWhetherTheWordIsInThemOrWhatTheirHeadSays(tab)} instead of ${JSON.stringify(wanted)}`);
+  for (let i = 0; i < TRIES_UNTIL_THE_BROWSER_LETS_GO_OF_THEM; i++, await pause(50)) if (await whatTheFilesShow(tab) === JSON.stringify(wanted)) return;
+  return fail(`the files are ${await whatTheFilesShow(tab)} instead of ${JSON.stringify(wanted)}`);
 }
-const changeAsSomeoneWhoCanWriteToTheDisk = (tab, name, how) => tab.run(`await (async () => {
+const changeOnTheDisk = (tab, name, how) => tab.run(`await (async () => {
   const handle = await (await navigator.storage.getDirectory()).getFileHandle(${JSON.stringify(name)}, { create: true });
   const b = new Uint8Array(await (await handle.getFile()).arrayBuffer()), w = await handle.createWritable();
   await w.write(await (${how})(b));
@@ -232,7 +232,7 @@ async function hasASaltThatNoOtherDiskHad(tab, n) {
   saltsSoFar.add(salt);
 }
 const locked = (n) => ({ [`frde_os.${n}`]: "locked" }), open = (n) => ({ [`frde_os.${n}`]: "open" });
-const FILE_OF_SOMEONE_ELSE_WHICH_STAYS_AND_SHOWS_THAT_WORDS_ARE_FOUND = { "other.txt": "readable" };
+const FILE_OF_SOMEONE_ELSE_THAT_STAYS = { "other.txt": "readable" };
 const CHANNEL = `new BroadcastChannel("frde_os " + document.scripts[document.scripts.length - 1].textContent.match(/BUILD = "([^"]+)"/)[1])`;
 const asks = `off() === "This machine is locked."`;
 
@@ -241,13 +241,13 @@ setTimeout(() => over(`Chrome wasn't done after 4 minutes. It waited for ${await
 if (only === "uses") {
 part = "a new machine";
 const a = await Tab.open("/blank");
-await changeAsSomeoneWhoCanWriteToTheDisk(a, "other.txt", `() => new TextEncoder().encode(${JSON.stringify(WORD)})`);
+await changeOnTheDisk(a, "other.txt", `() => new TextEncoder().encode(${JSON.stringify(WORD)})`);
 const leftByAnEarlierVersion = "frde_os.disk";
-await changeAsSomeoneWhoCanWriteToTheDisk(a, leftByAnEarlierVersion, `() => new TextEncoder().encode(${JSON.stringify(WORD)})`);
+await changeOnTheDisk(a, leftByAnEarlierVersion, `() => new TextEncoder().encode(${JSON.stringify(WORD)})`);
 await a.go("/os");
 await a.showsTheMachine();
 await a.writes("note.txt", WORD);
-await has(a, { ...open(1), ...FILE_OF_SOMEONE_ELSE_WHICH_STAYS_AND_SHOWS_THAT_WORDS_ARE_FOUND });
+await has(a, { ...open(1), ...FILE_OF_SOMEONE_ELSE_THAT_STAYS });
 
 part = "what the browser keeps besides the disk";
 const kept = (word) => fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).some((f) => {
@@ -279,14 +279,14 @@ await a.press("Make a passkey");
 await a.until(`sheet().includes("not lock a disk")`);
 await a.press("Cancel");
 await a.does("WebAuthn.removeVirtualAuthenticator", { authenticatorId: useless });
-await has(a, { ...open(1), ...FILE_OF_SOMEONE_ELSE_WHICH_STAYS_AND_SHOWS_THAT_WORDS_ARE_FOUND });
+await has(a, { ...open(1), ...FILE_OF_SOMEONE_ELSE_THAT_STAYS });
 await a.device();
 await a.lock();
-await has(a, { ...locked(2), ...FILE_OF_SOMEONE_ELSE_WHICH_STAYS_AND_SHOWS_THAT_WORDS_ARE_FOUND });
+await has(a, { ...locked(2), ...FILE_OF_SOMEONE_ELSE_THAT_STAYS });
 await a.run(`type("/about")`);
 await a.until(`shown().includes("It's locked")`);
 await a.writes("later.txt", `${WORD}-later`);
-await has(a, { ...locked(2), ...FILE_OF_SOMEONE_ELSE_WHICH_STAYS_AND_SHOWS_THAT_WORDS_ARE_FOUND });
+await has(a, { ...locked(2), ...FILE_OF_SOMEONE_ELSE_THAT_STAYS });
 await a.run(`(async () => (await navigator.storage.getDirectory()).removeEntry("other.txt"))(), 0`);
 await a.run(`type("/lock")`);
 await a.until(`sheet().startsWith("This machine is locked")`);
@@ -331,7 +331,7 @@ await a.go("/blank");
 await has(a, locked(2));
 await hasASaltThatNoOtherDiskHad(a, 2);
 const firstHeadAndFirstMirrorButForItsLayout = `(b) => { b[50] ^= 1; for (let i = 8192 + 66 * 4608 + 99; i < b.length / 2; i += 4608) if (b[i]) b[i] ^= 1; return b; }`;
-await changeAsSomeoneWhoCanWriteToTheDisk(a, "frde_os.2", firstHeadAndFirstMirrorButForItsLayout);
+await changeOnTheDisk(a, "frde_os.2", firstHeadAndFirstMirrorButForItsLayout);
 await a.go("/os");
 await a.until(asks);
 await a.press("Unlock");
@@ -341,7 +341,7 @@ await a.shows("third.txt", `${WORD}-third`);
 part = "a start after locking was stopped at the end";
 await a.go("/blank");
 await has(a, locked(2));
-await changeAsSomeoneWhoCanWriteToTheDisk(a, "frde_os.1", `() => new TextEncoder().encode(${JSON.stringify(WORD)})`);
+await changeOnTheDisk(a, "frde_os.1", `() => new TextEncoder().encode(${JSON.stringify(WORD)})`);
 await a.go("/os");
 await a.until(asks);
 await a.press("Unlock");
@@ -351,7 +351,7 @@ await a.shows("note.txt", WORD);
 
 part = "a key that someone emptied";
 await a.go("/blank");
-await changeAsSomeoneWhoCanWriteToTheDisk(a, "frde_os.2", changeTheHeadsWithHashesThatFit(`(head) => head.fill(0, 32, 104)`));
+await changeOnTheDisk(a, "frde_os.2", changeTheHeadsWithHashesThatFit(`(head) => head.fill(0, 32, 104)`));
 await a.go("/os");
 await a.until(asks);
 await a.press("Unlock");
@@ -359,9 +359,9 @@ await a.until(`off() === "This passkey doesn't open the lock."`);
 
 part = "a head that is damaged";
 await a.go("/blank");
-await changeAsSomeoneWhoCanWriteToTheDisk(a, "frde_os.2", `(b) => { b[50] ^= 1; b[4096 + 50] ^= 1; return b; }`);
+await changeOnTheDisk(a, "frde_os.2", `(b) => { b[50] ^= 1; b[4096 + 50] ^= 1; return b; }`);
 const fromBeforeTheLock = "frde_os.1";
-await changeAsSomeoneWhoCanWriteToTheDisk(a, fromBeforeTheLock, `() => new Uint8Array(9000)`);
+await changeOnTheDisk(a, fromBeforeTheLock, `() => new Uint8Array(9000)`);
 await a.go("/os");
 await a.until(`off().includes("is damaged")`);
 await has(a, { ...open(1), ...locked(2) });
@@ -376,7 +376,7 @@ await hasASaltThatNoOtherDiskHad(a, 1);
 
 part = "a start after locking was stopped halfway";
 await a.go("/blank");
-await changeAsSomeoneWhoCanWriteToTheDisk(a, "frde_os.2", `() => new Uint8Array(20_000).fill(7, 0, 4000)`);
+await changeOnTheDisk(a, "frde_os.2", `() => new Uint8Array(20_000).fill(7, 0, 4000)`);
 await a.go("/os");
 await a.showsTheMachine();
 await a.shows("note.txt", WORD);
@@ -394,7 +394,7 @@ await a.showsTheMachine();
 await a.shows("note.txt", WORD);
 
 part = "a passkey that isn't the same each time";
-const sayNothingWhileItIsMadeAndThenSomethingElseEachTimeAsSomeBrowsersDo = `(() => {
+const sayAnotherSecretEachTimeAsSomeBrowsersDo = `(() => {
   const real = PublicKeyCredential.prototype.getClientExtensionResults;
   window.odd = 1;
   PublicKeyCredential.prototype.getClientExtensionResults = function () {
@@ -405,7 +405,7 @@ const sayNothingWhileItIsMadeAndThenSomethingElseEachTimeAsSomeBrowsersDo = `(()
     return { prf: { results: { first: first.buffer } } };
   };
 })()`;
-await a.run(sayNothingWhileItIsMadeAndThenSomethingElseEachTimeAsSomeBrowsersDo);
+await a.run(sayAnotherSecretEachTimeAsSomeBrowsersDo);
 await a.run(`type("/lock")`);
 await a.press("Make a passkey");
 await a.press("Use it and lock");

@@ -17,7 +17,7 @@ const BS_LOCATE_PROTOCOL: usize = 37;
 const RT_GET_TIME: usize = 0;
 const RT_RESET: usize = 10;
 
-const LINES_FROM_WHICH_A_UNIT_OF_ONE_PIXEL_IS_TOO_SMALL_TO_READ: u32 = 1600;
+const LINES_OF_A_SHARP_SCREEN: u32 = 1600;
 const TRIES_AS_THE_MAP_CAN_CHANGE_BEFORE_WE_LEAVE: usize = 8;
 
 const CONVENTIONAL: u32 = 7;
@@ -41,7 +41,7 @@ pub struct Screen {
 }
 impl Screen {
     pub fn pixels_to_a_unit(&self) -> i32 {
-        if self.height >= LINES_FROM_WHICH_A_UNIT_OF_ONE_PIXEL_IS_TOO_SMALL_TO_READ as i32 { 2 } else { 1 }
+        if self.height >= LINES_OF_A_SHARP_SCREEN as i32 { 2 } else { 1 }
     }
 }
 
@@ -93,7 +93,7 @@ unsafe fn screen(boot: usize) -> Option<Screen> {
         return None;
     }
     let g = &*gop;
-    let anything_less_would_be_blurry = !(*g.mode).info.is_null() && (*(*g.mode).info).height >= LINES_FROM_WHICH_A_UNIT_OF_ONE_PIXEL_IS_TOO_SMALL_TO_READ;
+    let anything_less_would_be_blurry = !(*g.mode).info.is_null() && (*(*g.mode).info).height >= LINES_OF_A_SHARP_SCREEN;
     for i in 0..(*g.mode).max {
         let (mut size, mut info) = (0, ptr::null());
         if (g.query)(gop, i, &mut size, &mut info) == 0 {
@@ -188,7 +188,7 @@ pub unsafe fn take_over(handle: usize, table: usize) -> Boot {
 }
 
 // SAFETY: the firmware's own page tables have to be in use.
-pub unsafe fn restart_or_turn_off_as_only_the_firmware_knows_on_any_computer(boot: &Boot, off: bool) {
+pub unsafe fn restart_or_turn_off_by_the_firmware(boot: &Boot, off: bool) {
     let reset: extern "efiapi" fn(u32, usize, usize, usize) = core::mem::transmute(function_of_the_firmware(boot.runtime, RT_RESET));
     reset(if off { 2 } else { 0 }, 0, 0, 0);
 }

@@ -41,7 +41,7 @@ type ItWorked = bool;
 #[json(rename_all = "lowercase")]
 pub enum Event {
     #[json(rename = "key")]
-    KeyOrWhatToDoToTheText(String),
+    KeyOrEdit(String),
     Click(X, Y),
     Down(X, Y),
     Up(X, Y),
@@ -57,16 +57,16 @@ pub enum Event {
     #[json(rename = "pan")]
     MovedByTouchpadOrFinger(X, Y, PixelsToTheRight, PixelsDown),
     #[json(rename = "wheel")]
-    MovedByTheStepsOfAWheel(X, Y, PixelsToTheRight, PixelsDown),
+    WheelTurned(X, Y, PixelsToTheRight, PixelsDown),
     #[json(rename = "fling")]
     LetGoWhileMoving(X, Y, PixelsInASecond, PixelsInASecond),
     Zoom(X, Y, PercentOfTwiceAsClose),
     #[json(rename = "size")]
-    SizeOfThePageInItsUnits(i32, i32),
+    PageSize(i32, i32),
     #[json(rename = "sharp")]
     PixelsToAUnit(i32),
     #[json(rename = "graphics")]
-    WantsListsForItsGraphicsProcessorFromNowOn,
+    DrawsByItself,
     #[json(rename = "hover")]
     HoverOrOutside(X, Y),
     #[json(rename = "calm")]
@@ -75,18 +75,18 @@ pub enum Event {
     PixelsThatAKeyboardCovers(i32),
     Online(bool),
     #[json(rename = "answer")]
-    AnswerWithItsBodyNextToThis { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
+    Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
     #[json(rename = "part")]
-    PartOfAnAnswerThatStillComes { id: u64 },
+    PartOfAnAnswer { id: u64 },
     #[json(rename = "failed")]
-    NoAnswerSoNobodyKnowsWhetherItArrived { id: u64, reason: String },
+    NoAnswerSoItMayHaveArrived { id: u64, reason: String },
     Seen(bool),
     #[json(rename = "note")]
-    NoteOfAnotherTabNextToThis,
+    NoteOfAnotherTab,
     #[json(rename = "coming")]
     PartOfALongNoteCame,
     #[json(rename = "rejoin")]
-    TheWayToTheOtherComputerIsNewOrBroke,
+    ConnectionIsNewOrBroke,
     #[json(rename = "gone")]
     TabWasClosed(String),
     Locked,
@@ -247,7 +247,7 @@ impl<D: BlockDevice> Machine<D> {
         self.surface.pixels_across_and_down()
     }
 
-    fn go_on_as_the_screen_it_had_if_that_is_still_there(&mut self, now: u64, wanted: Option<u64>) -> Result<(), Fatal> {
+    fn go_on_with_its_screen_if_it_is_there(&mut self, now: u64, wanted: Option<u64>) -> Result<(), Fatal> {
         let screen = wanted.filter(|s| self.state().screens.contains_key(s)).unwrap_or(self.screen);
         if screen != self.screen {
             self.screen = screen;
@@ -280,15 +280,15 @@ impl<D: BlockDevice> Machine<D> {
         match event {
             Event::Online(on) => self.online = on,
             Event::Seen(seen) => self.seen = seen,
-            Event::AnswerWithItsBodyNextToThis { id, status, headers, truncated } => {
+            Event::Answer { id, status, headers, truncated } => {
                 self.fetches.answered_if_it_was_asked(id, Response { status, headers, body: body.to_vec(), truncated });
             }
-            Event::PartOfAnAnswerThatStillComes { id } => self.fetches.grew_before_the_whole_answer_comes(id, body),
-            Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason } => self.fetches.got_no_answer(id, reason),
+            Event::PartOfAnAnswer { id } => self.fetches.grew_before_the_whole_answer_comes(id, body),
+            Event::NoAnswerSoItMayHaveArrived { id, reason } => self.fetches.got_no_answer(id, reason),
             Event::SignedInToGoogle { token, seconds } => self.fetches.signed_in_to_google(token, seconds),
             Event::TriedToShowThatAPersonIsHere(worked) => self.fetches.tried_to_show_a_person_so_what_waited_goes_once_more(worked),
             Event::TriedToConnectGoogle(worked) => self.surface.tried_to_connect_google(worked && self.fetches.has_proof_of_google_that_counts(self.fetches.now)),
-            Event::NoteOfAnotherTabNextToThis => {
+            Event::NoteOfAnotherTab => {
                 if let Ok(note) = fos_json::from_slice(body) {
                     self.hear(now, note)?;
                 }
@@ -363,7 +363,7 @@ impl<D: BlockDevice> Machine<D> {
             let status = Status { saying: self.rt.saying(), asks: self.surface.asks_for_google(self.rt.state(), self.fetches.has_proof_of_google_that_counts(up)) };
             self.surface.draw(self.rt.state(), now, up, self.rt.times_only_a_picture_changed(), status)
         };
-        (out.texts_to_type_in, out.caret, out.ends) = (self.surface.take_texts_if_they_or_the_caret_or_the_ends_changed(), self.surface.caret, self.surface.ends);
+        (out.texts_to_type_in, out.caret, out.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
         (out.words, out.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
         out.maps = self.surface.take_maps_if_they_changed();
         out.theme = self.surface.take_theme_if_it_changed(self.rt.state());

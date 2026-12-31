@@ -5,9 +5,9 @@ let arrived;
 const program = new Promise((r) => (arrived = r));
 let wasm, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
 let held = false, letGoOfTheLock = () => {}, stopWaitingForTheLock = () => {};
-const NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE = { postMessage() {} };
-const CHANNEL_THAT_NO_OLDER_OR_NEWER_PAGE_LISTENS_TO = "frde_os VERSION";
-const others = navigator.locks ? new BroadcastChannel(CHANNEL_THAT_NO_OLDER_OR_NEWER_PAGE_LISTENS_TO) : NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE;
+const NOBODY_TO_TALK_TO = { postMessage() {} };
+const CHANNEL_ONLY_FOR_PAGES_THAT_UNDERSTAND_US = "frde_os VERSION";
+const others = navigator.locks ? new BroadcastChannel(CHANNEL_ONLY_FOR_PAGES_THAT_UNDERSTAND_US) : NOBODY_TO_TALK_TO;
 let wayToAnotherComputer;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
@@ -26,9 +26,9 @@ function close() {
   postMessage({ disk: false });
 }
 
-const holdUntilDoneOrThisTabIsGone = (name, options, f) => navigator.locks ? navigator.locks.request(name, options, f) : f({});
+const holdTheLockWhile = (name, options, f) => navigator.locks ? navigator.locks.request(name, options, f) : f({});
 
-function runAndStartAgainFromTheDiskIfItPanics(f) {
+function runOrStartAgainFromTheDisk(f) {
   try {
     f();
   } catch (e) {
@@ -58,7 +58,7 @@ function smoothBeforeSharpWhileItMoves(took, now) {
   mostPixelsWhileItMoves = Math.min(mostPixelsWhileItMoves, pixelsNow - 1);
   sharpen(mostPixelsWhileItMoves);
 }
-const step = () => runAndStartAgainFromTheDiskIfItPanics(() => {
+const step = () => runOrStartAgainFromTheDisk(() => {
   stepped = performance.now();
   wasm.step(Date.now(), stepped);
   const now = performance.now();
@@ -85,7 +85,7 @@ const page = {
   disk_read: (from, at, n) => oneIfItWorked(() => file.read(bytes(at, n), { at: from }) === n),
   disk_write: (to, at, n) => oneIfItWorked(() => file.write(bytes(at, n), { at: to }) === n),
   disk_flush: () => oneIfItWorked(() => (file.flush(), true)),
-  ask_to_lock: (inPlace) => postMessage({ lock: !!keySaltAndWhetherItIsLocked?.locked, inPlace: inPlace === 1 }),
+  ask_to_lock: (inPlace) => postMessage({ lock: !!keyOfTheDisk?.locked, inPlace: inPlace === 1 }),
   request: (at, n) => void carryAsItMayGoOutNow(JSON.parse(text(at, n))),
   show(at, w, h, x, y, partW, partH) {
     if (context.canvas.width !== w || context.canvas.height !== h) {
@@ -117,13 +117,13 @@ const page = {
     others.postMessage({ power: onAgain === 1 });
     clearInterval(timer);
     timer = undefined;
-    const UNTIL_ALL_HEARD_AND_NONE_GOES_ON_WITH_THE_MACHINE_MS = 300;
-    setTimeout(() => off({ power: onAgain === 1 }), UNTIL_ALL_HEARD_AND_NONE_GOES_ON_WITH_THE_MACHINE_MS);
+    const UNTIL_ALL_TABS_HEARD_IT_MS = 300;
+    setTimeout(() => off({ power: onAgain === 1 }), UNTIL_ALL_TABS_HEARD_IT_MS);
   },
   tell_the_other_tabs: (at, n) => wayToAnotherComputer ? wayToAnotherComputer.say(text(at, n)) : others.postMessage({ note: text(at, n) }),
   say_when_it_is_closed(at, n) {
     const gone = text(at, n);
-    holdUntilDoneOrThisTabIsGone(`frde_os tab ${gone}`, {}, () => send({ gone }));
+    holdTheLockWhile(`frde_os tab ${gone}`, {}, () => send({ gone }));
   },
   let_go_of_the_disk(at, n) {
     close();
@@ -174,8 +174,8 @@ function space(runs, host, mostBytesOfMemory) {
     }
   };
   own = begin().exports;
-  const ask = (what, msUntilItIsToldToStop) => {
-    until = performance.now() + msUntilItIsToldToStop;
+  const ask = (what, msItMayTake) => {
+    until = performance.now() + msItMayTake;
     bytes(own.inbox(what.length), what.length).set(what);
     const length = own.serve() >>> 0;
     if (length > runs.longestAnswer) wrong("too much");
@@ -190,7 +190,7 @@ function putAtTheEndAsItWasUsedLast(who, one) {
   spaces.set(who, one);
 }
 let runs, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
-const filesOfTheMachineWhileItWaitsForASpace = {
+const hostOfTheSpaces = {
   get now() {
     return wasm.host_now();
   },
@@ -208,12 +208,12 @@ const running = {
     runs = { code: new WebAssembly.Module(bytes(at, n)), longestAnswer, longestName };
     memory = { inThePage, onTheSide };
   },
-  ask(who, at, n, msUntilItIsToldToStop) {
+  ask(who, at, n, msItMayTake) {
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
-      const one = spaces.get(who) ?? space(runs, filesOfTheMachineWhileItWaitsForASpace, memory.inThePage);
+      const one = spaces.get(who) ?? space(runs, hostOfTheSpaces, memory.inThePage);
       putAtTheEndAsItWasUsedLast(who, one);
-      said = one.ask(what, msUntilItIsToldToStop);
+      said = one.ask(what, msItMayTake);
       const held = () => [...spaces.values()].reduce((all, s) => all + s.held(), 0);
       while (spaces.size > MOST_SPACES_AT_ONCE || held() > MOST_BYTES_OF_ALL_SPACES_TOGETHER) spaces.delete(spaces.keys().next().value);
       return said.length;
@@ -229,12 +229,12 @@ const running = {
   ms_that_it_took: () => took,
   close: (who) => void spaces.delete(who),
   begin(job, at, n) {
-    const canBeStoppedWheneverItEnds = new Worker(self.location.href);
-    jobs.set(job, canBeStoppedWheneverItEnds);
+    const workerOfTheJob = new Worker(self.location.href);
+    jobs.set(job, workerOfTheJob);
     const over = (what) => {
-      canBeStoppedWheneverItEnds.terminate();
+      workerOfTheJob.terminate();
       if (!jobs.delete(job) || !timer) return;
-      runAndStartAgainFromTheDiskIfItPanics(() => {
+      runOrStartAgainFromTheDisk(() => {
         if (typeof what !== "number") {
           const { read, said } = what, box = wasm.host_box(read.length + said.length);
           bytes(box, read.length).set(read);
@@ -243,9 +243,9 @@ const running = {
         wasm.host_done(job, typeof what === "number" ? what : what.read.length);
       });
     };
-    canBeStoppedWheneverItEnds.onmessage = ({ data }) => over(data.over);
-    canBeStoppedWheneverItEnds.onerror = () => over(DID_WHAT_IT_CANT);
-    canBeStoppedWheneverItEnds.postMessage({ job: JSON.parse(text(at, n)), runs, memory });
+    workerOfTheJob.onmessage = ({ data }) => over(data.over);
+    workerOfTheJob.onerror = () => over(DID_WHAT_IT_CANT);
+    workerOfTheJob.postMessage({ job: JSON.parse(text(at, n)), runs, memory });
   },
   end(job) {
     jobs.get(job)?.terminate();
@@ -254,7 +254,7 @@ const running = {
 };
 Object.assign(page, running);
 
-function doTheJobAndSayWhatItRead({ all, now, files, names }) {
+function doTheJob({ all, now, files, names }) {
   const encode = (s) => new TextEncoder().encode(s), read = new Set();
   let listed = false;
   const one = space(runs, {
@@ -276,7 +276,7 @@ function doTheJobAndSayWhatItRead({ all, now, files, names }) {
 
 function send(event, body = new Uint8Array()) {
   if (!timer) return;
-  runAndStartAgainFromTheDiskIfItPanics(() => {
+  runOrStartAgainFromTheDisk(() => {
     const json = new TextEncoder().encode(JSON.stringify(event));
     const at = wasm.inbox(json.length + body.length);
     bytes(at, json.length).set(json);
@@ -355,7 +355,7 @@ function graphics(gl, programs) {
     gl.deleteFramebuffer(one.on);
     gl.deleteTexture(one.t);
   }
-  function dropAllOfOtherSizesBeforeTheyFillTheMemory() {
+  function dropAllOfOtherSizes() {
     waitForAnotherUse.forEach(drop);
     waitForAnotherUse = [];
   }
@@ -392,7 +392,7 @@ function graphics(gl, programs) {
     const old = all.get(0);
     if (old?.w !== w || old.h !== h) {
       if (old) drop(old);
-      dropAllOfOtherSizesBeforeTheyFillTheMemory();
+      dropAllOfOtherSizes();
       all.set(0, make(w, h));
       gl.canvas.width = w;
       gl.canvas.height = h;
@@ -475,10 +475,10 @@ function graphics(gl, programs) {
   };
 }
 
-function beginnerOfAGraphicsProcessorFasterThanWeAre(canvas) {
+function beginnerOfGraphicsFasterThanOurs(canvas) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, failIfMajorPerformanceCaveat: true });
   if (!gl) return;
-  const askThePageForACanvasThatCanShowSomethingElse = () => off({ plain: true });
+  const askForAnotherCanvas = () => off({ plain: true });
   const drawAllAgainWithIt = () => send({ graphics: null });
   const begin = () => {
     try {
@@ -487,7 +487,7 @@ function beginnerOfAGraphicsProcessorFasterThanWeAre(canvas) {
       return true;
     } catch (e) {
       console.error(e);
-      askThePageForACanvasThatCanShowSomethingElse();
+      askForAnotherCanvas();
       return false;
     }
   };
@@ -496,7 +496,7 @@ function beginnerOfAGraphicsProcessorFasterThanWeAre(canvas) {
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault();
     paint = () => {};
-    waits = setTimeout(askThePageForACanvasThatCanShowSomethingElse, MOST_THAT_IT_TAKES_TO_COME_BACK_MS);
+    waits = setTimeout(askForAnotherCanvas, MOST_THAT_IT_TAKES_TO_COME_BACK_MS);
   });
   canvas.addEventListener("webglcontextrestored", () => {
     clearTimeout(waits);
@@ -527,29 +527,29 @@ async function carryAsItMayGoOutNow({ id, method, url, headers, body, onlyHere }
   }
 }
 
-const NAME_BEFORE_THE_NUMBER_OF_A_LOCK = "frde_os.";
+const LOCK_NAME_WITHOUT_ITS_NUMBER = "frde_os.";
 const BLOCK = 4096, NONCE = 24, KEY = 32, TAG = 16, RECORD = 4608, RECORDS_AT_ONCE = 64;
 const HEAD = 4096, HEADS = 2 * HEAD, HASH_OF_THE_REST = 32, SEALED_KEY = NONCE + KEY + TAG;
-const AT_THE_KEY = HASH_OF_THE_REST, AT_THE_SALT_THAT_NO_OTHER_DISK_HAS = AT_THE_KEY + SEALED_KEY, AT_THE_LENGTH_OF_THE_PASSKEYS_ID = AT_THE_SALT_THAT_NO_OTHER_DISK_HAS + 32, AT_THE_PASSKEYS_ID = AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 2;
-const SIZE_OF_THE_FILE = HEADS + BYTES / BLOCK * RECORD, SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED = new Uint8Array(KEY);
+const AT_THE_KEY = HASH_OF_THE_REST, AT_THE_SALT = AT_THE_KEY + SEALED_KEY, AT_THE_IDS_LENGTH = AT_THE_SALT + 32, AT_THE_ID = AT_THE_IDS_LENGTH + 2;
+const SIZE_OF_THE_FILE = HEADS + BYTES / BLOCK * RECORD, SECRET_THAT_EVERYONE_KNOWS = new Uint8Array(KEY);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 async function headOf({ id, salt, key }) {
   const b = new Uint8Array(HEAD);
   b.set(key, AT_THE_KEY);
-  b.set(salt, AT_THE_SALT_THAT_NO_OTHER_DISK_HAS);
-  b.set([id.length & 255, id.length >> 8], AT_THE_LENGTH_OF_THE_PASSKEYS_ID);
-  b.set(id, AT_THE_PASSKEYS_ID);
+  b.set(salt, AT_THE_SALT);
+  b.set([id.length & 255, id.length >> 8], AT_THE_IDS_LENGTH);
+  b.set(id, AT_THE_ID);
   b.set(await hashOf(b));
   return b;
 }
 const hashOf = async (head) => new Uint8Array(await crypto.subtle.digest("SHA-256", head.subarray(HASH_OF_THE_REST)));
 async function headIfItIsWhole(b) {
   if (!same(await hashOf(b), b.subarray(0, HASH_OF_THE_REST))) return;
-  const length = b[AT_THE_LENGTH_OF_THE_PASSKEYS_ID] + 256 * b[AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 1];
-  return { key: b.slice(AT_THE_KEY, AT_THE_SALT_THAT_NO_OTHER_DISK_HAS), salt: b.slice(AT_THE_SALT_THAT_NO_OTHER_DISK_HAS, AT_THE_LENGTH_OF_THE_PASSKEYS_ID), id: b.slice(AT_THE_PASSKEYS_ID, AT_THE_PASSKEYS_ID + length) };
+  const length = b[AT_THE_IDS_LENGTH] + 256 * b[AT_THE_IDS_LENGTH + 1];
+  return { key: b.slice(AT_THE_KEY, AT_THE_SALT), salt: b.slice(AT_THE_SALT, AT_THE_IDS_LENGTH), id: b.slice(AT_THE_ID, AT_THE_ID + length) };
 }
-function writeHeadsSoThatOneIsWholeWheneverThisStops(handle, b) {
+function writeHeadsSoThatOneIsAlwaysWhole(handle, b) {
   for (const at of [0, HEAD]) {
     failUnlessAll(handle.write(b, { at }), HEAD);
     handle.flush();
@@ -624,12 +624,12 @@ function unsealedForWhoUsesIt(handle, vault, key, numberOfTheLock) {
   };
 }
 
-const openOrMake = async (folder, n) => (await folder.getFileHandle(NAME_BEFORE_THE_NUMBER_OF_A_LOCK + n, { create: true })).createSyncAccessHandle();
+const openOrMake = async (folder, n) => (await folder.getFileHandle(LOCK_NAME_WITHOUT_ITS_NUMBER + n, { create: true })).createSyncAccessHandle();
 
-async function openTheNewestWithAHeadOrMakeOneAndEraseTheOthers(vault) {
+async function openTheNewestOrMakeOneAndEraseOthers(vault) {
   const folder = await navigator.storage.getDirectory(), names = [];
-  for await (const name of folder.keys()) if (name.startsWith(NAME_BEFORE_THE_NUMBER_OF_A_LOCK)) names.push(name);
-  const newestFirst = names.map((name) => name.slice(NAME_BEFORE_THE_NUMBER_OF_A_LOCK.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
+  for await (const name of folder.keys()) if (name.startsWith(LOCK_NAME_WITHOUT_ITS_NUMBER)) names.push(name);
+  const newestFirst = names.map((name) => name.slice(LOCK_NAME_WITHOUT_ITS_NUMBER.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
   let found, handle;
   try {
     for (const n of newestFirst) {
@@ -649,26 +649,26 @@ async function openTheNewestWithAHeadOrMakeOneAndEraseTheOthers(vault) {
     }
     if (!found) {
       const n = (newestFirst[0] ?? 0) + 1, [saltThatNoOtherDiskHas, key] = [0, 0].map(() => crypto.getRandomValues(new Uint8Array(KEY)));
-      const head = await headOf({ id: [], salt: saltThatNoOtherDiskHas, key: vault.sealKey(SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED, key) });
+      const head = await headOf({ id: [], salt: saltThatNoOtherDiskHas, key: vault.sealKey(SECRET_THAT_EVERYONE_KNOWS, key) });
       handle = await openOrMake(folder, n);
       handle.truncate(0);
       handle.truncate(SIZE_OF_THE_FILE);
-      writeHeadsSoThatOneIsWholeWheneverThisStops(handle, head);
+      writeHeadsSoThatOneIsAlwaysWhole(handle, head);
       found = { handle, n, head: await headIfItIsWhole(head), isNew: true };
     }
   } catch (e) {
     oneIfItWorked(() => handle?.close());
     throw e;
   }
-  for (const name of names) if (name !== NAME_BEFORE_THE_NUMBER_OF_A_LOCK + found.n) await folder.removeEntry(name).catch(console.error);
+  for (const name of names) if (name !== LOCK_NAME_WITHOUT_ITS_NUMBER + found.n) await folder.removeEntry(name).catch(console.error);
   return found;
 }
 
-let keySaltAndWhetherItIsLocked, heardTheKey = () => {};
+let keyOfTheDisk, heardTheKey = () => {};
 let headOfTheDiskHere;
 function learnUnlessItIsForAnOlderDisk(k) {
   if (headOfTheDiskHere && !same(headOfTheDiskHere.salt, k.salt)) return;
-  keySaltAndWhetherItIsLocked = k;
+  keyOfTheDisk = k;
   heardTheKey();
   if (headThatWaitsForItsPasskey) postMessage({ unlocked: true });
   headThatWaitsForItsPasskey = undefined;
@@ -690,22 +690,22 @@ async function tryToOpenItFromAnyTab(secret) {
 }
 
 const UNTIL_THE_PAGE_ENDS_THIS_WORKER = new Promise(() => {}), UNTIL_THE_PERSON_STARTS_OVER = new Promise(() => {});
-const TRIES_WHILE_THE_BROWSER_STILL_HOLDS_IT_FOR_WHOEVER_IS_GONE = 12, MS_BETWEEN_THOSE = 150;
-const MS_FOR_ANOTHER_TAB_TO_SAY_THE_KEY_BEFORE_ANYONE_IS_ASKED = 200;
-async function diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone() {
+const TRIES_WHILE_A_GONE_TAB_STILL_HOLDS_IT = 12, MS_BETWEEN_THOSE = 150;
+const MS_FOR_ANOTHER_TAB_TO_SAY_THE_KEY = 200;
+async function diskOnceItIsOpen() {
   const vault = await loadTheVault().catch((e) => (console.error(e), off({ missing: true })));
   if (!vault) return UNTIL_THE_PAGE_ENDS_THIS_WORKER;
   let found;
-  for (let tries = 0; tries < TRIES_WHILE_THE_BROWSER_STILL_HOLDS_IT_FOR_WHOEVER_IS_GONE && !found; tries++) {
+  for (let tries = 0; tries < TRIES_WHILE_A_GONE_TAB_STILL_HOLDS_IT && !found; tries++) {
     try {
-      found = await openTheNewestWithAHeadOrMakeOneAndEraseTheOthers(vault);
+      found = await openTheNewestOrMakeOneAndEraseOthers(vault);
     } catch (e) {
       if (e.name !== "NoModificationAllowedError") return console.error(e);
       await new Promise((r) => setTimeout(r, MS_BETWEEN_THOSE));
     }
   }
   if (!found) return;
-  const { handle, n, isNew, head } = found, isOpen = head && !head.id.length, key = isOpen && vault.openKey(SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED, head.key);
+  const { handle, n, isNew, head } = found, isOpen = head && !head.id.length, key = isOpen && vault.openKey(SECRET_THAT_EVERYONE_KNOWS, head.key);
   if (!head || isOpen && !key) {
     headOfTheDiskHere = undefined;
     askForItsPasskey(DAMAGED_SO_NOTHING_OPENS_IT);
@@ -714,19 +714,19 @@ async function diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone() {
   }
   headOfTheDiskHere = head;
   if (isOpen) learnAndTellTheOthers({ key, salt: head.salt, locked: false });
-  else if (!keySaltAndWhetherItIsLocked || !same(keySaltAndWhetherItIsLocked.salt, head.salt)) {
-    keySaltAndWhetherItIsLocked = undefined;
+  else if (!keyOfTheDisk || !same(keyOfTheDisk.salt, head.salt)) {
+    keyOfTheDisk = undefined;
     others.postMessage({ wants: "key" });
     const asks = setTimeout(() => {
       askForItsPasskey(head);
       others.postMessage({ locked: head });
-    }, MS_FOR_ANOTHER_TAB_TO_SAY_THE_KEY_BEFORE_ANYONE_IS_ASKED);
-    while (!keySaltAndWhetherItIsLocked) await new Promise((r) => (heardTheKey = r));
+    }, MS_FOR_ANOTHER_TAB_TO_SAY_THE_KEY);
+    while (!keyOfTheDisk) await new Promise((r) => (heardTheKey = r));
     clearTimeout(asks);
   }
-  const tellThoseWhoStillWaitForAPasskey = () => others.postMessage({ known: keySaltAndWhetherItIsLocked });
+  const tellThoseWhoStillWaitForAPasskey = () => others.postMessage({ known: keyOfTheDisk });
   tellThoseWhoStillWaitForAPasskey();
-  return { file: unsealedForWhoUsesIt(handle, vault, keySaltAndWhetherItIsLocked.key, n), isNew };
+  return { file: unsealedForWhoUsesIt(handle, vault, keyOfTheDisk.key, n), isNew };
 }
 
 async function lockUp({ id, salt, secret }) {
@@ -750,7 +750,7 @@ async function lockUp({ id, salt, secret }) {
 async function eraseTheOldOneNowOrAtTheNextStart(old, folder) {
   try {
     old.close();
-    await folder.removeEntry(NAME_BEFORE_THE_NUMBER_OF_A_LOCK + old.numberOfTheLock);
+    await folder.removeEntry(LOCK_NAME_WITHOUT_ITS_NUMBER + old.numberOfTheLock);
   } catch (e) {
     console.error(e);
   }
@@ -779,7 +779,7 @@ function copyWhileTheMachineCannotWrite(from, { handle, vault, newKey, n, head, 
       if (!equalByFourBytesAtOnce(part, back, n)) throw new Error("The copy isn't the same");
     });
     if (!opensIt()) throw new Error("The lock doesn't open");
-    const makeItCount = () => writeHeadsSoThatOneIsWholeWheneverThisStops(handle, head);
+    const makeItCount = () => writeHeadsSoThatOneIsAlwaysWhole(handle, head);
     makeItCount();
     for (const at of [0, HEAD]) {
       handle.read(back.subarray(0, HEAD), { at });
@@ -800,11 +800,11 @@ function copyWhileTheMachineCannotWrite(from, { handle, vault, newKey, n, head, 
 }
 let oneLockAfterTheOther = Promise.resolve();
 const MOVES_ON_MS = 2400;
-const lockFromWhicheverTabThePersonIsIn = (lock) => oneLockAfterTheOther = oneLockAfterTheOther.then(async () => {
-  const said = !keySaltAndWhetherItIsLocked?.locked && await lockUp(lock).catch((e) => console.error(e)) || (keySaltAndWhetherItIsLocked?.locked ? { already: true } : {});
+const lockFromAnyTab = (lock) => oneLockAfterTheOther = oneLockAfterTheOther.then(async () => {
+  const said = !keyOfTheDisk?.locked && await lockUp(lock).catch((e) => console.error(e)) || (keyOfTheDisk?.locked ? { already: true } : {});
   for (const to of [self, others]) to.postMessage({ lockUp: { n: lock.n, ...said } });
   if (said.done) send({ locked: null });
-  if (keySaltAndWhetherItIsLocked?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
+  if (keyOfTheDisk?.locked) setTimeout(() => timer && send({ lock_question: { open: false } }), MOVES_ON_MS);
   const startAgainToFindOutWhichOneCounts = () => off({ crashed: true });
   if (said.unsure) startAgainToFindOutWhichOneCounts();
 });
@@ -814,8 +814,8 @@ async function startTheMachineHere(opening) {
   file = found?.file;
   if (!timer) return close();
   postMessage({ disk: !!file, greets: !!found?.isNew });
-  const isLocked = keySaltAndWhetherItIsLocked?.locked;
-  runAndStartAgainFromTheDiskIfItPanics(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, isLocked ? 1 : 0));
+  const isLocked = keyOfTheDisk?.locked;
+  runOrStartAgainFromTheDisk(() => wasm.take(Date.now(), crypto.getRandomValues(new Uint32Array(1))[0], file ? BYTES : 0, found?.isNew ? 1 : 0, isLocked ? 1 : 0));
   if (isLocked) send({ lock_question: { open: false } });
   else if (file && found.isNew && (await program).canLock) send({ lock_question: { open: true } });
 }
@@ -835,8 +835,8 @@ function waitForTheMachine({ andLetAnotherTabGoFirst }) {
   const nothingAsItOnlyFailsIfItWasAborted = () => {};
   setTimeout(() => {
     if (mine.signal.aborted) return;
-    holdUntilDoneOrThisTabIsGone("frde_os", { signal: mine.signal }, () => {
-      startTheMachineHere(diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone());
+    holdTheLockWhile("frde_os", { signal: mine.signal }, () => {
+      startTheMachineHere(diskOnceItIsOpen());
       return holdUntilItLetsGo();
     }).catch(nothingAsItOnlyFailsIfItWasAborted);
   }, andLetAnotherTabGoFirst ? 500 : 0);
@@ -878,7 +878,7 @@ function followAnotherComputerAgainAndAgain(address) {
 }
 
 others.onmessage = ({ data }) => {
-  const known = keySaltAndWhetherItIsLocked;
+  const known = keyOfTheDisk;
   if (data.known) return learnUnlessItIsForAnOlderDisk(data.known);
   if (data.wants) {
     const hasTheMachineButNotItsKey = held && headThatWaitsForItsPasskey;
@@ -889,7 +889,7 @@ others.onmessage = ({ data }) => {
     else if (!headOfTheDiskHere) askForItsPasskey(data.locked);
     return;
   }
-  if (data.lock) return held && lockFromWhicheverTabThePersonIsIn(data.lock);
+  if (data.lock) return held && lockFromAnyTab(data.lock);
   if (data.lockUp) return postMessage({ lockUp: data.lockUp });
   if (data.note) send("note", new TextEncoder().encode(data.note));
   else if (data.yours) {
@@ -905,7 +905,7 @@ onmessage = async ({ data }) => {
     try {
       runs = data.runs;
       memory = data.memory;
-      over = doTheJobAndSayWhatItRead(data.job);
+      over = doTheJob(data.job);
     } catch (e) {
       over = why(e);
       console.warn("An app was stopped", e);
@@ -915,20 +915,20 @@ onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
-  if (data.lock) return held ? lockFromWhicheverTabThePersonIsIn(data.lock) : others.postMessage({ lock: data.lock });
+  if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });
   if (!data.canvas) return send(data);
-  const beginGraphics = data.plain ? undefined : beginnerOfAGraphicsProcessorFasterThanWeAre(data.canvas);
+  const beginGraphics = data.plain ? undefined : beginnerOfGraphicsFasterThanOurs(data.canvas);
   if (!beginGraphics) context = data.canvas.getContext("2d", { alpha: false });
   name = data.name;
   const elsewhere = data.link;
   const untilThisTabIsGoneWhichTheMachineHears = () => new Promise(() => {});
   const waitAsAnEarlierWorkerOfThisPageMayStillHaveIt = {};
-  if (!elsewhere) holdUntilDoneOrThisTabIsGone(`frde_os tab ${name}`, waitAsAnEarlierWorkerOfThisPageMayStillHaveIt, untilThisTabIsGoneWhichTheMachineHears);
+  if (!elsewhere) holdTheLockWhile(`frde_os tab ${name}`, waitAsAnEarlierWorkerOfThisPageMayStillHaveIt, untilThisTabIsGoneWhichTheMachineHears);
   let openingWhileTheProgramIsOnItsWay;
-  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdUntilDoneOrThisTabIsGone("frde_os", { ifAvailable: true }, (free) => {
+  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdTheLockWhile("frde_os", { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
-    openingWhileTheProgramIsOnItsWay = diskOnceSomeoneOpenedItOrNothingIfTheBrowserHasNone();
+    openingWhileTheProgramIsOnItsWay = diskOnceItIsOpen();
     return holdUntilItLetsGo();
   }));
   let size, online, seen;
@@ -945,7 +945,7 @@ onmessage = async ({ data }) => {
     console.error(e);
     return off({ crashed: true });
   }
-  runAndStartAgainFromTheDiskIfItPanics(() => {
+  runOrStartAgainFromTheDisk(() => {
     const me = new TextEncoder().encode(name);
     bytes(wasm.inbox(me.length), me.length).set(me);
     wasm.start(me.length, data.screen ?? -1, elsewhere ? 1 : 0);

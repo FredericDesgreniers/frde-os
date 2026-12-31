@@ -59,7 +59,7 @@ impl World {
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut tab = Tab::of_a_machine_on_another_computer(name.into(), screen, fos_sim::spaces());
-        tab.event(NOW, Event::SizeOfThePageInItsUnits(0, 0), b"").unwrap();
+        tab.event(NOW, Event::PageSize(0, 0), b"").unwrap();
         self.screens.insert(name.into(), Screen { tab, who: None, inbox: VecDeque::new(), asked: vec![], outside: vec![], words: vec![], trouble: None, asleep: false, again: 0 });
         self.connect(name);
     }
@@ -68,7 +68,7 @@ impl World {
         let s = self.screens.get_mut(name).unwrap();
         (s.who, s.inbox, s.asleep) = (Some(self.last), VecDeque::new(), false);
         // As the page does when its connection opens.
-        s.tab.event(NOW + self.up, Event::TheWayToTheOtherComputerIsNewOrBroke, b"").unwrap();
+        s.tab.event(NOW + self.up, Event::ConnectionIsNewOrBroke, b"").unwrap();
     }
     /// Its connection ends. The machine hears of it, unless it's `dead` without a word.
     fn cut(&mut self, name: &str, dead: bool) {
@@ -76,7 +76,7 @@ impl World {
         if let (Some(who), false) = (s.who.take(), dead) {
             self.there.extend(close(who));
         }
-        s.tab.event(NOW + self.up, Event::TheWayToTheOtherComputerIsNewOrBroke, b"").unwrap();
+        s.tab.event(NOW + self.up, Event::ConnectionIsNewOrBroke, b"").unwrap();
     }
     fn power_cut(&mut self) {
         let mut disk = self.rt.take().unwrap().into_device();
@@ -130,7 +130,7 @@ impl World {
         let (now, up) = (NOW + self.up, self.up);
         let s = self.screens.get_mut(name).unwrap();
         while let Some(note) = s.inbox.pop_front() {
-            s.tab.event(now, Event::NoteOfAnotherTabNextToThis, note.as_bytes()).unwrap();
+            s.tab.event(now, Event::NoteOfAnotherTab, note.as_bytes()).unwrap();
         }
         let out = s.tab.step(now, up).unwrap();
         s.asked.extend(out.requests.into_iter().map(|(_, r)| r));
@@ -170,7 +170,7 @@ impl World {
     fn ask(&mut self, name: &str, text: &str) {
         let now = NOW + self.up;
         let tab = &mut self.screens.get_mut(name).unwrap().tab;
-        text.chars().map(String::from).chain(["Enter".into()]).for_each(|k| tab.event(now, Event::KeyOrWhatToDoToTheText(k), b"").unwrap());
+        text.chars().map(String::from).chain(["Enter".into()]).for_each(|k| tab.event(now, Event::KeyOrEdit(k), b"").unwrap());
     }
     /// Everyone who is here sees what the machine has.
     fn agree(&self) {
@@ -220,7 +220,7 @@ fn a_screen_elsewhere_shows_the_same_machine() {
 fn the_page_has_a_sheet_for_approvals() {
     let mut w = two();
     w.rt.as_mut().unwrap().check_with(CHECKS);
-    w.event("a", Event::SizeOfThePageInItsUnits(1000, 1400));
+    w.event("a", Event::PageSize(1000, 1400));
     w.run(60);
     let press = |w: &mut World, name: &str, what: &str| {
         w.run(60);
@@ -647,7 +647,7 @@ fn pictures_come_from_beside_the_page() {
     w.rt.as_mut().unwrap().submit(now, Actor::User, save).unwrap();
     let screen = w.screens["a"].tab.screen();
     w.rt.as_mut().unwrap().submit(now, Actor::User, Command::ViewOpen { name: "Box".into(), screen }).unwrap();
-    w.screens.get_mut("a").unwrap().tab.event(now, Event::SizeOfThePageInItsUnits(800, 600), b"").unwrap();
+    w.screens.get_mut("a").unwrap().tab.event(now, Event::PageSize(800, 600), b"").unwrap();
     w.run(60);
     let asked = &w.screens["a"].asked;
     assert_eq!(asked.iter().map(|r| (&*r.method, &*r.url, std::str::from_utf8(&r.body).unwrap())).collect::<Vec<_>>(), [("POST", "./picture", r#"{"from":"https://pictures.test/a.png"}"#)]);

@@ -22,7 +22,7 @@ impl Page {
     fn new(w: i32, h: i32) -> Page {
         let disk = Sparse::open(SimDisk::new(2050, 7), true).ok().unwrap();
         let mut p = Page { m: Machine::open(disk, NOW, 7, Disk::OPEN, fos_sim::spaces()).ok().unwrap(), size: (w, h), up: 0, waiting: vec![], outside: vec![] };
-        p.event(Event::SizeOfThePageInItsUnits(w, h));
+        p.event(Event::PageSize(w, h));
         p.run(4);
         p
     }
@@ -42,7 +42,7 @@ impl Page {
             let model = r.url == format!("{SERVICES}/model");
             let reply = if model && status == 200 { scripted(&fos_json::from_slice(&r.body).unwrap()) } else { String::new() };
             let status = if model { status } else { 404 };
-            self.m.event(NOW + self.up, Event::AnswerWithItsBodyNextToThis { id, status, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
+            self.m.event(NOW + self.up, Event::Answer { id, status, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
     }
     fn run(&mut self, times: u32) {
@@ -53,10 +53,10 @@ impl Page {
         self.wait(120);
     }
     fn key(&mut self, name: &str) {
-        self.event(Event::KeyOrWhatToDoToTheText(name.into()));
+        self.event(Event::KeyOrEdit(name.into()));
     }
     fn ask(&mut self, text: &str) {
-        text.chars().for_each(|c| self.event(Event::KeyOrWhatToDoToTheText(c.into())));
+        text.chars().for_each(|c| self.event(Event::KeyOrEdit(c.into())));
         self.key("Enter");
     }
     fn find(&mut self, begins: &str) -> Option<Read> {
@@ -250,7 +250,7 @@ fn the_pill_stands_still_at_any_height() {
         let mut p = Page::new(w, 800);
         let mut docked = Vec::new();
         for h in (420..800).step_by(10).chain((420..800).step_by(10).rev()) {
-            p.event(Event::SizeOfThePageInItsUnits(w, h));
+            p.event(Event::PageSize(w, h));
             p.wait(60);
             let at = |p: &Page| p.m.words_as_last_heard().iter().find(|w| w.role == Role::Prompt).unwrap().rect;
             let settled = at(&p);
@@ -271,10 +271,10 @@ fn the_tour_says_nothing_on_a_low_screen_or_beside_another_page() {
     let mut p = Page::at_the_end(1280, 800);
     let says = |p: &mut Page| (p.find("Just like that.").is_some(), p.find("Go to Home").is_some());
     assert_eq!(says(&mut p), (true, true));
-    p.event(Event::SizeOfThePageInItsUnits(800, 360));
+    p.event(Event::PageSize(800, 360));
     p.wait(60);
     assert_eq!(says(&mut p), (false, false));
-    p.event(Event::SizeOfThePageInItsUnits(1280, 800));
+    p.event(Event::PageSize(1280, 800));
     p.wait(60);
     assert_eq!(says(&mut p), (true, true));
     p.ask("/split");

@@ -23,7 +23,7 @@ pub struct Source {
     pub functions_of_the_top_level: usize,
     pub takes_this_from_where_it_was_made: Vec<bool>,
     pub entry_of_each: Box<[core::cell::Cell<usize>]>,
-    pub calls_and_rounds_until_a_quick_one: Box<[core::cell::Cell<i64>]>,
+    pub uses_until_a_quick_one: Box<[core::cell::Cell<i64>]>,
     pub needs_of_the_processors_stack: Box<[NeedsOf]>,
     texts: RefCell<Texts>,
 }
@@ -42,7 +42,7 @@ pub struct Global {
     pub name: Rc<str>,
     pub constant: bool,
 }
-const CALLS_AND_ROUNDS_UNTIL_IT_IS_WORTH_IT: i64 = 1000;
+const USES_UNTIL_IT_IS_WORTH_IT: i64 = 1000;
 const STEPS_FOR_CALLING_THE_MACHINE: i64 = 6;
 
 impl Source {
@@ -54,10 +54,10 @@ impl Source {
         }).collect();
         let number_of_each_global_by_its_variable = found.blocks[0].iter().enumerate().map(|(n, b)| (*b, n as u32)).collect();
         let functions_of_the_top_level = tree.len().div_ceil(STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL).max(1);
-        let mut all = Source { tree, names, found, globals, number_of_each_global_by_its_variable, functions_of_the_top_level, takes_this_from_where_it_was_made: vec![true; functions_of_the_top_level], entry_of_each: Box::new([]), calls_and_rounds_until_a_quick_one: Box::new([]), needs_of_the_processors_stack: Box::new([]), texts: RefCell::default() };
+        let mut all = Source { tree, names, found, globals, number_of_each_global_by_its_variable, functions_of_the_top_level, takes_this_from_where_it_was_made: vec![true; functions_of_the_top_level], entry_of_each: Box::new([]), uses_until_a_quick_one: Box::new([]), needs_of_the_processors_stack: Box::new([]), texts: RefCell::default() };
         all.takes_this_from_where_it_was_made = (0..functions_of_the_top_level).map(|_| true).chain((0..all.found.functions.len()).map(|n| all.code(n).arrow)).collect();
         all.entry_of_each = all.takes_this_from_where_it_was_made.iter().map(|_| core::cell::Cell::new(enter::make_and_run_it as *const () as usize)).collect();
-        all.calls_and_rounds_until_a_quick_one = all.takes_this_from_where_it_was_made.iter().map(|_| core::cell::Cell::new(CALLS_AND_ROUNDS_UNTIL_IT_IS_WORTH_IT)).collect();
+        all.uses_until_a_quick_one = all.takes_this_from_where_it_was_made.iter().map(|_| core::cell::Cell::new(USES_UNTIL_IT_IS_WORTH_IT)).collect();
         all.needs_of_the_processors_stack = all.takes_this_from_where_it_was_made.iter().map(|_| Default::default()).collect();
         all
     }
@@ -74,13 +74,13 @@ impl Source {
                 g.functions_before_the_lines_that_define_them(&self.tree);
             }
             self.tree.iter().skip(n * STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL).take(STATEMENTS_IN_A_FUNCTION_OF_THE_TOP_LEVEL).for_each(|s| g.statement(s));
-            return g.write_the_start_now_that_all_needs_are_known(0, false);
+            return g.write_the_start(0, false);
         }
         let (f, block) = (self.code(n - self.functions_of_the_top_level), self.found.functions[n - self.functions_of_the_top_level].block_around);
         let params = f.params.all().len() as u32;
         let mut g = Gen::new(s, self.found.blocks_with_a_scope_around(block), params, f.rest.is_some(), n, quick);
         g.function(f);
-        g.write_the_start_now_that_all_needs_are_known(params, f.rest.is_some())
+        g.write_the_start(params, f.rest.is_some())
     }
 }
 type WorkToMakeIt = usize;
@@ -160,7 +160,7 @@ impl Shared<'_> {
 struct ScopeOfABlock {
     block: u32,
     slot_with_its_number: u32,
-    place_that_keeps_it_from_being_freed: u32,
+    place_that_keeps_it: u32,
 }
 
 struct Gen<'a> {
@@ -175,7 +175,7 @@ struct Gen<'a> {
     homes: Map<u32, Home>,
     scopes: Vec<ScopeOfABlock>,
     ways: Vec<Way>,
-    places_of_this_the_args_and_the_variables: u32,
+    places_of_arguments_and_variables: u32,
     used: u32,
     most_used: u32,
     offsets_after_the_variables: Vec<V>,
@@ -196,7 +196,7 @@ impl<'a> Gen<'a> {
         let own: Vec<V> = (0..3).map(|n| f.add(Op::Param(n), T::I64)).collect();
         f.blocks.push(ir::Block { params: own.clone(), all: vec![], end: End::Never, cold: false });
         let (machine, base) = (own[0], own[1]);
-        let mut g = Gen { s, number: n, quick, f, block_being_written: 0, machine, base, count: own[2], homes: Map::default(), scopes: vec![], ways: vec![], places_of_this_the_args_and_the_variables: params + 1 + rest as u32, used: FIRST_PLACE_AFTER_ALL_VARIABLES, most_used: FIRST_PLACE_AFTER_ALL_VARIABLES, offsets_after_the_variables: vec![], ends_of_the_chains: vec![], line_that_the_machine_knows: 0, steps_not_counted_yet: 0, start: 0, exit: 0, slot_with_the_answer: 0, wrong: None, place: places_that_only_our_compiler_knows() };
+        let mut g = Gen { s, number: n, quick, f, block_being_written: 0, machine, base, count: own[2], homes: Map::default(), scopes: vec![], ways: vec![], places_of_arguments_and_variables: params + 1 + rest as u32, used: FIRST_PLACE_AFTER_ALL_VARIABLES, most_used: FIRST_PLACE_AFTER_ALL_VARIABLES, offsets_after_the_variables: vec![], ends_of_the_chains: vec![], line_that_the_machine_knows: 0, steps_not_counted_yet: 0, start: 0, exit: 0, slot_with_the_answer: 0, wrong: None, place: places_that_only_our_compiler_knows() };
         let the_part_with_the_count = g.int(u32::MAX as i64);
         g.count = g.bin(Bin::And, own[2], the_part_with_the_count, T::I64);
         g.start = g.block();
@@ -210,7 +210,7 @@ impl<'a> Gen<'a> {
             for (n, b) in around.iter().enumerate().rev() {
                 let slot = g.f.slot(8, 8);
                 g.put_slot(slot, scope);
-                g.scopes.push(ScopeOfABlock { block: *b, slot_with_its_number: slot, place_that_keeps_it_from_being_freed: keeps_it_and_so_those_around_it });
+                g.scopes.push(ScopeOfABlock { block: *b, slot_with_its_number: slot, place_that_keeps_it: keeps_it_and_so_those_around_it });
                 if n > 0 {
                     let at = g.address_of_the_cell(scope);
                     scope = g.load(at, enter::PLACE_OF_THE_PARENT_IN_A_SCOPE, T::I32);
@@ -284,7 +284,7 @@ impl<'a> Gen<'a> {
         self.f.calls.push(Call { to, args, rets: (ret, T::No), abi: ir::Abi::C, never_returns: false, effect: EffectOnMemory::ALL, at: Span(0) });
         self.op(Op::Call(self.f.calls.len() as u32 - 1), ret)
     }
-    fn ask_and_go_on_if_it_went_well(&mut self, to: usize, args: &[V]) {
+    fn ask_or_stop(&mut self, to: usize, args: &[V]) {
         if !self.f.blocks[self.block_being_written as usize].cold {
             self.steps_not_counted_yet += STEPS_FOR_CALLING_THE_MACHINE;
         }
@@ -345,7 +345,7 @@ impl<'a> Gen<'a> {
     fn throw(&mut self, why: &str) {
         let n = self.s.address_of_the_text(why);
         let n = self.int(n);
-        self.ask_and_go_on_if_it_went_well(enter::wrong as *const () as usize, &[n]);
+        self.ask_or_stop(enter::wrong as *const () as usize, &[n]);
     }
 
     fn take_a_place_to_fill_at_once(&mut self) -> u32 {
@@ -354,8 +354,8 @@ impl<'a> Gen<'a> {
         self.used - 1
     }
     fn place_that_is_empty_from_the_start(&mut self) -> u32 {
-        self.places_of_this_the_args_and_the_variables += 1;
-        self.places_of_this_the_args_and_the_variables - 1
+        self.places_of_arguments_and_variables += 1;
+        self.places_of_arguments_and_variables - 1
     }
     fn addr(&mut self, n: u32) -> V {
         if n < FIRST_PLACE_AFTER_ALL_VARIABLES {
@@ -398,7 +398,7 @@ impl<'a> Gen<'a> {
             }
         }
     }
-    fn address_once_it_is_on_the_stack(&mut self, x: X) -> V {
+    fn address_on_the_stack(&mut self, x: X) -> V {
         let n = match x {
             X::StaysAt(n) => n,
             x => {
@@ -454,10 +454,10 @@ impl<'a> Gen<'a> {
             X::Undefined => self.float(f64::NAN),
             x if !self.quick => {
                 let used = self.used;
-                let p = self.address_once_it_is_on_the_stack(x);
+                let p = self.address_on_the_stack(x);
                 let to = self.take_a_place_to_fill_at_once();
                 let to = self.addr(to);
-                self.ask_and_go_on_if_it_went_well(enter::num as *const () as usize, &[p, to]);
+                self.ask_or_stop(enter::num as *const () as usize, &[p, to]);
                 self.used = used;
                 self.load(to, 8, T::F64)
             }
@@ -472,10 +472,10 @@ impl<'a> Gen<'a> {
                 self.go(on);
                 self.go_on_in(no);
                 let used = self.used;
-                let p = self.address_once_it_is_on_the_stack(x);
+                let p = self.address_on_the_stack(x);
                 let to = self.take_a_place_to_fill_at_once();
                 let to = self.addr(to);
-                self.ask_and_go_on_if_it_went_well(enter::num as *const () as usize, &[p, to]);
+                self.ask_or_stop(enter::num as *const () as usize, &[p, to]);
                 let v = self.load(to, 8, T::F64);
                 self.put_slot(out, v);
                 self.used = used;
@@ -496,7 +496,7 @@ impl<'a> Gen<'a> {
             X::Undefined | X::Null => self.bit(false),
             x if !self.quick => {
                 let used = self.used;
-                let (p, to) = (self.address_once_it_is_on_the_stack(x), self.int(enter::truthy as *const () as usize as i64));
+                let (p, to) = (self.address_on_the_stack(x), self.int(enter::truthy as *const () as usize as i64));
                 self.used = used;
                 let v = self.call(Callee::Ptr(to), vec![p], T::I64);
                 self.op(Op::Conv(Conv::Cut, v), T::I8)
@@ -512,7 +512,7 @@ impl<'a> Gen<'a> {
                 self.go(on);
                 self.go_on_in(no);
                 let used = self.used;
-                let p = self.address_once_it_is_on_the_stack(x);
+                let p = self.address_on_the_stack(x);
                 let to = self.int(enter::truthy as *const () as usize as i64);
                 let v = self.call(Callee::Ptr(to), vec![p], T::I64);
                 let v = self.op(Op::Conv(Conv::Cut, v), T::I8);
@@ -529,7 +529,7 @@ impl<'a> Gen<'a> {
         let out = self.addr(n);
         let mut args = args.to_vec();
         args.push(out);
-        self.ask_and_go_on_if_it_went_well(to, &args);
+        self.ask_or_stop(to, &args);
         X::StaysAt(n)
     }
     fn take_off_the_places_from(&mut self, x: X, used: u32) -> X {
@@ -581,10 +581,10 @@ impl<'a> Gen<'a> {
             };
             let kept = self.place_that_is_empty_from_the_start();
             let (n, to) = (self.int(shared as i64), self.addr(kept));
-            self.ask_and_go_on_if_it_went_well(enter::new_scope as *const () as usize, &[around, n, to]);
+            self.ask_or_stop(enter::new_scope as *const () as usize, &[around, n, to]);
             let v = self.number_of_the_cell(X::StaysAt(kept));
             self.put_slot(slot, v);
-            self.scopes.push(ScopeOfABlock { block, slot_with_its_number: slot, place_that_keeps_it_from_being_freed: kept });
+            self.scopes.push(ScopeOfABlock { block, slot_with_its_number: slot, place_that_keeps_it: kept });
         }
         for b in all {
             if let Home::Number(s) = self.home(b) {
@@ -712,7 +712,7 @@ impl<'a> Gen<'a> {
                     self.if_(c, bad, on);
                     self.go_on_in(bad);
                     self.f.blocks[bad as usize].cold = true;
-                    self.ask_and_go_on_if_it_went_well(enter::only_looks as *const () as usize, &[]);
+                    self.ask_or_stop(enter::only_looks as *const () as usize, &[]);
                     self.go(on);
                     self.go_on_in(on);
                     let one = self.int(1);
@@ -786,7 +786,7 @@ impl<'a> Gen<'a> {
         self.functions_before_the_lines_that_define_them(f.body.all());
         f.body.all().iter().for_each(|s| self.statement(s));
     }
-    fn write_the_start_now_that_all_needs_are_known(mut self, params: u32, rest: bool) -> (Func, usize) {
+    fn write_the_start(mut self, params: u32, rest: bool) -> (Func, usize) {
         self.fill(0, X::Undefined);
         let zero = self.int(0);
         self.put_slot(self.slot_with_the_answer, zero);
@@ -815,7 +815,7 @@ impl<'a> Gen<'a> {
         self.if_(c, deep, fits);
         self.block_being_written = deep;
         self.f.blocks[deep as usize].cold = true;
-        self.ask_and_go_on_if_it_went_well(enter::too_deep as *const () as usize, &[]);
+        self.ask_or_stop(enter::too_deep as *const () as usize, &[]);
         self.go(fits);
         self.block_being_written = fits;
         for n in 1..=params {
@@ -829,16 +829,16 @@ impl<'a> Gen<'a> {
             self.block_being_written = on;
         }
         if rest {
-            self.make_a_list_of_the_other_args_before_variables_go_where_they_are(params);
+            self.list_the_other_args_before_variables_replace_them(params);
         }
-        for n in params + 1 + rest as u32..self.places_of_this_the_args_and_the_variables {
+        for n in params + 1 + rest as u32..self.places_of_arguments_and_variables {
             self.fill(n, X::Undefined);
         }
-        let steps_to_fill_them = self.places_of_this_the_args_and_the_variables as i64 / 2;
+        let steps_to_fill_them = self.places_of_arguments_and_variables as i64 / 2;
         let steps = 1 + self.steps_not_counted_yet + steps_to_fill_them;
-        self.count_steps_and_pause_when_it_is_time(steps, self.places_of_this_the_args_and_the_variables);
+        self.count_steps_and_pause_when_it_is_time(steps, self.places_of_arguments_and_variables);
         self.go(self.start);
-        let places_that_are_not_needed = (FIRST_PLACE_AFTER_ALL_VARIABLES - self.places_of_this_the_args_and_the_variables) as i32 * BYTES_OF_A_VALUE;
+        let places_that_are_not_needed = (FIRST_PLACE_AFTER_ALL_VARIABLES - self.places_of_arguments_and_variables) as i32 * BYTES_OF_A_VALUE;
         for v in self.offsets_after_the_variables {
             let Op::Int(n) = &mut self.f.all[v as usize].op else { unreachable!() };
             *n -= places_that_are_not_needed as i64;
@@ -854,18 +854,18 @@ impl<'a> Gen<'a> {
         self.f.renumber_without_what_is_gone();
         (self.f, work_with_what_nothing_leads_to)
     }
-    fn make_a_list_of_the_other_args_before_variables_go_where_they_are(&mut self, params: u32) {
+    fn list_the_other_args_before_variables_replace_them(&mut self, params: u32) {
         let (n, args) = (self.int(params as i64), self.addr(1));
-        self.ask_and_go_on_if_it_went_well(enter::rest_of_the_args_after as *const () as usize, &[args, self.count, n]);
+        self.ask_or_stop(enter::rest_of_the_args_after as *const () as usize, &[args, self.count, n]);
     }
     fn make_a_quick_one_once_it_is_used_a_lot(&mut self) {
         if self.quick {
             return;
         }
-        let calls_and_rounds_until_a_quick_one = self.int(self.s.all.calls_and_rounds_until_a_quick_one[self.number].as_ptr() as usize as i64);
-        let (left, one, zero) = (self.load(calls_and_rounds_until_a_quick_one, 0, T::I64), self.int(1), self.int(0));
+        let uses_until_a_quick_one = self.int(self.s.all.uses_until_a_quick_one[self.number].as_ptr() as usize as i64);
+        let (left, one, zero) = (self.load(uses_until_a_quick_one, 0, T::I64), self.int(1), self.int(0));
         let left = self.bin(Bin::Sub, left, one, T::I64);
-        self.store(calls_and_rounds_until_a_quick_one, 0, left);
+        self.store(uses_until_a_quick_one, 0, left);
         let c = self.cmp(Cc::Eq, left, zero);
         let (hot, on) = (self.block(), self.block());
         self.if_(c, hot, on);
@@ -889,7 +889,7 @@ impl<'a> Gen<'a> {
         self.go_on_in(stop);
         self.f.blocks[stop as usize].cold = true;
         let top = self.addr(used);
-        self.ask_and_go_on_if_it_went_well(enter::pause as *const () as usize, &[top]);
+        self.ask_or_stop(enter::pause as *const () as usize, &[top]);
         self.go(on);
         self.go_on_in(on);
     }
@@ -906,7 +906,7 @@ impl<'a> Gen<'a> {
         self.go_on_in(stop);
         self.f.blocks[stop as usize].cold = true;
         let top = self.addr(self.used);
-        self.ask_and_go_on_if_it_went_well(enter::pause as *const () as usize, &[top]);
+        self.ask_or_stop(enter::pause as *const () as usize, &[top]);
         self.go(on);
         self.go_on_in(on);
         RoundWithoutItsCost { cost, steps_before: core::mem::take(&mut self.steps_not_counted_yet) }
@@ -1006,7 +1006,7 @@ impl<'a> Gen<'a> {
                 self.go(again);
                 self.go_on_in(again);
                 let block = self.s.found.block_of[&at(s)];
-                if let (true, Some(ScopeOfABlock { slot_with_its_number: slot, place_that_keeps_it_from_being_freed: place, .. })) = (*makes_functions_that_may_keep_its_variables, self.scopes.last().copied().filter(|s| s.block == block)) {
+                if let (true, Some(ScopeOfABlock { slot_with_its_number: slot, place_that_keeps_it: place, .. })) = (*makes_functions_that_may_keep_its_variables, self.scopes.last().copied().filter(|s| s.block == block)) {
                     let used = self.used;
                     let old = self.get_slot(slot, T::I64);
                     let kept = self.ask_for_a_value(enter::copy_scope_for_the_next_round as *const () as usize, &[old]);
@@ -1028,10 +1028,10 @@ impl<'a> Gen<'a> {
             StmtKind::ForEach { to, keys, list, body, label, .. } => {
                 let all = self.place_that_is_empty_from_the_start();
                 let x = self.expr(list);
-                let (p, to_list) = (self.address_once_it_is_on_the_stack(x), self.addr(all));
+                let (p, to_list) = (self.address_on_the_stack(x), self.addr(all));
                 let how = self.int(*keys as i64);
                 self.at_line(s.line);
-                self.ask_and_go_on_if_it_went_well(enter::list_of_items_or_keys as *const () as usize, &[p, how, to_list]);
+                self.ask_or_stop(enter::list_of_items_or_keys as *const () as usize, &[p, how, to_list]);
                 let (head, inside, again, out, n) = (self.block(), self.block(), self.block(), self.block(), self.f.slot(8, 8));
                 let zero = self.int(0);
                 self.put_slot(n, zero);
@@ -1133,10 +1133,10 @@ impl<'a> Gen<'a> {
             StmtKind::Try { body, catch, finally } => self.attempt(body, catch, finally),
             StmtKind::Throw(e) => {
                 let x = self.expr(e);
-                let p = self.address_once_it_is_on_the_stack(x);
+                let p = self.address_on_the_stack(x);
                 self.at_line(s.line);
                 let here = self.int(0);
-                self.ask_and_go_on_if_it_went_well(enter::throw as *const () as usize, &[p, here]);
+                self.ask_or_stop(enter::throw as *const () as usize, &[p, here]);
             }
         }
     }
@@ -1161,7 +1161,7 @@ impl<'a> Gen<'a> {
             let used = self.used;
             let (n, l) = (self.take_a_place_to_fill_at_once(), self.int(0));
             let p = self.addr(n);
-            self.ask_and_go_on_if_it_went_well(enter::take_what_was_thrown as *const () as usize, &[p, l]);
+            self.ask_or_stop(enter::take_what_was_thrown as *const () as usize, &[p, l]);
             let e = X::StaysAt(n);
             self.open_the_block_of(what_is_around(catch));
             if let Some(p) = name {
@@ -1188,7 +1188,7 @@ impl<'a> Gen<'a> {
             self.if_(c, keep_it_until_the_code_is_done, on);
             self.go_on_in(keep_it_until_the_code_is_done);
             let (p, l) = (self.addr(what_went_wrong), self.addr(its_line));
-            self.ask_and_go_on_if_it_went_well(enter::take_what_was_thrown as *const () as usize, &[p, l]);
+            self.ask_or_stop(enter::take_what_was_thrown as *const () as usize, &[p, l]);
             self.go(on);
             self.go_on_in(on);
         }
@@ -1201,7 +1201,7 @@ impl<'a> Gen<'a> {
             match r {
                 Reason::Wrong => {
                     let (p, l) = (self.addr(what_went_wrong), self.addr(its_line));
-                    self.ask_and_go_on_if_it_went_well(enter::throw as *const () as usize, &[p, l]);
+                    self.ask_or_stop(enter::throw as *const () as usize, &[p, l]);
                     self.go(on);
                 }
                 Reason::Return => self.leave(r, Some(X::StaysAt(value))),

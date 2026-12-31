@@ -63,7 +63,7 @@ impl<'a> Gen<'a> {
         self.go_on_in(b);
         self.f.blocks[b as usize].cold = true;
     }
-    fn both_are_numbers_if_that_is_not_certain(&mut self, a: X, b: X) -> Option<V> {
+    fn look_whether_both_are_numbers(&mut self, a: X, b: X) -> Option<V> {
         let unsure: Vec<X> = [a, b].into_iter().filter(|x| !matches!(x, X::Num(_))).collect();
         let mut c = None;
         for x in unsure {
@@ -75,7 +75,7 @@ impl<'a> Gen<'a> {
         }
         c
     }
-    fn num_without_a_look_whether_it_is_one(&mut self, x: X) -> V {
+    fn num_unchecked(&mut self, x: X) -> V {
         if let X::Num(v) = x {
             return v;
         }
@@ -208,7 +208,7 @@ impl<'a> Gen<'a> {
                 self.at_line(e.line);
                 let what = self.s.address_of_the_text(what);
                 let (what, p) = (self.int(what), self.addr(n));
-                self.ask_and_go_on_if_it_went_well(enter::construct as *const () as usize, &[what, p, count]);
+                self.ask_or_stop(enter::construct as *const () as usize, &[what, p, count]);
                 self.used = n + 1;
                 X::StaysAt(n)
             }
@@ -227,7 +227,7 @@ impl<'a> Gen<'a> {
     fn make_one_text_of_all_from(&mut self, n: u32, line: u32) {
         self.at_line(line);
         let (p, count) = (self.addr(n), self.int((self.used - n) as i64));
-        self.ask_and_go_on_if_it_went_well(enter::join_as_one_text as *const () as usize, &[p, count]);
+        self.ask_or_stop(enter::join_as_one_text as *const () as usize, &[p, count]);
         self.used = n + 1;
     }
 
@@ -249,7 +249,7 @@ impl<'a> Gen<'a> {
                 self.most_used = self.most_used.max(n + 1);
                 let (list, p) = (self.addr(n), self.addr(first));
                 let how = if made { enter::push as *const () as usize } else { enter::array as *const () as usize };
-                self.ask_and_go_on_if_it_went_well(how, &[list, p, count]);
+                self.ask_or_stop(how, &[list, p, count]);
                 made = true;
                 self.used = n + 1;
             }
@@ -258,7 +258,7 @@ impl<'a> Gen<'a> {
                     self.expr_in_the_next_place(e);
                     self.at_line(line);
                     let (list, p) = (self.addr(n), self.addr(n + 1));
-                    self.ask_and_go_on_if_it_went_well(enter::extend as *const () as usize, &[list, p]);
+                    self.ask_or_stop(enter::extend as *const () as usize, &[list, p]);
                     self.used = n + 1;
                 }
             }
@@ -284,13 +284,13 @@ impl<'a> Gen<'a> {
             self.at_line(line);
             self.most_used = self.most_used.max(n + 1);
             let p = self.addr(n);
-            self.ask_and_go_on_if_it_went_well(enter::object as *const () as usize, &[p, count, shape_at]);
+            self.ask_or_stop(enter::object as *const () as usize, &[p, count, shape_at]);
             self.used = n + 1;
             return n;
         }
         self.most_used = self.most_used.max(n + 1);
         let (p, zero) = (self.addr(n), self.int(0));
-        self.ask_and_go_on_if_it_went_well(enter::object as *const () as usize, &[p, zero, zero]);
+        self.ask_or_stop(enter::object as *const () as usize, &[p, zero, zero]);
         self.used = n + 1;
         for p in props {
             match p {
@@ -301,14 +301,14 @@ impl<'a> Gen<'a> {
                     };
                     let x = self.expr(v);
                     self.at_line(line);
-                    let (of, key, x) = (self.addr(n), self.address_once_it_is_on_the_stack(key), self.address_once_it_is_on_the_stack(x));
-                    self.ask_and_go_on_if_it_went_well(enter::add_prop as *const () as usize, &[of, key, x]);
+                    let (of, key, x) = (self.addr(n), self.address_on_the_stack(key), self.address_on_the_stack(x));
+                    self.ask_or_stop(enter::add_prop as *const () as usize, &[of, key, x]);
                 }
                 Prop::Spread(e) => {
                     let from = self.expr_in_the_next_place(e);
                     self.at_line(line);
                     let (of, from) = (self.addr(n), self.addr(from));
-                    self.ask_and_go_on_if_it_went_well(enter::spread_into as *const () as usize, &[of, from]);
+                    self.ask_or_stop(enter::spread_into as *const () as usize, &[of, from]);
                 }
             }
             self.used = n + 1;
@@ -319,7 +319,7 @@ impl<'a> Gen<'a> {
         let n = self.expr_in_the_next_place(e);
         self.at_line(line);
         let p = self.addr(n);
-        self.ask_and_go_on_if_it_went_well(enter::make_a_text_of as *const () as usize, &[p]);
+        self.ask_or_stop(enter::make_a_text_of as *const () as usize, &[p]);
         n
     }
 
@@ -334,7 +334,7 @@ impl<'a> Gen<'a> {
         self.at_line(line);
         let name = self.s.address_of_the_text(&it.name_or_empty_for_only_a_list);
         let (props_at, inside, name, own) = (self.addr(props), self.addr(inside), self.int(name), self.int(it.function_that_makes_it.is_some() as i64));
-        self.ask_and_go_on_if_it_went_well(enter::element as *const () as usize, &[props_at, inside, name, own]);
+        self.ask_or_stop(enter::element as *const () as usize, &[props_at, inside, name, own]);
         self.used = props + 1;
         if let Some(own) = it.function_that_makes_it {
             let one = self.int(1);
@@ -360,8 +360,8 @@ impl<'a> Gen<'a> {
                     _ => unreachable!(),
                 };
                 self.at_line(line);
-                let (of, key) = (self.addr(of), self.address_once_it_is_on_the_stack(key));
-                self.ask_and_go_on_if_it_went_well(enter::delete as *const () as usize, &[of, key]);
+                let (of, key) = (self.addr(of), self.address_on_the_stack(key));
+                self.ask_or_stop(enter::delete as *const () as usize, &[of, key]);
                 self.used = used;
                 return X::Bool(self.bit(true));
             }
@@ -397,7 +397,7 @@ impl<'a> Gen<'a> {
                 X::Num(self.from_int32(v))
             }
             "typeof" => {
-                let p = self.address_once_it_is_on_the_stack(x);
+                let p = self.address_on_the_stack(x);
                 self.ask_for_a_value(enter::type_of as *const () as usize, &[p])
             }
             "void" => X::Undefined,
@@ -535,20 +535,20 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         if how.is_none() && op != "+" {
-            let (p, q) = (self.address_once_it_is_on_the_stack(x), self.address_once_it_is_on_the_stack(y));
+            let (p, q) = (self.address_on_the_stack(x), self.address_on_the_stack(y));
             let op = self.int(number_of_the_operator(op));
             return self.ask_for_a_value(enter::binary as *const () as usize, &[op, p, q]);
         }
         let quick = |g: &mut Self| {
-            let (a, b) = (g.num_without_a_look_whether_it_is_one(x), g.num_without_a_look_whether_it_is_one(y));
+            let (a, b) = (g.num_unchecked(x), g.num_unchecked(y));
             match how {
                 Some(c) => X::Bool(g.cmp(c, a, b)),
                 None => X::Num(g.bin(Bin::Add, a, b, T::F64)),
             }
         };
-        let Some(c) = self.both_are_numbers_if_that_is_not_certain(x, y) else { return quick(self) };
+        let Some(c) = self.look_whether_both_are_numbers(x, y) else { return quick(self) };
         if !self.quick {
-            let (p, q, op) = (self.address_once_it_is_on_the_stack(x), self.address_once_it_is_on_the_stack(y), self.int(number_of_the_operator(op)));
+            let (p, q, op) = (self.address_on_the_stack(x), self.address_on_the_stack(y), self.int(number_of_the_operator(op)));
             return self.ask_for_a_value(enter::binary as *const () as usize, &[op, p, q]);
         }
         let (fast, slow) = (self.block(), self.block());
@@ -559,7 +559,7 @@ impl<'a> Gen<'a> {
         let fast = self.block_being_written;
         self.go_on_in_a_rare_one(slow);
         self.at_line(line);
-        let (p, q) = (self.address_once_it_is_on_the_stack(x), self.address_once_it_is_on_the_stack(y));
+        let (p, q) = (self.address_on_the_stack(x), self.address_on_the_stack(y));
         let number = self.int(number_of_the_operator(op));
         let mut b = self.ask_for_a_value(enter::binary as *const () as usize, &[number, p, q]);
         if how.is_some() {
@@ -592,7 +592,7 @@ impl<'a> Gen<'a> {
                 }
                 X::Num(a) => {
                     let is_a_number = if let X::Num(_) = y { self.bit(true) } else { self.is(y, &Value::Num(0.0)) };
-                    let b = self.num_without_a_look_whether_it_is_one(y);
+                    let b = self.num_unchecked(y);
                     let same_if_it_is = self.cmp(Cc::Eq, a, b);
                     return self.bin(Bin::And, is_a_number, same_if_it_is, T::I8);
                 }
@@ -601,7 +601,7 @@ impl<'a> Gen<'a> {
         }
         let used = self.used;
         if !self.quick {
-            let (p, q, to) = (self.address_once_it_is_on_the_stack(x), self.address_once_it_is_on_the_stack(y), self.int(enter::same as *const () as usize as i64));
+            let (p, q, to) = (self.address_on_the_stack(x), self.address_on_the_stack(y), self.int(enter::same as *const () as usize as i64));
             self.used = used;
             let v = self.call(Callee::Ptr(to), vec![self.machine, p, q], T::I64);
             return self.op(Op::Conv(Conv::Cut, v), T::I8);
@@ -629,7 +629,7 @@ impl<'a> Gen<'a> {
         self.put_slot(out, c);
         self.if_(c, on, slow);
         self.go_on_in_a_rare_one(slow);
-        let (p, q) = (self.address_once_it_is_on_the_stack(x), self.address_once_it_is_on_the_stack(y));
+        let (p, q) = (self.address_on_the_stack(x), self.address_on_the_stack(y));
         let to = self.int(enter::same as *const () as usize as i64);
         let v = self.call(Callee::Ptr(to), vec![self.machine, p, q], T::I64);
         let v = self.op(Op::Conv(Conv::Cut, v), T::I8);
@@ -683,7 +683,7 @@ impl<'a> Gen<'a> {
     pub(super) fn member(&mut self, of: X, name: &str, line: u32) -> X {
         self.at_line(line);
         if !self.quick {
-            let p = self.address_once_it_is_on_the_stack(of);
+            let p = self.address_on_the_stack(of);
             let (key, hint) = (self.s.address_of_the_text(name), self.s.texts.hint());
             let (key, hint) = (self.int(key), self.int(hint));
             return self.ask_for_a_value(enter::prop as *const () as usize, &[p, key, hint]);
@@ -723,7 +723,7 @@ impl<'a> Gen<'a> {
             self.go(on);
             self.go_on_in_a_rare_one(slow);
             self.at_line(line);
-            let p = self.address_once_it_is_on_the_stack(of);
+            let p = self.address_on_the_stack(of);
             let x = self.ask_for_a_value(enter::prop as *const () as usize, &[p, key, hint]);
             self.put_halves(out, x);
             self.go(on);
@@ -732,7 +732,7 @@ impl<'a> Gen<'a> {
             return self.get_halves(out);
         }
         self.at_line(line);
-        let p = self.address_once_it_is_on_the_stack(of);
+        let p = self.address_on_the_stack(of);
         let (key, none) = (self.s.address_of_the_text(name), self.int(0));
         let key = self.int(key);
         let x = self.ask_for_a_value(enter::prop as *const () as usize, &[p, key, none]);
@@ -751,7 +751,7 @@ impl<'a> Gen<'a> {
         let (next, there) = (self.block(), self.block());
         self.if_(c, next, slow_if_there_is_none);
         self.go_on_in(next);
-        let n = self.num_without_a_look_whether_it_is_one(i);
+        let n = self.num_unchecked(i);
         let k = self.op(Op::Conv(Conv::FloatToSigned, n), T::I64);
         let back = self.op(Op::Conv(Conv::SignedToFloat, k), T::F64);
         let (items, len) = self.address_of_the_items_and_how_many(of);
@@ -767,7 +767,7 @@ impl<'a> Gen<'a> {
         let used = self.used;
         if !self.quick {
             self.at_line(line);
-            let (p, q) = (self.address_once_it_is_on_the_stack(of), self.address_once_it_is_on_the_stack(i));
+            let (p, q) = (self.address_on_the_stack(of), self.address_on_the_stack(i));
             return self.ask_for_a_value(enter::index as *const () as usize, &[p, q]);
         }
         let (slow, on, out) = (self.block(), self.block(), self.slots_for_both_halves());
@@ -777,7 +777,7 @@ impl<'a> Gen<'a> {
         self.go(on);
         self.go_on_in_a_rare_one(slow);
         self.at_line(line);
-        let (p, q) = (self.address_once_it_is_on_the_stack(of), self.address_once_it_is_on_the_stack(i));
+        let (p, q) = (self.address_on_the_stack(of), self.address_on_the_stack(i));
         let x = self.ask_for_a_value(enter::index as *const () as usize, &[p, q]);
         self.put_halves(out, x);
         self.go(on);
@@ -815,18 +815,18 @@ impl<'a> Gen<'a> {
             Spot::Name(to, n) => self.write(at(*to), *n, x, false),
             Spot::Prop(of, name) => {
                 let used = self.used;
-                let (p, x) = (self.address_once_it_is_on_the_stack(*of), self.address_once_it_is_on_the_stack(x));
+                let (p, x) = (self.address_on_the_stack(*of), self.address_on_the_stack(x));
                 let name = self.s.address_of_the_text(name);
                 let (name, hint) = (self.int(name), self.s.texts.hint());
                 let hint = self.int(hint);
-                self.ask_and_go_on_if_it_went_well(enter::set_prop as *const () as usize, &[p, name, x, hint]);
+                self.ask_or_stop(enter::set_prop as *const () as usize, &[p, name, x, hint]);
                 self.used = used;
             }
             Spot::Index(of, i) => {
                 let used = self.used;
                 if !self.quick {
-                    let (p, q, x) = (self.address_once_it_is_on_the_stack(*of), self.address_once_it_is_on_the_stack(*i), self.address_once_it_is_on_the_stack(x));
-                    self.ask_and_go_on_if_it_went_well(enter::set_index as *const () as usize, &[p, q, x]);
+                    let (p, q, x) = (self.address_on_the_stack(*of), self.address_on_the_stack(*i), self.address_on_the_stack(x));
+                    self.ask_or_stop(enter::set_index as *const () as usize, &[p, q, x]);
                     self.used = used;
                     return;
                 }
@@ -841,8 +841,8 @@ impl<'a> Gen<'a> {
                 self.go(on);
                 self.go_on_in_a_rare_one(slow);
                 self.at_line(line);
-                let (p, q, x) = (self.address_once_it_is_on_the_stack(*of), self.address_once_it_is_on_the_stack(*i), self.address_once_it_is_on_the_stack(x));
-                self.ask_and_go_on_if_it_went_well(enter::set_index as *const () as usize, &[p, q, x]);
+                let (p, q, x) = (self.address_on_the_stack(*of), self.address_on_the_stack(*i), self.address_on_the_stack(x));
+                self.ask_or_stop(enter::set_index as *const () as usize, &[p, q, x]);
                 self.go(on);
                 self.go_on_in(on);
                 self.used = used;
@@ -901,7 +901,7 @@ impl<'a> Gen<'a> {
             }
             Pattern::Array(slots, rest) => {
                 let used = self.used;
-                let p = self.address_once_it_is_on_the_stack(x);
+                let p = self.address_on_the_stack(x);
                 let list = self.ask_for_a_value(enter::list_to_go_over as *const () as usize, &[p]);
                 for (i, slot) in slots.all().iter().enumerate() {
                     if let Some(s) = slot {
@@ -914,7 +914,7 @@ impl<'a> Gen<'a> {
                     }
                 }
                 if let Some(r) = rest {
-                    let p = self.address_once_it_is_on_the_stack(list);
+                    let p = self.address_on_the_stack(list);
                     let n = self.int(slots.all().len() as i64);
                     let left = self.ask_for_a_value(enter::list_without_its_first as *const () as usize, &[p, n]);
                     self.bind(r, left, first);
@@ -924,8 +924,8 @@ impl<'a> Gen<'a> {
             Pattern::Object(slots, rest) => {
                 let used = self.used;
                 let x = self.hold_while_other_code_runs(x);
-                let p = self.address_once_it_is_on_the_stack(x);
-                self.ask_and_go_on_if_it_went_well(enter::refuse_nothing as *const () as usize, &[p]);
+                let p = self.address_on_the_stack(x);
+                self.ask_or_stop(enter::refuse_nothing as *const () as usize, &[p]);
                 let place_of_the_keys_that_were_taken = self.used;
                 for _ in slots.all().iter().filter(|_| rest.is_some()) {
                     let n = self.used;
@@ -949,7 +949,7 @@ impl<'a> Gen<'a> {
                 }
                 if let Some(r) = rest {
                     let n = self.int(slots.all().len() as i64);
-                    let (p, keys) = (self.address_once_it_is_on_the_stack(x), if slots.all().is_empty() { n } else { self.addr(place_of_the_keys_that_were_taken) });
+                    let (p, keys) = (self.address_on_the_stack(x), if slots.all().is_empty() { n } else { self.addr(place_of_the_keys_that_were_taken) });
                     let left = self.ask_for_a_value(enter::object_without_these as *const () as usize, &[p, keys, n]);
                     self.write(at(to), *r, left, first);
                 }
@@ -1000,10 +1000,10 @@ impl<'a> Gen<'a> {
             self.call_the_function(code, p, count);
         } else {
             let f = self.read(part, name, line);
-            let f = self.address_once_it_is_on_the_stack(f);
+            let f = self.address_on_the_stack(f);
             self.at_line(line);
             let p = self.addr(this_and_then_what_it_gives);
-            self.ask_and_go_on_if_it_went_well(enter::call as *const () as usize, &[f, p, count]);
+            self.ask_or_stop(enter::call as *const () as usize, &[f, p, count]);
         }
         self.the_line_changed_meanwhile();
     }
@@ -1033,9 +1033,9 @@ impl<'a> Gen<'a> {
             let count = self.put_after_this_and_count(n, args, line);
             self.at_line(line);
             let (native, p) = (self.int(native as i64), self.addr(n));
-            self.ask_and_go_on_if_it_went_well(enter::native as *const () as usize, &[native, p, count]);
+            self.ask_or_stop(enter::native as *const () as usize, &[native, p, count]);
             self.used = n + 1;
-            return if is_math.is_some() { X::Num(self.num_without_a_look_whether_it_is_one(X::StaysAt(n))) } else { X::StaysAt(n) };
+            return if is_math.is_some() { X::Num(self.num_unchecked(X::StaysAt(n))) } else { X::StaysAt(n) };
         }
         match &f.kind {
             Kind::Member(of, name, first) => {
@@ -1056,7 +1056,7 @@ impl<'a> Gen<'a> {
                 let count = self.put_after_this_and_count(n, args, line);
                 self.at_line(line);
                 let p = self.addr(n);
-                self.ask_and_go_on_if_it_went_well(enter::method as *const () as usize, &[key, p, count]);
+                self.ask_or_stop(enter::method as *const () as usize, &[key, p, count]);
                 self.the_line_changed_meanwhile();
                 self.used = n + 1;
                 X::StaysAt(n)
@@ -1087,7 +1087,7 @@ impl<'a> Gen<'a> {
                 let count = self.put_after_this_and_count(n + 1, args, line);
                 self.at_line(line);
                 let (f, p) = (self.addr(n), self.addr(n + 1));
-                self.ask_and_go_on_if_it_went_well(enter::call as *const () as usize, &[f, p, count]);
+                self.ask_or_stop(enter::call as *const () as usize, &[f, p, count]);
                 self.the_line_changed_meanwhile();
                 self.take_off_the_places_from(X::StaysAt(n + 1), n)
             }

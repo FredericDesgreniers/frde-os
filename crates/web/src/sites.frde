@@ -58,8 +58,8 @@ fn as_no_browser_reads_it_differently(address: &str) -> Option<Clear> {
 fn on_the_list_and_in_full(sites: &[Site], address: &str) -> Option<(usize, String)> {
     let Clear { mut full, path } = as_no_browser_reads_it_differently(address)?;
     let site = sites.iter().position(|s| s.starts_of_its_addresses.iter().any(|start| full.starts_with(start)))?;
-    let is_wikipedia_which_answers_only_who_says_who_may_read_it = path == "/w/api.php";
-    if is_wikipedia_which_answers_only_who_says_who_may_read_it && !full.contains("origin=") {
+    let is_wikipedia_which_wants_an_origin = path == "/w/api.php";
+    if is_wikipedia_which_wants_an_origin && !full.contains("origin=") {
         full += if full.contains('?') { "&origin=*" } else { "?origin=*" };
     }
     Some((site, full))

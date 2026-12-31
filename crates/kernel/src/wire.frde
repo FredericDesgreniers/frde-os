@@ -46,7 +46,7 @@ impl Wire {
         let buffers_that_stay_forever = || Box::into_raw(vec![[0u8; BUFFER]; BUFFERS].into_boxed_slice()).cast();
         let mut w = Wire { receive, transmit, incoming_shared_with_the_device: buffers_that_stay_forever(), outgoing_shared_with_the_device: buffers_that_stay_forever(), free: (0..BUFFERS).collect(), control };
         (0..BUFFERS).for_each(|i| w.offer(i));
-        device.begin_as_all_queues_are_set_up();
+        device.begin_with_these_queues();
         let opening = [(0, DEVICE_READY), (PORT, PORT_READY), (PORT, PORT_OPEN)].map(|(port, what)| Control { port, what, value: 1 });
         let stays_as_the_device_reads_it_whenever_it_likes = Box::leak(Box::new(opening));
         for (i, c) in stays_as_the_device_reads_it_whenever_it_likes.iter().enumerate() {
@@ -66,9 +66,9 @@ impl Wire {
     }
 
     pub fn receive(&mut self) -> Vec<u8> {
-        const AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE: usize = BUFFERS;
+        const AT_ONCE_SO_THAT_OTHERS_GET_TIME: usize = BUFFERS;
         let mut out = Vec::new();
-        for _ in 0..AT_ONCE_SO_THAT_THERE_IS_TIME_FOR_EVERYTHING_ELSE {
+        for _ in 0..AT_ONCE_SO_THAT_OTHERS_GET_TIME {
             let Some((i, len)) = self.receive.next_that_the_device_is_done_with() else { break };
             // SAFETY: `next_that_the_device_is_done_with` only gives numbers of buffers, and the device is finished with this one until we offer it again.
             let buffer = unsafe { core::slice::from_raw_parts(self.incoming_shared_with_the_device.add(i).cast::<u8>(), len.min(BUFFER)) };

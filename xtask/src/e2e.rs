@@ -670,7 +670,7 @@ impl Elsewhere {
         let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
         socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
         let mut e = Elsewhere { tab: fos_web::Tab::of_a_machine_on_another_computer("elsewhere".into(), None, fos_sim::spaces()), socket, parts: vec![], from: Instant::now() };
-        e.tab.event(0, fos_web::Event::SizeOfThePageInItsUnits(800, 600), b"").unwrap();
+        e.tab.event(0, fos_web::Event::PageSize(800, 600), b"").unwrap();
         e
     }
     /// Go around until this holds. False if the connection ended before.
@@ -688,7 +688,7 @@ impl Elsewhere {
                 Ok(m) => {
                     self.parts.extend_from_slice(&m.into_data());
                     if self.parts.ends_with(b"\n") {
-                        self.tab.event(0, fos_web::Event::NoteOfAnotherTabNextToThis, &std::mem::take(&mut self.parts)).unwrap();
+                        self.tab.event(0, fos_web::Event::NoteOfAnotherTab, &std::mem::take(&mut self.parts)).unwrap();
                     }
                 }
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
@@ -699,7 +699,7 @@ impl Elsewhere {
     }
     fn type_line(&mut self, text: &str) {
         for k in text.chars().map(String::from).chain(["Enter".into()]) {
-            self.tab.event(0, fos_web::Event::KeyOrWhatToDoToTheText(k), b"").unwrap();
+            self.tab.event(0, fos_web::Event::KeyOrEdit(k), b"").unwrap();
         }
     }
 }

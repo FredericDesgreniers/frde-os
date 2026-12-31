@@ -335,7 +335,7 @@ impl Machine<'_> {
                 let s = self.text(&arg(0))?;
                 const LETTERS_READ_IN_THE_TIME_OF_A_STEP: usize = 32;
                 self.work(s.len() / LETTERS_READ_IN_THE_TIME_OF_A_STEP)?;
-                let mut read = CountsEachValueBeforeItReadsTheNext { to: self, limit_that_was_met: None };
+                let mut read = CountsWhatItReads { to: self, limit_that_was_met: None };
                 let made = fos_json::read_str(&s, |text| read.value(text));
                 match (read.limit_that_was_met, made) {
                     (Some(over), _) => return Err(over),
@@ -1207,12 +1207,12 @@ fn fits_a_field_for_whole_numbers(n: f64) -> bool {
     libm::trunc(n) == n && n.abs() < 9e15
 }
 
-struct CountsEachValueBeforeItReadsTheNext<'m, 'h> {
+struct CountsWhatItReads<'m, 'h> {
     to: &'m mut Machine<'h>,
     limit_that_was_met: Option<Error>,
 }
 
-impl CountsEachValueBeforeItReadsTheNext<'_, '_> {
+impl CountsWhatItReads<'_, '_> {
     fn within<T>(&mut self, r: Res<T>) -> fos_json::Result<T> {
         r.map_err(|e| {
             self.limit_that_was_met = Some(e);

@@ -68,7 +68,7 @@ struct Request {
 pub struct Virtio {
     device: Device,
     queue: Queue<8>,
-    request_that_never_moves_as_the_device_uses_it: *mut Request,
+    request_that_never_moves: *mut Request,
     sectors: u64,
     can_flush: bool,
     dead: bool,
@@ -77,14 +77,14 @@ pub struct Virtio {
 pub fn find() -> Option<Disk> {
     let device = virtio::find(Kind::Disk, CAN_FLUSH)?;
     let queue = device.queue(0)?;
-    device.begin_as_all_queues_are_set_up();
+    device.begin_with_these_queues();
     // SAFETY: a disk has how many sectors it has there.
     let sectors = unsafe {
         virtio::get::<u32>(device.its_own_registers) as u64 | (virtio::get::<u32>(device.its_own_registers + 4) as u64) << 32
     };
     let request = Box::into_raw(Box::new(Request { kind: 0, reserved: 0, sector: 0, status: 0 }));
     let can_flush = device.features & CAN_FLUSH != 0;
-    Some(Disk::Virtio(Box::new(Virtio { device, queue, request_that_never_moves_as_the_device_uses_it: request, sectors, can_flush, dead: false })))
+    Some(Disk::Virtio(Box::new(Virtio { device, queue, request_that_never_moves: request, sectors, can_flush, dead: false })))
 }
 
 impl Virtio {
@@ -107,7 +107,7 @@ impl Virtio {
         if self.dead {
             return Err(IoError);
         }
-        let r = self.request_that_never_moves_as_the_device_uses_it;
+        let r = self.request_that_never_moves;
         // SAFETY: it stays, and the device is done with the last one.
         unsafe { r.write_volatile(Request { kind, reserved: 0, sector, status: 0xff }) };
         // SAFETY: it only takes the address.

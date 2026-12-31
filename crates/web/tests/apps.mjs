@@ -68,14 +68,14 @@ async function appsRunAsInThePage() {
   }
   const save = (name, code) => [{ do: "view.save", name, code }, { do: "view.open", name }];
 
-  const firstAsTheBrowserStillRunsAllInTheWayThatTakesTheMostStack = async () => {
+  const firstWhileCodeStillTakesTheMostStack = async () => {
     const all = Array.from({ length: 1000 }, (_, i) => i);
     await theModelDoes(...save("Large", `${all.map((i) => `function f${i}(a, b) { const x = {p: a + ${i}}; let s = 0; for (let k = 0; k < 3; k++) s += x.p * k - b; return s > 5 ? "v" + s : s }`).join("\n")}
       let state = {n: 0}; function key() { ${all.map((i) => `f${i}(1, 2);`).join(" ")} state.n = 7 } function view() { return [] }`));
     await theModelDoes({ do: "app.key", name: "Large", key: "a" });
     if (!last.includes("Now state.n = 7")) throw new Error(`a large app didn't do it: ${last.slice(-3000)}`);
   };
-  await firstAsTheBrowserStillRunsAllInTheWayThatTakesTheMostStack();
+  await firstWhileCodeStillTakesTheMostStack();
 
   const fourInARowSevenMovesAhead = `
     let state = {board: Array(42).fill(0), moves: 0}, every = 1000;

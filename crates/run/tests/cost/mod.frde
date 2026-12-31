@@ -33,7 +33,7 @@ pub const MOST_WORK_FOR_NEARLY_ALL_STEPS: u64 = 800;
 pub const WORK_IN_A_SECOND_OF_A_SLOW_COMPUTER: u64 = 7_500_000_000;
 
 pub fn worked() -> u64 {
-    const INSTRUCTIONS_IN_THE_TIME_THAT_SLOW_MEMORY_COPIES_A_BYTE: u64 = 3;
+    const INSTRUCTIONS_WHILE_SLOW_MEMORY_COPIES_A_BYTE: u64 = 3;
     let read = |counter: &i64| {
         let mut n = 0u64;
         // SAFETY: it writes the eight bytes of `n`.
@@ -42,7 +42,7 @@ pub fn worked() -> u64 {
         n
     };
     let the_same_however_busy_the_computer_is = COUNTERS.with(|all| all.iter().map(read).sum::<u64>());
-    the_same_however_busy_the_computer_is + INSTRUCTIONS_IN_THE_TIME_THAT_SLOW_MEMORY_COPIES_A_BYTE * COPIED.get()
+    the_same_however_busy_the_computer_is + INSTRUCTIONS_WHILE_SLOW_MEMORY_COPIES_A_BYTE * COPIED.get()
 }
 thread_local! {
     static COUNTERS: Vec<i64> = one_for_each_kind_of_core_as_it_stands_still_on_others();

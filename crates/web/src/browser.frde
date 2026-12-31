@@ -8,7 +8,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 const MEMORY_DISK: usize = 16 << 20;
 
 type OneIfItWorked = i32;
-type LengthOrLessThanZeroIfThereIsNone = i32;
+type LengthOrNegative = i32;
 
 #[link(wasm_import_module = "page")]
 extern "C" {
@@ -40,7 +40,7 @@ extern "C" {
     fn say_over_the_picture_unless_empty(text: *const u8, len: usize);
     fn reconnect();
     fn use_to_run_apps(code: *const u8, len: usize, longest_answer: usize, longest_name_of_a_file: usize, bytes_in_the_page: f64, bytes_on_the_side: f64);
-    fn ask(who: f64, what: *const u8, len: usize, ms_until_it_is_told_to_stop: f64) -> LengthOrLessThanZeroIfThereIsNone;
+    fn ask(who: f64, what: *const u8, len: usize, ms_it_may_take: f64) -> LengthOrNegative;
     fn put_the_answer(to: *mut u8);
     fn ms_that_it_took() -> f64;
     fn close(who: f64);
@@ -130,7 +130,7 @@ fn host<T>(what: impl FnOnce(&dyn Host) -> T) -> T {
     // SAFETY: whoever put it there still waits.
     what(unsafe { &*host })
 }
-fn found(text: Option<String>) -> LengthOrLessThanZeroIfThereIsNone {
+fn found(text: Option<String>) -> LengthOrNegative {
     let len = text.as_ref().map_or(-1, |t| t.len() as i32);
     ASKED_OR_FOUND.set(text.unwrap_or_default().into_bytes());
     len
@@ -151,7 +151,7 @@ extern "C" fn host_now() -> f64 {
     host(|h| h.now() as f64)
 }
 #[no_mangle]
-extern "C" fn host_read() -> LengthOrLessThanZeroIfThereIsNone {
+extern "C" fn host_read() -> LengthOrNegative {
     let path = String::from_utf8(ASKED_OR_FOUND.take()).unwrap_or_default();
     found(host(|h| h.read(&path)))
 }
@@ -255,7 +255,7 @@ fn say(text: &str) {
     unsafe { log(text.as_ptr(), text.len()) }
 }
 
-fn with_the_tab_and_tell_what_came_of_it<T>(f: impl FnOnce(&mut Tab<Disk>) -> Result<T, Fatal>) -> T {
+fn with_the_tab<T>(f: impl FnOnce(&mut Tab<Disk>) -> Result<T, Fatal>) -> T {
     TAB.with_borrow_mut(|t| {
         let t = t.as_mut().expect("the tab is on");
         let out = f(t).unwrap_or_else(|e| start_again_to_find_out_what_is_on_the_disk(e));
@@ -323,7 +323,7 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
         Machine::open(disk, now as u64, salt as u64, fos_harness::Disk::NONE, SPACES.with_borrow(Clone::clone)).expect("memory disk")
     });
     say(&format!("OPEN events={} boots={}", m.state().events, m.state().boots));
-    with_the_tab_and_tell_what_came_of_it(|t| {
+    with_the_tab(|t| {
         t.take_what_started_from_the_disk_that_is_ours_now(now as u64, m)?;
         if let (Some(m), false) = (t.machine(), saved) {
             m.notify_until_a_key_is_pressed(notice.into());
@@ -344,7 +344,7 @@ extern "C" fn event(now: f64, length_of_the_json_before_its_body: usize) {
     INBOX.with_borrow(|inbox| {
         let (what, body) = inbox.split_at(length_of_the_json_before_its_body);
         match fos_json::from_slice::<Event>(what) {
-            Ok(e) => with_the_tab_and_tell_what_came_of_it(|t| t.event(now as u64, e, body)),
+            Ok(e) => with_the_tab(|t| t.event(now as u64, e, body)),
             Err(e) => say(&format!("an event that isn't one: {e}")),
         }
     })
@@ -352,7 +352,7 @@ extern "C" fn event(now: f64, length_of_the_json_before_its_body: usize) {
 
 #[no_mangle]
 extern "C" fn step(now: f64, up: f64) {
-    let out = with_the_tab_and_tell_what_came_of_it(|t| t.step(now as u64, up as u64));
+    let out = with_the_tab(|t| t.step(now as u64, up as u64));
     for (id, r) in out.requests {
         let body = String::from_utf8_lossy(&r.body);
         let json = fos_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body, "onlyHere": r.no_redirects}).to_string();
@@ -461,7 +461,7 @@ extern "C" fn step(now: f64, up: f64) {
         unsafe { reconnect() }
     }
     if let Some(name) = out.give_the_machine_to {
-        with_the_tab_and_tell_what_came_of_it(|t| {
+        with_the_tab(|t| {
             t.give_up_the_disk_and_follow_whoever_has_it_next();
             Ok(())
         });

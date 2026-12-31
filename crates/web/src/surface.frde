@@ -10,8 +10,8 @@ use fos_json::FromJson;
 const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
 const MOST_PIXELS_THAT_STILL_MOVE_EVENLY: i32 = 9_000_000;
-const BETWEEN_TWO_TIMES_THAT_THE_PAGE_HEARS_THE_WORDS_MS: u64 = 250;
-const THE_SAME_WHILE_IT_MOVES_AND_ALL_OF_THEM_ARE_NEW_MS: u64 = 1000;
+const THE_PAGE_HEARS_THE_WORDS_EVERY_MS: u64 = 250;
+const AND_WHILE_IT_MOVES_EVERY_MS: u64 = 1000;
 
 #[derive(FromJson)]
 struct Model {
@@ -97,7 +97,7 @@ impl Surface {
         self.shell.quiet();
     }
 
-    pub fn take_texts_if_they_or_the_caret_or_the_ends_changed(&mut self) -> Option<Vec<Rect>> {
+    pub fn take_texts_if_they_changed(&mut self) -> Option<Vec<Rect>> {
         let (texts, caret) = (self.shell.texts(), self.shell.caret());
         let (is_at_its_top, is_at_its_end) = self.shell.ends();
         let ends = Ends { is_at_its_top, is_at_its_end };
@@ -112,7 +112,7 @@ impl Surface {
     pub fn take_words_and_steps_back_if_they_changed(&mut self, up: u64) -> (Option<Vec<Read>>, Option<usize>) {
         let depth = self.shell.depth();
         let deeper = (core::mem::replace(&mut self.steps_back_that_the_page_knows, depth) != depth).then_some(depth);
-        let wait = if self.shell.scrolls_now() { THE_SAME_WHILE_IT_MOVES_AND_ALL_OF_THEM_ARE_NEW_MS } else { BETWEEN_TWO_TIMES_THAT_THE_PAGE_HEARS_THE_WORDS_MS };
+        let wait = if self.shell.scrolls_now() { AND_WHILE_IT_MOVES_EVERY_MS } else { THE_PAGE_HEARS_THE_WORDS_EVERY_MS };
         if !self.they_may_have_changed_since || up < self.it_heard_them_at.saturating_add(wait) {
             return (None, deeper);
         }
@@ -141,10 +141,10 @@ impl Surface {
 
     pub fn unless_it_is_for_maps_and_pictures(&mut self, event: Event, body: &[u8]) -> Option<Event> {
         match event {
-            Event::AnswerWithItsBodyNextToThis { id, status, headers, truncated } if id >= FIRST_THAT_IS_NO_EFFECT => {
+            Event::Answer { id, status, headers, truncated } if id >= FIRST_THAT_IS_NO_EFFECT => {
                 self.fetches_of_this_tab.answered_if_it_was_asked(id, Response { status, headers, body: body.to_vec(), truncated });
             }
-            Event::NoAnswerSoNobodyKnowsWhetherItArrived { id, reason } if id >= FIRST_THAT_IS_NO_EFFECT => self.fetches_of_this_tab.got_no_answer(id, reason),
+            Event::NoAnswerSoItMayHaveArrived { id, reason } if id >= FIRST_THAT_IS_NO_EFFECT => self.fetches_of_this_tab.got_no_answer(id, reason),
             event => return Some(event),
         }
         let now = self.fetches_of_this_tab.now;
@@ -176,12 +176,12 @@ impl Surface {
     }
 
     pub fn input(&mut self, event: Event, state: &State) -> Option<Intent> {
-        let the_shell_finds_out_what_it_changes_without_the_whole_page = matches!(event, Event::HoverOrOutside(..) | Event::MovedByTouchpadOrFinger(..) | Event::MovedByTheStepsOfAWheel(..) | Event::LetGoWhileMoving(..));
-        self.dirty |= !the_shell_finds_out_what_it_changes_without_the_whole_page;
+        let the_shell_finds_out_what_it_changes = matches!(event, Event::HoverOrOutside(..) | Event::MovedByTouchpadOrFinger(..) | Event::WheelTurned(..) | Event::LetGoWhileMoving(..));
+        self.dirty |= !the_shell_finds_out_what_it_changes;
         let (w, h) = self.size;
         let on_screen = |x: i32, y: i32| (x.clamp(0, w - 1), y.clamp(0, h - 1));
         match event {
-            Event::KeyOrWhatToDoToTheText(name) => return key(&name).and_then(|k| self.shell.key(k, state)),
+            Event::KeyOrEdit(name) => return key(&name).and_then(|k| self.shell.key(k, state)),
             Event::Click(x, y) => {
                 let (x, y) = on_screen(x, y);
                 return self.shell.click(x, y, state);
@@ -195,7 +195,7 @@ impl Surface {
             Event::OneStepBack => return self.shell.back(),
             Event::WhoHearsTheScreenIsOnIt(n, said) => {
                 self.shell.stand(n, &said, state);
-                self.let_them_hear_where_the_next_key_leads_even_if_we_were_there();
+                self.say_where_the_next_key_leads();
             }
             Event::DoneOnTheSheetForApprovals(c) => {
                 let fine = matches!(c, Command::PasskeyAdd { .. } | Command::PasskeyRemove { .. } | Command::PermissionGive { .. } | Command::PermissionEnd { .. });
@@ -210,7 +210,7 @@ impl Surface {
                 let (x, y) = on_screen(x, y);
                 self.shell.pan(x, y, dx, dy);
             }
-            Event::MovedByTheStepsOfAWheel(x, y, dx, dy) => {
+            Event::WheelTurned(x, y, dx, dy) => {
                 let (x, y) = on_screen(x, y);
                 self.shell.wheel(x, y, dx, dy);
             }
@@ -224,8 +224,8 @@ impl Surface {
             }
             Event::Locking(l) => self.shell.locking(l),
             Event::CanConnectGoogle => self.can_connect_google = true,
-            Event::SizeOfThePageInItsUnits(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
-            Event::WantsListsForItsGraphicsProcessorFromNowOn => {
+            Event::PageSize(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
+            Event::DrawsByItself => {
                 self.gpu.get_or_insert_default().forget();
                 self.frame_unless_a_graphics_processor_draws_it = vec![];
                 self.shell.forget();
@@ -239,7 +239,7 @@ impl Surface {
         None
     }
 
-    fn let_them_hear_where_the_next_key_leads_even_if_we_were_there(&mut self) {
+    fn say_where_the_next_key_leads(&mut self) {
         (self.words_that_the_page_heard, self.they_may_have_changed_since) = (vec![], true);
     }
 

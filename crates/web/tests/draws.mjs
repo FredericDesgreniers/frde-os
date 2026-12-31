@@ -59,7 +59,7 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
 
   const both = [machine(true), machine(false)], [gpu, plain] = both;
   const does = (event, body) => both.forEach((m) => m.does(event, body));
-  function lookAtTheFirstTheLastAndSomeBetween(what, steps, ms = 16) {
+  function compareSomeOf(what, steps, ms = 16) {
     for (let i = 0; i < steps; i++) {
       both.forEach((m) => m.step(ms));
       if (gpu.drew !== plain.drew) throw new Error(`${what}: only one of them drew, in step ${i}`);
@@ -82,19 +82,19 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
     compared++;
   }
   const type = (words) => { for (const key of words) does({ key }); };
-  const says = (words) => { does({ key: "Escape" }); lookAtTheFirstTheLastAndSomeBetween("the pill", 2); type(words); does({ key: "Enter" }); };
+  const says = (words) => { does({ key: "Escape" }); compareSomeOf("the pill", 2); type(words); does({ key: "Enter" }); };
 
-  lookAtTheFirstTheLastAndSomeBetween("Home", 8);
+  compareSomeOf("Home", 8);
   says("/help");
-  lookAtTheFirstTheLastAndSomeBetween("a page", 14);
+  compareSomeOf("a page", 14);
   does({ wheel: [W / 2, 200, 0, 300] });
-  lookAtTheFirstTheLastAndSomeBetween("it scrolls", 14);
+  compareSomeOf("it scrolls", 14);
   does({ key: "Agent" });
-  lookAtTheFirstTheLastAndSomeBetween("the conversation", 20);
+  compareSomeOf("the conversation", 20);
   says("/dark");
-  lookAtTheFirstTheLastAndSomeBetween("the other theme", 20);
+  compareSomeOf("the other theme", 20);
   says("make a page");
-  lookAtTheFirstTheLastAndSomeBetween("it's asked", 4);
+  compareSomeOf("it's asked", 4);
   const view = `function view() { return [
     {type: "map", name: "world", center: [48, 8], zoom: 4, height: 150},
     {type: "row", children: [{type: "button", label: "Press", action: () => {}}, {type: "icon", name: "refresh-cw", size: 20, spin: true}]},
@@ -103,25 +103,25 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
   const said = new TextEncoder().encode(JSON.stringify({ say: "Here", commands: [{ do: "view.save", name: "All", code: view }, { do: "view.open", name: "All" }], done: true }));
   const isForTheModelOnOurServer = (r) => !r.url.includes("://");
   both.forEach((m) => m.does({ answer: { id: m.asked.find(isForTheModelOnOurServer).id, status: 200, headers: [], truncated: false } }, said));
-  lookAtTheFirstTheLastAndSomeBetween("a page with everything", 30);
+  compareSomeOf("a page with everything", 30);
   does({ pan: [W / 2, 130, 31, 17] });
-  lookAtTheFirstTheLastAndSomeBetween("the map moves", 4);
+  compareSomeOf("the map moves", 4);
   does({ zoom: [W / 2, 130, 40] });
-  lookAtTheFirstTheLastAndSomeBetween("it gets closer", 24);
+  compareSomeOf("it gets closer", 24);
   does({ key: "Agent" });
-  lookAtTheFirstTheLastAndSomeBetween("the conversation over it", 8);
+  compareSomeOf("the conversation over it", 8);
   const allIsLostAsAfterAPhoneSlept = () => gpu.begin();
   allIsLostAsAfterAPhoneSlept();
   const drawTheMapAgainInBoth = () => does({ size: [W - 9, H - 7] });
   drawTheMapAgainInBoth();
-  lookAtTheFirstTheLastAndSomeBetween("all of it was lost", 16);
-  const pulledTo = (w) => { does({ size: [w, H] }); lookAtTheFirstTheLastAndSomeBetween("the window is pulled", 2); };
+  compareSomeOf("all of it was lost", 16);
+  const pulledTo = (w) => { does({ size: [w, H] }); compareSomeOf("the window is pulled", 2); };
   pulledTo(W - 20);
   const afterOnePull = picturesInMemory;
   for (let w = W - 21; w > W - 30; w--) pulledTo(w);
   if (picturesInMemory > afterOnePull) throw new Error(`pulling at the window leaves pictures of old sizes in memory: ${picturesInMemory} instead of ${afterOnePull}`);
   does({ sharp: 2 });
-  lookAtTheFirstTheLastAndSomeBetween("sharper", 4);
+  compareSomeOf("sharper", 4);
 
   const id = 9e8, loadAPictureAsVisitorsNeverDo = [NEW, id, 2, 1, LOAD, id, 0, 0, 2, 1, 0, DRAW, 0, id, 0, 1, FREE, id];
   const red = [255, 0, 0, 255], greenHalfSeenThrough = [0, 200, 0, 128];

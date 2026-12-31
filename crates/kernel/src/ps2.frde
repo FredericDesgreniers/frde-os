@@ -67,7 +67,7 @@ unsafe fn read() -> Option<u8> {
 
 const BOTH_INTERRUPTS_AND_THE_CODES_THAT_WE_KNOW: u8 = 0x43;
 const BOTH_CLOCKS_OFF: u8 = 0x30;
-const THESE_RATES_IN_THIS_ORDER_TURN_THE_WHEEL_ON_AND_THEN_WHAT_ARE_YOU: [u8; 7] = [0xf3, 200, 0xf3, 100, 0xf3, 80, 0xf2];
+const RATES_THAT_TURN_THE_WHEEL_ON_THEN_WHAT_ARE_YOU: [u8; 7] = [0xf3, 200, 0xf3, 100, 0xf3, 80, 0xf2];
 const ONE_WITH_A_WHEEL: u8 = 3;
 
 impl Decoder {
@@ -98,7 +98,7 @@ impl Decoder {
                 read()
             };
             mouse(0xf6);
-            for b in THESE_RATES_IN_THIS_ORDER_TURN_THE_WHEEL_ON_AND_THEN_WHAT_ARE_YOU {
+            for b in RATES_THAT_TURN_THE_WHEEL_ON_THEN_WHAT_ARE_YOU {
                 mouse(b);
             }
             let has_a_wheel = read() == Some(ONE_WITH_A_WHEEL);
@@ -146,8 +146,8 @@ impl Decoder {
         let [flags, x, y, z] = self.packet;
         let down = flags & 1 != 0;
         let held = core::mem::replace(&mut self.pressed, down);
-        let turned_in_all_eight_bits_as_a_quick_turn_needs_them = z as i8;
-        let turned = turned_in_all_eight_bits_as_a_quick_turn_needs_them as i32;
+        let turned_in_all_eight_bits = z as i8;
+        let turned = turned_in_all_eight_bits as i32;
         let after_it_moved = [
             (held != down).then_some(if down { Input::ButtonDown } else { Input::ButtonUp }),
             (self.has_a_wheel && turned != 0).then_some(Input::StepsOfTheWheelDownwards(turned)),

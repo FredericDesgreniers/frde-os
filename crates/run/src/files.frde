@@ -4,7 +4,7 @@ use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 const MARK_BEFORE_EACH_FILE: &str = "//# file ";
 const CODE_IN_NO_FILE_BUT_IN: &str = "the code in ";
-const MOST_IMPORTS_INSIDE_IMPORTS_THAT_THE_STACK_HOLDS: usize = 64;
+const MOST_NESTED_IMPORTS_THAT_THE_STACK_HOLDS: usize = 64;
 const LONGER_THAN_ANY_PATH_WITH_WHAT_IS_BEFORE_IT: usize = 200;
 pub const STEPS_TO_READ_A_BYTE: u64 = 4;
 
@@ -93,8 +93,8 @@ struct Exports {
 
 impl Bundle<'_> {
     fn add(&mut self, path: &str, code: &str, depth: usize) -> Result<(), Fault> {
-        if depth > MOST_IMPORTS_INSIDE_IMPORTS_THAT_THE_STACK_HOLDS {
-            return Err(Fault::Broke(format!("files import each other over {MOST_IMPORTS_INSIDE_IMPORTS_THAT_THE_STACK_HOLDS} deep: import some of them from an earlier one")));
+        if depth > MOST_NESTED_IMPORTS_THAT_THE_STACK_HOLDS {
+            return Err(Fault::Broke(format!("files import each other over {MOST_NESTED_IMPORTS_THAT_THE_STACK_HOLDS} deep: import some of them from an earlier one")));
         }
         let loose = path.is_empty() || path.ends_with('/');
         let called: &Rc<str> = &match path {
