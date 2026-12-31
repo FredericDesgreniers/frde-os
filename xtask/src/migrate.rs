@@ -1,10 +1,7 @@
-//! Brings a disk image from before there was history up to date. The old one is
-//! kept next to it, and only replaced once the new one is known to be right.
 use fos_harness::copy_from_before_history;
 use fos_log::{old, BlockDevice, IoError, BLOCK};
 use std::{fs::{self, File}, os::unix::{fs::{FileExt, MetadataExt}, net::UnixStream}, path::Path};
 
-/// A disk image. Reads and writes go to the file as they are.
 pub struct Image(pub File);
 
 impl BlockDevice for Image {
@@ -22,17 +19,14 @@ impl BlockDevice for Image {
     }
 }
 
-/// Whether these are two names of one file, as when a conversion was interrupted.
-fn same_file(a: &Path, b: &Path) -> bool {
+fn are_names_of_one_file(a: &Path, b: &Path) -> bool {
     let id = |p: &Path| fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
     id(a).is_some() && id(a) == id(b)
 }
 
-/// Bring the disk up to date if it's an old one.
-pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
-    // Opened for reading only, so nothing can change it.
-    let Ok(file) = File::open(path) else { return Ok(()) };
-    let mut from = Image(file);
+pub fn bring_up_to_date_if_old(path: &Path, size: u64) -> Result<(), String> {
+    let Ok(only_for_reading) = File::open(path) else { return Ok(()) };
+    let mut from = Image(only_for_reading);
     if !old::is_old(&mut from) {
         return Ok(());
     }
@@ -44,11 +38,12 @@ pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
     file.set_len(size).map_err(|e| e.to_string())?;
     let salt = std::time::UNIX_EPOCH.elapsed().map_or(1, |d| d.as_nanos() as u64 | 1);
     copy_from_before_history(&mut from, Image(file), salt)?;
-    // The old disk gets its second name first, so whenever this stops, a whole one is in place.
     let backup = path.with_file_name("disk-before-history.img");
-    if same_file(path, &backup) {
+    let an_earlier_try_was_interrupted = are_names_of_one_file(path, &backup);
+    if an_earlier_try_was_interrupted {
         fs::remove_file(&backup).map_err(|e| e.to_string())?;
     }
+    // WHY: a second name leaves the old disk in place until the new one is, so a whole one is there whenever this stops.
     fs::hard_link(path, &backup).map_err(|e| format!("the old disk can't be kept as {}: {e}", backup.display()))?;
     fs::rename(&new, path).map_err(|e| e.to_string())?;
     println!("Your disk now keeps history. The old one is still there: {}", backup.display());
@@ -63,41 +58,41 @@ fn an_old_disk_becomes_a_new_one() {
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("disk.img");
     let open = || File::options().read(true).write(true).open(&path).unwrap();
-    // As the old version left it: a snapshot without files kept apart, and some events.
     let mut state = State::default();
     let event = |n: u64| {
         let body = Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), is_an_answer_that_nobody_asked_to_keep: false, of: vec![] };
         Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body }
     };
     (1..=50).for_each(|n| state.apply(&event(n)));
-    let snapshot = fos_json::to_vec(&state);
+    let snapshot_with_files_inside = fos_json::to_vec(&state);
     let events: Vec<_> = (51..=90).map(event).collect();
     events.iter().for_each(|e| state.apply(e));
     let raw: Vec<_> = events.iter().map(fos_json::to_vec).collect();
-    // One copy is damaged, which must not matter.
     let mut bytes = vec![0; 4 << 20];
-    for (at, block) in old::write(1024, &snapshot, 51, &raw) {
+    for (at, block) in old::write(1024, &snapshot_with_files_inside, 51, &raw) {
         bytes[at as usize * BLOCK..][..BLOCK].copy_from_slice(&block);
     }
-    bytes[(1 << 20) + 100] ^= 1;
+    let in_one_of_two_copies = (1 << 20) + 100;
+    bytes[in_one_of_two_copies] ^= 1;
     fs::write(&path, &bytes).unwrap();
 
-    // Whatever an earlier try left behind when it was stopped isn't in the way.
-    fs::write(dir.join("disk.new"), "half").unwrap();
-    fs::hard_link(&path, dir.join("disk-before-history.img")).unwrap();
-    migrate(&path, 64 << 20).unwrap();
+    let leave_what_an_interrupted_try_leaves = || {
+        fs::write(dir.join("disk.new"), "half").unwrap();
+        fs::hard_link(&path, dir.join("disk-before-history.img")).unwrap();
+    };
+    leave_what_an_interrupted_try_leaves();
+    bring_up_to_date_if_old(&path, 64 << 20).unwrap();
     assert!(fs::read(dir.join("disk-before-history.img")).unwrap() == bytes, "the old disk was changed");
     let mut rt = fos_sim::open(Image(open()), 100_000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!((rt.state().events, &rt.state().files), (91, &state.files));
     assert_eq!(&*rt.past(Moment::Event(60)).unwrap().files["f4"].content, "content 60");
-    // Doing it again changes nothing.
     drop(rt);
     let before = fs::read(&path).unwrap();
-    migrate(&path, 64 << 20).unwrap();
-    assert!(fs::read(&path).unwrap() == before);
-    // Someone puts the old disk back. The one that was kept isn't lost, and neither is this.
-    fs::write(&path, &bytes[..]).unwrap();
-    assert!(migrate(&path, 64 << 20).unwrap_err().contains("can't be kept"));
-    assert!(fs::read(&path).unwrap() == bytes);
+    bring_up_to_date_if_old(&path, 64 << 20).unwrap();
+    assert!(fs::read(&path).unwrap() == before, "doing it again changed something");
+    let put_the_old_disk_back = || fs::write(&path, &bytes[..]).unwrap();
+    put_the_old_disk_back();
+    assert!(bring_up_to_date_if_old(&path, 64 << 20).unwrap_err().contains("can't be kept"));
+    assert!(fs::read(&path).unwrap() == bytes, "the disk that was put back was changed");
     fs::remove_dir_all(&dir).unwrap();
 }

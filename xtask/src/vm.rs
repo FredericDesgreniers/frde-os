@@ -520,8 +520,8 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
             };
             match model.ask(&v) {
                 Ok(a) => {
-                    println!("MODEL {:.1} s, {} tokens in, {} out, ${:.5}", a.secs, a.tokens_in, a.tokens_out, a.cost.unwrap_or(0.0));
-                    web::answer(&s, "200 OK", "application/json", a.told().as_bytes());
+                    println!("MODEL {:.1} s, {} tokens in, {} out, ${:.5}", a.secs, a.tokens_in, a.tokens_out, a.dollars.unwrap_or(0.0));
+                    web::answer(&s, "200 OK", "application/json", a.with_its_cost_as_the_last_line().as_bytes());
                 }
                 Err(why) => {
                     println!("MODEL {why}");

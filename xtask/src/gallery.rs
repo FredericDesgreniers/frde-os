@@ -1,7 +1,3 @@
-//! Lets a real model design screens from the primitives alone, and takes pictures
-//! of what it made: on a computer, in the light theme, and on a phone. The harness
-//! and the screen are the real ones, and nothing in here says how anything looks.
-//! `--system` takes pictures of the system's own screens instead, for free.
 use crate::{model::{Model, DEFAULT}, vm::root};
 use fos_harness::*;
 use fos_sim::{looks::{looks, machine_with_only_a_theme}, photo::photo_of_the_whole_page};
@@ -9,8 +5,7 @@ use fos_ui::{Fonts, Node};
 use fos_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::PathBuf, sync::Mutex, thread, time::Duration};
 
-/// What the model is asked, as a person would.
-const ASKED: &[(&str, &str)] = &[
+const ASKED_AS_A_PERSON_WOULD: &[(&str, &str)] = &[
     ("week", "Show me a week calendar with the hours of the day down the side, filled with an example week of a product designer, some of it overlapping. Let me press an event to see its details"),
     ("month", "Make a month calendar for December 2026 with example events in different colours, where I can press a day to see what's on"),
     ("roaster", "Design the website of a small coffee roaster in Porto called Norte: navigation, a big opening, their coffees, how they roast, opening hours and a footer"),
@@ -33,16 +28,15 @@ const ASKED: &[(&str, &str)] = &[
     ("profile", "Design a profile page for a made-up ceramics artist, with a cover, their work in a grid of different sizes that you draw, and a way to write to them"),
 ];
 
-/// Everything after this in the instructions about views is made of the primitives.
-const SHORT: (&str, &str) = ("And these are short for common boxes.", "- An `action` is any one command.");
+const WHERE_READY_MADE_ONES_START: &str = "And these are short for common boxes.";
+const WHERE_READY_MADE_ONES_END: &str = "- An `action` is any one command.";
 
-/// A component in this answer that isn't one of the primitives.
-fn ready_made(answer: &str) -> Option<&'static str> {
+fn ready_made_component_in(answer: &str) -> Option<&'static str> {
     let tight: String = answer.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '"' | '\'')).collect();
     ["card", "heading", "stat", "badge", "progress", "chart", "list", "divider", "button"].into_iter().find(|t| {
-        // As a tag, or as the data that it stands for.
-        tight.match_indices(&format!("type:{t}")).any(|(i, m)| tight[i + m.len()..].starts_with([',', '}']))
-            || answer.match_indices(&format!("<{t}")).any(|(i, m)| answer[i + m.len()..].starts_with([' ', '>', '/', '\\']))
+        let as_data = || tight.match_indices(&format!("type:{t}")).any(|(i, m)| tight[i + m.len()..].starts_with([',', '}']));
+        let as_a_tag = || answer.match_indices(&format!("<{t}")).any(|(i, m)| answer[i + m.len()..].starts_with([' ', '>', '/', '\\']));
+        as_data() || as_a_tag()
     })
 }
 
@@ -80,21 +74,20 @@ fn make(model: &Model, id: &'static str, asked: &'static str) -> Result<Made, St
                     made.steps += 1;
                     let mut request = s.request.clone();
                     let mut answer = model.ask(&request);
-                    // Here it has to do without the ready-made ones.
-                    while let Some(t) = answer.as_ref().ok().and_then(|a| ready_made(&a.text)).filter(|_| tries < 4) {
+                    while let Some(t) = answer.as_ref().ok().and_then(|a| ready_made_component_in(&a.text)).filter(|_| tries < 4) {
                         tries += 1;
                         let why = format!("view.save: rejected, there is no component \"{t}\" here. Make it from box, text, icon, input and canvas. Nothing was saved, so send all of it again");
                         request["results"].as_array_mut().unwrap().push(json!(why));
                         made.refused.push(format!("used {t}"));
                         if let Ok(a) = &answer {
-                            (made.secs, made.cost, made.tokens, made.steps) = (made.secs + a.secs, made.cost + a.cost.unwrap_or(0.0), made.tokens + a.tokens_out, made.steps + 1);
+                            (made.secs, made.cost, made.tokens, made.steps) = (made.secs + a.secs, made.cost + a.dollars.unwrap_or(0.0), made.tokens + a.tokens_out, made.steps + 1);
                         }
                         answer = model.ask(&request);
                     }
                     match answer {
                         Ok(a) => {
                             made.secs += a.secs;
-                            made.cost += a.cost.unwrap_or(0.0);
+                            made.cost += a.dollars.unwrap_or(0.0);
                             made.tokens += a.tokens_out;
                             EffectResult::Ok(a.text)
                         }
@@ -118,8 +111,7 @@ fn make(model: &Model, id: &'static str, asked: &'static str) -> Result<Made, St
     Ok(made)
 }
 
-/// Take the pictures, and say which components it's made of.
-fn develop(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<String>, String> {
+fn take_pictures_and_list_components(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<String>, String> {
     let mut fonts = Fonts::new();
     let mut used = BTreeSet::new();
     for (theme, width, ending) in [("dark", 1160, ""), ("light", 1160, "-light"), ("dark", 390, "-phone")] {
@@ -141,8 +133,7 @@ fn develop(folder: &std::path::Path, id: &str, view: &Value) -> Result<BTreeSet<
     Ok(used)
 }
 
-/// The system's own screens, in the states that people see them in.
-fn system() {
+fn pictures_of_the_systems_own_screens() {
     let folder = root().join("run/gallery/system");
     fs::create_dir_all(&folder).unwrap();
     for (name, photo) in looks() {
@@ -151,37 +142,36 @@ fn system() {
     println!("{}", folder.display());
 }
 
-/// `--again` takes new pictures of what was made before, without a model.
 pub fn run(args: &[String]) {
     if args.iter().any(|a| a == "--system") {
-        return system();
+        return pictures_of_the_systems_own_screens();
     }
     let only: Option<Vec<&str>> = args.iter().find_map(|a| a.strip_prefix("--only=")).map(|o| o.split(',').collect());
     let name = args.iter().find(|a| !a.starts_with("--")).map_or(DEFAULT, |a| a);
     let folder: PathBuf = root().join("run/gallery").join(name.replace(['/', '@'], "-"));
     fs::create_dir_all(&folder).unwrap();
-    let wanted: Vec<_> = ASKED.iter().filter(|(id, _)| only.as_ref().is_none_or(|o| o.contains(id))).collect();
-    let again = args.iter().any(|a| a == "--again");
-    let model = (!again).then(|| {
+    let wanted: Vec<_> = ASKED_AS_A_PERSON_WOULD.iter().filter(|(id, _)| only.as_ref().is_none_or(|o| o.contains(id))).collect();
+    let only_new_pictures = args.iter().any(|a| a == "--again");
+    let model = (!only_new_pictures).then(|| {
         let mut m = Model::open(name).unwrap_or_else(|why| panic!("{why}"));
-        let (from, to) = (m.instructions.find(SHORT.0).unwrap(), m.instructions.find(SHORT.1).unwrap());
+        let (from, to) = (m.instructions.find(WHERE_READY_MADE_ONES_START).unwrap(), m.instructions.find(WHERE_READY_MADE_ONES_END).unwrap());
         m.instructions.replace_range(from..to, "");
-        // Nor do the examples further on show them.
-        for (old, new) in [("<heading>", "<text size={20}>"), ("</heading>", "</text>"), ("<button", "<text pad={[8, 14]} radius={11} fill=\"control\""), ("</button>", "</text>"), ("put a button for each in one card", "put a box to press for each in one box")] {
+        let in_the_examples = [("<heading>", "<text size={20}>"), ("</heading>", "</text>"), ("<button", "<text pad={[8, 14]} radius={11} fill=\"control\""), ("</button>", "</text>"), ("put a button for each in one card", "put a box to press for each in one box")];
+        for (old, new) in in_the_examples {
             m.instructions = m.instructions.replace(old, new);
         }
         m
     });
     let queue = Mutex::new(wanted);
     thread::scope(|s| {
-        for _ in 0..if again { 8 } else { 20 } {
+        for _ in 0..if only_new_pictures { 8 } else { 20 } {
             s.spawn(|| loop {
                 let Some((id, asked)) = queue.lock().unwrap().pop() else { break };
                 let file = folder.join(format!("{id}.json"));
                 if let Some(model) = &model {
                     match make(model, id, asked) {
                         Ok(m) => {
-                            let all = json!({"id": m.id, "asked": m.asked, "model": model.name, "said": m.said, "steps": m.steps, "secs": m.secs, "cost": m.cost, "tokens": m.tokens, "refused": m.refused, "view": m.view});
+                            let all = json!({"id": m.id, "asked": m.asked, "model": model.name_and_effort, "said": m.said, "steps": m.steps, "secs": m.secs, "cost": m.cost, "tokens": m.tokens, "refused": m.refused, "view": m.view});
                             fs::write(&file, fos_json::to_string_pretty(&all)).unwrap();
                         }
                         Err(why) => {
@@ -192,7 +182,7 @@ pub fn run(args: &[String]) {
                 }
                 let Ok(text) = fs::read_to_string(&file) else { continue };
                 let all: Value = fos_json::from_str(&text).unwrap();
-                match develop(&folder, id, &all["view"]) {
+                match take_pictures_and_list_components(&folder, id, &all["view"]) {
                     Ok(used) => println!("{id}: {} steps, {:.0} s, {} tokens, ${:.4}, made of {}", all["steps"], all["secs"].as_f64().unwrap(), all["tokens"], all["cost"].as_f64().unwrap(), used.into_iter().collect::<Vec<_>>().join(" ")),
                     Err(why) => println!("{id}: {why}"),
                 }

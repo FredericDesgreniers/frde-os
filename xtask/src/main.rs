@@ -64,7 +64,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("build") => {
             println!("{}", vm::build(edition_with_its_extensions, false).display());
-            land::or_stop(site::linked());
+            land::or_stop(site::page_for_this_same_machine());
         }
         Some("run") => {
             let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
@@ -120,7 +120,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         let _ = std::fs::remove_file(dir.join("disk.img"));
     }
     let display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    if let Err(why) = migrate::migrate(&dir.join("disk.img"), ROOM_FOR_YEARS_OF_HISTORY) {
+    if let Err(why) = migrate::bring_up_to_date_if_old(&dir.join("disk.img"), ROOM_FOR_YEARS_OF_HISTORY) {
         eprintln!("{why}. Nothing was changed.");
         std::process::exit(1);
     }
@@ -137,7 +137,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
     println!("disk: {}\nmessages go to: {}", m.dir.join("disk.img").display(), m.dir.join("outbox.txt").display());
     match model {
         Some(model) => {
-            println!("model: {}, through OpenRouter (--model=simulated for the free script)", model.name);
+            println!("model: {}, through OpenRouter (--model=simulated for the free script)", model.name_and_effort);
             let _ = m.outside.model.set(model);
         }
         None => println!("model: simulated"),
@@ -151,7 +151,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         m.outside.updates.are_in(folder.into());
     }
     m.shares_its_memory_with_us = port.is_some();
-    let page_built_before_the_machine_is_on = port.map(|_| land::or_stop(site::linked()));
+    let page_built_before_the_machine_is_on = port.map(|_| land::or_stop(site::page_for_this_same_machine()));
     m.start();
     if let (Some(port), Some(page)) = (port, page_built_before_the_machine_is_on) {
         m.expect("READY");
