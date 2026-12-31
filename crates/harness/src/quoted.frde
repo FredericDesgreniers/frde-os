@@ -4,9 +4,9 @@ use core::cell::RefCell;
 
 const MOST_NOTED_BY_NAME: usize = 100;
 
-// WHY: what a file was made from is only known while it's as it was read, so whoever keeps a text for later keeps this with it.
 pub type StepsTaken = u64;
 
+// WHY: what a file was made from is only known while it's as it was read, so whoever keeps a text for later keeps this with it.
 #[derive(Default)]
 pub struct Quoted(RefCell<BTreeSet<String>>);
 

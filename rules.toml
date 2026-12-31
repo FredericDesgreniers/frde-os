@@ -220,7 +220,7 @@ rule = "A tick that gave commands is never joined with others"
 file = "crates/harness/src/archive.frde"
 code = '''
 match &ev {
-                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave: 0, .. }, .. } => Some(name),
+                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave_by_itself: 0, .. }, .. } => Some(name),
                 _ => None,
             }'''
 without = '''
@@ -306,7 +306,7 @@ test = "crates/sim/tests/history.frde undo_never_guesses_from_a_damaged_past"
 [[rule]]
 rule = "What was brought back belongs to whoever had made it so"
 file = "crates/harness/src/state.frde"
-code = "self.bring_back(ev.for_turn(), *view, name, *event);"
+code = "self.bring_back(ev.for_turn(), *view, name, *is_again_as_after_event);"
 without = "let _ = (view, name, event);"
 test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 
@@ -595,7 +595,7 @@ test = "crates/sim/tests/tools.frde code_may_have_words_of_deleted_files"
 [[rule]]
 rule = "What apps show the model of files counts as seen too"
 file = "crates/harness/src/state.frde"
-code = 'saw.iter().for_each(|p| remember(&mut t.seen, p));'
+code = 'apps_may_have_shown_the_model.iter().for_each(|p| remember(&mut t.seen, p));'
 without = '_ = saw;'
 test = "crates/sim/tests/tools.frde code_may_have_words_that_apps_showed"
 
@@ -711,7 +711,7 @@ test = "crates/sim/tests/tools.frde an_answer_after_an_erase_brings_nothing_back
 [[rule]]
 rule = "A refused command of a script may quote any file"
 file = "crates/harness/src/runtime.frde"
-code = "self.named.any();"
+code = "self.named_but_not_read.any();"
 without = ""
 test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
 
@@ -1995,7 +1995,7 @@ test = "crates/sim/tests/extensions.frde an_agent_sees_what_its_app_shows"
 [[rule]]
 rule = "An answer too long to show at once is kept whole"
 file = "crates/harness/src/runtime.frde"
-code = "asked && body.chars().nth(SHOWN).is_some()"
+code = "asked && body.chars().nth(SHOWN_UNLESS_IT_ASKS_FOR_MORE).is_some()"
 without = "false"
 test = "crates/sim/tests/extensions.frde a_long_answer_is_kept_whole"
 
@@ -2079,7 +2079,7 @@ test = "crates/sim/tests/extensions.frde a_request_stops_at_its_budget"
 [[rule]]
 rule = "A step always costs something, or a free model would never stop"
 file = "crates/harness/src/model.frde"
-code = "millionths(d).max(STEP_LEAST)"
+code = "millionths(d).max(LEAST_COST_OF_A_STEP)"
 without = "millionths(d)"
 test = "crates/sim/tests/extensions.frde a_request_stops_at_its_budget"
 

@@ -70,7 +70,7 @@ impl<'a, D: BlockDevice> Asking<'a, D> {
             return self.events(&mut rt, &about);
         }
         only(topic.name(), &about, &["ago", "time", "event"])?;
-        let when = When { ago: number(&about, "ago")?, time: number(&about, "time")?, event: number(&about, "event")? };
+        let when = When { seconds_ago: number(&about, "ago")?, time: number(&about, "time")?, event: number(&about, "event")? };
         self.count(&rt, STEPS_PER_QUESTION);
         let then = match about.is_empty() {
             true => None,
@@ -243,7 +243,7 @@ kinds! {
     "view_deleted": Body::ViewDeleted { .. },
     "view_renamed": Body::ViewRenamed { .. },
     "app_used": Body::AppRan { .. },
-    "app_changed": Body::AppChanged { .. } | Body::ViewDataChanged { .. },
+    "app_changed": Body::AppChanged { .. } | Body::ViewDataChangedInOldLogs { .. },
     "app_failed": Body::AppFailed { .. },
     "app_restarted": Body::AppRestarted { .. },
     "app_offered": Body::AppOffered { .. },

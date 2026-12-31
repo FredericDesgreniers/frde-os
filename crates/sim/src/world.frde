@@ -158,7 +158,7 @@ pub struct World {
 }
 
 fn release(n: u64) -> Release {
-    Release { name: format!("version {n}"), news: vec![format!("Change {n}")], more: 0 }
+    Release { name: format!("version {n}"), news_latest_first: vec![format!("Change {n}")], more_news_than_these: 0 }
 }
 
 fn print(s: &State) -> String {
@@ -633,7 +633,7 @@ impl World {
         }
         if asked {
             let failed = (self.rng.below(2) == 0).then(|| "It doesn't start".to_string());
-            self.says = Versions { last: Some(Attempt { at: self.says.last.as_ref().map_or(1, |l| l.at + 1), failed }), ready: None, ..self.says.clone() };
+            self.says = Versions { last: Some(Attempt { differs_each_time: self.says.last.as_ref().map_or(1, |l| l.differs_each_time + 1), failed }), ready: None, ..self.says.clone() };
         } else if self.rng.below(100) == 0 {
             self.says.ready = Some(release(self.version + 1));
         }

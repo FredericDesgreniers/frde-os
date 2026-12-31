@@ -54,7 +54,7 @@ impl Desk {
         let mut out = None;
         let most = used(|| out = Some(what(&mut self.rt)));
         let (took, counted) = (worked() - start, self.rt.worked());
-        assert!(counted < MAX_WORK + LAST_WORK, "{counted} steps in one call");
+        assert!(counted < MAX_WORK + MOST_WORK_OF_THE_LAST_COMMAND, "{counted} steps in one call");
         assert!(took < self.free + counted * cost::STEP, "{took} for {counted} steps");
         self.cost = (self.cost.0.max(took / (cost::SECOND / 1000)), self.cost.1.max(most));
         self.counted = self.counted.max(counted);
@@ -1405,7 +1405,7 @@ fn no_step_takes_forever() {
         ("long numbers", vec![json!({"do": "run", "code": "const n = '0.' + '0'.repeat(300) + '1234567890'.repeat(9); while (true) n - n"}); 32]),
     ];
     // Even if all of it were as slow as the tests of the language allow, with a last command after it.
-    const { assert!((MAX_WORK + LAST_WORK) * cost::STEP < 15 * cost::SECOND) };
+    const { assert!((MAX_WORK + MOST_WORK_OF_THE_LAST_COMMAND) * cost::STEP < 15 * cost::SECOND) };
     for (what, commands) in steps.into_iter().chain(more) {
         let mut d = Desk::new(&[("a", &a), ("app.js", &app), ("slow.js", slow), ("names.js", &names), ("marks.js", &marks), ("empty", &"\n".repeat(LARGE)), ("broken.js", &format!("{functions}(")), ("small", &small), ("nested.js", &nested)]);
         d.give(json!({"do": "view.save", "name": "Slow", "file": "slow.js"}));

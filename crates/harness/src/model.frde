@@ -190,7 +190,7 @@ pub(crate) fn cost_in_millionths(text: &str) -> u64 {
     let last_line_of_who_asked_the_model = text.lines().next_back();
     let said = last_line_of_who_asked_the_model.and_then(|l| l.strip_prefix("cost "));
     let dollars = said.and_then(|c| c.trim().parse().ok()).filter(|d: &f64| d.is_finite() && *d >= 0.0);
-    dollars.map_or(STEP_GUESS, |d| millionths(d).max(STEP_LEAST))
+    dollars.map_or(COST_OF_A_STEP_IF_NOBODY_KNOWS, |d| millionths(d).max(LEAST_COST_OF_A_STEP))
 }
 
 const LONGEST_ESCAPE: usize = r"\u1234\u1234".len();

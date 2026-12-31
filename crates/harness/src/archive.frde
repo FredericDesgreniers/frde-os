@@ -364,7 +364,7 @@ impl MovesAChapterWithFewerTicks {
                 return Ok(());
             };
             let app_that_only_ticked = match &ev {
-                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave: 0, .. }, .. } => Some(name),
+                Event { cause: None, body: Body::AppRan { name, input: Input::Tick, heard: None, gave_by_itself: 0, .. }, .. } => Some(name),
                 _ => None,
             };
             if let (Some(name), Some(run)) = (app_that_only_ticked, &mut self.run) {
@@ -406,7 +406,7 @@ impl MovesAChapterWithFewerTicks {
             (Some(a), Some(b)) => fos_app::diff(&a.vars, &b.vars),
             _ => vec![],
         };
-        let body = Body::AppRan { name: r.name, input: Input::Tick, changes, heard: None, gave: 0, times: r.times };
+        let body = Body::AppRan { name: r.name, input: Input::Tick, changes, heard: None, gave_by_itself: 0, times: r.times };
         let ev = Event { at: r.at, by: r.by, cause: None, asker: None, screen: r.screen, body };
         self.events.add(r.first_number, &ev, &fos_json::to_vec(&ev), None);
     }
@@ -446,7 +446,7 @@ impl Erasing {
                 return old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found);
             }
             Body::EffectRetry { reason, .. } if self.0.iter().any(|(_, last)| n <= *last) => return gone(reason),
-            Body::EffectRequested { effect, of, .. } if self.may_be_quoted(of, n) => return effect.forget(),
+            Body::EffectRequested { effect, of, .. } if self.may_be_quoted(of, n) => return effect.forget_what_an_app_was_given(),
             Body::EffectFinished { result, of, .. } if self.may_be_quoted(of, n) => return forget_answer(result),
             _ => return false,
         }
@@ -639,6 +639,7 @@ impl Keeper {
         Keeper { bytes_of_the_latest_snapshot, ..Default::default() }
     }
 
+    // WHY: the screen and all who ask wait for a step, so each has at most a few milliseconds of work.
     pub fn step<D: BlockDevice>(&mut self, log: &mut Log<D>, state: &State, now: u64) -> Result<Option<FilesNowErased>, AppendError> {
         if let Some(t) = &mut self.thins {
             if t.step(log)? == Step::Done {

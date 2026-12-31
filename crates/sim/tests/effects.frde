@@ -32,6 +32,19 @@ fn web(method: &str, url: &str) -> EffectKind {
 }
 
 #[test]
+fn a_name_to_sign_in_with_is_not_taken_for_the_site() {
+    for (url, site) in [
+        ("https://www.good.test/a?b", "good.test"),
+        ("https://good.test@evil.test/", "evil.test"),
+        ("https://good.test:x@www.evil.test?good.test", "evil.test"),
+        ("https://evil.test/@good.test", "evil.test"),
+        ("https://evil.test#@good.test", "evil.test"),
+    ] {
+        assert_eq!(Web { url: url.into(), ..Default::default() }.host(), site, "{url}");
+    }
+}
+
+#[test]
 fn every_effect_becomes_a_request() {
     let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
     i.online();
@@ -454,8 +467,8 @@ fn hearing_of_versions() {
     // All of it, as an updater writes it.
     let one = r#"{"now": {"name": "one", "news": [], "more": 0}, "ready": {"name": "two", "news": ["Ferries"], "more": 3}, "last": {"at": 1798556400000, "failed": null}}"#;
     say_versions(&mut net, &mut c, 50_000, 200, one.as_bytes());
-    let ready = Release { name: "two".into(), news: vec!["Ferries".into()], more: 3 };
-    let all = Versions { now: Release { name: "one".into(), ..Default::default() }, ready: Some(ready), last: Some(Attempt { at: 1_798_556_400_000, failed: None }) };
+    let ready = Release { name: "two".into(), news_latest_first: vec!["Ferries".into()], more_news_than_these: 3 };
+    let all = Versions { now: Release { name: "one".into(), ..Default::default() }, ready: Some(ready), last: Some(Attempt { differs_each_time: 1_798_556_400_000, failed: None }) };
     assert_eq!(c.versions(), Some(Some(all)));
     say_versions(&mut net, &mut c, 900_000, 404, b"");
     assert_eq!(c.versions(), Some(None));
@@ -492,14 +505,14 @@ fn hostile_versions() {
         let bits = ["two\nlines", "\u{1b}[2J", "\u{202e}", "🙂", "\0", "word ", "\"\\", "{{x}}"];
         (0..rng.below(2000)).map(|_| *rng.pick(&bits)).collect::<String>()
     };
-    let releases = |rng: &mut Rng| Release { name: text(rng), news: (0..rng.below(60)).map(|_| text(rng)).collect(), more: rng.next() };
+    let releases = |rng: &mut Rng| Release { name: text(rng), news_latest_first: (0..rng.below(60)).map(|_| text(rng)).collect(), more_news_than_these: rng.next() };
     for n in 0..200 {
         let (mut now, ready) = (releases(&mut rng), (n % 3 > 0).then(|| releases(&mut rng)));
         // A name that isn't fit to show is nobody's.
         rt.versions(WALL + n, Some(Versions { now: now.clone(), ..Default::default() })).unwrap();
         assert!(rt.state().versions.is_none(), "{:?}", now.name);
         now.name = format!("n {}", n % 7);
-        let last = (n % 5 == 0).then(|| Attempt { at: n, failed: Some("\n".repeat(5000) + &"x".repeat(5000)) });
+        let last = (n % 5 == 0).then(|| Attempt { differs_each_time: n, failed: Some("\n".repeat(5000) + &"x".repeat(5000)) });
         rt.versions(WALL + n, Some(Versions { now, ready, last })).unwrap();
         let s = rt.state();
         assert!(fos_json::to_string(&s.versions).len() < 40_000);

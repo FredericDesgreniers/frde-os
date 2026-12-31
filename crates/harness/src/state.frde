@@ -195,7 +195,7 @@ const ERASING: usize = 160;
 const SMALL_REQUEST: usize = 4096;
 const FEW_TO_ERASE: usize = 100;
 /// The same for a request to the agent that waits for others, with a prompt of nothing but quotes.
-const WAITING_TURN: usize = 1024 + 2 * MAX_PROMPT;
+const WAITING_TURN: usize = 1024 + 2 * LONGEST_IN_THE_CHAT;
 /// The same for each timer.
 const AROUND_TIMER: usize = 80;
 /// How much of a timer's label apps hear when it goes off.
@@ -487,7 +487,7 @@ impl Effect {
 impl Effect {
     /// Takes out what may repeat a file.
     pub(crate) fn forget(&mut self) -> bool {
-        self.kind.forget()
+        self.kind.forget_what_an_app_was_given()
     }
 
     /// Since when someone waits for an app to do this, however often it had to begin again.
@@ -1208,8 +1208,8 @@ impl State {
     fn hear_of_versions(&mut self, versions: Option<Versions>, heard: Option<Heard>) {
         const READY: &str = "An update is ready. Home says what's new.";
         let says = match (&versions, heard) {
-            (Some(v), Some(Heard::Updated)) => Some(v.now.arrived()),
-            (Some(v), Some(Heard::Failed)) => Some(format!("The update didn't work, so everything stayed as it was. {}.", v.trouble())),
+            (Some(v), Some(Heard::Updated)) => Some(v.now.news_once_it_runs()),
+            (Some(v), Some(Heard::Failed)) => Some(format!("The update didn't work, so everything stayed as it was. {}.", v.why_the_last_attempt_failed())),
             (Some(_), Some(Heard::Newest)) => Some("This is the newest version.".into()),
             _ => None,
         };
@@ -1315,7 +1315,7 @@ impl State {
                     self.put_in_chat(Some(*turn), Chat::Error, e.clone());
                 }
             }
-            Body::FileWritten { path, content, fetched, of } => {
+            Body::FileWritten { path, content, is_an_answer_that_nobody_asked_to_keep: fetched, of } => {
                 self.set_file(path, Some(File { content: content.as_str().into(), changed: ev.at, event: self.events, fetched: *fetched, of: of.clone() }));
                 self.signal(json!({"type": "file", "path": path}));
             }
@@ -1348,13 +1348,13 @@ impl State {
                     self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, ERROR_KEPT)));
                 }
             }
-            Body::ViewSaved { name, tree, code, vars, data, source, was } => {
+            Body::ViewSaved { name, tree, code, vars, state_in_old_logs, source, was } => {
                 let mut view = View {
                     tree: tree.clone(),
                     by: ev.by.clone(),
                     code: Code::from(&**code),
                     source: source.clone(),
-                    vars: if vars.is_null() { old_data(data) } else { vars.clone() },
+                    vars: if vars.is_null() { old_data(state_in_old_logs) } else { vars.clone() },
                     born: ev.at,
                     error: None,
                     heard: self.events,
@@ -1372,7 +1372,7 @@ impl State {
                 view.measure();
                 self.set_view(name, Some(view));
             }
-            Body::ViewDataChanged { name, data } => {
+            Body::ViewDataChangedInOldLogs { name, data } => {
                 let events = self.events;
                 self.change_view(name, |v| {
                     v.event = events;
@@ -1380,7 +1380,7 @@ impl State {
                     v.measure();
                 });
             }
-            Body::AppRan { name, input, changes, heard, gave, .. } => {
+            Body::AppRan { name, input, changes, heard, gave_by_itself, .. } => {
                 let events = self.events;
                 let used = match (ev.for_turn(), input) {
                     // An agent that only asks an app something leaves it as it was.
@@ -1402,8 +1402,8 @@ impl State {
                         v.measure();
                     }
                     v.heard = heard.unwrap_or(v.heard);
-                    if *gave > 0 {
-                        v.busy_until = v.busy_until.max(ev.at).saturating_add(APP_REGAIN_MS.saturating_mul(*gave));
+                    if *gave_by_itself > 0 {
+                        v.busy_until = v.busy_until.max(ev.at).saturating_add(APP_REGAIN_MS.saturating_mul(*gave_by_itself));
                     }
                 });
             }
@@ -1456,13 +1456,13 @@ impl State {
                 self.close_everywhere(name);
             }
             Body::ViewRenamed { name, to } => self.rename_view(name, to),
-            Body::MapMoved { name, map, to, home } => {
+            Body::MapMoved { name, map, to, by_itself } => {
                 self.change_view(name, |v| {
                     // The names of maps that are gone don't pile up.
                     if v.maps.len() >= MAPS_KEPT && !v.maps.contains_key(map) {
                         v.maps.clear();
                     }
-                    v.maps.insert(map.clone(), (*to, *home));
+                    v.maps.insert(map.clone(), (*to, *by_itself));
                     v.measure();
                 });
                 self.signal(json!({"type": "map", "name": name, "map": map, "center": to.center, "zoom": to.zoom}));
@@ -1497,7 +1497,7 @@ impl State {
                     self.say(Chat::Error, reason.clone());
                 }
             }
-            Body::EffectRequested { id, effect, turn, of } => {
+            Body::EffectRequested { id, effect, turn_that_waits, of } => {
                 used(*id);
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
@@ -1507,22 +1507,22 @@ impl State {
                     }
                 }
                 self.updating |= matches!(effect, EffectKind::Update { .. });
-                let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { WATCH_GAP_MS } else { 0 }) };
-                let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
+                let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { NEWS_COMES_AT_MOST_EVERY_MS } else { 0 }) };
+                let wanted = self.personal(turn_that_waits.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, went_down: 0, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
                 // A script can read a file, erase it, and then use what it read.
                 e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
                 self.effects.insert(*id, e);
-                self.wait_for(*id, *turn);
+                self.wait_for(*id, *turn_that_waits);
             }
-            Body::EffectStarted { id, saw } => {
+            Body::EffectStarted { id, apps_may_have_shown_the_model } => {
                 if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
                     // It gets to see how these begin.
                     let turn = *turn;
                     let shown: Vec<String> = self.latest_files().into_iter().take(PREVIEWED).flat_map(|(p, f)| f.of.iter().chain([p])).cloned().collect();
                     if let Some(t) = self.turns.get_mut(&turn) {
                         shown.iter().for_each(|p| remember(&mut t.seen, p));
-                        saw.iter().for_each(|p| remember(&mut t.seen, p));
+                        apps_may_have_shown_the_model.iter().for_each(|p| remember(&mut t.seen, p));
                     }
                 }
                 if let Some(e) = self.effects.get_mut(id) {
@@ -1533,7 +1533,7 @@ impl State {
             Body::EffectRetry { id, not_before, .. } => {
                 if let Some(e) = self.effects.get_mut(id) {
                     // Whoever could watch this long wasn't failing, also when it only made way for others.
-                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since.saturating_add(WATCH_TURN_MS)) {
+                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since.saturating_add(A_WATCH_KEEPS_ITS_PLACE_MS)) {
                         e.attempts = 1;
                     }
                     e.state = EffectState::Waiting { not_before: *not_before };
@@ -1545,21 +1545,21 @@ impl State {
                 }
             }
             Body::EffectFinished { id, result, .. } => self.finish(*id, result),
-            Body::Rewound { time, what, back, turn, .. } => {
-                for Back { name, view, event } in back {
-                    self.bring_back(ev.for_turn(), *view, name, *event);
+            Body::Rewound { time, what, back, undid_turn, .. } => {
+                for Back { name, view, is_again_as_after_event } in back {
+                    self.bring_back(ev.for_turn(), *view, name, *is_again_as_after_event);
                 }
-                self.settle_undone(*turn);
+                self.settle_undone(*undid_turn);
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
-            Body::EffectShared { id, turn } => {
-                let wanted = self.personal(turn.or(ev.for_turn()), ev.cause.unwrap_or(first));
+            Body::EffectShared { id, turn_that_waits_too } => {
+                let wanted = self.personal(turn_that_waits_too.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 if let Some(e) = self.effects.get_mut(id) {
                     e.asker = None;
                     e.wanted |= wanted;
                 }
-                self.wait_for(*id, *turn);
+                self.wait_for(*id, *turn_that_waits_too);
             }
             Body::UndoLost { turn, gone } => {
                 if let Some(d) = self.did_mut(*turn) {
@@ -1800,7 +1800,7 @@ impl State {
             let size = |f: &Feedback| f.did.len() + f.text.len();
             let mut all: usize = t.feedback.iter().map(size).sum();
             for old in &mut t.feedback[..last] {
-                if all > MAX_FEEDBACK && old.text.len() > 500 {
+                if all > BYTES_OF_RESULTS_TO_KEEP && old.text.len() > 500 {
                     all -= old.text.len();
                     old.text = clip(&old.text) + MADE_WAY;
                     all += old.text.len();
@@ -1809,7 +1809,7 @@ impl State {
             // Many short ones are too much as well. The last one always stays.
             let mut older = all - size(&t.feedback[last]);
             let mut gone = 0;
-            while older > MAX_FEEDBACK {
+            while older > BYTES_OF_RESULTS_TO_KEEP {
                 older -= size(&t.feedback[gone]);
                 gone += 1;
             }
@@ -2035,8 +2035,8 @@ impl State {
 /// What a turn reads about a long answer that went to a file.
 pub(crate) fn filed(what: &str, path: &str, content: &str, truncated: bool) -> String {
     let cut = if truncated { ", as far as there was room" } else { "" };
-    let (start, all) = (content.chars().take(SHOWN).collect::<String>(), content.chars().count());
-    let next = format!("(This is only the start. Read on with file.read from {SHOWN}, search it with file.find and its path, or let an app read it.)");
+    let (start, all) = (content.chars().take(SHOWN_UNLESS_IT_ASKS_FOR_MORE).collect::<String>(), content.chars().count());
+    let next = format!("(This is only the start. Read on with file.read from {SHOWN_UNLESS_IT_ASKS_FOR_MORE}, search it with file.find and its path, or let an app read it.)");
     format!("{what} with {all} characters. They are{cut} in {path}, which starts with:\n{start}\n{next}")
 }
 
@@ -2111,7 +2111,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::TimerCancelled { id } => format!("timer {id} cancelled"),
         Body::TimerFired { id } => format!("timer {id} fired"),
         Body::ViewSaved { name, .. } => format!("view {name} saved"),
-        Body::ViewDataChanged { name, .. } => format!("view {name} kept its data"),
+        Body::ViewDataChangedInOldLogs { name, .. } => format!("view {name} kept its data"),
         Body::AppRan { name, input: Input::Tick, .. } => format!("{name} ticked"),
         Body::AppRan { name, input, changes, .. } => format!("{name}: {}{}", clip(&input.describe()), changed(changes)),
         Body::AppChanged { name, changes } => format!("{name} was set{}", changed(changes)),
@@ -2141,7 +2141,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
             format!("the disk is {} and {}", if *saved { "there" } else { "missing, so nothing is saved," }, if *locked { "locked with a passkey" } else { "not locked" })
         }
         Body::VersionsChanged { versions: Some(v), heard } => match (heard, &v.ready) {
-            (Some(Heard::Failed), _) => format!("the update failed: {}", clip(v.trouble())),
+            (Some(Heard::Failed), _) => format!("the update failed: {}", clip(v.why_the_last_attempt_failed())),
             (Some(Heard::Newest), _) => format!("version {} is the newest", v.now.name),
             (Some(Heard::Ready), Some(r)) => format!("version {} is ready", r.name),
             (Some(Heard::Withdrawn), _) => "no other version is ready any more".to_string(),
@@ -2177,7 +2177,7 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
             };
             format!("effect {id} finished: {r}")
         }
-        Body::Rewound { to, what, .. } => format!("{} went back to event {to}", what.as_deref().unwrap_or("everything")),
+        Body::Rewound { to_after_event, what, .. } => format!("{} went back to event {to_after_event}", what.as_deref().unwrap_or("everything")),
         Body::EffectShared { id, .. } => format!("effect {id} was asked for again"),
         Body::UndoLost { turn, .. } => format!("what was there before request {turn} isn't kept any more"),
         Body::EraseStarted { path } => format!("erasing {path} from history"),
@@ -2222,7 +2222,7 @@ impl Feedback {
 /// Never leave anything out in silence. A bit more than a part of a file, because of what is said about it.
 pub(crate) fn whole_or_start(mut text: String) -> String {
     text.retain(printable);
-    let most = text.char_indices().nth(MOST_SHOWN + 1000).map_or(text.len(), |(at, _)| at).min(MAX_FEEDBACK);
+    let most = text.char_indices().nth(MOST_SHOWN + 1000).map_or(text.len(), |(at, _)| at).min(BYTES_OF_RESULTS_TO_KEEP);
     if text.len() > most {
         let all = text.chars().count();
         text.truncate(text.floor_char_boundary(most));
@@ -2305,7 +2305,7 @@ pub(crate) fn part(text: &str, Part { from, line, length }: Part) -> (String, St
     let all = text.chars().count();
     let before = |n: usize| text.split_inclusive('\n').take(n.saturating_sub(1)).map(|l| l.chars().count()).sum();
     let from = line.map_or(from, before);
-    let shown: String = text.chars().skip(from).take(length.unwrap_or(SHOWN).min(MOST_SHOWN)).collect();
+    let shown: String = text.chars().skip(from).take(length.unwrap_or(SHOWN_UNLESS_IT_ASKS_FOR_MORE).min(MOST_SHOWN)).collect();
     let to = from + shown.chars().count();
     if from == 0 && to == all { (String::new(), shown) } else { (format!(" characters {from} to {to} of {all}"), shown) }
 }

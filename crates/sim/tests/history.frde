@@ -51,6 +51,21 @@ fn open(disk: Mem, now: u64) -> Runtime<Mem> {
     fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0
 }
 
+#[test]
+fn time_never_goes_backwards_when_the_clock_does() {
+    let mut rt = open(Runtime::format(Mem::new(2048), 1).unwrap(), 5000);
+    let written = |rt: &mut Runtime<Mem>, now: u64| {
+        let path = format!("at {now}");
+        rt.submit(now, Actor::User, Command::FileWrite { path: path.clone(), content: "x".into() }).unwrap();
+        rt.state().files[&path].changed
+    };
+    let (first, set_back) = (written(&mut rt, 9000), written(&mut rt, 6000));
+    let mut rt = open(rt.into_device(), 1000);
+    let (started_too_early, a_second_later) = (written(&mut rt, 1500), written(&mut rt, 2500));
+    assert!(first <= set_back && set_back <= started_too_early, "{first} {set_back} {started_too_early}");
+    assert_eq!(a_second_later, started_too_early + 1000, "it stood still");
+}
+
 /// A day at this computer: mostly a game that ticks, and now and then something else.
 fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &mut Seen) {
     for _ in 0..steps {
@@ -188,7 +203,7 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
                     break;
                 }
             }
-            rt.submit(now, Actor::User, Command::Rewind { point: When { ago: Some(rng.below(600)), ..Default::default() }, file: None, view: None }).unwrap();
+            rt.submit(now, Actor::User, Command::Rewind { point: When { seconds_ago: Some(rng.below(600)), ..Default::default() }, file: None, view: None }).unwrap();
             rt.submit(now, Actor::User, Command::FileErase { path: format!("note {}", rng.below(12)) }).unwrap();
             live(&mut rt, &mut rng, &mut now, 6_000, &mut BTreeMap::new());
             assert!(rt.state().erasing.is_empty(), "seed {seed}: erasing never ends");
@@ -406,7 +421,7 @@ fn search_goes_through_all_of_history() {
 /// A disk from before there was history is converted, with the power cut at every
 /// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), fetched: false, of: vec![] } }
+    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), is_an_answer_that_nobody_asked_to_keep: false, of: vec![] } }
 }
 
 /// The state after 900 events, a disk from before there was history that holds

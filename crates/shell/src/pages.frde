@@ -291,9 +291,9 @@ fn update(s: &State) -> Option<Node> {
         return Some(card("Updating", vec![text(about, Tone::Muted)]));
     }
     let ready = s.versions.as_ref()?.ready.as_ref()?;
-    let shown = ready.news.len().min(6);
-    let rest = ready.more.saturating_add((ready.news.len() - shown) as u64);
-    let mut inside: Vec<Node> = ready.news[..shown].iter().map(|n| text(format!("• {n}"), Tone::Normal)).collect();
+    let shown = ready.news_latest_first.len().min(6);
+    let rest = ready.more_news_than_these.saturating_add((ready.news_latest_first.len() - shown) as u64);
+    let mut inside: Vec<Node> = ready.news_latest_first[..shown].iter().map(|n| text(format!("• {n}"), Tone::Normal)).collect();
     if rest > 0 {
         inside.push(text(format!("And {rest} more. Ask for the rest."), Tone::Muted));
     }

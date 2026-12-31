@@ -2576,7 +2576,7 @@ fn long_lists_of_files_end() {
     let mut s = State::default();
     for n in 0..500u64 {
         // The last ones by name are the oldest.
-        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into(), fetched: false, of: vec![] };
+        let body = Body::FileWritten { path: format!("{:03}", 499 - n), content: "x".into(), is_an_answer_that_nobody_asked_to_keep: false, of: vec![] };
         s.apply(&Event { at: n, by: Actor::User, cause: None, asker: None, screen: 0, body });
     }
     let name = |n: usize| format!("{n:03}");
@@ -5858,7 +5858,7 @@ fn an_update_of_the_system() {
     tell(&mut d, Command::Tour { on: false });
     let Outcome::Rejected(why) = d.rt.submit(d.now, Actor::User, Command::Update).unwrap() else { panic!() };
     assert!(why.contains("can't update itself"), "{why}");
-    let release = |name: &str, news: &[&str]| Release { name: name.into(), news: news.iter().map(|n| n.to_string()).collect(), more: 0 };
+    let release = |name: &str, news: &[&str]| Release { name: name.into(), news_latest_first: news.iter().map(|n| n.to_string()).collect(), more_news_than_these: 0 };
     let said = |d: &Desk| d.rt.state().chat.iter().filter(|c| c.app.as_deref() == Some(THE_SYSTEM)).map(|c| c.text.clone()).collect::<Vec<_>>();
     let hear = |d: &mut Desk, v: &Versions| {
         d.now += 10;
@@ -5927,11 +5927,11 @@ fn an_update_of_the_system() {
         assert!(d.rt.state().updating && d.rt.state().effects.is_empty());
     };
     ask(&mut d);
-    v.last = Some(Attempt { at: 1, failed: None });
+    v.last = Some(Attempt { differs_each_time: 1, failed: None });
     hear(&mut d, &v);
     assert_eq!(said(&d), ["This is the newest version."]);
     ask(&mut d);
-    v.last = Some(Attempt { at: 2, failed: Some("It doesn't start".into()) });
+    v.last = Some(Attempt { differs_each_time: 2, failed: Some("It doesn't start".into()) });
     hear(&mut d, &v);
     assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. It doesn't start."]);
     assert!(!d.rt.state().updating);
@@ -5942,7 +5942,7 @@ fn an_update_of_the_system() {
     let mut d = d.restart();
     d.rt.network(d.now, Some("here".into())).unwrap();
     assert!(d.rt.pump(d.now).unwrap().is_empty(), "it first has to hear which version this is");
-    v.last = Some(Attempt { at: 3, failed: None });
+    v.last = Some(Attempt { differs_each_time: 3, failed: None });
     hear(&mut d, &v);
     assert!(!d.rt.state().updating && d.rt.state().effects.is_empty());
 
@@ -5955,7 +5955,7 @@ fn an_update_of_the_system() {
     // One that is withdrawn takes only its own line along.
     v.ready = Some(release("three", &["Ice"]));
     hear(&mut d, &v);
-    v.last = Some(Attempt { at: 4, failed: Some("GitHub can't be reached".into()) });
+    v.last = Some(Attempt { differs_each_time: 4, failed: Some("GitHub can't be reached".into()) });
     hear(&mut d, &v);
     v.ready = None;
     hear(&mut d, &v);
@@ -5970,7 +5970,7 @@ fn an_update_of_the_system() {
 #[test]
 fn about_shows_addresses_where_no_browser_can_open_them() {
     let mut d = Desk::new("A", "function view() { return [\"x\"] }");
-    let now = Release { name: "one".into(), news: vec![], more: 0 };
+    let now = Release { name: "one".into(), news_latest_first: vec![], more_news_than_these: 0 };
     d.rt.versions(d.now, Some(Versions { now, ..Default::default() })).unwrap();
     d.rt.submit(d.now, Actor::User, Command::ViewOpen { name: "About".into(), screen: None }).unwrap();
     for (in_a_browser, address, kind) in [(false, "github.com/FredericDesgreniers/frde-os", Role::Text), (true, "GitHub FredericDesgreniers/frde-os", Role::Button)] {

@@ -238,7 +238,7 @@ impl Names<'_> {
             let files = &host.live.0.files;
             host.spent(files.len() as u64);
             let files = files.keys().map(String::as_str).chain(names.erased_but_maybe_in_mind.iter().copied());
-            files.filter(|f| ends.contains(end_as_an_import_writes_it(f))).for_each(|f| host.named.file_and_its_sources(host.live.0, f));
+            files.filter(|f| ends.contains(end_as_an_import_writes_it(f))).for_each(|f| host.named_but_not_read.file_and_its_sources(host.live.0, f));
         }
     }
 
@@ -249,7 +249,7 @@ impl Names<'_> {
         let state = self.host.live.0;
         let look = |n: &str| {
             if state.files.contains_key(n) || self.erased_but_maybe_in_mind.contains(n) {
-                self.host.named.file_and_its_sources(state, n);
+                self.host.named_but_not_read.file_and_its_sources(state, n);
             } else if stands_where_a_name_does {
                 self.host.missing(n);
             }
@@ -306,7 +306,7 @@ impl Names<'_> {
         let (mut before, mut looked) = ("", 0);
         for text in code.split(AROUND_A_NAME_IN_CODE) {
             for name in by_piece.borrow_mut().remove(end_as_an_import_writes_it(text)).unwrap_or_default() {
-                self.host.named.file_and_its_sources(self.host.live.0, name);
+                self.host.named_but_not_read.file_and_its_sources(self.host.live.0, name);
             }
             if !text.is_empty() {
                 self.if_it_is_one(text, before.ends_with("read("));
@@ -331,7 +331,7 @@ pub fn note_its_files_and_shorten(command: &Value, host: &Noting) -> String {
         let looks_for_words = matches!(command["do"].as_str(), Some("file.find" | "history.find"));
         let only_in_a_file_that_is_noted = [&command["path"], &command["in"]].into_iter().filter_map(Value::as_str).any(|f| host.live.0.files.contains_key(f) || erased_but_maybe_in_mind.contains(f));
         if erased_but_maybe_in_mind.contains(ANY) || looks_for_words && !only_in_a_file_that_is_noted {
-            host.named.any();
+            host.named_but_not_read.any();
         }
         Names::note_those_in(command, erased_but_maybe_in_mind, host);
     }
@@ -373,12 +373,12 @@ pub fn note_its_files_and_shorten(command: &Value, host: &Noting) -> String {
 pub struct Noting<'a> {
     pub live: Live<'a>,
     pub quoted: &'a Quoted,
-    pub named: &'a Quoted,
+    pub named_but_not_read: &'a Quoted,
     pub steps: &'a Cell<u64>,
 }
 impl Noting<'_> {
     fn missing(&self, path: &str) {
-        self.spent(self.named.missing(self.live.0, path));
+        self.spent(self.named_but_not_read.missing(self.live.0, path));
     }
 }
 impl Host for Noting<'_> {
@@ -412,12 +412,12 @@ impl Host for Noting<'_> {
 pub struct Frozen {
     pub state: State,
     pub quoted: Quoted,
-    pub named: Quoted,
+    pub named_but_not_read: Quoted,
     pub steps: Cell<u64>,
 }
 impl Frozen {
     fn noting(&self) -> Noting<'_> {
-        Noting { live: Live(&self.state, self.state.now), quoted: &self.quoted, named: &self.named, steps: &self.steps }
+        Noting { live: Live(&self.state, self.state.now), quoted: &self.quoted, named_but_not_read: &self.named_but_not_read, steps: &self.steps }
     }
 }
 impl Host for Frozen {
@@ -541,7 +541,7 @@ fn trials(host: &Noting, code: &str, saved: &Value, inputs: &[Trial], out: &mut 
 fn tell(host: &Noting, commands: &[Value], others: usize, printed: &str, out: &mut Start) -> core::fmt::Result {
     for c in commands {
         let wrong = parse_command(c).err().map_or(String::new(), |may_name_a_file_where_no_name_should_be| {
-            host.named.any();
+            host.named_but_not_read.any();
             format!(", which isn't right: {may_name_a_file_where_no_name_should_be}")
         });
         write!(out, " It gives {}{wrong}.", note_its_files_and_shorten(c, host))?;
