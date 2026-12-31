@@ -1,0 +1,126 @@
+use db_disk::{BlockDevice, IoError, BLOCK};
+use db_finance::*;
+use db_sim::Rng;
+use frde_db::*;
+use std::{fs::File, ops::Bound, os::unix::fs::FileExt, time::Instant};
+
+pub struct OnDisk { file: File, blocks: u64, syncs: bool, written: u64 }
+impl BlockDevice for OnDisk {
+    fn blocks(&self) -> u64 { self.blocks }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.file.read_exact_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.written += buf.len() as u64; self.file.write_all_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
+    fn flush(&mut self) -> Result<(), IoError> { if self.syncs { self.file.sync_all().map_err(|_| IoError) } else { Ok(()) } }
+}
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn each<R>(what: &str, many: usize, mut f: impl FnMut(usize) -> R) {
+    let mut times: Vec<u64> = Vec::with_capacity(many);
+    for i in 0..many + many / 10 {
+        let t = Instant::now();
+        std::hint::black_box(f(i));
+        if i >= many / 10 { times.push(t.elapsed().as_nanos() as u64); }
+    }
+    times.sort();
+    let us = |n: u64| n as f64 / 1000.0;
+    println!("{what}: median {:.2} us, 99% {:.2} us, most {:.1} us", us(times[many / 2]), us(times[many * 99 / 100]), us(times[many - 1]));
+}
+fn all_at_once(what: &str, many: usize, mut f: impl FnMut(usize)) -> f64 {
+    let mut best = f64::MAX;
+    for _ in 0..5 {
+        let t = Instant::now();
+        (0..many).for_each(&mut f);
+        best = best.min(t.elapsed().as_nanos() as f64 / many as f64);
+    }
+    println!("{what}: {best:.0} ns each");
+    best
+}
+
+fn main() {
+    let ticks: usize = std::env::args().nth(1).map_or(10_000, |a| a.parse().unwrap());
+    let path = format!("{}/.cache/frde-db-finance.img", std::env::var("HOME").unwrap());
+    let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let blocks = 8 << 18;
+    file.set_len(blocks * BLOCK as u64).unwrap();
+    let mut db = Db::format(OnDisk { file, blocks, syncs: false, written: 0 }, 1, PARTITION, Settings::default(), no_marks).map_err(|_| "format").unwrap();
+    db.keep_in_memory_at_most(512 << 20);
+    open_the_firm(&mut db, 0).unwrap();
+    let all = instruments();
+    let mut rng = Rng::new(1);
+    let mut time = 1000i64;
+    let mut facts = 0;
+    let t = Instant::now();
+    for _ in 0..ticks {
+        time += 1;
+        let from = rng.below(all.len() as u64 - 100) as usize;
+        let mut names: Vec<String> = all[from..from + 99].iter().map(|n| format!("price/{n}")).collect();
+        if from > 0 { names.push("price/EURUSD".into()); }
+        let prices: Vec<Decimal> = names.iter().map(|_| a_price(&mut rng)).collect();
+        let writes: Vec<Write> = names.iter().zip(&prices).map(|(n, p)| Write::from_now_on(n.as_bytes(), MID, time, Value::Decimal(*p))).collect();
+        facts += writes.len();
+        write(&mut db, time, &writes).unwrap();
+        db.step().unwrap();
+    }
+    println!("prices: {facts} facts, {:.0} ns each, {} levels", t.elapsed().as_nanos() as f64 / facts as f64, db.used().levels);
+    let half = db.last_number();
+    let half_time = time;
+    let mut id = 0;
+    let order = |rng: &mut Rng, id: &mut u64| {
+        *id += 1;
+        Order { id: *id, desk: rng.below(3) as usize, client: rng.below(CLIENTS), instrument: an_instrument(rng, &all), quantity: Decimal::whole(rng.below(200) as i64 - 100) }
+    };
+    each("a trade, without waiting for the disk", 50_000, |i| {
+        time += 1;
+        let o = order(&mut rng, &mut id);
+        let done = book(&mut db, time, &o, u64::MAX).unwrap();
+        assert!(matches!(done, Booked::At(_)), "{done:?} {i}");
+        db.step().unwrap();
+    });
+    println!("{:?}, wrote {} MB", db.used(), db.device().written >> 20);
+    let now = db.now(time);
+    let then = At { valid: half_time / 2, known: half };
+    each("what a desk is worth now", 2000, |_| worth(&mut db, "fx", now).unwrap());
+    let last_week = At { valid: now.valid - 20_000, known: now.known - 20_000 };
+    each("what a desk was worth back then, as known then", 2000, |_| worth(&mut db, "fx", last_week).unwrap());
+    each("what the ledger sums to", 2000, |_| assert_eq!(ledger_sum(&mut db, now), Ok(Decimal::ZERO)));
+    let names: Vec<Vec<u8>> = all.iter().map(|n| format!("price/{n}").into_bytes()).collect();
+    let a = all_at_once("a price now", 300_000, |i| _ = db.get(FIRM, &names[i * 7 % names.len()], MID, now, |r| r.number).unwrap().unwrap());
+    all_at_once("a price long ago, as known then", 300_000, |i| _ = db.get(FIRM, &names[i * 7 % names.len()], MID, At { valid: then.valid + (i % 1000) as i64, ..then }, |r| r.number).unwrap().unwrap());
+    all_at_once("a price long ago, as known today", 300_000, |i| _ = db.get(FIRM, &names[i * 7 % names.len()], MID, At { valid: then.valid + (i % 1000) as i64, ..now }, |r| r.number).unwrap().unwrap());
+    let quantity = |i: usize| format!("trade/fx/{:010}", i);
+    let trades: Vec<Vec<u8>> = (0..id as usize).map(quantity).map(|s| s.into_bytes()).collect();
+    let b = all_at_once("a trade by its name", 300_000, |i| _ = db.get(FIRM, &trades[i * 7919 % trades.len()], QUANTITY, now, |r| r.number).unwrap());
+    let mut rows = 0;
+    let c = all_at_once("all trades of a desk, each scan", 5, |_| { rows = 0; db.scan(&Place::under(FIRM, b"trade/fx/"), Start::AtTheFirst, now, |_| { rows += 1; true }).unwrap() });
+    println!("  that is {rows} rows, {:.0} ns each", c / rows as f64);
+    let client = Value::Int(17);
+    each("the trades of a client, by the index", 2000, |_| { let mut n = 0; db.find(FIRM, CLIENT, (Bound::Included(client), Bound::Included(client)), now, |_| { n += 1; true }).unwrap(); n });
+    let place = Place::under(FIRM, b"price/");
+    each("what changed in the last 10 transactions", 2000, |_| { let mut n = 0; db.changes(&place, At { known: now.known - 10, ..now }, now, |_| n += 1).unwrap(); n });
+    let mut g = Guard::new(db);
+    let mut s = g.session(FIRM, b"ann", time).unwrap();
+    let now = s.now();
+    let a2 = all_at_once("a price now, for ann", 300_000, |i| _ = s.get(&names[i * 7 % names.len()], MID, now, |r| r.number).unwrap().unwrap());
+    let b2 = all_at_once("a trade by its name, for ann", 300_000, |i| _ = s.get(&trades[i * 7919 % trades.len()], QUANTITY, now, |r| r.number).unwrap());
+    let c2 = all_at_once("all trades of a desk, for ann", 5, |_| s.scan(Which::Under(b"trade/fx/"), None, Start::AtTheFirst, now, |_| true).unwrap());
+    let d2 = all_at_once("everything of the firm, for ann", 5, |_| s.scan(Which::Under(b""), None, Start::AtTheFirst, now, |_| true).unwrap());
+    println!("checks cost {:.1}% {:.1}% {:.1}%, everything {:.2} ms", (a2 / a - 1.0) * 100.0, (b2 / b - 1.0) * 100.0, (c2 / c - 1.0) * 100.0, d2 / 1e6);
+    each("open a session", 100_000, |_| _ = g.session(FIRM, b"ann", time).unwrap());
+    let watched: Vec<WatchId> = (0..10_000).map(|i| g.session(FIRM, b"ann", time).unwrap().watch(&[(Which::Exactly(&names[i % names.len()]), Some(MID))])).collect();
+    each("a price that 40 of 10,000 wait for", 2000, |i| {
+        let w = [Write::from_now_on(&names[i % names.len()], MID, time, Value::Decimal(Decimal::ONE))];
+        write(g.as_the_owner(), time, &w).unwrap();
+        g.woken(time).unwrap().len()
+    });
+    println!("{} wait", watched.len());
+    let mut db = g.into_db();
+    let t = Instant::now();
+    db.put_all_in_files().unwrap();
+    while db.step().unwrap() {}
+    println!("settled in {:?}", t.elapsed());
+    db.device().syncs = true;
+    each("a trade, saved for good", 300, |_| { time += 1; let o = order(&mut rng, &mut id); book(&mut db, time, &o, u64::MAX).unwrap() });
+    let t = Instant::now();
+    let db = Db::open(db.into_device(), no_marks).map_err(|_| "open").unwrap().db;
+    println!("open {:?} at {}", t.elapsed(), db.last_number());
+}

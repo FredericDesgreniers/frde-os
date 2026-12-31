@@ -120,14 +120,19 @@ struct Run {
     in_flight: u64,
 }
 
-fn work_until_the_disk_fails(mut s: Store<SimDisk>, mut all: Vec<Known>, seed: u64, commits: u64) -> Run {
+fn work_until_the_disk_fails(s: Store<SimDisk>, all: Vec<Known>, seed: u64, commits: u64) -> Run {
+    work_with_large_ones(s, all, seed, commits, 25)
+}
+
+fn work_with_large_ones(mut s: Store<SimDisk>, mut all: Vec<Known>, seed: u64, commits: u64, one_in: u64) -> Run {
     let mut rng = Rng::new(seed ^ 77);
     let mut saved = s.last_tx();
     let mut in_flight = saved;
     for tx in saved + 1..=saved + commits {
         let mut facts = some_facts(&mut rng, tx, 30);
-        if rng.one_in(25) {
-            facts.push(Known { key: b"too large for the ring".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8; 80_000] });
+        if rng.one_in(one_in) {
+            let len = if one_in > 9 { 80_000 } else { 20_000 + rng.below(40_000) as usize };
+            facts.push(Known { key: b"too large for the ring".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8; len] });
         }
         in_flight = tx;
         all.extend(facts.clone());
@@ -135,7 +140,8 @@ fn work_until_the_disk_fails(mut s: Store<SimDisk>, mut all: Vec<Known>, seed: u
             break;
         }
         saved = tx;
-        if (0..rng.below(6)).any(|_| s.step().is_err()) {
+        let steps = if one_in == 1 { 0 } else { rng.below(6) };
+        if (0..steps).any(|_| s.step().is_err()) {
             break;
         }
     }
@@ -290,20 +296,74 @@ fn a_disk_that_fails_now_and_then_loses_nothing_that_was_saved() {
     }
 }
 
+fn lose_the_newest_root(disk: &mut SimDisk) {
+    let mut newest = (0, 0);
+    for slot in [1, 5] {
+        let generation = |b: Vec<u8>| u64::from_le_bytes(b[24..32].try_into().unwrap());
+        newest = newest.max((generation(disk.block(slot)).max(generation(disk.block(600 + slot))), slot));
+    }
+    for copy in [0, 600] {
+        disk.rot_at(newest.1 + copy, 30);
+    }
+}
+
+fn a_power_cut_with_large_records(seeds: std::ops::Range<u64>, and_the_newest_root_is_lost: bool) {
+    let (mut said, mut fine) = (0, 0);
+    for seed in seeds {
+        let from = work_with_large_ones(format(seed, 1200), vec![], seed, 60, 3);
+        let ops = {
+            let before = from.disk.ops;
+            work_with_large_ones(open(from.disk.clone()), from.all.clone(), seed + 1, 40, 3).disk.ops - before
+        };
+        for cut in (0..ops).step_by(1 + ops as usize / 150) {
+            let mut s = open(from.disk.clone());
+            s.device().crash_after_operations = Some(cut);
+            let mut run = work_with_large_ones(s, from.all.clone(), seed + 1, 40, 3);
+            run.disk.power_cycle();
+            if and_the_newest_root_is_lost {
+                lose_the_newest_root(&mut run.disk);
+            }
+            let what = format!("seed {seed} cut after {cut} of {ops}");
+            let mut s = match Store::open(run.disk, no_marks) {
+                Ok(o) => open(o.store.into_device()),
+                Err((e, _)) => {
+                    assert!(and_the_newest_root_is_lost && matches!(e, OpenError::Corrupt { .. }), "{what}: {e:?}");
+                    said += 1;
+                    continue;
+                }
+            };
+            fine += 1;
+            assert!(s.last_tx() == run.saved || s.last_tx() == run.in_flight, "{what}: {} is there, {} was saved", s.last_tx(), run.saved);
+            let last = s.last_tx();
+            run.all.retain(|f| f.tx <= last);
+            is_right(&mut s, &run.all, &mut Rng::new(cut), &what);
+        }
+    }
+    assert!(fine > said, "{fine} {said}");
+}
+#[test] fn a_power_cut_with_large_records_a() { a_power_cut_with_large_records(0..8, false) }
+#[test]
+fn a_power_cut_while_the_ring_starts_over() {
+    for seed in 0..400 {
+        let mut s = format(seed, 1200);
+        s.device().crash_after_operations = Some(40 + seed % 160);
+        let mut run = work_with_large_ones(s, vec![], seed, 60, 1);
+        run.disk.power_cycle();
+        let mut s = open(run.disk);
+        let last = s.last_tx();
+        assert!(last == run.saved || last == run.in_flight, "seed {seed}: {last} is there, {} was saved", run.saved);
+        run.all.retain(|f| f.tx <= last);
+        is_right(&mut s, &run.all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+#[test] fn a_power_cut_when_the_newest_root_is_lost_too() { a_power_cut_with_large_records(20..32, true) }
+
 #[test]
 fn a_lost_root_loses_nothing() {
     for seed in 0..60 {
         let run = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 100 + seed * 5);
-        let mut newest = (0, 0);
         let mut disk = run.disk;
-        for slot in [1, 5] {
-            let b = disk.block(slot);
-            let generation = u64::from_le_bytes(b[24..32].try_into().unwrap());
-            newest = newest.max((generation, slot));
-        }
-        for copy in [0, 600] {
-            disk.rot_at(newest.1 + copy, 30);
-        }
+        lose_the_newest_root(&mut disk);
         let mut s = open(disk);
         assert_eq!(s.last_tx(), run.saved, "seed {seed}");
         is_right(&mut s, &run.all, &mut Rng::new(seed), &format!("seed {seed}"));

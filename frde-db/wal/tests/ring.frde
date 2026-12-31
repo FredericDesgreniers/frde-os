@@ -1,0 +1,167 @@
+use db_disk::*;
+use db_sim::{Rng, SimDisk};
+use db_wal::*;
+
+const COPY: u64 = 72;
+const FIRST: u64 = 5;
+const RING: u64 = 64;
+
+struct Ring {
+    disk: Mirrors<SimDisk>,
+    wal: Wal,
+    kept: Vec<(Vec<u8>, Place)>,
+    oldest: Place,
+}
+
+fn a_record(rng: &mut Rng) -> Vec<u8> {
+    let len = match rng.below(12) { 0 => rng.below(70_000), 1 => 4096 * rng.below(5) + 4048, 2 => 0, _ => rng.below(5000) };
+    let n = rng.next();
+    (0..len).map(|i| (n >> (i % 7 * 8)) as u8 ^ i as u8).collect()
+}
+
+impl Ring {
+    fn new(seed: u64) -> Ring {
+        let wal = Wal::new(FIRST, RING, seed);
+        Ring { disk: Mirrors::new(SimDisk::new(COPY * COPIES, seed)), oldest: wal.next(), wal, kept: vec![] }
+    }
+
+    fn append(&mut self, record: &[u8]) -> Result<(), AppendError> {
+        self.wal.append(&mut self.disk, record)?;
+        self.kept.push((record.to_vec(), self.wal.next()));
+        Ok(())
+    }
+
+    fn let_go_of(&mut self, many: usize) {
+        if let Some((_, place)) = self.kept.drain(..many).next_back() {
+            self.oldest = place;
+            self.wal.let_go_before(place);
+        }
+    }
+
+    fn work(&mut self, rng: &mut Rng, rounds: u64) -> Option<Vec<u8>> {
+        for _ in 0..rounds {
+            let r = a_record(rng);
+            match self.append(&r) {
+                Ok(()) => {}
+                Err(AppendError::NoRoomNow) => {
+                    let many = 1 + rng.below(self.kept.len() as u64) as usize;
+                    self.let_go_of(many);
+                }
+                Err(AppendError::TooLargeForever) => assert!(r.len() > 60_000),
+                Err(AppendError::Failed) => return Some(r),
+            }
+            if rng.one_in(9) {
+                let many = rng.below(self.kept.len() as u64 + 1) as usize;
+                self.let_go_of(many);
+            }
+        }
+        None
+    }
+
+    fn recover(mut self, seed: u64) -> Result<(Ring, bool), RecoverError> {
+        let r = Wal::recover(&mut self.disk, FIRST, RING, seed, self.oldest)?;
+        Ok((Ring { disk: self.disk, wal: r.wal, kept: r.records, oldest: self.oldest }, r.torn_tail))
+    }
+}
+
+#[test]
+fn a_power_cut_loses_nothing_that_was_saved() {
+    let (mut in_flight_is_there, mut in_flight_is_lost) = (0, 0);
+    for seed in 0..4000 {
+        let mut rng = Rng::new(seed);
+        let mut ring = Ring::new(seed);
+        for _ in 0..3 {
+            let cut = rng.below(150);
+            ring.disk.device().encrypts_whole_blocks = seed % 3 == 0;
+            ring.disk.device().crash_after_operations = Some(cut);
+            let in_flight = ring.work(&mut rng, 60);
+            ring.disk = Mirrors::new({ let mut d = ring.disk.into_device(); d.power_cycle(); d });
+            let expected = ring.kept.clone();
+            let (back, _) = ring.recover(seed).unwrap_or_else(|e| panic!("seed {seed}: {e:?}"));
+            ring = back;
+            assert_eq!(ring.kept[..expected.len().min(ring.kept.len())], expected[..], "seed {seed}");
+            match ring.kept.get(expected.len()) {
+                Some((r, _)) => {
+                    assert_eq!(Some(r), in_flight.as_ref(), "seed {seed}");
+                    in_flight_is_there += 1;
+                }
+                None => in_flight_is_lost += in_flight.is_some() as u32,
+            }
+            assert!(ring.kept.len() <= expected.len() + 1);
+        }
+    }
+    assert!(in_flight_is_there > 100 && in_flight_is_lost > 1000, "{in_flight_is_there} {in_flight_is_lost}");
+}
+
+#[test]
+fn damage_is_repaired_or_said_and_only_the_last_record_can_look_unfinished() {
+    let (mut said, mut repaired, mut looks_torn) = (0, 0, 0);
+    for seed in 0..6000 {
+        let mut rng = Rng::new(seed);
+        let mut ring = Ring::new(seed);
+        ring.work(&mut rng, 20 + seed % 60);
+        let expected = ring.kept.clone();
+        let both = rng.one_in(2);
+        for _ in 0..1 + rng.below(3) {
+            let block = FIRST + rng.below(RING);
+            ring.disk.device().rot(block);
+            if both {
+                ring.disk.device().rot(COPY + block);
+            }
+        }
+        match ring.recover(seed) {
+            Ok((back, torn)) => {
+                let last_is_gone = back.kept.len() + 1 == expected.len();
+                assert!(back.kept == expected || both && last_is_gone && torn || both && last_is_gone && expected.last().is_some(), "seed {seed}: {} of {}", back.kept.len(), expected.len());
+                assert!(back.kept[..] == expected[..back.kept.len()]);
+                looks_torn += last_is_gone as u32;
+                repaired += (back.disk.repaired() > 0) as u32;
+            }
+            Err(e) => {
+                assert!(both && matches!(e, RecoverError::Lost { .. }), "seed {seed}: {e:?}");
+                said += 1;
+            }
+        }
+    }
+    assert!(said > 200 && repaired > 500 && looks_torn < 200, "{said} {repaired} {looks_torn}");
+}
+
+#[test]
+fn garbage_is_never_a_record_and_never_crashes_us() {
+    for seed in 0..4000 {
+        let mut rng = Rng::new(seed);
+        let mut ring = Ring::new(seed);
+        ring.work(&mut rng, 30);
+        let expected: Vec<_> = ring.kept.iter().map(|k| k.0.clone()).collect();
+        for _ in 0..1 + rng.below(40) {
+            let block = rng.below(COPY * 2);
+            let mut b = ring.disk.device().block(block);
+            let at = rng.below(4096) as usize;
+            let end = (at + 1 + rng.below(200) as usize).min(4096);
+            b[at..end].iter_mut().for_each(|x| *x = rng.next() as u8);
+            ring.disk.device().write(block, &b).unwrap();
+        }
+        if let Ok((back, _)) = ring.recover(seed) {
+            assert!(back.kept.iter().zip(&expected).all(|(k, e)| k.0 == *e));
+        }
+    }
+}
+
+#[test]
+fn nothing_old_is_left_in_what_is_not_used() {
+    for seed in 0..300 {
+        let mut rng = Rng::new(seed);
+        let mut ring = Ring::new(seed);
+        ring.append(b"a secret that has to go").unwrap();
+        ring.work(&mut rng, 10);
+        let many = ring.kept.len() - rng.below(2).min(ring.kept.len() as u64) as usize;
+        ring.let_go_of(many);
+        let mut at = 0;
+        while let Some(cleared) = ring.wal.clear_unused(&mut ring.disk, &mut at) {
+            assert!(cleared);
+        }
+        assert!(many == 0 || !ring.disk.device().holds(b"a secret that has to go"), "seed {seed}");
+        let expected = ring.kept.clone();
+        assert!(ring.recover(seed).unwrap().0.kept == expected);
+    }
+}

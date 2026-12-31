@@ -190,6 +190,11 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         Ok(self.db().transaction(number)?.filter(|t| t.tenant == tenant))
     }
 
+    pub fn done(&mut self, id: &[u8]) -> Result<Option<u64>, DbError> {
+        let (tenant, by) = (self.tenant, self.user.clone());
+        self.db().done(tenant, &by, id)
+    }
+
     pub fn commit(&mut self, id: &[u8], note: &[u8], expects: &[Expect], writes: &[Write]) -> Result<Answer, DbError> {
         for w in writes {
             if !self.may_write(w, writes)? {

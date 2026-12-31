@@ -61,7 +61,7 @@ runs/src/store.frde
 ---
         self.files.disk.write(self.layout.slot(generation), &bytes)?;
 >>>
-== What is too large for the ring is saved once the root is on the disk | runs/tests/chaos.frde a_power_cut_at_every_operation
+== What is too large for the ring is saved once the root is on the disk | runs/tests/chaos.frde a_power_cut_while_the_ring
 runs/src/store.frde
 <<<
         self.files.disk.write(self.layout.slot(generation), &bytes)?;
@@ -69,7 +69,7 @@ runs/src/store.frde
 ---
         self.files.disk.write(self.layout.slot(generation), &bytes)?;
 >>>
-== What the root before the newest names stays until there is another | runs/tests/chaos.frde a_lost_root
+== What the root before the newest names stays until there is another | runs/tests/chaos.frde a_power_cut_when
 runs/src/space.frde
 <<<
         let free_now = core::mem::replace(&mut self.let_go_by_the_newest_root, next);
@@ -135,4 +135,162 @@ runs/src/store.frde
             return Ok(());
         }
         let is_large
+>>>
+== After it was opened again, the root before the newest still has all its files | runs/tests/chaos.frde a_power_cut_when
+runs/src/store.frde
+<<<
+before_it.iter().flat_map(|r| r.files())
+---
+before_it.iter().filter(|_| false).flat_map(|r| r.files())
+>>>
+== A right copy repairs the other | disk/tests/mirrors.frde what_is_read
+disk/src/lib.frde
+<<<
+let _it_is_tried_again_at_the_next_read = self.write_copy(damaged, block, &buf);
+---
+let _it_is_tried_again_at_the_next_read = damaged;
+>>>
+== A record that is lost is told from one that was never finished | wal/tests/ring.frde damage_is
+wal/src/lib.frde
+<<<
+if h.index > self.next.index {
+---
+if h.index > self.next.index + 1000 {
+>>>
+== An index forgets a value that was replaced | facts/tests/model.frde everything_is_as_in_the_model_a
+facts/src/db.frde
+<<<
+if old != w.value && is_in_an_index(&old) {
+---
+if old != w.value && is_in_an_index(&old) && false {
+>>>
+== Asking twice does it once | facts/tests/model.frde everything_is_as_in_the_model_a
+facts/src/db.frde
+<<<
+            let answer = match self.done_before(t, &group)? {
+---
+            let answer = match self.done_before(t, &group)?.filter(|n| *n > after) {
+>>>
+== A transaction fails if what it saw has changed | facts/tests/model.frde everything_is_as_in_the_model_a
+facts/src/db.frde
+<<<
+Ok(self.store.newest_tx_of(&prefix)?.is_some_and(|n| n > e.since))
+---
+Ok(self.store.newest_tx_of(&prefix)?.is_some_and(|n| n > e.since + 1))
+>>>
+== One of a group sees what those before it wrote | facts/tests/model.frde everything_is_as_in_the_model_a
+facts/src/db.frde
+<<<
+if matters_to_a_later_one {
+---
+if matters_to_a_later_one && false {
+>>>
+== Who waits hears of what comes with time | facts/tests/model.frde everything_is_as_in_the_model_a
+facts/src/db.frde
+<<<
+filter(|x| *x > t.time &&
+---
+filter(|x| *x > t.time + 1 &&
+>>>
+== Who waits hears of every write | facts/tests/model.frde everything_is_as_in_the_model_a
+facts/src/watch.frde
+<<<
+if a.is_none_or(|a| a == attribute) {
+---
+if a.is_none_or(|a| a == attribute && a != 1) {
+>>>
+== A copy doesn't skip a record | facts/tests/rules.frde a_copy
+facts/src/db.frde
+<<<
+|| r.after > self.last_number()
+---
+|| r.after > self.last_number() + 9
+>>>
+== A copy that was cut off stops to answer | facts/tests/rules.frde a_copy
+facts/src/copy.frde
+<<<
+if time < self.answers_until {
+---
+if time < self.answers_until + 1000 {
+>>>
+== What is to be forgotten is hidden at once | facts/tests/rules.frde what_is_forgotten
+facts/src/read.frde
+<<<
+Ok((!self.is_being_forgotten(space, tenant, entity, attribute, number)).then_some(out))
+---
+Ok((!self.is_being_forgotten(space, tenant, entity, attribute, number) || true).then_some(out))
+>>>
+== An index has nothing of what was forgotten | facts/tests/rules.frde what_is_forgotten
+facts/src/forget.frde
+<<<
+                if self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx) {
+---
+                if self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx) && false {
+>>>
+== What has to be kept is kept | facts/tests/rules.frde what_has_to_be_kept
+facts/src/db.frde
+<<<
+return Ok(self.kept_until(&place, time)?.map(|until| Refusal::HasToBeKept { until }));
+---
+return Ok(self.kept_until(&place, time)?.filter(|_| false).map(|until| Refusal::HasToBeKept { until }));
+>>>
+== Money is rounded to the nearest, and halves to even | facts/tests/rules.frde decimals
+facts/src/decimal.frde
+<<<
+Ordering::Equal => quotient % 2 == 1
+---
+Ordering::Equal => true
+>>>
+== A label is asked for before a row is shown | access/tests/enemy.frde a_user_sees
+access/src/session.frde
+<<<
+label.as_ref().and_then(|(_, l)| l.as_ref()).is_some_and(|l| labels.contains(&&l[..]))
+---
+label.is_some() || labels.is_empty()
+>>>
+== The past needs a right of its own | access/tests/enemy.frde nothing_a_user
+access/src/session.frde
+<<<
+if self.can_see(Rights::SEE.and(Rights::SEE_THE_PAST), entity, attribute)? {
+            let tenant = self.tenant;
+            self.db().history
+---
+if true {
+            let tenant = self.tenant;
+            self.db().history
+>>>
+== Nobody is woken by what they may not see | access/tests/enemy.frde nothing_a_user
+access/src/guard.frde
+<<<
+self.session(tenant, &user, time)?.can_see(Rights::SEE, &t.entity, t.attribute)?
+---
+(self.session(tenant, &user, time)?.can_see(Rights::SEE, &t.entity, t.attribute)? || true)
+>>>
+== Who lost a right starts over | access/tests/enemy.frde a_right
+access/src/session.frde
+<<<
+if since.known < access.changed_at || since.valid < access.holds.0 {
+---
+if since.known < access.changed_at && false {
+>>>
+== Rights end when their time does | access/tests/enemy.frde a_right
+access/src/guard.frde
+<<<
+filter(|a| a.holds.0 <= time && time < a.holds.1)
+---
+filter(|a| a.holds.0 <= time)
+>>>
+== Only who may rule changes the rules | access/tests/enemy.frde a_right
+access/src/session.frde
+<<<
+is_a_rule && self.access
+---
+is_a_rule || self.access
+>>>
+== What somebody expects tells them nothing they may not see | access/tests/enemy.frde nothing_a_user
+access/src/session.frde
+<<<
+if (p.space, p.tenant) != (Space::Data, self.tenant) || !sees {
+---
+if (p.space, p.tenant) != (Space::Data, self.tenant) || !sees && false {
 >>>

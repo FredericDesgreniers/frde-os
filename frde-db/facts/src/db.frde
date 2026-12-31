@@ -267,6 +267,12 @@ impl<D: BlockDevice> Db<D> {
         self.save(record, &r.all)
     }
 
+    // WHY: whoever decides by what they see now has to ask this first, as what they did themselves may be what they see.
+    pub fn done(&mut self, tenant: u32, by: &[u8], id: &[u8]) -> Result<Option<u64>, DbError> {
+        key::of_what_was_done(tenant, by, id, &mut self.key);
+        Ok(self.store.newest_tx_of(&self.key)?)
+    }
+
     fn done_before(&mut self, t: &Tx, group: &InThisGroup) -> Result<Option<u64>, DbError> {
         if t.id.is_empty() {
             return Ok(None);

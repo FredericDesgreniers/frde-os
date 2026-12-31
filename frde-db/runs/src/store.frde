@@ -150,15 +150,15 @@ impl<D: BlockDevice> Store<D> {
             Err(e) => return Err((e, dev)),
         };
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
-        let (root, wal) = match read_root(&mut disk, &layout).and_then(|root| {
+        let (root, before_it, wal) = match read_roots(&mut disk, &layout).and_then(|(root, before_it)| {
             let wal = Wal::recover(&mut disk, layout.wal(), layout.wal_blocks, layout.salt, root.wal);
             let wal = wal.map_err(|e| match e {
                 RecoverError::Lost { .. } => OpenError::Corrupt { tx: root.last_tx + 1 },
                 RecoverError::Io => OpenError::Io,
             })?;
-            Ok((root, wal))
+            Ok((root, before_it, wal))
         }) {
-            Ok(both) => both,
+            Ok(all) => all,
             Err(e) => return Err((e, disk.into_device())),
         };
         let used: Vec<Rc<File>> = root.files().cloned().collect();
@@ -168,6 +168,7 @@ impl<D: BlockDevice> Store<D> {
         if !used.iter().all(|f| store.files.space.belong_to_a_file(&f.chunks)) {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
+        before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));
         let repaired = store.files.disk.repaired();
         Ok(Opened { store, not_in_files_yet: wal.records, torn_tail: wal.torn_tail, repaired })
     }
@@ -719,7 +720,8 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<Layout, OpenError> {
     Err(if is_empty(&first) && is_empty(&second) { OpenError::Blank } else { OpenError::Foreign })
 }
 
-fn read_root<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<Root, OpenError> {
+fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<(Root, Option<Root>), OpenError> {
+    let mut before_it: Option<Root> = None;
     let mut best: Option<(Root, Vec<u8>)> = None;
     let mut right = vec![];
     let mut could_not_be_read = false;
@@ -729,7 +731,9 @@ fn read_root<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<R
         let Some(r) = Root::decode(&b, layout.salt, layout.blocks_of_a_chunk).filter(|r| r.generation % SLOTS == slot) else { continue };
         right.push((r.generation, copy));
         if best.as_ref().is_none_or(|(b, _)| r.generation > b.generation) {
-            best = Some((r, b));
+            before_it = best.replace((r, b)).map(|(r, _)| r).or(before_it);
+        } else if best.as_ref().is_some_and(|(b, _)| r.generation < b.generation) {
+            before_it = Some(r);
         }
     }
     let Some((root, bytes)) = best else { return Err(if could_not_be_read { OpenError::Io } else { OpenError::Corrupt { tx: 0 } }) };
@@ -737,5 +741,5 @@ fn read_root<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<R
         let _the_other_copy_has_it = disk.write_copy(copy, layout.slot(root.generation), &bytes);
         let _one_copy_at_a_time = disk.flush();
     }
-    Ok(root)
+    Ok((root, before_it))
 }

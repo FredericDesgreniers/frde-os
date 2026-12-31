@@ -75,6 +75,16 @@ impl Space {
         })
     }
 
+    pub fn stay_until_there_is_another_root(&mut self, chunks: &[Chunks]) {
+        for i in chunks.iter().flat_map(|c| c.all()) {
+            if self.is_free(i) {
+                self.used[i as usize] = true;
+                self.free -= 1;
+                add_to(&mut self.let_go_by_the_newest_root, i);
+            }
+        }
+    }
+
     pub fn give_back_what_no_root_names(&mut self, chunks: &[Chunks]) {
         for i in chunks.iter().flat_map(|c| c.all()) {
             self.used[i as usize] = false;

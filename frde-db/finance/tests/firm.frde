@@ -1,0 +1,180 @@
+use db_finance::*;
+use db_sim::{Rng, SimDisk};
+use frde_db::*;
+use std::{collections::{BTreeMap, BTreeSet}, ops::Bound};
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+const SETTINGS: Settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+
+struct Known {
+    booked: BTreeMap<u64, (u64, usize, String, Decimal)>,
+    sent: BTreeSet<u64>,
+    reports: Vec<(usize, At, Decimal)>,
+}
+
+fn holds(db: &mut Db<SimDisk>, k: &Known, time: i64, what: &str) {
+    let now = db.now(time);
+    for at in [now, At { known: now.known / 2, ..now }, At { valid: now.valid, known: now.known * 3 / 4 }] {
+        assert_eq!(ledger_sum(db, at), Ok(Decimal::ZERO), "{what}: money came from nowhere");
+    }
+    for (desk, at, worth_then) in &k.reports {
+        assert_eq!(worth(db, DESKS[*desk], *at).unwrap(), *worth_then, "{what}: a report of long ago changed");
+    }
+    let mut sums: BTreeMap<String, Decimal> = BTreeMap::new();
+    for (id, (number, desk, instrument, quantity)) in &k.booked {
+        let trade = format!("trade/{}/{id:010}", DESKS[*desk]);
+        assert_eq!(db.get(FIRM, trade.as_bytes(), QUANTITY, now, |r| (r.number, Own(&r.value))).unwrap(), Some((*number, *quantity)), "{what}: order {id}");
+        let s = sums.entry(format!("position/{}/{instrument}", DESKS[*desk])).or_default();
+        *s = s.plus(*quantity).unwrap();
+    }
+    let mut trades = 0;
+    db.scan(&Place::under(FIRM, b"trade/").only(QUANTITY), Start::AtTheFirst, now, |_| { trades += 1; true }).unwrap();
+    assert_eq!(trades, k.booked.len(), "{what}: something was booked twice, or by nobody");
+    for (position, quantity) in &sums {
+        assert_eq!(db.get(FIRM, position.as_bytes(), QUANTITY, now, |r| Own(&r.value)).unwrap(), Some(*quantity), "{what}: {position}");
+    }
+    let mut over = vec![];
+    for c in 0..CLIENTS {
+        let client = format!("client/{c:04}");
+        let mut one = |a| db.get(FIRM, client.as_bytes(), a, now, |r| Own(&r.value)).unwrap().unwrap_or_default();
+        if one(USED) > one(LIMIT) {
+            over.push(c);
+        }
+    }
+    assert!(over.is_empty(), "{what}: {over:?} are over their limit");
+    let eurusd = Value::Text("EURUSD");
+    let mut by_index = 0;
+    db.find(FIRM, INSTRUMENT, (Bound::Included(eurusd), Bound::Included(eurusd)), now, |_| { by_index += 1; true }).unwrap();
+    assert_eq!(by_index, k.booked.values().filter(|b| b.2 == "EURUSD").count(), "{what}");
+}
+#[allow(non_snake_case)]
+fn Own(v: &Value) -> Decimal {
+    if let Value::Decimal(d) = v { *d } else { Decimal::ZERO }
+}
+
+fn a_day_at_the_firm(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let all = instruments();
+    let mut db = Db::format(SimDisk::new(60_000, seed), seed, PARTITION, SETTINGS, no_marks).unwrap();
+    open_the_firm(&mut db, 0).unwrap();
+    let mut k = Known { booked: BTreeMap::new(), sent: BTreeSet::new(), reports: vec![] };
+    let (mut time, mut next_order, mut lost, mut over, mut again, mut stale) = (1000, 0, 0, 0, 0, 0);
+    let mut waiting: Vec<Order> = vec![];
+    for round in 0..700 {
+        time += rng.below(50) as i64;
+        let what = format!("seed {seed} round {round}");
+        if rng.one_in(60) {
+            db.device().crash_after_operations = Some(rng.below(25));
+        }
+        let mut works = Ok(());
+        match rng.below(10) {
+            0..=3 => {
+                let ticks: BTreeMap<String, Decimal> = (0..20).map(|_| (format!("price/{}", an_instrument(&mut rng, &all)), a_price(&mut rng))).collect();
+                let writes: Vec<Write> = ticks.iter().map(|(n, p)| Write::from_now_on(n.as_bytes(), MID, time, Value::Decimal(*p))).collect();
+                works = write(&mut db, time, &writes).map(|_| ());
+            }
+            4 => {
+                let name = format!("price/{}", an_instrument(&mut rng, &all));
+                let from = time - rng.below(900) as i64;
+                let w = Write { to: from + 1 + rng.below(200) as i64, ..Write::from_now_on(name.as_bytes(), MID, from, Value::Decimal(a_price(&mut rng))) };
+                works = write(&mut db, time, &[w]).map(|_| ());
+            }
+            5 if k.reports.len() < 25 => {
+                let desk = rng.below(3) as usize;
+                let now = db.now(time);
+                let at = At { valid: now.valid - rng.below(800) as i64, ..now };
+                if let Ok(w) = worth(&mut db, DESKS[desk], at) {
+                    k.reports.push((desk, at, w));
+                }
+            }
+            _ => {
+                next_order += 1;
+                let quantity = Decimal::whole(rng.below(500_000) as i64 - 250_000);
+                waiting.push(Order { id: next_order, desk: rng.below(3) as usize, client: rng.below(20), instrument: an_instrument(&mut rng, &all), quantity });
+            }
+        }
+        for o in std::mem::take(&mut waiting) {
+            if works.is_err() {
+                waiting.push(o);
+                continue;
+            }
+            k.sent.insert(o.id);
+            let seen_at = db.last_number() - (rng.one_in(4) as u64 * 40).min(db.last_number());
+            let done = book(&mut db, time, &o, seen_at);
+            match done {
+                Ok(Booked::At(n)) => {
+                    k.booked.insert(o.id, (n, o.desk, o.instrument.clone(), o.quantity));
+                    if rng.one_in(5) {
+                        lost += 1;
+                        waiting.push(o);
+                    }
+                }
+                Ok(Booked::Before(n)) => {
+                    let is_known = k.booked.insert(o.id, (n, o.desk, o.instrument, o.quantity));
+                    assert!(is_known.is_none_or(|b| b.0 == n), "{what}");
+                    again += 1;
+                }
+                Ok(Booked::OverTheLimit) => over += 1,
+                Ok(Booked::AskAgain) => {
+                    stale += 1;
+                    waiting.push(o);
+                }
+                Err(_) => {
+                    waiting.push(o);
+                    works = Err(DbError::Failed);
+                }
+            }
+        }
+        if works.is_err() || (0..2).any(|_| db.step().is_err()) {
+            let mut disk = db.into_device();
+            disk.power_cycle();
+            db = Db::open(disk, no_marks).map_err(|(e, _)| e).unwrap().db;
+            for o in std::mem::take(&mut waiting) {
+                match book(&mut db, time, &o, u64::MAX).unwrap() {
+                    Booked::At(n) | Booked::Before(n) => _ = k.booked.insert(o.id, (n, o.desk, o.instrument, o.quantity)),
+                    Booked::OverTheLimit => {}
+                    Booked::AskAgain => waiting.push(o),
+                }
+            }
+            if waiting.is_empty() {
+                holds(&mut db, &k, time, &what);
+            }
+        }
+    }
+    for o in waiting {
+        let last = db.last_number();
+        match book(&mut db, time, &o, last).unwrap() {
+            Booked::At(n) | Booked::Before(n) => _ = k.booked.insert(o.id, (n, o.desk, o.instrument, o.quantity)),
+            _ => {}
+        }
+    }
+    db.device().crash_after_operations = None;
+    holds(&mut db, &k, time, &format!("seed {seed} at the end"));
+    assert!(lost > 10 && again > 5 && over > 5 && stale > 0 && k.reports.len() == 25, "{lost} {again} {over} {stale}");
+}
+#[test] fn a_day_at_the_firm_a() { (0..40).for_each(a_day_at_the_firm) }
+#[test] fn a_day_at_the_firm_b() { (40..80).for_each(a_day_at_the_firm) }
+#[test] fn a_day_at_the_firm_c() { (80..120).for_each(a_day_at_the_firm) }
+
+#[test]
+fn everybody_sees_their_part() {
+    let mut db = Db::format(SimDisk::new(20_000, 1), 1, PARTITION, SETTINGS, no_marks).unwrap();
+    open_the_firm(&mut db, 0).unwrap();
+    for id in 0..60 {
+        let o = Order { id, desk: id as usize % 3, client: id % 10, instrument: "EURUSD".into(), quantity: Decimal::whole(100) };
+        assert!(matches!(book(&mut db, 10 + id as i64, &o, u64::MAX).unwrap(), Booked::At(_)));
+    }
+    let mut g = Guard::new(db);
+    let mut starts = |user: &[u8]| {
+        let mut s = g.session(FIRM, user, 100).unwrap();
+        let now = s.now();
+        let mut all = BTreeSet::new();
+        s.scan(Which::Under(b""), None, Start::AtTheFirst, now, |r| { all.insert(r.entity.split(|b| *b == b'/').take(2).map(|p| String::from_utf8(p.to_vec()).unwrap()).collect::<Vec<_>>().join("/")); true }).unwrap();
+        all.retain(|n| !n.starts_with("price"));
+        all.into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(starts(b"ann"), ["position/fx", "trade/fx"]);
+    assert_eq!(starts(b"client 7"), ["client/0007"]);
+    assert_eq!(starts(b"audit").len(), 3 + 3 + 1 + 1 + CLIENTS as usize);
+    assert!(starts(b"somebody else").is_empty());
+}
