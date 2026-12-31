@@ -1,4 +1,3 @@
-//! Random functions have to do on this processor what the interpreter of `ir` says: random [how many] [first seed].
 use frde_base::{on_big_stack, start_names};
 use frde_ir::*;
 use random::*;
@@ -48,11 +47,10 @@ fn run() {
             let on_the_processor: [Placed; 2] = [&raw_settled, &fast_settled].map(|all| processor.place(all)[k as usize]);
             for _ in 0..6 {
                 let (args, same) = ([d.number(), d.number()], d.chance(30));
-                // Each is compared with itself: whether `fast` is right is the question of its own test.
                 for (all, placed) in [&raw, &fast].into_iter().zip(on_the_processor) {
                     let f = all[k as usize];
-                    let want = try_out(all, f, args, same);
-                    match &want.0 {
+                    let the_same_function_says = try_out(all, f, args, same);
+                    match &the_same_function_says.0 {
                         Err(Stop::TooManySteps) => continue,
                         Err(Stop::MadeWrong(why)) => panic!("seed {seed}: the test itself made something wrong: {why}\n{f}"),
                         Err(Stop::FailedCheck) => stopped += 1,
@@ -60,7 +58,7 @@ fn run() {
                     }
                     let to_and_from = [start_of_area(0), start_of_area(!same as usize)];
                     let is = processor.run(placed, [args[0], sign(args[1], T::I32), to_and_from[0], to_and_from[1]], &start_of_areas(args[0]));
-                    assert!(did_the_same(&want, &is, SECOND), "seed {seed}, function {k} with {args:?}: {:?} became {:?} on the processor\n{f}", want.0, is.0);
+                    assert!(did_the_same(&the_same_function_says, &is, SECOND), "seed {seed}, function {k} with {args:?}: {:?} became {:?} on the processor\n{f}", the_same_function_says.0, is.0);
                 }
             }
         }
