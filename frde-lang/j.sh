@@ -24,20 +24,19 @@ wrong() {
   what=$(cat $1.name)
   ${FRDE:-./target/frde} build --js $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
 }
-# A library is only looked at where a program uses it, so what goes between a server and a browser is looked at there.
+# A library, of which only what a program uses is looked at. But not what it says can go between a server and a browser.
 library() {
-  o=target/js/library-$1; cat > $o.frde <<END
-use library::*;
-#[server] async fn f(p: $1) -> Result<u32, String> { Ok(1) }
-fn main() { web::start(|| <b>"a"</b>); let _ = f; }
-END
-  ${FRDE:-./target/frde} library=tests/web/library.frde page=$o.frde --server -o $o.js > $o.err 2>&1; is=$?
-  case $1 in Fine) [ $is = 0 ];; *) grep -q 'Inner` is not `Crosses`' $o.err;; esac || { echo "a library with $1:"; head -${N:-6} $o.err; exit 1; }
+  o=target/js/library-$(echo "$1" | tr '<>' '--'); why=$(sed -n "s|^//# $1: ||p" tests/web/library.frde)
+  awk -v t="//# $1:" 'BEGIN { is = 1 } /^\/\/# / { is = index($0, t) == 1; next } is' tests/web/library.frde > $o.library.frde
+  { echo 'use library::*;'; echo "#[server] async fn f(p: $1) -> Result<u32, String> { Ok(1) }"; echo 'fn main() { web::start(|| <b>"a"</b>); let _ = f; }'; } > $o.frde
+  ${FRDE:-./target/frde} library=$o.library.frde page=$o.frde --server -o $o.js > $o.err 2>&1; is=$?
+  if [ -z "$why" ]; then [ $is = 0 ]; else grep -qF "$why" $o.err; fi || { echo "a library with $1:"; head -${N:-6} $o.err; exit 1; }
 }
 # What pages run on, against working everything out from scratch.
+programs() { mkdir -p target/js/programs; node tests/web/programs.mjs ${FRDE:-./target/frde} target/js/programs 3 $1; }
 live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 target/js/live.said; exit 1; }; }
 names() { node tests/web/names.mjs; }
-case $1 in one|page|served|wrong|library|live|names) "$1" $2; exit;; esac
+case $1 in one|page|served|wrong|library|programs|live|names) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
 mkdir -p target/js/served; rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
@@ -45,10 +44,11 @@ all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
   echo live ${SEED:-1}; echo names -
+  for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
   for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
-  for t in Fine Even Deep; do echo library $t; done
+  for t in Fine 'Any<Fine>' Even Deep Admin Who 'Any<Proof>'; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'
 }
 all "$@" > target/js/all

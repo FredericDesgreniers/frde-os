@@ -25,9 +25,21 @@ fn Ticks() -> Html {
     <Loading instead={<p id="ticks">"no tick"</p>}><p id="ticks">{n}</p></Loading>
 }
 
+async fn price(of: u32) -> u32 { after(10).await; of * 2 }
+fn Paid() -> Html {
+    let (money, set_money) = signal(10);
+    let (paid, set_paid) = signal(0);
+    let pay = async || {
+        let before = money.get();
+        let sum = price(9).await + before;
+        set_paid.set(sum);
+    };
+    <p><button id="pay" on:click={|| { pay(); set_money.set(50); }}>{money}</button><i id="paid">{paid}</i></p>
+}
+
 fn main() {
     let (is_on, set_on) = signal(false);
-    start(|| <div><button id="start" on:click={|| set_on.set(true)}>"start"</button>{if is_on.get() { <App /> }}</div>);
+    start(|| <div><button id="start" on:click={|| set_on.set(true)}>"start"</button>{if is_on.get() { <App /> }}<Paid /></div>);
 }
 fn App() -> Html {
     let (team, set_team) = signal("a".to_string());

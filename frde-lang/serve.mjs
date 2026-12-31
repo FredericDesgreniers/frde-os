@@ -8,7 +8,7 @@ const kinds = { ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg
 // WHY: what only the server may know is written in its script, and that lies next to what everyone may have.
 const file_of = (script, name) => {
   const file = path.join(path.dirname(script), name);
-  if (path.basename(name) !== name || name.startsWith(".") || (name.endsWith(".js") && name !== path.basename(script).replace(/server\.js$/, "js"))) return null;
+  if (path.basename(name) !== name || name === path.basename(script) || name.startsWith(".") || (name.endsWith(".js") && name !== path.basename(script).replace(/server\.js$/, "js"))) return null;
   return fs.existsSync(file) ? file : null;
 };
 // WHY: `names` are the ones that a browser may know it by. `also` can answer a request before the page does.

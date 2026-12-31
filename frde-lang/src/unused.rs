@@ -91,9 +91,15 @@ pub fn in_which_turn_it_is_checked(w: Whole) -> usize {
     let all = ALL.get_or_init(|| [Counts::OnlyWhatIsCalledOrDeclares, Counts::AnyName].map(|c| LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, c)));
     body(w).and_then(|b| all.iter().position(|l| l.one_of(b.names_in_calls_of_macros))).unwrap_or(TURNS - 1)
 }
+// WHY: a type only says there that all it's made of can come from a browser, and nobody calls it.
+fn promises_what_can_come_from_outside(w: Whole) -> bool {
+    let Whole::Fn(f) = w else { return false };
+    let Owner::Impl(i) = func(f).owner else { return false };
+    impl_trait(i).is_some_and(|(t, _)| trait_(t).lang.is_some_and(|l| l.str() == "crosses"))
+}
 pub fn has_to_be_right_even_if_nothing_uses_it(w: Whole) -> bool {
     let (module_of_it, hides_a_type) = match w { Whole::Fn(f) => (func(f).module, !sig(f).returned_impl_traits.is_empty()), Whole::ConstOrStatic(c) => (konst(c).module, false) };
-    ALSO_LOOK_AT_WHAT_NOTHING_USES.load(Relaxed) || hides_a_type || module(module_of_it).root == root_of_the_program() || a_macro_in_it_could_declare_something(w)
+    ALSO_LOOK_AT_WHAT_NOTHING_USES.load(Relaxed) || hides_a_type || module(module_of_it).root == root_of_the_program() || promises_what_can_come_from_outside(w) || a_macro_in_it_could_declare_something(w)
 }
 
 // WHY: one line for each function with a body: whether something uses it, whether it was checked, whether a trait wants it, where it

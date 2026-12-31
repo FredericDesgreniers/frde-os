@@ -645,7 +645,7 @@ fn not(x: Ex) -> Ex {
             let mut at = None;
             for (i, c) in t.char_indices() {
                 match c {
-                    '"' if !t[..i].ends_with('\\') => is_in_text = !is_in_text,
+                    '"' => is_in_text = !is_in_text,
                     _ if is_in_text => {}
                     '(' | '[' | '{' => deep += 1,
                     ')' | ']' | '}' => deep -= 1,
@@ -865,6 +865,7 @@ fn chosen(x: Ex, p: Ex, q: Ex) -> Ex {
 const OFTEN: u32 = 2;
 struct Count {
     sets: Vec<u32>,
+    is_set_by_a_function_inside: Vec<bool>,
     uses: Vec<u32>,
     owners: Vec<Owner>,
     inside: Owner,
@@ -874,13 +875,14 @@ impl Count {
         Count::inside(vars.iter().map(|v| v.owner).collect(), THE_FUNCTION_ITSELF)
     }
     fn inside(owners: Vec<Owner>, inside: Owner) -> Count {
-        Count { sets: vec![0; owners.len()], uses: vec![0; owners.len()], owners, inside }
+        Count { sets: vec![0; owners.len()], is_set_by_a_function_inside: vec![false; owners.len()], uses: vec![0; owners.len()], owners, inside }
     }
     fn times(&self, v: Var) -> u32 {
         if self.owners[v as usize] == self.inside { 1 } else { OFTEN }
     }
     fn is_set(&mut self, v: Var) {
         self.sets[v as usize] += self.times(v);
+        self.is_set_by_a_function_inside[v as usize] |= self.owners[v as usize] != self.inside;
     }
     fn ex(&mut self, x: &Ex) {
         for b in &x.bits {
@@ -1000,7 +1002,9 @@ fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>, count: &Count) -> Vec<Ex> {
         let Bit::Var(v, u) = b else { continue };
         let Some(k) = waiting.iter().position(|w| w.0 == *v) else { continue };
         let e = &waiting[k].1;
+        let does = what_it_does(e, count);
         let before = &bits[..i];
+        let done_before = what_calls_did(before);
         let reads_before = before.iter().any(|(b, all_of_a_place)| !all_of_a_place && match b {
             Bit::Text(t) => reads(t),
             Bit::Var(v, u) => !matches!(u, Use::Value(_)) || count.sets[*v as usize] > 1,
@@ -1013,12 +1017,13 @@ fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>, count: &Count) -> Vec<Ex> {
             Use::Behind => true,
             Use::BehindToChange => e.part(sym("k")).is_some(),
         };
-        let is_free = (k + 1..waiting.len()).all(|j| may_swap(e.does, waiting[j].1.does) || taken.iter().any(|t| t.0 == j))
-            && taken.iter().all(|t| t.0 > k || may_swap(e.does, t.1))
-            && (e.does != Does::Changes || !reads_before)
-            && (e.does < Does::MayStop || !maybe_not_at_all);
+        let is_free = (k + 1..waiting.len()).all(|j| may_swap(does, what_it_does(&waiting[j].1, count)) || taken.iter().any(|t| t.0 == j))
+            && taken.iter().all(|t| t.0 > k || may_swap(does, t.1))
+            && (does != Does::Changes || !reads_before && done_before == Does::Nothing)
+            && (done_before != Does::Changes || does == Does::Nothing)
+            && (does < Does::MayStop || !maybe_not_at_all);
         if fits && is_free {
-            taken.push((k, e.does));
+            taken.push((k, does));
         }
     }
     if taken.is_empty() {
@@ -1031,11 +1036,63 @@ fn put_in(xs: Vec<Ex>, waiting: &mut Vec<Waiting>, count: &Count) -> Vec<Ex> {
     }).collect();
     xs.iter().map(|x| replaced(x, &with)).collect()
 }
+fn what_it_does(e: &Ex, count: &Count) -> Does {
+    let mut does = e.does;
+    e.each_var(&mut |v| if count.is_set_by_a_function_inside[v as usize] { does = does.or(Does::Reads) });
+    does
+}
+// WHY: only what comes before a place in the text and is over by then can change what is read there. The text doesn't say what a function does,
+// so all but those that every script shares may do anything.
+fn what_calls_did(before: &[(&Bit, bool)]) -> Does {
+    let of_a_call = |name: &str| {
+        let is_of_numbers = ["add_", "sub_", "mul_", "div_", "rem_", "neg_", "shl_", "shr_"].iter().any(|o| name.strip_prefix(o).is_some_and(|i| i.len() > 1 && "iu".contains(&i[..1]) && (i[1..].bytes().all(|c| c.is_ascii_digit()) || &i[1..] == "size")));
+        match name {
+            "" | "P" | "low" | "as_i64" | "as_u64" => Does::Nothing,
+            "at" | "first" | "offset" => Does::Reads,
+            n if n.starts_with(COPIER) || is_of_numbers => Does::MayStop,
+            _ => Does::Changes,
+        }
+    };
+    let mut did = Does::Nothing;
+    let mut open: Vec<Does> = vec![];
+    let mut waits_at: Vec<usize> = vec![];
+    let mut name = String::new();
+    let mut is_in_text = false;
+    for (b, _) in before {
+        let Bit::Text(t) = b else {
+            name = "a value".into();
+            continue;
+        };
+        for c in t.chars() {
+            is_in_text ^= c == '"';
+            if is_in_text || c == '"' {
+                continue;
+            }
+            if c.is_ascii_alphanumeric() || "_$.".contains(c) {
+                name.push(c);
+                continue;
+            }
+            if c == ' ' && name == "await" {
+                waits_at.push(open.len());
+            } else if " ,)]}".contains(c) && waits_at.last() == Some(&open.len()) {
+                waits_at.pop();
+                did = Does::Changes;
+            }
+            match c {
+                '(' | '[' | '{' => open.push(if c == '(' { of_a_call(&name) } else { Does::Nothing }),
+                ')' | ']' | '}' => did = did.or(open.pop().unwrap_or(Does::Nothing)),
+                _ => {}
+            }
+            name = if ")]".contains(c) { "a value".into() } else { String::new() };
+        }
+    }
+    did
+}
 fn reads(t: &str) -> bool {
     let mut is_in_text = false;
     let mut before = 'v';
     for c in t.chars() {
-        if c == '"' && before != '\\' {
+        if c == '"' {
             is_in_text = !is_in_text;
         } else if !is_in_text && (c == '.' || c == '[' && (before.is_ascii_alphanumeric() || "_$)]".contains(before))) {
             return true;
@@ -1189,14 +1246,55 @@ fn literal(t: &str) -> Option<Whole> {
 fn is_literal(t: &str) -> bool {
     t == "true" || t == "false" || literal(t).is_some()
 }
+fn is_of_a_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_$.".contains(c)
+}
+fn deeper_or_not(c: char) -> i32 {
+    match c { '(' | '[' | '{' => 1, ')' | ']' | '}' => -1, _ => 0 }
+}
+// WHY: a part of a choice can have another one in it.
+fn choice(t: &str) -> Option<(&str, &str, &str)> {
+    let mut deep = 0;
+    let mut open: Vec<usize> = vec![];
+    for (i, c) in t.char_indices() {
+        deep += deeper_or_not(c);
+        if deep == 0 && t[i..].starts_with(" ? ") {
+            open.push(i);
+        } else if deep == 0 && t[i..].starts_with(" : ") {
+            let from = open.pop()?;
+            if open.is_empty() {
+                return Some((&t[..from], &t[from + 3..i], &t[i + 3..]));
+            }
+        }
+    }
+    None
+}
+fn in_the_first_brackets(t: &str) -> Option<(&str, &str)> {
+    let mut deep = 0;
+    if !t.starts_with('(') {
+        return None;
+    }
+    let end = t.char_indices().find(|(_, c)| { deep += deeper_or_not(*c); deep == 0 })?.0;
+    Some((&t[1..end], &t[end + 1..]))
+}
+fn who_calls_at_the_end(t: &str) -> Option<&str> {
+    let mut deep = 0;
+    let at = t.char_indices().rev().find(|(_, c)| { deep += deeper_or_not(*c); deep == 1 })?.0;
+    let name = t[..at].trim_end_matches(is_of_a_name).len();
+    Some(&t[name..at])
+}
 // WHY: which variant it is becomes a number, and is asked right after. Then it's enough to ask whether there is something.
 fn is_there(x: &Ex) -> Option<Ex> {
     let [Bit::Text(a), .., Bit::Text(z)] = &x.bits[..] else { return None };
     let asks_if_same = z.contains(") === ");
     let (left, n) = z.rsplit_once(if asks_if_same { ") === " } else { ") !== " })?;
     let (left, choice) = left.rsplit_once(" === null ? ")?;
-    let (none, some) = choice.split_once(" : ")?;
+    let (none, some) = choice.split_once(" : ").filter(|(a, b)| is_literal(a) && is_literal(b))?;
     let mut only_the_choice = x.without_ends(0, n.len() + 5, WHOLE);
+    let asks_more = |t: &str| [" && ", " || ", " ? "].iter().any(|o| t.contains(o));
+    if asks_more(left) || x.bits[..x.bits.len() - 1].iter().any(|b| matches!(b, Bit::Text(t) if asks_more(t))) {
+        return None;
+    }
     if !only_the_choice.is_in_brackets() || !a.starts_with('(') || n != none && n != some {
         return None;
     }
@@ -1253,7 +1351,8 @@ fn known(mut x: Ex) -> Ex {
     for i in 1..n {
         let is_offset = i > 2 && matches!(&x.bits[i - 3..i - 1], [Bit::Text(a), Bit::Var(..)] if a.ends_with("offset("));
         if let [Bit::Text(a), _, Bit::Text(b)] = &mut x.bits[i - 1..(i + 2).min(n)] {
-            if a.ends_with(", as_i64(") && (a.as_str() == ", as_i64(" && is_offset || a.contains("offset(")) && b.starts_with("))") {
+            let is_in_offset = |a: &str| who_calls_at_the_end(a.strip_suffix(", as_i64(")?).map(|f| f == "offset");
+            if a.ends_with(", as_i64(") && (a.as_str() == ", as_i64(" && is_offset || is_in_offset(a) == Some(true)) && b.starts_with("))") {
                 a.truncate(a.len() - "as_i64(".len());
                 b.remove(0);
             }
@@ -1261,8 +1360,8 @@ fn known(mut x: Ex) -> Ex {
     }
     for b in &mut x.bits {
         if let Bit::Text(t) = b {
-            if t.contains("as_i64(1)") && !t.contains('"') {
-                *t = t.replace("as_i64(1)", "1");
+            while let Some(i) = t.match_indices("as_i64(1)").map(|m| m.0).find(|i| !t[..*i].ends_with(is_of_a_name)) {
+                t.replace_range(i..i + "as_i64(1)".len(), "1");
             }
         }
     }
@@ -1271,15 +1370,16 @@ fn known(mut x: Ex) -> Ex {
     if t == "!true" || t == "!false" {
         return yes(t == "!false");
     }
-    if let Some((c, (a, b))) = t.split_once(" ? ").and_then(|(c, r)| Some((c, r.split_once(" : ")?))) {
+    if let Some((c, a, b)) = choice(t) {
         let c = ["<=", ">=", "<", ">"].iter().find_map(|o| Some((*o, c.split_once(&format!(" {o} "))?)));
         if let Some((o, (Some(n), Some(m)))) = c.map(|(o, (n, m))| (o, (literal(n), literal(m)))) {
             let is = match o { "<=" => n <= m, ">=" => n >= m, "<" => n < m, _ => n > m };
-            return Ex::text(if is { a } else { b }, WHOLE);
+            let one = if is { a } else { b };
+            return known(Ex::text(one, if is_name(one) { WHOLE } else { CHOICE }));
         }
     }
-    if let Some((b, c)) = t.strip_prefix("(null === null ? ").and_then(|t| t.split_once(" : ")) {
-        if let (true, Some((_, after))) = (is_literal(b), c.split_once(')')) {
+    if let Some((inside, after)) = in_the_first_brackets(t) {
+        if let Some(("null === null", b, _)) = choice(inside).filter(|c| is_literal(c.1)) {
             return known(Ex::text(format!("{b}{after}"), x.strength));
         }
     }

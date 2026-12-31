@@ -129,25 +129,47 @@ fn name_of(i: Inst) -> String {
         Inst::ConstWithoutAName(..) => "constant".into(),
     })
 }
+// WHY: what makes a script shorter looks at its text, so nothing in quotes may look like something that isn't. `as_written` gives it back.
 fn quoted(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            c if (c as u32) < 32 || c == '\u{2028}' || c == '\u{2029}' || c == '\u{7f}' => out.push_str(&format!("\\u{:04x}", c as u32)),
-            // WHY: a page that has this in a script would end there.
-            '<' => out.push_str("\\x3c"),
-            c => out.push(c),
+            '\u{2028}' | '\u{2029}' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c.is_ascii_alphanumeric() || " _-/".contains(c) || !c.is_ascii() => out.push(c),
+            c => out.push_str(&format!("\\x{:02x}", c as u32)),
         }
     }
     out + "\""
+}
+fn as_written(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut left = script;
+    while let Some(at) = left.find('\\') {
+        out.push_str(&left[..at]);
+        let c = left[at..].strip_prefix("\\x").and_then(|n| u8::from_str_radix(n.get(..2)?, 16).ok());
+        // WHY: a page that has `<` in a script could end there.
+        let is_as_good_itself = c.is_some_and(|c| (b' '..0x7f).contains(&c) && c != b'<');
+        let n = if is_as_good_itself {
+            let c = c.unwrap() as char;
+            if c == '"' || c == '\\' { out.push('\\'); }
+            out.push(c);
+            4
+        } else {
+            let n = 1 + left[at + 1..].chars().next().map_or(0, |c| c.len_utf8());
+            out.push_str(&left[at..at + n]);
+            n
+        };
+        left = &left[at + n..];
+    }
+    out + left
 }
 const MOST_EXACT: i128 = (1 << 53) - 1;
 fn whole(n: i128) -> Ex {
     let far = if n > MOST_EXACT || n < -MOST_EXACT { "n" } else { "" };
     Ex::text(format!("{n}{far}"), if n < 0 { PREFIX } else { WHOLE })
+}
+fn whole_of(n: i128, i: Int) -> Ex {
+    if i == Int::U128 && n < 0 { plain(&format!("{}n", n as u128)) } else { whole(n) }
 }
 fn part(x: f64) -> Ex {
     let t = if x.is_nan() { "NaN".into() } else if x.is_infinite() { if x > 0.0 { "Infinity".into() } else { "-Infinity".to_string() } } else if x == 0.0 && x.is_sign_negative() { "-0".into() } else { format!("{x:?}") };
@@ -189,7 +211,7 @@ fn whole_to_whole(x: Ex, from: Int, to: Int) -> Ex {
         return x;
     }
     if let Some(n) = x.is_text().and_then(|t| t.trim_end_matches('n').parse::<i128>().ok()) {
-        return whole(to.wrap(n));
+        return whole_of(to.wrap(n), to);
     }
     if is_wide(from) && !is_wide(to) { cut_to(Ex::call("low", vec![x], Does::Nothing), to) } else { cut_to(x, to) }
 }
@@ -288,21 +310,11 @@ impl Program {
             }
         })
     }
-    // WHY: `derive(Crosses)` only promises it, and in a library nobody may have looked whether that's right.
-    fn has_to_cross(&mut self, t: Ty) {
-        let crate::defs::Def::Trait(crosses) = lang("crosses") else { unreachable!() };
-        if !crate::mono::has(crosses, t) {
-            let at = if let Kind::Adt(a, _) = *t { adt(a).name.span } else { Span(0) };
-            error(at, format!("`{t}` is not `Crosses`, but it's a part of what goes between a server and a browser"));
-        }
-    }
     // WHY: what comes from outside is held against this, so it says all that a type allows and nothing else.
     fn shape(&mut self, t: Ty) -> String {
         let lang_of = |t: Ty| if let Kind::Adt(a, _) = *t { adt(a).lang.map_or("", |l| l.str()) } else { "" };
         let mut t = t;
-        self.has_to_cross(t);
         while let (false, Some((_, _, part))) = (matches!(lang_of(t), "string" | "box"), only_part(t)) {
-            self.has_to_cross(part);
             t = part;
         }
         self.once(format!("shape {}", t.id()), &format!("shape_{}", word(&head_name(t))), |me, n| {
@@ -706,7 +718,7 @@ impl Writer<'_> {
             Looks::Pointer(_) => Ex::pointer(plain("null"), whole(n), None),
             Looks::Empty => plain("undefined"),
             _ => match *core(t) {
-                Kind::Int(Int::U128) if n < 0 => plain(&format!("{}n", n as u128)),
+                Kind::Int(i) => whole_of(n, i),
                 _ => whole(n),
             },
         }
@@ -2112,6 +2124,7 @@ pub fn make(main: u32, name: &str) -> Made {
         }
     }
     script.push_str(&format!("{}start({start});\n", if is_for(For::Server) { "export default " } else { "" }));
+    let mut script = as_written(&script);
     if !std::env::var("FRDE_READABLE").is_ok() {
         script = small::small(&script);
     }

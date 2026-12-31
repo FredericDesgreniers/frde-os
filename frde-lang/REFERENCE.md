@@ -109,7 +109,7 @@ A page can show something before all of its program is there:
 looks like there is in `src/js/shape.rs`, how the steps become lines in `src/js/tidy.rs`, and what every script shares in `src/js/run.js`.
 
 - A number of up to 32 bits is a JavaScript number, and a larger one becomes a `BigInt` only where it's past 2^53. Everything still stops when it
-  overflows, or when an index is too large.
+  overflows, or when an index is too large. If two mistakes could stop it, which one it says can be another one than on Linux.
 - Memory isn't made of bytes there. So looking at the bytes of what isn't a number is refused while compiling, and so are threads, files and
   functions of other languages, but for those in `run.js`. How deep a function can call itself is up to the browser, and that is less than on Linux.
 - Taking what is behind a pointer with `ptr::read` gives the thing itself there, and no second one with the same bytes. A `Cell` is a thing of its own, so

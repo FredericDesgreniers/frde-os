@@ -1,14 +1,26 @@
-//! What a library says of its types, which nobody looks at before a program uses it. `j.sh` uses it.
+//! What a library says of its types, which nobody looks at unless a program uses it. `j.sh` makes one with the first part and each of the others.
 use web::Crosses;
-#[derive(Clone, PartialEq, Crosses)]
-pub struct Even { pub inner: Inner }
-#[derive(Clone, PartialEq, Crosses)]
-pub enum Deep { Not, In(Vec<Option<Even>>) }
 #[derive(Clone, PartialEq)]
 pub struct Inner { n: u32 }
-impl Inner {
-    pub fn even(n: u32) -> Inner { assert!(n % 2 == 0); Inner { n } }
-    pub fn n(&self) -> u32 { self.n }
-}
+impl Inner { pub fn even(n: u32) -> Inner { assert!(n % 2 == 0); Inner { n } } }
+// Only who was let in has one, and it takes no room.
+#[derive(Clone, PartialEq)]
+pub struct Proof(());
+impl Proof { pub fn of(password: &str) -> Option<Proof> { if password == "secret" { Some(Proof(())) } else { None } } }
 #[derive(Clone, PartialEq, Crosses)]
 pub struct Fine { pub n: u32, pub next: Vec<Fine> }
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Any<T> where T: Clone { pub one: T, pub more: Vec<Any<T>> }
+//# Even: `Inner` is not `Crosses`
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Even { pub inner: Inner }
+//# Deep: `Vec<Option<Inner>>` is not `Crosses`
+#[derive(Clone, PartialEq, Crosses)]
+pub enum Deep { Not, In(Vec<Option<Inner>>) }
+//# Admin: `Proof` is not `Crosses`
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Admin { pub id: u32, pub proof: Proof }
+//# Who: `Proof` is not `Crosses`
+#[derive(Clone, PartialEq, Crosses)]
+pub enum Who { Guest, Admin(Proof) }
+//# Any<Proof>: `Any<Proof>` is not `Crosses`

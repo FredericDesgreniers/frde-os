@@ -14,6 +14,8 @@ async function becomes(what, f, wanted) {
 }
 
 export default async function () {
+  await click("#pay");
+  await becomes("what was read before the wait", () => text("#paid"), "28");
   // WHY: the first answer must not be there before anyone looks.
   await click("#start");
   is("it loads", text("#loading"), "loading");

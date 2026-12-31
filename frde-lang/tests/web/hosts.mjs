@@ -1,4 +1,5 @@
 // Who gets what from serve.mjs: node hosts.mjs <page.server.js>
+import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { serve } from "../../serve.mjs";
@@ -29,4 +30,7 @@ is("which has no other", await ask(named, "127.0.0.1:PORT", "/"), 421);
 const own = path.basename(script);
 is("the script of the browser", await ask(server, "localhost:PORT", "/served.js"), 200);
 for (const at of [`/${own}`, `/${own.replace("server", "Server")}`, "/tags.js", `/%2e%2e/served/${own}`, `/..%2fserved%2fserved.js`]) is(`only what is the browser's: ${at}`, await ask(server, "localhost:PORT", at), 404);
+const other_name = path.join(path.dirname(script), "other-name.js");
+fs.copyFileSync(script, other_name);
+is("a server's script with another name", await ask(await serve(other_name, 0), "localhost:PORT", "/other-name.js"), 404);
 process.exit(bad ? 1 : 0);
