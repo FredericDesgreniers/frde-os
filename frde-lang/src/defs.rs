@@ -162,6 +162,7 @@ pub struct Field {
     pub ast: L<ast::Ty>,
     // WHY: what is counted are values of the type's first parameter that are in memory. The library says so with `#[count]`, and it's up to its `unsafe` code that it stays so.
     pub is_how_many_or_a_place_among_them: bool,
+    pub is_beside_what_it_holds: bool,
 }
 pub struct Variant {
     pub name: Name,
@@ -1025,11 +1026,15 @@ fn nearest_that_is_no_block(m: u32) -> u32 {
 }
 fn fields(m: u32, f: ast::Fields) -> Vec<Field> {
     f.all().iter().map(|f| {
-        let is_how_many_or_a_place_among_them = f.attrs.iter().any(|a| a.name.str() == "count");
-        if is_how_many_or_a_place_among_them && !in_library(f.name.span) {
-            error(f.name.span, "only the standard library can say `count`");
-        }
-        Field { name: f.name.sym, public: module_that_sees_it(f.visibility, m), ast: f.ty, is_how_many_or_a_place_among_them }
+        let says = |what: &str| {
+            let is_said = f.attrs.iter().any(|a| a.name.str() == what);
+            if is_said && !in_library(f.name.span) {
+                error(f.name.span, format!("only the standard library can say `{what}`"));
+            }
+            is_said
+        };
+        let (is_how_many_or_a_place_among_them, is_beside_what_it_holds) = (says("count"), says("beside"));
+        Field { name: f.name.sym, public: module_that_sees_it(f.visibility, m), ast: f.ty, is_how_many_or_a_place_among_them, is_beside_what_it_holds }
     }).collect()
 }
 

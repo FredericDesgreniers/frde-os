@@ -45,14 +45,15 @@ async function test() {
   is("a text can't end the script that it's in", page.split("</script>").length, page.split("<script").length);
   is("what is ready first comes first", page.indexOf("b came") < page.indexOf("a came"), true);
 
-  const first = one("li"), field = one("#write");
+  const first = one("li"), field = one("#write"), too = one("#write-too");
   is("rows", rows(), as_they_are);
   // What someone writes before the script is there.
   field.value = "early";
   one("#early").value = "b";
   await fetch("/go");
   while (!globalThis.$f?.over) await pause(1);
-  is("the tags are the ones of the server", one("li") === first && one("#write") === field, true);
+  is("the tags are the ones of the server", one("li") === first && one("#write") === field && one("#write-too") === too, true);
+  await becomes("what is made from a table and a tree", () => text("#kept"), "5 2 ages came");
   is("and stay as they are", rows(), as_they_are);
   is("what was written stays", field.value, "early");
   await becomes("and is told", () => text("#written"), "early");
@@ -82,7 +83,7 @@ async function test() {
 
   // 4 for the page in this test, and 4 for this page. Taking over asks nothing again.
   one("#count").click();
-  await becomes("nothing is asked twice", () => text("#calls"), "8");
+  await becomes("nothing is asked twice", () => text("#calls"), "10");
   one("#rename").click();
   await becomes("a guess", () => rows().includes("|zwei 3"), true);
   await becomes("an answer", () => text("#action"), "");

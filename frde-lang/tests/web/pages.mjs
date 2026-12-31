@@ -59,6 +59,10 @@ function one(where) {
       case 10: { const a = several(where, 2); return { code: `<Together in_order={${below(2) === 1}}>${a.code} <Later ms={${1 + below(12)}}>${a.code}</Later></Together>`, says: (n) => a.says(n).repeat(2) }; }
       case 11: if (where === "phrase" || where === "flow") return pick([
         () => ({ code: `{for id in [n.get()] { <Known id={id} ms={${below(12)}} /> }}`, says: (n) => `<b>k${n}</b>` }),
+        // What it's made for is only a name in what is around it, or what a function is given.
+        () => ({ code: pick([(k) => `{if let Some(id) = Some(n.get()) { ${k} }}`, (k) => `{match n.get() { id => ${k} }}`])(`<Known id={id} ms={${below(12)}} />`), says: (n) => `<b>k${n}</b>` }),
+        () => ({ code: `{known(n.get(), ${below(12)})}`, says: (n) => `<b>k${n}</b>` }),
+        () => ({ code: `<Listed n={n} ms={${below(12)}} />`, says: (n) => `<b>k${n}</b><b>k${n + 1}</b>` }),
         () => ({ code: `{if n.get() % ${k} == 0 { <Asks n={n} ms={${below(12)}} /> } else { "-" }}`, says: (n) => (n % k ? "-" : `<b>k${n}</b>`) }),
         () => ({ code: `{for r in rows { r }}`, says: (n) => order(n).join("") }),
         () => ({ code: `<Loading instead={n}><Later ms={${1 + below(30)}}><b>{n}</b></Later></Loading>`, says: (n) => `<b>${n}</b>` }),
@@ -74,26 +78,31 @@ const pass = (a) => (a.code[0] === "<" || a.code[0] === "\"" ? a.code : `{${a.co
 fs.rmSync(folder, { recursive: true, force: true });
 fs.mkdirSync(folder, { recursive: true });
 const first = below(6);
+// Some are changed while a server still sends the rest: by someone, or by themselves as soon as a browser has them.
+const begins = Number(seed) % 3;
 const parts = Array.from({ length: Number(many) }, () => several("flow", 2));
-fs.writeFileSync(path.join(folder, "pages.frde"), `use web::*;
+fs.writeFileSync(path.join(folder, "pages.frde"), `use std::collections::HashSet;
+use web::*;
 fn Pass(children: Children) -> Html { <Loading instead={()}>{children}</Loading> }
 fn Twice(children: Children) -> Html { <Pass>{children} {children}</Pass> }
 fn Later(ms: u32, children: Children) -> Html { let v = ask(|| (), async |_| { after(ms).await; Ok::<_, String>(1) }); <Loading instead={()}>{if v.get() == 1 { children }}</Loading> }
 fn Opens(n: Live<u32>, children: Children) -> Html { <Pass>{(n.get() % 2 == 1).then_some(children)}</Pass> }
 fn Fails(ms: u32) -> Html { let v = ask(|| (), async |_| { after(ms).await; Err::<u32, _>("no".to_string()) }); <Loading instead={()}>{if v.get() == 1 { () }}</Loading> }
-async fn name_of(id: u32, ms: u32) -> Result<String, String> { after(ms).await; Ok(format!("k{id}")) }
+async fn name_of(id: u32, ms: u32) -> Result<String, String> { after(if cfg!(server) { ms * 20 } else { ms }).await; Ok(format!("k{id}")) }
 fn Known(id: u32, ms: u32) -> Html { let v = ask(|| (), |_| name_of(id, ms)); <Loading instead={()}><b>{v}</b></Loading> }
+fn known(id: u32, ms: u32) -> Html { <Known id={id} ms={ms} /> }
+async fn names_of(ids: HashSet<u32>, ms: u32) -> Result<Vec<String>, String> { let mut ids: Vec<u32> = ids.into_iter().collect(); ids.sort(); after(if cfg!(server) { ms * 20 } else { ms }).await; Ok(ids.iter().map(|id| format!("k{id}")).collect()) }
+fn Listed(n: Live<u32>, ms: u32) -> Html { let v = ask(|| HashSet::from([n.get(), n.get() + 1]), |ids| names_of(ids, ms)); <Pass>{for k in v.get() { <b>{k}</b> }}</Pass> }
 fn Asks(n: Live<u32>, ms: u32) -> Html { let v = ask(|| n.get(), |n| name_of(n, ms)); <Loading instead={()}><b>{v}</b></Loading> }
 ${parts.map((p, i) => `fn Part${i}(n: Live<u32>, rows: Live<Vec<u32>>) -> Html { <section>${p.code}</section> }`).join("\n")}
-fn main() { let (n, set_n) = signal(${first}); let rows = memo(|| { let n = n.get(); (0..2 + n % 3).map(|i| (i * 2 + n) % 7).collect::<Vec<_>>() }); start(|| <main><button on:click={|| set_n.update(|n| *n += 1)}>"more"</button>${parts.map((_, i) => `<Part${i} n={n} rows={rows} />`).join("")}</main>) }
+fn main() { let (n, set_n) = signal(${first}); let rows = memo(|| { let n = n.get(); (0..2 + n % 3).map(|i| (i * 2 + n) % 7).collect::<Vec<_>>() });${begins === 2 ? " effect(|| (), |_| set_n.update(|n| *n += 2));" : ""} start(|| <main><button on:click={|| set_n.update(|n| *n += 1)}>"more"</button>${parts.map((_, i) => `<Part${i} n={n} rows={rows} />`).join("")}</main>) }
 `);
 const wanted = Array.from({ length: 7 }, (_, n) => parts.map((p) => `<section>${p.says(n + first)}</section>`));
 fs.writeFileSync(path.join(folder, "pages.mjs"), `const wanted = ${JSON.stringify(wanted)};
 const drawn = ["g", "circle", "text", "foreignObject", "svg"];
 export default async function () {
-  // Half of them are changed while the server still sends the rest.
-  for (let i = 0; i < ${Number(seed) % 2 * 2}; i++) document.querySelector("button").click();
-  for (let n = ${Number(seed) % 2 * 2}; n < wanted.length; n++) {
+  for (let i = 0; i < ${begins === 1 ? 2 : 0}; i++) document.querySelector("button").click();
+  for (let n = ${begins ? 2 : 0}; n < wanted.length; n++) {
     const look = () => [...document.querySelectorAll("main > section")].map((s) => s.outerHTML.replace(/<!--[^>]*-->| h="[^"]*"|(?<=<option[^>]*) selected=""/g, ""));
     const end = performance.now() + 3000;
     while (look().join() !== wanted[n].join() && performance.now() < end) await new Promise((f) => setTimeout(f, 2));

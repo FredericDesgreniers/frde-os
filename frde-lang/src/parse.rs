@@ -48,8 +48,8 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
-const ATTRIBUTES: [&str; 45] = [
-    "allow", "automatically_derived", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
+const ATTRIBUTES: [&str; 46] = [
+    "allow", "automatically_derived", "beside", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
     "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
     "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
 ];

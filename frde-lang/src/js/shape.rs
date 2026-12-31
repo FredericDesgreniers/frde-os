@@ -44,7 +44,12 @@ pub type NameOfPart = String;
 const HAVE_A_MEANING: [&str; 6] = ["__proto__", "then", "is", "o", "k", "w"];
 pub fn part_name(t: Ty, v: u32, i: usize) -> NameOfPart {
     if let Kind::Adt(a, _) = *t {
-        let n = adt(a).variants[v as usize].fields[i].name.str();
+        let f = &adt(a).variants[v as usize].fields[i];
+        let n = f.name.str();
+        // WHY: two that hold the same can differ in it, so `digest` in names.js leaves it out.
+        if f.is_beside_what_it_holds {
+            return format!("${n}");
+        }
         if !n.starts_with(|c: char| c.is_ascii_digit()) {
             let n = n.trim_start_matches("r#");
             return format!("{n}{}", if n.ends_with('_') || HAVE_A_MEANING.contains(&n) { "$" } else { "" });

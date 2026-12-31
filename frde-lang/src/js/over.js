@@ -164,7 +164,11 @@ function start(main) {
   told.over = true;
   under_a_top(new Live(null, null), main);
   // WHY: what the server showed and nobody here made is something that has changed since.
-  to_take_over.forEach((e) => e.isConnected && take_out(e.last_ ?? e));
+  to_take_over.forEach((e) => {
+    e = e.last_ ?? e;
+    // WHY: what it's in may only be out of the page until an answer comes.
+    if (e.parentNode) take_out(e);
+  });
   to_take_over = null;
   if (!is_more_coming) no_more_answers();
   for (const e of document.querySelectorAll("input,textarea,select")) {

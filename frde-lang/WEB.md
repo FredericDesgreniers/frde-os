@@ -138,7 +138,8 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - **Taking over** a page runs its components once, with what the server had been told, and finds the tags instead of making them. Only the questions of an `ask` run, and not
   the requests. Solid has to put a false `fetch` in place for that moment, because there the two are one function.
 - **Nothing is taken over on trust.** The name of each tag and answer is a fingerprint of all that it was made from: what made it, the values that it looked at, its HTML, and the
-  question. Both sides work it out. What differs in any of it, because someone clicked early or a clock went on, has another name, isn't found, and is made or asked anew. An answer
+  question. Both sides work it out. The keys of a `HashMap`'s hasher don't count, and its order is
+  that in which things went in. What differs in any of it, because someone clicked early or a clock went on, has another name, isn't found, and is made or asked anew. An answer
   is used once, and none after the page is all there.
 - `#[server]` is a function that the browser calls and the server runs. What a browser sends is checked against the types before it runs.
 - **What only the server may know isn't in the script.** The body of a `#[server]` function is replaced by the call before anything else looks at it, and only what a page reaches is
@@ -171,20 +172,20 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 | | script |
 |---|---|
 | `card.frde`, one value and one button | 5.5 kB |
-| `bench.frde`, a table with a thousand rows | 9.6 kB (the same with Solid 1.9: 6.9 kB) |
-| `crate.frde`, the shop, taken over from a server | 18.6 kB |
+| `bench.frde`, a table with a thousand rows | 9.6 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `crate.frde`, the shop, taken over from a server | 18.8 kB |
 
-In Chrome, that table is about as fast as with Solid 1.9, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
+In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 
-| | here | Solid 1.9 |
-|---|---|---|
-| make 1,000 rows | 19.2 | 17.0 |
-| change every 10th | 6.8 | 4.7 |
-| choose one | 0.1 | 0.1 |
-| swap two | 2.6 | 1.5 |
-| remove one | 2.0 | 1.4 |
-| make 10,000 rows | 207 | 171 |
-| clear 10,000 rows | 21.8 | 19.4 |
+| | here | Solid 1.9 | Solid 2.0 |
+|---|---|---|---|
+| make 1,000 rows | 19.4 | 17.2 | 17.1 |
+| change every 10th | 5.9 | 4.9 | 4.9 |
+| choose one | 0.1 | 0.1 | 0.1 |
+| swap two | 2.0 | 1.6 | 1.5 |
+| remove one | 2.0 | 1.5 | 1.6 |
+| make 10,000 rows | 187 | 175 | 174 |
+| clear 10,000 rows | 21.1 | 18.6 | 19.5 |
 
 It's written differently there: each label is a signal of its own. Here it's a plain list, and what changed in it is found by comparing. That is where the difference is from.
 
