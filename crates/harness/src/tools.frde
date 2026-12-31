@@ -19,7 +19,6 @@ use fos_app::{App, Did, Fault, Host, Input, Spaces, Start};
 use fos_log::BlockDevice;
 use fos_json::{json, Value};
 
-const IT_PRINTED: &str = "It printed:\n";
 const LINES_FOUND_AT_ONCE: usize = 100;
 const FILES_LISTED_AT_ONCE: usize = 200;
 const LONGEST_STORY_OF_A_TRIAL: usize = 300_000;
@@ -228,11 +227,11 @@ pub fn no_code_can_have_said_what_comes_of(command: &Value) -> bool {
     name.starts_with("file.") || RUN_NO_CODE.contains(&name)
 }
 
-pub fn only_looked(command: &Value, what_came_of_it: &str) -> bool {
+pub fn only_looked(command: &Value, a_script_only_printed: bool) -> bool {
     match command["do"].as_str().unwrap_or("") {
         "file.read" | "file.list" | "file.find" | "history.read" | "history.find" | "result.read" | "timer.find" => true,
         "view.read" => command["save"].is_null(),
-        "run" => what_came_of_it.contains(IT_PRINTED) && command["code"].as_str().is_some_and(|c| !c.contains("os(")),
+        "run" => a_script_only_printed,
         _ => false,
     }
 }
@@ -492,15 +491,16 @@ impl Host for Reading<'_> {
 
 pub struct RanScript {
     pub says: String,
+    pub only_printed: bool,
     pub commands: Vec<Value>,
 }
 
 pub fn script<D: BlockDevice>(host: &Asking<'_, D>, code: &str) -> Result<RanScript, String> {
     let ran = fos_app::script(code, host);
-    let printed = if ran.printed.is_empty() { "It printed nothing.".into() } else { format!("{IT_PRINTED}{}", ran.printed) };
+    let printed = if ran.printed.is_empty() { "It printed nothing.".into() } else { format!("It printed:\n{}", ran.printed) };
     match ran.error {
         Some(e) => Err(format!("the script failed, so none of its commands ran:\n{e}\n{printed}")),
-        None => Ok(RanScript { says: format!("The script is done. {printed}"), commands: ran.commands }),
+        None => Ok(RanScript { says: format!("The script is done. {printed}"), only_printed: ran.commands.is_empty() && !ran.printed.is_empty(), commands: ran.commands }),
     }
 }
 

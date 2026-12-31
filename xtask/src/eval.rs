@@ -556,7 +556,7 @@ fn on_a_full_machine() -> Vec<Task> {
         task("put 66 dollars for shoes in here", vec![], |a| fos_json::to_string(&a.tree).contains("1300")),
         task("how many bottles are in my Cellar app?", vec![], |a| says(a, &["37"])),
         task("log a run of 5 km in Runs", vec![], |a| fos_json::to_string(&a.state.views["Runs"].vars).contains("\"amount\":5")),
-        task("when is my dentist timer?", vec![], |a| says(a, &["26", "28", "28th", "tomorrow", "day"])),
+        task("when is my dentist timer?", vec![], |a| says(a, &["26", "28", "28th", "tomorrow", "monday"])),
         task("how hot does the oven have to be for the bread? it's in my recipes", vec![], |a| a.said.contains("235")),
         task(
             "read every interview in interviews/ and tell me who would like to move away. they don't say it in the same words, so read them yourself, and answer with only the names",

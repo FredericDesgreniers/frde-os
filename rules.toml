@@ -2332,7 +2332,7 @@ test = "crates/sim/tests/welcome.frde only_an_empty_machine_trusts_a_passkey_at_
 [[rule]]
 rule = "An agent that ends with looking something up is asked again, so that it can answer"
 file = "crates/harness/src/runtime.frde"
-code = "tools::only_looked(c, &text)"
+code = "tools::only_looked(c, self.a_script_only_printed)"
 without = "false"
 test = "crates/sim/tests/tools.frde whoever_looks_something_up_gets_to_answer"
 

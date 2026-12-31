@@ -2009,11 +2009,39 @@ fn what_was_said_before_stays_the_start_of_the_next_request() {
 fn whoever_looks_something_up_gets_to_answer() {
     let mut looks = vec![json!({"do": "file.read", "path": "notes.txt"}), json!({"do": "file.find", "text": "stamps"}), json!({"do": "file.list"}), json!({"do": "view.read", "name": "V"})];
     looks.extend([json!({"do": "run", "code": "print(read('notes.txt'))"}), json!({"do": "timer.find", "text": "tea"})]);
-    let ends = [json!({"do": "theme.set", "name": "light"}), json!({"do": "run", "code": "print('saved'); os({do: 'file.write', path: 'a', content: 'b'})"}), json!({"do": "view.read", "name": "V", "save": "v.js"})];
+    looks.extend(["print(Math.cos(0))", "print('os() is a function')"].map(|code| json!({"do": "run", "code": code})));
+    looks.push(json!({"do": "run", "file": "s.js"}));
+    let ends = [json!({"do": "theme.set", "name": "light"}), json!({"do": "run", "code": "print('saved'); os({do: 'file.write', path: 'a', content: 'b'})"}), json!({"do": "view.read", "name": "V", "save": "v.js"}), json!({"do": "run", "code": "const go = os; go({do: 'file.write', path: 'a', content: 'b'}); print('x')"})];
     for (command, is_asked_again) in looks.iter().map(|c| (c, true)).chain(ends.iter().map(|c| (c, false))) {
-        let mut d = Desk::new(&[("notes.txt", "Buy stamps")]);
+        let mut d = Desk::new(&[("notes.txt", "Buy stamps"), ("s.js", "print(read('notes.txt'))")]);
         d.rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "V", "tree": {"type": "text", "text": "hello"}})).unwrap()).unwrap();
         d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "One moment.", "commands": [command], "done": true}).to_string())).unwrap();
         assert_eq!(!d.rt.state().turns.is_empty(), is_asked_again, "{command}");
     }
+}
+
+#[test]
+fn a_request_names_100_views_and_says_how_many_there_are() {
+    let mut d = Desk::new(&[]);
+    for n in 0..104 {
+        let view = json!({"do": "view.save", "name": format!("v{n:03}"), "tree": {"type": "text", "text": "hello"}});
+        d.rt.submit(1000, Actor::User, fos_json::from_value(view).unwrap()).unwrap();
+    }
+    let all = d.give(json!({"do": "run", "code": "print(Object.keys(system().views).join(' '))"}));
+    let named = d.call.request["views"].as_array().unwrap();
+    assert_eq!((named.len(), &named[0], &named[99]), (100, &json!("v000"), &json!("v099")));
+    assert_eq!(d.call.request["views_in_total"], 104);
+    assert!(all.contains("v099 v100 v101 v102 v103"), "{all}");
+}
+
+#[test]
+fn what_apps_can_do_is_told_in_the_same_order_after_one_was_looked_at_again() {
+    let mut d = Desk::new(&[("prices", "1")]);
+    let app = |about: &str| format!("const actions = {{a: {{about: {about}, run() {{ return 1 }}}}}}; function view() {{ return ['x'] }}");
+    d.step(json!([{"do": "view.save", "name": "A", "code": app("'costs ' + read('prices')")},
+        {"do": "view.save", "name": "B", "code": app("'does b'")}, {"do": "view.save", "name": "C", "code": app("'does c'")}]));
+    let told = |d: &Desk| d.call.request["actions"].to_string();
+    assert_eq!(told(&d), r#"{"A":{"a":"costs 1"},"B":{"a":"does b"},"C":{"a":"does c"}}"#);
+    d.step(json!([{"do": "file.write", "path": "prices", "content": "2"}]));
+    assert_eq!(told(&d), r#"{"A":{"a":"costs 2"},"B":{"a":"does b"},"C":{"a":"does c"}}"#);
 }

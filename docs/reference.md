@@ -52,7 +52,7 @@ and a real model drives it. Ask in your own words: `make a morning dashboard`, `
 on news.ycombinator.com?`, `make a snake game`. `--model=vendor/name@low` picks another model and how
 hard it thinks. The key stays on the host, which prints the cost of every call.
 OpenRouter gets what the agent sees: prompts, chat, the last 30 things you did
-yourself (what you pressed and typed in apps, and what it changed), the start of the 20 files that changed last, the names of others, what it reads
+yourself (what you pressed and typed in apps, and what it changed), the start of the 8 files that changed last, the names of 22 others, what it reads
 of files and pages, the open app or view with its variables, timers,
 and messages and web requests that aren't settled. We only use services there with
 zero data retention. Some of those still keep what looks like abuse. With your Google account
@@ -833,7 +833,7 @@ any moment in it can be looked at and brought back. People have Undo for that, a
 - What a request shows the agent and what `system()` gives have the same names. `passkeys` has both uses of one: `opens_the_disk`, and `approve_requests` with
   those that approve. The instructions name every part and every kind of event, and a test compares them with what there is.
 - What a request shows stays small however much there is: 30 files and timers, the start of 8 files, 100 names of views, what 40 apps can do, and the code of the
-  app on screen only if it's short. The rest is counted, and the agent looks it up. What changes least comes first, and what changes at every step last,
+  app on screen only if it's short. It hears how many files, timers and views there are, and looks up the rest. What changes least comes first, and what changes at every step last,
   because a service only keeps the start of a request ready that is the same as before.
 - What only the page or the kernel can know, such as whether the disk is locked, they tell the machine, and it's an event like any other.
 - Going back is a new event, so that can be taken back too. It doesn't unsend messages.

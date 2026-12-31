@@ -100,6 +100,7 @@ pub struct Runtime<D> {
     scripting: bool,
     /// Files whose content the current command has seen, so any words of it may be from there.
     quoted: Quoted,
+    a_script_only_printed: bool,
     /// Files that it names.
     named_but_not_read: Quoted,
     /// Work done during this step, counted as steps of code.
@@ -260,7 +261,7 @@ impl<D: BlockDevice> Runtime<D> {
         let budget = opened.log.capacity_bytes() as usize / 4;
         let skew = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), named_but_not_read: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
+            log: opened.log, state, batch: Vec::new(), scripting: false, quoted: Default::default(), a_script_only_printed: false, named_but_not_read: Default::default(), steps: Cell::new(0), cause: None, skew, now, budget, learned: BTreeMap::new(), first: 0, waited: 0, ticking: BTreeMap::new(), uses: 0, asker: None, shared: false, loose: false, given: 0, screen: 0, news: None, beat: 0, runs: 0,
             urgent: false, since: 0, keeper, erased: Vec::new(), loaded: None, times_unpacked: 0, looked: 0, oldest: None, saying: None, library, missing: None, heard_versions: false, checks: None, jobs: BTreeMap::new(), shown: 0,
         };
         rt.tick(now);
@@ -899,7 +900,7 @@ impl<D: BlockDevice> Runtime<D> {
         let asking = Asking::new(self);
         let ran = tools::script(&asking, code);
         let notes: String = asking.notes_for_the_author.take().iter().map(|n| format!("\n({n})")).collect();
-        let tools::RanScript { says: mut text, commands } = match ran {
+        let tools::RanScript { says: mut text, only_printed, commands } = match ran {
             Ok(ran) => ran,
             Err(e) => return self.failed(by, what, e + &notes),
         };
@@ -928,6 +929,7 @@ impl<D: BlockDevice> Runtime<D> {
             };
         }
         self.scripting = false;
+        self.a_script_only_printed = only_printed;
         if rejected > 0 {
             return Outcome::Rejected(format!("{text}\n{rejected} of them were rejected. The others are done."));
         }
@@ -1078,8 +1080,8 @@ impl<D: BlockDevice> Runtime<D> {
                 out.insert(name, Value::Object(known.collect()));
             }
         }
-        // WHY: in the same order each time, or a service that keeps the start of a request ready has to read it all again.
-        Some(Value::Object(out.into_iter().collect()))
+        let in_the_same_order_each_time = out.into_iter().collect();
+        Some(Value::Object(in_the_same_order_each_time))
     }
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
@@ -2207,6 +2209,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.named_but_not_read.clear();
                     // WHY: before it's done, because then a file that it names can be gone, and what that was made from too.
                     let did = tools::note_its_files_and_shorten(c, &self.host());
+                    self.a_script_only_printed = false;
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -2217,7 +2220,7 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    waits_for_what_it_looked_up = tools::only_looked(c, &text);
+                    waits_for_what_it_looked_up = tools::only_looked(c, self.a_script_only_printed);
                     self.result(&by, turn, did, text, tools::no_code_can_have_said_what_comes_of(c));
                     // It stopped itself, so nobody hears of the rest, or knows what was erased.
                     if !self.state.turns.contains_key(&turn) {
