@@ -1,9 +1,3 @@
-//! Shows a program on a web page, and keeps the page as the program says.
-//!
-//! Owns: signals, what has to run again when one of them changes, and the calls that tags become.
-//! Never: knows what a page looks like, or finds something on it by its name.
-//! Instead: what tags may look like is in `tag`, and the few things that only JavaScript can do are in `run.js`.
-//! Distrusts: nothing. The text of a page is only ever put there as text, so nobody can write tags into it.
 use std::cell::Cell;
 
 // WHY: it's what JavaScript gave us, as it is. Nothing here ever looks behind it.
@@ -89,7 +83,6 @@ fn wait(e: &'static Effect) {
     all.push(e);
     WAITING.0.set(all);
 }
-/// Runs what waits for a change now, and not after what is happening now.
 pub fn settle() {
     loop {
         let mut all = WAITING.0.take();
@@ -99,11 +92,9 @@ pub fn settle() {
         for e in all { e.go(); }
     }
 }
-/// Runs now, and again each time that a signal changed which it asked.
 pub fn effect<'a>(mut f: impl FnMut() + 'a) { Effect::new(Some(stays(Box::new(move |_: ()| f())))).go(); }
 
 struct Kept<T> { v: Cell<Option<T>>, asked_by: Thing }
-/// A value that is known by all who show it. Each copy is the same signal.
 pub struct Signal<T: 'static>(&'static Kept<T>);
 impl<T> Clone for Signal<T> { fn clone(&self) -> Self { *self } }
 impl<T> Copy for Signal<T> {}
@@ -127,7 +118,6 @@ impl<T> Signal<T> {
         self.set(v);
     }
 }
-/// A signal that is always what `f` says, and only changes when that is something else.
 pub fn memo<'a, T: PartialEq + Clone>(mut f: impl FnMut() -> T + 'a) -> Signal<T> {
     let mut made: Option<Signal<T>> = None;
     let place: Signal<Option<Signal<T>>> = signal(None);
@@ -140,7 +130,6 @@ pub fn memo<'a, T: PartialEq + Clone>(mut f: impl FnMut() -> T + 'a) -> Signal<T
     });
     quietly(|| place.get()).unwrap()
 }
-/// What it asks here doesn't make anything run again.
 pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
     let before = NOW.0.replace(None);
     let r = f();
@@ -148,9 +137,7 @@ pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// A part of the page, made of one tag.
 pub struct Html(pub Node);
-/// What can be between two tags.
 pub trait Show { fn put(&self, at: Node) -> Node; }
 impl Show for Html { fn put(&self, at: Node) -> Node { unsafe { put_node(at, self.0); } self.0 } }
 impl Show for str { fn put(&self, at: Node) -> Node { unsafe { put_string(at, self) } } }
@@ -164,7 +151,6 @@ impl<T: Show> Show for Option<T> { fn put(&self, at: Node) -> Node { match self 
 macro_rules! numbers { ($($t:ident)*) => { $( impl Show for $t { fn put(&self, at: Node) -> Node { unsafe { put_number(at, *self as i128) } } } )* } }
 numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 
-/// What an attribute can be given.
 pub trait Value { fn set(&self, node: Node, name: &str); }
 impl Value for bool { fn set(&self, node: Node, name: &str) { unsafe { set_to(node, name, *self) } } }
 impl Value for str { fn set(&self, node: Node, name: &str) { unsafe { set_string(node, name, self) } } }
@@ -174,15 +160,12 @@ impl<T: Value> Value for Option<T> { fn set(&self, node: Node, name: &str) { mat
 macro_rules! number_values { ($($t:ident)*) => { $( impl Value for $t { fn set(&self, node: Node, name: &str) { self.to_string().set(node, name) } } )* } }
 number_values!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize f32 f64);
 
-/// What happened on the page.
 #[derive(Clone, Copy)]
 pub struct Event(Thing);
 impl Event {
-    /// What is written in the field.
     pub fn value(self) -> String { unsafe { value_of(self) }.to_string() }
     pub fn checked(self) -> bool { unsafe { is_checked(self) } }
     pub fn key(self) -> String { unsafe { key_of(self) }.to_string() }
-    /// The browser doesn't do what it would.
     pub fn prevent(self) { unsafe { prevent(self) } }
 }
 
@@ -238,5 +221,4 @@ pub fn on_event<'a>(node: Node, name: &str, f: impl FnMut(Event) + 'a) {
     unsafe { listen(node, name, call, f as Thing) }
 }
 pub fn on<'a>(node: Node, name: &str, mut f: impl FnMut() + 'a) { on_event(node, name, move |_| f()) }
-/// Puts it at the end of the page.
 pub fn mount(h: Html) { unsafe { put_on_page(h.0) } }

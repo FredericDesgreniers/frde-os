@@ -112,6 +112,7 @@ frde build --web examples/web/circle.frde -o examples/web/circle.wasm
 - **Any function runs while compiling**, without `const fn`: `const PRIMES: usize = primes_below(1000);`
 - **Any trait for any type.** No orphan rule.
 - **WebAssembly built in.** No other tools.
+- **Pages too.** `--js` makes a page of a program with tags in it, as `examples/web/card.frde`.
 
 ## Not there yet
 

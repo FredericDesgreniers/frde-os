@@ -82,6 +82,35 @@ What is different:
 used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
 
+## As JavaScript, and tags
+
+`--js` makes a script instead. It's made of the same steps as the other programs, right before they become instructions, in `src/js.rs`. What a value
+looks like there is in `src/js/shape.rs`, how the steps become lines in `src/js/tidy.rs`, and what every script shares in `src/js/run.js`.
+
+- A number of up to 32 bits is a JavaScript number, and a larger one becomes a `BigInt` only where it's past 2^53. Everything still stops when it
+  overflows, or when an index is too large.
+- Memory isn't made of bytes there. So looking at the bytes of what isn't a number is refused while compiling, and so are threads, files and
+  functions of other languages, but for those in `run.js`. How deep a function can call itself is up to the browser, and that is less than on Linux.
+- Nothing is given back by hand, because the browser does that. A `drop` that someone wrote still runs.
+
+A program can have tags in it, as `examples/web/card.frde` has. Then a page is made next to the script, and what is in the `.css` with the name of the
+program comes along.
+
+- Text is in quotes, and what is in braces is a value: `<p>"Hello " {name}</p>`. What calls something in there, as in `{count.get()}`, runs again when a
+  signal that it asked changes. What calls nothing stays what it was.
+- `on:click={|| ..}` is what happens, or `|e|` to also see the `Event`. `class:big={yes}` and `style:width={..}` set one class or style, and any other
+  name is an attribute, which is there or not if it's given a `bool`.
+- `{if a { <b/> } else { "text" }}` makes the inside again only when it's another way. `{for x in list.get() { <li/> }}` keeps the rows of what is
+  equal, and moves them. Each way or row is one tag, one text, or one value.
+- A tag with a capital is a function that is given each thing by its name, once: give it a signal if it has to change. What is between its two tags is
+  its `children`.
+- `web` has `signal`, `memo`, `effect` and `mount`. A signal has its new value at once, and what asked it runs after what is happening now.
+- What a tag uses of a function is still there after the function returned, also without `move`. But something with a `drop` of its own, as an `Rc`, is
+  dropped when the function returns, so move or clone that into what uses it.
+- What is put on a page is only ever text there, so nobody can write tags into it.
+
+`j.sh` runs the test programs that way in Node, and uses two pages in Chrome.
+
 ## How it's tested
 
 `./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.

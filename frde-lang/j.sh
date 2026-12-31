@@ -14,4 +14,11 @@ one() {
 # WHY: this one takes most of a minute, so it has to begin first.
 [ $# -gt 1 ] && set -- tests/run/decimal.rs $(echo "$@" | tr ' ' '\n' | grep -v /decimal.rs)
 bad=$(echo "$@" | xargs -n 1 -P 6 sh -c './j.sh --one $0 1>&2 || echo bad' | grep -c bad)
-echo "$(($# - bad)) right, $bad wrong"; [ $bad = 0 ]
+good=$(($# - bad))
+# And pages made of tags, in Chrome.
+page() {
+  n=$(basename $1 .frde); o=target/js/$n
+  ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; return 1; }
+}
+for f in examples/web/card.frde tests/web/tags.frde; do page $f && good=$((good+1)) || bad=$((bad+1)); done
+echo "$good right, $bad wrong"; [ $bad = 0 ]

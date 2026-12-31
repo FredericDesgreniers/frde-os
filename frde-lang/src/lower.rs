@@ -1083,7 +1083,6 @@ pub fn table(t: Ty, d: Ty) -> Gid {
     ALL.put((t, d), data(b))
 }
 
-/// What is called for a method of a `dyn` when it's this type that is behind it.
 pub fn in_table(f: u32, t: Ty, args: Tys) -> Inst {
     let i = match reach(f, args) {
         Reach::Inst(i) => i,

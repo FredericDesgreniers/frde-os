@@ -1,7 +1,3 @@
-//! Puts the steps of a function in an order that JavaScript can say, and leaves out what nobody needs to read.
-//!
-//! Owns: loops, branches and names of one function, from blocks that go to each other to lines.
-//! Never: knows about types or what the program means.
 use crate::util::*;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -537,7 +533,7 @@ fn shorter(l: Vec<St>, end_is_like: &[Jump]) -> Vec<St> {
                 out.push(St::Loop(at, shorter(l, &[Jump::Again(at)])));
             }
             St::Block(at, l) => {
-                let l = shorter(l, &and(Jump::Out(at)));
+                let l = shorter(rest_as_the_other_way(l, at), &and(Jump::Out(at)));
                 if jumps_to(&l, at) { out.push(St::Block(at, l)) } else { out.extend(l) }
             }
             St::Return(Some(x)) => {
@@ -551,6 +547,23 @@ fn shorter(l: Vec<St>, end_is_like: &[Jump]) -> Vec<St> {
         }
     }
     out
+}
+// WHY: what comes after a way that leaves here is the other way, and without the jump both can become one value.
+fn rest_as_the_other_way(mut l: Vec<St>, at: Label) -> Vec<St> {
+    let leaves = |l: &[St]| matches!(l.last(), Some(St::Break(b)) if *b == at);
+    let Some(i) = l.iter().position(|s| matches!(s, St::If(_, a, b) if leaves(a) || leaves(b))) else { return l };
+    let rest = rest_as_the_other_way(l.split_off(i + 1), at);
+    if rest.is_empty() {
+        return l;
+    }
+    let Some(St::If(x, mut a, mut b)) = l.pop() else { unreachable!() };
+    if goes_on(&b) && leaves(&a) { b.extend(rest) } else if goes_on(&a) && leaves(&b) { a.extend(rest) } else {
+        l.push(St::If(x, a, b));
+        l.extend(rest);
+        return l;
+    }
+    l.push(St::If(x, a, b));
+    l
 }
 fn instead(l: Vec<St>, f: &dyn std::ops::Fn(Label) -> Label) -> Vec<St> {
     l.into_iter().map(|s| match s {
@@ -604,6 +617,7 @@ fn joined(l: Vec<St>) -> Vec<St> {
                 if v == w {
                     let (p, q) = (p.clone(), q.clone());
                     let value = match (p.is_text(), q.is_text()) {
+                        (Some("true"), Some("false")) => x,
                         (_, Some("false")) => Ex::of("{} && {}", AND, vec![(x, AND), (p, AND)]),
                         (Some("true"), _) => Ex::of("{} || {}", OR, vec![(x, OR), (q, OR)]),
                         (Some("false"), Some("true")) => not(x),
@@ -939,6 +953,13 @@ fn known(mut x: Ex) -> Ex {
     if t == "!true" || t == "!false" {
         return yes(t == "!false");
     }
+    if let Some((c, (a, b))) = t.split_once(" ? ").and_then(|(c, r)| Some((c, r.split_once(" : ")?))) {
+        let c = ["<=", ">=", "<", ">"].iter().find_map(|o| Some((*o, c.split_once(&format!(" {o} "))?)));
+        if let Some((o, (Some(n), Some(m)))) = c.map(|(o, (n, m))| (o, (literal(n), literal(m)))) {
+            let is = match o { "<=" => n <= m, ">=" => n >= m, "<" => n < m, _ => n > m };
+            return Ex::text(if is { a } else { b }, WHOLE);
+        }
+    }
     if let Some((a, b)) = t.split_once(" === ") {
         return if is_literal(a) && is_literal(b) { yes(a == b) } else { x };
     }
@@ -1183,7 +1204,7 @@ impl Function {
                 count = Count::new(self.vars.len());
                 count.all(&l);
             }
-            l = shorter(put_together(l, &count, &stays), &[]);
+            l = shorter(each_ex(put_together(l, &count, &stays), &known), &[]);
             if let Some(St::Return(None)) = l.last() {
                 l.pop();
             }
@@ -1248,10 +1269,20 @@ impl Function {
                     }
                     let first = self.vars.len() as Var;
                     self.vars.extend(f.vars.iter().map(|v| Called { name: v.name.clone(), is_param: false }));
-                    out.extend(args.into_iter().enumerate().map(|(i, a)| St::Set(first + i as Var, a)));
+                    let mut steps = f.steps.clone();
+                    let mut is_cell = vec![false; args.len()];
+                    while let Some(St::Set(v, x)) = steps.first() {
+                        let is_itself = matches!(&x.is, Is::Parts(p) if p.len() == 1 && p[0].1.is_var() == Some(*v)) && (*v as usize) < args.len();
+                        if !is_itself {
+                            break;
+                        }
+                        is_cell[*v as usize] = true;
+                        steps.remove(0);
+                    }
+                    out.extend(args.into_iter().zip(is_cell).enumerate().map(|(i, (a, cell))| St::Set(first + i as Var, if cell { Ex::cell(a) } else { a })));
                     let label = self.labels;
                     self.labels += 1;
-                    let l = each_ex(f.steps.clone(), &|x| x.with_vars_from(first));
+                    let l = each_ex(steps, &|x| x.with_vars_from(first));
                     let l = Moved { first, result: v, label, labels: vec![], next: &mut self.labels }.all(l);
                     out.push(St::Block(label, l));
                 }

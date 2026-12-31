@@ -1,9 +1,3 @@
-//! Makes JavaScript of the steps of a program, and the page that starts it.
-//!
-//! Owns: what each step is in JavaScript, and which functions, constants and types the program needs there.
-//! Never: has memory that is only bytes. What a program does with the bytes of a value that isn't a number is refused.
-//! Instead: what a value looks like is in `shape`, how lines are put together in `tidy`, and what all programs share in `run.js`.
-//! Distrusts: unsafe code outside of the library: a pointer that is used as one to something else is a mistake here.
 mod shape;
 mod tidy;
 use crate::{
@@ -35,6 +29,10 @@ enum Pl {
     In(Ex, Key),
     Behind(Ex),
 }
+struct Table {
+    start: String,
+    has: Vec<(u32, Inst)>,
+}
 #[derive(Default)]
 struct Program {
     names: Map<Inst, String>,
@@ -43,6 +41,8 @@ struct Program {
     functions: Vec<(String, Function)>,
     lines: Vec<String>,
     known: Map<String, String>,
+    tables: Vec<Table>,
+    asked_of_tables: Set<u32>,
     pages: Vec<String>,
 }
 fn word(s: &str) -> String {
@@ -247,16 +247,30 @@ impl Program {
         })
     }
     fn table(&mut self, t: Ty, d: Ty) -> String {
-        self.once(format!("table {} {}", t.id(), d.id()), &format!("{}_as_{}", word(&head_name(t)), word(&head_name(d))), |me, n| {
-            let drop = if does_something_when_dropped(t) { me.name(Inst::DropInPlace(t)) } else { "null".into() };
-            let l = layout(t);
-            let all: Vec<String> = methods(d).iter().map(|(f, args)| {
-                let args = list(&[&[t], &args[1..]].concat());
-                let i = crate::lower::in_table(*f, t, args);
-                me.name(i)
-            }).collect();
-            format!("const {n} = {{ drop: {drop}, size: {}, align: {}, has: [{}] }};", l.size, l.align, all.join(", "))
-        })
+        let key = format!("table {} {}", t.id(), d.id());
+        if let Some(n) = self.known.get(&key) {
+            return n.clone();
+        }
+        let name = self.new_name(&format!("{}_as_{}", word(&head_name(t)), word(&head_name(d))));
+        self.known.insert(key, name.clone());
+        let drop = if does_something_when_dropped(t) { self.name(Inst::DropInPlace(t)) } else { "null".into() };
+        let l = layout(t);
+        let has = methods(d).iter().map(|(f, args)| (*f, crate::lower::in_table(*f, t, list(&[&[t], &args[1..]].concat())))).collect();
+        self.tables.push(Table { start: format!("const {name} = {{ drop: {drop}, size: {}, align: {}, has: [", l.size, l.align), has });
+        name
+    }
+    // WHY: what nobody ever asks a table for isn't needed in there, and there can be much behind it.
+    fn name_what_tables_are_asked_for(&mut self) {
+        let asked: Vec<Inst> = self.tables.iter().flat_map(|t| &t.has).filter(|h| self.asked_of_tables.contains(&h.0)).map(|h| h.1).collect();
+        for i in asked {
+            self.name(i);
+        }
+    }
+    fn write_tables(&mut self) {
+        for t in std::mem::take(&mut self.tables) {
+            let has: Vec<String> = t.has.iter().map(|(f, i)| if self.asked_of_tables.contains(f) { self.name(*i) } else { "null".into() }).collect();
+            self.lines.push(format!("{}{}] }};", t.start, has.join(", ")));
+        }
     }
 }
 fn is_shared(n: &str) -> bool {
@@ -923,7 +937,8 @@ impl Writer<'_> {
         let f = self.p.name(i);
         self.call_named(f, args, ret)
     }
-    fn from_table(&mut self, me: Ex, n: usize, mut args: Vec<Arg>, ret: Ty) -> Ex {
+    fn from_table(&mut self, me: Ex, d: Ty, n: usize, mut args: Vec<Arg>, ret: Ty) -> Ex {
+        self.p.asked_of_tables.insert(methods(d)[n].0);
         let me = self.set("me", me);
         args.insert(0, (Ty::usize(), me.clone()));
         let f = Ex::of(&format!("{{}}.w.has[{n}]"), WHOLE, vec![(me, MEMBER)]);
@@ -960,7 +975,7 @@ impl Writer<'_> {
             }
             Kind::Dyn(_) => {
                 let n = methods(t).iter().position(|m| m.0 == trait_(trait_of(k)).fns[0].1).unwrap();
-                self.from_table(me, n, args, ret)
+                self.from_table(me, t, n, args, ret)
             }
             _ => {
                 let all = Ty::tuple(&args.iter().map(|a| a.0).collect::<Vec<_>>());
@@ -1019,7 +1034,7 @@ impl Writer<'_> {
                         args = self.spread(args.remove(0));
                     }
                 }
-                self.from_table(me, n as usize, args, ret)
+                self.from_table(me, a[0], n as usize, args, ret)
             }
             Reach::CallOfFirstArg(k, t) => {
                 let all = args.pop().unwrap();
@@ -1716,8 +1731,31 @@ pub struct Made {
     pub script: String,
     pub parts_of_the_page: Vec<String>,
 }
-fn each_word(s: &str, f: &mut dyn FnMut(&str)) {
-    s.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$').filter(|w| w.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')).for_each(f)
+// WHY: the name of a part of an object isn't a use of what has the same name.
+fn each_name(s: &str, f: &mut dyn FnMut(&str)) {
+    let b = s.as_bytes();
+    let is_part = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += 1 + (b[i] == b'\\') as usize;
+            }
+            i += 1;
+        } else if is_part(b[i]) {
+            let from = i;
+            while i < b.len() && is_part(b[i]) {
+                i += 1;
+            }
+            let after_a_dot = s[..from].ends_with('.') && !s[..from].ends_with("...");
+            if !after_a_dot && !s[i..].starts_with(": ") {
+                f(&s[from..i]);
+            }
+        } else {
+            i += 1;
+        }
+    }
 }
 type Lines = Vec<(String, String)>;
 fn split_by_name(all: &str) -> Lines {
@@ -1733,13 +1771,20 @@ fn split_by_name(all: &str) -> Lines {
 pub fn make(main: u32) -> Made {
     let mut p = Program::default();
     let start = p.name(Inst::Fn(main, &[]));
-    while let Some((i, name)) = p.todo.pop() {
-        crate::lower::NOW.set(Some(i));
-        if let Some(f) = p.make(i) {
-            p.functions.push((name, f));
+    loop {
+        while let Some((i, name)) = p.todo.pop() {
+            crate::lower::NOW.set(Some(i));
+            if let Some(f) = p.make(i) {
+                p.functions.push((name, f));
+            }
+            crate::lower::NOW.set(None);
         }
-        crate::lower::NOW.set(None);
+        p.name_what_tables_are_asked_for();
+        if p.todo.is_empty() {
+            break;
+        }
     }
+    p.write_tables();
     stop_if_failed();
     let mut waiting: Map<String, Function> = Map::default();
     let mut order = vec![];
@@ -1790,7 +1835,7 @@ pub fn make(main: u32) -> Made {
                 None => continue,
             },
         };
-        each_word(&text, &mut |w| if !needed.contains(w) { todo.push(w.to_string()) });
+        each_name(&text, &mut |w| if !needed.contains(w) { todo.push(w.to_string()) });
     }
     numbers.sort_unstable();
     let mut script = String::new();

@@ -1,4 +1,3 @@
-//! A card that counts tests until all are done. `frde build --js examples/web/card.frde -o card.js` makes a page of it.
 use web::{mount, signal, Html};
 
 struct Landing { branch: String, total: u32 }

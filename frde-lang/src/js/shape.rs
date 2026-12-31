@@ -1,7 +1,3 @@
-//! What a value of a type is in JavaScript.
-//!
-//! Owns: which types are a number, an object, a list or a pointer there, and what their parts are called.
-//! Never: writes any code, which `js` does.
 use crate::{defs::*, layout::*, mono::*, ty::*, util::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]

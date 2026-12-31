@@ -1,0 +1,57 @@
+const is = (what, a, b) => { if (a !== b) throw new Error(`${what}: ${JSON.stringify(a)} and not ${JSON.stringify(b)}`); };
+const settled = () => new Promise((f) => setTimeout(f));
+const one = (s) => document.querySelector(s);
+const rows = () => [...document.querySelectorAll(".row")];
+const names = () => rows().map((r) => r.querySelector("span").textContent).join();
+async function write(s) {
+  one("#new").value = s;
+  one("#new").dispatchEvent(new Event("input"));
+  await settled();
+}
+async function click(s) {
+  (typeof s === "string" ? one(s) : s).click();
+  await settled();
+}
+
+export default async function () {
+  is("a name is text", names(), 'one,<two> & "2"');
+  is("an attribute", rows()[1].dataset.id, "2");
+  is("a component", one(".box").outerHTML.replace(/<!---->/g, ""), '<div class="box"><h3>A box</h3><div style="display:contents"><em>in</em> it</div></div>');
+  is("numbers", one("#numbers").textContent, "1.5 -7 18446744073709551615 é some");
+
+  is("nothing to add yet", one("#add").disabled, true);
+  await write("three");
+  is("something to add", one("#add").disabled, false);
+  const [first, second] = rows();
+  first.querySelector("input").value = "stays";
+  await click("#add");
+  is("added at the start", names(), 'three,one,<two> & "2"');
+  is("the field is empty again", one("#new").value, "");
+  is("a row stays the same one", rows()[1], first);
+  is("so what was written in it is there", rows()[1].querySelector("input").value, "stays");
+  await click("#turn");
+  is("turned around", names(), '<two> & "2",one,three');
+  is("still the same ones", rows()[0] === second && rows()[1] === first, true);
+
+  is("nothing chosen", one("#chosen").textContent, "nothing");
+  await click(first.querySelector("span"));
+  is("chosen", one("#chosen").textContent, "chosen: 1");
+  is("only that row says so", rows().map((r) => r.classList.contains("chosen")).join(), "false,true,false");
+  await click(rows()[2].querySelector("span"));
+  is("another chosen", one("#chosen").textContent, "chosen: 3");
+  is("only the other row says so", rows().map((r) => r.classList.contains("chosen")).join(), "false,false,true");
+
+  is("odd", one("#many").innerHTML, "odd");
+  await click(first.querySelector("button"));
+  is("gone", names(), '<two> & "2",three');
+  is("even", one("#many").innerHTML, "<i>even</i>");
+  await click(rows()[0].querySelector("button"));
+  await click(rows()[0].querySelector("button"));
+  is("none", one("#many").innerHTML, "none");
+  is("a memo only says what is new", one("#evens").textContent, "5");
+
+  await write("again");
+  one("#new").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  await settled();
+  is("a key", one("#new").value, "");
+}

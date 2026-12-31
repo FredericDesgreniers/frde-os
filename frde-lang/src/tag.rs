@@ -1,8 +1,3 @@
-//! Tags of a page inside of a program, as `<p class="big">"Hello " {name}</p>`.
-//!
-//! Owns: what a tag may look like, and which calls of `web` it becomes.
-//! Never: knows what those calls do, which is in `std/web.frde`, or gives meaning to the names of tags and attributes.
-//! Instead: what doesn't change is text of the page, and only what can change is looked for in there and filled in.
 use crate::{ast::*, lex::*, mac::*, parse::*, util::*};
 use std::fmt::Write;
 
@@ -35,7 +30,7 @@ fn is_component(name: &str) -> bool {
 }
 // WHY: what calls nothing can't ask a signal, so it stays what it is.
 fn calls_something(toks: &[Token]) -> bool {
-    toks.windows(2).any(|t| t[0].t == T::Ident && t[1].t == T::P(P::LParen) && !is_keyword(t[0].sym))
+    toks.windows(2).any(|t| t[1].t == T::P(P::LParen) && match t[0].t { T::Ident => !is_keyword(t[0].sym), T::P(P::Gt | P::RParen | P::RBrack) => true, _ => false })
 }
 struct Lines {
     looks: String,

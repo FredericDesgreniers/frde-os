@@ -7,6 +7,7 @@ import path from "node:path";
 
 const [page, test] = process.argv.slice(2);
 const folder = path.dirname(page);
+fs.accessSync(page);
 const kinds = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 const own = fs.mkdtempSync(path.join(os.tmpdir(), "frde-chrome-"));
 const start = `import test from "/${path.basename(test)}";

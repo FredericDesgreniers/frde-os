@@ -309,7 +309,6 @@ fn run() {
     }
 }
 
-/// A script, and a page that starts it if the program has parts of one.
 fn write_script(out: Option<String>, sources: &[defs::Source]) {
     let Some(main) = whole::main_fn() else { return wrong("a script needs a `main`") };
     let made = js::make(main);
