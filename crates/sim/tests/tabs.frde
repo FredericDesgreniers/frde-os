@@ -48,6 +48,7 @@ impl Browser {
         let mut t = Tab::new(name.into(), screen, fos_sim::spaces());
         const QUICK_TO_DRAW: Event = Event::PageSize(0, 0);
         t.event(NOW, QUICK_TO_DRAW, b"").unwrap();
+        t.event(NOW, Event::IsMadeForFingers(false), b"").unwrap();
         if self.pages_can_connect_an_account {
             t.event(NOW, Event::CanConnectGoogle, b"").unwrap();
         }

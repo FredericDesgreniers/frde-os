@@ -167,7 +167,7 @@ impl Follower {
                 "The machine runs in another tab, and that one doesn't answer. Your browser may have put it to sleep. Open it or close it to go on here."
             });
         }
-        let size = self.surface.size_once_the_page_said_it();
+        let size = self.surface.size_once_the_page_said_all_of_it();
         if let Some(size) = size.filter(|_| self.joined && size != self.size_it_told) {
             self.size_it_told = Some(size);
             out.push(Note::Size { tab: me.into(), size });

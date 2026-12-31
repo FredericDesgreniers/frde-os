@@ -56,6 +56,7 @@ impl World {
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut tab = Tab::of_a_machine_on_another_computer(name.into(), screen, fos_sim::spaces());
         tab.event(NOW, Event::PageSize(0, 0), b"").unwrap();
+        tab.event(NOW, Event::IsMadeForFingers(false), b"").unwrap();
         self.screens.insert(name.into(), Screen { tab, number_on_the_wire: None, inbox: VecDeque::new(), asked_of_the_page: vec![], outside: vec![], words: vec![], trouble: None, died_in_silence: false, connections_it_gave_up: 0 });
         self.connect(name);
     }
@@ -337,6 +338,17 @@ fn the_machine_knows_what_each_screen_is_like_once_it_stays_so() {
     w.run(1500);
     assert_eq!(of_b(&w), Some((439, 700, true, false)));
     w.everyone_sees_what_the_machine_has();
+}
+
+#[test]
+fn a_new_screen_is_known_before_it_stayed_the_same_for_a_while() {
+    let mut w = two();
+    w.open("c", None);
+    let known_after = (0..100).find(|_| {
+        w.run(1);
+        w.screens["c"].tab.screen().is_some_and(|c| displays(&w).iter().any(|(n, d)| *n == c && d.is_some()))
+    });
+    assert!(known_after.is_some_and(|steps| steps < 15), "{known_after:?}");
 }
 
 #[test]

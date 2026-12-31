@@ -125,7 +125,9 @@ impl Host {
             let (last, since) = self.changing.entry(screen).or_insert((display, up));
             if *last != display {
                 (*last, *since) = (display, up);
-            } else if up >= *since + UNTIL_A_WINDOW_IS_NO_LONGER_PULLED_MS {
+            }
+            let nothing_is_known_yet = rt.state().screens.get(&screen).is_none_or(|s| s.display.is_none());
+            if nothing_is_known_yet || up >= *since + UNTIL_A_WINDOW_IS_NO_LONGER_PULLED_MS {
                 rt.display(now, screen, display)?;
             }
         }
