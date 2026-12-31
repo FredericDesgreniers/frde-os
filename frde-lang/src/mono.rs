@@ -1,6 +1,7 @@
 use crate::{
     check::HIDDEN,
     defs::*,
+    fits::RETURNS_A_TYPE_WITH_ITSELF_IN_IT,
     infer::{FnTrait, From, Has, Infer, closure},
     ty::*,
     util::*,
@@ -42,7 +43,7 @@ impl std::hash::Hash for BodyRef {
     }
 }
 
-pub fn type_behind_impl_trait(f: u32, n: u32) -> Option<Ty> {
+pub fn type_behind_impl_trait_in_own_body(f: u32, n: u32) -> Option<Ty> {
     static ALL: Memo<u32, &'static [Ty]> = Memo::new();
     static SEEN: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
     if let Some(l) = ALL.get(&f) {
@@ -56,6 +57,56 @@ pub fn type_behind_impl_trait(f: u32, n: u32) -> Option<Ty> {
     }
     drop(seen);
     ALL.get(&f).map(|l| l[n as usize])
+}
+thread_local!(static TRAITS_ASKED_WITHIN_EACH_OTHER: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+const MOST_TRAITS_ASKED_WITHIN_EACH_OTHER: u32 = 100;
+pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
+    let Owner::Trait(_) = func(f).owner else { return Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args)) };
+    if args.iter().any(|t| t.has(INFER | PARAM)) {
+        return None;
+    }
+    static ALL: Memo<(u32, Tys), &'static [Ty]> = Memo::new();
+    let args = settled_all(args);
+    if let Some(l) = ALL.get(&(f, args)) {
+        return Some(l[n as usize]);
+    }
+    let depth = TRAITS_ASKED_WITHIN_EACH_OTHER.get();
+    if depth == MOST_TRAITS_ASKED_WITHIN_EACH_OTHER {
+        stop_with_error(func(f).name.span, RETURNS_A_TYPE_WITH_ITSELF_IN_IT.into());
+    }
+    TRAITS_ASKED_WITHIN_EACH_OTHER.set(depth + 1);
+    let types = types_behind_impl_traits_of_the_function_that_is_called(f, args);
+    TRAITS_ASKED_WITHIN_EACH_OTHER.set(depth);
+    Some(ALL.put((f, args), keep_all(types?))[n as usize])
+}
+fn types_behind_impl_traits_of_the_function_that_is_called(f: u32, args: Tys) -> Option<Vec<Ty>> {
+    let Reach::Inst(Inst::Fn(called, its_args)) = reach(f, args) else { return None };
+    let mut cx = knowing();
+    let types = if called == f {
+        (0..sig(f).returned_impl_traits.len() as u32).map(|n| Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args))).collect::<Option<_>>()?
+    } else {
+        let (ret, types, preds) = with_unknowns_for_impl_traits(&mut cx, f);
+        let ret = cx.normal(ret.subst(args), Span(0));
+        if !cx.unify(ret, put(sig(called).ret, its_args)) {
+            return None;
+        }
+        preds.iter().for_each(|p| cx.need(p.subst(args), Span(0)));
+        cx.settle();
+        types
+    };
+    let types: Vec<Ty> = types.into_iter().map(|t| settled(cx.full(t))).collect();
+    (!types.iter().any(|t| t.has(INFER | OPAQUE))).then_some(types)
+}
+pub fn with_unknowns_for_impl_traits(cx: &mut Infer, f: u32) -> (Ty, Vec<Ty>, Vec<Pred>) {
+    let s = sig(f);
+    let types = cx.fresh_args(s.returned_impl_traits.len());
+    let mut show = |t: Ty| match *t {
+        Kind::Opaque(g, n, _) if g == f => Some(types[n as usize]),
+        _ => None,
+    };
+    let ret = s.ret.fold(&mut show);
+    let preds = s.returned_impl_traits.iter().flatten().map(|p| p.fold(&mut show)).collect();
+    (ret, types, preds)
 }
 pub fn knowing() -> Infer {
     let mut cx = Infer::new(vec![]);
@@ -73,7 +124,7 @@ pub fn settled(t: Ty) -> Ty {
     }
     let shown = t.fold(&mut |u| match *u {
         Kind::Opaque(f, n, args) => {
-            Some(settled(type_behind_impl_trait(f, n)?.subst(args)))
+            Some(settled(type_behind_impl_trait(f, n, args)?))
         }
         // WHY: most types have no `impl Trait` in them, and the rest of it isn't looked at then, which is quicker.
         _ => (!u.has(OPAQUE)).then_some(u),

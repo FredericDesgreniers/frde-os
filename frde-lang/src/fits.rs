@@ -1,4 +1,4 @@
-use crate::{defs::*, infer::*, ty::*, util::*};
+use crate::{defs::*, infer::*, mono::{type_behind_impl_trait_in_own_body, with_unknowns_for_impl_traits}, ty::*, util::*};
 
 fn infer_inside_impl(i: u32) -> Infer {
     let mut cx = Infer::new(impl_preds(i).clone());
@@ -12,7 +12,7 @@ fn all_have_to_hold(cx: &mut Infer, all: impl IntoIterator<Item = Pred>, at: Spa
     }
     let wrong = cx.settle();
     for (p, _) in &wrong {
-        error(at, format!("{}, but {}", show_pred(p), why()));
+        error(at, format!("{}, but {}", show_pred(&cx.full_pred(*p)), why()));
     }
     if wrong.is_empty() && !cx.pending.is_empty() {
         error(at, format!("it can't be seen here whether this holds: {}", why()));
@@ -144,16 +144,21 @@ pub fn check_static(c: u32) {
         all_have_to_hold(&mut Infer::default(), [Pred::Trait(t_sync(), list(&[ty]))], it.ast.ty.span, &|| "every thread can use a static".into());
     }
 }
+pub const RETURNS_A_TYPE_WITH_ITSELF_IN_IT: &str = "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`";
+fn how_many_params_are_of_a_trait(f: u32) -> usize {
+    if let Owner::Trait(_) = func(f).owner { how_many_params_are_of_what_it_is_in(f) } else { 0 }
+}
 pub fn check_hidden(f: u32) {
     fn look(t: Ty, of: u32, seen: &mut Vec<Ty>) -> bool {
         let mut found = false;
         t.walk(&mut |t| {
             if let Kind::Opaque(f, n, args) = *t {
-                if f == of {
+                let around = how_many_params_are_of_a_trait(f);
+                if f == of && args[..around] == sig(f).generics.identity()[..around] {
                     found = true;
-                } else if !seen.contains(&t) && seen.len() < 200 {
+                } else if f != of && around == 0 && !seen.contains(&t) && seen.len() < 200 {
                     seen.push(t);
-                    found |= crate::mono::type_behind_impl_trait(f, n).is_some_and(|u| look(u.subst(args), of, seen));
+                    found |= type_behind_impl_trait_in_own_body(f, n).is_some_and(|u| look(u.subst(args), of, seen));
                 }
             }
             if let Kind::Closure(c, args) = *t {
@@ -168,8 +173,8 @@ pub fn check_hidden(f: u32) {
     }
     let s = sig(f);
     for n in 0..s.returned_impl_traits.len() as u32 {
-        if crate::mono::type_behind_impl_trait(f, n).is_some_and(|t| look(t, f, &mut vec![])) {
-            error(func(f).name.span, "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`");
+        if type_behind_impl_trait_in_own_body(f, n).is_some_and(|t| look(t, f, &mut vec![])) {
+            error(func(f).name.span, RETURNS_A_TYPE_WITH_ITSELF_IN_IT);
         }
     }
 }
@@ -333,8 +338,13 @@ fn has_to_be_as_the_trait_says(g: u32, f: u32, i: u32, args: Tys) {
             error(it.ast.params[n].ty.span, format!("this is a `{b}` in the trait, and not a `{a}`"));
         }
     }
-    let (a, b) = (cx.normal(mine.ret, at), cx.normal(theirs.ret.subst(&args_of_the_traits_fn), at));
-    if !a.has(OPAQUE) && !cx.unify(a, b) {
+    let (ret_in_the_trait, _, preds_of_hidden) = with_unknowns_for_impl_traits(&mut cx, f);
+    let (a, b) = (cx.normal(mine.ret, at), cx.normal(ret_in_the_trait.subst(&args_of_the_traits_fn), at));
+    if cx.unify(a, b) {
+        let preds = preds_of_hidden.iter().map(|p| p.subst(&args_of_the_traits_fn));
+        all_have_to_hold(&mut cx, preds, it.ast.ret.map_or(at, |r| r.span), &|| format!("the trait says so of what `{name}` returns"));
+    } else {
+        let b = cx.normal(theirs.ret.subst(&args_of_the_traits_fn), at);
         error(it.ast.ret.map_or(at, |r| r.span), format!("`{name}` returns a `{b}` in the trait, and not a `{a}`"));
     }
     for (n, free) in mine.generics.unsized_.iter().enumerate().skip(outer) {

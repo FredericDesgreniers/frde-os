@@ -59,6 +59,8 @@ What is different:
   `Send`, `Copy` or `Drop` that asks for a trait that its type doesn't ask for.
 - Also refused, though Rust takes it: calling a closure that changes something right where it is in a list (`v[0]()`, but a `Box<dyn FnMut()>` is fine there, and so is
   `for f in &mut v { f() }`), giving away the rest of an array (`let [a, rest @ ..] = array`, but not of `&array`), and a `Box<dyn B>` as a `Box<dyn A>`.
+- Where a trait's function returns an `impl Trait`, its caller only knows what the trait says of it, also if the impl names the type. Rust shows
+  that type to whoever calls it for a type that is known.
 - What a type of a trait asks for (`type I<'a> where Self: 'a`) is counted on in a `for<'a>`, so `for_each` of an iterator that lends works
   without `Self: 'static`, which Rust wants. It's shown where a real lifetime is put in. The same goes for all that a type
   needs to exist, as in `for<'a> &'a C: IntoIterator`. Refused is only an impl that spells such a type out in a `dyn FnMut(..)` or `fn(..)` for any

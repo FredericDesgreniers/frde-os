@@ -496,5 +496,33 @@ enum E { A(u32) } fn main() { let E(..) = E::A(1); }
 fn main() { match [1u8, 2] { b"ab" => println!("ab"), _ => println!("other") } }
 //# pattern_bytes_for_an_array_in_something
 fn main() { if let (Some(b"ab"), 1) = (Some([1u8, 2]), 1) { println!("ab"); } }
+//# impl_hides_what_lacks_the_trait
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Sized { B(1, 2) } } fn main() { println!("{}", X.p().say()); }
+//# impl_names_what_lacks_the_trait
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> B { B(1, 2) } } fn main() {}
+//# impl_hides_what_gives_something_else
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Iterator<Item = u8>; } struct X; impl P for X { fn p(&self) -> impl Iterator<Item = u32> { 0..3u32 } } fn main() { for x in X.p() { println!("{x}"); } }
+//# impl_hides_what_gives_what_lacks_the_trait
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Iterator<Item = impl Say>; } struct X; impl P for X { fn p(&self) -> impl Iterator<Item = u32> { 0..3u32 } } fn main() {}
+//# impl_hides_what_the_trait_names
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> u32; } struct X; impl P for X { fn p(&self) -> impl Say { A(1) } } fn main() { println!("{}", X.p()); }
+//# impl_hides_another_shape
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> (impl Say, u8); } struct X; impl P for X { fn p(&self) -> impl Say { A(1) } } fn main() {}
+//# impl_hides_itself
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { W(X.p()) } } fn main() { println!("{}", X.p().say()); }
+//# default_hides_itself
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say { W(self.p()) } } struct X; impl P for X {} fn main() {}
+//# impl_hides_itself_by_a_type_of_the_trait
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { type N: P; fn n(&self) -> Self::N; fn p(&self) -> impl Say { { let n = self.n(); let r = Box::leak(Box::new(n)); W(r.p()) } } } struct X; impl P for X { type N = X; fn n(&self) -> X { X } } fn main() { println!("{}", X.p().say()); }
+//# impls_hide_each_other
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X; struct Y; impl P for X { fn p(&self) -> impl Say { W(Y.p()) } } impl P for Y { fn p(&self) -> impl Say { W(X.p()) } } fn main() { println!("{}", X.p().say()); }
+//# impl_hides_only_itself
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { X.p() } } fn main() { println!("{}", X.p().say()); }
+//# impl_hides_what_grows
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X<T>(T); impl<T: Copy> P for X<T> { fn p(&self) -> impl Say { W(X((self.0, self.0)).p()) } } fn main() { println!("{}", X(1u8).p().say()); }
+//# hidden_by_an_impl_isnt_known
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { A(1) } } fn f<T: P>(t: T) -> A { t.p() } fn main() { f(X); }
+//# hidden_by_two_impls
+trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; struct Y; impl P for X { fn p(&self) -> impl Say { A(1) } } impl P for Y { fn p(&self) -> impl Say { A(2) } } fn main() { let mut a = X.p(); a = Y.p(); println!("{}", a.say()); }
 //# right-pattern_bytes
 fn f(x: &[u8]) -> u8 { match x { b"ab" => 1, b"" => 2, _ => 3 } } fn main() { println!("{}{}{}{}", f(b"ab"), f(&[]), f(b"b"), matches!((&[97u8, 98], 1), (b"ab", 1))); }
