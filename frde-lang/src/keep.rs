@@ -299,7 +299,7 @@ impl Files {
             let path = folder.join(name);
             File { bytes: std::fs::read(&path).unwrap_or_default(), path }
         };
-        // WHY: the first half is of one copy of the sources. What was made fast can be the same in others.
+        // WHY: `front` is about one copy of the sources, so its name says where that is. What was made fast can be the same for others.
         let here = text(&format!("{all_that_matters_besides_source_and_compiler} {}", crate::std_root().display()));
         Some(Files { who, front: file(format!("{here:016x}.front")), fast: file(format!("{:016x}", text(all_that_matters_besides_source_and_compiler))) })
     }
@@ -353,7 +353,7 @@ impl Kept {
         k.new.lock().unwrap().push((key, n, b));
         (f, Some(n))
     }
-    // WHY: all that goes into the instructions is what it's made of, except in one for interrupts, which leads to itself.
+    // WHY: the instructions only depend on the function itself and on what the name of the file is made of, except in one for interrupts, which leads to itself.
     pub fn code(&self, f: &Func, make: impl FnOnce() -> Code) -> Code {
         let Some(k) = self.0.as_ref().filter(|_| f.abi != Abi::Interrupt) else { return make() };
         let Some(mut key) = ir::write(f, &k.names) else { return make() };

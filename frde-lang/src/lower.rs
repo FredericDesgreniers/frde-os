@@ -20,11 +20,11 @@ pub enum Vl {
     Two(V, V),
     Mem(V, i32, La),
 }
-// WHY: what comes along with a pointer to it says how large it is.
 #[derive(Clone, Copy)]
 struct Pl {
     at: V,
     off: i32,
+    // WHY: what comes along with a pointer to it, a length or a table, says how large it is. It's `NONE` where the type says it.
     meta: V,
     ty: Ty,
 }
@@ -749,7 +749,7 @@ impl Build {
             (BinOp::Add, false) => self.wide_cmp(Cc::LtU, r, x),
             (BinOp::Sub, false) => self.wide_cmp(Cc::LtU, x, y),
             (BinOp::Add | BinOp::Sub, true) => {
-                // WHY: the sign is wrong, compared to both of what went in.
+                // WHY: a sum didn't fit if its sign isn't that of either. A difference, if the two have other signs and its own isn't that of the first.
                 let a = self.bin(Bin::Xor, x.1, r.1);
                 let b = if op == BinOp::Add { self.bin(Bin::Xor, y.1, r.1) } else { self.bin(Bin::Xor, x.1, y.1) };
                 let c = self.bin(Bin::And, a, b);

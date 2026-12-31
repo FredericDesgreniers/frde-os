@@ -261,7 +261,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             }
         }
         "atomic_fence" => put!(Op::Fence),
-        // WHY: nothing here moves what is in memory past something unknown.
+        // WHY: there is no step yet that only holds back the compiler. So this holds back nothing, and none of our programs asks for it.
         "compiler_fence" => no,
         "abort" => {
             special(b, X86::Trap, vec![], T::No);
@@ -378,7 +378,7 @@ fn vals_two(vals: &[Vl]) -> Vl {
         _ => unreachable!(),
     }
 }
-// WHY: which number a closure has here is luck, so it gets the how manieth it is where it's written.
+// WHY: which number a closure has here is luck, so it's called by its place among those that are written in the same body.
 fn name_that_a_program_sees(t: Ty) -> String {
     let text = t.to_string();
     let mut parts = text.split("closure#");

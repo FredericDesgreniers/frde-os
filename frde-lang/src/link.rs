@@ -57,7 +57,7 @@ impl MadeByOthers {
             if kind == 2 {
                 let texts = n(n(40, 8)? + link * 64 + 24, 8)?;
                 for e in (from..from + size).step_by(24) {
-                    // WHY: only what it offers to others.
+                    // WHY: only what it offers to others (1), and has itself (not 0).
                     if n(e + 4, 1)? >> 4 == 1 && n(e + 6, 2)? != 0 {
                         let t = f.get((texts + n(e, 4)?) as usize..)?;
                         let t = &t[..t.iter().position(|b| *b == 0)?];
@@ -168,7 +168,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
     if failed() {
         return vec![];
     }
-    // WHY: what doesn't have to be in the file comes last.
+    // WHY: the file can end before what doesn't have to be in it, if that comes last.
     parts[2].sort_by_key(|p| p.is_zero_so_not_in_the_file);
 
     let base: u64 = if let Target::Linux(at) = target { at } else { 0x1_4000_0000 };
@@ -278,7 +278,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
             }
         }
         site += c.sites.len() as u32;
-        // WHY: nothing should ever run into the next one.
+        // WHY: this instruction stops the program, should one ever run past its end.
         let end = s as usize + c.bytes.len();
         let to = end.next_multiple_of(16).min(places[0].in_the_file_until as usize);
         image[end..to].fill(0xcc);
