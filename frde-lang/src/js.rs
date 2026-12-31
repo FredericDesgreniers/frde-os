@@ -792,7 +792,7 @@ impl Writer<'_> {
             Looks::PartOrNull { of, .. } if of != v => plain("null"),
             Looks::PartOrNull { .. } => {
                 let (i, _) = parts_with_room(t, v)[0];
-                parts.into_iter().nth(i).unwrap()
+                parts.into_iter().nth(i).unwrap().never_null()
             }
             _ => {
                 let mut parts: Vec<Option<Ex>> = parts.into_iter().map(Some).collect();
@@ -848,6 +848,7 @@ impl Writer<'_> {
         match s {
             Looks::Bool => match op {
                 Xor => Ex::two("!==", EQUAL, x, y),
+                _ if y.does < Does::MayStop => Ex::two(if op == And { "&&" } else { "||" }, if op == And { AND } else { OR }, x, y),
                 _ => Ex::of(if op == And { "!!({} & {})" } else { "!!({} | {})" }, PREFIX, vec![(x, SHIFT), (y, SHIFT)]),
             },
             Looks::Part(bits) => {

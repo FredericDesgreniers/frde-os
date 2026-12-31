@@ -1,0 +1,49 @@
+//! The table that frameworks are measured with: a thousand rows that are made, changed, chosen, moved and thrown away.
+use web::{signal, start, Html, Live, Set};
+
+#[derive(Clone, PartialEq)]
+struct Line { #[key] id: u32, label: String }
+
+const ADJECTIVES: [&str; 25] = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "important", "inexpensive", "cheap", "expensive", "fancy"];
+const COLOURS: [&str; 11] = ["red", "yellow", "blue", "green", "pink", "brown", "purple", "brown", "white", "black", "orange"];
+const NOUNS: [&str; 13] = ["table", "chair", "house", "bbq", "desk", "car", "pony", "cookie", "sandwich", "burger", "pizza", "mouse", "keyboard"];
+
+struct Maker { next: u32, seed: u32 }
+impl Maker {
+    fn any(&mut self, of: &[&'static str]) -> &'static str {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        of[(self.seed >> 8) as usize % of.len()]
+    }
+    fn lines(&mut self, n: u32) -> Vec<Line> {
+        let mut all = vec![];
+        for _ in 0..n {
+            self.next += 1;
+            all.push(Line { id: self.next, label: format!("{} {} {}", self.any(&ADJECTIVES), self.any(&COLOURS), self.any(&NOUNS)) });
+        }
+        all
+    }
+}
+
+fn Row(line: Live<Line>, chosen: Live<u32>, set_chosen: Set<u32>, set_lines: Set<Vec<Line>>) -> Html {
+    let id = web::quietly(|| line.id.get());
+    <tr class:danger={chosen.is(id)}>
+        <td class="col-md-1">{id}</td>
+        <td class="col-md-4"><a on:click={|| set_chosen.set(id)}>{line.label}</a></td>
+        <td class="col-md-1"><a on:click={|| set_lines.update(|l| l.retain(|l| l.id != id))}>"x"</a></td>
+        <td class="col-md-6"></td>
+    </tr>
+}
+fn main() {
+    let (lines, set_lines) = signal(Vec::<Line>::new());
+    let (chosen, set_chosen) = signal(0);
+    let mut maker = Maker { next: 0, seed: 1 };
+    start(|| <div class="container">
+        <button id="run" on:click={|| set_lines.set(maker.lines(1000))}>"Create 1,000 rows"</button>
+        <button id="runlots" on:click={|| set_lines.set(maker.lines(10000))}>"Create 10,000 rows"</button>
+        <button id="add" on:click={|| set_lines.update(|l| l.extend(maker.lines(1000)))}>"Append 1,000 rows"</button>
+        <button id="update" on:click={|| set_lines.update(|l| for l in l.iter_mut().step_by(10) { l.label.push_str(" !!!"); })}>"Update every 10th row"</button>
+        <button id="clear" on:click={|| set_lines.set(vec![])}>"Clear"</button>
+        <button id="swaprows" on:click={|| set_lines.update(|l| if l.len() > 998 { l.swap(1, 998); })}>"Swap Rows"</button>
+        <table class="table"><tbody id="tbody">{for l in lines { <Row line={l} chosen={chosen} set_chosen={set_chosen} set_lines={set_lines} /> }}</tbody></table>
+    </div>);
+}

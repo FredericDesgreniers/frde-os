@@ -51,19 +51,24 @@ pub struct Ex {
     strength: Strength,
     pub does: Does,
     is: Is,
+    is_never_null: bool,
 }
 impl Ex {
     pub fn text(s: impl Into<String>, strength: Strength) -> Ex {
-        Ex { bits: vec![Bit::Text(s.into())], strength, does: Does::Nothing, is: Is::Other }
+        Ex { bits: vec![Bit::Text(s.into())], strength, does: Does::Nothing, is: Is::Other, is_never_null: false }
     }
     pub fn var(v: Var) -> Ex {
         Ex::bit(Bit::Var(v, Use::Value(0)), Does::Nothing)
     }
     fn bit(b: Bit, does: Does) -> Ex {
-        Ex { bits: vec![b], strength: WHOLE, does, is: Is::Other }
+        Ex { bits: vec![b], strength: WHOLE, does, is: Is::Other, is_never_null: false }
     }
     pub fn does(mut self, d: Does) -> Ex {
         self.does = self.does.or(d);
+        self
+    }
+    pub fn never_null(mut self) -> Ex {
+        self.is_never_null = true;
         self
     }
     pub fn mine(mut self) -> Ex {
@@ -99,7 +104,7 @@ impl Ex {
             t.truncate(t.len() - after);
         }
         bits.retain(|b| !matches!(b, Bit::Text(t) if t.is_empty()));
-        Ex { bits, strength, does: self.does, is: Is::Other }
+        Ex { bits, strength, does: self.does, is: Is::Other, is_never_null: false }
     }
     fn wrapped(mut self, at_least: Strength) -> Ex {
         if let [Bit::Var(_, Use::Value(s))] = &mut self.bits[..] {
@@ -123,7 +128,7 @@ impl Ex {
     }
     // WHY: each `{}` is one of the parts, with how strongly it has to hold together there.
     pub fn of(form: &str, strength: Strength, parts: Vec<(Ex, Strength)>) -> Ex {
-        let mut out = Ex { bits: vec![], strength, does: Does::Nothing, is: Is::Other };
+        let mut out = Ex { bits: vec![], strength, does: Does::Nothing, is: Is::Other, is_never_null: false };
         let mut parts = parts.into_iter();
         for (i, t) in form.split("{}").enumerate() {
             if i > 0 {
@@ -227,6 +232,11 @@ impl Ex {
                 Bit::Text(_) => {}
             }
         }
+    }
+    fn has(&self, v: Var) -> bool {
+        let mut has = false;
+        self.each_var(&mut |w| has |= w == v);
+        has
     }
     fn functions(&self) -> impl Iterator<Item = &Inner> {
         self.bits.iter().filter_map(|b| if let Bit::Function(i) = b { Some(&**i) } else { None })
@@ -654,8 +664,8 @@ pub const TIMES: Strength = 12;
 pub const BIT_AND: Strength = 7;
 pub const BIT_XOR: Strength = 6;
 pub const BIT_OR: Strength = 5;
-const AND: Strength = 4;
-const OR: Strength = 3;
+pub const AND: Strength = 4;
+pub const OR: Strength = 3;
 const CHOICE: Strength = 2;
 
 // WHY: `a && b` becomes blocks before it gets here, and this makes one value of it again.
@@ -667,6 +677,12 @@ fn joined(l: Vec<St>) -> Vec<St> {
                 if v == w {
                     let (p, q) = (p.clone(), q.clone());
                     return St::Set(*v, chosen(x, p, q));
+                }
+            }
+            if let ([St::If(_, _, d)], []) = (&a[..], &b[..]) {
+                if d.is_empty() {
+                    let Some(St::If(y, c, _)) = a.into_iter().next() else { unreachable!() };
+                    return St::If(Ex::two("&&", AND, x, y), c, b);
                 }
             }
             St::If(x, a, b)
@@ -690,6 +706,139 @@ fn joined(l: Vec<St>) -> Vec<St> {
         _ => {}
     }
     out
+}
+// WHY: what a loop goes through comes as something or nothing, and is asked which right after. Each way knows that already.
+struct Known<'a> {
+    uses: &'a [u32],
+    is_shared: &'a [bool],
+}
+fn uses(l: &[St], v: Var) -> u32 {
+    let mut n = 0;
+    see_each_ex(l, &mut |x| x.each_var(&mut |w| n += (w == v) as u32));
+    n
+}
+fn each_end<'a>(l: &'a mut Vec<St>, f: &mut dyn FnMut(&mut Vec<St>)) {
+    match l.last_mut() {
+        Some(St::If(_, a, b)) => { each_end(a, f); each_end(b, f); }
+        _ => f(l),
+    }
+}
+fn decided(x: &Ex, v: Var, is: &Ex) -> Option<bool> {
+    if let [Bit::Var(w, Use::Value(_)), Bit::Text(t)] = &x.bits[..] {
+        if *w == v && (t == " === null" || t == " !== null") && (is.is_never_null || is.is_text() == Some("null")) {
+            return Some(is.is_never_null == (t == " !== null"));
+        }
+    }
+    let is_literal = matches!(is.is_text(), Some(t) if is_literal(t));
+    let mut others = false;
+    x.each_var(&mut |w| others |= w != v);
+    if !is_literal || others {
+        return None;
+    }
+    match known(replaced(x, &[(v, is.clone())])).is_text() {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    }
+}
+impl Known<'_> {
+    fn is_own(&self, v: Var) -> bool {
+        self.is_shared.get(v as usize) == Some(&false)
+    }
+    fn ends_with(l: &mut Vec<St>, v: Var) -> bool {
+        let (mut all, mut any) = (true, false);
+        each_end(l, &mut |l| match l.last() {
+            Some(St::Set(w, _)) if *w == v => any = true,
+            _ => all &= !goes_on(l),
+        });
+        all && any
+    }
+    fn all(&self, l: Vec<St>) -> Vec<St> {
+        let mut out: Vec<St> = vec![];
+        let mut rest = l.into_iter().map(|s| match s {
+            St::If(x, a, b) => St::If(x, self.all(a), self.all(b)),
+            St::Loop(n, l) => St::Loop(n, self.all(l)),
+            St::Block(n, l) => St::Block(n, self.all(l)),
+            St::Choose(n, x, l, d) => St::Choose(n, x, l.into_iter().map(|(n, l)| (n, self.all(l))).collect(), self.all(d)),
+            s => s,
+        }).collect::<Vec<_>>().into_iter();
+        while let Some(s) = rest.next() {
+            match (out.pop(), s) {
+                (Some(before @ St::If(..)), St::Set(to, x)) => {
+                    let mut all = vec![before];
+                    let v = x.is_var().filter(|v| *v != to && self.uses[*v as usize] == 1 && self.is_own(*v) && self.is_own(to));
+                    if v.is_some_and(|v| Self::ends_with(&mut all, v)) {
+                        each_end(&mut all, &mut |l| if let Some(St::Set(w, _)) = l.last_mut().filter(|s| matches!(s, St::Set(w, _) if Some(*w) == v)) { *w = to });
+                        out.extend(all);
+                    } else {
+                        out.extend(all);
+                        out.push(St::Set(to, x));
+                    }
+                }
+                (Some(before @ St::If(..)), St::If(x, a, b)) => {
+                    match self.asked_after(before, (x, a, b), rest.as_slice()) {
+                        Ok(s) => out.push(s),
+                        Err((before, (x, a, b))) => {
+                            out.push(before);
+                            out.push(St::If(x, a, b));
+                        }
+                    }
+                }
+                (Some(St::Block(at, l)), St::Return(x)) if x.as_ref().is_none_or(|x| x.does < Does::MayStop && x.bits.len() == 1 && !x.has_a_function()) => {
+                    out.extend(returned(l, at, &x));
+                    out.push(St::Return(x));
+                }
+                (before, s) => {
+                    out.extend(before);
+                    out.push(s);
+                }
+            }
+        }
+        out
+    }
+    fn asked_after(&self, before: St, (x, a, b): (Ex, Vec<St>, Vec<St>), rest: &[St]) -> Result<St, (St, (Ex, Vec<St>, Vec<St>))> {
+        let mut v = None;
+        x.each_var(&mut |w| v = Some(w));
+        let Some(v) = v.filter(|v| self.is_own(*v)) else { return Err((before, (x, a, b))) };
+        let mut all = vec![before];
+        let (mut fits, mut times) = (Self::ends_with(&mut all, v), [0, 0]);
+        each_end(&mut all, &mut |l| if let Some(St::Set(w, is)) = l.last() {
+            match decided(&x, v, is).filter(|_| *w == v) {
+                Some(is) => times[!is as usize] += 1,
+                None => fits &= !goes_on(l),
+            }
+        });
+        let is_a_jump = |l: &[St]| matches!(l, [] | [St::Break(_) | St::Continue(_) | St::Return(None)]);
+        if !fits || times[0] > 1 && !is_a_jump(&a) || times[1] > 1 && !is_a_jump(&b) {
+            return Err((all.pop().unwrap(), (x, a, b)));
+        }
+        let mut here = uses(&a, v) + uses(&b, v) + uses(rest, v);
+        x.each_var(&mut |_| here += 1);
+        let is_all = here == self.uses[v as usize];
+        each_end(&mut all, &mut |l| {
+            let Some(St::Set(w, is)) = l.last() else { return };
+            let Some(is) = decided(&x, v, is).filter(|_| *w == v) else { return };
+            let way = if is { &a } else { &b };
+            if is_all && !goes_on(way) && uses(way, v) == 0 && !way.is_empty() {
+                l.pop();
+            }
+            l.extend(way.iter().cloned());
+        });
+        Ok(all.pop().unwrap())
+    }
+}
+fn plain_true() -> Ex {
+    Ex::text("true", WHOLE)
+}
+fn returned(l: Vec<St>, at: Label, x: &Option<Ex>) -> Vec<St> {
+    l.into_iter().map(|s| match s {
+        St::Break(b) if b == at => St::Return(x.clone()),
+        St::If(c, a, b) => St::If(c, returned(a, at, x), returned(b, at, x)),
+        St::Loop(n, l) => St::Loop(n, returned(l, at, x)),
+        St::Block(n, l) => St::Block(n, returned(l, at, x)),
+        St::Choose(n, c, l, d) => St::Choose(n, c, l.into_iter().map(|(n, l)| (n, returned(l, at, x))).collect(), returned(d, at, x)),
+        s => s,
+    }).collect()
 }
 fn chosen(x: Ex, p: Ex, q: Ex) -> Ex {
     match (p.is_text(), q.is_text()) {
@@ -779,21 +928,21 @@ fn may_swap(a: Does, b: Does) -> bool {
 // WHY: gives each variable something else, also inside of what a pointer or an object is made of.
 fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std::ops::Fn(Vec<St>) -> Vec<St>) -> Ex {
     if let [Bit::Var(v, Use::Value(s))] = x.bits[..] {
-        return f(v, Use::Value(s)).map_or_else(|| x.clone(), |w| w.wrapped(s).does(x.does));
+        return f(v, Use::Value(s)).map_or_else(|| x.clone(), |w| Ex { is_never_null: w.is_never_null || x.is_never_null, ..w.wrapped(s).does(x.does) });
     }
     if let [Bit::Var(v, u)] = x.bits[..] {
-        return f(v, u).map_or_else(|| x.clone(), |w| w.does(x.does));
+        return f(v, u).map_or_else(|| x.clone(), |w| Ex { is_never_null: x.is_never_null, ..w.does(x.does) });
     }
     if let (Is::CopyOfItsOnlyVar, [_, Bit::Var(v, u), _]) = (&x.is, &x.bits[..]) {
         if let Some(w) = f(*v, *u).filter(|w| !matches!(w.is, Is::Other)) {
-            return w;
+            return Ex { is_never_null: w.is_never_null || x.is_never_null, ..w };
         }
     }
     let is = match &x.is {
         Is::Parts(all) => Is::Parts(all.iter().map(|(n, p)| (*n, mapped(p, f, inside))).collect()),
         i => i.clone(),
     };
-    let mut e = Ex { bits: vec![], strength: x.strength, does: x.does, is };
+    let mut e = Ex { bits: vec![], strength: x.strength, does: x.does, is, is_never_null: x.is_never_null };
     let mut without_copying = false;
     for (i, b) in x.bits.iter().enumerate() {
         let new = match b {
@@ -910,6 +1059,8 @@ fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
                     }
                 } else if count.sets[at] == 1 && count.uses[at] == 1 && !stays[at] {
                     waiting.push(Waiting(v, x));
+                } else if x.does == Does::Nothing && waiting.iter().all(|w| !w.1.has(v) && !x.has(w.0)) {
+                    out.push(St::Set(v, x));
                 } else {
                     all_out(&mut waiting, &mut out);
                     out.push(St::Set(v, x));
@@ -1044,7 +1195,33 @@ fn is_there(x: &Ex) -> Option<Ex> {
     out.add(Ex::text(format!("{left} {} null", if (n == none) == asks_if_same { "===" } else { "!==" }), WHOLE));
     Some(out)
 }
+impl Ex {
+    fn is_one_call(&self) -> bool {
+        let mut depth = 0;
+        let all = self.bits.iter().filter_map(|b| if let Bit::Text(t) = b { Some(t.as_str()) } else { None }).collect::<String>();
+        let end = all.char_indices().find(|&(_, c)| {
+            depth += (c == '(') as i32 - (c == ')') as i32;
+            c == ')' && depth == 0
+        });
+        end.is_some_and(|(i, _)| i + 1 == all.len()) && matches!(self.bits.last(), Some(Bit::Text(_)))
+    }
+}
+// WHY: a part of a value only has to be something by itself for who hears when it changes, and most just look at it once.
+fn part_at_once(x: &Ex) -> Option<Ex> {
+    let Some(Bit::Text(t)) = x.bits.first() else { return None };
+    let (is_seen, before) = (t.starts_with("see(field("), t.starts_with("get_at(field("));
+    if !is_seen && !before || !x.is_one_call() {
+        return None;
+    }
+    let mut out = if is_seen { x.without_ends("see(field(".len(), 0, WHOLE) } else { x.without_ends("get_at(field(".len(), 1, WHOLE) };
+    let Some(Bit::Text(t)) = out.bits.first_mut() else { return None };
+    t.insert_str(0, if is_seen { "at(at_part(" } else { "at_part(" });
+    Some(out)
+}
 fn known(mut x: Ex) -> Ex {
+    if let Some(x) = part_at_once(&x) {
+        return x;
+    }
     if let Some(x) = is_there(&x) {
         return x;
     }
@@ -1053,12 +1230,29 @@ fn known(mut x: Ex) -> Ex {
             return Ex { strength: PREFIX, ..x.without_ends(2, 0, PREFIX) };
         }
     }
+    if x.strength == AND || x.strength == OR {
+        let (first, last) = if x.strength == AND { ("true && ", " && true") } else { ("false || ", " || false") };
+        if matches!(x.bits.first(), Some(Bit::Text(t)) if t.starts_with(first)) {
+            return x.without_ends(first.len(), 0, x.strength);
+        }
+        if matches!(x.bits.last(), Some(Bit::Text(t)) if t.ends_with(last)) {
+            return x.without_ends(0, last.len(), x.strength);
+        }
+    }
     let n = x.bits.len();
     for i in 1..n {
+        let is_offset = i > 2 && matches!(&x.bits[i - 3..i - 1], [Bit::Text(a), Bit::Var(..)] if a.ends_with("offset("));
         if let [Bit::Text(a), _, Bit::Text(b)] = &mut x.bits[i - 1..(i + 2).min(n)] {
-            if a.ends_with(", as_i64(") && a.contains("offset(") && b.starts_with("))") {
+            if a.ends_with(", as_i64(") && (a.as_str() == ", as_i64(" && is_offset || a.contains("offset(")) && b.starts_with("))") {
                 a.truncate(a.len() - "as_i64(".len());
                 b.remove(0);
+            }
+        }
+    }
+    for b in &mut x.bits {
+        if let Bit::Text(t) = b {
+            if t.contains("as_i64(1)") && !t.contains('"') {
+                *t = t.replace("as_i64(1)", "1");
             }
         }
     }
@@ -1380,7 +1574,12 @@ impl Function {
         let mut stays: Vec<bool> = self.vars.iter().map(|v| v.is_param).collect();
         for _ in 0..40 {
             let before = l.iter().map(size).sum::<usize>();
-            l = only_needed(also_inside(l, &|l| joined(each_ex(l, &known))), self.vars.len());
+            let mut is_shared = vec![false; self.vars.len()];
+            mark_shared(&l, THE_FUNCTION_ITSELF, &self.vars, &mut is_shared);
+            let mut uses = vec![0; self.vars.len()];
+            see_each_ex(&l, &mut |x| x.each_var(&mut |v| uses[v as usize] += 1));
+            let ways = Known { uses: &uses, is_shared: &is_shared };
+            l = only_needed(also_inside(l, &|l| joined(ways.all(each_ex(l, &known)))), self.vars.len());
             let mut is_shared = vec![false; self.vars.len()];
             mark_shared(&l, THE_FUNCTION_ITSELF, &self.vars, &mut is_shared);
             let vars = std::cell::RefCell::new(std::mem::take(&mut self.vars));

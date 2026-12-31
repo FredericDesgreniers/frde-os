@@ -4,7 +4,9 @@ function page_part(id) {
   return looked_up.get(id).cloneNode(true);
 }
 function node_inside(node, n) {
-  return node.childNodes[n];
+  node = node.firstChild;
+  while (n-- > 0) node = node.nextSibling;
+  return node;
 }
 function only_inside(node) {
   return node.firstChild;

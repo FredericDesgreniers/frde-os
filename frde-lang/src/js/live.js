@@ -155,7 +155,7 @@ function fresh(n) {
   return r;
 }
 function run(n, r) {
-  const before = [running, owner, owner_now];
+  const was_running = running, was_owner = owner, was_now = owner_now;
   if (r.own_) {
     all_gone(r.own_);
     r.own_ = null;
@@ -168,13 +168,15 @@ function run(n, r) {
   r.state_ = FRESH;
   let v, x = null;
   try {
-    const guesses = n.guesses_ ? see(n.guesses_) : [];
+    const guesses = n.guesses_ && see(n.guesses_);
     v = n.f_(r.v, r);
-    for (const g of guesses) v = g(v);
+    guesses?.forEach((g) => (v = g(v)));
   } catch (e) {
     x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
   }
-  [running, owner, owner_now] = before;
+  running = was_running;
+  owner = was_owner;
+  owner_now = was_now;
   r.has_ran_ = true;
   if (r === n && !n.worlds_) forget_old_reads(n);
   if (x === null && r.x_ === null && (n.same_ ? n.same_(r.v, v) : v === r.v)) {
@@ -569,9 +571,9 @@ function ask_again(n) {
 function is_the_one(n, key_of_value, key) {
   const s = (n.chooser_of_ ??= chooser(n, key_of_value));
   const m = new Live(() => {
-    let all = s.by_key_.get(key);
-    if (!all) s.by_key_.set(key, (all = new Set()));
-    all.add(m);
+    const had = s.by_key_.get(key);
+    if (had instanceof Set) had.add(m);
+    else s.by_key_.set(key, had && had !== m ? new Set([had, m]) : m);
     return see(s) === key;
   });
   m.born_ = null;
@@ -579,8 +581,8 @@ function is_the_one(n, key_of_value, key) {
   m.when_unread_ = () => {
     if (m.worlds_) return;
     const all = s.by_key_.get(key);
-    all?.delete(m);
-    if (all?.size === 0) s.by_key_.delete(key);
+    if (all instanceof Set) all.delete(m);
+    if (all === m || all?.size === 0) s.by_key_.delete(key);
     forget_reads(m);
     m.state_ = OLD;
   };
@@ -588,7 +590,7 @@ function is_the_one(n, key_of_value, key) {
 }
 function chooser(n, key_of_value) {
   const s = new Live((had, r) => {
-    const tell = (all) => all?.forEach((m) => old_in(m, world));
+    const tell = (all) => all instanceof Set ? all.forEach(tell) : all && old_in(all, world);
     const tell_all = () => s.by_key_.forEach(tell);
     const had_none = r.x_ !== null || s.x_ !== null;
     try {
@@ -608,14 +610,21 @@ function chooser(n, key_of_value) {
   return s;
 }
 function field(n, name, part, same) {
-  const all = (n.fields_ ??= new Map());
-  let m = all.get(name);
+  let m = n.fields_;
+  while (m && m.name_of_field_ !== name) m = m.next_field_;
   if (!m) {
-    all.set(name, (m = new Live(() => at(part(get_at(n))))));
+    m = new Live(() => at(part(get_at(n))));
+    m.name_of_field_ = name;
+    m.next_field_ = n.fields_;
+    n.fields_ = m;
     m.born_ = m.up_ = null;
     m.same_ = same;
   }
   return m;
+}
+
+function at_part(n, name, part, same) {
+  return running ? get_at(field(n, name, part, same)) : part(get_at(n));
 }
 
 function guess(n, g) {
@@ -824,7 +833,7 @@ function rows(at, items, key, make, same) {
 }
 function row(n, v, key, make) {
   const o = new Live(null, v);
-  const before = [running, owner, owner_now];
+  const was_running = running, was_owner = owner, was_now = owner_now;
   o.up_ = n;
   o.stays_ = true;
   o.key_ = key?.(v);
@@ -834,12 +843,14 @@ function row(n, v, key, make) {
   try {
     o.node_ = make(o);
   } finally {
-    [running, owner, owner_now] = before;
+    running = was_running;
+    owner = was_owner;
+    owner_now = was_now;
   }
   return o;
 }
 function place_rows(at, now, had) {
-  const stay = new Set(now);
+  const stay = new Set(had.length ? now : []);
   const nth = new Map();
   if (now.length === 0 && had.length > 0 && at.parentNode.childNodes.length === had.length + 1) at.parentNode.replaceChildren(at);
   for (const o of had) {
@@ -849,11 +860,12 @@ function place_rows(at, now, had) {
       gone(o);
     }
   }
-  const keep = longest_in_order(now.map((o) => nth.get(o) ?? -1));
+  const keep = longest_in_order(nth.size ? now.map((o) => nth.get(o) ?? -1) : []);
+  const inside = at.parentNode;
   let next = at;
   for (let i = now.length - 1; i >= 0; i--) {
     const node = current(now[i].node_);
-    if (!keep.has(i) && node.nextSibling !== next) next.before(node);
+    if (!keep.has(i) && node.nextSibling !== next) inside.insertBefore(node, next);
     next = node;
   }
 }

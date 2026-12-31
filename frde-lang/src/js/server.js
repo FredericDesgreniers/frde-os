@@ -40,6 +40,9 @@ class PageNode {
   "before"(node) {
     if (this.parentNode && node !== this) node.put_in(this.parentNode, this);
   }
+  "insertBefore"(node, next) {
+    if (node !== next) node.put_in(this, next);
+  }
   "append"(node) {
     node.put_in(this, null);
   }

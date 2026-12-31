@@ -84,9 +84,9 @@ impl Lines {
             last_was_text = false;
             let has_to_be_found = !matches!(i, Inside::Tag(t) if t.never_changes());
             let mut it = String::new();
+            let is_alone = t.inside.len() == 1 && !matches!(i, Inside::Tag(_));
             if has_to_be_found {
                 let (pat, name) = self.name();
-                let is_alone = t.inside.len() == 1 && !matches!(i, Inside::Tag(_));
                 self.looks.push_str(&if is_alone { format!("let {pat} = ::web::alone_inside({me});") } else { format!("let {pat} = ::web::inside({me}, {n});") });
                 it = name;
             }
@@ -95,7 +95,8 @@ impl Lines {
                 self.tag(t, &it, html);
                 continue;
             }
-            html.push_str("<!>");
+            // WHY: most values are text, and then nothing has to be made for them. Next to other text it would become a part of that.
+            html.push_str(if is_alone && matches!(i, Inside::Value { .. }) { " " } else { "<!>" });
             let line = self.fill(i, &it);
             self.does.push_str(&line);
         }
