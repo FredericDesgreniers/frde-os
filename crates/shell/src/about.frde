@@ -4,7 +4,7 @@ use fos_harness::State;
 use fos_json::Value;
 use fos_ui::{Align, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, OWN_MARK};
 
-pub(crate) const MAKER: &str = "Frederic Desgreniers";
+const MAKER: &str = "Frederic Desgreniers";
 const CITY: &str = "Montréal";
 
 struct Profile {

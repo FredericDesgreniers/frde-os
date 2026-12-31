@@ -410,7 +410,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, approves: bo
             let mut all = vec![
                 tile(face("folder", 6, 40), "Files", &count, json!({"do": "view.open", "name": FILES})),
                 tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
-                tile(face("info", 6, 40), ABOUT, about::MAKER, json!({"do": "view.open", "name": ABOUT})),
+                tile(face("info", 6, 40), ABOUT, "", json!({"do": "view.open", "name": ABOUT})),
             ];
             if approves {
                 let about = match s.permits.passkeys.len() {
