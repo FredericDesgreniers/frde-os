@@ -168,6 +168,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
                 let fixed = !konst(s).ast.mutable && crate::run::never_changes_even_behind_a_ref(t);
                 parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), empty });
             }
+            Global::SecondHalf(_) => unreachable!("only a page is split"),
             Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {
                 Some(p) => foreign.push((*g, p, with[p].names[s.str()])),
                 None => error(Span(0), format!("nothing here has the name `{s}`")),

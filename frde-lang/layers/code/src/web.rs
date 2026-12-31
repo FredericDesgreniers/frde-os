@@ -22,6 +22,8 @@ pub enum Need {
     At(Gid, i64),
     /// The number of a check of this function.
     Site(u32),
+    /// Where this block of the function notes that it ran.
+    Ran(B),
 }
 /// What takes more than a few instructions.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -44,6 +46,7 @@ pub struct Code {
     pub needs: Vec<(u32, Need)>,
     pub sites: Vec<(u8, Span)>,
     pub imports: Vec<(Gid, Wants)>,
+    pub blocks: u32,
 }
 impl Code {
     /// About how much of the browser's own stack it takes, which nobody says.
@@ -463,6 +466,7 @@ enum Left<'a> {
     Close(Option<B>),
 }
 struct Emit<'a> {
+    tells: bool,
     a: Asm,
     f: &'a Func,
     slots: &'a [u32],
@@ -495,8 +499,11 @@ struct Emit<'a> {
     spare: Map<(u8, u8), u32>,
 }
 
-pub fn emit(mut f: Func) -> Code {
-    // A place in a table can't bring any values along.
+pub fn emit(f: Func) -> Code {
+    emit_and_tell(f, false)
+}
+/// A place in a table can't bring any values along.
+pub fn ways_of_switches_bring_nothing(f: &mut Func) {
     for b in 0..f.blocks.len() {
         if let End::Switch(..) = f.blocks[b].end {
             let mut end = std::mem::replace(&mut f.blocks[b].end, End::Never);
@@ -508,6 +515,10 @@ pub fn emit(mut f: Func) -> Code {
             f.blocks[b].end = end;
         }
     }
+}
+/// With `tells`, each block first notes that it ran.
+pub fn emit_and_tell(mut f: Func, tells: bool) -> Code {
+    ways_of_switches_bring_nothing(&mut f);
     let over = Dominators::new(&f);
     let n = f.blocks.len();
     let mut at = vec![NONE; n];
@@ -538,6 +549,7 @@ pub fn emit(mut f: Func) -> Code {
     let sig = (kinds(f.blocks[0].params.iter().map(|v| f.t(*v))), kinds([f.rets.0, f.rets.1].into_iter()));
     let Homes { fold, lone, slim, long, local, locals } = homes(&f, &over.order, &second);
     let mut e = Emit {
+        tells,
         a: Asm::default(), f: &f, slots: &slots, fold, lone, slim, long, falls: None, local, locals, params: f.blocks[0].params.len(), base: NONE, room: (room + 15) & !15, sites: vec![], imports: vec![], ways: vec![], left: vec![],
         over: &over, at, meets, heads, kids, next: None, second, spare: Map::default(),
     };
@@ -553,7 +565,7 @@ pub fn emit(mut f: Func) -> Code {
     e.finish();
     e.a.op(0);
     e.a.op(0x0b);
-    Code { sig, locals: e.locals.split_off(e.params), bytes: e.a.b, needs: e.a.needs, sites: e.sites, imports: e.imports }
+    Code { sig, locals: e.locals.split_off(e.params), bytes: e.a.b, needs: e.a.needs, sites: e.sites, imports: e.imports, blocks: n as u32 }
 }
 
 impl<'a> Emit<'a> {
@@ -650,6 +662,11 @@ impl<'a> Emit<'a> {
     fn block(&mut self, b: B) {
         let f = self.f;
         let x = &f.blocks[b as usize];
+        if self.tells {
+            self.a.op(0x41);
+            self.a.need(Need::Ran(b));
+            self.a.b.extend([0x41, 1, 0x3a, 0, 0]);
+        }
         for i in &x.all {
             self.step(*i);
             if let Op::Call(c) = f.op(*i) {

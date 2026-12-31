@@ -1,15 +1,14 @@
 #!/bin/sh
-# Like n.sh, but each program is in two files, and the second is only there once something needs it: with everything in that one, and with
-# either half of the functions.
+# Like n.sh, but each program is in two files, and the second is only there once something needs it. Any parts of any functions can be in the
+# first: none, all functions with only their start, and parts that are chosen by chance.
 cd "$(dirname "$0")"; mkdir -p target/run
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs)
 frde=${FRDE:-./target/frde}
 one() {
   f=$1; o=target/run/split-$(basename $f .rs); rm -f $o.*
   $frde a=$f:told --node --tells -o $o.wasm > $o.err 2>&1 || { echo "$f: doesn't compile"; head -6 $o.err; return 1; }
-  node -e 'const m = new WebAssembly.Module(require("fs").readFileSync(process.argv[1])); for (const { name } of WebAssembly.Module.exports(m)) if (name.startsWith("ran ")) console.log(name.slice(4))' $o.wasm > $o.all
-  : > $o.none; awk 'NR % 2' $o.all > $o.half; awk '!(NR % 2)' $o.all > $o.other
-  for first in none half other; do
+  node tests/web/parts.mjs $o.wasm $o
+  for first in none starts few half most; do
     $frde a=$f:told --node --first $o.$first -o $o.$first.wasm > $o.err 2>&1 || { echo "$f, $first: doesn't compile"; head -6 $o.err; return 1; }
     [ -s $o.$first.wasm.rest ] || { echo "$f, $first: isn't split"; return 1; }
     timeout -s KILL 300 node node.mjs $o.$first.wasm < $f > $o.node 2> $o.nodeerr; echo "exit $?" >> $o.node

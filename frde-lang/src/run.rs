@@ -46,7 +46,7 @@ static HOSTED: Memo<Gid, usize> = Memo::new();
 static DATA_BY_ADDRESS: RwLock<BTreeMap<usize, (usize, Gid)>> = RwLock::new(BTreeMap::new());
 fn address(g: Gid) -> usize {
     match get(g) {
-        Global::Code(_) | Global::Foreign(_) => FNS_SEEM_TO_BE_AT + g as usize * 16,
+        Global::Code(_) | Global::Foreign(_) | Global::SecondHalf(_) => FNS_SEEM_TO_BE_AT + g as usize * 16,
         Global::Static(_) => STATICS_SEEM_TO_BE_AT + g as usize * ROOM_FOR_ONE_STATIC,
         Global::Data(b) => HOSTED.get(&g).unwrap_or_else(|| {
             let at = take(b.bytes.len(), b.align.max(16) as usize);

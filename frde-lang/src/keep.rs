@@ -122,6 +122,7 @@ impl Names {
             Global::Code(i) => n.inst(i),
             Global::Foreign(s) => name_of(&[7, text(s.str())]),
             Global::Static(c) => name_of(&[8, n.consts[c as usize]]),
+            Global::SecondHalf(_) => unreachable!("the linker makes these, after everything else"),
             Global::Data(b) => {
                 let s = sum(&b.bytes);
                 name_of(&[9, s as u64, (s >> 64) as u64, b.align as u64])

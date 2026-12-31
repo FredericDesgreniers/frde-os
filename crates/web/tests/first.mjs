@@ -1,7 +1,8 @@
 import fs from "node:fs";
 
 const [, , program, to] = process.argv;
-const code = new WebAssembly.Module(fs.readFileSync(program)), ran = new Set();
+const code = new WebAssembly.Module(fs.readFileSync(program)), ran = new Map();
+const functions = Buffer.from(WebAssembly.Module.customSections(code, "blocks")[0]).toString().trimEnd().split("\n").map((line) => ({ blocks: parseInt(line), name: line.slice(line.indexOf(" ") + 1) }));
 const BYTES = (64 << 20) + 8192, FIRST_SECONDS = 4, PICTURES_IN_A_SECOND = 60;
 
 function visit({ size, sharp, graphics, files, theDiskIsNew, canLock = true, calm = false, does }) {
@@ -30,7 +31,11 @@ function visit({ size, sharp, graphics, files, theDiskIsNew, canLock = true, cal
   if (theDiskIsNew && canLock) event({ lock_question: { open: true } });
   steps(FIRST_SECONDS);
   does?.(event, steps);
-  for (const [name, one] of Object.entries(w)) if (name.startsWith("ran ") && one.value) ran.add(name.slice(4));
+  let at = w.ran.value;
+  functions.forEach(({ blocks }, i) => {
+    bytes(at, blocks).forEach((itRan, b) => itRan && (ran.get(i) ?? ran.set(i, new Set()).get(i)).add(b));
+    at += blocks;
+  });
 }
 
 const typesAndPoints = (event, steps) => {
@@ -48,5 +53,6 @@ for (const graphics of [true, false]) {
 }
 visit({ size: LARGE, sharp: 2, graphics: true, files: new Uint8Array(BYTES), theDiskIsNew: true, canLock: false, calm: true });
 visit({ size: LARGE, sharp: 1, graphics: true, files: undefined, theDiskIsNew: true });
-fs.writeFileSync(to, [...ran].sort().join("\n") + "\n");
-console.log(`${ran.size} functions run first`);
+const inOrder = (a, b) => a - b;
+fs.writeFileSync(to, [...ran.keys()].sort(inOrder).map((i) => `${i} ${[...ran.get(i)].sort(inOrder).join()} ${functions[i].name}\n`).join(""));
+console.log(`${ran.size} of ${functions.length} functions run first`);

@@ -170,8 +170,11 @@ fn run() {
         } else if a == "--tells" {
             files = wasm::Files::OneThatTellsWhatRan;
         } else if a == "--first" {
-            let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--first needs a file with lines that --tells exported") };
-            files = wasm::Files::FirstWith(names.lines().filter_map(|l| l.split(' ').next()?.parse().ok()).collect());
+            let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--first needs a file with what ran") };
+            files = wasm::Files::FirstWith(names.lines().filter_map(|l| {
+                let mut words = l.split(' ');
+                Some((words.next()?.parse().ok()?, words.next()?.split(',').filter_map(|b| b.parse().ok()).collect()))
+            }).collect());
         } else if let Some((name, path)) = a.split_once('=') {
             // name=path, name=path:feature,feature or name=path:feature:crate,crate
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
@@ -333,9 +336,9 @@ Usage:
 Options:
   --web            make WebAssembly for a web page
   --room <MB>      after --web: never let it have more memory than this
-  --tells          after --web: export for each function whether it ran, as `ran`, a number and its name
-  --first <file>   after --web: only put the functions with the numbers at the start of these lines into
-                   the program, and the others into another file next to it, which ends with .rest
+  --tells          after --web: note in memory which parts of each function ran (see REFERENCE.md)
+  --first <file>   after --web: only put what ran into the program, by lines with the number of a function
+                   and those of its parts, and all else into another file next to it, which ends with .rest
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory
