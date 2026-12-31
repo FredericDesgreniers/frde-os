@@ -656,6 +656,23 @@ fn a_full_disk_takes_new_writes_while_something_is_erased() {
 }
 
 #[test]
+fn a_full_disk_that_is_restarted_all_the_time_and_never_gets_to_a_step_takes_new_writes() {
+    for seed in 0..12 {
+        let mut rng = Rng::new(seed);
+        let mut s = Store::format(SimDisk::new(1200, seed), seed, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+        for tx in 1..=1200u64 {
+            let value = [&rng.next().to_le_bytes()[..], &vec![rng.next() as u8; 1500]].concat();
+            let key = format!("k{}", rng.below(40)).into_bytes();
+            s.never_forget_after(tx.saturating_sub(100));
+            commit(&mut s, tx, tx as i64, &[Known { key, tx, from: SINCE_EVER, to: FOREVER, value }]).unwrap_or_else(|e| panic!("seed {seed} tx {tx}: {e:?} {:?}", s.used()));
+            s.put_all_in_files().unwrap_or_else(|e| panic!("seed {seed} tx {tx}: {e:?} {:?}", s.used()));
+            s = open(s.into_device());
+            assert!(s.horizon() <= tx.saturating_sub(100), "seed {seed} tx {tx}");
+        }
+    }
+}
+
+#[test]
 fn what_nobody_can_read_is_erased_too_and_stays_known_to_be_damaged() {
     let (mut damaged, mut left_whole) = (0, 0);
     for seed in 0..150 {

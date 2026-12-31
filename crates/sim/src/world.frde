@@ -237,7 +237,6 @@ impl World {
                     };
                     let any_of_the_failed_ones_may_be_recorded = 0..1u32 << (tried.len() - 1);
                     let ok = any_of_the_failed_ones_may_be_recorded.into_iter().any(|r| after_these_boots(&self.state_after_the_last_success, r) == got || after_these_boots(&memory_when_it_died, r) == got);
-                    if !ok { let w=|n:&str,s:&State| std::fs::write(format!("/tmp/claude-1000/dbg-{n}.json"), fos_json::to_string(s)).unwrap(); w("got",&got); w("last",&after_these_boots(&self.state_after_the_last_success, 0)); w("mem",&after_these_boots(&memory_when_it_died, 0)); println!("{} {} {} {tried:?}", got.events, self.state_after_the_last_success.events, memory_when_it_died.events); }
                     assert!(ok, "seed {}: recovered state is neither the last acknowledged nor the in-flight one", self.seed);
                     rt.device().crash_after_operations = None;
                     rt.check_with(passkey::CHECKS);

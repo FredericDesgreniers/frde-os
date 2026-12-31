@@ -284,7 +284,7 @@ impl<D: BlockDevice> Store<D> {
         if is_large || self.wal.used_blocks() >= of_the_ring {
             self.finish_the_flush()?;
             self.freeze();
-            while (self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT || self.soon_has_no_room_to_merge()) && self.merge_or_join()? {}
+            self.do_what_cannot_wait()?;
         }
         Ok(())
     }
@@ -306,7 +306,17 @@ impl<D: BlockDevice> Store<D> {
     pub fn put_all_in_files(&mut self) -> Result<(), StoreError> {
         self.finish_the_flush()?;
         self.freeze();
-        self.finish_the_flush()
+        self.finish_the_flush()?;
+        self.do_what_cannot_wait()
+    }
+
+    fn do_what_cannot_wait(&mut self) -> Result<(), StoreError> {
+        while self.cannot_wait() && self.merge_or_join()? {}
+        Ok(())
+    }
+    fn cannot_wait(&self) -> bool {
+        let is_short = self.files.space.free() < self.files.space.chunks() / 4;
+        self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT || self.soon_has_no_room_to_merge() || is_short && self.segments_to_join().is_some()
     }
 
     fn finish_the_flush(&mut self) -> Result<(), StoreError> {
@@ -381,11 +391,37 @@ impl<D: BlockDevice> Store<D> {
                 self.save_root()?;
             } else if self.merge.is_some() || self.join.is_some() {
                 self.stop_work_that_can_begin_again();
-            } else if !self.forget_the_oldest()? {
+            } else if !self.forget_the_oldest()? && !self.make_one_of_as_many_as_fit()? {
                 return Err(StoreError::Full);
             }
         }
         Ok(())
+    }
+
+    // WHY: whoever is restarted all the time never gets to a step, and has only small files left that together would fit easily.
+    fn make_one_of_as_many_as_fit(&mut self) -> Result<bool, StoreError> {
+        let room = self.files.space.free().saturating_sub(CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE);
+        let of_levels: Vec<u32> = (0..self.levels.len()).map(|i| if self.levels[i].can_be_merged() { self.chunks_to_merge(&(i..i + 1)) } else { u32::MAX }).collect();
+        let of_segments: Vec<u32> = self.journal.iter().map(|(s, _)| if s.is_damaged { u32::MAX } else { s.file.chunk_count() }).collect();
+        let (levels, segments) = (largest_that_fits(&of_levels, room), largest_that_fits(&of_segments, room.min(self.files.space.chunks() / 16)));
+        let that_could_be_one = |s: &Self| s.levels.iter().filter(|l| l.can_be_merged()).count() + s.journal.iter().filter(|(s, _)| !s.is_damaged).count();
+        let before = that_could_be_one(self);
+        if let Some((_, r)) = levels.filter(|(many, _)| segments.as_ref().is_none_or(|(m, _)| m <= many)) {
+            let tier = self.levels[r.clone()].iter().map(|l| l.tier).max().unwrap_or(0);
+            let most = self.most_bytes_of_one();
+            match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
+                Err(StoreError::Damaged | StoreError::Unreadable) => return Ok(true),
+                merge => self.merge = Some(merge?),
+            }
+        } else if let Some((_, r)) = segments {
+            self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
+        } else {
+            return Ok(false);
+        }
+        while self.merge.is_some() || self.join.is_some() {
+            self.merge_or_join()?;
+        }
+        Ok(that_could_be_one(self) < before)
     }
 
     fn oldest_that_may_go(&self) -> (Option<u64>, Option<u64>) {
@@ -747,6 +783,15 @@ pub enum Look {
     Inside,
     PassBy,
     Stop,
+}
+
+fn largest_that_fits(chunks: &[u32], room: u32) -> Option<(u32, core::ops::Range<usize>)> {
+    let from = |start: usize| {
+        let mut sum = 0u32;
+        let many = chunks[start..].iter().take_while(|c| { sum = sum.saturating_add(**c); sum <= room }).count();
+        (chunks[start..start + many].iter().sum(), start..start + many)
+    };
+    (0..chunks.len()).map(from).filter(|(_, r)| r.len() > 1).max_by_key(|(sum, _)| *sum)
 }
 
 fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<Layout, OpenError> {

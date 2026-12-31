@@ -77,7 +77,8 @@ pub(crate) fn state_or_closest_before<D: BlockDevice>(db: &mut Db<D>, loaded: &m
     }
     let l = loaded.as_mut()?;
     l.read_up_to(db, n);
-    Some((l.state(n), was_read))
+    let what_comes_next_was_forgotten = l.last() < n && db.oldest_transaction().is_some_and(|oldest| oldest > l.last() + 1);
+    (!what_comes_next_was_forgotten).then(|| (l.state(n), was_read))
 }
 
 pub(crate) fn number_and_time_of_the_oldest<D: BlockDevice>(db: &mut Db<D>) -> Option<(u64, u64)> {
