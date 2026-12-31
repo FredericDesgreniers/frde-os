@@ -1200,6 +1200,10 @@ impl Packed {
             steps: f.steps(),
         }
     }
+    // WHY: two that only call others have the same bytes after the list of whom they lead to.
+    pub fn hash_without_whom_it_calls(&self) -> u64 {
+        hash_of(&(ir::after_the_things_it_leads_to(&self.bytes), &self.names))
+    }
     pub fn f(&self) -> Func {
         let mut from = In(&self.bytes);
         Outside::read_before_the_function(&mut from, &Itself).and_then(|out| ir::read_after_outside(from, &out)).expect("it's as it was written")

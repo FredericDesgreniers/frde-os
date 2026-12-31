@@ -430,6 +430,11 @@ pub fn write(f: &Func, by: &dyn LastingNames) -> Option<Vec<u8>> {
     Some(out.0)
 }
 
+pub fn after_the_things_it_leads_to(written: &[u8]) -> &[u8] {
+    let mut from = In(written);
+    let bytes_of_things = from.how_many_follow().unwrap_or(0) * size_of::<LastingName>();
+    from.0.get(bytes_of_things..).unwrap_or_default()
+}
 pub struct Outside {
     things: Vec<Gid>,
     saids: Vec<SaidOfNumber>,

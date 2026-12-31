@@ -195,7 +195,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
     let ids: Vec<Gid> = new.iter().map(|x| x.0).collect();
     let new: Map<Gid, Arc<Func>> = new.into_iter().collect();
-    let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| new[&g].clone());
+    let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| hash_and_calls(&new[&g]), &|g| new[&g].clone());
     for (g, f) in new {
         let mut f = Arc::unwrap_or_clone(f);
         for c in &mut f.calls {
@@ -219,14 +219,14 @@ fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
         }
     }
 }
+fn hash_and_calls(f: &Func) -> (u64, Vec<Gid>) {
+    let mut calls = vec![];
+    all_calls(f, &mut |h| calls.push(h));
+    (opt::hash_without_whom_it_calls(f), calls)
+}
 // WHY: what a function calls has to come before it in `order`.
-fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
-    let hashes: Vec<(u64, Vec<Gid>)> = each(order, |g| {
-        let f = how(*g);
-        let mut calls = vec![];
-        all_calls(&f, &mut |h| calls.push(h));
-        (opt::hash_without_whom_it_calls(&f), calls)
-    });
+fn first_that_is_the_same(order: &[Gid], hash_and_calls: &(dyn std::ops::Fn(Gid) -> (u64, Vec<Gid>) + Sync), how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
+    let hashes = each(order, |g| hash_and_calls(*g));
     let mut only_have_the_same_hash: Set<(Gid, Gid)> = Set::default();
     loop {
         let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
@@ -302,7 +302,11 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
     let order = opt::bottom_up(&code, |g, f| raw(g).calls.iter().filter(|g| is_code(**g)).for_each(|g| f(*g)));
     let most = order.iter().max().map_or(0, |g| *g as usize + 1);
-    let firsts = first_that_is_the_same(&order, &|g| Arc::new(raw(g).f()));
+    let raw_hash_and_calls = |g: Gid| {
+        let f = raw(g);
+        (f.hash_without_whom_it_calls(), f.calls.iter().copied().filter(|h| is_code(*h)).collect())
+    };
+    let firsts = first_that_is_the_same(&order, &raw_hash_and_calls, &|g| Arc::new(raw(g).f()));
     let first = |g: Gid| firsts.get(g as usize).copied().unwrap_or(g);
     let (order, others): (Vec<Gid>, Vec<Gid>) = order.into_iter().partition(|g| first(*g) == *g);
     for g in &others {
