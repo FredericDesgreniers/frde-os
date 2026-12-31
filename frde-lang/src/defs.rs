@@ -28,6 +28,10 @@ impl<T> Table<T> {
         self.slots[n as usize].store(Box::leak(Box::new(v)), Release);
         n
     }
+    pub fn is_nearly_full(&self) -> bool {
+        const FOR_OTHER_THREADS_UNTIL_THE_PROGRAM_STOPS: usize = 1000;
+        self.len() as usize + FOR_OTHER_THREADS_UNTIL_THE_PROGRAM_STOPS > MOST
+    }
     #[inline]
     pub fn get(&self, n: u32) -> &'static T {
         // SAFETY: a number is only known once its thing is there, and nothing is taken out again.
