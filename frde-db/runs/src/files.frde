@@ -1,0 +1,226 @@
+use crate::{
+    bytes::{Reader, Writer},
+    pack::Packer,
+    space::{add_to, many, Chunks, Space},
+    store::StoreError,
+};
+use alloc::{rc::Rc, vec, vec::Vec};
+use db_disk::{sums_of, BlockDevice, Mirrors, Unreadable, BLOCK};
+
+const BYTES_WRITTEN_AT_ONCE: usize = 64 * BLOCK;
+const SUMS_IN_A_BLOCK: usize = BLOCK / 4;
+
+pub struct Files<D> {
+    pub disk: Mirrors<D>,
+    pub space: Space,
+    pub packer: Packer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct File {
+    pub chunks: Vec<Chunks>,
+    data_blocks: u32,
+    index_bytes: u32,
+    sums_of_the_sums: Vec<u32>,
+}
+
+pub struct Index {
+    pub sums: Vec<u32>,
+    pub bytes: Vec<u8>,
+}
+
+impl File {
+    fn index_blocks(&self) -> u32 {
+        (self.index_bytes as usize).div_ceil(BLOCK) as u32
+    }
+    fn blocks(&self) -> u64 {
+        self.data_blocks as u64 + self.index_blocks() as u64 + self.sums_of_the_sums.len() as u64
+    }
+    pub fn bytes(&self) -> u64 {
+        self.blocks() * BLOCK as u64
+    }
+    pub fn chunk_count(&self) -> u32 {
+        many(&self.chunks)
+    }
+
+    pub fn encode(&self, out: &mut Writer) {
+        out.number(self.chunks.len() as u64);
+        for c in &self.chunks {
+            out.number(c.first as u64);
+            out.number(c.many as u64);
+        }
+        out.number(self.data_blocks as u64);
+        out.number(self.index_bytes as u64);
+        out.number(self.sums_of_the_sums.len() as u64);
+        self.sums_of_the_sums.iter().for_each(|s| out.short(*s));
+    }
+
+    pub fn decode(from: &mut Reader, blocks_of_a_chunk: u64) -> Option<File> {
+        let short = |r: &mut Reader| u32::try_from(r.number()?).ok();
+        let n = from.count(2)?;
+        let chunks = (0..n).map(|_| Some(Chunks { first: short(from)?, many: short(from)? })).collect::<Option<Vec<_>>>()?;
+        let (data_blocks, index_bytes) = (short(from)?, short(from)?);
+        let n = from.count(4)?;
+        let sums_of_the_sums = (0..n).map(|_| from.short()).collect::<Option<Vec<_>>>()?;
+        let file = File { chunks, data_blocks, index_bytes, sums_of_the_sums };
+        let room = file.chunks.iter().map(|c| c.many as u64).sum::<u64>().checked_mul(blocks_of_a_chunk)?;
+        let sums = (file.index_blocks() as usize).div_ceil(SUMS_IN_A_BLOCK);
+        (file.blocks() <= room && sums == file.sums_of_the_sums.len()).then_some(file)
+    }
+}
+
+impl<D: BlockDevice> Files<D> {
+    fn pieces(&self, file: &File, first: u64, blocks: u64) -> Vec<(u64, usize)> {
+        let size = self.space.blocks_of_a_chunk;
+        let mut out = vec![];
+        let (mut at, mut left, mut skip) = (first, blocks, 0);
+        for c in &file.chunks {
+            let here = c.many as u64 * size;
+            if left > 0 && at < skip + here {
+                let inside = at - skip;
+                let n = left.min(here - inside);
+                out.push((self.space.first_block + c.first as u64 * size + inside, n as usize));
+                (at, left) = (at + n, left - n);
+            }
+            skip += here;
+        }
+        out
+    }
+
+    fn read_blocks(&mut self, file: &File, first: u64, sums: &[u32]) -> Result<Vec<u8>, Unreadable> {
+        let mut pieces = self.pieces(file, first, sums.len() as u64).into_iter();
+        let Some((block, n)) = pieces.next() else { return Ok(vec![]) };
+        let mut out = self.disk.read(block, &sums[..n])?;
+        let mut done = n;
+        for (block, n) in pieces {
+            out.extend_from_slice(&self.disk.read(block, &sums[done..done + n])?);
+            done += n;
+        }
+        Ok(out)
+    }
+
+    pub fn index(&mut self, file: &File) -> Result<Index, StoreError> {
+        let first = file.data_blocks as u64;
+        let sums_of_the_index = self.read_blocks(file, first + file.index_blocks() as u64, &file.sums_of_the_sums)?;
+        let to_sums = |b: &[u8], n: usize| b.as_chunks::<4>().0.iter().take(n).map(|s| u32::from_le_bytes(*s)).collect::<Vec<_>>();
+        let sums = to_sums(&sums_of_the_index, file.index_blocks() as usize);
+        let mut bytes = self.read_blocks(file, first, &sums)?;
+        bytes.truncate(file.index_bytes as usize);
+        let of_the_data = file.data_blocks as usize * 4;
+        if bytes.len() < of_the_data {
+            return Err(StoreError::Damaged);
+        }
+        let sums = to_sums(&bytes, file.data_blocks as usize);
+        bytes.drain(..of_the_data);
+        Ok(Index { sums, bytes })
+    }
+
+    pub fn read(&mut self, file: &File, sums: &[u32], at: u64, len: usize) -> Result<Vec<u8>, StoreError> {
+        let (first, end) = (at / BLOCK as u64, (at + len as u64).div_ceil(BLOCK as u64));
+        let sums = sums.get(first as usize..end as usize).ok_or(StoreError::Damaged)?;
+        let mut bytes = self.read_blocks(file, first, sums)?;
+        let skip = (at % BLOCK as u64) as usize;
+        bytes.truncate(skip + len);
+        bytes.drain(..skip);
+        Ok(bytes)
+    }
+
+    pub fn both_copies_are_right(&mut self, file: &File, from: &mut u64, most: u64) -> Result<Option<bool>, StoreError> {
+        if *from >= file.blocks() {
+            return Ok(None);
+        }
+        let index = self.index(file)?;
+        let of_the_index: Vec<u32> = {
+            let mut whole = Writer::default();
+            index.sums.iter().for_each(|s| whole.short(*s));
+            whole.0.extend_from_slice(&index.bytes);
+            whole.0.resize(whole.0.len().next_multiple_of(BLOCK), 0);
+            sums_of(&whole.0).collect()
+        };
+        let all: Vec<u32> = index.sums.iter().chain(&of_the_index).chain(&file.sums_of_the_sums).copied().collect();
+        let n = most.min(file.blocks() - *from);
+        let mut right = true;
+        let mut at = *from as usize;
+        for (block, n) in self.pieces(file, *from, n) {
+            right &= self.disk.both_copies_are_right(block, &all[at..at + n])?;
+            at += n;
+        }
+        *from += n;
+        Ok(Some(right))
+    }
+
+    pub fn pack(&mut self, raw: &[u8]) -> Option<Vec<u8>> {
+        self.packer.pack(raw)
+    }
+}
+
+#[derive(Default)]
+pub struct FileWriter {
+    chunks: Vec<Chunks>,
+    blocks_written: u64,
+    not_written: Vec<u8>,
+    sums: Vec<u32>,
+    bytes: u64,
+}
+
+impl FileWriter {
+    pub fn add<D: BlockDevice>(&mut self, files: &mut Files<D>, bytes: &[u8]) -> Result<u64, StoreError> {
+        let at = self.bytes;
+        self.not_written.extend_from_slice(bytes);
+        self.bytes += bytes.len() as u64;
+        if self.not_written.len() >= BYTES_WRITTEN_AT_ONCE {
+            let whole = self.not_written.len() / BLOCK * BLOCK;
+            let rest = self.not_written.split_off(whole);
+            let now = core::mem::replace(&mut self.not_written, rest);
+            self.sums.extend(sums_of(&now));
+            self.write(files, &now)?;
+        }
+        Ok(at)
+    }
+
+    fn write<D: BlockDevice>(&mut self, files: &mut Files<D>, mut bytes: &[u8]) -> Result<(), StoreError> {
+        let size = files.space.blocks_of_a_chunk;
+        while !bytes.is_empty() {
+            let inside = self.blocks_written % size;
+            if inside == 0 {
+                let best = self.chunks.last().map_or(0, |c| c.first + c.many);
+                add_to(&mut self.chunks, files.space.take(best).ok_or(StoreError::Full)?);
+            }
+            let last = self.chunks.last().map_or(0, |c| c.first + c.many - 1);
+            let n = ((size - inside) as usize).min(bytes.len() / BLOCK);
+            let (now, rest) = bytes.split_at(n * BLOCK);
+            files.disk.write(files.space.first_block + last as u64 * size + inside, now)?;
+            self.blocks_written += n as u64;
+            bytes = rest;
+        }
+        Ok(())
+    }
+
+    fn end_the_block(&mut self) {
+        let len = self.not_written.len().next_multiple_of(BLOCK);
+        self.not_written.resize(len, 0);
+    }
+
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>, index: &[u8]) -> Result<Rc<File>, StoreError> {
+        self.end_the_block();
+        let data = core::mem::take(&mut self.not_written);
+        self.sums.extend(sums_of(&data));
+        self.write(files, &data)?;
+        let mut whole = Writer::default();
+        self.sums.iter().for_each(|s| whole.short(*s));
+        whole.0.extend_from_slice(index);
+        let index_bytes = whole.0.len() as u32;
+        whole.0.resize(whole.0.len().next_multiple_of(BLOCK), 0);
+        let mut sums = Writer::default();
+        sums_of(&whole.0).for_each(|s| sums.short(s));
+        sums.0.resize(sums.0.len().next_multiple_of(BLOCK), 0);
+        self.write(files, &whole.0)?;
+        self.write(files, &sums.0)?;
+        Ok(Rc::new(File { chunks: core::mem::take(&mut self.chunks), data_blocks: self.sums.len() as u32, index_bytes, sums_of_the_sums: sums_of(&sums.0).collect() }))
+    }
+
+    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+        files.space.give_back_what_no_root_names(&core::mem::take(&mut self.chunks));
+        *self = FileWriter::default();
+    }
+}

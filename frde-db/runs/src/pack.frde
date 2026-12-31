@@ -1,0 +1,33 @@
+use alloc::{boxed::Box, vec::Vec};
+use miniz_oxide::{
+    deflate::core::{compress_to_output, CompressionStrategy, CompressorOxide, TDEFLFlush},
+    inflate::decompress_to_vec_with_limit,
+    DataFormat,
+};
+
+const EFFORT_FROM_1_TO_10: u8 = 4;
+
+pub struct Packer(Box<CompressorOxide>);
+
+impl Default for Packer {
+    fn default() -> Packer {
+        Packer(Box::new(CompressorOxide::with_params(DataFormat::Raw, EFFORT_FROM_1_TO_10, CompressionStrategy::Default, 15)))
+    }
+}
+
+impl Packer {
+    pub fn pack(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(bytes.len() / 2);
+        compress_to_output(&mut self.0, bytes, TDEFLFlush::Finish, |b| {
+            out.extend_from_slice(b);
+            true
+        });
+        self.0.reset();
+        let is_worth_unpacking = out.len() < bytes.len() - bytes.len() / 8;
+        is_worth_unpacking.then_some(out)
+    }
+}
+
+pub fn unpack(bytes: &[u8], len: usize) -> Option<Vec<u8>> {
+    decompress_to_vec_with_limit(bytes, len).ok().filter(|b| b.len() == len)
+}

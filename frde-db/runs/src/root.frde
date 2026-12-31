@@ -1,0 +1,183 @@
+use crate::{
+    bytes::{Reader, Writer},
+    files::File,
+    journal::Segment,
+    run::Run,
+    store::Level,
+};
+use alloc::{rc::Rc, vec, vec::Vec};
+use db_disk::{crc32c, BLOCK};
+use db_wal::Place;
+
+const SUPER_MAGIC: &[u8; 8] = b"FRDEDBS1";
+const ROOT_MAGIC: &[u8; 8] = b"FRDEDBR1";
+const HEAD: usize = 8 + 8 + 4 + 4;
+pub const SLOTS: u64 = 2;
+const FEWEST_CHUNKS: u64 = 40;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenError {
+    Blank,
+    Foreign,
+    Corrupt { tx: u64 },
+    TooSmall,
+    Io,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub packs_facts: bool,
+    pub forgets_the_oldest_when_full: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub blocks_of_a_copy: u64,
+    pub root_blocks: u64,
+    pub wal_blocks: u64,
+    pub blocks_of_a_chunk: u64,
+    pub salt: u64,
+    pub settings: Settings,
+}
+
+impl Layout {
+    pub fn for_new_device(blocks: u64, salt: u64, settings: Settings) -> Option<Layout> {
+        let copy = blocks / 2;
+        let l = Layout {
+            blocks_of_a_copy: copy,
+            root_blocks: (copy / 256).clamp(4, 32),
+            wal_blocks: (copy / 8).clamp(12, 2048),
+            blocks_of_a_chunk: (copy / 8192).clamp(1, 4096),
+            salt,
+            settings,
+        };
+        l.is_sound(blocks).then_some(l)
+    }
+    fn is_sound(&self, blocks: u64) -> bool {
+        let parts = [self.root_blocks, self.wal_blocks, self.blocks_of_a_chunk];
+        self.blocks_of_a_copy <= blocks / 2 && parts.iter().all(|p| *p > 0 && *p <= self.blocks_of_a_copy) && self.wal_blocks >= 8
+            && self.heap() < self.blocks_of_a_copy && self.chunks() as u64 >= FEWEST_CHUNKS
+    }
+    pub fn slot(&self, generation: u64) -> u64 {
+        1 + generation % SLOTS * self.root_blocks
+    }
+    pub fn wal(&self) -> u64 {
+        1 + SLOTS * self.root_blocks
+    }
+    pub fn heap(&self) -> u64 {
+        self.wal() + self.wal_blocks
+    }
+    pub fn chunks(&self) -> u32 {
+        (self.blocks_of_a_copy.saturating_sub(self.heap()) / self.blocks_of_a_chunk) as u32
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer(SUPER_MAGIC.to_vec());
+        [self.salt, self.blocks_of_a_copy, self.root_blocks, self.wal_blocks, self.blocks_of_a_chunk].iter().for_each(|n| w.fixed(*n));
+        w.byte(self.settings.packs_facts as u8);
+        w.byte(self.settings.forgets_the_oldest_when_full as u8);
+        w.0.resize(BLOCK - 4, 0);
+        let sum = crc32c(0, &w.0);
+        w.short(sum);
+        w.0
+    }
+
+    pub fn decode(b: &[u8], blocks: u64) -> Option<Layout> {
+        let (body, sum) = b.split_last_chunk::<4>()?;
+        if !body.starts_with(SUPER_MAGIC) || crc32c(0, body) != u32::from_le_bytes(*sum) {
+            return None;
+        }
+        let r = &mut Reader(&body[8..]);
+        let l = Layout {
+            salt: r.fixed()?, blocks_of_a_copy: r.fixed()?, root_blocks: r.fixed()?, wal_blocks: r.fixed()?, blocks_of_a_chunk: r.fixed()?,
+            settings: Settings { packs_facts: r.byte()? == 1, forgets_the_oldest_when_full: r.byte()? == 1 },
+        };
+        l.is_sound(blocks).then_some(l)
+    }
+
+    pub fn is_ours(b: &[u8]) -> bool {
+        b.starts_with(SUPER_MAGIC)
+    }
+}
+
+pub struct Root {
+    pub generation: u64,
+    pub last_tx: u64,
+    pub last_time: i64,
+    pub horizon: u64,
+    pub next_level: u64,
+    pub wal: Place,
+    pub levels: Vec<Level>,
+    pub journal: Vec<(Segment, u8)>,
+}
+
+fn encode_run(run: &Option<Run>, w: &mut Writer) {
+    w.byte(run.is_some() as u8);
+    if let Some(r) = run {
+        r.file.encode(w);
+    }
+}
+fn decode_run(r: &mut Reader, chunk: u64) -> Option<Option<Run>> {
+    if r.byte()? == 0 {
+        return Some(None);
+    }
+    Some(Some(Run::new(Rc::new(File::decode(r, chunk)?))))
+}
+
+impl Root {
+    pub fn encode(&self, salt: u64, blocks: u64) -> Option<Vec<u8>> {
+        let mut w = Writer::default();
+        [self.generation, self.last_tx, self.last_time as u64, self.horizon, self.next_level, self.wal.offset, self.wal.index].iter().for_each(|n| w.fixed(*n));
+        w.short(self.wal.chain);
+        w.number(self.levels.len() as u64);
+        for l in &self.levels {
+            [l.id, l.tier as u64, l.first_tx, l.last_tx, l.forgot_before].iter().for_each(|n| w.number(*n));
+            encode_run(&l.live, &mut w);
+            encode_run(&l.buried, &mut w);
+        }
+        w.number(self.journal.len() as u64);
+        for (s, tier) in &self.journal {
+            w.number(s.first_tx);
+            w.number(s.last_tx);
+            w.byte(*tier);
+            s.file.encode(&mut w);
+        }
+        let mut out = Writer(ROOT_MAGIC.to_vec());
+        out.fixed(salt);
+        out.short(w.0.len() as u32);
+        out.short(crc32c(0, &w.0));
+        out.0.extend_from_slice(&w.0);
+        out.0.resize(out.0.len().next_multiple_of(BLOCK), 0);
+        (out.0.len() as u64 <= blocks * BLOCK as u64).then_some(out.0)
+    }
+
+    pub fn decode(b: &[u8], salt: u64, blocks_of_a_chunk: u64) -> Option<Root> {
+        let r = &mut Reader(b);
+        if r.take(8)? != ROOT_MAGIC || r.fixed()? != salt {
+            return None;
+        }
+        let (len, sum) = (r.short()? as usize, r.short()?);
+        let body = b.get(HEAD..HEAD.checked_add(len)?)?;
+        if crc32c(0, body) != sum {
+            return None;
+        }
+        let r = &mut Reader(body);
+        let (generation, last_tx, last_time, horizon, next_level) = (r.fixed()?, r.fixed()?, r.fixed()? as i64, r.fixed()?, r.fixed()?);
+        let wal = Place { offset: r.fixed()?, index: r.fixed()?, chain: r.short()? };
+        let mut levels = vec![];
+        for _ in 0..r.count(7)? {
+            let (id, tier, first_tx, last_tx, forgot_before) = (r.number()?, u8::try_from(r.number()?).ok()?, r.number()?, r.number()?, r.number()?);
+            levels.push(Level { id, tier, first_tx, last_tx, forgot_before, live: decode_run(r, blocks_of_a_chunk)?, buried: decode_run(r, blocks_of_a_chunk)? });
+        }
+        let mut journal = vec![];
+        for _ in 0..r.count(6)? {
+            let (first_tx, last_tx, tier) = (r.number()?, r.number()?, r.byte()?);
+            journal.push((Segment::new(Rc::new(File::decode(r, blocks_of_a_chunk)?), first_tx, last_tx), tier));
+        }
+        Some(Root { generation, last_tx, last_time, horizon, next_level, wal, levels, journal })
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = &Rc<File>> + '_ {
+        self.levels.iter().flat_map(|l| [&l.live, &l.buried]).flatten().map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file))
+    }
+}

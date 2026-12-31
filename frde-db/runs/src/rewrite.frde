@@ -1,0 +1,212 @@
+use crate::{
+    journal::SegmentWriter,
+    run::{Everything, Next, Run, RunWriter},
+    store::{Store, StoreError},
+    Fact,
+};
+use alloc::vec::Vec;
+use db_disk::BlockDevice;
+
+const BLOCKS_CLEARED_AT_ONCE: u64 = 256;
+
+pub enum Change {
+    Keep,
+    To(Vec<u8>),
+    Drop,
+}
+
+pub trait Rewrites {
+    fn note(&mut self, tx: u64, note: &[u8]) -> Change;
+    fn fact(&mut self, key: &[u8], fact: &Fact) -> Change;
+}
+
+enum Phase {
+    PutAllInFiles,
+    Journal { segment: usize, part: usize, out: Option<SegmentWriter> },
+    Runs { level: usize, buried: bool, at: Option<Everything>, out: Option<RunWriter> },
+    LookOver { file: usize, block: u64 },
+    ClearChunks { chunk: u32 },
+    ClearRing { block: u64 },
+    Done,
+}
+
+// WHY: a file is only written again if something in it changes. So it's read once to find out, and from its start once more if it does.
+pub struct Rewrite {
+    phase: Phase,
+    missed_before: u64,
+    may_still_be_somewhere: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rewritten {
+    More,
+    Everywhere,
+    MayStillBeSomewhere,
+}
+
+impl<D: BlockDevice> Store<D> {
+    pub fn rewrite(&mut self) -> Rewrite {
+        Rewrite { phase: Phase::PutAllInFiles, missed_before: self.writes_missed_by_a_copy(), may_still_be_somewhere: false }
+    }
+
+    pub fn stop_rewriting(&mut self, r: Rewrite) {
+        self.is_rewritten = false;
+        match r.phase {
+            Phase::Journal { out: Some(mut o), .. } => o.abandon(&mut self.files),
+            Phase::Runs { out: Some(mut o), .. } => o.abandon(&mut self.files),
+            _ => {}
+        }
+    }
+
+    pub fn rewrite_step(&mut self, r: &mut Rewrite, by: &mut dyn Rewrites) -> Result<Rewritten, StoreError> {
+        r.phase = match core::mem::replace(&mut r.phase, Phase::Done) {
+            Phase::PutAllInFiles => {
+                self.begin_to_rewrite()?;
+                Phase::Journal { segment: 0, part: 0, out: None }
+            }
+            Phase::Journal { segment, part, out } => self.rewrite_the_journal(segment, part, out, by)?,
+            Phase::Runs { level, buried, at, out } => self.rewrite_a_run(level, buried, at, out, by)?,
+            Phase::LookOver { file, mut block } => {
+                let all: Vec<_> = self.levels.iter().flat_map(|l| [&l.live, &l.buried]).flatten().map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file)).cloned().collect();
+                match all.get(file) {
+                    None => Phase::ClearChunks { chunk: 0 },
+                    Some(f) => match self.files.both_copies_are_right(f, &mut block, BLOCKS_CLEARED_AT_ONCE) {
+                        Ok(Some(right)) => {
+                            r.may_still_be_somewhere |= !right;
+                            Phase::LookOver { file, block }
+                        }
+                        Ok(None) => Phase::LookOver { file: file + 1, block: 0 },
+                        Err(_) => {
+                            r.may_still_be_somewhere = true;
+                            Phase::LookOver { file: file + 1, block: 0 }
+                        }
+                    },
+                }
+            }
+            Phase::ClearChunks { chunk } => {
+                let size = self.files.space.blocks_of_a_chunk;
+                let end = (chunk + (BLOCKS_CLEARED_AT_ONCE / size).max(1) as u32).min(self.files.space.chunks());
+                for c in (chunk..end).filter(|c| self.files.space.is_free(*c)).collect::<Vec<_>>() {
+                    r.may_still_be_somewhere |= !self.files.disk.clear(self.files.space.first_block + c as u64 * size, size);
+                }
+                if end == self.files.space.chunks() { Phase::ClearRing { block: 0 } } else { Phase::ClearChunks { chunk: end } }
+            }
+            Phase::ClearRing { mut block } => match self.wal.clear_unused(&mut self.files.disk, &mut block) {
+                Some(cleared) => {
+                    r.may_still_be_somewhere |= !cleared;
+                    Phase::ClearRing { block }
+                }
+                None => {
+                    self.files.disk.flush()?;
+                    self.is_rewritten = false;
+                    r.may_still_be_somewhere |= self.writes_missed_by_a_copy() != r.missed_before;
+                    return Ok(if r.may_still_be_somewhere { Rewritten::MayStillBeSomewhere } else { Rewritten::Everywhere });
+                }
+            },
+            Phase::Done => return Ok(Rewritten::Everywhere),
+        };
+        Ok(Rewritten::More)
+    }
+
+    fn rewrite_the_journal(&mut self, segment: usize, part: usize, mut out: Option<SegmentWriter>, by: &mut dyn Rewrites) -> Result<Phase, StoreError> {
+        let Some((s, tier)) = self.journal.get_mut(segment) else { return Ok(Phase::Runs { level: 0, buried: false, at: None, out: None }) };
+        let (index, tier) = (s.index(&mut self.files)?, *tier);
+        if part < index.parts.len() {
+            let entries = match index.entries(&mut self.files, part) {
+                Err(StoreError::Damaged) => alloc::vec![],
+                all => all?,
+            };
+            let mut changes = false;
+            let changed: Vec<_> = entries.into_iter().filter_map(|mut e| match by.note(e.tx, &e.note) {
+                Change::Keep => Some(e),
+                Change::To(note) => {
+                    changes = true;
+                    e.note = note;
+                    Some(e)
+                }
+                Change::Drop => {
+                    changes = true;
+                    None
+                }
+            }).collect();
+            if changes && out.is_none() {
+                return Ok(Phase::Journal { segment, part: 0, out: Some(SegmentWriter::default()) });
+            }
+            if let Some(o) = &mut out {
+                for e in changed {
+                    if let Err(error) = o.add(&mut self.files, e.tx, e.time, &e.note, self.mark) {
+                        o.abandon(&mut self.files);
+                        return Err(error);
+                    }
+                }
+            }
+            return Ok(Phase::Journal { segment, part: part + 1, out });
+        }
+        let Some(mut o) = out else { return Ok(Phase::Journal { segment: segment + 1, part: 0, out: None }) };
+        let new = o.finish(&mut self.files)?;
+        let next = segment + new.is_some() as usize;
+        let old: Vec<_> = self.journal.splice(segment..=segment, new.map(|s| (s, tier))).collect();
+        old.iter().for_each(|(s, _)| self.files.space.let_go(&s.file.chunks));
+        self.files_were_rewritten();
+        self.no_root_names_what_was_let_go()?;
+        Ok(Phase::Journal { segment: next, part: 0, out: None })
+    }
+
+    fn no_root_names_what_was_let_go(&mut self) -> Result<(), StoreError> {
+        self.save_root()?;
+        self.save_root()
+    }
+
+    fn rewrite_a_run(&mut self, level: usize, buried: bool, at: Option<Everything>, mut out: Option<RunWriter>, by: &mut dyn Rewrites) -> Result<Phase, StoreError> {
+        let packs = self.settings().packs_facts;
+        let Some(l) = self.levels.get_mut(level) else {
+            self.no_root_names_what_was_let_go()?;
+            return Ok(Phase::LookOver { file: 0, block: 0 });
+        };
+        let next = if buried { Phase::Runs { level: level + 1, buried: false, at: None, out: None } } else { Phase::Runs { level, buried: true, at: None, out: None } };
+        let Some(run) = if buried { &mut l.buried } else { &mut l.live } else { return Ok(next) };
+        let index = run.index(&mut self.files)?;
+        let mut at = match at {
+            Some(at) => at,
+            None => match Everything::of(&mut self.files, index)? {
+                Some(at) => at,
+                None => return Ok(next),
+            },
+        };
+        let mut bytes = 0;
+        loop {
+            let (fact, end) = at.fact();
+            bytes += fact.value.len() + 32;
+            let change = by.fact(at.key(), &fact);
+            if !matches!(change, Change::Keep) && out.is_none() {
+                return Ok(Phase::Runs { level, buried, at: None, out: Some(RunWriter::new(packs)) });
+            }
+            if let Some(o) = &mut out {
+                let written = match &change {
+                    Change::Keep => o.add(&mut self.files, at.key(), &fact, end),
+                    Change::To(value) => o.add(&mut self.files, at.key(), &Fact { value, ..fact }, end),
+                    Change::Drop => Ok(()),
+                };
+                if let Err(e) = written {
+                    o.abandon(&mut self.files);
+                    return Err(e);
+                }
+            }
+            if at.next(&mut self.files)? == Next::Nothing {
+                break;
+            }
+            if bytes >= crate::merge::BYTES_IN_A_STEP {
+                return Ok(Phase::Runs { level, buried, at: Some(at), out });
+            }
+        }
+        if let Some(mut o) = out {
+            let new = o.finish(&mut self.files)?;
+            let l = &mut self.levels[level];
+            let old: Option<Run> = core::mem::replace(if buried { &mut l.buried } else { &mut l.live }, new);
+            old.iter().for_each(|r| self.let_go_of(r));
+            self.files_were_rewritten();
+            self.no_root_names_what_was_let_go()?;
+        }
+        Ok(next)
+    }
+}

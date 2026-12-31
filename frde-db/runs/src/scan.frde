@@ -1,0 +1,197 @@
+use crate::{
+    hash,
+    mem::Versions,
+    run::{Cursor, Found},
+    store::{Store, StoreError},
+    Fact,
+};
+use alloc::{boxed::Box, collections::btree_map::Range, vec, vec::Vec};
+use core::{cmp::Ordering, ops::Bound};
+use db_disk::BlockDevice;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct At {
+    pub valid: i64,
+    pub known: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Row<'a> {
+    pub key: &'a [u8],
+    pub fact: Fact<'a>,
+}
+
+enum Source<'a> {
+    Mem { rest: Range<'a, Box<[u8]>, Versions>, now: (&'a [u8], &'a Versions) },
+    Run(Cursor),
+}
+
+impl Source<'_> {
+    #[inline]
+    fn key(&self) -> &[u8] {
+        match self {
+            Source::Mem { now, .. } => now.0,
+            Source::Run(c) => c.key(),
+        }
+    }
+}
+
+enum Best<'a> {
+    Mem(Fact<'a>),
+    Run(Found),
+}
+
+type InWhichLevelFromNewToOld = u32;
+
+impl<D: BlockDevice> Store<D> {
+    fn at_most_what_is_known(&self, at: At) -> Result<At, StoreError> {
+        if at.known < self.horizon() {
+            return Err(StoreError::Forgotten);
+        }
+        Ok(At { valid: at.valid, known: at.known.min(self.last_tx()) })
+    }
+
+    #[inline]
+    pub fn get<R>(&mut self, key: &[u8], at: At, then: impl FnOnce(Row) -> R) -> Result<Option<R>, StoreError> {
+        let at = self.at_most_what_is_known(at)?;
+        for mem in [Some(&self.active), self.frozen.as_ref()].into_iter().flatten() {
+            if let Some(f) = mem.keys.get(key).and_then(|v| v.newest_at(at)) {
+                return Ok(Some(then(Row { key, fact: f.fact() })));
+            }
+        }
+        let h = hash(key);
+        for level in self.levels.iter_mut().rev().filter(|l| l.first_tx <= at.known) {
+            let mut best: Option<Found> = None;
+            let buried = level.buried.as_mut().filter(|_| at.known < level.last_tx);
+            for run in [level.live.as_mut(), buried].into_iter().flatten() {
+                let index = run.index(&mut self.files)?;
+                if !index.may_have(h) {
+                    continue;
+                }
+                let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) else { continue };
+                let found = c.newest_at(&mut self.cache, &mut self.files, at)?;
+                let tx = |f: &Found| f.block.tx(f.fact);
+                best = match (best, found) {
+                    (Some(a), Some(b)) => Some(if tx(&a) > tx(&b) { a } else { b }),
+                    (a, b) => a.or(b),
+                };
+            }
+            if let Some(f) = best {
+                return Ok(Some(then(Row { key, fact: f.block.fact(f.fact) })));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn newest_tx_of(&mut self, key: &[u8]) -> Result<Option<u64>, StoreError> {
+        for mem in [Some(&self.active), self.frozen.as_ref()].into_iter().flatten() {
+            if let Some(f) = mem.keys.get(key).and_then(|v| v.facts.last()) {
+                return Ok(Some(f.tx));
+            }
+        }
+        let h = hash(key);
+        for level in self.levels.iter_mut().rev() {
+            // WHY: whatever is buried was covered by something newer, which is in `live` or was buried by something that is.
+            let Some(run) = &mut level.live else { continue };
+            let index = run.index(&mut self.files)?;
+            if !index.may_have(h) {
+                continue;
+            }
+            if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) {
+                return Ok(Some(c.newest_tx_of_this_key(&mut self.files)?));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn versions(&mut self, key: &[u8], each: &mut dyn FnMut(&Fact)) -> Result<(), StoreError> {
+        for mem in [Some(&self.active), self.frozen.as_ref()].into_iter().flatten() {
+            mem.keys.get(key).into_iter().flat_map(|v| v.facts.iter().rev()).for_each(|f| each(&f.fact()));
+        }
+        let h = hash(key);
+        for level in self.levels.iter_mut().rev() {
+            for run in [&mut level.live, &mut level.buried].into_iter().flatten() {
+                let index = run.index(&mut self.files)?;
+                if !index.may_have(h) {
+                    continue;
+                }
+                if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) {
+                    c.all_of_this_key(&mut self.files, each)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn scan(&mut self, start: &[u8], prefix: &[u8], at: At, mut each: impl FnMut(Row) -> bool) -> Result<(), StoreError> {
+        let at = self.at_most_what_is_known(at)?;
+        let Store { files, cache, active, frozen, levels, .. } = self;
+        let mut sources: Vec<(Source, InWhichLevelFromNewToOld)> = vec![];
+        for (n, mem) in [Some(&*active), frozen.as_ref()].into_iter().flatten().enumerate().filter(|(_, m)| m.first_tx <= at.known) {
+            let mut rest = mem.keys.range::<[u8], _>((Bound::Included(start), Bound::Unbounded));
+            if let Some((k, v)) = rest.next() {
+                sources.push((Source::Mem { rest, now: (k, v) }, n as u32));
+            }
+        }
+        for (n, level) in levels.iter_mut().rev().enumerate().filter(|(_, l)| l.first_tx <= at.known) {
+            let buried = level.buried.as_mut().filter(|_| at.known < level.last_tx);
+            for run in [level.live.as_mut(), buried].into_iter().flatten() {
+                let index = run.index(files)?;
+                if let Some(c) = Cursor::at_or_after(cache, files, index, start)? {
+                    sources.push((Source::Run(c), n as u32 + 2));
+                }
+            }
+        }
+        let order = |a: &(Source, u32), b: &(Source, u32)| a.0.key().cmp(b.0.key()).then(a.1.cmp(&b.1));
+        sources.sort_by(order);
+        while let Some((first, _)) = sources.first() {
+            if !first.key().starts_with(prefix) {
+                break;
+            }
+            let mut same = 1;
+            while sources.get(same).is_some_and(|(s, _)| s.key() == first.key()) {
+                same += 1;
+            }
+            let mut best: Option<(Best, u64, u32)> = None;
+            for (s, level) in &sources[..same] {
+                if best.as_ref().is_some_and(|(_, _, l)| l < level) {
+                    break;
+                }
+                let found = match s {
+                    Source::Mem { now, .. } => now.1.newest_at(at).map(|f| (Best::Mem(f.fact()), f.tx)),
+                    Source::Run(c) => c.newest_at(cache, files, at)?.map(|f| {
+                        let tx = f.block.tx(f.fact);
+                        (Best::Run(f), tx)
+                    }),
+                };
+                if let Some((f, tx)) = found.filter(|(_, tx)| best.as_ref().is_none_or(|(_, b, _)| tx > b)) {
+                    best = Some((f, tx, *level));
+                }
+            }
+            let goes_on = match &best {
+                None => true,
+                Some((Best::Mem(fact), ..)) => each(Row { key: first.key(), fact: *fact }),
+                Some((Best::Run(f), ..)) => each(Row { key: first.key(), fact: f.block.fact(f.fact) }),
+            };
+            if !goes_on {
+                break;
+            }
+            for i in (0..same).rev() {
+                let more = match &mut sources[i].0 {
+                    Source::Mem { rest, now } => rest.next().map(|(k, v)| *now = (k, v)).is_some(),
+                    Source::Run(c) => c.next_key(cache, files)?,
+                };
+                if !more {
+                    sources.remove(i);
+                    continue;
+                }
+                let mut i = i;
+                while i + 1 < sources.len() && order(&sources[i], &sources[i + 1]) == Ordering::Greater {
+                    sources.swap(i, i + 1);
+                    i += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}

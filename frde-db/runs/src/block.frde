@@ -1,0 +1,214 @@
+use crate::{Fact, STILL_SEEN};
+use alloc::vec::Vec;
+
+const NUMBERS: usize = 4;
+const HEAD: usize = 16 + NUMBERS * 9 + 4;
+const SO_THAT_EIGHT_BYTES_CAN_ALWAYS_BE_READ: usize = 8;
+
+fn in_order(n: i64) -> u64 {
+    n as u64 ^ 1 << 63
+}
+fn from_order(n: u64) -> i64 {
+    (n ^ 1 << 63) as i64
+}
+
+#[derive(Default)]
+pub struct BlockWriter {
+    first_fact: Vec<u32>,
+    key_end: Vec<u32>,
+    keys: Vec<u8>,
+    columns: [Vec<u64>; NUMBERS],
+    value_end: Vec<u32>,
+    values: Vec<u8>,
+}
+
+impl BlockWriter {
+    pub fn facts(&self) -> usize {
+        self.value_end.len()
+    }
+    pub fn size(&self) -> usize {
+        self.keys.len() + self.values.len() + self.facts() * 16 + self.key_end.len() * 8
+    }
+    pub fn first_key(&self) -> &[u8] {
+        &self.keys[..self.key_end.first().map_or(0, |e| *e as usize)]
+    }
+
+    pub fn add(&mut self, is_a_new_key: bool, key: &[u8], f: &Fact, end: u64) {
+        if is_a_new_key || self.key_end.is_empty() {
+            self.first_fact.push(self.value_end.len() as u32);
+            self.keys.extend_from_slice(key);
+            self.key_end.push(self.keys.len() as u32);
+        }
+        for (column, n) in self.columns.iter_mut().zip([f.tx, in_order(f.from), in_order(f.to), end]) {
+            column.push(n);
+        }
+        self.values.extend_from_slice(f.value);
+        self.value_end.push(self.values.len() as u32);
+    }
+
+    pub fn take(&mut self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(HEAD + self.size() + 64);
+        let short = |out: &mut Vec<u8>, n: usize| out.extend_from_slice(&(n as u32).to_le_bytes());
+        [self.key_end.len(), self.facts(), self.keys.len(), self.values.len()].iter().for_each(|n| short(&mut out, *n));
+        let mut widths = [0; NUMBERS];
+        for (column, width) in self.columns.iter().zip(&mut widths) {
+            let low = column.iter().min().copied().unwrap_or(0);
+            let most = column.iter().max().copied().unwrap_or(0) - low;
+            *width = match most { 0 => 0u8, 1..=0xff => 1, 0x100..=0xffff => 2, 0x1_0000..=0xffff_ffff => 4, _ => 8 };
+            out.extend_from_slice(&low.to_le_bytes());
+            out.push(*width);
+        }
+        let width_of_a_value_end = if self.values.len() <= 0xffff { 2 } else { 4 };
+        short(&mut out, width_of_a_value_end);
+        for n in self.first_fact.iter().chain(&self.key_end) {
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        for (column, width) in self.columns.iter().zip(widths) {
+            let low = column.iter().min().copied().unwrap_or(0);
+            for n in column {
+                out.extend_from_slice(&(n - low).to_le_bytes()[..width as usize]);
+            }
+        }
+        for n in &self.value_end {
+            out.extend_from_slice(&n.to_le_bytes()[..width_of_a_value_end]);
+        }
+        out.extend_from_slice(&self.keys);
+        out.extend_from_slice(&self.values);
+        out.extend_from_slice(&[0; SO_THAT_EIGHT_BYTES_CAN_ALWAYS_BE_READ]);
+        self.first_fact.clear();
+        self.key_end.clear();
+        self.keys.clear();
+        self.columns.iter_mut().for_each(Vec::clear);
+        self.value_end.clear();
+        self.values.clear();
+        out
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Column {
+    at: usize,
+    width: usize,
+    mask: u64,
+    low: u64,
+}
+
+impl Column {
+    fn new(at: usize, width: usize, low: u64) -> Column {
+        Column { at, width, mask: if width == 8 { u64::MAX } else { (1 << (8 * width)) - 1 }, low }
+    }
+    #[inline]
+    fn get(&self, bytes: &[u8], i: usize) -> u64 {
+        let at = self.at + i * self.width;
+        let eight: Option<&[u8; 8]> = bytes.get(at..at + 8).and_then(|b| b.first_chunk());
+        self.low.wrapping_add(eight.map_or(0, |b| u64::from_le_bytes(*b)) & self.mask)
+    }
+}
+
+#[derive(Debug)]
+pub struct Block {
+    bytes: Vec<u8>,
+    keys: usize,
+    facts: usize,
+    first_fact: Column,
+    key_end: Column,
+    columns: [Column; NUMBERS],
+    value_end: Column,
+    keys_at: usize,
+    values_at: usize,
+}
+
+impl Block {
+    pub fn read(bytes: Vec<u8>) -> Option<Block> {
+        let short = |i: usize| Some(u32::from_le_bytes(*bytes.get(i..i + 4)?.first_chunk()?) as usize);
+        let (keys, facts, key_bytes, value_bytes) = (short(0)?, short(4)?, short(8)?, short(12)?);
+        let mut columns = [Column::default(); NUMBERS];
+        let mut at = HEAD.checked_add(keys.checked_mul(8)?)?;
+        for (i, c) in columns.iter_mut().enumerate() {
+            let head = bytes.get(16 + i * 9..16 + i * 9 + 9)?;
+            let width = head[8] as usize;
+            if ![0, 1, 2, 4, 8].contains(&width) {
+                return None;
+            }
+            *c = Column::new(at, width, u64::from_le_bytes(*head.first_chunk()?));
+            at = at.checked_add(facts.checked_mul(width)?)?;
+        }
+        let width = Some(short(HEAD - 4)?).filter(|w| [2, 4].contains(w))?;
+        let value_end = Column::new(at, width, 0);
+        let keys_at = at.checked_add(facts.checked_mul(width)?)?;
+        let values_at = keys_at.checked_add(key_bytes)?;
+        let end = values_at.checked_add(value_bytes)?.checked_add(SO_THAT_EIGHT_BYTES_CAN_ALWAYS_BE_READ)?;
+        if end != bytes.len() || keys == 0 || keys > facts {
+            return None;
+        }
+        let first_fact = Column::new(HEAD, 4, 0);
+        let key_end = Column::new(HEAD + keys * 4, 4, 0);
+        let b = Block { bytes, keys, facts, first_fact, key_end, columns, value_end, keys_at, values_at };
+        let grows = |c: &Column, n: usize, strictly: bool| (1..n).all(|i| {
+            let (a, b) = (c.get(&b.bytes, i - 1), c.get(&b.bytes, i));
+            a < b || !strictly && a == b
+        });
+        let ends = |c: &Column, n: usize, len: usize| c.get(&b.bytes, n - 1) == len as u64;
+        let is_sound = b.first_fact.get(&b.bytes, 0) == 0
+            && grows(&b.first_fact, keys, true) && b.first_fact.get(&b.bytes, keys - 1) < facts as u64
+            && grows(&b.key_end, keys, true) && ends(&b.key_end, keys, key_bytes)
+            && grows(&b.value_end, facts, false) && ends(&b.value_end, facts, value_bytes);
+        is_sound.then_some(b)
+    }
+
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+    pub fn keys(&self) -> usize {
+        self.keys
+    }
+
+    #[inline]
+    pub fn key(&self, k: usize) -> &[u8] {
+        let from = if k == 0 { 0 } else { self.key_end.get(&self.bytes, k - 1) as usize };
+        let to = self.key_end.get(&self.bytes, k) as usize;
+        self.bytes.get(self.keys_at + from..self.keys_at + to).unwrap_or_default()
+    }
+
+    #[inline]
+    pub fn facts_of(&self, k: usize) -> core::ops::Range<usize> {
+        let from = self.first_fact.get(&self.bytes, k) as usize;
+        let to = if k + 1 < self.keys { self.first_fact.get(&self.bytes, k + 1) as usize } else { self.facts };
+        from..to
+    }
+
+    pub fn first_key_from(&self, key: &[u8]) -> usize {
+        let (mut from, mut to) = (0, self.keys);
+        while from < to {
+            let middle = (from + to) / 2;
+            if self.key(middle) < key { from = middle + 1 } else { to = middle }
+        }
+        from
+    }
+
+    #[inline]
+    pub fn tx(&self, i: usize) -> u64 {
+        self.columns[0].get(&self.bytes, i)
+    }
+    #[inline]
+    pub fn from(&self, i: usize) -> i64 {
+        from_order(self.columns[1].get(&self.bytes, i))
+    }
+    #[inline]
+    pub fn to(&self, i: usize) -> i64 {
+        from_order(self.columns[2].get(&self.bytes, i))
+    }
+    #[inline]
+    pub fn end(&self, i: usize) -> u64 {
+        if self.columns[3].width == 0 && self.columns[3].low == STILL_SEEN { STILL_SEEN } else { self.columns[3].get(&self.bytes, i) }
+    }
+    #[inline]
+    pub fn value(&self, i: usize) -> &[u8] {
+        let from = if i == 0 { 0 } else { self.value_end.get(&self.bytes, i - 1) as usize };
+        let to = self.value_end.get(&self.bytes, i) as usize;
+        self.bytes.get(self.values_at + from..self.values_at + to).unwrap_or_default()
+    }
+    pub fn fact(&self, i: usize) -> Fact {
+        Fact { tx: self.tx(i), from: self.from(i), to: self.to(i), value: self.value(i) }
+    }
+}

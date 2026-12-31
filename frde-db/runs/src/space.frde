@@ -1,0 +1,94 @@
+use alloc::{vec, vec::Vec};
+
+pub type Chunk = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chunks {
+    pub first: Chunk,
+    pub many: u32,
+}
+
+impl Chunks {
+    fn all(self) -> core::ops::Range<Chunk> {
+        self.first..self.first + self.many
+    }
+}
+
+pub fn add_to(list: &mut Vec<Chunks>, chunk: Chunk) {
+    match list.last_mut() {
+        Some(l) if l.first + l.many == chunk => l.many += 1,
+        _ => list.push(Chunks { first: chunk, many: 1 }),
+    }
+}
+
+pub fn many(list: &[Chunks]) -> u32 {
+    list.iter().map(|c| c.many).sum()
+}
+
+#[derive(Debug)]
+pub struct Space {
+    pub first_block: u64,
+    pub blocks_of_a_chunk: u64,
+    used: Vec<bool>,
+    free: u32,
+    // WHY: the root before the newest one still names these. Should the newest be lost, all that it names has to be there.
+    let_go_by_the_newest_root: Vec<Chunks>,
+    let_go_by_the_next_root: Vec<Chunks>,
+}
+
+impl Space {
+    pub fn new(first_block: u64, blocks_of_a_chunk: u64, chunks: u32) -> Space {
+        Space { first_block, blocks_of_a_chunk, used: vec![false; chunks as usize], free: chunks, let_go_by_the_newest_root: vec![], let_go_by_the_next_root: vec![] }
+    }
+    pub fn chunks(&self) -> u32 {
+        self.used.len() as u32
+    }
+    pub fn free(&self) -> u32 {
+        self.free
+    }
+    pub fn free_after_more_roots(&self) -> bool {
+        !self.let_go_by_the_newest_root.is_empty() || !self.let_go_by_the_next_root.is_empty()
+    }
+    pub fn is_free(&self, chunk: Chunk) -> bool {
+        self.used.get(chunk as usize) == Some(&false)
+    }
+
+    pub fn take(&mut self, best: Chunk) -> Option<Chunk> {
+        let n = self.used.len();
+        let from = (best as usize).min(n);
+        let found = if self.is_free(best) { Some(from) } else { self.used.iter().position(|u| !u) };
+        let at = found?;
+        self.used[at] = true;
+        self.free -= 1;
+        Some(at as Chunk)
+    }
+
+    pub fn belong_to_a_file(&mut self, chunks: &[Chunks]) -> bool {
+        chunks.iter().all(|c| {
+            let end = c.first as u64 + c.many as u64;
+            let fits = end <= self.used.len() as u64 && c.all().all(|i| !self.used[i as usize]);
+            if fits {
+                c.all().for_each(|i| self.used[i as usize] = true);
+                self.free -= c.many;
+            }
+            fits
+        })
+    }
+
+    pub fn give_back_what_no_root_names(&mut self, chunks: &[Chunks]) {
+        for i in chunks.iter().flat_map(|c| c.all()) {
+            self.used[i as usize] = false;
+            self.free += 1;
+        }
+    }
+
+    pub fn let_go(&mut self, chunks: &[Chunks]) {
+        self.let_go_by_the_next_root.extend_from_slice(chunks);
+    }
+
+    pub fn a_root_was_saved(&mut self) {
+        let next = core::mem::take(&mut self.let_go_by_the_next_root);
+        let free_now = core::mem::replace(&mut self.let_go_by_the_newest_root, next);
+        self.give_back_what_no_root_names(&free_now);
+    }
+}

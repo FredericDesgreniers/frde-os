@@ -1,0 +1,138 @@
+Rules that must always hold: the code that sees to each, what it would be without the rule, and the test that notices.
+== A fact is only buried by one that lasts at least as long | runs/tests/model.frde answers_are_right_a
+runs/src/run.frde
+<<<
+find(|(_, t)| *t >= to)
+---
+find(|(_, t)| *t >= to || true)
+>>>
+== A question about the past looks at what is buried | runs/tests/model.frde answers_are_right_a
+runs/src/scan.frde
+<<<
+            let buried = level.buried.as_mut().filter(|_| at.known < level.last_tx);
+            for run in [level.live.as_mut(), buried].into_iter().flatten() {
+                let index = run.index(files)?;
+---
+            let buried = level.buried.as_mut().filter(|_| false);
+            for run in [level.live.as_mut(), buried].into_iter().flatten() {
+                let index = run.index(files)?;
+>>>
+== The newest fact that fits is the answer, also if a later block has it | runs/tests/model.frde answers_are_right_a
+runs/src/run.frde
+<<<
+self.some_key_does_not_go_from_new_to_old |= f.tx > self.last_tx;
+---
+self.some_key_does_not_go_from_new_to_old |= false;
+>>>
+== A key that goes on in the next block is found there | runs/tests/model.frde answers_are_right_a
+runs/src/run.frde
+<<<
+            self.goes_on_from_the_block_before = !is_a_new_key;
+---
+            self.goes_on_from_the_block_before = false;
+>>>
+== A buried fact is only seen until it was covered | runs/tests/model.frde answers_are_right_a
+runs/src/run.frde
+<<<
+block.to(i) > at.valid && block.end(i) > at.known
+---
+block.to(i) > at.valid && block.end(i) > at.known + 1
+>>>
+== What is known in memory goes by both times | runs/tests/model.frde answers_are_right_a
+runs/src/mem.frde
+<<<
+v.one_starts_before_an_older_one_or_ends |= f.to != FOREVER || v.facts.last().is_some_and(|l| l.from > f.from);
+---
+v.one_starts_before_an_older_one_or_ends |= f.to != FOREVER;
+>>>
+== A commit is on the disk before it counts as saved | runs/tests/chaos.frde a_power_cut_at_every_operation_a
+wal/src/lib.frde
+<<<
+        disk.flush().map_err(failed)?;
+        self.next =
+---
+        self.next =
+>>>
+== Files are on the disk before the root names them | runs/tests/chaos.frde a_power_cut_at_every_operation_a
+runs/src/store.frde
+<<<
+        self.files.disk.flush()?;
+        self.files.disk.write(self.layout.slot(generation), &bytes)?;
+---
+        self.files.disk.write(self.layout.slot(generation), &bytes)?;
+>>>
+== What is too large for the ring is saved once the root is on the disk | runs/tests/chaos.frde a_power_cut_at_every_operation
+runs/src/store.frde
+<<<
+        self.files.disk.write(self.layout.slot(generation), &bytes)?;
+        self.files.disk.flush()?;
+---
+        self.files.disk.write(self.layout.slot(generation), &bytes)?;
+>>>
+== What the root before the newest names stays until there is another | runs/tests/chaos.frde a_lost_root
+runs/src/space.frde
+<<<
+        let free_now = core::mem::replace(&mut self.let_go_by_the_newest_root, next);
+---
+        let free_now = next;
+>>>
+== All that is written goes to both copies | runs/tests/chaos.frde what_rots_in_one_copy_is_repaired
+disk/src/lib.frde
+<<<
+(0..COPIES).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64
+---
+(0..1).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64
+>>>
+== A block with a wrong checksum isn't used | runs/tests/chaos.frde what_rots_in_one_copy_is_repaired
+disk/src/lib.frde
+<<<
+if read && buf.chunks(BLOCK).zip(sums).all(|(b, sum)| crc32c(0, b) == *sum) {
+---
+if read {
+>>>
+== A record that is lost between others is reported | runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent
+wal/src/lib.frde
+<<<
+if h.index > self.next.index {
+---
+if false {
+>>>
+== What was erased is cleared where nothing is now | runs/tests/chaos.frde erased_for_good_a
+runs/src/rewrite.frde
+<<<
+!self.files.disk.clear(self.files.space.first_block + c as u64 * size, size);
+---
+c > u32::MAX - 1;
+>>>
+== What was erased is cleared in the ring too | runs/tests/chaos.frde erased_for_good_a
+wal/src/lib.frde
+<<<
+Some(is_used(from) || disk.clear(self.first_block + from, *at - from))
+---
+Some(is_used(from) || disk.blocks() > 0)
+>>>
+== A write that a copy missed isn't forgotten when something is erased | runs/tests/chaos.frde a_copy_that_missed
+runs/src/rewrite.frde
+<<<
+r.may_still_be_somewhere |= !right;
+---
+r.may_still_be_somewhere |= false && !right;
+>>>
+== The past goes only as far as it's said | runs/tests/chaos.frde a_full_disk_forgets_the_oldest_and_nothing_else
+runs/src/merge.frde
+<<<
+} else if since > horizon {
+---
+} else if since > horizon + 100 {
+>>>
+== What no record in the ring has is in both roots | runs/tests/chaos.frde a_lost_root
+runs/src/store.frde
+<<<
+            return self.save_root();
+        }
+        let is_large
+---
+            return Ok(());
+        }
+        let is_large
+>>>

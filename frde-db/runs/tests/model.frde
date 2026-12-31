@@ -1,0 +1,172 @@
+use db_disk::BlockDevice;
+use db_runs::*;
+use db_sim::{Rng, SimDisk};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Known {
+    key: Vec<u8>,
+    tx: u64,
+    from: i64,
+    to: i64,
+    value: Vec<u8>,
+}
+
+type Answer = BTreeMap<Vec<u8>, (u64, i64, i64, Vec<u8>)>;
+
+fn by_looking_at_everything(all: &[Known], start: &[u8], prefix: &[u8], at: At) -> Answer {
+    let mut out = Answer::new();
+    for f in all.iter().filter(|f| &f.key[..] >= start && f.key.starts_with(prefix) && f.tx <= at.known && f.from <= at.valid && at.valid < f.to) {
+        if out.get(&f.key).is_none_or(|(tx, ..)| f.tx > *tx) {
+            out.insert(f.key.clone(), (f.tx, f.from, f.to, f.value.clone()));
+        }
+    }
+    out
+}
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn encode(tx: u64, time: i64, facts: &[Known]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.number(tx);
+    w.signed(time);
+    w.number(facts.len() as u64);
+    for f in facts {
+        w.bytes(&f.key);
+        w.signed(f.from);
+        w.signed(f.to);
+        w.bytes(&f.value);
+    }
+    w.0
+}
+
+fn decode(b: &[u8]) -> (u64, i64, Vec<Known>) {
+    let r = &mut Reader(b);
+    let (tx, time, n) = (r.number().unwrap(), r.signed().unwrap(), r.number().unwrap());
+    let facts = (0..n).map(|_| Known { key: r.bytes().unwrap().to_vec(), tx, from: r.signed().unwrap(), to: r.signed().unwrap(), value: r.bytes().unwrap().to_vec() }).collect();
+    (tx, time, facts)
+}
+
+fn put<D: BlockDevice>(s: &mut Store<D>, (tx, time, facts): &(u64, i64, Vec<Known>)) {
+    facts.iter().for_each(|f| s.put(&f.key, &Fact { tx: f.tx, from: f.from, to: f.to, value: &f.value }));
+    s.note(*tx, *time, format!("note of {tx}").as_bytes());
+}
+
+fn commit<D: BlockDevice>(s: &mut Store<D>, tx: u64, time: i64, facts: &[Known]) -> Result<(), StoreError> {
+    let logged = s.log(&encode(tx, time, facts))?;
+    put(s, &(tx, time, facts.to_vec()));
+    s.all_of_a_record_is_in_memory(logged)
+}
+
+fn open(d: SimDisk) -> Store<SimDisk> {
+    let mut o = Store::open(d, no_marks).map_err(|(e, _)| e).unwrap();
+    for (record, until) in &o.not_in_files_yet {
+        put(&mut o.store, &decode(record));
+        o.store.a_record_was_read_again(*until);
+    }
+    o.store
+}
+
+fn some_facts(rng: &mut Rng, tx: u64, keys: u64) -> Vec<Known> {
+    let mut out: Vec<Known> = vec![];
+    for _ in 0..1 + rng.below(6) {
+        let key = match rng.below(12) {
+            0 => format!("k{:03}x", rng.below(keys)),
+            1..=3 => "hot".into(),
+            4 => "warm".into(),
+            _ => format!("k{:03}", rng.below(keys)),
+        }.into_bytes();
+        if out.iter().any(|f| f.key == key) {
+            continue;
+        }
+        let from = match rng.below(4) { 0 => SINCE_EVER, 1 => tx as i64, _ => rng.below(1000) as i64 };
+        let to = if rng.one_in(3) { from.saturating_add(1 + rng.below(200) as i64) } else { FOREVER };
+        let len = if rng.one_in(40) { rng.below(30_000) } else { rng.below(60) };
+        let b = rng.next() as u8;
+        out.push(Known { key, tx, from, to, value: (0..len).map(|i| b.wrapping_add(i as u8 / 7)).collect() });
+    }
+    out
+}
+
+fn check(s: &mut Store<SimDisk>, all: &[Known], rng: &mut Rng, what: &str) {
+    let last = s.last_tx();
+    for _ in 0..6 {
+        let known = match rng.below(3) { 0 => u64::MAX, _ => s.horizon() + rng.below(last + 1 - s.horizon()) };
+        let valid = if rng.one_in(3) { i64::MAX - 1 } else { rng.below(1300) as i64 };
+        let at = At { valid, known };
+        let prefix: &[u8] = [&b""[..], b"k", b"k01", b"hot"][rng.below(4) as usize];
+        let start = if rng.one_in(2) { prefix.to_vec() } else { [prefix, b"05"].concat() };
+        let expected = by_looking_at_everything(all, &start, prefix, at);
+        let mut got = Answer::new();
+        let mut last_key = vec![];
+        s.scan(&start, prefix, at, |r| {
+            assert!(last_key.is_empty() || &last_key[..] < r.key, "{what}: out of order");
+            last_key = r.key.to_vec();
+            got.insert(r.key.to_vec(), (r.fact.tx, r.fact.from, r.fact.to, r.fact.value.to_vec()));
+            true
+        }).unwrap();
+        assert!(got == expected, "{what}: scan of {prefix:?} from {start:?} at {at:?} gave {:?} and not {:?}", got.iter().find(|(k, v)| expected.get(*k) != Some(v)), expected.iter().find(|(k, v)| got.get(*k) != Some(v)));
+        for key in [&b"hot"[..], b"warm", b"k001", b"k002", b"k003x", b"nothing"] {
+            let got = s.get(key, at, |r| (r.fact.tx, r.fact.from, r.fact.to, r.fact.value.to_vec())).unwrap();
+            assert_eq!(got.as_ref(), by_looking_at_everything(all, key, key, at).get(key), "{what}: {key:?} at {at:?}");
+        }
+    }
+    for key in [&b"hot"[..], b"k001", b"nothing"] {
+        assert_eq!(s.newest_tx_of(key).unwrap(), all.iter().filter(|f| f.key == key).map(|f| f.tx).max(), "{what}");
+        if s.horizon() == 0 {
+            let mut got = vec![];
+            s.versions(key, &mut |f| got.push((f.tx, f.from, f.to))).unwrap();
+            got.sort();
+            let mut expected: Vec<_> = all.iter().filter(|f| f.key == key).map(|f| (f.tx, f.from, f.to)).collect();
+            expected.sort();
+            assert_eq!(got, expected, "{what}");
+        }
+    }
+    let since = s.horizon() + rng.below(last + 1 - s.horizon());
+    let mut got = std::collections::BTreeSet::new();
+    s.keys_changed_since(b"k", since, &mut |k| _ = got.insert(k.to_vec())).unwrap();
+    let expected: std::collections::BTreeSet<_> = all.iter().filter(|f| f.tx > since && f.key.starts_with(b"k")).map(|f| f.key.clone()).collect();
+    assert!(got == expected, "{what}: changes since {since}");
+    let from = s.oldest_in_the_journal().unwrap_or(0) + rng.below(last + 1);
+    let mut next = from.max(s.oldest_in_the_journal().unwrap_or(1));
+    s.entries_from(from, |e| {
+        assert_eq!((e.tx, &e.note[..]), (next, format!("note of {next}").as_bytes()), "{what}");
+        next += 1;
+        next < from + 50
+    }).unwrap();
+    assert!(next > last.min(from + 49), "{what}: the journal ends at {next}, and not at {last}");
+}
+
+fn answers_are_right(seed: u64, blocks: u64, commits: u64, packs_facts: bool) {
+    let mut rng = Rng::new(seed);
+    let settings = Settings { packs_facts, forgets_the_oldest_when_full: false };
+    let mut s = Store::format(SimDisk::new(blocks, seed), seed, settings, no_marks).unwrap();
+    let mut all = vec![];
+    let (mut most_levels, mut time) = (0, 0);
+    for tx in 1..=commits {
+        let facts = some_facts(&mut rng, tx, 60);
+        time += rng.below(3) as i64;
+        commit(&mut s, tx, time, &facts).unwrap();
+        all.extend(facts);
+        for _ in 0..rng.below(4) {
+            s.step().unwrap();
+        }
+        most_levels = most_levels.max(s.used().levels);
+        if tx % (commits / 25) == 0 {
+            check(&mut s, &all, &mut rng, &format!("seed {seed} tx {tx}"));
+        }
+        if rng.one_in(commits / 6) {
+            s = open(s.into_device());
+            assert_eq!(s.last_tx(), tx);
+            check(&mut s, &all, &mut rng, &format!("seed {seed} tx {tx} opened again"));
+        }
+    }
+    s.put_all_in_files().unwrap();
+    while s.step().unwrap() {}
+    check(&mut s, &all, &mut rng, &format!("seed {seed} at rest"));
+    assert!(most_levels > 3, "{:?}", s.used());
+}
+
+#[test] fn answers_are_right_a() { (0..6).for_each(|s| answers_are_right(s, 40_000, 3000, false)) }
+#[test] fn answers_are_right_b() { (6..12).for_each(|s| answers_are_right(s, 40_000, 3000, true)) }
+#[test] fn answers_are_right_with_large_chunks() { (12..14).for_each(|s| answers_are_right(s, 400_000, 6000, true)) }

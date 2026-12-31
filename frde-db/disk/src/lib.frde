@@ -1,0 +1,213 @@
+//! Two copies of everything on one device, and checksums that say which copy is right.
+//!
+//! Owns: where the second copy is, how damage is found, and how one copy is repaired from the other.
+//! Never: knows what is in a block, or in what order things have to be written.
+//! Instead: the order goes in `wal` and `runs`, drivers in whoever has the device.
+//! Distrusts: every byte it reads from the device, and that a write arrived in both copies.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+use alloc::{vec, vec::Vec};
+
+pub const BLOCK: usize = 4096;
+pub const COPIES: u64 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IoError;
+
+// WHY: a device may keep writes back, and do them in any order, until `flush` returns.
+pub trait BlockDevice {
+    fn blocks(&self) -> u64;
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError>;
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError>;
+    fn flush(&mut self) -> Result<(), IoError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    BothCopiesDamaged,
+    Io,
+}
+
+#[derive(Debug)]
+pub struct Mirrors<D> {
+    dev: D,
+    blocks_of_a_copy: u64,
+    failed: bool,
+    writes_missed_by_a_copy: u64,
+    repaired: u64,
+}
+
+impl<D: BlockDevice> Mirrors<D> {
+    pub fn new(dev: D) -> Mirrors<D> {
+        let blocks_of_a_copy = dev.blocks() / COPIES;
+        Mirrors { dev, blocks_of_a_copy, failed: false, writes_missed_by_a_copy: 0, repaired: 0 }
+    }
+
+    // WHY: a device that grew keeps its second copy where it was.
+    pub fn with_copies_of(dev: D, blocks_of_a_copy: u64) -> Mirrors<D> {
+        Mirrors { blocks_of_a_copy, ..Mirrors::new(dev) }
+    }
+
+    pub fn blocks(&self) -> u64 {
+        self.blocks_of_a_copy
+    }
+    pub fn has_failed(&self) -> bool {
+        self.failed
+    }
+    pub fn writes_missed_by_a_copy(&self) -> u64 {
+        self.writes_missed_by_a_copy
+    }
+    pub fn repaired(&self) -> u64 {
+        self.repaired
+    }
+    pub fn into_device(self) -> D {
+        self.dev
+    }
+    pub fn device(&mut self) -> &mut D {
+        &mut self.dev
+    }
+
+    pub fn write(&mut self, block: u64, bytes: &[u8]) -> Result<(), IoError> {
+        if self.failed {
+            return Err(IoError);
+        }
+        let written = (0..COPIES).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64;
+        self.writes_missed_by_a_copy += COPIES - written;
+        self.failed = written == 0;
+        if self.failed { Err(IoError) } else { Ok(()) }
+    }
+
+    pub fn flush(&mut self) -> Result<(), IoError> {
+        self.failed |= self.dev.flush().is_err();
+        if self.failed { Err(IoError) } else { Ok(()) }
+    }
+
+    pub fn read_copy(&mut self, copy: u64, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.dev.read(copy * self.blocks_of_a_copy + block, buf)
+    }
+
+    pub fn write_copy(&mut self, copy: u64, block: u64, bytes: &[u8]) -> Result<(), IoError> {
+        self.dev.write(copy * self.blocks_of_a_copy + block, bytes)?;
+        self.repaired += 1;
+        Ok(())
+    }
+
+    pub fn read(&mut self, block: u64, sums: &[u32]) -> Result<Vec<u8>, Unreadable> {
+        let mut buf = vec![0; sums.len() * BLOCK];
+        let read = self.read_copy(0, block, &mut buf).is_ok();
+        if read && buf.chunks(BLOCK).zip(sums).all(|(b, sum)| crc32c(0, b) == *sum) {
+            return Ok(buf);
+        }
+        for (i, sum) in sums.iter().enumerate() {
+            let b = self.read_one(block + i as u64, *sum)?;
+            buf[i * BLOCK..(i + 1) * BLOCK].copy_from_slice(&b);
+        }
+        Ok(buf)
+    }
+
+    fn read_one(&mut self, block: u64, sum: u32) -> Result<Vec<u8>, Unreadable> {
+        let mut buf = vec![0; BLOCK];
+        let mut why = Unreadable::BothCopiesDamaged;
+        for copy in 0..COPIES {
+            match self.read_copy(copy, block, &mut buf) {
+                Ok(()) if crc32c(0, &buf) == sum => {
+                    for damaged in 0..copy {
+                        let _it_is_tried_again_at_the_next_read = self.write_copy(damaged, block, &buf);
+                    }
+                    return Ok(buf);
+                }
+                Ok(()) => {}
+                Err(IoError) => why = Unreadable::Io,
+            }
+        }
+        Err(why)
+    }
+
+    pub fn both_copies_are_right(&mut self, block: u64, sums: &[u32]) -> Result<bool, Unreadable> {
+        let mut right = true;
+        let mut buf = vec![0; sums.len() * BLOCK];
+        for copy in 0..COPIES {
+            let read = self.read_copy(copy, block, &mut buf).is_ok();
+            for (i, sum) in sums.iter().enumerate() {
+                if read && crc32c(0, &buf[i * BLOCK..(i + 1) * BLOCK]) == *sum {
+                    continue;
+                }
+                let at = block + i as u64;
+                let mut other = vec![0; BLOCK];
+                if self.read_copy(1 - copy, at, &mut other).is_err() || crc32c(0, &other) != *sum {
+                    self.read_one(at, *sum)?;
+                }
+                let mut again = vec![0; BLOCK];
+                let is_right_now = |m: &mut Self, b: &mut [u8]| m.read_copy(copy, at, b).is_ok() && crc32c(0, b) == *sum;
+                right &= is_right_now(self, &mut again) || (self.write_copy(copy, at, &other).is_ok() && is_right_now(self, &mut again));
+            }
+        }
+        Ok(right)
+    }
+
+    pub fn clear(&mut self, block: u64, blocks: u64) -> bool {
+        let mut cleared = true;
+        for copy in 0..COPIES {
+            let mut buf = vec![0; blocks as usize * BLOCK];
+            let is_clear = |b: &[u8]| b.as_chunks::<16>().0.iter().all(|x| u128::from_ne_bytes(*x) == 0);
+            if self.read_copy(copy, block, &mut buf).is_ok() && is_clear(&buf) {
+                continue;
+            }
+            buf.fill(0);
+            if self.dev.write(copy * self.blocks_of_a_copy + block, &buf).is_ok() {
+                continue;
+            }
+            for b in block..block + blocks {
+                cleared &= self.dev.write(copy * self.blocks_of_a_copy + b, &buf[..BLOCK]).is_ok();
+            }
+        }
+        cleared
+    }
+}
+
+static TABLES_FOR_EIGHT_BYTES: [[u32; 256]; 8] = {
+    let mut t = [[0u32; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0x82F6_3B78 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut n = 1;
+    while n < 8 {
+        let mut i = 0;
+        while i < 256 {
+            let c = t[n - 1][i];
+            t[n][i] = t[0][(c & 0xff) as usize] ^ (c >> 8);
+            i += 1;
+        }
+        n += 1;
+    }
+    t
+};
+
+pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
+    let t = &TABLES_FOR_EIGHT_BYTES;
+    let mut c = !seed;
+    let (eights, rest) = data.as_chunks::<8>();
+    for e in eights {
+        let v = u64::from_le_bytes(*e) ^ c as u64;
+        c = t[7][(v & 0xff) as usize] ^ t[6][(v >> 8 & 0xff) as usize] ^ t[5][(v >> 16 & 0xff) as usize] ^ t[4][(v >> 24 & 0xff) as usize]
+            ^ t[3][(v >> 32 & 0xff) as usize] ^ t[2][(v >> 40 & 0xff) as usize] ^ t[1][(v >> 48 & 0xff) as usize] ^ t[0][(v >> 56) as usize];
+    }
+    for &b in rest {
+        c = t[0][((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
+    }
+    !c
+}
+
+pub fn sums_of(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    bytes.chunks(BLOCK).map(|b| crc32c(0, b))
+}

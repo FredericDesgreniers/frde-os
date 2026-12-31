@@ -1,0 +1,498 @@
+use crate::{
+    block::{Block, BlockWriter},
+    bytes::{Reader, Writer},
+    files::{File, FileWriter, Files},
+    hash,
+    pack::unpack,
+    scan::At,
+    store::StoreError,
+    Fact, STILL_SEEN,
+};
+use alloc::{collections::VecDeque, rc::Rc, vec, vec::Vec};
+use core::cell::{Cell, RefCell};
+use db_disk::BlockDevice;
+
+const BYTES_OF_A_BLOCK: usize = 16 << 10;
+const BITS_FOR_A_KEY: usize = 12;
+const BITS_SET_FOR_A_KEY: u32 = 5;
+const FEWEST_BYTES_OF_AN_ENTRY: usize = 12;
+
+pub struct Place {
+    key: (usize, usize),
+    from: i64,
+    tx: u64,
+    at: u64,
+    len: u32,
+    unpacked: u32,
+    pub oldest_tx: u64,
+    pub newest_tx: u64,
+    latest_to: i64,
+    goes_on_from_the_block_before: bool,
+}
+
+pub struct RunIndex {
+    file: Rc<File>,
+    sums: Vec<u32>,
+    pub places: Vec<Place>,
+    keys: Vec<u8>,
+    words_that_say_which_keys_may_be_here: Vec<u64>,
+    // WHY: then the first fact that fits is the newest that does, and the rest needn't be looked at.
+    each_key_goes_from_new_to_old: bool,
+    pub facts: u64,
+    in_memory: RefCell<Vec<Option<Rc<Block>>>>,
+    was_used: Vec<Cell<bool>>,
+}
+
+fn word_and_bits(h: u64, words: usize) -> (usize, u64) {
+    let word = ((h >> 32) * words as u64 >> 32) as usize;
+    let bits = (0..BITS_SET_FOR_A_KEY).fold(0, |b, i| b | 1 << (h >> (i * 6) & 63));
+    (word, bits)
+}
+
+impl RunIndex {
+    pub fn key_of(&self, n: usize) -> &[u8] {
+        let (from, to) = self.places[n].key;
+        &self.keys[from..to]
+    }
+
+    pub fn may_have(&self, h: u64) -> bool {
+        let words = &self.words_that_say_which_keys_may_be_here;
+        if words.is_empty() {
+            return true;
+        }
+        let (word, bits) = word_and_bits(h, words.len());
+        words[word] & bits == bits
+    }
+
+    fn first_block_from(&self, key: &[u8]) -> usize {
+        let (mut from, mut to) = (0, self.places.len());
+        while from < to {
+            let middle = (from + to) / 2;
+            if self.key_of(middle) < key { from = middle + 1 } else { to = middle }
+        }
+        let starts_there = from < self.places.len() && self.key_of(from) == key && !self.places[from].goes_on_from_the_block_before;
+        if starts_there { from } else { from.saturating_sub(1) }
+    }
+
+    fn load<D: BlockDevice>(files: &mut Files<D>, file: &Rc<File>) -> Result<RunIndex, StoreError> {
+        let index = files.index(file)?;
+        Self::decode(file.clone(), index.sums, &index.bytes).ok_or(StoreError::Damaged)
+    }
+
+    fn decode(file: Rc<File>, sums: Vec<u32>, bytes: &[u8]) -> Option<RunIndex> {
+        let r = &mut Reader(bytes);
+        let facts = r.number()?;
+        let each_key_goes_from_new_to_old = r.byte()? == 1;
+        let n = r.count(FEWEST_BYTES_OF_AN_ENTRY)?;
+        let (mut places, mut keys) = (Vec::with_capacity(n), vec![]);
+        let mut at = 0u64;
+        for _ in 0..n {
+            let key = r.bytes()?;
+            let from = keys.len();
+            keys.extend_from_slice(key);
+            let (len, unpacked) = (u32::try_from(r.number()?).ok()?, u32::try_from(r.number()?).ok()?);
+            let place = Place {
+                key: (from, keys.len()), at, len, unpacked, from: r.signed()?, tx: r.number()?, oldest_tx: r.number()?, newest_tx: r.number()?, latest_to: r.signed()?,
+                goes_on_from_the_block_before: r.byte()? == 1,
+            };
+            at = at.checked_add(len as u64)?;
+            places.push(place);
+        }
+        let n = r.count(8)?;
+        let words = (0..n).map(|_| r.fixed()).collect::<Option<Vec<_>>>()?;
+        let many = places.len();
+        Some(RunIndex {
+            file, sums, places, keys, words_that_say_which_keys_may_be_here: words, each_key_goes_from_new_to_old, facts, in_memory: RefCell::new(vec![None; many]),
+            was_used: (0..many).map(|_| Cell::new(false)).collect(),
+        })
+    }
+
+    pub fn block_from_the_disk<D: BlockDevice>(&self, files: &mut Files<D>, n: usize) -> Result<Block, StoreError> {
+        let p = &self.places[n];
+        let raw = files.read(&self.file, &self.sums, p.at, p.len as usize)?;
+        let raw = if p.unpacked == 0 { Some(raw) } else { unpack(&raw, p.unpacked as usize) };
+        raw.and_then(Block::read).ok_or(StoreError::Damaged)
+    }
+}
+
+#[derive(Default)]
+pub struct Cache {
+    bytes: usize,
+    pub most_bytes: usize,
+    in_turn: VecDeque<(Rc<RunIndex>, u32)>,
+}
+
+impl Cache {
+    pub fn new(most_bytes: usize) -> Cache {
+        Cache { most_bytes, ..Default::default() }
+    }
+    #[inline]
+    pub fn block<D: BlockDevice>(&mut self, files: &mut Files<D>, run: &Rc<RunIndex>, n: usize) -> Result<Rc<Block>, StoreError> {
+        if let Some(b) = &run.in_memory.borrow()[n] {
+            run.was_used[n].set(true);
+            return Ok(b.clone());
+        }
+        self.load(files, run, n)
+    }
+
+    #[inline(never)]
+    fn load<D: BlockDevice>(&mut self, files: &mut Files<D>, run: &Rc<RunIndex>, n: usize) -> Result<Rc<Block>, StoreError> {
+        let b = Rc::new(run.block_from_the_disk(files, n)?);
+        while self.bytes + b.size() > self.most_bytes {
+            let Some((old, i)) = self.in_turn.pop_front() else { break };
+            if old.was_used[i as usize].replace(false) {
+                self.in_turn.push_back((old, i));
+                continue;
+            }
+            let gone = old.in_memory.borrow_mut()[i as usize].take();
+            self.bytes -= gone.map_or(0, |b| b.size());
+        }
+        self.bytes += b.size();
+        run.in_memory.borrow_mut()[n] = Some(b.clone());
+        self.in_turn.push_back((run.clone(), n as u32));
+        Ok(b)
+    }
+
+    pub fn forget(&mut self, run: &Run) {
+        let Some(gone) = run.index.as_ref() else { return };
+        self.in_turn.retain(|(r, _)| !Rc::ptr_eq(r, gone));
+        self.bytes -= gone.in_memory.borrow().iter().flatten().map(|b| b.size()).sum::<usize>();
+    }
+}
+
+#[derive(Clone)]
+pub struct Run {
+    pub file: Rc<File>,
+    index: Option<Rc<RunIndex>>,
+}
+
+impl Run {
+    pub fn new(file: Rc<File>) -> Run {
+        Run { file, index: None }
+    }
+    #[inline]
+    pub fn index<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Rc<RunIndex>, StoreError> {
+        if let Some(i) = &self.index {
+            return Ok(i.clone());
+        }
+        let i = Rc::new(RunIndex::load(files, &self.file)?);
+        self.index = Some(i.clone());
+        Ok(i)
+    }
+}
+
+#[derive(Default)]
+pub struct RunWriter {
+    file: FileWriter,
+    block: BlockWriter,
+    packs: bool,
+    index: Writer,
+    places: u64,
+    facts: u64,
+    hashes: Vec<u64>,
+    key: Vec<u8>,
+    last_tx: u64,
+    some_key_does_not_go_from_new_to_old: bool,
+    goes_on_from_the_block_before: bool,
+    first: (i64, u64),
+    oldest_tx: u64,
+    newest_tx: u64,
+    latest_to: i64,
+}
+
+impl RunWriter {
+    pub fn new(packs: bool) -> RunWriter {
+        RunWriter { packs, ..Default::default() }
+    }
+
+    pub fn add<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, end: u64) -> Result<(), StoreError> {
+        let is_a_new_key = self.facts == 0 || self.key != key;
+        if is_a_new_key {
+            self.hashes.push(hash(key));
+            self.key.clear();
+            self.key.extend_from_slice(key);
+        } else {
+            self.some_key_does_not_go_from_new_to_old |= f.tx > self.last_tx;
+        }
+        if self.block.facts() == 0 {
+            self.first = (f.from, f.tx);
+            (self.oldest_tx, self.newest_tx, self.latest_to) = (u64::MAX, 0, i64::MIN);
+            self.goes_on_from_the_block_before = !is_a_new_key;
+        }
+        (self.oldest_tx, self.newest_tx, self.latest_to) = (self.oldest_tx.min(f.tx), self.newest_tx.max(f.tx), self.latest_to.max(f.to));
+        self.last_tx = f.tx;
+        self.facts += 1;
+        self.block.add(is_a_new_key, key, f, end);
+        if self.block.size() >= BYTES_OF_A_BLOCK { self.end_block(files) } else { Ok(()) }
+    }
+
+    fn end_block<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(), StoreError> {
+        let first_key = self.first_key();
+        let raw = self.block.take();
+        let packed = if self.packs { files.pack(&raw) } else { None };
+        let (stored, unpacked) = packed.as_ref().map_or((&raw, 0), |p| (p, raw.len()));
+        self.file.add(files, stored)?;
+        let i = &mut self.index;
+        i.bytes(&first_key);
+        i.number(stored.len() as u64);
+        i.number(unpacked as u64);
+        i.signed(self.first.0);
+        i.number(self.first.1);
+        i.number(self.oldest_tx);
+        i.number(self.newest_tx);
+        i.signed(self.latest_to);
+        i.byte(self.goes_on_from_the_block_before as u8);
+        self.places += 1;
+        Ok(())
+    }
+
+    fn first_key(&self) -> Vec<u8> {
+        self.block.first_key().to_vec()
+    }
+
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Option<Run>, StoreError> {
+        if self.facts == 0 {
+            return Ok(None);
+        }
+        if self.block.facts() > 0 {
+            self.end_block(files)?;
+        }
+        let mut out = Writer::default();
+        out.number(self.facts);
+        out.byte(!self.some_key_does_not_go_from_new_to_old as u8);
+        out.number(self.places);
+        out.0.extend_from_slice(&self.index.0);
+        let mut words = vec![0u64; (self.hashes.len() * BITS_FOR_A_KEY).div_ceil(64)];
+        for h in &self.hashes {
+            let (word, bits) = word_and_bits(*h, words.len());
+            words[word] |= bits;
+        }
+        out.number(words.len() as u64);
+        words.iter().for_each(|w| out.fixed(*w));
+        Ok(Some(Run::new(self.file.finish(files, &out.0)?)))
+    }
+
+    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+        self.file.abandon(files);
+    }
+}
+
+#[derive(Clone)]
+pub struct Found {
+    pub block: Rc<Block>,
+    pub fact: usize,
+}
+
+pub struct Cursor {
+    pub run: Rc<RunIndex>,
+    n: usize,
+    block: Rc<Block>,
+    k: usize,
+}
+
+impl Cursor {
+    pub fn at_or_after<D: BlockDevice>(cache: &mut Cache, files: &mut Files<D>, run: Rc<RunIndex>, key: &[u8]) -> Result<Option<Cursor>, StoreError> {
+        let mut n = run.first_block_from(key);
+        while n < run.places.len() {
+            let block = cache.block(files, &run, n)?;
+            let k = block.first_key_from(key);
+            if k < block.keys() {
+                return Ok(Some(Cursor { run, n, block, k }));
+            }
+            n += 1;
+        }
+        Ok(None)
+    }
+
+    #[inline]
+    pub fn key(&self) -> &[u8] {
+        self.block.key(self.k)
+    }
+
+    fn goes_on_after_this_block(&self) -> bool {
+        let next = self.n + 1;
+        self.k + 1 == self.block.keys() && self.run.places.get(next).is_some_and(|p| p.goes_on_from_the_block_before)
+    }
+
+    fn first_block_without_this_key(&self) -> usize {
+        let places = &self.run.places;
+        let key = self.key();
+        let (mut from, mut to) = (self.n + 1, places.len());
+        while from < to {
+            let middle = (from + to) / 2;
+            if self.run.key_of(middle) <= key { from = middle + 1 } else { to = middle }
+        }
+        from
+    }
+
+    #[inline]
+    pub fn next_key<D: BlockDevice>(&mut self, cache: &mut Cache, files: &mut Files<D>) -> Result<bool, StoreError> {
+        if self.k + 1 < self.block.keys() {
+            self.k += 1;
+            return Ok(true);
+        }
+        let mut n = self.n + 1;
+        if self.goes_on_after_this_block() {
+            let last_with_it = self.first_block_without_this_key() - 1;
+            let block = cache.block(files, &self.run, last_with_it)?;
+            if block.keys() > 1 {
+                (self.n, self.block, self.k) = (last_with_it, block, 1);
+                return Ok(true);
+            }
+            n = last_with_it + 1;
+        }
+        if n >= self.run.places.len() {
+            return Ok(false);
+        }
+        self.block = cache.block(files, &self.run, n)?;
+        (self.n, self.k) = (n, 0);
+        Ok(true)
+    }
+
+    #[inline]
+    pub fn newest_at<D: BlockDevice>(&self, cache: &mut Cache, files: &mut Files<D>, at: At) -> Result<Option<Found>, StoreError> {
+        let falls = self.run.each_key_goes_from_new_to_old;
+        let mut best = None;
+        self.look(&self.block, self.k, at, &mut best);
+        if best.is_some() && falls || !self.goes_on_after_this_block() {
+            return Ok(best.map(|(_, found)| found));
+        }
+        let end = self.first_block_without_this_key();
+        let places = &self.run.places;
+        let is_all_too_new = |p: &Place| p.from > at.valid || falls && p.tx > at.known;
+        let first = self.n + 1 + places[self.n + 1..end].partition_point(is_all_too_new);
+        for n in first.saturating_sub(1).max(self.n + 1)..end {
+            let p = &places[n];
+            let is_worse = best.as_ref().is_some_and(|(tx, _)| *tx >= p.newest_tx);
+            if p.oldest_tx > at.known || p.latest_to <= at.valid || is_worse {
+                continue;
+            }
+            let block = cache.block(files, &self.run, n)?;
+            self.look(&block, 0, at, &mut best);
+            if best.is_some() && falls {
+                break;
+            }
+        }
+        Ok(best.map(|(_, found)| found))
+    }
+
+    #[inline]
+    fn look(&self, block: &Rc<Block>, k: usize, at: At, best: &mut Option<(u64, Found)>) {
+        let facts = block.facts_of(k);
+        let falls = self.run.each_key_goes_from_new_to_old;
+        let mut i = facts.start;
+        if facts.len() > 8 {
+            let too_new = |i: usize| block.from(i) > at.valid || falls && block.tx(i) > at.known;
+            let mut to = facts.end;
+            while i < to {
+                let middle = (i + to) / 2;
+                if too_new(middle) { i = middle + 1 } else { to = middle }
+            }
+        }
+        for i in i..facts.end {
+            let tx = block.tx(i);
+            if tx > at.known || block.from(i) > at.valid || best.as_ref().is_some_and(|(b, _)| *b >= tx) {
+                continue;
+            }
+            if block.to(i) > at.valid && block.end(i) > at.known {
+                *best = Some((tx, Found { block: block.clone(), fact: i }));
+                if falls {
+                    return;
+                }
+            }
+        }
+    }
+
+    pub fn all_of_this_key<D: BlockDevice>(&self, files: &mut Files<D>, each: &mut dyn FnMut(&Fact)) -> Result<(), StoreError> {
+        self.block.facts_of(self.k).for_each(|i| each(&self.block.fact(i)));
+        if self.goes_on_after_this_block() {
+            for n in self.n + 1..self.first_block_without_this_key() {
+                let block = self.run.block_from_the_disk(files, n)?;
+                block.facts_of(0).for_each(|i| each(&block.fact(i)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn newest_tx_of_this_key<D: BlockDevice>(&self, files: &mut Files<D>) -> Result<u64, StoreError> {
+        let mut newest = self.block.facts_of(self.k).map(|i| self.block.tx(i)).max().unwrap_or(0);
+        if !self.run.each_key_goes_from_new_to_old {
+            self.all_of_this_key(files, &mut |f| newest = newest.max(f.tx))?;
+        }
+        Ok(newest)
+    }
+}
+
+pub struct Everything {
+    run: Rc<RunIndex>,
+    n: usize,
+    block: Block,
+    k: usize,
+    fact: usize,
+    end_of_key: usize,
+}
+
+impl Everything {
+    pub fn of<D: BlockDevice>(files: &mut Files<D>, run: Rc<RunIndex>) -> Result<Option<Everything>, StoreError> {
+        if run.places.is_empty() {
+            return Ok(None);
+        }
+        let block = run.block_from_the_disk(files, 0)?;
+        let end_of_key = block.facts_of(0).end;
+        Ok(Some(Everything { run, n: 0, block, k: 0, fact: 0, end_of_key }))
+    }
+    #[inline]
+    pub fn key(&self) -> &[u8] {
+        self.block.key(self.k)
+    }
+    #[inline]
+    pub fn place(&self) -> (i64, u64) {
+        (self.block.from(self.fact), self.block.tx(self.fact))
+    }
+    #[inline]
+    pub fn fact(&self) -> (Fact, u64) {
+        (self.block.fact(self.fact), self.block.end(self.fact))
+    }
+    pub fn next<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Next, StoreError> {
+        self.fact += 1;
+        if self.fact < self.end_of_key {
+            return Ok(Next::SameKey);
+        }
+        self.k += 1;
+        if self.k >= self.block.keys() {
+            self.n += 1;
+            if self.n >= self.run.places.len() {
+                return Ok(Next::Nothing);
+            }
+            self.block = self.run.block_from_the_disk(files, self.n)?;
+            (self.k, self.fact) = (0, 0);
+        }
+        self.end_of_key = self.block.facts_of(self.k).end;
+        Ok(Next::MaybeAnotherKey)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Next {
+    SameKey,
+    MaybeAnotherKey,
+    Nothing,
+}
+
+#[derive(Default)]
+pub struct Covers(Vec<(u64, i64)>);
+
+impl Covers {
+    pub fn starts_another(&mut self) {
+        self.0.clear();
+    }
+    // WHY: facts that start at the same time come newest first. One that lasts at least as long covers all that are older, from its transaction on.
+    pub fn covered_since(&mut self, tx: u64, to: i64, known: u64) -> u64 {
+        let since = if known != STILL_SEEN { known } else { self.0.iter().rev().find(|(_, t)| *t >= to).map_or(STILL_SEEN, |(by, _)| *by) };
+        while self.0.last().is_some_and(|(_, t)| *t <= to) {
+            self.0.pop();
+        }
+        self.0.push((tx, to));
+        since
+    }
+}

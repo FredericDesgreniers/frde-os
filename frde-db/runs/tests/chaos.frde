@@ -1,0 +1,524 @@
+use db_disk::BlockDevice;
+use db_runs::*;
+use db_sim::{Rng, SimDisk};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Known {
+    key: Vec<u8>,
+    tx: u64,
+    from: i64,
+    to: i64,
+    value: Vec<u8>,
+}
+
+type Answer = BTreeMap<Vec<u8>, (u64, i64, i64, Vec<u8>)>;
+
+fn by_looking_at_everything(all: &[Known], start: &[u8], prefix: &[u8], at: At) -> Answer {
+    let mut out = Answer::new();
+    for f in all.iter().filter(|f| &f.key[..] >= start && f.key.starts_with(prefix) && f.tx <= at.known && f.from <= at.valid && at.valid < f.to) {
+        if out.get(&f.key).is_none_or(|(tx, ..)| f.tx > *tx) {
+            out.insert(f.key.clone(), (f.tx, f.from, f.to, f.value.clone()));
+        }
+    }
+    out
+}
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn encode(tx: u64, time: i64, facts: &[Known]) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.number(tx);
+    w.signed(time);
+    w.number(facts.len() as u64);
+    for f in facts {
+        w.bytes(&f.key);
+        w.signed(f.from);
+        w.signed(f.to);
+        w.bytes(&f.value);
+    }
+    w.0
+}
+
+fn decode(b: &[u8]) -> (u64, i64, Vec<Known>) {
+    let r = &mut Reader(b);
+    let (tx, time, n) = (r.number().unwrap(), r.signed().unwrap(), r.number().unwrap());
+    let facts = (0..n).map(|_| Known { key: r.bytes().unwrap().to_vec(), tx, from: r.signed().unwrap(), to: r.signed().unwrap(), value: r.bytes().unwrap().to_vec() }).collect();
+    (tx, time, facts)
+}
+
+fn put<D: BlockDevice>(s: &mut Store<D>, (tx, time, facts): &(u64, i64, Vec<Known>)) {
+    facts.iter().for_each(|f| s.put(&f.key, &Fact { tx: f.tx, from: f.from, to: f.to, value: &f.value }));
+    s.note(*tx, *time, format!("note of {tx}").as_bytes());
+}
+
+fn commit<D: BlockDevice>(s: &mut Store<D>, tx: u64, time: i64, facts: &[Known]) -> Result<(), StoreError> {
+    let logged = s.log(&encode(tx, time, facts))?;
+    put(s, &(tx, time, facts.to_vec()));
+    s.all_of_a_record_is_in_memory(logged)
+}
+
+fn open(d: SimDisk) -> Store<SimDisk> {
+    let mut o = Store::open(d, no_marks).map_err(|(e, _)| e).unwrap();
+    for (record, until) in &o.not_in_files_yet {
+        put(&mut o.store, &decode(record));
+        o.store.a_record_was_read_again(*until);
+    }
+    o.store
+}
+
+fn some_facts(rng: &mut Rng, tx: u64, keys: u64) -> Vec<Known> {
+    let mut out: Vec<Known> = vec![];
+    for _ in 0..1 + rng.below(6) {
+        let key = match rng.below(12) {
+            0 => format!("k{:03}x", rng.below(keys)),
+            1..=3 => "hot".into(),
+            4 => "warm".into(),
+            _ => format!("k{:03}", rng.below(keys)),
+        }.into_bytes();
+        if out.iter().any(|f| f.key == key) {
+            continue;
+        }
+        let from = match rng.below(4) { 0 => SINCE_EVER, 1 => tx as i64, _ => rng.below(1000) as i64 };
+        let to = if rng.one_in(3) { from.saturating_add(1 + rng.below(200) as i64) } else { FOREVER };
+        let len = if rng.one_in(40) { rng.below(30_000) } else { rng.below(60) };
+        let b = rng.next() as u8;
+        out.push(Known { key, tx, from, to, value: (0..len).map(|i| b.wrapping_add(i as u8 / 7)).collect() });
+    }
+    out
+}
+
+
+fn everything(s: &mut Store<SimDisk>, known: u64) -> Result<Answer, StoreError> {
+    let mut got = Answer::new();
+    s.scan(b"", b"", At { valid: 500, known }, |r| {
+        got.insert(r.key.to_vec(), (r.fact.tx, r.fact.from, r.fact.to, r.fact.value.to_vec()));
+        true
+    })?;
+    Ok(got)
+}
+
+fn is_right(s: &mut Store<SimDisk>, all: &[Known], rng: &mut Rng, what: &str) {
+    let last = s.last_tx();
+    for known in [last, s.horizon(), s.horizon() + rng.below(last + 1 - s.horizon())] {
+        let got = everything(s, known).unwrap();
+        assert!(got == by_looking_at_everything(all, b"", b"", At { valid: 500, known }), "{what}: not as it was at {known} of {last}");
+    }
+    let mut next = s.oldest_in_the_journal().unwrap_or(last + 1);
+    s.entries_from(0, |e| {
+        assert_eq!((e.tx, &e.note[..]), (next, format!("note of {next}").as_bytes()), "{what}");
+        next += 1;
+        true
+    }).unwrap();
+    assert_eq!(next, last + 1, "{what}: the journal is as long as that");
+}
+
+struct Run {
+    disk: SimDisk,
+    all: Vec<Known>,
+    saved: u64,
+    in_flight: u64,
+}
+
+fn work_until_the_disk_fails(mut s: Store<SimDisk>, mut all: Vec<Known>, seed: u64, commits: u64) -> Run {
+    let mut rng = Rng::new(seed ^ 77);
+    let mut saved = s.last_tx();
+    let mut in_flight = saved;
+    for tx in saved + 1..=saved + commits {
+        let mut facts = some_facts(&mut rng, tx, 30);
+        if rng.one_in(25) {
+            facts.push(Known { key: b"too large for the ring".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8; 80_000] });
+        }
+        in_flight = tx;
+        all.extend(facts.clone());
+        if commit(&mut s, tx, tx as i64, &facts).is_err() {
+            break;
+        }
+        saved = tx;
+        if (0..rng.below(6)).any(|_| s.step().is_err()) {
+            break;
+        }
+    }
+    Run { disk: s.into_device(), all, saved, in_flight }
+}
+
+fn format(seed: u64, blocks: u64) -> Store<SimDisk> {
+    Store::format(SimDisk::new(blocks, seed), seed, Settings { packs_facts: seed % 2 == 0, forgets_the_oldest_when_full: true }, no_marks).unwrap()
+}
+
+fn a_power_cut_at_every_operation(seeds: std::ops::Range<u64>) {
+    let mut lost_what_was_in_flight = 0;
+    for seed in seeds {
+        let commits = 60 + seed % 7 * 40;
+        let from = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 150);
+        let ops = {
+            let before = from.disk.ops;
+            work_until_the_disk_fails(open(from.disk.clone()), from.all.clone(), seed + 1, commits).disk.ops - before
+        };
+        for cut in (0..ops).step_by(1 + ops as usize / 160) {
+            let mut disk = from.disk.clone();
+            disk.crash_after_operations = Some(cut);
+            disk.encrypts_whole_blocks = seed % 3 == 0;
+            let what = format!("seed {seed} cut after {cut} of {ops}");
+            let opened = Store::open(disk, no_marks);
+            let mut run = match opened {
+                Ok(mut o) => {
+                    for (record, until) in &o.not_in_files_yet {
+                        put(&mut o.store, &decode(record));
+                        o.store.a_record_was_read_again(*until);
+                    }
+                    work_until_the_disk_fails(o.store, from.all.clone(), seed + 1, commits)
+                }
+                Err((_, disk)) => Run { disk, all: from.all.clone(), saved: from.saved, in_flight: from.saved },
+            };
+            run.disk.power_cycle();
+            let mut s = open(run.disk);
+            assert!(s.last_tx() == run.saved || s.last_tx() == run.in_flight, "{what}: {} is there, {} was saved", s.last_tx(), run.saved);
+            lost_what_was_in_flight += (s.last_tx() < run.in_flight) as u32;
+            let last = s.last_tx();
+            run.all.retain(|f| f.tx <= last);
+            is_right(&mut s, &run.all, &mut Rng::new(cut), &what);
+            let mut after = work_until_the_disk_fails(s, run.all, seed + 9, 30);
+            assert_eq!(after.saved, last + 30, "{what}");
+            after.disk.power_cycle();
+            is_right(&mut open(after.disk), &after.all, &mut Rng::new(cut), &what);
+        }
+    }
+    assert!(lost_what_was_in_flight > 20, "{lost_what_was_in_flight}");
+}
+#[test] fn a_power_cut_at_every_operation_a() { a_power_cut_at_every_operation(0..5) }
+#[test] fn a_power_cut_at_every_operation_b() { a_power_cut_at_every_operation(5..10) }
+#[test] fn a_power_cut_at_every_operation_c() { a_power_cut_at_every_operation(10..15) }
+#[test] fn a_power_cut_at_every_operation_d() { a_power_cut_at_every_operation(15..20) }
+
+#[test]
+fn what_rots_in_one_copy_is_repaired() {
+    for seed in 0..40 {
+        let mut run = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 250);
+        let mut rng = Rng::new(seed);
+        let copy = seed % 2 * 600;
+        for block in 0..600 {
+            if rng.one_in(3) {
+                run.disk.rot(copy + block);
+            }
+        }
+        let mut s = open(run.disk);
+        is_right(&mut s, &run.all, &mut rng, &format!("seed {seed}"));
+        while s.look_over_some().unwrap() {}
+        assert!(s.repaired() > 0);
+        let mut disk = s.into_device();
+        for block in 0..600 {
+            if rng.one_in(3) {
+                disk.rot(600 - copy + block);
+            }
+        }
+        is_right(&mut open(disk), &run.all, &mut rng, &format!("seed {seed}, then the other copy"));
+    }
+}
+
+#[test]
+fn what_rots_in_both_copies_is_never_silent() {
+    let (mut said, mut harmless, mut looks_torn) = (0, 0, 0);
+    for seed in 0..400 {
+        let run = work_until_the_disk_fails(format(seed % 20, 1200), vec![], seed % 20, 200);
+        let mut rng = Rng::new(seed);
+        let mut disk = run.disk;
+        let first = rng.below(600);
+        for block in first..(first + 1 + rng.below(4)).min(600) {
+            disk.rot(block);
+            disk.rot(600 + block);
+        }
+        let mut s = match Store::open(disk, no_marks) {
+            Err((e, _)) => {
+                assert!(matches!(e, OpenError::Corrupt { .. }), "{e:?}");
+                said += 1;
+                continue;
+            }
+            Ok(mut o) => {
+                for (record, until) in &o.not_in_files_yet {
+                    put(&mut o.store, &decode(record));
+                    o.store.a_record_was_read_again(*until);
+                }
+                o.store
+            }
+        };
+        let last = s.last_tx();
+        assert!(last + 1 >= run.saved, "seed {seed}: {last} of {} and nobody said so", run.saved);
+        looks_torn += (last < run.saved) as u32;
+        let mut all = run.all;
+        all.retain(|f| f.tx <= last);
+        for known in [last, last / 2] {
+            let known = known.max(s.horizon());
+            match everything(&mut s, known) {
+                Ok(got) => {
+                    assert!(got == by_looking_at_everything(&all, b"", b"", At { valid: 500, known }), "seed {seed}: wrong, and nobody said so");
+                    harmless += 1;
+                }
+                Err(e) => {
+                    assert_eq!(e, StoreError::Damaged);
+                    said += 1;
+                }
+            }
+        }
+    }
+    assert!(said > 40 && harmless > 100 && looks_torn < 20, "{said} {harmless} {looks_torn}");
+}
+
+#[test]
+fn a_disk_that_fails_now_and_then_loses_nothing_that_was_saved() {
+    for seed in 0..200 {
+        let from = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 100);
+        let mut disk = from.disk;
+        disk.write_or_flush_error_permille = 1 + seed % 30;
+        let mut run = match Store::open(disk, no_marks) {
+            Ok(mut o) => {
+                for (record, until) in &o.not_in_files_yet {
+                    put(&mut o.store, &decode(record));
+                    o.store.a_record_was_read_again(*until);
+                }
+                work_until_the_disk_fails(o.store, from.all, seed + 5, 200)
+            }
+            Err((_, disk)) => Run { disk, all: from.all, saved: from.saved, in_flight: from.saved },
+        };
+        run.disk.write_or_flush_error_permille = 0;
+        run.disk.power_cycle();
+        let mut s = open(run.disk);
+        let last = s.last_tx();
+        assert!(last >= run.saved, "seed {seed}: {last} of {}", run.saved);
+        run.all.retain(|f| f.tx <= last);
+        is_right(&mut s, &run.all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn a_lost_root_loses_nothing() {
+    for seed in 0..60 {
+        let run = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 100 + seed * 5);
+        let mut newest = (0, 0);
+        let mut disk = run.disk;
+        for slot in [1, 5] {
+            let b = disk.block(slot);
+            let generation = u64::from_le_bytes(b[24..32].try_into().unwrap());
+            newest = newest.max((generation, slot));
+        }
+        for copy in [0, 600] {
+            disk.rot_at(newest.1 + copy, 30);
+        }
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), run.saved, "seed {seed}");
+        is_right(&mut s, &run.all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn a_copy_that_missed_a_write_may_still_have_what_was_erased() {
+    let mut left_in_one_that_is_used = 0;
+    for seed in 0..3 {
+        let mut s = Store::format(SimDisk::new(1200, seed), seed, Settings { packs_facts: false, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+        let mut rng = Rng::new(seed);
+        for tx in 1..=700 {
+            let value = if tx < 60 { [&rng.next().to_le_bytes()[..], SECRET, &[7; 3000]].concat() } else { vec![tx as u8; 3000] };
+            if tx == 60 {
+                s.put_all_in_files().unwrap();
+                while s.step().unwrap() {}
+                let mut r = s.rewrite();
+                while s.rewrite_step(&mut r, &mut KeepsAll).unwrap() == Rewritten::More {}
+                s.device().read_only = (600..1200).collect();
+            }
+            commit(&mut s, tx, tx as i64, &[Known { key: format!("k{}", tx % 20).into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value }]).unwrap();
+            _ = s.step().unwrap();
+        }
+        let mut disk = s.into_device();
+        disk.read_only.clear();
+        let differ: Vec<u64> = (84..600).filter(|b| disk.block(*b) != disk.block(600 + b) && disk.block(600 + b).windows(SECRET.len()).any(|w| w == SECRET)).collect();
+        for b in differ.iter().step_by(4) {
+            let mut disk = disk.clone();
+            disk.read_only = vec![600 + b];
+            let mut s = open(disk);
+            let mut r = s.rewrite();
+            let end = loop {
+                match s.rewrite_step(&mut r, &mut Forgets).unwrap() {
+                    Rewritten::More => {}
+                    end => break end,
+                }
+            };
+            let is_there = s.device().holds(SECRET);
+            left_in_one_that_is_used += is_there as u32;
+            assert!(!is_there || end == Rewritten::MayStillBeSomewhere, "seed {seed} block {b}");
+        }
+    }
+    assert!(left_in_one_that_is_used > 10, "{left_in_one_that_is_used}");
+}
+struct KeepsAll;
+impl Rewrites for KeepsAll {
+    fn note(&mut self, _: u64, _: &[u8]) -> Change {
+        Change::Keep
+    }
+    fn fact(&mut self, _: &[u8], _: &Fact) -> Change {
+        Change::Keep
+    }
+}
+
+#[test]
+fn garbage_never_crashes_us() {
+    for seed in 0..3000 {
+        let mut rng = Rng::new(seed);
+        let mut disk = if seed % 4 == 0 { SimDisk::new(1200, seed) } else { work_until_the_disk_fails(format(seed % 10, 1200), vec![], seed % 10, 60).disk };
+        for _ in 0..1 + rng.below(60) {
+            let block = if rng.one_in(2) { rng.below(12) } else { rng.below(1200) };
+            let mut b = disk.block(block);
+            let at = rng.below(4090) as usize;
+            for x in &mut b[at..(at + 1 + rng.below(300) as usize).min(4096)] {
+                *x = rng.next() as u8;
+            }
+            disk.write(block, &b).unwrap();
+        }
+        if let Ok(o) = Store::open(disk, no_marks) {
+            let mut s = o.store;
+            let _ = everything(&mut s, u64::MAX);
+            let _ = s.step();
+        }
+    }
+}
+
+#[test]
+fn someone_elses_disk_is_refused() {
+    let error = |d: SimDisk| Store::open(d, no_marks).err().unwrap().0;
+    assert_eq!(error(SimDisk::new(1200, 1)), OpenError::Blank);
+    let mut other = SimDisk::new(1200, 1);
+    other.write(0, &[7; 4096]).unwrap();
+    assert_eq!(error(other), OpenError::Foreign);
+    assert_eq!(error(SimDisk::new(20, 1)), OpenError::TooSmall);
+}
+
+#[test]
+fn a_full_disk_forgets_the_oldest_and_nothing_else() {
+    for seed in 0..4 {
+        let mut s = format(seed, 1200);
+        let (mut all, mut rng, mut now) = (vec![], Rng::new(seed), vec![]);
+        for tx in 1..=80_000 {
+            let mut facts = some_facts(&mut rng, tx, 20);
+            facts.iter_mut().for_each(|f| (f.from, f.to) = (SINCE_EVER, FOREVER));
+            commit(&mut s, tx, tx as i64, &facts).unwrap_or_else(|e| panic!("seed {seed} tx {tx}: {e:?} {:?}", s.used()));
+            now = facts;
+            all.extend(now.clone());
+            (0..3).for_each(|_| _ = s.step().unwrap());
+            let has_forgotten_a_lot = tx >= 8000 && s.horizon() > 1000;
+            if tx % 4000 == 0 || has_forgotten_a_lot {
+                is_right(&mut s, &all, &mut rng, &format!("seed {seed} tx {tx}"));
+            }
+            if has_forgotten_a_lot {
+                break;
+            }
+        }
+        assert!(s.horizon() > 1000 && s.horizon() < s.last_tx() - 10 && !now.is_empty(), "{} {:?}", s.horizon(), s.used());
+        assert_eq!(everything(&mut s, 5).unwrap_err(), StoreError::Forgotten);
+    }
+}
+
+#[test]
+fn a_full_disk_that_keeps_everything_says_so_and_loses_nothing() {
+    let mut s = Store::format(SimDisk::new(1200, 1), 1, Settings { packs_facts: false, forgets_the_oldest_when_full: false }, no_marks).unwrap();
+    let (mut all, mut rng, mut tx) = (vec![], Rng::new(1), 1);
+    loop {
+        let facts = some_facts(&mut rng, tx, 20);
+        match commit(&mut s, tx, tx as i64, &facts) {
+            Ok(()) => all.extend(facts),
+            Err(e) => {
+                assert_eq!(e, StoreError::Full);
+                break;
+            }
+        }
+        while s.step().unwrap() {}
+        tx += 1;
+    }
+    is_right(&mut s, &all, &mut rng, "full");
+    is_right(&mut open(s.into_device()), &all, &mut rng, "full and opened again");
+    assert!(tx > 500, "{tx}");
+}
+
+const SECRET: &[u8] = b"nobody may ever read this again";
+
+struct Forgets;
+impl Rewrites for Forgets {
+    fn note(&mut self, _: u64, note: &[u8]) -> Change {
+        if note.windows(SECRET.len()).any(|w| w == SECRET) { Change::To(b"gone".to_vec()) } else { Change::Keep }
+    }
+    fn fact(&mut self, key: &[u8], fact: &Fact) -> Change {
+        if fact.value.windows(SECRET.len()).any(|w| w == SECRET) { if key == b"drop" { Change::Drop } else { Change::To(vec![]) } } else { Change::Keep }
+    }
+}
+
+fn erased_for_good(seeds: std::ops::Range<u64>, cuts: bool) {
+    let mut said_everywhere = 0;
+    for seed in seeds {
+        let mut rng = Rng::new(seed);
+        let mut s = Store::format(SimDisk::new(1200, seed), seed, Settings::default(), no_marks).unwrap();
+        let mut all = vec![];
+        let many = 60 + rng.below(200);
+        for tx in 1..=many {
+            let mut facts = some_facts(&mut rng, tx, 20);
+            if rng.one_in(12) || tx == many / 2 {
+                let key: &[u8] = if rng.one_in(2) { b"drop" } else { b"secret" };
+                let value = [&rng.next().to_le_bytes()[..], SECRET, &vec![7; rng.below(9000) as usize]].concat();
+                facts.push(Known { key: key.to_vec(), tx, from: SINCE_EVER, to: FOREVER, value });
+            }
+            if cuts && rng.one_in(9) {
+                s.device().read_only = (0..rng.below(4)).map(|_| 600 * rng.below(2) + rng.below(600)).collect();
+            }
+            if commit(&mut s, tx, tx as i64, &facts).is_err() {
+                break;
+            }
+            all.extend(facts);
+            (0..rng.below(4)).for_each(|_| _ = s.step().unwrap());
+        }
+        if s.device().read_only.is_empty() {
+            assert!(s.device().holds(SECRET));
+        }
+        all.retain(|f| f.key != b"drop");
+        all.iter_mut().filter(|f| f.key == b"secret").for_each(|f| f.value.clear());
+        for attempt in 0..60 {
+            let mut r = s.rewrite();
+            if cuts && attempt < 6 {
+                let n = rng.below(400);
+                s.device().crash_after_operations = Some(n);
+            }
+            let end = loop {
+                match s.rewrite_step(&mut r, &mut Forgets) {
+                    Ok(Rewritten::More) => {}
+                    end => break end,
+                }
+            };
+            if end == Ok(Rewritten::Everywhere) {
+                assert!(!s.device().holds(SECRET), "seed {seed} attempt {attempt}: it's still there");
+                said_everywhere += 1;
+                break;
+            }
+            assert!(cuts && attempt < 59, "seed {seed}: {end:?}");
+            if end.is_err() {
+                let mut disk = s.into_device();
+                disk.power_cycle();
+                s = open(disk);
+            }
+            if attempt > 3 {
+                s.device().read_only.clear();
+            }
+        }
+        s.device().crash_after_operations = None;
+        for known in [s.last_tx(), s.last_tx() / 2] {
+            let mut got = everything(&mut s, known).unwrap();
+            got.remove(&b"drop"[..]);
+            assert!(got == by_looking_at_everything(&all, b"", b"", At { valid: 500, known }), "seed {seed}");
+        }
+        is_all_there_after_opening(s, &all, seed);
+    }
+    assert!(said_everywhere > 0);
+}
+fn is_all_there_after_opening(s: Store<SimDisk>, all: &[Known], seed: u64) {
+    let mut s = open(s.into_device());
+    let known = s.last_tx();
+    assert!(everything(&mut s, known).unwrap() == by_looking_at_everything(all, b"", b"", At { valid: 500, known }), "seed {seed}");
+}
+#[test] fn erased_for_good_a() { erased_for_good(0..40, false) }
+#[test] fn erased_for_good_whatever_goes_wrong_a() { erased_for_good(40..140, true) }
+#[test] fn erased_for_good_whatever_goes_wrong_b() { erased_for_good(140..240, true) }

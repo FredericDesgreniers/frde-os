@@ -1,0 +1,221 @@
+use crate::{
+    files::Files,
+    journal::{Mark, Segment, SegmentWriter},
+    mem::Mem,
+    run::{Covers, Everything, Next, Run, RunWriter},
+    store::{Level, StoreError},
+    Fact, STILL_SEEN,
+};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::{cmp::Ordering, ops::Bound};
+use db_disk::BlockDevice;
+
+pub const BYTES_IN_A_STEP: usize = 128 << 10;
+
+#[derive(PartialEq, Eq)]
+pub enum Step {
+    More,
+    Done,
+}
+
+struct Files2 {
+    live: RunWriter,
+    buried: RunWriter,
+    covers: Covers,
+}
+
+impl Files2 {
+    fn new(packs: bool) -> Files2 {
+        Files2 { live: RunWriter::new(packs), buried: RunWriter::new(packs), covers: Covers::default() }
+    }
+    #[inline]
+    fn put<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, known_end: u64, horizon: u64) -> Result<(), StoreError> {
+        let since = self.covers.covered_since(f.tx, f.to, known_end);
+        if since == STILL_SEEN {
+            self.live.add(files, key, f, since)
+        } else if since > horizon {
+            self.buried.add(files, key, f, since)
+        } else {
+            Ok(())
+        }
+    }
+    fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Option<Run>), StoreError> {
+        Ok((self.live.finish(files)?, self.buried.finish(files)?))
+    }
+    fn abandon<D>(&mut self, files: &mut Files<D>) {
+        self.live.abandon(files);
+        self.buried.abandon(files);
+    }
+}
+
+pub struct Flush {
+    notes_done: usize,
+    journal: SegmentWriter,
+    last_key: Option<Box<[u8]>>,
+    out: Files2,
+}
+
+impl Flush {
+    pub fn new(packs: bool) -> Flush {
+        Flush { notes_done: 0, journal: SegmentWriter::default(), last_key: None, out: Files2::new(packs) }
+    }
+
+    pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>, mem: &Mem, mark: Mark) -> Result<Step, StoreError> {
+        let mut bytes = 0;
+        while let Some(n) = mem.notes.get(self.notes_done) {
+            self.journal.add(files, n.tx, n.time, &n.bytes, mark)?;
+            self.notes_done += 1;
+            bytes += n.bytes.len() + 8;
+            if bytes >= BYTES_IN_A_STEP {
+                return Ok(Step::More);
+            }
+        }
+        let after = self.last_key.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+        for (key, v) in mem.keys.range::<[u8], _>((after, Bound::Unbounded)) {
+            let mut order: Vec<&_> = v.facts.iter().rev().collect();
+            if !order.is_sorted_by(|a, b| (a.from, a.tx) >= (b.from, b.tx)) {
+                order.sort_unstable_by(|a, b| (b.from, b.tx).cmp(&(a.from, a.tx)));
+            }
+            let mut from = None;
+            for f in order {
+                if from != Some(f.from) {
+                    self.out.covers.starts_another();
+                    from = Some(f.from);
+                }
+                self.out.put(files, key, &f.fact(), STILL_SEEN, 0)?;
+                bytes += f.value.len() + 32;
+            }
+            bytes += key.len();
+            if bytes >= BYTES_IN_A_STEP {
+                self.last_key = Some(key.clone());
+                return Ok(Step::More);
+            }
+        }
+        Ok(Step::Done)
+    }
+
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Segment>, Option<Run>, Option<Run>), StoreError> {
+        let journal = self.journal.finish(files)?;
+        let (live, buried) = self.out.finish(files)?;
+        Ok((journal, live, buried))
+    }
+    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+        self.journal.abandon(files);
+        self.out.abandon(files);
+    }
+}
+
+pub struct Merge {
+    pub first_level: u64,
+    pub last_level: u64,
+    pub tier: u8,
+    pub horizon: u64,
+    inputs: Vec<Everything>,
+    in_order: Vec<usize>,
+    key: Vec<u8>,
+    from: Option<i64>,
+    out: Files2,
+}
+
+fn order(a: &Everything, b: &Everything) -> Ordering {
+    a.key().cmp(b.key()).then_with(|| {
+        let ((from_a, tx_a), (from_b, tx_b)) = (a.place(), b.place());
+        (from_b, tx_b).cmp(&(from_a, tx_a))
+    })
+}
+
+impl Merge {
+    pub fn new<D: BlockDevice>(files: &mut Files<D>, levels: &mut [Level], tier: u8, horizon: u64, packs: bool) -> Result<Merge, StoreError> {
+        let ids = (levels[0].id, levels[levels.len() - 1].id);
+        Self::of(files, levels.iter_mut().flat_map(|l| [&mut l.live, &mut l.buried]).flatten(), ids, tier, horizon, packs)
+    }
+
+    pub fn of_what_is_buried<D: BlockDevice>(files: &mut Files<D>, level: &mut Level, horizon: u64, packs: bool) -> Result<Merge, StoreError> {
+        Self::of(files, level.buried.iter_mut(), (level.id, level.id), level.tier, horizon, packs)
+    }
+
+    fn of<'a, D: BlockDevice>(files: &mut Files<D>, runs: impl Iterator<Item = &'a mut Run>, (first_level, last_level): (u64, u64), tier: u8, horizon: u64, packs: bool) -> Result<Merge, StoreError> {
+        let mut inputs = vec![];
+        for run in runs {
+            let index = run.index(files)?;
+            inputs.extend(Everything::of(files, index)?);
+        }
+        let mut in_order: Vec<usize> = (0..inputs.len()).collect();
+        in_order.sort_by(|a, b| order(&inputs[*a], &inputs[*b]));
+        Ok(Merge { first_level, last_level, tier, horizon, inputs, in_order, key: vec![], from: None, out: Files2::new(packs) })
+    }
+
+    pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Step, StoreError> {
+        let mut bytes = 0;
+        while let Some(&top) = self.in_order.first() {
+            let input = &mut self.inputs[top];
+            let (fact, end) = input.fact();
+            if self.from != Some(fact.from) || self.key != input.key() {
+                self.out.covers.starts_another();
+                if self.key != input.key() {
+                    self.key.clear();
+                    self.key.extend_from_slice(input.key());
+                }
+                self.from = Some(fact.from);
+            }
+            bytes += fact.value.len() + 32;
+            self.out.put(files, &self.key, &fact, end, self.horizon)?;
+            if input.next(files)? == Next::Nothing {
+                self.in_order.remove(0);
+            } else {
+                let mut i = 0;
+                while i + 1 < self.in_order.len() && order(&self.inputs[top], &self.inputs[self.in_order[i + 1]]) == Ordering::Greater {
+                    self.in_order.swap(i, i + 1);
+                    i += 1;
+                }
+            }
+            if bytes >= BYTES_IN_A_STEP {
+                return Ok(Step::More);
+            }
+        }
+        Ok(Step::Done)
+    }
+
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Option<Run>), StoreError> {
+        self.out.finish(files)
+    }
+    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+        self.out.abandon(files);
+    }
+}
+
+pub struct Join {
+    pub first_tx: u64,
+    pub last_tx: u64,
+    segment: usize,
+    part: usize,
+    out: SegmentWriter,
+}
+
+impl Join {
+    pub fn new(first_tx: u64, last_tx: u64) -> Join {
+        Join { first_tx, last_tx, segment: 0, part: 0, out: SegmentWriter::default() }
+    }
+    pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>, segments: &mut [Segment]) -> Result<Step, StoreError> {
+        let mut bytes = 0;
+        while let Some(s) = segments.get_mut(self.segment) {
+            let index = s.index(files)?;
+            while self.part < index.parts.len() {
+                if bytes >= BYTES_IN_A_STEP {
+                    return Ok(Step::More);
+                }
+                self.out.copy(files, &index, self.part)?;
+                bytes += index.parts[self.part].stored_bytes();
+                self.part += 1;
+            }
+            (self.segment, self.part) = (self.segment + 1, 0);
+        }
+        Ok(Step::Done)
+    }
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Option<Segment>, StoreError> {
+        self.out.finish(files)
+    }
+    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+        self.out.abandon(files);
+    }
+}

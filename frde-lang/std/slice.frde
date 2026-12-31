@@ -86,6 +86,7 @@ impl<T> [T] {
     #[inline] pub fn split_last_mut(&mut self) -> Option<(&mut T, &mut [T])> { let n = self.len(); if n == 0 { None } else { let (a, b) = self.split_at_mut(n - 1); Some((&mut b[0], a)) } }
     pub fn first_chunk<const N: usize>(&self) -> Option<&[T; N]> { if self.len() < N { None } else { Some(unsafe { &*(self.as_ptr() as *const [T; N]) }) } }
     pub fn last_chunk<const N: usize>(&self) -> Option<&[T; N]> { if self.len() < N { None } else { Some(unsafe { &*(self.as_ptr().add(self.len() - N) as *const [T; N]) }) } }
+    pub fn split_last_chunk<const N: usize>(&self) -> Option<(&[T], &[T; N])> { let n = self.len().checked_sub(N)?; Some((&self[..n], self[n..].first_chunk::<N>()?)) }
     pub fn split_first_chunk<const N: usize>(&self) -> Option<(&[T; N], &[T])> { Some((self.first_chunk::<N>()?, &self[N..])) }
     #[inline] pub fn iter(&self) -> Iter<T> { Iter { p: self.as_ptr(), n: self.len(), of: PhantomData } }
     #[inline] pub fn iter_mut(&mut self) -> IterMut<T> { IterMut { p: self.as_mut_ptr(), n: self.len(), of: PhantomData } }
@@ -352,8 +353,16 @@ impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
     }
 }
 impl<T: Eq> Eq for [T] {}
-impl<T: PartialOrd> PartialOrd for [T] { fn partial_cmp(&self, o: &[T]) -> Option<Ordering> { let n = self.len().min(o.len()); for i in 0..n { match self[i].partial_cmp(&o[i]) { Some(Equal) => {} r => return r } } Some(self.len().cmp(&o.len())) } }
-impl<T: Ord> Ord for [T] { #[inline] fn cmp(&self, o: &[T]) -> Ordering { let n = self.len().min(o.len()); for i in 0..n { match self[i].cmp(&o[i]) { Equal => {} r => return r } } self.len().cmp(&o.len()) } }
+#[inline]
+fn bytes_in_order<T>(a: &[T], b: &[T]) -> Option<Ordering> {
+    let n = a.len().min(b.len());
+    if unsafe { i::type_id::<T>() != i::type_id::<u8>() } { return None }
+    Some(unsafe { i::compare_bytes(a.as_ptr() as *const u8, b.as_ptr() as *const u8, n) }.cmp(&0).then(a.len().cmp(&b.len())))
+}
+impl<T: PartialOrd> PartialOrd for [T] { #[inline] fn partial_cmp(&self, o: &[T]) -> Option<Ordering> { if let Some(r) = bytes_in_order(self, o) { return Some(r) } let n = self.len().min(o.len()); for i in 0..n { match self[i].partial_cmp(&o[i]) { Some(Equal) => {} r => return r } } Some(self.len().cmp(&o.len())) } }
+impl<T: Ord> Ord for [T] { #[inline] fn cmp(&self, o: &[T]) -> Ordering { let n = self.len().min(o.len());
+    if let Some(r) = bytes_in_order(self, o) { return r }
+    for i in 0..n { match self[i].cmp(&o[i]) { Equal => {} r => return r } } self.len().cmp(&o.len()) } }
 impl<T: fmt::Debug> fmt::Debug for [T] { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_list().entries(self).finish() } }
 
 pub struct Iter<T> { p: *const T, #[count] n: usize, of: PhantomData<&T> }

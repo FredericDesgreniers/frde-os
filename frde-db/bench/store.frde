@@ -1,0 +1,69 @@
+use db_disk::{BlockDevice, IoError, BLOCK};
+use db_runs::*;
+use db_sim::Rng;
+use std::{fs::File, os::unix::fs::FileExt, time::Instant};
+
+pub struct OnDisk { file: File, blocks: u64, syncs: bool, written: u64 }
+impl BlockDevice for OnDisk {
+    fn blocks(&self) -> u64 { self.blocks }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.file.read_exact_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.written += buf.len() as u64; self.file.write_all_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
+    fn flush(&mut self) -> Result<(), IoError> { if self.syncs { self.file.sync_all().map_err(|_| IoError) } else { Ok(()) } }
+}
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn main() {
+    let n: u64 = std::env::args().nth(1).map_or(1_000_000, |a| a.parse().unwrap());
+    let path = format!("{}/.cache/frde-db-bench.img", std::env::var("HOME").unwrap());
+    let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let blocks = 8 << 18;
+    file.set_len(blocks * BLOCK as u64).unwrap();
+    let mut s = Store::format(OnDisk { file, blocks, syncs: false, written: 0 }, 1, Settings::default(), no_marks).map_err(|_| "format").unwrap();
+    s.keep_in_memory_at_most(512 << 20);
+    let mut rng = Rng::new(1);
+    let t = Instant::now();
+    let (mut tx, mut raw) = (0, 0u64);
+    while tx < n {
+        let logged = s.log(&[7; 100 * 256]).unwrap();
+        for _ in 0..256 {
+            tx += 1;
+            let key = format!("e{:08}", rng.below(n / 10));
+            let key = [&key.as_bytes()[..], &[0, 0, 0, rng.below(5) as u8]].concat();
+            raw += 40 + key.len() as u64;
+            s.put(&key, &Fact { tx, from: rng.below(1_000_000) as i64, to: FOREVER, value: &[9; 40] });
+        }
+        s.note(tx, tx as i64, b"");
+        s.all_of_a_record_is_in_memory(logged).unwrap();
+        for _ in 0..2 { s.step().unwrap(); }
+    }
+    let d = t.elapsed();
+    println!("write {n}: {:.0} ns each, {:?}, wrote {:.1}x", d.as_nanos() as f64 / n as f64, s.used(), s.device().written as f64 / raw as f64);
+    let t = Instant::now();
+    s.put_all_in_files().unwrap();
+    while s.step().unwrap() {}
+    println!("settle {:?} levels {}", t.elapsed(), s.used().levels);
+    let read = |s: &mut Store<OnDisk>, rng: &mut Rng, known: u64, what: &str| {
+        let (mut found, many) = (0, 300_000);
+        for warm in [true, false] {
+            let t = Instant::now();
+            for _ in 0..many {
+                let id = rng.below(n / 10);
+                let mut key = *b"e00000000\0\0\0\0";
+                let mut x = id; for i in (1..9).rev() { key[i] = b'0' + (x % 10) as u8; x /= 10; }
+                key[12] = rng.below(5) as u8;
+                found += s.get(&key, At { valid: rng.below(1_000_000) as i64, known }, |r| r.fact.value.len()).unwrap().is_some() as u64;
+            }
+            if !warm { println!("get {what}: {:.0} ns, {found} found", t.elapsed().as_nanos() as f64 / many as f64); }
+        }
+    };
+    read(&mut s, &mut rng, u64::MAX, "now");
+    read(&mut s, &mut rng, n / 2, "half way");
+    read(&mut s, &mut rng, n / 10, "at a tenth");
+    for (known, what) in [(u64::MAX, "now"), (u64::MAX, "now"), (n / 2, "half way"), (n / 2, "half way")] {
+        let (mut rows, mut sum) = (0u64, 0u64);
+        let t = Instant::now();
+        s.scan(b"e", b"e", At { valid: 1_000_000, known }, |r| { rows += 1; sum += r.fact.value[0] as u64; true }).unwrap();
+        println!("scan {what}: {rows} rows, {:.0} ns each ({sum})", t.elapsed().as_nanos() as f64 / rows as f64);
+    }
+}
