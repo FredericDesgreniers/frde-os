@@ -986,7 +986,7 @@ Files and results:
   first. One that is renamed or changed stays. If what it answers was made from a file, and that is
   erased, it goes too.
 - The agent sees what it did in this request: each command in short, and its result. The newest results are
-  whole, up to 64 KB together. Older ones are shortened, and `result.read` has them. When they are more
+  whole, 32 to 64 KB together if there are more. Older ones are shortened, and `result.read` has them. When they are more
   than 128 KB together, the oldest are shortened for good, and then left out. Both are said.
 - `plan` keeps a text of its own in sight.
 - Of an open app with long code the model only hears how long it is, and of an interrupted request it sees 1000 bytes of what that sent.

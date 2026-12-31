@@ -2067,3 +2067,16 @@ fn a_request_from_before_an_update_may_quote_the_20_files_that_were_shown_then()
     let request = d.rt.state().turns.values().next().unwrap();
     assert_eq!(files.iter().filter(|(p, _)| request.seen.contains(p)).count(), 20);
 }
+
+#[test]
+fn a_request_shows_only_the_start_of_what_is_long() {
+    let mut d = Desk::new(&[("long", &"f".repeat(5000))]);
+    let page = |name: &str, bytes: usize| json!({"do": "view.save", "name": name, "tree": {"type": "text", "text": "p".repeat(bytes)}});
+    d.step(json!([{"do": "timer.set", "secs": 1000, "label": "t".repeat(2000)}, page("Short", 5000), page("Long", 7000), {"do": "view.open", "name": "Short"}]));
+    let letters = |d: &Desk, part: &str, letter: char| d.call.request[part].to_string().matches(letter).count();
+    assert!((200..210).contains(&letters(&d, "files", 'f')), "{}", d.call.request["files"]);
+    assert!((100..110).contains(&letters(&d, "timers", 't')), "{}", d.call.request["timers"]);
+    assert!(letters(&d, "open_view_tree", 'p') >= 5000);
+    d.step(json!([{"do": "view.open", "name": "Long"}]));
+    assert!(d.call.request["open_view_tree"].as_str().unwrap().contains("view.read shows them"));
+}
