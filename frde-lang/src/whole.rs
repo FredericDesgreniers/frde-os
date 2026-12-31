@@ -5,7 +5,7 @@ pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
     match get(g) {
         Global::Code(i) => {
             let c = lower::lowered(i);
-            c.names.iter().chain(c.calls.iter()).for_each(|g| f(*g))
+            c.names.iter().chain(c.calls_as_often_as_made.iter()).for_each(|g| f(*g))
         }
         Global::Data(b) => b.links.iter().for_each(|l| f(l.1)),
         Global::Static(s) => {
@@ -300,7 +300,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         lower::lowered(i)
     };
     let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
-    let order = opt::bottom_up(&code, |g, f| raw(g).calls.iter().filter(|g| is_code(**g)).for_each(|g| f(*g)));
+    let order = opt::bottom_up(&code, |g, f| raw(g).calls_as_often_as_made.iter().filter(|g| is_code(**g)).for_each(|g| f(*g)));
     let most = order.iter().max().map_or(0, |g| *g as usize + 1);
     let firsts = first_that_is_the_same(&order, &|g| Arc::new(raw(g).f()));
     let first = |g: Gid| firsts.get(g as usize).copied().unwrap_or(g);
@@ -317,7 +317,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     let mut callers: Vec<Vec<Gid>> = vec![vec![]; most];
     for g in &order {
         let f = raw(*g);
-        for h in f.calls.iter().filter(|h| is_code(**h)).map(|h| first(*h)) {
+        for h in f.calls_as_often_as_made.iter().filter(|h| is_code(**h)).map(|h| first(*h)) {
             times_called[h as usize] += 1;
             if place_in_order[h as usize] < place_in_order[*g as usize] {
                 callers[h as usize].push(*g);
@@ -382,7 +382,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
 fn in_program(from: &[Gid], how: &dyn std::ops::Fn(Gid) -> GoodOnItsOwn) -> Vec<Gid> {
     with_all_they_lead_to(from, |g, add| match get(g) {
         Global::Code(_) => match how(g) {
-            GoodOnItsOwn::IsOnlyCalled(p, _) => p.names.iter().chain(p.calls.iter()).for_each(|g| add(*g)),
+            GoodOnItsOwn::IsOnlyCalled(p, _) => p.names.iter().chain(p.calls_as_often_as_made.iter()).for_each(|g| add(*g)),
             GoodOnItsOwn::WithItsCode(f) => {
                 for i in &f.all {
                     if let Op::Global(g, _) = i.op {

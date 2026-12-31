@@ -1133,7 +1133,7 @@ pub struct Packed {
     bytes: Box<[u8]>,
     pub heard: said::Heard,
     pub names: Box<[Gid]>,
-    pub calls: Box<[Gid]>,
+    pub calls_as_often_as_made: Box<[Gid]>,
     pub steps: usize,
 }
 // WHY: in one run of the compiler, the number of something is a name for it.
@@ -1166,7 +1166,7 @@ impl Packed {
             bytes: ir::write(&f, &Itself).expect("everything has a number").into(),
             heard,
             names: f.all.iter().filter_map(|i| if let Op::Global(g, _) = i.op { Some(g) } else { None }).collect(),
-            calls: f.calls.iter().filter_map(|c| if let Callee::Global(g) = c.to { Some(g) } else { None }).collect(),
+            calls_as_often_as_made: f.calls.iter().filter_map(|c| if let Callee::Global(g) = c.to { Some(g) } else { None }).collect(),
             steps: f.steps(),
         }
     }
@@ -1737,6 +1737,7 @@ impl Build {
             }
         }
     }
+    // WHY: it goes on after a mistake, so that others can be found too.
     pub fn anything_after_a_mistake(&mut self, l: La) -> Vl {
         match l.shape {
             Shape_::Nothing => Vl::No,

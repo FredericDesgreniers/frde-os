@@ -22,7 +22,7 @@ fn put_a_new_value(s: &mut ValuesInEachPlace, at: Option<u32>, v: V) {
 pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
     let holds = |s: &ValuesInEachPlace, v: V, at: u32| key(p.at(f, v, at)).is_some_and(|k| s.get(&k).is_some_and(|l| l.contains(&v)));
     let read_from_the_stack_into_registers = |s: &mut ValuesInEachPlace, at: u32| -> Result<(), String> {
-        for q in p.pieces.iter().filter(|q| q.from == at && !q.made) {
+        for q in p.pieces_by_value_and_place.iter().filter(|q| q.from == at && !q.made) {
             let home = s.get(&key(p.loc[q.v as usize]).unwrap()).cloned().unwrap_or_default();
             if !home.contains(&q.v) {
                 return Err(format!("v{} isn't on the stack at {at}", q.v));

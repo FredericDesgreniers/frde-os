@@ -19,14 +19,14 @@ pub enum Need {
 pub enum OwnFunction {
     HighU,
     HighS,
-    SpillsU,
-    SpillsS,
+    ProductDoesNotFitU,
+    ProductDoesNotFitS,
     Swap,
     Fail,
     FailIndex,
     CutTo32BitsOrStop,
 }
-pub const OWN_FUNCTIONS: [OwnFunction; 8] = [OwnFunction::HighU, OwnFunction::HighS, OwnFunction::SpillsU, OwnFunction::SpillsS, OwnFunction::Swap, OwnFunction::Fail, OwnFunction::FailIndex, OwnFunction::CutTo32BitsOrStop];
+pub const OWN_FUNCTIONS: [OwnFunction; 8] = [OwnFunction::HighU, OwnFunction::HighS, OwnFunction::ProductDoesNotFitU, OwnFunction::ProductDoesNotFitS, OwnFunction::Swap, OwnFunction::Fail, OwnFunction::FailIndex, OwnFunction::CutTo32BitsOrStop];
 pub struct Code {
     pub sig: Wants,
     pub locals: Vec<u8>,
@@ -952,6 +952,7 @@ impl<'a> Emit<'a> {
             self.a.op(0xad);
         }
     }
+    // WHY: this can be any number that isn't 0, not only 1, because `if`, `br_if` and `select` ask for no more.
     fn get_whether(&mut self, v: V) {
         match self.f.op(v) {
             Op::Cmp(Cc::Ne, x, y) if self.made_where_used[v as usize] && self.f.as_int(y) == Some(0) && !matches!(self.t(x), T::I64 | T::F32 | T::F64) => self.get_with_zeros_above_its_bits(x),
@@ -1441,7 +1442,7 @@ impl<'a> Emit<'a> {
                 self.a.b.extend([0x04, I32]);
                 self.get_as(x, T::I64);
                 self.get_as(y, T::I64);
-                self.a.call(Need::Own(if signed { OwnFunction::SpillsS } else { OwnFunction::SpillsU }));
+                self.a.call(Need::Own(if signed { OwnFunction::ProductDoesNotFitS } else { OwnFunction::ProductDoesNotFitU }));
                 self.a.op(0x05);
                 self.a.i32(0);
                 self.a.op(0x0b);
@@ -1730,7 +1731,7 @@ pub fn own_function(h: OwnFunction, called_when_a_check_fails: Gid) -> (Wants, V
             a.op(0x7c);
             (two(I64), vec![I64, I64])
         }
-        OwnFunction::SpillsU => {
+        OwnFunction::ProductDoesNotFitU => {
             a.get(x);
             a.get(y);
             a.call(Need::Own(OwnFunction::HighU));
@@ -1738,7 +1739,7 @@ pub fn own_function(h: OwnFunction, called_when_a_check_fails: Gid) -> (Wants, V
             a.op(0x52);
             (two(I32), vec![])
         }
-        OwnFunction::SpillsS => {
+        OwnFunction::ProductDoesNotFitS => {
             // WHY: it fits if what is above is nothing but the sign of what is below.
             a.get(x);
             a.get(y);

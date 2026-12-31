@@ -461,6 +461,7 @@ impl Asm {
     pub fn fractions(&mut self, op: u8, size: u64, to: R, from: R) {
         self.rr(if size == 8 { 0xf2 } else { 0xf3 }, false, &[0x0f, op], to - X, from - X, false);
     }
+    // WHY: the instructions for 16 bytes at once that this is asked for (`fractions::LOAD` and `STORE`) take any address, and most others only a multiple of 16.
     pub fn fractions_mem(&mut self, op: u8, size: u64, to: R, m: M) {
         self.rm(match size { 16 => 0, 8 => 0xf2, _ => 0xf3 }, false, &[0x0f, op], to - X, m, false, 0);
     }

@@ -13,8 +13,8 @@ pub const S1: R = 11;
 pub const S2: R = 10;
 pub const F1: R = X + 15;
 pub const F2: R = X + 14;
-pub const FREE: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0xffff << 16;
-pub const FREE_EFI: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0x3f << 16;
+pub const MAY_BE_CHANGED_BY_A_CALL: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0xffff << 16;
+pub const MAY_BE_CHANGED_BY_AN_EFI_CALL: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0x3f << 16;
 const INTS: [R; 13] = [RAX, RCX, RDX, RSI, RDI, 8, 9, RBX, RBP, 14, 15, 12, 13];
 
 pub struct Plan {
@@ -25,10 +25,10 @@ pub struct Plan {
     pub used: u32,
     pub slots: Vec<u32>,
     pub room: u32,
-    // WHY: after this number, each step of a block has two: at the first it reads, and at the second it writes.
+    // WHY: after this number, each step of a block has two: at the first it reads, and at the second it writes. What is only written at its very end is there from the next one on.
     pub start: Vec<u32>,
     pub often: Vec<f32>,
-    pub pieces: Vec<Piece>,
+    pub pieces_by_value_and_place: Vec<Piece>,
     // WHY: a call that hardly ever happens puts these aside itself, so that the rest can use the registers.
     pub saves: Map<V, Vec<R>>,
     pub spare: u32,
@@ -47,13 +47,13 @@ pub struct Piece {
 }
 impl Plan {
     fn pieces(&self, v: V) -> &[Piece] {
-        let a = self.pieces.partition_point(|p| p.v < v);
-        &self.pieces[a..][..self.pieces[a..].partition_point(|p| p.v == v)]
+        let a = self.pieces_by_value_and_place.partition_point(|p| p.v < v);
+        &self.pieces_by_value_and_place[a..][..self.pieces_by_value_and_place[a..].partition_point(|p| p.v == v)]
     }
     pub fn at(&self, f: &Func, v: V, at: u32) -> Loc {
         let v = in_whose_register(f, &self.fold, v);
         let l = self.loc[v as usize];
-        if let (Loc::S(_), false) = (l, self.pieces.is_empty()) {
+        if let (Loc::S(_), false) = (l, self.pieces_by_value_and_place.is_empty()) {
             if let Some(p) = self.pieces(v).iter().find(|p| p.from <= at && at < p.to) {
                 return Loc::R(p.r);
             }
@@ -91,7 +91,7 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
     }
     let all = |also_writes| Rule { also_writes, read_after_the_first_write: !0, result_only_at_the_end: true };
     match f.op(v) {
-        Op::Call(c) => Rule { also_writes: if f.calls[c as usize].abi == Abi::Efi { FREE_EFI } else { FREE }, read_after_the_first_write: 0, result_only_at_the_end: true },
+        Op::Call(c) => Rule { also_writes: if f.calls[c as usize].abi == Abi::Efi { MAY_BE_CHANGED_BY_AN_EFI_CALL } else { MAY_BE_CHANGED_BY_A_CALL }, read_after_the_first_write: 0, result_only_at_the_end: true },
         Op::Bin(Bin::DivS | Bin::DivU | Bin::RemS | Bin::RemU, ..) if !t.is_float() => Rule { also_writes: m(RAX) | m(RDX), read_after_the_first_write: 2, result_only_at_the_end: true },
         Op::Bin(Bin::HighS | Bin::HighU, ..) => Rule { also_writes: m(RAX) | m(RDX), read_after_the_first_write: 2, result_only_at_the_end: true },
         Op::CheckedBin(Bin::Mul, false, a, ..) | Op::Overflows(Bin::Mul, false, a, _) if f.t(a) == T::I64 => Rule { also_writes: m(RAX) | m(RDX), read_after_the_first_write: 2, result_only_at_the_end: true },
@@ -109,7 +109,7 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
             X86::Are64Same => m(X + 13),
             X86::Syscall | X86::Clone => m(RAX) | m(RDI) | m(RSI) | m(RDX) | m(10) | m(8) | m(9) | m(RCX) | m(11),
             // WHY: someone else goes on, who only gives back what every function has to.
-            X86::Switch => FREE,
+            X86::Switch => MAY_BE_CHANGED_BY_A_CALL,
             X86::Outer => m(RDI) | m(RSI) | m(RDX) | m(RCX),
             X86::RepMovs => m(RDI) | m(RSI) | m(RCX),
             X86::RepStos => m(RDI) | m(RAX) | m(RCX),
@@ -702,7 +702,7 @@ fn needs_a_frame(f: &Func, b: B, calls_last: bool) -> bool {
     })
 }
 fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> Vec<bool> {
-    let free = INTS.iter().fold(0, |all, r| all | m(*r)) & FREE;
+    let free = INTS.iter().fold(0, |all, r| all | m(*r)) & MAY_BE_CHANGED_BY_A_CALL;
     let none_are_folded = &vec![false; f.all.len()];
     let mut home = vec![NONE; f.all.len()];
     for b in order {
@@ -1203,7 +1203,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }).collect();
     if !starts.is_empty() {
         let early: Ranges = order.iter().filter(|b| before_the_frame[**b as usize]).map(|b| (start[*b as usize], end[*b as usize] + 2)).collect();
-        INTS.iter().filter(|r| FREE >> **r & 1 == 0).for_each(|r| taken[*r as usize].put(&early));
+        INTS.iter().filter(|r| MAY_BE_CHANGED_BY_A_CALL >> **r & 1 == 0).for_each(|r| taken[*r as usize].put(&early));
     }
     let frames = if starts.is_empty() { 1.0 } else { starts.iter().map(|b| often[*b as usize]).sum() };
     // WHY: the more a value is used for how long it's needed, the more a register is worth to it.
@@ -1233,7 +1233,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
         let put_aside = 2.0 * calls_within(mine);
         let mut best: Option<(f32, R)> = None;
         for r in wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual) {
-            let costs = if FREE >> r & 1 == 1 { put_aside } else if used >> r & 1 == 0 { frames } else { 0.0 };
+            let costs = if MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1 { put_aside } else if used >> r & 1 == 0 { frames } else { 0.0 };
             if best.is_none_or(|b| costs < b.0) && !taken[*r as usize].hit(mine) {
                 best = Some((costs, *r));
                 if costs == 0.0 {
@@ -1334,11 +1334,11 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }
     let (slots, room) = frame(f, &order, &start, &end);
     let lends_its_frame = lends_its_frame(f, &order);
-    let mut p = Plan { lends_its_frame, order, loc, fold, spills: stack.len() as u32, used: used | written_by_steps, slots, room, start, often, pieces: vec![], saves: Map::default(), spare: 0, frames_start: starts.to_vec(), before_the_frame };
+    let mut p = Plan { lends_its_frame, order, loc, fold, spills: stack.len() as u32, used: used | written_by_steps, slots, room, start, often, pieces_by_value_and_place: vec![], saves: Map::default(), spare: 0, frames_start: starts.to_vec(), before_the_frame };
     let (rare, calls): (Vec<_>, Vec<_>) = calls.into_iter().partition(|c| c.1 <= RARELY);
     put_aside_for(&calls, &mut p, &taken);
     for (at, ..) in &calls {
-        for r in (0..32).filter(|r| FREE >> r & 1 == 1) {
+        for r in (0..32).filter(|r| MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1) {
             if !taken[r].hit(&[(*at, *at + 1)]) {
                 taken[r].put(&[(*at, *at + 1)]);
             }
@@ -1354,7 +1354,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
 }
 fn put_aside_for(calls: &[(u32, f32, V)], p: &mut Plan, taken: &[Taken]) {
     for (at, _, i) in calls {
-        let l: Vec<R> = (0..32).filter(|r| FREE >> r & 1 == 1 && taken[*r as usize].hit(&[(*at, *at + 1)])).collect();
+        let l: Vec<R> = (0..32).filter(|r| MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1 && taken[*r as usize].hit(&[(*at, *at + 1)])).collect();
         if !l.is_empty() {
             p.spare = p.spare.max(l.len() as u32);
             p.saves.insert(*i, l);
@@ -1440,7 +1440,7 @@ fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map
                     }
                 }
                 // WHY: one that doesn't have to be saved for it is better.
-                let costs = p.used >> r & 1 == 0 && FREE >> r & 1 == 0;
+                let costs = p.used >> r & 1 == 0 && MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 0;
                 if c > until || c == until && !costs {
                     (best, until) = (r, c);
                 }
@@ -1465,7 +1465,7 @@ fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map
                 continue;
             };
             let gain: f32 = l[i + 1..=j].iter().map(|u| u.cost).sum();
-            let costs = if p.used >> best & 1 == 0 && FREE >> best & 1 == 0 { 2.0 } else { 0.0 };
+            let costs = if p.used >> best & 1 == 0 && MAY_BE_CHANGED_BY_A_CALL >> best & 1 == 0 { 2.0 } else { 0.0 };
             if gain <= costs {
                 i += 1;
                 continue;
@@ -1482,7 +1482,7 @@ fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map
         }
     }
     new.sort_by_key(|p| (p.v, p.from));
-    p.pieces = new;
+    p.pieces_by_value_and_place = new;
 }
 
 pub fn slots_without_registers(f: &Func, order: &[B]) -> (Vec<u32>, u32) {

@@ -44,7 +44,7 @@ fn go_past_empty_blocks(f: &mut Func, p: &mut Plan) {
     for b in &p.order {
         let x = &f.blocks[*b as usize];
         let own = p.start[*b as usize]..p.start[*b as usize] + 4 + x.all.len() as u32 * 2;
-        if *b == 0 || p.frames_start.contains(b) || p.pieces.iter().any(|p| own.contains(&p.from)) || !x.all.iter().all(|i| p.fold[*i as usize]) {
+        if *b == 0 || p.frames_start.contains(b) || p.pieces_by_value_and_place.iter().any(|p| own.contains(&p.from)) || !x.all.iter().all(|i| p.fold[*i as usize]) {
             continue;
         }
         if let End::Goto(t) = &x.end {
@@ -124,7 +124,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     }
     go_past_empty_blocks(&mut f, &mut p);
     loops_end_where_they_may_be_left(&f, &mut p);
-    let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (FREE >> r & 1 == 0 || f.abi == Abi::Efi && FREE_EFI >> r & 1 == 0)).collect();
+    let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 0 || f.abi == Abi::Efi && MAY_BE_CHANGED_BY_AN_EFI_CALL >> r & 1 == 0)).collect();
     // WHY: the registers for fractions that others under this ABI expect to stay.
     let floats: Vec<R> = if f.abi == Abi::Efi { (X + 6..X + 16).collect() } else { vec![] };
     let last_calls: Vec<Option<V>> = f.blocks.iter().map(|x| match &x.end {
@@ -182,7 +182,7 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
         (p.loc[*v as usize], from, f.t(*v))
     }).collect();
     e.move_as_if_at_the_same_time(moves);
-    let mut fetch: Vec<Piece> = p.pieces.iter().filter(|p| !p.made).copied().collect();
+    let mut fetch: Vec<Piece> = p.pieces_by_value_and_place.iter().filter(|p| !p.made).copied().collect();
     fetch.sort_by_key(|p| p.from);
     for (n, b) in p.order.iter().enumerate() {
         e.a.label(*b);
