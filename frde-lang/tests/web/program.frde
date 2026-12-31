@@ -2,7 +2,7 @@
 use web::Crosses;
 
 #[derive(Clone, PartialEq, Crosses)]
-struct Entry { id: u32, name_: String, state: State, tags: Vec<Option<char>>, much: Much }
+struct Entry { #[key] id: u32, name_: String, state: State, tags: Vec<Option<char>>, much: Much }
 #[derive(Clone, PartialEq, Crosses)]
 enum State { Waits, Runs { k: u32, of: u32 }, Over(Result<(), String>) }
 #[derive(Clone, PartialEq, Crosses)]

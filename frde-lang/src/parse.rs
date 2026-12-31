@@ -48,9 +48,9 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
-const ATTRIBUTES: [&str; 46] = [
+const ATTRIBUTES: [&str; 47] = [
     "allow", "automatically_derived", "beside", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
-    "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
+    "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "no_std", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
     "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
 ];
 pub fn is_for_scripts() -> bool {
@@ -285,8 +285,12 @@ impl<'t> Parser<'t> {
             if rest[p.at..].iter().any(|t| t.t == T::Ident && t.sym.str() == "server") {
                 error(rest[0].span, "`#[server]` can't depend on anything, because the browser's side would get the function itself");
             }
-            if is_so && p.eat(P::Comma) {
-                self.attr(&rest[p.at..], out, there)?;
+            while is_so && p.eat(P::Comma) && p.at < rest.len() {
+                let from = p.at;
+                while p.at < rest.len() && !p.is(P::Comma) {
+                    p.skip_tree()?;
+                }
+                self.attr(&rest[from..p.at], out, there)?;
             }
         } else {
             // WHY: with one wrong letter in `#[server]`, the browser would get what only a server may know.
@@ -369,8 +373,12 @@ impl<'t> Parser<'t> {
     fn item_with_its_tokens_for_json(&mut self, from: usize, attrs: Attrs) -> R<Option<Item>> {
         let mut i = self.item(attrs)?;
         if let Some(i) = i.as_mut().filter(|_| attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| matches!(t.sym.str(), "FromJson" | "ToJson")))) {
+            let toks = self.since(from);
+            if let Some(json) = (0..toks.len()).filter(|at| toks[*at].sym == kw::cfg_attr).find_map(|at| toks[at..].iter().take_while(|t| t.t != T::P(P::RBrack)).find(|t| t.t == T::Ident && t.sym.str() == "json")) {
+                error(json.span, "`json` can't depend on anything. Write it by itself: without a derive, it says nothing");
+            }
             let mut all = attrs.to_vec();
-            all.push(Attr { name: kw::Item, toks: keep_toks(self.since(from)) });
+            all.push(Attr { name: kw::Item, toks: keep_toks(toks) });
             i.attrs = keep_all(all);
         }
         Ok(i)
