@@ -57,6 +57,10 @@ pub fn only_part(t: Ty) -> Option<(Variant, usize, Ty)> {
     if !matches!(*t, Kind::Tuple(_) | Kind::Closure(..) | Kind::Adt(..)) {
         return None;
     }
+    // WHY: what changes behind a `&` has to be one thing for all who look at it, wherever the value goes.
+    if matches!(*t, Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "unsafe_cell")) {
+        return None;
+    }
     let [v] = variants(t)[..] else { return None };
     match parts_with_room(t, v)[..] {
         [(i, f)] => Some((v, i, f)),

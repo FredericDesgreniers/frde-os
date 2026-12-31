@@ -23,7 +23,8 @@ async function one(first) {
   const answer_of = (i, q) => q * 7 + i;
   const pick = () => random(3) === 0 || parts.length === 0 ? { signal: random(signals.length) } : { part: random(parts.length) };
   const live = (r) => ("signal" in r ? signals[r.signal].live : parts[r.part].live);
-  for (let i = 0; i < 2 + random(4); i++) signals.push({ live: signal(i), now: i, base: i });
+  const all_at_once = random(2) === 0;
+  const make_signals = () => { for (let i = 0; i < 2 + random(4); i++) signals.push({ live: signal(i), now: i, base: i }); };
   const how = (r, read) => {
     const a = read(r.a);
     if (r.kind === 0) return (a + read(r.b)) % 17;
@@ -31,8 +32,7 @@ async function one(first) {
     if (r.kind === 2) return a % 3;
     return a === r.k;
   };
-  const n = 3 + random(10);
-  for (let i = 0; i < n; i++) {
+  const make_parts = () => { for (let i = 0, n = 3 + random(10); i < n; i++) {
     const r = { kind: random(5), a: pick(), b: pick(), c: pick(), k: random(5), i };
     if (r.kind === 4) {
       r.live = ask(() => see(live(r.a)), (q) => new Promise((done) => open.push({ r, q, done: () => done(answer_of(i, q)) })));
@@ -40,7 +40,7 @@ async function one(first) {
     } else if (r.kind === 3) r.live = is_the_one(live(r.a), (v) => v, r.k);
     else r.live = memo(() => how(r, (x) => see(live(x))));
     parts.push(r);
-  }
+  } };
   // From scratch: what it is with these signals, if every question had its answer or only those that came.
   const guesses = new Map();
   const guessed = (x, v, which) => {
@@ -88,13 +88,29 @@ async function one(first) {
     return s;
   };
   const all = [];
+  const acts = [], given = new Set();
+  const act_on = (x) => effect(() => ({ v: see(live(x)) }), (o) => {
+    if (given.has(o)) say("the same is given twice");
+    given.add(o);
+    acts.push(o.v);
+  }, ACTS);
+  let acted;
+  if (!all_at_once) {
+    make_signals();
+    make_parts();
+  }
   in_a_change(() => {
+    // As when a component makes them, so that they are there before what shows them has landed.
+    if (all_at_once) {
+      make_signals();
+      make_parts();
+      act_on((acted = pick()));
+    }
     for (let i = 0; i < 1 + random(4); i++) all.push(show(0));
     effect(() => null, () => tree.push(...all), ACTS);
   });
-  const acts = [];
-  const acted = pick();
-  effect(() => see(live(acted)), (v) => acts.push(v), ACTS);
+  acted ??= pick();
+  if (!all_at_once) act_on(acted);
   const look = (is_over) => {
     const base = signals.map((s) => see(s.live.written_ ?? s.live));
     const landed = (n) => (n.guesses_ ? see(n.guesses_).map((g) => g.k) : []), last = (n) => guesses.get(n) ?? [];

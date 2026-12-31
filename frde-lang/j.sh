@@ -35,7 +35,7 @@ all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
   echo live ${SEED:-1}; echo names -
-  for f in tests/web/tags.frde tests/web/waits.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
+  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
   for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'

@@ -160,9 +160,9 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 
 | | script |
 |---|---|
-| `card.frde`, one value and one button | 4.8 kB |
-| `bench.frde`, a table with a thousand rows | 8.7 kB (the same with Solid 1.9: 6.9 kB) |
-| `crate.frde`, the shop, taken over from a server | 16.6 kB |
+| `card.frde`, one value and one button | 4.9 kB |
+| `bench.frde`, a table with a thousand rows | 8.8 kB (the same with Solid 1.9: 6.9 kB) |
+| `crate.frde`, the shop, taken over from a server | 16.7 kB |
 
 In Chrome, that table is about as fast as with Solid 1.9, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 

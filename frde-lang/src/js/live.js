@@ -41,6 +41,7 @@ class Live {
     this.act_ = null;
     this.same_ = null;
     this.has_ran_ = false;
+    this.waits_to_act_ = false;
     this.flight_ = null;
     this.is_gone_ = false;
     this.born_ = world;
@@ -55,15 +56,21 @@ let collecting = null, is_settling = false;
 const held = new Set();
 const waiting_changes = [];
 
+function what_became_of(change) {
+  while (change.became_) change = change.became_;
+  return change;
+}
 function is_in(change, c) {
-  while (change && change.became_) change = change.became_;
-  return change === c;
+  return change !== null && what_became_of(change) === c;
+}
+function waits_to_land(n) {
+  return n.born_ !== null && !what_became_of(n.born_).landed_;
 }
 function in_world(n, c) {
   if (c === null) return n;
   let o = n.worlds_;
   while (o && o.change_ !== c) o = o.next_;
-  return o || (n.born_ && !n.born_.landed_ && is_in(n.born_, c) ? n : null);
+  return o || (waits_to_land(n) && is_in(n.born_, c) ? n : null);
 }
 function own_in_world(n, c) {
   const there = in_world(n, c);
@@ -80,7 +87,7 @@ function leave_world(n, r) {
   }
 }
 function is_seen_in(n, c) {
-  return !n.is_gone_ && (!n.born_ || n.born_.landed_ || is_in(n.born_, c));
+  return !n.is_gone_ && (!waits_to_land(n) || is_in(n.born_, c));
 }
 
 function note_read(n, by) {
@@ -127,14 +134,14 @@ function forget_old_reads(n) {
     }
   }
 }
-function mark(n, c, state) {
+function mark(n, c, state, others = state) {
   for (let l = n.readers_; l; l = l.after_) {
     const m = l.by_;
     if (!is_seen_in(m, c)) continue;
     const had = in_world(m, c);
     const r = had ?? own_in_world(m, c);
     const was = r.state_;
-    if (was < state) r.state_ = state;
+    r.state_ = Math.max(was, had ? state : others);
     if (had && was !== FRESH) continue;
     if (m.kind_) c.queue_.push(m);
     if (m.kind_ === 0 || m.kind_ === ASKS) mark(m, c, MAYBE);
@@ -296,10 +303,14 @@ function settled(n, r, c) {
     else c.after_.push(() => say_failure(r.x_));
   } else if (r === n) {
     if (n.kind_ === SHOWS) quietly(() => n.act_(n.v));
-    else c.after_.push(() => act(n, n.v));
+    else {
+      n.waits_to_act_ = true;
+      c.after_.push(() => n.waits_to_act_ && act(n, n.v));
+    }
   }
 }
 function act(n, v, before) {
+  n.waits_to_act_ = false;
   if (!n.is_gone_) carefully(() => n.act_(v, before));
 }
 function will_be_gone(n, c) {
@@ -308,7 +319,7 @@ function will_be_gone(n, c) {
   for (let m = n; m; m = m.up_) {
     if (c.rows_gone_.has(m)) return true;
     if (!m.up_) return false;
-    if (m.born_ && !m.born_.landed_ && is_in(m.born_, c)) continue;
+    if (waits_to_land(m) && is_in(m.born_, c)) continue;
     const r = in_world(m.up_, c);
     if (r && r !== m.up_ && r.has_ran_ && !m.stays_) return true;
   }
@@ -324,6 +335,7 @@ function join(h, c) {
   h.became_ = c;
   for (const n of h.touched_) {
     const old = in_world(n, h);
+    if (!old && in_world(n, c) === n) c.touched_.push(n);
     if (!old || old === n) continue;
     const there = in_world(n, c);
     if (there) {
@@ -337,7 +349,10 @@ function join(h, c) {
     }
     if (n.kind_) c.queue_.push(n);
   }
-  for (const n of h.held_by_) c.queue_.push(n);
+  for (const n of h.held_by_) {
+    own_in_world(n, c).state_ = OLD;
+    c.queue_.push(n);
+  }
   c.queue_.push(...h.queue_);
   c.after_.push(...h.after_);
   h.boundaries_.forEach((b) => c.boundaries_.add(b));
@@ -448,7 +463,8 @@ function land(c) {
     for (const n of c.touched_) {
       const r = n.f_ && in_world(n, h);
       if (r) old_in(n, h);
-      else mark(n, h, OLD);
+      // WHY: all others see what just landed, and have already worked it out.
+      else mark(n, h, OLD, MAYBE);
     }
     for (const n of [...h.touched_]) {
       if (in_world(n, h) === n || !in_world(n, h)) continue;
@@ -464,6 +480,7 @@ function land(c) {
 
 function look_later(n, f) {
   (n.extra_ ??= []).push(f);
+  if (waits_to_land(n)) what_became_of(n.born_).touched_.push(n);
 }
 function told_apart(v) {
   const n = signal(v);
@@ -634,7 +651,7 @@ function guess(n, g) {
   if (!n.guesses_) {
     if (!n.f_) {
       const m = (n.written_ = signal(n.v));
-      m.born_ = null;
+      m.born_ = n.born_;
       for (let o = n.worlds_; o; o = o.next_) {
         own_in_world(m, o.change_).v = o.v;
         o.state_ = OLD;
@@ -643,7 +660,7 @@ function guess(n, g) {
       note_read(m, n);
     }
     n.guesses_ = signal([]);
-    n.guesses_.born_ = null;
+    n.guesses_.born_ = n.born_;
     note_read(n.guesses_, n);
     for (const h of held) if (h.sees_no_guesses_) own_in_world(n.guesses_, h);
   }
@@ -802,7 +819,7 @@ function rows(at, items, key, make, same) {
     while (i < all.w && i < old.length && quick(old[i], all_at(i))) use(i, old[i++]);
     while (end < all.w - i && end < old.length - i && quick(old[old.length - 1 - end], all_at(all.w - 1 - end))) use(all.w - 1 - end, old[old.length - 1 - end++]);
     old = old.slice(i, old.length - end);
-    if (had !== landed) old.push(...had.filter((o) => o.born_ && !o.born_.landed_ && !o.is_gone_));
+    if (had !== landed) old.push(...had.filter((o) => waits_to_land(o) && !o.is_gone_));
     const by_key = key && new Map(old.toReversed().map((o) => [o.key_, o]));
     const left = new Set(old);
     for (; i < all.w - end; i++) {
@@ -815,7 +832,7 @@ function rows(at, items, key, make, same) {
     }
     if (world) for (const o of now) world.rows_gone_.delete(o);
     for (const o of left) {
-      if (o.born_ && !o.born_.landed_) gone(o);
+      if (waits_to_land(o)) gone(o);
       else {
         world.rows_gone_.add(o);
         world.owners_ran_ = true;

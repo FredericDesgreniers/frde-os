@@ -123,7 +123,8 @@ program comes along.
 - A calculation can only read. If it holds a `Set` or an `Action`, it doesn't compile.
 - What a tag uses of a function is still there after the function returned, also without `move`. But it's lent forever, so nobody can change it, give it
   away or drop it any more. What handlers change goes into a `Cell`, and something with a `drop` of its own, as an `Rc`, is moved or cloned into what uses it.
-- What is put on a page is only ever text there, so nobody can write tags into it.
+- What is put on a page is only ever text there, so nobody can write tags into it. What would be more than text there, as `srcdoc`, `onclick`, a whole `style` or
+  what is in a `<script>`, can't be a value, and an address that is a program is left out.
 
 `--server` makes a page that begins on a server: `<name>.server.js` for the server, and `<name>.js` and `.css` for the browser. `node serve.mjs <name>.server.js 8000` serves
 it at this computer only, and only as `127.0.0.1` or `localhost`. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and

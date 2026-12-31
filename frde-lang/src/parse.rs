@@ -47,10 +47,10 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
-const ATTRIBUTES: [&str; 46] = [
+const ATTRIBUTES: [&str; 45] = [
     "allow", "automatically_derived", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
     "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
-    "server", "should_panic", "skip", "target_feature", "test", "track_caller", "unsafe", "used", "warn", "bench", "clippy", "proc_macro",
+    "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
 ];
 pub fn is_for_scripts() -> bool {
     CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
@@ -254,6 +254,8 @@ impl<'t> Parser<'t> {
         };
         if name == kw::cfg {
             *there &= Parser::new(rest, self.rust).condition()?;
+        } else if name == kw::unsafe_ {
+            self.attr(rest, out, there)?;
         } else if name == kw::cfg_attr {
             let mut p = Parser::new(rest, self.rust);
             let is_so = p.condition()?;

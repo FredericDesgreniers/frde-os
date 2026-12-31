@@ -67,7 +67,7 @@ fn main() {
         <p id="own">{if evens.get() > 0 { <b>{n}</b> }}</p>
         <p id="evens">{evens}</p>
         <p id="runs">{runs}</p>
-        <div id="links"><a href={"/a?b=javascript:c"} />{for a in ["javascript:alert(1)", " \nJava\tScript:alert(1)", "https://a.example/"] { <a href={a} /> }}<form action={format!("javascript:{}", count.get())} /></div>
+        <div id="links"><a href={"/a?b=javascript:c"} />{for a in ["javascript:alert(1)", " \nJava\tScript:alert(1)", "https://a.example/"] { <a href={a} /> }}<a HREF={"javascript:1"} /><form action={format!("javascript:{}", count.get())} /></div>
         <p id="lent">{lent.clone()}</p>
         <p id="rounds">{rounds.iter().map(|r| format!("{} ", r.get())).collect::<String>()}</p>
         <input id="focused" with_node={|n: Node| n.focus()} />

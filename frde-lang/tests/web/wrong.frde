@@ -111,3 +111,15 @@ fn main() { start(|| <b>"a"</b>); }
 #[cfg_attr(not(server), server)]
 async fn secret(x: String) -> Result<String, String> { Ok(x) }
 fn main() { start(|| <b>"a"</b>); }
+//# the attribute of a server, as something unsafe: has to be `async`
+#[unsafe(server)]
+fn secret(x: String) -> Result<String, String> { Ok(x) }
+fn main() { start(|| <b>"a"</b>); }
+//# a whole page from elsewhere: `srcdoc` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <iframe srcdoc={n} />); }
+//# a program as an attribute: `onClick` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <b onClick={n} />); }
+//# all styles at once: `style` can't be a value
+fn main() { let (n, _) = signal("a"); start(|| <b style={n} />); }
+//# a program in a tag: what is in a `<script>` is a program
+fn main() { let (n, _) = signal("a"); start(|| <script>{n}</script>); }

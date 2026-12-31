@@ -24,6 +24,18 @@ const MEAN_SOMETHING: [&str; 3] = ["on", "class", "style"];
 const ARE_ADDRESSES: [&str; 6] = ["href", "src", "action", "formaction", "data", "xlink:href"];
 pub const HAVE_NO_INSIDE: [&str; 9] = ["area", "br", "col", "hr", "img", "input", "link", "meta", "source"];
 
+// WHY: a browser takes capitals in the name of an attribute for small letters.
+fn is_an_address(name: &str) -> bool {
+    ARE_ADDRESSES.iter().any(|a| a.eq_ignore_ascii_case(name))
+}
+fn has_another_way(name: &str) -> Option<&'static str> {
+    match name.to_ascii_lowercase().as_str() {
+        "srcdoc" => Some("make the page in there with tags of its own"),
+        "style" => Some("write `style:` and the name of one style"),
+        n if n.starts_with("on") && !n.contains(':') => Some("write `on:` and what happens"),
+        _ => None,
+    }
+}
 fn escaped(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
 }
@@ -64,7 +76,7 @@ impl Lines {
         for g in &t.given {
             let e = self.expr(g.value);
             let (what, name) = g.name.split_once(':').filter(|(w, _)| MEAN_SOMETHING.contains(w)).unwrap_or(("set", &g.name));
-            let what = if what == "set" && ARE_ADDRESSES.contains(&name) { "address" } else { what };
+            let what = if what == "set" && is_an_address(name) { "address" } else { what };
             let named = format!("::web::literal({name:?})");
             let line = match what {
                 "on" if g.takes_the_event => format!("::web::on_event({me}, {named}, {e});"),
@@ -350,7 +362,9 @@ impl Parser<'_> {
             };
             let value = keep(value);
             if is_component { fields.push((field, value)) } else {
-                if name.contains(':') && !is_ours && !ARE_ADDRESSES.contains(&name.as_str()) {
+                if let Some(instead) = has_another_way(&name) {
+                    error(first.span, format!("`{name}` can't be a value, because it could be a program or anything else: {instead}"));
+                } else if name.contains(':') && !is_ours && !is_an_address(&name) {
                     error(first.span, "only `on:`, `class:` and `style:` mean something here");
                 }
                 t.given.push(Given { name, value, is_live, takes_the_event })
@@ -361,6 +375,9 @@ impl Parser<'_> {
         } else {
             self.expect(P::Gt)?;
             t.inside = self.inside_of(&t.name, from)?;
+            if matches!(t.name.as_str(), "script" | "style") && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {
+                error(from.span, format!("what is in a `<{}>` is a program, so nothing that is worked out can be in there", t.name));
+            }
         }
         Ok((t, fields))
     }

@@ -64,7 +64,7 @@ export default async function () {
   is("each that went said so", one("#gone").textContent, "3");
   is("an effect ran when what it asked for changed", one("#runs").textContent, "8");
   is("what someone looks at stays as it is", one("#lent").textContent, "5 None");
-  is("an address is never a program", [...document.querySelectorAll("#links *")].map((a) => a.getAttribute("href") ?? a.getAttribute("action") ?? "-").join(" "), "/a?b=javascript:c - - https://a.example/ -");
+  is("an address is never a program", [...document.querySelectorAll("#links *")].map((a) => a.getAttribute("href") ?? a.getAttribute("action") ?? "-").join(" "), "/a?b=javascript:c - - https://a.example/ - -");
   is("each time around has its own variable", one("#rounds").textContent, "0 10 2 ");
 
   await write("again");
