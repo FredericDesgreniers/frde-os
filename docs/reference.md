@@ -200,7 +200,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 xtask/night.sh on          # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 110 requests, three times each (--about-itself only asks how the system is and was, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 111 requests, three times each (--about-itself only asks how the system is and was, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -699,7 +699,8 @@ runs `view()`, which can't change anything.
 Because of that an agent can read every variable of every app (`view.read`), use
 it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
 
-- `os(command)` does anything an agent can do, including asking the agent.
+- `os(command)` does anything an agent can do, including asking the agent, so a game can have
+  the model make its move right after yours.
   `read(path)` and `files()` read files. A `canvas` component draws shapes and
   takes clicks, and a `map` takes them as a latitude and a longitude.
 - New code is tried on a copy first. If it fails, the agent gets the error and
