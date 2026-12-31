@@ -3,29 +3,23 @@ let is_acting = false;
 function counts() {
   return !is_acting && owner_now !== null && owner.name_ !== undefined;
 }
-// WHY: what is behind an `Rc` can lead to many others, and back, so nothing is gone through twice in one go. The sum of what leads back to where
-// it was entered is only right for who enters it there too.
-const sums = new Map(), sums_of_rounds = new Map();
-function forget_sums() {
-  sums.clear();
-  sums_of_rounds.clear();
-}
+// WHY: each is gone through once in one go, however many look at it.
+const sums = new Map();
 function go_on(c) {
-  forget_sums();
+  sums.clear();
   go_on$base(c);
-  forget_sums();
+  sums.clear();
 }
+const random_sum = () => [Math.random() * 4294967296];
 // WHY: what can't be compared, as a function, is never the same as anything.
-function digest(s, v) {
-  let a = 1, b = 2, leads_back = false;
-  const here = new Map();
+function sum_of(v, deep, sum_of_another) {
+  let a = 1, b = 2;
   const add = (x) => {
     a = Math.imul(a ^ x, 2654435761);
     a ^= a >>> 15;
     b = Math.imul(b ^ x, 1597334677);
     b ^= b >>> 13;
   };
-  const add_random = () => add(Math.random() * 4294967296);
   const add_text = (s) => {
     for (let i = 0; i < s.length; i++) add(s.charCodeAt(i));
     add(s.length);
@@ -33,37 +27,6 @@ function digest(s, v) {
   const add_list = (o, k, n, deep) => {
     add(n);
     for (let i = 0; i < n; i++) walk(o[k + i], deep);
-  };
-  const add_parts = (v, deep) => {
-    if (Array.isArray(v)) add_list(v, 0, v.length, deep);
-    else if (v.p instanceof P && "cap" in v) add_list(v.p.o, v.p.k, v.len, deep);
-    else {
-      // WHY: a compiler gives a name with `$` in front to what isn't a part of what something holds, as the keys of a hasher.
-      const all = Object.keys(v).filter((k) => k[0] !== "$");
-      add(all.length);
-      all.forEach((k) => walk(v[k], deep));
-    }
-  };
-  const add_once = (v, deep) => {
-    const is_first = here.size === 0;
-    let sum = sums.get(v) ?? here.get(v) ?? (is_first ? sums_of_rounds.get(v) : undefined);
-    if (typeof sum === "number") {
-      leads_back = true;
-      sum = [deep - sum];
-    } else if (sum === undefined) {
-      const before = [a, b, leads_back];
-      [a, b, leads_back] = [1, 2, false];
-      here.set(v, deep);
-      add_parts(v, deep + 1);
-      sum = [a, b];
-      if (leads_back) here.set(v, sum);
-      else here.delete(v);
-      if (!leads_back) sums.set(v, sum);
-      else if (is_first) sums_of_rounds.set(v, sum);
-      [a, b] = before;
-      leads_back ||= before[2];
-    } else if (!sums.has(v)) leads_back = true;
-    sum.forEach(add);
   };
   const walk = (v, deep) => {
     if (v instanceof Failure) v = said(why_it_failed(v));
@@ -73,16 +36,70 @@ function digest(s, v) {
     } else if (v === null || (typeof v !== "object" && typeof v !== "function")) add_text(`${typeof v} ${v}`);
     // WHY: who looks into one of these is told apart by what is in it then.
     else if (v instanceof Live) add(3);
-    else if (deep > 999) add_random();
+    else if (deep > 999) random_sum().forEach(add);
     else if (v instanceof P && v.o === null) add(5);
     else if (v instanceof P && typeof v.w !== "object") {
       if (v.w === undefined) walk(at(v), deep + 1);
       else add_list(v.o, v.k, v.w, deep + 1);
-    } else if (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype) add_once(v, deep);
-    else add_random();
+    } else if (Array.isArray(v) || Object.getPrototypeOf(v) === Object.prototype) sum_of_another(v, deep + 1).forEach(add);
+    else random_sum().forEach(add);
   };
-  add_text(s);
-  walk(v, 0);
+  if (Array.isArray(v)) add_list(v, 0, v.length, deep);
+  else if (v.p instanceof P && "cap" in v) add_list(v.p.o, v.p.k, v.len, deep);
+  else {
+    // WHY: a compiler gives a name with `$` in front to what isn't a part of what something holds, as the keys of a hasher.
+    const all = Object.keys(v).filter((k) => k[0] !== "$");
+    add(all.length);
+    all.forEach((k) => walk(v[k], deep));
+  }
+  return [a, b];
+}
+const open_ones = [], places = new Map();
+let leads_back_to = Infinity;
+function sum_once(v, deep) {
+  const known = sums.get(v);
+  if (known) return known;
+  const place = places.get(v);
+  if (place !== undefined) {
+    leads_back_to = Math.min(leads_back_to, place);
+    return [0];
+  }
+  const before = leads_back_to, nth = open_ones.length;
+  leads_back_to = Infinity;
+  places.set(v, nth);
+  open_ones.push(v);
+  const sum = sum_of(v, deep, sum_once);
+  if (leads_back_to < nth) {
+    leads_back_to = Math.min(leads_back_to, before);
+    return [0];
+  }
+  const all = open_ones.splice(nth);
+  all.forEach((o) => places.delete(o));
+  if (leads_back_to === Infinity) sums.set(v, sum);
+  else sum_a_round(all);
+  leads_back_to = before;
+  return sums.get(v);
+}
+// WHY: all of these lead to each other, so none is the first. Each time every one learns more of what is around it, until no more of them can be told apart. If that takes too long, they are the same as nothing.
+function sum_a_round(all) {
+  let now = new Map(all.map((o) => [o, [0]])), different = 0;
+  for (let times = 0; ; times++) {
+    if (times > 99) return all.forEach((o) => sums.set(o, random_sum()));
+    const next = new Map(all.map((o) => [o, sum_of(o, 0, (p) => sums.get(p) ?? now.get(p) ?? random_sum())]));
+    const were = different;
+    now = next;
+    different = new Set(Array.from(now.values(), String)).size;
+    if (different === were) break;
+  }
+  const whole = [all.length, 0, 0];
+  now.forEach(([a, b]) => {
+    whole[1] = (whole[1] + a) | 0;
+    whole[2] = (whole[2] + b) | 0;
+  });
+  now.forEach((sum, o) => sums.set(o, [...sum, ...whole]));
+}
+function digest(s, v) {
+  const [a, b] = sum_of([s, v], 0, sum_once);
   return ((a >>> 0) * 1048576 + (b >>> 12)).toString(36);
 }
 function trail() {

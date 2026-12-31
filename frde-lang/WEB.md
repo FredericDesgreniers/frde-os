@@ -173,7 +173,7 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 |---|---|
 | `card.frde`, one value and one button | 5.5 kB |
 | `bench.frde`, a table with a thousand rows | 9.6 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
-| `crate.frde`, the shop, taken over from a server | 19.0 kB |
+| `crate.frde`, the shop, taken over from a server | 19.1 kB |
 
 In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 
