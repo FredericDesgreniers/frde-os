@@ -9,6 +9,10 @@ type OfThePage = &'static str;
 #[link(wasm_import_module = "js")]
 extern "C" {
     pub fn page_part(html: OfThePage) -> Node;
+    pub fn page_parts(html: OfThePage) -> Node;
+    pub fn drawn_part(html: OfThePage) -> Node;
+    pub fn drawn_parts(html: OfThePage) -> Node;
+    pub fn as_one(all: Node) -> Node;
     fn node_inside(of: Node, n: usize) -> Node;
     fn only_inside(of: Node) -> Node;
     fn put_text(at: Node, v: Js) -> Node;

@@ -1,3 +1,15 @@
+function is_mark(node, what) {
+  return node?.nodeType === 8 && node.data === what;
+}
+function end_of_place(node) {
+  let deep = 0;
+  do {
+    if (is_mark(node, "[")) deep++;
+    else if (is_mark(node, "]")) deep--;
+    if (deep > 0) node = node.nextSibling;
+  } while (node && deep > 0);
+  return node;
+}
 const NOTHING = 0;
 const WHOLE = 1;
 const PART = 2;

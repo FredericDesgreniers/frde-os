@@ -75,10 +75,6 @@ class PageNode {
   "append"(node) {
     node.put_in(this, null);
   }
-  "replaceWith"(node) {
-    this.before(node);
-    this.remove();
-  }
   "replaceChildren"(node) {
     while (this.firstChild) this.firstChild.remove();
     this.append(node);
@@ -145,17 +141,16 @@ function mark_of_a_place(what) {
   n.data = what;
   return n;
 }
-function read_page(html) {
-  const top = new PageNode(1, "template");
+function read_part(id) {
+  const html = parts_of_the_page[id];
+  const top = new_many();
   let at = top;
   const plain = (s) => s.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&amp;", "&");
   const tags = new RegExp("<!>|</[^>]*>|<([a-z0-9:_-]+)((?:\"[^\"]*\"|[^\">])*)>|[^<]+", "g");
   for (const [all, name, given] of html.matchAll(tags)) {
     if (all === "<!>") at.append(mark_of_a_place(""));
     else if (all.startsWith("</")) {
-      const places = at.childNodes.filter((n) => n.nodeType === 8);
-      // WHY: where something goes between other things has to be found again, and texts next to each other become one.
-      if (at.childNodes.length > 1) places.forEach((n) => (n.before(mark_of_a_place("[")), n.nextSibling ? n.nextSibling.before(mark_of_a_place("]")) : at.append(mark_of_a_place("]"))));
+      if (at.childNodes.length > 1) mark_places(at);
       at = at.parentNode;
     }
     else if (!name) {
@@ -169,7 +164,18 @@ function read_page(html) {
       if (!have_no_inside.has(name)) at = n;
     }
   }
-  return top.firstChild;
+  return top;
+}
+// WHY: where something goes between other things has to be found again, and texts next to each other become one.
+function mark_places(inside) {
+  for (const n of inside.childNodes) {
+    if (!is_mark(n, "") || is_mark(n.previousSibling, "[")) continue;
+    inside.insertBefore(mark_of_a_place("["), n);
+    inside.insertBefore(mark_of_a_place("]"), n.nextSibling);
+  }
+}
+function new_many() {
+  return new PageNode(11, null);
 }
 const most_to_wait = 30000;
 const most_to_read = 1 << 20;
@@ -186,20 +192,41 @@ function put_text(at, v) {
   n.data = String(v);
   return replace(at, n);
 }
-function page_part(id) {
-  if (!looked_up.has(id)) looked_up.set(id, read_page(parts_of_the_page[id]));
-  const node = looked_up.get(id).cloneNode();
+function with_name(node) {
   node.setAttribute("h", next_name());
   return node;
+}
+function page_part(id) {
+  return with_name(page_part$base(id));
+}
+function drawn_part(id) {
+  return with_name(drawn_part$base(id));
+}
+function with_places(all) {
+  mark_places(all);
+  all.name_ = next_name();
+  return all;
+}
+function page_parts(id) {
+  return with_places(page_parts$base(id));
+}
+function drawn_parts(id) {
+  return with_places(drawn_parts$base(id));
+}
+function as_one(all) {
+  const last = as_one$base(all);
+  last.first_.data = `(${all.name_}`;
+  last.data = ")";
+  return last;
 }
 function only_inside(node) {
   return node.lastChild;
 }
 function node_inside(node, n) {
   for (let c = node.firstChild; ; c = c.nextSibling) {
-    const is_a_place = c.nodeType === 8 && c.data === "[";
+    const is_a_place = is_mark(c, "[");
     if (n-- === 0) return is_a_place ? c.nextSibling : c;
-    if (is_a_place) while (c.data !== "]" || c.nodeType !== 8) c = c.nextSibling;
+    if (is_a_place) c = end_of_place(c);
   }
 }
 function set_to(node, name, v) {
@@ -207,28 +234,32 @@ function set_to(node, name, v) {
   else node.setAttribute(name, v === true ? "" : v);
 }
 function listen() {}
+function is_drawn_at(node) {
+  for (let n = node.parentNode; n; n = n.parentNode) if (n.localName === "svg" || n.localName === "foreignobject") return n.localName === "svg";
+  return false;
+}
 function replace(at, node) {
   at = current(at);
   node = current(node);
   if (at === node) return node;
-  if (at.attributes?.has("h")) {
+  const name = at.first_ ? at.first_.data.slice(1) : at.attributes?.get("h");
+  if (name) {
     let top = at;
     while (top.parentNode) top = top.parentNode;
-    if (top.page_?.is_sent_) top.page_.instead_.push([at.attributes.get("h"), node]);
+    if (top.page_?.is_sent_) top.page_.instead_.push([name, node, is_drawn_at(at)]);
   }
-  at.replaceWith(node);
+  swap(at, node);
   at.now_ = node;
   return node;
 }
-// WHY: what is sent before the rest is there has to be found again in the browser, and only a tag has a name.
+// WHY: what is sent before the rest is there has to be found again in the browser.
 function to_find_again(node) {
   node = current(node);
-  if (node.nodeType === 1) return node;
-  const tag = new PageNode(1, "x-wait");
-  tag.setAttribute("style", "display:contents");
-  tag.setAttribute("h", next_name());
-  tag.append(node);
-  return tag;
+  if (node.nodeType === 1 || node.first_) return node;
+  const all = new_many();
+  all.name_ = next_name();
+  all.append(node);
+  return as_one(all);
 }
 function effect(f, act, kind) {
   if (kind === ACTS) belongs_here(new Live(f));
@@ -261,7 +292,7 @@ function mount(make) {
     p.first_ = world;
     const at = shown(make);
     world.after_.unshift(() => {
-      p.body_.append(current(at));
+      place(current(at), p.body_, null);
       p.has_landed_ = true;
     });
   });
@@ -281,7 +312,7 @@ function send_page(p) {
   if (is_all) told.push(0);
   let s;
   if (!p.is_sent_) {
-    const swap = "$s=(h,t=document.currentScript.previousElementSibling)=>{$f.over||document.querySelector(`[h=\"${h}\"]`)?.replaceWith(t.content);t.remove()};";
+    const swap = "$s=(h,d,t=document.currentScript.previousElementSibling)=>{if(!$f.over){let e=document.querySelector(`[h=\"${h}\"]`),n=1,o;if(!e)for(o=document.createTreeWalker(document.body,128);(e=o.nextNode())&&e.data!==`(${h}`;);if(o&&e)for(;n;o.remove()){o=e.nextSibling;if(o.nodeType===8)n+=o.data[0]===\"(\"?1:o.data===\")\"?-1:0}e?.replaceWith(...(d?t.content.firstChild:t.content).childNodes)}t.remove()};";
     const script = `/${name_of_the_page}.js`;
     s = `${start_of_the_page}${p.body_.innerHTML}<script>${is_all ? "" : swap}$f=${json(told)}</script><script type="module" async src="${script}"></script>`;
     p.is_sent_ = true;
@@ -291,7 +322,10 @@ function send_page(p) {
     if (!told.length && !p.instead_.length) return;
     const first = `$f.push(${told.map(json).join()});`;
     const all = p.instead_.splice(0).filter(([, n]) => n.parentNode);
-    s = all.map(([h, n]) => `<template>${n.outerHTML}</template><script>$s(${json(h)})</script>`).join("") + `<script>${first}</script>`;
+    s = all.map(([h, n, is_drawn]) => {
+      const html = all_of(n).map((n) => n.outerHTML).join("");
+      return `<template>${is_drawn ? `<svg>${html}</svg>` : html}</template><script>$s(${json(h)}${is_drawn ? ",1" : ""})</script>`;
+    }).join("") + `<script>${first}</script>`;
   }
   p.send_(s);
   if (is_all) p.end_();

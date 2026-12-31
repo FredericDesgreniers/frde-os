@@ -35,8 +35,9 @@ library() {
 # What pages run on, against working everything out from scratch.
 programs() { mkdir -p target/js/programs; node tests/web/programs.mjs ${FRDE:-./target/frde} target/js/programs 3 $1; }
 live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 target/js/live.said; exit 1; }; }
+pages() { mkdir -p target/js/pages; node tests/web/pages.mjs ${FRDE:-./target/frde} target/js/pages/$1 8 $1; }
 names() { node tests/web/names.mjs; }
-case $1 in one|page|served|wrong|library|programs|live|names) "$1" $2; exit;; esac
+case $1 in one|page|served|wrong|library|programs|live|names|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
 mkdir -p target/js/served; rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
@@ -45,8 +46,9 @@ all() {
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
   echo live ${SEED:-1}; echo names -
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
-  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
-  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde; do echo page $f; done
+  for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done
+  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
+  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/places.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
   for t in Fine 'Any<Fine>' Even Deep Admin Who 'Any<Proof>'; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'

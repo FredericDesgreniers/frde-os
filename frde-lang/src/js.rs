@@ -1218,7 +1218,7 @@ impl Writer<'_> {
                     return self.refuse(format!("`{name}` isn't something that JavaScript has"));
                 }
                 self.p.holds_something |= name.str() == "holds";
-                if name.str() == "page_part" {
+                if matches!(name.str(), "page_part" | "page_parts" | "drawn_part" | "drawn_parts") {
                     let n = self.p.pages.len();
                     let Some(t) = self.text_of(&args[0].1) else { return self.refuse("a part of the page has to be written where it's used") };
                     let n = match self.p.pages.iter().position(|p| *p == t) {
@@ -1226,7 +1226,7 @@ impl Writer<'_> {
                         None => { self.p.pages.push(t); n }
                     };
                     let id = if is_for(For::Page) { format!("\"t{n}\"") } else { n.to_string() };
-                    return Ex::call("page_part", vec![plain(&id)], Does::Changes);
+                    return Ex::call(name.str(), vec![plain(&id)], Does::Changes);
                 }
                 let args = args.into_iter().filter(|a| !is_empty(a.0)).map(|a| a.1).collect();
                 self.result(Ex::call(name.str(), args, Does::Changes), ret)

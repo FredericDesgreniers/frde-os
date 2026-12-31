@@ -1121,7 +1121,9 @@ fn all_out(waiting: &mut Vec<Waiting>, out: &mut Vec<St>) {
     out.extend(waiting.drain(..).map(|w| St::Set(w.0, w.1)));
 }
 fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
-    let l = each_ex(l, &|x| x.with_functions(&|l| put_together(l, count, stays)));
+    put_these_together(each_ex(l, &|x| x.with_functions(&|l| put_together(l, count, stays))), count, stays)
+}
+fn put_these_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
     let mut out = vec![];
     let mut waiting: Vec<Waiting> = vec![];
     for s in l {
@@ -1167,20 +1169,20 @@ fn put_together(l: Vec<St>, count: &Count, stays: &[bool]) -> Vec<St> {
             St::If(x, a, b) => {
                 let x = put_in_one(x, &mut waiting, count);
                 all_out(&mut waiting, &mut out);
-                out.push(St::If(x, put_together(a, count, stays), put_together(b, count, stays)));
+                out.push(St::If(x, put_these_together(a, count, stays), put_these_together(b, count, stays)));
             }
             St::Choose(n, x, l, d) => {
                 let x = put_in_one(x, &mut waiting, count);
                 all_out(&mut waiting, &mut out);
-                out.push(St::Choose(n, x, l.into_iter().map(|(n, l)| (n, put_together(l, count, stays))).collect(), put_together(d, count, stays)));
+                out.push(St::Choose(n, x, l.into_iter().map(|(n, l)| (n, put_these_together(l, count, stays))).collect(), put_these_together(d, count, stays)));
             }
             St::Loop(n, l) => {
                 all_out(&mut waiting, &mut out);
-                out.push(St::Loop(n, put_together(l, count, stays)));
+                out.push(St::Loop(n, put_these_together(l, count, stays)));
             }
             St::Block(n, l) => {
                 all_out(&mut waiting, &mut out);
-                out.push(St::Block(n, put_together(l, count, stays)));
+                out.push(St::Block(n, put_these_together(l, count, stays)));
             }
             St::Call(..) => unreachable!("calls are values by now"),
             s => {
@@ -1858,15 +1860,19 @@ impl Function {
         count.all(&self.steps);
         let mut used: Set<String> = Set::default();
         let mut names = vec![];
+        let mut had: Map<&str, u32> = Map::default();
         for (i, v) in self.vars.iter().enumerate() {
             if count.uses[i] + count.sets[i] == 0 && !v.is_param {
                 names.push(String::new());
                 continue;
             }
             let mut n = v.name.clone();
-            let mut k = 1;
+            let k = had.entry(&v.name).or_insert(1);
+            if *k > 1 {
+                n = format!("{}{k}", v.name);
+            }
             while is_word(&n) || taken(&n) || !used.insert(n.clone()) {
-                k += 1;
+                *k += 1;
                 n = format!("{}{k}", v.name);
             }
             names.push(n);

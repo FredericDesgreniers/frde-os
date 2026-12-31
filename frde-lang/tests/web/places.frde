@@ -1,0 +1,40 @@
+//! Tags that a browser only takes in one place, given to components and made by `if`, `for` and `match`. `places.mjs` uses it.
+use web::{after, ask, signal, start, Children, Elsewhere, Html, Live, Loading};
+
+fn Row(children: Children) -> Html { <tr>{children}</tr> }
+fn Body(children: Children) -> Html { <tbody>{children}</tbody> }
+fn Priced(name: &'static str, n: Live<u32>) -> Html { <Row><td>{name}</td><td>{n}</td></Row> }
+fn Two(n: Live<u32>) -> Html { <Both><td>"a"</td><td>{n}</td></Both> }
+fn Both(children: Children) -> Html { <Again>{children} {children}</Again> }
+fn Again(children: Children) -> Html { <tr>{children}</tr> }
+fn Several(children: Children) -> Html { <Loading instead={<tr><td>"..."</td></tr>}>{children}</Loading> }
+fn Pair(children: Children) -> Html { <Loading instead="">{children}</Loading> }
+fn Late(n: Live<u32>) -> Html { let v = ask(|| (), async |_| { after(15).await; Ok::<_, String>(9) }); <tr><td>"late " {v} {n}</td></tr> }
+fn Dot(x: u32) -> Html { <circle cx={x} cy="5" r="4" /> }
+fn Drawn(children: Children) -> Html { <g>{children}</g> }
+fn Chart(children: Children) -> Html { <svg width="100" height="20">{children}</svg> }
+fn Shown(open: Live<bool>, children: Children) -> Html { <section id="shown">{open.get().then_some(children)}</section> }
+
+fn main() {
+    let (n, set_n) = signal(1);
+    let (rows, set_rows) = signal(vec![1, 2]);
+    let is_even = web::memo(|| n.get() % 2 == 0);
+    start(|| <main>
+        <button id="more" on:click={|| { set_n.update(|n| *n += 1); set_rows.update(|r| { r.reverse(); r.push(r.len() as u32 + 1); }); }}>"more"</button>
+        <table id="cells"><tbody><Row><td>"Tea"</td><td>{n}</td></Row><Two n={n} /></tbody></table>
+        <table id="rows"><Body><Priced name="Tea" n={n} /><Priced name="Milk" n={n} /></Body></table>
+        <table id="group"><Body><tr><th>"one"</th></tr> {if is_even.get() { <tr><th>"even"</th></tr> }} {for r in rows { <Row><td>{r}</td><td>"."</td></Row> }}</Body></table>
+        <table id="late"><tbody><Several><Late n={n} /><tr><td>"end"</td></tr></Several></tbody></table>
+        <dl id="pairs">{for r in rows { <Pair><dt>{r}</dt><dd>{n}</dd></Pair> }}<dt>"end"</dt></dl>
+        <select id="choose"><optgroup label="all">{for r in rows { <option>{r}</option> }}</optgroup></select>
+        <svg id="points" width="100" height="20"><rect width="5" height="5" />{for i in 0..n.get() { <circle cx={i * 10} cy="5" r="4" /> }}</svg>
+        <Chart><Dot x={9} /><Drawn><linearGradient id="fade"><stop offset="1" /></linearGradient><path d="M0 0h20v20z" /></Drawn>{if is_even.get() { <a><text>"even"</text></a> }}</Chart>
+        <svg id="page"><foreignObject width="50" height="20"><Row2 /></foreignObject></svg>
+        <Shown open={is_even}>"it is " <b>"even"</b> {for r in rows { <i>{r}</i> }}</Shown>
+        <p id="phrase"><Phrase>"a " <b>{n}</b> " b"</Phrase></p>
+        <div id="tabs">{match n.get() { 0..=1 => <input id="first" />, 2 | 3 => <input id="second" />, _ => "end" }}</div>
+        <Elsewhere><i class="else">"x"</i><i class="else">{n}</i></Elsewhere>
+    </main>);
+}
+fn Row2() -> Html { <div class="page">"in a page"</div> }
+fn Phrase(children: Children) -> Html { <span>{children} "|" {children}</span> }

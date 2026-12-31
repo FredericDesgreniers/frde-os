@@ -74,6 +74,7 @@ Each only knows the ones above it.
 
 The first three are plain JavaScript that every page shares, and only what a page uses of it is in its script. `tests/web/live.mjs` makes thousands of random
 programs of them, with answers that come in any order, and compares each with a version that works everything out from scratch.
+`tests/web/pages.mjs` does the same with whole pages: tables, lists and drawings made by `if`, `for`, `match` and components that wait, alone and from a server.
 
 ### `graph`
 
@@ -117,7 +118,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 ### `page`
 
-`if`, `match` and `for` are the ones of the language, but each way can be something else, such as a tag or a text. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
+`if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
 needs the tag itself.
 
@@ -194,7 +195,8 @@ It's written differently there: each label is a signal of its own. Here it's a p
 - What someone clicks before the script is there is lost. What they write is kept.
 - A `<tr>` right inside of a `<table>` isn't found again, because a browser puts a `<tbody>` around it. Write the `<tbody>`. A component with a `<div>` can't be in a `<p>` for the same
   reason, and the page says so. In one piece it doesn't compile.
-- Random programs test what waits and lands, but not rows, `Loading` and taking over. Those have tests of their own.
+- An `<a>`, `<title>`, `<style>` or `<script>` that an `if` or a component puts into an `<svg>` is one of the page, unless another tag of a drawing is in it. Formulas in `<math>` have to be
+  written in one piece.
 
 Not part of it: finding the page for an address, forms, and keeping answers for later. Solid has those in packages of its own too.
 

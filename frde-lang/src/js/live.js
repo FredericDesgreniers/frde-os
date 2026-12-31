@@ -894,7 +894,7 @@ function place_rows(at, now, had) {
   for (const o of had) {
     if (stay.has(o)) nth.set(o, nth.size);
     else {
-      current(o.node_).remove();
+      take_out(current(o.node_));
       gone(o);
     }
   }
@@ -903,8 +903,8 @@ function place_rows(at, now, had) {
   let next = at;
   for (let i = now.length - 1; i >= 0; i--) {
     const node = current(now[i].node_);
-    if (!keep.has(i) && node.nextSibling !== next) inside.insertBefore(node, next);
-    next = node;
+    if (!keep.has(i) && node.nextSibling !== next) place(node, inside, next);
+    next = node.first_ ?? node;
   }
 }
 function longest_in_order(all) {

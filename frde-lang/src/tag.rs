@@ -96,9 +96,16 @@ impl Lines {
             };
             self.does.push_str(&line);
         }
+        let is_alone = matches!(t.inside[..], [Inside::Value { .. } | Inside::OneOf(_) | Inside::Each(..)]);
+        self.inside_of(&t.inside, me, html, is_alone);
+        if !HAVE_NO_INSIDE.contains(&t.name.as_str()) {
+            write!(html, "</{}>", t.name).unwrap();
+        }
+    }
+    fn inside_of(&mut self, all: &[Inside], me: &str, html: &mut String, is_alone: bool) {
         let mut n = 0;
         let mut last_was_text = false;
-        for i in &t.inside {
+        for i in all {
             if let Inside::Text(s) = i {
                 n += !last_was_text as usize;
                 last_was_text = true;
@@ -108,7 +115,6 @@ impl Lines {
             last_was_text = false;
             let has_to_be_found = !matches!(i, Inside::Tag(t) if t.never_changes());
             let mut it = String::new();
-            let is_alone = t.inside.len() == 1 && !matches!(i, Inside::Tag(_));
             if has_to_be_found {
                 let (pat, name) = self.name();
                 self.looks.push_str(&if is_alone { format!("let {pat} = ::web::alone_inside({me});") } else { format!("let {pat} = ::web::inside({me}, {n});") });
@@ -123,9 +129,6 @@ impl Lines {
             html.push_str(if is_alone && matches!(i, Inside::Value { .. }) { " " } else { "<!>" });
             let line = self.fill(i, &it);
             self.does.push_str(&line);
-        }
-        if !HAVE_NO_INSIDE.contains(&t.name.as_str()) {
-            write!(html, "</{}>", t.name).unwrap();
         }
     }
     fn fill(&mut self, i: &Inside, it: &str) -> String {
@@ -145,6 +148,17 @@ impl Lines {
     // WHY: which one it is and what is in there are apart, so that it's only made again when it's another one.
     fn one_of(&mut self, e: L<Expr>, it: &str) -> String {
         let (mut which, mut makes) = (String::new(), String::new());
+        if let ExprKind::Match(of, ways) = e.kind {
+            for (n, a) in ways.iter().enumerate() {
+                let (pat, guard) = (self.w.node(ParsedNode::Pat(a.pat)), a.guard.map_or(String::new(), |g| format!("if {}", self.expr(g))));
+                write!(which, "{pat} {guard} => {n},").unwrap();
+                let b = self.expr(a.body);
+                write!(makes, "{} => ::web::made({b}),", if n + 1 == ways.len() { "_".to_string() } else { n.to_string() }).unwrap();
+            }
+            let of = self.expr(of);
+            let (pat, way) = self.name();
+            return format!("::web::one_of({it}, || match {of} {{ {which} }}, |{pat}: usize| match {way} {{ {makes} }});");
+        }
         let mut n = 0;
         let mut next = Some(e);
         while let Some(e) = next {
@@ -170,12 +184,21 @@ impl Lines {
         format!("::web::one_of({it}, || {which}, |{pat}: usize| match {way} {{ {makes} }});")
     }
 }
-const END_A_PARAGRAPH: &str = " address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre search section summary table ul ";
+const END_A_PARAGRAPH: &str = " address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre search section summary table ul ";
+// WHY: `<a>`, `<style>`, `<title>` and `<script>` are in both, so these are only drawn with one of the others in them.
+const ARE_DRAWN: &str = " animate animatemotion animatetransform circle clippath defs desc ellipse filter foreignobject g image line lineargradient marker mask metadata mpath path pattern polygon polyline radialgradient rect set stop switch symbol text textpath tspan use view ";
+fn part(what: &str, html: &str, is_drawn: bool) -> String {
+    if is_drawn { format!("::web::drawn_{what}({:?})", format!("<svg>{html}</svg>")) } else { format!("::web::page_{what}({html:?})") }
+}
 impl Tag {
+    fn is_drawn(&self) -> bool {
+        let is_in_both = matches!(self.name.as_str(), "a" | "style" | "title" | "script");
+        self.name.starts_with("fe") || ARE_DRAWN.contains(&format!(" {} ", self.name)) || is_in_both && self.inside.iter().any(|i| matches!(i, Inside::Tag(t) if t.is_drawn()))
+    }
     fn what_ends_a_paragraph(&self) -> Option<&str> {
         self.inside.iter().find_map(|i| match i {
             Inside::Tag(t) if END_A_PARAGRAPH.contains(&format!(" {} ", t.name)) => Some(&*t.name),
-            Inside::Tag(t) if !matches!(t.name.as_str(), "button" | "object") => t.what_ends_a_paragraph(),
+            Inside::Tag(t) if !matches!(t.name.as_str(), "button" | "object" | "foreignobject") => t.what_ends_a_paragraph(),
             _ => None,
         })
     }
@@ -185,6 +208,15 @@ impl Tag {
             Inside::Tag(t) => t.never_changes(),
             _ => false,
         })
+    }
+}
+fn gives_a_name(p: &Pat) -> bool {
+    match p.kind {
+        PatKind::Bind { name, .. } => !name.sym.str().starts_with(|c: char| c.is_ascii_uppercase()),
+        PatKind::Wild | PatKind::Rest | PatKind::Lit(_) | PatKind::Range(..) | PatKind::Path(_) => false,
+        PatKind::Ref(p, _) => gives_a_name(p),
+        PatKind::Tuple(l) | PatKind::TupleStruct(_, l) | PatKind::Slice(l) | PatKind::Or(l) => l.iter().any(gives_a_name),
+        PatKind::Struct(_, l, _) => l.iter().any(|f| gives_a_name(&f.1)),
     }
 }
 fn has_a_pattern(e: &Expr) -> bool {
@@ -357,7 +389,7 @@ impl Parser<'_> {
     fn around(&mut self, text: &str, e: Expr, at: Span) -> R<Expr> {
         SourceWithNodes { text: text.into(), nodes: vec![ParsedNode::Expr(keep(e))] }.parser(at, self.rust).expr()
     }
-    fn children(&mut self, mut all: Vec<Inside>, at: Span) -> R<Expr> {
+    fn children(&mut self, all: Vec<Inside>, at: Span) -> R<Expr> {
         match &all[..] {
             [Inside::Tag(t)] => return self.made(t, at),
             [i @ (Inside::OneOf(_) | Inside::Value { .. })] => {
@@ -369,7 +401,13 @@ impl Parser<'_> {
             }
             _ => {}
         }
-        self.made(&Tag { name: "x-all".into(), fixed: " style=\"display:contents\"".into(), given: vec![], inside: std::mem::take(&mut all) }, at)
+        let mut l = Lines::new(at);
+        let (pat, me) = l.name();
+        let mut html = String::new();
+        l.inside_of(&all, &me, &mut html, false);
+        let is_drawn = all.iter().any(|i| matches!(i, Inside::Tag(t) if t.is_drawn()));
+        l.w.text = format!("{{ let {pat} = unsafe {{ {} }}; {} {} ::web::Html(unsafe {{ ::web::as_one({me}) }}) }}", part("parts", &html, is_drawn), l.looks, l.does);
+        Ok(Expr { kind: ExprKind::Block(l.w.parser(at, self.rust).block()?, None), span: at })
     }
     pub fn async_expr(&mut self) -> R<Expr> {
         let at = self.span();
@@ -469,6 +507,7 @@ impl Parser<'_> {
                     all.push(match e.kind {
                         ExprKind::For(p, of, b, None) => Inside::Each(p, of, b),
                         ExprKind::If(..) if !has_a_pattern(&e) => Inside::OneOf(keep(e)),
+                        ExprKind::Match(_, ways) if makes_tags && !ways.is_empty() && ways.iter().all(|a| !gives_a_name(a.pat)) => Inside::OneOf(keep(e)),
                         ExprKind::If(..) | ExprKind::Match(..) if makes_tags || matches!(e.kind, ExprKind::If(..)) => {
                             let rust = self.rust;
                             let mut made = |b: ParsedNode| {
@@ -504,7 +543,7 @@ impl Parser<'_> {
         let (pat, me) = l.name();
         let mut html = String::new();
         l.tag(t, &me, &mut html);
-        l.w.text = format!("{{ let {pat} = unsafe {{ ::web::page_part({html:?}) }}; {} {} ::web::Html({me}) }}", l.looks, l.does);
+        l.w.text = format!("{{ let {pat} = unsafe {{ {} }}; {} {} ::web::Html({me}) }}", part("part", &html, t.is_drawn()), l.looks, l.does);
         let block = l.w.parser(at, self.rust).block()?;
         Ok(Expr { kind: ExprKind::Block(block, None), span: at })
     }
