@@ -35,7 +35,7 @@ every change to a program in which a macro declares an impl inside a function. T
 everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
 
 A library, also `std`, is read in full, but of its functions, constants and statics only those are looked at that the program uses. So a mistake
-in another one only shows once something uses it, or with `--all`. The program itself is always looked at in full, and so is what a library asserts, and each
+in another one only shows once something uses it, or with `--all`. A function that is only named, and never called, isn't used. The program itself is always looked at in full, and so is what a library asserts, and each
 function that others can't do without: one that returns an `impl Trait`, or in which a macro could declare something. A macro could if it has or is
 given a name that leads there, also if it doesn't call it. `--used <file>` writes down which functions a program uses, with a line for each (`unused.rs`).
 

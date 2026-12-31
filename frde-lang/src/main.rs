@@ -105,6 +105,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     check_written_dyns();
+    konst::check_all_that_were_read();
     stop_if_failed();
     let finished = each_given_away(bodies, |(w, c)| globals::finish(w, *c));
     stop_if_failed();
@@ -241,6 +242,7 @@ fn run() {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }
     check_written_dyns();
+    konst::check_all_that_were_read();
     stop_if_failed();
     let said = whole::known(&all);
     stop_if_failed();

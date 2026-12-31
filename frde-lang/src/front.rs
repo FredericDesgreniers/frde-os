@@ -146,8 +146,7 @@ impl Front {
         if KEPT_WITH_NUMBERS_OF_NOW.get().is_some_and(|l| l.made_again.load(std::sync::atomic::Ordering::Relaxed) < WORTH_WRITING_DOWN_ALL_AGAIN) {
             return;
         }
-        // WHY: what only needed an impl to be right leaves no trace of that in its steps, so nobody could tell later that it's gone. No
-        // test shows this without luck: whoever looks for one and isn't checked again is checked at the same time as who declares it.
+        // WHY: what only needed an impl to be right leaves no trace of that in its steps, so nobody could tell later that it's gone.
         let bytes = Some(self.old.as_ref()).filter(|_| what_macros_declared_is_only_found_by_name()).and_then(Saver::new).and_then(|s| s.save(self.who, all));
         bytes.into_iter().for_each(|b| self.file.write(b));
     }
