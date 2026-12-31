@@ -648,8 +648,9 @@ async function unlockingAfterAWhileIsNoTrouble() {
   await someoneHasTheMachineFor(1e6);
   await t.go("/blank");
   await t.go("/os");
-  await t.run(`(window.others = ${CHANNEL}, others.postMessage({ locked: { id: [1], salt: [2] } }), 0)`);
-  await t.until(`off().includes("This machine is locked")`);
+  await t.run(`(window.others = ${CHANNEL}, 0)`);
+  const askUntilItListens = `others.postMessage({ locked: { id: [1], salt: [2] } })`;
+  await t.until(`(${askUntilItListens}, off().includes("This machine is locked"))`);
   await pause(UNTIL_THE_PERSON_WOULD_BE_TOLD_THAT_NOBODY_ANSWERS);
   await t.run(`(others.postMessage({ known: { key: new Uint8Array(32), salt: [2] } }), 0)`);
   await t.until(`!off().includes("This machine is locked")`);
