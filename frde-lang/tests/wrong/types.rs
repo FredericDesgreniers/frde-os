@@ -243,7 +243,7 @@ fn f() -> [i32; 3] { [1, 2] }
 //# const_generic
 fn g<const N: usize>(a: [i32; N]) -> [i32; N] { a }
 fn f() -> [i32; 3] { g([1, 2]) }
-//# unknown_type more
+//# unknown_type
 fn main() { let v = Vec::new(); }
 //# ambiguous
 fn main() { let x = "1".parse().unwrap(); }
@@ -355,3 +355,130 @@ const _: usize = size_of::<u8>() - 2;
 fn twice(n: usize) -> usize { n * 2 }
 const _: () = assert!(size_of::<u16>() == twice(1)); const A: () = assert!(size_of::<u8>() == 1); const _: usize = 1; const _: &str = "a";
 fn main() { const _: () = { let mut i = 0; while i < 5 { assert!(twice(i) < 9); i += 1; } }; println!("held"); }
+//# unknown_none
+fn main() { let x = None; }
+//# unknown_hole
+fn main() { let x: Option<_> = None; }
+//# unknown_thrown_away
+fn main() { let _ = None; }
+//# unknown_statement
+fn main() { None; }
+//# unknown_in_a_closure
+fn main() { let f = || None; f(); }
+//# unknown_parameter
+fn main() { let f = |x| (); }
+//# unknown_error
+fn main() { let r = Ok(1); if let Ok(n) = r { println!("{n}"); } }
+//# unknown_inside
+fn main() { let x = (1, [None, None]); }
+//# unknown_after_return
+fn main() { return; let x = None; }
+//# unknown_next_to_never
+fn main() { let x = (None, loop {}); }
+//# unknown_const
+const C: usize = { let x = None; 1 }; fn main() { println!("{C}"); }
+//# unknown_of_a_method
+struct S; impl S { fn f<T>(&self) {} } fn main() { S.f(); }
+//# unknown_of_an_impl
+struct S<T>(T); impl<T> S<T> { fn f() {} } fn main() { S::f(); }
+//# unknown_function
+fn f<T>() {} fn main() { let g = f; }
+//# unknown_variable
+fn main() { let x; }
+//# unknown_given_to_impl_trait
+fn f<T>(_: Option<T>) -> impl Fn() { || {} } fn main() { f(None)(); }
+//# right-said_later
+fn main() { let mut x = None; let v = Vec::new(); let mut v = v; if v.is_empty() { x = Some(1u8); v.push("a"); } println!("{x:?} {v:?}"); }
+//# right-unknown_but_never
+fn f(c: bool) -> u8 { let x = if c { return 1 } else { panic!() }; }  fn g(c: bool) -> u8 { let mut x = None; if c { x = Some(return 3); } if x.is_none() { 4 } else { 5 } } fn main() { println!("{} {} {}", f(true), g(true), g(false)); }
+//# right-unknown_error_passed_on
+fn f() -> Result<u8, u8> { Err(3)?; Ok(1) } fn g() -> Option<u8> { let x = None?; Some(1) } fn main() { println!("{:?} {:?}", f(), g()); }
+//# right-unknown_but_arms_leave
+fn f(x: Option<u8>) -> u8 { let y = match x { Some(n) => return n, None => return 9 }; } fn main() { println!("{}{}", f(Some(1)), f(None)); }
+//# right-known_by_what_a_closure_holds
+struct W<F>(F); trait How<K> { fn how(&self) -> K; }
+impl<F: Copy> How<u8> for W<F> { fn how(&self) -> u8 { 1 } }
+impl<F: Fn()> How<u16> for W<F> { fn how(&self) -> u16 { 2 } }
+fn main() { let s = String::from("a"); let w = W(move || { let _ = &s; }); let x = w.how(); println!("{}", std::mem::size_of_val(&x)); }
+//# right-unknown_in_dead_code
+fn f() -> u8 { let x = return 1; let y = x; let z = (y, y); 2 } fn main() { println!("{}", f()); }
+//# right-unknown_given_never
+fn g<T>(t: T) -> T { t } fn f() -> u8 { let x = g(return 1); 2 } fn main() { println!("{}", f()); }
+//# unknown_default_never
+fn d<T: Default>() -> Result<T, u8> { Ok(T::default()) } fn m() -> Result<(), u8> { d()?; Ok(()) } fn main() { let _ = m(); }
+//# unknown_empty
+fn main() { []; }
+//# unknown_wild
+fn main() { let f = |_| {}; }
+//# unknown_ret_hole
+fn main() { let f = || -> Option<_> { panic!() }; }
+//# unknown_const_of_a_type_with_params
+struct S<T>(T); impl<T> S<T> { const N: u8 = 1; } fn main() { println!("{}", S::N); }
+//# unknown_hidden_empty
+fn f() -> impl Sized { [] } fn send<T: Send>(_: T) {} fn main() { send(f()); }
+//# unknown_null
+fn main() { let p = std::ptr::null() as usize; }
+//# unknown_null_void
+fn main() { let p = std::ptr::null() as *const _; }
+//# unknown_array_of_empty
+fn main() { let a = [[], []]; }
+//# unknown_null_to_mut
+fn main() { let p = std::ptr::null() as *mut u8; println!("{}", p.is_null()); }
+//# right-known_null
+fn main() { let p = std::ptr::null() as *const u8; let q = std::ptr::null_mut() as *mut u8; let r = std::ptr::null(); let s = r as *const u8; let t = std::ptr::null_mut() as *const u8; println!("{}{}{}{}", p.is_null(), q.is_null(), s.is_null(), t.is_null()); }
+//# right-known_cast_ptr
+fn main() { let x = 5u16; let p = &x as *const u16 as *const u8; let q = &x as *const _ as *const u8; println!("{}", p == q); }
+//# right-known_array_never
+fn f() -> u8 { let v = [return 1]; 2 } fn g() -> u8 { let v = [panic!(), panic!()]; 2 } fn main() { println!("{}", f()); if false { g(); } }
+//# right-known_empty_said
+fn f(x: &[u8]) -> usize { x.len() } fn main() { let mut a = []; a = [1u8; 0]; println!("{}{}", f(&[]), a.len()); for x in [] { let y: u8 = x; } let e: [u8; 0] = []; println!("{:?}", e); }
+//# right-known_closures
+fn ap<T>(f: impl Fn(T) -> u8, t: T) -> u8 { f(t) } fn main() { let f = |_| 1; println!("{}{}", ap(f, 2), ap(|_| 3, "a")); let g = |x| x; println!("{}", g(1u8)); let h = |a, _| a; println!("{}", h(1, "b")); }
+//# right-known_const_said
+struct S<T>(T); impl<T> S<T> { const N: u8 = 1; } impl S<u8> { const M: u8 = 2; } fn main() { println!("{}{}", S::<u8>::N, S::<u8>::M); }
+//# unknown_never_with_a_closure
+struct W<F>(F); trait M<T> { fn m(&self) -> T; } impl<F: Fn()> M<()> for W<F> { fn m(&self) { println!("unit") } } impl<F: Fn()> M<u8> for W<F> { fn m(&self) -> u8 { 1 } } fn f(c: bool) { let w = W(|| {}); let x = if c { w.m() } else { return }; } fn main() { f(true); }
+//# unknown_never_returned
+struct W<F>(F); trait M<T> { fn m(&self); } impl<F: Fn() -> ()> M<u8> for W<F> { fn m(&self) { println!("unit") } } impl<F: Fn() -> u8> M<u16> for W<F> { fn m(&self) { println!("u8") } } fn main() { W(|| panic!()).m(); }
+//# unknown_never_returned_inside
+struct W<F>(F); trait M<T> { fn m(&self); } impl<F: Fn() -> Option<()>> M<u8> for W<F> { fn m(&self) { println!("unit") } } impl<F: Fn() -> Option<u8>> M<u16> for W<F> { fn m(&self) { println!("u8") } } fn main() { W(|| Some(panic!())).m(); }
+//# unknown_never_given
+struct W<F>(F); trait M<T> { fn m(&self); } impl<F: Fn(())> M<u8> for W<F> { fn m(&self) { println!("unit") } } impl<F: Fn(u8)> M<u16> for W<F> { fn m(&self) { println!("u8") } } fn main() { let f = |x| {}; if false { f(panic!()) } W(f).m(); }
+//# right-never_returned
+fn k<T, F: Fn() -> T + Copy>(f: F, go: bool) -> F { if go { f(); } f } fn main() { let n = 1; let f = k(|| panic!("{n}"), false); let g = k(move || std::process::exit(n), false); println!("ok"); }
+//# right-never
+fn d<T>() -> Result<T, u8> { Err(7) } fn m() -> Result<(), u8> { d()?; Ok(()) } fn f(c: bool) -> u8 { let x = if c { return 1 } else { return 2 }; let g = move || { let _ = &x; 1 }; g() }
+fn h<T>(f: impl Fn() -> T) -> Option<T> { if false { Some(f()) } else { None } }
+fn main() { println!("{:?} {}{}", m(), f(true), f(false)); println!("{}", h(|| panic!()).is_none()); let mut o = None; if std::env::args().count() > 9 { o = Some(loop {}); } println!("{} {}", o.is_none(), std::mem::size_of_val(&o)); let c = o.clone(); println!("{}", c.is_some()); let v = h(|| vec![panic!()]); println!("{}", v.is_none()); let r: Result<u8, _> = (|| { Ok(1) })().or_else(|e| { let _: &() = &e; Err(panic!()) }); println!("{}", r.is_ok()); }
+//# unknown_never_cloned
+struct W<F, T>(F, Option<T>); impl<F: Clone> Clone for W<F, ()> { fn clone(&self) -> Self { println!("unit"); W(self.0.clone(), None) } } impl<F: Clone> Clone for W<F, u8> { fn clone(&self) -> Self { W(self.0.clone(), None) } } fn main() { let mut o = None; if false { o = Some(return); } let w = W(|| {}, o); let v = w.clone(); }
+//# right-default
+use std::{marker::PhantomData, mem::size_of}; mod m { #[derive(Debug, Default)] pub struct S<T = u64>(pub [Option<T>; 2]); pub type G<T = u16> = Option<T>; }
+use m::{G, S}; #[derive(Debug, PartialEq)] enum E<T = u8> { A, B(T) } struct L<'a, T: ?Sized = str, const N: usize = 3>(&'a T, [u8; N]);
+impl<T> S<T> { const N: usize = size_of::<T>(); fn new() -> Self { S([None, None]) } } impl<'a, T: ?Sized, const N: usize> L<'a, T, N> { fn new(t: &'a T) -> Self { L(t, [1; N]) } }
+fn sum(l: L) -> usize { l.0.len() + l.1.len() } type Own<T = i8> = S<T>;
+fn main() {
+    let s: S = S([None, None]); let v: Vec<S> = vec![]; let o: Option<m::S> = None; let e: E = E::A; let g: G = None; let n: S = S::new(); let d: S = Default::default();
+    println!("{} {} {} {:?} {:?} {:?} {:?}", s.0.len(), v.len(), o.is_none(), e, g, n, d);
+    println!("{} {} {} {}", size_of::<S>() == size_of::<S<u64>>(), size_of::<G>() == size_of::<Option<u16>>(), Vec::<S>::new().len(), size_of::<E>());
+    let text = String::from("four"); let l: L = L::new(&text); println!("{}", sum(l) + sum(L::new("a")));
+    let open = S([Some('c'), None]); let other = Own::new(); let mut last = other; last.0[0] = Some("text"); println!("{open:?} {last:?} {:?}", E::B(1.5));
+    let any = m::S::new(); let any: S<char> = any; println!("{} {} {:?}", S::<u16>::N, <S>::N, any);
+    let f = |s: S, e: E| (s.0.len(), e == E::A); println!("{:?} {}", f(S::new(), E::B(7)), &s as *const S == &s as *const _);
+}
+//# default_is_meant
+struct S<T = u8>(Option<T>); fn main() { let s: S = S(Some("a")); }
+//# default_is_open_in_a_value
+struct S<T = u8>(Option<T>); fn main() { let s = S(None); }
+//# default_is_open_for_a_function
+struct S<T = u8>(Option<T>); impl<T> S<T> { fn new() -> Self { S(None) } } fn main() { let s = S::new(); }
+//# unknown_const_of_a_trait
+trait C { const N: usize; } impl<T> C for Vec<T> { const N: usize = size_of::<T>(); } trait G<T> { const M: usize; } impl<T> G<T> for u8 { const M: usize = size_of::<T>(); } use std::mem::size_of; fn main() { println!("{}", <Vec<_>>::N); }
+//# unknown_const_of_a_named_trait
+trait C { const N: usize; } impl<T> C for Vec<T> { const N: usize = size_of::<T>(); } trait G<T> { const M: usize; } impl<T> G<T> for u8 { const M: usize = size_of::<T>(); } use std::mem::size_of; fn main() { println!("{}", <Vec<_> as C>::N); }
+//# unknown_const_in_a_pattern
+trait C { const N: usize; } impl<T> C for Vec<T> { const N: usize = size_of::<T>(); } trait G<T> { const M: usize; } impl<T> G<T> for u8 { const M: usize = size_of::<T>(); } use std::mem::size_of; fn main() { match 0 { <Vec<_>>::N => {} _ => {} } }
+//# unknown_type_of_the_trait_of_a_const
+trait C { const N: usize; } impl<T> C for Vec<T> { const N: usize = size_of::<T>(); } trait G<T> { const M: usize; } impl<T> G<T> for u8 { const M: usize = size_of::<T>(); } use std::mem::size_of; fn main() { println!("{}", <u8 as G<_>>::M); }
+//# cast_ref_of_what_never_ends
+fn main() { let mut o = None; if std::env::args().count() > 5 { o = Some(panic!()) } if let Some(x) = &o { let n = x as usize; } }

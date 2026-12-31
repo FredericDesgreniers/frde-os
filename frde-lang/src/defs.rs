@@ -1592,11 +1592,11 @@ impl<'a> Scope<'a> {
                 None => {
                     let own: Vec<&ast::GParam> = g.ast.iter().flat_map(|a| a.params).collect();
                     match own.get(i - skip).and_then(|p| p.default) {
-                        Some(GArg::Ty(t)) if self.make_unknown.is_none() || !given.is_empty() || skip > 0 => {
+                        Some(GArg::Ty(t)) => {
                             let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, make_unknown: None, impl_around: None, lives: self.lives };
                             home.ty(t).subst(&out)
                         }
-                        Some(GArg::Const(e)) if self.make_unknown.is_none() || !given.is_empty() || skip > 0 => {
+                        Some(GArg::Const(e)) => {
                             let home = Scope { module: g.module, generics: g, me: None, impl_trait: ImplTrait::No, make_unknown: None, impl_around: None, lives: self.lives };
                             home.number(e).subst(&out)
                         }

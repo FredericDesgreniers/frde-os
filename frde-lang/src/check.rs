@@ -60,7 +60,9 @@ pub struct Check<'a> {
     is_never_reached: bool,
     args: Tys,
     casts: Vec<(Ty, Ty, Span)>,
+    types_that_what_never_ends_may_have: Vec<Ty>,
     in_unsafe: bool,
+    still_unknown: Vec<(Ty, Span)>,
     numbers_that_have_to_fit: Vec<(i128, Ty, Span)>,
     generics_that_need_sizes: Vec<(&'static Generics, Tys, Span)>,
     place_of_all_that_is_checked: Span,
@@ -149,6 +151,9 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let body = c.coerce_to(body.expr, ret);
     c.finish(at);
     if !hidden.is_empty() {
+        if !failed() && hidden.iter().any(|t| c.cx.full(*t).has(INFER)) {
+            error(at, "nothing says yet what type is behind the `impl Trait` that this returns");
+        }
         HIDDEN.add(Hidden { f, types: hidden.iter().map(|t| c.cx.full(*t)).collect() });
     }
     Some(c.done(params, ret, body))
@@ -180,11 +185,11 @@ impl<'a> Check<'a> {
         Check {
             nodes, cx, module, generics, owner, me, lives,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
-            ret: Ty::unit(), is_never_reached: false, args: generics.identity(), casts: vec![], in_unsafe: false, names_from_another_side_of_or: vec![], place_of_all_that_is_checked: Span(0), generics_that_need_sizes: vec![], numbers_that_have_to_fit: vec![],
+            ret: Ty::unit(), is_never_reached: false, args: generics.identity(), casts: vec![], types_that_what_never_ends_may_have: vec![], in_unsafe: false, still_unknown: vec![], names_from_another_side_of_or: vec![], place_of_all_that_is_checked: Span(0), generics_that_need_sizes: vec![], numbers_that_have_to_fit: vec![],
         }
     }
     fn done(self, params: Vec<Pt<'a>>, ret: Ty, body: E<'a>) -> Checked<'a> {
-        Checked { nodes: self.nodes, locals: self.locals, params, ret, body, closures: self.closures, cx: self.cx, generics: self.args, module: self.module }
+        Checked { nodes: self.nodes, locals: self.locals, params, ret, body, closures: self.closures, still_unknown: self.still_unknown, cx: self.cx, generics: self.args, module: self.module }
     }
     fn settle(&mut self) {
         for (p, at) in self.cx.settle() {
@@ -207,6 +212,11 @@ impl<'a> Check<'a> {
                     _ => {}
                 }
             }
+            for t in std::mem::take(&mut self.types_that_what_never_ends_may_have) {
+                if self.cx.unknown(t) {
+                    self.cx.unify(t, Ty::never());
+                }
+            }
             self.settle();
         }
         for (from, to, span) in std::mem::take(&mut self.casts) {
@@ -220,6 +230,9 @@ impl<'a> Check<'a> {
             for (t, free) in args.iter().zip(&g.unsized_) {
                 if !free && !self.cx.is_sized(*t) {
                     error(span, format!("this doesn't work with a `{}`, because its size isn't known", self.cx.full(*t)));
+                }
+                if self.cx.full(*t).has(INFER) {
+                    self.still_unknown.push((*t, span));
                 }
             }
         }
@@ -235,6 +248,9 @@ impl<'a> Check<'a> {
         for l in &self.locals {
             if !self.cx.is_sized(l.ty) {
                 error(l.span, format!("a variable can't have the type `{}`, because its size isn't known: take a reference to it", self.cx.full(l.ty)));
+            }
+            if self.cx.full(l.ty).has(INFER) {
+                self.still_unknown.push((l.ty, l.span));
             }
         }
         if !failed() {
@@ -305,6 +321,9 @@ impl<'a> Check<'a> {
         self.cx.normal(out.0, t.span)
     }
     fn written_args(&mut self, g: &Generics, me: Option<Ty>, given: Option<&ast::GArgs>, span: Span) -> Tys {
+        if me.is_none() && says_nothing(given) {
+            return list(&self.cx.fresh_args(g.names.len()));
+        }
         let (args, n) = {
             let holes = std::cell::RefCell::new((self.cx.vars.len() as u32, 0u32));
             let fresh = || {
@@ -412,7 +431,7 @@ impl<'a> Check<'a> {
             return Some(x);
         }
         if from.is_never() {
-            return Some(ex(self.nodes, EK::NeverEnds(x), to, at));
+            return Some(self.never_ends(x, to, at));
         }
         if self.cx.unknown(from) || self.cx.unknown(to) {
             return self.cx.unify(from, to).then_some(x);
@@ -525,11 +544,17 @@ impl<'a> Check<'a> {
             self.try_coerce(x, ty)
         })
     }
+    fn never_ends(&mut self, x: E<'a>, ty: Ty, at: Span) -> E<'a> {
+        if self.cx.unknown(ty) {
+            self.types_that_what_never_ends_may_have.push(ty);
+        }
+        ex(self.nodes, EK::NeverEnds(x), ty, at)
+    }
     fn give_type_to_branches_that_never_end(&mut self, ty: Option<Ty>, all: &mut [E<'a>]) -> Ty {
         let ty = ty.unwrap_or(Ty::never());
         for e in all {
             if self.cx.look(e.ty).is_never() && !ty.is_never() {
-                *e = ex(self.nodes, EK::NeverEnds(e), ty, e.span);
+                *e = self.never_ends(e, ty, e.span);
             }
         }
         ty
@@ -628,6 +653,7 @@ impl<'a> Check<'a> {
             }
             return ex(self.nodes, EK::Static(c), ty, at);
         }
+        self.still_unknown.extend(args.iter().map(|t| (*t, at)));
         ex(self.nodes, EK::Const(c, args, None), ty, at)
     }
     fn risky(&self, at: Span, what: &str) {
@@ -729,7 +755,20 @@ impl<'a> Check<'a> {
         self.said_args(&trait_(tr).generics, None, vec![me], vec![], given, at).map_or((vec![], vec![]), |s| (s.types_or_error.to_vec(), s.lives_or_to_find.to_vec()))
     }
     fn type_prefix(&mut self, p: &ast::Path, n: usize) -> (Ty, Ty) {
-        let path = keep(ast::Path { segs: &p.segs[..n], ..*p });
+        let mut segs = p.segs[..n].to_vec();
+        if says_nothing(segs[n - 1].args) {
+            let generics = match resolve(self.module, &ast::Path { segs: &p.segs[..n], ..*p }, Space::Types) {
+                Ok((Def::Adt(a), all)) if all == n => adt(a).generics.names.len(),
+                Ok((Def::Alias(a), all)) if all == n => alias(a).generics.names.len(),
+                _ => 0,
+            };
+            if generics > 0 {
+                let to_find = GArg::Ty(keep(ast::Ty { kind: ast::TyKind::Infer, span: p.span }));
+                let lives = segs[n - 1].args.map_or(&[][..], |a| a.lives);
+                segs[n - 1].args = Some(keep(ast::GArgs { lives, args: keep_all(vec![to_find; generics]), binds: &[] }));
+            }
+        }
+        let path = keep(ast::Path { segs: keep_all(segs), ..*p });
         let t = ast::Ty { kind: ast::TyKind::Path(path), span: p.span };
         (self.written_type(&t), self.said_ty(&t))
     }
@@ -873,8 +912,7 @@ impl<'a> Check<'a> {
         }
         if let Some((_, c)) = trait_(tr).consts.iter().find(|c| c.0 == name) {
             self.cx.need(Pred::Trait(tr, args), at);
-            let ty = self.cx.normal(const_ty(*c).subst(args), at);
-            return with_written_args(self.nodes, ex(self.nodes, EK::Const(*c, args, None), ty, at), said_as(None, &types, &lives));
+            return with_written_args(self.nodes, self.const_item(*c, args, at), said_as(None, &types, &lives));
         }
         for p in supers(tr) {
             if let Pred::Trait(s, a) = p.subst(args) {
@@ -915,6 +953,7 @@ impl<'a> Check<'a> {
                         } else {
                             let x = self.expr(e, Nothing);
                             if self.cx.look(x.ty).is_never() {
+                                self.types_that_what_never_ends_may_have.push(declared);
                                 return x;
                             }
                             self.same(x.span, x.ty, declared);
@@ -1186,7 +1225,11 @@ impl<'a> Check<'a> {
                     let x = self.into_one_type_for_branches(&mut ty, &mut xs, x);
                     xs.push(x);
                 }
-                let ty = ty.unwrap_or_else(|| self.cx.fresh());
+                let ty = ty.unwrap_or_else(|| {
+                    let ty = self.cx.fresh();
+                    if xs.is_empty() { self.still_unknown.push((ty, at)) } else { self.types_that_what_never_ends_may_have.push(ty) }
+                    ty
+                });
                 let n = xs.len() as u64;
                 ex(self.nodes, EK::Array(self.nodes.all(&xs)), ty.array(n), at)
             }
@@ -1213,7 +1256,7 @@ impl<'a> Check<'a> {
                 let x = if l.broken { self.into_one_type_for_branches(&mut ty, &mut [], x) } else { x };
                 let ty = if l.broken { ty.unwrap_or(Ty::unit()) } else { x.ty };
                 self.is_never_reached &= !l.broken;
-                let x = if self.cx.look(x.ty).is_never() && !ty.is_never() { ex(self.nodes, EK::NeverEnds(x), ty, at) } else { x };
+                let x = if self.cx.look(x.ty).is_never() && !ty.is_never() { self.never_ends(x, ty, at) } else { x };
                 ex(self.nodes, EK::LabeledBlock(id, x), ty, at)
             }
             ExprKind::Unsafe(b) => {
@@ -1363,8 +1406,9 @@ impl<'a> Check<'a> {
                         return as_said(ex(self.nodes, y.kind, to, at));
                     }
                 }
-                if let (Kind::Ptr(_, a), Kind::Ptr(_, b)) = (*from, *self.cx.look(to)) {
-                    if self.cx.unknown(b) {
+                if let (Kind::Ptr(m, a), Kind::Ptr(n, b)) = (*from, *self.cx.look(to)) {
+                    let could_happen_by_itself = m || !n;
+                    if self.cx.unknown(b) || self.cx.unknown(a) && could_happen_by_itself {
                         self.cx.unify(a, b);
                     }
                 }
@@ -1701,7 +1745,7 @@ impl<'a> Check<'a> {
             let out = ex(self.nodes, EK::Return(Some(ex(self.nodes, EK::Adt(d, no, &[], None), ret, at))), Ty::never(), at);
             let arms = vec![
                 Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(yes, self.nodes.all(&vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
-                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::NeverEnds(out), args[0], at) },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: t, span: at }), guard: None, body: self.never_ends(out, args[0], at) },
             ];
             return ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), args[0], at);
         }
@@ -1720,7 +1764,7 @@ impl<'a> Check<'a> {
             let out = ex(self.nodes, EK::Return(Some(ex(self.nodes, EK::Adt(d, err, self.nodes.all(&vec![(0, made)]), None), ret, at))), Ty::never(), at);
             let arms = vec![
                 Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(ok, self.nodes.all(&vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
-                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(err, self.nodes.all(&vec![(0, &*q)])), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::NeverEnds(out), args[0], at) },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(err, self.nodes.all(&vec![(0, &*q)])), ty: t, span: at }), guard: None, body: self.never_ends(out, args[0], at) },
             ];
             return ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), args[0], at);
         }
@@ -2279,12 +2323,13 @@ impl<'a> Check<'a> {
         let of = list(&tys);
         self.cx.sigs_of_open_closures.push((id, of, ret));
         let body = self.expr(c.body, Is(ret));
-        let body = if self.cx.look(body.ty).is_never() && self.cx.unknown(ret) { ex(self.nodes, EK::NeverEnds(body), ret, at) } else { self.coerce(body, ret) };
+        let body = if self.cx.look(body.ty).is_never() && self.cx.unknown(ret) { self.never_ends(body, ret, at) } else { self.coerce(body, ret) };
         self.ret = was;
         self.names.truncate(names);
         self.labels = labels;
         self.is_never_reached = dead;
         self.in_closure = around;
+        self.still_unknown.extend(tys.into_iter().chain([ret]).map(|t| (t, at)));
         let it = &mut self.closures[n - 1];
         (it.params, it.ret, it.body) = (pats, ret, body);
         ex(self.nodes, EK::Closure(n as u32 - 1), mk(Kind::Closure(id, self.args)), at)
@@ -2712,6 +2757,9 @@ fn binds_to_change(p: Pt) -> bool {
         _ => false,
     }
 }
+fn says_nothing(given: Option<&ast::GArgs>) -> bool {
+    given.is_none_or(|g| g.args.is_empty())
+}
 fn castable(from: Ty, to: Ty) -> bool {
     if from == to || from.has(ERROR) || to.has(ERROR) || from.is_never() {
         return true;
@@ -2724,7 +2772,6 @@ fn castable(from: Ty, to: Ty) -> bool {
         (Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..), Kind::Int(_)) => true,
         (Kind::Int(_), Kind::Ptr(..)) => true,
         (Kind::Ptr(..) | Kind::Ref(..) | Kind::Fn(..) | Kind::FnDef(..), Kind::Ptr(..)) => true,
-        (Kind::Ref(_, a), Kind::Int(_)) => matches!(*a, Kind::Never),
         _ => false,
     }
 }
