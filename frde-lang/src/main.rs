@@ -106,6 +106,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let (mut f, mut k) = (0, 0);
     let mut turns = [const { vec![] }; unused::TURNS];
     let mut could_declare = vec![];
+    let mut were_numbered_by_luck = false;
     let mut answers_changed_before = util::how_often_answers_changed();
     let (mut declaring, mut bodies) = (vec![], vec![]);
     // WHY: checking can declare more, in blocks that macros make, and an impl in there matters to others. So whatever could declare one is
@@ -114,8 +115,9 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         let all = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w));
         let mut new = [const { vec![] }; unused::TURNS];
         all.for_each(|w| new[unused::in_which_turn_it_is_checked(w)].push(w));
-        // WHY: threads that made some of these at the same time numbered them by luck.
-        new[unused::COULD_GO_ON_WITHOUT_AN_END].sort_by_cached_key(|w| noted::words(*w));
+        if std::mem::take(&mut were_numbered_by_luck) {
+            new[unused::COULD_GO_ON_WITHOUT_AN_END].sort_by_cached_key(|w| noted::words(*w));
+        }
         turns.iter_mut().zip(new).for_each(|(t, new)| drop(t.splice(0..0, new)));
         (f, k) = (defs::funcs(), defs::konsts());
         let [declares @ .., only_look] = &mut turns;
@@ -136,6 +138,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         }
         let answers_changed = util::how_often_answers_changed();
         bodies.extend(check(&std::mem::take(only_look)));
+        were_numbered_by_luck = true;
         assert!(util::how_often_answers_changed() == answers_changed, "an impl or a trait was declared after others had looked for one");
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));

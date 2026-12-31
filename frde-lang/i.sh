@@ -147,6 +147,8 @@ unused() {
   # Many threads find one of these each.
   lib $(awk 'BEGIN { for (i = 0; i < 40; i++) printf "macro_rules! m%d { () => { fn q%d() { m%d!{} } fn r%d() { m%d!{} } } } fn a%d() { m%d!{} } ", i, i, i, i, i, i, i }') 'pub fn text() -> u32 { 5 }'
   for n in 1 2 3 4 5 6 7 8; do $frde --all lib=lib.rs prog=prog.rs -o out 2>&1 | grep '^error: a macro makes'; done | sort | uniq -c | grep -q '^ *8 ' || { echo "unused: it's luck which function a macro makes over and over"; exit 1; }
+  lib $(awk 'BEGIN { printf "macro_rules! endless { () => { "; for (i = 0; i < 300; i++) printf "fn q%d() { endless!{} } ", i; print "} } pub fn text() -> u32 { endless!{} 5 }" }')
+  timeout 10 $frde lib=lib.rs prog=prog.rs -o out > /dev/null 2>&1; [ $? = 1 ] || { echo "unused: many functions that a macro makes over and over aren't stopped soon"; exit 1; }
   # Functions that others make while the last ones are checked, after a trait was declared.
   late='macro_rules! e { () => { fn z() {} } } macro_rules! f { () => { fn q() { e!{} } } } macro_rules! t { () => { trait T {} } } pub fn text() -> u32 { f!{} 5 }'
   lib "$late" 'pub fn other() { t!{} }'; says yes 5

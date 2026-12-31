@@ -64,10 +64,10 @@ pub struct DeclaredInABody {
     pub by: Option<(Whole, u32)>,
     pub from: [u32; 4],
     pub to: [u32; 4],
-    module: u32,
     in_how_many_others: u32,
 }
 const MOST_IN_EACH_OTHER: u32 = 500;
+static MODULES: Memo<(Whole, u32), u32> = Memo::new();
 static DECLARED_IN_BODIES: Mutex<Vec<DeclaredInABody>> = Mutex::new(vec![]);
 fn kind_and_number(w: Whole) -> (usize, u32) {
     match w { Whole::Fn(f) => (0, f), Whole::ConstOrStatic(c) => (1, c) }
@@ -80,8 +80,8 @@ fn made_in(w: Whole, all: &[DeclaredInABody]) -> Option<DeclaredInABody> {
 pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     let by = whose_and_the_how_manieth(|n| &mut n.lates);
     let mut all = DECLARED_IN_BODIES.lock().unwrap();
-    if let Some(l) = all.iter().find(|l| by.is_some() && l.by == by) {
-        return l.module;
+    if let Some(module) = by.and_then(|by| MODULES.get(&by)) {
+        return module;
     }
     let made_this = by.and_then(|(w, _)| made_in(w, &all));
     let in_how_many_others = made_this.map_or(0, |l| l.in_how_many_others + 1);
@@ -93,8 +93,8 @@ pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     let module = make();
     let only_names = (from, impls) == (defs::counts(), defs::impls());
     assert!(only_names || by.is_none_or(|(w, _)| crate::unused::a_macro_in_it_could_declare_something(w)), "nobody would check what a macro declares here if nothing used it");
-    all.push(DeclaredInABody { by, from, to: defs::counts(), module, in_how_many_others });
-    module
+    all.push(DeclaredInABody { by, from, to: defs::counts(), in_how_many_others });
+    by.map_or(module, |by| MODULES.put(by, module))
 }
 pub fn declared_in_bodies() -> Vec<DeclaredInABody> {
     DECLARED_IN_BODIES.lock().unwrap().clone()
