@@ -2,7 +2,7 @@
 function is_one_value(v) {
   const to_close = [];
   const is_space = (c) => " \n\r\t\f".includes(c);
-  const is_in_a_name = (c) => c !== undefined && (c === "-" || c === "_" || c >= "0" && c <= "9" || c >= "a" && c <= "z" || c >= "A" && c <= "Z" || c > "~");
+  const is_in_a_name = (c) => c !== undefined && (c === "-" || c === "_" || (c >= "0" && c <= "9") || (c >= "a" && c <= "z") || (c >= "A" && c <= "Z"));
   for (let i = 0; i < v.length; i++) {
     const c = v[i];
     if (c === "\"" || c === "'") {
@@ -11,17 +11,19 @@ function is_one_value(v) {
         if (i >= v.length || "\n\r\f".includes(v[i])) return false;
       }
     } else if (c === "(" && i > 2 && v.slice(i - 3, i).toLowerCase() === "url" && !is_in_a_name(v[i - 4])) {
+      // WHY: browsers don't agree on which of these are in a name.
+      if (v[i - 4] > "~") return false;
       for (i++; i < v.length && is_space(v[i]); ) i++;
       if (v[i] === "\"" || v[i] === "'") {
         to_close.push(")");
         i--;
         continue;
       }
-      for (; v[i] !== ")"; i++) if (i >= v.length || v[i] > "~" || !(is_in_a_name(v[i]) || "./:;?#=&%+,~@".includes(v[i]))) return false;
+      for (; v[i] !== ")"; i++) if (i >= v.length || !(is_in_a_name(v[i]) || "./:;?#=&%+,~@".includes(v[i]))) return false;
     } else if (c === "(" || c === "[") to_close.push(c === "(" ? ")" : "]");
     else if (c === ")" || c === "]") {
       if (to_close.pop() !== c) return false;
-    } else if ((c < " " && !is_space(c)) || ";!{}\\".includes(c) || v.startsWith("/*", i)) return false;
+    } else if ((c < " " && !is_space(c)) || c === "\x7f" || ";!{}\\".includes(c) || v.startsWith("/*", i)) return false;
   }
   return to_close.length === 0;
 }
@@ -36,6 +38,7 @@ class PageNode {
     this.data = "";
     this.attributes = null;
     this.styles = null;
+    this.fixed_style = null;
     this.parentNode = this.firstChild = this.lastChild = this.previousSibling = this.nextSibling = null;
   }
   get "childNodes"() {
@@ -107,8 +110,13 @@ class PageNode {
     return {
       setProperty: (name, v) => {
         if (!is_one_value(String(v ?? ""))) return;
-        (this.styles ??= new Map()).set(name, v);
-        this.setAttribute("style", [...this.styles].map(([n, v]) => `${n}:${v}`).join(";"));
+        if (!this.styles) {
+          this.styles = new Map();
+          this.fixed_style = this.attributes?.get("style");
+        }
+        this.styles.set(name, v);
+        const all = [...this.styles].map(([n, v]) => `${n}:${v}`);
+        this.setAttribute("style", (this.fixed_style ? [this.fixed_style, ...all] : all).join(";"));
       },
     };
   }

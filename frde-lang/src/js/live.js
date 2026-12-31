@@ -157,8 +157,9 @@ function fresh(n) {
 function run(n, r) {
   const was_running = running, was_owner = owner, was_now = owner_now;
   if (r.own_) {
-    all_gone(r.own_);
+    const own = r.own_;
     r.own_ = null;
+    all_gone(own);
   }
   if (world && n.own_) world.owners_ran_ = true;
   running = owner = n;
@@ -528,8 +529,9 @@ function hear(question, begin, same_question, same) {
 }
 function stop_flight(f) {
   f.nth_++;
-  if (f.own_) all_gone(f.own_);
+  const own = f.own_;
   f.own_ = null;
+  if (own) all_gone(own);
 }
 function forget_flights(n) {
   n.flights_ = n.flights_.filter((f) => {

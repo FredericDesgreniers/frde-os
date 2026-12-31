@@ -102,6 +102,7 @@ fn main() {
         <Loading instead={<p id="ticks">"no tick"</p>}><p id="ticks">{ticks}</p></Loading>
         <Context value={Name("dark".into())}><Named /></Context>
         <Elsewhere><dialog id="dialog">"hello"</dialog></Elsewhere>
+        <i id="fixed" style="color:red" style:width={format!("{}px", effects.get() + 3)} />
         <div id="styles">{for s in STYLES { <i style:background={s} style:--own={s} style:color="red" /> }}</div>
         <p id="end">"end"</p>
     </main>);

@@ -20,6 +20,8 @@ enum Inside {
     OneOf(L<Expr>),
     Each(L<Pat>, L<Expr>, L<Block>),
 }
+const MEAN_SOMETHING: [&str; 3] = ["on", "class", "style"];
+const ARE_ADDRESSES: [&str; 6] = ["href", "src", "action", "formaction", "data", "xlink:href"];
 pub const HAVE_NO_INSIDE: [&str; 9] = ["area", "br", "col", "hr", "img", "input", "link", "meta", "source"];
 
 fn escaped(s: &str) -> String {
@@ -61,7 +63,8 @@ impl Lines {
         write!(html, "<{}{}>", t.name, t.fixed).unwrap();
         for g in &t.given {
             let e = self.expr(g.value);
-            let (what, name) = g.name.split_once(':').unwrap_or(("set", &g.name));
+            let (what, name) = g.name.split_once(':').filter(|(w, _)| MEAN_SOMETHING.contains(w)).unwrap_or(("set", &g.name));
+            let what = if what == "set" && ARE_ADDRESSES.contains(&name) { "address" } else { what };
             let named = format!("::web::literal({name:?})");
             let line = match what {
                 "on" if g.takes_the_event => format!("::web::on_event({me}, {named}, {e});"),
@@ -333,7 +336,7 @@ impl Parser<'_> {
                 write!(t.fixed, " {name}").unwrap();
                 continue;
             }
-            let is_ours = name.split_once(':').is_some_and(|(w, _)| ["on", "class", "style"].contains(&w));
+            let is_ours = name.split_once(':').is_some_and(|(w, _)| MEAN_SOMETHING.contains(&w));
             if let (T::Str, false) = (self.tok().t, is_component || is_ours) {
                 write!(t.fixed, " {name}=\"{}\"", escaped(self.bump().sym.str())).unwrap();
                 continue;
@@ -347,7 +350,7 @@ impl Parser<'_> {
             };
             let value = keep(value);
             if is_component { fields.push((field, value)) } else {
-                if name.contains(':') && !is_ours {
+                if name.contains(':') && !is_ours && !ARE_ADDRESSES.contains(&name.as_str()) {
                     error(first.span, "only `on:`, `class:` and `style:` mean something here");
                 }
                 t.given.push(Given { name, value, is_live, takes_the_event })

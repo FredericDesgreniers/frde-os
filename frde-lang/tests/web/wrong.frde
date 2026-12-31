@@ -89,3 +89,25 @@ put! { async fn secret(x: String) -> Result<String, String> { Ok(x) } }
 fn main() { start(|| <b>"a"</b>); }
 //# a handler that has something for itself, which it could be called in the middle of: this closure changes something, so it can't be called
 fn main() { let mut v = Some(5); start(|| <b>"a"</b>); on(nothing(), literal("focusin"), move || v = None); }
+//# a wrong letter, put in by a macro: nobody knows what `#[sever]` means here
+macro_rules! put { (#[$a:meta] $i:item) => { #[$a] $i } }
+put! { #[sever] async fn secret(x: String) -> Result<String, String> { Ok(x) } }
+fn main() { start(|| <b>"a"</b>); }
+//# the right letters, put in by a macro: has to be right at the function
+macro_rules! put { (#[$a:meta] $i:item) => { #[$a] $i } }
+put! { #[server] async fn secret(x: String) -> Result<String, String> { Ok(x) } }
+fn main() { start(|| <b>"a"</b>); }
+//# a wrong letter on a module: nobody knows what `#[Server]` means here
+#[Server]
+mod secrets { pub fn one() -> u32 { 1 } }
+fn main() { start(|| <b>"a"</b>); }
+//# a wrong letter on a closure: nobody knows what `#[sever]` means here
+fn main() { let f = #[sever] || 1; start(|| <b>"a"</b>); f(); }
+//# on a server, only for the server: can't depend on anything
+#[cfg_attr(server, server)]
+async fn secret(x: String) -> Result<String, String> { Ok(x) }
+fn main() { start(|| <b>"a"</b>); }
+//# on a server, only for the browser: can't depend on anything
+#[cfg_attr(not(server), server)]
+async fn secret(x: String) -> Result<String, String> { Ok(x) }
+fn main() { start(|| <b>"a"</b>); }

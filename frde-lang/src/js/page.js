@@ -55,6 +55,14 @@ function set_to(node, name, v) {
   else if (v === false || v === null) node.removeAttribute(name);
   else node.setAttribute(name, v === true ? "" : v);
 }
+// WHY: a browser leaves out these signs before it looks what kind of address it is. An address that is a program would run as a part of the page.
+function set_address(node, name, v) {
+  const is_a_program = typeof v === "string" && [...v].filter((c) => c > " ").join("").toLowerCase().startsWith("javascript:");
+  set_to(node, name, is_a_program ? null : v);
+}
+function show_address(node, name, read) {
+  effect(read, (v) => set_address(node, name, v), SHOWS);
+}
 function set_class(node, name, v) {
   node.classList.toggle(name, v);
 }

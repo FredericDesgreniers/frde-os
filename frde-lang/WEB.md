@@ -126,6 +126,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - Nobody can change it, give it away or drop it any more, but only put another `Box` in the place of one. What handlers change is in a `Cell`, a `RefCell` or
   a signal, also because a browser can call one again while it still runs, as when it moves the focus.
 - Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
+- What a signal had before is never dropped, because nobody knows who still looks at it. So a `drop` is no way to notice a change: that's what `on_gone` is for.
 - What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
 
 ### `server`
@@ -149,6 +150,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 | actions are generators, because `await` forgets what it belongs to | plain `await`, because the compiler puts that back |
 | warns of a read after `await` that nobody sees | the answer of an `ask` is given all that it needs |
 | waiting is an exception, which a `try` can swallow | the language has no `try` that could |
+| an address can be a program, `javascript:` | one that isn't written in the page can't |
 | a false `fetch` and `Promise` while taking over | a question and its answer are apart |
 | `"use server"`, and care | `#[server]`, and what comes in is checked against the types |
 
@@ -160,7 +162,7 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 |---|---|
 | `card.frde`, one value and one button | 4.8 kB |
 | `bench.frde`, a table with a thousand rows | 8.7 kB (the same with Solid 1.9: 6.9 kB) |
-| `crate.frde`, the shop, taken over from a server | 16.5 kB |
+| `crate.frde`, the shop, taken over from a server | 16.6 kB |
 
 In Chrome, that table is about as fast as with Solid 1.9, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 

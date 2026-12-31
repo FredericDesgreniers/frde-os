@@ -1687,8 +1687,11 @@ impl Function {
                             vars.len() as Var - 1
                         }).collect()
                     };
-                    let written_here = others.get(name).filter(|f| is_async || f.is_used_once || f.is_small());
+                    // WHY: a function is known by the number of its first variable, so one without any still needs that number for itself.
                     let owner = first;
+                    self.vars.push(Called { is_param: true, owner, ..Called::new("_") });
+                    let first = first + 1;
+                    let written_here = others.get(name).filter(|f| is_async || f.is_used_once || f.is_small());
                     let Some(f) = written_here else {
                         let given = first..first + places.matches('x').count() as Var;
                         self.vars.extend(given.clone().map(|_| Called { is_param: true, owner, ..Called::new("a") }));

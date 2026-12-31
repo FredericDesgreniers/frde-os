@@ -9,33 +9,39 @@ one() {
   timeout -s KILL 200 node $o.mjs < $1 > $o.said 2> $o.nodeerr; echo "exit $?" >> $o.said
   cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
 }
-[ "$1" = --one ] && { one $2; exit; }
-[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
-# WHY: this one takes most of a minute, so it has to begin first.
-[ $# -gt 1 ] && set -- tests/run/decimal.rs $(echo "$@" | tr ' ' '\n' | grep -v /decimal.rs)
-bad=$(echo "$@" | xargs -n 1 -P 6 sh -c './j.sh --one $0 1>&2 || echo bad' | grep -c bad)
-good=$(($# - bad))
-# And what pages run on, against working everything out from scratch.
-node tests/web/live.mjs 3000 ${SEED:-1} > target/js/live.said || { head -20 target/js/live.said; bad=$((bad+1)); }
-node tests/web/names.mjs || bad=$((bad+1))
-# And pages made of tags, in Chrome.
+# A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
-  ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; return 1; }
+  ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; exit 1; }
 }
-for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde; do page $f && good=$((good+1)) || bad=$((bad+1)); done
-# And the same ones, begun on a server.
+# The same, begun on a server.
 served() {
-  n=$(basename $1 .frde); o=target/js/served; mkdir -p $o; rm -f $o/$n.js $o/$n.server.js
-  ${FRDE:-./target/frde} build --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; return 1; }
+  n=$(basename $1 .frde); o=target/js/served; rm -f $o/$n.js $o/$n.server.js
+  ${FRDE:-./target/frde} build --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; exit 1; }
 }
-for f in tests/web/tags.frde tests/web/waits.frde tests/web/served.frde examples/web/crate.frde; do served $f && good=$((good+1)) || bad=$((bad+1)); done
-node tests/web/hosts.mjs target/js/served/served.server.js 2> target/js/served/hosts.err || { echo "serve.mjs lets someone in"; bad=$((bad+1)); }
-# And what must not compile.
-rm -f target/js/wrong-*
+# What must not compile.
+wrong() {
+  what=$(cat $1.name)
+  ${FRDE:-./target/frde} build --js $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
+}
+# What pages run on, against working everything out from scratch.
+live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 target/js/live.said; exit 1; }; }
+names() { node tests/web/names.mjs; }
+case $1 in one|page|served|wrong|live|names) "$1" $2; exit;; esac
+[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
+mkdir -p target/js/served; rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
-for i in target/js/wrong-*.name; do
-  o=${i%.name}; what=$(cat $i)
-  if ${FRDE:-./target/frde} build --js $o.frde -o $o.js 2>&1 | grep -qF "${what#*: }"; then good=$((good+1)); else echo "$what: isn't said"; bad=$((bad+1)); fi
-done
+all() {
+  # WHY: this one takes most of a minute, so it has to begin first.
+  echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
+  echo live ${SEED:-1}; echo names -
+  for f in tests/web/tags.frde tests/web/waits.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
+  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde; do echo page $f; done
+  echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
+  ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'
+}
+all "$@" > target/js/all
+bad=$(xargs -L 1 -P 6 sh -c './j.sh $0 $1 1>&2 || echo bad' < target/js/all | grep -c bad)
+good=$(($(wc -l < target/js/all) - bad))
+node tests/web/hosts.mjs target/js/served/served.server.js 2> target/js/served/hosts.err && good=$((good+1)) || { echo "serve.mjs lets someone in"; bad=$((bad+1)); }
 echo "$good right, $bad wrong"; [ $bad = 0 ]

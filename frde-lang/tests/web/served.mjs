@@ -26,6 +26,8 @@ function styles_stay_apart(script) {
     if (i.style.color !== "red" || i.style.position) wrong.push(v);
   };
   ["xurl(/*)\"*/);position:fixed;x:\"", "url(\u00a0\");position:fixed;x:\")", "url(a')'';position:fixed;x:''a')", "url([)\0"].forEach(look);
+  const ends = ["a\"b);position:fixed;x:\"c)", "a'b);position:fixed;x:'c)", " \"b);position:fixed;x:\"c)", "/*)\"*/);position:fixed;x:\"", "a\"b)"];
+  for (let c = 0; c < 0x3100; c++) for (const end of ends) for (const url of ["url(", "a url("]) look(String.fromCharCode(c) + url + end), look(url + String.fromCharCode(c) + end), look(`\"${String.fromCharCode(c)}\"${url}${end}`);
   for (let k = 0; k < 400000; k++) {
     // Most of what is only thrown together is refused, so half of it is closed again.
     let v = "";
@@ -61,6 +63,7 @@ async function test() {
     const names = [...i.style].filter((n) => n !== "--own" && n !== "color" && !n.startsWith("background"));
     is(`a style never becomes another one: ${i.outerHTML}`, names.join(" ") + i.style.color, "red");
   }
+  is("what was fixed stays", new DOMParser().parseFromString(page, "text/html").querySelector("#fixed").style.cssText, "color: red; width: 3px;");
   is("the good ones are there", [...from_the_server].filter((i) => i.style.getPropertyValue("--own")).length, 7);
   styles_stay_apart(await (await fetch("/server.js")).text());
   is("what everything inside can use", text("#named"), "dark");

@@ -47,9 +47,10 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
-const ATTRIBUTES_OF_FUNCTIONS: [&str; 27] = [
-    "server", "doc", "allow", "warn", "deny", "forbid", "expect", "deprecated", "must_use", "inline", "cold", "track_caller", "test", "ignore", "should_panic", "no_mangle", "export_name", "link_name",
-    "link_section", "target_feature", "lang", "js", "count", "panic_handler", "default_panic", "automatically_derived", "skip",
+const ATTRIBUTES: [&str; 46] = [
+    "allow", "automatically_derived", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
+    "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
+    "server", "should_panic", "skip", "target_feature", "test", "track_caller", "unsafe", "used", "warn", "bench", "clippy", "proc_macro",
 ];
 pub fn is_for_scripts() -> bool {
     CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
@@ -255,10 +256,18 @@ impl<'t> Parser<'t> {
             *there &= Parser::new(rest, self.rust).condition()?;
         } else if name == kw::cfg_attr {
             let mut p = Parser::new(rest, self.rust);
-            if p.condition()? && p.eat(P::Comma) {
+            let is_so = p.condition()?;
+            if rest[p.at..].iter().any(|t| t.t == T::Ident && t.sym.str() == "server") {
+                error(rest[0].span, "`#[server]` can't depend on anything, because the browser's side would get the function itself");
+            }
+            if is_so && p.eat(P::Comma) {
                 self.attr(&rest[p.at..], out, there)?;
             }
         } else {
+            // WHY: with one wrong letter in `#[server]`, the browser would get what only a server may know.
+            if is_for_scripts() && !ATTRIBUTES.contains(&name.str()) {
+                error(toks[0].span, format!("nobody knows what `#[{name}]` means here"));
+            }
             out.push(Attr { name, toks: keep_toks(rest) });
         }
         Ok(())
@@ -603,10 +612,6 @@ impl<'t> Parser<'t> {
             }
         }
         let name = self.name()?;
-        // WHY: with one wrong letter in `#[server]`, the browser would get what only a server may know.
-        if let Some(a) = attrs.iter().find(|a| is_for_scripts() && !ATTRIBUTES_OF_FUNCTIONS.contains(&a.name.str())) {
-            error(name.span, format!("nobody knows what `#[{}]` means here", a.name));
-        }
         let mut generics = self.generics()?;
         self.expect(P::LParen)?;
         let mut params: Vec<Param> = vec![];
