@@ -84,6 +84,7 @@ mod stand_in_for_proc_macro {
                     T::P(P::LBrace) => out.push(TokenTree::Group(Group(Delimiter::Brace, Self::until(toks)))),
                     T::P(P::RParen | P::RBrack | P::RBrace) | T::Eof => break,
                     T::P(p) => out.extend(p.text().chars().map(|c| TokenTree::Punct(Punct(c)))),
+                    T::AlreadyParsed => out.extend(Self::of(crate::parse::given(t).1)),
                     T::Str => out.push(TokenTree::Literal(format!("{:?}", t.sym.str()))),
                     T::Life => out.push(TokenTree::Ident(t.sym.str().into())),
                     _ => out.push(TokenTree::Ident(t.sym.str().into())),
