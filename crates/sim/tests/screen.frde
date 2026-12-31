@@ -676,7 +676,11 @@ fn instructions_name_all_there_is_and_their_examples_work() {
     }
     let parts_of_apps = INSTRUCTIONS.split("```").skip(1).step_by(2);
     for app in parts_of_apps {
-        let shown = if app.contains("function view()") { "" } else { "function view() { return <Chip on>Today</Chip> }" };
+        let shown = match app.trim_start() {
+            a if a.starts_with("const Chip") => "function view() { return <Chip on>Today</Chip> }",
+            a if a.starts_with("const Board") => "function view() { return <Board squares={['a', 'b']} chosen={1} press={() => {}}/> }",
+            _ => "",
+        };
         fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     let reference = include_str!("../../../docs/reference.md");
