@@ -1553,7 +1553,7 @@ fn asking_is_paid_for() {
     for a in &asked {
         assert_eq!(a.request["actions"].as_object().unwrap().len(), MANY.min(40));
         assert_eq!(a.request["actions"]["v3"]["a"], "does it");
-        assert!(a.request["open_app"]["code"].is_string());
+        assert!(a.request["open_app"]["code_not_shown"].is_string());
     }
 }
 
