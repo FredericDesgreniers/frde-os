@@ -12,12 +12,12 @@ one() {
 # A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
-  ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; exit 1; }
+  ${FRDE:-./target/frde} build --all --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; exit 1; }
 }
 # The same, begun on a server.
 served() {
   n=$(basename $1 .frde); o=target/js/served; rm -f $o/$n.js $o/$n.server.js
-  ${FRDE:-./target/frde} build --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; exit 1; }
+  ${FRDE:-./target/frde} build --all --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; exit 1; }
 }
 # What must not compile.
 wrong() {
