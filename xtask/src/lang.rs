@@ -168,12 +168,8 @@ pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
 
 fn try_in_node(page: &Path) -> Res<()> {
     let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
-    let program = hash(&[page, &root().join("frde-lang/page.mjs")]);
-    if !passed.has("page", &program) {
-        done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page))?;
-        passed.add("page", &program);
-    }
-    Ok(())
+    let program = hash(&[page, &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
+    passed.run_unless_it_passed("page", &program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))
 }
 
 pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
@@ -184,10 +180,7 @@ fn try_in_chrome(page: &Path) -> Res<()> {
         let test = root().join(file);
         let name = &file.replace('/', "-");
         let all = hash(&[page, &test, &chrome, &worker]);
-        if !passed.has(name, &all) {
-            done(nice("node").arg(&test).arg(page))?;
-            passed.add(name, &all);
-        }
+        passed.run_unless_it_passed(name, &all, || done(nice("node").arg(&test).arg(page)))?;
     }
     Ok(())
 }
@@ -195,11 +188,7 @@ fn try_in_chrome(page: &Path) -> Res<()> {
 fn try_lock_with_a_passkey(page: &Path) -> Res<()> {
     let (passed, site, test) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"), root().join("crates/web/tests/lock.mjs"));
     let all = hash_with(&[&test], &site::write_all_that_browsers_get(&site, page, "")?);
-    if !passed.has("lock", &all) {
-        done(nice("node").arg(&test).arg(&site))?;
-        passed.add("lock", &all);
-    }
-    Ok(())
+    passed.run_unless_it_passed("lock", &all, || done(nice("node").arg(&test).arg(&site)))
 }
 
 pub fn compiler() -> Res<Command> {

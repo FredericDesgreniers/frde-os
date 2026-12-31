@@ -259,7 +259,7 @@ file, wherever it's in. A change to one of these files makes a check and a landi
 `./os land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./os check --all` runs
 every one, and `xtask/night.sh on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
 is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails or is stopped, every landing says where its text is until a later run is
-fine, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
+fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
 other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
