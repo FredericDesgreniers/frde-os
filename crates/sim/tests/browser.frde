@@ -187,7 +187,9 @@ fn a_demo_says_so_first() {
         p.event(Event::Click(at.x + at.w / 2, at.y + at.h / 2), b"").unwrap();
         p.run(80);
     };
-    assert!(p.m().words().iter().any(|w| w.text.contains("This is a demo")), "nobody is told");
+    for told in ["This is a demo", "type secrets"] {
+        assert!(p.m().words().iter().any(|w| w.text.contains(told)), "nobody is told: {told}");
+    }
     p.ask("/about");
     p.run(80);
     press(&mut p, "OpenRouter");

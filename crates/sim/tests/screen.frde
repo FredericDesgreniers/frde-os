@@ -3579,6 +3579,49 @@ fn the_end_of_a_page_gives_way() {
     assert!(most > 20, "only {most}");
 }
 
+#[test]
+fn what_is_there_is_heard_once_and_a_text_of_many_lines_as_one() {
+    let long = "One line after another says what is on the shelf, and what has to be bought today. ".repeat(6);
+    let code = "let state = {}; function view() { return [
+        {type: 'box', label: 'Milk', action: () => {}, children: [{type: 'text', text: 'Milk'}]},
+        {type: 'box', label: 'Eggs', action: () => {}, children: [{type: 'text', text: 'Twelve'}]},
+        {type: 'text', text: 'LONG'},
+        {type: 'grid', rows: [20], children: [{type: 'box', children: [{type: 'box', height: 30}, {type: 'box', height: 40, label: 'Without room', action: () => {}}]}]}] }".replace("LONG", long.trim());
+    let mut d = Desk::new("Shelf", &code);
+    d.draw();
+    let read = d.shell.read();
+    let heard = |text: &str| read.iter().filter(|r| r.text == text).count();
+    assert_eq!(heard("Milk"), 1, "called what is written on it: {read:?}");
+    assert_eq!(heard("Eggs Twelve"), 1, "{read:?}");
+    assert_eq!(heard(long.trim()), 1, "{read:?}");
+    assert!(!read.iter().any(|r| r.text.contains("Without room")), "it can't be pressed: {:?}", read.iter().find(|r| r.text.contains("Without room")));
+}
+
+#[test]
+fn who_presses_what_they_hear_stays_on_it_in_an_app_that_takes_the_keys() {
+    let mut d = Desk::new("Game", "let state = {n: 0}; function key(k) { state.n = 100 } function view() { return [{type: 'button', label: 'Jump', action: () => { state.n++ }}, {type: 'text', text: '' + state.n}] }");
+    d.draw();
+    let (n, jump) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "Jump").unwrap();
+    let press = d.shell.choose(n, &jump.key, d.rt.state());
+    d.carry_out(press);
+    d.draw();
+    assert!(d.shell.read()[n].here);
+    d.key(Key::Enter);
+    assert_eq!(d.data("Game")["n"], 2);
+}
+
+#[test]
+fn the_page_says_how_often_someone_said_where_they_are() {
+    let mut d = Desk::new("Any", "let state = {}; function view() { return [{type: 'button', label: 'One', action: () => {}}] }");
+    d.draw();
+    let count = |d: &Desk| d.shell.read().pop().map(|r| r.role).and_then(|role| if let Role::Page { times_said_where_they_are } = role { Some(times_said_where_they_are) } else { None }).unwrap();
+    let before = count(&d);
+    let (n, one) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.text == "One").unwrap();
+    d.shell.stand(n, &one.key, d.rt.state());
+    d.shell.stand(n, &one.key, d.rt.state());
+    assert_eq!(count(&d), before + 2);
+}
+
 /// Everything that is on the screen can be heard, and pressed by who only hears it.
 #[test]
 fn the_screen_can_be_heard() {
@@ -4223,7 +4266,7 @@ fn lines_break_well() {
         let text = (0..rng.below(24)).map(|_| *rng.pick(&words)).collect::<Vec<_>>().join(" ");
         let (width, even) = (60 + rng.below(400) as i32, n % 2 == 0);
         let plain = fos_ui::wrap(&mut fonts, Style::BODY, &text, width);
-        let well = fos_ui::wrap_well(&mut fonts, Style::BODY, &text, width, even);
+        let well = fos_ui::wrap_finished(&mut fonts, Style::BODY, &text, width, even);
         let bare = |lines: &[String]| lines.concat().replace(' ', "");
         assert_eq!((well.len(), bare(&well)), (plain.len(), bare(&plain)), "{text:?} at {width}");
         assert!(well.iter().all(|l| fonts.width(Style::BODY, l) <= width + 1), "{well:?} at {width}");
@@ -4232,8 +4275,8 @@ fn lines_break_well() {
     assert!(better > 50, "only {better}");
     let said = "Added. I'll remind you on Friday at 9:00.";
     assert_eq!(fos_ui::wrap(&mut fonts, Style::BODY, said, 250).last().unwrap(), "9:00.");
-    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, false).last().unwrap(), "at 9:00.");
-    assert_eq!(fos_ui::wrap_well(&mut fonts, Style::BODY, said, 250, true)[1], "on Friday at 9:00.");
+    assert_eq!(fos_ui::wrap_finished(&mut fonts, Style::BODY, said, 250, false).last().unwrap(), "at 9:00.");
+    assert_eq!(fos_ui::wrap_finished(&mut fonts, Style::BODY, said, 250, true)[1], "on Friday at 9:00.");
 }
 
 /// What is as round as can be and has only a width is a circle, and a button is as high as the
@@ -4618,6 +4661,56 @@ fn the_focus_follows_what_it_is_on() {
         d.key(Key::Enter);
         assert_eq!(d.data("Quiz")["n"], n);
         d.draw();
+    }
+}
+
+#[test]
+fn the_only_button_of_its_name_is_the_one_that_was_heard_whatever_changed_around_it() {
+    let quiz = "let state = {asks: 'Is it far?', n: 0}; const actions = {ask: {about: 'ask another', run() { state.asks = 'Is it cold?' }}};
+        function view() { return [{type: 'text', text: state.asks}, INPUT {type: 'button', label: 'Next', action: () => { state.n++ }}] }";
+    for beside in ["", "{type: 'input', name: 'to', label: 'Next'},"] {
+        let mut d = Desk::new("Quiz", &quiz.replace("INPUT", beside));
+        d.draw();
+        let (n, next) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.role == Role::Button && r.text == "Next").unwrap();
+        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "Quiz", "action": "ask"})).unwrap()).unwrap();
+        d.pass(50);
+        d.draw();
+        let press = d.shell.choose(n, &next.key, d.rt.state());
+        d.carry_out(press);
+        assert_eq!(d.data("Quiz")["n"], 1, "beside {beside}");
+    }
+}
+
+#[test]
+fn what_was_heard_is_still_pressed_after_its_box_was_scrolled() {
+    let list = "let state = {gone: []}; function view() { return {type: 'box', scroll: true, height: 172, children: ['a', 'b', 'c', 'd', 'e', 'f'].map(t => ({type: 'box', flow: 'row', height: 44, children: [{type: 'text', text: t}, {type: 'button', label: 'Remove', action: () => { state.gone.push(t) }}]}))} }";
+    let mut d = Desk::new("List", list);
+    d.draw();
+    let second = |d: &Desk| d.shell.read().into_iter().enumerate().filter(|(_, r)| r.text == "Remove").nth(1).unwrap();
+    let (n, heard) = second(&d);
+    d.shell.pan(heard.rect.x + 1, heard.rect.y + 1, 0, 30);
+    d.draw();
+    assert!(second(&d).1.rect.y < heard.rect.y);
+    let press = d.shell.choose(n, &heard.key, d.rt.state());
+    d.carry_out(press);
+    assert_eq!(d.data("List")["gone"], fos_json::json!(["b"]));
+}
+
+#[test]
+fn a_number_that_appears_elsewhere_is_not_one_that_went_on() {
+    let teams = "let state = {all: ['Team 1', '', ''], gone: []}; const actions = {set: {about: 'set it. with: {all}', run(w) { state.all = w.all }}};
+        function view() { return {type: 'box', flow: 'grid', columns: [90, 90, 90], gap: 0, children: [...state.all.map(t => t ? {type: 'text', text: t} : {type: 'box', height: 20}),
+            ...state.all.map((_, i) => ({type: 'button', label: 'Pick', action: () => { state.gone.push(i) }}))]} }";
+    for (then, pressed) in [(["Team 2", "", ""], vec![0]), (["", "", "Team 2"], vec![])] {
+        let mut d = Desk::new("Teams", teams);
+        d.draw();
+        d.key(Key::Tab);
+        d.draw();
+        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "Teams", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+        d.pass(50);
+        d.draw();
+        d.key(Key::Enter);
+        assert_eq!(d.data("Teams")["gone"], fos_json::json!(pressed), "{then:?}");
     }
 }
 

@@ -1265,7 +1265,7 @@ test = "crates/run/tests/language.frde only_so_much_comes_out"
 [[rule]]
 rule = "The screen looks at an app again when files changed"
 file = "crates/shell/src/apps.frde"
-code = "!files(state).eq(self.files.iter().map(|(path, event)| (path, *event)))"
+code = "!files_and_their_last_events(state).eq(self.files_when_it_started.iter().map(|(path, event)| (path, *event)))"
 without = "false"
 test = "crates/sim/tests/screen.frde a_file_mends_an_app"
 
@@ -1530,8 +1530,8 @@ test = "crates/sim/tests/screen.frde a_box_and_its_page_take_turns"
 [[rule]]
 rule = "A press on the side of a page goes to what is seen there, however far the page is scrolled"
 file = "crates/shell/src/lib.frde"
-code = "x - self.by.0 < *to"
-without = "x - self.by.0 < *to && false"
+code = "self.side.filter(|side| x < side.ends)"
+without = "self.side.filter(|side| x < side.ends && false)"
 test = "crates/sim/tests/screen.frde the_side_of_a_page_stays"
 
 [[rule]]
@@ -1565,29 +1565,29 @@ test = "crates/sim/tests/screen.frde a_press_counts_when_the_clocks_differ"
 [[rule]]
 rule = "What an app moved during a press isn't what the press began on"
 file = "crates/shell/src/thing.frde"
-code = "!moved(b)"
-without = "(!moved(b) || true)"
+code = "!was_elsewhere_and_moved(b)"
+without = "(!was_elsewhere_and_moved(b) || true)"
 test = "crates/sim/tests/screen.frde a_press_is_for_the_button_that_was_there"
 
 [[rule]]
 rule = "A swipe puts away only what was said when it began"
 file = "crates/shell/src/hand.frde"
-code = "(step, asks) != (tour, asked) || now != words && (words.is_empty() || !now.starts_with(&words))"
+code = "(now.step_of_the_tour, now.is_a_question) != (was.step_of_the_tour, was.is_a_question) || now.words != was.words && !is_an_answer_that_got_longer"
 without = "false"
 test = "crates/sim/tests/screen.frde what_is_said_can_be_swiped_away"
 
 [[rule]]
 rule = "A finger's tap counts only on what the finger came down on"
 file = "crates/shell/src/lib.frde"
-code = "self.tapped(x, y)"
-without = "(self.tapped(x, y) || true)"
+code = "self.tap_began_on_what_is_here_now(x, y)"
+without = "(self.tap_began_on_what_is_here_now(x, y) || true)"
 test = "crates/sim/tests/screen.frde a_press_is_for_the_button_that_was_there"
 
 [[rule]]
 rule = "The focus never goes to another of several buttons with the same name"
 file = "crates/shell/src/thing.frde"
-code = "(there.named() != was.named() && (was.around_is_still(there) || then_named.len() == 1 && now.iter().filter(|t| t.named() == there.named()).count() == 1))"
-without = "(there.named() == was.named() || was.around_is_still(there) || then_named.len() == 1)"
+code = "there.named() != was.named() && (was.around_is_still(there) || it_is_the_only_one_then_and_now())"
+without = "there.named() == was.named() || was.around_is_still(there) || then_named.len() == 1"
 test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
 
 [[rule]]
@@ -1656,8 +1656,8 @@ test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
 [[rule]]
 rule = "Enter for a button that is gone doesn't send what is still being written"
 file = "crates/shell/src/lib.frde"
-code = "matches!(self.keys, Keys::Gone(_))"
-without = "(matches!(self.keys, Keys::Gone(_)) && { self.keys = Keys::Prompt; false })"
+code = "matches!(self.keys, Keys::Gone { .. })"
+without = "(matches!(self.keys, Keys::Gone { .. }) && { self.keys = Keys::Prompt; false })"
 test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
 
 [[rule]]
@@ -1670,8 +1670,8 @@ test = "crates/sim/tests/screen.frde the_screen_can_be_heard"
 [[rule]]
 rule = "Drawing a page twice looks the same, also while something is said above the pill"
 file = "crates/shell/src/lib.frde"
-code = "[self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_was]"
-without = "[self.glow.get(), self.on.touch.get().min(256), self.on.scroll.get() + self.on.pull.get(), self.on.arrived.get(), self.covered.get(), self.on.bar.get(), self.over_page()]"
+code = "self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page_as_drawn) - covered"
+without = "self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page()) - covered"
 test = "crates/sim/tests/drawing.frde alone_on_a_small_page"
 
 # Panes
@@ -1679,8 +1679,8 @@ test = "crates/sim/tests/drawing.frde alone_on_a_small_page"
 [[rule]]
 rule = "A press in another pane is about that one, also for what it opens"
 file = "crates/shell/src/pane.frde"
-code = "self.panes.then.extend(news)"
-without = "drop(news)"
+code = "self.panes.said_once_it_heard_where.extend(where_it_was_asked)"
+without = "drop(where_it_was_asked)"
 test = "crates/sim/tests/panes.frde a_press_goes_to_the_pane_it_is_in"
 
 [[rule]]
@@ -1700,8 +1700,8 @@ test = "crates/layout/tests/language.frde says_what_is_wrong"
 [[rule]]
 rule = "What someone did far from the machine isn't taken back by news from before that"
 file = "crates/shell/src/pane.frde"
-code = "self.panes.told.iter().position(|t| *t == now)"
-without = "self.panes.told.iter().position(|t| *t == now && false)"
+code = "self.panes.told_since.iter().position(|t| *t == now)"
+without = "self.panes.told_since.iter().position(|t| *t == now && false)"
 test = "crates/sim/tests/panes.frde far_from_the_machine"
 
 [[rule]]
@@ -1835,8 +1835,8 @@ test = "crates/map/tests/tiles.frde a_tile_can_only_cost_so_much"
 [[rule]]
 rule = "Where a map is goes into the log once a hand lets go of it, not all the way there"
 file = "crates/shell/src/travel.frde"
-code = "h.still_ms < REST_MS || busy || send.is_some()"
-without = "h.still_ms < REST_MS && !busy && false || send.is_some()"
+code = "h.still_ms < STILL_BEFORE_THE_SYSTEM_HEARS_MS || busy || send.is_some()"
+without = "h.still_ms < STILL_BEFORE_THE_SYSTEM_HEARS_MS && !busy && false || send.is_some()"
 test = "crates/sim/tests/screen.frde a_map_stays_where_a_hand_left_it"
 
 [[rule]]

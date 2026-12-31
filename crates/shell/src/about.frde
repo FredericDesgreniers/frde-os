@@ -1,4 +1,4 @@
-use crate::{demo::{leads_to, Demo}, pages::{boxed, face_in, icon, in_the_middle, named, on_a_face, panel, small, wide}};
+use crate::{demo::{leads_to, Demo}, pages::{boxed, face_in, icon, in_the_middle, named, on_a_face, panel, small, as_wide_as_there_is_room}};
 use alloc::{boxed::Box, format, vec, vec::Vec};
 use fos_harness::State;
 use fos_json::Value;
@@ -32,19 +32,19 @@ fn profile(p: &Profile, in_a_browser: bool) -> Node {
 
 fn system(state: &State) -> Node {
     let mark = Node::Icon(Icon { name: OWN_MARK.into(), size: 80, ..Default::default() });
-    let middle = |text: &str, size, tone| Node::Text(Box::new(Text { text: text.into(), size, tone, align: Some(Align::Center), place: wide(), ..Default::default() }));
+    let middle = |text: &str, size, tone| Node::Text(Box::new(Text { text: text.into(), size, tone, align: Some(Align::Center), place: as_wide_as_there_is_room(), ..Default::default() }));
     let mut children = vec![mark, middle("frde_os", 34, Tone::Normal), middle("An operating system with an agent at its core, written in its own language.", 15, Tone::Muted)];
     if let Some(v) = &state.versions {
         children.push(small(format!("Version {}", v.now.name), Tone::Muted));
     }
-    boxed(Frame { gap: Gap::same(10), align: Some(Align::Center), pad: Pad([20, 16, 24, 16]), place: wide(), children, ..Default::default() })
+    boxed(Frame { gap: Gap::same(10), align: Some(Align::Center), pad: Pad([20, 16, 24, 16]), place: as_wide_as_there_is_room(), children, ..Default::default() })
 }
 
 fn maker() -> Node {
     let initials = Node::Text(Box::new(Text { text: "FD".into(), size: 24, bold: Some(true), color: "white".into(), lines: 1, place: in_the_middle(), ..Default::default() }));
     let name = Node::Text(Box::new(Text { text: MAKER.into(), size: 20, bold: Some(true), ..Default::default() }));
     let city = boxed(Frame { flow: Flow::Row, gap: Gap::same(6), align: Some(Align::Center), children: vec![icon("map-pin", 14, "muted"), small(CITY, Tone::Muted)], ..Default::default() });
-    let words = boxed(Frame { gap: Gap::same(4), place: wide(), children: vec![small("Made by", Tone::Muted), name, city], ..Default::default() });
+    let words = boxed(Frame { gap: Gap::same(4), place: as_wide_as_there_is_room(), children: vec![small("Made by", Tone::Muted), name, city], ..Default::default() });
     boxed(Frame { flow: Flow::Row, gap: Gap::same(16), align: Some(Align::Center), children: vec![on_a_face(initials, FACES[0], 72), words], ..panel(Flow::Row, 20, vec![]) })
 }
 

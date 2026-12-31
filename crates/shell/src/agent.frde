@@ -1,46 +1,35 @@
-//! The agent's own layer, always on top: the pill you talk to, what it just
-//! said, and the conversation that the pill grows into. Only this is glass.
 use crate::{ease::Ease, hand::{Glow, On}, words::Role, Page};
 use alloc::{format, borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 use fos_harness::{Chat, ChatItem, Did, State, FILES, HELP, THE_SYSTEM};
-use fos_ui::{line_ranges, CaretStop, span, stops, wrap, wrap_well, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
+use fos_ui::{line_ranges, CaretStop, span, stops, wrap, wrap_finished, Canvas, Fonts, Layer, Rect, Selection, Style, Theme, REACH};
 
 pub const PILL: i32 = 54;
 const PILL_W: i32 = 440;
 const OPEN_W: i32 = 640;
 pub const BOTTOM: i32 = 20;
-/// The same above a phone's keyboard.
 pub const OVER_KEYBOARD: i32 = 8;
 const RADIUS: i32 = 27;
 const CHIP: i32 = 32;
-/// Space for the line between the conversation and the prompt.
+const MOST_LINES_OF_THE_PROMPT: usize = 6;
+const UNTIL_SOMEONE_ACTS: u64 = u64::MAX;
+const FROM_THE_TOP_LEFT: i32 = 0xa000;
 const RULE: i32 = 12;
-/// Space the pill takes at the bottom of the screen.
 pub const FOOT: i32 = PILL + 2 * BOTTOM + 20;
-/// How far the middle of the pill is above the bottom.
 pub const PILL_MIDDLE: i32 = BOTTOM + PILL / 2;
 pub const PACE: i64 = 70;
 const FADE: i64 = 90;
-/// How fast other words take the place of those in the bubble.
-const SWAP_MS: i64 = 60;
-/// A finger that took the bubble down this far puts it away, and this far down it can't be seen.
-const AWAY: i32 = 24;
-const SUNK: i32 = 96;
-/// A finger that pushed the conversation down this far closes it.
-const CLOSES: i32 = 60;
-/// Lines that the bubble has room for.
-const SAID: usize = 5;
-/// How long the hint stays before the pill makes room for a game.
-const HINT_MS: u64 = 3000;
-/// How the f in the pill opens into a ring, and comes back.
-const ORBIT_MS: i64 = 130;
-/// The ring's light goes round once in this time.
-const TURN_MS: u64 = 1600;
+const WORDS_COME_IN_MS: i64 = 60;
+const PULLED_DOWN_TO_BE_PUT_AWAY: i32 = 24;
+const GONE_FROM_SIGHT_WHEN_PULLED_DOWN: i32 = 96;
+const PUSHED_DOWN_TO_CLOSE: i32 = 60;
+const LINES_IN_THE_BUBBLE: usize = 5;
+const HINT_STAYS_IN_A_GAME_MS: u64 = 3000;
+const OPENS_INTO_A_RING_MS: i64 = 130;
+const LIGHT_GOES_ROUND_MS: u64 = 1600;
 
 pub struct Agent {
     open: bool,
-    /// How far the conversation is open, up to 256.
     pub opened: Ease,
     w: Ease,
     h: Ease,
@@ -48,98 +37,64 @@ pub struct Agent {
     is_away: bool,
     wants: i32,
     pub scroll: Ease,
-    /// How far it's pulled past an end, and how far it can scroll.
-    pub pull: Ease,
-    pub most: i32,
-    /// What it just said, for how many more milliseconds, and how visible that is.
+    pub pulled_past_an_end: Ease,
+    pub most_scroll: i32,
     said: Option<ChatItem>,
     said_ms: u64,
     bubble: Ease,
-    /// The size of the bubble, on its way to that of the words in it.
     bubble_w: Ease,
     bubble_h: Ease,
-    /// How well its words can be seen, and what kind they are.
-    swap: Ease,
-    /// How far the names of the pages are scrolled, and where they are.
-    strip: Ease,
-    strip_at: Rect,
-    /// How far the bubble is above the middle of the pill, as far as it has come in.
-    over: i32,
-    /// How far a finger pulls it down, and whether one still does.
-    sunk: Ease,
-    held: bool,
-    /// How far one pushes the open conversation back into the pill, and whether what is in it still goes along with that.
-    low: i32,
-    slid: bool,
-    /// How an answer began that was put away while it was still coming.
-    waved: Option<String>,
-    kind: u32,
-    /// What it's saying while its answer is still coming.
+    words_come_in_of_256: Ease,
+    names_scrolled: Ease,
+    names_at: Rect,
+    above_what_it_stands_on: i32,
+    pulled_down: Ease,
+    a_finger_holds_it: bool,
+    conversation_pushed_down: i32,
+    conversation_slides_along: bool,
+    put_away_while_it_was_coming: Option<String>,
+    kind_of_words: u32,
     saying: Option<ChatItem>,
-    /// What the person asked for, to show until the agent says something.
-    asked: Option<ChatItem>,
-    /// The last thing in the conversation when we last looked.
-    seen: Option<ChatItem>,
-    angle: i32,
+    not_answered_yet: Option<ChatItem>,
+    last_item_seen: Option<ChatItem>,
+    light_of_the_ring_of_65536: i32,
     working: bool,
-    /// How far the f has opened into a ring, up to 256.
-    orbit: Ease,
-    /// How far the round button has turned into one that sends, up to 256.
-    sends: Ease,
-    /// Since when keys have gone to a game.
+    opened_into_a_ring_of_256: Ease,
+    button_sends_of_256: Ease,
     playing_ms: u64,
-    /// What the bubble shows, or last showed while it fades.
-    words: Words,
-    /// What can be pressed in the bubble.
+    words_in_the_bubble: Words,
     offers: Vec<(Rect, Offer)>,
-    /// Each line of the prompt on screen: its y, the places where the caret can
-    /// go with their x, and which part of the prompt it is.
     lines: Vec<Line>,
-    /// Where a request can be undone or an app's news leads to it, as far as it can be seen.
-    links: Vec<(Rect, Touch)>,
-    /// All of those in the conversation, from the first to the last.
-    all_links: Vec<Touch>,
-    /// The app whose news the bubble has.
-    news: Option<String>,
-    /// Which button had the focus.
-    picked: Option<Touch>,
-    /// Where a problem can be put away.
-    close: Option<Rect>,
-    /// Whether the prompt is empty while something is going on, so that the button can stop it.
-    /// The request that the round button stops.
-    stops: Option<u64>,
-    /// The bubble has a warning of the system's.
-    warns: bool,
-    /// What it says that has to be put away.
-    problem: String,
+    links_in_sight: Vec<(Rect, Touch)>,
+    links_of_the_conversation: Vec<Touch>,
+    bubble_has_news_of: Option<String>,
+    had_the_focus: Option<Touch>,
+    close_button: Option<Rect>,
+    round_button_stops: Option<u64>,
+    bubble_warns_for_the_system: bool,
+    says_until_put_away: String,
     panel: Rect,
     bubble_at: Rect,
-    /// What the bubble stands on: the middle of the pill, or the foot of the page.
     stands_on: i32,
-    /// The page dimmed and out of focus, for behind an open conversation.
-    far: Layer,
-    glass: Glass,
-    /// The page where the glass covers it, for when that goes. Empty if that isn't what is under it on the
-    /// screen: while the conversation shows, and before the first picture.
-    under: Layer,
-    /// The conversation, broken into lines this wide.
+    page_out_of_focus: Layer,
+    glass: GlassAsDrawn,
+    // WHY: empty while the conversation shows and before the first picture, because then this isn't what is under the glass on
+    // the screen.
+    page_under_the_glass: Layer,
     told: Vec<Told>,
-    /// Where each of it is on the screen, as far as it can be seen.
-    placed: Vec<Rect>,
-    told_w: i32,
-    /// What was last drawn on the glass above the pill.
-    above: Above,
+    told_at_in_sight: Vec<Rect>,
+    told_width: i32,
+    above_the_pill_as_drawn: Above,
 }
 
-/// The empty glass as it was last drawn, with all it depends on. It takes the
-/// longest to draw, and mostly only what is on it changes.
+// WHY: it takes the longest to draw, and mostly only what is on it changes.
 #[derive(Default)]
-struct Glass {
+struct GlassAsDrawn {
     covers: Rect,
     panel: Rect,
     opened: i32,
     bubble: Option<Bubble>,
-    /// Empty while it moves, since it would never be used.
+    // WHY: empty while it moves, since it would never be used.
     px: Layer,
 }
 
@@ -150,76 +105,64 @@ struct Bubble {
     words: Words,
     offers: Vec<(Rect, Offer)>,
     undo: Option<Rect>,
-    /// Where its words begin, how well they can be seen, and which button has the focus.
-    from: (i32, i32),
-    shown: u32,
-    pick: Option<Rect>,
+    words_from: (i32, i32),
+    words_shown_of_256: u32,
+    focus_at: Option<Rect>,
     lit: Vec<Glow>,
 }
 
-/// What it said, and below that what the tour says.
 #[derive(Clone, Default, PartialEq)]
 struct Words {
     said: Vec<String>,
     color: u32,
-    /// The request that it was said in, if that can be undone.
-    undo: Option<u64>,
-    /// It's a problem, which stays until it's put away.
-    problem: bool,
-    hint: Vec<String>,
+    undo_the_request: Option<u64>,
+    is_a_problem: bool,
+    hint_of_the_tour: Vec<String>,
 }
 
 impl Words {
     fn height(&self) -> i32 {
-        let gap = if self.said.is_empty() || self.hint.is_empty() { 0 } else { 10 };
-        (self.said.len() + self.hint.len()) as i32 * Style::BODY.line_height() + gap
+        let gap = if self.said.is_empty() || self.hint_of_the_tour.is_empty() { 0 } else { 10 };
+        (self.said.len() + self.hint_of_the_tour.len()) as i32 * Style::BODY.line_height() + gap
     }
 }
 
-/// Something to press in the bubble.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Offer {
-    /// Put this in the prompt.
-    Try(String),
+    PutInThePrompt(String),
     Home,
-    /// Let it read a Google account, or go on without.
-    Connect,
+    ConnectGoogle,
     NotNow,
 }
 
 impl Offer {
     fn label(&self) -> &str {
         match self {
-            Offer::Try(text) => text,
+            Offer::PutInThePrompt(text) => text,
             Offer::Home => "Go to Home",
-            Offer::Connect => "Connect Google",
+            Offer::ConnectGoogle => "Connect Google",
             Offer::NotNow => "Not now",
         }
     }
-    /// The one that leads on stands out.
-    fn stands_out(&self) -> bool {
-        matches!(self, Offer::Try(_) | Offer::Home | Offer::Connect)
+    fn leads_on_and_stands_out(&self) -> bool {
+        matches!(self, Offer::PutInThePrompt(_) | Offer::Home | Offer::ConnectGoogle)
     }
 }
 
 struct Told {
     item: ChatItem,
     lines: Vec<String>,
-    /// The width of the longest line.
-    w: i32,
-    /// What the request changed, below the last thing said in it.
+    widest_line: i32,
     did: Option<Changes>,
-    /// It leads to the app whose news it is.
-    leads: bool,
+    leads_to_its_app: bool,
 }
 
 struct Changes {
     did: Did,
-    /// The request, if it can be undone.
-    undo: Option<u64>,
+    undo_the_request: Option<u64>,
     undone: bool,
     lines: Vec<String>,
-    w: i32,
+    widest_line: i32,
 }
 
 #[derive(Default, PartialEq)]
@@ -229,13 +172,12 @@ struct Above {
     head: i32,
     chat_h: i32,
     chips: Vec<(Rect, Page, String)>,
-    pick: Option<Pick>,
+    focus: Option<Focus>,
     lit: Vec<Glow>,
 }
 
-/// What has the focus on the glass above the pill, or in it.
 #[derive(PartialEq)]
-enum Pick {
+enum Focus {
     Chip(Rect),
     Link(Touch),
     Round,
@@ -247,88 +189,67 @@ struct Line {
     part: Range<usize>,
 }
 
-/// What a click on this layer means.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Touch {
     Elsewhere,
-    /// The text of the pill.
     Prompt,
-    /// What opens the conversation, and closes it again.
-    Switch,
-    /// The same button, while there is something to send, or to stop.
+    OpenOrClose,
     Send,
     Stop(u64),
-    /// Put away what the bubble says.
-    Close(String),
-    /// The conversation itself.
+    PutAway(String),
     Talk,
     Page(Page),
-    /// Undo what this request changed.
     Undo(u64),
-    /// Go to the app that this news is from.
-    App(String),
+    GoToAppOfNews(String),
     Offer(Offer),
 }
 
-/// Whether this is what was put away, or more of it.
-fn goes_on(waved: &Option<String>, text: &str) -> bool {
-    waved.as_ref().is_some_and(|w| text.starts_with(w.as_str()))
+fn is_that_or_more_of_it(put_away: &Option<String>, text: &str) -> bool {
+    put_away.as_ref().is_some_and(|w| text.starts_with(w.as_str()))
 }
 
-/// Two that say the same are two.
-fn about(item: &ChatItem) -> String {
+fn when_and_what(item: &ChatItem) -> String {
     format!("{} {}", item.at, item.text)
 }
 
 impl Touch {
-    /// What a light on this button fills, of the place to press it.
-    pub fn shape(&self, r: Rect) -> Rect {
-        // The round one is smaller than the end of the pill.
-        if r.w == PILL && r.h == PILL { r.inset(10) } else { r }
+    pub fn lit_part(&self, r: Rect) -> Rect {
+        let is_the_round_button = r.w == PILL && r.h == PILL;
+        if is_the_round_button { r.inset(10) } else { r }
     }
 
-    /// In words, for who can't see it.
-    pub fn name(&self, open: bool) -> String {
+    pub fn name_to_hear(&self, open: bool) -> String {
         match self {
-            Touch::Switch if open => "Close the conversation".into(),
-            Touch::Switch => "Open the conversation".into(),
+            Touch::OpenOrClose if open => "Close the conversation".into(),
+            Touch::OpenOrClose => "Open the conversation".into(),
             Touch::Send => "Send".into(),
             Touch::Stop(_) => "Stop".into(),
-            Touch::Close(_) => "Dismiss".into(),
+            Touch::PutAway(_) => "Dismiss".into(),
             Touch::Undo(_) => UNDO.into(),
             Touch::Page(page) => page.name().into(),
-            Touch::App(name) if name == THE_SYSTEM => "Go Home".into(),
-            Touch::App(name) => format!("Open {name}"),
+            Touch::GoToAppOfNews(name) if name == THE_SYSTEM => "Go Home".into(),
+            Touch::GoToAppOfNews(name) => format!("Open {name}"),
             Touch::Offer(offer) => offer.label().into(),
             Touch::Elsewhere | Touch::Prompt | Touch::Talk => String::new(),
         }
     }
 }
 
-/// What the pill shows.
 pub struct Talk<'a> {
-    /// How far a phone's keyboard lifts what is at the bottom, now and once it has moved.
-    pub covered: (i32, i32),
+    pub covered_by_a_keyboard: (i32, i32),
     pub prompt: &'a str,
     pub marked: Selection,
     pub notice: Option<&'a str>,
     pub active: bool,
-    /// Which of `buttons` has the focus.
-    pub pick: Option<&'a Touch>,
-    /// What the pointer lights up.
+    pub has_the_focus: Option<&'a Touch>,
     pub lit: [Glow; 2],
-    /// Whether the blinking caret is there right now.
-    pub caret: bool,
+    pub caret_shows: bool,
     pub playing: bool,
-    /// The conversation still fades away, for someone who wants no motion.
-    pub fading: bool,
+    pub conversation_still_fades: bool,
     pub page: &'a Page,
-    /// Where the part of the page begins that always stays in sight. The bubble goes above that.
-    pub foot: Option<i32>,
-    /// What the tour says, and what can be pressed below that.
+    pub foot_of_the_page: Option<i32>,
     pub hint: Option<(String, Vec<Offer>)>,
-    /// That is a question, and work waits for the answer.
-    pub asks: bool,
+    pub work_waits_for_the_answer: bool,
     pub raised: Option<i32>,
 }
 
@@ -343,53 +264,52 @@ impl Agent {
             is_away: false,
             wants: PILL,
             scroll: Ease::default(),
-            pull: Ease::default(),
-            most: 0,
+            pulled_past_an_end: Ease::default(),
+            most_scroll: 0,
             said: None,
             said_ms: 0,
             bubble: Ease::default(),
             bubble_w: Ease::default(),
             bubble_h: Ease::default(),
-            swap: Ease::rest(256),
-            strip: Ease::default(),
-            strip_at: Rect::default(),
-            over: 0,
-            sunk: Ease::default(),
-            held: false,
-            low: 0,
-            slid: false,
-            waved: None,
-            kind: 0,
+            words_come_in_of_256: Ease::rest(256),
+            names_scrolled: Ease::default(),
+            names_at: Rect::default(),
+            above_what_it_stands_on: 0,
+            pulled_down: Ease::default(),
+            a_finger_holds_it: false,
+            conversation_pushed_down: 0,
+            conversation_slides_along: false,
+            put_away_while_it_was_coming: None,
+            kind_of_words: 0,
             saying: None,
-            asked: None,
-            seen: state.chat.back().cloned(),
-            // Lit from the top left, like everything else.
-            angle: 0xa000,
+            not_answered_yet: None,
+            last_item_seen: state.chat.back().cloned(),
+            light_of_the_ring_of_65536: FROM_THE_TOP_LEFT,
             working: false,
-            orbit: Ease::default(),
-            sends: Ease::default(),
+            opened_into_a_ring_of_256: Ease::default(),
+            button_sends_of_256: Ease::default(),
             playing_ms: 0,
-            words: Words::default(),
+            words_in_the_bubble: Words::default(),
             offers: Vec::new(),
             lines: Vec::new(),
-            links: Vec::new(),
-            all_links: Vec::new(),
-            news: None,
-            picked: None,
-            close: None,
-            stops: None,
-            warns: false,
-            problem: String::new(),
+            links_in_sight: Vec::new(),
+            links_of_the_conversation: Vec::new(),
+            bubble_has_news_of: None,
+            had_the_focus: None,
+            close_button: None,
+            round_button_stops: None,
+            bubble_warns_for_the_system: false,
+            says_until_put_away: String::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
             stands_on: 0,
-            far: Layer::default(),
-            glass: Glass::default(),
-            under: Layer::default(),
+            page_out_of_focus: Layer::default(),
+            glass: GlassAsDrawn::default(),
+            page_under_the_glass: Layer::default(),
             told: Vec::new(),
-            placed: Vec::new(),
-            told_w: 0,
-            above: Above::default(),
+            told_at_in_sight: Vec::new(),
+            told_width: 0,
+            above_the_pill_as_drawn: Above::default(),
         }
     }
 
@@ -404,195 +324,178 @@ impl Agent {
     pub fn set_open(&mut self, open: bool) {
         self.open = open;
         self.opened.aim(if open { 256 } else { 0 });
-        self.low = 0;
+        self.conversation_pushed_down = 0;
         if open {
             self.scroll = Ease::default();
             self.hush();
         }
     }
 
-    /// Stop saying what it said. True if there was something.
     pub fn hush(&mut self) -> bool {
         core::mem::take(&mut self.said_ms) > 0
     }
 
-    /// Put away this, and not what came after it.
     pub fn put_away(&mut self, what: &str) {
-        if self.said.as_ref().is_some_and(|item| about(item) == what) {
+        if self.said.as_ref().is_some_and(|item| when_and_what(item) == what) {
             self.hush();
         }
     }
 
-    /// What the bubble says, if it's there: the same words give the same.
     pub fn told(&self) -> Option<(&str, bool)> {
-        (self.bubble.target() > 0 && !self.open).then_some((&self.problem, !self.words.hint.is_empty()))
+        (self.bubble.target() > 0 && !self.open).then_some((&self.says_until_put_away, !self.words_in_the_bubble.hint_of_the_tour.is_empty()))
     }
 
-    /// Whether a finger that goes down from here closes the open conversation. On its words that
-    /// scrolls to the earlier ones, as long as there are any.
     pub fn closes(&self, x: i32, y: i32) -> bool {
         let p = self.panel;
-        let words = Rect { y: p.y + self.above.head, h: p.h - self.above.head - RULE - self.above.foot, ..p };
-        self.open && (!words.contains(x, y) || self.ends().0)
+        let words = Rect { y: p.y + self.above_the_pill_as_drawn.head, h: p.h - self.above_the_pill_as_drawn.head - RULE - self.above_the_pill_as_drawn.foot, ..p };
+        let scrolls_to_earlier_ones = words.contains(x, y) && !self.ends().0;
+        self.open && !scrolls_to_earlier_ones
     }
 
-    /// A finger takes the bubble along, or the open conversation, but never up from where that stands.
     pub fn sink(&mut self, by: i32) {
-        self.held = true;
+        self.a_finger_holds_it = true;
         if self.open {
-            self.slid = true;
-            self.low = self.low.saturating_add(by).clamp(0, 9999);
+            self.conversation_slides_along = true;
+            self.conversation_pushed_down = self.conversation_pushed_down.saturating_add(by).clamp(0, 9999);
             return;
         }
-        let now = self.sunk.target();
-        self.sunk = Ease::rest(now.saturating_add(by).clamp(0, 9999));
+        let now = self.pulled_down.target();
+        self.pulled_down = Ease::rest(now.saturating_add(by).clamp(0, 9999));
     }
 
-    /// The finger let go of it. True if that was far enough down to put it away. If not, it comes back.
-    pub fn let_go(&mut self) -> bool {
-        let far = if self.open { self.low >= CLOSES } else { self.sunk.target() >= AWAY };
-        self.low = 0;
-        core::mem::take(&mut self.held) && far
+    pub fn let_go_and_see_if_that_puts_it_away(&mut self) -> bool {
+        let far = if self.open { self.conversation_pushed_down >= PUSHED_DOWN_TO_CLOSE } else { self.pulled_down.target() >= PULLED_DOWN_TO_BE_PUT_AWAY };
+        self.conversation_pushed_down = 0;
+        core::mem::take(&mut self.a_finger_holds_it) && far
     }
 
-    /// Put away what the agent says, also the rest of it if it's still coming.
     pub fn wave_off(&mut self) {
-        self.asked = None;
-        if let Some(saying) = self.above_pill() {
-            self.waved = Some(saying.text.clone());
-            self.read();
+        self.not_answered_yet = None;
+        if let Some(saying) = self.saying_and_not_put_away() {
+            self.put_away_while_it_was_coming = Some(saying.text.clone());
+            self.hush_unless_its_a_problem();
         } else {
             self.hush();
         }
     }
 
-    /// What it's saying now, unless that was put away. The conversation has it either way.
-    fn above_pill(&self) -> Option<&ChatItem> {
-        self.saying.as_ref().filter(|s| !goes_on(&self.waved, &s.text))
+    fn saying_and_not_put_away(&self) -> Option<&ChatItem> {
+        self.saying.as_ref().filter(|s| !is_that_or_more_of_it(&self.put_away_while_it_was_coming, &s.text))
     }
 
-    /// The person went on, so only a problem still has to be read.
-    pub fn read(&mut self) {
-        if self.said_ms != u64::MAX {
+    pub fn hush_unless_its_a_problem(&mut self) {
+        if self.said_ms != UNTIL_SOMEONE_ACTS {
             self.said_ms = 0;
         }
     }
 
-    /// What it's saying now, if it hasn't finished.
-    pub fn hear(&mut self, saying: Option<&str>) {
+    pub fn hear_what_it_is_saying(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
-            self.asked = None;
+            self.not_answered_yet = None;
             self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None, app: None, earlier: 0 });
         }
     }
 
-    /// Notice what was just said.
-    pub fn listen(&mut self, state: &State) {
+    pub fn notice_what_was_said(&mut self, state: &State) {
         let last = state.chat.back();
-        if last == self.seen.as_ref() {
+        if last == self.last_item_seen.as_ref() {
             return;
         }
-        self.seen = last.cloned();
+        self.last_item_seen = last.cloned();
         let Some(item) = last.filter(|i| i.from != Chat::User) else {
-            self.asked = self.seen.clone();
+            self.not_answered_yet = self.last_item_seen.clone();
             self.hush();
             return;
         };
-        self.asked = None;
-        // Something else can come in between, such as a timer.
-        if item.from == Chat::Agent && goes_on(&self.waved, &item.text) {
-            self.waved = None;
+        self.not_answered_yet = None;
+        let is_the_end_of_what_was_put_away = item.from == Chat::Agent && is_that_or_more_of_it(&self.put_away_while_it_was_coming, &item.text);
+        if is_the_end_of_what_was_put_away {
+            self.put_away_while_it_was_coming = None;
             return;
         }
         self.said_ms = match item.from {
-            // A problem stays until you've done something about it.
-            Chat::Error => u64::MAX,
-            // Time to read it, and to think again about what it changed.
-            _ => 4000 + 60 * item.text.len() as u64 + if undoable(state, item).is_some() { 4000 } else { 0 },
+            Chat::Error => UNTIL_SOMEONE_ACTS,
+            _ => {
+                let to_read_it = 4000 + 60 * item.text.len() as u64;
+                let to_think_again_about_undoing_it = if undoable(state, item).is_some() { 4000 } else { 0 };
+                to_read_it + to_think_again_about_undoing_it
+            }
         };
         self.said = Some(item.clone());
     }
 
-    /// Move on by `ms` milliseconds, or be there at once if it should be `calm`. True if this
-    /// layer looks different now.
     pub fn step(&mut self, ms: u64, playing: bool, calm: bool) -> bool {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
-        let mut moved = go(&mut self.pull, crate::PULL_MS) | go(&mut self.sunk, crate::PULL_MS) | go(&mut self.w, PACE / 2) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
-        for scroll in [&mut self.scroll, &mut self.strip] {
+        let mut moved = go(&mut self.pulled_past_an_end, crate::PULLED_PAGE_COMES_BACK_MS) | go(&mut self.pulled_down, crate::PULLED_PAGE_COMES_BACK_MS) | go(&mut self.w, PACE / 2) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
+        for scroll in [&mut self.scroll, &mut self.names_scrolled] {
             moved |= go(scroll, crate::GLIDE_MS);
         }
-        // A finger that has hold of the conversation decides how high it is.
-        if !(self.held && self.open) {
+        let a_finger_decides_how_high_it_is = self.a_finger_holds_it && self.open;
+        if !a_finger_decides_how_high_it_is {
             moved |= go(&mut self.h, PACE) | go(&mut self.opened, PACE);
         }
         if self.lift.get() != self.lift.target() {
             moved |= go(&mut self.lift, PACE);
         }
-        moved |= self.bubble.spring(ms, FADE) | self.swap.step(ms, SWAP_MS);
-        moved |= self.orbit.spring(ms, ORBIT_MS) | self.sends.spring(ms, PACE);
-        // The light keeps going round until the ring has closed.
-        if self.working || self.orbit.get() > 0 {
-            self.angle = (self.angle + (ms * 65536 / if calm { 4 * TURN_MS } else { TURN_MS }) as i32) & 0xffff;
+        moved |= self.bubble.spring(ms, FADE) | self.words_come_in_of_256.step(ms, WORDS_COME_IN_MS);
+        moved |= self.opened_into_a_ring_of_256.spring(ms, OPENS_INTO_A_RING_MS) | self.button_sends_of_256.spring(ms, PACE);
+        let the_ring_hasnt_closed = self.working || self.opened_into_a_ring_of_256.get() > 0;
+        if the_ring_hasnt_closed {
+            self.light_of_the_ring_of_65536 = (self.light_of_the_ring_of_65536 + (ms * 65536 / if calm { 4 * LIGHT_GOES_ROUND_MS } else { LIGHT_GOES_ROUND_MS }) as i32) & 0xffff;
             moved = true;
         }
-        if self.said_ms > 0 && self.said_ms != u64::MAX {
+        if self.said_ms > 0 && self.said_ms != UNTIL_SOMEONE_ACTS {
             self.said_ms = self.said_ms.saturating_sub(ms);
             moved |= self.said_ms == 0;
         }
         let before = self.playing_ms;
         self.playing_ms = if playing { before.saturating_add(ms) } else { 0 };
-        moved | (before < HINT_MS && self.playing_ms >= HINT_MS)
+        moved | (before < HINT_STAYS_IN_A_GAME_MS && self.playing_ms >= HINT_STAYS_IN_A_GAME_MS)
     }
 
-    /// All that can be pressed here now, from top to bottom.
     pub fn buttons(&self) -> Vec<(Rect, Touch)> {
         let mut all = Vec::new();
         if self.open {
-            all.extend(self.above.chips.iter().map(|(r, page, _)| (r.intersect(&self.strip_at), Touch::Page(page.clone()))));
+            all.extend(self.above_the_pill_as_drawn.chips.iter().map(|(r, page, _)| (r.intersect(&self.names_at), Touch::Page(page.clone()))));
         }
-        // In the conversation, some can be out of sight.
-        let place = |touch: &Touch| self.links.iter().find(|l| l.1 == *touch).map_or(Rect::default(), |l| l.0);
-        let links = if self.open { &self.all_links[..] } else { &[] };
-        all.extend(links.iter().map(|touch| (place(touch), touch.clone())));
+        let place_or_none_if_out_of_sight = |touch: &Touch| self.links_in_sight.iter().find(|l| l.1 == *touch).map_or(Rect::default(), |l| l.0);
+        let links = if self.open { &self.links_of_the_conversation[..] } else { &[] };
+        all.extend(links.iter().map(|touch| (place_or_none_if_out_of_sight(touch), touch.clone())));
         if self.bubble.target() > 0 && !self.open {
-            all.extend(self.links.iter().cloned());
-            all.extend(self.close.map(|r| (r, Touch::Close(self.problem.clone()))));
+            all.extend(self.links_in_sight.iter().cloned());
+            all.extend(self.close_button.map(|r| (r, Touch::PutAway(self.says_until_put_away.clone()))));
             all.extend(self.offers.iter().map(|(r, offer)| (*r, Touch::Offer(offer.clone()))));
         }
         let p = self.panel;
-        if has_button(p) {
-            let does = if self.sends.target() > 0 { Touch::Send } else { self.stops.map_or(Touch::Switch, Touch::Stop) };
+        if has_a_round_button(p) {
+            let does = if self.button_sends_of_256.target() > 0 { Touch::Send } else { self.round_button_stops.map_or(Touch::OpenOrClose, Touch::Stop) };
             all.push((Rect::new(p.x + p.w - PILL, p.y + p.h - PILL, PILL, PILL), does));
         }
         all
     }
 
-    /// The button here. Beside one still counts, unless it's on another.
     pub fn button_at(&self, x: i32, y: i32) -> Option<(Rect, Touch)> {
         let buttons = self.buttons();
-        let at = |large: bool| buttons.iter().find(|(r, _)| !r.is_empty() && if large { crate::large(*r) } else { *r }.contains(x, y));
-        at(false).or_else(|| at(true).filter(|_| self.bubble_has(x, y) || self.open && self.panel.contains(x, y))).cloned()
+        let at = |large: bool| buttons.iter().find(|(r, _)| !r.is_empty() && if large { crate::large_enough_for_a_finger(*r) } else { *r }.contains(x, y));
+        let just_beside_one = || at(true).filter(|_| self.bubble_has(x, y) || self.open && self.panel.contains(x, y));
+        at(false).or_else(just_beside_one).cloned()
     }
 
-    /// This one, if it's still here. Another one can be in its place.
-    pub fn button(&self, touch: &Touch) -> Option<(Rect, Touch)> {
+    pub fn button_if_still_here(&self, touch: &Touch) -> Option<(Rect, Touch)> {
         self.buttons().into_iter().find(|(_, t)| t == touch)
     }
 
-    /// Whether this one of the buttons is in the bubble.
     pub fn in_bubble(&self, touch: &Touch) -> bool {
-        self.button(touch).is_some_and(|(r, _)| self.bubble_has(r.x + r.w / 2, r.y + r.h / 2))
+        self.button_if_still_here(touch).is_some_and(|(r, _)| self.bubble_has(r.x + r.w / 2, r.y + r.h / 2))
     }
 
-    /// Someone is on what it says, so it stays for now, and a moment longer.
-    pub fn linger(&mut self, ms: u64) {
+    pub fn stays_while_someone_is_on_it(&mut self, ms: u64) {
         if self.said_ms > 0 {
-            self.said_ms = self.said_ms.max(crate::LINGER_MS).saturating_add(ms);
+            self.said_ms = self.said_ms.max(crate::LINGERS_AFTER_SOMEONE_WAS_ON_IT_MS).saturating_add(ms);
         }
     }
 
-    /// The bubble, and what a press on it does, if this is in it.
-    pub fn bubble(&self, x: i32, y: i32) -> Option<(Rect, Touch)> {
+    pub fn bubble_here_and_what_a_press_does(&self, x: i32, y: i32) -> Option<(Rect, Touch)> {
         self.bubble_has(x, y).then(|| (self.bubble_at, self.click(x, y)))
     }
 
@@ -604,13 +507,12 @@ impl Agent {
         if let Some((_, touch)) = self.button_at(x, y) {
             return touch;
         }
-        let bubble = self.bubble_has(x, y);
-        if bubble {
-            // What only the bubble says isn't in the conversation.
-            return match &self.news {
-                _ if self.warns => Touch::Close(self.problem.clone()),
-                Some(app) => Touch::App(app.clone()),
-                None => Touch::Switch,
+        if self.bubble_has(x, y) {
+            let is_nowhere_in_the_conversation = self.bubble_warns_for_the_system;
+            return match &self.bubble_has_news_of {
+                _ if is_nowhere_in_the_conversation => Touch::PutAway(self.says_until_put_away.clone()),
+                Some(app) => Touch::GoToAppOfNews(app.clone()),
+                None => Touch::OpenOrClose,
             };
         }
         match () {
@@ -620,86 +522,74 @@ impl Agent {
         }
     }
 
-    /// Where a click on the bubble fills the prompt.
-    pub fn tries(&self) -> impl Iterator<Item = Rect> + '_ {
+    pub fn what_fills_the_prompt_at(&self) -> impl Iterator<Item = Rect> + '_ {
         let shown = self.offers.iter().filter(|_| self.bubble.target() > 0);
-        shown.filter(|(_, o)| matches!(o, Offer::Try(_))).map(|(r, _)| *r)
+        shown.filter(|(_, o)| matches!(o, Offer::PutInThePrompt(_))).map(|(r, _)| *r)
     }
 
-    /// Where a click is for the prompt, as it was last drawn.
-    /// The second part is above the round button, next to the upper lines.
     pub fn prompt_at(&self) -> [Rect; 2] {
         let p = self.panel;
         let top = self.lines.first().map_or(p.y, |l| p.y.max(l.y - PILL / 2));
-        let (h, side) = (p.y + p.h - top, if has_button(p) { PILL } else { 0 });
-        [Rect::new(p.x, top, p.w - side, h), Rect::new(p.x + p.w - side, top, side, h - PILL)]
+        let (h, side) = (p.y + p.h - top, if has_a_round_button(p) { PILL } else { 0 });
+        let above_the_round_button = Rect::new(p.x + p.w - side, top, side, h - PILL);
+        [Rect::new(p.x, top, p.w - side, h), above_the_round_button]
     }
 
-    /// Where the caret is in the prompt, with the room after it.
-    pub fn caret_at(&self, caret: usize) -> Rect {
+    pub fn caret_and_the_room_after_it(&self, caret: usize) -> Rect {
         let Some(l) = self.lines.iter().rev().find(|l| l.part.start <= caret).or(self.lines.first()) else { return Rect::default() };
         let x = l.stops.iter().find(|s| s.byte >= caret).or(l.stops.last()).map_or(self.panel.x + PILL, |s| s.x);
         Rect::new(x, l.y, (self.panel.x + self.panel.w - PILL - x).max(0), Style::BODY.line_height())
     }
 
-    /// Whether the conversation is at its top, and at its end.
     pub fn ends(&self) -> (bool, bool) {
-        (self.scroll.target() >= self.most, self.scroll.target() <= 0)
+        (self.scroll.target() >= self.most_scroll, self.scroll.target() <= 0)
     }
 
-    /// The parts of `r` that neither the pill nor the bubble is in front of.
-    pub fn uncovered(&self, r: Rect) -> Vec<Rect> {
+    pub fn not_behind_pill_or_bubble(&self, r: Rect) -> Vec<Rect> {
         let bubble = if self.bubble.target() > 0 { self.bubble_at } else { Rect::default() };
-        around(r, self.panel).into_iter().flat_map(|part| around(part, bubble)).collect()
+        what_is_left_around(r, self.panel).into_iter().flat_map(|part| what_is_left_around(part, bubble)).collect()
     }
 
-    /// Whether one of these is behind this layer, or its shadow.
-    pub fn is_near(&self, all: &[Rect]) -> bool {
-        // Once it opens, all of the page is behind it.
-        self.open || self.opened.get() > 0 || self.glass.opened > 0 || all.iter().any(|r| !r.intersect(&self.glass.covers).is_empty())
+    pub fn covers_any_with_its_shadow(&self, all: &[Rect]) -> bool {
+        let conversation_shows = self.open || self.opened.get() > 0 || self.glass.opened > 0;
+        conversation_shows || all.iter().any(|r| !r.intersect(&self.glass.covers).is_empty())
     }
 
-    /// Whether nothing of this layer can come here on a screen of this size, not even its shadow.
-    pub fn leaves(&self, r: &Rect, full: Rect) -> bool {
+    pub fn never_reaches_with_its_shadow(&self, r: &Rect, full: Rect) -> bool {
         let pill = Rect::new((full.w - PILL_W) / 2, 0, PILL_W, full.h);
-        !self.open && self.opened.get() == 0 && self.w.get() <= PILL_W && reach(pill).intersect(r).is_empty()
+        !self.open && self.opened.get() == 0 && self.w.get() <= PILL_W && with_its_shadow_below(pill).intersect(r).is_empty()
     }
 
-    /// Whether it's what the pointer is on, and not the page.
     pub fn covers(&self, x: i32, y: i32) -> bool {
         self.panel.contains(x, y) || self.bubble.target() > 0 && self.bubble_at.contains(x, y)
     }
 
-    /// Scroll the names of the pages, if this is on them.
-    pub fn pan_pages(&mut self, x: i32, y: i32, dx: i32) -> bool {
-        let on = self.open && crate::large(self.strip_at).contains(x, y);
+    pub fn scrolls_names_if_on_them(&mut self, x: i32, y: i32, dx: i32) -> bool {
+        let on = self.open && crate::large_enough_for_a_finger(self.names_at).contains(x, y);
         if on {
-            self.strip.push(dx.clamp(-self.strip.target(), i32::MAX));
+            self.names_scrolled.push(dx.clamp(-self.names_scrolled.target(), i32::MAX));
         }
         on
     }
 
-    /// Whether what the bubble says stays until someone does something about it.
-    pub fn stays(&self) -> bool {
-        self.bubble.target() > 0 && !self.open && self.lift.target() == 0 && (self.said_ms == u64::MAX || !self.words.hint.is_empty())
+    pub fn stays_until_someone_acts(&self) -> bool {
+        self.bubble.target() > 0 && !self.open && self.lift.target() == 0 && (self.said_ms == UNTIL_SOMEONE_ACTS || !self.words_in_the_bubble.hint_of_the_tour.is_empty())
     }
 
-    /// How far above what it stands on the bubble ends once it's there.
-    pub fn stood(&self) -> i32 {
+    pub fn above_what_it_stands_on_once_there(&self) -> i32 {
         (self.stands_on - self.bubble_at.y).max(0)
     }
 
-    /// What it says, in the bubble or in the conversation.
-    pub fn words(&self) -> Vec<(Role, String, Rect)> {
+    pub fn words_to_hear(&self) -> Vec<(Role, String, Rect)> {
         let mut out = Vec::new();
         if self.open {
             let last = self.told.iter().rposition(|t| t.item.from != Chat::User);
             for (i, told) in self.told.iter().enumerate() {
+                let begins_with_the_name_of_its_app = told.item.app.is_some();
                 let who = match told.item.from {
                     Chat::User => "You: ",
                     Chat::Error => "Problem: ",
-                    // An app's news begins with its name.
-                    Chat::System if told.item.app.is_none() => "System: ",
+                    Chat::System if !begins_with_the_name_of_its_app => "System: ",
                     _ => "",
                 };
                 let role = match last {
@@ -707,48 +597,43 @@ impl Agent {
                     Some(n) if n == i => Role::Said,
                     _ => Role::Text,
                 };
-                out.push((role, alloc::format!("{who}{}", told.item.text), self.placed.get(i).copied().unwrap_or_default()));
+                out.push((role, alloc::format!("{who}{}", told.item.text), self.told_at_in_sight.get(i).copied().unwrap_or_default()));
             }
             if self.told.is_empty() {
-                out.push((Role::Text, NOTHING_YET.into(), self.strip_at));
+                out.push((Role::Text, NOTHING_YET.into(), self.names_at));
             }
         } else if self.bubble.target() > 0 {
-            let words = self.words.said.iter().chain(&self.words.hint).cloned().collect::<Vec<_>>().join(" ");
-            out.push((if self.above_pill().is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
+            let words = self.words_in_the_bubble.said.iter().chain(&self.words_in_the_bubble.hint_of_the_tour).cloned().collect::<Vec<_>>().join(" ");
+            out.push((if self.saying_and_not_put_away().is_some() { Role::Saying } else { Role::Said }, words, self.bubble_at));
         }
         out
     }
 
-    /// How much earlier the page has to be gone at its end, because something was said there.
-    pub fn stands(&self) -> i32 {
-        self.over
+    pub fn above_what_it_stands_on_now(&self) -> i32 {
+        self.above_what_it_stands_on
     }
 
-    /// The place in the prompt that is nearest to this one on screen.
-    pub fn place(&self, x: i32, y: i32) -> usize {
+    pub fn nearest_place_in_the_prompt(&self, x: i32, y: i32) -> usize {
         let line = self.lines.iter().rev().find(|l| y >= l.y).or(self.lines.first());
         line.map_or(usize::MAX, |l| nearest(&l.stops, x))
     }
 
-    /// The canvas is a new one, with nothing on it.
-    pub fn forget(&mut self) {
-        self.under = Layer::default();
+    pub fn forget_the_canvas(&mut self) {
+        self.page_under_the_glass = Layer::default();
         self.glass.px = Layer::default();
     }
 
-    /// Whether all of the page looks different behind this layer, so that it has to be kept by itself.
-    pub fn is_over_all(&self) -> bool {
+    pub fn has_all_of_the_page_behind_it(&self) -> bool {
         self.open || self.opened.get() > 0
     }
 
-    /// Take the glass away if it's in `r`, all of which is painted next.
-    pub fn lift(&mut self, r: Rect, c: &mut Canvas) {
+    pub fn lift_from_what_is_painted_next(&mut self, r: Rect, c: &mut Canvas) {
         let covers = self.glass.covers;
-        if r.intersect(&covers) == covers {
-            // Nobody sees what is painted over at once.
-            self.under = Layer::default();
+        let is_painted_over_at_once = r.intersect(&covers) == covers;
+        if is_painted_over_at_once {
+            self.page_under_the_glass = Layer::default();
         } else if !r.intersect(&covers).is_empty() {
-            self.uncover(c);
+            self.put_the_page_back(c);
         }
     }
 
@@ -758,40 +643,37 @@ impl Agent {
 
     pub fn goes_away(&mut self, away: bool, c: &mut Canvas) -> bool {
         if away && !self.is_away {
-            self.uncover(c);
-            self.forget();
+            self.put_the_page_back(c);
+            self.forget_the_canvas();
             self.panel = Rect::default();
         }
         core::mem::replace(&mut self.is_away, away) != away
     }
 
-    /// Put the page back where the glass was.
-    fn uncover(&mut self, c: &mut Canvas) {
-        if !self.under.is_empty() {
-            c.put(self.glass.covers, self.glass.covers, &self.under);
-            self.under = Layer::default();
+    fn put_the_page_back(&mut self, c: &mut Canvas) {
+        if !self.page_under_the_glass.is_empty() {
+            c.put(self.glass.covers, self.glass.covers, &self.page_under_the_glass);
+            self.page_under_the_glass = Layer::default();
         }
     }
 
-    /// All of the page without the glass, or nothing before the first picture.
-    pub fn page(&self, c: &Canvas) -> Layer {
+    pub fn page_without_the_glass(&self, c: &Canvas) -> Layer {
         if self.is_away {
             return c.read(c.size);
         }
-        if self.under.is_empty() {
+        let there_is_no_glass_over_it = self.page_under_the_glass.is_empty();
+        if there_is_no_glass_over_it {
             return Layer::default();
         }
         let mut all = c.read(c.size);
-        c.onto(&mut all, |c| c.put(self.glass.covers, self.glass.covers, &self.under));
+        c.onto(&mut all, |c| c.put(self.glass.covers, self.glass.covers, &self.page_under_the_glass));
         all
     }
 
-    /// Draw what changed: the part `fresh` of the page, and this layer over it. The page is either painted
-    /// on the canvas already, or kept in `page` because of `is_over_all`.
-    /// Returns what part of the screen that touched.
+    // WHY: the page is either painted on the canvas already, or kept in `page`, as `has_all_of_the_page_behind_it` says.
     pub fn draw(&mut self, state: &State, talk: &Talk, (page, fresh): (&Layer, Rect), c: &mut Canvas, fonts: &mut Fonts, t: &Theme) -> Rect {
         let full = c.size;
-        let (bottom, bottom_then) = (full.h - talk.covered.0, full.h - talk.covered.1);
+        let (bottom, bottom_then) = (full.h - talk.covered_by_a_keyboard.0, full.h - talk.covered_by_a_keyboard.1);
         let lift = talk.raised.filter(|_| !self.open).map_or(0, |y| (bottom - BOTTOM - y).max(0));
         self.lift.aim(lift);
         if self.panel.w == 0 {
@@ -799,98 +681,91 @@ impl Agent {
         }
         let bottom = bottom - self.lift.get();
         let waiting = !state.turns.is_empty() && state.network.is_none();
-        self.working = !state.turns.is_empty() && !waiting && !talk.asks;
-        self.orbit.aim(if self.working { 256 } else { 0 });
+        self.working = !state.turns.is_empty() && !waiting && !talk.work_waits_for_the_answer;
+        self.opened_into_a_ring_of_256.aim(if self.working { 256 } else { 0 });
         let nothing = talk.prompt.trim().is_empty();
-        self.sends.aim(if nothing { 0 } else { 256 });
-        self.stops = state.turns.keys().next_back().copied().filter(|_| nothing);
-        self.warns = talk.notice.is_some();
+        self.button_sends_of_256.aim(if nothing { 0 } else { 256 });
+        self.round_button_stops = state.turns.keys().next_back().copied().filter(|_| nothing);
+        self.bubble_warns_for_the_system = talk.notice.is_some();
 
-        // How large everything should be.
         let open_w = OPEN_W.min(full.w - 32);
-        // The hint, unless there is something more important to say.
-        let hint = talk.hint.as_ref().filter(|_| !self.open && (talk.asks || state.turns.is_empty()) && talk.notice.is_none());
-        let small = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_MS && !self.working && !self.open;
+        let nothing_more_important_to_say = !self.open && (talk.work_waits_for_the_answer || state.turns.is_empty()) && talk.notice.is_none();
+        let hint = talk.hint.as_ref().filter(|_| nothing_more_important_to_say);
+        let makes_room_for_a_game = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_STAYS_IN_A_GAME_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
         let mut lines = line_ranges(fonts, body, talk.prompt, w - 2 * PILL - 4);
-        // Show the last lines, unless the caret is before those.
-        let caret = lines.iter().rposition(|l| l.start <= talk.marked.caret).unwrap_or(0);
-        lines.drain(..caret.min(lines.len().saturating_sub(6)));
-        lines.truncate(6);
+        let line_of_the_caret = lines.iter().rposition(|l| l.start <= talk.marked.caret).unwrap_or(0);
+        let first_of_the_last = lines.len().saturating_sub(MOST_LINES_OF_THE_PROMPT);
+        lines.drain(..line_of_the_caret.min(first_of_the_last));
+        lines.truncate(MOST_LINES_OF_THE_PROMPT);
         let foot = PILL + (lines.len() as i32 - 1) * body.line_height();
-        let talking = self.is_over_all();
-        let mut chips = if talking { self.chips_for(state, talk.page, fonts) } else { Vec::new() };
+        let talking = self.has_all_of_the_page_behind_it();
+        let mut chips = if talking { self.home_this_and_what_changed_last(state, talk.page, fonts) } else { Vec::new() };
         let head = chips.last().map_or(0, |(r, _, _)| r.y + CHIP + 24);
-        // Bring what gets the focus into sight, and let nothing go past its end.
-        let fresh_pick = talk.pick.filter(|_| talk.pick != self.picked.as_ref());
+        let just_got_the_focus = talk.has_the_focus.filter(|_| talk.has_the_focus != self.had_the_focus.as_ref());
         let row = chips.last().map_or(0, |(r, _, _)| r.x + r.w);
         let hidden = (row - (open_w - 40)).max(0);
-        if let Some((r, _, _)) = fresh_pick.and_then(|t| chips.iter().find(|(_, page, _)| *t == Touch::Page(page.clone()))) {
+        if let Some((r, _, _)) = just_got_the_focus.and_then(|t| chips.iter().find(|(_, page, _)| *t == Touch::Page(page.clone()))) {
             let (low, high) = (r.x + r.w + 24 - (open_w - 40), r.x - 24);
-            self.strip.aim(self.strip.target().max(low).min(high));
+            self.names_scrolled.aim(self.names_scrolled.target().max(low).min(high));
         }
-        self.strip.clamp(0, hidden);
+        self.names_scrolled.clamp(0, hidden);
         let (mut chat_h, mut more) = (0, false);
         if talking {
             let most = (bottom_then - 2 * BOTTOM - 24 - head - foot - RULE).max(60);
-            let news = self.listen_again(state, open_w - 40, fonts);
+            let news = self.break_what_is_new_into_lines(state, open_w - 40, fonts);
             if news {
-                self.above = Above::default();
+                self.above_the_pill_as_drawn = Above::default();
             }
             let mut links = Vec::new();
-            let total = self.chat(None, (0, 0), fonts, t, &mut links, &mut Vec::new());
+            let total = self.draw_or_measure_upwards(None, (0, 0), fonts, t, &mut links, &mut Vec::new());
             chat_h = total.min(most);
-            self.all_links = links.iter().rev().map(|l| l.1.clone()).collect();
-            // Bring what gets the focus into sight.
-            if let Some((r, _)) = fresh_pick.and_then(|t| links.iter().find(|l| *t == l.1)) {
+            self.links_of_the_conversation = links.iter().rev().map(|l| l.1.clone()).collect();
+            if let Some((r, _)) = just_got_the_focus.and_then(|t| links.iter().find(|l| *t == l.1)) {
                 let (low, high) = (-(r.y + r.h) - 8, -r.y + 24 - chat_h);
                 self.scroll.aim(self.scroll.target().min(low).max(high).max(0));
             }
-            self.most = total - chat_h;
-            self.scroll.clamp(0, self.most);
-            more = self.scroll.get() < self.most;
+            self.most_scroll = total - chat_h;
+            self.scroll.clamp(0, self.most_scroll);
+            more = self.scroll.get() < self.most_scroll;
         }
-        self.w.aim(if small { PILL } else { w });
+        self.w.aim(if makes_room_for_a_game { PILL } else { w });
         let all = head + chat_h + RULE + foot;
         self.h.aim(if self.open { all } else { foot });
-        if self.held && self.open {
-            let low = self.low.min(all - foot);
+        if self.a_finger_holds_it && self.open {
+            let low = self.conversation_pushed_down.min(all - foot);
             (self.h, self.opened) = (Ease::rest(all - low), Ease::rest(256 - 256 * low / (all - foot)));
             self.h.aim(all);
             self.opened.aim(256);
         }
-        self.slid &= self.held || self.h.get() != self.h.target();
-        // What is in it slides down behind the prompt.
-        let slid = if self.slid { (all - self.h.get()).max(0) } else { 0 };
-        if self.panel.w == 0 {
-            // Nothing to move from yet.
+        self.conversation_slides_along &= self.a_finger_holds_it || self.h.get() != self.h.target();
+        let slid_behind_the_prompt = if self.conversation_slides_along { (all - self.h.get()).max(0) } else { 0 };
+        let nothing_to_move_from = self.panel.w == 0;
+        if nothing_to_move_from {
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
         }
-        // The screen can get narrower at once, as when someone turns a phone.
-        self.w.clamp(0, (full.w - 32).max(PILL));
+        let widest_even_if_a_phone_was_just_turned = (full.w - 32).max(PILL);
+        self.w.clamp(0, widest_even_if_a_phone_was_just_turned);
         let panel = Rect::new((full.w - self.w.get()) / 2, bottom - BOTTOM - self.h.get(), self.w.get(), self.h.get());
 
         let line = |(i, part): (usize, Range<usize>)| {
             let mut stops = stops(fonts, body, talk.prompt, part.clone());
-            // Spaces at the end of a line can go on past its edge.
-            let edge = w - 2 * PILL;
-            stops.iter_mut().for_each(|s| s.x = panel.x + PILL - 2 + s.x.min(edge));
+            let edge_that_spaces_can_go_past = w - 2 * PILL;
+            stops.iter_mut().for_each(|s| s.x = panel.x + PILL - 2 + s.x.min(edge_that_spaces_can_go_past));
             let y = panel.y + panel.h - foot + (PILL - body.line_height()) / 2 + i as i32 * body.line_height();
             Line { y, stops, part }
         };
         self.lines = lines.into_iter().enumerate().map(line).collect();
 
-        // What it said, just above the pill.
-        // It's never wider than that.
         let pill_w = PILL_W.min(full.w - 32);
         let most = pill_w - 36;
         if state.turns.is_empty() {
-            (self.asked, self.waved) = (None, None);
+            (self.not_answered_yet, self.put_away_while_it_was_coming) = (None, None);
         }
-        let saying = self.saying.as_ref().filter(|s| !goes_on(&self.waved, &s.text));
+        let saying = self.saying.as_ref().filter(|s| !is_that_or_more_of_it(&self.put_away_while_it_was_coming, &s.text));
         let answers = saying.is_some();
-        let said = saying.or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.asked.as_ref());
+        let said = saying.or(self.said.as_ref().filter(|_| self.said_ms > 0)).or(self.not_answered_yet.as_ref());
         let (text, color) = match (talk.notice, said) {
             (Some(n), _) => (Some(n.into()), t.warn),
             (_, Some(item)) => {
@@ -899,61 +774,58 @@ impl Agent {
                     Chat::User => t.muted,
                     _ => t.text,
                 };
-                (Some(sentence(item)), color)
+                (Some(as_a_whole_sentence(item)), color)
             }
             _ => (None, t.text),
         };
-        self.problem = talk.notice.map(String::from).or(said.map(about)).unwrap_or_default();
+        self.says_until_put_away = talk.notice.map(String::from).or(said.map(when_and_what)).unwrap_or_default();
         let turn = said.filter(|_| talk.notice.is_none()).and_then(|item| undoable(state, item));
-        let news = said.filter(|_| talk.notice.is_none()).filter(|item| leads(state, item)).and_then(|item| item.app.clone());
+        let news = said.filter(|_| talk.notice.is_none()).filter(|item| leads_somewhere(state, item)).and_then(|item| item.app.clone());
         let shown = !self.open && (text.is_some() || hint.is_some());
-        // It waits until the words of the conversation are gone.
-        let shown = shown && self.opened.get() < 96 && !talk.fading;
+        let words_of_the_conversation_are_gone = self.opened.get() < 96 && !talk.conversation_still_fades;
+        let shown = shown && words_of_the_conversation_are_gone;
         self.bubble.aim(if shown { 256 } else { 0 });
-        // What was put away fades where the finger left it. Anything else goes back to its place.
         if self.bubble.get() == 0 {
-            self.sunk = Ease::default();
-        } else if shown && !self.held {
-            self.sunk.aim(0);
+            self.pulled_down = Ease::default();
+        } else if shown && !self.a_finger_holds_it {
+            self.pulled_down.aim(0);
         }
-        // Undo sits beside what was said.
         let undo_w = undo_width(fonts);
-        // More of an answer that was already coming.
-        let mut streams = false;
-        // While it fades, it keeps what it had.
-        if shown {
-            self.news = news;
+        let mut more_of_the_same_answer = false;
+        let keeps_what_it_had_while_it_fades = !shown;
+        if !keeps_what_it_had_while_it_fades {
+            self.bubble_has_news_of = news;
             let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
-            let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_well(fonts, body, &n, most - side, true) });
-            if lines.len() > SAID {
+            let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_finished(fonts, body, &n, most - side, true) });
+            if lines.len() > LINES_IN_THE_BUBBLE {
                 if answers {
-                    // The newest words are the ones to read.
-                    lines.drain(..lines.len() - SAID);
+                    let all_but_the_newest = lines.len() - LINES_IN_THE_BUBBLE;
+                    lines.drain(..all_but_the_newest);
                     lines[0].insert(0, '…');
                 } else {
-                    lines.truncate(SAID);
-                    let last = &mut lines[SAID - 1];
+                    lines.truncate(LINES_IN_THE_BUBBLE);
+                    let last = &mut lines[LINES_IN_THE_BUBBLE - 1];
                     while fonts.width(body, last) > most - side - 14 && last.pop().is_some() {}
                     last.push('…');
                 }
             }
-            self.words = Words { said: lines, color, undo: turn, problem: self.said_is_problem(talk, said), hint: hint.map_or(Vec::new(), |(h, _)| wrap_well(fonts, body, h, most, true)) };
+            self.words_in_the_bubble = Words { said: lines, color, undo_the_request: turn, is_a_problem: self.said_is_problem(talk, said), hint_of_the_tour: hint.map_or(Vec::new(), |(h, _)| wrap_finished(fonts, body, h, most, true)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
-            // Other words come in softly, but not each of an answer that is still coming.
             let kind = 1 + if answers { 1 } else { color << 2 | hint.is_some() as u32 };
-            let before = core::mem::replace(&mut self.kind, kind);
-            streams = before == kind && answers;
-            if before != kind {
-                self.swap = Ease::rest(0);
-                self.swap.aim(256);
+            let before = core::mem::replace(&mut self.kind_of_words, kind);
+            more_of_the_same_answer = before == kind && answers;
+            let other_words_come_in_softly = before != kind;
+            if other_words_come_in_softly {
+                self.words_come_in_of_256 = Ease::rest(0);
+                self.words_come_in_of_256.aim(256);
             }
         }
-        let words = self.words.clone();
-        // Side by side, or below each other where that doesn't fit.
-        let (mut wide, mut x, mut y) = (0, 0, words.height() + if words.hint.is_empty() { 0 } else { 10 });
+        let words = self.words_in_the_bubble.clone();
+        let (mut wide, mut x, mut y) = (0, 0, words.height() + if words.hint_of_the_tour.is_empty() { 0 } else { 10 });
         for (r, offer) in &mut self.offers {
             let w = (fonts.width(body, offer.label()) + 26).min(most);
-            if x > 0 && x + w > most {
+            let goes_below_the_others = x > 0 && x + w > most;
+            if goes_below_the_others {
                 (x, y) = (0, y + CHIP + 8);
             }
             *r = Rect::new(x, y, w, CHIP);
@@ -961,166 +833,158 @@ impl Agent {
             wide = wide.max(x - 6);
         }
         let mut widest = |lines: &[String]| lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
-        let (said_w, hint_w) = (widest(&words.said), widest(&words.hint));
-        let side = words.undo.map_or(0, |_| undo_w + 6) + if words.problem { CLOSE + 4 } else { 0 };
+        let (said_w, hint_w) = (widest(&words.said), widest(&words.hint_of_the_tour));
+        let side = words.undo_the_request.map_or(0, |_| undo_w + 6) + if words.is_a_problem { CLOSE + 4 } else { 0 };
         let mut bubble_w = (said_w + side).max(hint_w).max(wide) + 36;
-        // Almost as wide as the pill would look like a mistake.
-        if bubble_w > pill_w - 48 {
+        let is_almost_as_wide_as_the_pill = bubble_w > pill_w - 48;
+        if is_almost_as_wide_as_the_pill {
             bubble_w = pill_w;
         }
-        if streams {
-            // Words that wrap shouldn't make it twitch.
-            bubble_w = bubble_w.max(self.bubble_w.target().min(most + 36));
+        if more_of_the_same_answer {
+            let no_narrower_or_it_twitches = self.bubble_w.target().min(most + 36);
+            bubble_w = bubble_w.max(no_narrower_or_it_twitches);
         }
-        // Words alone at its foot have air of their own.
-        let foot_air = |y: i32| if self.offers.iter().any(|(r, o)| r.y == y && o.stands_out()) { 4 } else { -4 };
+        let words_have_air_of_their_own = -4;
+        let foot_air = |y: i32| if self.offers.iter().any(|(r, o)| r.y == y && o.leads_on_and_stands_out()) { 4 } else { words_have_air_of_their_own };
         let bubble_h = self.offers.last().map_or(words.height(), |(r, _)| r.y + CHIP + foot_air(r.y)) + 20;
         let rise = 12 - (256 - self.bubble.get()) * 10 / 256;
-        // It's as large as its words will be, and what is drawn is on its way there.
         let pill = bottom - BOTTOM - foot;
-        // On a low screen, not all of it may fit above the foot of the page.
-        let under = talk.foot.map_or(pill, |y| y.max(crate::TOP + bubble_h + 12).min(pill));
-        self.stands_on = talk.foot.unwrap_or(bottom - PILL_MIDDLE);
+        let lowest_of_a_low_screen = crate::HEIGHT_OF_THE_STATUS_LINE + bubble_h + 12;
+        let under = talk.foot_of_the_page.map_or(pill, |y| y.max(lowest_of_a_low_screen).min(pill));
+        self.stands_on = talk.foot_of_the_page.unwrap_or(bottom - PILL_MIDDLE);
         self.wants = foot + if shown { bubble_h + 12 } else { 0 };
         self.bubble_at = Rect::new((full.w - bubble_w) / 2, under - rise - bubble_h, bubble_w, bubble_h);
         if self.bubble.get() == 0 || !shown {
-            (self.bubble_w, self.bubble_h, self.swap) = (Ease::rest(bubble_w), Ease::rest(bubble_h), Ease::rest(256));
+            (self.bubble_w, self.bubble_h, self.words_come_in_of_256) = (Ease::rest(bubble_w), Ease::rest(bubble_h), Ease::rest(256));
         }
         self.bubble_w.aim(bubble_w);
         self.bubble_h.aim(bubble_h);
         self.bubble_w.clamp(0, full.w - 32);
-        // First the page makes room, then the bubble comes, and it leaves the other way round. Together,
-        // two texts would be read through each other.
-        let sunk = self.sunk.get();
-        let visible = ((2 * self.bubble.get() - 256).clamp(0, 256) * (SUNK - sunk).max(0) / SUNK) as u32;
+        // WHY: the page makes room first, and the bubble leaves first, or two texts would be read through each other.
+        let down = self.pulled_down.get();
+        let visible = ((2 * self.bubble.get() - 256).clamp(0, 256) * (GONE_FROM_SIGHT_WHEN_PULLED_DOWN - down).max(0) / GONE_FROM_SIGHT_WHEN_PULLED_DOWN) as u32;
         for (r, _) in &mut self.offers {
             (r.x, r.y) = (r.x + self.bubble_at.x + 18, r.y + self.bubble_at.y + 10);
         }
         let b = self.bubble_at;
         let said_h = words.said.len() as i32 * body.line_height();
-        let undo = words.undo.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
+        let undo = words.undo_the_request.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
         let words_end = b.x + 18 + said_w;
-        self.close = words.problem.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 6, CLOSE, CLOSE)).filter(|_| shown);
-        self.links = undo.zip(words.undo.map(Touch::Undo)).filter(|_| shown).into_iter().collect();
-        // What fades keeps its lines, and those may be from when the screen was wider.
-        let fits = shown || b.w <= full.w;
-        // Everything keeps its distance to the bottom while the panel grows.
-        let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head + slid);
+        self.close_button = words.is_a_problem.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 6, CLOSE, CLOSE)).filter(|_| shown);
+        self.links_in_sight = undo.zip(words.undo_the_request.map(Touch::Undo)).filter(|_| shown).into_iter().collect();
+        let has_lines_from_a_wider_screen_while_it_fades = !shown && b.w > full.w;
+        let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head + slid_behind_the_prompt);
         let above_rule = Rect { h: (bottom - BOTTOM - foot - RULE).max(0), ..full };
         for (r, _, _) in &mut chips {
-            (r.x, r.y) = (r.x + left + 20 - self.strip.get(), r.y + top + 16);
+            (r.x, r.y) = (r.x + left + 20 - self.names_scrolled.get(), r.y + top + 16);
         }
-        self.strip_at = Rect::new(left + 20, top + 16, open_w - 40, CHIP).intersect(&full);
-        self.picked = talk.pick.cloned();
-        let chips_same = self.above.chips == chips;
-        self.above.chips.clone_from(&chips);
+        self.names_at = Rect::new(left + 20, top + 16, open_w - 40, CHIP).intersect(&full);
+        self.had_the_focus = talk.has_the_focus.cloned();
+        let chips_same = self.above_the_pill_as_drawn.chips == chips;
+        self.above_the_pill_as_drawn.chips.clone_from(&chips);
         self.panel = panel;
-        let picked = talk.pick.and_then(|t| self.button(t));
+        let picked = talk.has_the_focus.and_then(|t| self.button_if_still_here(t));
         let (now_w, now_h) = (self.bubble_w.get(), self.bubble_h.get());
         let at = Rect::new((full.w - now_w) / 2, b.y + b.h - now_h, now_w, now_h);
-        self.over = if lift > 0 { 0 } else { (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256 };
+        self.above_what_it_stands_on = if lift > 0 { 0 } else { (self.stands_on - at.y).max(0) * (2 * self.bubble.get()).clamp(0, 256) / 256 };
         let round = Rect::new(panel.x + panel.w - PILL, panel.y + panel.h - PILL, PILL, PILL).inset(10);
         let closed = !self.open;
         let lit = |in_bubble: bool| -> Vec<Glow> {
-            let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::Round) && l.much > 0);
+            let ours = talk.lit.iter().filter(|l| matches!(l.on, On::Agent | On::RoundButton) && l.much > 0);
             let ours = ours.filter(|l| in_bubble == (closed && l.on == On::Agent && b.contains(l.rect.x, l.rect.y)));
-            // Its light goes along with the button.
-            ours.map(|l| if l.on == On::Round { Glow { rect: round, ..*l } } else { *l }).collect()
+            ours.map(|l| if l.on == On::RoundButton { Glow { rect: round, ..*l } } else { *l }).collect()
         };
-        // It's drawn where the finger has it, while its place stays where it was.
-        let lower = |r: Rect| Rect { y: r.y + sunk, ..r };
-        let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
-            at: lower(at), visible, words, offers: self.offers.iter().map(|(r, o)| (lower(*r), o.clone())).collect(),
-            undo: undo.map(lower), from: (b.x, b.y + sunk), shown: self.swap.get() as u32,
-            pick: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)).map(lower),
-            lit: lit(true).into_iter().map(|l| Glow { rect: lower(l.rect), ..l }).collect(),
+        let where_the_finger_has_it = |r: Rect| Rect { y: r.y + down, ..r };
+        let bubble = (visible > 0 && words != Words::default() && !has_lines_from_a_wider_screen_while_it_fades).then(|| Bubble {
+            at: where_the_finger_has_it(at), visible, words, offers: self.offers.iter().map(|(r, o)| (where_the_finger_has_it(*r), o.clone())).collect(),
+            undo: undo.map(where_the_finger_has_it), words_from: (b.x, b.y + down), words_shown_of_256: self.words_come_in_of_256.get() as u32,
+            focus_at: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)).map(where_the_finger_has_it),
+            lit: lit(true).into_iter().map(|l| Glow { rect: where_the_finger_has_it(l.rect), ..l }).collect(),
         });
 
-        // Clipping hides what sticks out, so the tests look for it here, at any size.
+        // WHY: clipping hides what sticks out, so the tests look for it here, at any size.
         let inside = |r: &Rect, of: &Rect| r.x >= of.x && r.x + r.w <= of.x + of.w;
         debug_assert!(inside(&panel, &full), "the pill sticks out: {panel:?}");
         if let Some(b) = &bubble {
-            // It's drawn no wider than the screen, but it shouldn't need to be more.
-            debug_assert!(inside(&b.at, &full) && (!shown || inside(&self.bubble_at, &full)), "the bubble sticks out: {:?}", self.bubble_at);
+            let is_on_the_screen_without_being_cut = !shown || inside(&self.bubble_at, &full);
+            debug_assert!(inside(&b.at, &full) && is_on_the_screen_without_being_cut, "the bubble sticks out: {:?}", self.bubble_at);
             debug_assert!(!shown || words_end <= b.undo.map_or(i32::MAX, |u| u.x), "the words go under Undo");
             debug_assert!(b.offers.iter().map(|(r, _)| r).chain(&b.undo).all(|r| inside(r, &self.bubble_at)), "a button sticks out of the bubble");
         }
-        debug_assert!(inside(&self.strip_at, &full.inset(16)), "the names of the pages stick out: {:?}", self.strip_at);
+        debug_assert!(inside(&self.names_at, &full.inset(16)), "the names of the pages stick out: {:?}", self.names_at);
 
-        let bubble_pick = bubble.as_ref().and_then(|b| b.pick);
-        // Which part of the page behind this layer looks different.
+        let bubble_has_the_focus = bubble.as_ref().is_some_and(|b| b.focus_at.is_some());
         let opened = self.opened.get();
-        let mut dirty = fresh;
+        let mut page_looks_different_in = fresh;
         if !talking {
-            self.far = Layer::default();
-        } else if self.far.size() != page.size() {
-            c.unfocus(page, full, &mut self.far, t);
+            self.page_out_of_focus = Layer::default();
+        } else if self.page_out_of_focus.size() != page.size() {
+            c.unfocus(page, full, &mut self.page_out_of_focus, t);
         } else if !fresh.is_empty() {
-            dirty = c.unfocus(page, fresh, &mut self.far, t);
+            page_looks_different_in = c.unfocus(page, fresh, &mut self.page_out_of_focus, t);
         }
         if opened != self.glass.opened {
-            dirty = full;
+            page_looks_different_in = full;
         }
 
-        // Shadows fall a little further down.
-        let covers = bubble.iter().fold(reach(panel), |all, b| all.around(&reach(b.at))).intersect(&full);
+        let covers = bubble.iter().fold(with_its_shadow_below(panel), |all, b| all.around(&with_its_shadow_below(b.at))).intersect(&full);
         let old = &self.glass;
         let same = (old.covers, old.panel, &old.bubble) == (covers, panel, &bubble);
-        let lifted = opened == 0 && self.under.is_empty();
-        let still = dirty.intersect(&covers).is_empty();
-        let keep = same && !lifted && !old.px.is_empty() && still;
-        if !keep {
-            dirty = dirty.around(&covers).around(&old.covers).intersect(&full);
+        let lifted = opened == 0 && self.page_under_the_glass.is_empty();
+        let still = page_looks_different_in.intersect(&covers).is_empty();
+        let keep_the_glass = same && !lifted && !old.px.is_empty() && still;
+        if !keep_the_glass {
+            page_looks_different_in = page_looks_different_in.around(&covers).around(&old.covers).intersect(&full);
         }
         if !page.is_empty() {
-            self.behind(page, dirty, c);
-        } else if !keep {
-            self.uncover(c);
+            self.draw_the_page_behind(page, page_looks_different_in, c);
+        } else if !keep_the_glass {
+            self.put_the_page_back(c);
         }
-        if !keep {
-            self.under = if opened == 0 { c.read(covers) } else { Layer::default() };
-            c.clipped(dirty, |c| {
+        if !keep_the_glass {
+            self.page_under_the_glass = if opened == 0 { c.read(covers) } else { Layer::default() };
+            c.clipped(page_looks_different_in, |c| {
                 bubble.iter().for_each(|b| draw_bubble(b, c, fonts, t));
                 c.glass(panel, RADIUS, 256, t);
             });
-            // While the page moves behind it, the next one is another one again.
-            let px = if same && still { c.read(covers) } else { Layer::default() };
-            self.glass = Glass { covers, panel, opened, bubble, px };
+            let will_be_used = same && still;
+            let px = if will_be_used { c.read(covers) } else { Layer::default() };
+            self.glass = GlassAsDrawn { covers, panel, opened, bubble, px };
         }
 
-        // On kept glass, only what is new has to be drawn.
-        let pick = picked.filter(|_| bubble_pick.is_none()).map(|(r, touch)| match touch {
-            Touch::Undo(_) | Touch::App(_) => Pick::Link(touch),
-            _ if r.w == PILL => Pick::Round,
-            _ => Pick::Chip(r),
+        let focus = picked.filter(|_| !bubble_has_the_focus).map(|(r, touch)| match touch {
+            Touch::Undo(_) | Touch::GoToAppOfNews(_) => Focus::Link(touch),
+            _ if r.w == PILL => Focus::Round,
+            _ => Focus::Chip(r),
         });
-        let above = Above { scroll: self.scroll.get() - self.pull.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, pick, lit: lit(false) };
+        let above = Above { scroll: self.scroll.get() - self.pulled_past_an_end.get(), foot, head, chat_h, chips: if talking { chips } else { Vec::new() }, focus, lit: lit(false) };
+        let panel_that_may_still_grow = panel;
         let pill = Rect { y: panel.y + panel.h - foot, h: foot, ..panel };
-        // While the panel still grows, its lowest part can be taller than all of it.
-        let on = if keep && chips_same && above == self.above { pill } else { panel }.intersect(&panel).intersect(&full);
-        self.above = above;
+        let only_the_pill_is_new = keep_the_glass && chips_same && above == self.above_the_pill_as_drawn;
+        let changed = if only_the_pill_is_new { pill } else { panel };
+        let on = changed.intersect(&panel_that_may_still_grow).intersect(&full);
+        self.above_the_pill_as_drawn = above;
         let mut links = Vec::new();
         c.clipped(on, |c| {
-            if keep {
+            if keep_the_glass {
                 c.put(on, covers, &self.glass.px);
             }
-            // The words are there only while the glass is wide enough for them, with their 20 at each side.
-            let mut room = (panel.w - (open_w - 40)) * 256 / 40;
-            if opened < 256 && slid == 0 {
-                // And high enough, with 16 above the names.
-                room = room.min((panel.h - (head + chat_h + RULE + foot - 16)) * 256 / 16);
+            let wide_enough_with_20_at_each_side = (panel.w - (open_w - 40)) * 256 / 40;
+            let mut room = wide_enough_with_20_at_each_side;
+            if opened < 256 && slid_behind_the_prompt == 0 {
+                let high_enough_with_16_above_the_names = (panel.h - (head + chat_h + RULE + foot - 16)) * 256 / 16;
+                room = room.min(high_enough_with_16_above_the_names);
             }
             let seen = ((opened - 96) * 256 / 160).min(room).clamp(0, 256) as u32;
             let words = if seen < 256 && talking { Rect { h: (panel.h - foot).max(0), ..panel }.intersect(&on) } else { Rect::default() };
             let empty = c.read(words);
             c.clipped(panel.inset(1), |c| {
-                // Names that go on past a side fade out there.
-                let strip = self.strip_at;
-                let ends = [(strip.x, 1, self.strip.get() > 0), (strip.x + strip.w, -1, self.strip.get() < hidden)];
+                let strip = self.names_at;
+                let ends = [(strip.x, 1, self.names_scrolled.get() > 0), (strip.x + strip.w, -1, self.names_scrolled.get() < hidden)];
                 let ends = ends.map(|(x, way, more)| (x, way, if more { Rect::new(x.min(x + way * NAMES_FADE), strip.y, NAMES_FADE, strip.h).intersect(&panel).intersect(&full) } else { Rect::default() }));
                 let under = ends.map(|(_, _, r)| c.read(r));
                 c.clipped(strip.intersect(&above_rule), |c| {
-                    for (r, page, name) in &self.above.chips {
+                    for (r, page, name) in &self.above_the_pill_as_drawn.chips {
                         let on = page == talk.page;
                         if on {
                             c.rounded(*r, CHIP / 2, t.control);
@@ -1134,22 +998,20 @@ impl Agent {
                 if talking {
                     let seen = Rect::new(left, top + head, open_w, chat_h).intersect(&above_rule);
                     let mut placed = Vec::new();
-                    // What scrolls out at the top fades into the glass.
                     let edge = Rect { h: 18.min(seen.h), ..seen }.intersect(&panel).intersect(&full);
                     let glass = if more { c.read(edge) } else { Layer::default() };
                     c.clipped(seen, |c| {
-                        self.chat(Some(c), (left + 20, top + head + chat_h + self.above.scroll), fonts, t, &mut links, &mut placed);
-                        if let Some((r, _)) = links.iter().find(|l| matches!(&self.above.pick, Some(Pick::Link(touch)) if *touch == l.1)) {
+                        self.draw_or_measure_upwards(Some(c), (left + 20, top + head + chat_h + self.above_the_pill_as_drawn.scroll), fonts, t, &mut links, &mut placed);
+                        if let Some((r, _)) = links.iter().find(|l| matches!(&self.above_the_pill_as_drawn.focus, Some(Focus::Link(touch)) if *touch == l.1)) {
                             draw_ring(*r, c, t);
                         }
                     });
                     if more {
                         c.melt(edge, &glass, (seen.y + 18, seen.y));
                     }
-                    let line = Rect::new(left + 20, top + head + chat_h - slid + RULE / 2, open_w - 40, 1);
+                    let line = Rect::new(left + 20, top + head + chat_h - slid_behind_the_prompt + RULE / 2, open_w - 40, 1);
                     c.fill(line, t.edge);
-                    self.placed = placed.iter().rev().map(|r| r.intersect(&seen)).collect();
-                    // Only what can be seen can be pressed.
+                    self.told_at_in_sight = placed.iter().rev().map(|r| r.intersect(&seen)).collect();
                     links.iter_mut().for_each(|(r, _)| *r = r.intersect(&seen));
                 }
             });
@@ -1157,75 +1019,69 @@ impl Agent {
                 c.appear(words, words, &empty, seen);
             }
             self.draw_foot(panel, foot, talk, waiting, c, fonts, t);
-            self.above.lit.iter().for_each(|l| draw_light(l, c, t));
-            match self.above.pick {
-                Some(Pick::Chip(r)) => draw_ring(r, c, t),
-                Some(Pick::Round) => draw_ring(round, c, t),
+            self.above_the_pill_as_drawn.lit.iter().for_each(|l| draw_light(l, c, t));
+            match self.above_the_pill_as_drawn.focus {
+                Some(Focus::Chip(r)) => draw_ring(r, c, t),
+                Some(Focus::Round) => draw_ring(round, c, t),
                 _ => {}
             }
         });
         if self.open {
-            self.links = links;
+            self.links_in_sight = links;
         }
-        dirty.around(&on)
+        page_looks_different_in.around(&on)
     }
 
-    /// The page, further out of focus and dimmer the more the conversation is open.
-    fn behind(&self, page: &Layer, r: Rect, c: &mut Canvas) {
+    fn draw_the_page_behind(&self, page: &Layer, r: Rect, c: &mut Canvas) {
         match self.opened.get() as u32 {
             0 => c.put(r, c.size, page),
-            opened => c.fade(r, c.size, page, &self.far, opened),
+            opened => c.fade(r, c.size, page, &self.page_out_of_focus, opened),
         }
     }
 
-    /// Break what is new in the conversation into lines. True if anything changed.
-    fn listen_again(&mut self, state: &State, w: i32, fonts: &mut Fonts) -> bool {
-        // What a request changed goes below the last thing said in it.
+    fn break_what_is_new_into_lines(&mut self, state: &State, w: i32, fonts: &mut Fonts) -> bool {
         let mut items: Vec<(&ChatItem, Option<&Did>)> = Vec::new();
         let mut listed = Vec::new();
         for item in state.chat.iter().chain(&self.saying).rev() {
             let turn = item.turn.filter(|t| !listed.contains(t));
             listed.extend(turn);
-            items.push((item, turn.and_then(|t| state.did(t)).filter(|d| !d.what.is_empty())));
+            let changes_below_the_last_of_a_request = turn.and_then(|t| state.did(t)).filter(|d| !d.what.is_empty());
+            items.push((item, changes_below_the_last_of_a_request));
         }
         items.reverse();
         let undone = |item: &ChatItem| item.turn.is_some_and(|t| state.undone(t));
         let same = |o: &Told, (item, did): &(&ChatItem, Option<&Did>)| {
-            let old = o.did.as_ref().map(|d| (&d.did, d.undo, d.undone));
-            o.item == **item && o.leads == leads(state, item) && old == did.map(|d| (d, undoable(state, item), undone(item)))
+            let old = o.did.as_ref().map(|d| (&d.did, d.undo_the_request, d.undone));
+            o.item == **item && o.leads_to_its_app == leads_somewhere(state, item) && old == did.map(|d| (d, undoable(state, item), undone(item)))
         };
-        if self.told_w == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
+        if self.told_width == w && self.told.len() == items.len() && self.told.iter().zip(&items).all(|(o, i)| same(o, i)) {
             return false;
         }
         let body = Style::BODY;
         let tell = |(item, did): &(&ChatItem, Option<&Did>)| {
-            let (text, w) = (sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
-            // Words that are still coming stay where they are.
-            let coming = item.at == 0 && item.turn.is_none();
-            // An app's news is a side matter here.
-            let style = if item.app.is_some() { Style::CAPTION } else { body };
-            let lines = if coming { wrap(fonts, body, &text, w) } else { wrap_well(fonts, style, &text, w, item.from == Chat::User) };
-            let widest = lines.iter().map(|l| fonts.width(style, l)).max().unwrap_or(0);
+            let (text, w) = (as_a_whole_sentence(item), if item.from == Chat::User { w * 3 / 4 - 28 } else { w });
+            let is_still_coming = item.at == 0 && item.turn.is_none();
+            let is_news_of_an_app = item.app.is_some();
+            let style = if is_news_of_an_app { Style::CAPTION } else { body };
+            let lines = if is_still_coming { wrap(fonts, body, &text, w) } else { wrap_finished(fonts, style, &text, w, item.from == Chat::User) };
+            let widest_line = lines.iter().map(|l| fonts.width(style, l)).max().unwrap_or(0);
             let did = did.map(|d| changes(d, undoable(state, item), undone(item), w, fonts));
-            Told { item: (*item).clone(), lines, w: widest, did, leads: leads(state, item) }
+            Told { item: (*item).clone(), lines, widest_line, did, leads_to_its_app: leads_somewhere(state, item) }
         };
-        // While an answer is coming, only its last lines are new.
         let mut told = core::mem::take(&mut self.told);
-        let same = told.iter().zip(&items).take_while(|(o, i)| self.told_w == w && same(o, i)).count();
-        told.truncate(same);
-        told.extend(items.iter().skip(same).map(tell));
+        let unchanged = told.iter().zip(&items).take_while(|(o, i)| self.told_width == w && same(o, i)).count();
+        told.truncate(unchanged);
+        told.extend(items.iter().skip(unchanged).map(tell));
         self.told = told;
-        self.told_w = w;
+        self.told_width = w;
         true
     }
 
-    /// The conversation, from its end at `end` upwards. Without a canvas it only
-    /// measures. Returns the height, and in `links` what can be pressed.
-    fn chat(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, links: &mut Vec<(Rect, Touch)>, placed: &mut Vec<Rect>) -> i32 {
+    fn draw_or_measure_upwards(&self, mut c: Option<&mut Canvas>, (x, end): (i32, i32), fonts: &mut Fonts, t: &Theme, links: &mut Vec<(Rect, Touch)>, placed: &mut Vec<Rect>) -> i32 {
         let body = Style::BODY;
         let line_h = body.line_height();
         let mut y = end - 4;
-        for Told { item, lines, w, did, leads } in self.told.iter().rev() {
+        for Told { item, lines, widest_line: w, did, leads_to_its_app } in self.told.iter().rev() {
             if let Some(did) = did {
                 let small = Style::CAPTION;
                 y -= (did.lines.len() as i32 * small.line_height() + 10).max(UNDO_H);
@@ -1235,8 +1091,8 @@ impl Agent {
                         c.text(fonts, small, x + 16, y + 6 + i as i32 * small.line_height(), t.muted, l);
                     }
                 }
-                if let Some(turn) = did.undo {
-                    let r = Rect::new(x + 16 + did.w + 10, y, undo_width(fonts), UNDO_H);
+                if let Some(turn) = did.undo_the_request {
+                    let r = Rect::new(x + 16 + did.widest_line + 10, y, undo_width(fonts), UNDO_H);
                     if let Some(c) = &mut c {
                         draw_undo(r, c, fonts, t);
                     }
@@ -1247,12 +1103,12 @@ impl Agent {
             if let Some(app) = &item.app {
                 let small = Style::CAPTION;
                 let h = lines.len() as i32 * small.line_height();
-                // Small words right above the line need more air.
-                y -= h + if placed.is_empty() { 4 } else { 0 };
+                let air_of_small_words_above_the_line = if placed.is_empty() { 4 } else { 0 };
+                y -= h + air_of_small_words_above_the_line;
                 let r = Rect::new(x, y, *w, h);
                 placed.push(r);
-                if *leads {
-                    links.push((r.inset(-6), Touch::App(app.clone())));
+                if *leads_to_its_app {
+                    links.push((r.inset(-6), Touch::GoToAppOfNews(app.clone())));
                 }
                 if let Some(c) = &mut c {
                     for (i, l) in lines.iter().enumerate() {
@@ -1267,7 +1123,7 @@ impl Agent {
             let color = if item.from == Chat::Error { t.bad } else { t.text };
             if item.from == Chat::User {
                 y -= 8;
-                left = x + self.told_w - w - 14;
+                left = x + self.told_width - w - 14;
                 if let Some(c) = &mut c {
                     c.rounded(Rect::new(left - 14, y - h - 8, w + 28, h + 16), 18, t.control);
                 }
@@ -1298,7 +1154,7 @@ impl Agent {
             y -= 14;
         }
         if self.told.is_empty() {
-            let lines = wrap_well(fonts, body, NOTHING_YET, self.told_w.max(100), false);
+            let lines = wrap_finished(fonts, body, NOTHING_YET, self.told_width.max(100), false);
             y -= lines.len() as i32 * line_h + 14;
             if let Some(c) = &mut c {
                 for (i, l) in lines.iter().enumerate() {
@@ -1309,11 +1165,10 @@ impl Agent {
         end - y
     }
 
-    /// The mark, what's being typed, and the button.
     fn draw_foot(&self, p: Rect, foot: i32, talk: &Talk, waiting: bool, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         let (top, middle) = (p.y + p.h - foot, p.y + p.h - PILL / 2);
-        let open = self.orbit.get();
-        c.mark((p.x + PILL / 2, middle), self.angle, open, t);
+        let open = self.opened_into_a_ring_of_256.get();
+        c.mark((p.x + PILL / 2, middle), self.light_of_the_ring_of_65536, open, t);
         let body = Style::BODY;
         let (x, y) = (p.x + PILL - 2, top + (PILL - body.line_height()) / 2);
         c.clipped(Rect::new(p.x, top, (p.w - PILL).max(0), foot), |c| {
@@ -1328,26 +1183,25 @@ impl Agent {
                     _ if talk.playing => "Press Ctrl+K to ask for something",
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
-                    _ if talk.asks => "Waiting for you",
+                    _ if talk.work_waits_for_the_answer => "Waiting for you",
                     _ => "Type what you need",
                 };
                 c.text(fonts, body, x, y, t.muted, hint);
             }
-            // Where a line wraps, the caret goes to the start of the next.
-            let caret = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.byte == talk.marked.caret)?.x)));
-            if let Some((y, x)) = caret.filter(|_| talk.active && talk.caret) {
+            let on_the_next_line_where_one_wraps = self.lines.iter().rev().find_map(|l| Some((l.y, l.stops.iter().find(|s| s.byte == talk.marked.caret)?.x)));
+            if let Some((y, x)) = on_the_next_line_where_one_wraps.filter(|_| talk.active && talk.caret_shows) {
                 c.fill(Rect::new(x - 3, y + 1, 2, 19), t.text);
             }
         });
-        if has_button(p) {
+        if has_a_round_button(p) {
             let (x, y) = (p.x + p.w - PILL / 2, middle);
             c.rounded(Rect::new(x - 17, y - 17, 34, 34), 17, t.control);
-            let sends = self.sends.get();
+            let sends = self.button_sends_of_256.get();
             let r = 17 * sends / 256;
             c.rounded(Rect::new(x - r, y - r, 2 * r, 2 * r), r, t.text);
             let (sign, color) = match () {
                 _ if sends >= 128 => ("arrow-up", t.bg),
-                _ if self.stops.is_some() => return c.rounded(Rect::new(x - 6, y - 6, 12, 12), 3, t.text),
+                _ if self.round_button_stops.is_some() => return c.rounded(Rect::new(x - 6, y - 6, 12, 12), 3, t.text),
                 _ if self.open => ("chevron-down", t.text),
                 _ => ("message-circle", t.text),
             };
@@ -1355,13 +1209,11 @@ impl Agent {
         }
     }
 
-    /// The pages to go to, in one row that starts at 0, 0: Home, this one, and then the
-    /// screens that changed last. The rest is on Home.
-    fn chips_for(&self, state: &State, page: &Page, fonts: &mut Fonts) -> Vec<(Rect, Page, String)> {
+    fn home_this_and_what_changed_last(&self, state: &State, page: &Page, fonts: &mut Fonts) -> Vec<(Rect, Page, String)> {
         let mut pages = Vec::from([Page::Home]);
         let mut views: Vec<_> = state.views.iter().collect();
         views.sort_by_key(|(_, v)| core::cmp::Reverse(v.touched));
-        let views = views.into_iter().take(NAMED).map(|(name, _)| Page::View(name.clone()));
+        let views = views.into_iter().take(NAMES_ABOVE_THE_CONVERSATION).map(|(name, _)| Page::View(name.clone()));
         for p in core::iter::once(page.clone()).chain(views).chain([FILES, HELP].map(|n| Page::View(n.into()))) {
             if !pages.contains(&p) {
                 pages.push(p);
@@ -1377,19 +1229,14 @@ impl Agent {
         chips
     }
 
-    /// Whether the bubble says what went wrong.
     fn said_is_problem(&self, talk: &Talk, said: Option<&ChatItem>) -> bool {
         talk.notice.is_none() && said.is_some_and(|i| i.from == Chat::Error)
     }
 }
 
-/// Between the edge of a chip and its name.
 const CHIP_PAD: i32 = 13;
-/// How many screens have their name above the conversation. Home has all of them.
-const NAMED: usize = 12;
-/// Where names go on past the side, this much of them fades.
+const NAMES_ABOVE_THE_CONVERSATION: usize = 12;
 const NAMES_FADE: i32 = 28;
-/// How large what puts a problem away is.
 const CLOSE: i32 = 28;
 const UNDO: &str = "Undo";
 const UNDO_H: i32 = 28;
@@ -1406,27 +1253,24 @@ fn draw_light(l: &Glow, c: &mut Canvas, t: &Theme) {
     c.rounded(l.rect, l.radius, t.text | (255 - l.much as u32) << 24);
 }
 
-/// The ring around what has the focus.
 fn draw_ring(r: Rect, c: &mut Canvas, t: &Theme) {
     c.ring(r, r.h / 2, 2, t.accent);
 }
 
-/// The request that this was said in, if it can be undone.
 fn undoable(state: &State, item: &ChatItem) -> Option<u64> {
     item.turn.filter(|t| state.undoable(*t))
 }
 
-/// Whether this is the news of an app that is still there, or of an update that Home has more about.
-fn leads(state: &State, item: &ChatItem) -> bool {
+fn leads_somewhere(state: &State, item: &ChatItem) -> bool {
     item.app.as_ref().is_some_and(|app| state.views.contains_key(app) || app == THE_SYSTEM && (state.updating || state.versions.as_ref().is_some_and(|v| v.ready.is_some())))
 }
 
 const NOTHING_YET: &str = "Nothing yet. Ask for a screen, a game, or anything else.";
 
-/// What was said. A problem often comes as the end of a sentence of ours, and here it's all of it.
-fn sentence(item: &ChatItem) -> Cow<'_, str> {
+fn as_a_whole_sentence(item: &ChatItem) -> Cow<'_, str> {
     let first = item.text.split(' ').next().unwrap_or_default();
-    if item.from != Chat::Error || !first.chars().all(|c| c.is_ascii_lowercase() || c == '\'') {
+    let is_the_end_of_a_sentence_of_ours = item.from == Chat::Error && first.chars().all(|c| c.is_ascii_lowercase() || c == '\'');
+    if !is_the_end_of_a_sentence_of_ours {
         return item.text.as_str().into();
     }
     let mut text = item.text.clone();
@@ -1446,7 +1290,6 @@ fn in_short(did: &Did) -> String {
     words
 }
 
-/// What a request changed, as a sentence in lines, with space for the button.
 fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts) -> Changes {
     let mut words = in_short(did);
     if let Some(first) = words.get(..1).map(str::to_ascii_uppercase) {
@@ -1456,13 +1299,12 @@ fn changes(did: &Did, undo: Option<u64>, undone: bool, w: i32, fonts: &mut Fonts
         words.insert_str(0, "Undone: ");
     }
     let w = w - undo_width(fonts) - 28;
-    let lines = wrap_well(fonts, Style::CAPTION, &words, w, false);
-    let w = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
-    Changes { did: did.clone(), undo, undone, lines, w }
+    let lines = wrap_finished(fonts, Style::CAPTION, &words, w, false);
+    let widest_line = lines.iter().map(|l| fonts.width(Style::CAPTION, l)).max().unwrap_or(0);
+    Changes { did: did.clone(), undo_the_request: undo, undone, lines, widest_line }
 }
 
-/// What is left of `r` above, below and on both sides of `hole`.
-fn around(r: Rect, hole: Rect) -> Vec<Rect> {
+fn what_is_left_around(r: Rect, hole: Rect) -> Vec<Rect> {
     let h = r.intersect(&hole);
     if h.is_empty() {
         return Vec::from([r]);
@@ -1478,36 +1320,34 @@ fn around(r: Rect, hole: Rect) -> Vec<Rect> {
     parts
 }
 
-/// A pill that made room for a game has no round button.
-fn has_button(p: Rect) -> bool {
-    p.w > PILL * 3
+fn has_a_round_button(p: Rect) -> bool {
+    let made_room_for_a_game = p.w <= PILL * 3;
+    !made_room_for_a_game
 }
 
-/// The place whose x is nearest to this one.
 pub fn nearest(stops: &[CaretStop], x: i32) -> usize {
     stops.iter().min_by_key(|s| (s.x - x).abs()).map_or(0, |s| s.byte)
 }
 
-/// Where a piece of glass and its shadow are.
-fn reach(r: Rect) -> Rect {
+fn with_its_shadow_below(r: Rect) -> Rect {
     Rect { h: r.h + 2 * REACH + 12, ..r.inset(-REACH) }
 }
 
 fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
-    let area = reach(b.at).intersect(&c.size);
+    let area = with_its_shadow_below(b.at).intersect(&c.size);
     let before = if b.visible < 256 { c.read(area) } else { Layer::default() };
-    // The pill right below it has a shadow too.
-    c.glass(b.at, 20, if t.light { 136 } else { 256 }, t);
-    let empty = if b.shown < 256 { c.read(b.at) } else { Layer::default() };
+    let shadow_over_that_of_the_pill = if t.light { 136 } else { 256 };
+    c.glass(b.at, 20, shadow_over_that_of_the_pill, t);
+    let empty = if b.words_shown_of_256 < 256 { c.read(b.at) } else { Layer::default() };
     c.clipped(b.at, |c| {
         draw_words(b, c, fonts, t);
         b.lit.iter().for_each(|l| draw_light(l, c, t));
     });
-    if b.shown < 256 {
-        c.appear(b.at, b.at, &empty, b.shown);
+    if b.words_shown_of_256 < 256 {
+        c.appear(b.at, b.at, &empty, b.words_shown_of_256);
     }
-    // While the bubble still grows, what has the focus can be outside of it.
-    c.clipped(b.at, |c| b.pick.iter().for_each(|r| draw_ring(*r, c, t)));
+    let while_it_still_grows = b.at;
+    c.clipped(while_it_still_grows, |c| b.focus_at.iter().for_each(|r| draw_ring(*r, c, t)));
     if b.visible < 256 {
         c.appear(area, area, &before, b.visible);
     }
@@ -1515,8 +1355,8 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
 
 fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let line_h = Style::BODY.line_height();
-    let Words { said, color, hint, problem, .. } = &b.words;
-    let (left, top) = (b.from.0 + 18, b.from.1 + 10);
+    let Words { said, color, hint_of_the_tour: hint, is_a_problem, .. } = &b.words;
+    let (left, top) = (b.words_from.0 + 18, b.words_from.1 + 10);
     for (i, l) in said.iter().enumerate() {
         c.text(fonts, Style::BODY, left, top + i as i32 * line_h, *color, l);
     }
@@ -1525,20 +1365,19 @@ fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
         c.text(fonts, Style::BODY, left, below + i as i32 * line_h, t.text, l);
     }
     for (r, offer) in &b.offers {
-        let ask = offer.stands_out();
+        let ask = offer.leads_on_and_stands_out();
         if ask {
             c.rounded(*r, CHIP / 2, t.control);
         }
-        // On its own, what isn't in a shape lines up with the words.
-        let x = if ask || r.x > left { r.x + 13 } else { r.x };
+        let lines_up_with_the_words = !ask && r.x <= left;
+        let x = if lines_up_with_the_words { r.x } else { r.x + 13 };
         c.text(fonts, Style::BODY, x, r.y + 5, if ask { t.text } else { t.muted }, offer.label());
     }
     if let Some(r) = b.undo {
         draw_undo(r, c, fonts, t);
     }
-    if *problem {
-        // Above its middle, whatever else is there.
+    if *is_a_problem {
         let right = b.at.x + b.at.w;
-        c.icon(fonts, "x", Rect::new(right - 8 - CLOSE + 6, b.from.1 + 12, 16, 16), t.muted);
+        c.icon(fonts, "x", Rect::new(right - 8 - CLOSE + 6, b.words_from.1 + 12, 16, 16), t.muted);
     }
 }

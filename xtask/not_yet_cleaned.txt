@@ -2,7 +2,6 @@ crates/app/
 crates/harness/
 crates/kernel/
 crates/run/
-crates/shell/
 crates/sim/
 crates/web/
 extensions/

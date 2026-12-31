@@ -1,4 +1,4 @@
-use crate::{agent::Offer, demo::{Demo, Outside}, ease::Ease, pages::{boxed, button, ideas, ideas_upright, wide}, Page, Shell, BARE, TOP};
+use crate::{agent::Offer, demo::{Demo, Outside}, ease::Ease, pages::{boxed, button, ideas, ideas_upright, as_wide_as_there_is_room}, Page, Shell, ABOVE_A_PAGE_WITHOUT_A_TITLE, HEIGHT_OF_THE_STATUS_LINE};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_harness::{EffectState, Live, State, Tour, SYSTEM};
 use fos_json::{json, FromJson, ToJson};
@@ -105,7 +105,7 @@ pub(crate) struct Room {
 }
 
 fn words(text: &str, size: i32, tone: Tone) -> Node {
-    Node::Text(Box::new(Text { text: text.into(), size, bold: (size > 20).then_some(true), tone, align: Some(Align::Center), place: wide(), ..Default::default() }))
+    Node::Text(Box::new(Text { text: text.into(), size, bold: (size > 20).then_some(true), tone, align: Some(Align::Center), place: as_wide_as_there_is_room(), ..Default::default() }))
 }
 
 fn space(high: i32) -> Node {
@@ -137,14 +137,14 @@ pub(crate) fn page(live: &Live, demo: Option<&Demo>, width: i32, room: Room, wel
     let mut all = vec![above, words(says.title, size, Tone::Normal), space(8), words(more, 15, Tone::Muted), space(room.pill), if roomy { ideas_upright() } else { ideas(1) }];
     if let Some(demo) = demo {
         let side = ((width - TWO_EVEN_LINES) / 2).max(0);
-        let hello = boxed(Frame { pad: Pad([0, side, 0, side]), place: wide(), children: vec![words(&demo.hello(), 13, Tone::Muted)], ..Default::default() });
+        let hello = boxed(Frame { pad: Pad([0, side, 0, side]), place: as_wide_as_there_is_room(), children: vec![words(&demo.first_words_to_someone_new(), 13, Tone::Muted)], ..Default::default() });
         all.extend([space(AIR), hello]);
     }
     column(all)
 }
 
 fn row(children: Vec<Node>, high: i32) -> Node {
-    boxed(Frame { flow: Flow::Row, gap: Gap::same(12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..wide() }, children, ..Default::default() })
+    boxed(Frame { flow: Flow::Row, gap: Gap::same(12), justify: Some(Align::Center), place: Place { height: Some(Size::Px(high)), ..as_wide_as_there_is_room() }, children, ..Default::default() })
 }
 
 fn until_it_moves_on(been_ms: u64) -> Node {
@@ -175,23 +175,23 @@ fn lock_page((locking, ms): (Locking, u64), above: Node, size: i32) -> Node {
 }
 
 fn column(children: Vec<Node>) -> Node {
-    boxed(Frame { children, place: wide(), ..Default::default() })
+    boxed(Frame { children, place: as_wide_as_there_is_room(), ..Default::default() })
 }
 
 impl Shell {
     pub(crate) fn welcomes(&self, state: &State) -> bool {
-        let settled = !state.effects.values().any(|e| e.state == EffectState::Unknown) && state.permits.open(self.seen_now).next().is_none();
+        let settled = !state.effects.values().any(|e| e.state == EffectState::Unknown) && state.permits.open(self.drawn_for_the_time).next().is_none();
         matches!(state.tour, Some(Tour::Lock | Tour::Ask)) && self.on.page == Page::Home && !self.panes.layout.is_split() && settled
     }
 
     fn heads(&self, state: &State) -> Option<(Tour, Option<String>)> {
-        let tour = state.tour.filter(|t| !matches!(t, Tour::Lock | Tour::Ask) && self.waved != Some(*t) && !self.asks)?;
+        let tour = state.tour.filter(|t| !matches!(t, Tour::Lock | Tour::Ask) && self.tour_swiped_away != Some(*t) && !self.asks)?;
         let view = match &self.on.page {
             Page::Home => None,
             Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(name.clone()),
             _ => return None,
         };
-        let room = self.wall.1 .0.h - self.covered.target() >= LOW;
+        let room = self.wallpaper.1 .0.h - self.covered_by_a_keyboard.target() >= LOW;
         (room && !self.panes.layout.is_split()).then_some((tour, view))
     }
 
@@ -199,7 +199,7 @@ impl Shell {
         let (tour, view) = self.heads(state)?;
         let (words, offer) = match tour.says(state, view.as_deref()).ask {
             _ if !self.prompt.is_empty() => ("Send me this, or change it first.", None),
-            Some(ask) => ("For example:", Some(Offer::Try(ask.into()))),
+            Some(ask) => ("For example:", Some(Offer::PutInThePrompt(ask.into()))),
             None if tour == Tour::Look && view.is_some() => ("See where you find it again.", Some(Offer::Home)),
             None => return None,
         };
@@ -223,7 +223,7 @@ impl Shell {
             let says = tour.says(state, view.as_deref());
             (String::from(says.title), String::from(says.more))
         });
-        let wide = (self.wall.1 .0.w - 32).min(WIDE);
+        let wide = (self.wallpaper.1 .0.w - 32).min(WIDE);
         let says = (says.0, says.1, wide, t.text);
         if says != self.welcome.says {
             let scene = if says.0.is_empty() {
@@ -234,8 +234,8 @@ impl Shell {
                 layout(&boxed(all), wide, fonts, t, &Live(state, now), &BTreeMap::new(), None)
             };
             (self.welcome.high, self.welcome.head, self.welcome.says) = (scene.height, scene, says);
-            self.stale = self.wall.1 .0;
-            self.swapped = true;
+            self.paint_again = self.wallpaper.1 .0;
+            self.keeps_the_last_picture = true;
             self.welcome.arrived = Ease::rest(0);
             self.welcome.arrived.aim(256);
         }
@@ -259,25 +259,25 @@ impl Shell {
     }
 
     pub(crate) fn head_at(&self) -> Rect {
-        let (full, w) = (self.wall.1 .0, (self.wall.1 .0.w - 32).min(WIDE));
-        Rect::new((full.w - w) / 2, TOP, w, self.welcome.high)
+        let (full, w) = (self.wallpaper.1 .0, (self.wallpaper.1 .0.w - 32).min(WIDE));
+        Rect::new((full.w - w) / 2, HEIGHT_OF_THE_STATUS_LINE, w, self.welcome.high)
     }
 
     pub(crate) fn room_for_pill(&self, state: &State) -> Option<Room> {
-        self.welcomes(state).then(|| Room { pill: gap(self.welcome.room), high: self.on.slot.h, middle: self.wall.1 .0.h / 2 - self.on.slot.y - BARE, filled: !self.prompt.trim().is_empty(), open: self.prompt.ends_with(" in ") })
+        self.welcomes(state).then(|| Room { pill: gap(self.welcome.room), high: self.on.slot.h, middle: self.wallpaper.1 .0.h / 2 - self.on.slot.y - ABOVE_A_PAGE_WITHOUT_A_TITLE, filled: !self.prompt.trim().is_empty(), open: self.prompt.ends_with(" in ") })
     }
 
     pub(crate) fn seat_pill(&mut self, state: &State) -> bool {
-        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_page == Page::Home;
+        let asks = self.welcomes(state) && state.tour == Some(Tour::Ask) && !self.welcome.greets() && !self.asks && self.on.scene_is_of == Page::Home;
         let (was, wants) = (self.welcome.room, self.agent.wants());
-        let high_with_pill = self.on.scene.height - gap(was) + gap(wants) + 2 * BARE;
-        let fits = asks && !self.agent.is_open() && high_with_pill <= self.on.content.h - self.on.under(self.covered.target());
+        let high_with_pill = self.on.scene.height - gap(was) + gap(wants) + 2 * ABOVE_A_PAGE_WITHOUT_A_TITLE;
+        let fits = asks && !self.agent.is_open() && high_with_pill <= self.on.content.h - self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.target());
         let first = if state.turns.is_empty() { self.on.scene.hits.first().map(|h| h.rect.y) } else { Some(self.on.scene.height) };
         let first = first.filter(|_| fits);
         self.welcome.room = if first.is_some() { wants } else { 0 };
         self.welcome.pill = first.filter(|_| was > 0).map(|y| self.on.content.y + y - AIR - self.on.scroll.get());
         if core::mem::replace(&mut self.on.bare, self.welcome.pill.is_some()) != self.on.bare {
-            self.stale = self.wall.1 .0;
+            self.paint_again = self.wallpaper.1 .0;
         }
         asks && self.welcome.room != was
     }

@@ -1,6 +1,3 @@
-//! What someone should know when the machine runs in a web page of ours: where
-//! their words go, what answers them, and whose data it shows. The page around
-//! it shows nothing of its own, so all of that is said here.
 use crate::pages::{button, card, text};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{ABOUT, Passkey, Permission, State};
@@ -8,35 +5,28 @@ use fos_ui::{Node, Tone};
 use fos_json::{json, Value};
 
 const OPENROUTER: &str = "https://openrouter.ai";
+const FIT_NEXT_TO_EACH_OTHER: usize = 3;
 
 pub struct Demo {
-    /// The model, who made it, and its name at OpenRouter.
     pub model: String,
     pub maker: String,
     pub id: String,
-    /// The services it can read from, as many of them ask: a text and a link.
     pub credits: Vec<(String, String)>,
 }
 
-/// Something that only the web page around the machine can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outside {
-    /// Open this address in a new tab.
     Open(String),
-    /// Connect a Google account. The page warns what that means first.
     Connect,
-    /// Erase the disk, if the person is sure.
     StartOver,
     Lock { in_place: bool },
-    /// Show what waits for the person's approval, and what they approve with, in JSON.
     Approvals(String),
 }
 
-/// What the page's sheet needs. `about` is the question that someone wants to answer, or nothing for all of them.
-pub(crate) fn approvals(state: &State, now: u64, about: &str) -> Outside {
+pub(crate) fn approvals(state: &State, now: u64, one_or_all_if_empty: &str) -> Outside {
     let one = |p: &Passkey| json!({"id": p.id, "name": p.name, "site": p.site});
     let all = json!({
-        "about": about,
+        "about": one_or_all_if_empty,
         "passkeys": state.permits.passkeys.iter().map(one).collect::<Vec<_>>(),
         "waiting": state.permits.open(now).map(Permission::whole).collect::<Vec<_>>(),
     });
@@ -44,7 +34,6 @@ pub(crate) fn approvals(state: &State, now: u64, about: &str) -> Outside {
 }
 
 impl Outside {
-    /// What a button below means.
     pub(crate) fn from(action: &Value) -> Option<Outside> {
         match action["open"].as_str() {
             Some(url) => Some(Outside::Open(url.into())),
@@ -63,13 +52,12 @@ pub(crate) fn leads_to(url: &str) -> Value {
 }
 
 impl Demo {
-    pub(crate) fn hello(&self) -> String {
+    pub(crate) fn first_words_to_someone_new(&self) -> String {
         let Demo { model, maker, .. } = self;
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")
     }
 
-    /// For Home, where people find it later.
-    pub(crate) fn section(&self) -> [Node; 2] {
+    pub(crate) fn section_of_home(&self) -> [Node; 2] {
         let note = format!("What you ask goes to {}, through OpenRouter. Don't type secrets.", self.model);
         let buttons = vec![button("About this demo", json!({"do": "view.open", "name": ABOUT}))];
         [Node::Heading { text: "This is a demo".into() }, card("", vec![text(note, Tone::Muted), Node::Row { children: buttons }])]
@@ -97,8 +85,7 @@ impl Demo {
             card("What it can reach", {
                 let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),
                     say("Before the model answers, your browser also asks Cloudflare, which carries this website, to check that you're not a bot.")];
-                // More than this don't fit next to each other.
-                all.extend(credits.chunks(3).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
+                all.extend(credits.chunks(FIT_NEXT_TO_EACH_OTHER).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
                 all
             }),
         ]
