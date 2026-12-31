@@ -195,10 +195,6 @@ type WhereItEnds = i32;
 const CARD_SHADOW_REACH: i32 = 20;
 
 impl Scene {
-    pub fn only_to_look_at(&mut self) {
-        self.hits.clear();
-    }
-
     pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
         self.cards.iter().copied()
     }

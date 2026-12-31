@@ -1,7 +1,6 @@
 //! Looking at the past: the state as it was at any moment that is still kept.
 use crate::{
     archive::{read_state, words, Erasing},
-    diary::{told_at_all, Told},
     state::{summary, State},
     types::*,
 };
@@ -11,7 +10,6 @@ use fos_log::{
     history::{may_be_inside, Entry, Kind, Moment, TIERS},
     BlockDevice, Cursor, Log, Piece,
 };
-use fos_json::{FromJson, ToJson};
 
 /// Keep a copy of the state every so many events, so that stepping around is quick.
 const COPIES: usize = 24;
@@ -86,13 +84,6 @@ impl Loaded {
     /// Whether it goes up to event `n`. If not, something between is damaged.
     pub fn reaches(&self, n: u64) -> bool {
         self.numbers.last().copied().unwrap_or(self.start().events) >= n
-    }
-
-    /// The next event after number `n`, or the last tick of a row.
-    pub fn after(&self, n: u64) -> Option<u64> {
-        let from = self.numbers.partition_point(|x| *x <= n);
-        let ticks = self.events[from..].iter().take_while(|e| matches!(e.body, Body::AppRan { input: Input::Tick, .. })).count();
-        self.numbers.get(from + ticks.max(1) - 1).copied()
     }
 
     pub fn state(&self, when: Moment) -> State {
@@ -203,39 +194,12 @@ pub(crate) fn oldest<D: BlockDevice>(log: &mut Log<D>) -> Option<(u64, u64)> {
     })
 }
 
-/// Everything there is to see of the present and the past. It can only be looked at.
-pub trait Past {
-    fn present(&self) -> &State;
-    /// The state right after an event, or at a time. `None` if that isn't kept.
-    /// If something there is damaged, it's the closest moment before.
-    fn past(&mut self, when: Moment) -> Option<State>;
-    /// The first moment that can be looked at: its event number and its time.
-    fn oldest(&mut self) -> Option<(u64, u64)>;
-    /// The next thing that happened after an event, with ticks in a row as one.
-    fn after(&mut self, n: u64) -> Option<u64>;
-    /// The moment before the last thing that had happened by an event.
-    fn before(&mut self, n: u64) -> Option<u64> {
-        let last = self.past(Moment::Event(n))?.recent_at.back().copied().unwrap_or(0);
-        Some(last.min(n).saturating_sub(1).max(self.oldest()?.0))
-    }
-    /// What happened, by the words in its summary, newest first. The second part
-    /// is where to go on looking, if there may be more.
-    fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>);
-    /// Whether the last answers were empty because the real ones are still on
-    /// their way, from a machine that is elsewhere. Then ask the same again later.
-    fn waiting(&self) -> bool {
-        false
-    }
-}
-
 /// Something that a search found.
-#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub event: u64,
     pub at: u64,
     pub line: String,
-    /// The same for people.
-    pub told: Told,
 }
 
 pub(crate) struct Reads {
@@ -274,7 +238,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
             return None;
         }
         let line = summary(ev, None);
-        text.is_in(&line).then(|| Hit { event: n, at: ev.at, line, told: told_at_all(ev) })
+        text.is_in(&line).then(|| Hit { event: n, at: ev.at, line })
     };
     let (mut hits, more) = walk(log, &text.marks, before, 0, &mut Reads { records_left: LOOK_AT, steps: 0 }, &hit, &|found| found > most, vec![]);
     if hits.len() > most {

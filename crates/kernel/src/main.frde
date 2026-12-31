@@ -254,7 +254,6 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             busy |= wire.send(|most| door.send(most));
         }
 
-        dirty |= shell.recall(&mut rt);
         let events = rt.state().events;
         if (rt.state().showed, rt.beat()) != seen {
             seen = (rt.state().showed, rt.beat());

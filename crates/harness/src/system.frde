@@ -3,9 +3,8 @@
 pub use fos_layout::HOME;
 
 pub const FILES: &str = "Files";
-pub const HISTORY: &str = "History";
 pub const HELP: &str = "Help";
-pub const SYSTEM: [&str; 4] = [HOME, FILES, HISTORY, HELP];
+pub const SYSTEM: [&str; 3] = [HOME, FILES, HELP];
 
 /// The one with this name, however it's capitalised.
 pub fn system_app(name: &str) -> Option<&'static str> {

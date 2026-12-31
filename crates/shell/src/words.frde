@@ -18,18 +18,16 @@ pub enum Role {
     Input,
     Prompt,
     Picture,
-    Timeline(u8),
     Said,
     Saying,
-    News,
-    Page,
+    Page { times_said_where_they_are: usize },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
     pub role: Role,
     pub text: String,
-    pub value: String,
+    pub typed: String,
     pub key: String,
     pub rect: Rect,
     pub here: bool,
@@ -48,7 +46,7 @@ impl Shell {
     fn chooses(&mut self, n: usize, key: &str, state: &State) -> Option<Intent> {
         self.stand(n, key, state);
         match self.keys.clone() {
-            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) || self.would_go_to_a_time_that_nobody_chose(i) => None,
+            Keys::Page(i) if matches!(self.on.scene.hits[i].target, Target::Input { .. }) => None,
             Keys::Page(i) => {
                 let does = self.press(i, None, state);
                 let still_listens_where_it_pressed = self.keys == Keys::App;
@@ -60,10 +58,6 @@ impl Shell {
             Keys::Own(own) => self.press_own(own, state),
             Keys::Prompt | Keys::App | Keys::Gone { .. } => None,
         }
-    }
-
-    fn would_go_to_a_time_that_nobody_chose(&self, i: usize) -> bool {
-        self.is_timeline(&self.on.scene.hits[i].target)
     }
 
     pub fn stand(&mut self, n: usize, key: &str, state: &State) {
@@ -178,15 +172,13 @@ impl Shell {
                 let label = core::mem::take(&mut labels[i]);
                 let label = match &hit.target {
                     Target::Input { called, value, .. } if value.is_empty() => called.clone(),
-                    line if self.is_timeline(line) => self.history.place(),
                     Target::Input { called, value, .. } => format!("{called}: {value}"),
                     Target::Canvas { .. } if label.is_empty() => "Picture".into(),
                     Target::Button { .. } if label.is_empty() => self.on.scene.says[hit.says.clone()].iter().find(|s| s.what == What::Icon).map_or("Button".into(), |s| what_an_icon_says(&s.text)),
                     _ => label,
                 };
-                let value = match &hit.target {
+                let typed = match &hit.target {
                     Target::Input { value, .. } => value.clone(),
-                    line if self.is_timeline(line) => self.history.when(),
                     _ => String::new(),
                 };
                 let can_be_chosen = i < MOST_THAT_ANYONE_LISTENS_TO;
@@ -195,11 +187,10 @@ impl Shell {
                     Some(n) => {
                         let moved_on_by_what_was_inserted = inserted_at.iter().fold(n, |n, at| if *at <= n { n + 1 } else { n });
                         let read = &mut out[moved_on_by_what_was_inserted].0;
-                        (read.text, read.value, read.key) = (label, value, key);
+                        (read.text, read.typed, read.key) = (label, typed, key);
                     }
                     None => {
                         let role = match hit.target {
-                            _ if self.is_timeline(&hit.target) => Role::Timeline(self.history.percent_along_the_timeline()),
                             Target::Input { .. } => Role::Input,
                             Target::Button { .. } | Target::Zoom { .. } => Role::Button,
                             Target::Canvas { .. } | Target::Map { .. } => Role::Picture,
@@ -212,14 +203,14 @@ impl Shell {
                         let is_further_down_or_right = |(o, _): &(Read, Option<Keys>)| o.rect.y > middle || o.rect.y + o.rect.h > middle && o.rect.x > rect.x;
                         let at = out[after_what_comes_before_it..before_what_comes_after_it].iter().position(is_further_down_or_right).map_or(before_what_comes_after_it, |at| after_what_comes_before_it + at);
                         inserted_at.push(at);
-                        out.insert(at, (Read { role, text: label, value, key, rect, here: self.keys == Keys::Page(i) }, Some(Keys::Page(i))));
+                        out.insert(at, (Read { role, text: label, typed, key, rect, here: self.keys == Keys::Page(i) }, Some(Keys::Page(i))));
                     }
                 }
             }
         }
         out.truncate(MOST_THAT_ANYONE_LISTENS_TO);
         let prompt = if self.prompt.is_empty() { "Type what you need".to_string() } else { format!("Type what you need: {}", self.prompt) };
-        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, value: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(Keys::Prompt)));
+        out.push((Read { role: Role::Prompt, key: "prompt".into(), text: prompt, typed: self.prompt.clone(), rect: self.agent.prompt_at()[0], here: false }, Some(Keys::Prompt)));
         for (role, text, rect) in self.agent.words_to_hear() {
             out.push((Read { role, text, rect, ..Default::default() }, None));
         }
@@ -227,13 +218,7 @@ impl Shell {
             let name = touch.name_to_hear(self.agent.is_open());
             out.push(own(Own::Agent(touch), name, rect));
         }
-        if self.on.page.is(fos_harness::HISTORY) && !self.agent.is_open() {
-            for text in self.history.news() {
-                out.push((Read { role: Role::News, text, ..Default::default() }, None));
-            }
-        }
-        let how_often_someone_said_where_they_are = self.times_said_where_they_are.to_string();
-        out.push((Read { role: Role::Page, text: self.on.page.name().into(), value: how_often_someone_said_where_they_are, ..Default::default() }, None));
+        out.push((Read { role: Role::Page { times_said_where_they_are: self.times_said_where_they_are }, text: self.on.page.name().into(), ..Default::default() }, None));
         out
     }
 }

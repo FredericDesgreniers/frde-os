@@ -151,9 +151,6 @@ impl Eyes {
         let first = all.iter().find(|w| words.iter().any(|its| w.text.starts_with(its)) && !w.rect.is_empty());
         first.map_or_else(|| self.misses(&format!("{words:?}")), |w| w.rect)
     }
-    fn line(&self) -> Rect {
-        self.shell.read().into_iter().find(|w| w.role == Role::Button && w.text == "Take it back").map_or_else(|| self.misses("line"), |w| w.rect)
-    }
     fn misses(&self, what: &str) -> Rect {
         if !self.known { return Rect::new(0, 0, self.size.0, self.size.1); }
         panic!("{}: no {what} on the screen, only {:?}", CHANGES[self.change].0, self.shell.read().iter().map(|w| (&w.text, w.rect)).collect::<Vec<_>>())
@@ -489,9 +486,6 @@ fn the_tour_leaves_nothing_behind() {
         ("it's made", |e| { e.status.0 = None; says(&mut e.rt, json!({"say": "Here it is.", "commands": [{"do": "view.save", "name": "List", "code": LIST}, {"do": "view.open", "name": "List"}], "done": true})) }),
         ("it's used", |e| { let (x, y) = e.at(&["Press"]); let i = e.shell.click(x, y, e.rt.state()); e.asks(i) }),
         ("the agent changes it", |e| { e.does(json!({"do": "prompt", "text": "More"})); says(&mut e.rt, json!({"say": "", "commands": [{"do": "app.set", "name": "List", "values": {"state.n": 7}}], "done": true})) }),
-        ("a hand pulls the line", |e| { let r = e.line(); let i = e.shell.down(r.x + r.w - 56, r.y + r.h / 2, e.rt.state()); e.asks(i); e.shell.drag(r.x + r.w / 2, r.y + r.h / 2) }),
-        ("to its start", |e| { let r = e.line(); e.shell.drag(r.x + 52, r.y + r.h / 2) }),
-        ("it lets go", |e| { let r = e.line(); let i = e.shell.up(r.x + 52, r.y + r.h / 2, e.rt.state()); e.asks(i) }),
         ("home", |e| e.does(json!({"do": "view.close"}))),
         ("it ends", |e| e.does(json!({"do": "tour", "on": false}))),
     ];
@@ -500,12 +494,10 @@ fn the_tour_leaves_nothing_behind() {
         for (name, step) in STEPS {
             let was = e.px.clone();
             step(&mut e);
-            e.shell.recall(&mut e.rt);
             // WHY: The page makes room for what stands on the pill one picture after that has come. What is left behind is still there then.
             e.draw(true);
             e.look(false, name)?;
             for ms in [10, 40, 90, 600, 5000] {
-                e.shell.recall(&mut e.rt);
                 if e.shell.glide(ms) {
                     e.draw(false);
                     e.look(false, &format!("{name}, {ms} ms on"))?;

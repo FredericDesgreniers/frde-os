@@ -19,8 +19,7 @@ pub enum Tour {
     Use,
     /// Have the agent go on from there.
     Share,
-    /// Take back what it did.
-    Undo,
+    #[json(alias = "undo")]
     Look,
 }
 
@@ -64,9 +63,7 @@ impl Tour {
             (
                 Tour::Share,
                 Body::AppChanged { .. } | Body::AppRan { .. } | Body::ViewSaved { .. } | Body::FileWritten { .. } | Body::FileEdited { .. },
-            ) if agent => Tour::Undo,
-            // There are many ways to take something back, so any new request will do.
-            (Tour::Undo, Body::Rewound { .. } | Body::TurnStarted { .. }) => Tour::Look,
+            ) if agent => Tour::Look,
             (Tour::Look, Body::TurnStarted { .. }) => return None,
             (Tour::Look, Body::ViewOpened { .. }) if !agent => return None,
             _ => self,
@@ -107,18 +104,9 @@ impl Tour {
             Tour::Use if pet => ("It's yours. Try it.", "Go on, it's hungry.", None),
             Tour::Use => ("It's yours. Try it.", "Use it by hand, and I'll see what you did.", None),
             Tour::Share => ("Now ask me to change it.", "I can see what you did, so we can do this together.", Some(change)),
-            Tour::Undo => ("Not what you wanted?", "Take it back. Nothing is ever lost.", Some("Take that back")),
             Tour::Look if open.is_some() => ("Just like that.", "Nothing is ever lost, and what you make stays.", None),
             Tour::Look => ("That's all there is to it.", "Ask, use it, change it, take it back. Type \"tour\" to see this again.", None),
         };
         Says { title, more, ask }
     }
-}
-
-pub fn way_back(state: &State, view: &str) -> Option<(u64, u64)> {
-    let dids = state.finished.iter().map(|f| &f.did).chain(state.turns.values().map(|t| &t.did));
-    let all = dids.flat_map(|d| &d.changed).filter(|c| c.view && c.name == view && !c.over && c.was != c.event);
-    let last = all.clone().last().filter(|c| c.was.is_some())?;
-    let made = all.clone().rev().find(|c| c.was.is_none()).and_then(|c| c.event);
-    Some((made.unwrap_or(last.before).min(last.before), last.before))
 }

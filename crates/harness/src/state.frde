@@ -1,4 +1,4 @@
-use crate::{diary::{self, Told}, permits::Permits, system::{system_app, SYSTEM}, tour::Tour, types::*};
+use crate::{permits::Permits, system::{system_app, SYSTEM}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -16,7 +16,6 @@ const CHAT_KEPT: usize = 100;
 /// Files whose first words are shown.
 pub(crate) const PREVIEWED: usize = 20;
 const RECENT_KEPT: usize = 200;
-pub(crate) const DIARY_KEPT: usize = 40;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
 const ACTS_KEPT: usize = 30;
@@ -674,9 +673,6 @@ pub struct State {
     /// Which event each of them was.
     #[json(default)]
     pub recent_at: VecDeque<u64>,
-    /// The latest of what is worth telling people.
-    #[json(default)]
-    pub diary: VecDeque<Told>,
     /// How often each app has ticked since anything else happened.
     #[json(default)]
     ticks: BTreeMap<String, u64>,
@@ -740,7 +736,6 @@ impl Default for State {
             chat: VecDeque::new(),
             recent: VecDeque::new(),
             recent_at: VecDeque::new(),
-            diary: VecDeque::new(),
             ticks: BTreeMap::new(),
             signals: VecDeque::new(),
             finished: VecDeque::new(),
@@ -761,7 +756,7 @@ impl State {
     pub(crate) fn told(&self, at: u64) -> Value {
         let State {
             boots, events, files, timers, views, screens, last_screen, theme, budget, tour, network, disk, versions, updating, permits, turns, effects, chat, erasing, acts,
-            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, diary: _, ticks: _, signals: _, finished: _, given: _, typing: _,
+            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, ticks: _, signals: _, finished: _, given: _, typing: _,
             bytes: _, timer_bytes: _, fetched_bytes: _, spaces: _,
         } = self;
         let view = |(name, v): (&String, &Rc<View>)| {
@@ -839,6 +834,26 @@ impl State {
     /// Whether there is something with this name to open: a view, or an app that comes with the system.
     pub fn can_open(&self, name: &str) -> bool {
         self.views.contains_key(name) || SYSTEM.contains(&name)
+    }
+
+    fn close_everywhere(&mut self, name: &str) {
+        let events = self.events;
+        for s in self.screens.values_mut().filter(|s| s.shows(name)) {
+            // Its pane closes, unless there is no other.
+            let left = s.layout().without(Some(name)).unwrap_or_else(|| Layout::one(None));
+            let open = s.open.clone().filter(|o| o != name || s.layout.is_none());
+            let first = || left.leaves()[0].map(String::from);
+            let open = if left.has(open.as_deref()) { open } else { first() };
+            s.lay_out(left, open, events);
+        }
+    }
+
+    pub(crate) fn shown_but_gone(&self) -> BTreeSet<String> {
+        self.screens.values().flat_map(Screen::views).filter(|name| !self.can_open(name)).collect()
+    }
+
+    pub(crate) fn close_what_is_gone(&mut self) {
+        self.shown_but_gone().iter().for_each(|name| self.close_everywhere(name));
     }
 
     /// Someone may have named a view like an app of the system before that had a name: which, and what
@@ -957,9 +972,6 @@ impl State {
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();
         }
-        if self.diary.is_empty() {
-            self.diary = diary::from_lines(self);
-        }
     }
 
     /// The files, with those that changed last first when there are many. The model sees how
@@ -1019,10 +1031,6 @@ impl State {
             _ => false,
         } {
             return;
-        }
-        self.diary.extend(diary::told(ev));
-        while self.diary.len() > DIARY_KEPT {
-            self.diary.pop_front();
         }
         let mut line = summary(ev, Some(self));
         if let Body::AppRan { name, input: Input::Tick, times, .. } = &ev.body {
@@ -1442,15 +1450,7 @@ impl State {
             }
             Body::ViewDeleted { name } => {
                 self.set_view(name, None);
-                let events = self.events;
-                for s in self.screens.values_mut().filter(|s| s.shows(name)) {
-                    // Its pane closes, unless there is no other.
-                    let left = s.layout().without(Some(name)).unwrap_or_else(|| Layout::one(None));
-                    let open = s.open.clone().filter(|o| o != name || s.layout.is_none());
-                    let first = || left.leaves()[0].map(String::from);
-                    let open = if left.has(open.as_deref()) { open } else { first() };
-                    s.lay_out(left, open, events);
-                }
+                self.close_everywhere(name);
             }
             Body::ViewRenamed { name, to } => self.rename_view(name, to),
             Body::MapMoved { name, map, to, home } => {

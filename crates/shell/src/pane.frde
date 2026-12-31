@@ -317,7 +317,6 @@ impl Shell {
     }
 
     fn give_the_focus_to(&mut self, i: usize) {
-        self.let_go();
         self.lets_go_of_page();
         (self.drags_a_box_from, self.last_click_in, self.on.pressed_and_did_nothing_since) = (None, None, false);
         self.on.pressed.much.aim(0);

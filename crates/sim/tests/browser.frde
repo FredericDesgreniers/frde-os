@@ -344,11 +344,9 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     }
     assert_eq!(press_all(&mut p, 6), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
-    // Nor does it pass for the timeline or the prompt, for someone who only hears it.
     p.run(20);
     let words = p.m().words();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
-    assert!(!words.iter().any(|w| matches!(w.role, Role::Timeline(_))));
     assert_eq!(words.iter().filter(|w| w.text == "Type what you need").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
@@ -794,8 +792,8 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
                         r#"{"do":{"tab":"x","n":1,"wanted":{"view":{"name":"\u0000","action":{"do":7}}}}}"#,
                         r#"{"do":{"tab":"x","n":2,"wanted":{"user":{"do":"app.key","name":"gone","key":""}}}}"#,
                         r#"{"ask":{"tab":"x","about":{"event":18446744073709551615}}}"#,
-                        r#"{"ask":{"tab":"x","about":{"after":18446744073709551615}}}"#,
-                        r#"{"ask":{"tab":"x","about":{"find":{"text":"\u202e","before":0,"most":18446744073709551615}}}}"#,
+                        r#"{"seen":{"tab":"nobody","seen":true}}"#,
+                        r#"{"did":{"tab":"x","n":18446744073709551615,"refused":"\u202e"}}"#,
                         r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
                         r#"{"do":{"tab":"x","n":3,"wanted":{"user":{"do":"account.skip","account":"google"}}}}"#,
@@ -911,16 +909,9 @@ fn hostile_notes_to_a_follower(seed: u64) {
             p.host.event(NOW + p.up, Event::Key(key), b"").unwrap();
         }
         (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
-        if i > 1 {
-            // It also asks about the past.
-            for key in ["F3", "ArrowLeft"] {
-                p.b.event(NOW + p.up, Event::Key(key.into()), b"").unwrap();
-                (0..4).for_each(|_| p.run(16));
-            }
-        }
     }
     assert!(p.agree(), "seed {seed}: it never followed");
-    for kind in ["welcome", "events", "told"] {
+    for kind in ["welcome", "events"] {
         assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
     // Nobody asked for this one, so it isn't taken.
@@ -930,7 +921,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
 
     let (mut drawn, mut believed) = (0, 0);
     for _ in 0..80 {
-        let kind = *rng.pick(&["welcome", "events", "events", "told", "did"]);
+        let kind = *rng.pick(&["welcome", "events", "events", "did"]);
         if kind == "welcome" {
             // It asks to join, and the false one is the first to arrive.
             p.hears(HERE);
@@ -1559,21 +1550,6 @@ fn chaos_while_the_file_is_given() {
     assert!(cuts >= 6, "only {cuts} power cuts");
 }
 
-/// The History page shows the past here too.
-#[test]
-fn the_past_is_shown() {
-    let mut p = Page::new(8);
-    p.ask("/write todo milk");
-    p.run(200);
-    p.event(Event::Key("F3".into()), b"").unwrap();
-    p.run(200);
-    let now = p.m().frame().0.to_vec();
-    p.event(Event::Key("ArrowLeft".into()), b"").unwrap();
-    p.run(200);
-    let then = p.m().frame().0.to_vec();
-    assert!(now.iter().zip(&then).filter(|(a, b)| a != b).count() > 1000, "it looks the same");
-}
-
 /// Counts what is read of a disk.
 struct Counted(SimDisk, u64);
 
@@ -1647,13 +1623,11 @@ fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     assert_eq!(items(&mut p).as_array().unwrap().len(), 6, "it added what was there already, or nothing");
     let said = p.m().state().chat.back().unwrap().text.clone();
     assert!(said.contains("ticked off milk"), "{said}");
-    at(&mut p, Tour::Undo);
+    at(&mut p, Tour::Look);
     // Only what the agent added goes, not the list, and not what was ticked off.
     ask(&mut p, "Take that back");
     assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
     assert_eq!(items(&mut p)[0]["done"], true);
-    at(&mut p, Tour::Look);
-    ask(&mut p, "who are you?");
     assert_eq!(p.m().state().tour, None);
     p.restart();
     assert_eq!(p.m().state().tour, None, "it only comes by itself once");

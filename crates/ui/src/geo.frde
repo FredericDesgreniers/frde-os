@@ -37,8 +37,6 @@ pub struct Map {
     pub markers: Vec<Marker>,
     #[json(skip_serializing_if = "Value::is_null")]
     pub action: Value,
-    #[json(skip)]
-    pub is_only_a_picture: bool,
     #[json(flatten)]
     pub place: Place,
     #[json(flatten, skip_serializing)]
@@ -180,10 +178,8 @@ impl Ctx<'_> {
         let view = View::new(moved.spot, r.w, r.h);
         let t = *self.theme;
         let (outside, first) = (self.inside_hit, self.scene.hits.len());
-        let focused = !m.is_only_a_picture && self.hit(r, RADIUS, Target::Map { name: m.id().into(), view, action: m.action.clone(), cut_off: (0, 0) }, Called::Name(m.called()));
-        if m.is_only_a_picture {
-            self.say(r, m.called(), What::Label);
-        } else if self.scene.hits.len() > first {
+        let focused = self.hit(r, RADIUS, Target::Map { name: m.id().into(), view, action: m.action.clone(), cut_off: (0, 0) }, Called::Name(m.called()));
+        if self.scene.hits.len() > first {
             if let Some(Hit { rect, target: Target::Map { cut_off, .. }, .. }) = self.scene.hits.last_mut() {
                 *cut_off = (rect.x - r.x, rect.y - r.y);
             }
@@ -218,7 +214,7 @@ impl Ctx<'_> {
             }
             self.label_marker_where_free(m, dot, own, &mut taken, &t, &mut ops);
         }
-        if !m.is_only_a_picture && r.w >= 160 && r.h >= 150 {
+        if r.w >= 160 && r.h >= 150 {
             for (i, (by, name, called)) in [(1, "plus", "Closer"), (-1, "minus", "Farther away")].into_iter().enumerate() {
                 let own = Rect::new(r.w - ZOOM_BUTTON - 10, 10 + i as i32 * (ZOOM_BUTTON + 6), ZOOM_BUTTON, ZOOM_BUTTON);
                 let on = Rect { x: own.x + r.x, y: own.y + r.y, ..own };

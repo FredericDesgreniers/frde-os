@@ -1,6 +1,6 @@
-use crate::{agent::{Offer, Touch}, demo::{Demo, Outside}, ease::Ease, history::{History, Look}, pages::{boxed, button, ideas, ideas_upright, as_wide_as_there_is_room}, Keys, Own, Page, Shell, ABOVE_A_PAGE_WITHOUT_A_TITLE, HEIGHT_OF_THE_STATUS_LINE};
+use crate::{agent::Offer, demo::{Demo, Outside}, ease::Ease, pages::{boxed, button, ideas, ideas_upright, as_wide_as_there_is_room}, Page, Shell, ABOVE_A_PAGE_WITHOUT_A_TITLE, HEIGHT_OF_THE_STATUS_LINE};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
-use fos_harness::{way_back, Command, EffectState, Live, State, Tour, When, SYSTEM};
+use fos_harness::{EffectState, Live, State, Tour, SYSTEM};
 use fos_json::{json, FromJson, ToJson};
 use fos_ui::{layout, Align, Fill, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, OWN_MARK, Size, Text, Theme, Tone};
 
@@ -73,8 +73,6 @@ pub(crate) struct Welcome {
     pub says: (String, String, i32, u32),
     pub room: i32,
     pub pill: Option<i32>,
-    pub line: Option<(String, History)>,
-    pub dropped: bool,
     pub on: bool,
 }
 
@@ -201,7 +199,6 @@ impl Shell {
         let (tour, view) = self.heads(state)?;
         let (words, offer) = match tour.says(state, view.as_deref()).ask {
             _ if !self.prompt.is_empty() => ("Send me this, or change it first.", None),
-            _ if self.welcome.line.is_some() => ("Drag the line back to before I changed it.", Some(Offer::Line)),
             Some(ask) => ("For example:", Some(Offer::PutInThePrompt(ask.into()))),
             None if tour == Tour::Look && view.is_some() => ("See where you find it again.", Some(Offer::Home)),
             None => return None,
@@ -222,19 +219,6 @@ impl Shell {
         }
         let heads = self.heads(state);
         self.welcome.on = heads.is_some() || self.welcomes(state);
-        let view = heads.as_ref().and_then(|(_, view)| view.clone());
-        let back = view.as_ref().filter(|_| state.tour == Some(Tour::Undo) && state.turns.is_empty()).and_then(|v| Some((v, way_back(state, v)?)));
-        match back {
-            Some((name, (from, _))) => match &mut self.welcome.line {
-                Some((of, line)) if *of == **name => line.now = state.events,
-                line => *line = Some((name.clone(), History::since(from, state.events, name))),
-            },
-            None => self.drop_line(),
-        }
-        let on_it = self.pulls.is_some() || self.welcome.dropped || self.keys == Keys::Own(Own::Agent(Touch::Offer(Offer::Line)));
-        if let Some((_, line)) = self.welcome.line.as_mut().filter(|(_, line)| !on_it && line.chosen().is_some()) {
-            line.see(Look::Now);
-        }
         let says = heads.map_or(Default::default(), |(tour, view)| {
             let says = tour.says(state, view.as_deref());
             (String::from(says.title), String::from(says.more))
@@ -298,72 +282,8 @@ impl Shell {
         asks && self.welcome.room != was
     }
 
-    pub(crate) fn before_that(&self, name: &str) -> Option<Node> {
-        let (of, line) = self.welcome.line.as_ref()?;
-        line.as_it_was().filter(|_| of == name).cloned()
-    }
-
-    pub(crate) fn shows_past(&self) -> bool {
-        matches!(&self.on.page, Page::View(name) if self.before_that(name).is_some())
-    }
-
     pub(crate) fn asks_to_lock(&mut self, state: &State) {
         self.outside = Some(Outside::Lock { in_place: state.tour == Some(Tour::Lock) && self.welcomes(state) });
-    }
-
-    pub(crate) fn drop_line(&mut self) {
-        if self.welcome.line.take().is_some() {
-            self.pulls = None;
-        }
-    }
-
-    pub(crate) fn takes_line(&mut self, x: i32, y: i32) -> bool {
-        let Some(at) = self.agent.line_at(x, y) else { return false };
-        let Some((_, line)) = &mut self.welcome.line else { return false };
-        line.grab(x - at.x, at.w);
-        self.pulls = Some(x);
-        true
-    }
-
-    pub(crate) fn pulls_line(&mut self, x: i32) -> bool {
-        let (Some(from), Some((_, line))) = (&mut self.pulls, &mut self.welcome.line) else { return false };
-        line.pull(x.saturating_sub(core::mem::replace(from, x)));
-        self.hand.moved_and_not_drawn_there_yet = true;
-        true
-    }
-
-    pub(crate) fn drops_line(&mut self) -> bool {
-        let had = self.pulls.take().is_some();
-        self.welcome.dropped |= had;
-        had
-    }
-
-    pub(crate) fn goes_back(&mut self, state: &State) {
-        self.welcome.dropped = false;
-        let Some((name, line)) = &mut self.welcome.line else { return };
-        line.let_go();
-        let chosen = line.chosen();
-        line.see(Look::Now);
-        if let Some(at) = chosen.filter(|at| state.views.get(name).is_some_and(|v| *at < v.event)) {
-            let point = When { event: Some(at), ..Default::default() };
-            self.panes.said_once_it_heard_where.push(crate::Intent::User(Command::Rewind { point, file: None, view: Some(name.clone()) }));
-        }
-    }
-
-    pub(crate) fn steps_line(&mut self, back: bool) {
-        if let Some((_, line)) = &mut self.welcome.line {
-            line.see(if back { Look::Earlier } else { Look::Later });
-        }
-    }
-
-    pub(crate) fn presses_line(&mut self, state: &State) {
-        let Some((name, line)) = &mut self.welcome.line else { return };
-        if line.chosen().is_none() {
-            if let Some((_, before)) = way_back(state, name) {
-                line.see(Look::At(fos_harness::Moment::Event(before)));
-            }
-        }
-        self.goes_back(state);
     }
 }
 

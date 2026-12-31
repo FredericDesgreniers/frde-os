@@ -374,9 +374,9 @@ fn tasks() -> Vec<Task> {
             |a| !a.state.screens[&0].layout().is_split() && a.state.open_on(0) == Some("Notes") && a.state.views.len() == 2,
         ),
         task(
-            "Put the history under the counter",
-            counter().into_iter().chain([json!({"do": "layout.set", "layout": {"row": ["Counter", "History"]}, "focus": "Counter"})]).collect(),
-            |a| json!(a.state.screens[&0].layout())["column"] == json!(["Counter", "History"]) && a.state.views["Counter"].code == counter()[0]["code"].as_str().unwrap(),
+            "Put the files under the counter",
+            counter().into_iter().chain([json!({"do": "layout.set", "layout": {"row": ["Counter", "Files"]}, "focus": "Counter"})]).collect(),
+            |a| json!(a.state.screens[&0].layout())["column"] == json!(["Counter", "Files"]) && a.state.views["Counter"].code == counter()[0]["code"].as_str().unwrap(),
         ),
         task("open files", counter(), |a| a.state.open_on(0) == Some("Files") && a.state.views.len() == 1),
         task("show my files next to the counter", counter(), |a| {
@@ -465,7 +465,7 @@ fn about_itself() -> Vec<Task> {
     // WHY: on a machine that someone uses, what matters isn't the last thing that happened, and the message to the model leaves it out.
     let everyday = |times| (0..times).map(|n| match n % 4 {
         0 => json!({"do": "view.open", "name": "Files"}),
-        2 => json!({"do": "view.open", "name": "History"}),
+        2 => json!({"do": "view.open", "name": "Help"}),
         _ => json!({"do": "view.close"}),
     }).collect::<Vec<_>>();
     let task = |prompt, before: Vec<Vec<Value>>, passed| Task { prompt, before: [everyday(200), before.concat(), everyday(60)].concat(), passed };

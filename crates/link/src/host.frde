@@ -75,11 +75,7 @@ impl Host {
                 let refused = carry_out(rt, screen, now, wanted)?;
                 self.out.push(Note::Did { tab, n, refused });
             }
-            Note::Ask { tab, about } => {
-                let answer = about.answer(rt);
-                self.out.push(Note::Told { tab, about, answer });
-            }
-            Note::Told { .. } | Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => {}
+            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => {}
         }
         Ok(())
     }
