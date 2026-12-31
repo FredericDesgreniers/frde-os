@@ -16,12 +16,7 @@ pub enum Global {
 static ALL: Table<Global> = Table::new();
 static IDS: Memo<Global, Gid> = Memo::new();
 pub fn global(g: Global) -> Gid {
-    IDS.get_or_make(g, || {
-        if ALL.is_nearly_full() {
-            crate::ends::stop_because_there_is_no_room_for_all_it_needs();
-        }
-        ALL.add(g)
-    })
+    IDS.get_or_make(g, || ALL.add(g))
 }
 pub fn get(g: Gid) -> Global {
     *ALL.get(g)

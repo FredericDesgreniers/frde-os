@@ -133,16 +133,11 @@ pub fn count_the_types_it_is_made_for(i: Inst) {
         of_this.len()
     };
     if how_many > MOST_TYPES_FOR_ONE {
-        stop_because_of_its_many_types(name);
+        stop_with_error(name.span, format!("`{}` is needed for too many different types or numbers: maybe something leads to itself with another one each time", name.sym));
     }
-}
-fn stop_because_of_its_many_types(name: Name) -> ! {
-    stop_with_error(name.span, format!("`{}` is needed for too many different types or numbers: maybe something leads to itself with another one each time", name.sym))
 }
 pub fn stop_because_there_is_no_room_for_all_it_needs() -> ! {
     let most_types = TYPES_OF_EACH.lock().unwrap().iter().flatten().map(|(_, (name, types))| (types.len(), std::cmp::Reverse(name.span.0), *name)).max_by_key(|(n, at, _)| (*n, *at));
-    match most_types {
-        Some((_, _, name)) => stop_because_of_its_many_types(name),
-        None => stop_with_error(Span(0), "this program needs more functions and data than fit".into()),
-    }
+    let (at, what) = most_types.map_or((Span(0), String::new()), |(n, _, name)| (name.span, format!(". Most of all it needs `{}`, for {n} different types or numbers", name.sym)));
+    stop_with_error(at, format!("this program needs more than fits{what}"))
 }

@@ -70,7 +70,7 @@ What is different:
 - Where a trait's function returns an `impl Trait`, its caller only knows what the trait says of it, also if the impl names the type. Rust shows
   that type to whoever calls it for a type that is known.
 - A type is refused if it takes more than 2000 steps, from each type to one that is in it or behind its `impl Trait`, until nothing is left. Rust stops much earlier.
-- A function, constant or type of your own that is needed for more than 2000 different types or numbers is refused, since that is nearly always one
+- A function, constant or type of your own that is needed for more than 2000 different types or numbers is refused (each closure is a type), since that is nearly always one
   that leads to itself without an end. Rust has no such limit, but stops where one leads to the next over 128 times.
 - What a type of a trait asks for (`type I<'a> where Self: 'a`) is counted on in a `for<'a>`, so `for_each` of an iterator that lends works
   without `Self: 'static`, which Rust wants. It's shown where a real lifetime is put in. The same goes for all that a type

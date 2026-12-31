@@ -25,12 +25,11 @@ impl<T> Table<T> {
     }
     pub fn add(&self, v: T) -> u32 {
         let n = self.len.fetch_add(1, Relaxed);
+        if n as usize >= MOST {
+            crate::ends::stop_because_there_is_no_room_for_all_it_needs();
+        }
         self.slots[n as usize].store(Box::leak(Box::new(v)), Release);
         n
-    }
-    pub fn is_nearly_full(&self) -> bool {
-        const FOR_OTHER_THREADS_UNTIL_THE_PROGRAM_STOPS: usize = 1000;
-        self.len() as usize + FOR_OTHER_THREADS_UNTIL_THE_PROGRAM_STOPS > MOST
     }
     #[inline]
     pub fn get(&self, n: u32) -> &'static T {
