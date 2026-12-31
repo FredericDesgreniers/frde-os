@@ -30,6 +30,13 @@ async function test() {
   await becomes("and is told", () => text("#written"), "early");
   is("effects run in the browser, and once", text("#effects"), "1");
   is("elsewhere", one("#dialog").parentNode, document.body);
+  const from_the_server = new DOMParser().parseFromString(page, "text/html").querySelectorAll("#styles i");
+  is("the styles are there", from_the_server.length, 22);
+  for (const i of from_the_server) {
+    const names = [...i.style].filter((n) => n !== "--own" && n !== "color" && !n.startsWith("background"));
+    is(`a style never becomes another one: ${i.outerHTML}`, names.join(" ") + i.style.color, "red");
+  }
+  is("the good ones are there", [...from_the_server].filter((i) => i.style.getPropertyValue("--own")).length, 7);
   is("what everything inside can use", text("#named"), "dark");
   await becomes("something heard", () => text("#ticks"), "7");
 

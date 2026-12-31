@@ -63,6 +63,7 @@ export default async function () {
   is("a memo only says what is new", one("#evens").textContent, "5");
   is("each that went said so", one("#gone").textContent, "3");
   is("an effect ran when what it asked for changed", one("#runs").textContent, "8");
+  is("each time around has its own variable", one("#rounds").textContent, "0 10 2 ");
 
   await write("again");
   one("#new").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

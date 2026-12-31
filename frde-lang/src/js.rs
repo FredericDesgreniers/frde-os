@@ -13,6 +13,7 @@ use crate::{
     ty::*,
     util::*,
 };
+pub use shape::could_do_something_when_dropped;
 use shape::*;
 use tidy::*;
 
@@ -356,7 +357,7 @@ impl Program {
 impl Program {
     fn name_calls_from_outside(&mut self) {
         let mut all: Vec<String> = vec![];
-        for f in (0..funcs()).filter(|f| ast::attr(func(*f).ast.attrs, sym("server")).is_some()) {
+        for f in functions_of_the_server() {
             let s = sig(f);
             let Kind::Adt(_, [ret, ..]) = *s.ret else { unreachable!() };
             let name = crate::tag::name_from_outside(func(f).ast);
@@ -367,6 +368,7 @@ impl Program {
             all.push(format!("{name:?}: [{}, [{}], {}]", self.name(Inst::Fn(f, &[])), shapes.join(", "), self.shape(*ret)));
         }
         self.lines.push(format!("const calls_from_outside = {{ {} }};", all.join(", ")));
+        self.lines.push(format!("const have_no_inside = new Set({:?});", crate::tag::HAVE_NO_INSIDE));
     }
 }
 fn is_shared(n: &str) -> bool {
@@ -467,6 +469,25 @@ struct Writer<'a> {
     at: Span,
 }
 type Arg = (Ty, Ex);
+fn is_set_after(body: &mir::Body, block: usize, step: usize, l: u32) -> bool {
+    let sets = |steps: &[(Step, Span)]| steps.iter().any(|(s, _)| matches!(s, Step::Set(p, _) | Step::Call(p, ..) if p.local == l));
+    let mut seen = vec![false; body.blocks.len()];
+    let mut todo = vec![];
+    if sets(&body.blocks[block].steps[step + 1..]) {
+        return true;
+    }
+    body.blocks[block].end.each(|t| todo.push(t as usize));
+    while let Some(i) = todo.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        if sets(&body.blocks[i].steps) {
+            return true;
+        }
+        body.blocks[i].end.each(|t| todo.push(t as usize));
+    }
+    false
+}
 impl Writer<'_> {
     fn ty(&self, t: Ty) -> Ty {
         put(t, self.args)
@@ -1613,10 +1634,17 @@ impl Writer<'_> {
             }
         }
         let cells_of_params: Vec<usize> = (1..=params).filter(|l| self.is_cell[*l]).collect();
-        for b in &body.blocks {
-            for (s, at) in &b.steps {
+        for (i, b) in body.blocks.iter().enumerate() {
+            for (k, (s, at)) in b.steps.iter().enumerate() {
                 self.at = *at;
                 self.step(s);
+                // WHY: a closure that is kept still has the one from this time around.
+                if let Step::Dead(l) = *s {
+                    let l = l as usize;
+                    if l > params && self.is_cell[l] && self.is_set_twice[l] && is_set_after(body, i, k, l as u32) {
+                        self.out.push(St::Set(l as Var, Ex::cell(plain("undefined"))));
+                    }
+                }
             }
             self.at = b.span;
             let goes = match b.end {
@@ -1875,6 +1903,7 @@ impl Writer<'_> {
     }
 }
 
+#[derive(Default)]
 pub struct Made {
     pub script: String,
     pub parts_of_the_page: Vec<String>,
@@ -1951,7 +1980,18 @@ fn split_by_name(all: &str) -> Lines {
     }
     out
 }
+fn functions_of_the_server() -> impl Iterator<Item = u32> {
+    (0..funcs()).filter(|f| ast::attr(func(*f).ast.attrs, sym("server")).is_some())
+}
+fn refuse_functions_of_the_server_for_any_type() -> bool {
+    let all: Vec<u32> = functions_of_the_server().filter(|f| !sig(*f).generics.names.is_empty()).collect();
+    all.iter().for_each(|f| error(func(*f).name.span, "a `#[server]` can't be for any type, because a browser can only ask for one that's there"));
+    all.is_empty()
+}
 pub fn make(main: u32, name: &str) -> Made {
+    if !refuse_functions_of_the_server_for_any_type() {
+        return Made::default();
+    }
     let mut p = Program::default();
     let start = p.name(Inst::Fn(main, &[]));
     if is_for(For::Server) {

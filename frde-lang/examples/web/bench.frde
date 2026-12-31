@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use web::{signal, start, Html, Live, Set};
 
 #[derive(Clone, PartialEq)]
@@ -35,11 +36,11 @@ fn Row(line: Live<Line>, chosen: Live<u32>, set_chosen: Set<u32>, set_lines: Set
 fn main() {
     let (lines, set_lines) = signal(Vec::<Line>::new());
     let (chosen, set_chosen) = signal(0);
-    let mut maker = Maker { next: 0, seed: 1 };
+    let maker = RefCell::new(Maker { next: 0, seed: 1 });
     start(|| <div class="container">
-        <button id="run" on:click={|| set_lines.set(maker.lines(1000))}>"Create 1,000 rows"</button>
-        <button id="runlots" on:click={|| set_lines.set(maker.lines(10000))}>"Create 10,000 rows"</button>
-        <button id="add" on:click={|| set_lines.update(|l| l.extend(maker.lines(1000)))}>"Append 1,000 rows"</button>
+        <button id="run" on:click={|| set_lines.set(maker.borrow_mut().lines(1000))}>"Create 1,000 rows"</button>
+        <button id="runlots" on:click={|| set_lines.set(maker.borrow_mut().lines(10000))}>"Create 10,000 rows"</button>
+        <button id="add" on:click={|| set_lines.update(|l| l.extend(maker.borrow_mut().lines(1000)))}>"Append 1,000 rows"</button>
         <button id="update" on:click={|| set_lines.update(|l| for l in l.iter_mut().step_by(10) { l.label.push_str(" !!!"); })}>"Update every 10th row"</button>
         <button id="clear" on:click={|| set_lines.set(vec![])}>"Clear"</button>
         <button id="swaprows" on:click={|| set_lines.update(|l| if l.len() > 998 { l.swap(1, 998); })}>"Swap Rows"</button>

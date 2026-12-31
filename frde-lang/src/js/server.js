@@ -1,4 +1,24 @@
-const have_no_inside = new Set(["area", "br", "col", "hr", "img", "input", "link", "meta", "source"]);
+// WHY: a browser takes a style only if it's one value, and here it's written among the others.
+function is_one_value(v) {
+  const to_close = [];
+  for (let i = 0; i < v.length; i++) {
+    const c = v[i];
+    if (c === "\"" || c === "'") {
+      for (i++; v[i] !== c; i++) {
+        if (v[i] === "\\") i++;
+        if (i >= v.length || "\n\r\f".includes(v[i])) return false;
+      }
+    } else if (c === "(" && v.slice(Math.max(0, i - 3), i).toLowerCase() === "url" && !"\"'".includes(v.slice(i + 1).trimStart()[0])) {
+      const end = v.indexOf(")", i);
+      if (end < 0 || [..."\"'(\\ \n\r\t\f"].some((c) => v.slice(i + 1, end).trim().includes(c))) return false;
+      i = end;
+    } else if (c === "(" || c === "[") to_close.push(c === "(" ? ")" : "]");
+    else if (c === ")" || c === "]") {
+      if (to_close.pop() !== c) return false;
+    } else if (";!{}\\".includes(c) || v.startsWith("/*", i)) return false;
+  }
+  return to_close.length === 0;
+}
 function escaped(s) {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\"", "&quot;");
 }
@@ -80,6 +100,7 @@ class PageNode {
   get "style"() {
     return {
       setProperty: (name, v) => {
+        if (!is_one_value(String(v ?? ""))) return;
         (this.styles ??= new Map()).set(name, v);
         this.setAttribute("style", [...this.styles].map(([n, v]) => `${n}:${v}`).join(";"));
       },

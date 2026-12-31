@@ -1173,7 +1173,7 @@ impl<'a> Look<'a> {
                 let c = closed(c);
                 let f = c.found.get()?;
                 if more_than_once && f.returns_borrow_of_itself {
-                    self.impossible("this closure returns something borrowed from itself, so it can only be called once".into());
+                    self.impossible("this closure returns something borrowed from itself, or lends it for longer than one call, so it can only be called once".into());
                 }
                 let all = c.types_and_lives(args, |_| self.fresh());
                 for (a, b) in &f.outlives {

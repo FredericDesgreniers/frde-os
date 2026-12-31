@@ -20,7 +20,7 @@ enum Inside {
     OneOf(L<Expr>),
     Each(L<Pat>, L<Expr>, L<Block>),
 }
-const HAVE_NO_INSIDE: [&str; 9] = ["area", "br", "col", "hr", "img", "input", "link", "meta", "source"];
+pub const HAVE_NO_INSIDE: [&str; 9] = ["area", "br", "col", "hr", "img", "input", "link", "meta", "source"];
 
 fn escaped(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
@@ -333,7 +333,8 @@ impl Parser<'_> {
                 write!(t.fixed, " {name}").unwrap();
                 continue;
             }
-            if let (T::Str, false) = (self.tok().t, is_component) {
+            let is_ours = name.split_once(':').is_some_and(|(w, _)| ["on", "class", "style"].contains(&w));
+            if let (T::Str, false) = (self.tok().t, is_component || is_ours) {
                 write!(t.fixed, " {name}=\"{}\"", escaped(self.bump().sym.str())).unwrap();
                 continue;
             }
@@ -346,7 +347,7 @@ impl Parser<'_> {
             };
             let value = keep(value);
             if is_component { fields.push((field, value)) } else {
-                if name.split_once(':').is_some_and(|(w, _)| !["on", "class", "style"].contains(&w)) {
+                if name.contains(':') && !is_ours {
                     error(first.span, "only `on:`, `class:` and `style:` mean something here");
                 }
                 t.given.push(Given { name, value, is_live, takes_the_event })

@@ -21,6 +21,11 @@ fn first_ones() -> Vec<Entry> {
         Entry { id: 3, name: "three".into(), state: State::Over(Err("why".into())), tags: vec![], much: first_much() },
     ]
 }
+const STYLES: [&str; 22] = [
+    "red", "url(\"/a;b.png\") 1px", "url(/a;b.png)", "URL( 'x.png' )", "rgb(1, 2, 3)", "\"a;b\\\"c\"", "[a (b)]",
+    "red;position:fixed", "1px;position:fixed;background:url(//evil.example/x)", "red}", "red !important", "\"red", "'red\n;position:fixed", "url(a')'';position:fixed;x:''a')",
+    "url(a\";position:fixed;x:\")", "/* red", "rgb(1, 2", "rgb(1])", "red\\", "(;position:fixed;)", "url(a", "red\\3b position:fixed;x:y",
+];
 fn first_much() -> Much { Much { big: 0, less: 0, part: 1.5, pair: (true, [2, 3]), next: None } }
 
 #[server]
@@ -74,7 +79,7 @@ fn main() {
     let new_name = action(async |act, given: (u32, String)| {
         let (id, name) = given;
         act.guess(all, |all| for e in all.iter_mut() { if e.id == id { e.name = name.clone(); } });
-        rename(id, name).await?;
+        rename(id, name.clone()).await?;
         act.ask_again(all).await;
         Ok::<(), String>(())
     });
@@ -97,6 +102,7 @@ fn main() {
         <Loading instead={<p id="ticks">"no tick"</p>}><p id="ticks">{ticks}</p></Loading>
         <Context value={Name("dark".into())}><Named /></Context>
         <Elsewhere><dialog id="dialog">"hello"</dialog></Elsewhere>
+        <div id="styles">{for s in STYLES { <i style:background={s} style:--own={s} style:color="red" /> }}</div>
         <p id="end">"end"</p>
     </main>);
 }

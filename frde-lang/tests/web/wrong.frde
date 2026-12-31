@@ -19,3 +19,59 @@ fn main() { after(5).await; }
 fn main() { let m = memo(|| { after(5).await; 1 }); }
 //# a tag that ends as another one: ends here, and not
 fn main() { start(|| <p>"x"</b>); }
+//# what is lent to an effect, dropped: `s` can't be given away here, because it's borrowed
+struct Says(String);
+impl Drop for Says { fn drop(&mut self) { self.0.clear(); } }
+fn main() { let (n, _) = signal(1); let s = Says("key".into()); effect(|| n.get(), |_| println!("{}", s.0)); drop(s); }
+//# what is lent to an effect and has a drop of its own: `s` doesn't last as long as this borrow of it is needed
+struct Says(String);
+impl Drop for Says { fn drop(&mut self) { self.0.clear(); } }
+fn main() { let (n, _) = signal(1); let s = Says("key".into()); effect(|| n.get(), |_| println!("{}", s.0)); }
+//# the same in a list: `s` doesn't last as long as this borrow of it is needed
+fn main() { let s = vec![std::rc::Rc::new(1)]; on_gone(|| println!("{}", s.len())); }
+//# the same in what only the caller knows: `x` doesn't last as long as this borrow of it is needed
+fn later<T: ToString + 'static>(x: T) { on_gone(|| println!("{}", x.to_string())); }
+fn main() { later(1); }
+//# what is lent to an effect, changed: `x` can't be changed here, because it's borrowed
+fn main() { let (n, _) = signal(1); let mut x = Some(5u32); let r = x.as_ref().unwrap(); effect(|| n.get(), |_| println!("{}", *r)); x = None; }
+//# what is lent to a tag, changed: `x` can't be changed here, because it's borrowed
+fn main() { let mut x = 1; let (n, _) = signal(1); start(|| <p>{n.get() + x}</p>); x += 1; }
+//# what a handler of a page that can be made again changes: lends it for longer than one call
+fn main() { let mut x = 1; start(|| { let a = <b on:click={|| x += 1}>"a"</b>; a }); }
+//# a handler that changes what someone looks at: `x` can't be borrowed here, because it's borrowed to be changed
+fn main() { let mut x = 1; on_gone(|| x += 1); println!("{x}"); }
+//# what an effect kept of a borrowed parameter: this has to last forever, but it's only borrowed
+fn note(s: &str) { on_gone(|| println!("{s}")); }
+fn main() { note("a"); }
+//# something kept that is only borrowed: this has to last forever, but it's only borrowed
+fn put_in(s: &str, set: Set<&'static str>) { set.set(s); }
+fn main() { let (_, set) = signal("a"); put_in("b", set); }
+//# the same through a `Set` of something shorter: this has to last forever, but it's only borrowed
+fn put_in<'a>(s: &'a str, set: Set<&'static str>) { let shorter: Set<&'a str> = set; shorter.set(s); }
+fn main() { let (_, set) = signal("a"); put_in("b", set); }
+//# a promise of something that goes: this has to last forever, but it's only borrowed
+async fn long(s: &str) -> usize { after(5).await; s.len() }
+fn main() { long("a"); }
+//# something that what is kept could change: `impl0` may not last forever
+fn Twice(f: impl Fn()) -> Html { <b on:click={move || f()}>"a"</b> }
+fn main() { start(|| <Twice f={|| ()} />); }
+//# what runs on a server without waiting: has to be `async`
+#[server]
+fn secret(x: String) -> Result<String, String> { Ok(x + "hunter2") }
+fn main() { start(|| <b>"a"</b>); }
+//# what runs on a server, for any type: can't be for any type
+#[server]
+async fn any<T: Crosses>(x: T) -> Result<T, String> { Ok(x) }
+fn main() { start(|| <b>"a"</b>); }
+//# what runs on a server, in an `impl`: has to be a function of its own
+struct Shop;
+impl Shop { #[server] async fn take(id: u32) -> Result<u32, String> { Ok(id) } }
+fn main() { start(|| <b>"a"</b>); }
+//# the same without waiting: has to be a function of its own
+struct Shop;
+impl Shop { #[server] fn take(id: u32) -> Result<u32, String> { Ok(id) } }
+fn main() { start(|| <b>"a"</b>); }
+//# something else on a server: only a function can be `#[server]`
+#[server]
+const KEY: &str = "hunter2";
+fn main() { start(|| <b>"a"</b>); }

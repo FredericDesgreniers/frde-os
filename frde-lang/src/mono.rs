@@ -279,9 +279,14 @@ pub fn nobody_changes_it_behind_a_ref(t: Ty) -> bool {
     };
     ALL.put(t, b)
 }
+pub fn has_a_drop_of_its_own(t: Ty) -> bool {
+    impls_for(t_drop(), head_of(t)).next().is_some()
+}
 pub fn drop_impl(t: Ty) -> Option<Inst> {
     let l = list(&[t]);
-    impls_for(t_drop(), head_of(t)).next()?;
+    if !has_a_drop_of_its_own(t) {
+        return None;
+    }
     match how(t_drop(), l)? {
         From::Impl(i, made) => Some(Inst::Fn(impl_(i).fns[0].1, made)),
         _ => None,

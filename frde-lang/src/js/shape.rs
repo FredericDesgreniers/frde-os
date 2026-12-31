@@ -136,6 +136,30 @@ pub fn has_to_be_copied(t: Ty) -> bool {
     }
 }
 
+// WHY: nobody knows yet what a type that's given later does.
+pub fn could_do_something_when_dropped(t: Ty) -> bool {
+    let mut seen: Set<Ty> = Set::default();
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        match *t {
+            Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) | Kind::Dyn(_) => return true,
+            Kind::Slice(e) | Kind::Array(e, _) => todo.push(e),
+            Kind::Tuple(_) | Kind::Closure(..) => todo.extend(field_types_of(t, 0)),
+            Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
+                "manually_drop" => {}
+                "vec" | "box" => todo.push(args[0]),
+                _ if adt(a).shape == Shape::Union => {}
+                _ if has_a_drop_of_its_own(t) => return true,
+                _ => (0..adt(a).variants.len() as u32).for_each(|v| todo.extend(field_types_of(t, v))),
+            },
+            _ => {}
+        }
+    }
+    false
+}
 // WHY: JavaScript gives back memory itself, so of all that a program does when something goes only what someone can see is left.
 pub fn does_something_when_dropped(t: Ty) -> bool {
     static ALL: Memo<Ty, bool> = Memo::new();

@@ -47,6 +47,9 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
+pub fn is_for_scripts() -> bool {
+    CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
+}
 thread_local! {
     static FEATURES_OF_THE_CRATE_BEING_READ: std::cell::Cell<&'static [Sym]> = const { std::cell::Cell::new(&[]) };
 }
@@ -210,7 +213,24 @@ impl<'t> Parser<'t> {
             let inside = self.inside_brackets()?;
             self.attr(inside, &mut out, &mut there)?;
         }
-        Ok((keep_all(out), there))
+        let out = keep_all(out);
+        if attr(out, sym("server")).is_some() {
+            self.what_runs_on_a_server_is_written_right();
+        }
+        Ok((out, there))
+    }
+    // WHY: whatever isn't replaced by a call to the server is in the browser's script, with all that the server knows.
+    fn what_runs_on_a_server_is_written_right(&self) {
+        let mut p = Parser { at: self.at, ..Parser::new(self.toks, self.rust) };
+        let is_async = p.visibility().is_ok() && p.tok().sym.str() == "async" && p.is_kw_ahead(1, kw::fn_);
+        while !is_async && p.tok().t == T::Ident && is_keyword(p.tok().sym) && p.tok().sym != kw::fn_ || p.tok().t == T::Str {
+            p.at += 1;
+        }
+        if self.in_an_impl {
+            error(self.span(), "a `#[server]` has to be a function of its own, outside of an `impl`");
+        } else if !is_async {
+            error(self.span(), if p.tok().sym == kw::fn_ { "a `#[server]` has to be `async`, because whoever calls it waits for another computer" } else { "only a function can be `#[server]`" });
+        }
     }
     fn attr(&self, toks: &[Token], out: &mut Vec<Attr>, there: &mut bool) -> R<()> {
         let mut p = Parser::new(toks, self.rust);

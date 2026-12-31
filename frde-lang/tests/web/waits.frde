@@ -83,7 +83,7 @@ fn Dialog(set_closed: Set<u32>) -> Html {
     on_gone(|| set_closed.update(|n| *n += 1));
     <Elsewhere><div id="dialog">"hello"</div></Elsewhere>
 }
-fn Flaky(tries: &RefCell<u32>) -> Html {
+fn Flaky(tries: &'static RefCell<u32>) -> Html {
     let answer = ask(|| (), async |_| {
         *tries.borrow_mut() += 1;
         let n = *tries.borrow();

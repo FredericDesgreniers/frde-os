@@ -84,7 +84,8 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 ```
 
 - `Live<T>` can only be read and `Set<T>` can only write. **A calculation that holds a `Set` doesn't compile**, and neither does a `Set` that everyone can reach.
-  It works like `Send`: the compiler looks at what a closure holds, through all it's made of.
+  It works like `Send`: the compiler looks at what a closure holds, through all it's made of. What hides its type, as a `dyn` or a type that is only
+  given later, can still have one in it. Then the page stops at the write, and says so.
 - A change marks what depends on it, and a value is worked out when someone reads it. So a value is never old, and what nobody reads costs nothing.
 - If a calculation comes to an equal value, nothing after it runs.
 - What a component gets as `Live<T>` stays live: `<Row n={count.get() + 1} />` becomes a calculation. What it gets as `T` is given once, and
@@ -119,8 +120,12 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
 needs the tag itself.
 
-A variable of a component **lives as long as the component**, not until its function returns. That is what everyone expects, and today it's only true because JavaScript
-never takes memory back. As a rule of the language it's also true on a server, and it's checked.
+A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
+So a handler needs no `move`. All else of the rules for lifetimes stays, and is checked. What is lent to something that the page keeps is lent forever:
+
+- Nobody can change it, give it away or drop it any more. What handlers change is in a `Cell`, a `RefCell` or a signal.
+- Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
+- What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
 
 ### `server`
 
@@ -130,7 +135,8 @@ never takes memory back. As a rule of the language it's also true on a server, a
   the requests. Solid has to put a false `fetch` in place for that moment, because there the two are one function.
 - `#[server]` is a function that the browser calls and the server runs. What a browser sends is checked against the types before it runs.
 - **What only the server may know isn't in the script.** The body of a `#[server]` function is replaced by the call before anything else looks at it, and only what a page reaches is
-  written out. So a key that only such a function uses never gets there. `serve.mjs` gives nobody the script of the server.
+  written out. So a key that only such a function uses never gets there. A `#[server]` on anything that can't be replaced so, as a function without `async`, doesn't compile.
+  `serve.mjs` only gives out the script of the browser, and only answers to the names it was told, because another site can give itself the address of this computer.
 
 ## What the language takes over
 
@@ -152,8 +158,8 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 | | script |
 |---|---|
 | `card.frde`, one value and one button | 4.8 kB |
-| `bench.frde`, a table with a thousand rows | 8.5 kB (the same with Solid 1.9: 6.9 kB) |
-| `crate.frde`, the shop, taken over from a server | 16.4 kB |
+| `bench.frde`, a table with a thousand rows | 8.7 kB (the same with Solid 1.9: 6.9 kB) |
+| `crate.frde`, the shop, taken over from a server | 16.5 kB |
 
 In Chrome, that table is about as fast as with Solid 1.9, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 

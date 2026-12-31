@@ -55,7 +55,7 @@ if (page.endsWith(".server.js")) {
     };
     return null;
   };
-  open(await serve(page, 0, "127.0.0.1", with_test));
+  open(await serve(page, 0, { also: with_test }));
 } else {
   const server = http.createServer((q, a) => {
     if (own_files(q, a)) return;

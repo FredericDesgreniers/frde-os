@@ -30,6 +30,7 @@ served() {
   ${FRDE:-./target/frde} build --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; return 1; }
 }
 for f in tests/web/tags.frde tests/web/waits.frde tests/web/served.frde examples/web/crate.frde; do served $f && good=$((good+1)) || bad=$((bad+1)); done
+node tests/web/hosts.mjs target/js/served/served.server.js 2> target/js/served/hosts.err || { echo "serve.mjs lets someone in"; bad=$((bad+1)); }
 # And what must not compile.
 rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
