@@ -312,15 +312,16 @@ fn the_instructions_name_all_there_is_and_nothing_else() {
 fn a_script_and_a_request_say_the_same_of_the_same() {
     let mut m = Machine::new();
     m.rt.disk(m.now, Disk::LOCKED).unwrap();
+    m.does(json!({"do": "timer.set", "secs": 5000, "label": "tea"}));
     m.does(json!({"do": "prompt", "text": "am I using a passkey?"}));
     let asked = m.rt.pump(m.now).unwrap().pop().unwrap().request;
     assert_eq!(asked["passkeys"]["opens_the_disk"], json!(true));
-    let cut_in_a_request = ["files", "timers", "views", "chat", "by_hand", "version", "now"];
+    let cut_in_a_request = ["files", "views", "chat", "by_hand", "version", "now"];
     let in_the_system = m.run("print(Object.keys(system()).join(' '))");
     let mut in_both: Vec<&str> = in_the_system.split_whitespace().filter(|part| asked.get(*part).is_some() && !cut_in_a_request.contains(part)).collect();
     for part in &in_both {
         m.says(&format!("print(JSON.stringify(system().{part}))"), &asked[*part].to_string());
     }
     in_both.sort();
-    assert_eq!(in_both, ["disk", "online", "open_view", "passkeys", "theme", "waits_for_approval"]);
+    assert_eq!(in_both, ["disk", "online", "open_view", "passkeys", "theme", "timers", "waits_for_approval"]);
 }
