@@ -29,7 +29,7 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
         m.draws(new Int32Array(buffer, o, count), new Int32Array(buffer, q, many), new Uint8Array(buffer, b, length));
       },
     };
-    w = new WebAssembly.Instance(code, { page: new Proxy(page, { get: (o, k) => o[k] ?? (() => 0) }) }).exports;
+    w = machineOf(code, new Proxy(page, { get: (o, k) => o[k] ?? (() => 0) })).first;
     const put = (json, body = new Uint8Array()) => {
       const j = new TextEncoder().encode(json), at = w.inbox(j.length + body.length);
       new Uint8Array(w.memory.buffer, at, j.length).set(j);
@@ -137,4 +137,4 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
   return `${compared} pictures`;
 }
 
-inWorker(theGraphicsProcessorDrawsWhatOurPixelsAre, process.argv[2]);
+inWorker(theGraphicsProcessorDrawsWhatOurPixelsAre, ...process.argv.slice(2));

@@ -765,6 +765,7 @@ impl Saver {
                     out.byte(8);
                     self.number(out, KindOfNumber::Const, c)?
                 }
+                Global::PartOfAFunction(..) | Global::LeftByAPartOfAFunction => unreachable!("the linker makes these, after everything else"),
                 Global::Data(b) => {
                     out.byte(9);
                     self.blob(out, b)?

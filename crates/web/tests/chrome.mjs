@@ -6,10 +6,12 @@ import path from "node:path";
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 
-export function inWorker(whatComesAfterAllOfTheWorker, program) {
+export function inWorker(whatComesAfterAllOfTheWorker, program, apps) {
   const server = http.createServer((q, a) => {
     const file = (type, body) => { a.setHeader("Content-Type", type); a.end(body); };
     if (q.url === "/page.wasm") return file("application/wasm", fs.readFileSync(program));
+    if (q.url === "/REST_NAME") return file("application/wasm", fs.readFileSync(`${program}.rest`));
+    if (q.url === "/APPS_NAME") return file("application/wasm", fs.readFileSync(apps));
     if (q.url === "/worker.js") {
       const isNotOneThatItStartedItself = `self.name === "test"`;
       const say = `if (${isNotOneThatItStartedItself}) (${whatComesAfterAllOfTheWorker})().then((well) => ({ well }), (e) => ({ wrong: String(e.stack ?? e) })).then((said) => fetch("/said", { method: "POST", body: JSON.stringify(said) }));`;

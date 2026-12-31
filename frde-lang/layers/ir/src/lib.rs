@@ -3,7 +3,7 @@
 //!
 //! Owns: the form of this code, its text, how it's kept as bytes, what each step means when all that goes into it is known, and what is wrong in a function.
 //! Never: knows a type of the language, or where a function came from. It has names for what only one kind of machine can do (`X86`), but no meaning for them.
-//! Instead: `lower` makes it, `fast` changes it, and what comes after that turns it into instructions.
+//! Instead: `lower` makes it, `fast` changes it, and `code` takes it apart and turns it into instructions.
 //! Distrusts: whoever made or changed a function: `sound` looks it over. And bytes, which can be anything: `read_after_outside` makes a function of them or nothing.
 mod bytes;
 mod eval;

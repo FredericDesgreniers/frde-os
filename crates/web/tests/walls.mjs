@@ -105,4 +105,4 @@ async function programsThatNoCompilerWouldMakeStayInTheirSpace() {
   return `${WRONG.length + 3} programs that did what they can't were stopped`;
 }
 
-inWorker(programsThatNoCompilerWouldMakeStayInTheirSpace, process.argv[2]);
+inWorker(programsThatNoCompilerWouldMakeStayInTheirSpace, ...process.argv.slice(2));

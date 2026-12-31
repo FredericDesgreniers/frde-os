@@ -89,8 +89,22 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
+- **The first screen needs one small file**, `os.….bin`, a fifth of what there is in all. It has what ran in the visits that
+  `crates/web/tests/first.mjs` plays: the lock, the first screen and what is asked there, up to the answer. Of each function it only has
+  the parts that ran, and it has the data that they can reach. The compiler puts everything else
+  into `rest.….bin` (see `frde-lang/REFERENCE.md`), and what runs the apps is a program of its own, `apps.….bin`. The page downloads these two once the
+  first is there. If one is needed before that, mostly because an app has to run, the machine stands still until it's there, and the page says
+  "Almost ready…", but not over what opens a locked machine. What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
+  and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
+- What the first screen starts to use makes the first file larger. Whatever is large and rarely needed at once is only read when it is, such as the world
+  behind a map (`map/src/atlas.frde`), and the whole fonts: `assets/fonts/common.sh` makes small ones with the letters of most first screens, and
+  the whole one is read for any other letter.
+- Each program has a name made from what is in it. So a browser only downloads what changed, and never mixes two versions. A page whose programs
+  are gone loads the new version, at most every 30 seconds.
+- `node crates/web/tests/loads.mjs fast3g:<folder> slow3g:<folder>` measures how long a real Chrome takes to show the sky and the machine, and until apps can run, over a
+  connection of that speed. The folder is `public/os` as `./os site` builds it. A second folder after another `:` is a version that the browser visited before.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
-  Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
+  Then the rest of the picture comes up while the sky stays. A bar says how much is here, if that takes a while. Words are only for what is wrong.
   `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
@@ -333,7 +347,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
-- What runs the apps is a program of its own. `k.sh` and `web.sh` build it first, and it's a part of what they make.
+- What runs the apps is a program of its own. `k.sh` builds it first, and it's a part of the kernel. Pages load it later.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
 - [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
 
