@@ -35,6 +35,7 @@ const ENDS_ONLY_ITSELF_IF_IT: &[(&str, HandwrittenInstructions)] = &[
 ];
 const TAKES_MEMORY_IN_SMALL_PARTS: HandwrittenInstructions = &[0x31, 0xff, 0xbe, 0, 0x80, 0, 0, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0, 0xeb, 0xd8];
 const SAYS_THAT_IT_IS_DONE_AND_CANNOT_GO_ON: HandwrittenInstructions = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b];
+const ASKS_FOR_THE_TIME: HandwrittenInstructions = &[0xb8, 0xec, 3, 0, 0, 0x0f, 5];
 const ENDLESS_WITHOUT_A_LOOK_AT_THE_TIME: HandwrittenInstructions = &[0xeb, 0xfe];
 
 const ASKS_FOR_A_SLOW_FILE_AGAIN_AND_AGAIN: HandwrittenInstructions = b"\x48\x8d\x3d\x0e\0\0\0\xbe\x04\0\0\0\xb8\xea\x03\0\0\x0f\x05\xeb\xebslow";
@@ -62,13 +63,16 @@ impl Host for Nobody {
     }
 }
 
-fn program(code: &'static [u8]) -> Room {
+fn program(code: HandwrittenInstructions) -> Room {
+    program_in_a_page(WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0, 0, code)
+}
+fn program_in_a_page(at: u64, first: usize, code: HandwrittenInstructions) -> Room {
     let Ok(mut r) = Room::new(None) else { panic!("no memory for a program") };
     let page: &'static mut [u8] = Vec::leak(vec![0; 2 * PAGE]);
     let start = (page.as_ptr() as usize).next_multiple_of(PAGE) - page.as_ptr() as usize;
-    page[start..start + code.len()].copy_from_slice(code);
-    assert!(r.add(WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0, Region::new(PAGE as u64, 0, &page[start..start + PAGE])).is_ok());
-    r.where_it_begins = WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0;
+    page[start + first..start + first + code.len()].copy_from_slice(code);
+    assert!(r.add(at, Region::new(PAGE as u64, 0, &page[start..start + PAGE])).is_ok());
+    r.where_it_begins = at + first as u64;
     r
 }
 fn go(rooms: &Rooms, r: &mut Room, slice: u64) -> Step {
@@ -102,6 +106,8 @@ pub fn check(rooms: &Rc<Rooms>) {
         for (what, code) in ENDS_ONLY_ITSELF_IF_IT {
             assert!(matches!(go(rooms, &mut program(code), 5000), Step::Over(_)), "a program {what}, and goes on");
         }
+        let mut asks_with_its_last_bytes = program_in_a_page(WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.1 - PAGE as u64, PAGE - ASKS_FOR_THE_TIME.len(), ASKS_FOR_THE_TIME);
+        assert!(matches!(go(rooms, &mut asks_with_its_last_bytes, 1000), Step::Over(_)), "a program goes on behind its last bytes");
         let mut endless = program(ENDLESS_WITHOUT_A_LOOK_AT_THE_TIME);
         assert!((0..5).all(|_| matches!(go(rooms, &mut endless, 8), Step::Later)), "a program without an end had one");
         let (mut asks, begun) = (program(ASKS_FOR_A_SLOW_FILE_AGAIN_AND_AGAIN), ms_since_the_start());

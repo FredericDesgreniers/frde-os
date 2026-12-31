@@ -11,7 +11,7 @@ const MOST_TEXTS_THAT_FIT_ON_A_SCREEN: usize = 32;
 const OUTLINE_THE_SAME_IN_ANY_ORDER_OF_COLOURS: u32 = 0x101010;
 const BODY_IN_GREY_TOO: u32 = 0xf8f8f8;
 
-type FourTimesSixteenBits = AtomicU64;
+type XYWidthAndHeightIn16BitsEach = AtomicU64;
 pub type PartsThatMayHaveChanged = [Rect; 2];
 pub type TextsToTypeIn = Vec<Rect>;
 
@@ -19,7 +19,7 @@ pub struct Display {
     screen: Screen,
     frame: Vec<u32>,
     odd_while_the_frame_or_the_texts_change: &'static AtomicU64,
-    how_many_texts_and_then_where_each_is: &'static [FourTimesSixteenBits; 1 + MOST_TEXTS_THAT_FIT_ON_A_SCREEN],
+    how_many_texts_and_then_where_each_is: &'static [XYWidthAndHeightIn16BitsEach; 1 + MOST_TEXTS_THAT_FIT_ON_A_SCREEN],
     drawn_since_it_was_shown: Vec<Rect>,
     pointer: Option<(i32, i32)>,
 }

@@ -115,7 +115,7 @@ impl Decoder {
             if let Some(i) = self.rest_of_the_last_packet.iter_mut().find_map(Option::take) {
                 return Some(i);
             }
-            // SAFETY: interrupts are off, and only they write there.
+            // SAFETY: interrupts are off, and only they and this write there.
             let (b, mouse) = with_interrupts_off(|| unsafe {
                 let r = &mut *RX.get();
                 (r.head != r.tail).then(|| {

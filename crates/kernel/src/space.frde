@@ -13,8 +13,9 @@ use fos_harness::{names_of_files_for_a_space, what_a_program_asks_for::*, Gone, 
 static PROGRAM_OF_EVERY_SPACE: &[u8] = include_bytes!("../../../frde-lang/target/run/space.elf");
 const ENTRY_WHERE_NO_MACHINE_HAS_MEMORY: usize = 255;
 const PROGRAMS_BEGIN_AT: u64 = (ENTRY_WHERE_NO_MACHINE_HAS_MEMORY as u64) << 39;
-const WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE: (u64, u64) = (PROGRAMS_BEGIN_AT + (1 << 32), PROGRAMS_BEGIN_AT + (1 << 38));
 const FIRST_THAT_IS_NO_ADDRESS: u64 = 1 << 47;
+const LEFT_FREE_AS_IT_GOES_ON_BEHIND_ITS_LAST_BYTES: u64 = 1 << 38;
+const WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE: (u64, u64) = (PROGRAMS_BEGIN_AT + (1 << 32), FIRST_THAT_IS_NO_ADDRESS - LEFT_FREE_AS_IT_GOES_ON_BEHIND_ITS_LAST_BYTES);
 const STACK_THAT_ONLY_GETS_MEMORY_WHERE_IT_IS_USED: u64 = 8 << 20;
 const STACK_OF_THE_SYSTEM_WHILE_IT_STOPS: usize = 1 << 15;
 const PAGE: usize = 4096;
@@ -642,7 +643,7 @@ impl Rooms {
     }
 
     pub fn go_on_in_the_background_until_about(&self, end: u64) {
-        let Some(mut job) = self.take_out_the_next_job_as_its_host_may_ask_others() else { return };
+        let Some(mut job) = self.take_out_the_next_job_as_its_host_only_asks_others() else { return };
         match self.go_on_with(&mut job, end) {
             Went::Over(said) => self.done.borrow_mut().push((job.number, said)),
             Went::OnLater => self.jobs.borrow_mut().push_back(job),
@@ -655,7 +656,7 @@ impl Rooms {
     pub fn leave_the_system_its_part(&self) {
         while left_for(None) == 0 && (self.the_one_unused_for_longest_makes_way() || self.later_job_makes_way(Some(0))) {}
     }
-    fn take_out_the_next_job_as_its_host_may_ask_others(&self) -> Option<Job> {
+    fn take_out_the_next_job_as_its_host_only_asks_others(&self) -> Option<Job> {
         let many = self.jobs.borrow().len();
         for _ in 0..many {
             let job = self.jobs.borrow_mut().pop_front()?;

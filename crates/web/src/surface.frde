@@ -11,7 +11,7 @@ const WIDTHS: (i32, i32) = (320, 5120);
 const HEIGHTS: (i32, i32) = (320, 2880);
 const MOST_PIXELS_THAT_STILL_MOVE_EVENLY: i32 = 9_000_000;
 const THE_PAGE_HEARS_THE_WORDS_EVERY_MS: u64 = 250;
-const AND_WHILE_IT_MOVES_EVERY_MS: u64 = 1000;
+const THE_PAGE_HEARS_THE_WORDS_WHILE_IT_MOVES_EVERY_MS: u64 = 1000;
 
 #[derive(FromJson)]
 struct Model {
@@ -112,7 +112,7 @@ impl Surface {
     pub fn take_words_and_steps_back_if_they_changed(&mut self, up: u64) -> (Option<Vec<Read>>, Option<usize>) {
         let depth = self.shell.depth();
         let deeper = (core::mem::replace(&mut self.steps_back_that_the_page_knows, depth) != depth).then_some(depth);
-        let wait = if self.shell.scrolls_now() { AND_WHILE_IT_MOVES_EVERY_MS } else { THE_PAGE_HEARS_THE_WORDS_EVERY_MS };
+        let wait = if self.shell.scrolls_now() { THE_PAGE_HEARS_THE_WORDS_WHILE_IT_MOVES_EVERY_MS } else { THE_PAGE_HEARS_THE_WORDS_EVERY_MS };
         if !self.they_may_have_changed_since || up < self.it_heard_them_at.saturating_add(wait) {
             return (None, deeper);
         }

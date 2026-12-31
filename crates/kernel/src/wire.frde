@@ -8,7 +8,7 @@ use core::ptr;
 const BUFFERS: usize = 32;
 const BUFFER: usize = 16 << 10;
 const HAS_MORE_PORTS_THAN_THE_CONSOLE: u64 = 1 << 1;
-// WHY: port 0 is the console itself, and throws away what the other end has no room for. The ports after it wait, and give a buffer back once all of it was taken.
+// WHY: it is a console because nothing from the network can reach that. Port 0 is the console itself, and throws away what the other end has no room for. The ports after it wait, and give a buffer back once all of it was taken.
 const PORT: u32 = 1;
 const QUEUE_FOR_CONTROL: u16 = 3;
 const QUEUE_FROM_THE_PORT: u16 = 4;

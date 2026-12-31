@@ -40,20 +40,24 @@ pub unsafe fn let_programs_in_only_by_interrupts() {
     }
     x86_write_cr4(cr4);
 }
+// SAFETY: the tables in use have to be the program's, and the processor has to know which stack to use when it stops.
 pub unsafe fn start_a_program_in_the_outer_ring(at: u64, stack: u64) -> ! {
     x86_run_untrusted_with_empty_registers(at, stack, THEIR_CODE, THEIR_DATA)
 }
 // WHY: as a part of what calls it, nothing would keep the vector registers.
 #[inline(never)]
+// SAFETY: interrupts have to be off, and what this left has to be there, or the address where a new stack begins to run.
 pub unsafe fn switch_stacks(where_this_stops: *mut u64, where_that_stopped: u64) {
     x86_switch(where_this_stops, where_that_stopped)
 }
+// SAFETY: both have to stay for ever, because the processor reads them from then on.
 pub unsafe fn load(gdt: &Pointer, idt: &Pointer) {
     x86_lgdt_and_use(ptr::from_ref(gdt).cast(), 8, 16);
     x86_ltr(24);
     x86_lidt(ptr::from_ref(idt).cast());
 }
 
+// SAFETY: below this end of a stack there has to be enough memory that nobody uses.
 pub unsafe fn enter(stack: u64, main: extern "efiapi" fn(&static Boot) -> !, boot: &static Boot) -> ! {
     static MAIN: Racy<Option<extern "efiapi" fn(&static Boot) -> !>> = Racy::new(None);
     *MAIN.get() = Some(main);
