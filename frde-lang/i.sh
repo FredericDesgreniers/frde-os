@@ -147,10 +147,16 @@ unused() {
   main '{ use lib::Is; (&5u32).is() }'; is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {}'; two='impl Is for u32 { fn is(&self) -> u32 { 2 } }'
   for in in "$two" "let _ = 2 * const { $two 3 };" "let _ = 2 * { $two 3 };" "unsafe { $two }" "let _ = || { $two };" "mod m { use crate::Is; $two }"; do lib "$is pub fn unused() { $in }"; says yes 2; done
   # Where our language doesn't take one, it says so.
+  with='macro_rules! ty { ($t:ty) => { let _: $t; } } macro_rules! item { ($t:item) => { $t } } macro_rules! path { ($t:path) => { let _: $t; } } macro_rules! expr { ($t:expr) => { let _ = $t; } }
+    macro_rules! length { ($t:expr) => { let _ = [0u8; $t]; } } macro_rules! arg { ($t:expr) => { g::<$t>() } } macro_rules! block { ($t:block) => { let _ = [0u8; if true { 3 } else $t]; } }
+    macro_rules! words { ($($t:tt)*) => { let _ = [0u8; $($t)*]; } } pub struct G<const N: usize>; fn g<const N: usize>() {}'
   for number in "{ $two 3 }" "if true { 3 } else { $two 4 }" "if true { 3 } else { m!() }"; do
-    for in in "enum E { A = $number }" "let _: [u8; $number];" "let _ = g::<{ $number }>();" "fn f(_: [u8; $number]) {}"; do lib "$is macro_rules! m { () => { { $two 4 } } } fn g<const N: usize>() {} pub fn unused() { $in }"; says no "an impl in a number: $in"; done
+    for in in "enum E { A = $number }" "let _: [u8; $number];" "let _ = g::<{ $number }>();" "fn f(_: [u8; $number]) {}" "let _ = [0u8; $number];" "assert!([0u8; $number].len() == 3);" \
+        "ty!([u8; $number]);" "item!(enum E { A = $number });" "path!(G<{ $number }>);" "expr!(g::<{ $number }>());" "length!($number);" "arg!($number);" "block!({ $number });" "words!($number);" "made!();"; do
+      lib "$is macro_rules! m { () => { { $two 4 } } } $with macro_rules! made { () => { let _ = [0u8; $number]; } } pub fn unused() { $in }"
+      ! $frde lib=lib.rs prog=prog.rs -o out 2> say && grep -q "nothing can be declared in a number" say || { echo "unused: an impl in a number is lost: $in"; head -4 say; exit 1; }
+    done
   done
-  lib "$is macro_rules! m { () => { { $two 4 } } } pub fn unused() { let _ = [0u8; if true { 3 } else { m!() }]; }"; says no "an impl of a macro in the length of an array"
   lib 'pub enum E { A = if true { 3 } else { panic!() } } pub fn w() -> isize { let _: [u8; if true { 3 } else { panic!("no {}", 1) }] = [0; if true { 3 } else { unreachable!() }]; E::A as isize }'; main 'lib::w()'; says yes 3
   for in in 'fn f() {}' 'struct S;' 'enum E { A }' 'trait T {}' 'const C: u8 = 1;' 'static S: u8 = 1;' 'type T = u8;' 'use std::fmt;' 'mod m {}' 'extern "C" { fn g(); }' 'macro_rules! m { () => {} }' 'unsafe fn f() {}' 'const fn f() {}' 'extern "C" fn f() {}' '#[derive(Clone)] struct S;'; do
     lib "pub fn unused() { $in }"; $frde --all lib=lib.rs prog=five.rs -o out > say 2>&1 || { echo "unused: $in"; head -3 say; exit 1; }

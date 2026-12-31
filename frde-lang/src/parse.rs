@@ -400,7 +400,7 @@ impl<'t> Parser<'t> {
                     let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
                     let name = self.name()?;
                     let fields = self.fields()?;
-                    let value = if self.eat(P::Eq) { Some(self.number_that_is_only_read(|p| p.expr())?) } else { None };
+                    let value = if self.eat(P::Eq) { Some(self.number_that_is_only_read(|p| p.body(|p| p.expr()))?) } else { None };
                     if there {
                         variants.push(Variant { attrs, name, fields, value });
                     }
@@ -901,16 +901,14 @@ impl<'t> Parser<'t> {
         }
         Ok((keep_all(out), keep_all(outlived)))
     }
-    fn number_that_is_only_read(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Body>> {
-        let b = self.body(f)?;
-        if let Some((block, _)) = b.blocks.iter().find(|b| !b.0.items.is_empty()) {
-            crate::unused::refuse_what_a_number_declares(block.span);
-        }
-        crate::unused::a_number_that_is_only_read(b.expr()?.span, b.names_in_calls_of_macros);
-        Ok(b)
+    fn number_that_is_only_read<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let (toks, from) = (self.toks, self.at);
+        let n = f(self)?;
+        crate::unused::a_number_that_is_only_read(&toks[from..self.at]);
+        Ok(n)
     }
     fn number_in_a_type(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Expr>> {
-        self.number_that_is_only_read(f)?.expr()
+        self.number_that_is_only_read(|p| p.body(f))?.expr()
     }
     fn garg(&mut self) -> R<GArg> {
         let t = self.tok();
@@ -926,7 +924,7 @@ impl<'t> Parser<'t> {
         }
         if t.t == T::AlreadyParsed {
             if let ParsedNode::Expr(e) = node(&t) {
-                self.at += 1;
+                self.number_that_is_only_read(|p| Ok(p.bump()))?;
                 return Ok(GArg::Const(e));
             }
         }
@@ -1774,9 +1772,7 @@ impl<'t> Parser<'t> {
                     }
                     let first = p.expr()?;
                     if p.eat(P::Semi) {
-                        let before = p.names_in_calls_of_macros.len();
-                        let n = p.expr()?;
-                        crate::unused::a_number_that_is_only_read(n.span, &p.names_in_calls_of_macros[before..]);
+                        let n = p.number_that_is_only_read(|p| p.expr())?;
                         p.expect(P::RBrack)?;
                         return Ok(ExprKind::Repeat(keep(first), keep(n)));
                     }
