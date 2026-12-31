@@ -1,12 +1,9 @@
-// Goes through the sheet of `approvals.html` in Chrome, with a device that Chrome plays: approvals.mjs address
-// It adds a passkey, asks for two more, and approves the last one with the first. The keys and signatures are real, and the
-// machine behind the address is too. Whoever starts this looks at what the machine made of it.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const url = process.argv[2], folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-approvals-"));
+const addressOfARealMachine = process.argv[2], folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-approvals-"));
 const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${folder}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "about:blank"];
 const chrome = spawn(process.env.CHROME ?? "google-chrome", args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
 let noise = "", done = false, awaited = "Chrome";
@@ -25,8 +22,8 @@ function over(wrong) {
 }
 chrome.on("error", (e) => over(`Chrome has to be there to try the sheet, as google-chrome or what CHROME says: ${e.message}`));
 chrome.on("exit", () => over(`Chrome ended.\n${noise}`));
-// However busy the computer is.
-setTimeout(() => over(`Chrome wasn't done after 5 minutes. It waited for ${awaited}`), 300_000).unref();
+const longerThanABusyComputerNeeds = 300_000;
+setTimeout(() => over(`Chrome wasn't done after 5 minutes. It waited for ${awaited}`), longerThanABusyComputerNeeds).unref();
 
 const where = await new Promise((r) => chrome.stderr.on("data", (d) => {
   noise = (noise + d).slice(-4000);
@@ -53,7 +50,6 @@ async function run(expression) {
   return result.value;
 }
 const sheet = `document.querySelector("#approvals")`;
-/** Until this holds in the page. Nothing here should go wrong on the sheet, so what it says about that ends it, and else the time above does. */
 async function until(expression) {
   awaited = expression;
   while (!done && !(await run(expression))) {
@@ -62,7 +58,7 @@ async function until(expression) {
     await new Promise((r) => setTimeout(r, 50));
   }
 }
-/** On the sheet, or on the machine's own screen, which has a button for a screen reader wherever there is one. */
+// WHY: the machine draws its screen itself, but has a button for a screen reader wherever it draws one.
 async function press(what, on, nth = 0) {
   const all = `[...${on ?? "document"}.querySelectorAll("button")].filter((b) => ${on ? "true" : `!b.closest("dialog")`} && !b.disabled)`;
   const one = `${all}.filter((b) => (b.ariaLabel ?? b.textContent).startsWith(${JSON.stringify(what)}))[${nth}]`;
@@ -83,7 +79,7 @@ async function add(name, button) {
 for (const part of ["Runtime", "Page", "WebAuthn"]) await chromes(`${part}.enable`);
 const phone = await device();
 const { identifier: ofTheApp } = await chromes("Page.addScriptToEvaluateOnNewDocument", { source: "window.ownPasskeys = true" });
-await chromes("Page.navigate", { url });
+await chromes("Page.navigate", { url: addressOfARealMachine });
 await press("Skip the tour");
 await press("Approvals");
 await until(`${sheet}.open && ${sheet}.innerText.includes("Set up your phone or a browser first") && ${sheet}.querySelectorAll("button").length === 1`);
@@ -94,7 +90,6 @@ await add("Phone", "Set up this device");
 await until(`[...document.querySelectorAll("button")].some((b) => (b.ariaLabel ?? b.textContent).includes("1 passkey"))`);
 const [key] = (await chromes("WebAuthn.getCredentials", { authenticatorId: phone })).credentials;
 await chromes("WebAuthn.removeVirtualAuthenticator", { authenticatorId: phone });
-// Each on a device of its own.
 for (const name of ["Laptop", "Tablet"]) {
   const authenticatorId = await device();
   await add(name, "Add this device");
@@ -104,7 +99,7 @@ for (const name of ["Laptop", "Tablet"]) {
 const shows = (name) => until(`${sheet}.open && ${sheet}.innerText.includes('Let "${name}" approve requests too, on localhost')`);
 const authenticatorId = await device(false);
 await chromes("WebAuthn.addCredential", { authenticatorId, credential: key });
-// Someone thinks better of the laptop, and only touches the device once the tablet is on the sheet. That may not count for the laptop.
+// WHY: a touch that comes once the tablet is on the sheet may not count for the laptop, which was asked about before.
 await press("Answer");
 await shows("Laptop");
 await press("Approve", sheet);

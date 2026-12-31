@@ -1,5 +1,3 @@
-//! Passes notes on between the machine's wire and the browsers that follow it, as
-//! `link` describes. Each browser has a WebSocket of its own here, and a number on the wire.
 use crate::web;
 use fos_link::{close, is_one_line, say, Line, Lines, LONGEST_NOTE};
 use std::{
@@ -15,25 +13,22 @@ use std::{
     thread,
 };
 
-/// The longest note from the machine: its whole state.
-const MOST_FROM_MACHINE: usize = 64 << 20;
-/// What can wait for a browser that is too slow. After that it has to join again.
-const MOST_WAITING: usize = 96 << 20;
-/// The most in one message, so that a slow browser notices that something comes.
-const PART: usize = 32 << 10;
+const LONGEST_NOTE_FROM_THE_MACHINE: usize = 64 << 20;
+const MOST_BYTES_WAITING_FOR_ONE_BROWSER: usize = 96 << 20;
+// WHY: a slow browser only notices that something comes when a message is whole.
+const MOST_IN_ONE_MESSAGE: usize = 32 << 10;
 
 struct Browser {
     socket: TcpStream,
     to: Sender<String>,
-    /// How many bytes it hasn't got yet.
-    waiting: Arc<AtomicUsize>,
+    bytes_waiting: Arc<AtomicUsize>,
 }
 
 #[derive(Default)]
 struct There {
-    /// The machine can hear us. Before that, its firmware would, as it may for a moment when the machine restarts. A note is only text, so it does nothing there.
-    started: bool,
-    last: u32,
+    // WHY: until then its firmware would hear us. While a machine restarts it still may for a moment, but a note is only text and does nothing there.
+    machine_listens: bool,
+    last_number: u32,
     browsers: BTreeMap<u32, Browser>,
 }
 
@@ -41,7 +36,7 @@ impl There {
     fn remove(&mut self, who: u32) -> bool {
         self.browsers.remove(&who).map(|b| b.socket.shutdown(Shutdown::Both)).is_some()
     }
-    fn clear(&mut self) {
+    fn send_everyone_away(&mut self) {
         std::mem::take(&mut self.browsers).into_values().for_each(|b| drop(b.socket.shutdown(Shutdown::Both)));
     }
 }
@@ -57,30 +52,28 @@ impl Relay {
         let relay = Arc::new(Relay { wire: Mutex::new(wire), there: Mutex::default() });
         let r = relay.clone();
         thread::spawn(move || {
-            let (mut lines, mut bytes) = (Lines::new(MOST_FROM_MACHINE), vec![0; 1 << 16]);
+            let (mut lines, mut bytes) = (Lines::new(LONGEST_NOTE_FROM_THE_MACHINE), vec![0; 1 << 16]);
             while let Ok(n @ 1..) = from.read(&mut bytes) {
                 lines.read(&bytes[..n]).into_iter().for_each(|l| r.hear(l));
             }
             let mut there = r.there.lock().unwrap();
-            there.started = false;
-            there.clear();
+            there.machine_listens = false;
+            there.send_everyone_away();
         });
         Ok(relay)
     }
 
-    /// The machine says something.
     fn hear(&self, line: Line) {
         let mut there = self.there.lock().unwrap();
         match line {
-            // It knows nobody anymore.
             Line::Start => {
-                there.clear();
-                there.started = true;
+                there.send_everyone_away();
+                there.machine_listens = true;
             }
             Line::Said(who, note) => {
                 let Some(b) = there.browsers.get(&who) else { return };
-                let slow = b.waiting.fetch_add(note.len(), SeqCst) + note.len() > MOST_WAITING;
-                let taken = !slow && String::from_utf8(note).is_ok_and(|note| b.to.send(note).is_ok());
+                let too_slow = b.bytes_waiting.fetch_add(note.len(), SeqCst) + note.len() > MOST_BYTES_WAITING_FOR_ONE_BROWSER;
+                let taken = !too_slow && String::from_utf8(note).is_ok_and(|note| b.to.send(note).is_ok());
                 if !taken {
                     there.remove(who);
                 }
@@ -91,25 +84,24 @@ impl Relay {
 
     fn join(&self, s: &TcpStream) -> Option<(u32, Receiver<String>, Arc<AtomicUsize>)> {
         let mut there = self.there.lock().unwrap();
-        if !there.started {
+        if !there.machine_listens {
             return None;
         }
-        let ((to, from), waiting) = (channel(), Arc::default());
-        there.last += 1;
-        let who = there.last;
-        there.browsers.insert(who, Browser { socket: s.try_clone().ok()?, to, waiting: Arc::clone(&waiting) });
-        Some((who, from, waiting))
+        let ((to, from), bytes_waiting) = (channel(), Arc::default());
+        there.last_number += 1;
+        let who = there.last_number;
+        there.browsers.insert(who, Browser { socket: s.try_clone().ok()?, to, bytes_waiting: Arc::clone(&bytes_waiting) });
+        Some((who, from, bytes_waiting))
     }
 
-    /// One browser, until it's gone. Without a machine that listens, it has to try again.
-    pub fn serve(&self, s: &TcpStream, packs: bool) {
-        let Some((who, notes, waiting)) = self.join(s) else { return };
+    pub fn serve_until_it_is_gone(&self, s: &TcpStream, packs: bool) {
+        let Some((who, notes, bytes_waiting)) = self.join(s) else { return };
         thread::scope(|t| {
             t.spawn(|| {
                 let (mut to, mut packer) = (s, packs.then(web::Packer::new));
                 for note in notes {
-                    let sent = parts(&note).try_for_each(|p| to.write_all(&packer.as_mut().map_or_else(|| web::text(&p), |k| k.text(&p))));
-                    waiting.fetch_sub(note.len(), SeqCst);
+                    let sent = messages_whose_last_ends_the_line(&note).try_for_each(|p| to.write_all(&packer.as_mut().map_or_else(|| web::text_message(&p), |k| k.text_message(&p))));
+                    bytes_waiting.fetch_sub(note.len(), SeqCst);
                     if sent.is_err() {
                         break;
                     }
@@ -118,8 +110,8 @@ impl Relay {
             });
             let mut from = BufReader::new(s);
             while let Some(note) = web::read_message(&mut from, LONGEST_NOTE) {
-                // More than one line would be someone who speaks for others.
-                if !is_one_line(&note) || self.tell(&say(who, &note)).is_err() {
+                let speaks_for_others = !is_one_line(&note);
+                if speaks_for_others || self.tell(&say(who, &note)).is_err() {
                     break;
                 }
             }
@@ -133,12 +125,11 @@ impl Relay {
     }
 }
 
-/// A note as messages. The last one ends with a new line, which is never in a note.
-fn parts(note: &str) -> impl Iterator<Item = String> + '_ {
+fn messages_whose_last_ends_the_line(note: &str) -> impl Iterator<Item = String> + '_ {
     let mut rest = Some(note);
     std::iter::from_fn(move || {
         let all = rest?;
-        let (part, more) = all.split_at(all.floor_char_boundary(PART));
+        let (part, more) = all.split_at(all.floor_char_boundary(MOST_IN_ONE_MESSAGE));
         rest = Some(more).filter(|m| !m.is_empty());
         Some(if rest.is_some() { part.into() } else { format!("{part}\n") })
     })
@@ -147,10 +138,10 @@ fn parts(note: &str) -> impl Iterator<Item = String> + '_ {
 #[cfg(test)]
 #[test]
 fn a_long_note_comes_in_parts() {
-    for note in ["".to_string(), "a".into(), "a".repeat(PART), "a".repeat(PART + 1), format!("a{}", "\u{20ac}".repeat(PART))] {
-        let all: Vec<String> = parts(&note).collect();
+    for note in ["".to_string(), "a".into(), "a".repeat(MOST_IN_ONE_MESSAGE), "a".repeat(MOST_IN_ONE_MESSAGE + 1), format!("a{}", "\u{20ac}".repeat(MOST_IN_ONE_MESSAGE))] {
+        let all: Vec<String> = messages_whose_last_ends_the_line(&note).collect();
         assert_eq!(all.concat(), format!("{note}\n"));
-        assert!(all.iter().all(|p| p.len() <= PART + 1) && all.iter().filter(|p| p.ends_with('\n')).count() == 1);
+        assert!(all.iter().all(|p| p.len() <= MOST_IN_ONE_MESSAGE + 1) && all.iter().filter(|p| p.ends_with('\n')).count() == 1);
     }
 }
 
@@ -163,7 +154,7 @@ fn packed_notes_only_say_what_is_new() {
     let long: String = (0..9000).map(|n| format!("{n} \u{20ac}")).collect();
     let notes = ["{\"at\": 1, \"event\": \"app_ran\"}\n", "{\"at\": 2, \"event\": \"app_ran\"}\n", "", &long, "\n"];
     let sizes = notes.map(|note| {
-        let m = packer.text(note);
+        let m = packer.text_message(note);
         let body = &m[match m[1] { 126 => 4, 127 => 10, _ => 2 }..];
         let (mut out, from) = (vec![0; note.len() + 1], [body, &[0, 0, 0xff, 0xff]].concat());
         let n = inflate(&mut browser, &from, &mut out, MZFlush::Sync).bytes_written;
@@ -173,62 +164,101 @@ fn packed_notes_only_say_what_is_new() {
     assert!(sizes[1] * 2 < sizes[0] && sizes[3] < long.len() / 2, "{sizes:?}");
 }
 
-/// With a made-up machine at the other end of the wire.
+#[cfg(test)]
+mod made_up {
+    use super::*;
+    use std::{io::BufRead, net::TcpListener, time::Duration};
+
+    pub struct MadeUpMachine {
+        wire: UnixStream,
+        heard: BufReader<UnixStream>,
+        pub relay: Arc<Relay>,
+        browsers: TcpListener,
+    }
+
+    impl MadeUpMachine {
+        pub fn in_its_firmware() -> MadeUpMachine {
+            let (wire, ours) = UnixStream::pair().unwrap();
+            wire.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
+            let heard = BufReader::new(wire.try_clone().unwrap());
+            MadeUpMachine { wire, heard, relay: Relay::start(ours).unwrap(), browsers: TcpListener::bind("127.0.0.1:0").unwrap() }
+        }
+        pub fn started() -> MadeUpMachine {
+            let mut m = Self::in_its_firmware();
+            m.says("BdsDxe: loading\n\nstart\n");
+            while !m.relay.there.lock().unwrap().machine_listens {
+                thread::sleep(Duration::from_millis(1));
+            }
+            m
+        }
+        pub fn says(&mut self, lines: &str) {
+            self.wire.write_all(lines.as_bytes()).unwrap();
+        }
+        pub fn hears(&mut self) -> String {
+            let mut l = String::new();
+            self.heard.read_line(&mut l).unwrap();
+            l
+        }
+        pub fn browser(&self) -> PretendBrowser {
+            let s = TcpStream::connect(self.browsers.local_addr().unwrap()).unwrap();
+            s.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
+            let (theirs, r) = (self.browsers.accept().unwrap().0, self.relay.clone());
+            thread::spawn(move || r.serve_until_it_is_gone(&theirs, false));
+            PretendBrowser(s)
+        }
+        pub fn browser_and_its_number(&mut self) -> (PretendBrowser, String) {
+            let b = self.browser();
+            b.sends("{\"a\":1}");
+            let line = self.hears();
+            let number = line.split(' ').next().unwrap().to_string();
+            assert_eq!(line, format!("{number} {{\"a\":1}}\n"));
+            (b, number)
+        }
+    }
+
+    pub struct PretendBrowser(TcpStream);
+
+    impl PretendBrowser {
+        pub fn sends(&self, text: &str) {
+            const MASK_THAT_CHANGES_NOTHING: [u8; 4] = [0; 4];
+            (&self.0).write_all(&[&[0x81, 0x80 | text.len() as u8][..], &MASK_THAT_CHANGES_NOTHING, text.as_bytes()].concat()).unwrap()
+        }
+        pub fn gets(&self) -> Option<String> {
+            let (mut s, mut head) = (&self.0, [0; 2]);
+            s.read_exact(&mut head).ok()?;
+            let mut body = vec![0; head[1] as usize];
+            s.read_exact(&mut body).ok()?;
+            Some(String::from_utf8(body).unwrap())
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_is_let_in_while_the_firmware_would_hear_them() {
+    assert_eq!(made_up::MadeUpMachine::in_its_firmware().browser().gets(), None);
+}
+
 #[cfg(test)]
 #[test]
 fn browsers_only_get_and_say_their_own() {
-    use std::{io::BufRead, net::TcpListener, time::Duration};
-    let (machine, ours) = UnixStream::pair().unwrap();
-    machine.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
-    let relay = Relay::start(ours).unwrap();
-    let mut heard = BufReader::new(machine.try_clone().unwrap());
-    let mut line = || {
-        let mut l = String::new();
-        heard.read_line(&mut l).unwrap();
-        l
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let browser = || {
-        let s = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        s.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
-        let (theirs, r) = (listener.accept().unwrap().0, relay.clone());
-        thread::spawn(move || r.serve(&theirs, false));
-        s
-    };
-    // As a browser sends it, with a mask that changes nothing.
-    let send = |mut s: &TcpStream, text: &str| s.write_all(&[&[0x81, 0x80 | text.len() as u8, 0, 0, 0, 0], text.as_bytes()].concat()).unwrap();
-    let get = |mut s: &TcpStream| {
-        let mut head = [0; 2];
-        s.read_exact(&mut head).ok()?;
-        let mut body = vec![0; head[1] as usize];
-        s.read_exact(&mut body).ok()?;
-        Some(String::from_utf8(body).unwrap())
-    };
-
-    // Before the machine is there, nothing goes to its firmware.
-    assert_eq!(get(&browser()), None);
-    (&machine).write_all(b"BdsDxe: loading\n\nstart\n").unwrap();
-    while !relay.there.lock().unwrap().started {
-        thread::sleep(Duration::from_millis(1));
-    }
-    let (a, b) = (browser(), browser());
-    // Which of them was first isn't sure.
-    send(&a, "{\"a\":1}");
-    let first = line();
-    let a_is = first.split(' ').next().unwrap().to_string();
-    assert_eq!(first, format!("{a_is} {{\"a\":1}}\n"));
-    send(&b, "b");
-    let b_is = line().split(' ').next().unwrap().to_string();
+    let mut m = made_up::MadeUpMachine::started();
+    let ((a, a_is), (b, b_is)) = (m.browser_and_its_number(), m.browser_and_its_number());
     assert_ne!(a_is, b_is);
-    (&machine).write_all(format!("{a_is} for a\n{b_is} for b\n99 for nobody\n").as_bytes()).unwrap();
-    assert_eq!((get(&a), get(&b)), (Some("for a\n".into()), Some("for b\n".into())));
-    // Someone who speaks for another is sent away, and the machine only hears that.
-    send(&a, &format!("x\n{b_is} y"));
-    assert_eq!((line(), get(&a)), (format!("{a_is}\n"), None));
-    // A machine that starts again knows nobody.
-    (&machine).write_all(format!("{b_is} the last\n").as_bytes()).unwrap();
-    assert_eq!(get(&b), Some("the last\n".into()));
-    (&machine).write_all(format!("{b_is} half a no\nstart\n").as_bytes()).unwrap();
-    while get(&b).is_some() {}
-    assert!(relay.there.lock().unwrap().browsers.is_empty());
+    m.says(&format!("{a_is} for a\n{b_is} for b\n99 for nobody\n"));
+    assert_eq!((a.gets(), b.gets()), (Some("for a\n".into()), Some("for b\n".into())));
+    a.sends(&format!("x\n{b_is} y"));
+    assert_eq!((m.hears(), a.gets()), (format!("{a_is}\n"), None), "someone who speaks for another isn't sent away, or the machine hears them");
+    m.says(&format!("{b_is} the last\n"));
+    assert_eq!(b.gets(), Some("the last\n".into()));
+}
+
+#[cfg(test)]
+#[test]
+fn a_machine_that_starts_again_knows_nobody() {
+    let mut m = made_up::MadeUpMachine::started();
+    let (b, b_is) = m.browser_and_its_number();
+    m.says(&format!("{b_is} half a no\nstart\n"));
+    while b.gets().is_some() {}
+    assert!(m.relay.there.lock().unwrap().browsers.is_empty());
 }

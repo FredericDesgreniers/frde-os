@@ -69,7 +69,7 @@ pub fn run(only: &[String], landing: bool) {
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
     let passed = Passed::shared_by_checkouts_with_the_same_checks();
-    let system = hash_with(&[&efi, &tested()], &(hash_of_what_this_program_does() + &vm::machine()));
+    let system = hash_with(&[&efi, &tested()], &(hash_of_what_this_program_does() + &vm::hash_of_qemu_and_its_firmware()));
     let with_page = system.clone() + &page.version;
     let hash = |name: &str| if name == APPROVALS { &with_page } else { &system };
     let wanted = |name: &str| match only {
@@ -123,7 +123,7 @@ fn boot(m: &mut Machine) {
 }
 
 fn skip_the_tour(m: &mut Machine) {
-    let (x, y) = if m.sharp { (2 * 511, 2 * -376) } else { (511, -376) };
+    let (x, y) = if m.has_a_sharp_screen { (2 * 511, 2 * -376) } else { (511, -376) };
     m.move_mouse(x, y);
     m.click();
     m.expect("the tour ended");
@@ -210,7 +210,7 @@ fn an_app_thinks_while_the_rest_goes_on(m: &mut Machine) {
     m.keys(&["f1"]);
     m.type_line("/write other things");
     m.expect("wrote other (6 B)");
-    assert!(!m.seen.iter().any(|l| l.contains("wrote counted")), "it was too quick to show anything");
+    assert!(!m.said_since_the_last_start.iter().any(|l| l.contains("wrote counted")), "it was too quick to show anything");
     m.kill();
     boot(m);
     m.expect("view:Counter wrote counted");
@@ -223,7 +223,7 @@ fn real_https(m: &mut Machine) {
     if ("example.com", 443).to_socket_addrs().is_err() {
         return println!("skipped internet: this computer is offline");
     }
-    m.internet = true;
+    m.reaches_the_real_internet = true;
     boot_online(m);
     m.type_line("look at example.com");
     m.expect("wrote web page");
@@ -234,16 +234,16 @@ fn real_https(m: &mut Machine) {
     m.type_line("/install Maps");
     m.expect("view Maps saved");
     // Without a cable first, because they can be here before we have looked.
-    m.plug(false);
+    m.plug_the_network_cable(false);
     m.type_line("/open Maps");
     m.expect("view Maps opened");
     thread::sleep(Duration::from_millis(300));
-    let before = m.middle();
-    m.plug(true);
+    let before = m.pixels_that_only_change_with_the_view();
+    m.plug_the_network_cable(true);
     let end = Instant::now() + vm::STUCK;
     while Instant::now() < end {
         thread::sleep(Duration::from_millis(500));
-        if m.middle() != before {
+        if m.pixels_that_only_change_with_the_view() != before {
             m.screenshot("9-map");
             return;
         }
@@ -261,8 +261,8 @@ fn signs_in(m: &mut Machine) {
     m.expect("view Calendar opened");
     thread::sleep(Duration::from_millis(300));
     m.screenshot("16-no-account");
-    let from = m.seen.len();
-    assert!(m.outside.google.set(Google::pretend(TOKEN)).is_ok());
+    let from = m.said_since_the_last_start.len();
+    assert!(m.outside.google.set(Google::pretend_for_tests(TOKEN)).is_ok());
     m.type_line("/install Calendar");
     m.expect_after(from, "Calendar: heard web, changed state");
     m.kill();
@@ -282,15 +282,15 @@ fn agent_acts_without_asking(m: &mut Machine) {
     m.type_line("send a message to sam");
     m.expect("finished: ok");
     m.expect("turn 1 ended");
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     m.type_line("delete a file");
     m.expect_after(from, "deleted secret");
     // Sending happens alongside the end of the turn.
     let end = Instant::now() + vm::STUCK;
-    while m.outside.outbox.lock().unwrap().is_empty() && Instant::now() < end {
+    while m.outside.delivered.lock().unwrap().is_empty() && Instant::now() < end {
         thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1);
+    assert_eq!(m.outside.delivered.lock().unwrap().len(), 1);
 }
 
 fn fetches_pages(m: &mut Machine) {
@@ -334,36 +334,36 @@ fn power_cuts(m: &mut Machine, seed: u64) {
         }
         thread::sleep(Duration::from_millis(rng.below(120)));
         m.kill();
-        saved = m.last_event().max(events);
+        saved = m.last_event_it_saved().max(events);
     }
     assert!(saved > 20, "only {saved} events were written");
 }
 
 fn interrupted_message_is_never_resent(m: &mut Machine) {
-    m.outside.silent.store(true, SeqCst);
+    m.outside.delivers_without_confirming.store(true, SeqCst);
     boot_online(m);
     m.type_line("/send sam hello");
     m.expect("effect 1 started");
     thread::sleep(Duration::from_millis(500));
     // It was delivered, but the machine dies before hearing so.
     m.kill();
-    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1);
-    m.outside.silent.store(false, SeqCst);
+    assert_eq!(m.outside.delivered.lock().unwrap().len(), 1);
+    m.outside.delivers_without_confirming.store(false, SeqCst);
     boot_online(m);
     thread::sleep(Duration::from_millis(1500));
-    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1, "resent without asking");
+    assert_eq!(m.outside.delivered.lock().unwrap().len(), 1, "resent without asking");
     m.screenshot("5-uncertain");
     // The user decides: the second button on Home drops it.
     m.keys(&["tab"]);
     m.keys(&["tab"]);
     m.keys(&["ret"]);
     m.expect("effect 1 dropped");
-    assert_eq!(m.outside.outbox.lock().unwrap().len(), 1);
+    assert_eq!(m.outside.delivered.lock().unwrap().len(), 1);
 }
 
 fn works_without_a_model(m: &mut Machine) {
     boot_online(m);
-    m.plug(false);
+    m.plug_the_network_cable(false);
     m.expect("network down");
     m.type_line("/write todo buy milk");
     m.expect("user      wrote todo (8 B)");
@@ -375,7 +375,7 @@ fn works_without_a_model(m: &mut Machine) {
     m.screenshot("8-no-network");
     assert_eq!(m.outside.model_calls.load(SeqCst), 0);
     // The cable goes back in, and the request finishes by itself.
-    m.plug(true);
+    m.plug_the_network_cable(true);
     m.expect("view Today opened");
 }
 
@@ -420,14 +420,14 @@ fn hostile_network(m: &mut Machine) {
     let tap = m.dir.join("tap");
     let wire = UnixDatagram::bind(&tap).expect("listen on the cable");
     wire.set_nonblocking(true).unwrap();
-    m.tapped = true;
+    m.shares_its_cable_with_us = true;
     boot_online(m);
     let mut rng = Rng::new(1);
     let (mut seen, mut changed, mut junk) = (VecDeque::new(), 0, 0);
     let mut card = None;
     for round in 0..6 {
         // Real traffic to change, and proof that it still works meanwhile.
-        let from = m.seen.len();
+        let from = m.said_since_the_last_start.len();
         m.type_line("/get http://10.0.2.100/page local");
         let end = Instant::now() + Duration::from_millis(1000);
         while Instant::now() < end {
@@ -467,21 +467,21 @@ fn hostile_network(m: &mut Machine) {
     }
     assert!(changed > 1000 && junk > 1000, "only {changed} changed packets and {junk} of junk arrived");
     // Once the attacker is gone, everything works again.
-    let from = m.seen.len();
-    m.plug(false);
+    let from = m.said_since_the_last_start.len();
+    m.plug_the_network_cable(false);
     m.expect_after(from, "network down");
-    m.plug(true);
+    m.plug_the_network_cable(true);
     m.expect_after(from, "network up, address 10.0.2.15");
     m.type_line("/get http://10.0.2.100/page after");
     m.expect_after(from, "wrote after (34 B)");
-    assert_eq!(m.seen.iter().filter(|l| l.contains("READY")).count(), 1, "it had to restart");
+    assert_eq!(m.said_since_the_last_start.iter().filter(|l| l.contains("READY")).count(), 1, "it had to restart");
 }
 
 fn restart_and_shutdown(m: &mut Machine) {
     boot(m);
     m.type_line("/write a b");
     m.expect("wrote a");
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     m.type_line("/reboot");
     let open = m.expect_after(from, "OPEN events=");
     assert!(open.contains("boots=2"), "{open}");
@@ -577,9 +577,9 @@ fn mouse_presses_a_button(m: &mut Machine) {
     m.screenshot("7-mouse");
     // On Home, press the button that opens the saved view.
     m.move_mouse(-226, -190);
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     // The last bit of the way and the press come in one report.
-    m.move_and_press(0, -200);
+    m.move_and_press_in_one_packet(0, -200);
     m.button(false);
     m.expect_after(from, "user      view Today opened");
     // A quick turn of the wheel comes in one report, and goes as far as it says, that way.
@@ -603,8 +603,8 @@ fn mouse_presses_a_button(m: &mut Machine) {
 /// A screen with twice as many pixels shows the same at the same size, only sharper, and a press
 /// lands where the pointer is.
 fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
-    m.sharp = true;
-    m.share_memory = true;
+    m.has_a_sharp_screen = true;
+    m.shares_its_memory_with_us = true;
     boot_online(m);
     skip_the_tour(m);
     m.type_line("plan my day");
@@ -631,17 +631,17 @@ fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
     m.click();
     thread::sleep(Duration::from_millis(900));
     m.move_mouse(-452, -780);
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     m.click();
     m.expect_after(from, "user      view Today opened");
 }
 
 /// The viewer's page brings up a phone's keyboard for a tap in these places, and nowhere else.
 fn knows_where_its_texts_are(m: &mut Machine) {
-    m.share_memory = true;
+    m.shares_its_memory_with_us = true;
     boot_online(m);
-    let texts = |m: &Machine| m.picture.lock().unwrap().unwrap().read_texts(m.memory.as_ref().unwrap());
-    let inside = |all: &[[u16; 4]], x, y| all.iter().any(|t| (t[0]..t[0] + t[2]).contains(&x) && (t[1]..t[1] + t[3]).contains(&y));
+    let texts = |m: &Machine| m.picture.lock().unwrap().unwrap().places_to_type_in(m.memory.as_ref().unwrap());
+    let inside = |all: &[vm::XYWidthHeight], x, y| all.iter().any(|t| (t[0]..t[0] + t[2]).contains(&x) && (t[1]..t[1] + t[3]).contains(&y));
     m.type_line("plan my day");
     m.expect("view Today opened");
     thread::sleep(Duration::from_millis(900));
@@ -706,7 +706,7 @@ impl Elsewhere {
 
 /// A browser elsewhere has the same machine, on a screen of its own, also after it restarts.
 fn a_browser_shows_the_machine(m: &mut Machine) {
-    m.share_memory = true;
+    m.shares_its_memory_with_us = true;
     boot_online(m);
     // More than fits in one piece on the way.
     m.type_line("/get http://10.0.2.100/large");
@@ -761,7 +761,7 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
     assert!(old.socket.read().is_err());
 
     // The connection ends with the machine, and a new one leads to what was saved.
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     m.type_line("/reboot");
     assert!(!e.until("the end", |_| false));
     m.expect_after(from, "READY");
@@ -771,7 +771,7 @@ fn a_browser_shows_the_machine(m: &mut Machine) {
 
 /// The page, the sheet, the keys and the signatures are all real. Only the finger isn't.
 fn someone_approves_in_a_browser(m: &mut Machine) {
-    m.share_memory = true;
+    m.shares_its_memory_with_us = true;
     boot_online(m);
     let address = viewer::start(m, PAGE.get().unwrap().clone(), Some(0)).unwrap();
     let out = Command::new("node").args(["--input-type=module", "-", &address]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
@@ -782,7 +782,7 @@ fn someone_approves_in_a_browser(m: &mut Machine) {
     m.expect("passkey Phone added");
     m.expect("the person approved a request");
     m.expect("passkey Tablet added");
-    assert!(!m.seen.iter().any(|l| l.contains("passkey Laptop added")), "a touch counted for a question that was gone");
+    assert!(!m.said_since_the_last_start.iter().any(|l| l.contains("passkey Laptop added")), "a touch counted for a question that was gone");
 }
 
 /// The keys for editing and a drag, as a real keyboard and mouse send them.
@@ -791,7 +791,7 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     skip_the_tour(m);
     // Each leaves a name for the file, which the log then shows.
     let wrote = |m: &mut Machine, name: &str| {
-        let from = m.seen.len();
+        let from = m.said_since_the_last_start.len();
         m.keys(&["home"]);
         m.type_text("/write ");
         m.keys(&["end"]);
@@ -829,7 +829,7 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     wrote(m, "ef");
 
     // Shift+Enter is a new line, and sends nothing.
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     m.type_text("/write lines a");
     m.keys(&["shift", "ret"]);
     m.type_text("b");
@@ -837,7 +837,7 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
     m.expect_after(from, "wrote lines (3 B)");
 
     // Tab takes the keys away from the prompt, and Ctrl+K brings them back without losing what was typed.
-    let from = m.seen.len();
+    let from = m.said_since_the_last_start.len();
     m.type_text("/write back x");
     m.keys(&["tab"]);
     m.keys(&["ctrl", "k"]);
@@ -861,11 +861,11 @@ fn keys_and_a_drag_edit_text(m: &mut Machine) {
 fn input_waits_for_the_processor(m: &mut Machine) {
     boot(m);
     skip_the_tour(m);
-    m.while_held(|m| m.type_line("/write typed while nobody was there to take it"));
+    m.while_its_processor_stands_still(|m| m.type_line("/write typed while nobody was there to take it"));
     m.expect("wrote typed ");
     // As in `keys_and_a_drag_edit_text`. What the drag didn't select stays in the file's name.
     m.type_text("gone");
-    m.while_held(|m| {
+    m.while_its_processor_stands_still(|m| {
         m.move_mouse(100, 350);
         m.button(true);
         m.move_mouse(-400, 0);
@@ -880,8 +880,8 @@ fn kernel_panic_recovers(m: &mut Machine) {
     boot_online(m);
     m.type_line("/write keep this");
     m.expect("wrote keep");
-    let saved = m.last_event();
-    let from = m.seen.len();
+    let saved = m.last_event_it_saved();
+    let from = m.said_since_the_last_start.len();
     // A hardware fault the kernel can't handle.
     m.qmp("inject-nmi", fos_json::json!({}));
     m.expect_after(from, "PANIC: processor exception 2");
@@ -896,7 +896,7 @@ fn tested() -> PathBuf {
 }
 
 fn interrupts_leave_the_registers(m: &mut Machine) {
-    m.install(&tested());
+    m.install_for_the_next_start(&tested());
     m.start();
     m.expect("REGISTERS kept through");
     m.expect("READY");
@@ -904,7 +904,7 @@ fn interrupts_leave_the_registers(m: &mut Machine) {
 
 /// The kernel starts programs that do what they can't, before it's ready: `space/hostile.frde`.
 fn nothing_leaves_its_space(m: &mut Machine) {
-    m.install(&tested());
+    m.install_for_the_next_start(&tested());
     m.start();
     m.expect("SPACES held");
     m.expect("SPACES work");
@@ -914,7 +914,7 @@ fn nothing_leaves_its_space(m: &mut Machine) {
 
 fn failed_flush_recovers(m: &mut Machine) {
     // While setting up a new disk.
-    m.failing_flush = true;
+    m.fails_the_first_flush_after_power_on = true;
     m.start();
     m.expect("PANIC: the disk failed during setup");
     m.expect("READY");

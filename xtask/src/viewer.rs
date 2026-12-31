@@ -1,16 +1,9 @@
-//! The machine in a browser, for when this computer has no display, as over SSH.
-//! The address holds a random key, since anyone who has it can use the machine.
-//!
-//! The browser draws the screen itself, from what the machine tells it through `relay`.
-//! At `/screen` it gets pictures of the machine's own screen instead, which also shows
-//! what is wrong when the machine doesn't start. Those frames are read straight from the machine's memory, and only what changed is
-//! sent, over one WebSocket that also carries the input.
 use crate::{
     picture::Encoder,
     relay::Relay,
     site::Page,
     t3::T3,
-    vm::{Machine, Picture, Qmp},
+    vm::{Machine, Picture, Qmp, XYWidthHeight},
     web::{self, Said},
 };
 use fos_json::{json, Value};
@@ -30,50 +23,42 @@ use std::{
     time::Duration,
 };
 
-const SCREEN: &str = include_str!("viewer.html");
-/// Asks for a link to connect a computer, in every page that shows the machine. It's drawn there
-/// because the link is a key, which the machine never sees.
-const PAIRING: &str = include_str!("pairing.html");
-/// Asks the person for their passkey. Only next to the page that draws the machine by itself, since pictures of its screen can't ask for it.
-const APPROVALS: &str = include_str!("approvals.html");
+const PICTURES_OF_ITS_SCREEN: &str = include_str!("viewer.html");
+const SHEET_FOR_PAIRING: &str = include_str!("pairing.html");
+const SHEET_FOR_APPROVALS: &str = include_str!("approvals.html");
 const PORT: u16 = 8008;
-/// Frames on their way at once, and bytes. Distant browsers need several frames
-/// to stay smooth, while more bytes would only add delay on a slow connection.
-const IN_FLIGHT: usize = 8;
+// WHY: distant browsers need several frames on their way to stay smooth, while more bytes would only add delay on a slow connection.
+const FRAMES_IN_FLIGHT: usize = 8;
 const BYTES_IN_FLIGHT: usize = 48 << 10;
-/// Most input the machine's keyboard and mouse queues surely hold.
-const BURST: usize = 24;
+const EVENTS_THAT_ITS_KEYBOARD_AND_MOUSE_HOLD: usize = 24;
 
 struct Viewer {
     qmp: Qmp,
+    // WHY: whoever has this can use the machine, so it's in every address.
     key: String,
     page: Page,
     relay: Arc<Relay>,
     memory: Arc<fs::File>,
     picture: Arc<Mutex<Option<Picture>>>,
-    /// Where we last put the pointer.
-    mouse: Mutex<Option<(i32, i32)>>,
-    /// To ask for a pairing link in the page, where the machine can't see it.
+    pointer: Mutex<Option<(i32, i32)>>,
     t3: Arc<T3>,
 }
 
-/// Start serving, and return the address to open. With a `port`, that address
-/// stays the same, and only this computer can reach it: what passes it on to
-/// others decides who they are.
-pub fn start(m: &Machine, page: Page, port: Option<u16>) -> std::io::Result<String> {
-    let (listener, host, key) = match port {
-        Some(port) => (TcpListener::bind(("127.0.0.1", port))?, "localhost".into(), kept_key(&m.dir.join("viewer-key"))?),
-        None => (TcpListener::bind(("0.0.0.0", PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0"))?, host(), new_key()?),
+pub fn start(m: &Machine, page: Page, port_for_an_address_that_stays: Option<u16>) -> std::io::Result<String> {
+    let (listener, host, key) = match port_for_an_address_that_stays {
+        // WHY: only this computer can reach this one, because what passes it on to others decides who they are.
+        Some(port) => (TcpListener::bind(("127.0.0.1", port))?, "localhost".into(), key_kept_in(&m.dir.join("viewer-key"))?),
+        None => (TcpListener::bind(("0.0.0.0", PORT)).or_else(|_| TcpListener::bind("0.0.0.0:0"))?, name_or_address_of_this_computer(), new_key()?),
     };
     let address = format!("http://{host}:{}/{key}/", listener.local_addr()?.port());
     let v = Arc::new(Viewer {
         qmp: m.qmp.clone().expect("machine is on"),
         key,
         page,
-        relay: Relay::start(m.wire.as_ref().expect("machine is on").try_clone()?)?,
+        relay: Relay::start(m.wire_to_screens_elsewhere.as_ref().expect("machine is on").try_clone()?)?,
         memory: m.memory.clone().expect("memory is shared"),
         picture: m.picture.clone(),
-        mouse: Mutex::new(None),
+        pointer: Mutex::new(None),
         t3: m.outside.t3.clone(),
     });
     thread::spawn(move || {
@@ -92,8 +77,7 @@ fn new_key() -> std::io::Result<String> {
     Ok(random.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The key in this file, which gets a new one if it has none.
-fn kept_key(file: &Path) -> std::io::Result<String> {
+fn key_kept_in(file: &Path) -> std::io::Result<String> {
     if let Some(key) = fs::read_to_string(file).ok().filter(|k| k.len() == 24 && k.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Ok(key);
     }
@@ -103,31 +87,28 @@ fn kept_key(file: &Path) -> std::io::Result<String> {
     Ok(key)
 }
 
-/// The address the user reached this computer by, or else its main one.
-fn host() -> String {
-    let ssh = std::env::var("SSH_CONNECTION").ok().and_then(|c| c.split(' ').nth(2).map(String::from));
-    // Connecting a UDP socket sends nothing. It only picks a route.
+fn name_or_address_of_this_computer() -> String {
+    let that_the_person_reached_by_ssh = std::env::var("SSH_CONNECTION").ok().and_then(|c| c.split(' ').nth(2).map(String::from));
+    // WHY: connecting a UDP socket sends nothing. It only picks a route.
     let main = || {
         let s = UdpSocket::bind("0.0.0.0:0").ok()?;
         s.connect("192.0.2.1:9").ok()?;
         Some(s.local_addr().ok()?.ip().to_string())
     };
-    match ssh.or_else(main) {
+    match that_the_person_reached_by_ssh.or_else(main) {
         Some(ip) if ip.contains(':') => format!("[{ip}]"),
         Some(ip) => ip,
         None => "localhost".into(),
     }
 }
 
-/// What is in a file, in as many messages as the page likes. Nothing if there's more or less than it said.
-/// What the page tells meanwhile, such as a pairing link, is no part of that: it's for `told`.
-fn read_file(from: &mut impl Read, size: usize, told: impl Fn(&[u8])) -> Option<Vec<u8>> {
+fn read_file(from: &mut impl Read, size: usize, meanwhile_the_page_told: impl Fn(&[u8])) -> Option<Vec<u8>> {
     let mut all = vec![];
     while all.len() < size {
-        let part = match web::read_any(from, 1 << 16)? {
+        let part = match web::read_text_or_bytes(from, 1 << 16)? {
             Said::Bytes(part) => part,
             Said::Text(m) => {
-                told(&m);
+                meanwhile_the_page_told(&m);
                 continue;
             }
         };
@@ -139,13 +120,12 @@ fn read_file(from: &mut impl Read, size: usize, told: impl Fn(&[u8])) -> Option<
     Some(all)
 }
 
-fn with_pairing(page: &str) -> String {
-    page.replace("</html>", &format!("{PAIRING}</html>"))
+fn with_sheet_for_pairing(page: &str) -> String {
+    page.replace("</html>", &format!("{SHEET_FOR_PAIRING}</html>"))
 }
 
-/// The page that draws the machine by itself, with all that is asked next to it.
 pub fn with_sheets(page: &str) -> String {
-    with_pairing(page).replace("</html>", &format!("{APPROVALS}</html>"))
+    with_sheet_for_pairing(page).replace("</html>", &format!("{SHEET_FOR_APPROVALS}</html>"))
 }
 
 impl Viewer {
@@ -157,10 +137,10 @@ impl Viewer {
             return web::answer(&s, "404 Not Found", "text/plain", b"Use the whole address, including its last part.");
         };
         let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
-        match (rest, &r.websocket) {
+        match (rest, &r.websocket_key) {
             ("/", _) => self.page.html.answer(&s, &r, "text/html; charset=utf-8", "no-store"),
             ("/worker.js", _) => self.page.worker.answer(&s, &r, "text/javascript", "no-store"),
-            // Its address changes with it, so browsers can keep it.
+            // WHY: browsers can keep it, because its address changes with it.
             ("/os.bin", _) => self.page.program.answer(&s, &r, "application/wasm", "private, max-age=31536000, immutable"),
             ("/link", Some(key)) => {
                 let _ = s.set_read_timeout(None);
@@ -169,23 +149,23 @@ impl Viewer {
                     return;
                 }
                 if version == self.page.version {
-                    self.relay.serve(&s, r.takes_packed_messages);
+                    self.relay.serve_until_it_is_gone(&s, r.takes_packed_messages);
                 } else {
-                    // A page from another version could take what the machine says for something else.
-                    let _ = (&s).write_all(&web::text("old"));
+                    // WHY: a page from another version could take what the machine says for something else.
+                    let _ = (&s).write_all(&web::text_message("old"));
                 }
             }
-            // Only for whoever has the key, as everything here. The browser takes it for bytes and never for a page.
             ("/picture", None) => {
                 let (status, file) = crate::pictures::answer(&self.t3, &r.body);
-                web::answer_with(&s, status, "application/octet-stream", "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff", &file);
+                let bytes_and_never_a_page = "application/octet-stream";
+                web::answer_with(&s, status, bytes_and_never_a_page, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff", &file);
             }
-            ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_pairing(SCREEN).as_bytes()),
+            ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_sheet_for_pairing(PICTURES_OF_ITS_SCREEN).as_bytes()),
             ("/pairing", Some(key)) => {
                 let _ = s.set_read_timeout(None);
                 if web::accept_socket(&s, key).is_ok() {
-                    // A pairing link is a key, and this page isn't encrypted. So it may only be asked for where nobody can read along.
-                    self.pairing(&s, trust::may_reach(false, from));
+                    let nobody_can_read_a_link_on_the_way = trust::may_reach(false, from);
+                    self.pairing_and_files(&s, nobody_can_read_a_link_on_the_way);
                 }
             }
             ("/live", Some(key)) => {
@@ -198,8 +178,7 @@ impl Viewer {
         }
     }
 
-    /// What a page tells and asks about computers with T3 Code, and files for a message there.
-    fn pairing(&self, s: &TcpStream, private: bool) {
+    fn pairing_and_files(&self, s: &TcpStream, private: bool) {
         let news: Mutex<Vec<Value>> = Mutex::new(vec![json!({"private": private})]);
         let closed = AtomicBool::new(false);
         let computers = || self.t3.computers().unwrap_or_default();
@@ -209,13 +188,13 @@ impl Viewer {
                 let mut page = self.t3.page(private);
                 while !closed.load(SeqCst) {
                     let mut tell = std::mem::take(&mut *news.lock().unwrap());
-                    if page.wanted() {
+                    if page.wants_a_link_since_the_last_time() {
                         tell.push(json!({"ask": true, "computers": computers()}));
                     }
-                    if page.files_wanted() {
+                    if page.wants_files_since_the_last_time() {
                         tell.push(json!({"choose": true}));
                     }
-                    if tell.iter().any(|v| to.write_all(&web::text(&v.to_string())).is_err()) {
+                    if tell.iter().any(|v| to.write_all(&web::text_message(&v.to_string())).is_err()) {
                         break;
                     }
                     thread::sleep(Duration::from_millis(20));
@@ -228,23 +207,25 @@ impl Viewer {
                 if !private {
                     return;
                 }
-                // It asks another computer, which can take a while.
+                // WHY: apart, because it asks another computer, which can take a while.
                 let (news, computers) = (&news, &computers);
                 t.spawn(move || {
                     if v["link"].is_null() && v["forget"].is_null() {
                         return news.lock().unwrap().push(json!({"ask": true, "computers": computers()}));
                     }
-                    let (said, bad) = match self.t3.change(&v) { Ok(said) => (said, false), Err(why) => (why, true) };
+                    let (said, bad) = match self.t3.pair_or_forget(&v) { Ok(said) => (said, false), Err(why) => (why, true) };
                     news.lock().unwrap().push(json!({"said": said, "bad": bad, "computers": computers()}));
                 });
             };
-            while let Some(m) = web::read_any(&mut from, 1 << 16) {
-                // Bytes are what is left of a file that went wrong.
-                let Said::Text(m) = m else { continue };
-                let Some(v) = object(&m) else { continue };
-                // A file is no more secret than the screen, which this page shows as well.
+            while let Some(m) = web::read_text_or_bytes(&mut from, 1 << 16) {
+                let said = match m {
+                    Said::Text(m) => object(&m),
+                    Said::Bytes(_left_of_a_file_that_went_wrong) => None,
+                };
+                let Some(v) = said else { continue };
+                // WHY: also when it isn't private, because a file is no more secret than the screen, which this page shows as well.
                 if v["file"].is_object() {
-                    let done = self.t3.add(&v["file"], |size| {
+                    let done = self.t3.add_file(&v["file"], |size| {
                         news.lock().unwrap().push(json!({"send": true}));
                         read_file(&mut from, size, |m| object(m).into_iter().for_each(told))
                     });
@@ -257,10 +238,9 @@ impl Viewer {
         });
     }
 
-    /// One browser: frames go out on one thread while input comes in on this one.
     fn live(&self, s: &TcpStream) {
-        // It may be a new visitor or a restarted machine, so find the pointer again.
-        *self.mouse.lock().unwrap() = None;
+        // WHY: it may be a new visitor or a restarted machine, so we don't know where the pointer is.
+        *self.pointer.lock().unwrap() = None;
         let (closed, waiting) = (AtomicBool::new(false), Mutex::new(VecDeque::new()));
         thread::scope(|t| {
             t.spawn(|| {
@@ -269,11 +249,11 @@ impl Viewer {
             });
             let mut from = std::io::BufReader::new(s);
             while let Some(m) = web::read_message(&mut from, 1 << 16) {
-                // An empty message says that a frame has been drawn.
-                if m.is_empty() {
+                let a_frame_was_drawn = m.is_empty();
+                if a_frame_was_drawn {
                     waiting.lock().unwrap().pop_front();
                 } else if let Ok(events) = fos_json::from_slice::<Vec<Value>>(&m) {
-                    self.input(&events);
+                    self.give_input(&events);
                 }
             }
             closed.store(true, SeqCst);
@@ -291,20 +271,20 @@ impl Viewer {
             let state = picture.map(|p| (p, self.count(&p)));
             let ready = state != last && {
                 let w = waiting.lock().unwrap();
-                w.len() < 2 || w.len() < IN_FLIGHT && w.iter().sum::<usize>() < BYTES_IN_FLIGHT
+                w.len() < 2 || w.len() < FRAMES_IN_FLIGHT && w.iter().sum::<usize>() < BYTES_IN_FLIGHT
             };
             if let (true, Some((p, count))) = (ready, state) {
-                if self.read_frame(&p, count, &mut frame, &mut texts) {
+                if self.read_whole_frame(&p, count, &mut frame, &mut texts) {
                     last = state;
                     if texts != shown {
                         shown.clone_from(&texts);
-                        if s.write_all(&web::text(&json!(texts).to_string())).is_err() {
+                        if s.write_all(&web::text_message(&json!(texts).to_string())).is_err() {
                             return;
                         }
                     }
-                    if let Some(m) = encoder.encode(p.width, p.height, &frame) {
+                    if let Some(m) = encoder.encode_what_changed(p.width, p.height, &frame) {
                         waiting.lock().unwrap().push_back(m.len());
-                        if s.write_all(&web::message(&m)).is_err() {
+                        if s.write_all(&web::bytes_message(&m)).is_err() {
                             return;
                         }
                     }
@@ -321,15 +301,14 @@ impl Viewer {
         u64::from_le_bytes(b)
     }
 
-    /// Copy a finished frame, and where it has texts to type in. False if the machine was
-    /// drawing in the meantime.
-    fn read_frame(&self, p: &Picture, count: u64, frame: &mut Vec<u8>, texts: &mut Vec<[u16; 4]>) -> bool {
+    fn read_whole_frame(&self, p: &Picture, count: u64, frame: &mut Vec<u8>, texts: &mut Vec<XYWidthHeight>) -> bool {
         frame.resize(p.width * p.height * 4, 0);
-        *texts = p.read_texts(&self.memory);
-        count % 2 == 0 && self.memory.read_exact_at(frame, p.pixels).is_ok() && self.count(p) == count
+        *texts = p.places_to_type_in(&self.memory);
+        let was_drawing = count % 2 != 0;
+        !was_drawing && self.memory.read_exact_at(frame, p.pixels).is_ok() && self.count(p) == count
     }
 
-    fn input(&self, events: &[Value]) {
+    fn give_input(&self, events: &[Value]) {
         let button = |b: &str, down: bool| json!({"type": "btn", "data": {"button": b, "down": down}});
         let mut out = vec![];
         for e in events {
@@ -348,10 +327,10 @@ impl Viewer {
             }
             if let (Some(x), Some(y), Some(down)) = (e["x"].as_i64(), e["y"].as_i64(), e["down"].as_bool()) {
                 self.push(&mut out);
-                self.point((x.clamp(0, 4000) as i32, y.clamp(0, 4000) as i32));
+                self.put_pointer_at((x.clamp(0, 4000) as i32, y.clamp(0, 4000) as i32));
                 out.push(button("left", down));
             }
-            if out.len() >= BURST {
+            if out.len() >= EVENTS_THAT_ITS_KEYBOARD_AND_MOUSE_HOLD {
                 self.push(&mut out);
                 thread::sleep(Duration::from_millis(8));
             }
@@ -365,10 +344,8 @@ impl Viewer {
         }
     }
 
-    /// Put the machine's pointer somewhere. The browser draws its own, so this
-    /// only matters for clicks.
-    fn point(&self, to: (i32, i32)) {
-        // The mouse tells at most 127 pixels at a time and keeps only a few such reports, so what
+    fn put_pointer_at(&self, to: (i32, i32)) {
+        // WHY: the mouse tells at most 127 pixels at a time and keeps only a few such reports, so what
         // is further has to go in steps. Otherwise the press comes before the pointer is there.
         let shift = |dx: i32, dy: i32| {
             let axis = |a: &str, v: i32| json!({"type": "rel", "data": {"axis": a, "value": v}});
@@ -379,8 +356,8 @@ impl Viewer {
                 thread::sleep(Duration::from_millis(8));
             }
         };
-        let mut at = self.mouse.lock().unwrap();
-        // The mouse only reports movement, so find a known place first: the corner.
+        let mut at = self.pointer.lock().unwrap();
+        // WHY: a mouse only reports movement, so without a known place it goes to the corner first.
         let from = at.unwrap_or_else(|| {
             shift(-4000, -4000);
             (0, 0)
@@ -392,12 +369,11 @@ impl Viewer {
     }
 }
 
-/// What decides in the page whether a text holds a pairing link, run by our own interpreter.
 #[cfg(test)]
 #[test]
 fn links_are_noticed() {
     let state = fos_sim::state();
-    let code = PAIRING.split("// <links>").nth(1).unwrap();
+    let code = SHEET_FOR_PAIRING.split("// <links>").nth(1).unwrap();
     let find = |text: &str| {
         let code = format!("{code}\nlet found = findLink({}); function view() {{ return [] }}", json!(text));
         let (app, _) = fos_app::App::start(&code, &json!({}), &fos_harness::Live(&state, 0)).unwrap();
@@ -417,7 +393,6 @@ fn links_are_noticed() {
     }
 }
 
-/// The page over a real socket: who could be overheard is never asked for a link, and one from there isn't used.
 #[cfg(test)]
 #[test]
 fn links_only_from_where_nobody_reads_along() {
@@ -426,11 +401,11 @@ fn links_only_from_where_nobody_reads_along() {
     let t3 = Arc::new(T3::default());
     t3.paired_in(file.clone());
     let v = Arc::new(Viewer {
-        qmp: Qmp::nobody(),
+        qmp: Qmp::that_nobody_answers(),
         key: "key".into(),
         memory: Arc::new(fs::File::create(&memory).unwrap()),
         picture: Arc::default(),
-        mouse: Mutex::new(None),
+        pointer: Mutex::new(None),
         t3: t3.clone(),
         page: Page::default(),
         relay: Relay::start(std::os::unix::net::UnixStream::pair().unwrap().0).unwrap(),
@@ -451,15 +426,12 @@ fn links_only_from_where_nobody_reads_along() {
         let said = page.read().ok().map(|m| m.to_string());
         assert_eq!(said.is_some(), private);
         assert!(!said.unwrap_or_default().contains("CODE"));
-        // A file may come from anywhere that the screen goes, and is only read once an app took it. Here is none.
-        for junk in ["{\"file\": {}}", "{\"file\": {\"name\": 5, \"size\": -1}}"] {
-            page.send(tungstenite::Message::text(junk)).unwrap();
-            assert!(page.read().unwrap().to_string().contains("\"added\":false"));
+        for file_that_no_app_took in ["{\"file\": {}}", "{\"file\": {\"name\": 5, \"size\": -1}}"] {
+            page.send(tungstenite::Message::text(file_that_no_app_took)).unwrap();
+            assert!(page.read().unwrap().to_string().contains("\"added\":false"), "also a page that others can read may add files");
         }
-        // What is left of a file that went wrong tells nothing, although the same words would.
         page.send(tungstenite::Message::binary("{}")).unwrap();
-        assert!(page.read().is_err());
-        // Nonsense does no harm either.
+        assert!(page.read().is_err(), "what is left of a file tells nothing, although the same words would");
         for junk in ["{\"file\": 7}", "{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
             page.send(tungstenite::Message::text(junk)).unwrap();
         }
@@ -471,26 +443,29 @@ fn links_only_from_where_nobody_reads_along() {
         assert_eq!(last.is_some(), private, "{last:?}");
     }
     fs::remove_file(&memory).unwrap();
-
-    // One that is pasted while a file is on its way is told apart from it, or the key would go where the file goes. And
-    // what is in a file tells nothing, whatever it looks like.
-    let sent = |kind: u8, body: &str| [&[kind, 128 | body.len() as u8, 0, 0, 0, 0], body.as_bytes()].concat();
-    let (link, forget) = (r#"{"link": "https://CODE"}"#, r#"{"forget": "workbench"}"#);
-    let all = [sent(0x82, forget), sent(0x81, link), sent(0x82, "end")].concat();
-    let told = std::cell::RefCell::new(vec![]);
-    let file = read_file(&mut all.as_slice(), forget.len() + 3, |m| told.borrow_mut().push(m.to_vec())).unwrap();
-    assert_eq!((file, told.into_inner()), (format!("{forget}end").into_bytes(), vec![link.as_bytes().to_vec()]));
 }
 
-/// What a page sends of a file is as long as it said, or it's nothing.
 #[cfg(test)]
 #[test]
-fn files_are_as_long_as_was_said() {
+fn a_link_pasted_while_a_file_is_sent_is_no_part_of_it() {
+    let sent = |kind: u8, body: &str| [&[kind, 128 | body.len() as u8, 0, 0, 0, 0], body.as_bytes()].concat();
+    const TEXT: u8 = 0x81;
+    const BYTES: u8 = 0x82;
+    let (link, file_like_an_order) = (r#"{"link": "https://CODE"}"#, r#"{"forget": "workbench"}"#);
+    let all = [sent(BYTES, file_like_an_order), sent(TEXT, link), sent(BYTES, "end")].concat();
+    let told = std::cell::RefCell::new(vec![]);
+    let file = read_file(&mut all.as_slice(), file_like_an_order.len() + 3, |m| told.borrow_mut().push(m.to_vec())).unwrap();
+    assert_eq!((file, told.into_inner()), (format!("{file_like_an_order}end").into_bytes(), vec![link.as_bytes().to_vec()]));
+}
+
+#[cfg(test)]
+#[test]
+fn a_file_is_as_long_as_was_said_or_nothing() {
     let sent = |parts: &[usize]| parts.iter().flat_map(|n| {
-        let mut m = web::message(&vec![7; *n]);
-        // From a browser, everything is masked.
+        let mut m = web::bytes_message(&vec![7; *n]);
+        const MASKED_AS_FROM_A_BROWSER: u8 = 128;
         let mask = if *n < 126 { 2 } else { 4 };
-        m[1] |= 128;
+        m[1] |= MASKED_AS_FROM_A_BROWSER;
         m.splice(mask..mask, [0; 4]);
         m
     }).collect::<Vec<u8>>();
@@ -499,31 +474,30 @@ fn files_are_as_long_as_was_said() {
     assert_eq!((read(&[5], 6), read(&[5, 5], 7), read(&[0, 5], 5), read(&[], 1)), (None, None, None, None));
 }
 
-/// A pasted link would end up in the machine if one page went without.
+// WHY: a pasted link would end up in the machine if one page went without.
 #[cfg(test)]
 #[test]
 fn every_page_asks_for_links_by_itself() {
     let index = include_str!("../../crates/web/page/index.html");
-    for page in [SCREEN, index] {
-        assert_eq!(with_pairing(page).matches("<dialog id=\"pairing\"").count(), 1);
+    for page in [PICTURES_OF_ITS_SCREEN, index] {
+        assert_eq!(with_sheet_for_pairing(page).matches("<dialog id=\"pairing\"").count(), 1);
     }
 }
 
 #[cfg(test)]
 #[test]
-fn an_address_that_stays_is_still_secret() {
+fn the_key_of_an_address_that_stays_is_still_secret() {
     use std::os::unix::fs::PermissionsExt;
     let file = std::env::temp_dir().join(format!("fos-viewer-{}", std::process::id()));
     let _ = fs::remove_file(&file);
-    let key = kept_key(&file).unwrap();
+    let key = key_kept_in(&file).unwrap();
     assert_eq!(key.len(), 24);
-    assert_eq!(kept_key(&file).unwrap(), key);
+    assert_eq!(key_kept_in(&file).unwrap(), key);
     assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-    // Half a key, as after a power cut, would be easy to guess.
-    for broken in ["", "ab", "/../../../../../../../../"] {
-        fs::write(&file, broken).unwrap();
-        assert_eq!(kept_key(&file).unwrap().len(), 24);
-        assert_ne!(fs::read_to_string(&file).unwrap(), broken);
+    for easy_to_guess in ["", "ab", "/../../../../../../../../"] {
+        fs::write(&file, easy_to_guess).unwrap();
+        assert_eq!(key_kept_in(&file).unwrap().len(), 24);
+        assert_ne!(fs::read_to_string(&file).unwrap(), easy_to_guess);
     }
     fs::remove_file(&file).unwrap();
 }

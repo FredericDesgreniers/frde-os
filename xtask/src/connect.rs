@@ -1,5 +1,3 @@
-//! Signing in to Google. What proves who you are stays on this computer: the
-//! machine gets a token that lasts an hour, for the sites it is for.
 pub use crate::web::base64;
 use crate::web;
 use fos_json::{json, Value};
@@ -15,20 +13,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Only reading. Google refuses anything else with these.
-const SCOPES: &str = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.readonly";
-/// Where the machine may show its token.
-const SITES: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
-const TOKENS: &str = "https://oauth2.googleapis.com/token";
+const ONLY_FOR_READING: &str = "https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/gmail.readonly";
+const SITES_THAT_MAY_SEE_THE_TOKEN: [&str; 2] = ["www.googleapis.com", "gmail.googleapis.com"];
+const WHERE_TOKENS_ARE_MADE: &str = "https://oauth2.googleapis.com/token";
 
-/// A token, and until when it can be used.
-type Token = (String, Instant);
+type UsableUntil = Instant;
+type Token = (String, UsableUntil);
 
 pub struct Google {
     id: String,
     secret: String,
-    /// What new tokens are made with.
-    refresh: String,
+    makes_new_tokens: String,
     token: Mutex<Option<Token>>,
 }
 
@@ -36,10 +31,10 @@ fn file() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/frde-os/google.json")
 }
 
-/// Ask Google for tokens. Its answer is never shown, because it holds them.
-fn ask(form: &[(&str, &str)]) -> Result<Value, String> {
+// WHY: no error here quotes Google's answer, because that holds the tokens.
+fn ask_for_tokens(form: &[(&str, &str)]) -> Result<Value, String> {
     let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
-    let mut r = ureq::Agent::from(config).post(TOKENS).send_form(form.iter().copied()).map_err(|e| format!("Google can't be reached: {e}"))?;
+    let mut r = ureq::Agent::from(config).post(WHERE_TOKENS_ARE_MADE).send_form(form.iter().copied()).map_err(|e| format!("Google can't be reached: {e}"))?;
     let text = r.body_mut().read_to_string().map_err(|e| format!("Google's answer was cut off: {e}"))?;
     let v: Value = fos_json::from_str(&text).unwrap_or_default();
     match v["error"].as_str() {
@@ -51,38 +46,34 @@ fn ask(form: &[(&str, &str)]) -> Result<Value, String> {
 }
 
 fn token(v: &Value) -> Token {
-    // Stop using it a little early, so that it doesn't expire on its way.
-    let secs = v["expires_in"].as_u64().unwrap_or(0).saturating_sub(120);
+    const SO_IT_DOES_NOT_EXPIRE_ON_ITS_WAY: u64 = 120;
+    let secs = v["expires_in"].as_u64().unwrap_or(0).saturating_sub(SO_IT_DOES_NOT_EXPIRE_ON_ITS_WAY);
     (v["access_token"].as_str().unwrap_or("").into(), Instant::now() + Duration::from_secs(secs))
 }
 
 impl Google {
-    /// The account that `connect` left, if any.
-    pub fn open() -> Option<Google> {
+    pub fn that_connect_left() -> Option<Google> {
         let v: Value = fos_json::from_str(&fs::read_to_string(file()).ok()?).ok()?;
         let text = |name: &str| v[name].as_str().map(String::from);
-        Some(Google { id: text("client_id")?, secret: text("client_secret")?, refresh: text("refresh_token")?, token: Mutex::new(None) })
+        Some(Google { id: text("client_id")?, secret: text("client_secret")?, makes_new_tokens: text("refresh_token")?, token: Mutex::new(None) })
     }
 
-    /// An account that nobody has, for tests. It never asks Google for anything.
-    pub fn pretend(token: &str) -> Google {
+    pub fn pretend_for_tests(token: &str) -> Google {
         let year = Duration::from_secs(31_536_000);
-        Google { id: String::new(), secret: String::new(), refresh: String::new(), token: Mutex::new(Some((token.into(), Instant::now() + year))) }
+        Google { id: String::new(), secret: String::new(), makes_new_tokens: String::new(), token: Mutex::new(Some((token.into(), Instant::now() + year))) }
     }
 
-    /// What the machine needs for one request.
-    pub fn pass(&self) -> Result<Value, String> {
+    pub fn pass_for_one_request(&self) -> Result<Value, String> {
         let mut kept = self.token.lock().unwrap();
         if kept.as_ref().is_none_or(|(_, until)| Instant::now() >= *until) {
-            let form = [("client_id", &*self.id), ("client_secret", &self.secret), ("refresh_token", &self.refresh), ("grant_type", "refresh_token")];
-            *kept = Some(token(&ask(&form)?));
+            let form = [("client_id", &*self.id), ("client_secret", &self.secret), ("refresh_token", &self.makes_new_tokens), ("grant_type", "refresh_token")];
+            *kept = Some(token(&ask_for_tokens(&form)?));
         }
-        Ok(json!({"token": kept.as_ref().map(|(t, _)| t), "sites": SITES}))
+        Ok(json!({"token": kept.as_ref().map(|(t, _)| t), "sites": SITES_THAT_MAY_SEE_THE_TOKEN}))
     }
 }
 
-/// The name and secret of the program that asks, from the file that Google gives out for it.
-fn client(path: Option<&str>) -> Result<(String, String), String> {
+fn name_and_secret_from_googles_file(path: Option<&str>) -> Result<(String, String), String> {
     let at = path.map_or_else(file, PathBuf::from);
     let help = "First make Google let this program ask, once:\n\n\
         1. On https://console.cloud.google.com make a project, and enable the Google Calendar API and the Gmail API.\n\
@@ -100,8 +91,7 @@ fn client(path: Option<&str>) -> Result<(String, String), String> {
     }
 }
 
-/// The part of an address after `name=`, without its encoding.
-fn given(address: &str, name: &str) -> Option<String> {
+fn value_in_address(address: &str, name: &str) -> Option<String> {
     let query = address.trim().split_once('?')?.1.split('#').next()?;
     let (_, v) = query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == name)?;
     decode(v)
@@ -123,41 +113,37 @@ pub fn encode(v: &str) -> String {
     v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// Keep something secret in a file that only this user can read.
-pub fn keep(at: &Path, what: &Value) -> Result<(), String> {
+pub fn keep_secret(at: &Path, what: &Value) -> Result<(), String> {
     fs::create_dir_all(at.parent().unwrap()).map_err(|e| e.to_string())?;
-    // Never readable by others, not even for a moment.
     let new = at.with_extension("new");
     let _ = fs::remove_file(&new);
     let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(|e| e.to_string())?;
     f.write_all(what.to_string().as_bytes()).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&new, at)).map_err(|e| e.to_string())
 }
 
-/// The code in the address that Google sends the browser to, if it is about our question.
-pub fn code(address: &str, state: &str) -> Result<String, String> {
-    if given(address, "state").as_deref() != Some(state) {
+pub fn code_if_about_our_question(address: &str, state: &str) -> Result<String, String> {
+    if value_in_address(address, "state").as_deref() != Some(state) {
         return Err("That isn't the address that this sign-in led to.".into());
     }
-    given(address, "code").ok_or_else(|| format!("Google said no: {}", given(address, "error").unwrap_or_default()))
+    value_in_address(address, "code").ok_or_else(|| format!("Google said no: {}", value_in_address(address, "error").unwrap_or_default()))
 }
 
 const WARNING: &str = "This is an experimental OS, only connect if you're okay with the data on this account being potentially leaked. Using an account dedicated to this operating system is encouraged.";
 
-/// Whether the person typed that they know what they're doing.
 fn understood(line: &str) -> bool {
     line.trim().eq_ignore_ascii_case("i understand")
 }
 
-pub fn agreed() -> Result<(), String> {
+pub fn the_person_agrees() -> Result<(), String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
     if understood(&line) { Ok(()) } else { Err("Nothing was connected.".into()) }
 }
 
 fn sign_in(path: Option<&str>) -> Result<(), String> {
-    let (id, secret) = client(path)?;
+    let (id, secret) = name_and_secret_from_googles_file(path)?;
     println!("{WARNING}\n\nType \"I understand\" to go on:");
-    agreed()?;
+    the_person_agrees()?;
     let mut random = [0; 16];
     fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|e| e.to_string())?;
     let state: String = random.iter().map(|b| format!("{b:02x}")).collect();
@@ -167,43 +153,42 @@ fn sign_in(path: Option<&str>) -> Result<(), String> {
     println!(
         "Open this in a browser and sign in:\n\n  https://accounts.google.com/o/oauth2/v2/auth?client_id={id}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={state}\n\n\
          If that browser is on another computer, it ends at a page that can't be opened.\nThen copy the address of that page and paste it here:",
-        encoded(&back), encoded(SCOPES)
+        encoded(&back), encoded(ONLY_FOR_READING)
     );
-    // The browser comes to us, or the person brings its address.
-    let (tx, rx) = channel();
-    let (from_browser, ours) = (tx.clone(), state.clone());
+    let (from_the_person, answers) = channel();
+    let (from_the_browser, ours) = (from_the_person.clone(), state.clone());
     thread::spawn(move || {
         for s in listener.incoming().flatten() {
             let Some(r) = web::read(&s) else { continue };
-            let found = code(&r.path, &ours);
+            let found = code_if_about_our_question(&r.path, &ours);
             web::answer(&s, "200 OK", "text/plain", if found.is_ok() { b"Signed in. You can close this page." } else { b"This page is only for signing in." });
-            // Browsers also ask for other things, such as an icon.
-            if r.path.contains("state=") {
-                let _ = from_browser.send(found);
+            let is_the_answer_and_not_a_wish_for_an_icon = r.path.contains("state=");
+            if is_the_answer_and_not_a_wish_for_an_icon {
+                let _ = from_the_browser.send(found);
             }
         }
     });
     let ours = state.clone();
     thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()) {
-            let _ = tx.send(code(&line, &ours));
+            let _ = from_the_person.send(code_if_about_our_question(&line, &ours));
         }
     });
     let code = loop {
-        match rx.recv().map_err(|e| e.to_string())? {
+        match answers.recv().map_err(|e| e.to_string())? {
             Ok(code) => break code,
             Err(why) => println!("{why}"),
         }
     };
     let form = [("client_id", &*id), ("client_secret", &secret), ("code", &code), ("redirect_uri", &back), ("grant_type", "authorization_code")];
-    let v = ask(&form)?;
+    let v = ask_for_tokens(&form)?;
     let granted = v["scope"].as_str().unwrap_or("");
-    if let Some(missing) = SCOPES.split(' ').find(|s| !granted.split(' ').any(|g| g == *s)) {
+    if let Some(missing) = ONLY_FOR_READING.split(' ').find(|s| !granted.split(' ').any(|g| g == *s)) {
         return Err(format!("Google wasn't allowed to share everything: {missing} is missing. Run this again and tick every box."));
     }
     let refresh = v["refresh_token"].as_str().ok_or("Google gave no lasting sign-in. Run this again.")?;
     let kept = json!({"client_id": id, "client_secret": secret, "refresh_token": refresh});
-    keep(&file(), &kept)?;
+    keep_secret(&file(), &kept)?;
     println!("Signed in. Start the system again with ./os run, and ask it what's on your calendar or in your mail.");
     Ok(())
 }
@@ -213,7 +198,6 @@ pub fn run(path: Option<&str>) {
         eprintln!("{why}");
         exit(1);
     }
-    // The threads that wait for a browser or a line have nothing left to do.
     exit(0)
 }
 
@@ -222,13 +206,29 @@ pub fn run(path: Option<&str>) {
 fn nobody_connects_without_knowing_the_risk() {
     assert!(understood("I understand\n") && understood(" i understand "));
     assert!(["", "\n", "yes", "I understand nothing"].iter().all(|l| !understood(l)));
-    // The page says the same.
-    assert!(include_str!("../../crates/web/page/index.html").contains(WARNING));
+    assert!(include_str!("../../crates/web/page/index.html").contains(WARNING), "the page doesn't say the same");
+}
+
+#[cfg(test)]
+#[test]
+fn a_secret_is_only_for_its_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("fos-secret-{}", std::process::id()));
+    let at = dir.join("a.json");
+    fs::create_dir_all(&dir).unwrap();
+    for left_by_someone_else in [&at, &at.with_extension("new")] {
+        fs::write(left_by_someone_else, "{}").unwrap();
+        fs::set_permissions(left_by_someone_else, fs::Permissions::from_mode(0o666)).unwrap();
+    }
+    keep_secret(&at, &json!({"secret": 1})).unwrap();
+    assert_eq!((fs::read_to_string(&at).unwrap(), fs::metadata(&at).unwrap().permissions().mode() & 0o777), ("{\"secret\":1}".into(), 0o600));
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[cfg(test)]
 #[test]
 fn only_an_answer_to_our_question_counts() {
+    let code = code_if_about_our_question;
     let back = "http://127.0.0.1:4000/?state=abc&code=4%2F0Ab_c-d&scope=x%20y";
     assert_eq!(code(back, "abc"), Ok("4/0Ab_c-d".into()));
     assert_eq!(code("/?state=abc&code=4%2F0A", "abc"), Ok("4/0A".into()));
