@@ -487,7 +487,7 @@ impl Writer<'_> {
                         }
                     }
                 };
-                for (i, f) in field_types_of(t, v).into_iter().enumerate() {
+                for (i, f) in field_types_of(t, v).iter().copied().enumerate() {
                     self.walk(f, at, off + l.fields_at[v as usize][i] as usize, b);
                 }
             }

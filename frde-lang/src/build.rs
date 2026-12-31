@@ -59,7 +59,7 @@ struct Build<'a> {
     outlive_the_const: Vec<Loc>,
     written_types_with_lives: Vec<(Loc, Ty)>,
     written_types_of_patterns: Vec<(Place, Ty)>,
-    copies: Map<Ty, bool>,
+    known: KnownOfTypes,
     ret_ty: Ty,
 }
 
@@ -78,7 +78,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     }
     let mut captures: Vec<Vec<Capture>> = vec![vec![]; c.closures.len()];
     for &n in &order {
-        let mut t = Taker { c: &c, cx: &mut cx, this_closure_or_0: n as u32 + 1, captures_of_inner: &captures, out: vec![], copies: Map::default() };
+        let mut t = Taker { c: &c, cx: &mut cx, this_closure_or_0: n as u32 + 1, captures_of_inner: &captures, out: vec![], known: KnownOfTypes::default() };
         t.value(c.closures[n].body);
         let moves = c.closures[n].moves;
         let mut out = t.out;
@@ -187,9 +187,14 @@ struct Taker<'a> {
     this_closure_or_0: u32,
     captures_of_inner: &'a [Vec<Capture>],
     out: Vec<Capture>,
-    copies: Map<Ty, bool>,
+    known: KnownOfTypes,
 }
 type EndsAtAList = bool;
+#[derive(Default)]
+pub struct KnownOfTypes {
+    copyable: Map<Ty, bool>,
+    depth_looked_at_for_drop: u32,
+}
 fn copyable(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Ref(false, _) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Never => return true,
@@ -217,7 +222,7 @@ impl<'a> Taker<'a> {
     }
     fn copy(&mut self, t: Ty) -> bool {
         let t = self.cx.full(t);
-        copyable(self.cx, &mut self.copies, t)
+        copyable(self.cx, &mut self.known.copyable, t)
     }
     fn place(&mut self, e: E<'a>) -> Option<(u32, Vec<(Pj, Ty)>, EndsAtAList)> {
         match e.kind {
@@ -565,14 +570,15 @@ fn closures_in(t: Ty, out: &mut Vec<u32>) {
 pub fn no_end_is_noted_for(t: Ty) -> bool {
     t.is_unit() || t.is_never()
 }
-pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
+const DEEPEST_LOOKED_AT_BEFORE_IT_MAY_DROP: u32 = 200;
+pub fn may_drop(cx: &mut Infer, known: &mut KnownOfTypes, t: Ty) -> bool {
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => false,
         Kind::Dyn(_) => true,
-        Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, memo, e),
-        Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, memo, *t)),
-        Kind::Closure(c, args) => closure(c).holds.get().is_none_or(|h| h.iter().any(|t| may_drop(cx, memo, t.subst(args)))),
-        Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) => !copyable(cx, memo, t),
+        Kind::Slice(e) | Kind::Array(e, _) => may_drop(cx, known, e),
+        Kind::Tuple(l) => l.iter().any(|t| may_drop(cx, known, *t)),
+        Kind::Closure(c, args) => closure(c).holds.get().is_none_or(|h| h.iter().any(|t| may_drop(cx, known, t.subst(args)))),
+        Kind::Param(..) | Kind::Proj(..) | Kind::Opaque(..) => !copyable(cx, &mut known.copyable, t),
         Kind::Adt(a, args) => {
             let it = adt(a);
             match it.lang.map_or("", |l| l.str()) {
@@ -583,11 +589,18 @@ pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
             if it.shape == Shape::Union {
                 return false;
             }
-            impls_for(t_drop(), head_of(t)).next().is_some() || field_types(a).iter().flatten().any(|f| {
+            // WHY: one that has itself in it is only refused once all types are known, and until then this has to end.
+            if known.depth_looked_at_for_drop == DEEPEST_LOOKED_AT_BEFORE_IT_MAY_DROP {
+                return true;
+            }
+            known.depth_looked_at_for_drop += 1;
+            let b = impls_for(t_drop(), head_of(t)).next().is_some() || field_types(a).iter().flatten().any(|f| {
                 let f = f.subst(args);
                 let f = if f.has(PROJ) { cx.normal(f, Span(0)) } else { f };
-                may_drop(cx, memo, f)
-            })
+                may_drop(cx, known, f)
+            });
+            known.depth_looked_at_for_drop -= 1;
+            b
         }
     }
 }
@@ -627,7 +640,7 @@ impl<'a> Build<'a> {
         Build {
             env, cx, this_closure_or_0: me, ret_ty,
             vars: vec![], blocks: vec![], at: 0, scopes: vec![], var_scope: 0, temp_scope: 0, exits: vec![],
-            var_of_local: vec![None; env.checked.locals.len()], temps_as_long_as_the_variable: vec![], how_many_stay_forever: 0, outlive_the_const: vec![], written_types_with_lives: vec![], written_types_of_patterns: vec![], copies: Map::default(), lent_to_the_guard: vec![],
+            var_of_local: vec![None; env.checked.locals.len()], temps_as_long_as_the_variable: vec![], how_many_stay_forever: 0, outlive_the_const: vec![], written_types_with_lives: vec![], written_types_of_patterns: vec![], known: KnownOfTypes::default(), lent_to_the_guard: vec![],
         }
     }
     fn body(mut self, params: &[Ty], pats: &[Pt<'a>], skip: usize, e: E<'a>, span: Span) -> Body {
@@ -710,7 +723,7 @@ impl<'a> Build<'a> {
         if no_end_is_noted_for(t) {
             return;
         }
-        let drops = may_drop(self.cx, &mut self.copies, t);
+        let drops = may_drop(self.cx, &mut self.known, t);
         self.scopes[scope].ends.push((l, drops));
     }
     fn block(&mut self) -> Blk {
@@ -733,7 +746,7 @@ impl<'a> Build<'a> {
         self.at = self.block();
     }
     fn copies(&mut self, t: Ty) -> bool {
-        copyable(self.cx, &mut self.copies, t)
+        copyable(self.cx, &mut self.known.copyable, t)
     }
     fn take(&mut self, p: Place, t: Ty) -> Val {
         if self.copies(t) { Val::Copy(p) } else { Val::Move(p) }
@@ -919,7 +932,7 @@ impl<'a> Build<'a> {
         let (Val::Copy(p) | Val::Move(p)) = v else { return v };
         let ty = self.ty(e.ty);
         let own = p.path.is_empty() && self.vars[p.local as usize].name.is_none() && p.local as usize > 0 && !is_place(e);
-        let drops = may_drop(self.cx, &mut self.copies, ty);
+        let drops = may_drop(self.cx, &mut self.known, ty);
         if own {
             if drops {
                 self.ends(self.temp_scope, p.local);
@@ -1011,7 +1024,7 @@ impl<'a> Build<'a> {
                 let v = if only_looks_up(a) && only_looks_up(b) { v } else { self.kept(v, b) };
                 let p = self.place(a);
                 let t = self.ty(a.ty);
-                if may_drop(self.cx, &mut self.copies, t) {
+                if may_drop(self.cx, &mut self.known, t) {
                     // WHY: the new value can be a part of the old one, so it's put aside before that is dropped.
                     let v = self.kept_apart(v, t, at);
                     self.step(Step::Drop(p), at);
@@ -1328,7 +1341,7 @@ impl<'a> Build<'a> {
             EK::Fn(_) => as_ctor_ty(e.ty),
             EK::Const(..) => {
                 let t = self.ty(e.ty);
-                !may_drop(self.cx, &mut self.copies, t) && is_frozen(self.cx, t, 0)
+                !may_drop(self.cx, &mut self.known, t) && is_frozen(self.cx, t, 0)
             }
             EK::Neg(a) => matches!(a.kind, EK::IntCharOrBool(_) | EK::Float(_)),
             EK::AddressOfFn(a) => matches!(a.kind, EK::Fn(_)),
