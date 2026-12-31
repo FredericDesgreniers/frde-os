@@ -546,9 +546,9 @@ fn on_any_screen() -> Vec<Task> {
     ]
 }
 
-const LARGE: InSight = InSight { width: 1080, height: 1200, height_above_the_pill: 1150 };
-const LOW: InSight = InSight { width: 1080, height: 620, height_above_the_pill: 570 };
-const PHONE: InSight = InSight { width: 358, height: 690, height_above_the_pill: 640 };
+const LARGE: InSight = InSight { width: 1080, height: 1200, height_that_nothing_covers: 1150 };
+const LOW: InSight = InSight { width: 1080, height: 620, height_that_nothing_covers: 570 };
+const PHONE: InSight = InSight { width: 358, height: 690, height_that_nothing_covers: 640 };
 
 fn height_on(a: &After, screen: InSight) -> i32 {
     let Some(page) = &a.view_on_screen else { return 0 };
@@ -556,11 +556,11 @@ fn height_on(a: &After, screen: InSight) -> i32 {
 }
 
 fn fits_each_screen(a: &After) -> bool {
-    a.view_on_screen.is_some() && [LARGE, LOW, PHONE].iter().all(|s| height_on(a, *s) <= s.height_above_the_pill)
+    a.view_on_screen.is_some() && [LARGE, LOW, PHONE].iter().all(|s| height_on(a, *s) <= s.height_that_nothing_covers)
 }
 
 fn fills_a_large_one(a: &After) -> bool {
-    height_on(a, LARGE) == LARGE.height_above_the_pill
+    height_on(a, LARGE) == LARGE.height_that_nothing_covers
 }
 
 fn on_a_full_machine() -> Vec<Task> {
@@ -1022,7 +1022,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
     let after = After { state, sent, web, said, view_on_screen };
     let passed = ended && (task.passed)(&after);
     if after.view_on_screen.is_some() {
-        what_happened += &format!("    on a large screen, a low one and a phone it's {:?} high, of {:?}\n", [LARGE, LOW, PHONE].map(|s| height_on(&after, s)), [LARGE, LOW, PHONE].map(|s| s.height_above_the_pill));
+        what_happened += &format!("    on a large screen, a low one and a phone it's {:?} high, of {:?}\n", [LARGE, LOW, PHONE].map(|s| height_on(&after, s)), [LARGE, LOW, PHONE].map(|s| s.height_that_nothing_covers));
     }
     Run { passed, calls, what_happened }
 }

@@ -1873,7 +1873,7 @@ impl Shell {
         let before = (self.on.content, self.on.with_light_and_bar());
         let top = if self.on.tree.is_titled() && self.panes.edges.is_empty() { 0 } else { ABOVE_A_PAGE_WITHOUT_A_TITLE };
         self.on.content = Rect::new(slot.x + (slot.w - w) / 2, slot.y + top, w, slot.h - top);
-        let in_sight = InSight { width: w, height: self.on.content.h - ABOVE_A_PAGE_WITHOUT_A_TITLE, height_above_the_pill: (self.on.content.h - self.on.room_for_the_pill()).max(0) };
+        let in_sight = InSight { width: w, height: self.on.content.h - ABOVE_A_PAGE_WITHOUT_A_TITLE, height_that_nothing_covers: (self.on.content.h - self.on.room_for_the_pill()).max(0) };
         // WHY: before the page, because the maps that count are those of what is laid out last.
         self.on.end_button = layout(&to_end_button(END_BUTTON), END_BUTTON, fonts, t, &live, &BTreeMap::new(), None);
         let boxes = self.boxes();

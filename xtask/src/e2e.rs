@@ -883,6 +883,6 @@ fn failed_flush_recovers(m: &mut Machine) {
     m.expect(while_it_opens_a_disk_with_something_on_it);
     let open = m.expect("OPEN events=");
     // WHY: the failed flush was for the boot record, which had in fact reached the disk, and the retry must keep it.
-    let all_that_happened = ["the first boot", "the tour", "the memory", "the disk", "the network", "the file", "the second boot", "the third boot"].len();
+    let all_that_happened = ["the first boot", "the tour", "the memory", "the disk", "the screen", "the network", "the file", "the second boot", "the third boot"].len();
     assert!(open.contains("boots=3") && open.contains(&format!("events={all_that_happened} ")), "{open}");
 }

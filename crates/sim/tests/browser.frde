@@ -568,10 +568,11 @@ fn number(e: &Event) -> usize {
         Event::IsMadeForFingers(_) => 37,
     }
 }
+const ONE_MORE_THAN_THE_LAST_NUMBER: usize = 38;
 
 #[test]
 fn a_hostile_page_changes_nothing() {
-    let (mut sent, mut moved) = ([0; 37], 0);
+    let (mut sent, mut moved) = ([0; ONE_MORE_THAN_THE_LAST_NUMBER], 0);
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
         let parts: Vec<_> = seeds.clone().step_by(2).map(|n| s.spawn(move || hostile_page(n..(n + 2).min(seeds.end)))).collect();
@@ -594,16 +595,17 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
     (20..24).for_each(hostile_notes_to_a_follower);
 }
 
-type HowOftenEachWasSent = [u32; 37];
+type HowOftenEachWasSent = [u32; ONE_MORE_THAN_THE_LAST_NUMBER];
 type HowOftenABoxScrolled = u32;
 
 fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenABoxScrolled) {
-    let (mut sent, mut moved) = ([0; 37], 0);
+    let (mut sent, mut moved) = ([0; ONE_MORE_THAN_THE_LAST_NUMBER], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
         p.restart_with_this_open(fos_sim::model::page_that_scrolls_both_ways(false));
         p.event(Event::PageSize(0, 0), b"").unwrap();
+        p.event(Event::IsMadeForFingers(false), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
@@ -679,6 +681,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                         _ => Event::LetGoWhileMoving(x, y, dx, dy),
                     }
                 }
+                2 if n % 3 == 0 => Event::IsMadeForFingers(n % 2 == 0),
                 2 => Event::PageSize(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
@@ -709,6 +712,8 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                         r#"{"do":{"tab":"x","n":2,"wanted":{"user":{"do":"app.key","name":"gone","key":""}}}}"#,
                         r#"{"ask":{"tab":"x","about":{"event":18446744073709551615}}}"#,
                         r#"{"seen":{"tab":"nobody","seen":true}}"#,
+                        r#"{"size":{"tab":"nobody","size":{"width":7,"height":7,"touch":true}}}"#,
+                        r#"{"size":{"tab":"x","size":{"width":-2147483648,"height":2147483647,"touch":true}}}"#,
                         r#"{"did":{"tab":"x","n":18446744073709551615,"refused":"\u202e"}}"#,
                         r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
@@ -750,6 +755,8 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
         assert!(answered > 0 && noted > 0, "seed {seed}: nothing was ever answered or said");
         assert!(!p.m().state().files.contains_key("stolen"), "seed {seed}: someone else than the machine or a tab that joined was believed");
         assert!(p.m().state().screens.keys().all(|n| *n < 2), "seed {seed}");
+        let displays: Vec<_> = p.m().state().screens.values().filter_map(|s| s.display).collect();
+        assert!(!displays.is_empty() && displays.iter().all(|d| [d.width, d.height].iter().all(|side| (0..=16384).contains(side)) && d.width != 7), "seed {seed}: {displays:?}");
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
     }

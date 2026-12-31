@@ -646,11 +646,11 @@ pub fn layout(
 pub struct InSight {
     pub width: i32,
     pub height: i32,
-    pub height_above_the_pill: i32,
+    pub height_that_nothing_covers: i32,
 }
 impl From<(i32, i32)> for InSight {
     fn from((width, height): (i32, i32)) -> InSight {
-        InSight { width, height, height_above_the_pill: height }
+        InSight { width, height, height_that_nothing_covers: height }
     }
 }
 
@@ -667,7 +667,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
-    let InSight { width, height: seen_height, height_above_the_pill } = in_sight;
+    let InSight { width, height: seen_height, height_that_nothing_covers } = in_sight;
     fonts.maps().begin_a_page();
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), live_bytes_left: crate::MAX_TEXT.into() };
     let mut item = cx.page(node);
@@ -678,7 +678,7 @@ pub fn layout_scrolled(
     let main = if across.is_some() { (width - from).min(node.page()) } else { width };
     cx.roomy = crate::roomy(main);
     let mut page = cx.solve(item, main.max(1));
-    let h = page.height_on_a_screen_that_shows(height_above_the_pill);
+    let h = page.height_on_a_screen_that_shows(height_that_nothing_covers);
     cx.settle(&mut page, h);
     match (side, across) {
         (Some(side), Some(w)) => {

@@ -147,6 +147,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     if let Some(s) = boot.screen {
         let n = s.pixels_to_a_unit();
         must(rt.display(clock(), OUR_OWN_SCREEN, Shown { width: s.width / n, height: s.height / n, touch: false, visible: true }));
+    } else if let Some(gone) = rt.state().screens.get(&OUR_OWN_SCREEN).and_then(|s| s.display) {
+        must(rt.display(clock(), OUR_OWN_SCREEN, Shown { visible: false, ..gone }));
     }
     let mut network = Network::start();
     let mut wire = Wire::find().map(|w| (w, Door::new(OUR_OWN_SCREEN)));

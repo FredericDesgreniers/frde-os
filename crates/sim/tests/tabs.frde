@@ -646,6 +646,17 @@ fn every_tab_shows_an_answer_that_is_still_coming() {
 }
 
 #[test]
+fn a_tab_with_the_machine_tells_what_its_own_screen_is_like() {
+    let mut b = two();
+    b.event("a", Event::PageSize(700, 600));
+    b.event("a", Event::IsMadeForFingers(true));
+    b.run(60);
+    let own = b.tabs["a"].0.screen().unwrap();
+    let is = b.state("b").screens[&own].display.unwrap();
+    assert_eq!((b.host.as_deref(), is.width, is.height, is.touch, is.visible), (Some("a"), 700, 600, true, true));
+}
+
+#[test]
 fn two_apps_that_run_do_not_fill_what_just_happened() {
     let mut b = two();
     let code = "let n = 0; let every = 20; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";

@@ -5111,6 +5111,13 @@ fn what_turns_takes_little_work_and_stands_still_without_motion() {
 }
 
 #[test]
+fn what_fills_the_page_ends_above_the_pill() {
+    let mut d = Desk::new("Trip", "function view() { return {type: 'map', center: [30, -40], zoom: 3, height: 'fill'} }");
+    let (map, highest_place_of_the_pill) = (d.map(), H - 74);
+    assert!((H - 130..highest_place_of_the_pill).contains(&(map.y + map.h)), "{map:?}");
+}
+
+#[test]
 fn maps_show_on_a_page_and_in_its_foot() {
     let mut d = Desk::new("Trip", "function view() { return {type: 'box', children: [{type: 'map', name: 'a', center: [30, -40], zoom: 3, height: 200},
         {type: 'box', foot: true, children: [{type: 'map', name: 'b', center: [30, -40], zoom: 3, height: 150}]}]} }");
