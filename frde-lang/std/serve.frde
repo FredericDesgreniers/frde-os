@@ -361,14 +361,11 @@ impl Server {
     pub fn head(self, tags: &str) -> Server { Server { page: PAGE.replacen(TITLE, tags, 1).into_bytes(), ..self } }
     pub fn largest_body(self, n: usize) -> Server { Server { largest_body: n, ..self } }
     pub fn run(me: &Arc<Server>, at: TcpListener) -> ! {
-        const ABORTED: i32 = 103;
         loop {
-            let (s, from) = match at.accept() {
-                Ok(it) => it,
-                // WHY: with one who left early nothing is wrong, and whoever comes next must not wait for it.
-                Err(e) if e.raw_os_error() == Some(ABORTED) => continue,
+            let Ok((s, from)) = at.accept() else {
                 // WHY: mostly there are too many files open, and that passes.
-                Err(_) => { thread::sleep(Duration::from_millis(100)); continue }
+                thread::sleep(Duration::from_millis(100));
+                continue;
             };
             let _ = s.set_nodelay(true);
             Server::begin(me, s, Some(from.ip()), String::new());
